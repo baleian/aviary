@@ -1,5 +1,5 @@
-# The release's images, each pinned by its digest, which a mirror of the
-# registry keeps.
+# The release's images, each pinned by its digest, which stays the same in a
+# mirror of the registry.
 images:
   registry: ghcr.io/agent-substrate/substrate
   tag: v1.0.1
@@ -43,8 +43,8 @@ snapshots:
   # sandbox wakes on that worker if it has room.
   detachDelay: 30m
 
-# The installation's object storage, reached through its S3 API, which keeps
-# the snapshots and message attachments.
+# The installation's object storage, which keeps the snapshots and message
+# attachments. It is reached through its S3 API.
 objectStorage:
   # Its location, such as s3://bucket/ or s3://bucket/prefix/. Empty: the
   # chart's store below.
@@ -87,10 +87,10 @@ store:
 
 # Where atelet downloads the gVisor releases that the sandboxes run in, which
 # it checks against the sha256 that the chart pins. By default, the public
-# bucket gs://gvisor. In a network that does not
-# reach it, copy the releases into the object storage at the paths they have
-# under gs://gvisor, and set their location, such as s3://bucket/gvisor.
-# atelet reads them with the object storage's credentials.
+# bucket gs://gvisor. In a network that does not reach it, copy the releases
+# into the object storage at the paths they have under gs://gvisor, and set
+# their location, such as s3://bucket/gvisor. atelet reads them with the
+# object storage's credentials.
 gvisor:
   location: gs://gvisor
 
