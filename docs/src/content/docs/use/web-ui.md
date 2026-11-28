@@ -50,7 +50,8 @@ The tabs of a project are:
   The button at the top left of the conversation hides the sessions, and
   shows them again.
 - **In the middle** is the conversation: for each turn your message, what
-  the agent says, the tools that it calls, and what its harness asks you.
+  the agent says, the tools that it calls, the
+  [surfaces](./surfaces.md) that it draws, and what its harness asks you.
   Under it you write the next message, attach files, and stop the turn
   that runs. See [Sessions and turns](./sessions.md).
 - **On the right**, **Files** shows the

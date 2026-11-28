@@ -59,6 +59,11 @@ An agent acts without asking. When its harness asks a person anyway, as for
 the approval of a plan, the turn waits until someone answers. See
 [Approvals](../use/approvals.md).
 
+## Surface
+
+An agent can draw a chart, a table or a form in the conversation, and wait
+on a form until someone answers there. See [Surfaces](../use/surfaces.md).
+
 ## MCP server
 
 A project registers MCP servers by their URL. An agent names the servers
