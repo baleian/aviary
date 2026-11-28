@@ -338,7 +338,7 @@ const TableApi = {
           )
           .optional(),
         action: CommonSchemas.Action.describe(
-          "REF:#/$defs/Action|What the button of each row does. Its context has the name of the row, its value of rowKey, as row.",
+          "REF:#/$defs/Action|What the button of each row does. Its context also gets row, the name of the row: its value of rowKey.",
         ).optional(),
         actionLabel: z
           .string()
@@ -385,20 +385,28 @@ const Table = createComponentImplementation(TableApi, ({ props, context }) => {
     ["number", "delta", "bar"].includes(column.kind ?? "") ||
     (!column.kind && typeof rows[0]?.[column.key] === "number");
   // The button of a row sends the row's name with the context of the action,
-  // and says it in the person's words, unless the agent gave them.
-  const act = (name: string) => {
+  // and says it in the person's words, unless the agent gave them. The
+  // action is resolved against the data model and then sent, as A2UI does
+  // with the action of a button.
+  const act = async (name: string) => {
     const { event } = context.componentModel.properties.action as {
       event?: { context?: Record<string, unknown>; userMessage?: unknown };
     };
-    if (!event) return void props.action?.();
-    void context.dispatchAction({
-      event: {
-        ...event,
-        context: { row: name, ...event.context },
-        userMessage:
-          event.userMessage ?? `${props.actionLabel ?? "Open"} ${name}`,
+    if (!event) return props.action?.();
+    const resolved = await context.dataContext.resolveAction(
+      {
+        event: {
+          ...event,
+          context: { row: name, ...event.context },
+          userMessage:
+            event.userMessage ?? `${props.actionLabel ?? "Open"} ${name}`,
+        },
       },
-    });
+      { userActivation: true },
+    );
+    if (resolved !== undefined) {
+      await context.dispatchAction(resolved as Record<string, unknown>);
+    }
   };
   return (
     <div className="a2-table-w">
@@ -455,7 +463,7 @@ const Table = createComponentImplementation(TableApi, ({ props, context }) => {
                       type="button"
                       className="btn sec sm"
                       disabled={locked}
-                      onClick={() => act(name)}
+                      onClick={() => void act(name)}
                     >
                       {props.actionLabel ?? "Open"}
                     </button>

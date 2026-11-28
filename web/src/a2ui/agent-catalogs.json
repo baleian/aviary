@@ -1075,7 +1075,7 @@
           },
           "action": {
             "$ref": "common_types.json#/$defs/Action",
-            "description": "What the button of each row does. Its context has the name of the row, its value of rowKey, as row."
+            "description": "What the button of each row does. Its context also gets row, the name of the row: its value of rowKey."
           },
           "actionLabel": {
             "type": "string",

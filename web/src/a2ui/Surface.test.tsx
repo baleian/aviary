@@ -127,11 +127,16 @@ it("tells which row of a table a button is on", async () => {
             { id: "root", component: "Column", children: ["bare", "told"] },
             table("bare", { action: { event: { name: "open" } } }),
             table("told", {
-              action: { event: { name: "show", context: { by: "plan" } } },
+              action: {
+                event: {
+                  name: "show",
+                  context: { by: "plan", period: { "@path": "/period" } },
+                },
+              },
               actionLabel: "Details",
             }),
           ],
-          { plans: [{ plan: "Pro" }, { plan: "Enterprise" }] },
+          { plans: [{ plan: "Pro" }, { plan: "Enterprise" }], period: "May" },
         ),
       ]}
       onAction={onAction}
@@ -147,7 +152,7 @@ it("tells which row of a table a button is on", async () => {
   });
   expect(sent).toEqual([
     ["open", { row: "Enterprise" }, "Open Enterprise"],
-    ["show", { row: "Pro", by: "plan" }, "Details Pro"],
+    ["show", { row: "Pro", by: "plan", period: "May" }, "Details Pro"],
   ]);
 });
 
