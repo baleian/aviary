@@ -80,6 +80,24 @@
   --hl-type: #0b7285;
   --hl-name: #a81f52;
 
+  /* Charts: the series in a fixed order, and the steps of a magnitude from
+     near nothing to the most */
+  --s1: #0b6fe0;
+  --s2: #eb6834;
+  --s3: #1baf7a;
+  --s4: #eda100;
+  --s5: #e87ba4;
+  --s6: #008300;
+  --s7: #6250d6;
+  --s8: #e34948;
+  --q1: #cde2fb;
+  --q2: #9ec5f4;
+  --q3: #6da7ec;
+  --q4: #3987e5;
+  --q5: #256abf;
+  --q6: #184f95;
+  --q7: #0d366b;
+
   /* Badges that invert the page */
   --badge: #0d1b2e;
   --on-badge: #ffffff;
@@ -191,6 +209,22 @@
   --hl-call: #7cb6ff;
   --hl-type: #6fd8e6;
   --hl-name: #ffa3c1;
+
+  --s1: #2a84ee;
+  --s2: #d95926;
+  --s3: #199e70;
+  --s4: #c98500;
+  --s5: #d55181;
+  --s6: #0ca30c;
+  --s7: #9085e9;
+  --s8: #e66767;
+  --q1: #13264a;
+  --q2: #17325e;
+  --q3: #1c5cab;
+  --q4: #2a78d6;
+  --q5: #3987e5;
+  --q6: #6da7ec;
+  --q7: #b7d3f6;
 
   --badge: #22314c;
   --on-badge: #e9eff8;

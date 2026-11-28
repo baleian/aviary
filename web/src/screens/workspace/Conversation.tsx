@@ -1,3 +1,4 @@
+import type { ActionPayload } from "@a2ui/web_core/v1_0";
 import {
   type ReactNode,
   useCallback,
@@ -9,11 +10,13 @@ import {
 import { Link } from "react-router";
 import { ApiError } from "../../api/client.ts";
 import {
+  actOn,
   answerRequest,
   followTurn,
   joinTurn,
   noteTurn,
   olderTurns,
+  sendMessage,
   stopTurn,
   suggestTitle,
   useSession,
@@ -272,6 +275,43 @@ export function Conversation({
       }
     : undefined;
   const why = barred(context, me, session.data);
+  // What a person does on a surface goes to the agent that waits for it,
+  // or else, once its turn has ended, is the next message of the session.
+  const act = (turn: Turn) => {
+    if (!turn.ended_at) {
+      return turn === live && may
+        ? async (surface: string, action: ActionPayload) => {
+            try {
+              const taken = await actOn(live.id, surface, {
+                name: action.name,
+                context: action.context,
+                text: action.userMessage,
+              });
+              if (!taken) toast("Someone has already answered this.");
+              return true;
+            } catch (failure) {
+              oops(failure);
+              return false;
+            }
+          }
+        : undefined;
+    }
+    if (why || unfinished) return undefined;
+    return async (surface: string, action: ActionPayload) => {
+      try {
+        toEnd();
+        await sendMessage(id, action.userMessage || action.name, [], {
+          surface,
+          turn: turn.id,
+          name: action.name,
+          context: action.context,
+        });
+      } catch (failure) {
+        oops(failure);
+      }
+      return false;
+    };
+  };
 
   return (
     <Split beside={beside} side={side(session.data)}>
@@ -310,6 +350,7 @@ export function Conversation({
                 awaits={turn.id === compose.woken ? "wake" : undefined}
                 onStop={turn.id === unfinished ? stop : undefined}
                 onAnswer={turn.id === unfinished ? answer : undefined}
+                onAct={act(turn)}
                 onAgain={why ? undefined : compose.fill}
               />
             ))}

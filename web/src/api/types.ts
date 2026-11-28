@@ -251,6 +251,12 @@ export interface Turn {
   usage?: Usage;
   // The requests that wait for an answer, while the turn has not ended.
   approvals?: ApprovalRequest[];
+  // The surfaces, by ID, that wait for a person to act on them, while the
+  // turn has not ended.
+  surfaces?: string[];
+  // What a person did on a surface of an earlier turn, if the message of
+  // this turn is that.
+  action?: Acted;
   // What the agent said and did. The record of a turn has it once the turn
   // has ended. Until then the console assembles it from the events.
   items?: Item[];
@@ -282,6 +288,15 @@ export type Item =
       output?: unknown;
       meta?: unknown;
     } & ToolCall)
+  // A surface that the agent drew: its messages, in their order, as A2UI
+  // defines them. The agent may wait for a person to act on it.
+  | {
+      type: "surface";
+      id: string;
+      messages: Record<string, unknown>[];
+      waiting?: boolean;
+      action?: Acted;
+    }
   | ({
       type: "approval";
       // How the request ended: "selected" with the option that was chosen,
@@ -290,6 +305,18 @@ export type Item =
       option_id?: string;
       answered_by?: string;
     } & Partial<ApprovalRequest>);
+
+// What a person did on a surface that an agent drew: the action, as A2UI
+// names it, with its context and the text that tells it in a conversation.
+export interface Acted {
+  surface: string;
+  // The turn that drew the surface.
+  turn?: string;
+  name: string;
+  context?: Record<string, unknown>;
+  text?: string;
+  by?: string;
+}
 
 export interface PlanEntry {
   content: string;

@@ -39,6 +39,16 @@ function add(items, type, data) {
     case "approval.resolved":
       Object.assign(find(items, "approval", data.id), data);
       return true;
+    case "surface.update": {
+      const surface = find(items, "surface", data.id);
+      surface.id = data.id;
+      (surface.messages ??= []).push(data.message);
+      return true;
+    }
+    case "surface.waiting":
+    case "surface.acted":
+      Object.assign(find(items, "surface", data.id), data);
+      return true;
     default:
       return false;
   }

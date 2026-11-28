@@ -3,8 +3,10 @@ import { clip } from "./format.ts";
 
 // How a turn stands. Besides the states of the API it tells apart the
 // moments of a running turn that look different: before its harness has the
-// message, while it waits for a person, and after it was told to stop.
-export type Status = Turn["state"] | "starting" | "waiting" | "stopping";
+// message, while it waits for a person to approve or to answer, and after it
+// was told to stop.
+export type Status =
+  Turn["state"] | "starting" | "waiting" | "asking" | "stopping";
 
 // How a session stands: as its newest turn, or "ended" for a session that
 // has ended, or "none" for one without turns.
@@ -16,6 +18,7 @@ export const STATUS_NAMES: Record<Standing, string> = {
   starting: "Starting",
   running: "Running",
   waiting: "Needs approval",
+  asking: "Needs input",
   stopping: "Stopping",
   completed: "Completed",
   failed: "Failed",
@@ -29,6 +32,7 @@ export function status(turn: Turn): Status {
   if (turn.state !== "running") return turn.state;
   if (turn.cancel_requested_at) return "stopping";
   if (turn.approvals?.length) return "waiting";
+  if (turn.surfaces?.length) return "asking";
   return turn.started_at ? "running" : "starting";
 }
 
@@ -58,7 +62,9 @@ export function standingText(session: Session): string {
 
 // working reports whether a session takes room among the turns that run.
 export function working(stands: Standing): boolean {
-  return ["starting", "running", "waiting", "stopping"].includes(stands);
+  return ["starting", "running", "waiting", "asking", "stopping"].includes(
+    stands,
+  );
 }
 
 // suggest makes the title of a session from its first message.

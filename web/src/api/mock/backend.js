@@ -26,6 +26,9 @@ let db;
 let eventsOf;
 let watchers;
 let approvalsOf;
+// The surfaces that the agent of a turn waits on, by the ID of the turn and
+// then of the surface.
+let surfacesOf;
 let serversOf;
 let runs;
 let feeds;
@@ -425,6 +428,10 @@ function turnRecord(turn) {
       .filter((asked) => !asked.answered && !asked.resolved)
       .map((asked) => asked.request);
     if (waiting.length) record.approvals = waiting;
+    const asking = [...(surfacesOf.get(turn.id)?.values() || [])]
+      .filter((asked) => !asked.action)
+      .map((asked) => asked.id);
+    if (asking.length) record.surfaces = asking;
   }
   return record;
 }
@@ -1201,6 +1208,30 @@ function run(turn, play, { answers = {}, instant = false, asks = false } = {}) {
       });
       await pause(200);
     },
+    // draw sends the messages of a surface, as an agent streams them: gap is
+    // how long it takes between them, in ms.
+    draw: async (id, messages, gap = 160) => {
+      for (const [index, message] of messages.entries()) {
+        if (index) await pause(gap);
+        send("surface.update", { id, message });
+      }
+    },
+    // ask waits for a person to act on a surface, and returns what they did.
+    ask: async (id) => {
+      const asked = { id, action: null };
+      if (!surfacesOf.has(turn.id)) surfacesOf.set(turn.id, new Map());
+      surfacesOf.get(turn.id).set(id, asked);
+      send("surface.waiting", { id, waiting: true });
+      state.instant = false;
+      await new Promise((resolve, reject) => {
+        asked.settle = resolve;
+        state.wake = () => reject(new Cancelled());
+      });
+      state.wake = null;
+      await pause(160);
+      send("surface.acted", { id, waiting: false, action: asked.action });
+      return asked.action;
+    },
     tool: async (spec) => {
       const done = await (harness === "codex"
         ? codexTool(spec)
@@ -1354,7 +1385,7 @@ function chosen() {
 
 // accept makes a message the next turn of its session, with the files that
 // were uploaded for it, and starts it as the scenario says.
-function accept(session, who, words, scenario, files = []) {
+function accept(session, who, words, scenario, files = [], action) {
   if (session.ended_at) refuse(409, "session_ended", "the session has ended");
   const turns = db.turns.filter((turn) => turn.session_id === session.id);
   if (turns.some((turn) => !turn.ended_at))
@@ -1387,6 +1418,7 @@ function accept(session, who, words, scenario, files = []) {
     created_by: who.id,
     created_at: iso(),
   };
+  if (action) turn.action = { ...action, by: who.id };
   db.turns.push(turn);
   db.items.set(turn.id, []);
   const names = uniqueNames(attached.map((attachment) => attachment.name));
@@ -1397,7 +1429,7 @@ function accept(session, who, words, scenario, files = []) {
       name: names[position],
     }),
   );
-  const play = script(scenario, words);
+  const play = script(scenario, words, turn.action);
   const dispatch = () => {
     turn.state = "running";
     // The turn has the MCP servers that its session has when it begins.
@@ -2269,7 +2301,7 @@ route(
 );
 route("POST", "/v1/sessions/{sid}/messages", ({ who, body }, sid) => {
   const session = withSession(who, sid, "sends");
-  const request = decode(body, ["text", "attachments"]);
+  const request = decode(body, ["text", "attachments", "action"]);
   const files = request.attachments ?? [];
   if (!Array.isArray(files) || !files.every((id) => UUID.test(id)))
     invalid("request body is not valid JSON for this endpoint");
@@ -2282,7 +2314,7 @@ route("POST", "/v1/sessions/{sid}/messages", ({ who, body }, sid) => {
       "too_many_attachments",
       "the message carries more attachments than a message may",
     );
-  const turn = accept(session, who, words, chosen(), files);
+  const turn = accept(session, who, words, chosen(), files, request.action);
   return [202, files.length ? { ...turn, attachments: carried(turn) } : turn];
 });
 route("GET", "/v1/sessions/{sid}/turns", ({ who, query }, sid) => {
@@ -2342,6 +2374,34 @@ route("POST", "/v1/turns/{tid}/approvals/{rid}", ({ who, body }, tid, rid) => {
   asked.settle?.();
   return [202, { id: rid, option_id: chosen.option_id }];
 });
+route(
+  "POST",
+  "/v1/turns/{tid}/surfaces/{sid}/actions",
+  ({ who, body }, tid, sid) => {
+    const turn = withTurn(who, tid, "controls");
+    const done = decode(body, ["name", "context", "text"]);
+    if (typeof done.name !== "string" || !done.name)
+      invalid("name is required");
+    const asked = surfacesOf.get(tid)?.get(sid);
+    if (!asked) notFound();
+    if (turn.ended_at) refuse(409, "turn_ended", "the turn has ended");
+    if (asked.action)
+      refuse(
+        409,
+        "surface_answered",
+        "someone has already acted on the surface",
+      );
+    asked.action = {
+      surface: sid,
+      name: done.name,
+      ...(done.context && { context: done.context }),
+      ...(done.text && { text: done.text }),
+      by: who.id,
+    };
+    asked.settle?.();
+    return [202, asked.action];
+  },
+);
 // The file of an attachment is a download: see download().
 route("GET", "/v1/attachments/{id}", ({ who }, id) => {
   const attachment = one(db.attachments, id);
@@ -2586,6 +2646,7 @@ export function reset() {
   eventsOf = new Map();
   watchers = new Map();
   approvalsOf = new Map();
+  surfacesOf = new Map();
   serversOf = new Map();
   runs = new Map();
   feeds = new Set();

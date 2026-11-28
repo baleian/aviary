@@ -662,7 +662,8 @@ textarea.inp {
   --fg: var(--k-ink);
   --dot: var(--king);
 }
-.st-waiting {
+.st-waiting,
+.st-asking {
   --bg: var(--c100);
   --fg: var(--c-ink);
   --dot: var(--c-dot);
@@ -696,6 +697,7 @@ textarea.inp {
 .st-starting::before,
 .st-running::before,
 .st-waiting::before,
+.st-asking::before,
 .st-stopping::before {
   animation: pulse 1.6s ease-in-out infinite;
 }

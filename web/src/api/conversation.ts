@@ -11,6 +11,7 @@ import {
 } from "./feed.ts";
 import { add, NOTHING } from "./items.ts";
 import type {
+  Acted,
   ApprovalRequest,
   Attachment,
   Limits,
@@ -231,10 +232,12 @@ export async function sendMessage(
   session: string,
   text: string,
   attachments: string[] = [],
+  action?: Acted,
 ): Promise<Turn> {
   const turn = await api.post<Turn>(`/v1/sessions/${session}/messages`, {
     text,
     ...(attachments.length > 0 && { attachments }),
+    ...(action && { action }),
   });
   // The session may have told of the turn already.
   queryClient.setQueryData<Turn[]>(turnsKey(session), (list = []) =>
@@ -313,6 +316,25 @@ export async function answerRequest(
   }
 }
 
+// actOn sends what a person did on a surface of a turn to its agent, which
+// waits for it. The events of the turn say when the agent has it. It reports
+// whether it was taken: someone else may have acted on the surface first.
+export async function actOn(
+  turn: string,
+  surface: string,
+  action: Omit<Acted, "surface" | "turn" | "by">,
+): Promise<boolean> {
+  try {
+    await api.post(`/v1/turns/${turn}/surfaces/${surface}/actions`, action);
+    return true;
+  } catch (error) {
+    if (error instanceof ApiError && error.code === "surface_answered") {
+      return false;
+    }
+    throw error;
+  }
+}
+
 // rereadSession reads a session and its turns again, after the API said
 // that they are not as the console has them.
 export function rereadSession(session: string): Promise<unknown> {
@@ -368,11 +390,17 @@ export function followTurn(
         const waiting = said.items.filter(
           (item) => item.type === "approval" && !item.outcome,
         );
+        const asking = said.items.flatMap((item) =>
+          item.type === "surface" && item.waiting && !item.action
+            ? [item.id]
+            : [],
+        );
         return {
           // An agent that says or does something has the message.
           ...advance(turn, { type: "turn.started", data: {} }, now),
           items: said.items,
           approvals: waiting as ApprovalRequest[],
+          surfaces: asking,
         };
       });
       if (isLast(event.type)) readEnded(session, id).catch(onError);

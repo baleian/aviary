@@ -1979,3 +1979,59 @@ it("lets a caller who manages the agents change the agent from its workspace", a
   expect(screen.getByRole("menuitem", { name: "Edit agent" })).toBeTruthy();
   expect(screen.getByRole("menuitem", { name: "Delete agent…" })).toBeTruthy();
 });
+
+it("answers a form that an agent waits on, and follows the agent as it goes on", async () => {
+  const mock = await backend();
+  const request = (path: string) =>
+    mock.request("GET", path, { token: "alice", body: null }).body;
+  const { projects } = request("/v1/projects") as {
+    projects: { id: string; slug: string }[];
+  };
+  const storefront = projects.find((each) => each.slug === "storefront")!;
+  const { agents } = request(`/v1/projects/${storefront.id}/agents`) as {
+    agents: { id: string; slug: string }[];
+  };
+  const helper = agents.find((each) => each.slug === "release-helper")!;
+  const { sessions } = request(`/v1/agents/${helper.id}/sessions`) as {
+    sessions: { id: string; title: string }[];
+  };
+  const release = sessions.find(
+    (each) => each.title === "Get 4.2 ready to ship",
+  )!;
+  const user = open(
+    `/p/storefront/agents/release-helper/s/${release.id}`,
+    "alice",
+  );
+  const form = await waitFor(() => {
+    const asked = document.querySelector<HTMLElement>(".a2-ask");
+    expect(asked).toBeTruthy();
+    return asked!;
+  });
+  expect(
+    document.querySelector(".turn:last-child .turn-h .chip")!.textContent,
+  ).toBe("Needs input");
+  const go = within(form).getByRole<HTMLButtonElement>("button", {
+    name: "Schedule the rollout",
+  });
+  // The form takes a note for the changelog before it can be sent.
+  expect(go.disabled).toBe(true);
+  await user.type(
+    within(form).getByRole("textbox", { name: "Note for the changelog" }),
+    "Retries and rounding.",
+  );
+  await user.click(go);
+  // The agent goes on, and asks before it runs what it was told to.
+  const asking = await screen.findByRole("group", {
+    name: "Request for approval",
+  });
+  await user.click(
+    within(asking).getByRole("button", { name: "Yes, proceed" }),
+  );
+  await waitFor(() =>
+    expect(document.querySelector(".turn:last-child .done-l")).toBeTruthy(),
+  );
+  expect(document.querySelector(".a2-acted")!.textContent).toBe(
+    "Roll out 4.2 to canary at 10% · Alice Kim",
+  );
+  expect(screen.getByText("Healthy")).toBeTruthy();
+});

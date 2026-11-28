@@ -29,6 +29,7 @@ const DOING: Record<string, string> = {
   queued: "Queued",
   starting: "Starting…",
   waiting: "Waiting for approval",
+  asking: "Waiting for an answer",
   stopping: "Stopping…",
 };
 
@@ -280,8 +281,8 @@ export function Composer({
           </>
         ) : stands ? (
           <>
-            {stands === "waiting" ? (
-              <Icon name="shield" />
+            {stands === "waiting" || stands === "asking" ? (
+              <Icon name={stands === "waiting" ? "shield" : "edit"} />
             ) : (
               <span className="ring" />
             )}

@@ -216,3 +216,33 @@ it("assembles what the API records of the turn", async () => {
     ).toEqual(record.items);
   }
 });
+
+it("puts the messages of a surface together, with what was done on it", () => {
+  const created = {
+    version: "1.0",
+    createSurface: { surfaceId: "s1", catalogId: "c1" },
+  };
+  const changed = {
+    version: "1.0",
+    updateDataModel: { surfaceId: "s1", path: "/total", value: 412 },
+  };
+  const action = { surface: "s1", name: "go", text: "Go" };
+  expect(
+    said(
+      ["surface.update", { id: "s1", message: created }],
+      piece("Look."),
+      ["surface.update", { id: "s1", message: changed }],
+      ["surface.waiting", { id: "s1", waiting: true }],
+      ["surface.acted", { id: "s1", waiting: false, action }],
+    ),
+  ).toEqual([
+    {
+      type: "surface",
+      id: "s1",
+      messages: [created, changed],
+      waiting: false,
+      action,
+    },
+    { type: "message", text: "Look." },
+  ]);
+});

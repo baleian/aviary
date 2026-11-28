@@ -52,6 +52,29 @@ export function add(
     case "approval.requested":
     case "approval.resolved":
       return { ...said, items: merge(said.items, "approval", data) };
+    case "surface.update": {
+      // The messages of a surface come one at a time.
+      const at = said.items.findIndex(
+        (item) => item.type === "surface" && item.id === data.id,
+      );
+      if (at < 0) {
+        const begun = {
+          type: "surface",
+          id: data.id,
+          messages: [data.message],
+        };
+        return { ...said, items: [...said.items, begun as Item] };
+      }
+      const surface = said.items[at] as Extract<Item, { type: "surface" }>;
+      const messages = [
+        ...surface.messages,
+        data.message as Record<string, unknown>,
+      ];
+      return { ...said, items: said.items.with(at, { ...surface, messages }) };
+    }
+    case "surface.waiting":
+    case "surface.acted":
+      return { ...said, items: merge(said.items, "surface", data) };
     default:
       return said;
   }
@@ -61,7 +84,7 @@ export function add(
 // with the first event that names it.
 function merge(
   items: Item[],
-  type: "tool_call" | "approval",
+  type: "tool_call" | "approval" | "surface",
   data: Record<string, unknown>,
 ): Item[] {
   const at = items.findIndex(
