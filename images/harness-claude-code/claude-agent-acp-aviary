@@ -1,7 +1,6 @@
 #!/bin/sh
-# Claude Code reads the model endpoint from variables of its own, and adds /v1
-# to the URL itself. It takes the provider's headers as lines of
-# "name: value".
+# Claude Code reads the model endpoint from its own variables, and adds /v1 to
+# the URL itself. It takes the provider's headers as "name: value" lines.
 set -eu
 export ANTHROPIC_BASE_URL="${AVIARY_LLM_BASE_URL%/v1}" \
   ANTHROPIC_AUTH_TOKEN="$AVIARY_LLM_API_KEY" \
@@ -12,8 +11,8 @@ ANTHROPIC_CUSTOM_HEADERS=$(node --eval '
   }
 ')
 export ANTHROPIC_CUSTOM_HEADERS
-# Claude Code names other models by alias for some work, such as a title for
-# the session and some subagents. Each alias is the agent's model.
+# Claude Code uses other models, by alias, for some work, such as the
+# session's title and some subagents. Every alias is the agent's model.
 export ANTHROPIC_DEFAULT_FABLE_MODEL="$AVIARY_LLM_MODEL" \
   ANTHROPIC_DEFAULT_OPUS_MODEL="$AVIARY_LLM_MODEL" \
   ANTHROPIC_DEFAULT_SONNET_MODEL="$AVIARY_LLM_MODEL" \

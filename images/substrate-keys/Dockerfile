@@ -1,5 +1,5 @@
-# kubectl-ate of the Substrate release, with which the chart makes the keys
-# of Substrate. The build context is the source of the release.
+# The Substrate release's kubectl-ate, with which the chart creates
+# Substrate's keys. The build context is the release's source.
 ARG DOCKER_IO=docker.io
 ARG GCR_IO=gcr.io
 

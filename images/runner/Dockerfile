@@ -1,7 +1,7 @@
 ARG DOCKER_IO=docker.io
 
-# The A2UI agent SDK, bundled for the QuickJS of the runner, and the skill
-# that it writes from the catalog of agents.
+# The A2UI agent SDK, bundled for the runner's QuickJS, and the skill that it
+# writes from the agents' catalog.
 FROM ${DOCKER_IO}/library/node:26.13.1-trixie-slim@sha256:e6bedef217677b276c591795e169840edd9096dbf13f29df8ef8d1856b8820bc AS sdk
 ARG NPM_CONFIG_REGISTRY
 WORKDIR /src/runner/a2ui
@@ -26,7 +26,7 @@ WORKDIR /src
 COPY rust-toolchain.toml Cargo.toml Cargo.lock ./
 COPY runner runner
 COPY --from=sdk /src/runner/a2ui/dist runner/a2ui/dist
-# The catalogs that the runner checks what agents draw against.
+# The catalogs against which the runner checks what agents draw.
 COPY web/src/a2ui/agent-catalogs.json web/src/a2ui/agent-catalogs.json
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \

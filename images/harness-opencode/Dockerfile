@@ -6,9 +6,9 @@ RUN apt-get update && \
 ARG NPM_CONFIG_REGISTRY
 RUN --mount=type=cache,target=/root/.npm \
     npm install --global opencode-ai@1.19.5
-# The configuration allows what OpenCode asks about otherwise: files outside
-# the workspace, files of secrets such as .env, and a tool called the same way
-# again and again. So the agent acts without asking.
+# The configuration allows what OpenCode would otherwise ask about: files
+# outside the workspace, secret files such as .env, and the same tool call
+# repeated again and again. So the agent acts without asking.
 COPY opencode.json /etc/xdg/opencode/opencode.json
 COPY --chmod=755 opencode-acp-aviary /usr/local/bin/opencode-acp-aviary
 COPY pictures.mjs /usr/local/lib/aviary/pictures.mjs
@@ -17,7 +17,7 @@ COPY pictures.mjs /usr/local/lib/aviary/pictures.mjs
 RUN install --owner 10000 --group 10000 --mode 644 /dev/null /etc/xdg/opencode/AGENTS.md
 # OpenCode installs packages into its configuration directory if it can write
 # to it, so the configuration is kept in the image, not in the session home.
-# It titles a call of a tool of an MCP server "server_tool".
+# It titles an MCP tool call "server_tool".
 ENV XDG_CONFIG_HOME=/etc/xdg \
     OPENCODE_DISABLE_MODELS_FETCH=1 \
     AVIARY_HARNESS_COMMAND=opencode-acp-aviary \
