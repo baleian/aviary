@@ -186,7 +186,7 @@
     {
       "type": "stat",
       "title": "Crashes",
-      "description": "Actors that crashed in the selected range. A crashed sandbox is reverted to its last snapshot, and the turn that it ran fails.",
+      "description": "Actors that crashed in the selected range. A crashed sandbox is reverted to its last stored snapshot, and the turn that it ran fails.",
       "id": 6,
       "gridPos": {"h": 4, "w": 4, "x": 16, "y": 1},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},

@@ -164,7 +164,7 @@ const (
 
 // End reasons for sessions that no caller ended.
 const (
-	// EndExpired is the end reason of a session that was unused for longer
+	// EndExpired is the end reason of a session whose last message is older
 	// than the installation keeps sandboxes: its sandbox was deleted with
 	// the agent's files.
 	EndExpired = "expired"
@@ -352,7 +352,8 @@ type Turn struct {
 	CancelRequestedAt *time.Time `json:"cancel_requested_at,omitempty"`
 	Failure           *Failure   `json:"failure,omitempty"`
 	// Action is set if the message is what a person did on a surface of an
-	// earlier turn: the turn, the surface and the button's action, as JSON.
+	// earlier turn: the turn, the surface, the button's action and the
+	// surface's data if the person changed it, as JSON.
 	Action json.RawMessage `json:"action,omitempty"`
 }
 
@@ -381,9 +382,9 @@ const (
 	// FailureSandboxLost means that the session's sandbox was lost with the
 	// agent's files, or crashed and went back to its last snapshot.
 	FailureSandboxLost = "sandbox_lost"
-	// FailureSessionExpired means that the session was unused for longer than
-	// the installation keeps sandboxes: its sandbox was deleted with the
-	// agent's files, and the session has ended.
+	// FailureSessionExpired means that the session's previous message is
+	// older than the installation keeps sandboxes and its sandbox is gone,
+	// with the agent's files: the session has ended.
 	FailureSessionExpired = "session_expired"
 	// FailureAttachment means that a file that the message carries could not
 	// be written into the session's sandbox, as when its volume is full.

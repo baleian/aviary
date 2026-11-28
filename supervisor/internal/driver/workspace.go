@@ -44,7 +44,8 @@ func (w *Workspace) Close() {
 // request is over. A session without a sandbox gets one only for a request
 // that writes. Workspace returns ErrNoSandbox for one that does not,
 // store.ErrSessionEnded if the session has ended, sandbox.ErrNoWorker if no
-// worker has room for the sandbox, and sandbox.ErrCrashed if it has crashed.
+// worker has room for the sandbox, sandbox.ErrCrashed if it has crashed, and
+// sandbox.ErrOperating if another operation on it does not end in time.
 func (d *Driver) Workspace(ctx context.Context, sessionID uuid.UUID, writes bool) (*Workspace, error) {
 	session, err := d.store.Session(ctx, sessionID)
 	if err != nil {

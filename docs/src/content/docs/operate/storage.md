@@ -49,20 +49,22 @@ resumes the session.
 The home is the actor's durable directory: it holds the harness's state, the
 agent's files and what the agent installs with npm or pip. A snapshot takes
 about as much space as the sandbox uses, not its limits, and is compressed
-when it leaves its worker.
+when it is uploaded.
 
-The worker that takes a snapshot keeps it, and uploads it to the
+The node where a snapshot is taken keeps it, and uploads it to the
 [object storage](#the-object-storage) after
 `substrate.snapshots.uploadDelay`, 5 minutes by default. Until
 `substrate.snapshots.detachDelay`, 30 minutes by default, the sandbox wakes
-on that worker if it has room. After that the snapshot leaves the worker,
-and the sandbox wakes from the object storage on any worker that has room.
-So the workers keep only the snapshots of sessions that went to sleep
-recently, and the object storage keeps the uploaded snapshots of all
-sessions that have not ended. When a sandbox's worker goes away, as when
-its node is drained, a Supervisor first puts the sandbox to sleep, and its
-snapshot is uploaded at once. A sandbox that crashes is reverted to its last
-snapshot, and the turn that it was running fails.
+on that node if a worker there has room. After that, or if none has, the
+snapshot leaves the node, and the sandbox wakes from the object storage on
+any worker that has room. So the nodes keep only the snapshots of sessions
+that went to sleep recently, and the object storage keeps the uploaded
+snapshots of all sessions that have not ended. When a sandbox's worker goes
+away, as when its node is drained, a Supervisor first puts the sandbox to
+sleep, and its snapshot is uploaded at once. A snapshot that is not
+uploaded yet is lost if its node goes away. A sandbox that crashes, or
+whose snapshot is lost, goes back to its last snapshot in the object
+storage, and a turn that it was running fails.
 
 A sandbox keeps the template that it was created with, so a change to a
 harness's image or resources applies to new sessions.

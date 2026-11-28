@@ -32,15 +32,16 @@ database:
   ownerRole: substrate_owner
   readWriteRole: substrate_readwrite
 
-# The snapshots of sleeping sandboxes. A worker keeps the snapshots that it
-# takes and uploads them to the object storage. A sandbox that wakes on
-# another worker, or after its snapshot has left its worker, wakes from the
+# The snapshots of sleeping sandboxes. The node where a snapshot is taken
+# keeps it and uploads it to the object storage. A sandbox that wakes on
+# another node, or after its snapshot has left its node, wakes from the
 # object storage.
 snapshots:
-  # How long after it is taken a snapshot is uploaded.
+  # How long after it is taken a snapshot is uploaded. At most detachDelay,
+  # or atelet does not start.
   uploadDelay: 5m
-  # How long after it is taken a snapshot leaves its worker. Until then, the
-  # sandbox wakes on that worker if it has room.
+  # How long after it is taken a snapshot leaves its node. Until then, the
+  # sandbox wakes on that node if a worker there has room.
   detachDelay: 30m
 
 # The installation's object storage, which keeps the snapshots and message

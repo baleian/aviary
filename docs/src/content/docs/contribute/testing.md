@@ -115,7 +115,7 @@ the session ends, and the workers have room for only so many.
 
 `test/e2e/values.yaml` shortens the idle time after which a session sleeps,
 so that the tests see sessions sleep and wake without a long wait. It also
-shortens how long a snapshot stays on its worker, so that a session that
+shortens how long a snapshot stays on its node, so that a session that
 sleeps longer wakes from the object storage. A turn that wakes its session
 waits for its sandbox to be restored from the snapshot.
 
