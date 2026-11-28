@@ -62,7 +62,8 @@ select * from sessions where id = ?;
 update sessions set title = sqlc.arg(title) where id = sqlc.arg(id);
 
 -- name: SetSandbox :exec
--- A sandbox that is set is asleep, as sandboxes are created.
+-- A sandbox that is set is recorded asleep, since sandboxes are created
+-- asleep.
 update sessions
 set sandbox_state = if(sqlc.narg(sandbox) is null, null, 'asleep'),
     sandbox = sqlc.narg(sandbox)
@@ -182,8 +183,8 @@ delete from session_mcp_servers where session_id = ? and mcp_server_id = ?;
 delete from session_mcp_servers where session_id = ?;
 
 -- name: ListSessionMcpServers :many
--- Returns the MCP servers of the next turns of the sessions that have not
--- ended: the agent's servers with what each session turned on or off, in the
+-- Returns, for each session that has not ended, the MCP servers of its next
+-- turns: the agent's servers with what the session turned on or off, in the
 -- order of the project's servers.
 select sessions.id as session_id, mcp_servers.id as mcp_server_id
 from sessions
@@ -348,8 +349,7 @@ from turns where state in ('dispatching', 'running');
 -- name: ListUnfinishedTurns :many
 -- Lists the turns that have not ended, which are found by their state. age is
 -- the microseconds since the turn left the queue or, for a queued turn, since
--- its message. asking is the number of its approval requests that wait for a
--- person.
+-- its message. asking is the number of its requests that wait for a person.
 select agents.harness, turns.state, turns.started_at is not null as started,
        cast(timestampdiff(microsecond, coalesce(turns.dispatched_at, turns.created_at), now(6)) as signed) as age,
        (select count(*) from approvals
@@ -598,7 +598,7 @@ order by projects.created_at, projects.id;
 
 -- name: ListPermissions :many
 -- Returns, for each member of the project that is the user or one of the
--- groups, its own permissions or those of its role.
+-- groups, its own permissions or its role's.
 select cast(coalesce(project_members.permissions, roles.permissions) as json) as permissions
 from project_members left join roles on roles.name = project_members.role
 where project_members.project_id = sqlc.arg(project_id)

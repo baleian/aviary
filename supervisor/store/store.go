@@ -423,8 +423,8 @@ type UnfinishedTurn struct {
 	// Age is how long ago the turn left the queue or, for a queued turn, how
 	// long ago its message was sent.
 	Age time.Duration
-	// Asking is the number of the turn's approval requests that wait for a
-	// person's answer.
+	// Asking is the number of the turn's requests that wait for a person's
+	// answer.
 	Asking int
 }
 
@@ -673,10 +673,11 @@ type Store interface {
 	SetSessionTitle(ctx context.Context, id uuid.UUID, title string) (Session, error)
 
 	// SetSandbox changes the session's sandbox from from to to, where ""
-	// means none. A sandbox that is set is asleep, as sandboxes are created.
-	// It is a compare-and-swap: it reports false and changes nothing if the
-	// session's sandbox is not from, as when another Supervisor has changed
-	// it meanwhile. It returns ErrNotFound if there is no such session.
+	// means none. A sandbox that is set is recorded asleep, since sandboxes
+	// are created asleep. It is a compare-and-swap: it reports false and
+	// changes nothing if the session's sandbox is not from, as when another
+	// Supervisor has changed it meanwhile. It returns ErrNotFound if there is
+	// no such session.
 	SetSandbox(ctx context.Context, sessionID uuid.UUID, from, to string) (bool, error)
 
 	// SetSandboxState records that the session's sandbox is awake, asleep or
@@ -730,8 +731,8 @@ type Store interface {
 	// in which they ended.
 	LeftAttachments(ctx context.Context, before time.Time, limit int) ([]uuid.UUID, error)
 
-	// ForgetAttachments records that the object storage has no attachments
-	// of the session, which has ended.
+	// ForgetAttachments records that the object storage has none of the
+	// session's attachments. It changes nothing if the session has not ended.
 	ForgetAttachments(ctx context.Context, sessionID uuid.UUID) error
 
 	// EndSession ends the session, which then accepts no messages, and
@@ -803,15 +804,15 @@ type Store interface {
 	ReplaceSecretStore(ctx context.Context, secrets SecretStore) (SecretStore, error)
 
 	// CreateTurn queues text as the session's next turn. Its message carries
-	// the attachments, in their order, and gives those with the name of an
-	// earlier one another name. It also returns how many turns are then
-	// queued, including the new one. It returns ErrNotFound if the session
-	// does not exist, ErrSessionEnded if it has ended, ErrSessionBusy if it
-	// has an unfinished turn, ErrUnknownAttachment if one of the attachments
-	// is not of the session, is named twice or is carried by another message,
-	// and ErrQueueFull if more than maxWaiting turns would wait. A maxWaiting
-	// of 0 means no limit. The action, if any, is kept with the turn as
-	// given.
+	// the attachments in their order, with repeated names made unique as
+	// UniqueNames does. It also returns how many turns are then queued,
+	// including the new one. It returns ErrNotFound if the session does not
+	// exist, ErrSessionEnded if it has ended, ErrSessionBusy if it has an
+	// unfinished turn, ErrUnknownAttachment if the session does not have one
+	// of the attachments, or one is named twice or carried by another
+	// message, and ErrQueueFull if more than maxWaiting turns would wait. A
+	// maxWaiting of 0 means no limit. The action, if any, is kept with the
+	// turn as given.
 	CreateTurn(ctx context.Context, sessionID, by uuid.UUID, text string, attachments []uuid.UUID, action json.RawMessage, maxWaiting int) (Turn, int, error)
 
 	// AnnounceQueue calls announce with the queued turns in the order in which
@@ -844,9 +845,9 @@ type Store interface {
 	// IdleSandboxes returns up to limit sessions whose sandboxes are
 	// recorded awake and that have no unfinished turn, the longest idle
 	// first. A session whose unfinished turn waits for a person is idle too,
-	// since the oldest of the turn's approval requests that wait for an
-	// answer was made, unless the turn is asked to stop. A sandbox that
-	// UseSandbox recorded as used since then is idle only since that.
+	// since the oldest of the turn's requests that wait for an answer was
+	// made, unless the turn is asked to stop. A sandbox that UseSandbox
+	// recorded as used since then is idle only since that.
 	IdleSandboxes(ctx context.Context, limit int) ([]IdleSandbox, error)
 
 	// CancelTurn cancels the turn. A queued turn ends at once; a dispatched
@@ -903,7 +904,7 @@ type Store interface {
 	// EndTurn calls items only for a turn that it ends, and stores the result
 	// as what the agent said and did in the turn; if items fails, the turn
 	// does not end. A database that cannot store U+0000 stores U+FFFD in its
-	// place, here and in approval requests.
+	// place, here and in approval requests, answers and actions.
 	EndTurn(ctx context.Context, turnID uuid.UUID, succeeded bool, failure Failure,
 		items func(context.Context) ([]json.RawMessage, error)) (Turn, bool, error)
 

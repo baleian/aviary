@@ -437,7 +437,7 @@ func (suite suite) testDeleteAgent(t *testing.T) {
 		t.Errorf("DeleteAgent of a nonexistent agent = %v, want ErrNotFound", err)
 	}
 
-	// Its slug is free, and that of the other agent is not.
+	// Its slug is free, and the other agent's is not.
 	if next := create("reviewer"); next.ID == agent.ID || next.DeletedAt != nil {
 		t.Errorf("agent created with the slug of the deleted one = %+v", next)
 	}

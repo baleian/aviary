@@ -64,7 +64,7 @@ func (suite suite) testMcpServers(t *testing.T) {
 	}
 
 	// The rest of a server is replaced together, and its slug stays. A server
-	// that listed no tools has listed them all the same.
+	// that listed no tools still has ToolsListedAt.
 	relisted := listed.Add(time.Minute)
 	replaced, err := st.ReplaceMcpServer(ctx, store.McpServer{
 		ID: given.ID, Slug: "renamed", Name: "Tracker", URL: "https://tracker.example.com/v2/sse", Transport: store.TransportSSE,
@@ -285,7 +285,7 @@ func (suite suite) testSessionMcpServers(t *testing.T) {
 		t.Errorf("SessionMcpServers after a server was deleted = %v, want %v", got, want)
 	}
 
-	// A session that has ended has none, and keeps them as they were.
+	// A session that has ended has no servers, and refuses changes to them.
 	if _, err := st.EndSession(ctx, plain.ID, ""); err != nil {
 		t.Fatal(err)
 	}

@@ -1814,7 +1814,7 @@ type ListPermissionsParams struct {
 }
 
 // Returns, for each member of the project that is the user or one of the
-// groups, its own permissions or those of its role.
+// groups, its own permissions or its role's.
 func (q *Queries) ListPermissions(ctx context.Context, arg ListPermissionsParams) ([][]string, error) {
 	rows, err := q.db.Query(ctx, listPermissions, arg.ProjectID, arg.UserID, arg.Groups)
 	if err != nil {
@@ -2019,8 +2019,8 @@ type ListSessionMcpServersRow struct {
 	McpServerID uuid.UUID
 }
 
-// Returns the MCP servers of the next turns of the sessions that have not
-// ended: the agent's servers with what each session turned on or off, in the
+// Returns, for each session that has not ended, the MCP servers of its next
+// turns: the agent's servers with what the session turned on or off, in the
 // order of the project's servers.
 func (q *Queries) ListSessionMcpServers(ctx context.Context, sessionIds []uuid.UUID) ([]ListSessionMcpServersRow, error) {
 	rows, err := q.db.Query(ctx, listSessionMcpServers, sessionIds)
@@ -2308,7 +2308,7 @@ type ListUnfinishedTurnsRow struct {
 
 // Lists the turns that have not ended. age is the seconds since the turn left
 // the queue or, for a queued turn, since its message. asking is the number of
-// its approval requests that wait for a person.
+// its requests that wait for a person.
 func (q *Queries) ListUnfinishedTurns(ctx context.Context) ([]ListUnfinishedTurnsRow, error) {
 	rows, err := q.db.Query(ctx, listUnfinishedTurns)
 	if err != nil {
@@ -3010,7 +3010,8 @@ type SetSandboxParams struct {
 }
 
 // Changes the session's sandbox only if it is still @was. An empty string
-// means none. A sandbox that is set is asleep, as sandboxes are created.
+// means none. A sandbox that is set is recorded asleep, since sandboxes are
+// created asleep.
 func (q *Queries) SetSandbox(ctx context.Context, arg SetSandboxParams) (int64, error) {
 	result, err := q.db.Exec(ctx, setSandbox, arg.Sandbox, arg.ID, arg.Was)
 	if err != nil {

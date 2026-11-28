@@ -442,8 +442,8 @@ func (suite suite) testIdleSandboxes(t *testing.T) {
 		}
 		return ids, mine
 	}
-	// The turn that waits began to wait before the others ended, the earlier
-	// of which is idle the longer.
+	// The waiting turn began to wait before the other two turns ended, and
+	// the one that ended first is idle longer.
 	if ids, idle := mine(); !slices.Equal(ids, []uuid.UUID{waits, ended[0], ended[1]}) || idle[0].Sandbox != "waits" ||
 		idle[1].Sandbox != "idle-0" || idle[1].Idle < idle[2].Idle || idle[2].Idle < 0 {
 		t.Errorf("IdleSandboxes = %+v, want the one that waits and then the two whose turns ended, the earlier first", idle)

@@ -100,7 +100,7 @@ func (suite suite) testAttachments(t *testing.T) {
 }
 
 // A message carries its attachments in the order in which it names them, and
-// those with the name of an earlier one get another name.
+// an attachment whose name repeats an earlier one's is renamed.
 func (suite suite) testTurnAttachments(t *testing.T) {
 	t.Parallel()
 	st := suite.open(t)
@@ -144,9 +144,9 @@ func (suite suite) testTurnAttachments(t *testing.T) {
 	}
 }
 
-// A message is refused if one of its attachments is not of its session, is
-// carried by another message or is named twice. Nothing changes then: the
-// session takes the next message, with the attachments that were refused.
+// A message is refused if its session does not have one of its attachments,
+// or one is carried by another message or named twice. Nothing changes then:
+// the session takes the next message, with the attachments that were refused.
 func (suite suite) testUnknownAttachments(t *testing.T) {
 	t.Parallel()
 	st := suite.open(t)
