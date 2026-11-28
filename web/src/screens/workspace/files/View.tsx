@@ -39,8 +39,8 @@ interface Content {
   text?: string;
 }
 
-// View shows the open files in tabs, and the one in view rendered if the web
-// UI can render it, or else as source.
+// View shows the open files in tabs, and the one in view: rendered if the web
+// UI can render it, as source if it is text, or else only for download.
 export function View({
   session,
   shown,
@@ -173,7 +173,8 @@ function Opened({
   const name = nameOf(path);
   const sort = sortOf(name);
   const entry = useEntry(session, path);
-  // Images and PDFs are read whole; anything else only its start, as text.
+  // Images and PDFs shown rendered are read whole; anything else only its
+  // start.
   const whole = (sort.look === "image" || sort.look === "pdf") && !written;
   const large = whole && (entry?.size ?? 0) > LARGEST;
   const { data, error, isPending, refetch } = useQuery({

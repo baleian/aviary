@@ -105,9 +105,9 @@ function Facts({
 }
 
 // Details is the pane beside a conversation, about the open session and its
-// agent. Without a session it shows only the agent; while a session loads it
-// is empty. mcp is the MCP choice of the session, or of the one about to
-// start.
+// agent. Without a session it shows the agent; with empty, as while a
+// session loads, it shows nothing. mcp is the MCP choice of the session, or
+// of the one about to start.
 export function Details({
   context,
   agent,

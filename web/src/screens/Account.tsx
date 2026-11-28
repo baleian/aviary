@@ -20,7 +20,8 @@ function copied(value: string | undefined, what: string): ReactNode {
   );
 }
 
-// Identity lists what the installation read from the caller's token.
+// Identity lists the caller's user ID and what the installation read from
+// their token.
 export function Identity({ me }: { me: Me }) {
   const groups = me.groups ?? [];
   return (

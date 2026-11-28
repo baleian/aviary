@@ -459,7 +459,7 @@ export const TurnView = memo(function TurnView({
   awaits?: "wake";
   // Stops the turn while it has not ended, for a caller who may.
   onStop?: () => void;
-  // Takes the message of a turn that did not complete, to send it again.
+  // Takes the message of a turn that failed or expired, to send it again.
   onAgain?: (text: string) => void;
   // Answers one of the turn's approval requests with one of its options,
   // for a caller who may. It reports whether the request now has an answer.

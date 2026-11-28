@@ -22,8 +22,8 @@ const inStore = (headers: Header[] | undefined, store: string) =>
 // Lists longer than this get a search box.
 const SEARCHED = 4;
 
-// Stores is the screen of a project's secret stores, which can hold its model
-// providers' keys and its MCP servers' secrets.
+// Stores is the screen of a project's secret stores, which can hold the
+// secrets of its model providers and MCP servers.
 export function Stores() {
   const context = useProject();
   const { project, providers, mcpServers, stores } = context;

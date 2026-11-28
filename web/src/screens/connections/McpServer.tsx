@@ -22,7 +22,7 @@ const SEARCHED = 8;
 
 // McpServerPage is the screen of one MCP server: its tools, the agents that
 // use it, and the headers that its requests carry. Refreshing asks the server
-// for its tools again, and the API stores the new list.
+// for its tools again, and the API stores them if the server lists them.
 export function McpServerPage() {
   const context = useProject();
   const { server: slug } = useParams();

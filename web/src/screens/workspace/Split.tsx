@@ -96,14 +96,14 @@ export function Split({
 }
 
 // PaneButtons show and hide the panes beside a conversation: the session's
-// files, if it has any to show, and its details.
+// files, if a session is open, and its details.
 export function PaneButtons({
   pane,
   files,
   onPane,
 }: {
   pane: Pane;
-  // Whether there is a session with files to show.
+  // Whether a session is open.
   files: boolean;
   onPane: (pane: Pane) => void;
 }) {
