@@ -13,12 +13,12 @@ import (
 	"time"
 )
 
-// The files of the workspace of a sandbox, which its runner serves. A path is
-// relative to the workspace, with slashes between its elements, and empty for
-// the workspace itself.
+// A sandbox's runner serves the files of its workspace. A path is relative to
+// the workspace, with slashes between its elements; the empty path is the
+// workspace itself.
 
 var (
-	// ErrInvalidPath means that a path is not one below the workspace.
+	// ErrInvalidPath means that a path is not inside the workspace.
 	ErrInvalidPath = errors.New("the path is not one below the workspace")
 	// ErrIsADirectory means that a path names a directory, not a file.
 	ErrIsADirectory = errors.New("the path names a directory")
@@ -30,8 +30,7 @@ var (
 	ErrNotPermitted = errors.New("the runner may not access the file")
 )
 
-// reasons are the errors of the codes with which a runner refuses a request
-// about its workspace.
+// reasons maps the codes of a runner's workspace refusals to their errors.
 var reasons = map[string]error{
 	"invalid_path":    ErrInvalidPath,
 	"not_found":       ErrNotFound,
@@ -41,11 +40,11 @@ var reasons = map[string]error{
 	"no_room":         ErrNoRoom,
 }
 
-// listingLimit is the largest answer about a workspace that is read, in
-// bytes, apart from the files themselves.
+// listingLimit caps, in bytes, a JSON answer about the workspace, such as a
+// listing.
 const listingLimit = 16 << 20
 
-// Entry is an entry of a directory of a workspace.
+// Entry is an entry of a workspace directory.
 type Entry struct {
 	Name string
 	// Type is "file", "directory" or "other". A link has the type of what it
@@ -57,8 +56,7 @@ type Entry struct {
 	Modified time.Time
 	// Target is the path that a link names.
 	Target string
-	// Path is where the entry is in the workspace, for one that a search
-	// found.
+	// Path is the entry's path in the workspace, set in search results.
 	Path string
 }
 
@@ -73,8 +71,8 @@ type reported struct {
 	Path     string `json:"path"`
 }
 
-// entry returns the entry that the runner reported, or an error if it is not
-// one: the runner is not trusted.
+// entry returns the reported entry, or an error if it is invalid, since the
+// runner is not trusted.
 func (t reported) entry() (Entry, error) {
 	switch t.Type {
 	case "file", "directory", "symlink", "other":
@@ -98,10 +96,9 @@ func entries(all []reported) ([]Entry, error) {
 	return listed, nil
 }
 
-// List returns up to limit entries of the directory at the path: its
-// directories first, and each kind by name. after is the next that an
-// earlier listing of the directory returned, or empty, and next is where
-// this one ends if the directory has more.
+// List returns up to limit entries of the directory at the path, directories
+// first and each group by name. after is the next of an earlier listing of
+// the directory, or empty. next is empty unless the directory has more.
 func (r *Runner) List(ctx context.Context, path, after string, limit int) (listed []Entry, next string, err error) {
 	query := url.Values{"path": {path}, "limit": {strconv.Itoa(limit)}}
 	if after != "" {
@@ -118,8 +115,8 @@ func (r *Runner) List(ctx context.Context, path, after string, limit int) (liste
 	return listed, answer.Next, err
 }
 
-// Search returns up to limit entries of the workspace whose names have the
-// words of the query, each with its path, and whether the workspace has, or
+// Search returns up to limit entries of the workspace whose names contain the
+// query, ignoring case, each with its path, and whether the workspace has, or
 // may have, more of them.
 func (r *Runner) Search(ctx context.Context, query string, limit int) (found []Entry, truncated bool, err error) {
 	asked := url.Values{"query": {query}, "limit": {strconv.Itoa(limit)}}
@@ -149,16 +146,15 @@ func (r *Runner) ask(ctx context.Context, asked string, answer any) error {
 	return nil
 }
 
-// Content is a file of a workspace as its runner sends it, or a range of it.
+// Content is a workspace file, or a range of it, as the runner sends it.
 type Content struct {
 	// Body is to be closed.
 	Body io.ReadCloser
-	// Size is the number of bytes of the body, or -1 if the runner did not
-	// tell.
+	// Size is the length of the body in bytes, or -1 if unknown.
 	Size int64
-	// Range tells which bytes of the file the body is, as a Content-Range
-	// header does, if the request asked for a range. Unsatisfiable is set if
-	// the file has no such range: the body is then empty.
+	// Range is the Content-Range of the answer to a request for a range.
+	// Unsatisfiable is set if the file does not have the range: the body is
+	// then empty.
 	Range         string
 	Unsatisfiable bool
 }
@@ -183,10 +179,9 @@ func (r *Runner) Read(ctx context.Context, path, ranged string) (*Content, error
 	return content, nil
 }
 
-// Write writes file, of size bytes, as the file at the path, in place of the
-// one that is there, with the directories above it that are missing. It
-// returns the entry of the file, and whether there was none before. It
-// returns ErrNoRoom if the home has no room for the file.
+// Write writes file, of size bytes, at the path, replacing any file there and
+// creating the missing directories above it. It returns the file's entry and
+// whether the file is new, or ErrNoRoom if the home has no room for it.
 func (r *Runner) Write(ctx context.Context, path string, file io.Reader, size int64) (written Entry, created bool, err error) {
 	asked := "/workspace/content?" + url.Values{"path": {path}}.Encode()
 	response, err := r.workspace(ctx, http.MethodPut, asked, file, size, nil)
@@ -203,8 +198,8 @@ func (r *Runner) Write(ctx context.Context, path string, file io.Reader, size in
 }
 
 // Archive opens the directory at the path as a ZIP file, which the runner
-// writes while it is read. The caller closes it. Reading fails if the runner
-// does not send the whole of it.
+// writes as it is read. The caller closes it. Reading fails if the runner
+// does not send all of it.
 func (r *Runner) Archive(ctx context.Context, path string) (io.ReadCloser, error) {
 	asked := "/workspace/archive?" + url.Values{"path": {path}}.Encode()
 	response, err := r.workspace(ctx, http.MethodGet, asked, nil, -1, nil)
@@ -214,8 +209,9 @@ func (r *Runner) Archive(ctx context.Context, path string) (io.ReadCloser, error
 	return response.Body, nil
 }
 
-// workspace sends a request about the workspace, and returns the response if
-// the runner does not refuse it. The error of a refusal is that of its code.
+// workspace sends a request about the workspace, and returns the response
+// unless the runner refuses it. A refusal with a known code returns that
+// code's error.
 func (r *Runner) workspace(ctx context.Context, method, asked string, body io.Reader, size int64, header http.Header) (*http.Response, error) {
 	request, err := http.NewRequestWithContext(ctx, method, r.address+asked, body)
 	if err != nil {

@@ -89,8 +89,8 @@ func (d *Driver) run(ctx context.Context, turnID uuid.UUID, told *orders) {
 	go d.watch(following, leave, r)
 
 	if runner := d.reach(ctx, following, r, given); runner != nil {
-		// A call may wait on a surface since an earlier Supervisor followed
-		// the turn.
+		// A call may have begun to wait on a surface under an earlier
+		// Supervisor.
 		if given {
 			go d.doze(following, r)
 		}
@@ -259,8 +259,9 @@ func (d *Driver) attempt(ctx, following context.Context, r *run, given bool) (*s
 		// reported lost by the runner otherwise.
 		switch err := d.sandboxes.Resume(following, id); {
 		case errors.Is(err, sandbox.ErrNoWorker):
-			// The sandbox lost its place after its turn was dispatched, as to
-			// another turn that made room. The next attempt has it again.
+			// The sandbox lost its place after its turn was dispatched, for
+			// example to another turn that made room. The next attempt tries
+			// again.
 			d.makeRoom(following)
 			return nil, errors.New("no worker has room for the session's sandbox yet")
 		case errors.Is(err, sandbox.ErrCrashed):
@@ -304,8 +305,8 @@ func (d *Driver) attempt(ctx, following context.Context, r *run, given bool) (*s
 		Environment: set.environment, McpServers: set.servers, Action: turn.Action,
 	})
 	if errors.Is(err, sandbox.ErrBusy) {
-		// The runner still runs an earlier turn, which has ended for the
-		// store, as one that a snapshot kept. The runner stops it, and a
+		// The runner still runs an earlier turn that the store records as
+		// ended, such as one that a snapshot kept. The runner stops it, and a
 		// later attempt gives this turn.
 		return nil, errors.New("the session's runner is stopping an earlier turn")
 	}
@@ -496,12 +497,11 @@ func (d *Driver) read(ctx, following context.Context, r *run, runner *sandbox.Ru
 	}
 }
 
-// rouse wakes the sandbox of a running turn that was put to sleep with the
-// turn: while the turn waited for a person, or as when its worker went away.
-// If its snapshot kept the turn, the turn goes on. Otherwise its runner
-// reports the turn lost. While the turn waits for a person, the sandbox
-// sleeps on, since reading the turn would wake it: an answer or a
-// cancellation wakes it.
+// rouse wakes the sandbox of a running turn that went to sleep, as while the
+// turn waited for a person or when its worker went away. If the snapshot kept
+// the turn, the turn goes on; otherwise the runner reports it lost. While the
+// turn still waits for a person, the sandbox is not woken to read its events:
+// it sleeps on until an answer or a cancellation comes.
 func (d *Driver) rouse(ctx context.Context, r *run, id string) {
 	for d.waits(ctx, r) {
 		select {
@@ -555,9 +555,9 @@ func (d *Driver) asks(ctx context.Context, r *run) bool {
 
 // doze puts the turn's sandbox to sleep once a call of its agent has waited
 // WaitAwake for a person to answer on a surface, unless the turn is
-// cancelled or sandboxes do not sleep. A harness gives up on a call that it
-// waits on for long while it is awake, and its time stands still while its
-// sandbox sleeps. An answer wakes the sandbox.
+// cancelled or sandboxes do not sleep. A harness gives up on a call that
+// waits long while it is awake, but its time stands still while its sandbox
+// sleeps. An answer wakes the sandbox.
 func (d *Driver) doze(ctx context.Context, r *run) {
 	if d.config.Idle == 0 {
 		return

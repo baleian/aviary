@@ -40,12 +40,11 @@ func (r *Refusal) Is(target error) bool {
 	return target == ErrNotFound && r.Status == http.StatusNotFound
 }
 
-// ErrBusy is returned by Start when the runner is running another turn,
-// which it is then told to stop.
+// ErrBusy is returned by Start when the runner is running another turn. The
+// runner then stops that turn.
 var ErrBusy = errors.New("runner is busy with another turn")
 
-// ErrNoRoom means that the home of the runner's sandbox has no room for a
-// file.
+// ErrNoRoom means that the sandbox's home has no room for a file.
 var ErrNoRoom = errors.New("the home has no room")
 
 // Runner is a client of the runner in a sandbox. Its responses come from the
@@ -53,7 +52,7 @@ var ErrNoRoom = errors.New("the home has no room")
 type Runner struct {
 	address string
 	// target names the sandbox to the router at address, which forwards each
-	// request to it. It is empty for a runner at address itself.
+	// request to it. It is empty when address is the runner itself.
 	target string
 	http   *http.Client
 	// quiet is how long an event stream may stay silent before it is
@@ -61,8 +60,8 @@ type Runner struct {
 	quiet time.Duration
 }
 
-// stream is the HTTP client of all Runners. It has no timeout, since an
-// event stream lasts as long as its turn.
+// stream is the HTTP client of the Runners that RunnerAt returns. It has no
+// timeout, since an event stream lasts as long as its turn.
 var stream = &http.Client{}
 
 // RunnerAt returns a client of the runner at address.
@@ -70,13 +69,13 @@ func RunnerAt(address string) *Runner {
 	return &Runner{address: address, http: stream, quiet: time.Minute}
 }
 
-// Turn is a turn as the runner receives it. A harness may have only the
-// instructions, environment and MCP servers of its first turn, so the runner
-// starts a new one for a turn in which they differ.
+// Turn is a turn as the runner receives it. Some harnesses take the
+// instructions, environment and MCP servers only when their session starts,
+// so the runner starts a new harness session for a turn in which they differ.
 type Turn struct {
 	Text string `json:"text"`
-	// Files are the files that the message carries, in its order: the paths
-	// at which PutFile wrote them. The runner links them in the prompt.
+	// Files are the paths at which PutFile wrote the message's files, in the
+	// message's order. The runner links them in the prompt.
 	Files []string `json:"files,omitempty"`
 	// Instructions are given to the agent before every turn.
 	Instructions string `json:"instructions"`
@@ -85,14 +84,14 @@ type Turn struct {
 	Environment map[string]string `json:"environment"`
 	// McpServers are the MCP servers that the harness can use in the turn.
 	McpServers []McpServer `json:"mcp_servers,omitempty"`
-	// Action is what a person did on a surface of an earlier turn, if the
-	// message is that.
+	// Action is what a person did on a surface of an earlier turn, when the
+	// message is such an action.
 	Action json.RawMessage `json:"action,omitempty"`
 }
 
 // McpServer is an MCP server as a harness reaches it.
 type McpServer struct {
-	// ID names the server in the events of the turn.
+	// ID identifies the server in the turn's events.
 	ID uuid.UUID `json:"id"`
 	// Name names the server, and its tools, to the harness.
 	Name string `json:"name"`
@@ -136,17 +135,17 @@ func (r *Runner) Cancel(ctx context.Context, turn uuid.UUID) error {
 	return r.tell(ctx, http.MethodPost, "/turns/"+turn.String()+"/cancel", nil)
 }
 
-// Answer passes the option that a person chose for an approval request of
-// the turn on to the runner. It returns ErrNotFound if the runner does not
+// Answer sends the runner the option that a person chose for one of the
+// turn's approval requests. It returns ErrNotFound if the runner does not
 // have the turn.
 func (r *Runner) Answer(ctx context.Context, turn uuid.UUID, request, option string) error {
 	path := "/turns/" + turn.String() + "/approvals/" + url.PathEscape(request)
 	return r.tell(ctx, http.MethodPut, path, map[string]string{"option_id": option})
 }
 
-// AnswerSurface passes what a person said on a surface on to the runner, for
-// the call of the turn that waits on it under request. It returns ErrNotFound
-// if the runner does not have the turn.
+// AnswerSurface sends the runner what a person said on a surface, for the
+// turn's call that waits on it as request. It returns ErrNotFound if the
+// runner does not have the turn.
 func (r *Runner) AnswerSurface(ctx context.Context, turn uuid.UUID, request string, answer json.RawMessage) error {
 	path := "/turns/" + turn.String() + "/surfaces/" + url.PathEscape(request)
 	return r.tell(ctx, http.MethodPut, path, answer)
@@ -227,10 +226,10 @@ func (r *Runner) Events(ctx context.Context, turn uuid.UUID, after uint64, each 
 	return nil
 }
 
-// PutFile gives the runner a file that a message carries, of size bytes, to
-// write at the path below the attachments of its home. The path is relative
-// and has slashes between its elements. A file that is there is replaced. It
-// returns ErrNoRoom if the home has no room for the file.
+// PutFile has the runner write a message's file, of size bytes, at the path
+// in the home's attachments. The path is relative, with slashes between its
+// elements. An existing file is replaced. It returns ErrNoRoom if the home
+// has no room for the file.
 func (r *Runner) PutFile(ctx context.Context, path string, file io.Reader, size int64) error {
 	elements := strings.Split(path, "/")
 	for i, element := range elements {

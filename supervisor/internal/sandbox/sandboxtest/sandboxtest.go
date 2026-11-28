@@ -17,10 +17,10 @@ import (
 	"aviary/supervisor/internal/sandbox/runnertest"
 )
 
-// Service implements driver.Sandboxes in memory. A sandbox is made asleep, as
-// Substrate makes an actor, and unless KeepProcesses is called its snapshot
-// does not keep its processes: a sandbox that is put to sleep or reverted
-// wakes up with a runner that has no turn.
+// Service implements driver.Sandboxes in memory. A sandbox is created asleep,
+// as Substrate creates an actor, and unless KeepProcesses is called its
+// snapshot does not keep its processes: a sandbox that is put to sleep or
+// reverted wakes up with a runner that has no turn.
 type Service struct {
 	*runnertest.Runners
 	// server serves the runner of each sandbox under /{name}/.
@@ -153,8 +153,8 @@ func (s *Service) Resume(_ context.Context, name string) error {
 	return nil
 }
 
-// Operate has the next attempts to wake the sandbox find another operation
-// on it in progress: so many of them.
+// Operate makes the next attempts to wake the sandbox, as many as attempts,
+// find another operation on it in progress.
 func (s *Service) Operate(name string, attempts int) {
 	s.change(name, func(m *made) { m.operating = attempts })
 }

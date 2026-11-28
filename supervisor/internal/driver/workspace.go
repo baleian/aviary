@@ -14,21 +14,21 @@ import (
 	"aviary/supervisor/store"
 )
 
-// The workspace of a session is in its sandbox, which has to be awake for
-// its files to be read or written. A sandbox that sleeps is woken for them
-// as it is for a turn, and is not idle while they are read or written.
+// A session's workspace is in its sandbox, which must be awake for its files
+// to be read or written. A sleeping sandbox is woken for them as for a turn,
+// and is not idle while they are in use.
 
 // ErrNoSandbox means that the session has no sandbox, and so no files.
 var ErrNoSandbox = errors.New("the session has no sandbox")
 
-// MaxFileBytes returns the largest size of a file that is written into the
-// workspace of a session, in bytes.
+// MaxFileBytes returns the largest size, in bytes, of a file that is written
+// into a session's workspace.
 func (d *Driver) MaxFileBytes() int64 {
 	return d.config.MaxFileBytes
 }
 
-// Workspace is the workspace of a session: the runner of its sandbox, which
-// is awake, and is not idle until Close.
+// Workspace is a session's workspace: the runner of its sandbox, which is
+// awake and is not idle until Close.
 type Workspace struct {
 	*sandbox.Runner
 	close func()
@@ -39,8 +39,8 @@ func (w *Workspace) Close() {
 	w.close()
 }
 
-// Workspace returns the workspace of the session, for a request that reads
-// its files or, with writes, writes one. The caller closes it when the
+// Workspace returns the session's workspace, for a request that reads its
+// files or, with writes, writes one. The caller closes it when the
 // request is over. A session without a sandbox gets one only for a request
 // that writes. Workspace returns ErrNoSandbox for one that does not,
 // store.ErrSessionEnded if the session has ended, sandbox.ErrNoWorker if no
@@ -93,8 +93,8 @@ func (d *Driver) Workspace(ctx context.Context, sessionID uuid.UUID, writes bool
 }
 
 // ready wakes the sandbox up for its files. Idle sandboxes are put to sleep
-// to make room for it, as for a turn, and another operation on it is waited
-// for, for as long as a sweep takes.
+// to make room for it, as for a turn, and another operation on it in
+// progress is waited for up to one Sweep interval.
 func (d *Driver) ready(ctx context.Context, id string) error {
 	patience := time.After(d.config.Sweep)
 	for {
@@ -119,7 +119,7 @@ func (d *Driver) ready(ctx context.Context, id string) error {
 // while it is held, and when the returned function lets go of it. The
 // sandbox is not put to sleep as idle meanwhile.
 func (d *Driver) hold(ctx context.Context, sessionID uuid.UUID, id string) func() {
-	// The use is recorded also if the request is over.
+	// The use is recorded even after the request is over.
 	ctx = context.WithoutCancel(ctx)
 	use := func() {
 		if err := d.store.UseSandbox(ctx, sessionID, id); err != nil {

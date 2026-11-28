@@ -1,5 +1,5 @@
-// Package driver dispatches queued turns, runs each in the sandbox of its
-// session and records the events that the sandbox's runner reports.
+// Package driver dispatches queued turns, runs each in its session's sandbox
+// and records the events that the sandbox's runner reports.
 package driver
 
 import (
@@ -29,22 +29,20 @@ import (
 )
 
 const (
-	// recheck is how often queued turns are dispatched without a Wake, which
-	// retries a failed dispatch.
+	// recheck is how often queued turns are dispatched without a Wake, so
+	// that a failed dispatch is retried.
 	recheck = 5 * time.Second
 	// nextTurns is the number of queued turns that a dispatch looks at.
 	nextTurns = 1000
-	// lulled is the number of idle sandboxes that a look puts to sleep at
-	// most.
+	// lulled is the most idle sandboxes that one look puts to sleep.
 	lulled = 1000
 	// placing is how long a dispatch waits to learn whether a worker took a
-	// sandbox that wakes up. A worker that takes it books its place before
-	// the sandbox is restored on it, and no worker having room is told at
-	// once, so a sandbox that is still asleep by then is left to its turn's
-	// follower.
+	// waking sandbox. Substrate assigns the sandbox to a worker before it
+	// restores it there, and reports at once that no worker has room, so a
+	// sandbox that is still asleep by then is left to its turn's follower.
 	placing = time.Second
-	// booking is how often a dispatch looks whether a worker took a sandbox
-	// that wakes up.
+	// booking is how often a dispatch checks whether a worker took a waking
+	// sandbox.
 	booking = 50 * time.Millisecond
 	// Sweep is the default interval between sweeps.
 	Sweep = 10 * time.Second
@@ -54,11 +52,10 @@ const (
 	// UnsentFor is the default time for which an attachment is kept while no
 	// message carries it.
 	UnsentFor = time.Hour
-	// WaitAwake is the default time for which the sandbox of a turn stays
-	// awake once a call of its agent waits for a person to answer on a
-	// surface, so that a quick answer does not wait for the sandbox to wake.
-	// It is well within the minute that OpenCode waits for a call while it is
-	// awake.
+	// WaitAwake is the default time that a turn's sandbox stays awake once a
+	// call of its agent waits for a person to answer on a surface, so that a
+	// quick answer does not wait for the sandbox to wake. It must be shorter
+	// than the time a harness waits for a tool call before it gives up.
 	WaitAwake = 10 * time.Second
 )
 
@@ -92,7 +89,8 @@ type Config struct {
 	// provider and the MCP servers of its turn.
 	Hosts []sandbox.Host
 	// Localhost, if not empty, is the host that sandboxes reach in place of
-	// the local host of the URL of a model provider or an MCP server.
+	// localhost or a loopback address in a model provider's or an MCP
+	// server's URL.
 	Localhost string
 	// Idle is how long a session may go without a running turn before its
 	// sandbox is put to sleep, and how long a turn may wait for a person
@@ -122,8 +120,8 @@ type Config struct {
 	// MaxAttachments limits the number of files that a message carries.
 	// Zero means that the installation takes none.
 	MaxAttachments int
-	// MaxFileBytes limits the size of a file that is written into the
-	// workspace of a session.
+	// MaxFileBytes limits the size of a file that is written into a
+	// session's workspace.
 	MaxFileBytes int64
 	// Sweep, CancelGrace, UnsentFor and WaitAwake default to the constants
 	// of the same name.
@@ -262,8 +260,8 @@ func (d *Driver) DeleteAgent(ctx context.Context, id uuid.UUID) (store.Agent, er
 	return agent, nil
 }
 
-// discard deletes the sandbox of a session that has ended, with its
-// snapshot, and removes it from the session.
+// discard deletes an ended session's sandbox, with its snapshot, and removes
+// it from the session.
 func (d *Driver) discard(ctx context.Context, session store.Session) error {
 	if err := d.sandboxes.Delete(ctx, session.Sandbox, ""); err != nil {
 		return fmt.Errorf("delete sandbox of session %s: %w", session.ID, err)
@@ -357,11 +355,11 @@ func (d *Driver) dispatch(ctx context.Context) {
 	}
 }
 
-// place wakes the sandbox of the queued turn's session on a worker, or
-// creates it if the session has none, and reports whether a worker had room
-// for it. Idle sandboxes are put to sleep, the longest idle first, until one
-// has. A sandbox that fails to wake up for another reason, as one that
-// crashed, is left to the turn's follower.
+// place wakes the queued turn's sandbox on a worker, creating it if the
+// session has none, and reports whether a worker had room for it. Idle
+// sandboxes are put to sleep, the longest idle first, until one has. A
+// sandbox that fails to wake up for another reason, such as a crash, is left
+// to the turn's follower.
 func (d *Driver) place(ctx context.Context, turn store.QueuedTurn) bool {
 	id := turn.Sandbox
 	if id == "" {
@@ -894,23 +892,23 @@ type setup struct {
 	egress      sandbox.Egress
 }
 
-// sender names who sends a header to a host: the turn's provider, or an MCP
-// server by its ID. The egress gateway puts a secret into the header of every
-// request to its host, so a header with a secret has one sender.
+// sender is a header sent to a host. The egress gateway puts a secret into
+// the header of every request to its host, so a header with a secret can have
+// only one sender: the turn's provider or one MCP server.
 type sender struct {
 	sandbox.Host
 	header string
 }
 
-// senders are the headers that are sent to each host, and whether a secret
-// goes into them.
+// senders records who sends each header to a host, "" for the provider or an
+// MCP server's ID, and whether a secret goes into it.
 type senders map[sender]struct {
 	by     string
 	secret bool
 }
 
-// clash reports whether one of the headers clashes with those of another
-// sender to the host: one of them, or the other's, has a secret.
+// clash reports whether another sender sends one of the headers to the host,
+// and either of them puts a secret into it.
 func (s senders) clash(host sandbox.Host, by string, headers []store.Header) bool {
 	for _, header := range headers {
 		sent, found := s[sender{host, strings.ToLower(header.Name)}]
@@ -928,13 +926,12 @@ func (s senders) add(host sandbox.Host, by, header string, secret bool) {
 	}{by, secret}
 }
 
-// setUp returns what the turn's harness is given: the model of the turn's
-// agent at its provider's URL, with placeholders in place of the provider's
-// secrets, and the MCP servers that the session has on, with placeholders
-// in place of theirs. The sandbox may reach the installation's hosts, the
-// provider and the servers, and the egress gateway puts the secrets into
-// their requests. A server whose headers clash with those of the provider or
-// of another server at its host is left out.
+// setUp returns what the turn's harness is given: the agent's model at its
+// provider's URL, and the MCP servers that the session has turned on, with
+// placeholders in place of their secrets. The sandbox may reach the
+// installation's hosts, the provider and the servers, and the egress gateway
+// puts the secrets into their requests. A server whose headers clash with
+// those of the provider or another server at its host is left out.
 func (d *Driver) setUp(ctx context.Context, turn store.FollowedTurn) (setup, error) {
 	agent, err := d.store.Agent(ctx, turn.AgentID)
 	if err != nil {
@@ -1030,8 +1027,8 @@ func (d *Driver) setUp(ctx context.Context, turn store.FollowedTurn) (setup, err
 	return set, nil
 }
 
-// reached returns the URL as a sandbox reaches it: with the host that stands
-// in for the local host, if the URL names the local host.
+// reached returns the URL as a sandbox reaches it, with Localhost in place of
+// a local host.
 func (d *Driver) reached(address string) (string, error) {
 	at, err := url.Parse(address)
 	if err != nil {

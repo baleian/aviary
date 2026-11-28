@@ -15,11 +15,11 @@ import (
 	"aviary/supervisor/store"
 )
 
-// A file that a message carries is uploaded before the message, and is an
-// object in the object storage until its session ends. The session records
-// that the object storage may have such objects before the first is written,
-// so that none is left behind: what is written but not recorded is deleted
-// with the rest when the session has ended.
+// A file that a message carries is uploaded before the message, and stays in
+// the object storage until its session ends. The session records that the
+// object storage may hold its files before the first is written, so that none
+// is left behind: a file that is written but not recorded is deleted with the
+// rest after the session ends.
 
 var (
 	// ErrNoAttachments means that the installation takes no attachments.
@@ -122,19 +122,18 @@ func (d *Driver) Attachment(ctx context.Context, id uuid.UUID) (store.Attachment
 	return attachment, file, nil
 }
 
-// AttachmentPath returns where the agent finds a file that the message of a
-// turn carries: the path below the attachments of the home, by the sequence
-// number of the turn, so that the files of different messages do not replace
-// each other.
+// AttachmentPath returns where the agent finds a file that a turn's message
+// carries: its path in the home's attachments, under the turn's sequence
+// number, so that the files of different messages do not replace each other.
 func AttachmentPath(seq int, name string) string {
 	return strconv.Itoa(seq) + "/" + name
 }
 
-// deliver writes the files that the message of the turn carries into the
-// home of the sandbox, before the turn is given to the runner, and returns
-// their paths there in the order of the message. It can be done again: a file
-// replaces the one that is there. Its error is sandbox.ErrNoRoom if the home
-// has no room for a file.
+// deliver writes the files that the turn's message carries into the
+// sandbox's home, before the turn is given to the runner, and returns their
+// paths there in the message's order. It can be repeated: a file replaces the
+// one that is there. It returns sandbox.ErrNoRoom if the home has no room for
+// a file.
 func (d *Driver) deliver(ctx context.Context, turn store.FollowedTurn, runner *sandbox.Runner) ([]string, error) {
 	carried, err := d.store.TurnAttachments(ctx, []uuid.UUID{turn.ID})
 	if err != nil {

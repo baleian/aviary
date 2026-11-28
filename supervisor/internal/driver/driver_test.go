@@ -499,7 +499,7 @@ func TestATurnThatItsRunnerHasLostIsNotRunAgain(t *testing.T) {
 	if !failed(ended, store.FailureRunner) || !strings.Contains(ended.Failure.Message, "no longer has the turn") {
 		t.Errorf("ended turn = %+v, failure = %+v", ended, ended.Failure)
 	}
-	// The sandbox is kept, with its volume.
+	// The sandbox is kept, with its home.
 	if i.sandbox(session) != given.Sandbox || len(i.service.Made()) != 1 {
 		t.Errorf("session sandbox = %q, sandboxes = %v", i.sandbox(session), i.service.Made())
 	}
@@ -1376,9 +1376,9 @@ func TestAHarnessThatAnInstallationHas(t *testing.T) {
 }
 
 // The egress gateway puts a secret into a header of every request to its
-// host, so an MCP server is left out of a turn if a header of its clashes with
-// one of the provider or of another server at its host: either of them has a
-// secret.
+// host, so an MCP server is left out of a turn if the provider or another
+// server at its host sends one of its headers, and either puts a secret into
+// it.
 func TestMcpServersThatClashAreLeftOut(t *testing.T) {
 	i := install(t)
 	driver, _ := i.supervisor()

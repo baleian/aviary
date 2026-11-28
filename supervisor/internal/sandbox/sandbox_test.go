@@ -21,7 +21,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 )
 
-// control is a Substrate API in memory, with what the client uses of it.
+// control is an in-memory Substrate API with the calls that the client uses.
 type control struct {
 	ateapi.UnimplementedControlServer
 
@@ -226,8 +226,6 @@ func served(t *testing.T) (*Client, *control) {
 	}
 	server := grpc.NewServer()
 	ateapi.RegisterControlServer(server, api)
-	// The connection is in memory, so that what the tests read of the API
-	// follows what it served.
 	listener := bufconn.Listen(1 << 20)
 	go server.Serve(listener)
 	t.Cleanup(server.Stop)
@@ -335,7 +333,8 @@ func TestCreateInTheAtespaceOfTheInstallation(t *testing.T) {
 	}
 }
 
-// A harness changes its template's name, since a template does not change.
+// A changed harness gets a template of another name, since Substrate does not
+// update templates.
 func TestTemplateName(t *testing.T) {
 	c, _ := served(t)
 	harness := Harness{

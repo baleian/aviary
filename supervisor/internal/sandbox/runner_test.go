@@ -283,9 +283,9 @@ func TestARunnerThatSaysNothingIsGivenUp(t *testing.T) {
 	}
 }
 
-// A runner writes a file that a message carries at the path that it is given
-// below the attachments of the home, whatever the name of the file, and says
-// so if the home has no room for it.
+// A runner writes a message's file at the given path in the home's
+// attachments, whatever the file's name, and says so if the home has no room
+// for it.
 func TestARunnerWritesTheFilesOfAMessage(t *testing.T) {
 	runners := runnertest.New(t)
 	home := &runnertest.Home{}
