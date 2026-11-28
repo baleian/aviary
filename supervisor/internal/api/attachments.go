@@ -127,7 +127,7 @@ func mediaType(header string) string {
 }
 
 // withAttachment passes on the requests of callers that may do the act on
-// the session of the attachment that the path value attachment names.
+// the session of the attachment named by the path value attachment.
 func (a *api) withAttachment(do act, next handler) http.Handler {
 	return handler(func(w http.ResponseWriter, r *http.Request) error {
 		id, err := pathID(r, "attachment")
