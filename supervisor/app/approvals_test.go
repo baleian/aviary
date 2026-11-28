@@ -38,14 +38,12 @@ func (s *supervisor) approve(turn, request, body string) (int, map[string]string
 	return status, reply
 }
 
-// With snapshots that keep processes, the sandbox of a turn that has waited
-// for a person for the idle time sleeps, as that of an idle session does, and
-// an answer wakes it. The time that the turn waited does not count toward its
-// limit.
+// The sandbox of a turn that has waited for a person for the idle time
+// sleeps, as that of an idle session does, and an answer wakes it. The time
+// that the turn waited does not count toward its limit.
 func TestATurnThatWaitsSleeps(t *testing.T) {
 	t.Parallel()
 	aviary := install(t, func(config *driver.Config) {
-		config.Halt = true
 		config.Idle = 300 * time.Millisecond
 		config.MaxTurn = time.Second
 		// Sandboxes are looked at only every few sweeps.

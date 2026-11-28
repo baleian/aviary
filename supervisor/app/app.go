@@ -69,7 +69,6 @@ const (
 	maxTurn            = "AVIARY_MAX_TURN_SECONDS"
 	sandboxAtespace    = "AVIARY_SANDBOX_ATESPACE"
 	sandboxPool        = "AVIARY_SANDBOX_POOL"
-	sandboxSnapshot    = "AVIARY_SANDBOX_SNAPSHOT"
 	sandboxHosts       = "AVIARY_SANDBOX_HOSTS"
 	sandboxIdle        = "AVIARY_SANDBOX_IDLE_SECONDS"
 	sandboxRetention   = "AVIARY_SANDBOX_RETENTION_SECONDS"
@@ -203,8 +202,8 @@ func sandboxSettings(harnesses map[string]sandbox.Harness) (sandbox.Settings, er
 	settings := sandbox.Settings{Harnesses: harnesses, Runner: os.Getenv(runnerImage)}
 	var err error
 	for name, value := range map[string]*string{
-		sandboxAtespace: &settings.Atespace, sandboxSnapshot: &settings.Snapshot,
-		substrateAPI: &settings.API, substrateAuthority: &settings.Authority, substrateToken: &settings.TokenFile, substrateCA: &settings.CAFile,
+		sandboxAtespace: &settings.Atespace,
+		substrateAPI:    &settings.API, substrateAuthority: &settings.Authority, substrateToken: &settings.TokenFile, substrateCA: &settings.CAFile,
 		substrateRouter: &settings.Router, routerName: &settings.RouterName, substrateIdentity: &settings.IdentityFile,
 	} {
 		if *value, err = env(name); err != nil {
@@ -339,7 +338,6 @@ func serve(ctx context.Context, database string, plugins Plugins) error {
 	if err != nil {
 		return err
 	}
-	config.Halt = settings.Snapshot == "memory"
 	client, err := sandbox.New(settings)
 	if err != nil {
 		return err

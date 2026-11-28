@@ -815,11 +815,11 @@ type Store interface {
 
 	// IdleSandboxes returns up to limit sessions whose sandboxes are
 	// recorded awake and that have no unfinished turn, the longest idle
-	// first. With waiting, a session whose unfinished turn waits for a person
-	// is idle too, since the oldest of the turn's approval requests that wait
-	// for an answer was made, unless the turn is asked to stop. A sandbox
-	// that UseSandbox recorded as used since then is idle only since that.
-	IdleSandboxes(ctx context.Context, limit int, waiting bool) ([]IdleSandbox, error)
+	// first. A session whose unfinished turn waits for a person is idle too,
+	// since the oldest of the turn's approval requests that wait for an
+	// answer was made, unless the turn is asked to stop. A sandbox that
+	// UseSandbox recorded as used since then is idle only since that.
+	IdleSandboxes(ctx context.Context, limit int) ([]IdleSandbox, error)
 
 	// CancelTurn cancels the turn. A queued turn ends at once; a dispatched
 	// turn is marked, and ends when its harness has stopped. CancelTurn returns

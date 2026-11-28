@@ -1355,19 +1355,14 @@ from sessions
 left join lateral (select turns.id, turns.ended_at, turns.cancel_requested_at from turns
                    where turns.session_id = sessions.id order by turns.seq desc limit 1) as last on true
 left join lateral (select min(approvals.requested_at) as at from approvals
-                   where $1::boolean and last.ended_at is null and last.cancel_requested_at is null
+                   where last.ended_at is null and last.cancel_requested_at is null
                      and approvals.turn_id = last.id and approvals.answered_at is null
                      and approvals.resolved_at is null) as asked on true
 where sessions.sandbox is not null and sessions.sandbox_state = 'awake'
   and (last.id is null or last.ended_at is not null or asked.at is not null)
 order by idle desc, sessions.id
-limit $2
+limit $1
 `
-
-type IdleSandboxesParams struct {
-	Waiting bool
-	Max     int32
-}
 
 type IdleSandboxesRow struct {
 	ID      uuid.UUID
@@ -1377,13 +1372,13 @@ type IdleSandboxesRow struct {
 
 // Lists the sessions whose sandboxes are recorded awake and that have no
 // unfinished turn, the longest idle first: idle is the seconds since the
-// session's last turn ended. With @waiting, a session whose unfinished turn
-// waits for a person and is not asked to stop is idle too, since the oldest
-// of the turn's requests that wait for an answer was made. A sandbox that
+// session's last turn ended. A session whose unfinished turn waits for a
+// person and is not asked to stop is idle too, since the oldest of the turn's
+// requests that wait for an answer was made. A sandbox that
 // was used since is idle only since then. A session's unfinished turn is its
 // last.
-func (q *Queries) IdleSandboxes(ctx context.Context, arg IdleSandboxesParams) ([]IdleSandboxesRow, error) {
-	rows, err := q.db.Query(ctx, idleSandboxes, arg.Waiting, arg.Max)
+func (q *Queries) IdleSandboxes(ctx context.Context, max int32) ([]IdleSandboxesRow, error) {
+	rows, err := q.db.Query(ctx, idleSandboxes, max)
 	if err != nil {
 		return nil, err
 	}

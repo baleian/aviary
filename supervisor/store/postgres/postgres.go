@@ -1133,8 +1133,8 @@ func (s *records) DispatchTurn(ctx context.Context, turnID uuid.UUID) (bool, err
 	return taken == 1, err
 }
 
-func (s *records) IdleSandboxes(ctx context.Context, limit int, waiting bool) ([]store.IdleSandbox, error) {
-	rows, err := s.queries.IdleSandboxes(ctx, db.IdleSandboxesParams{Waiting: waiting, Max: int32(limit)})
+func (s *records) IdleSandboxes(ctx context.Context, limit int) ([]store.IdleSandbox, error) {
+	rows, err := s.queries.IdleSandboxes(ctx, int32(limit))
 	if err != nil {
 		return nil, err
 	}

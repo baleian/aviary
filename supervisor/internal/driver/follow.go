@@ -517,10 +517,10 @@ func (d *Driver) rouse(ctx context.Context, r *run, id string) {
 }
 
 // waits reports whether the turn waits for a person, so that its sandbox may
-// sleep meanwhile: with Halt, while one of its approval requests waits for an
-// answer and the turn is not cancelled.
+// sleep meanwhile: while one of its approval requests waits for an answer and
+// the turn is not cancelled.
 func (d *Driver) waits(ctx context.Context, r *run) bool {
-	if !d.config.Halt || r.stopped() {
+	if r.stopped() {
 		return false
 	}
 	waiting, err := d.store.WaitingApprovals(ctx, r.turn.ID)
@@ -657,18 +657,15 @@ func with(object []byte, name string, value any) ([]byte, error) {
 }
 
 // limit returns the turn's deadline, and the failure to report if the turn
-// has not ended by then. With Halt, the time that the turn's approval
-// requests waited for people does not count toward MaxTurn, since its sandbox
-// can sleep meanwhile.
+// has not ended by then. The time that the turn's approval requests waited
+// for people does not count toward MaxTurn, since its sandbox can sleep
+// meanwhile.
 func (d *Driver) limit(ctx context.Context, r *run) (time.Time, store.Failure) {
-	var waited time.Duration
-	if d.config.Halt {
-		var err error
-		if waited, err = d.store.WaitedForAnswers(ctx, r.turn.ID); err != nil {
-			slog.ErrorContext(ctx, "read how long the turn waited for answers", "turn", r.turn.ID, "error", err)
-			// Looked at again soon.
-			return time.Now().Add(d.again()), store.Failure{}
-		}
+	waited, err := d.store.WaitedForAnswers(ctx, r.turn.ID)
+	if err != nil {
+		slog.ErrorContext(ctx, "read how long the turn waited for answers", "turn", r.turn.ID, "error", err)
+		// Looked at again soon.
+		return time.Now().Add(d.again()), store.Failure{}
 	}
 	return r.limit(d.config, waited)
 }

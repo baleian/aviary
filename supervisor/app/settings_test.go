@@ -22,7 +22,6 @@ import (
 var settings = map[string]string{
 	sandboxAtespace:    "aviary",
 	sandboxPool:        `{"aviary.io/pool": "sandboxes"}`,
-	sandboxSnapshot:    "memory",
 	sandboxHosts:       `["https://*", "http://pypi.example.com"]`,
 	sandboxIdle:        "300",
 	sandboxRetention:   "0",
@@ -136,7 +135,7 @@ func TestSandboxSettings(t *testing.T) {
 	want := sandbox.Settings{
 		API: settings[substrateAPI], Authority: settings[substrateAuthority], TokenFile: settings[substrateToken], CAFile: settings[substrateCA],
 		Router: settings[substrateRouter], RouterName: settings[routerName], IdentityFile: settings[substrateIdentity],
-		Atespace: "aviary", Pool: map[string]string{"aviary.io/pool": "sandboxes"}, Snapshot: "memory", MaxToolOutputBytes: 65536, Harnesses: harnesses,
+		Atespace: "aviary", Pool: map[string]string{"aviary.io/pool": "sandboxes"}, MaxToolOutputBytes: 65536, Harnesses: harnesses,
 		Runner: "registry.example/runner@sha256:4567",
 	}
 	if !reflect.DeepEqual(made, want) {
@@ -148,7 +147,7 @@ func TestSandboxSettings(t *testing.T) {
 		t.Errorf("sandboxSettings() = %+v, %v; want no tool output limit", made, err)
 	}
 	for _, wrong := range []struct{ name, value string }{
-		{sandboxAtespace, ""}, {sandboxSnapshot, ""}, {substrateAPI, ""}, {substrateRouter, ""}, {substrateIdentity, ""},
+		{sandboxAtespace, ""}, {substrateAPI, ""}, {substrateRouter, ""}, {substrateIdentity, ""},
 		{sandboxPool, ""}, {sandboxPool, `["sandboxes"]`},
 		{maxToolOutput, ""}, {maxToolOutput, "-1"},
 	} {

@@ -312,9 +312,9 @@ limit ?;
 -- name: IdleSandboxes :many
 -- Lists the sessions whose sandboxes are recorded awake and that have no
 -- unfinished turn, the longest idle first: idle is the microseconds since
--- the session's last turn ended. With waiting, a session whose unfinished
--- turn waits for a person and is not asked to stop is idle too, since the
--- oldest of the turn's requests that wait for an answer was made. A sandbox
+-- the session's last turn ended. A session whose unfinished turn waits for a
+-- person and is not asked to stop is idle too, since the oldest of the turn's
+-- requests that wait for an answer was made. A sandbox
 -- that was used since is idle only since then.
 select sessions.id, coalesce(sessions.sandbox, '') as sandbox,
        cast(timestampdiff(microsecond,
@@ -332,11 +332,11 @@ from sessions
 where sessions.sandbox is not null and sessions.sandbox_state = 'awake'
   and (not exists (select 1 from turns
                    where turns.session_id = sessions.id and turns.state in ('queued', 'dispatching', 'running'))
-       or sqlc.arg(waiting) and exists (select 1 from turns
-                                        join approvals on approvals.turn_id = turns.id
-                                        where turns.session_id = sessions.id and turns.state = 'running'
-                                          and turns.cancel_requested_at is null
-                                          and approvals.answered_at is null and approvals.resolved_at is null))
+       or exists (select 1 from turns
+                  join approvals on approvals.turn_id = turns.id
+                  where turns.session_id = sessions.id and turns.state = 'running'
+                    and turns.cancel_requested_at is null
+                    and approvals.answered_at is null and approvals.resolved_at is null))
 order by idle desc, sessions.id
 limit ?;
 

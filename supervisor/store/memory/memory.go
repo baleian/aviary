@@ -1457,7 +1457,7 @@ func (s *Store) DispatchTurn(ctx context.Context, turnID uuid.UUID) (bool, error
 	return true, nil
 }
 
-func (s *Store) IdleSandboxes(ctx context.Context, limit int, waiting bool) ([]store.IdleSandbox, error) {
+func (s *Store) IdleSandboxes(ctx context.Context, limit int) ([]store.IdleSandbox, error) {
 	if err := s.begin(ctx); err != nil {
 		return nil, err
 	}
@@ -1474,7 +1474,7 @@ func (s *Store) IdleSandboxes(ctx context.Context, limit int, waiting bool) ([]s
 			switch asked := turn.asked(); {
 			case turn.EndedAt != nil:
 				since = *turn.EndedAt
-			case waiting && turn.CancelRequestedAt == nil && !asked.IsZero():
+			case turn.CancelRequestedAt == nil && !asked.IsZero():
 				since = asked
 			default:
 				continue

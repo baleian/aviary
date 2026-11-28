@@ -158,19 +158,25 @@ func TestStateMetricsCountTurns(t *testing.T) {
 	}
 
 	// Three turns take the room of the workers: one whose harness does not
-	// have the message yet, one that runs, and one that waits for a person. A
-	// fourth is queued.
+	// have the message yet, one that runs, and one that waits for a person,
+	// whose two requests both wait. A fourth makes room by putting the one
+	// that waits to sleep, since its snapshot keeps it, and a fifth is queued.
 	aviary.given(s.send(s.session(), "one").ID)
 	aviary.given(s.send(s.session(), "two").ID).report(started("harness-session"))
 	third := s.send(s.session(`{"harness": "codex"}`), "three")
 	asking := aviary.given(third.ID)
 	asking.report(started("harness-session"))
 	asking.report(asks("1", "rm -r build"))
+	asking.report(asks("2", "git push"))
+	eventually(t, soon, "the state metrics do not count both requests of the turn", func() bool {
+		return sample(`aviary_approvals_waiting{harness="codex"}`) == 2
+	})
 	s.send(s.session(), "four")
+	s.send(s.session(), "five")
 	expected := map[[2]string]float64{
-		{"opencode", "starting"}: 1, {"opencode", "running"}: 1, {"codex", "awaiting_approval"}: 1, {"opencode", "queued"}: 1,
+		{"opencode", "starting"}: 2, {"opencode", "running"}: 1, {"codex", "awaiting_approval"}: 1, {"opencode", "queued"}: 1,
 	}
-	eventually(t, soon, "the state metrics do not count the four turns by harness and state", func() bool {
+	eventually(t, soon, "the state metrics do not count the five turns by harness and state", func() bool {
 		for _, harness := range []string{"codex", "opencode"} {
 			for _, state := range states {
 				if reported("aviary_turns", harness, state) != expected[[2]string{harness, state}] {
@@ -188,12 +194,7 @@ func TestStateMetricsCountTurns(t *testing.T) {
 		t.Errorf("age of the oldest queued turn of a harness without one = %v, want 0", age)
 	}
 
-	// A turn can have several requests waiting, and one that has its answer
-	// no longer waits.
-	asking.report(asks("2", "git push"))
-	eventually(t, soon, "the state metrics do not count both requests of the turn", func() bool {
-		return sample(`aviary_approvals_waiting{harness="codex"}`) == 2 && reported("aviary_turns", "codex", "awaiting_approval") == 1
-	})
+	// A request that has its answer no longer waits.
 	if status, _ := s.approve(third.ID, "1", `{"option_id": "never"}`); status != http.StatusAccepted {
 		t.Fatalf("approve: status %d, want 202", status)
 	}

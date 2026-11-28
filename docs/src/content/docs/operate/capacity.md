@@ -55,5 +55,5 @@ of it.
 Supervisors do not wait for turns when they stop, as when their deployment
 is scaled in or rolled out. Another Supervisor continues the turns from what
 was recorded. A worker that goes away has its
-sandboxes put to sleep before it goes: with `memory` snapshots their turns go
-on on another worker.
+sandboxes put to sleep before it goes, and their turns go on on another
+worker.

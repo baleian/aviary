@@ -60,7 +60,7 @@ func Routine(t *testing.T, st store.Store) {
 	_, err = s.LastTurn(ctx, session)
 	must("LastTurn", err)
 	must("UseSandbox", s.UseSandbox(ctx, session, "sandbox-1"))
-	_, err = s.IdleSandboxes(ctx, 10, true)
+	_, err = s.IdleSandboxes(ctx, 10)
 	must("IdleSandboxes", err)
 
 	must("AddApproval", s.AddApproval(ctx, turn.ID, "1", []byte(`{"options": [{"id": "once", "kind": "allow_once"}]}`)))

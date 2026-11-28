@@ -376,8 +376,8 @@ func (suite suite) testConcurrentDispatchTurnAndCancelTurn(t *testing.T) {
 }
 
 // IdleSandboxes lists the awake sandboxes of the sessions that have no
-// unfinished turn, the longest idle first, and with waiting those whose turns
-// wait for a person too.
+// unfinished turn, and of those whose turns wait for a person, the longest
+// idle first.
 func (suite suite) testIdleSandboxes(t *testing.T) {
 	t.Parallel()
 	st := suite.open(t)
@@ -427,9 +427,9 @@ func (suite suite) testIdleSandboxes(t *testing.T) {
 	sandboxOf(asleep, "asleep", store.SandboxAsleep)
 
 	sessions := append([]uuid.UUID{busy, asleep, waits, answered, stopping}, ended...)
-	mine := func(waiting bool) ([]uuid.UUID, []store.IdleSandbox) {
+	mine := func() ([]uuid.UUID, []store.IdleSandbox) {
 		t.Helper()
-		idle, err := st.IdleSandboxes(ctx, 1000, waiting)
+		idle, err := st.IdleSandboxes(ctx, 1000)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -443,14 +443,13 @@ func (suite suite) testIdleSandboxes(t *testing.T) {
 		}
 		return ids, mine
 	}
-	if ids, idle := mine(false); !slices.Equal(ids, ended) || idle[0].Sandbox != "idle-0" || idle[0].Idle < idle[1].Idle || idle[1].Idle < 0 {
-		t.Errorf("IdleSandboxes = %+v, want the two sessions whose turns ended, the earlier first", idle)
+	// The turn that waits began to wait before the others ended, the earlier
+	// of which is idle the longer.
+	if ids, idle := mine(); !slices.Equal(ids, []uuid.UUID{waits, ended[0], ended[1]}) || idle[0].Sandbox != "waits" ||
+		idle[1].Sandbox != "idle-0" || idle[1].Idle < idle[2].Idle || idle[2].Idle < 0 {
+		t.Errorf("IdleSandboxes = %+v, want the one that waits and then the two whose turns ended, the earlier first", idle)
 	}
-	// The turn that waits began to wait before the others ended.
-	if ids, idle := mine(true); !slices.Equal(ids, []uuid.UUID{waits, ended[0], ended[1]}) || idle[0].Sandbox != "waits" {
-		t.Errorf("IdleSandboxes with the turns that wait = %+v, want the one that waits and then those that ended", idle)
-	}
-	if one, err := st.IdleSandboxes(ctx, 1, true); err != nil || len(one) != 1 {
+	if one, err := st.IdleSandboxes(ctx, 1); err != nil || len(one) != 1 {
 		t.Errorf("IdleSandboxes up to 1 = %+v, %v", one, err)
 	}
 }
@@ -484,7 +483,7 @@ func (suite suite) testUseSandbox(t *testing.T) {
 	}
 	mine := func() []uuid.UUID {
 		t.Helper()
-		idle, err := st.IdleSandboxes(ctx, 1000, true)
+		idle, err := st.IdleSandboxes(ctx, 1000)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -78,9 +78,8 @@ from outside, or never reached its harness.
 The items are what the user saw. The harness may remember less of a turn
 that did not complete: if what runs in the sandbox is stopped before the
 turn ends, as when the turn runs for too long, the harness stops before it
-can save what it was saying. With `memory` snapshots the sandbox goes back to
-its last snapshot, and what the agent did since is lost. With `rootfs` and
-`volumes` the home keeps what the agent did.
+can save what it was saying. The sandbox goes back to its last snapshot, and
+what the agent did since is lost.
 
 `usage` has `total_tokens`, `input_tokens` and `output_tokens`, and
 `thought_tokens`, `cached_read_tokens` and `cached_write_tokens` if the

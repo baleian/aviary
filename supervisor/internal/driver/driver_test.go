@@ -382,18 +382,6 @@ func TestATurnThatRunsForTooLongIsGivenUp(t *testing.T) {
 	}
 }
 
-func TestATurnThatWaitsForAPersonHasNoMoreTimeThanAnyOther(t *testing.T) {
-	i := install(t, func(config *Config) { config.MaxTurn = 300 * time.Millisecond })
-	driver, _ := i.supervisor()
-	turn := i.send(driver, i.session(store.Agent{}), "hello")
-	given := i.service.Turn(t)
-	given.Tell("started", started)
-	given.Tell("approval.requested", asks)
-	if ended := i.ended(turn.ID); !failed(ended, store.FailureTimedOut) {
-		t.Errorf("ended turn = %+v, failure = %+v", ended, ended.Failure)
-	}
-}
-
 // cancel cancels the turn as the API does, with or without announcing it.
 func (i *installation) cancel(turn uuid.UUID, announce bool) {
 	i.t.Helper()
