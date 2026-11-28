@@ -61,8 +61,8 @@ func words(from, to int) []string {
 	return words
 }
 
-// A turn that is rewound has only the event that says so, and takes the
-// messages of its runner from the first again.
+// A rewound turn has only the TurnRewound event, and accepts its runner's
+// messages from the first again.
 func TestRewind(t *testing.T) {
 	t.Parallel()
 	streams, turn := events.New(memory.New()), uuid.New()

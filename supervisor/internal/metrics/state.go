@@ -24,8 +24,9 @@ type Counts interface {
 }
 
 // State reports the state of an installation, which it reads from the store
-// whenever it is scraped. Every State of an installation reports the same, so
-// an installation serves one, apart from the metrics of its Supervisors.
+// whenever it is scraped. Every State of an installation reports the same
+// values, so an installation serves one, separately from its Supervisors'
+// metrics.
 type State struct {
 	registry *prometheus.Registry
 }
@@ -99,8 +100,8 @@ func (s sandboxes) Collect(collected chan<- prometheus.Metric) {
 
 // The states of an unfinished turn that the metrics tell apart. A turn that
 // has left the queue is starting until its harness has the message. From then
-// on it is running, or awaiting approval while a request of it waits for a
-// person.
+// on it is running, or awaiting approval while one of its requests waits for
+// a person.
 const (
 	turnQueued           = "queued"
 	turnStarting         = "starting"

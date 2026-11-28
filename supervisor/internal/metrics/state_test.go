@@ -11,7 +11,7 @@ import (
 	"aviary/supervisor/store"
 )
 
-// counts is the store of an installation with the turns.
+// counts is a store that holds the given unfinished turns.
 type counts []store.UnfinishedTurn
 
 func (counts) SandboxCounts(context.Context) (map[string]int, error) { return nil, nil }

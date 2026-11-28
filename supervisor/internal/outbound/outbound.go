@@ -1,8 +1,7 @@
-// Package outbound reaches the model providers and MCP servers of projects
-// from the Supervisor, which asks them for their models and tools. It does
-// not connect to an address of the Supervisor's own host or of its link, so
-// that the URL that a project registers cannot reach into the Supervisor or
-// the metadata of its node.
+// Package outbound connects the Supervisor to projects' model providers and
+// MCP servers, to ask them for their models and tools. It refuses addresses
+// of the Supervisor's own host and link, so that a URL that a project
+// registers cannot reach into the Supervisor or its node's metadata.
 package outbound
 
 import (
@@ -20,8 +19,8 @@ import (
 var ErrRefused = errors.New("the address is not reached from the Supervisor")
 
 // Client returns an HTTP client that refuses such addresses and does not
-// follow redirects. localhost, if not empty, is the host that it reaches in
-// place of the local host of a URL.
+// follow redirects. localhost, if not empty, is the host that it reaches for
+// a URL whose host is the local host.
 func Client(localhost string) *http.Client {
 	dialer := &net.Dialer{Timeout: 10 * time.Second, Control: refuse}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
@@ -30,8 +29,8 @@ func Client(localhost string) *http.Client {
 	return Through(localhost, transport)
 }
 
-// Through returns a client as Client does, which sends its requests with the
-// transport: the transport decides what is reached.
+// Through returns a client like Client's that sends its requests with
+// transport, which decides what can be reached.
 func Through(localhost string, transport http.RoundTripper) *http.Client {
 	return &http.Client{
 		Transport:     &substitute{localhost: localhost, next: transport},
@@ -87,8 +86,7 @@ func local(host string) bool {
 	return err == nil && address.IsLoopback()
 }
 
-// Refused reports whether the error of a request is that of a refused
-// address.
+// Refused reports whether a request failed because its address was refused.
 func Refused(err error) bool {
 	return errors.Is(err, ErrRefused)
 }

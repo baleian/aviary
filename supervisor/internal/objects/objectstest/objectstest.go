@@ -1,5 +1,5 @@
-// Package objectstest serves, from memory, the requests of the S3 API that
-// package objects makes, for tests.
+// Package objectstest provides an in-memory server for the S3 API requests
+// that package objects makes, for tests.
 package objectstest
 
 import (
@@ -20,17 +20,18 @@ import (
 	"aviary/supervisor/internal/objects"
 )
 
-// Server is an S3 API of buckets in memory, addressed in the path.
+// Server serves buckets in memory over the S3 API, with path-style
+// addressing.
 type Server struct {
 	*httptest.Server
 
 	mu sync.Mutex
-	// objects are by bucket and key, as "bucket/key".
+	// objects is keyed by "bucket/key".
 	objects map[string][]byte
 	full    bool
 }
 
-// New starts a server that the test stops.
+// New starts a server that is closed when the test ends.
 func New(t testing.TB) *Server {
 	s := &Server{objects: map[string][]byte{}}
 	s.Server = httptest.NewServer(s)
@@ -77,7 +78,7 @@ func (s *Server) Object(bucket, key string) ([]byte, bool) {
 	return object, found
 }
 
-// Fill makes the server answer every write as a store without room does.
+// Fill makes the server refuse every write as a full store does.
 func (s *Server) Fill() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -137,7 +138,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// fail answers with the error of an S3 API.
+// fail answers with an S3 API error.
 func fail(w http.ResponseWriter, status int, code string) {
 	w.Header().Set("Content-Type", "application/xml")
 	w.WriteHeader(status)

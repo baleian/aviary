@@ -55,10 +55,9 @@ func words(from, to int) []string {
 	return words
 }
 
-// Run tests the log that open connects to. Each call of open returns a
-// connection to the same log, as each Supervisor of an installation has its
-// own. The log may be shared with other tests, so each test uses turns of its
-// own.
+// Run tests the log that open connects to. Every call of open must connect
+// to the same log, as all Supervisors of an installation do. The log may be
+// shared with other tests, so each test uses its own turns.
 func Run(t *testing.T, open func(t *testing.T) events.Log) {
 	t.Run("receive records each message once and in order", func(t *testing.T) {
 		t.Parallel()
@@ -73,7 +72,7 @@ func Run(t *testing.T, open func(t *testing.T) events.Log) {
 			received uint64
 		}{
 			{seq: 1, text: "one", received: 1},
-			// A runner resends a message whose recording it did not hear of.
+			// A runner resends a message that was not acknowledged.
 			{seq: 1, text: "one", received: 1},
 			// A message without an event, such as the one that ends the
 			// turn.
@@ -111,8 +110,8 @@ func Run(t *testing.T, open func(t *testing.T) events.Log) {
 		}
 	})
 
-	// A runner that loses its Supervisor resends the messages whose recording
-	// it did not hear of, while that Supervisor may still be recording them.
+	// A runner that loses its Supervisor resends the unacknowledged messages
+	// to another one, while the first may still be recording them.
 	t.Run("concurrent receive records each message once", func(t *testing.T) {
 		t.Parallel()
 		turn, answer := uuid.New(), words(1, 300)
@@ -171,7 +170,7 @@ func Run(t *testing.T, open func(t *testing.T) events.Log) {
 		last := all(t, log, turn)[len(said)-1].ID
 
 		// A waiting reader gets the next event as soon as it is appended,
-		// also through another connection.
+		// even through another connection.
 		go func() {
 			time.Sleep(50 * time.Millisecond)
 			if err := open(t).Append(ctx, turn, "turn.completed", "{}"); err != nil {
@@ -195,7 +194,7 @@ func Run(t *testing.T, open func(t *testing.T) events.Log) {
 		if batch, err := log.Read(ctx, uuid.New(), events.Start, 0); err != nil || len(batch) != 0 || time.Since(began) > 5*time.Second {
 			t.Errorf("Read without wait = %v after %s, %v; want nothing at once", batch, time.Since(began), err)
 		}
-		// A wait shorter than a millisecond is still a short wait.
+		// A wait shorter than a millisecond does not block indefinitely.
 		short, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 		began = time.Now()

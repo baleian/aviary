@@ -1,6 +1,6 @@
-// Package objects keeps the files that messages carry in the object storage
-// of the installation, the one that Agent Substrate keeps its snapshots in,
-// through its S3 API.
+// Package objects keeps the files that messages carry in the installation's
+// object storage, the same one that Agent Substrate keeps its snapshots in,
+// through the S3 API.
 package objects
 
 import (

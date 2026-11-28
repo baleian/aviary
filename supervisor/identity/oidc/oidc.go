@@ -1,15 +1,13 @@
-// Package oidc authenticates the tokens of an OpenID Connect issuer. More
-// than one product can be such an issuer.
+// Package oidc authenticates the tokens of an OpenID Connect issuer.
 //
 // A provider of this kind has these settings:
 //
 //	{"issuer": "https://login.example.com/realms/main", "audience": "aviary",
 //	 "claims": {"subject": "sub", "username": "email", "displayName": "name", "groups": "groups"}}
 //
-// The issuer is the URL below which the provider publishes its discovery
-// document and signing keys. A token must be a JWT, either an ID token or an
-// access token, that the issuer signed for the audience and that has not
-// expired.
+// The issuer is the URL under which the provider publishes its discovery
+// document. A token must be a JWT, either an ID token or an access token,
+// that the issuer signed for the audience and that has not expired.
 //
 // The claims name the token claims that hold the caller's fields, and are all
 // optional. The subject defaults to "sub", the display name to "name" and the

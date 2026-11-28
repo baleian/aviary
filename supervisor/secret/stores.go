@@ -21,9 +21,9 @@ import (
 	"aviary/supervisor/store"
 )
 
-// timeout bounds each request to a store. It must stay below the 4 seconds
-// that the egress gateway of Substrate waits for the secrets of a request,
-// since it may wait for a store.
+// timeout bounds each request to a store. It must stay below the time that
+// the egress gateway waits for a request's secrets, since resolving them may
+// read a store.
 const timeout = 3 * time.Second
 
 // Cache limits. A value is at most maxValue bytes. At most maxValues values
@@ -44,9 +44,9 @@ var ErrSessionEnded = errors.New("secret store session ended")
 // host matches an allowed host: a host name, with or without a port.
 var host = regexp.MustCompile(`^[^/@ *]+$`)
 
-// Plugin reads from the secret stores of one kind. A kind is an API, which
-// more than one product may serve. To support another kind, add its plugin to
-// the build. A plugin keeps no state: every call gets the store's settings.
+// Plugin reads from the secret stores of one kind. A kind is an API, whatever
+// product serves it. To support another kind, add its plugin to the build. A
+// plugin keeps no state: every call gets the store's settings.
 type Plugin interface {
 	// Kind returns the name of the kind, which projects give when they
 	// register a store.
@@ -56,14 +56,14 @@ type Plugin interface {
 	// as secret; the credential is passed to Login separately.
 	Address(settings json.RawMessage) (string, error)
 	// Login logs in to a store with its credential, sending its requests
-	// through client. It returns a session, which only the plugin looks
-	// into, and how long the session is valid. If good is not positive, the
+	// through client. It returns a session, which is opaque to the caller,
+	// and how long the session is valid. If good is not positive, the
 	// session is used until Read returns ErrSessionEnded.
 	Login(ctx context.Context, client *http.Client, settings json.RawMessage, credential string) (session any, good time.Duration, err error)
 	// Read returns the value under key of the secret at path, using a
 	// session from Login. It returns ErrSessionEnded if the store no longer
-	// accepts the session. Plugins only read: Aviary never writes to the
-	// store of a project.
+	// accepts the session. Plugins only read: Aviary never writes to a
+	// project's store.
 	Read(ctx context.Context, client *http.Client, settings json.RawMessage, session any, path, key string) (string, error)
 }
 
@@ -196,11 +196,11 @@ func (s *Stores) Check(ctx context.Context, kind string, settings json.RawMessag
 }
 
 // Read returns the value under key of the secret at path in the store from.
-// credential is the opened credential of the store, which Read logs in with.
+// credential is the store's decrypted credential, which Read logs in with.
 //
 // A value is cached for the configured duration and never used after it, not
 // even when the store is unreachable, so that a value removed from a store
-// stops being used. The cache is keyed by the last update of the store.
+// stops being used. The cache is keyed by the store's last update.
 func (s *Stores) Read(ctx context.Context, from store.SecretStore, credential, path, key string) (string, error) {
 	plugin, found := s.plugins[from.Kind]
 	if !found {

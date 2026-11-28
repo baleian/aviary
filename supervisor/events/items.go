@@ -37,8 +37,8 @@ const (
 	itemAnswer         = "answer"
 )
 
-// Items assembles the items of the turn from its events, in the order in
-// which each item began. An item is a JSON object with a type:
+// Items assembles the turn's items from its events, in the order in which
+// each item began. An item is a JSON object with a type:
 //
 //   - message and thought hold the text of consecutive deltas.
 //   - tool_call holds the fields of the tool.call event, as updated by
@@ -48,11 +48,11 @@ const (
 //   - approval holds the fields of approval.requested and, once the harness
 //     has the answer, those of approval.resolved.
 //   - surface holds the id of a surface that the agent drew, its A2UI
-//     messages in order, and asked if a call of the agent waited on it. The
-//     data of the surface that a person left with an answer is a message of
-//     the surface from then on.
-//   - answer holds what a person said on a surface: its surface, the text,
-//     the action of the button, if any, and by.
+//     messages in order, and asked if one of the agent's calls waited on
+//     it. The data that a person leaves on the surface with an answer is
+//     added to its messages as a data model update.
+//   - answer holds a person's answer on a surface: surface, text, the
+//     button's action if any, and by.
 func (s *Streams) Items(ctx context.Context, turnID uuid.UUID) ([]json.RawMessage, error) {
 	turn := newRecord()
 	after := Start
@@ -94,7 +94,7 @@ type item struct {
 	// messageID and text are set for messages and thoughts.
 	messageID string
 	text      strings.Builder
-	// fields is set for tool calls, plans, approvals and answers.
+	// fields is set for all other kinds.
 	fields map[string]json.RawMessage
 	// messages and asked are set for surfaces.
 	messages []json.RawMessage
@@ -146,7 +146,7 @@ func (r *record) add(eventType, data string) error {
 	case itemMcpUnsupported:
 		r.begin(itemMcpUnsupported).fields = fields
 	case itemApproval:
-		// The resolution is merged into the item of the request.
+		// The resolution is merged into the request's item.
 		id := string(fields["id"])
 		asked, found := r.approvals[id]
 		if !found {
