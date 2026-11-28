@@ -175,6 +175,28 @@ it("says that a file could not be saved", async () => {
   expect(file.disabled).toBe(false);
 });
 
+it("shows thoughts with nothing between them as one", async () => {
+  const user = userEvent.setup();
+  const { element } = show({}, [
+    { type: "thought", text: "Draw a form." },
+    { type: "thought", text: "Its components are a list." },
+    {
+      type: "tool_call",
+      id: "c1",
+      title: "ls",
+      kind: "execute",
+      status: "completed",
+    },
+    { type: "thought", text: "Done." },
+  ]);
+  const thoughts = [...element.querySelectorAll<HTMLElement>(".th")];
+  expect(thoughts).toHaveLength(2);
+  await user.click(within(thoughts[0]).getByText("Thought"));
+  expect(thoughts[0].querySelector("p")!.textContent).toBe(
+    "Draw a form.\n\nIts components are a list.",
+  );
+});
+
 it("shows what the agent said, thought and planned, in order", () => {
   const { element } = show({}, [
     { type: "thought", text: "Let me look." },
@@ -965,6 +987,38 @@ it("sets apart a surface that the agent waits on, and keeps the answers on it", 
     name: "Go",
   });
   expect(go.disabled).toBe(true);
+  cleanup();
+
+  // What the harness tells of after the surface and before the answer is
+  // folded too, but not what follows a surface that nobody answered.
+  const late = show(
+    {},
+    [
+      sent,
+      { type: "thought", text: "Waiting." },
+      answer,
+      { type: "message", text: "Done." },
+    ],
+    { onAct: vi.fn() },
+  );
+  expect(late.element.querySelector("details.a2-trail")!.textContent).toContain(
+    "Waiting.",
+  );
+  cleanup();
+  const stopped = show(
+    {},
+    [drawn({ asked: true }), { type: "message", text: "Stopped." }],
+    { onAct: vi.fn() },
+  );
+  expect(stopped.element.querySelector("details.a2-trail")).toBeNull();
+  expect(stopped.text).toContain("Stopped.");
+  cleanup();
+
+  // An installation that signs nobody in does not say who answered.
+  const unsigned = show({}, [sent, { ...answer, by: undefined }], {
+    onAct: vi.fn(),
+  });
+  expect(unsigned.element.querySelector(".a2-reply")!.textContent).toBe("Go");
 });
 
 it("says that what the agent drew could not all be shown", () => {

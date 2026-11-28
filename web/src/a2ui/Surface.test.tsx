@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { AGENT } from "./catalogs.ts";
 import { type A2uiMessage, Surface } from "./Surface.tsx";
 
@@ -60,4 +60,48 @@ it("shows a chart as a table too", async () => {
   );
   const rows = [...document.querySelectorAll(".a2-table tbody tr")];
   expect(rows.map((row) => row.textContent)).toEqual(["Jul16244", "Aug14141"]);
+});
+
+// A person says with a button what it says, unless the agent gave the
+// button words of its own.
+it("tells what a button says with its action", async () => {
+  const user = userEvent.setup();
+  const onAction = vi.fn(async () => false);
+  const button = (id: string, label: unknown, userMessage?: string) => [
+    {
+      id,
+      component: "Button",
+      child: id + "_l",
+      action: { event: { name: id, ...(userMessage && { userMessage }) } },
+    },
+    { id: id + "_l", component: "Text", text: label },
+  ];
+  render(
+    <Surface
+      id="s1"
+      messages={[
+        created(
+          [
+            {
+              id: "root",
+              component: "Row",
+              children: ["short", "send", "ask"],
+            },
+            ...button("short", "Make it shorter"),
+            ...button("send", { "@path": "/send" }),
+            ...button("ask", "Ask", "Ask Kim first"),
+          ],
+          { send: "Send it" },
+        ),
+      ]}
+      onAction={onAction}
+    />,
+  );
+  for (const label of ["Make it shorter", "Send it", "Ask"]) {
+    await user.click(screen.getByRole("button", { name: label }));
+  }
+  const said = onAction.mock.calls.map(
+    (call) => (call as unknown as [{ userMessage?: string }])[0].userMessage,
+  );
+  expect(said).toEqual(["Make it shorter", "Send it", "Ask Kim first"]);
 });

@@ -98,6 +98,22 @@ class Feed {
     }
   }
 
+  // label returns what the button of the surface says, if it says it in
+  // text.
+  label(id: string, button: string): string | undefined {
+    const surface = this.processor.model.surfacesMap.get(id);
+    const child = surface?.componentsModel.get(button)?.properties.child;
+    const text =
+      typeof child === "string"
+        ? surface?.componentsModel.get(child)?.properties.text
+        : undefined;
+    const said =
+      typeof text === "object" && typeof text?.["@path"] === "string"
+        ? surface?.dataModel.get(text["@path"])
+        : text;
+    return typeof said === "string" && said.trim() ? said.trim() : undefined;
+  }
+
   // edited returns the data of the surface if a person has changed it since
   // the messages left it.
   edited(id: string): Record<string, unknown> | undefined {
@@ -153,7 +169,15 @@ export function Surface({
     const subscription = feed.processor.model.onAction.subscribe(
       async (action) => {
         setBusy(action.sourceComponentId);
-        const waits = await (onAction?.(action, feed.edited(id)) ??
+        // What a button says is what the person says with it, unless the
+        // agent said otherwise.
+        const said = action.userMessage
+          ? action
+          : {
+              ...action,
+              userMessage: feed.label(id, action.sourceComponentId),
+            };
+        const waits = await (onAction?.(said, feed.edited(id)) ??
           Promise.resolve(false));
         if (!waits) setBusy(undefined);
       },

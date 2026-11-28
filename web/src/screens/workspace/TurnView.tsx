@@ -132,9 +132,14 @@ function Drawn({
 }
 
 // trailsOf splits the items of a turn into those that show by themselves and
-// the trails of the surfaces that were answered: what came after the first
-// answer on a surface, until the agent drew another surface.
+// the trails of the surfaces that were answered: what came after a surface
+// that the agent waited on and that a person answered, until the agent drew
+// another surface. A harness may tell of what it did before the answer after
+// the surface, as it tells of its thoughts.
 function trailsOf(items: Item[]) {
+  const answered = new Set(
+    items.flatMap((item) => (item.type === "answer" ? [item.surface] : [])),
+  );
   const shown: Item[] = [];
   const trails = new Map<string, Item[]>();
   let into: string | undefined;
@@ -142,8 +147,14 @@ function trailsOf(items: Item[]) {
     if (item.type === "answer" && item.surface !== into) {
       into = item.surface;
       if (!trails.has(into)) trails.set(into, []);
-    } else if (item.type === "surface" && into !== undefined) {
+    } else if (item.type === "surface") {
       into = undefined;
+      shown.push(item);
+      if (item.asked && answered.has(item.id)) {
+        into = item.id;
+        if (!trails.has(into)) trails.set(into, []);
+      }
+      continue;
     }
     (into === undefined ? shown : trails.get(into)!).push(item);
   }

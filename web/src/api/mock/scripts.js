@@ -591,10 +591,10 @@ async function acted(ctx) {
 // waits on: it makes it shorter or changes it as it is told, until it is
 // sent or left.
 async function mail(ctx, id, account) {
-  await ctx.draw(id, winBack(id, account));
   await ctx.say(
     "Here is a draft with the offer that worked best last quarter.",
   );
+  await ctx.draw(id, winBack(id, account));
   let body = DRAFT;
   for (;;) {
     const answer = await ctx.ask(id);

@@ -226,6 +226,7 @@ export function blocksOf(items: Item[], setting: Setting): Block[] {
   };
   const out: Block[] = [];
   let steps: { key: string; parts: Part[] } | null = null;
+  let thought: { block: Block; text: string } | null = null;
   const close = () => {
     if (steps) {
       const ids = steps.parts.map((part) => part.id);
@@ -301,18 +302,27 @@ export function blocksOf(items: Item[], setting: Setting): Block[] {
         drawn: one({
           component: "Reply",
           text: item.text,
-          who: setting.person(item.by),
+          // An installation that signs nobody in does not say who.
+          who: item.by ? setting.person(item.by) : undefined,
           pressed: !!item.action,
         }),
       });
     } else if (item.type === "thought") {
-      out.push({
-        key,
+      // Thoughts with nothing shown between them, such as calls of show,
+      // read as one.
+      const joined =
+        thought && out[out.length - 1] === thought.block ? thought : null;
+      const text = joined ? joined.text + "\n\n" + item.text : item.text;
+      const block = {
+        key: joined ? joined.block.key : key,
         drawn: one(
           { component: "Thought", text: { "@path": "/text" } },
-          { text: item.text },
+          { text },
         ),
-      });
+      };
+      if (joined) out[out.length - 1] = block;
+      else out.push(block);
+      thought = { block, text };
     } else if (item.type === "plan") {
       out.push({
         key,
