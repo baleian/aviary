@@ -24,8 +24,9 @@
 //! does not know. Requests from the runner's own sandbox are refused, so that
 //! the agent cannot answer its own approval requests.
 //!
-//! Each permission request from the harness becomes an approval request of
-//! the turn, which waits until a person answers it or the turn is cancelled.
+//! A permission request from the harness becomes an approval request of the
+//! turn, which waits until a person answers it or the turn is cancelled or
+//! ends.
 //!
 //! Every harness also gets the runner's own MCP server, `aviary`, whose tool
 //! `show` draws surfaces in the conversation: the runner checks each call's
@@ -1851,7 +1852,8 @@ mod tests {
             marked("{server}_{tool}", "tracker-two_search"),
             mcp("2", "tracker-two", "search")
         );
-        // The harness's own tools, and an image that gives no format.
+        // Titles that name no tool of the turn's servers, and an image that
+        // gives no format.
         for (form, title) in [
             ("{server}: {tool}", "cat notes.txt"),
             ("{server}: {tool}", "tracker: "),

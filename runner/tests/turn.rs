@@ -297,7 +297,8 @@ async fn new_runner_resumes_the_session() {
     let home = Home::new();
     let first = start(runner(&home)).await;
     let before = first.run("t1", "say one").await;
-    // As when a sandbox sleeps: the runner stops and the home is kept.
+    // As when a sandbox wakes from a snapshot that kept only its files: a new
+    // runner in the same home.
     drop(first);
     let runner = start(runner(&home)).await;
     let after = runner.run("t2", "recall").await;

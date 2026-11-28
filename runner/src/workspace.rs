@@ -12,7 +12,7 @@
 //!
 //! A refused request says why in the `code` field of its JSON body:
 //! `invalid_path`, `not_found`, `is_a_directory`, `not_a_directory`,
-//! `not_permitted` or `no_room`.
+//! `not_permitted` or `no_room`, or `failed` for any other error.
 
 use std::cmp::Ordering;
 use std::env;
@@ -68,7 +68,8 @@ const LARGE: u64 = u32::MAX as u64;
 /// Why a request is refused.
 #[derive(Debug)]
 pub enum Refused {
-    /// The path does not stay below the workspace.
+    /// A path or another parameter is not valid, such as a path that does
+    /// not stay below the workspace.
     InvalidPath,
     /// Nothing is at the path, or what is there is outside the workspace.
     NotFound,
