@@ -51,6 +51,9 @@ function add(items, type, data) {
         asked: true,
       });
       return true;
+    case "surface.cancelled":
+      find(items, "surface", data.id).waiting = false;
+      return true;
     case "surface.answered": {
       // The data that the person sent is the surface's from then on, and
       // the answer comes next in the turn.

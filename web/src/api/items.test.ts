@@ -262,3 +262,25 @@ it("puts the messages of a surface together, with the answers on it in their ord
     { type: "answer", surface: "s1", text: "Go", action, by: "u1" },
   ]);
 });
+
+it("stops a surface waiting when its call ends without an answer", () => {
+  const created = {
+    version: "1.0",
+    createSurface: { surfaceId: "s1", catalogId: "c1" },
+  };
+  expect(
+    said(
+      ["surface.update", { id: "s1", message: created }],
+      ["surface.waiting", { id: "s1", request: "1" }],
+      ["surface.cancelled", { id: "s1", request: "1" }],
+    ),
+  ).toEqual([
+    {
+      type: "surface",
+      id: "s1",
+      messages: [created],
+      waiting: false,
+      asked: true,
+    },
+  ]);
+});

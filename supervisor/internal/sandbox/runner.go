@@ -85,6 +85,9 @@ type Turn struct {
 	Environment map[string]string `json:"environment"`
 	// McpServers are the MCP servers that the harness can use in the turn.
 	McpServers []McpServer `json:"mcp_servers,omitempty"`
+	// Action is what a person did on a surface of an earlier turn, if the
+	// message is that.
+	Action json.RawMessage `json:"action,omitempty"`
 }
 
 // McpServer is an MCP server as a harness reaches it.
@@ -139,6 +142,14 @@ func (r *Runner) Cancel(ctx context.Context, turn uuid.UUID) error {
 func (r *Runner) Answer(ctx context.Context, turn uuid.UUID, request, option string) error {
 	path := "/turns/" + turn.String() + "/approvals/" + url.PathEscape(request)
 	return r.tell(ctx, http.MethodPut, path, map[string]string{"option_id": option})
+}
+
+// AnswerSurface passes what a person said on a surface on to the runner, for
+// the call of the turn that waits on it under request. It returns ErrNotFound
+// if the runner does not have the turn.
+func (r *Runner) AnswerSurface(ctx context.Context, turn uuid.UUID, request string, answer json.RawMessage) error {
+	path := "/turns/" + turn.String() + "/surfaces/" + url.PathEscape(request)
+	return r.tell(ctx, http.MethodPut, path, answer)
 }
 
 // Events calls each for the events of the turn after the one numbered after,

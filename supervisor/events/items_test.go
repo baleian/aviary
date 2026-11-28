@@ -77,6 +77,28 @@ func TestRecord(t *testing.T) {
 			items: []string{`{"id":"1","options":[],"tool_call":{"id":"t1"},"type":"approval"}`},
 		},
 		{
+			name: "a surface keeps its messages, and the answers on it follow it",
+			events: []event{
+				{surfaceUpdate, `{"id": "mail", "message": {"version": "1.0", "createSurface": {"surfaceId": "mail"}}}`},
+				{surfaceWaiting, `{"id": "mail", "request": "1"}`},
+				{surfaceAnswered, `{"id": "mail", "request": "1", "text": "Shorter", "action": {"name": "shorter"}, "data": {"body": "Hi"}, "by": "u1"}`},
+				{messageDelta, `{"text": "ok"}`},
+				{surfaceUpdate, `{"id": "mail", "message": {"version": "1.0", "updateDataModel": {"surfaceId": "mail", "path": "/body", "value": "Hi."}}}`},
+				{surfaceWaiting, `{"id": "mail", "request": "2"}`},
+				{"surface.cancelled", `{"id": "mail", "request": "2"}`},
+				{surfaceAnswered, `{"id": "chart", "request": "3", "text": "Fine"}`},
+			},
+			items: []string{
+				`{"asked":true,"id":"mail","messages":[{"version":"1.0","createSurface":{"surfaceId":"mail"}},` +
+					`{"updateDataModel":{"path":"/","surfaceId":"mail","value":{"body":"Hi"}},"version":"1.0"},` +
+					`{"version":"1.0","updateDataModel":{"surfaceId":"mail","path":"/body","value":"Hi."}}],"type":"surface"}`,
+				`{"action":{"name":"shorter"},"by":"u1","surface":"mail","text":"Shorter","type":"answer"}`,
+				`{"type":"message","text":"ok"}`,
+				`{"id":"chart","messages":[],"type":"surface"}`,
+				`{"surface":"chart","text":"Fine","type":"answer"}`,
+			},
+		},
+		{
 			name: "tool update is merged into its call",
 			events: []event{
 				{toolCall, `{"id": "t1", "title": "ls", "status": "pending"}`},

@@ -21,7 +21,10 @@ awake, what its snapshot keeps while it sleeps, and when it is deleted.
    session to sleep: a snapshot keeps the sandbox, and it leaves its worker.
    Its next turn, or the next request for its files, wakes it from the
    snapshot on a worker that has room. A turn that has waited as long for a
-   person to answer it sleeps as well, and the answer wakes it.
+   person to answer it sleeps as well, and the answer wakes it. A turn whose
+   agent waits for an answer on a surface that it drew sleeps after 10
+   seconds, since a harness gives up on a call that it waits on for long
+   while it is awake.
 3. **Ended.** A session ends when its owner ends it, when its agent is
    deleted, or `sandboxes.retentionSeconds` after its last turn, which by
    default is never. Its sandbox is deleted with its snapshot, and its

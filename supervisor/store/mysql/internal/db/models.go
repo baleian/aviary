@@ -42,6 +42,8 @@ type Approval struct {
 	AnsweredBy  *key.ID
 	Outcome     *string
 	ResolvedAt  *time.Time
+	Kind        string
+	Answer      *json.RawMessage
 }
 
 type Attachment struct {
@@ -144,6 +146,7 @@ type Turn struct {
 	ThoughtTokens     *int64
 	CachedReadTokens  *int64
 	CachedWriteTokens *int64
+	Action            *json.RawMessage
 }
 
 type User struct {

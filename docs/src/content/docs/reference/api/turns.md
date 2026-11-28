@@ -37,6 +37,14 @@ POST /v1/turns/{id}/approvals/{request}
 
 Answers an approval request of the turn. Body: `{"option_id": "..."}`, the `id` of one of the request's options. Returns 202 when the answer is on its way to the harness, 400 if the request has no such option, and 409 if the request already has an answer or the turn has ended.
 
+### Answer on a surface
+
+```http
+POST /v1/turns/{id}/surfaces/{surface}/answer
+```
+
+Answers on a surface that the agent drew in the turn and waits on. Body: `{"text": "...", "action": {"name": "...", "context": {...}}, "data": {...}}`: what the person said, in words or with a button, whose `action` the surface gives, and the data of the surface if the person changed it. The agent gets `text` and `action`. The record of the turn keeps `data`, to draw the surface as the person left it. Returns 202 with the answer, its `surface` and its `request`, when it is on its way to the agent; 404 if the agent did not wait on the surface in the turn; and 409 `surface_answered` if the surface has an answer already or waits no more, or `turn_ended`.
+
 ## Turn records
 
 A turn, in `GET /v1/turns/{id}` and in the session's list of turns, has
@@ -55,6 +63,13 @@ after the turn ends.
 | `plan` | `entries`: the plan as it last stood. |
 | `mcp_unsupported` | The fields of `mcp.unsupported`. |
 | `approval` | The fields of `approval.requested`, and how the request ended: `outcome` and, if an option was selected, `option_id`. |
+| `surface` | `id`: a surface that the agent drew, with `messages`, its A2UI messages in order, and `asked` if the agent waited on it. The data that a person left with an answer is a message of the surface from then on. |
+| `answer` | What a person said on a surface: `surface`, `text`, the `action` of the button if any, and `by`. |
+
+A turn that has not ended has `approvals`, its approval requests that wait
+for an answer, and `surfaces`, the IDs of the surfaces that the agent waits
+on. A turn whose message is what a person did on a surface of an earlier
+turn has `action`, as the message gave it.
 
 A turn is `queued` until it leaves the queue, and `running` from then until
 it ends, also while its sandbox starts: `started_at` is set once the harness

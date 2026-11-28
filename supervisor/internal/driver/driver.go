@@ -54,6 +54,12 @@ const (
 	// UnsentFor is the default time for which an attachment is kept while no
 	// message carries it.
 	UnsentFor = time.Hour
+	// WaitAwake is the default time for which the sandbox of a turn stays
+	// awake once a call of its agent waits for a person to answer on a
+	// surface, so that a quick answer does not wait for the sandbox to wake.
+	// It is well within the minute that OpenCode waits for a call while it is
+	// awake.
+	WaitAwake = 10 * time.Second
 )
 
 // Sandboxes manages the sandbox of each session. It is implemented by
@@ -119,11 +125,12 @@ type Config struct {
 	// MaxFileBytes limits the size of a file that is written into the
 	// workspace of a session.
 	MaxFileBytes int64
-	// Sweep, CancelGrace and UnsentFor default to the constants of the same
-	// name.
+	// Sweep, CancelGrace, UnsentFor and WaitAwake default to the constants
+	// of the same name.
 	Sweep       time.Duration
 	CancelGrace time.Duration
 	UnsentFor   time.Duration
+	WaitAwake   time.Duration
 }
 
 type Driver struct {
@@ -163,6 +170,9 @@ func New(config Config, sandboxes Sandboxes, st store.Store, ev *events.Streams,
 	if config.UnsentFor == 0 {
 		config.UnsentFor = UnsentFor
 	}
+	if config.WaitAwake == 0 {
+		config.WaitAwake = WaitAwake
+	}
 	return &Driver{
 		config: config, id: uuid.New(), sandboxes: sandboxes, store: st, events: ev, metrics: m,
 		wake: make(chan struct{}, 1), following: map[uuid.UUID]*orders{},
@@ -190,14 +200,16 @@ func (d *Driver) Wake() {
 }
 
 // Accept queues the message as the session's next turn. by is the user who
-// sent it, or uuid.Nil if requests are not authenticated, and attachments
-// are the files that it carries. It returns ErrTooManyAttachments if they
-// are more than MaxAttachments, and the errors of store.CreateTurn.
-func (d *Driver) Accept(ctx context.Context, sessionID, by uuid.UUID, text string, attachments []uuid.UUID) (store.Turn, error) {
+// sent it, or uuid.Nil if requests are not authenticated, attachments are
+// the files that it carries, and action is what a person did on a surface,
+// if the message is that. It returns ErrTooManyAttachments if the
+// attachments are more than MaxAttachments, and the errors of
+// store.CreateTurn.
+func (d *Driver) Accept(ctx context.Context, sessionID, by uuid.UUID, text string, attachments []uuid.UUID, action json.RawMessage) (store.Turn, error) {
 	if len(attachments) > d.config.MaxAttachments {
 		return store.Turn{}, ErrTooManyAttachments
 	}
-	turn, queued, err := d.store.CreateTurn(ctx, sessionID, by, text, attachments, d.config.MaxQueuedTurns)
+	turn, queued, err := d.store.CreateTurn(ctx, sessionID, by, text, attachments, action, d.config.MaxQueuedTurns)
 	switch {
 	case err == nil:
 		d.metrics.Accepted(queued)

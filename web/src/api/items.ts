@@ -81,6 +81,12 @@ export function add(
           asked: true,
         }),
       };
+    case "surface.cancelled":
+      // The call that waited on the surface ended without an answer.
+      return {
+        ...said,
+        items: merge(said.items, "surface", { id: data.id, waiting: false }),
+      };
     case "surface.answered": {
       // The data that the person sent is the surface's from then on, and
       // the answer comes next in the turn.

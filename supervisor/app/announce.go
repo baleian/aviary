@@ -104,8 +104,8 @@ func (a announcing) EndSession(ctx context.Context, id uuid.UUID, reason string)
 	return session, err
 }
 
-func (a announcing) CreateTurn(ctx context.Context, sessionID, by uuid.UUID, text string, attachments []uuid.UUID, maxWaiting int) (store.Turn, int, error) {
-	turn, waiting, err := a.Store.CreateTurn(ctx, sessionID, by, text, attachments, maxWaiting)
+func (a announcing) CreateTurn(ctx context.Context, sessionID, by uuid.UUID, text string, attachments []uuid.UUID, action json.RawMessage, maxWaiting int) (store.Turn, int, error) {
+	turn, waiting, err := a.Store.CreateTurn(ctx, sessionID, by, text, attachments, action, maxWaiting)
 	if err == nil {
 		a.changed(ctx, sessionID)
 	}
@@ -153,8 +153,8 @@ func (a announcing) EndTurn(ctx context.Context, turnID uuid.UUID, succeeded boo
 	return turn, ended, err
 }
 
-func (a announcing) AddApproval(ctx context.Context, turnID uuid.UUID, id string, request json.RawMessage) error {
-	err := a.Store.AddApproval(ctx, turnID, id, request)
+func (a announcing) AddApproval(ctx context.Context, turnID uuid.UUID, id, kind string, request json.RawMessage) error {
+	err := a.Store.AddApproval(ctx, turnID, id, kind, request)
 	if err == nil {
 		a.turnChanged(ctx, turnID)
 	}
@@ -167,6 +167,14 @@ func (a announcing) ResolveApproval(ctx context.Context, turnID uuid.UUID, id, o
 		a.turnChanged(ctx, turnID)
 	}
 	return asked, waited, first, err
+}
+
+func (a announcing) AnswerSurface(ctx context.Context, turnID uuid.UUID, surface string, answer json.RawMessage, by uuid.UUID) (string, bool, error) {
+	id, answered, err := a.Store.AnswerSurface(ctx, turnID, surface, answer, by)
+	if answered {
+		a.turnChanged(ctx, turnID)
+	}
+	return id, answered, err
 }
 
 func (a announcing) AnswerApproval(ctx context.Context, turnID uuid.UUID, id, optionID string, by uuid.UUID) (bool, error) {

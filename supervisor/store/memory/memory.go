@@ -86,10 +86,11 @@ func (t *turn) asked() time.Time {
 }
 
 type approval struct {
-	id                     string
+	id, kind               string
 	request                json.RawMessage
 	requestedAt            time.Time
 	optionID               string
+	answer                 json.RawMessage
 	answeredBy             uuid.UUID
 	answered, resolved     bool
 	answeredAt, resolvedAt time.Time
@@ -243,6 +244,7 @@ func (t *turn) record() store.Turn {
 	turn := t.Turn
 	turn.StartedAt, turn.StopReason, turn.EndedAt = clone(t.StartedAt), clone(t.StopReason), clone(t.EndedAt)
 	turn.CancelRequestedAt, turn.Failure, turn.Usage = clone(t.CancelRequestedAt), clone(t.Failure), usageOf(t.Usage)
+	turn.Action = bytes.Clone(t.Action)
 	return turn
 }
 
@@ -1302,7 +1304,7 @@ func (s *Store) queued() []*turn {
 	return queued
 }
 
-func (s *Store) CreateTurn(ctx context.Context, sessionID, by uuid.UUID, text string, attachments []uuid.UUID, maxWaiting int) (store.Turn, int, error) {
+func (s *Store) CreateTurn(ctx context.Context, sessionID, by uuid.UUID, text string, attachments []uuid.UUID, action json.RawMessage, maxWaiting int) (store.Turn, int, error) {
 	id, err := uuid.NewV7()
 	if err != nil {
 		return store.Turn{}, 0, err
@@ -1339,6 +1341,7 @@ func (s *Store) CreateTurn(ctx context.Context, sessionID, by uuid.UUID, text st
 	}
 	created := &turn{Turn: store.Turn{
 		ID: id, SessionID: sessionID, Seq: len(session.turns) + 1, State: store.TurnQueued, Text: text, CreatedBy: by, CreatedAt: s.now(),
+		Action: bytes.Clone(action),
 	}, attachments: carried}
 	for i, name := range store.UniqueNames(names) {
 		carried[i].TurnID, carried[i].Name = id, name
@@ -1748,7 +1751,7 @@ func (s *Store) asked(turnID uuid.UUID, id string) (*approval, *turn) {
 	return nil, turn
 }
 
-func (s *Store) AddApproval(ctx context.Context, turnID uuid.UUID, id string, request json.RawMessage) error {
+func (s *Store) AddApproval(ctx context.Context, turnID uuid.UUID, id, kind string, request json.RawMessage) error {
 	if err := s.begin(ctx); err != nil {
 		return err
 	}
@@ -1762,7 +1765,7 @@ func (s *Store) AddApproval(ctx context.Context, turnID uuid.UUID, id string, re
 	}
 	// A runner may report a request again.
 	if kept == nil {
-		turn.approvals = append(turn.approvals, &approval{id: id, request: bytes.Clone(request), requestedAt: s.now()})
+		turn.approvals = append(turn.approvals, &approval{id: id, kind: kind, request: bytes.Clone(request), requestedAt: s.now()})
 	}
 	return nil
 }
@@ -1806,20 +1809,67 @@ func (s *Store) AnswerApproval(ctx context.Context, turnID uuid.UUID, id, option
 	return true, nil
 }
 
+func (s *Store) AnswerSurface(ctx context.Context, turnID uuid.UUID, surface string, answer json.RawMessage, by uuid.UUID) (string, bool, error) {
+	if err := s.begin(ctx); err != nil {
+		return "", false, err
+	}
+	defer s.mu.Unlock()
+	turn, found := s.turns[turnID]
+	if !found {
+		return "", false, store.ErrNotFound
+	}
+	if err := valid("answer", answer); err != nil {
+		return "", false, err
+	}
+	for _, kept := range slices.Backward(turn.approvals) {
+		if kept.kind != store.AskedSurface || store.SurfaceOf(kept.request) != surface {
+			continue
+		}
+		if kept.answered || kept.resolved || turn.EndedAt != nil {
+			return kept.id, false, nil
+		}
+		kept.answer, kept.answeredBy, kept.answered, kept.answeredAt = bytes.Clone(answer), by, true, s.now()
+		return kept.id, true, nil
+	}
+	return "", false, store.ErrNotFound
+}
+
 func (s *Store) WaitingApprovals(ctx context.Context, turnID uuid.UUID) ([]json.RawMessage, error) {
 	if err := s.begin(ctx); err != nil {
 		return nil, err
 	}
 	defer s.mu.Unlock()
 	requests := []json.RawMessage{}
+	for _, approval := range s.waiting(turnID, store.AskedApproval) {
+		requests = append(requests, bytes.Clone(approval.request))
+	}
+	return requests, nil
+}
+
+func (s *Store) WaitingSurfaces(ctx context.Context, turnID uuid.UUID) ([]string, error) {
+	if err := s.begin(ctx); err != nil {
+		return nil, err
+	}
+	defer s.mu.Unlock()
+	surfaces := []string{}
+	for _, approval := range s.waiting(turnID, store.AskedSurface) {
+		surfaces = append(surfaces, store.SurfaceOf(approval.request))
+	}
+	return surfaces, nil
+}
+
+// waiting returns the turn's requests of the kind that wait for an answer,
+// oldest first. The caller holds mu.
+func (s *Store) waiting(turnID uuid.UUID, kind string) []*approval {
+	var waiting []*approval
 	if turn, found := s.turns[turnID]; found {
 		for _, approval := range turn.approvals {
-			if !approval.answered && !approval.resolved {
-				requests = append(requests, bytes.Clone(approval.request))
+			if approval.kind == kind && !approval.answered && !approval.resolved {
+				waiting = append(waiting, approval)
 			}
 		}
 	}
-	return requests, nil
+	return waiting
 }
 
 func (s *Store) WaitedForAnswers(ctx context.Context, turnID uuid.UUID) (time.Duration, error) {
@@ -1858,7 +1908,9 @@ func (s *Store) Answers(ctx context.Context, turnID *uuid.UUID) ([]store.Answer,
 		}
 		for _, approval := range turn.approvals {
 			if approval.answered && !approval.resolved {
-				answers = append(answers, store.Answer{TurnID: turn.ID, ID: approval.id, OptionID: approval.optionID})
+				answers = append(answers, store.Answer{
+					TurnID: turn.ID, ID: approval.id, Kind: approval.kind, OptionID: approval.optionID, Said: string(approval.answer),
+				})
 			}
 		}
 	}

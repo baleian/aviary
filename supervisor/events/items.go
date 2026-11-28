@@ -20,6 +20,9 @@ const (
 	mcpUnsupported    = "mcp.unsupported"
 	approvalRequested = "approval.requested"
 	approvalResolved  = "approval.resolved"
+	surfaceUpdate     = "surface.update"
+	surfaceWaiting    = "surface.waiting"
+	surfaceAnswered   = "surface.answered"
 )
 
 // Item types.
@@ -30,6 +33,8 @@ const (
 	itemPlan           = "plan"
 	itemMcpUnsupported = "mcp_unsupported"
 	itemApproval       = "approval"
+	itemSurface        = "surface"
+	itemAnswer         = "answer"
 )
 
 // Items assembles the items of the turn from its events, in the order in
@@ -42,6 +47,12 @@ const (
 //   - mcp_unsupported holds the fields of an mcp.unsupported event.
 //   - approval holds the fields of approval.requested and, once the harness
 //     has the answer, those of approval.resolved.
+//   - surface holds the id of a surface that the agent drew, its A2UI
+//     messages in order, and asked if a call of the agent waited on it. The
+//     data of the surface that a person left with an answer is a message of
+//     the surface from then on.
+//   - answer holds what a person said on a surface: its surface, the text,
+//     the action of the button, if any, and by.
 func (s *Streams) Items(ctx context.Context, turnID uuid.UUID) ([]json.RawMessage, error) {
 	turn := newRecord()
 	after := Start
@@ -67,14 +78,15 @@ func (s *Streams) Items(ctx context.Context, turnID uuid.UUID) ([]json.RawMessag
 // record assembles the items of a turn from its events.
 type record struct {
 	items []*item
-	// tools and approvals index their items by ID.
+	// tools, approvals and surfaces index their items by ID.
 	tools     map[string]*item
 	approvals map[string]*item
+	surfaces  map[string]*item
 	plan      *item
 }
 
 func newRecord() *record {
-	return &record{tools: map[string]*item{}, approvals: map[string]*item{}}
+	return &record{tools: map[string]*item{}, approvals: map[string]*item{}, surfaces: map[string]*item{}}
 }
 
 type item struct {
@@ -82,8 +94,11 @@ type item struct {
 	// messageID and text are set for messages and thoughts.
 	messageID string
 	text      strings.Builder
-	// fields is set for tool calls, plans and approvals.
+	// fields is set for tool calls, plans, approvals and answers.
 	fields map[string]json.RawMessage
+	// messages and asked are set for surfaces.
+	messages []json.RawMessage
+	asked    bool
 }
 
 // add adds the next event of the turn. Events that do not make up items are
@@ -103,6 +118,8 @@ func (r *record) add(eventType, data string) error {
 		kind = itemMcpUnsupported
 	case approvalRequested, approvalResolved:
 		kind = itemApproval
+	case surfaceUpdate, surfaceWaiting, surfaceAnswered:
+		kind = itemSurface
 	default:
 		return nil
 	}
@@ -138,8 +155,50 @@ func (r *record) add(eventType, data string) error {
 			r.approvals[id] = asked
 		}
 		maps.Copy(asked.fields, fields)
+	case itemSurface:
+		return r.draw(eventType, fields)
 	default:
 		return r.say(kind, fields)
+	}
+	return nil
+}
+
+// draw adds an event of a surface: one of its messages, a call that waits on
+// it, or a person's answer there.
+func (r *record) draw(eventType string, fields map[string]json.RawMessage) error {
+	var id string
+	if err := json.Unmarshal(fields["id"], &id); err != nil {
+		return err
+	}
+	surface, found := r.surfaces[id]
+	if !found {
+		surface = r.begin(itemSurface)
+		surface.fields = map[string]json.RawMessage{"id": fields["id"]}
+		r.surfaces[id] = surface
+	}
+	switch eventType {
+	case surfaceUpdate:
+		surface.messages = append(surface.messages, fields["message"])
+	case surfaceWaiting:
+		surface.asked = true
+	case surfaceAnswered:
+		if data, given := fields["data"]; given {
+			set, err := json.Marshal(map[string]any{
+				"version":         "1.0",
+				"updateDataModel": map[string]any{"surfaceId": id, "path": "/", "value": data},
+			})
+			if err != nil {
+				return err
+			}
+			surface.messages = append(surface.messages, set)
+		}
+		answer := r.begin(itemAnswer)
+		answer.fields = map[string]json.RawMessage{"surface": fields["id"]}
+		for _, name := range []string{"text", "action", "by"} {
+			if value, given := fields[name]; given {
+				answer.fields[name] = value
+			}
+		}
 	}
 	return nil
 }
@@ -189,6 +248,16 @@ func (r *record) encode() ([]json.RawMessage, error) {
 			fields := map[string]json.RawMessage{}
 			maps.Copy(fields, item.fields)
 			fields["type"] = json.RawMessage(`"` + item.kind + `"`)
+			if item.kind == itemSurface {
+				messages, err := json.Marshal(append([]json.RawMessage{}, item.messages...))
+				if err != nil {
+					return nil, err
+				}
+				fields["messages"] = messages
+				if item.asked {
+					fields["asked"] = json.RawMessage("true")
+				}
+			}
 			object = fields
 		}
 		var err error

@@ -24,6 +24,10 @@ the turn said drops it.
 | `mcp.unsupported` | `servers`: the MCP servers that the session has on but whose transport the harness does not support, each with `id`, `name` and `transport`. The turn runs without them. |
 | `approval.requested` | The harness asks a person, and waits. `id`: the request. `tool_call`: what the harness is about to do, with the fields of `tool.call`. `options`: the possible answers, each with `id`, `name` and `kind`, which is `allow_once`, `allow_always`, `reject_once` or `reject_always`. |
 | `approval.resolved` | The harness has its answer to the request `id`. `outcome`: `selected` with the chosen `option_id`, or `cancelled` if the turn was stopped before an answer came. `answered_by`: with an identity provider, the ID of the user who answered. |
+| `surface.update` | `id`: a surface that the agent draws, and `message`: the next of its A2UI messages, which the runner has checked against the components that agents draw with. A surface belongs to the turn that creates it. |
+| `surface.waiting` | The agent waits until a person answers on the surface `id`, as request `request` of the turn, which is numbered with the approval requests. |
+| `surface.answered` | The agent has the answer on the surface `id` to request `request`: `text`, `action` if the person pressed a button, `data` if the person changed the data of the surface, and `by`: with an identity provider, the ID of the user who answered. |
+| `surface.cancelled` | The agent no longer waits on the surface `id` for request `request`, without an answer: the turn was stopped, or the harness gave up the call. |
 | `turn.completed` | `stop_reason`: why the harness ended the turn. `usage`: the token usage that the harness reported, if any. The last event of the turn. |
 | `turn.failed` | The turn did not complete. `reason`: one of the reasons below. `message`: what is known of the failure. The last event of the turn. |
 | `turn.cancelled` | The turn was cancelled. The last event of the turn. |
@@ -63,8 +67,8 @@ over. An event has the type `session`, and its data is the session as
 - an MCP server is turned on or off for it,
 - its sandbox wakes, sleeps or is lost,
 - its newest turn changes: a message is accepted, the turn starts, an
-  approval request is made or answered, the turn is asked to stop, or it
-  ends.
+  approval request is made or answered, the agent waits on a surface or a
+  person answers there, the turn is asked to stop, or it ends.
 
 Changes that follow each other closely are sent as one event, with the
 session as it then is. A caller is sent the sessions that it may read: its

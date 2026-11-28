@@ -230,6 +230,8 @@ type turn struct {
 	Failure           map[string]string `json:"failure"`
 	Items             []json.RawMessage `json:"items"`
 	Approvals         []json.RawMessage `json:"approvals"`
+	Surfaces          []string          `json:"surfaces"`
+	Action            json.RawMessage   `json:"action"`
 }
 
 // request sends an API request and returns the response status and header.

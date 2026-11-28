@@ -351,6 +351,10 @@ type Turn struct {
 	Usage             *Usage     `json:"usage,omitempty"`
 	CancelRequestedAt *time.Time `json:"cancel_requested_at,omitempty"`
 	Failure           *Failure   `json:"failure,omitempty"`
+	// Action is what a person did on a surface of an earlier turn, if the
+	// message is that: the turn, the surface and the action of the button,
+	// as JSON.
+	Action json.RawMessage `json:"action,omitempty"`
 }
 
 // Failure describes why a turn failed.
@@ -486,7 +490,18 @@ type Origin struct {
 	SecretStore *SecretStore
 }
 
-// Approval is a request of a turn's harness for a person's approval.
+// The kinds of the requests of a turn that wait for a person.
+const (
+	// AskedApproval is a request of the harness for a person's approval,
+	// which is answered with one of its options.
+	AskedApproval = "approval"
+	// AskedSurface is a call of the agent that waits until a person answers
+	// on a surface that the agent drew.
+	AskedSurface = "surface"
+)
+
+// Approval is a request of a turn for a person: of its harness for an
+// approval, or of its agent for an answer on a surface.
 type Approval struct {
 	// Request is the request as the runner reported it.
 	Request json.RawMessage
@@ -498,11 +513,27 @@ type Approval struct {
 	AnsweredBy uuid.UUID
 }
 
-// Answer is the option that a person chose for an approval request, not yet
-// delivered to the harness.
+// Answer is a person's answer to a request of a turn, not yet delivered to
+// the harness: the option that the person chose for an approval request, or
+// what the person said on a surface.
 type Answer struct {
-	TurnID       uuid.UUID
-	ID, OptionID string
+	TurnID   uuid.UUID
+	ID, Kind string
+	OptionID string
+	// Said is the answer on a surface, as JSON.
+	Said string
+}
+
+// SurfaceOf returns the ID of the surface that a call waits on, from its
+// request, or "" if the request names none.
+func SurfaceOf(request json.RawMessage) string {
+	var call struct {
+		ID string `json:"id"`
+	}
+	if json.Unmarshal(request, &call) != nil {
+		return ""
+	}
+	return call.ID
 }
 
 // OptionKind returns the kind of the request's option with the given ID, or
@@ -783,8 +814,9 @@ type Store interface {
 	// has an unfinished turn, ErrUnknownAttachment if one of the attachments
 	// is not of the session, is named twice or is carried by another message,
 	// and ErrQueueFull if more than maxWaiting turns would wait. A maxWaiting
-	// of 0 means no limit.
-	CreateTurn(ctx context.Context, sessionID, by uuid.UUID, text string, attachments []uuid.UUID, maxWaiting int) (Turn, int, error)
+	// of 0 means no limit. The action, if any, is kept with the turn as
+	// given.
+	CreateTurn(ctx context.Context, sessionID, by uuid.UUID, text string, attachments []uuid.UUID, action json.RawMessage, maxWaiting int) (Turn, int, error)
 
 	// AnnounceQueue calls announce with the queued turns in the order in which
 	// they will run. Calls are serialized across Supervisors, so that queue
@@ -879,10 +911,12 @@ type Store interface {
 	EndTurn(ctx context.Context, turnID uuid.UUID, succeeded bool, failure Failure,
 		items func(context.Context) ([]json.RawMessage, error)) (Turn, bool, error)
 
-	// AddApproval stores an approval request of the turn's harness under the
-	// ID that the runner gave it. Adding a request that exists changes
-	// nothing. It fails if the turn does not exist.
-	AddApproval(ctx context.Context, turnID uuid.UUID, id string, request json.RawMessage) error
+	// AddApproval stores a request of the turn for a person, of the kind, under
+	// the ID that the runner gave it: an approval request of the harness, or
+	// a call of the agent that waits on a surface, whose request has the ID
+	// of the surface as id. Adding a request that exists changes nothing. It
+	// fails if the turn does not exist.
+	AddApproval(ctx context.Context, turnID uuid.UUID, id, kind string, request json.RawMessage) error
 
 	// ResolveApproval records that the harness has received its answer to the
 	// request, and the outcome. It returns the request and how long it waited,
@@ -898,12 +932,23 @@ type Store interface {
 	// already, is resolved, or its turn has ended.
 	AnswerApproval(ctx context.Context, turnID uuid.UUID, id, optionID string, by uuid.UUID) (bool, error)
 
-	// WaitingApprovals returns the turn's requests that wait for an answer,
-	// oldest first.
+	// AnswerSurface records what a person said on the surface for the last
+	// call of the turn that waited on it, and returns the ID of the call's
+	// request. The first answer stands: it reports false if the call has an
+	// answer already, is resolved, or its turn has ended. It returns
+	// ErrNotFound if no call of the turn waited on the surface.
+	AnswerSurface(ctx context.Context, turnID uuid.UUID, surface string, answer json.RawMessage, by uuid.UUID) (string, bool, error)
+
+	// WaitingApprovals returns the turn's approval requests that wait for an
+	// answer, oldest first.
 	WaitingApprovals(ctx context.Context, turnID uuid.UUID) ([]json.RawMessage, error)
 
-	// WaitedForAnswers returns how long the turn's approval requests waited
-	// for their answers, together, until now for those that wait.
+	// WaitingSurfaces returns the IDs of the surfaces on which calls of the
+	// turn wait for an answer, oldest first.
+	WaitingSurfaces(ctx context.Context, turnID uuid.UUID) ([]string, error)
+
+	// WaitedForAnswers returns how long the turn's requests waited for their
+	// answers, together, until now for those that wait.
 	WaitedForAnswers(ctx context.Context, turnID uuid.UUID) (time.Duration, error)
 
 	// Answers returns the answers that have not yet been delivered to the

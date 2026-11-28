@@ -998,7 +998,7 @@ func (s *records) ReplaceSecretStore(ctx context.Context, secrets store.SecretSt
 	return secretStoreFrom(row), err
 }
 
-func (s *records) CreateTurn(ctx context.Context, sessionID, by uuid.UUID, text string, attachments []uuid.UUID, maxWaiting int) (store.Turn, int, error) {
+func (s *records) CreateTurn(ctx context.Context, sessionID, by uuid.UUID, text string, attachments []uuid.UUID, action json.RawMessage, maxWaiting int) (store.Turn, int, error) {
 	id, err := uuid.NewV7()
 	if err != nil {
 		return store.Turn{}, 0, err
@@ -1025,6 +1025,9 @@ func (s *records) CreateTurn(ctx context.Context, sessionID, by uuid.UUID, text 
 	params := db.CreateTurnParams{ID: id, SessionID: sessionID, Text: text}
 	if by != uuid.Nil {
 		params.CreatedBy = &by
+	}
+	if action != nil {
+		params.Action = storable(action)
 	}
 	row, err := queries.CreateTurn(ctx, params)
 	var failure *pgconn.PgError
@@ -1354,8 +1357,8 @@ func (s *records) EndTurn(ctx context.Context, turnID uuid.UUID, succeeded bool,
 	return turn, true, tx.Commit(ctx)
 }
 
-func (s *records) AddApproval(ctx context.Context, turnID uuid.UUID, id string, request json.RawMessage) error {
-	return s.queries.AddApproval(ctx, db.AddApprovalParams{TurnID: turnID, ID: id, Request: storable(request)})
+func (s *records) AddApproval(ctx context.Context, turnID uuid.UUID, id, kind string, request json.RawMessage) error {
+	return s.queries.AddApproval(ctx, db.AddApprovalParams{TurnID: turnID, ID: id, Kind: kind, Request: storable(request)})
 }
 
 func (s *records) ResolveApproval(ctx context.Context, turnID uuid.UUID, id, outcome string) (store.Approval, time.Duration, bool, error) {
@@ -1388,6 +1391,30 @@ func (s *records) AnswerApproval(ctx context.Context, turnID uuid.UUID, id, opti
 	return answered == 1, err
 }
 
+func (s *records) AnswerSurface(ctx context.Context, turnID uuid.UUID, surface string, answer json.RawMessage, by uuid.UUID) (string, bool, error) {
+	id, err := s.queries.LastSurfaceCall(ctx, db.LastSurfaceCallParams{TurnID: turnID, Surface: surface})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, store.ErrNotFound
+	}
+	if err != nil {
+		return "", false, err
+	}
+	params := db.AnswerSurfaceParams{TurnID: turnID, ID: id, Answer: storable(answer)}
+	if by != uuid.Nil {
+		params.AnsweredBy = &by
+	}
+	answered, err := s.queries.AnswerSurface(ctx, params)
+	return id, answered == 1, err
+}
+
+func (s *records) WaitingSurfaces(ctx context.Context, turnID uuid.UUID) ([]string, error) {
+	surfaces, err := s.queries.WaitingSurfaces(ctx, turnID)
+	if surfaces == nil {
+		surfaces = []string{}
+	}
+	return surfaces, err
+}
+
 func (s *records) WaitingApprovals(ctx context.Context, turnID uuid.UUID) ([]json.RawMessage, error) {
 	rows, err := s.queries.WaitingApprovals(ctx, turnID)
 	if err != nil {
@@ -1412,7 +1439,7 @@ func (s *records) Answers(ctx context.Context, turnID *uuid.UUID) ([]store.Answe
 	}
 	answers := make([]store.Answer, len(rows))
 	for i, row := range rows {
-		answers[i] = store.Answer{TurnID: row.TurnID, ID: row.ID, OptionID: row.OptionID}
+		answers[i] = store.Answer{TurnID: row.TurnID, ID: row.ID, Kind: row.Kind, OptionID: row.OptionID, Said: string(row.Answer)}
 	}
 	return answers, nil
 }
@@ -1611,6 +1638,7 @@ func turnFrom(row db.Turn) store.Turn {
 		StopReason:        row.StopReason,
 		EndedAt:           row.EndedAt,
 		CancelRequestedAt: row.CancelRequestedAt,
+		Action:            row.Action,
 	}
 	if row.CreatedBy != nil {
 		turn.CreatedBy = *row.CreatedBy
