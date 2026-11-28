@@ -153,8 +153,9 @@ func (s *Service) Resume(_ context.Context, name string) error {
 	return nil
 }
 
-// Operate makes the next attempts calls to Resume for the sandbox return
-// sandbox.ErrOperating, as while another operation on it is in progress.
+// Operate makes the next attempts calls to Resume that would wake the sandbox
+// return sandbox.ErrOperating, as while another operation on it is in
+// progress.
 func (s *Service) Operate(name string, attempts int) {
 	s.change(name, func(m *made) { m.operating = attempts })
 }

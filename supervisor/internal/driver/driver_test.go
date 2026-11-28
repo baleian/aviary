@@ -1253,7 +1253,7 @@ func TestASessionThatIsNotUsedForLongerThanRetentionEnds(t *testing.T) {
 }
 
 // A session ends at the first look at the sandboxes after Retention, whether
-// its sandbox is there or lost, unless one of its turns has not ended.
+// its sandbox is there or lost.
 func TestASessionEndsAfterRetention(t *testing.T) {
 	i := install(t, func(config *Config) { config.Retention = time.Hour })
 	// ran returns a session that has run a turn, with the turn and the name of

@@ -354,7 +354,8 @@ func (c *Client) Create(ctx context.Context, request Request) error {
 }
 
 // SetEgress sets where the sandbox may connect. The egress gateway applies the
-// change after a short delay.
+// change after a short delay, except to TLS connections that it passes
+// through and that are already open.
 func (c *Client) SetEgress(ctx context.Context, name string, egress Egress) error {
 	return c.setEgress(ctx, name, egress, true)
 }

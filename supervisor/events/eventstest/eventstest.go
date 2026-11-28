@@ -73,7 +73,8 @@ func Run(t *testing.T, open func(t *testing.T) events.Log) {
 			received uint64
 		}{
 			{seq: 1, text: "one", received: 1},
-			// A runner resends a message that was not acknowledged.
+			// A message received again, as when the turn's events are read
+			// again.
 			{seq: 1, text: "one", received: 1},
 			// A message without an event, such as the one that ends the
 			// turn.
@@ -111,8 +112,8 @@ func Run(t *testing.T, open func(t *testing.T) events.Log) {
 		}
 	})
 
-	// A runner that loses its Supervisor resends the unacknowledged messages
-	// to another one, while the first may still be recording them.
+	// A Supervisor that takes a turn over reads its runner's events again,
+	// while the one it took over from may still be recording them.
 	t.Run("concurrent receive records each message once", func(t *testing.T) {
 		t.Parallel()
 		turn, answer := uuid.New(), words(1, 300)

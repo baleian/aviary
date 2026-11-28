@@ -16,8 +16,8 @@ import (
 // Egress says where a sandbox may connect. Substrate's egress gateway refuses
 // any other connection.
 type Egress struct {
-	// Hosts get no secrets: the gateway passes their TLS through and adds
-	// nothing to their requests.
+	// Hosts that Secrets does not name get no secrets: the gateway passes
+	// their TLS through and adds nothing to their requests.
 	Hosts []Host
 	// Secrets go into the requests to their hosts. The gateway terminates TLS
 	// for these hosts with its own certificate, which the sandbox trusts.
@@ -42,10 +42,10 @@ type Secret struct {
 }
 
 // HostOf returns the host of an http or https URL, with the scheme's default
-// port unless the URL has one. The host name may be "*", or start with "*."
-// to match any host in a domain. An IP address is refused, since the gateway
-// connects only to names, and so is localhost, which would be the gateway
-// itself.
+// port unless the URL has one. The host name may be "*", or have "*" as its
+// leftmost label, which matches exactly one label. An IP address is refused,
+// since the gateway connects only to names, and so is localhost, which would
+// be the gateway itself.
 func HostOf(address string) (Host, error) {
 	at, err := url.Parse(address)
 	if err != nil {

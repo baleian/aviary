@@ -155,7 +155,7 @@ func (s *Streams) AppendQueued(ctx context.Context, turnID uuid.UUID, position i
 }
 
 // AnnounceCancel tells every Supervisor that the turn was asked to stop,
-// since the turn's runner may be connected to any of them.
+// since any of them may follow the turn.
 func (s *Streams) AnnounceCancel(ctx context.Context, turnID uuid.UUID) error {
 	return s.log.Announce(ctx, cancelChannel, turnID)
 }

@@ -35,10 +35,10 @@ const (
 
 // receive records message ARGV[1] of the turn's runner and, if ARGV[2] is not
 // empty, appends the event of type ARGV[2] with data ARGV[3] to the stream,
-// atomically. It ignores a message that is already recorded, since a runner
-// resends unacknowledged messages, which the Supervisor it lost may still be
-// recording. It returns -1 for a message that does not follow the last
-// recorded one.
+// atomically. It ignores a message that is already recorded, since
+// Supervisors that follow the same turn, or read its events again, receive
+// the same messages. It returns -1 for a message that does not follow the
+// last recorded one.
 var receive = valkey.NewLuaScript(`
 local last = tonumber(redis.call('GET', KEYS[2]) or '0')
 local seq = tonumber(ARGV[1])

@@ -408,8 +408,8 @@ func (t *Turn) Stopped(tb testing.TB) {
 	}
 }
 
-// Said waits for the next answer on a surface that one of the turn's calls
-// waits on, and returns the request and the answer.
+// Said waits for the next answer on a surface that the runner gets for the
+// turn, and returns the request and the answer.
 func (t *Turn) Said(tb testing.TB) (request, answer string) {
 	tb.Helper()
 	for end := time.Now().Add(patience); ; time.Sleep(5 * time.Millisecond) {
