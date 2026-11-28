@@ -24,16 +24,16 @@ import (
 	"k8s.io/client-go/transport/spdy"
 )
 
-// The sandboxes of the sessions are actors of Agent Substrate, in the
-// atespace of the chart. The tests read them through the API of Substrate, at
-// a port of one of its pods that is forwarded to them, as the ServiceAccount
-// ate-client, which the installation makes an owner of every atespace.
+// Session sandboxes are Agent Substrate actors in the chart's atespace. The
+// tests read them through Substrate's API, on a port forwarded from one of
+// its pods, as the ServiceAccount ate-client, which the installation makes an
+// owner of every atespace.
 const (
 	substrateNamespace = "ate-system"
 	atespace           = "aviary"
 )
 
-// substrate returns a client of the API of Substrate.
+// substrate returns a client of Substrate's API.
 var substrate = sync.OnceValues(func() (ateapi.ControlClient, error) {
 	pods, err := cluster.CoreV1().Pods(substrateNamespace).List(ctx, metav1.ListOptions{LabelSelector: "app=ate-api-server"})
 	if err != nil {
@@ -71,7 +71,7 @@ var substrate = sync.OnceValues(func() (ateapi.ControlClient, error) {
 		return nil, err
 	}
 
-	// The API's certificate is signed by the service certificates of Substrate.
+	// Substrate's service certificate signer signs the API's certificate.
 	bundles, err := cluster.CertificatesV1().ClusterTrustBundles().List(ctx, metav1.ListOptions{LabelSelector: "podcert.ate.dev/canarying=live"})
 	if err != nil {
 		return nil, err
@@ -106,7 +106,7 @@ func (b bearer) GetRequestMetadata(context.Context, ...string) (map[string]strin
 
 func (bearer) RequireTransportSecurity() bool { return true }
 
-// control returns the client of the API of Substrate, or fails the test.
+// control returns the client of Substrate's API, or fails the test.
 func control(t *testing.T) ateapi.ControlClient {
 	t.Helper()
 	client, err := substrate()
@@ -116,7 +116,7 @@ func control(t *testing.T) ateapi.ControlClient {
 	return client
 }
 
-// actor is what the tests read of the sandbox of a session.
+// actor is what the tests read of a session's sandbox.
 type actor struct {
 	UID   string
 	State ateapi.ActorState
@@ -138,7 +138,7 @@ func actorOf(t *testing.T, session string) *actor {
 	return &actor{UID: found.GetMetadata().GetUid(), State: found.GetStatus().GetState()}
 }
 
-// sandboxCount returns the number of sandboxes of sessions.
+// sandboxCount returns the number of session sandboxes.
 func sandboxCount(t *testing.T) int {
 	t.Helper()
 	count, page := 0, ""
@@ -161,7 +161,7 @@ func sandboxCount(t *testing.T) int {
 	}
 }
 
-// deleteSandbox deletes the sandbox of the session, as if something else had.
+// deleteSandbox deletes the session's sandbox, as if something else had.
 // Substrate refuses it while another operation on the sandbox is in progress,
 // as when the Supervisors put it to sleep to make room for other turns.
 func deleteSandbox(t *testing.T, session string) {

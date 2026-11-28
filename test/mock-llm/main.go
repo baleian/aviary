@@ -14,18 +14,18 @@
 //	               calls a tool of an MCP server with the JSON arguments,
 //	               then replies with the tool's output. The tool is the first
 //	               that the harness offers whose name ends with the server's
-//	               and the tool's, as in "server_tool" or "mcp__server__tool"
+//	               name and the tool's, such as "server_tool" or
+//	               "mcp__server__tool"
 //	describe <server> <tool>
-//	               replies with the description of a tool of an MCP server as
-//	               the harness offers it, and the names of its parameters
-//	               and of those that it requires, as JSON
-//	attached       replies with what follows the instruction in its message,
-//	               as the links to the files that a message carries do, a
-//	               part per line, or "nothing" if nothing does
+//	               replies, as JSON, with the description of an MCP server's
+//	               tool as the harness offers it, the names of its parameters
+//	               and the names of the required ones
+//	attached       replies with the parts that follow the instruction in its
+//	               message, such as the links to the message's attachments,
+//	               one per line, or "nothing" if there are none
 //	pictures       replies with the media types of the pictures that the
-//	               harness gave the model in the conversation, with a
-//	               message or as what a tool read, one per line, or "none"
-//	               if it gave none
+//	               harness sent in the conversation, in a message or in a
+//	               tool's output, one per line, or "none" if there are none
 //	recall         replies with the user's earlier instructions, one per
 //	               line, or "nothing" if there are none
 //	find <text>    replies "present" if the harness sent the text along with
@@ -37,25 +37,24 @@
 //	flaky <text>   refuses the request once, as an overloaded model server
 //	               does, and replies with the text when the harness retries
 //
-// Any other message gets the reply "mock". An instruction is a part of its
-// message by itself: what the harness puts before or after it in the message
-// is not of it.
+// Any other message gets the reply "mock". An instruction is a message part
+// of its own: other parts that the harness puts in the message are not part
+// of the instruction.
 //
 // Requests must carry the API key given in MOCK_LLM_API_KEY. Every response
 // reports the same token usage, 11 input and 7 output tokens. GET /v1/models
-// lists one model, "mock". Asked as the model "mock-text", it refuses a
-// request that carries a picture, as a model does that takes only text.
+// lists one model, "mock". As the model "mock-text", it refuses a request
+// that carries a picture, as a text-only model does.
 //
-// mock-llm is also the forward proxy of the harness tests that run without a
+// mock-llm is also the forward proxy for the harness tests that run without a
 // cluster. As a proxy it forwards nothing: it refuses each request and logs
 // the requested host, so that a test can see what went out.
 //
-// It is also an MCP server, with the same API key, at /mcp by Streamable
-// HTTP and at /sse by SSE. Its one tool, headers, reports the values of the
-// headers that it is given by name, as the request that began the session
-// had them, so that a test can see what reached the server. At /locked/mcp
-// and /locked/sse, it refuses every request with 401, as a server does whose
-// token is not valid.
+// It is also an MCP server, with the same API key, at /mcp over Streamable
+// HTTP and at /sse over SSE. Its one tool, headers, reports the named headers
+// of the request that began the session, so that a test can see what reached
+// the server. At /locked/mcp and /locked/sse, it refuses every request with
+// 401, as a server does when the token is not valid.
 //
 // It also serves a small Python package, aviary-probe, for tests to install
 // with pip: GET /packages/aviary_probe-1.0-py3-none-any.whl.
@@ -137,8 +136,8 @@ func newMock(apiKey string) http.Handler {
 	session := func(r *http.Request) *mcp.Server { return mcpServer(r.Header.Clone()) }
 	mux.HandleFunc("/mcp", withKey(apiKey, mcp.NewStreamableHTTPHandler(session, nil).ServeHTTP))
 	mux.HandleFunc("/sse", withKey(apiKey, mcp.NewSSEHandler(session, nil).ServeHTTP))
-	// A server that refuses every caller, as one does whose token is not
-	// valid, and says where its OAuth metadata is, as MCP servers do.
+	// A server that refuses every caller, as when the token is not valid, and
+	// says where its OAuth metadata is, as MCP servers do.
 	locked := func(w http.ResponseWriter, r *http.Request) {
 		slog.Info("refused MCP request", "method", r.Method, "path", r.URL.Path)
 		w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer resource_metadata="http://%s/.well-known/oauth-protected-resource%s"`, r.Host, r.URL.Path))
@@ -197,8 +196,8 @@ type headersInput struct {
 	Names []string `json:"names" jsonschema:"the names of the headers to report"`
 }
 
-// mcpServer returns the MCP server of a session that a request with the
-// headers began.
+// mcpServer returns the MCP server for a session whose first request had
+// the headers.
 func mcpServer(begun http.Header) *mcp.Server {
 	server := mcp.NewServer(&mcp.Implementation{Name: "mock-llm", Version: "1.0"}, nil)
 	mcp.AddTool(server, &mcp.Tool{
@@ -240,13 +239,13 @@ func (m *mock) next(c conversation) answer {
 
 // conversation is a model request as the script sees it.
 type conversation struct {
-	// model is the model that the request asks.
+	// model is the requested model.
 	model string
 	// said holds the user messages, oldest first.
 	said []string
 	// attached holds what followed the last instruction in its message.
 	attached []string
-	// pictures holds the media types of the pictures of the conversation.
+	// pictures holds the media types of the conversation's pictures.
 	pictures []string
 	// sent holds the text that the harness added itself: its instructions to
 	// the model, and the messages that it added to the conversation.
@@ -273,8 +272,8 @@ func (s shellTool) call(command string) *call {
 	return &call{name: s.name, arguments: string(encoded)}
 }
 
-// call is a call of a tool: its name, the namespace in which the harness
-// offers it, if any, and its JSON arguments.
+// call is a tool call: the tool's name, the namespace in which the harness
+// offers it, if any, and the JSON arguments.
 type call struct {
 	name, namespace, arguments string
 }
@@ -300,7 +299,7 @@ func (a answer) called() string {
 }
 
 // wait pauses after a word of the answer. It reports false if the request was
-// cancelled meanwhile.
+// canceled meanwhile.
 func (a answer) wait(r *http.Request) bool {
 	select {
 	case <-time.After(a.pause):
@@ -311,8 +310,8 @@ func (a answer) wait(r *http.Request) bool {
 }
 
 // hear adds a user message, part by part. A part that is not an instruction
-// is taken to be added by the harness, and also goes to sent. Those that
-// follow an instruction in its message are attached to it, and are no
+// is taken to be added by the harness, and also goes to sent. Parts that
+// follow an instruction in its message are attached to it, and are not
 // messages of their own.
 func (c *conversation) hear(parts ...string) {
 	instructed := false
@@ -439,9 +438,9 @@ func (c conversation) use(rest string) answer {
 	return answer{call: called}
 }
 
-// search returns a search for the tool of an MCP server that the harness does
-// not offer, if the harness offers the tools of MCP servers only once the
-// model has searched for them and the model has not yet.
+// search returns a tool search for an MCP server's tool that the harness does
+// not offer, if the harness offers MCP servers' tools only after a search and
+// the model has not searched yet. Otherwise it returns nil.
 func (c conversation) search(called *call, server, name string) *answer {
 	searches := slices.ContainsFunc(c.tools, func(offered tool) bool { return offered.Name == toolSearch })
 	if called != nil || !searches || c.searched {
@@ -450,8 +449,8 @@ func (c conversation) search(called *call, server, name string) *answer {
 	return &answer{call: &call{name: toolSearch, arguments: fmt.Sprintf(`{"query": %q}`, server+" "+name)}}
 }
 
-// describe replies with what the harness tells the model of a tool of an MCP
-// server. rest is the server's name and the tool's.
+// describe replies with what the harness tells the model about an MCP
+// server's tool. rest is the server's name and the tool's.
 func (c conversation) describe(rest string) answer {
 	server, name, _ := strings.Cut(rest, " ")
 	name = strings.TrimSpace(name)
@@ -497,14 +496,14 @@ type tool struct {
 	Tools       []tool `json:"tools"`
 }
 
-// toolSearch is the name of the tool with which Claude Code has the model
-// search for the tools of MCP servers before it offers them.
+// toolSearch is the tool that Claude Code offers for the model to search for
+// MCP servers' tools before it offers them.
 const toolSearch = "ToolSearch"
 
 // findTool returns a call of the first tool whose name ends with the server's
 // name and the tool's, set apart by "_", "." or ":" from each other and from
-// what comes before, and the tool, or nil. The name of a tool in a namespace
-// begins with the namespace's.
+// what comes before, and the tool, or nil. A tool in a namespace is matched
+// as "namespace.tool".
 func findTool(tools []tool, server, name string) (*call, tool) {
 	named := func(full string) bool {
 		before, found := strings.CutSuffix(full, name)
@@ -598,8 +597,8 @@ func texts(content json.RawMessage) []string {
 }
 
 // pictures returns the media types of the pictures in a part of a request,
-// in their order, in whichever shape an API has for a picture: with a
-// message or in the output of a tool, as a data URL or as its data.
+// in order, in any API's shape for a picture: in a message or in a tool's
+// output, as a data URL or as its data.
 func pictures(part json.RawMessage) []string {
 	var value any
 	json.Unmarshal(part, &value)
@@ -613,8 +612,8 @@ func pictures(part json.RawMessage) []string {
 			}
 		case map[string]any:
 			kind, _ := value["type"].(string)
-			// A data URL is the address of Chat Completions, in an object,
-			// and of Responses.
+			// Chat Completions puts the data URL in an object, Responses
+			// directly.
 			address, _ := value["image_url"].(string)
 			if inner, nested := value["image_url"].(map[string]any); nested {
 				address, _ = inner["url"].(string)
@@ -628,8 +627,8 @@ func pictures(part json.RawMessage) []string {
 			case kind == "image" && media != "":
 				found = append(found, media)
 			default:
-				// What holds pictures deeper down, such as the result of a
-				// tool. Fields are walked by name: a list of parts is one
+				// Pictures may be nested deeper, as in a tool's result.
+				// Fields are walked in name order: a list of parts is one
 				// field, and keeps its own order.
 				for _, name := range slices.Sorted(maps.Keys(value)) {
 					walk(value[name])
@@ -928,7 +927,7 @@ func (m *mock) messages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c := conversation{model: request.Model, sent: []string{text(request.System)}}
-	// The names of the tools that the model called, by the IDs of the calls.
+	// The names of the tools that the model called, by call ID.
 	called := map[string]string{}
 	for i, message := range request.Messages {
 		c.pictures = append(c.pictures, pictures(message.Content)...)

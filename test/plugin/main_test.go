@@ -15,7 +15,7 @@ import (
 	"aviary/supervisor/store/storetest"
 )
 
-// database is a test's database, by its address.
+// database is the address of a test's database.
 type database string
 
 func (d database) Open(t *testing.T) store.Store {

@@ -1,10 +1,8 @@
-// Command plugin is a build of the Supervisor outside its module, with
-// plugins of its own, as for a database or an event log that Aviary has no
-// plugin for. docs/src/content/docs/operate/plugins.md describes such a
-// build, and the tests of this module keep it accurate.
+// Command plugin builds the Supervisor outside its module with plugins of its
+// own, as docs/src/content/docs/operate/plugins.md describes for a database
+// or an event log that Aviary has no plugin for.
 //
-// The plugins keep everything in memory, in place of the product that a real
-// plugin connects to.
+// The plugins keep everything in memory instead of connecting to a product.
 package main
 
 import (
@@ -20,8 +18,6 @@ import (
 	memorystore "aviary/supervisor/store/memory"
 )
 
-// The build has its own plugins for the database and the event log, and
-// Aviary's for secret stores.
 var plugins = app.Plugins{
 	Databases:    []store.Plugin{&databases{}},
 	EventLogs:    []events.Plugin{&logs{}},

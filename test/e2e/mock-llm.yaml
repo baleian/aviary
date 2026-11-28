@@ -58,9 +58,9 @@ spec:
       port: 80
       targetPort: http
 ---
-# The mock model server as the MCP servers of the tests, each at a host of
-# its own: the egress gateway puts a secret into a header of the requests to
-# a host whichever server they are for.
+# The mock model server as the tests' MCP servers, each at its own host: the
+# egress gateway puts a header's secret into every request to a host,
+# whichever server the request is for.
 apiVersion: v1
 kind: Service
 metadata:
@@ -87,8 +87,8 @@ spec:
       port: 80
       targetPort: http
 ---
-# A port where nothing listens. Its connections reach the pod of the mock
-# model server, which refuses them, whatever the network of the cluster does
+# A port where nothing listens. Connections to it reach the mock model
+# server's pod and are refused there, whatever the cluster's network does
 # with a port that no Service has.
 apiVersion: v1
 kind: Service

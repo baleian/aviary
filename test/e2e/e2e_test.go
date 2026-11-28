@@ -1,4 +1,4 @@
-// Package e2e tests that the parts of Aviary work together as the chart
+// Package e2e tests that Aviary's components work together as the chart
 // installs them in a cluster. `make e2e` creates a kind cluster, installs
 // Aviary with the values in this directory, runs TestAviary, moves the
 // installation to MySQL, Redis and Keycloak to run TestMoved, and deletes
@@ -54,8 +54,8 @@ var (
 	// apiURL is the Aviary API at a node port of the cluster.
 	apiURL = os.Getenv("AVIARY_E2E_API")
 	// identity reports whether the installation authenticates requests with
-	// the cluster's identity provider, as the one that `make e2e-move` moves
-	// to Keycloak does.
+	// the cluster's identity provider, as it does once `make e2e-move` has
+	// moved it to Keycloak.
 	identity = os.Getenv("AVIARY_E2E_IDENTITY") != ""
 	// harnesses are the names of the installed harnesses. Tests that do not
 	// depend on the harness use the first.
@@ -220,8 +220,8 @@ func create(t *testing.T, path, body string) string {
 // a name as it is given, so the Service has its full name.
 const (
 	mockHost = "mock-llm.aviary-e2e.svc.cluster.local"
-	// mcpHost and sseHost are the mock model server as the MCP servers of the
-	// tests, of Streamable HTTP and of SSE.
+	// mcpHost and sseHost are the mock model server as the tests' MCP
+	// servers, over Streamable HTTP and over SSE.
 	mcpHost  = "mock-mcp.aviary-e2e.svc.cluster.local"
 	sseHost  = "mock-sse.aviary-e2e.svc.cluster.local"
 	mockURL  = "http://" + mockHost + "/v1"
@@ -236,8 +236,8 @@ func provider(t *testing.T, project, key string) string {
 	return create(t, "/v1/projects/"+project+"/providers", fmt.Sprintf(`{"name": "mock", "url": %q, "api_key": {"value": %q}}`, mockURL, key))
 }
 
-// The cluster's secret store, and supervisor.secretStores.cacheSeconds in
-// values.yaml.
+// The cluster's secret store, and how long the Supervisors cache its values:
+// supervisor.secretStores.cacheSeconds in values.yaml.
 const (
 	storeAddress = "http://openbao.aviary-data:8200"
 	remembered   = 5 * time.Second
@@ -292,8 +292,8 @@ func newProject(t *testing.T) string {
 	return create(t, "/v1/projects", fmt.Sprintf(`{"slug": %q}`, unique("e2e")))
 }
 
-// agentOf creates an agent in the project from body, with a slug of its own
-// and a model of the provider.
+// agentOf creates an agent in the project from body, with a unique slug and
+// a model of the provider.
 func agentOf(t *testing.T, project, provider, body string) agent {
 	t.Helper()
 	var settings map[string]any
@@ -507,7 +507,7 @@ func (r *reader) end(t *testing.T) event {
 	return events[len(events)-1]
 }
 
-// change is a session as the stream of its project's changes sends it.
+// change is a session as its project's change stream sends it.
 type change struct {
 	ID       string `json:"id"`
 	Sandbox  string `json:"sandbox"`
@@ -633,7 +633,7 @@ func words(count int) (said, message string) {
 	return said, "drawl " + said
 }
 
-// egressLog returns the JSON lines of the access log of the egress gateway.
+// egressLog returns the JSON lines of the egress gateway's access log.
 func egressLog(t *testing.T) []map[string]any {
 	t.Helper()
 	var lines []map[string]any

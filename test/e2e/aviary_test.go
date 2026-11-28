@@ -24,17 +24,17 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// TestAviary runs all the tests, on the installation of `make e2e-up`. The
-// tests under "turns" run in parallel, each with its own sessions, and then
-// those under "surfaces", whose turns wait long for people, so that the
-// tests before them do not wait for room meanwhile. The last two take the
-// Supervisors down, which would break the others' open requests, so they run
-// last.
+// TestAviary runs all the tests on the installation that `make e2e-up`
+// makes. The tests under "turns" run in parallel, each with its own sessions.
+// The tests under "surfaces" run after them, since their turns wait long for
+// people and the other tests would wait for room meanwhile. The last two
+// take the Supervisors down, which would break the others' open requests, so
+// they run last.
 func TestAviary(t *testing.T) {
-	// `make e2e-move` then moves the installation to another database, and
-	// the Supervisors there know none of these sessions, so the tests end once
-	// the sandboxes of their sessions are gone. A deletion that fails is
-	// retried at the next look at the sandboxes.
+	// `make e2e-move` then moves the installation to another database, where
+	// the Supervisors know none of these sessions, so the tests end only once
+	// their sandboxes are gone. The Supervisors retry a failed deletion at
+	// their next look at the sandboxes.
 	t.Cleanup(func() {
 		eventually(t, look+soon, "the sandboxes of the ended sessions are left behind", func() bool {
 			return sandboxCount(t) == 0
@@ -100,9 +100,9 @@ func TestAviary(t *testing.T) {
 }
 
 // TestMoved runs again, on the installation that `make e2e-move` has moved
-// to MySQL, Redis and Keycloak, the tests in which the database, the event
-// log and the identity provider take the most part, and the test of what
-// each user may do. The plugin tests cover the rest against each product.
+// to MySQL, Redis and Keycloak, the tests that depend most on the database,
+// the event log and the identity provider, and the test of what each user
+// may do. The plugin tests cover the rest against each product.
 func TestMoved(t *testing.T) {
 	if !identity {
 		t.Fatal("the installation does not authenticate requests: run `make e2e-move` to move it to MySQL, Redis and Keycloak")
@@ -192,7 +192,7 @@ func session(t *testing.T, name string) {
 	write := fmt.Sprintf("run printf %s > %s", content, file)
 	first := run(t, session, write)
 	// A harness reports the usage of one model response or of all of them,
-	// and every mock-llm response reports 11 input and 7 output tokens.
+	// and every mock-llm response reports the same usage.
 	answers := first.Usage["total_tokens"] / 18
 	if answers < 1 || first.Usage["input_tokens"] != 11*answers || first.Usage["output_tokens"] != 7*answers {
 		t.Errorf("first turn usage = %v, want 11 input and 7 output tokens per model response", first.Usage)
@@ -247,9 +247,9 @@ func session(t *testing.T, name string) {
 	})
 }
 
-// An agent that is replaced runs the next turn of its sessions as it then is,
-// also in a sandbox that is awake: here with other instructions. The harness
-// is started again for that, and still has the conversation.
+// A replaced agent runs its sessions' next turns with its new settings, here
+// other instructions, even in an awake sandbox. The harness restarts for that
+// and still has the conversation.
 func replaces(t *testing.T, name string) {
 	before, after := unique("plum"), unique("pear")
 	project := newProject(t)
@@ -276,7 +276,7 @@ func replaces(t *testing.T, name string) {
 }
 
 // An idle session sleeps: its sandbox leaves its worker, and a snapshot keeps
-// it. The next message wakes it, where the agent still has the conversation,
+// it. The next message wakes it, and the agent still has the conversation,
 // its files and the packages that it installed.
 func sleeps(t *testing.T, name string) {
 	session := newAgent(t, harness(name)).session(t)
@@ -296,8 +296,8 @@ func sleeps(t *testing.T, name string) {
 	if state := sandboxState(t, session); state != "awake" {
 		t.Errorf("session says that its sandbox is %q, want awake", state)
 	}
-	// Other tests have sandboxes too, so the state metrics are only checked
-	// to count this one.
+	// Other tests have sandboxes too, so the check is only that the state
+	// metrics count this one.
 	counted := func(state string) float64 {
 		return total(metrics(t, "state-metrics"), `aviary_sandboxes{state="`+state+`"}`)
 	}
@@ -329,10 +329,10 @@ func sleeps(t *testing.T, name string) {
 	}
 }
 
-// A message carries files: they are uploaded for the session, and are in the
-// home of its sandbox when the turn of the message starts, whatever their
-// names and sizes. The model is told of them in the order of the message.
-// They can be downloaded as they were uploaded.
+// A message carries files: they are uploaded for the session, and are in its
+// sandbox's home when the message's turn starts, whatever their names and
+// sizes. The model is told of them in the message's order. They download as
+// they were uploaded.
 func attaches(t *testing.T) {
 	session := newAgent(t, harness(harnesses[0])).session(t)
 	// Megabytes that do not compress, and a name that needs care.
@@ -411,10 +411,10 @@ func attaches(t *testing.T) {
 	}
 }
 
-// The files of a session's workspace are read and written through the API,
-// whether its sandbox runs, sleeps or is yet to be made: the first file that
-// is written makes the sandbox, the agent finds what was written, and what
-// the agent writes is read.
+// A session's workspace files are read and written through the API, whether
+// its sandbox runs, sleeps or does not exist yet: writing the first file
+// makes the sandbox, the agent finds what was written, and what the agent
+// writes can be read.
 func workspaceFiles(t *testing.T) {
 	session := newAgent(t, harness(harnesses[0])).session(t)
 	files := "/v1/sessions/" + session + "/files"
@@ -424,10 +424,9 @@ func workspaceFiles(t *testing.T) {
 	}
 	type listing struct{ Entries []entry }
 	// send sends a request for the files and returns the status, the header
-	// and the body of the response. The workers may all be busy with the
-	// turns of other tests, so that the sandbox cannot wake: a request that
-	// is refused with 503 is sent again after its Retry-After, as a client
-	// does.
+	// and the body of the response. The workers may all be busy with other
+	// tests' turns, so that the sandbox cannot wake: a request that is
+	// refused with 503 is sent again after its Retry-After, as a client does.
 	send := func(method, what, body string, headers ...string) (int, http.Header, []byte) {
 		t.Helper()
 		for deadline := time.Now().Add(patience); ; {
@@ -583,7 +582,7 @@ func workspaceFiles(t *testing.T) {
 const fetch = `run node -e "fetch(process.argv[1]).then(r => console.log('status', r.status), () => console.log('failed'))" `
 
 // A sandbox holds no model API key, and reaches only the hosts that it may:
-// those of the installation, and the provider of its turn, into whose
+// the installation's allowed hosts and its turn's provider, into whose
 // requests the egress gateway puts the key.
 func egress(t *testing.T) {
 	project := newProject(t)
@@ -609,10 +608,10 @@ func egress(t *testing.T) {
 		session := agent.session(t)
 		fetched := run(t, session, fetch+"http://"+mockHost+"/healthz")
 		again := run(t, session, "say again")
-		// The access log of the egress gateway says, for each request that a
-		// sandbox sends, the turn, session, agent and project that it is for:
-		// those of the turn that sends it, even on a connection that an
-		// earlier turn opened, as the harness's to its model may be.
+		// The egress gateway's access log names, for each request that a
+		// sandbox sends, the turn, session, agent and project of the turn
+		// that sends it, even on a connection that an earlier turn opened, as
+		// the harness's connection to its model may be.
 		want := map[string]string{"turn": fetched.ID, "session": session, "agent": agent.id, "project": project}
 		var logged map[string]any
 		eventually(t, soon, "the egress gateway did not log the requests of the turns to "+mockHost, func() bool {
@@ -1228,11 +1227,11 @@ func waits(t *testing.T) {
 	}
 }
 
-// An agent uses the tools of the MCP servers that its session has on, which
+// An agent uses the tools of the MCP servers turned on in its session, which
 // mock-llm serves. The harness sends each request with the server's headers,
-// and the egress gateway puts the server's token in place of a placeholder. A
-// harness that does not support a server's transport says so in the turn, and
-// a server that the session turns off is gone from its next turn.
+// and the egress gateway puts the server's token in place of a placeholder.
+// The turn records a server whose transport the harness does not support,
+// and a server that the session turns off is gone from its next turn.
 func mcpServers(t *testing.T, harness string) {
 	project := newProject(t)
 	server := func(slug, url, transport string) string {
@@ -1278,7 +1277,7 @@ func mcpServers(t *testing.T, harness string) {
 	}
 }
 
-// itemsOf returns the items of the turn of the type.
+// itemsOf returns the turn's items of the given type.
 func itemsOf(t *testing.T, of turn, kind string) []map[string]any {
 	t.Helper()
 	var found []map[string]any
@@ -1294,8 +1293,8 @@ func itemsOf(t *testing.T, of turn, kind string) []map[string]any {
 	return found
 }
 
-// mcpCalls returns the calls of the tools of MCP servers in the turn, each as
-// the server's ID, its slug and the tool.
+// mcpCalls returns the turn's calls of MCP servers' tools, each as the
+// server's ID, its slug and the tool.
 func mcpCalls(t *testing.T, of turn) []string {
 	t.Helper()
 	var called []string
