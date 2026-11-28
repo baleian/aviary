@@ -1,9 +1,9 @@
 ---
 title: Aviary
-description: Aviary runs AI agent harnesses on Kubernetes, each session in a sandbox of its own.
+description: Aviary runs AI agent harnesses on Kubernetes, each session in its own sandbox.
 template: splash
 hero:
-  tagline: Run AI agent harnesses, such as OpenCode, Codex and Claude Code, on Kubernetes. Each session works in a sandbox of its own, and keeps its conversation and its files between turns.
+  tagline: Run AI agent harnesses, such as OpenCode, Codex and Claude Code, on Kubernetes. Each session works in its own sandbox and keeps its conversation and files between turns.
   image:
     file: ../../assets/logo.svg
   actions:
@@ -37,7 +37,7 @@ import { Card, CardGrid, LinkCard } from "@astrojs/starlight/components";
   />
   <LinkCard
     title="Reference"
-    description="The API, the values of the Helm chart and the metrics."
+    description="The API, the Helm chart's values and the metrics."
     href="/reference/api/overview/"
   />
 </CardGrid>
@@ -47,28 +47,28 @@ import { Card, CardGrid, LinkCard } from "@astrojs/starlight/components";
 <CardGrid>
   <Card title="Controlled egress" icon="random">
     An agent reaches only the hosts that the installation and its turn allow,
-    and every secret that is put into a request is logged with the turn and
-    the user that it came from.
+    and every connection that leaves a sandbox is logged with its turn and
+    user.
   </Card>
   <Card title="No keys in sandboxes" icon="padlock">
-    Each agent names its model at a model provider that its project registers,
-    and no sandbox holds the provider's API key.
+    Each agent uses a model at a provider that its project registers, and no
+    sandbox holds the provider's API key.
   </Card>
   <Card title="Persistent sessions" icon="comment">
     Sessions continue across turns, and their conversations can be read back
     through the API.
   </Card>
   <Card title="Sleeping sessions" icon="moon">
-    A session that is not in use is put to sleep: a snapshot keeps it, so it
-    uses no CPU or memory. Its next turn wakes it where it was.
+    An idle session is put to sleep: a snapshot holds it, so it uses no CPU
+    or memory. The next turn wakes it where it left off.
   </Card>
   <Card title="A queue" icon="list-format">
-    The number of turns that run at once is a setting. Further turns wait in
-    order.
+    A turn runs as soon as a worker has room for its sandbox. Other turns
+    wait in order.
   </Card>
   <Card title="Approval" icon="approve-check-circle">
-    Agents act without asking. What a harness asks a person, such as the
-    approval of a plan, waits for an answer.
+    Agents act without asking. When a harness asks a person, for example to
+    approve a plan, the turn waits for an answer.
   </Card>
   <Card title="Access control" icon="setting">
     With an identity provider, callers are authenticated and limited to what

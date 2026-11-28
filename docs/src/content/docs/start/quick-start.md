@@ -12,54 +12,56 @@ You need Docker, [kind](https://kind.sigs.k8s.io), kubectl, Helm, jq, make,
 curl, openssl, tar and bash. Tested with kind 0.33, Helm 4.3 and Docker 29
 on Linux.
 
-You also need a model endpoint: a provider's API, an AI gateway or a model
-server of your own.
+You also need a model endpoint: a provider's API, an AI gateway or your own
+model server.
 
 ## Start Aviary
 
 ```sh
 make cluster-up        # create a kind cluster
-make substrate         # install what Agent Substrate, which runs the sandboxes, needs
-make postgres valkey   # install a database and an event log in it
-make images            # build the images and put them in the cluster
+make substrate         # prepare the cluster for Agent Substrate
+make postgres valkey   # install a database and an event log
+make images            # build the images and load them into the cluster
 make deploy            # install Aviary and Agent Substrate with the Helm chart
-make web               # build the web UI and install it
+make web               # build and install the web UI
 ```
 
 The web UI is then at http://localhost:8082, and the API at
-http://localhost:8080. In a network that does not reach the public
-registries, see [Mirrors](../operate/mirrors.md).
+http://localhost:8080. If your network cannot reach the public registries,
+see [Mirrors](../operate/mirrors.md).
 
 ## Connect a model
 
-A model provider is the base URL of a model endpoint and its API key.
-OpenCode needs an endpoint with the OpenAI Chat Completions API, Codex one
-with the Responses API, and Claude Code one with the Anthropic Messages API,
-which it calls at `v1/messages` under the base URL, or at `messages` if the
-URL ends in `/v1`.
+A model provider is the base URL of a model endpoint and its API key. Each
+harness needs a different API: OpenCode the OpenAI Chat Completions API,
+Codex the Responses API, and Claude Code the Anthropic Messages API (its base
+URL may end in `/v1` or not). See
+[Harness images](../operate/harness-images.md#the-images-in-this-repository).
 
-The endpoint must be reachable from the cluster. A model server on your own
-machine is: register it at `localhost`, as in `http://localhost:11434/v1`.
-`make deploy` gives the machine the name
-`host.aviary-system.svc.cluster.local`, which `hack/kind/aviary-values.yaml`
-names in `sandboxes.localhost` (see
-[Configuration](../reference/configuration.md#sandboxes)), so the sandboxes
-and the Supervisors reach it there. With Docker Engine on Linux the model
-server has to listen on more than `127.0.0.1`, which the containers of
-Docker do not reach there. An endpoint in the cluster needs its full name,
-such as `models.llm.svc.cluster.local`.
+The endpoint must be reachable from the cluster:
+
+- **A model server on your machine.** Register it at `localhost`, as in
+  `http://localhost:11434/v1`. `make deploy` gives your machine the name
+  `host.aviary-system.svc.cluster.local` in the cluster, and
+  `hack/kind/aviary-values.yaml` sets `sandboxes.localhost` to it (see
+  [Configuration](../reference/configuration.md#sandboxes)), so the
+  sandboxes and the Supervisors reach the server there. With Docker Engine
+  on Linux, the server must listen on an address other than `127.0.0.1`,
+  which Docker's containers cannot reach.
+- **An endpoint in the cluster.** Use its full name, such as
+  `models.llm.svc.cluster.local`.
 
 ## Send a message
 
 In the web UI at http://localhost:8082:
 
 1. Create a project.
-2. Under **Model providers**, add your endpoint with its URL and its key.
-   **Test connection** shows whether Aviary reaches it.
-3. Under **Agents**, create an agent: choose a harness and a model of the
-   provider.
-4. Open the agent, start a session and send it a message, such as "Create a
-   file named hello.txt that says hello."
+2. Under **Model providers**, add your endpoint with its URL and key.
+   **Test connection** shows whether Aviary can reach it.
+3. Under **Agents**, create an agent: choose a harness and one of the
+   provider's models.
+4. Open the agent, start a session, and send it a message, such as "Create
+   a file named hello.txt that says hello."
 
 The conversation shows what the agent does as it works. Send the session
 another message: the agent still knows the conversation and finds the file.
@@ -80,24 +82,23 @@ turn=$(curl -s -X POST localhost:8080/v1/sessions/$session/messages \
 curl -N localhost:8080/v1/turns/$turn/events
 ```
 
-The last command prints the events of the turn as they happen, and returns
-when the turn has ended. Send the session another message: the agent still
-knows the conversation and finds the file.
+The last command prints the turn's events as they happen, and returns when
+the turn ends. Send the session another message: the agent still knows the
+conversation and finds the file.
 
 [API overview](../reference/api/overview.md) lists the requests.
 
 ## Stop
 
 `make cluster-down` deletes the cluster, including the sandboxes and their
-snapshots. A cluster that is made with `DATA`
+snapshots. A cluster created with `DATA`
 [keeps its data](../contribute/development.md#keep-the-data-of-the-cluster)
-in a directory of your machine, for the next cluster.
+in a directory on your machine, for the next cluster.
 
 ## Next
 
-- [Concepts](./concepts.md): the words used here.
+- [Concepts](./concepts.md): the terms used here.
 - [Development environment](../contribute/development.md): more of the
   local cluster, such as another database, an identity provider and
   dashboards.
-- [Installation](../operate/installation.md): what a cluster of your own
-  needs.
+- [Installation](../operate/installation.md): what your own cluster needs.

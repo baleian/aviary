@@ -7,48 +7,51 @@ A project registers MCP servers by their URL.
 
 ## Adding a server
 
-In the web UI, **Add MCP server** under **MCP servers** asks for a slug, the
-URL, the transport and the headers that the server needs. **Test
-connection** lists the tools of the server before it is saved. The list of
-servers shows the tools of each and the agents that use it. With the API,
-see [MCP servers](../reference/api/connections.md#mcp-servers).
+In the web UI, **Add MCP server** under **MCP servers** asks for a slug, an
+optional name, the URL, the transport and the headers that the server
+needs. **Test connection** lists the server's tools before you save it. The
+list of servers shows each server's tools and the agents that use it. For
+the API, see [MCP servers](../reference/api/connections.md#mcp-servers).
 
 ![The MCP servers of a project](../../../assets/screens/mcp-servers.png)
 
-An agent is given its servers when it is created or changed, and a session
+An agent gets its servers when it is created or changed, and a session
 turns servers on and off in its details, from its next message on.
 
 ## How servers behave
 
-- **A server is reached by Streamable HTTP or by SSE.** A server that runs
-  as a process of its own, over stdio, cannot be registered.
-- **Its slug names it to a harness**, which names the server's tools after
-  it, and so it does not change.
-- **Its headers are as those of a provider**, and `authorization` is one of
-  them, since a server takes its token there. A value that is a secret is
-  stored or kept in a secret store, and stays while the URL does. A header
-  of MCP itself, such as `mcp-session-id`, cannot be one of them.
-- **Its tools are listed when it is registered and replaced**, and on
-  request. The Supervisor asks the server itself, with the server's headers,
-  so a server that it does not reach, or a token that the server refuses,
-  shows at once. A server is registered all the same if it does not answer,
-  and keeps the tools that it last listed while its URL stays the same.
-- **The host of a server is a name**, as that of a model provider is: the
-  sandboxes of the sessions that have it on may reach it.
-- **An agent names the servers that its sessions begin with**, and a
-  session turns any server of the project on or off. A session keeps only
-  how it differs from its agent, and follows the agent in the rest. A
-  server that is deleted leaves the agents and the sessions that had it.
-- **A turn's harness reaches the servers that its session has on** at
-  their URLs, with their headers. In place of a secret it sends a
-  placeholder, and the egress gateway puts the secret in while the session
-  has the server on, so a server that is turned off during a turn gets no
-  secret from then on. A harness has the servers of its start: the turn
-  after a change gets a new harness, which resumes the session. A harness is
-  not given servers of a transport that it does not support, and each of its
-  turns names them in an `mcp.unsupported` event.
+- **A server is reached over Streamable HTTP or SSE.** A server that runs
+  as a local process over stdio cannot be registered.
+- **Its slug is the name that a harness gives it**, and the harness names
+  the server's tools after it, so the slug cannot be changed. `aviary` is
+  taken by the runner's own server.
+- **Its headers work like a provider's**, except that `authorization` is
+  allowed, since servers take their tokens there. A secret value is stored
+  encrypted or read from a secret store, and is kept only while the URL
+  stays the same. MCP's own headers, such as `mcp-session-id`, cannot be
+  set.
+- **Its tools are listed when it is registered or replaced**, and on
+  request. The Supervisor asks the server directly, with the server's
+  headers, so a server that it cannot reach, or a token that the server
+  refuses, shows at once. A server that does not answer is registered
+  anyway, and keeps the tools that it last listed while its URL stays the
+  same.
+- **The host of a server is a name**, as for a model provider: the
+  sandboxes of the sessions that have the server on may reach it.
+- **An agent names the servers that its sessions start with**, and a
+  session can turn any of the project's servers on or off. A session keeps
+  only where it differs from its agent, and follows the agent otherwise.
+  Deleting a server removes it from the agents and sessions that had it.
+- **A turn's harness reaches the servers that its session has on** at their
+  URLs, with their headers. It sends a placeholder in place of each secret,
+  and the egress gateway adds the secret while the session has the server
+  on, so a server that is turned off during a turn gets no secret from then
+  on. A harness keeps the servers that it started with: the turn after a
+  change starts a new harness, which resumes the session. A harness is not
+  given servers whose transport it does not support, and each of its turns
+  lists them in an `mcp.unsupported` event.
 - **A server whose header clashes at its host is left out of a turn.** The
-  egress gateway puts a secret into a header of every request to the host
-  and port of the secret, so a server at the host of the model provider, or
-  of another server of the session, cannot have a header of the same name
-  as one of theirs when either has a secret.
+  egress gateway adds a secret to a header of every request to the secret's
+  host and port. So a server at the same host and port as the model
+  provider, or as another of the session's servers, cannot have a header
+  with the same name as one of theirs when either has a secret.

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 662" role="img" aria-labelledby="title desc">
   <title id="title">The parts of Aviary</title>
-  <desc id="desc">Clients call the Supervisor. The Supervisor has the API of Agent Substrate create, wake and put to sleep a sandbox for each session on its workers, and gives the turns to the runner in the sandbox through the router of Substrate. The object storage, a volume or an S3 bucket, keeps the files that messages carry and the snapshots of sleeping sandboxes with their homes, from which a session can wake on any worker. A sandbox reaches the outside only through the egress gateway of Substrate, which asks the Supervisor for the secrets of the turn.</desc>
+  <desc id="desc">Clients call the Supervisor. Through the Agent Substrate API, the Supervisor creates, wakes and puts to sleep a sandbox for each session on the workers, and hands turns to the runner in the sandbox through Substrate's router. The object storage, a volume or an S3 bucket, keeps the files that messages carry and the snapshots of sleeping sandboxes, from which a session can wake on any worker. A sandbox reaches the outside only through Substrate's egress gateway, which gets the turn's secrets from the Supervisor.</desc>
   <style>
     svg {
       --bg: #ffffff; --frame: #d9e0ea;
@@ -175,7 +175,7 @@
   <text class="d c" x="806" y="591">that the</text>
   <text class="d c" x="806" y="606">installation allows</text>
   <path class="e way" d="M540 454V520" marker-end="url(#w)"/>
-  <text class="l way" x="548" y="504">with the secrets put in, to the hosts of the turn only</text>
+  <text class="l way" x="548" y="504">with the secrets added, to the turn's hosts only</text>
 
   <!-- Legend -->
   <rect class="box back" x="28" y="564" width="26" height="16" rx="4"/>

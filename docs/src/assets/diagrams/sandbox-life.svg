@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 330" role="img" aria-labelledby="title desc">
   <title id="title">The life of a sandbox</title>
-  <desc id="desc">An awake session has a sandbox that takes room on a worker. Without a turn for a while, or when its worker goes away, it is put to sleep: a snapshot that Agent Substrate keeps holds it, and it leaves the worker. The next turn wakes it on a worker that has room. When the session ends, the sandbox is deleted with its snapshot, and the conversation stays.</desc>
+  <desc id="desc">An awake session's sandbox takes room on a worker. After a while without a turn, or when its worker goes away, it is put to sleep: it leaves the worker, and a snapshot that Agent Substrate keeps holds it. The next turn wakes it on a worker that has room. When the session ends, the sandbox is deleted with its snapshot, and the conversation stays.</desc>
   <style>
     svg {
       --bg: #ffffff; --frame: #d9e0ea;

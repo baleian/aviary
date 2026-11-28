@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 394" role="img" aria-labelledby="title desc">
   <title id="title">What leaves a sandbox</title>
-  <desc id="desc">A sandbox sends its model and MCP requests to their URLs with a placeholder in place of each secret, and its other connections to the hosts that are allowed. All of them pass through the egress gateway of Agent Substrate, which asks the Supervisor whom each connection and each request that it reads is for and writes that in its log, reads the requests to the hosts of the turn's provider and MCP servers, asks the Supervisor for their secrets and puts them in, lets the connections to the other allowed hosts through unread, and refuses every other host.</desc>
+  <desc id="desc">A sandbox sends its model and MCP requests to their URLs with a placeholder in place of each secret, and its other connections to the allowed hosts. Everything passes through Agent Substrate's egress gateway. The gateway asks the Supervisor whom each connection or request is for, and logs it. It reads the requests to the turn's provider and MCP servers, gets their secrets from the Supervisor and adds them, passes connections to the other allowed hosts through unread, and refuses every other host.</desc>
   <style>
     svg {
       --bg: #ffffff; --frame: #d9e0ea;
