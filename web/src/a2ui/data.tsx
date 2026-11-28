@@ -2,6 +2,7 @@ import {
   createComponentImplementation,
   type ReactComponentImplementation,
 } from "@a2ui/react";
+import { spec } from "@a2ui/web_core";
 import { CommonSchemas } from "@a2ui/web_core/v1_0";
 import { type ReactNode, useId, useState } from "react";
 import { z } from "zod";
@@ -41,12 +42,43 @@ import { useStanding } from "./standing.ts";
 
 const ToneSchema = z.enum(["neutral", "info", "good", "warn", "bad", "dusk"]);
 
+// What the catalog tells agents of these components is in the descriptions
+// of their schemas. A property of a common type of A2UI is described as the
+// basic catalog does it, so that the binder still resolves it, and so is a
+// component, with spec.
+const dynamicString = (description: string) =>
+  CommonSchemas.DynamicString.describe(
+    `REF:#/$defs/DynamicString|${description}`,
+  );
+const dynamicNumber = (description: string) =>
+  CommonSchemas.DynamicNumber.describe(
+    `REF:#/$defs/DynamicNumber|${description}`,
+  );
+const dynamicValue = (description: string) =>
+  CommonSchemas.DynamicValue.describe(
+    `REF:#/$defs/DynamicValue|${description}`,
+  );
+
+const WEIGHT = z
+  .number()
+  .describe(
+    "The relative weight of this component within a Row or Column, as the CSS flex-grow property.",
+  )
+  .optional();
+
 const BadgeApi = {
   name: "Badge",
-  schema: z.object({
-    text: CommonSchemas.DynamicString,
-    tone: CommonSchemas.DynamicString.optional(),
-  }),
+  schema: spec(
+    z
+      .object({
+        text: dynamicString("The label."),
+        tone: dynamicString(
+          "The color of the label: neutral, info, good, warn, bad or dusk.",
+        ).optional(),
+      })
+      .describe("A short label in a colored pill, such as a status."),
+    { mixins: [] },
+  ),
 };
 
 const Badge = createComponentImplementation(BadgeApi, ({ props }) => (
@@ -59,21 +91,41 @@ const Badge = createComponentImplementation(BadgeApi, ({ props }) => (
 
 const StatApi = {
   name: "Stat",
-  schema: z.object({
-    label: CommonSchemas.DynamicString,
-    value: CommonSchemas.DynamicValue,
-    ...HowSchema,
-    // The change against an earlier period, as a share of it, and the name
-    // of that period.
-    delta: CommonSchemas.DynamicNumber.optional(),
-    deltaFormat: z.enum(["percent", "points", "number"]).optional(),
-    against: CommonSchemas.DynamicString.optional(),
-    // Which way is better.
-    better: z.enum(["up", "down"]).optional(),
-    trend: CommonSchemas.DynamicValue.optional(),
-    caption: CommonSchemas.DynamicString.optional(),
-    weight: z.number().optional(),
-  }),
+  schema: spec(
+    z
+      .object({
+        label: dynamicString("What the figure is."),
+        value: dynamicValue(
+          "The figure: a number, written as format says, or a text.",
+        ),
+        ...HowSchema,
+        delta: dynamicNumber(
+          "The change against an earlier period: a share of it, 0.12 for 12%, unless deltaFormat says otherwise.",
+        ).optional(),
+        deltaFormat: z
+          .enum(["percent", "points", "number"])
+          .describe(
+            "How delta is written: as a percent, as points, or as a number in the format of the figure.",
+          )
+          .optional(),
+        against: dynamicString(
+          'The earlier period of delta, such as "vs last week".',
+        ).optional(),
+        better: z
+          .enum(["up", "down"])
+          .describe("Which way of delta is good. Defaults to up.")
+          .optional(),
+        trend: dynamicValue(
+          "Recent values, oldest first, drawn as a small line: [numbers].",
+        ).optional(),
+        caption: dynamicString("A note under the figure.").optional(),
+        weight: WEIGHT,
+      })
+      .describe(
+        "A figure with its label and how it changed, such as a headline number of a dashboard.",
+      ),
+    { mixins: [] },
+  ),
 };
 
 const Stat = createComponentImplementation(StatApi, ({ props }) => {
@@ -120,31 +172,53 @@ const Stat = createComponentImplementation(StatApi, ({ props }) => {
 
 const ChartApi = {
   name: "Chart",
-  schema: z.object({
-    kind: z.enum([
-      "line",
-      "area",
-      "bar",
-      "hbar",
-      "stacked",
-      "segments",
-      "heatmap",
-    ]),
-    title: CommonSchemas.DynamicString.optional(),
-    subtitle: CommonSchemas.DynamicString.optional(),
-    // The categories along the chart, and the series of values at each.
-    labels: CommonSchemas.DynamicValue.optional(),
-    series: CommonSchemas.DynamicValue.optional(),
-    // The rows of a heatmap, each of which is a series.
-    rows: CommonSchemas.DynamicValue.optional(),
-    // Moments to mark along a line or an area: the index of the category
-    // and what happened.
-    marks: CommonSchemas.DynamicValue.optional(),
-    ...HowSchema,
-    height: z.number().optional(),
-    // Whether the scale starts at the lowest value rather than at zero.
-    fit: z.boolean().optional(),
-  }),
+  schema: spec(
+    z
+      .object({
+        kind: z
+          .enum([
+            "line",
+            "area",
+            "bar",
+            "hbar",
+            "stacked",
+            "segments",
+            "heatmap",
+          ])
+          .describe(
+            "line, area or bar for series along the labels, stacked for bars of the series one on another, hbar for bars of the first series ranked, segments for the parts of a whole in the first series, and heatmap for rows of values across the labels.",
+          ),
+        title: dynamicString("The title of the chart.").optional(),
+        subtitle: dynamicString("A line under the title.").optional(),
+        labels: dynamicValue(
+          "The categories along the chart, such as days or months: [texts].",
+        ).optional(),
+        series: dynamicValue(
+          'The series of values: [{"name": text, "values": [a number for each label]}].',
+        ).optional(),
+        rows: dynamicValue(
+          'The rows of a heatmap, in place of series: [{"name": text, "values": [a number for each label]}].',
+        ).optional(),
+        marks: dynamicValue(
+          'Moments to mark along a line or an area: [{"at": the index of a label, "label": text}].',
+        ).optional(),
+        ...HowSchema,
+        height: z
+          .number()
+          .describe("The height of the plot in pixels. Defaults to 220.")
+          .optional(),
+        fit: z
+          .boolean()
+          .describe(
+            "Whether the scale starts at the lowest value rather than at zero.",
+          )
+          .optional(),
+      })
+      .describe(
+        "A chart of series of values along labels. A person can also read it as a table.",
+      ),
+    { mixins: [] },
+  ),
 };
 
 const Chart = createComponentImplementation(ChartApi, ({ props }) => {
@@ -225,29 +299,60 @@ const Chart = createComponentImplementation(ChartApi, ({ props }) => {
 // ---- Table -------------------------------------------------------------------
 
 const ColumnSchema = z.object({
-  key: z.string(),
-  label: z.string(),
-  // How the cells show: as text, a number, a badge whose tone the value
-  // names in tones, a bar of a share from 0 to 1, a change, or code.
-  kind: z.enum(["text", "number", "badge", "bar", "delta", "mono"]).optional(),
-  tones: z.record(z.string(), ToneSchema).optional(),
+  key: z.string().describe("The key of the values of the column in the rows."),
+  label: z.string().describe("The heading of the column."),
+  kind: z
+    .enum(["text", "number", "badge", "bar", "delta", "mono"])
+    .describe(
+      "How the cells show: text, a number written as format says, a badge whose tone tones gives, a bar of a share from 0 to 1, a change as a share, or code.",
+    )
+    .optional(),
+  tones: z
+    .record(z.string(), ToneSchema)
+    .describe(
+      "For a badge column, the tone of each value: {value: neutral, info, good, warn, bad or dusk}.",
+    )
+    .optional(),
   ...HowSchema,
 });
 
 const TableApi = {
   name: "Table",
-  schema: z.object({
-    columns: z.array(ColumnSchema),
-    rows: CommonSchemas.DynamicValue,
-    // The column whose value names a row, the value of the row that was
-    // chosen last, and what choosing a row does.
-    rowKey: z.string().optional(),
-    selected: CommonSchemas.DynamicString.optional(),
-    action: CommonSchemas.Action.optional(),
-    actionLabel: z.string().optional(),
-    // How many rows show before the rest are asked for.
-    shown: z.number().optional(),
-  }),
+  schema: spec(
+    z
+      .object({
+        columns: z.array(ColumnSchema).describe("The columns, in order."),
+        rows: dynamicValue(
+          "The rows: [{key: value}], with the keys of the columns.",
+        ),
+        rowKey: z
+          .string()
+          .describe(
+            "The column whose value names a row. Defaults to the first column.",
+          )
+          .optional(),
+        selected: dynamicString(
+          "The name of the row that was chosen. Bind it to a path of the data model, and the context of the action can tell the row with that path.",
+        ).optional(),
+        action: CommonSchemas.Action.describe(
+          "REF:#/$defs/Action|What a button on each row does: it chooses the row, and then this.",
+        ).optional(),
+        actionLabel: z
+          .string()
+          .describe("The label of the button of each row. Defaults to Open.")
+          .optional(),
+        shown: z
+          .number()
+          .describe(
+            "How many rows show before a person asks for the rest. Defaults to 8.",
+          )
+          .optional(),
+      })
+      .describe(
+        "A table of rows, which a person can sort by a column, with a button on each row if it has an action.",
+      ),
+    { mixins: [] },
+  ),
 };
 
 type Row = Record<string, unknown>;
@@ -362,13 +467,19 @@ const Table = createComponentImplementation(TableApi, ({ props }) => {
 
 const ProgressApi = {
   name: "Progress",
-  schema: z.object({
-    // How far, from 0 to 1.
-    value: CommonSchemas.DynamicNumber,
-    label: CommonSchemas.DynamicString.optional(),
-    caption: CommonSchemas.DynamicString.optional(),
-    tone: CommonSchemas.DynamicString.optional(),
-  }),
+  schema: spec(
+    z
+      .object({
+        value: dynamicNumber("How far, from 0 to 1."),
+        label: dynamicString("What makes progress.").optional(),
+        caption: dynamicString("A note under the bar.").optional(),
+        tone: dynamicString(
+          "The color of the bar: info, good, warn or bad. Defaults to good once it is full and info before.",
+        ).optional(),
+      })
+      .describe("A bar of how far something has come."),
+    { mixins: [] },
+  ),
 };
 
 const Progress = createComponentImplementation(ProgressApi, ({ props }) => {
@@ -399,9 +510,16 @@ const Progress = createComponentImplementation(ProgressApi, ({ props }) => {
 
 const TimelineApi = {
   name: "Timeline",
-  schema: z.object({
-    items: CommonSchemas.DynamicValue,
-  }),
+  schema: spec(
+    z
+      .object({
+        items: dynamicValue(
+          'What happened, oldest first: [{"title": text, "time"?: text, "text"?: text, "tone"?: neutral, info, good, warn, bad or dusk}].',
+        ),
+      })
+      .describe("What happened, in order, with when."),
+    { mixins: [] },
+  ),
 };
 
 interface Moment {
@@ -447,10 +565,20 @@ const Timeline = createComponentImplementation(TimelineApi, ({ props }) => {
 
 const KeyValueApi = {
   name: "KeyValue",
-  schema: z.object({
-    items: CommonSchemas.DynamicValue,
-    columns: z.number().optional(),
-  }),
+  schema: spec(
+    z
+      .object({
+        items: dynamicValue(
+          'Values with their labels, such as the details of a record: [{"label": text, "value": text or number, "mono"?: true for code}].',
+        ),
+        columns: z
+          .number()
+          .describe("How many columns the values are laid out in.")
+          .optional(),
+      })
+      .describe("Values with their labels, side by side."),
+    { mixins: [] },
+  ),
 };
 
 const KeyValue = createComponentImplementation(KeyValueApi, ({ props }) => {
@@ -480,11 +608,21 @@ const KeyValue = createComponentImplementation(KeyValueApi, ({ props }) => {
 
 const CodeApi = {
   name: "Code",
-  schema: z.object({
-    code: CommonSchemas.DynamicString,
-    language: z.string().optional(),
-    title: CommonSchemas.DynamicString.optional(),
-  }),
+  schema: spec(
+    z
+      .object({
+        code: dynamicString("The code, or another preformatted text."),
+        language: z
+          .string()
+          .describe("The language of the code, such as sql or python.")
+          .optional(),
+        title: dynamicString(
+          "The title, such as the name of a file.",
+        ).optional(),
+      })
+      .describe("A block of code, which a person can copy."),
+    { mixins: [] },
+  ),
 };
 
 const Code = createComponentImplementation(CodeApi, ({ props }) => {
@@ -508,12 +646,23 @@ const Code = createComponentImplementation(CodeApi, ({ props }) => {
 
 const NoticeApi = {
   name: "Notice",
-  schema: z.object({
-    text: CommonSchemas.DynamicString,
-    title: CommonSchemas.DynamicString.optional(),
-    tone: z.enum(["info", "good", "warn", "bad", "wait"]).optional(),
-    icon: z.string().optional(),
-  }),
+  schema: spec(
+    z
+      .object({
+        text: dynamicString("What the notice says, in Markdown."),
+        title: dynamicString("The title of the notice.").optional(),
+        tone: z
+          .enum(["info", "good", "warn", "bad", "wait"])
+          .describe("The color and icon of the notice. Defaults to info.")
+          .optional(),
+        icon: z
+          .string()
+          .describe("The name of an icon in place of that of the tone.")
+          .optional(),
+      })
+      .describe("A note that stands out, such as a warning or a success."),
+    { mixins: [] },
+  ),
 };
 
 const NOTICE_ICONS: Record<string, IconName> = {

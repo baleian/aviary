@@ -15,10 +15,23 @@ export interface How {
 }
 
 export const HowSchema = {
-  format: FormatSchema,
-  unit: z.string().optional(),
-  currency: z.string().optional(),
-  decimals: z.number().optional(),
+  format: FormatSchema.describe(
+    "How numbers are written: number, percent of a share (0.25 is 25%), currency, duration in milliseconds, or bytes. Defaults to number.",
+  ),
+  unit: z
+    .string()
+    .describe('Text after each number of the number format, such as " req/s".')
+    .optional(),
+  currency: z
+    .string()
+    .describe(
+      "The ISO 4217 code of the currency format, such as EUR. Defaults to USD.",
+    )
+    .optional(),
+  decimals: z
+    .number()
+    .describe("How many decimals a number may have.")
+    .optional(),
 };
 
 // show writes a number as its format says. compact writes a large one

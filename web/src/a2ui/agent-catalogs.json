@@ -2,6 +2,7 @@
   {
     "protocolVersion": "1.0",
     "catalogId": "urn:aviary:a2ui:v1",
+    "instructions": "For layout, use the Row and Column components to organize other components.\n\n## Catalog Guidelines\n\n1. String Concatenation & Formatting: A2UI does not support binary operators like '+' or formatting symbols. To concatenate strings or dynamically inject data bindings into text, you must use the catalog function `formatString(value)` where the value string contains placeholders formatted as `${expression}`:\n   formatString(\"Hello ${/user/name}\")\n\n2. Strict Hierarchy: You must strictly adhere to the requested component nesting and hierarchy. If the prompt specifies that a component is 'inside' or 'contained in' another component, you MUST place it as a child of that specific component, not as a sibling or in a different container.\n\n3. Validation Checks: When components support validation checks, specify any custom error messages directly as the 'message' inside the check. Do NOT create separate text-display components to display validation errors.\n\n## Examples\n\nExample 1: Dynamic text form\n```json\n[\n  {\n    \"version\": \"1.0\",\n    \"createSurface\": {\n      \"surfaceId\": \"main\",\n      \"catalogId\": \"urn:aviary:a2ui:v1\",\n      \"components\": [\n        {\n          \"id\": \"root\",\n          \"component\": \"Column\",\n          \"children\": [\"repField\", \"valueField\"]\n        },\n        {\n          \"id\": \"repField\",\n          \"component\": \"TextField\",\n          \"label\": \"Representative\",\n          \"value\": {\"@path\": \"/form/rep\"},\n          \"placeholder\": \"Enter name\"\n        },\n        {\n          \"id\": \"valueField\",\n          \"component\": \"TextField\",\n          \"label\": \"Deal Value\",\n          \"value\": {\"@path\": \"/form/value\"},\n          \"placeholder\": \"0.00\",\n          \"variant\": \"number\",\n          \"@checks\": [\n            {\n              \"condition\": {\n                \"@call\": \"required\",\n                \"args\": {\"value\": {\"@path\": \"/form/value\"}}\n              },\n              \"message\": \"Deal value is required.\"\n            }\n          ]\n        }\n      ],\n      \"dataModel\": {\n        \"form\": {\n          \"rep\": \"John Doe\",\n          \"value\": 1500.00\n        }\n      }\n    }\n  }\n]\n```\n\nExample 2: Dynamic list with templates\n```json\n[\n  {\n    \"version\": \"1.0\",\n    \"createSurface\": {\n      \"surfaceId\": \"main\",\n      \"catalogId\": \"urn:aviary:a2ui:v1\",\n      \"components\": [\n        {\n          \"id\": \"root\",\n          \"component\": \"Card\",\n          \"child\": \"breedList\"\n        },\n        {\n          \"id\": \"breedList\",\n          \"component\": \"List\",\n          \"children\": {\n            \"path\": \"/breeds\",\n            \"componentId\": \"breedTemplate\"\n          },\n          \"direction\": \"horizontal\"\n        },\n        {\n          \"id\": \"breedTemplate\",\n          \"component\": \"Image\",\n          \"url\": {\"@path\": \"url\"}\n        }\n      ],\n      \"dataModel\": {\n        \"breeds\": [\n          {\n            \"url\": \"https://example.com/poodle.jpg\"\n          },\n          {\n            \"url\": \"https://example.com/lab.jpg\"\n          }\n        ]\n      }\n    }\n  }\n]\n```\n\n## Showing data\n\nShow data with the components that are made for it rather than in text: Stat for a figure and how it changed, Chart for values along labels, Table for records, KeyValue for the details of one record, Timeline for what happened and when, Progress for how far something has come, Code for code, and Notice for a note that stands out. Their descriptions give the shapes of their values.\n\nPut the values in the data model and bind the components to them, so that a later updateDataModel changes what they show. Lay out a dashboard as a Column: its figures in a Row, then its charts, then its tables.\n\nExample 3: A dashboard of figures, a chart and a table\n```json\n[\n  {\n    \"version\": \"1.0\",\n    \"createSurface\": {\n      \"surfaceId\": \"main\",\n      \"catalogId\": \"urn:aviary:a2ui:v1\",\n      \"components\": [\n        {\"id\": \"root\", \"component\": \"Column\", \"children\": [\"figures\", \"signups\", \"plans\"]},\n        {\"id\": \"figures\", \"component\": \"Row\", \"children\": [\"revenue\", \"trials\"]},\n        {\n          \"id\": \"revenue\",\n          \"component\": \"Stat\",\n          \"label\": \"Monthly revenue\",\n          \"value\": {\"@path\": \"/revenue\"},\n          \"format\": \"currency\",\n          \"delta\": 0.08,\n          \"against\": \"vs last month\",\n          \"trend\": {\"@path\": \"/trend\"}\n        },\n        {\"id\": \"trials\", \"component\": \"Stat\", \"label\": \"Trials\", \"value\": 412, \"delta\": -0.05, \"better\": \"up\"},\n        {\n          \"id\": \"signups\",\n          \"component\": \"Chart\",\n          \"kind\": \"line\",\n          \"title\": \"Sign-ups by week\",\n          \"labels\": {\"@path\": \"/weeks\"},\n          \"series\": {\"@path\": \"/signups\"}\n        },\n        {\n          \"id\": \"plans\",\n          \"component\": \"Table\",\n          \"columns\": [\n            {\"key\": \"plan\", \"label\": \"Plan\"},\n            {\"key\": \"accounts\", \"label\": \"Accounts\", \"kind\": \"number\"},\n            {\"key\": \"churn\", \"label\": \"Churn\", \"kind\": \"number\", \"format\": \"percent\"}\n          ],\n          \"rows\": {\"@path\": \"/plans\"}\n        }\n      ],\n      \"dataModel\": {\n        \"revenue\": 48200,\n        \"trend\": [41000, 43500, 44800, 48200],\n        \"weeks\": [\"W1\", \"W2\", \"W3\", \"W4\"],\n        \"signups\": [\n          {\"name\": \"Self-serve\", \"values\": [120, 132, 128, 151]},\n          {\"name\": \"Sales\", \"values\": [18, 22, 19, 25]}\n        ],\n        \"plans\": [\n          {\"plan\": \"Team\", \"accounts\": 312, \"churn\": 0.021},\n          {\"plan\": \"Business\", \"accounts\": 88, \"churn\": 0.009}\n        ]\n      }\n    }\n  }\n]\n```",
     "components": {
       "Text": {
         "type": "object",
@@ -796,17 +797,18 @@
       },
       "Badge": {
         "type": "object",
+        "description": "A short label in a colored pill, such as a status.",
         "properties": {
           "component": {
             "const": "Badge"
           },
           "text": {
             "$ref": "common_types.json#/$defs/DynamicString",
-            "description": "Represents a string"
+            "description": "The label."
           },
           "tone": {
             "$ref": "common_types.json#/$defs/DynamicString",
-            "description": "Represents a string"
+            "description": "The color of the label: neutral, info, good, warn, bad or dusk."
           }
         },
         "required": [
@@ -816,17 +818,18 @@
       },
       "Stat": {
         "type": "object",
+        "description": "A figure with its label and how it changed, such as a headline number of a dashboard.",
         "properties": {
           "component": {
             "const": "Stat"
           },
           "label": {
             "$ref": "common_types.json#/$defs/DynamicString",
-            "description": "Represents a string"
+            "description": "What the figure is."
           },
           "value": {
             "$ref": "common_types.json#/$defs/DynamicValue",
-            "description": "A value that can be a literal, a path, or a function call returning any type."
+            "description": "The figure: a number, written as format says, or a text."
           },
           "format": {
             "type": "string",
@@ -836,20 +839,24 @@
               "currency",
               "duration",
               "bytes"
-            ]
+            ],
+            "description": "How numbers are written: number, percent of a share (0.25 is 25%), currency, duration in milliseconds, or bytes. Defaults to number."
           },
           "unit": {
-            "type": "string"
+            "type": "string",
+            "description": "Text after each number of the number format, such as \" req/s\"."
           },
           "currency": {
-            "type": "string"
+            "type": "string",
+            "description": "The ISO 4217 code of the currency format, such as EUR. Defaults to USD."
           },
           "decimals": {
-            "type": "number"
+            "type": "number",
+            "description": "How many decimals a number may have."
           },
           "delta": {
             "$ref": "common_types.json#/$defs/DynamicNumber",
-            "description": "Represents a value that can be either a literal number, a path to a number in the data model, or a function call returning a number."
+            "description": "The change against an earlier period: a share of it, 0.12 for 12%, unless deltaFormat says otherwise."
           },
           "deltaFormat": {
             "type": "string",
@@ -857,29 +864,32 @@
               "percent",
               "points",
               "number"
-            ]
+            ],
+            "description": "How delta is written: as a percent, as points, or as a number in the format of the figure."
           },
           "against": {
             "$ref": "common_types.json#/$defs/DynamicString",
-            "description": "Represents a string"
+            "description": "The earlier period of delta, such as \"vs last week\"."
           },
           "better": {
             "type": "string",
             "enum": [
               "up",
               "down"
-            ]
+            ],
+            "description": "Which way of delta is good. Defaults to up."
           },
           "trend": {
             "$ref": "common_types.json#/$defs/DynamicValue",
-            "description": "A value that can be a literal, a path, or a function call returning any type."
+            "description": "Recent values, oldest first, drawn as a small line: [numbers]."
           },
           "caption": {
             "$ref": "common_types.json#/$defs/DynamicString",
-            "description": "Represents a string"
+            "description": "A note under the figure."
           },
           "weight": {
-            "type": "number"
+            "type": "number",
+            "description": "The relative weight of this component within a Row or Column, as the CSS flex-grow property."
           }
         },
         "required": [
@@ -890,6 +900,7 @@
       },
       "Chart": {
         "type": "object",
+        "description": "A chart of series of values along labels. A person can also read it as a table.",
         "properties": {
           "component": {
             "const": "Chart"
@@ -904,31 +915,32 @@
               "stacked",
               "segments",
               "heatmap"
-            ]
+            ],
+            "description": "line, area or bar for series along the labels, stacked for bars of the series one on another, hbar for bars of the first series ranked, segments for the parts of a whole in the first series, and heatmap for rows of values across the labels."
           },
           "title": {
             "$ref": "common_types.json#/$defs/DynamicString",
-            "description": "Represents a string"
+            "description": "The title of the chart."
           },
           "subtitle": {
             "$ref": "common_types.json#/$defs/DynamicString",
-            "description": "Represents a string"
+            "description": "A line under the title."
           },
           "labels": {
             "$ref": "common_types.json#/$defs/DynamicValue",
-            "description": "A value that can be a literal, a path, or a function call returning any type."
+            "description": "The categories along the chart, such as days or months: [texts]."
           },
           "series": {
             "$ref": "common_types.json#/$defs/DynamicValue",
-            "description": "A value that can be a literal, a path, or a function call returning any type."
+            "description": "The series of values: [{\"name\": text, \"values\": [a number for each label]}]."
           },
           "rows": {
             "$ref": "common_types.json#/$defs/DynamicValue",
-            "description": "A value that can be a literal, a path, or a function call returning any type."
+            "description": "The rows of a heatmap, in place of series: [{\"name\": text, \"values\": [a number for each label]}]."
           },
           "marks": {
             "$ref": "common_types.json#/$defs/DynamicValue",
-            "description": "A value that can be a literal, a path, or a function call returning any type."
+            "description": "Moments to mark along a line or an area: [{\"at\": the index of a label, \"label\": text}]."
           },
           "format": {
             "type": "string",
@@ -938,22 +950,28 @@
               "currency",
               "duration",
               "bytes"
-            ]
+            ],
+            "description": "How numbers are written: number, percent of a share (0.25 is 25%), currency, duration in milliseconds, or bytes. Defaults to number."
           },
           "unit": {
-            "type": "string"
+            "type": "string",
+            "description": "Text after each number of the number format, such as \" req/s\"."
           },
           "currency": {
-            "type": "string"
+            "type": "string",
+            "description": "The ISO 4217 code of the currency format, such as EUR. Defaults to USD."
           },
           "decimals": {
-            "type": "number"
+            "type": "number",
+            "description": "How many decimals a number may have."
           },
           "height": {
-            "type": "number"
+            "type": "number",
+            "description": "The height of the plot in pixels. Defaults to 220."
           },
           "fit": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "Whether the scale starts at the lowest value rather than at zero."
           }
         },
         "required": [
@@ -963,6 +981,7 @@
       },
       "Table": {
         "type": "object",
+        "description": "A table of rows, which a person can sort by a column, with a button on each row if it has an action.",
         "properties": {
           "component": {
             "const": "Table"
@@ -973,10 +992,12 @@
               "type": "object",
               "properties": {
                 "key": {
-                  "type": "string"
+                  "type": "string",
+                  "description": "The key of the values of the column in the rows."
                 },
                 "label": {
-                  "type": "string"
+                  "type": "string",
+                  "description": "The heading of the column."
                 },
                 "kind": {
                   "type": "string",
@@ -987,7 +1008,8 @@
                     "bar",
                     "delta",
                     "mono"
-                  ]
+                  ],
+                  "description": "How the cells show: text, a number written as format says, a badge whose tone tones gives, a bar of a share from 0 to 1, a change as a share, or code."
                 },
                 "tones": {
                   "type": "object",
@@ -1001,7 +1023,8 @@
                       "bad",
                       "dusk"
                     ]
-                  }
+                  },
+                  "description": "For a badge column, the tone of each value: {value: neutral, info, good, warn, bad or dusk}."
                 },
                 "format": {
                   "type": "string",
@@ -1011,45 +1034,52 @@
                     "currency",
                     "duration",
                     "bytes"
-                  ]
+                  ],
+                  "description": "How numbers are written: number, percent of a share (0.25 is 25%), currency, duration in milliseconds, or bytes. Defaults to number."
                 },
                 "unit": {
-                  "type": "string"
+                  "type": "string",
+                  "description": "Text after each number of the number format, such as \" req/s\"."
                 },
                 "currency": {
-                  "type": "string"
+                  "type": "string",
+                  "description": "The ISO 4217 code of the currency format, such as EUR. Defaults to USD."
                 },
                 "decimals": {
-                  "type": "number"
+                  "type": "number",
+                  "description": "How many decimals a number may have."
                 }
               },
               "required": [
                 "key",
                 "label"
-              ],
-              "additionalProperties": false
-            }
+              ]
+            },
+            "description": "The columns, in order."
           },
           "rows": {
             "$ref": "common_types.json#/$defs/DynamicValue",
-            "description": "A value that can be a literal, a path, or a function call returning any type."
+            "description": "The rows: [{key: value}], with the keys of the columns."
           },
           "rowKey": {
-            "type": "string"
+            "type": "string",
+            "description": "The column whose value names a row. Defaults to the first column."
           },
           "selected": {
             "$ref": "common_types.json#/$defs/DynamicString",
-            "description": "Represents a string"
+            "description": "The name of the row that was chosen. Bind it to a path of the data model, and the context of the action can tell the row with that path."
           },
           "action": {
             "$ref": "common_types.json#/$defs/Action",
-            "description": "Defines an interaction handler that can either trigger an agent-side event or execute a local renderer-side function."
+            "description": "What a button on each row does: it chooses the row, and then this."
           },
           "actionLabel": {
-            "type": "string"
+            "type": "string",
+            "description": "The label of the button of each row. Defaults to Open."
           },
           "shown": {
-            "type": "number"
+            "type": "number",
+            "description": "How many rows show before a person asks for the rest. Defaults to 8."
           }
         },
         "required": [
@@ -1060,25 +1090,26 @@
       },
       "Progress": {
         "type": "object",
+        "description": "A bar of how far something has come.",
         "properties": {
           "component": {
             "const": "Progress"
           },
           "value": {
             "$ref": "common_types.json#/$defs/DynamicNumber",
-            "description": "Represents a value that can be either a literal number, a path to a number in the data model, or a function call returning a number."
+            "description": "How far, from 0 to 1."
           },
           "label": {
             "$ref": "common_types.json#/$defs/DynamicString",
-            "description": "Represents a string"
+            "description": "What makes progress."
           },
           "caption": {
             "$ref": "common_types.json#/$defs/DynamicString",
-            "description": "Represents a string"
+            "description": "A note under the bar."
           },
           "tone": {
             "$ref": "common_types.json#/$defs/DynamicString",
-            "description": "Represents a string"
+            "description": "The color of the bar: info, good, warn or bad. Defaults to good once it is full and info before."
           }
         },
         "required": [
@@ -1088,13 +1119,14 @@
       },
       "Timeline": {
         "type": "object",
+        "description": "What happened, in order, with when.",
         "properties": {
           "component": {
             "const": "Timeline"
           },
           "items": {
             "$ref": "common_types.json#/$defs/DynamicValue",
-            "description": "A value that can be a literal, a path, or a function call returning any type."
+            "description": "What happened, oldest first: [{\"title\": text, \"time\"?: text, \"text\"?: text, \"tone\"?: neutral, info, good, warn, bad or dusk}]."
           }
         },
         "required": [
@@ -1104,16 +1136,18 @@
       },
       "KeyValue": {
         "type": "object",
+        "description": "Values with their labels, side by side.",
         "properties": {
           "component": {
             "const": "KeyValue"
           },
           "items": {
             "$ref": "common_types.json#/$defs/DynamicValue",
-            "description": "A value that can be a literal, a path, or a function call returning any type."
+            "description": "Values with their labels, such as the details of a record: [{\"label\": text, \"value\": text or number, \"mono\"?: true for code}]."
           },
           "columns": {
-            "type": "number"
+            "type": "number",
+            "description": "How many columns the values are laid out in."
           }
         },
         "required": [
@@ -1123,20 +1157,22 @@
       },
       "Code": {
         "type": "object",
+        "description": "A block of code, which a person can copy.",
         "properties": {
           "component": {
             "const": "Code"
           },
           "code": {
             "$ref": "common_types.json#/$defs/DynamicString",
-            "description": "Represents a string"
+            "description": "The code, or another preformatted text."
           },
           "language": {
-            "type": "string"
+            "type": "string",
+            "description": "The language of the code, such as sql or python."
           },
           "title": {
             "$ref": "common_types.json#/$defs/DynamicString",
-            "description": "Represents a string"
+            "description": "The title, such as the name of a file."
           }
         },
         "required": [
@@ -1146,17 +1182,18 @@
       },
       "Notice": {
         "type": "object",
+        "description": "A note that stands out, such as a warning or a success.",
         "properties": {
           "component": {
             "const": "Notice"
           },
           "text": {
             "$ref": "common_types.json#/$defs/DynamicString",
-            "description": "Represents a string"
+            "description": "What the notice says, in Markdown."
           },
           "title": {
             "$ref": "common_types.json#/$defs/DynamicString",
-            "description": "Represents a string"
+            "description": "The title of the notice."
           },
           "tone": {
             "type": "string",
@@ -1166,10 +1203,12 @@
               "warn",
               "bad",
               "wait"
-            ]
+            ],
+            "description": "The color and icon of the notice. Defaults to info."
           },
           "icon": {
-            "type": "string"
+            "type": "string",
+            "description": "The name of an icon in place of that of the tone."
           }
         },
         "required": [
