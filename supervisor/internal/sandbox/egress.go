@@ -44,8 +44,8 @@ type Secret struct {
 // HostOf returns the host of an http or https URL, with the scheme's default
 // port unless the URL has one. The host name may be "*", or have "*" as its
 // leftmost label, which matches exactly one label. An IP address is refused,
-// since the gateway connects only to names, and so is localhost, which would
-// be the gateway itself.
+// since the gateway's rules name hosts, and so is localhost, since the
+// gateway does not connect to loopback addresses.
 func HostOf(address string) (Host, error) {
 	at, err := url.Parse(address)
 	if err != nil {

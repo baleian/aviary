@@ -27,8 +27,8 @@ http://localhost:3000.
 
 ## Requests that leave the sandboxes
 
-Substrate's egress gateway logs every connection that a sandbox opens and
-every request that the gateway reads, with the turn, session, agent, project
+Substrate's egress gateway logs every connection that it passes through
+unread and every request that it reads, with the turn, session, agent, project
 and user that it is for, and a Supervisor logs every secret that it gives
 the gateway: see [The log](./egress.md#the-log). The Aviary dashboard shows
 the gateway's lines in a table. It reads them from a Loki data source whose

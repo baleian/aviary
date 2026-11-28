@@ -87,8 +87,9 @@ stateMetrics:
 # required. The Supervisors keep message attachments in its object storage,
 # under attachments/. The installation makes the Supervisors the egress
 # gateway's credential provider aviary.io, at
-# aviary-supervisor.<release namespace>.svc:50051, owners of every atespace,
-# and callers that the router lets in. The release namespace needs the label
+# aviary-supervisor.<release namespace>.svc:50051, which the gateway also asks
+# whom its traffic is for; owners of every atespace; and callers that the
+# router lets in. The release namespace needs the label
 # ate.dev/api-access=true for the Supervisors to reach Substrate's API.
 substrate:
   # Whether the chart installs Substrate. If false, Substrate must already be

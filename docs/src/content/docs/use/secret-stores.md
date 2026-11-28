@@ -41,8 +41,9 @@ secret's location in the store.
   a secret that changes or is removed in the store is picked up by model
   requests within that time. The cache is bounded in size, and a value
   larger than 8 KiB is not accepted as a secret.
-- **A secret that cannot be read fails the request.** The model request gets
-  a 503 with the reason, and turns that use other providers continue.
+- **A secret that cannot be read fails the request.** The egress gateway
+  answers the model request with a 503 and logs the reason in its `ext-proc`
+  container, and turns that use other providers continue.
 - **The credential is stored encrypted**, like a provider's key. A store is
   returned with `"credential": {"stored": true}`.
 - **Give the role no more access than Aviary needs.** Anyone who can create

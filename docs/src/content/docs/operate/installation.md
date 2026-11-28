@@ -73,6 +73,9 @@ the release namespace:
 
 - the Supervisors are its credential provider `aviary.io`, at
   `aviary-supervisor.<namespace>.svc:50051`;
+- its egress gateway's configuration has what
+  `deploy/charts/substrate/templates/_attribution.tpl` adds to it, so that
+  the gateway's log is as [The log](./egress.md#the-log) describes;
 - its router lets in
   `spiffe://cluster.local/ns/<namespace>/sa/aviary-supervisor`;
 - the service account `aviary-supervisor` is an owner of every atespace.

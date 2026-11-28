@@ -216,8 +216,8 @@ func create(t *testing.T, path, body string) string {
 
 // The mock model server. It accepts model requests only with mockKey, which
 // the sandboxes do not hold: the egress gateway puts it into their model
-// requests. It also serves a Python package at probeURL. A sandbox resolves
-// a name as it is given, so the Service has its full name.
+// requests. It also serves a Python package at probeURL. Sandboxes reach the
+// Service by its full name, which their egress policy allows.
 const (
 	mockHost = "mock-llm.aviary-e2e.svc.cluster.local"
 	// mcpHost and sseHost are the mock model server as the tests' MCP

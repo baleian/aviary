@@ -17,10 +17,11 @@ allows:
 - the hosts of the MCP servers that the session has turned on.
 
 The gateway refuses connections to any other host, and the sandbox resolves
-only the names of the hosts that it may reach. A name is resolved exactly as
-it is given, so a Service in the cluster needs its full name, such as
-`models.llm.svc.cluster.local`. The policy names hosts, not IP addresses, so
-reach a host by its name.
+only the names that its policy allows. A search domain that the resolver
+appends to a short name makes another name, so give a Service in the cluster
+its full name, such as `models.llm.svc.cluster.local`. The policy cannot
+name an IP address: only a pattern that allows every host, such as
+`http://*`, lets a sandbox connect to one, so reach hosts by name.
 
 The gateway checks each new connection, and each request that it reads,
 against the sandbox's policy. A connection that it passes through unread is
@@ -39,11 +40,11 @@ and only one of the turn's model provider or of an MCP server that the
 session has on. A secret in a secret store is read when the gateway asks for
 it, and cached for `supervisor.secretStores.cacheSeconds`.
 
-The gateway puts a secret into a header of every request to its host and
-port, whatever the path. So a model provider and an MCP server, or two MCP
-servers, at the same host and port cannot both send a header of the same
-name if one of them has a secret value: such an MCP server is left out of
-the turn, and the Supervisor logs a warning.
+The gateway puts a secret into every request to its host and port that has
+the secret's header, whatever the path. So a model provider and an MCP
+server, or two MCP servers, at the same host and port cannot both send a
+header of the same name if one of them has a secret value: such an MCP
+server is left out of the turn, and the Supervisor logs a warning.
 
 HTTPS connections to other hosts pass through the gateway unread.
 
