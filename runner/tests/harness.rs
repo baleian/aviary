@@ -1304,3 +1304,112 @@ async fn the_model_is_told_the_action_of_a_message() {
     })
     .await;
 }
+
+/// The messages of a draft that a person answers on.
+fn draft(surface: &str) -> Value {
+    json!([
+        {"version": "1.0", "createSurface": {"surfaceId": surface, "catalogId": "urn:aviary:a2ui:v1",
+            "dataModel": {"body": "Hi Kim"}}},
+        {"version": "1.0", "updateComponents": {"surfaceId": surface, "components": [
+            {"id": "root", "component": "Column", "children": ["body", "send"]},
+            {"id": "body", "component": "TextField", "label": "Body", "value": {"@path": "/body"}},
+            {"id": "send", "component": "Button", "child": "send_l",
+                "action": {"event": {"name": "send_now", "context": {"body": {"@path": "/body"}}}}},
+            {"id": "send_l", "component": "Text", "text": "Send"},
+        ]}},
+    ])
+}
+
+/// Starts a turn whose agent draws a draft with show and waits on it, and
+/// returns the turn once the call waits.
+async fn waiting(session: &Sitting) -> Turn<'_> {
+    let call = json!({"messages": draft("mail"), "waits": "mail"});
+    let text = format!("use aviary show {call}");
+    let mut turn = session
+        .start(Message {
+            text: &text,
+            ..Message::default()
+        })
+        .await;
+    turn.until("the agent did not wait on its surface", |events| {
+        find(events, "surface.waiting").is_some()
+    })
+    .await;
+    turn
+}
+
+/// The agent draws a surface with show and waits until a person answers on
+/// it, and the answer is the result of the call. The call is not a tool call
+/// of the turn.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the harness images"]
+async fn the_agent_waits_on_a_surface_for_an_answer() {
+    each(|bench| async move {
+        let session = bench.session().await;
+        let turn = waiting(&session).await;
+        let waits = find(&turn.events, "surface.waiting").expect("waits");
+        assert_eq!(
+            waits.data,
+            json!({"id": "mail", "request": "1"}),
+            "{}",
+            bench.image
+        );
+        let answer = json!({
+            "text": "Send it now", "action": {"name": "send_now", "context": {"body": "Hi Kim"}},
+            "data": {"body": "Hi Kim"},
+        });
+        let answered = session.runner.answer_surface(&turn.id, "1", answer).await;
+        assert_eq!(answered, StatusCode::NO_CONTENT, "{}", bench.image);
+        let ended = turn.end().await;
+        ended.completed().says("Send it now").says("send_now");
+        let drawn = ended
+            .events
+            .iter()
+            .filter(|event| event.name == "surface.update")
+            .count();
+        assert_eq!(drawn, 2, "{}: {:?}", ended.image, ended.events);
+        assert!(
+            find(&ended.events, "surface.answered").is_some(),
+            "{}",
+            ended.image
+        );
+        // The title of the call, as the image says the harness gives it,
+        // keeps the call out of the turn's tool calls.
+        assert!(
+            !tools(&ended.events).contains("createSurface"),
+            "{}: the call of show is a tool call: {:?}",
+            ended.image,
+            ended.events
+        );
+    })
+    .await;
+}
+
+/// A call that waits on a surface ends when its turn is stopped, and the
+/// session goes on.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the harness images"]
+async fn a_wait_on_a_surface_ends_with_its_turn() {
+    each(|bench| async move {
+        let session = bench.session().await;
+        let mut turn = waiting(&session).await;
+        turn.cancel().await;
+        let ended = turn.end().await;
+        assert!(
+            ended.stopped() == Some("cancelled"),
+            "{}: last event = {:?}, want finished with cancelled\n{}",
+            ended.image,
+            ended.events.last(),
+            ended.log
+        );
+        let cancelled = find(&ended.events, "surface.cancelled").expect("cancelled");
+        assert_eq!(
+            cancelled.data,
+            json!({"id": "mail", "request": "1"}),
+            "{}",
+            ended.image
+        );
+        session.say("say hello").await.completed().says("hello");
+    })
+    .await;
+}
