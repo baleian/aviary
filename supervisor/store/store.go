@@ -59,7 +59,7 @@ type User struct {
 	// Subject is the provider's stable identifier for the user.
 	Subject string `json:"subject"`
 	// Username is a human-readable name, unique among the users. It is empty
-	// if the provider gave none.
+	// if the provider gave none or has since given it to another user.
 	Username    string    `json:"username,omitempty"`
 	DisplayName string    `json:"display_name,omitempty"`
 	CreatedAt   time.Time `json:"created_at"`
@@ -113,8 +113,8 @@ type Role struct {
 type Member struct {
 	ID        uuid.UUID
 	ProjectID uuid.UUID
-	// User is set if the member is a single user. For an awaited user, one
-	// that the store does not know yet, only its Username is set.
+	// User is set if the member is a single user. For an awaited user, whose
+	// username no user has yet, only its Username is set.
 	User *User
 	// Group is the name of an identity provider group, if the member is a
 	// group.
@@ -144,8 +144,8 @@ type Session struct {
 	// that reason. It is empty if a caller ended the session, or the session
 	// has not ended.
 	EndReason string `json:"end_reason,omitempty"`
-	// Sandbox is the name of the session's sandbox. It is empty if the
-	// session has none: it has run no turn yet, or its sandbox was deleted.
+	// Sandbox is the name of the session's sandbox, or empty if the session
+	// has none.
 	Sandbox string `json:"-"`
 	// SandboxState is one of the sandbox states. It is empty if the session
 	// has no sandbox.
@@ -378,8 +378,8 @@ const (
 	FailureResume = "resume_failed"
 	// FailureTimedOut means that the turn ran longer than a turn may.
 	FailureTimedOut = "timed_out"
-	// FailureSandboxLost means that the session's sandbox was lost, with the
-	// agent's files in it.
+	// FailureSandboxLost means that the session's sandbox was lost with the
+	// agent's files, or crashed and went back to its last snapshot.
 	FailureSandboxLost = "sandbox_lost"
 	// FailureSessionExpired means that the session was unused for longer than
 	// the installation keeps sandboxes: its sandbox was deleted with the
@@ -467,8 +467,8 @@ type IdleSandbox struct {
 	Idle time.Duration
 }
 
-// Origin identifies the source of a request from a sandbox: the turn that
-// runs in it, and the turn's session, agent and project.
+// Origin identifies the source of a request from a sandbox: the session's
+// current or last turn, and the turn's session, agent and project.
 type Origin struct {
 	TurnID    uuid.UUID
 	SessionID uuid.UUID
@@ -476,7 +476,7 @@ type Origin struct {
 	ProjectID uuid.UUID
 	// UserID, Subject and Username identify the user who sent the turn's
 	// message. They are zero if the request was not authenticated, and
-	// Username is also empty if the identity provider gave no name.
+	// Username is also empty if the user has none.
 	UserID   uuid.UUID
 	Subject  string
 	Username string
@@ -503,11 +503,11 @@ const (
 type Approval struct {
 	// Request is the request as the runner reported it.
 	Request json.RawMessage
-	// Answered reports whether a person has chosen an option, and Resolved
-	// whether the harness has received its answer.
+	// Answered reports whether a person has answered, and Resolved whether
+	// the harness has received its answer.
 	Answered, Resolved bool
-	// AnsweredBy is the user who chose the option. It is uuid.Nil if there is
-	// no answer or the request was not authenticated.
+	// AnsweredBy is the user who answered. It is uuid.Nil if there is no
+	// answer or the request was not authenticated.
 	AnsweredBy uuid.UUID
 }
 
@@ -876,15 +876,15 @@ type Store interface {
 	// ErrNotFound if no turn runs in it.
 	SessionTurn(ctx context.Context, sessionID uuid.UUID) (Origin, error)
 
-	// LastTurn returns the origin of the session's last turn: the one that
-	// runs in it or, between turns, the dispatched turn with the highest
-	// number. Its provider and secret store are not set. LastTurn returns
-	// ErrNotFound if no turn of the session has been dispatched.
+	// LastTurn returns the origin of the session's dispatched turn with the
+	// highest number, which may have ended. Its provider and secret store are
+	// not set. LastTurn returns ErrNotFound if no turn of the session has been
+	// dispatched.
 	LastTurn(ctx context.Context, sessionID uuid.UUID) (Origin, error)
 
 	// StartTurn records that the turn's harness has received the message, and
 	// returns the time since the turn's dispatch. It reports false, and
-	// changes nothing, if the turn had already started.
+	// changes nothing, if the turn had already started or does not exist.
 	StartTurn(ctx context.Context, turnID uuid.UUID) (time.Duration, bool, error)
 
 	// TurnHarness returns the harness of the turn's agent, or ErrNotFound if
@@ -920,8 +920,8 @@ type Store interface {
 	// and reports false if the request was already resolved or does not exist.
 	ResolveApproval(ctx context.Context, turnID uuid.UUID, id, outcome string) (Approval, time.Duration, bool, error)
 
-	// Approval returns the turn's approval request with the given ID, or
-	// ErrNotFound if there is none.
+	// Approval returns the turn's request with the given ID, of either kind,
+	// or ErrNotFound if there is none.
 	Approval(ctx context.Context, turnID uuid.UUID, id string) (Approval, error)
 
 	// AnswerApproval records the option that a person chose for the request.

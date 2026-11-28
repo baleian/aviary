@@ -513,8 +513,8 @@ order by requested_at, id;
 
 -- name: WaitedForAnswers :one
 -- The seconds that the turn's requests waited for their answers, until now
--- for those that wait. A request that the turn's end resolved waited until
--- then.
+-- for those that wait. A request resolved without an answer waited until it
+-- was resolved.
 select coalesce(sum(extract(epoch from coalesce(answered_at, resolved_at, now()) - requested_at)), 0)::float8 as waited
 from approvals where turn_id = @turn_id;
 

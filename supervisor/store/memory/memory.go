@@ -74,8 +74,8 @@ type turn struct {
 	attachments []*store.Attachment
 }
 
-// asked returns when the oldest of the turn's approval requests that wait for
-// an answer was made, or zero if none waits.
+// asked returns when the oldest of the turn's requests that wait for an answer
+// was made, or zero if none waits.
 func (t *turn) asked() time.Time {
 	for _, approval := range t.approvals {
 		if !approval.answered && !approval.resolved {
@@ -1735,8 +1735,8 @@ func (s *Store) EndTurn(ctx context.Context, turnID uuid.UUID, succeeded bool, f
 	return turn.record(), true, nil
 }
 
-// asked returns the turn's approval request with the given ID and the turn,
-// each nil if it does not exist. The caller holds mu.
+// asked returns the turn's request with the given ID and the turn, each nil if
+// it does not exist. The caller holds mu.
 func (s *Store) asked(turnID uuid.UUID, id string) (*approval, *turn) {
 	turn, found := s.turns[turnID]
 	if !found {

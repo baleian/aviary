@@ -3120,8 +3120,8 @@ from approvals where turn_id = ?
 `
 
 // The microseconds that the turn's requests waited for their answers, until
-// now for those that wait. A request that the turn's end resolved waited
-// until then.
+// now for those that wait. A request resolved without an answer waited until
+// it was resolved.
 func (q *Queries) WaitedForAnswers(ctx context.Context, turnID key.ID) (int64, error) {
 	row := q.db.QueryRowContext(ctx, waitedForAnswers, turnID)
 	var waited int64
