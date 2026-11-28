@@ -275,8 +275,6 @@ export function Conversation({
       }
     : undefined;
   const why = barred(context, me, session.data);
-  // The surface that the agent of the turn that has not ended waits on.
-  const asked = live?.surfaces?.[0];
   // What a person does on a surface goes to the agent that waits for it,
   // with the data of the surface if they changed it, or else, once its turn
   // has ended, is the next message of the session.
@@ -323,6 +321,23 @@ export function Conversation({
     };
   };
 
+  // What a person writes on a surface that the agent of the turn that has
+  // not ended waits on goes to the agent.
+  const say = (turn: Turn) =>
+    turn === live && may
+      ? async (surface: string, text: string) => {
+          try {
+            if (!(await answerSurface(live.id, surface, { text }))) {
+              toast("Someone has already answered this.");
+            }
+            return true;
+          } catch (failure) {
+            oops(failure);
+            return false;
+          }
+        }
+      : undefined;
+
   return (
     <Split beside={beside} side={side(session.data)}>
       <main className="conv">
@@ -361,6 +376,7 @@ export function Conversation({
                 onStop={turn.id === unfinished ? stop : undefined}
                 onAnswer={turn.id === unfinished ? answer : undefined}
                 onAct={act(turn)}
+                onSay={say(turn)}
                 onAgain={why ? undefined : compose.fill}
               />
             ))}
@@ -392,16 +408,11 @@ export function Conversation({
             compose={compose}
             mcp={mcp(session.data)!}
             turn={live}
-            // What is written while the agent waits on a surface answers
-            // it, for a caller who may.
-            answering={!!(may && asked)}
             // A message that is sent is seen: the conversation goes to its
             // end.
             onSend={() => {
               toEnd();
-              void (may && asked
-                ? compose.answer(live.id, asked)
-                : compose.send());
+              void compose.send();
             }}
             onStop={stop}
           />

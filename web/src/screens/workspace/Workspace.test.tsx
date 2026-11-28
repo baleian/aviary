@@ -2084,13 +2084,19 @@ it("talks a draft over with its agent in the draft, in one turn, until it is sen
   await waitFor(() =>
     expect(waiting()?.textContent).toContain("20 minutes on Tuesday?"),
   );
-  // So do words: what is written while the agent waits answers the draft.
-  const box = screen.getByRole("textbox", { name: "Message" });
-  expect(box.getAttribute("placeholder")).toBe("Answer SQL analyst…");
-  await user.type(box, "mention the Tuesday call{Enter}");
+  // So do words written in the draft. The message box waits meanwhile, as
+  // while the agent works.
+  const box = screen.getByRole<HTMLTextAreaElement>("textbox", {
+    name: "Message",
+  });
+  await user.type(box, "And the other accounts?{Enter}");
+  const reply = within(waiting()!).getByRole("textbox", { name: "Answer" });
+  expect(reply.getAttribute("placeholder")).toBe("Reply to SQL analyst…");
+  await user.type(reply, "mention the Tuesday call{Enter}");
   await waitFor(() =>
     expect(waiting()?.textContent).toContain("P.S. Mention the Tuesday call"),
   );
+  expect(box.value).toBe("And the other accounts?");
   await user.click(
     within(waiting()!).getByRole("button", {
       name: "Send it from my address",

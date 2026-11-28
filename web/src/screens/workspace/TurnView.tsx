@@ -13,6 +13,7 @@ import { Time } from "../../ui/Time.tsx";
 import type { Who } from "../../ui/who.ts";
 import { type Block, blocksOf } from "./drawn.ts";
 import { Carried } from "./Files.tsx";
+import { Say } from "./Say.tsx";
 
 type SurfaceItem = Extract<Item, { type: "surface" }>;
 
@@ -55,6 +56,10 @@ type OnAct = (
   data?: Record<string, unknown>,
 ) => Promise<boolean>;
 
+// What sends what a person wrote on a surface that waits for them to its
+// agent. It reports whether the words were taken.
+type OnSay = (surface: string, text: string) => Promise<boolean>;
+
 // What came of the answers on a surface: the blocks of what was answered and
 // what the agent did with it, and how many answers there were.
 interface Trail {
@@ -63,7 +68,8 @@ interface Trail {
 }
 
 // Drawn is a surface that the agent drew. While the agent waits for a person
-// to answer on it, it stands out and takes their actions. What the agent then
+// to answer on it, it stands out and takes their actions, and their words
+// below it. What the agent then
 // does with an answer stays within it: while the turn goes on, only that the
 // agent works and the requests that wait for a person, and once the turn has
 // ended, all of it, folded. Once the turn has ended, a surface that the agent
@@ -73,16 +79,21 @@ function Drawn({
   item,
   over,
   asker,
+  agent,
   trail,
   render,
   onAct,
+  onSay,
 }: {
   item: SurfaceItem;
   over: boolean;
   asker: Who;
+  // The agent's name.
+  agent: string;
   trail?: Trail;
   render: (block: Block) => ReactNode;
   onAct?: OnAct;
+  onSay?: OnSay;
 }) {
   const waiting = !!item.waiting && !over;
   const locked = !onAct || (over ? !!item.asked : !waiting);
@@ -102,6 +113,9 @@ function Drawn({
   return (
     <div className={cls("a2-form", waiting && "a2-ask")}>
       {surface}
+      {waiting && onSay && (
+        <Say to={agent} onSay={(text) => onSay(item.id, text)} />
+      )}
       {waiting && !onAct && (
         <p className="appr-w">
           <Icon name="info" />
@@ -165,6 +179,7 @@ function trailsOf(items: Item[]) {
 function Blocks({
   items,
   servers,
+  agent,
   harness,
   over,
   writing,
@@ -173,9 +188,12 @@ function Blocks({
   onAnswer,
   onStop,
   onAct,
+  onSay,
 }: {
   items: Item[];
   servers: McpServer[];
+  // The agent's name.
+  agent: string;
   harness: string;
   over: boolean;
   // Whether the agent may be writing the last item.
@@ -186,6 +204,7 @@ function Blocks({
   onAnswer?: (request: string, option: string) => Promise<boolean>;
   onStop?: () => void;
   onAct?: OnAct;
+  onSay?: OnSay;
 }) {
   const setting = {
     servers,
@@ -228,9 +247,11 @@ function Blocks({
         item={block.surface}
         over={over}
         asker={asker}
+        agent={agent}
         trail={trailOf(block.surface.id)}
         render={render}
         onAct={onAct}
+        onSay={onSay}
       />
     ) : (
       <Surface
@@ -392,6 +413,7 @@ export const TurnView = memo(function TurnView({
   onAgain,
   onAnswer,
   onAct,
+  onSay,
 }: {
   turn: Turn;
   agent: Tinted<Agent>;
@@ -416,6 +438,9 @@ export const TurnView = memo(function TurnView({
   // Sends what a person did on a surface of the turn to its agent, for a
   // caller who may. It reports whether the surface waits for it to tell.
   onAct?: OnAct;
+  // Sends what a person wrote on a surface that the agent of the turn
+  // waits on, for a caller who may.
+  onSay?: OnSay;
 }) {
   const stands = followed(turn);
   // The record of a turn that has not ended has no items, and lists the
@@ -477,6 +502,7 @@ export const TurnView = memo(function TurnView({
           <Blocks
             items={items}
             servers={servers}
+            agent={label(agent)}
             harness={agent.harness}
             over={over}
             writing={stands === "running"}
@@ -485,6 +511,7 @@ export const TurnView = memo(function TurnView({
             onAnswer={onAnswer}
             onStop={onStop}
             onAct={onAct}
+            onSay={onSay}
           />
           <Footer
             turn={turn}

@@ -70,6 +70,43 @@
     0 18px 40px -22px var(--c-glow),
     var(--sh1);
 }
+/* Where a person answers in words on a surface that waits for them. */
+.a2-say {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  margin: 0 2px 2px;
+  padding: 5px 5px 5px 14px;
+  border: 1px solid var(--line2);
+  border-radius: 18px;
+  background: var(--surface);
+  transition:
+    border-color 0.15s,
+    box-shadow 0.15s;
+}
+.a2-say:focus-within {
+  border-color: var(--king);
+  box-shadow: var(--ring);
+}
+.a2-say textarea {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  resize: none;
+  background: none;
+  font: 500 14px/22px var(--sans);
+  color: var(--ink);
+  padding: 4px 0;
+  max-height: 144px;
+}
+.a2-say textarea::placeholder {
+  color: var(--mist);
+}
+.a2-say .send {
+  width: 30px;
+  height: 30px;
+}
 /* A surface that the agent waited on, with what came of its answers: while
    the turn goes on, that the agent works and the requests that wait, and
    then all of it, folded. */

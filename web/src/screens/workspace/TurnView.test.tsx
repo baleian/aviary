@@ -60,6 +60,7 @@ function show(
       action: ActionPayload,
       data?: Record<string, unknown>,
     ) => Promise<boolean>;
+    onSay?: (surface: string, text: string) => Promise<boolean>;
   } = {},
 ) {
   // Without items the turn is as its record has it before it has ended.
@@ -910,6 +911,42 @@ it("draws what the agent drew, and sends what is done on it", async () => {
     }),
     { total: 412, form: { name: "Ada" } },
   );
+});
+
+it("takes the words of a person who may answer on a surface that waits", async () => {
+  const user = userEvent.setup();
+  const live = { state: "running" as const, ended_at: undefined };
+  let taken = false;
+  const onSay = vi.fn(async () => taken);
+  const { element } = show(live, [drawn({ waiting: true, asked: true })], {
+    onAct: vi.fn(),
+    onSay,
+  });
+  const reply = within(element).getByRole<HTMLTextAreaElement>("textbox", {
+    name: "Answer",
+  });
+  expect(reply.placeholder).toBe("Reply to Helper…");
+  const send = within(element).getByRole<HTMLButtonElement>("button", {
+    name: "Send answer",
+  });
+  expect(send.disabled).toBe(true);
+  // Words that were not taken stay.
+  await user.type(reply, "Shorter, please{Enter}");
+  expect(onSay).toHaveBeenCalledWith("s1", "Shorter, please");
+  expect(reply.value).toBe("Shorter, please");
+  taken = true;
+  await user.click(send);
+  expect(onSay).toHaveBeenCalledTimes(2);
+  expect(reply.value).toBe("");
+  // Shift and Enter is a new line.
+  await user.type(reply, "a{Shift>}{Enter}{/Shift}b");
+  expect(reply.value).toBe("a\nb");
+  cleanup();
+  // A reader who may not answer has nowhere to.
+  const reading = show(live, [drawn({ waiting: true, asked: true })]);
+  expect(
+    within(reading.element).queryByRole("textbox", { name: "Answer" }),
+  ).toBeNull();
 });
 
 it("sets apart a surface that the agent waits on, and keeps the answers on it", () => {
