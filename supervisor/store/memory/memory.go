@@ -24,7 +24,8 @@ import (
 // Store is a store.Store in memory. Use New to create one.
 type Store struct {
 	// mu guards the records and last. Every operation holds it from start to
-	// end, as a database transaction would.
+	// end, as a database transaction would, except that AnnounceQueue
+	// releases it before it calls announce.
 	mu sync.Mutex
 	// announcing serializes AnnounceQueue.
 	announcing sync.Mutex
@@ -123,8 +124,8 @@ func New() *Store {
 // Close does nothing, since the Supervisors of a test share the Store.
 func (*Store) Close() {}
 
-// Age moves the recorded times of the turns and their approval requests back
-// by the given duration, so that tests can let time pass.
+// Age moves the turns' recorded times, and when their requests were made and
+// resolved, back by the given duration, so that tests can let time pass.
 func (s *Store) Age(by time.Duration, turns ...uuid.UUID) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

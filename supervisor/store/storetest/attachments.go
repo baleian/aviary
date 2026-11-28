@@ -271,8 +271,8 @@ func (suite suite) testLeftAttachments(t *testing.T) {
 	if left(soon) {
 		t.Error("LeftAttachments lists a session that has not ended")
 	}
-	// The object storage keeps the attachments of a session that has not
-	// ended.
+	// Forgetting the attachments of a session that has not ended changes
+	// nothing.
 	if err := st.ForgetAttachments(ctx, expected); err != nil {
 		t.Fatal(err)
 	}

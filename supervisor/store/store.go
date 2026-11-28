@@ -475,8 +475,8 @@ type Origin struct {
 	AgentID   uuid.UUID
 	ProjectID uuid.UUID
 	// UserID, Subject and Username identify the user who sent the turn's
-	// message. They are zero if the request was not authenticated, and
-	// Username is also empty if the user has none.
+	// message. They are zero if the message was sent without authentication,
+	// and Username is also empty if the user has none.
 	UserID   uuid.UUID
 	Subject  string
 	Username string
@@ -504,7 +504,8 @@ type Approval struct {
 	// Request is the request as the runner reported it.
 	Request json.RawMessage
 	// Answered reports whether a person has answered, and Resolved whether
-	// the harness has received its answer.
+	// the request no longer waits: the harness has received its answer, or
+	// the request was cancelled.
 	Answered, Resolved bool
 	// AnsweredBy is the user who answered. It is uuid.Nil if there is no
 	// answer or the request was not authenticated.
@@ -915,9 +916,10 @@ type Store interface {
 	// turn does not exist.
 	AddApproval(ctx context.Context, turnID uuid.UUID, id, kind string, request json.RawMessage) error
 
-	// ResolveApproval records that the harness has received its answer to the
-	// request, and the outcome. It returns the request and how long it waited,
-	// and reports false if the request was already resolved or does not exist.
+	// ResolveApproval records that the request no longer waits, with its
+	// outcome: the harness has received its answer, or the request was
+	// cancelled. It returns the request and how long it waited, and reports
+	// false if the request was already resolved or does not exist.
 	ResolveApproval(ctx context.Context, turnID uuid.UUID, id, outcome string) (Approval, time.Duration, bool, error)
 
 	// Approval returns the turn's request with the given ID, of either kind,
@@ -925,8 +927,8 @@ type Store interface {
 	Approval(ctx context.Context, turnID uuid.UUID, id string) (Approval, error)
 
 	// AnswerApproval records the option that a person chose for the request.
-	// The first answer stands: it reports false if the request has an answer
-	// already, is resolved, or its turn has ended.
+	// The first answer stands: it reports false if the request does not
+	// exist, has an answer already, is resolved, or its turn has ended.
 	AnswerApproval(ctx context.Context, turnID uuid.UUID, id, optionID string, by uuid.UUID) (bool, error)
 
 	// AnswerSurface records what a person said on the surface for the last

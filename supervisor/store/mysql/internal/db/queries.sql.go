@@ -2800,8 +2800,7 @@ type ResolveApprovalParams struct {
 	ID      string
 }
 
-// Records that the harness has received its answer, unless the request was
-// already resolved.
+// Records the request's outcome, unless the request was already resolved.
 func (q *Queries) ResolveApproval(ctx context.Context, arg ResolveApprovalParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, resolveApproval, arg.Outcome, arg.TurnID, arg.ID)
 	if err != nil {

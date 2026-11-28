@@ -467,9 +467,8 @@ insert into approvals (turn_id, id, kind, request) values (@turn_id, @id, @kind,
 on conflict (turn_id, id) do nothing;
 
 -- name: ResolveApproval :one
--- Records that the harness has received its answer, and returns the request
--- and the seconds it waited. It returns no row if the request was already
--- resolved.
+-- Records the request's outcome, and returns the request and the seconds it
+-- waited. It returns no row if the request was already resolved.
 update approvals set outcome = @outcome, resolved_at = now()
 where turn_id = @turn_id and id = @id and resolved_at is null
 returning request, extract(epoch from now() - requested_at)::float8 as waited;

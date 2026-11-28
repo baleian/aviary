@@ -455,8 +455,7 @@ on duplicate key update turn_id = turn_id;
 select * from approvals where turn_id = ? and id = ?;
 
 -- name: ResolveApproval :execrows
--- Records that the harness has received its answer, unless the request was
--- already resolved.
+-- Records the request's outcome, unless the request was already resolved.
 update approvals set outcome = sqlc.arg(outcome), resolved_at = now(6)
 where turn_id = sqlc.arg(turn_id) and id = sqlc.arg(id) and resolved_at is null;
 

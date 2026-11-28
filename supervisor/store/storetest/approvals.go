@@ -68,7 +68,7 @@ func (suite suite) testWaitedForAnswers(t *testing.T) {
 	if after := waited(); before < 40*time.Millisecond || after-before < 20*time.Millisecond || after-before > time.Minute {
 		t.Errorf("WaitedForAnswers = %v and then %v, want both requests to count, and the one that waits to go on", before, after)
 	}
-	// A request that the end of its turn resolves waits no more.
+	// A request resolved without an answer waits no more.
 	if _, _, _, err := st.ResolveApproval(ctx, turn, "2", "cancelled"); err != nil {
 		t.Fatal(err)
 	}

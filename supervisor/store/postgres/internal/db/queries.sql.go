@@ -2779,9 +2779,8 @@ type ResolveApprovalRow struct {
 	Waited  float64
 }
 
-// Records that the harness has received its answer, and returns the request
-// and the seconds it waited. It returns no row if the request was already
-// resolved.
+// Records the request's outcome, and returns the request and the seconds it
+// waited. It returns no row if the request was already resolved.
 func (q *Queries) ResolveApproval(ctx context.Context, arg ResolveApprovalParams) (ResolveApprovalRow, error) {
 	row := q.db.QueryRow(ctx, resolveApproval, arg.Outcome, arg.TurnID, arg.ID)
 	var i ResolveApprovalRow

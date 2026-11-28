@@ -189,7 +189,7 @@ func (suite suite) testAgents(t *testing.T) {
 }
 
 // sameAgent reports whether the two agents are equal, apart from whether
-// they are deleted.
+// they are deleted and their MCP servers.
 func sameAgent(one, other store.Agent) bool {
 	return one.ID == other.ID && one.ProjectID == other.ProjectID && one.Slug == other.Slug && one.Name == other.Name &&
 		one.Description == other.Description && one.Harness == other.Harness && one.Instructions == other.Instructions &&
@@ -533,8 +533,8 @@ func (suite suite) testSetSandbox(t *testing.T) {
 		{from: "", to: "sandbox-1", set: true, then: "sandbox-1"},
 		// Another Supervisor created a sandbox for the session too.
 		{from: "", to: "sandbox-2", then: "sandbox-1"},
-		// The sandbox is deleted, and the session gets the next one.
 		{from: "sandbox-2", to: "", then: "sandbox-1"},
+		// The sandbox is deleted, and the session gets the next one.
 		{from: "sandbox-1", to: "", set: true, then: ""},
 		{from: "sandbox-1", to: "", then: ""},
 		{from: "", to: "sandbox-3", set: true, then: "sandbox-3"},
@@ -1468,8 +1468,8 @@ func (suite suite) testAgentModel(t *testing.T) {
 	}
 }
 
-// LastTurn returns the origin of the turn that runs in a session or, between
-// turns, of the last one that ran, but not of a turn that waits in the queue.
+// LastTurn returns the origin of the session's last dispatched turn, also once
+// it has ended, but not of a turn that waits in the queue.
 func (suite suite) testLastTurn(t *testing.T) {
 	t.Parallel()
 	st := suite.open(t)

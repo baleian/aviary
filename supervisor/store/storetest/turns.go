@@ -376,8 +376,8 @@ func (suite suite) testConcurrentDispatchTurnAndCancelTurn(t *testing.T) {
 }
 
 // IdleSandboxes lists the awake sandboxes of the sessions that have no
-// unfinished turn, and of those whose turns wait for a person, the longest
-// idle first.
+// unfinished turn, and of those whose turns wait for a person and are not
+// asked to stop, the longest idle first.
 func (suite suite) testIdleSandboxes(t *testing.T) {
 	t.Parallel()
 	st := suite.open(t)
