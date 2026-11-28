@@ -85,17 +85,18 @@ type Objects interface {
 type Config struct {
 	// Harnesses are the harnesses that agents can use, by name.
 	Harnesses map[string]sandbox.Harness
-	// Hosts are the hosts that every sandbox may reach, besides the model
-	// provider and the MCP servers of its turn.
+	// Hosts are the hosts that a sandbox may reach in every turn, besides
+	// the turn's model provider and MCP servers.
 	Hosts []sandbox.Host
 	// Localhost, if not empty, is the host that sandboxes reach in place of
 	// localhost or a loopback address in a model provider's or an MCP
 	// server's URL.
 	Localhost string
-	// Idle is how long a session may go without a running turn before its
-	// sandbox is put to sleep, and how long a turn may wait for a person
-	// before its sandbox is. Zero keeps idle sandboxes awake until another
-	// sandbox needs their room.
+	// Idle is how long a session's sandbox may go unused, without a running
+	// turn or a request for its files, before it is put to sleep, and how
+	// long a turn may wait for a person before its sandbox is. Zero keeps idle
+	// sandboxes awake until another sandbox needs their room or their worker
+	// goes away.
 	Idle time.Duration
 	// Retention is how long a session is kept after its last message. After
 	// that its sandbox is deleted, and the session ends. Zero keeps it until
@@ -105,7 +106,8 @@ type Config struct {
 	// message, which includes waking the sandbox on its worker. Zero means no
 	// limit.
 	MaxStartup time.Duration
-	// MaxTurn limits the time a turn runs after it is dispatched.
+	// MaxTurn limits the time a turn runs after it is dispatched, not
+	// counting the time that its requests wait for a person.
 	MaxTurn time.Duration
 	// MaxQueueWait limits the time a turn may be queued before it expires.
 	// Zero means no limit.
@@ -154,7 +156,7 @@ type orders struct {
 	// leave stops following the turn.
 	leave context.CancelFunc
 	// stop is signaled when the turn is cancelled, and answers when one of
-	// its approval requests may have been answered.
+	// its requests for a person may have been answered.
 	stop, answers chan struct{}
 }
 
@@ -359,8 +361,8 @@ func (d *Driver) dispatch(ctx context.Context) {
 // place wakes the queued turn's sandbox on a worker, creating it if the
 // session has none, and reports whether a worker had room for it. Idle
 // sandboxes are put to sleep, the longest idle first, until one has. A
-// sandbox that fails to wake up for another reason, such as a crash, is left
-// to the turn's follower.
+// sandbox that cannot be created, or fails to wake up for another reason
+// such as a crash, is left to the turn's follower.
 func (d *Driver) place(ctx context.Context, turn store.QueuedTurn) bool {
 	id := turn.Sandbox
 	if id == "" {
@@ -388,8 +390,9 @@ func (d *Driver) place(ctx context.Context, turn store.QueuedTurn) bool {
 	return true
 }
 
-// wakeUp wakes the sandbox up, and returns once a worker has taken it, or the
-// error of the attempt. The sandbox goes on waking up on the worker.
+// wakeUp wakes the sandbox up, and returns the attempt's error, or nil once a
+// worker has taken the sandbox or placing has passed. The sandbox goes on
+// waking up on the worker.
 func (d *Driver) wakeUp(ctx context.Context, id string) error {
 	woken := make(chan error, 1)
 	go func() { woken <- d.sandboxes.Resume(ctx, id) }()
@@ -412,9 +415,8 @@ func (d *Driver) wakeUp(ctx context.Context, id string) error {
 }
 
 // makeRoom puts to sleep the sandbox that has been idle the longest, so that
-// a turn that needs room gets it, and reports whether there was one. The
-// sandbox of a turn that waits for a person is idle too: its snapshot keeps
-// the turn.
+// a turn that needs room gets it, and reports whether it did. The sandbox of
+// a turn that waits for a person is idle too: its snapshot can keep the turn.
 func (d *Driver) makeRoom(ctx context.Context) bool {
 	idle, err := d.store.IdleSandboxes(ctx, 1)
 	if err != nil {
@@ -479,9 +481,9 @@ func (d *Driver) orphaned() time.Duration {
 // sandboxes that their sessions do not reference and those of sessions that
 // have ended or expired, puts idle sandboxes to sleep, and reverts crashed
 // sandboxes. It also corrects the recorded state of a sandbox that something
-// else has put to sleep, woken or deleted, and puts to sleep the sandboxes
-// whose workers go away. Sandboxes of sessions that the store does not know
-// are left alone.
+// else has put to sleep, woken or deleted, puts to sleep the sandboxes whose
+// workers go away, and deletes unsent attachments and those of ended sessions.
+// Sandboxes of sessions that the store does not know are left alone.
 func (d *Driver) look(ctx context.Context) {
 	d.evacuate(ctx)
 	// The sessions are read first, so that a sandbox that is not listed is
@@ -572,7 +574,7 @@ func (d *Driver) tend(ctx context.Context, session store.Session, made sandbox.S
 }
 
 // outlived ends the session if its last message is older than Retention
-// and it has no turn that has not ended. It reports whether it did.
+// and it has no turn that has not ended. It reports whether it tried.
 func (d *Driver) outlived(ctx context.Context, session store.Session) bool {
 	if d.config.Retention == 0 {
 		return false
@@ -708,7 +710,7 @@ func (d *Driver) halt(ctx context.Context, sessionID uuid.UUID, name string) err
 }
 
 // stateOf returns whether the sandbox, as it was read, is awake or asleep, or
-// "" if it is lost.
+// "" if it has crashed or is lost.
 func stateOf(seen sandbox.Sandbox) string {
 	switch seen.State {
 	case sandbox.Asleep:
@@ -894,8 +896,9 @@ type setup struct {
 }
 
 // sender is a header sent to a host. The egress gateway puts a secret into
-// the header of every request to its host, so a header with a secret can have
-// only one sender: the turn's provider or one MCP server.
+// the header of every request to its host that has the header, so a header
+// with a secret can have only one sender: the turn's provider or one MCP
+// server.
 type sender struct {
 	sandbox.Host
 	header string
@@ -978,7 +981,8 @@ func (d *Driver) setUp(ctx context.Context, turn store.FollowedTurn) (setup, err
 	set.environment = map[string]string{
 		"AVIARY_LLM_BASE_URL": strings.TrimSuffix(address, "/"),
 		"AVIARY_LLM_MODEL":    turn.Model,
-		// The egress gateway puts the provider's key in its place.
+		// The egress gateway puts the provider's key, if it has one, in its
+		// place.
 		"AVIARY_LLM_API_KEY": credentials.Placeholder,
 		"AVIARY_LLM_HEADERS": string(encoded),
 	}

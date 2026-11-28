@@ -317,7 +317,7 @@ func (d *Driver) attempt(ctx, following context.Context, r *run, given bool) (*s
 }
 
 // expired reports whether the session's previous turn is stale. A missing
-// sandbox has then expired, and the session has ended.
+// sandbox has then expired, and the session ends.
 func (d *Driver) expired(ctx context.Context, turn store.FollowedTurn) bool {
 	before, err := d.store.Turns(ctx, turn.SessionID, turn.Seq, 1)
 	return err == nil && len(before) > 0 && d.stale(before[0])
@@ -555,9 +555,9 @@ func (d *Driver) asks(ctx context.Context, r *run) bool {
 
 // doze puts the turn's sandbox to sleep once a call of its agent has waited
 // WaitAwake for a person to answer on a surface, unless the turn is
-// cancelled or sandboxes do not sleep. A harness gives up on a call that
-// waits long while it is awake, but its time stands still while its sandbox
-// sleeps. An answer wakes the sandbox.
+// cancelled or Idle is zero. A harness gives up on a call that waits long
+// while it is awake, but its time stands still while its sandbox sleeps. An
+// answer wakes the sandbox.
 func (d *Driver) doze(ctx context.Context, r *run) {
 	if d.config.Idle == 0 {
 		return
@@ -744,8 +744,8 @@ func with(object []byte, name string, value any) ([]byte, error) {
 }
 
 // limit returns the turn's deadline, and the failure to report if the turn
-// has not ended by then. The time that the turn's approval requests waited
-// for people does not count toward MaxTurn, since its sandbox can sleep
+// has not ended by then. The time that the turn's requests waited for a
+// person does not count toward MaxTurn, since its sandbox can sleep
 // meanwhile.
 func (d *Driver) limit(ctx context.Context, r *run) (time.Time, store.Failure) {
 	waited, err := d.store.WaitedForAnswers(ctx, r.turn.ID)

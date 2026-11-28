@@ -163,8 +163,8 @@ func (d *Driver) deliver(ctx context.Context, turn store.FollowedTurn, runner *s
 	return paths, nil
 }
 
-// leftAtOnce is the number of attachments that a look at the sandboxes
-// deletes at most, of each kind.
+// leftAtOnce caps how many unsent attachments, and how many ended sessions'
+// attachments, one look at the sandboxes deletes.
 const leftAtOnce = 100
 
 // discardAttachments deletes the attachments that no message has carried

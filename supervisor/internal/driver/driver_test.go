@@ -1377,9 +1377,9 @@ func TestAHarnessThatAnInstallationHas(t *testing.T) {
 }
 
 // The egress gateway puts a secret into a header of every request to its
-// host, so an MCP server is left out of a turn if the provider or another
-// server at its host sends one of its headers, and either puts a secret into
-// it.
+// host that has the header, so an MCP server is left out of a turn if the
+// provider or another server at its host sends one of its headers, and either
+// puts a secret into it.
 func TestMcpServersThatClashAreLeftOut(t *testing.T) {
 	i := install(t)
 	driver, _ := i.supervisor()

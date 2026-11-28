@@ -124,8 +124,8 @@ func stateOf(turn store.UnfinishedTurn) string {
 }
 
 // turns collects the number of unfinished turns of each harness in each
-// state, the age of the oldest of them, and the number of their approval
-// requests that wait for a person.
+// state, the age of the oldest of them, and the number of their requests
+// that wait for a person.
 type turns struct {
 	counts                Counts
 	harnesses             []string

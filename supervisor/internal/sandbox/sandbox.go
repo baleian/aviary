@@ -62,7 +62,7 @@ var (
 	// ErrCrashed is returned when waking a sandbox that has crashed. It runs
 	// again once it is reverted to its last snapshot.
 	ErrCrashed = errors.New("the sandbox has crashed")
-	// ErrOperating is returned when a sandbox is not woken up because
+	// ErrOperating is returned when waking a sandbox is aborted, as when
 	// another operation on it is in progress, such as putting it to sleep.
 	ErrOperating = errors.New("another operation on the sandbox is in progress")
 )
@@ -73,13 +73,13 @@ type State string
 const (
 	// Running means that the runner is reachable.
 	Running State = "Running"
-	// Asleep means that the sandbox is suspended, or being suspended: its
-	// snapshot holds the session, and it takes no worker.
+	// Asleep means that the sandbox is suspended, or being suspended. A
+	// suspended sandbox's snapshot holds the session, and it takes no worker.
 	Asleep State = "Asleep"
-	// Starting means that the sandbox is being created or woken up.
+	// Starting means that the sandbox is being woken up.
 	Starting State = "Starting"
-	// Crashed means that the sandbox stopped by itself. It is reverted to its
-	// last snapshot before it runs again.
+	// Crashed means that the sandbox failed or is being reverted. It is
+	// reverted to its last snapshot before it runs again.
 	Crashed State = "Crashed"
 	// Lost means that the sandbox is being deleted.
 	Lost State = "Lost"
@@ -92,7 +92,7 @@ type Sandbox struct {
 	UID     string
 	Session string
 	State   State
-	// Message explains why the sandbox is not running, if it is not.
+	// Message says why a Crashed or Lost sandbox is not running.
 	Message string
 	Created time.Time
 }
@@ -282,8 +282,9 @@ func (c *Client) template(name string, harness Harness) (*ateapi.ActorTemplate, 
 			}}}},
 		},
 		Resources: &ateapi.ResourceRequirements{Limits: &ateapi.Resources{CpuMillicores: cpu.MilliValue(), MemoryBytes: memory.Value()}},
-		// The snapshot of a sleeping sandbox keeps its processes and their
-		// memory, so a turn that was running goes on when it wakes.
+		// Snapshots that keep the processes and their memory let a turn that
+		// was running go on when the sandbox wakes. Substrate may capture
+		// less, as under memory pressure.
 		SnapshotConfig: &ateapi.SnapshotConfig{PreferredFidelity: ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY},
 	}
 	definition, err := proto.MarshalOptions{Deterministic: true}.Marshal(template)
@@ -353,7 +354,7 @@ func (c *Client) Create(ctx context.Context, request Request) error {
 }
 
 // SetEgress sets where the sandbox may connect. The egress gateway applies the
-// change to new connections, after a short delay.
+// change after a short delay.
 func (c *Client) SetEgress(ctx context.Context, name string, egress Egress) error {
 	return c.setEgress(ctx, name, egress, true)
 }
@@ -455,8 +456,8 @@ func seen(actor *ateapi.Actor) Sandbox {
 
 // Resume wakes the sandbox up on a worker in the pool, and returns once its
 // runner serves. It returns ErrNoWorker if no worker has room for it now,
-// ErrCrashed if it has crashed, and ErrOperating if another operation on it
-// is in progress.
+// ErrCrashed if it has crashed, and ErrOperating if waking it is aborted, as
+// while another operation on it is in progress.
 func (c *Client) Resume(ctx context.Context, name string) error {
 	_, err := c.control.ResumeActor(ctx, &ateapi.ResumeActorRequest{Actor: c.ref(name)})
 	switch status.Code(err) {
@@ -474,9 +475,10 @@ func (c *Client) Resume(ctx context.Context, name string) error {
 	return found(name, err)
 }
 
-// Suspend puts the sandbox to sleep. A durable suspension returns once the
-// snapshot is in object storage, where it outlives the worker's node.
-// Otherwise the snapshot is uploaded later, and lost if the node goes first.
+// Suspend puts the sandbox to sleep. A durable suspension of a running
+// sandbox returns once the snapshot is in object storage, where it outlives
+// the worker's node. Otherwise the snapshot is uploaded later, and lost if
+// the node goes first.
 func (c *Client) Suspend(ctx context.Context, name string, durable bool) error {
 	mode := ateapi.DurabilityMode_DURABILITY_MODE_ASYNCHRONOUS
 	if durable {

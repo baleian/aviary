@@ -179,8 +179,8 @@ func (s *Service) awake() int {
 	return awake
 }
 
-// Suspend puts the sandbox to sleep. Its runner goes, which cuts off the
-// event streams of its turn.
+// Suspend puts the sandbox to sleep, which cuts off the event streams of its
+// runner.
 func (s *Service) Suspend(_ context.Context, name string, durable bool) error {
 	return s.change(name, func(m *made) {
 		if durable {

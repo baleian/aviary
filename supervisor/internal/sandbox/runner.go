@@ -69,9 +69,9 @@ func RunnerAt(address string) *Runner {
 	return &Runner{address: address, http: stream, quiet: time.Minute}
 }
 
-// Turn is a turn as the runner receives it. Some harnesses take the
-// instructions, environment and MCP servers only when their session starts,
-// so the runner starts a new harness session for a turn in which they differ.
+// Turn is a turn as the runner receives it. The runner starts a new harness
+// for a turn whose instructions, environment or MCP servers differ from those
+// that the running harness started with.
 type Turn struct {
 	Text string `json:"text"`
 	// Files are the paths at which PutFile wrote the message's files, in the
