@@ -20,7 +20,7 @@ import (
 // entry.
 var Modified = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 
-// Put puts a file into the workspace of the home, as an agent does.
+// Put puts a file into the home's workspace, as an agent does.
 func (h *Home) Put(path, content string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -30,16 +30,16 @@ func (h *Home) Put(path, content string) {
 	h.workspace[path] = content
 }
 
-// Workspace returns the files of the workspace of the home, by their paths.
+// Workspace returns the files of the home's workspace by path.
 func (h *Home) Workspace() map[string]string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return maps.Clone(h.workspace)
 }
 
-// Link puts a link into the workspace of the home, at the top of it. The
-// target is the path of a file in the workspace, or anything else for a link
-// that names nothing there.
+// Link puts a link at the top of the home's workspace. The target is the path
+// of a file in the workspace, or anything else for a link that names nothing
+// there.
 func (h *Home) Link(name, target string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -72,8 +72,8 @@ func (h *Home) denies(path string) bool {
 	return h.denied[path]
 }
 
-// Cut has the runner break off the archives of the workspace that it sends,
-// as one whose sandbox goes away meanwhile.
+// Cut makes the runner break off the workspace archives that it sends, as
+// when its sandbox goes away meanwhile.
 func (h *Home) Cut() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -231,7 +231,7 @@ func (rn *Runner) content(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// write writes the body as the file of the path, unless the home is full.
+// write writes the body to the file at the path, unless the home is full.
 func (rn *Runner) write(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Query().Get("path")
 	content, err := io.ReadAll(r.Body)

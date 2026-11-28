@@ -93,8 +93,8 @@ func (d *Driver) Workspace(ctx context.Context, sessionID uuid.UUID, writes bool
 }
 
 // ready wakes the sandbox up for its files. Idle sandboxes are put to sleep
-// to make room for it, as for a turn, and another operation on it in
-// progress is waited for up to one Sweep interval.
+// to make room for it, as for a turn, and ready waits up to one Sweep
+// interval for another operation on it to finish.
 func (d *Driver) ready(ctx context.Context, id string) error {
 	patience := time.After(d.config.Sweep)
 	for {

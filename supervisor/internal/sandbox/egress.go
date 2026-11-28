@@ -16,8 +16,8 @@ import (
 // Egress says where a sandbox may connect. Substrate's egress gateway refuses
 // any other connection.
 type Egress struct {
-	// Hosts are reached directly: the gateway passes their TLS through and
-	// adds nothing to their requests.
+	// Hosts get no secrets: the gateway passes their TLS through and adds
+	// nothing to their requests.
 	Hosts []Host
 	// Secrets go into the requests to their hosts. The gateway terminates TLS
 	// for these hosts with its own certificate, which the sandbox trusts.

@@ -150,12 +150,12 @@ func TestASessionWithoutASandboxGetsOneForAFileThatIsWritten(t *testing.T) {
 		t.Errorf("the file in the sandbox is %q", got)
 	}
 
-	// A sandbox that is lost has no files, and is replaced like none.
+	// A lost sandbox has no files, and is replaced as if there were none.
 	i.service.Lose(name)
 	if _, err := driver.Workspace(ctx, session.ID, false); !errors.Is(err, ErrNoSandbox) {
 		t.Errorf("Workspace to read of a session whose sandbox is lost: %v, want ErrNoSandbox", err)
 	}
-	// Reading changes nothing of the session.
+	// Reading does not change the session.
 	if still := i.sandbox(session); still != name {
 		t.Errorf("the session has the sandbox %q after its files were asked for, want %q as before", still, name)
 	}
@@ -169,8 +169,8 @@ func TestASessionWithoutASandboxGetsOneForAFileThatIsWritten(t *testing.T) {
 	}
 }
 
-// The first turn of a session may make its sandbox while a file is written
-// into its workspace, with what the turn may reach.
+// The first turn of a session may create its sandbox, with the turn's egress,
+// while a file is written into its workspace.
 func TestAFileThatIsWrittenLeavesTheEgressOfTheSandbox(t *testing.T) {
 	i := install(t)
 	driver, _ := i.supervisor()

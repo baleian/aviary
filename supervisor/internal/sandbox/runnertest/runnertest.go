@@ -241,7 +241,7 @@ func (rn *Runner) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	mux.ServeHTTP(w, r)
 }
 
-// file writes the body as the file of the path, unless the home is full.
+// file writes the body to the file at the path, unless the home is full.
 func (rn *Runner) file(w http.ResponseWriter, r *http.Request) {
 	content, err := io.ReadAll(r.Body)
 	if err != nil {

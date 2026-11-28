@@ -32,7 +32,7 @@ type State struct {
 }
 
 // NewState returns a State that reads counts. It reports every series of the
-// harnesses, also those without turns.
+// harnesses, including those without turns.
 func NewState(counts Counts, harnesses []string) *State {
 	registry := prometheus.NewRegistry()
 	registry.MustRegister(

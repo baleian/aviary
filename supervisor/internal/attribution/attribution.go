@@ -82,8 +82,8 @@ func (s *Service) origin(ctx context.Context, actor string) (*structpb.Struct, e
 	origin, err := s.store.LastTurn(ctx, sessionID)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
-		// A sandbox runs only for a dispatched turn, so this does not happen
-		// unless the session's records are gone.
+		// A sandbox connects out only once its runner has a turn, so this
+		// happens only if the session's records are gone.
 	case err != nil:
 		if ctx.Err() != nil {
 			return nil, status.FromContextError(ctx.Err()).Err()

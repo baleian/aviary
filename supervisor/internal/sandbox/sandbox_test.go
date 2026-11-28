@@ -265,8 +265,8 @@ func TestCreate(t *testing.T) {
 	if err := c.Create(ctx, Request{Session: session, Harness: "opencode", Egress: egress}); err != nil {
 		t.Fatal(err)
 	}
-	// As for a file that is written into its workspace while a turn runs
-	// there with that egress.
+	// Created again without egress, as when a file is written into its
+	// workspace while a turn with that egress runs.
 	if err := c.Create(ctx, Request{Session: session, Harness: "opencode"}); err != nil {
 		t.Fatalf("create again: %v", err)
 	}
@@ -478,8 +478,8 @@ func TestDraining(t *testing.T) {
 	}
 }
 
-// The runner of a sandbox is reached through the router, which the request
-// names the sandbox to.
+// A sandbox's runner is reached through the router, and each request names
+// the sandbox to the router.
 func TestRunnerThroughTheRouter(t *testing.T) {
 	c, _ := served(t)
 	runner := c.Runner("session-a")

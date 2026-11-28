@@ -97,8 +97,9 @@ func entries(all []reported) ([]Entry, error) {
 }
 
 // List returns up to limit entries of the directory at the path, directories
-// first and each group by name. after is the next of an earlier listing of
-// the directory, or empty. next is empty unless the directory has more.
+// first and each group by name. after is a next returned by an earlier
+// listing of the directory, or empty. next is empty unless the directory has
+// more.
 func (r *Runner) List(ctx context.Context, path, after string, limit int) (listed []Entry, next string, err error) {
 	query := url.Values{"path": {path}, "limit": {strconv.Itoa(limit)}}
 	if after != "" {

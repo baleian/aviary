@@ -39,8 +39,8 @@ const (
 	// runnerDir is where the runner's image is mounted.
 	runnerDir = "/opt/aviary"
 	// trustFile, in trustDir, holds the certificates that the sandbox
-	// trusts: the public roots and the egress gateway's, which it presents
-	// for the hosts whose requests get secrets.
+	// trusts: the public roots and the egress gateway's, which the gateway
+	// presents for the hosts whose requests get secrets.
 	trustDir  = "/etc/aviary/trust"
 	trustFile = trustDir + "/ca.pem"
 	// prefix starts every sandbox name, and the session ID follows it.

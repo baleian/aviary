@@ -20,7 +20,7 @@ import (
 const (
 	// eventLimit is the maximum length of a line of an event stream.
 	eventLimit = 4 << 20
-	// told is the timeout of requests to the runner, except event streams.
+	// told is the timeout of requests that the runner answers at once.
 	told = 30 * time.Second
 )
 

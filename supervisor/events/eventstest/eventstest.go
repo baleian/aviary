@@ -55,9 +55,10 @@ func words(from, to int) []string {
 	return words
 }
 
-// Run tests the log that open connects to. Every call of open must connect
-// to the same log, as all Supervisors of an installation do. The log may be
-// shared with other tests, so each test uses its own turns.
+// Run tests the log that open connects to. Each call of open returns a new
+// connection to the same log, as each Supervisor of an installation has its
+// own. The log may be shared with other tests, so each test uses its own
+// turns.
 func Run(t *testing.T, open func(t *testing.T) events.Log) {
 	t.Run("receive records each message once and in order", func(t *testing.T) {
 		t.Parallel()

@@ -659,8 +659,9 @@ func TestATurnThatAnotherSupervisorHasTakenIsNotRecordedAgain(t *testing.T) {
 	}
 }
 
-// A runner that still runs a turn that has ended for the store, as one that a
-// snapshot kept, stops it when it is given the next turn, which then runs.
+// A runner that still runs a turn that the store records as ended, such as one
+// that a snapshot kept, stops it when it is given the next turn, which then
+// runs.
 func TestARunnerStopsATurnThatWasLeftBehind(t *testing.T) {
 	i := install(t)
 	driver, _ := i.supervisor()
@@ -1251,8 +1252,8 @@ func TestASessionThatIsNotUsedForLongerThanRetentionEnds(t *testing.T) {
 	}
 }
 
-// A session ends at the look at the sandboxes after Retention, whether its
-// sandbox is there or lost, unless a turn of it has not ended.
+// A session ends at the first look at the sandboxes after Retention, whether
+// its sandbox is there or lost, unless one of its turns has not ended.
 func TestASessionEndsAfterRetention(t *testing.T) {
 	i := install(t, func(config *Config) { config.Retention = time.Hour })
 	// ran returns a session that has run a turn, with the turn and the name of

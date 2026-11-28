@@ -34,7 +34,7 @@ const (
 	recheck = 5 * time.Second
 	// nextTurns is the number of queued turns that a dispatch looks at.
 	nextTurns = 1000
-	// lulled is the most idle sandboxes that one look puts to sleep.
+	// lulled caps the number of idle sandboxes that one look puts to sleep.
 	lulled = 1000
 	// placing is how long a dispatch waits to learn whether a worker took a
 	// waking sandbox. Substrate assigns the sandbox to a worker before it
@@ -94,7 +94,8 @@ type Config struct {
 	Localhost string
 	// Idle is how long a session may go without a running turn before its
 	// sandbox is put to sleep, and how long a turn may wait for a person
-	// before its sandbox is. Zero disables sleeping.
+	// before its sandbox is. Zero keeps idle sandboxes awake until another
+	// sandbox needs their room.
 	Idle time.Duration
 	// Retention is how long a session is kept after its last message. After
 	// that its sandbox is deleted, and the session ends. Zero keeps it until
@@ -198,10 +199,10 @@ func (d *Driver) Wake() {
 }
 
 // Accept queues the message as the session's next turn. by is the user who
-// sent it, or uuid.Nil if requests are not authenticated, attachments are
+// sent it, or uuid.Nil if requests are not authenticated; attachments are
 // the files that it carries, and action is what a person did on a surface,
-// if the message is that. It returns ErrTooManyAttachments if the
-// attachments are more than MaxAttachments, and the errors of
+// if the message is such an action. It returns ErrTooManyAttachments if there
+// are more than MaxAttachments attachments, and the errors of
 // store.CreateTurn.
 func (d *Driver) Accept(ctx context.Context, sessionID, by uuid.UUID, text string, attachments []uuid.UUID, action json.RawMessage) (store.Turn, error) {
 	if len(attachments) > d.config.MaxAttachments {
@@ -476,7 +477,7 @@ func (d *Driver) orphaned() time.Duration {
 
 // look compares the sandboxes with what the sessions record. It deletes the
 // sandboxes that their sessions do not reference and those of sessions that
-// have ended or expired, puts idle sessions to sleep, and reverts crashed
+// have ended or expired, puts idle sandboxes to sleep, and reverts crashed
 // sandboxes. It also corrects the recorded state of a sandbox that something
 // else has put to sleep, woken or deleted, and puts to sleep the sandboxes
 // whose workers go away. Sandboxes of sessions that the store does not know
@@ -533,7 +534,7 @@ func (d *Driver) look(ctx context.Context) {
 }
 
 // evacuate puts to sleep, durably, the sandboxes whose workers are going
-// away, so that they move on with their sessions. A sandbox whose snapshot
+// away, so that their snapshots outlive the workers. A sandbox whose snapshot
 // keeps its processes continues its turn on its next worker.
 func (d *Driver) evacuate(ctx context.Context) {
 	names, err := d.sandboxes.Draining(ctx)
@@ -595,8 +596,8 @@ func (d *Driver) outlived(ctx context.Context, session store.Session) bool {
 }
 
 // recover reverts a sandbox that crashed while no turn ran in it, so that it
-// sleeps as its last snapshot has it and the session's next turn wakes it. A
-// session with a turn that has not ended is left to that turn.
+// sleeps at its last snapshot and the session's next turn wakes it. A session
+// with a turn that has not ended is left to that turn.
 func (d *Driver) recover(ctx context.Context, session store.Session, made sandbox.Sandbox) {
 	last, err := d.store.Turns(ctx, session.ID, math.MaxInt32, 1)
 	if err != nil {
@@ -656,8 +657,8 @@ func (d *Driver) reap(ctx context.Context, sessionID uuid.UUID, made sandbox.San
 		return
 	}
 	slog.WarnContext(ctx, "deleting orphaned sandbox", "session", sessionID, "sandbox", made.Name)
-	// Only the sandbox that was listed: the session may have got another of
-	// the name meanwhile.
+	// Only the listed sandbox: the session may have a new one with the same
+	// name by now.
 	if err := d.sandboxes.Delete(ctx, made.Name, made.UID); err != nil {
 		slog.ErrorContext(ctx, "delete orphaned sandbox", "sandbox", made.Name, "error", err)
 	}
