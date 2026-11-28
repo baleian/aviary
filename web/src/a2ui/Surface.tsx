@@ -1,5 +1,9 @@
 import { A2uiSurface, type ReactCatalogComponent } from "@a2ui/react";
-import { type ActionPayload, MessageProcessor } from "@a2ui/web_core/v1_0";
+import {
+  type ActionPayload,
+  MessageProcessor,
+  type ProcessableMessage,
+} from "@a2ui/web_core";
 import {
   useEffect,
   useLayoutEffect,
@@ -79,7 +83,7 @@ class Feed {
     if (messages && messages.length > this.seen) {
       for (const message of messages.slice(this.seen)) {
         try {
-          this.processor.processMessages([message] as never);
+          this.processor.processMessages([message as ProcessableMessage]);
         } catch (failure) {
           if (this.error === undefined) {
             this.error = failure instanceof Error ? failure.message : "";
@@ -92,7 +96,9 @@ class Feed {
     }
     if (drawn && now) {
       if (now !== this.last) {
-        this.processor.processMessages(redraw(id, drawn, this.last) as never);
+        this.processor.processMessages(
+          redraw(id, drawn, this.last) as ProcessableMessage[],
+        );
         this.last = now;
       }
     }

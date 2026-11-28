@@ -1,4 +1,4 @@
-import type { ActionPayload } from "@a2ui/web_core/v1_0";
+import type { ActionPayload } from "@a2ui/web_core";
 import { memo, type ReactNode } from "react";
 import { Surface } from "../../a2ui/Surface.tsx";
 import type { Tinted } from "../../api/queries.ts";

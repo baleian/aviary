@@ -1,5 +1,5 @@
 import { BASIC_FUNCTIONS } from "@a2ui/web_core/catalogs/basic/v1";
-import { Catalog } from "@a2ui/web_core/v1_0";
+import { Catalog } from "@a2ui/web_core";
 import { BASIC } from "./basic.tsx";
 import { CHAT_PARTS } from "./chat.tsx";
 import { DATA_PARTS } from "./data.tsx";

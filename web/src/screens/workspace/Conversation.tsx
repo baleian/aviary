@@ -1,4 +1,4 @@
-import type { ActionPayload } from "@a2ui/web_core/v1_0";
+import type { ActionPayload } from "@a2ui/web_core";
 import {
   type ReactNode,
   useCallback,
