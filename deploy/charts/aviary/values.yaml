@@ -120,7 +120,8 @@ sandboxes:
   # or file request wakes it on a worker with room, and what was running goes
   # on. A turn that has waited this long for a person's answer sleeps too,
   # until the answer; one whose agent waits for an answer on a surface that
-  # it drew sleeps after a short wait. 0 disables sleeping.
+  # it drew sleeps after a short wait. With 0, a session sleeps only to make
+  # room for a queued turn.
   idleSeconds: 300
   # Seconds after its last turn after which a session ends: its sandbox and
   # snapshot are deleted, and its conversation stays in the database. 0 keeps
