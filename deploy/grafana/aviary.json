@@ -12,7 +12,7 @@
       }
     ]
   },
-  "description": "Sandboxes, turns, latency, tokens and secret stores of an Aviary installation, from its metrics, and what its sandboxes sent out, from the log of the egress gateway.",
+  "description": "Sandboxes, turns, latency, tokens and secret stores of an Aviary installation, from its metrics, and what its sandboxes sent out, from the egress gateway's log.",
   "editable": true,
   "graphTooltip": 1,
   "links": [],
@@ -65,7 +65,7 @@
     {
       "type": "stat",
       "title": "Turns",
-      "description": "Turns that have left the queue and not ended, whether starting, running or awaiting approval, and turns that wait in the queue, now.",
+      "description": "Turns that have left the queue and not ended, whether starting, running or awaiting approval, and turns waiting in the queue, now.",
       "id": 3,
       "gridPos": {"h": 4, "w": 4, "x": 4, "y": 1},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
@@ -539,7 +539,7 @@
     {
       "type": "timeseries",
       "title": "Turns by state",
-      "description": "Turns that have not ended. A turn that has left the queue is starting until its harness has the message, and then running, or awaiting approval while one of its requests waits for a person. All three take room among the turns that may run at once.",
+      "description": "Turns that have not ended. A turn that has left the queue is starting until its harness has the message, and then running, or awaiting approval while one of its requests waits for a person.",
       "id": 101,
       "gridPos": {"h": 8, "w": 12, "x": 4, "y": 19},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
@@ -1518,7 +1518,7 @@
     {
       "type": "table",
       "title": "Requests that leave the sandboxes",
-      "description": "What the sandboxes sent out, from the log of the egress gateway: each connection that it passed on unread, to its host, and each request that it read, to its host and path. Requests that the gateway refused are left out. The user is the name of who sent the turn's message, or the identity provider's subject if it gave no name.",
+      "description": "What the sandboxes sent out, from the egress gateway's log: each connection that it passed through unread, by host, and each request that it read, by host and path. Requests that the gateway refused are left out. The user is the name of whoever sent the turn's message, or the identity provider's subject if it gave no name.",
       "id": 91,
       "gridPos": {"h": 12, "w": 24, "x": 0, "y": 87},
       "datasource": {"type": "loki", "uid": "${logs}"},

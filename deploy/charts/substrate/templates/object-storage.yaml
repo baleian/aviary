@@ -1,7 +1,7 @@
 {{- if and (not .Values.objectStorage.secret) .Values.objectStorage.accessKeyId }}
 {{- range list .Release.Namespace "ate-system" | uniq }}
-# For Substrate in ate-system, and for the Supervisors, which keep the files
-# that messages carry in the same object storage.
+# For Substrate in ate-system, and for the Supervisors, which keep message
+# attachments in the same object storage.
 apiVersion: v1
 kind: Secret
 metadata:

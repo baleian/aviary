@@ -12,7 +12,7 @@
       }
     ]
   },
-  "description": "Workers, placement, actors, snapshots and their store, sandbox resources, caches, routing and calls of the Agent Substrate that runs the sandboxes of Aviary, from the metrics that its components serve.",
+  "description": "Workers, placement, actors, snapshots and their store, sandbox resources, caches, routing and calls of the Agent Substrate that runs Aviary's sandboxes, from its components' metrics.",
   "editable": true,
   "graphTooltip": 1,
   "links": [],
@@ -150,7 +150,7 @@
     {
       "type": "stat",
       "title": "No room",
-      "description": "Attempts in the selected range to place an actor that found no worker with room for it. A turn waits for room, and fails if none comes in time.",
+      "description": "Attempts in the selected range to place an actor that found no worker with room for it. A turn waits in the queue for room, and expires if none comes in time.",
       "id": 5,
       "gridPos": {"h": 4, "w": 4, "x": 12, "y": 1},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
@@ -1314,7 +1314,7 @@
     {
       "type": "timeseries",
       "title": "Routed requests per minute",
-      "description": "Requests that the router, to the runners of the sandboxes, and the egress gateway, out of them, routed, by outcome.",
+      "description": "Requests that the router routed to the sandboxes' runners, and that the egress gateway routed out of the sandboxes, by outcome.",
       "id": 42,
       "gridPos": {"h": 8, "w": 8, "x": 0, "y": 92},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},

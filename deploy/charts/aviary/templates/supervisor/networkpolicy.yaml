@@ -1,6 +1,6 @@
-# Only the egress gateway of Substrate asks the Supervisors for the secrets of
-# the sandboxes' requests, and the Supervisors check its certificate as well.
-# The API and the metrics take any caller.
+# Only Substrate's egress gateway reaches the credentials port, where it asks
+# for the secrets of sandbox requests and whom they are for; the Supervisors
+# check its certificate as well. The API and metrics ports take any caller.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:

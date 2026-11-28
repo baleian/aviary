@@ -1,11 +1,10 @@
 {{/*
-What the egress gateway adds to the configuration of its release, so that
-each line of its access log says whom what a sandbox sent is for: the turn,
-session, agent and project, and the user who sent the turn's message. The
-gateway asks the Supervisors when a sandbox opens a connection, for the lines
-of a connection that it passes on unread, and again for each request that it
-reads, for the line of the request. A connection or a request that they do
-not answer for fails. helm.awk puts these templates into the configuration.
+Additions to the egress gateway's configuration, so that each line of its
+access log says whom a sandbox's traffic is for: the turn, session, agent and
+project, and the user who sent the turn's message. The gateway asks the
+Supervisors when a sandbox opens a connection, and again for each request
+that it reads. A connection or request that they do not answer for fails.
+helm.awk puts these templates into the configuration.
 */}}
 
 {{/* The fields of an answer. */}}
@@ -14,9 +13,9 @@ turn session agent project user username subject
 {{- end }}
 
 {{/*
-The filter that asks, with the actor that the gateway authenticated. It sends
-no header, since on a request that the gateway reads it runs after the
-request's secrets have been put into them.
+The filter that asks the Supervisors, with the actor that the gateway
+authenticated. It sends no headers, since on a request that the gateway reads
+it runs after the request's secrets have been put into them.
 */}}
 {{- define "substrate.attributionProcessor" -}}
 - name: envoy.filters.http.ext_proc
@@ -59,8 +58,8 @@ request's secrets have been put into them.
 {{- end }}
 
 {{/*
-The filters of the CONNECT leg, before its router, which keep the answer for
-the connection that the leg opens.
+The CONNECT leg's filters, before its router, which keep the answer for the
+connection that the leg opens.
 */}}
 {{- define "substrate.attributionFilters" -}}
 {{ include "substrate.attributionProcessor" . }}
@@ -80,14 +79,14 @@ the connection that the leg opens.
     {{- end }}
 {{- end }}
 
-{{/* The fields of a JSON line of the access log of a connection, after its actor. */}}
+{{/* The fields of a connection's JSON access log line, after its actor. */}}
 {{- define "substrate.attributionFields" -}}
 {{- range splitList " " (include "substrate.attributionNames" .) }}
 {{ . }}: "%FILTER_STATE(dev.aviary.{{ . }}:PLAIN)%"
 {{- end }}
 {{- end }}
 
-{{/* The fields of a JSON line of the access log of a request, after its actor. */}}
+{{/* The fields of a request's JSON access log line, after its actor. */}}
 {{- define "substrate.attributionRequestFields" -}}
 {{- range splitList " " (include "substrate.attributionNames" .) }}
 {{ . }}: "%DYNAMIC_METADATA(aviary:{{ . }})%"
@@ -141,8 +140,8 @@ the connection that the leg opens.
 {{- end }}
 
 {{/*
-The share of the requests of the MITM and cleartext legs that the access log
-writes in full, which the release samples at 1%.
+The percentage of the MITM and cleartext legs' requests that the access log
+writes.
 */}}
 {{- define "substrate.requestLogPercent" -}}
 100

@@ -13,8 +13,9 @@ spec:
     - name: http
       port: 80
       targetPort: http
-    # The secrets of the sandboxes' requests, for the egress gateway of
-    # Substrate. The Supervisor's certificate is issued for this Service.
+    # For Substrate's egress gateway, which asks for the secrets of sandbox
+    # requests and whom they are for. The Supervisor's certificate is issued
+    # for this Service.
     - name: credentials
       port: 50051
       targetPort: credentials

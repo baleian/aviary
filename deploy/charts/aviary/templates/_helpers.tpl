@@ -1,12 +1,12 @@
-{{/* The labels of the workers of the sandboxes, by which the templates of
-the sandboxes select them, as JSON. */}}
+{{/* The labels of the sandboxes' worker pool, as JSON. The sandboxes'
+templates select their workers by them. */}}
 {{- define "aviary.pool" -}}
 {{ dict "aviary.io/pool" .Release.Namespace | toJson }}
 {{- end }}
 
-{{/* The object storage of the files that messages carry, which is the one
-that Substrate keeps its snapshots in. Without Substrate in the chart,
-messages carry files only if substrate.objectStorage names a location. */}}
+{{/* The object storage for message attachments, which also keeps
+Substrate's snapshots. Without Substrate in the chart, messages carry
+attachments only if substrate.objectStorage.location is set. */}}
 {{- define "aviary.objectStorageEnv" -}}
 {{- if .Values.substrate.install -}}
 {{- $substrate := dict "Values" .Values.substrate "Release" .Release -}}

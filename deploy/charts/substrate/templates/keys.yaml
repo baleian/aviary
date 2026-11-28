@@ -1,6 +1,6 @@
-# Makes the signing keys and certificate authorities of Substrate, each when
-# its Secret does not exist yet, so that an upgrade keeps them. The
-# components wait for their Secrets until the Job has made them.
+# Creates Substrate's signing keys and certificate authorities whose Secrets
+# do not exist yet, so that an upgrade keeps them. The components wait for
+# their Secrets until the Job has created them.
 {{- $namespaces := list "ate-system" "podcertificate-controller-system" }}
 apiVersion: v1
 kind: ServiceAccount
@@ -37,7 +37,7 @@ subjects:
 apiVersion: batch/v1
 kind: Job
 metadata:
-  # A Job does not change, so a new image makes a new one.
+  # A Job's template cannot change, so a new image needs a new Job.
   name: substrate-keys-{{ printf "%s %s" .Chart.Version .Values.keys.image | sha256sum | trunc 8 }}
   namespace: ate-system
 spec:

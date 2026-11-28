@@ -3,19 +3,18 @@
 {{- if not (has $volume.accessMode (list "ReadWriteOnce" "ReadWriteMany")) }}
 {{- fail (printf "substrate.store.volume.accessMode: %q is neither ReadWriteOnce nor ReadWriteMany" $volume.accessMode) }}
 {{- end }}
-# The object storage without substrate.objectStorage.location: an S3 gateway
-# that keeps the object <key> of the bucket aviary as the file
-# buckets/aviary/<key> of its volume, and what it knows of an object besides
-# its bytes in files of its own. The gateways keep nothing else, so any of
-# them serves any request.
+# The object storage when substrate.objectStorage.location is empty: an S3
+# gateway that keeps the object <key> of the bucket aviary as the file
+# buckets/aviary/<key> on its volume, and each object's metadata in files of
+# its own. The gateways keep nothing else, so any of them serves any request.
 {{- if not $volume.existingClaim }}
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
   name: substrate-store
   annotations:
-    # Uninstalling the chart keeps the snapshots and the files of messages,
-    # as it keeps the sessions that they belong to.
+    # Uninstalling the chart keeps the snapshots and attachments, as it keeps
+    # the sessions that they belong to.
     helm.sh/resource-policy: keep
 spec:
   accessModes: [{{ $volume.accessMode | quote }}]
@@ -28,8 +27,8 @@ spec:
 ---
 {{- end }}
 {{- range list .Release.Namespace "ate-system" | uniq }}
-# Only the API server, atelet and the Supervisors reach the store, which the
-# policy below enforces, so its key is not kept secret from them.
+# Only the API server, atelet and the Supervisors reach the store, as the
+# NetworkPolicy below enforces, so its key does not need to be secret.
 apiVersion: v1
 kind: Secret
 metadata:
@@ -69,8 +68,8 @@ spec:
         runAsNonRoot: true
         runAsUser: 65532
         runAsGroup: 65532
-        # The group that a volume of a disk is given to, so that the gateway
-        # can write it.
+        # The group that a disk volume is given to, so that the gateway can
+        # write it.
         fsGroup: 65532
         fsGroupChangePolicy: OnRootMismatch
         seccompProfile:
@@ -93,8 +92,8 @@ spec:
               value: posix
             - name: VGW_BACKEND_ARG
               value: /store/buckets
-            # In files, not in extended attributes, which not every volume
-            # takes.
+            # Metadata in files, not in extended attributes, which not every
+            # volume supports.
             - name: VGW_META_SIDECAR
               value: /store/meta
             - name: VGW_HEALTH
@@ -122,8 +121,9 @@ spec:
             - name: store
               mountPath: /store/meta
               subPath: meta
-            # A directory of the buckets is a bucket: the kubelet makes the
-            # directory of this mount before the gateway starts.
+            # Each directory under buckets is a bucket: the kubelet creates
+            # the subPath of this mount, and with it the bucket aviary, before
+            # the gateway starts.
             - name: store
               mountPath: /store/bucket
               subPath: buckets/aviary

@@ -158,7 +158,7 @@ spec:
         - name: encryption
           secret:
             secretName: {{ .Values.supervisor.encryption.secretName }}
-        # The token for the API of Substrate. The kubelet renews it.
+        # The token for Substrate's API. The kubelet renews it.
         - name: substrate-token
           projected:
             sources:
@@ -166,9 +166,9 @@ spec:
                   audience: api.{{ $substrate }}.svc
                   expirationSeconds: 3600
                   path: token
-        # The certificate of the Supervisor's Service, which the egress
-        # gateway checks, and those that sign the certificates of the API and
-        # the router. The kubelet renews them.
+        # The certificate for the Supervisor's Service, which the egress
+        # gateway checks, and the authorities that sign the API's and the
+        # router's certificates. The kubelet renews them.
         - name: servicedns
           projected:
             sources:
@@ -182,8 +182,8 @@ spec:
                     matchLabels:
                       podcert.ate.dev/canarying: live
                   path: trust-bundle.pem
-        # The certificate of the Supervisor's own identity, which the router
-        # checks, and those that sign the egress gateway's.
+        # The certificate of the Supervisor's pod identity, which the router
+        # checks, and the authorities that sign the egress gateway's.
         - name: podidentity
           projected:
             sources:
