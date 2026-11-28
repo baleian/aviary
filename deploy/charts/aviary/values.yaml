@@ -85,12 +85,12 @@ stateMetrics:
 # release's manifests with the values under substrate, which
 # deploy/charts/substrate/values.yaml describes; substrate.database is
 # required. The Supervisors keep message attachments in its object storage,
-# under attachments/. The installation makes the Supervisors the egress
-# gateway's credential provider aviary.io, at
-# aviary-supervisor.<release namespace>.svc:50051, which the gateway also asks
-# whom its traffic is for; owners of every atespace; and callers that the
-# router lets in. The release namespace needs the label
-# ate.dev/api-access=true for the Supervisors to reach Substrate's API.
+# under attachments/. The installation sets Substrate up for the Supervisors:
+# they are the egress gateway's credential provider aviary.io, at
+# aviary-supervisor.<release namespace>.svc:50051, and tell the gateway whom
+# its traffic is for; they own every atespace; and the router lets them in.
+# The release namespace needs the label ate.dev/api-access=true for the
+# Supervisors to reach Substrate's API.
 substrate:
   # Whether the chart installs Substrate. If false, Substrate must already be
   # installed for Aviary as described above, and messages carry attachments
