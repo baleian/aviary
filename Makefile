@@ -221,7 +221,7 @@ test-web-server:
 # Tests the harness images in containers, without a cluster. Few run at a
 # time, since every harness needs memory.
 test-harness: build
-	AVIARY_HARNESS_IMAGES="$(HARNESS_IMAGES)" AVIARY_RUNNER_IMAGE=$(RUNNER_IMAGE) $(CARGO) test --locked --package aviary-runner --test harness -- \
+	AVIARY_HARNESS_IMAGES="$(HARNESS_IMAGES)" AVIARY_RUNNER_IMAGE=$(RUNNER_IMAGE) AVIARY_MODEL_IMAGE=$(MOCK_LLM_IMAGE) $(CARGO) test --locked --package aviary-runner --test harness -- \
 		--ignored --test-threads 3 $(TESTS)
 
 $(SUBSTRATE_SOURCE):

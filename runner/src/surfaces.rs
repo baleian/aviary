@@ -33,6 +33,28 @@ pub struct Show {
     pub waits: Option<String>,
 }
 
+/// What a person did on a surface of an earlier turn, as the Supervisor
+/// gives it with a message: the action of a button, with its context. The data
+/// of the surface is for drawing it again, and the agent does not get it.
+#[derive(Deserialize)]
+pub struct Acted {
+    surface: String,
+    name: String,
+    #[serde(default)]
+    context: Map<String, Value>,
+}
+
+impl Acted {
+    /// Returns the action as A2UI tells an agent of one.
+    pub fn told(&self) -> String {
+        json!({
+            "version": "1.0",
+            "action": {"name": self.name, "surfaceId": self.surface, "context": self.context},
+        })
+        .to_string()
+    }
+}
+
 /// The catalogs that agents draw with, by ID.
 static CATALOGS: LazyLock<HashMap<String, Catalog>> = LazyLock::new(|| {
     let schemas: Vec<Value> = serde_json::from_str(SCHEMAS).expect("parse agent-catalogs.json");

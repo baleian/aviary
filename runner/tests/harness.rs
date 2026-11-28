@@ -33,7 +33,6 @@ const KEY: &str = "the-key-of-the-model";
 
 const PROXY: &str = "http://turn:the-key-of-the-model@model:8080";
 
-const MODEL_IMAGE: &str = "aviary-mock-llm:dev";
 /// Forwards a port of the host to the runner, since the internal network
 /// publishes no ports.
 const FORWARDER_IMAGE: &str =
@@ -49,6 +48,11 @@ fn images() -> Vec<String> {
     let images = std::env::var("AVIARY_HARNESS_IMAGES")
         .expect("AVIARY_HARNESS_IMAGES is not set: run the tests with `make test-harness`");
     images.split_whitespace().map(str::to_owned).collect()
+}
+
+/// The image of mock-llm, if AVIARY_MODEL_IMAGE does not name another.
+fn model_image() -> String {
+    std::env::var("AVIARY_MODEL_IMAGE").unwrap_or_else(|_| "aviary-mock-llm:dev".to_owned())
 }
 
 /// The image of the runner, which a sandbox mounts at /opt/aviary.
@@ -107,6 +111,8 @@ struct Message<'a> {
     mcp_servers: &'a [Value],
     /// The model of the turn, if not "mock".
     model: &'a str,
+    /// What a person did on a surface, if the message is that.
+    action: Option<&'a Value>,
 }
 
 impl Bench {
@@ -141,7 +147,7 @@ impl Bench {
             "model",
             "--env",
             &format!("MOCK_LLM_API_KEY={KEY}"),
-            MODEL_IMAGE,
+            &model_image(),
         ])
         .await;
         let began = Instant::now();
@@ -361,6 +367,7 @@ impl Sitting {
                     "instructions": message.instructions,
                     "environment": environment,
                     "mcp_servers": message.mcp_servers,
+                    "action": message.action,
                 }),
             )
             .await;
@@ -1198,6 +1205,102 @@ async fn harness_goes_on_without_a_server_that_refuses_it() {
             .await
             .completed()
             .says("the harness offers no tool headers of the MCP server locked");
+    })
+    .await;
+}
+
+/// Returns the description of show, the tool with which the agent draws
+/// surfaces, as the runner's MCP server lists it.
+fn show_description() -> String {
+    use std::io::{BufRead, BufReader, Write};
+    let mut server = std::process::Command::new(env!("CARGO_BIN_EXE_aviary-runner"))
+        .args(["mcp", "/nonexistent.sock"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("start the runner's MCP server");
+    let mut input = server.stdin.take().expect("stdin");
+    for message in [
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {},
+            "clientInfo": {"name": "harness-test", "version": "0.0.0"},
+        }}),
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}),
+    ] {
+        writeln!(input, "{message}").expect("write to the MCP server");
+    }
+    let output = server.stdout.take().expect("stdout");
+    let described = BufReader::new(output).lines().find_map(|line| {
+        let message: Value =
+            serde_json::from_str(&line.expect("read the MCP server")).expect("JSON-RPC");
+        (message["id"] == 2).then(|| {
+            message["result"]["tools"][0]["description"]
+                .as_str()
+                .expect("a description")
+                .to_owned()
+        })
+    });
+    let _ = server.kill();
+    let _ = server.wait();
+    described.expect("the runner's MCP server did not list its tools")
+}
+
+/// The harness tells its model all that the runner's MCP server says of
+/// show, the tool with which the agent draws surfaces.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the harness images"]
+async fn the_model_is_told_all_of_show() {
+    let described = show_description();
+    each(|bench| {
+        let described = described.clone();
+        async move {
+            let session = bench.session().await;
+            let ended = session.say("describe aviary show").await;
+            ended.completed();
+            let said = said(&ended.events);
+            let told: Value = serde_json::from_str(&said)
+                .unwrap_or_else(|_| panic!("{}: the model said {said:?}", bench.image));
+            assert_eq!(told["description"], described, "{}", bench.image);
+            assert_eq!(
+                told["parameters"],
+                json!(["messages", "waits"]),
+                "{}",
+                bench.image
+            );
+            assert_eq!(told["required"], json!(["messages"]), "{}", bench.image);
+        }
+    })
+    .await;
+}
+
+/// The model of a message that is what a person did on a surface is told of
+/// the action apart from the text of the message.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the harness images"]
+async fn the_model_is_told_the_action_of_a_message() {
+    each(|bench| async move {
+        let session = bench.session().await;
+        let action = json!({
+            "turn": "0193a8b0-0000-7000-8000-000000000001", "surface": "churn", "name": "win_back",
+            "context": {"segment": "trial"},
+        });
+        let told = Message {
+            text: "attached",
+            action: Some(&action),
+            ..Message::default()
+        };
+        let ended = session.run(told).await;
+        ended.completed();
+        let said = said(&ended.events);
+        let told: Value = serde_json::from_str(said.trim())
+            .unwrap_or_else(|_| panic!("{}: the model was told {said:?}", bench.image));
+        assert_eq!(
+            told,
+            json!({"version": "1.0", "action": {"name": "win_back", "surfaceId": "churn", "context": {"segment": "trial"}}}),
+            "{}",
+            bench.image
+        );
     })
     .await;
 }

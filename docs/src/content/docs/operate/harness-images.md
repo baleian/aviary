@@ -51,7 +51,10 @@ The runner talks to the harness over its standard input and output with the
   call.
 - **Turns.** For each turn, the runner sends `session/prompt` with the
   message as text. The turn ends when the prompt returns, and the harness
-  stays for the next turn.
+  stays for the next turn. A message that is what a person did on a surface
+  of an earlier turn, with a button of it, has a second text after its
+  text: the action as A2UI tells an agent of one,
+  `{"version": "1.0", "action": {"name": "...", "surfaceId": "...", "context": {...}}}`.
 - **Files.** After the text, the prompt has a `resource_link` for each file
   that the message carries, in the order of the message: the name of the
   file, and its `file` URI in the home. A message of files alone has no

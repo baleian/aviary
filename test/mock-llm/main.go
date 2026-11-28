@@ -15,6 +15,10 @@
 //	               then replies with the tool's output. The tool is the first
 //	               that the harness offers whose name ends with the server's
 //	               and the tool's, as in "server_tool" or "mcp__server__tool"
+//	describe <server> <tool>
+//	               replies with the description of a tool of an MCP server as
+//	               the harness offers it, and the names of its parameters
+//	               and of those that it requires, as JSON
 //	attached       replies with what follows the instruction in its message,
 //	               as the links to the files that a message carries do, a
 //	               part per line, or "nothing" if nothing does
@@ -362,6 +366,8 @@ func (c conversation) next() answer {
 		return answer{text: "mock: the harness offers no tool that reads a file"}
 	case word == "use":
 		return c.use(rest)
+	case word == "describe":
+		return c.describe(rest)
 	case word == "find" && strings.Contains(strings.Join(c.sent, "\n"), rest):
 		return answer{text: "present"}
 	case word == "find":
@@ -395,12 +401,9 @@ func (c conversation) use(rest string) answer {
 	if server == "" || name == "" {
 		return answer{text: "mock: use takes the name of an MCP server and of its tool"}
 	}
-	called := findTool(c.tools, server, name)
-	// A harness that offers the tools of MCP servers only once the model has
-	// searched for them offers a tool that searches.
-	searches := slices.ContainsFunc(c.tools, func(offered tool) bool { return offered.Name == toolSearch })
-	if called == nil && searches && !c.searched {
-		return answer{call: &call{name: toolSearch, arguments: fmt.Sprintf(`{"query": %q}`, server+" "+name)}}
+	called, _ := findTool(c.tools, server, name)
+	if search := c.search(called, server, name); search != nil {
+		return *search
 	}
 	if called == nil {
 		var offered []string
@@ -416,12 +419,49 @@ func (c conversation) use(rest string) answer {
 	return answer{call: called}
 }
 
+// search returns a search for the tool of an MCP server that the harness does
+// not offer, if the harness offers the tools of MCP servers only once the
+// model has searched for them and the model has not yet.
+func (c conversation) search(called *call, server, name string) *answer {
+	searches := slices.ContainsFunc(c.tools, func(offered tool) bool { return offered.Name == toolSearch })
+	if called != nil || !searches || c.searched {
+		return nil
+	}
+	return &answer{call: &call{name: toolSearch, arguments: fmt.Sprintf(`{"query": %q}`, server+" "+name)}}
+}
+
+// describe replies with what the harness tells the model of a tool of an MCP
+// server. rest is the server's name and the tool's.
+func (c conversation) describe(rest string) answer {
+	server, name, _ := strings.Cut(rest, " ")
+	name = strings.TrimSpace(name)
+	if server == "" || name == "" {
+		return answer{text: "mock: describe takes the name of an MCP server and of its tool"}
+	}
+	called, offered := findTool(c.tools, server, name)
+	if search := c.search(called, server, name); search != nil {
+		return *search
+	}
+	if called == nil {
+		return answer{text: fmt.Sprintf("mock: the harness offers no tool %s of the MCP server %s", name, server)}
+	}
+	described, err := json.Marshal(map[string]any{
+		"description": offered.Description,
+		"parameters":  slices.Sorted(maps.Keys(offered.Parameters.Properties)),
+		"required":    offered.Parameters.Required,
+	})
+	if err != nil {
+		return answer{text: "mock: " + err.Error()}
+	}
+	return answer{text: string(described)}
+}
+
 // instruction splits a user message into its script word and the rest. found
 // is false for other messages, such as those that harnesses add.
 func instruction(message string) (word, rest string, found bool) {
 	word, rest, _ = strings.Cut(strings.TrimSpace(message), " ")
 	switch word {
-	case "say", "drawl", "run", "read", "use", "attached", "pictures", "recall", "find", "fail", "flaky":
+	case "say", "drawl", "run", "read", "use", "describe", "attached", "pictures", "recall", "find", "fail", "flaky":
 		return word, strings.TrimSpace(rest), true
 	}
 	return "", "", false
@@ -430,10 +470,11 @@ func instruction(message string) (word, rest string, found bool) {
 // tool is a tool that a harness offers. The Responses API also takes
 // namespaces, which hold tools.
 type tool struct {
-	Type       string `json:"type"`
-	Name       string `json:"name"`
-	Parameters schema `json:"parameters"`
-	Tools      []tool `json:"tools"`
+	Type        string `json:"type"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Parameters  schema `json:"parameters"`
+	Tools       []tool `json:"tools"`
 }
 
 // toolSearch is the name of the tool with which Claude Code has the model
@@ -442,9 +483,9 @@ const toolSearch = "ToolSearch"
 
 // findTool returns a call of the first tool whose name ends with the server's
 // name and the tool's, set apart by "_", "." or ":" from each other and from
-// what comes before, or nil. The name of a tool in a namespace begins with
-// the namespace's.
-func findTool(tools []tool, server, name string) *call {
+// what comes before, and the tool, or nil. The name of a tool in a namespace
+// begins with the namespace's.
+func findTool(tools []tool, server, name string) (*call, tool) {
 	named := func(full string) bool {
 		before, found := strings.CutSuffix(full, name)
 		apart := strings.TrimRight(before, "_.:")
@@ -457,17 +498,17 @@ func findTool(tools []tool, server, name string) *call {
 	for _, offered := range tools {
 		if offered.Type != "namespace" {
 			if named(offered.Name) {
-				return &call{name: offered.Name}
+				return &call{name: offered.Name}, offered
 			}
 			continue
 		}
 		for _, inner := range offered.Tools {
 			if named(offered.Name + "." + inner.Name) {
-				return &call{name: inner.Name, namespace: offered.Name}
+				return &call{name: inner.Name, namespace: offered.Name}, inner
 			}
 		}
 	}
-	return nil
+	return nil, tool{}
 }
 
 // schema is the JSON schema of a tool's parameters.
@@ -854,6 +895,7 @@ func (m *mock) messages(w http.ResponseWriter, r *http.Request) {
 		} `json:"messages"`
 		Tools []struct {
 			Name        string `json:"name"`
+			Description string `json:"description"`
 			InputSchema schema `json:"input_schema"`
 		} `json:"tools"`
 	}
@@ -917,7 +959,7 @@ func (m *mock) messages(w http.ResponseWriter, r *http.Request) {
 	}
 	var tools []tool
 	for _, offered := range request.Tools {
-		tools = append(tools, tool{Name: offered.Name, Parameters: offered.InputSchema})
+		tools = append(tools, tool{Name: offered.Name, Description: offered.Description, Parameters: offered.InputSchema})
 	}
 	c.tools, c.shell = tools, findShell(tools)
 	next := m.next(c)

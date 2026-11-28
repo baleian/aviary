@@ -33,6 +33,7 @@
 //!                      resumed with, a line each
 //!   links              says the resource links of the prompt, a line each:
 //!                      the name, the address and, if it has one, the type
+//!   texts              says the text blocks of the prompt, a line each
 //!   die                exits without answering the prompt
 //!   leave              exits after answering the prompt
 //!
@@ -84,6 +85,7 @@ fn main() {
         mcp: Vec::new(),
         own: None,
         links: Vec::new(),
+        texts: Vec::new(),
     };
     // Ends when the runner closes standard input.
     while let Ok(message) = harness.incoming.recv() {
@@ -110,6 +112,8 @@ struct Harness {
     own: Option<Vec<String>>,
     /// The resource links of the current prompt, as `links` says them.
     links: Vec<String>,
+    /// The text blocks of the current prompt.
+    texts: Vec<String>,
 }
 
 /// Returns how `mcp` says the MCP servers of session/new or session/resume:
@@ -370,6 +374,11 @@ impl Harness {
                         }
                         line
                     })
+                    .collect();
+                self.texts = blocks
+                    .iter()
+                    .filter_map(|block| block["text"].as_str())
+                    .map(str::to_owned)
                     .collect();
                 let text = match blocks.first() {
                     Some(first) if first["type"] != "text" => "links".to_owned(),
@@ -691,6 +700,7 @@ impl Harness {
                 "env" => self.say(session, &env::var(rest).unwrap_or_else(|_| "not set".to_owned())),
                 "mcp" if self.mcp.is_empty() => self.say(session, "none"),
                 "mcp" => self.say(session, &self.mcp.join("\n")),
+                "texts" => self.say(session, &self.texts.join("\n")),
                 "links" if self.links.is_empty() => self.say(session, "none"),
                 "links" => self.say(session, &self.links.join("\n")),
                 "die" => process::exit(1),

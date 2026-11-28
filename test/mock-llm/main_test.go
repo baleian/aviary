@@ -789,6 +789,45 @@ func TestUse(t *testing.T) {
 	}
 }
 
+// describe tells what the harness offers the model of a tool of an MCP
+// server, by each API.
+func TestDescribe(t *testing.T) {
+	t.Parallel()
+	model := httptest.NewServer(newMock(apiKey))
+	defer model.Close()
+	parameters := map[string]any{"properties": map[string]any{"messages": map[string]any{}, "waits": map[string]any{}}, "required": []string{"messages"}}
+	user := map[string]any{"role": "user", "content": "describe aviary show"}
+	for api, tools := range map[string][]any{
+		"/v1/chat/completions": {
+			map[string]any{"type": "function", "function": map[string]any{"name": "aviary_show", "description": "Shows a surface.", "parameters": parameters}},
+		},
+		"/v1/responses": {
+			map[string]any{"type": "namespace", "name": "mcp__aviary", "tools": []any{
+				map[string]any{"type": "function", "name": "show", "description": "Shows a surface.", "parameters": parameters},
+			}},
+		},
+		"/v1/messages": {
+			map[string]any{"name": "mcp__aviary__show", "description": "Shows a surface.", "input_schema": parameters},
+		},
+	} {
+		request := map[string]any{"model": "mock", "stream": true, "tools": tools, "messages": []any{user},
+			"input": []any{map[string]any{"type": "message", "role": "user", "content": "describe aviary show"}},
+		}
+		status, stream, _ := events(t, model.URL+api, apiKey, request)
+		var said string
+		for _, event := range stream {
+			said += str(at(event, "choices", 0, "delta", "content")) + str(at(event, "delta", "text")) + str(at(event, "delta"))
+		}
+		const want = `{"description":"Shows a surface.","parameters":["messages","waits"],"required":["messages"]}`
+		if status != http.StatusOK || !strings.Contains(said, want) {
+			t.Errorf("%s: got %d %q, want %s", api, status, said, want)
+		}
+	}
+	if answer := chat(t, model.URL, sent{said: []string{"describe aviary"}}); answer.text != "mock: describe takes the name of an MCP server and of its tool" {
+		t.Errorf("describe without a tool: got %+v", answer)
+	}
+}
+
 // The MCP server answers by both transports, to callers with the key, and
 // its tool reports the headers of the request that began the session.
 func TestMcpServer(t *testing.T) {

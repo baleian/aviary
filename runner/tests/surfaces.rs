@@ -252,3 +252,36 @@ async fn drawing_needs_no_approval() {
     assert_eq!(said(&events), "once");
     assert!(!names(&events).contains(&"approval.requested"));
 }
+
+/// A message that is what a person did on a surface of an earlier turn has
+/// the action after its text, as A2UI tells an agent of one, without the data
+/// of the surface.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_action_of_a_message_follows_its_text() {
+    let home = Home::new();
+    let runner = start(runner(&home)).await;
+    let action = json!({
+        "turn": "0193a8b0-0000-7000-8000-000000000001", "surface": "churn", "name": "win_back",
+        "context": {"segment": "trial"}, "data": {"rows": [1, 2]},
+    });
+    let start = json!({"text": "texts", "action": action});
+    assert_eq!(runner.turn_with("t1", start).await, StatusCode::NO_CONTENT);
+    let blocks = said(&runner.events("t1").await);
+    let (text, told) = blocks.split_once('\n').expect("two blocks");
+    assert_eq!(text, "texts");
+    assert_eq!(
+        serde_json::from_str::<Value>(told).unwrap(),
+        json!({"version": "1.0", "action": {"name": "win_back", "surfaceId": "churn", "context": {"segment": "trial"}}})
+    );
+    // An action without a context has an empty one, and a message without
+    // an action is its text alone.
+    let start = json!({"text": "texts", "action": {"turn": "t", "surface": "s", "name": "go"}});
+    runner.turn_with("t2", start).await;
+    let blocks = said(&runner.events("t2").await);
+    let told = blocks.split_once('\n').expect("two blocks").1;
+    assert_eq!(
+        serde_json::from_str::<Value>(told).unwrap(),
+        json!({"version": "1.0", "action": {"name": "go", "surfaceId": "s", "context": {}}})
+    );
+    assert_eq!(said(&runner.run("t3", "texts").await), "texts");
+}

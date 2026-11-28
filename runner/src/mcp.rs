@@ -158,7 +158,8 @@ choice to make or a draft to agree on. show then returns when the person answers
 {{\"text\", \"action\": {{\"name\", \"context\"}}}} for a button that they pressed, or {{\"text\"}} for \
 what they wrote. To talk a draft over, change the same surface and wait on it again. Without \
 `waits`, show returns at once, and a button of the surface that a person presses after the turn \
-sends its action with the next message.
+sends the next message: its text, and after it the action as A2UI tells an agent of one, \
+{{\"version\": \"1.0\", \"action\": {{\"name\", \"surfaceId\", \"context\"}}}}.
 
 A message has at most {MAX_MESSAGE_BYTES} bytes, and a turn at most {MAX_TURN_BYTES} bytes of \
 messages and {MAX_SURFACES} surfaces."

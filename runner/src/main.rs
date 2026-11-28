@@ -16,7 +16,9 @@
 //!   GET  /healthz                            answers once the runner serves
 //!
 //! The prompt of a turn is the text of its message, and after it a link to
-//! each of the files that the message carries.
+//! each of the files that the message carries. A message that is what a
+//! person did on a surface has, after its text, the action as A2UI tells an
+//! agent of one.
 //!
 //! Every request is idempotent, so a caller can retry one whose outcome it
 //! does not know. Requests from the runner's own sandbox are refused, so that
@@ -67,7 +69,7 @@ use agent_client_protocol::v1::schema::{
     McpServerStdio, NewSessionRequest, NoticeCapabilities, PermissionOptionKind, PromptRequest,
     RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
     ResumeSessionRequest, SelectedPermissionOutcome, SessionId, SessionNotification, SessionUpdate,
-    ToolCallContent, ToolCallStatus, ToolCallUpdate,
+    TextContent, ToolCallContent, ToolCallStatus, ToolCallUpdate,
 };
 use agent_client_protocol::{AcpAgent, Agent, ByteStreams, Client, Responder, V1};
 use axum::extract::connect_info::Connected;
@@ -340,6 +342,10 @@ struct Start {
     /// it started with too.
     #[serde(default)]
     mcp_servers: Vec<Mcp>,
+    /// What a person did on a surface of an earlier turn, if the message is
+    /// that: the action of a button.
+    #[serde(default)]
+    action: Option<surfaces::Acted>,
 }
 
 /// An MCP server of a turn.
@@ -1026,13 +1032,21 @@ async fn run_harness(
                     runner.emit(FINISHED, &json!({"stop_reason": "cancelled"}));
                     continue;
                 }
-                let prompt = match files::prompt(start.text, &start.files) {
+                let mut prompt = match files::prompt(start.text, &start.files) {
                     Ok(prompt) => prompt,
                     Err(error) => {
                         unready.set(Some(Failure::runner(error)));
                         return Err(agent_client_protocol::Error::internal_error());
                     }
                 };
+                // After the text, as A2UI tells an agent of an action.
+                if let Some(action) = &start.action {
+                    let text = prompt
+                        .iter()
+                        .take_while(|block| matches!(block, ContentBlock::Text(_)))
+                        .count();
+                    prompt.insert(text, ContentBlock::Text(TextContent::new(action.told())));
+                }
                 let prompt = harness
                     .send_request(PromptRequest::new(session_id.clone(), prompt))
                     .block_task()
