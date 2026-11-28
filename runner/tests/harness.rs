@@ -110,7 +110,7 @@ struct Message<'a> {
     mcp_servers: &'a [Value],
     /// The model of the turn, if not "mock".
     model: &'a str,
-    /// What a person did on a surface, if the message is that.
+    /// What a person did on a surface, if the message reports that.
     action: Option<&'a Value>,
 }
 

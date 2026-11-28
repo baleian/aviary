@@ -185,7 +185,7 @@ impl Session {
         (answer.status(), answer.json().await.unwrap())
     }
 
-    /// Reads the file of the workspace at the path, or the range of it.
+    /// Reads the workspace file at the path, or a range of it.
     /// Returns the status, the Content-Range header, and the body.
     pub async fn content(&self, path: &str, range: Option<&str>) -> (StatusCode, String, Vec<u8>) {
         let mut request = self
@@ -207,8 +207,8 @@ impl Session {
         )
     }
 
-    /// Writes the file of the workspace at the path. Returns the status and
-    /// the body.
+    /// Writes the workspace file at the path. Returns the status and the
+    /// body.
     pub async fn store(
         &self,
         path: &str,
@@ -219,7 +219,7 @@ impl Session {
         (answer.status(), answer.json().await.unwrap())
     }
 
-    /// Reads the directory of the workspace at the path as an archive.
+    /// Reads the workspace directory at the path as an archive.
     /// Returns the status, the Content-Type header, and the body.
     pub async fn archive(&self, path: &str) -> (StatusCode, String, Vec<u8>) {
         let url = self.workspace("/archive", &[("path", path)]);

@@ -1458,8 +1458,8 @@ fn tool_update(update: ToolCallUpdate, longest: Option<usize>) -> Value {
     ])
 }
 
-/// Returns the text of the content of a tool call that failed, as its
-/// output: a harness may say why a call failed only there.
+/// Returns the text content of a failed tool call as its output: a harness
+/// may say why a call failed only there.
 fn failure(status: Option<ToolCallStatus>, content: Option<&[ToolCallContent]>) -> Option<Value> {
     if status != Some(ToolCallStatus::Failed) {
         return None;

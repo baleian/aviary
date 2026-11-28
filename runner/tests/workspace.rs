@@ -1,5 +1,5 @@
-//! Tests of the files of the workspace, as the people of a session read and
-//! write them.
+//! Tests of the workspace API, with which a session's users browse and add
+//! files.
 
 mod support;
 
@@ -16,8 +16,8 @@ use zip::{DateTime, ZipArchive};
 
 use support::{Home, runner, start};
 
-/// Makes the files at the paths below the directory, each with its path as
-/// its content, and the directories above them.
+/// Creates a file at each path below `directory`, with the path as its
+/// content, and any missing parent directories.
 fn make(directory: &Path, paths: &[&str]) {
     for path in paths {
         let file = directory.join(path);
@@ -26,7 +26,7 @@ fn make(directory: &Path, paths: &[&str]) {
     }
 }
 
-/// Returns the values of the field of the entries of a listing.
+/// Returns `field` of each entry in a listing.
 fn fields<'a>(listing: &'a Value, field: &str) -> Vec<&'a str> {
     listing["entries"]
         .as_array()
@@ -71,15 +71,15 @@ async fn directory_lists_its_directories_first_and_each_kind_by_name() {
     let (_, listing) = runner.asked("", &[("path", "src")]).await;
     assert_eq!(fields(&listing, "name"), ["main.rs"]);
 
-    // A listing of some of the entries tells where it ends, and the next
-    // goes on from there.
+    // A limited listing returns `next`, and the next listing continues from
+    // there.
     let (_, first) = runner.asked("", &[("limit", "2")]).await;
     assert_eq!(fields(&first, "name"), ["Docs", "src"]);
     let after = first["next"].as_str().unwrap();
     let (_, second) = runner.asked("", &[("limit", "3"), ("after", after)]).await;
     assert_eq!(fields(&second, "name"), [".env", "A.txt", "a.txt"]);
     let after = second["next"].as_str().unwrap();
-    // Also if the entry that it ended with is gone.
+    // Even if its last entry is gone.
     fs::remove_file(workspace.join("a.txt")).unwrap();
     let (_, last) = runner.asked("", &[("limit", "3"), ("after", after)]).await;
     assert_eq!(fields(&last, "name"), ["b.txt"]);
@@ -113,7 +113,7 @@ async fn link_is_listed_as_what_it_names_in_the_workspace() {
     assert_eq!(entries[3]["size"], 16);
     assert_eq!(entries[4]["target"], "../outside");
 
-    // A link is followed where it stays in the workspace.
+    // A link is followed if its target is in the workspace.
     let (_, through) = runner.asked("", &[("path", "latest")]).await;
     assert_eq!(fields(&through, "name"), ["notes.md"]);
     let (status, _, read) = runner.content("notes", None).await;
@@ -213,12 +213,12 @@ async fn file_is_written_with_the_directories_above_it() {
     assert_eq!(written["size"], 3);
     let file = workspace.join("reports/2026/summary.md");
     assert_eq!(fs::read_to_string(&file).unwrap(), "one");
-    // A file that is there is replaced.
+    // An existing file is replaced.
     let (status, written) = runner.store("reports/2026/summary.md", "two!").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(written["size"], 4);
     assert_eq!(fs::read_to_string(&file).unwrap(), "two!");
-    // A file is as large as it comes, and is there only when it is whole.
+    // The runner sets no size limit, and leaves no part file beside the file.
     let large = vec![b'a'; 5 << 20];
     let (status, written) = runner.store("reports/2026/large.bin", large.clone()).await;
     assert_eq!(status, StatusCode::CREATED);
@@ -272,14 +272,14 @@ async fn file_is_not_written_through_a_link_that_leaves_the_workspace() {
         fs::read_dir(home.path().join("outside")).unwrap().count(),
         1
     );
-    // A link that stays in the workspace leads on.
+    // A link into the workspace is followed.
     let (status, _) = runner.store("in/y.txt", "yes").await;
     assert_eq!(status, StatusCode::CREATED);
     assert_eq!(
         fs::read_to_string(workspace.join("src/y.txt")).unwrap(),
         "yes"
     );
-    // A file takes the place of a link, and not that of what the link names.
+    // A file replaces a link, not the link's target.
     let (status, _) = runner.store("named", "mine").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(fs::read_to_string(workspace.join("named")).unwrap(), "mine");
@@ -305,7 +305,7 @@ async fn search_finds_entries_by_their_names() {
             "README.md",
         ],
     );
-    // A link to a directory is not looked into, or the search would not end.
+    // Linked directories are not searched: this one would loop forever.
     symlink(".", workspace.join("src/again")).unwrap();
     let runner = start(runner(&home)).await;
 
@@ -384,8 +384,8 @@ async fn directory_is_sent_as_a_zip_file() {
         .file_names()
         .map(|name| name.unwrap().into_owned())
         .collect();
-    // The paths begin with the name of the directory. A directory that is
-    // empty is there too, and a link is a link.
+    // The paths begin with the directory's name. Empty directories are
+    // included, and links are stored as links.
     assert_eq!(
         names,
         [
@@ -424,12 +424,13 @@ async fn directory_is_sent_as_a_zip_file() {
         Some(DateTime::from_date_and_time(2026, 1, 2, 3, 4, 6).unwrap())
     );
     assert_eq!(read("reports/run.sh").1 & 0o777, 0o755);
-    // What a link names is not in the archive, wherever it is.
+    // A link holds its target's path, not its content, wherever the target
+    // is.
     let (names, _, link, _) = read("reports/latest");
     assert_eq!((names.as_slice(), link), (&b"summary.md"[..], true));
     assert_eq!(read("reports/out").0, b"../../outside");
 
-    // The workspace itself goes by its own name.
+    // The workspace itself is archived under its own name.
     let (status, _, body) = runner.archive("").await;
     assert_eq!(status, StatusCode::OK);
     let archive = ZipArchive::new(Cursor::new(body)).unwrap();

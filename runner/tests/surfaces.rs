@@ -89,7 +89,7 @@ async fn a_call_of_show_that_fails_is_reported() {
     let runner = start(command).await;
     let nowhere = json!({"ui": "<a2ui>\nsurface(\"nowhere\", update=true)\n$/x = 1\n</a2ui>"});
     let events = runner.run("t1", &format!("show {nowhere}")).await;
-    // Once, when it has failed, with what it was given and what was wrong.
+    // Reported once, after it fails, with its input and the error.
     let calls = data(&events, "tool.call");
     assert_eq!(calls.len(), 1, "{calls:?}");
     assert!(data(&events, "tool.update").is_empty());
@@ -234,7 +234,8 @@ async fn a_turn_waits_on_one_surface_at_a_time() {
     runner.turn("t1", &format!("show {call}")).await;
     let mut following = runner.follow("t1", 0).await;
     following.until("surface.waiting").await;
-    // Another call that waits, as from a harness that calls tools at once.
+    // Another call that waits, as from a harness that calls tools in
+    // parallel.
     let socket = format!("/tmp/aviary-runner-{}.sock", runner.child.id().unwrap());
     let mut other = UnixStream::connect(socket).await.unwrap();
     let call = json!({"ui": "<a2ui>\nsurface(\"mail\", update=true)\n$/body = \"Hi\"\n</a2ui>", "waits": "mail"});
