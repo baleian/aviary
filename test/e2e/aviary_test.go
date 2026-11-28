@@ -24,12 +24,12 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// TestAviary runs all the tests on the installation that `make e2e-up`
-// makes. The tests under "turns" run in parallel, each with its own sessions.
-// The tests under "surfaces" run after them, since their turns wait long for
-// people and the other tests would wait for room meanwhile. The last two
-// take the Supervisors down, which would break the others' open requests, so
-// they run last.
+// TestAviary runs the tests that need no identity provider on the
+// installation that `make e2e-up` makes. The tests under "turns" run in
+// parallel, each with its own sessions. The tests under "surfaces" run after
+// them, since their turns wait long for people and the other tests would
+// wait for room meanwhile. The last two take the Supervisors down, which
+// would break the others' open requests, so they run last.
 func TestAviary(t *testing.T) {
 	// `make e2e-move` then moves the installation to another database, where
 	// the Supervisors know none of these sessions, so the tests end only once
@@ -1232,7 +1232,7 @@ func waits(t *testing.T) {
 // mock-llm serves. The harness sends each request with the server's headers,
 // and the egress gateway puts the server's token in place of a placeholder.
 // The turn records a server whose transport the harness does not support,
-// and a server that the session turns off is gone from its next turn.
+// and the next turn does not reach a server that the session turns off.
 func mcpServers(t *testing.T, harness string) {
 	project := newProject(t)
 	server := func(slug, url, transport string) string {

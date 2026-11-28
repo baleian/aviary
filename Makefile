@@ -148,8 +148,8 @@ lint: web/node_modules/.package-lock.json docs/node_modules/.package-lock.json $
 	cd web && npm run lint
 	cd docs && npm run lint
 
-# Runs the tests that need no cluster, in parallel. TESTS narrows a single
-# target, for example
+# Runs the tests that need no cluster, except test-harness, in parallel.
+# TESTS narrows a single target, for example
 # make test-supervisor TESTS='-run TestStore/EndTurn ./store/postgres'
 # make test-runner TESTS=cut
 test:
@@ -177,7 +177,8 @@ test-web: web/node_modules/.package-lock.json
 	cd web && npm test -- $(TESTS)
 
 # Builds the documentation, which checks the links between its pages, and
-# checks that the reference lists the Supervisor's requests and metrics.
+# checks that the reference names exactly the Supervisor's requests and
+# metrics.
 test-docs: TESTS ?= ./docs/...
 test-docs: docs
 	$(call GO,test) $(GO_TEST) $(TESTS)
@@ -574,10 +575,11 @@ gvisor:
 		docker exec $$node rm /tmp/gvisor.tar.zstd || exit 1; \
 	done
 
-# Runs the e2e in a new cluster of its own, in two parts. All tests run on
-# the installation from e2e-up. Then e2e-move moves it to MySQL, Redis and
-# Keycloak, installed while the first part runs, and the tests that depend
-# most on the database, the event log and the identity provider run again.
+# Runs the e2e in a new cluster of its own, in two parts. Every test that
+# needs no identity provider runs on the installation from e2e-up. Then
+# e2e-move moves it to MySQL, Redis and Keycloak, installed while the first
+# part runs, and the tests that depend most on the database, the event log
+# and the identity provider run.
 # The cluster is deleted if the tests pass. After a failure it is kept, with
 # its logs and kubeconfig in .out/e2e/<cluster>:
 # KUBECONFIG=.out/e2e/aviary-e2e/host.kubeconfig kubectl get pods --all-namespaces

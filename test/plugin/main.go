@@ -2,7 +2,8 @@
 // own, as docs/src/content/docs/operate/plugins.md describes for a database
 // or an event log that Aviary has no plugin for.
 //
-// The plugins keep everything in memory instead of connecting to a product.
+// Its database and event log plugins keep everything in memory instead of
+// connecting to a product. Secret stores use Aviary's kv-v2 plugin.
 package main
 
 import (

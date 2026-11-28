@@ -41,10 +41,10 @@
 // of its own: other parts that the harness puts in the message are not part
 // of the instruction.
 //
-// Requests must carry the API key given in MOCK_LLM_API_KEY. Every response
-// reports the same token usage, 11 input and 7 output tokens. GET /v1/models
-// lists one model, "mock". As the model "mock-text", it refuses a request
-// that carries a picture, as a text-only model does.
+// Model requests must carry the API key given in MOCK_LLM_API_KEY. Every
+// response reports the same token usage, 11 input and 7 output tokens.
+// GET /v1/models lists one model, "mock". As the model "mock-text", it
+// refuses a request that carries a picture, as a text-only model does.
 //
 // mock-llm is also the forward proxy for the harness tests that run without a
 // cluster. As a proxy it forwards nothing: it refuses each request and logs

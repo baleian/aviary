@@ -1,5 +1,5 @@
 # Alloy for the local cluster, installed by `make grafana`. It sends the logs
-# of the Aviary and Agent Substrate pods to Loki.
+# of the pods in aviary-system and ate-system to Loki.
 apiVersion: v1
 kind: ServiceAccount
 metadata:

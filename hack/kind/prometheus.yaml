@@ -35,9 +35,9 @@ metadata:
   namespace: monitoring
 data:
   # Scrapes only the Supervisors, the state metrics and Agent Substrate's
-  # components, and keeps only the metrics that deploy/grafana/aviary.json
-  # and deploy/grafana/substrate.json chart. Prometheus reads this file only
-  # when it starts.
+  # components, and drops most metrics that deploy/grafana/aviary.json and
+  # deploy/grafana/substrate.json do not chart. Prometheus reads this file
+  # only when it starts.
   prometheus.yml: |
     global:
       scrape_interval: 15s

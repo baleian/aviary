@@ -57,7 +57,7 @@ var (
 	// the cluster's identity provider, as it does once `make e2e-move` has
 	// moved it to Keycloak.
 	identity = os.Getenv("AVIARY_E2E_IDENTITY") != ""
-	// harnesses are the names of the installed harnesses. Tests that do not
+	// harnesses are the names of the harnesses to test. Tests that do not
 	// depend on the harness use the first.
 	harnesses = strings.Fields(os.Getenv("AVIARY_E2E_HARNESSES"))
 )
@@ -214,8 +214,8 @@ func create(t *testing.T, path, body string) string {
 	return created.ID
 }
 
-// The mock model server. It accepts only requests with mockKey, which the
-// sandboxes do not hold: the egress gateway puts it into their model
+// The mock model server. It accepts model requests only with mockKey, which
+// the sandboxes do not hold: the egress gateway puts it into their model
 // requests. It also serves a Python package at probeURL. A sandbox resolves
 // a name as it is given, so the Service has its full name.
 const (

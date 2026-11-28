@@ -205,7 +205,7 @@ func TestServesTheFrameOfAPageWithoutAnOrigin(t *testing.T) {
 }
 
 // Every path that is not a file gets the page, which shows the screen for
-// the path.
+// the path, except under the build's directories.
 func TestServesThePageForItsScreens(t *testing.T) {
 	for _, path := range []string{"/projects", "/p/storefront/agents/reviewer/s/0195", "/signin?code=a&state=b", "/v2/nothing"} {
 		response, body := get(t, alone+path)
