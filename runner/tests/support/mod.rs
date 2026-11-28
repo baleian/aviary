@@ -162,22 +162,22 @@ impl Session {
             .await
     }
 
-    /// Writes the file at the path, as a message that carries it would.
+    /// Writes an attachment at the path.
     pub async fn file(&self, path: &str, content: impl Into<reqwest::Body>) -> StatusCode {
         let url = format!("{}/files/{path}", self.url);
         self.sent(self.client.put(url).body(content)).await
     }
 
-    /// Returns the address of a request about the workspace: `at` follows
-    /// /workspace, and the query has the pairs.
+    /// Returns the URL of a workspace request: `at` follows /workspace, and
+    /// `query` is its query string.
     fn workspace(&self, at: &str, query: &[(&str, &str)]) -> reqwest::Url {
         let mut url = reqwest::Url::parse(&format!("{}/workspace{at}", self.url)).unwrap();
         url.query_pairs_mut().extend_pairs(query);
         url
     }
 
-    /// Asks for what the workspace has: a listing with at "", or what a
-    /// search finds with at "/search". Returns the status and the body.
+    /// Asks for a listing with `at` "", or for search results with `at`
+    /// "/search". Returns the status and the body.
     pub async fn asked(&self, at: &str, query: &[(&str, &str)]) -> (StatusCode, Value) {
         let answer = self
             .answered(self.client.get(self.workspace(at, query)))

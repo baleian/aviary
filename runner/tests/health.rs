@@ -1,4 +1,4 @@
-//! Tests of the health check of the runner, by which a sandbox is woken up.
+//! Tests of the runner's health check, the sandbox's wake-up probe.
 
 mod support;
 

@@ -147,7 +147,7 @@ async fn listing_is_refused_outside_the_workspace_and_of_what_is_no_directory() 
         assert_eq!(answered, status, "{path}");
         assert_eq!(refused, json!({"code": code}), "{path}");
     }
-    // What a listing is told to go on after is what a listing told.
+    // `after` must be the `next` of a listing.
     let (answered, _) = runner.asked("", &[("after", "a.txt")]).await;
     assert_eq!(answered, StatusCode::BAD_REQUEST);
 }
@@ -309,8 +309,8 @@ async fn search_finds_entries_by_their_names() {
     symlink(".", workspace.join("src/again")).unwrap();
     let runner = start(runner(&home)).await;
 
-    // Those whose names begin with the words come first, and then the
-    // nearest to the workspace.
+    // Names that begin with the query come first, then the entries nearest
+    // to the workspace.
     let (status, found) = runner.asked("/search", &[("query", "TOTAL")]).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
@@ -358,7 +358,7 @@ async fn directory_is_sent_as_a_zip_file() {
     make(home.path(), &["outside/secret"]);
     fs::create_dir(reports.join("empty")).unwrap();
     fs::create_dir(reports.join("charts")).unwrap();
-    // More than is passed on at a time, and nothing that gets smaller.
+    // Larger than an archive chunk, and incompressible.
     let chart: Vec<u8> = (0..3_000_000u32)
         .map(|n| (n.wrapping_mul(2_654_435_761) >> 24) as u8)
         .collect();

@@ -1,5 +1,6 @@
-// Node's file system, which the runner does not give the SDK: the SDK uses it
-// only to read catalogs from files and to write skills to them.
+// Stands in for Node's fs, and for what the SDK imports from url and util.
+// The runner gives the SDK no file system: the SDK needs one only to read
+// catalogs from files and to write skills to them.
 const none = () => {
   throw new Error("The runner gives the A2UI SDK no file system.");
 };

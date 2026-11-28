@@ -2,7 +2,7 @@
   "name": "aviary-runner-a2ui",
   "private": true,
   "type": "module",
-  "description": "The A2UI agent SDK, bundled for the QuickJS of the runner.",
+  "description": "The A2UI agent SDK, bundled for the runner's QuickJS.",
   "scripts": {
     "build": "esbuild entry.js --bundle --format=iife --platform=neutral --main-fields=module,main --target=es2020 --minify --legal-comments=eof --alias:fs=./shims/fs.js --alias:node:fs=./shims/fs.js --alias:path=./shims/path.js --alias:node:path=./shims/path.js --alias:url=./shims/fs.js --alias:node:url=./shims/fs.js --alias:node:util=./shims/fs.js --outfile=dist/a2ui.js && node skill.js ../../web/src/a2ui/agent-catalogs.json dist/skill.json"
   },

@@ -2,10 +2,10 @@
 //! docs/src/content/docs/operate/harness-images.md.
 //!
 //! A session runs in a container of the image, started the way a sandbox
-//! starts it, and the test sends turns to its runner. The containers are on
-//! an internal network with mock-llm, which is their model and their MCP
-//! servers, and a forward proxy through which the test sees what else they
-//! fetch. As a proxy, it refuses every request.
+//! starts it, and the test sends turns to its runner. The containers share an
+//! internal network with mock-llm, which serves as their model, their MCP
+//! servers and a forward proxy that refuses every request, so the test sees
+//! anything else they fetch.
 //!
 //! The tests need the images: run them with `make test-harness`.
 
@@ -104,8 +104,7 @@ struct Bench {
 #[derive(Default)]
 struct Message<'a> {
     text: &'a str,
-    /// The files that the message carries, by their paths below the
-    /// attachments of the home.
+    /// The message's files, as paths below the home's attachments directory.
     files: &'a [String],
     instructions: &'a str,
     mcp_servers: &'a [Value],
@@ -750,9 +749,9 @@ const PIXEL: [u8; 69] = [
 ];
 
 /// An agent acts without asking: its harness asks nobody before it runs a
-/// command, also one that writes outside the workspace, or before it reads a
-/// file of secrets or a file that a message carries. The file of the message
-/// is a picture, which every harness has a tool to look at.
+/// command, even one that writes outside the workspace, or before it reads a
+/// secrets file or an attached file. The attachment is a picture, which every
+/// harness has a tool to look at.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the harness images"]
 async fn agent_acts_without_asking() {
@@ -810,10 +809,10 @@ async fn agent_acts_without_asking() {
     .await;
 }
 
-/// A picture that a message carries reaches the model as a picture, at the
-/// latest when the model reads the file with the harness's tool, and stays
-/// in the conversation. A model server does not say whether its model takes
-/// pictures, so the image of a harness that wants to know asks the model.
+/// An attached picture reaches the model as a picture, at the latest when
+/// the model reads the file with the harness's tool, and stays in the
+/// conversation. A model server does not say whether its model takes
+/// pictures, so a harness image that needs to know asks the model.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the harness images"]
 async fn model_gets_the_picture_of_a_message_as_a_picture() {
@@ -833,10 +832,10 @@ async fn model_gets_the_picture_of_a_message_as_a_picture() {
     .await;
 }
 
-/// A model that takes only text refuses a request with a picture, and a
-/// harness sends its model the whole conversation every time: a picture that
-/// it gave such a model would end the session. A message with a picture
-/// leaves the session as it is: the turn ends, and so does the one after it.
+/// A text-only model refuses a request with a picture, and a harness sends
+/// its model the whole conversation every time, so a picture given to such a
+/// model would break the session for good. A message with a picture leaves
+/// the session usable: the turn completes, and so does the next one.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the harness images"]
 async fn picture_does_not_end_the_session_of_a_model_that_takes_none() {
@@ -866,10 +865,10 @@ async fn picture_does_not_end_the_session_of_a_model_that_takes_none() {
     .await;
 }
 
-/// The files of a message are linked in its prompt, and a harness tells its
-/// model of each, in the order of the message, whatever the files are named
-/// and whatever they are. A file that the model does not take leaves the
-/// session as it is: the turn ends, and so does the one after it.
+/// A message's files are linked in its prompt, and a harness tells its model
+/// of each, in the message's order, whatever their names and types. A file
+/// that the model does not take leaves the session usable: the turn
+/// completes, and so does the next one.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the harness images"]
 async fn harness_tells_its_model_of_the_files_of_a_message_in_their_order() {
@@ -1011,9 +1010,9 @@ async fn message_is_what_the_model_said() {
     .await;
 }
 
-/// A tool can return any byte. U+0000 is the character that some storage
-/// downstream cannot hold, and the runner reports it unchanged, in the tool
-/// call or in the agent's message.
+/// A tool can return any byte. Some storage downstream cannot hold U+0000,
+/// but the runner reports it unchanged, in the tool call or in the agent's
+/// message.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the harness images"]
 async fn nul_in_tool_output_is_kept() {
@@ -1098,9 +1097,9 @@ fn mcp_server(id: &str, name: &str, transport: &str, path: &str) -> Value {
     ]})
 }
 
-/// The harness takes the MCP servers of a turn, of the transports that it
-/// supports, and calls their tools with the headers of each server. mock-llm
-/// is the servers, and its tool reports the headers.
+/// The harness takes a turn's MCP servers whose transports it supports, and
+/// calls their tools with each server's headers. mock-llm serves as the
+/// servers, and its tool reports the headers.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the harness images"]
 async fn harness_calls_the_tools_of_mcp_servers() {
@@ -1134,8 +1133,8 @@ async fn harness_calls_the_tools_of_mcp_servers() {
             used.events
         );
 
-        // A server of SSE is called, or the turn says that the harness does
-        // not support it.
+        // An SSE server is called, or the turn says that the harness does not
+        // support it.
         let fed = session
             .run(Message {
                 text: r#"use feed headers {"names": ["x-server"]}"#,
@@ -1280,8 +1279,8 @@ async fn the_model_is_told_all_of_show() {
     .await;
 }
 
-/// The harness tells its model of the skill with which the runner teaches
-/// agents to draw, from where the image says that the harness reads skills.
+/// The harness tells its model of the runner's skill that teaches agents to
+/// draw, which it reads from where the image says the harness reads skills.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the harness images"]
 async fn the_model_is_told_of_the_skill() {
@@ -1296,8 +1295,8 @@ async fn the_model_is_told_of_the_skill() {
     .await;
 }
 
-/// The model of a message that is what a person did on a surface is told of
-/// the action apart from the text of the message.
+/// For a message that reports what a person did on a surface, the model is
+/// told of the action apart from the message's text.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the harness images"]
 async fn the_model_is_told_the_action_of_a_message() {

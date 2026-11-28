@@ -1,9 +1,9 @@
-//! The runner's own MCP server, which every harness gets: `aviary-runner mcp
-//! <socket> [<skill>]` serves it on its standard input and output. Its tool
-//! `show` draws surfaces in the conversation, which agents write in A2UI
-//! Express as the skill aviary-a2ui, at the path of skill, tells them. It passes each call to the runner over
-//! the Unix socket and returns what the runner replies, which for a call that
-//! waits on a surface comes once a person answers there.
+//! The runner's own MCP server, which every harness gets. `aviary-runner mcp
+//! <socket> [<skill>]` serves it on standard input and output. Its tool
+//! `show` draws surfaces in the conversation, written in A2UI Express as the
+//! skill aviary-a2ui at `<skill>` tells agents. The server passes each call
+//! to the runner over the Unix socket and returns the runner's reply, which
+//! for a call that waits on a surface comes once a person answers there.
 
 use std::error::Error;
 use std::io;
@@ -24,7 +24,7 @@ use tokio::net::UnixStream;
 
 use crate::surfaces::SKILL;
 
-/// The name of the server, after which the harness names its tool.
+/// The server's name. A harness names the server's tools after it.
 pub const SERVER: &str = "aviary";
 pub const SHOW: &str = "show";
 
@@ -38,9 +38,8 @@ pub enum Reply {
     Error(String),
 }
 
-/// Serves the MCP server until the harness closes its standard input. skill
-/// is the path of the skill that teaches agents to draw, if the runner wrote
-/// it.
+/// Serves the MCP server until the harness closes standard input. `skill` is
+/// the path of the skill that teaches agents to draw, if the runner gave one.
 pub async fn serve(socket: PathBuf, skill: Option<PathBuf>) -> Result<(), Box<dyn Error>> {
     let server = Server {
         socket,
@@ -85,8 +84,8 @@ impl ServerHandler for Server {
             ));
         }
         let arguments = Value::Object(request.arguments.unwrap_or_default());
-        // A call that the harness cancels ends its connection, and so its
-        // wait.
+        // Dropping the connection of a call that the harness cancels ends the
+        // runner's wait.
         let reply = tokio::select! {
             reply = ask(&self.socket, &arguments) => reply,
             () = context.ct.cancelled() => Reply::Error("The call was cancelled.".to_owned()),
@@ -100,8 +99,8 @@ impl ServerHandler for Server {
 }
 
 /// Passes a call to the runner and returns its reply. The connection stays
-/// open until the reply comes: the runner takes its end for the end of the
-/// call.
+/// open until the reply comes: the runner takes a closed connection for a
+/// cancelled call.
 async fn ask(socket: &Path, arguments: &Value) -> Reply {
     let asked = async {
         let stream = UnixStream::connect(socket).await?;
@@ -117,8 +116,8 @@ async fn ask(socket: &Path, arguments: &Value) -> Reply {
         .unwrap_or_else(|error| Reply::Error(format!("The runner did not answer: {error}")))
 }
 
-/// Returns the tool `show`. What an agent needs to know to draw is in the
-/// skill, at the path of skill.
+/// Returns the tool `show`. Its description sends the agent to the skill, at
+/// `skill` if given, for how to draw.
 fn show(skill: Option<&Path>) -> Tool {
     let read = match skill {
         Some(path) => format!("the skill {SKILL}, at {}", path.display()),

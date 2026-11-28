@@ -1,5 +1,5 @@
-//! The surfaces that the agent draws with show, the tool of the runner's MCP
-//! server, which the fake harness starts and calls.
+//! Tests of the surfaces that the agent draws with show, the tool of the
+//! runner's MCP server, which the fake harness starts and calls.
 
 mod support;
 
@@ -24,7 +24,7 @@ fn data(events: &[Event], name: &str) -> Vec<Value> {
         .collect()
 }
 
-/// What the call said, as JSON.
+/// Returns the call's result, which the fake harness says, as JSON.
 fn answered(events: &[Event]) -> Value {
     serde_json::from_str(&said(events)).unwrap_or_else(|_| json!(said(events)))
 }
@@ -265,9 +265,9 @@ async fn drawing_needs_no_approval() {
     assert!(!names(&events).contains(&"approval.requested"));
 }
 
-/// A message that is what a person did on a surface of an earlier turn has
-/// the action after its text, as A2UI tells an agent of one, without the data
-/// of the surface.
+/// For a message that reports what a person did on a surface of an earlier
+/// turn, the prompt has the A2UI message that tells an agent of the action
+/// after the text, without the surface's data.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_action_of_a_message_follows_its_text() {
     let home = Home::new();

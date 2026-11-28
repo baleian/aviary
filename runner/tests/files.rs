@@ -1,4 +1,4 @@
-//! Tests of the files that the messages of a session carry.
+//! Tests of the files attached to a session's messages.
 
 mod support;
 
@@ -75,9 +75,8 @@ async fn prompt_links_the_files_of_its_message_after_its_text() {
     let files = home.path().join(".attachments");
     let at = |path: &str| format!("file://{}/{path}", files.display());
 
-    // After the text, in the order of the message, which is not that of the
-    // names. A link says its name and where the file is, and not what the
-    // file is.
+    // After the text, in the message's order rather than by name. A link
+    // gives the file's name and location, not its type.
     let start = json!({
         "text": "say with ; links",
         "files": ["1/notes-k.txt", "1/보고서 (2).pdf", "1/notes-a.txt", "1/100% #1?.txt"],

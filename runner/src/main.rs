@@ -7,7 +7,7 @@
 //!   POST /turns/{turn}/cancel                cancels the turn
 //!   PUT  /turns/{turn}/approvals/{request}   answers an approval request
 //!   PUT  /turns/{turn}/surfaces/{request}    answers the surface that a call waits on
-//!   PUT  /files/{path}                       writes a file that a message carries
+//!   PUT  /files/{path}                       writes a file attached to a message
 //!   GET  /workspace                          lists a directory of the workspace
 //!   GET  /workspace/content                  reads a file of the workspace
 //!   PUT  /workspace/content                  writes a file of the workspace
@@ -15,37 +15,38 @@
 //!   GET  /workspace/archive                  sends a directory of the workspace as a ZIP file
 //!   GET  /healthz                            answers once the runner serves
 //!
-//! The prompt of a turn is the text of its message, and after it a link to
-//! each of the files that the message carries. A message that is what a
-//! person did on a surface has, after its text, the action as A2UI tells an
-//! agent of one.
+//! A turn's prompt is its message's text, followed by a link to each file
+//! attached to the message. For a message that reports what a person did on
+//! a surface, the A2UI message that tells an agent of the action follows the
+//! text.
 //!
 //! Every request is idempotent, so a caller can retry one whose outcome it
 //! does not know. Requests from the runner's own sandbox are refused, so that
 //! the agent cannot answer its own approval requests.
 //!
-//! Each request of the harness for permission is an approval request of the
-//! turn, which waits until a person answers it.
+//! Each permission request from the harness becomes an approval request of
+//! the turn, which waits until a person answers it.
 //!
 //! Every harness also gets the runner's own MCP server, `aviary`, whose tool
-//! `show` draws surfaces in the conversation: the runner checks the A2UI
-//! messages of each call and reports them as events of the turn, and does not
-//! report the call as a tool call. A call may wait on one of the surfaces
-//! until a person answers there, as a request of the turn that is numbered
-//! with its approval requests. The answer is the result of the call.
+//! `show` draws surfaces in the conversation: the runner checks each call's
+//! A2UI messages and reports them as turn events. If the image says how the
+//! harness titles tool calls, a call of show is reported as a tool call only
+//! when it fails. A call may wait on one of the surfaces until a person
+//! answers there; the wait is a request of the turn, numbered with its
+//! approval requests, and the answer is the call's result.
 //!
-//! The harness is started for the first turn and kept for the turns after it,
-//! until a turn has another environment, instructions or set of MCP servers:
+//! The harness is started for the first turn and kept for later turns, until
+//! a turn has a different environment, instructions or set of MCP servers:
 //! that turn gets a new harness. The runner stores the harness session ID in
-//! the home, which outlives the processes of the sandbox, so a new harness,
-//! and a new runner in a sandbox that kept only its files, resume the same
+//! the home, which outlives the sandbox's processes, so a new harness, or a
+//! new runner in a sandbox that kept only its files, resumes the same
 //! session.
 //!
-//! A harness reaches its MCP servers at their URLs, with the headers of each.
-//! A server of a transport that the harness does not support is left out, and
-//! every turn of the harness names it in an `mcp.unsupported` event. The calls
-//! of a server's tools name the server and the tool in `mcp`, if the image
-//! says how the harness titles them.
+//! A harness reaches its MCP servers at their URLs, with each server's
+//! headers. A server whose transport the harness does not support is left
+//! out, and every turn of that harness names it in an `mcp.unsupported`
+//! event. Calls of a server's tools name the server and the tool in `mcp`, if
+//! the image says how the harness titles them.
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
@@ -135,8 +136,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         .worker_threads(1)
         .enable_all()
         .build()?;
-    // The harness starts the runner's MCP server with the path of the socket
-    // of the runner.
+    // The harness starts the runner's MCP server with the path of the
+    // runner's socket.
     let mut arguments = env::args_os().skip(1);
     if arguments.next().is_some_and(|command| command == "mcp") {
         let socket = arguments
@@ -150,14 +151,14 @@ fn main() -> Result<(), Box<dyn Error>> {
 
 /// Serves the HTTP API and runs turns until the process is killed.
 async fn serve() -> Result<(), Box<dyn Error>> {
-    // The harness works in the workspace of the session's home, which a new
-    // session does not have yet.
+    // The harness works in the home's workspace, which a new session does
+    // not have yet.
     let home = PathBuf::from(env::var("HOME")?);
     let workspace = home.join("workspace");
     fs::create_dir_all(&workspace)?;
     env::set_current_dir(&workspace)?;
-    // The skill that teaches agents to draw, where show says that it is, and
-    // where the harness reads skills, if the image says.
+    // Install the drawing skill at the path that show's description gives,
+    // and where the harness reads skills if the image says.
     let skills = home.join(".aviary/skills");
     surfaces::install(&skills)?;
     if let Ok(directory) = env::var(SKILLS_DIR) {
@@ -168,17 +169,17 @@ async fn serve() -> Result<(), Box<dyn Error>> {
     // Whoever starts the runner on port 0 reads the address from this line.
     let listens = listener.local_addr()?;
     println!("listening on {listens}");
-    // SIGTERM means that the worker of the sandbox is going away. The runner
-    // keeps serving, so that the sandbox can still be suspended, with the
-    // session in it, before the worker goes.
+    // SIGTERM means that the sandbox's worker is going away. The runner keeps
+    // serving so that the sandbox, with the session in it, can still be
+    // suspended before the worker goes.
     let mut ended = signal(SignalKind::terminate())?;
     tokio::spawn(async move {
         while ended.recv().await.is_some() {
             eprintln!("SIGTERM received; serving until the sandbox is suspended or deleted");
         }
     });
-    // The runner's MCP server passes the calls of show on over a socket of
-    // the runner's own.
+    // The runner's MCP server passes calls of show to the runner over this
+    // socket.
     let socket = env::temp_dir().join(format!("aviary-runner-{}.sock", process::id()));
     match fs::remove_file(&socket) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
@@ -210,13 +211,14 @@ async fn serve() -> Result<(), Box<dyn Error>> {
         .route("/turns/{turn}/cancel", post(cancel))
         .route("/turns/{turn}/approvals/{request}", put(answer))
         .route("/turns/{turn}/surfaces/{request}", put(answer_surface))
-        // A file is as large as the installation lets a message carry.
+        // No limit here: the installation limits attachments before they
+        // reach the runner.
         .route(
             "/files/{*path}",
             put(files::receive).layer(DefaultBodyLimit::disable()),
         )
         .route("/workspace", get(workspace::list))
-        // Whoever passes a file on says how large it may be.
+        // No limit here: whoever passes a file on limits its size.
         .route(
             "/workspace/content",
             get(workspace::read)
@@ -237,7 +239,7 @@ async fn serve() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// Answers once the runner serves. The sandbox is woken up when it does.
+/// Answers once the runner serves. It is the sandbox's wake-up probe.
 async fn healthy() -> &'static str {
     "ok\n"
 }
@@ -308,8 +310,8 @@ struct Waiting {
 }
 
 impl Turn {
-    /// Appends an event. An event that ends the turn also ends the call that
-    /// waits, which fails.
+    /// Appends an event. An event that ends the turn also fails the call of
+    /// show that waits, if any.
     fn push(&mut self, name: &'static str, data: &Value) {
         self.events.push(Event {
             name,
@@ -341,8 +343,8 @@ struct Order {
 struct Start {
     /// The user's message.
     text: String,
-    /// The files that the message carries, in its order: their paths below
-    /// the directory of the files, where they were written before.
+    /// The message's files, in order, as paths relative to the attachments
+    /// directory, where they were written beforehand.
     #[serde(default)]
     files: Vec<String>,
     /// The agent's instructions, written to the instructions file before
@@ -358,8 +360,8 @@ struct Start {
     /// it started with too.
     #[serde(default)]
     mcp_servers: Vec<Mcp>,
-    /// What a person did on a surface of an earlier turn, if the message is
-    /// that: the action of a button.
+    /// What a person did on a surface of an earlier turn, if the message
+    /// reports that: a button's action.
     #[serde(default)]
     action: Option<surfaces::Acted>,
 }
@@ -374,7 +376,7 @@ struct Mcp {
     /// "http" for Streamable HTTP, or "sse".
     transport: String,
     url: String,
-    /// Go with every request to the server.
+    /// Sent with every request to the server.
     #[serde(default)]
     headers: Vec<Header>,
 }
@@ -392,8 +394,8 @@ struct Answer {
     option_id: String,
 }
 
-/// The request body that answers a surface: what the person said, by a
-/// button or in words, and the data of the surface if the person changed it.
+/// The request body that answers a surface: what the person said, with a
+/// button or in words, and the surface's data if the person changed it.
 #[derive(Deserialize)]
 struct Answered {
     text: String,
@@ -488,8 +490,8 @@ impl Runner {
         let Some(waiting) = turn.waiting.take_if(|waiting| waiting.request == request) else {
             return StatusCode::NO_CONTENT;
         };
-        // The agent gets what the person said. The data of the surface is
-        // for drawing it again as the person left it.
+        // The agent gets what the person said. The surface's data is for
+        // redrawing the surface as the person left it.
         let action = answer.action.map(|action| json!(action));
         let answered = object([
             ("text", Some(json!(answer.text))),
@@ -595,9 +597,9 @@ async fn start(
     match turn.as_ref() {
         Some(turn) if turn.id == id => return StatusCode::NO_CONTENT,
         Some(turn) if !turn.ended => {
-            // A turn is given only once the one before it has ended for the
-            // Supervisor, so this one was left behind, as by a snapshot taken
-            // while it ran. It is stopped, and the new turn starts once it has.
+            // The Supervisor gives a turn only once the one before it has
+            // ended, so this one was left behind, as by a snapshot taken while
+            // it ran. Stop it, and refuse the new turn until it has stopped.
             let _ = turn.tell.unbounded_send(Told::Stop);
             return StatusCode::CONFLICT;
         }
@@ -686,8 +688,8 @@ async fn answer_surface(
     runner.answer_surface(&id, &request, answer)
 }
 
-/// Takes the calls of show that the runner's MCP server passes on, a
-/// connection each.
+/// Takes the calls of show that the runner's MCP server passes on, one
+/// connection per call.
 async fn take_calls(runner: Arc<Runner>, calls: UnixListener) {
     loop {
         match calls.accept().await {
@@ -702,11 +704,12 @@ async fn take_calls(runner: Arc<Runner>, calls: UnixListener) {
     }
 }
 
-/// Takes a call of show: its arguments as a line of JSON, and then the reply.
-/// The MCP server ends a call that the harness cancels by closing the
+/// Takes a call of show: reads its arguments as a line of JSON and writes
+/// the reply as another. The MCP server cancels a call by closing the
 /// connection.
 async fn take_call(runner: Arc<Runner>, call: UnixStream) {
-    // The messages of a call are within those of a turn.
+    // A call's messages fit within a turn's limit, with room for the JSON
+    // around them.
     let longest = surfaces::MAX_TURN_BYTES as u64 + 65536;
     let (read, mut write) = call.into_split();
     let mut read = BufReader::new(read.take(longest));
@@ -721,8 +724,8 @@ async fn take_call(runner: Arc<Runner>, call: UnixStream) {
             surfaces::MAX_TURN_BYTES
         ))
     } else {
-        // The agent did not write this line: errors of its arguments do not
-        // say where they are in it.
+        // Parsed through a Value so that errors in the arguments give no
+        // position: the agent did not write this line.
         match serde_json::from_str(&line)
             .and_then(serde_json::from_value)
             .map_err(|error| error.to_string())
@@ -834,7 +837,7 @@ async fn run_turns(runner: &Arc<Runner>, mut orders: mpsc::UnboundedReceiver<Ord
 /// Starts a harness and runs turns on it, beginning with `first`, until the
 /// harness exits or a turn fails. A turn whose environment, instructions or
 /// MCP servers differ from those of `first` is returned instead of run, since
-/// the harness may have them only from its start.
+/// a harness may read them only when it starts.
 async fn run_harness(
     runner: &Arc<Runner>,
     first: Order,
@@ -857,7 +860,7 @@ async fn run_harness(
         .envs(installing()?)
         .envs(command.environment())
         .envs(&first.start.environment)
-        // For an image that sets the harness up for each server.
+        // For an image that configures the harness for each server.
         .env(MCP_SERVERS, server_names(&first.start.mcp_servers))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -1061,7 +1064,8 @@ async fn run_harness(
                         return Err(agent_client_protocol::Error::internal_error());
                     }
                 };
-                // After the text, as A2UI tells an agent of an action.
+                // The A2UI message that tells the agent of the action goes
+                // after the text.
                 if let Some(action) = &start.action {
                     let text = prompt
                         .iter()
@@ -1172,11 +1176,12 @@ async fn run_harness(
     Ok(left)
 }
 
-/// Returns the environment in which what the agent installs goes into the
+/// Returns the environment that makes what the agent installs go into the
 /// session's home, which outlives the harness: npm and pip install under
-/// ~/.local, whose programs come first on the PATH. pip does so by itself
-/// where it cannot write to the system's Python, which Debian allows outside a
-/// virtual environment only with PIP_BREAK_SYSTEM_PACKAGES.
+/// ~/.local, whose bin directory comes first on PATH. pip falls back to
+/// ~/.local by itself when it cannot write to the system Python, but Debian
+/// allows that outside a virtual environment only with
+/// PIP_BREAK_SYSTEM_PACKAGES.
 fn installing() -> Result<[(&'static str, OsString); 3], Failure> {
     let local = Path::new(&variable("HOME")?).join(".local");
     let mut paths = vec![local.join("bin")];
@@ -1223,7 +1228,7 @@ fn supports(takes: &McpCapabilities, server: &Mcp) -> bool {
     }
 }
 
-/// Returns the MCP server as the harness takes it.
+/// Returns the MCP server in its ACP form.
 fn given(server: &Mcp) -> McpServer {
     let headers: Vec<HttpHeader> = server
         .headers
@@ -1237,21 +1242,22 @@ fn given(server: &Mcp) -> McpServer {
     }
 }
 
-/// Tells the calls of the tools of MCP servers from those of the harness's
-/// own tools, by their titles. The image gives the form of such a title in
-/// `AVIARY_MCP_TOOL_TITLE`, with `{server}` and `{tool}` in place of the
-/// server's name and the tool's, such as `{server}: {tool}`.
+/// Tells calls of MCP servers' tools from calls of the harness's own tools by
+/// their titles. The image gives the title format in `AVIARY_MCP_TOOL_TITLE`,
+/// with `{server}` and `{tool}` for the server's and the tool's names, such
+/// as `{server}: {tool}`.
 #[derive(Default)]
 struct McpTitles {
     servers: Vec<McpTitle>,
-    /// The title of a call of show, if the image gives the form.
+    /// The title of a call of show, if the image gives the format.
     show: Option<String>,
-    /// The calls of show by their IDs, whose updates may have no title,
-    /// with what the harness has told of each.
+    /// The calls of show by ID, since their updates may have no title, with
+    /// what the harness has reported of each.
     shown: Mutex<HashMap<String, Map<String, Value>>>,
 }
 
-/// The title of a call of a tool of a server, around the tool's name.
+/// The title of a call of a server's tool: the text before and after the
+/// tool's name.
 struct McpTitle {
     id: String,
     name: String,
@@ -1280,7 +1286,7 @@ impl McpTitles {
         }
     }
 
-    /// Reports whether the data of a tool call is of a call of show.
+    /// Reports whether the tool call is a call of show.
     fn shows(&self, call: &Value) -> bool {
         let Some(id) = call.get("id").and_then(Value::as_str) else {
             return false;
@@ -1297,9 +1303,9 @@ impl McpTitles {
         shows
     }
 
-    /// Takes what the harness tells of a call of show, and returns the call
-    /// once it has failed, with what it was given and what went wrong, as a
-    /// call of the tool show of the server aviary.
+    /// Adds what the harness reports of a call of show, and returns the call
+    /// once it has failed, with its input and what went wrong, marked as a
+    /// call of the `aviary` server's `show` tool.
     fn failed(&self, call: &Value) -> Option<Value> {
         let id = call.get("id").and_then(Value::as_str)?;
         let mut shown = self.shown.lock().expect("shown lock poisoned");
@@ -1312,8 +1318,8 @@ impl McpTitles {
         })
     }
 
-    /// Adds `mcp` to the data of a tool call whose title is that of a tool
-    /// of an MCP server: the server's ID and name, and the tool's name.
+    /// Adds `mcp` to a tool call whose title is that of an MCP server's tool:
+    /// the server's ID and name, and the tool's name.
     fn mark(&self, call: &mut Value) {
         let Some(title) = call.get("title").and_then(Value::as_str) else {
             return;
@@ -1819,7 +1825,7 @@ mod tests {
             {"id": "2", "name": "tracker-two", "transport": "sse", "url": "http://proxy/sse"},
         ]))
         .expect("parse servers");
-        // Returns what is added to a call with the title.
+        // Returns the `mcp` that marks a call with the title.
         let marked = |form: &str, title: &str| {
             let mut call = json!({"id": "t1", "title": title});
             McpTitles::new(form, &servers).mark(&mut call);
@@ -1840,12 +1846,12 @@ mod tests {
             marked("{server}_{tool}", "tracker_list_issues"),
             mcp("1", "tracker", "list_issues")
         );
-        // A server whose name begins with that of another.
+        // A server whose name begins with another server's name.
         assert_eq!(
             marked("{server}_{tool}", "tracker-two_search"),
             mcp("2", "tracker-two", "search")
         );
-        // The harness's own tools, and an image that gives no form.
+        // The harness's own tools, and an image that gives no format.
         for (form, title) in [
             ("{server}: {tool}", "cat notes.txt"),
             ("{server}: {tool}", "tracker: "),

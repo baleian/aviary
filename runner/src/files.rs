@@ -1,11 +1,10 @@
-//! The files that the messages of the session carry, which are written into
-//! the home before the turn of their message:
+//! The files attached to the session's messages, which are written into the
+//! home before their message's turn:
 //!
 //!   PUT /files/{path}   writes a file
 //!
 //! They are under `.attachments` in the home, where the agent reads them, and
-//! stay there for the turns that follow. The prompt of a turn links those of
-//! its message.
+//! stay there for later turns. A turn's prompt links the files of its message.
 
 use std::env;
 use std::fs::{self, File};
@@ -21,18 +20,17 @@ use futures::TryStreamExt;
 use tokio::task;
 use tokio_util::io::{StreamReader, SyncIoBridge};
 
-/// The directory of the files, in the home.
+/// The attachments directory, relative to the home.
 const DIRECTORY: &str = ".attachments";
 
-/// Returns the directory of the files, if the runner has a home.
+/// Returns the attachments directory, or `None` if HOME is not set.
 fn directory() -> Option<PathBuf> {
     Some(PathBuf::from(env::var_os("HOME")?).join(DIRECTORY))
 }
 
-/// Writes the body of the request as the file of the path, which is relative
-/// to the directory of the files. A file that is there is replaced, so the
-/// request can be sent again. A volume without room for the file is reported
-/// as such.
+/// Writes the request body to the file at `path`, relative to the attachments
+/// directory. An existing file is replaced, so the request can be retried. A
+/// full volume is reported as 507 Insufficient Storage.
 pub async fn receive(Named(path): Named<String>, request: Request) -> Response {
     let Some(path) = below(&path) else {
         return refuse(
@@ -69,14 +67,13 @@ fn refuse(status: StatusCode, why: impl ToString) -> Response {
     (status, why.to_string() + "\n").into_response()
 }
 
-/// Returns the prompt of a message: its text, and after it a link to each of
-/// the files that the message carries, in the order of the message. A message
-/// of files alone has no text. The paths of the files are relative to the
-/// directory of the files.
+/// Returns a message's prompt: its text, followed by a link to each of its
+/// files in order. A message of files alone has no text block. `files` are
+/// relative to the attachments directory.
 ///
-/// A link names its file and says nothing else of it. A harness that is told
-/// what a file is may give it to its model as that, and a model that does not
-/// take it refuses the prompt, and those that follow it.
+/// A link gives only the file's name and URI, not its type: a harness that is
+/// told the type may pass the file to its model as that kind of content, and
+/// a model that does not take it refuses this prompt and every later one.
 pub fn prompt(text: String, files: &[String]) -> io::Result<Vec<ContentBlock>> {
     let mut blocks = Vec::with_capacity(files.len() + 1);
     if files.is_empty() || !text.is_empty() {
@@ -97,9 +94,9 @@ pub fn prompt(text: String, files: &[String]) -> io::Result<Vec<ContentBlock>> {
     Ok(blocks)
 }
 
-/// Returns the address of the file at the path, as a `file` URI. Only what
-/// would end the path, or begin an escape, is escaped: a harness may show its
-/// model the address as it is, and the model then reads the path in it.
+/// Returns the path as a `file` URI. Only characters that would end the path
+/// or begin an escape are escaped: a harness may show the URI to its model as
+/// it is, and the model then reads the path from it.
 fn address(path: &Path) -> String {
     let mut address = String::from("file://");
     for character in path.to_string_lossy().chars() {
@@ -123,8 +120,9 @@ pub fn below(path: &str) -> Option<&Path> {
     (stays && path.file_name().is_some()).then_some(path)
 }
 
-/// Writes what is read from `file` as the file at `to`. The file gets its
-/// name only when it is whole, so that the agent never reads a part of it.
+/// Writes what is read from `file` to the file at `to`. The file appears
+/// under its name only when it is complete, so the agent never reads a part
+/// of it.
 pub fn write(mut file: impl Read, to: &Path) -> io::Result<()> {
     let (Some(directory), Some(name)) = (to.parent(), to.file_name()) else {
         return Err(io::Error::other("the path names no file"));
@@ -142,7 +140,7 @@ pub fn write(mut file: impl Read, to: &Path) -> io::Result<()> {
     });
     let named = written.and_then(|()| fs::rename(&part, to));
     if named.is_err() {
-        // Not the error of the file, which says more.
+        // The write's error says more than this one.
         let _ = fs::remove_file(&part);
     }
     named
@@ -204,8 +202,8 @@ mod tests {
         write(&b"second, and longer"[..], &to).unwrap();
         assert_eq!(fs::read(&to).unwrap(), b"second, and longer");
 
-        // A file that does not arrive whole leaves the one that is there, and
-        // nothing beside it.
+        // A file that does not arrive whole leaves the existing one, and no
+        // part file beside it.
         struct Cut;
         impl Read for Cut {
             fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {

@@ -1,5 +1,5 @@
-// What the SDK takes from Node's path without a file system: whether a path
-// is absolute, as it checks the names of the files of skills.
+// Stands in for Node's path. Without a file system, the SDK needs only
+// isAbsolute, to check the file names of a skill.
 const none = () => {
   throw new Error("The runner gives the A2UI SDK no file system.");
 };
