@@ -48,7 +48,7 @@
 //! says how the harness titles them.
 
 use std::cell::Cell;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::convert::Infallible;
 use std::env;
 use std::error::Error;
@@ -920,8 +920,13 @@ async fn run_harness(
                         update => {
                             if let Some((name, mut data)) = event(update, longest) {
                                 let call = name == "tool.call" || name == "tool.update";
-                                // What show draws is reported, not the call.
-                                if !(call && titles.shows(&data)) {
+                                // What show draws is reported, not the call,
+                                // unless the call failed.
+                                if call && titles.shows(&data) {
+                                    if let Some(failed) = titles.failed(&data) {
+                                        runner.emit("tool.call", &failed);
+                                    }
+                                } else {
                                     if call {
                                         titles.mark(&mut data);
                                     }
@@ -1241,8 +1246,9 @@ struct McpTitles {
     servers: Vec<McpTitle>,
     /// The title of a call of show, if the image gives the form.
     show: Option<String>,
-    /// The IDs of the calls of show, whose updates may have no title.
-    shown: Mutex<HashSet<String>>,
+    /// The calls of show by their IDs, whose updates may have no title,
+    /// with what the harness has told of each.
+    shown: Mutex<HashMap<String, Map<String, Value>>>,
 }
 
 /// The title of a call of a tool of a server, around the tool's name.
@@ -1280,15 +1286,30 @@ impl McpTitles {
             return false;
         };
         let mut shown = self.shown.lock().expect("shown lock poisoned");
-        if shown.contains(id) {
+        if shown.contains_key(id) {
             return true;
         }
         let title = call.get("title").and_then(Value::as_str);
         let shows = title.is_some() && title == self.show.as_deref();
         if shows {
-            shown.insert(id.to_owned());
+            shown.insert(id.to_owned(), Map::new());
         }
         shows
+    }
+
+    /// Takes what the harness tells of a call of show, and returns the call
+    /// once it has failed, with what it was given and what went wrong, as a
+    /// call of the tool show of the server aviary.
+    fn failed(&self, call: &Value) -> Option<Value> {
+        let id = call.get("id").and_then(Value::as_str)?;
+        let mut shown = self.shown.lock().expect("shown lock poisoned");
+        let told = shown.get_mut(id)?;
+        told.extend(call.as_object()?.clone());
+        (told.get("status").and_then(Value::as_str) == Some("failed")).then(|| {
+            let mut failed = Value::Object(told.clone());
+            failed["mcp"] = json!({"server": mcp::SERVER, "slug": mcp::SERVER, "tool": mcp::SHOW});
+            failed
+        })
     }
 
     /// Adds `mcp` to the data of a tool call whose title is that of a tool

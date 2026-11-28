@@ -82,6 +82,32 @@ async fn the_agent_is_told_what_is_wrong_with_what_it_draws() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_call_of_show_that_fails_is_reported() {
+    let home = Home::new();
+    let mut command = runner(&home);
+    command.env("AVIARY_MCP_TOOL_TITLE", "{server}: {tool}");
+    let runner = start(command).await;
+    let nowhere = json!({"ui": "<a2ui>\nsurface(\"nowhere\", update=true)\n$/x = 1\n</a2ui>"});
+    let events = runner.run("t1", &format!("show {nowhere}")).await;
+    // Once, when it has failed, with what it was given and what was wrong.
+    let calls = data(&events, "tool.call");
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert!(data(&events, "tool.update").is_empty());
+    let call = &calls[0];
+    assert_eq!(call["status"], "failed");
+    assert_eq!(call["input"], nowhere);
+    assert_eq!(
+        call["mcp"],
+        json!({"server": "aviary", "slug": "aviary", "tool": "show"})
+    );
+    let output = call["output"]["output"].as_str().unwrap_or_default();
+    assert!(
+        output.starts_with("error: this turn has no surface \"nowhere\"."),
+        "{output}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_call_that_waits_returns_the_answer_of_a_person() {
     let home = Home::new();
     let runner = start(runner(&home)).await;

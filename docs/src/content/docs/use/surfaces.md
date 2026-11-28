@@ -24,6 +24,7 @@ An agent cannot draw the parts of the console itself, such as a request for
 approval or the message of a person, so nothing that it draws passes for
 one. The runner checks every message against the components and refuses one
 that does not fit: the agent is told what is wrong, and draws it again. A
+call that was refused shows among the agent's steps, with what was wrong. A
 turn creates at most 32 surfaces, with at most 2 MiB of messages, each at
 most 256 KiB. A surface belongs to the turn that draws it: a later turn
 draws a new surface rather than change it, so the conversation keeps each
