@@ -1,5 +1,5 @@
-/* The colours and the typefaces of the web UI. Starlight names its greys
-   from the text to the page, so the light theme lists them from dark to
+/* The web UI's colors and typefaces. Starlight numbers its grays from the
+   text color to the background, so the light theme lists them from dark to
    light. */
 :root {
   --sl-font:
@@ -9,7 +9,7 @@
     "JetBrains Mono Variable", ui-monospace, SFMono-Regular, Menlo, Consolas,
     "Liberation Mono", monospace;
 
-  /* Wide enough for the diagrams and the tables of the reference. */
+  /* Wide enough for the diagrams and the reference tables. */
   --sl-content-width: 50rem;
 
   --sl-color-accent-low: #13264a;
@@ -40,7 +40,7 @@
   --sl-color-black: #ffffff;
 }
 
-/* The typeface sets its words close together. */
+/* The typeface spaces words tightly. */
 body {
   word-spacing: 0.08em;
   -webkit-font-smoothing: antialiased;
@@ -53,8 +53,8 @@ kbd {
   font-variant-ligatures: none;
 }
 
-/* Pictures of the web UI, which are light on any page. The diagrams have
-   a frame of their own. */
+/* Screenshots of the web UI are light in either theme, so they get a
+   border. The SVG diagrams draw their own frame. */
 .sl-markdown-content img:not([src$=".svg"]) {
   border: 1px solid var(--sl-color-gray-5);
   border-radius: 0.5rem;

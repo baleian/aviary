@@ -1,7 +1,7 @@
 ---
-// The theme is switched with a button, as in the web UI: the moon leads to
-// the dark theme, and the sun back to the light one. Until a reader
-// chooses, the page has the theme of the system.
+// Replaces Starlight's theme menu with a button, as in the web UI: the moon
+// switches to the dark theme and the sun back to the light one. Until the
+// reader chooses, the page follows the system's theme.
 ---
 
 <button class="theme" type="button">
@@ -17,8 +17,8 @@
 </button>
 
 <script>
-  // Starlight keeps the choice under this key, and sets the theme of the
-  // page from it before the first paint.
+  // Starlight stores the choice under this key and applies it before the
+  // first paint.
   const key = "starlight-theme";
   const root = document.documentElement;
   const system = matchMedia("(prefers-color-scheme: dark)");

@@ -3,9 +3,9 @@ import { satteri } from "@astrojs/markdown-satteri";
 import starlight from "@astrojs/starlight";
 import starlightLinksValidator from "starlight-links-validator";
 
-// Pages link to each other by the paths of their files, which also lead to
-// the page where the files are read as they are. A page is served at the
-// path of its file under this directory, without the extension.
+// Pages link to each other by file path, so the links also work when the
+// files are read in the repository. route turns such a link into the page's
+// address: its file's path under this directory, without the extension.
 const pages = new URL("./src/content/docs/", import.meta.url).href;
 
 function route(url, fileURL) {
@@ -33,7 +33,7 @@ export default defineConfig({
     starlight({
       title: "Aviary",
       description:
-        "Aviary runs AI agent harnesses on Kubernetes, each session in a sandbox of its own.",
+        "Aviary runs AI agent harnesses on Kubernetes, each session in its own sandbox.",
       logo: {
         light: "./src/assets/wordmark.svg",
         dark: "./src/assets/wordmark-dark.svg",
@@ -56,8 +56,8 @@ export default defineConfig({
         "./src/styles/theme.css",
       ],
       components: { ThemeSelect: "./src/components/ThemeSelect.astro" },
-      // The build fails if a link between the pages leads nowhere. The
-      // pages name addresses of the local cluster, which are at localhost.
+      // Fails the build on a link to a missing page or heading. Links to
+      // localhost are allowed, since pages name the local cluster's addresses.
       plugins: [starlightLinksValidator({ errorOnLocalLinks: false })],
       sidebar: [
         {
