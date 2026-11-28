@@ -18,8 +18,8 @@ import { oops, toast } from "../../ui/toast.ts";
 import { person } from "../../ui/who.ts";
 import { SandboxBadge, SessionTitle } from "./marks.tsx";
 
-// Renaming is the title of a session while it is written anew. Enter and
-// leaving the field keep what was written, and Escape does not.
+// Renaming is the field that edits a session's title. Enter or leaving the
+// field saves the title; Escape discards it.
 function Renaming({
   session,
   onDone,
@@ -27,7 +27,7 @@ function Renaming({
   session: Session;
   onDone: () => void;
 }) {
-  // Enter is followed by the field losing the focus: it ends once.
+  // Enter is followed by blur: end only once.
   const ended = useRef(false);
   async function end(title: string | null) {
     if (ended.current) return;
@@ -51,7 +51,7 @@ function Renaming({
       autoFocus
       onFocus={(event) => event.target.select()}
       onKeyDown={(event) => {
-        // An input method uses Enter and Escape to compose a character.
+        // Input methods use Enter and Escape while composing.
         if (event.nativeEvent.isComposing || event.keyCode === 229) return;
         if (event.key === "Enter") void end(event.currentTarget.value);
         if (event.key === "Escape") void end(null);
@@ -61,7 +61,7 @@ function Renaming({
   );
 }
 
-// EndSession asks whether to end a session, and does.
+// EndSession asks whether to end a session, and ends it.
 function EndSession({
   session,
   onClose,
@@ -95,10 +95,10 @@ function EndSession({
   );
 }
 
-// SessionHead is the head of a conversation: the title of the session, how
-// it stands and when it began, and what can be done with it. A caller who
-// may renames the session by its title, and ends it from the menu. lead is
-// what the head begins with, and actions are the buttons before the menu.
+// SessionHead is a conversation's header: the session's title, state, start
+// time and actions. A caller with control renames the session from its title
+// and ends it from the menu. lead comes first, and actions are the buttons
+// before the menu.
 export function SessionHead({
   context,
   me,
@@ -110,7 +110,7 @@ export function SessionHead({
   context: ProjectContext;
   me: Me;
   session: Session;
-  // The newest turn of the session, if it has one.
+  // The session's newest turn, if it has one.
   newest?: Turn;
   lead?: ReactNode;
   actions: ReactNode;

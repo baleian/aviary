@@ -6,8 +6,8 @@ import { backend } from "../../../api/fake.ts";
 import { fast, leave, open, sized } from "../../../testing.tsx";
 
 beforeAll(fast);
-// The tree draws the rows that are in view, and happy-dom lays nothing out:
-// the tree is as tall as a test says.
+// The tree renders only the rows in view, and happy-dom does no layout, so
+// each test sets the tree's height.
 let tall = 840;
 beforeEach(() => {
   tall = 840;
@@ -23,11 +23,10 @@ afterEach(async () => {
 });
 
 const BACKEND = "/p/storefront/agents/backend-engineer";
-// A session of the example data whose agent has worked, and whose sandbox
-// sleeps.
+// An example session whose agent has worked, and whose sandbox is asleep.
 const TRIAGE = "Triage last night's checkout errors";
 
-// as returns what answers a request of the account to the backend.
+// as returns a function that sends the mock backend requests as the account.
 async function as(account: string) {
   const mock = await backend();
   return <T,>(method: string, path: string, body: unknown = null) => {
@@ -36,8 +35,8 @@ async function as(account: string) {
   };
 }
 
-// agentOf returns the ID of an agent of Storefront: of the backend engineer,
-// unless another is named.
+// agentOf returns the ID of a Storefront agent, the backend engineer unless
+// another is named.
 async function agentOf(slug = "backend-engineer") {
   const request = await as("alice");
   const { projects } = request<{ projects: { id: string; slug: string }[] }>(
@@ -52,8 +51,7 @@ async function agentOf(slug = "backend-engineer") {
   return agents.find((each) => each.slug === slug)!.id;
 }
 
-// sessionOf returns the ID of the session of the backend engineer with the
-// title.
+// sessionOf returns the ID of the backend engineer's session with the title.
 async function sessionOf(title: string) {
   const request = await as("alice");
   const { sessions } = request<{ sessions: { id: string; title: string }[] }>(
@@ -65,17 +63,17 @@ async function sessionOf(title: string) {
 
 const pathOf = (id: string) => `${BACKEND}/s/${id}`;
 
-// files shows the files of the session to the account, and returns the
-// person who uses the web UI.
+// files opens the session's files as the account, and returns the user to
+// act with.
 async function files(id: string, account = "alice") {
   const user = open(pathOf(id), account);
   const button = await screen.findByRole("button", { name: "Files" });
-  // The pane shows already if it showed when the web UI was last open.
+  // The pane is open already if it was open when the web UI was last used.
   if (button.getAttribute("aria-pressed") !== "true") await user.click(button);
   return user;
 }
 
-// names returns the names of the rows of the tree, once it has some.
+// names waits for the tree's rows and returns their names.
 async function names() {
   await screen.findAllByRole("treeitem");
   return rows().map((row) => row.querySelector(".nm")!.textContent);
@@ -83,11 +81,10 @@ async function names() {
 
 const rows = () => screen.queryAllByRole("treeitem");
 
-// row returns the row of the tree with the name.
 const row = (name: string) =>
   rows().find((each) => each.querySelector(".nm")!.textContent === name)!;
 
-// act chooses what the menu of a row offers.
+// act chooses an item of a row's menu.
 async function act(
   user: ReturnType<typeof open>,
   name: string,
@@ -97,7 +94,7 @@ async function act(
   await user.click(screen.getByRole("menuitem", { name: what }));
 }
 
-// saved returns the names under which the browser was told to save files.
+// saved records the names of the files that the browser is asked to save.
 function saved() {
   const told: string[] = [];
   vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
@@ -108,11 +105,10 @@ function saved() {
   return told;
 }
 
-// picker returns the input with which files are picked.
 const picker = () =>
   document.querySelector<HTMLInputElement>('.ft input[type="file"][multiple]')!;
 
-// pick picks the files, as a person does in the dialog of the browser.
+// pick picks the files, as a person does in the browser's dialog.
 function pick(...picked: File[]) {
   fireEvent.change(picker(), { target: { files: picked } });
 }
@@ -135,7 +131,7 @@ it("lists the workspace of a session beside its conversation, the directories fi
   ]);
   expect(row("src").getAttribute("aria-expanded")).toBe("false");
   expect(row("README.md").getAttribute("aria-expanded")).toBeNull();
-  // The files take the place of the details.
+  // The files replace the details.
   expect(
     screen.getByRole("button", { name: "Files" }).getAttribute("aria-pressed"),
   ).toBe("true");
@@ -219,13 +215,13 @@ it("opens files in tabs, each as what it makes or as it is written", async () =>
   const user = await files(await sessionOf(TRIAGE));
   await names();
   await user.click(row("README.md"));
-  // A Markdown file shows as the document that it makes.
+  // A Markdown file shows rendered.
   const view = () => document.querySelector<HTMLElement>(".fv")!;
   await waitFor(() =>
     expect(view().querySelector(".fv-doc h1")?.textContent).toBe("storefront"),
   );
   expect(row("README.md").getAttribute("aria-selected")).toBe("true");
-  // And as it is written, on request.
+  // And as source, on request.
   await user.click(screen.getByRole("button", { name: "Source" }));
   await waitFor(() =>
     expect(view().querySelector(".cm-content")?.textContent).toContain(
@@ -234,7 +230,7 @@ it("opens files in tabs, each as what it makes or as it is written", async () =>
   );
   expect(view().querySelector(".fv-doc")).toBeNull();
 
-  // Another file gets a tab of its own, and the first keeps how it showed.
+  // Another file gets a tab of its own, and the first keeps its view.
   await user.click(row("package.json"));
   await waitFor(() =>
     expect(view().querySelector(".cm-content")?.textContent).toContain(
@@ -254,8 +250,8 @@ it("opens files in tabs, each as what it makes or as it is written", async () =>
     ),
   );
 
-  // A tab that closes leaves the next in view, and the last leaves the
-  // tree alone.
+  // Closing a tab shows the next one, and closing the last leaves only the
+  // tree.
   await user.click(screen.getByRole("button", { name: "Close README.md" }));
   expect(tabs()).toEqual(["package.json"]);
   expect(
@@ -290,7 +286,7 @@ it("shows the beginning of a long text, and saves what it cannot show", async ()
   await user.click(none.querySelector("button")!);
   await waitFor(() => expect(told).toEqual(["events.parquet"]));
 
-  // A directory is saved as a ZIP file, and so is the workspace.
+  // A directory downloads as a ZIP file, and so does the workspace.
   await act(user, "docs", "Download as ZIP");
   await waitFor(() => expect(told).toEqual(["events.parquet", "docs.zip"]));
   await act(user, "Dockerfile", "Download");
@@ -300,8 +296,7 @@ it("shows the beginning of a long text, and saves what it cannot show", async ()
 });
 
 it("shows a page that the agent wrote apart from the web UI", async () => {
-  // happy-dom loads no page into a frame, and says so on a console that is
-  // not that of the tests.
+  // happy-dom loads no page into a frame, and says so on stderr.
   const { stderr } = (
     globalThis as unknown as {
       process: { stderr: { write(...told: unknown[]): boolean } };
@@ -323,12 +318,12 @@ it("shows a page that the agent wrote apart from the web UI", async () => {
     expect(frame).not.toBeNull();
     return frame!;
   });
-  // The page shows in a frame without an origin, which has nothing of the
-  // caller's, and not as the document of a frame of the web UI.
+  // The page shows in a frame with an opaque origin, which can reach nothing
+  // of the caller's, loaded from the web UI's server and not from srcdoc.
   expect(page.getAttribute("sandbox")).toBe("allow-scripts");
   expect(page.getAttribute("src")).toBe("/sandbox.html");
   expect(page.getAttribute("srcdoc")).toBeNull();
-  // The frame is told the page once it has loaded.
+  // The frame gets the page once it has loaded.
   const told = vi.fn();
   Object.defineProperty(page, "contentWindow", {
     configurable: true,
@@ -338,7 +333,7 @@ it("shows a page that the agent wrote apart from the web UI", async () => {
   expect(told).toHaveBeenCalledTimes(1);
   expect(told.mock.calls[0][0].page).toContain("<title>Checkout errors");
   expect(told.mock.calls[0][1]).toBe("*");
-  // A document of the workspace opens the files that it links to.
+  // A Markdown file beside it shows rendered.
   await user.click(row("summary.md"));
   await waitFor(() =>
     expect(document.querySelector(".fv-doc h1")?.textContent).toContain(
@@ -356,7 +351,7 @@ it("shows the pictures that a document names, and opens the files that it links 
     expect(shown?.querySelector("h1")).toBeTruthy();
     return shown!;
   });
-  // The picture is a file of the workspace, read as the others are.
+  // The image is a workspace file, read as the others are.
   await waitFor(() =>
     expect(doc.querySelector("img")?.getAttribute("src")).toMatch(/^blob:/),
   );
@@ -371,7 +366,7 @@ it("shows the pictures that a document names, and opens the files that it links 
       await screen.findByRole("tab", { name: /webhook-retries\.md/ })
     ).getAttribute("aria-selected"),
   ).toBe("true");
-  // The tree shows where the file is.
+  // The tree reveals the file.
   await waitFor(() => expect(row("webhook-retries.md")).toBeTruthy());
   expect(row("docs").getAttribute("aria-expanded")).toBe("true");
 });
@@ -395,7 +390,7 @@ it("finds files by their names", async () => {
       "test/checkout/total.test.ts",
     ]),
   );
-  // What is found opens, and the tree shows where it is.
+  // A found file opens, and the tree reveals it.
   await user.click(found.querySelector("li button")!);
   expect(
     (await screen.findByRole("tab", { name: /total\.ts/ })).getAttribute(
@@ -424,7 +419,7 @@ it("puts files into the workspace, and asks before it replaces one", async () =>
   expect(await screen.findByText("2 files uploaded")).toBeTruthy();
   await waitFor(() => expect(row("todo.txt")).toBeTruthy());
 
-  // A name that is taken is not replaced without a word.
+  // A file whose name is taken is not replaced without asking.
   const stat = () =>
     request<{ entries: { name: string; size: number }[] }>(
       "GET",
@@ -441,8 +436,8 @@ it("puts files into the workspace, and asks before it replaces one", async () =>
   await user.click(screen.getByRole("button", { name: "Replace" }));
   await waitFor(() => expect(stat().size).toBe(8));
 
-  // A file goes into the directory that it is put into, with the folders
-  // that it comes in.
+  // A file goes into the chosen directory, inside the folders that it was
+  // picked with.
   const inside = new File(["a"], "a.txt");
   Object.defineProperty(inside, "webkitRelativePath", {
     value: "bundle/deep/a.txt",
@@ -472,7 +467,7 @@ it("leaves out a file that is larger than a file of a workspace may be, and says
 
 it("lets only who may send the session messages put files into it", async () => {
   const id = await sessionOf(TRIAGE);
-  // Carol owns the project, and reads the sessions of others.
+  // Carol owns the project, and can read other people's sessions.
   const user = await files(id, "carol");
   await names();
   expect(screen.queryByRole("button", { name: "Upload" })).toBeNull();
@@ -579,7 +574,7 @@ it("says why files did not go, and sends them again", async () => {
   const mock = await backend();
   const user = await files(id);
   await screen.findByText("No files yet");
-  // The sandbox that the first file needs has no worker to run on.
+  // No worker has room for the sandbox that the first file needs.
   mock.mock.room = false;
   pick(new File(["# Plan"], "plan.md"));
   const told = () => document.querySelector(".ft-up")?.textContent ?? "";
@@ -634,7 +629,7 @@ it("follows what the agent does in the workspace", async () => {
     screen.getByRole("textbox", { name: "Message" }),
     "Write the request down and run the tests.{Enter}",
   );
-  // The tree shows what the turn left, without being asked to.
+  // The tree shows what the turn left, without a refresh.
   await waitFor(() => expect(row("NOTES.md")).toBeTruthy(), { timeout: 5000 });
   await user.click(row("coverage"));
   await waitFor(() => expect(row("coverage-summary.json")).toBeTruthy());

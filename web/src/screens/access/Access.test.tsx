@@ -8,7 +8,7 @@ import { fast, leave, open, titled } from "../../testing.tsx";
 beforeAll(fast);
 afterEach(leave);
 
-// row returns the row of the member with the name, once it shows.
+// row waits for the named member's row and returns it.
 async function row(name: string) {
   const cell = await screen.findByText(name, { selector: ".who b" });
   return cell.closest("tr")!;
@@ -42,7 +42,7 @@ it("shows who is in the project and what each may do", async () => {
     "editor",
     "See the project · manage agents · manage connections · run sessions",
   ]);
-  // Permissions of a member's own show as they are.
+  // A member's custom permissions show as they are.
   expect(cells(await row("Erin Cho")).slice(2, 4)).toEqual([
     "custom",
     "project.viewsessions.runsessions.view_all",
@@ -60,7 +60,7 @@ it("finds a member by name, group or role", async () => {
   expect(screen.getAllByRole("row").length).toBe(2 + 6);
   expect(screen.queryByText("Carol Park")).toBeNull();
   expect(screen.getByText("team-a")).toBeTruthy();
-  // Capitals make no difference, in what is typed or in what is sought.
+  // The search ignores case, in what is typed and in what it matches.
   await user.clear(find);
   await user.type(find, "PARK");
   expect(screen.getByText("Carol Park")).toBeTruthy();
@@ -109,7 +109,7 @@ it("adds a person with a role, and a group with permissions of its own", async (
     "custom",
   );
   // Seeing the project is always held, and controlling every session
-  // includes seeing them.
+  // includes seeing every session.
   const box = (name: RegExp) =>
     form.getByRole("checkbox", { name }) as HTMLInputElement;
   expect(box(/See the project/).disabled).toBe(true);
@@ -149,7 +149,7 @@ it("changes the role of a member, or gives them permissions of their own", async
   const form = within(
     screen.getByRole("dialog", { name: "Permissions of Bob Lee" }),
   );
-  // The boxes begin as the role of the member has them.
+  // The boxes start as the member's role has them.
   const seeAll = form.getByRole("checkbox", { name: /See every session/ });
   expect((seeAll as HTMLInputElement).checked).toBe(true);
   await user.click(form.getByRole("checkbox", { name: /Manage agents/ }));
@@ -205,7 +205,8 @@ it("changes what the roles allow, all together", async () => {
   expect(box("viewer: Run sessions").checked).toBe(false);
   expect(screen.queryByText(/unsaved/)).toBeNull();
 
-  // Controlling every session includes seeing them, which counts too.
+  // Controlling every session includes seeing every session, which counts as
+  // a change too.
   await user.click(box("editor: Control every session"));
   expect(box("editor: See every session").checked).toBe(true);
   expect(box("editor: See every session").disabled).toBe(true);
@@ -223,7 +224,7 @@ it("changes what the roles allow, all together", async () => {
   expect(screen.queryByText(/unsaved/)).toBeNull();
   expect(box("viewer: Run sessions").checked).toBe(true);
   expect(box("viewer: Run sessions").closest("td")!.className).toBe("");
-  // The members of the roles may do what the roles now allow.
+  // The roles' members may now do what the roles allow.
   expect(cells(await row("team-a"))[3]).toBe("See the project · run sessions");
   // An editor who also controls every session may do everything.
   expect(cells(await row("dana@example.com"))[3]).toBe(

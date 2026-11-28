@@ -15,10 +15,10 @@ import { Find, Head, None } from "./parts.tsx";
 
 type Shown = "all" | "used" | "unused";
 
-// McpServers is the screen of the MCP servers of a project: the tools that
-// its agents may use. A project may have many, so the list is a table that a
-// search narrows by name, slug, URL or tool, and that can show only the
-// servers that no agent uses. A row leads to the server.
+// McpServers is the screen of a project's MCP servers, the tools its agents
+// may use. A project may have many, so the list is a table that a search
+// filters by name, slug, URL or tool, and that can show only the servers in
+// use or not in use. Each row links to its server.
 export function McpServers() {
   const context = useProject();
   const { project, mcpServers, agents } = context;

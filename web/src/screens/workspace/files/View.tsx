@@ -24,24 +24,23 @@ import {
   useEntry,
 } from "./state.ts";
 
-// The code is read, with what colours it, when the first file needs it.
+// The code view and its highlighting load when the first file needs them.
 const Code = lazy(() => import("./Code.tsx"));
 
-// How much of a text is read and shown, in bytes.
+// How much of a text file is read and shown, in bytes.
 const FIRST = 1 << 20;
 
-// The largest file that is read whole to be shown, in bytes: a picture, or
-// a PDF.
+// The largest image or PDF that is read whole to be shown, in bytes.
 const LARGEST = 32 << 20;
 
-// What was read of a file: its bytes, and its text if it is one.
+// What was read of a file: its bytes, and its text if it is text.
 interface Content {
   bytes: Blob;
   text?: string;
 }
 
-// View is the files that are open, each in a tab, and the one in view: as
-// what it makes if the web UI can show that, or else as it is written.
+// View shows the open files in tabs, and the one in view rendered if the web
+// UI can render it, or else as source.
 export function View({
   session,
   shown,
@@ -52,8 +51,8 @@ export function View({
 }: {
   session: string;
   shown: Shown;
-  // Whether the tree shows beside the files, and whether the files take the
-  // whole window.
+  // Whether the tree shows beside the files, and whether the files fill the
+  // window.
   tree: boolean;
   wide: boolean;
   onTree: () => void;
@@ -67,7 +66,7 @@ export function View({
         <div className="tabs" role="tablist" aria-label="Open files">
           {shown.tabs.map((path, index) => {
             const { glyph, kind } = sortOf(names[index]);
-            // Files of the same name are told apart by where they are.
+            // Tabs of files with the same name also show their directory.
             const twin =
               names.indexOf(names[index]) !== names.lastIndexOf(names[index]);
             return (
@@ -148,7 +147,7 @@ export function View({
       </div>
       {at && (
         <Opened
-          // What was scrolled of one file is not that of another.
+          // Each file starts scrolled to its top.
           key={at}
           session={session}
           path={at}
@@ -159,8 +158,8 @@ export function View({
   );
 }
 
-// Opened is a file in view: where it is, what there is to know of it, what
-// can be done with it, and then the file itself.
+// Opened is the file in view: its path, details and actions, and then the
+// file itself.
 function Opened({
   session,
   path,
@@ -168,13 +167,13 @@ function Opened({
 }: {
   session: string;
   path: string;
-  // Whether the file shows as it is written.
+  // Whether the file shows as source.
   written: boolean;
 }) {
   const name = nameOf(path);
   const sort = sortOf(name);
   const entry = useEntry(session, path);
-  // A picture and a PDF are read whole, and anything else as text.
+  // Images and PDFs are read whole; anything else only its start, as text.
   const whole = (sort.look === "image" || sort.look === "pdf") && !written;
   const large = whole && (entry?.size ?? 0) > LARGEST;
   const { data, error, isPending, refetch } = useQuery({
@@ -182,21 +181,21 @@ function Opened({
     queryFn: async (): Promise<Content> => {
       if (whole) return { bytes: await readFile(session, path) };
       const bytes = await readFile(session, path, FIRST);
-      // A file whose name does not tell is text if it reads as one.
+      // A file whose name does not tell is text if its bytes look like it.
       if (!sort.look && !(await isText(bytes))) return { bytes };
       const text = await bytes.text();
-      // What was cut may end within a character.
+      // A cut may end inside a multibyte character.
       return { bytes, text: text.replace(/�$/, "") };
     },
     enabled: !large,
-    // A file that changed shows as it was until it is read again.
+    // A changed file keeps showing as it was until it is read again.
     placeholderData: keepPreviousData,
     staleTime: Infinity,
     gcTime: 60000,
     refetchOnWindowFocus: false,
     retry: false,
   });
-  // A file that a document links to opens, and the tree shows where it is.
+  // A file that a document links to opens, and the tree reveals it.
   const follow = useCallback(
     (file: string) => {
       reveal(session, file);
@@ -230,7 +229,7 @@ function Opened({
           aria-label="Path"
           title={"/home/workspace/" + path}
         >
-          {/* A path that does not fit loses its beginning. */}
+          {/* A path that does not fit is cut at its start. */}
           <span className="in">
             <button type="button" onClick={() => reveal(session, "")}>
               workspace
@@ -378,25 +377,25 @@ function Opened({
   );
 }
 
-// Where the server has the page in which a page of a workspace shows.
+// The web UI server's page that a workspace page is shown in.
 const FRAME = "/sandbox.html";
 
-// Page shows a web page that an agent wrote, with its scripts. It shows in a
-// frame without an origin, so that the page has nothing of the web UI's: the
-// frame loads a page of the web UI's server that takes the text, and shows
-// it in its own place.
+// Page shows a web page that an agent wrote, with its scripts. It runs in a
+// frame with an opaque origin, so that it can reach nothing of the web UI's:
+// the frame loads FRAME, which receives the text and replaces itself with
+// it.
 function Page({ name, text }: { name: string; text: string }) {
   return (
     <iframe
-      // Another text gets a frame of its own: what a frame shows has taken
-      // the place of the page that was told the text.
+      // Each text gets a new frame: the shown page has replaced the one that
+      // received the text.
       key={text}
       className="fv-page"
       title={name}
       src={FRAME}
       sandbox="allow-scripts"
-      // A frame without an origin is told by no name but "*". It is told
-      // nothing that the page that it shows does not have.
+      // A frame with an opaque origin can only be addressed as "*". The
+      // message holds nothing that the shown page does not have.
       onLoad={(event) =>
         event.currentTarget.contentWindow?.postMessage({ page: text }, "*")
       }
@@ -404,12 +403,13 @@ function Page({ name, text }: { name: string; text: string }) {
   );
 }
 
-// shows tells how a file shows when it shows as what it makes.
+// shows returns how a file is rendered: as code if its name does not tell.
 function shows(sort: Sort): Sort["look"] {
   return sort.look ?? "code";
 }
 
-// Without stands where a file cannot be shown, and saves it instead.
+// Without stands in for a file that cannot be shown, and offers to download
+// it instead.
 function Without({
   says,
   saving,

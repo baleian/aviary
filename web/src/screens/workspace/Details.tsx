@@ -12,9 +12,8 @@ import { SandboxBadge } from "./marks.tsx";
 import { McpSummary } from "./Mcp.tsx";
 import type { McpChoice } from "./servers.ts";
 
-// Facts is what the details say of a session: whose it is, how long it has
-// been, and what its turns took. turns are those that were read, which may
-// not be all.
+// Facts shows a session's owner, times, turns and token usage. turns are the
+// turns loaded so far, which may not be all of them.
 function Facts({
   context,
   me,
@@ -105,10 +104,10 @@ function Facts({
   );
 }
 
-// Details is the pane beside a conversation: what there is to know of the
-// session in view, and of its agent. Without a session it tells of the
-// agent, and while a session is read it is empty. mcp are the MCP servers of
-// the session, or of the one that is about to begin.
+// Details is the pane beside a conversation, about the open session and its
+// agent. Without a session it shows only the agent; while a session loads it
+// is empty. mcp is the MCP choice of the session, or of the one about to
+// start.
 export function Details({
   context,
   agent,

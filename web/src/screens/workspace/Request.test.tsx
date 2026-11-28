@@ -29,8 +29,8 @@ const agent: Tinted<Agent> = {
   tint: 0,
 };
 
-// ask draws a turn that waits for its request, and returns the card of the
-// request.
+// ask renders a turn that waits on the request, and returns the request's
+// card.
 function ask(
   item: ApprovalItem,
   more: {
@@ -61,8 +61,8 @@ function ask(
   return screen.getByRole("group", { name: "Request for approval" });
 }
 
-// show draws a request for what a tool call is about to do, and returns its
-// card with what it was given to call.
+// show renders a request for a tool call, and returns its card with the
+// callbacks it was given.
 function show(
   call: ApprovalItem["tool_call"],
   more: Partial<ApprovalItem> = {},
@@ -100,8 +100,7 @@ it("asks for a tool of an MCP server by the tool and the server", () => {
         id: "c1",
         kind: "execute",
         title: "mcp.ci.run_job",
-        // What a tool of a server is given is not a command of the
-        // workspace, nor a file of it.
+        // An MCP tool's input is not a workspace command or file.
         input: { command: "deploy", path: "jobs/deploy" },
         mcp: { server: "m1", slug: "ci", tool: "run_job" },
       },
@@ -174,7 +173,7 @@ it("asks to change a file, and shows the change", () => {
   );
   expect(card.querySelector(".code .dl")!.textContent).toBe("- old");
   expect(card.querySelector(".code .ad")!.textContent).toBe("+ new");
-  // The card names the file, and the change is only the lines.
+  // The card names the file, so the change shows only the lines.
   expect(card.querySelector(".code .hk")).toBeNull();
 });
 
@@ -189,12 +188,12 @@ it("asks to do anything else, with what the tool is given", () => {
     JSON.stringify(input, null, 2),
   );
   cleanup();
-  // A request that says nothing of its tool call still asks.
+  // A request without a tool call still asks.
   const bare = show(undefined);
   expect(bare.card.querySelector(".cmd")!.textContent).toBe("›tool");
   expect(bare.card.querySelector(".code")).toBeNull();
   cleanup();
-  // The file that the tool call is about says enough.
+  // The file alone says enough.
   const reading = show({
     id: "c1",
     kind: "read",
@@ -221,7 +220,7 @@ it("offers the answers of the request, each as its kind", () => {
   ]);
   expect(card.querySelector(".appr-a")!.className).toBe("appr-a");
   cleanup();
-  // A long answer has a line of its own, and so have the others.
+  // A long answer puts every answer on a line of its own.
   const long = {
     id: "always",
     name: "Yes, and do not ask again for this",
@@ -236,7 +235,7 @@ it("sends the answer that is chosen, and waits until the harness has it", async 
   const { card, onAnswer } = show({ id: "c1", kind: "execute" });
   await user.click(screen.getByRole("button", { name: "Always allow" }));
   expect(onAnswer).toHaveBeenCalledWith("7", "always");
-  // The request stays, and says which answer is on its way.
+  // The request stays and shows the answer being sent.
   await waitFor(() =>
     expect(card.querySelector(".appr-w")!.textContent).toBe("Always allow"),
   );

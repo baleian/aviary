@@ -21,49 +21,48 @@ import { queryClient } from "../../query.ts";
 import { oops, toast } from "../../ui/toast.ts";
 import { chosenKey, thumbnailKey } from "./shown.ts";
 
-// A file that the message being written carries. It is uploaded when the
+// Pending is a file of the message being written. It is uploaded when the
 // message is sent.
 export interface Pending {
-  // Tells the files of the message apart.
+  // Unique among the message's files.
   key: number;
   file: File;
-  // The bytes of the file that have gone, while it is uploaded.
+  // The bytes sent so far, while the file is uploaded.
   sent?: number;
-  // The ID of its attachment, once the file is uploaded: a message that is
-  // sent again does not upload it again.
+  // The attachment's ID once the file is uploaded, so that a message sent
+  // again does not upload it again.
   id?: string;
 }
 
-// The message that is being written in a workspace, and how to send it.
+// Compose is the message being written in a workspace, and how to send it.
 export interface Compose {
   text: string;
   setText: (text: string) => void;
-  // fill puts a text in the box of the message, and the caret in the box.
+  // fill sets the message's text and focuses its box.
   fill: (text: string) => void;
-  // attach tells which box the message is written in.
+  // attach registers the box that the message is written in.
   attach: (box: HTMLTextAreaElement | null) => void;
-  // The files that the message carries, in its order.
+  // The message's files, in order.
   files: Pending[];
   // How many files a message may carry: 0 if the installation takes none,
-  // and until it has said how many.
+  // or until its limits are known.
   carries: number;
-  // add adds files to the message, as far as a message may carry them, and
-  // says which it leaves out.
+  // add adds files to the message within the limits, and tells the caller
+  // which it leaves out.
   add: (files: File[]) => void;
-  // remove takes a file from the message.
   remove: (key: number) => void;
-  // Whether a message is on its way.
+  // Whether a message is being sent.
   sending: boolean;
-  // The seconds until a message can be sent again, after the API said that
-  // its queue is full.
+  // The seconds until a message can be sent again, after the API reported a
+  // full queue.
   cooldown: number;
-  // The turn that found the sandbox of its session asleep, and waits for
+  // The ID of the turn that found its session's sandbox asleep and waits for
   // it to wake.
   woken?: string;
-  // send sends the message. The composer says when there is one to send.
+  // send sends the message. The composer checks that there is one to send.
   send: () => Promise<void>;
-  // The MCP servers that a new session is to begin with, if they are not
-  // those of its agent.
+  // The MCP servers that a new session starts with, if they differ from its
+  // agent's.
   servers?: string[];
   setServers: (servers: string[] | undefined) => void;
 }
@@ -72,8 +71,8 @@ export interface Compose {
 // sessions, the session has ended, or the session is someone else's.
 export type Barred = "role" | "ended" | "foreign";
 
-// barred says why the caller cannot send a message to the session, or to a
-// new session if there is none. It returns undefined if the caller can.
+// barred returns why the caller cannot send a message to the session, or to
+// a new session if session is unset. It returns undefined if the caller can.
 export function barred(
   context: ProjectContext,
   me: Me,
@@ -86,25 +85,24 @@ export function barred(
   return access.own ? "role" : "foreign";
 }
 
-// How long to wait after the API said that its queue is full without
-// saying for how long, in seconds.
+// How long to wait after a full queue when the API does not say, in seconds.
 const COOLDOWN = 5;
 
 const NONE: Pending[] = [];
 
-// The files that were added so far, which numbers them.
+// How many files have been added, which numbers them.
 let added = 0;
 
-// A message that is being written, and the session that it is written to.
+// Draft is a message being written, and the session it is written to.
 interface Draft {
   sid?: string;
   text: string;
   files: Pending[];
 }
 
-// useCompose keeps the message that is being written to the session with
-// the ID, or to a new session of the agent if there is none. A message that
-// was begun in one session is not carried to another.
+// useCompose keeps the message being written to the session sid, or to a new
+// session of the agent if sid is unset. A message started in one session does
+// not carry over to another.
 export function useCompose(
   context: ProjectContext,
   agent: Agent,
@@ -116,7 +114,7 @@ export function useCompose(
   const [sending, setSending] = useState(false);
   const [cooldown, setCooldown] = useState(0);
   const [woken, setWoken] = useState<string>();
-  // The choice is the agent's that it was made for.
+  // A choice of servers applies only to the agent it was made for.
   const [chosen, setChosen] = useState<{ agent: string; servers: string[] }>();
   const servers = chosen?.agent === agent.id ? chosen.servers : undefined;
   const setServers = useCallback(
@@ -130,8 +128,8 @@ export function useCompose(
   }, []);
   const text = draft.sid === sid ? draft.text : "";
   const files = draft.sid === sid ? draft.files : NONE;
-  // change changes the message of the session, which is a new one if what
-  // was being written is another session's.
+  // change updates the session's draft, starting a new one if the draft is
+  // another session's.
   const change = useCallback(
     (session: string | undefined, next: (now: Draft) => Partial<Draft>) =>
       setDraft((now) => {
@@ -202,8 +200,8 @@ export function useCompose(
     setSending(true);
     const project = `/p/${context.project.slug}`;
     let session = sid;
-    // told changes what the message says of one of its files, unless another
-    // session is written to by now.
+    // told updates one of the message's files, unless the draft is another
+    // session's by now.
     const told = (key: number, more: Partial<Pending>) =>
       setDraft((now) =>
         now.sid !== session
@@ -217,9 +215,9 @@ export function useCompose(
       );
     try {
       if (!session) {
-        // The session is created with its first message, and named after
-        // it, or after its first file if it has no text. The message stays
-        // in the box until it has been accepted.
+        // Create the session, titled after the message, or after its first
+        // file if it has no text. The message stays in the box until it has
+        // been accepted.
         const title = suggest(message || carried[0].file.name);
         session = (await startSession(agent.id, title, servers)).id;
         setServers(undefined);
@@ -229,9 +227,9 @@ export function useCompose(
         });
       }
       const read = queryClient.getQueryData<Session>(["session", session]);
-      // The files go first, one after another. One that has gone keeps the
-      // ID of its attachment, and does not go again with a message that is
-      // sent again.
+      // Upload the files first, one at a time. An uploaded file keeps its
+      // attachment's ID and is not uploaded again if the message is sent
+      // again.
       const attachments: string[] = [];
       for (const { key, file, id } of carried) {
         if (id) {
@@ -245,8 +243,8 @@ export function useCompose(
           );
           told(key, { id: uploaded.id });
           attachments.push(uploaded.id);
-          // The picture that was drawn of the file is that of its
-          // attachment, which the message then shows without reading it.
+          // Reuse the file's thumbnail for its attachment, so that the
+          // message shows it without reading the file.
           queryClient.setQueryData(
             thumbnailKey(uploaded.id),
             queryClient.getQueryData(thumbnailKey(chosenKey(key))),
@@ -257,7 +255,7 @@ export function useCompose(
       }
       const turn = await sendMessage(session, message, attachments);
       if (read?.sandbox === "asleep") setWoken(turn.id);
-      // What was begun in another session meanwhile stays.
+      // Keep a draft begun in another session meanwhile.
       const sent = session;
       setDraft((now) =>
         now.sid === sent ? { sid: sent, text: "", files: NONE } : now,
@@ -267,7 +265,7 @@ export function useCompose(
       if (error instanceof ApiError && code === "queue_full") {
         setCooldown(error.retryAfter || COOLDOWN);
       } else if (code === "unknown_attachment") {
-        // The API has the files that had gone no longer: they go again.
+        // The API no longer has the uploaded files: upload them again.
         oops(error);
         for (const { key } of carried) told(key, { id: undefined });
       } else if (
@@ -275,11 +273,11 @@ export function useCompose(
         code === "attachment_too_large" ||
         code === "too_many_attachments"
       ) {
-        // The installation does not take files as the console has it.
+        // The installation's attachment limits are not those the web UI has.
         oops(error);
         await queryClient.invalidateQueries({ queryKey: ["limits"] });
       } else if (code === "session_busy" || code === "session_ended") {
-        // The session is not as the console has it.
+        // The session is not in the state the web UI has.
         oops(error);
         if (session) await rereadSession(session);
       } else if (code === "agent_deleted") {

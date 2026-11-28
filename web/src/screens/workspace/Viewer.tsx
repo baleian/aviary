@@ -14,12 +14,12 @@ import { Icon } from "../../ui/Icon.tsx";
 import { oops } from "../../ui/toast.ts";
 import { type Shown, useNear } from "./shown.ts";
 
-// How much of a text is read and shown, in bytes.
+// How much of a text file is read and shown, in bytes.
 const FIRST = 1 << 20;
 
-// Viewer shows a file over the page: a picture, the pages of a PDF, or a
-// text. files are the files that it goes through with its arrows, and at is
-// the one that it shows. A file that the API has can be saved from it.
+// Viewer shows a file over the page: an image, a PDF's pages, or text. Its
+// arrows move through files, and at is the one shown. With saves, the file
+// can be downloaded from the API.
 export function Viewer({
   files,
   at,
@@ -39,10 +39,11 @@ export function Viewer({
     const node = dialog.current;
     if (!node || node.open) return;
     node.showModal();
-    // The keys go to the viewer itself, and not to one of its buttons.
+    // Focus the dialog itself, not its first button, so that it gets the
+    // arrow keys.
     node.focus();
-    // Closing it gives the focus back to where it was, which the browser
-    // does only for a dialog that is still on the page.
+    // Close it before it unmounts: the browser returns the focus only from a
+    // dialog that is still in the document.
     return () => node.close();
   }, []);
 
@@ -54,10 +55,10 @@ export function Viewer({
     gcTime: 60000,
     retry: false,
   });
-  // What the file turned out to be, such as how large a picture is.
+  // What was learned of the file, such as an image's dimensions.
   const [fact, setFact] = useState<{ of: string; says: string }>();
   const tell = (says: string) => setFact({ of: file.key, says });
-  // A file that is shown but cannot be drawn.
+  // The key of a file that was read but cannot be drawn.
   const [broken, setBroken] = useState<string>();
 
   const many = files.length > 1;
@@ -66,7 +67,7 @@ export function Viewer({
   async function save() {
     setSaving(true);
     try {
-      // What was read of a text may not be all of it.
+      // Only the start of a text may have been read.
       saveFile(file.name, data && !text ? data : await file.read());
     } catch (failure) {
       oops(failure);
@@ -124,12 +125,12 @@ export function Viewer({
         </button>
       </header>
       <div
-        // What is shown of another file begins at its top.
+        // Each file starts scrolled to its top.
         key={file.key}
         className="vw-b"
         onPointerDown={({ target, currentTarget: body, nativeEvent: at }) => {
-          // A press beside the file is one on what is behind it, unless it
-          // is on a scrollbar, which lies outside of what is scrolled.
+          // A press beside the file closes the viewer. A press on a
+          // scrollbar lies outside the client area and does not.
           const beside = at.offsetX < body.clientWidth;
           if (target === body && beside && at.offsetY < body.clientHeight) {
             onClose();
@@ -186,8 +187,8 @@ export function Viewer({
   );
 }
 
-// Picture shows a picture as large as fits, and at its own size after a
-// click on it, if that is larger.
+// Picture shows an image as large as fits, and at its natural size after a
+// click, if that is larger.
 export function Picture({
   file,
   data,
@@ -200,16 +201,15 @@ export function Picture({
   onBroken: () => void;
 }) {
   const picture = useRef<HTMLImageElement>(null);
-  // The picture is given the address of the file before it is first shown,
-  // and the address is let go of with it.
+  // Set the object URL before the first paint, and revoke it with the image.
   useLayoutEffect(() => {
-    // The file is drawn as what its name says it is, whatever it came as.
+    // Use the type that the name tells, whatever type the file came with.
     const made = URL.createObjectURL(data.slice(0, data.size, file.kind.type));
     picture.current!.src = made;
     return () => URL.revokeObjectURL(made);
   }, [data, file.kind.type]);
-  // Whether the picture is smaller than itself as it is shown, and whether
-  // it is shown at its own size.
+  // Whether the image is shown smaller than its natural size, and whether it
+  // is shown at its natural size.
   const [shrunk, setShrunk] = useState(false);
   const [whole, setWhole] = useState(false);
   return (
@@ -227,8 +227,8 @@ export function Picture({
   );
 }
 
-// Document shows the pages of a PDF below one another, each drawn when it
-// comes near.
+// Document shows a PDF's pages one below another, each drawn when it comes
+// near the viewport.
 export function Document({
   data,
   onFact,
@@ -268,18 +268,17 @@ export function Document({
   );
 }
 
-// Sheet is a page of a PDF, which is drawn while it is near what is shown:
-// a page that is drawn holds many megabytes.
+// Sheet is a PDF page, drawn only while it is near the viewport because a
+// drawn page takes a lot of memory.
 function Sheet({ pages, number }: { pages: Pages; number: number }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const near = useNear(canvas);
-  // How wide the page is for its height: that of the first page, until the
-  // page is drawn and has its own.
+  // The page's aspect ratio: the first page's until this one is drawn.
   const [ratio, setRatio] = useState(pages.ratio);
   useEffect(() => {
     const node = canvas.current;
     if (!near || !node) return;
-    // As many pixels as the screen has for the page.
+    // Match the screen's pixel density, up to a limit.
     const dense = Math.min(window.devicePixelRatio || 1, 2);
     const drawing = pages.draw(number, node, node.clientWidth * dense);
     drawing.done.then(
@@ -294,13 +293,14 @@ function Sheet({ pages, number }: { pages: Pages; number: number }) {
   return <canvas ref={canvas} style={{ aspectRatio: ratio }} />;
 }
 
-// Text shows what was read of a text, and says so if that is not all of it.
+// Text shows what was read of a text file, and says so if that is not all
+// of it.
 function Text({ file, data }: { file: Shown; data: Blob }) {
   const cut = file.size > data.size;
   const [text, setText] = useState<string>();
   useEffect(() => {
     let gone = false;
-    // What was cut may end within a character.
+    // A cut may end inside a multibyte character.
     void data
       .text()
       .then(

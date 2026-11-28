@@ -8,20 +8,19 @@ import { fast, leave, open, titled } from "../../testing.tsx";
 beforeAll(fast);
 afterEach(leave);
 
-// row returns the row of the provider with the name, once it shows.
+// row waits for the named provider's row and returns it.
 async function row(name: string) {
   const title = await screen.findByText(name, { selector: ".clist b" });
   return title.closest("li")!;
 }
 
-// dialog opens a dialog with the button that has the name, and returns the
-// dialog with the title.
+// dialog presses the button and returns the dialog with the title.
 async function dialog(user: UserEvent, button: RegExp, title: string) {
   await user.click((await screen.findAllByRole("button", { name: button }))[0]);
   return within(screen.getByRole("dialog", { name: title }));
 }
 
-// edit opens the dialog of the provider with the name.
+// edit opens the named provider's dialog.
 async function edit(user: UserEvent, name: string) {
   await user.click(
     within(await row(name)).getByRole("button", { name: "Edit" }),
@@ -37,8 +36,8 @@ it("lists the model providers, and where their keys are", async () => {
     "Used byBackend engineerReviewerrelease-helper",
   );
   expect(gateway.textContent).toContain("Key stored");
-  // A provider is listed by its name and its URL: where its key is in the
-  // store is not in the list.
+  // A provider is listed by its name and its URL; where its key is in the
+  // store is not shown.
   const local = await row("Local model server");
   expect(local.querySelector(".tx")!.textContent).toBe(
     "Local model serverhttp://10.0.0.5:8000/v1",
@@ -55,7 +54,7 @@ it("adds a provider whose key Aviary keeps", async () => {
   const user = open("/p/storefront/providers", "alice");
   const form = await dialog(user, /Add provider/, "Add a model provider");
   const add = form.getByRole("button", { name: "Add provider" });
-  // Only the fields of the chosen way to give the key show.
+  // Only the fields of the chosen key source show.
   expect(form.getByLabelText("API key")).toBeTruthy();
   expect(form.queryByRole("textbox", { name: "Path" })).toBeNull();
   await user.click(add);
@@ -138,12 +137,12 @@ it("tries a provider with what its dialog holds, and adds nothing", async () => 
   const listed = document.querySelectorAll(".clist li").length;
   const form = await dialog(user, /Add provider/, "Add a model provider");
   const test = form.getByRole("button", { name: "Test connection" });
-  // tried returns what the dialog says of the last try.
+  // tried tests the connection and returns the status that the dialog shows.
   const tried = async () => {
     await user.click(test);
     return await form.findByRole("status");
   };
-  // The endpoint is tried without a name, but not without its URL and key.
+  // A test needs the URL and the key, but not a name.
   let said = await tried();
   expect(said.textContent).toBe("Enter the URL of the model endpoint.");
   expect(said.className).toBe("try-r bad");
@@ -179,7 +178,7 @@ it("tries a provider with what its dialog holds, and adds nothing", async () => 
   );
   expect(said.className).toBe("try-r bad");
 
-  // What the API refuses of the URL shows the same way.
+  // The API's refusal of the URL shows the same way.
   await user.clear(url);
   await user.type(url, "lab.example.com");
   expect((await tried()).textContent).toBe(
@@ -205,7 +204,7 @@ it("shows that a provider is being tried, without what the last try said", async
     "Not reached",
   );
 
-  // The backend takes a moment to answer, as an API does.
+  // The mock backend takes a moment to answer, as a real API does.
   const { mock } = await backend();
   mock.speed = 1;
   try {
@@ -229,7 +228,7 @@ it("keeps the key of a provider while its URL stays the same", async () => {
   const kept = form.getByRole("radio", { name: "Store the key in Aviary" });
   expect((kept as HTMLInputElement).checked).toBe(true);
   expect(form.queryByLabelText("API key")).toBeNull();
-  // A try uses the key that Aviary stores.
+  // A test uses the stored key.
   await user.click(form.getByRole("button", { name: "Test connection" }));
   expect((await form.findByRole("status")).textContent).toBe(
     "Connected in 120 ms.",
@@ -287,15 +286,15 @@ it("gives a provider the headers that its endpoint needs", async () => {
     "https://routed.example.com/v1",
   );
   await user.click(form.getByRole("radio", { name: "No key" }));
-  // tried returns what the dialog says of a try.
+  // tried tests the connection and returns what the dialog says.
   const tried = async () => {
     await user.click(form.getByRole("button", { name: "Test connection" }));
     return (await form.findByRole("status")).textContent;
   };
-  // The endpoint routes its requests by a header, and refuses one without.
+  // The endpoint routes requests by a header, and refuses those without it.
   expect(await tried()).toBe("The endpoint answered 400.");
 
-  // The headers are among the settings that few providers need.
+  // The headers are under Advanced, since few providers need them.
   expect(form.queryByRole("textbox", { name: "Header name" })).toBeNull();
   await user.click(form.getByText("Advanced"));
   const add = form.getByRole("button", { name: "Add header" });
@@ -304,7 +303,7 @@ it("gives a provider the headers that its endpoint needs", async () => {
   expect(document.activeElement).toBe(name);
   await user.type(name, "X-Gateway-Route");
   expect(await tried()).toBe("Enter the value of X-Gateway-Route.");
-  // A header of a provider is plain text unless it is said otherwise.
+  // A provider's header is plain text, unless the caller chooses otherwise.
   expect(
     form.getByRole<HTMLSelectElement>("combobox", {
       name: "Where the value comes from",
@@ -315,11 +314,10 @@ it("gives a provider the headers that its endpoint needs", async () => {
     form.getByRole("textbox", { name: "Header value" }),
     "team-a",
   );
-  // A try carries the headers that the dialog holds.
+  // A test sends the dialog's headers.
   expect(await tried()).toBe("Connected in 120 ms.");
 
-  // A row that is left empty is no header, and neither is one that is
-  // removed.
+  // An empty row is not a header, and neither is a removed one.
   await user.click(add);
   await user.click(add);
   await user.type(
@@ -337,8 +335,7 @@ it("gives a provider the headers that its endpoint needs", async () => {
   const routed = await row("Routed");
   expect(routed.textContent).not.toContain("x-gateway-route");
 
-  // A provider that is edited has its headers in the dialog, which shows
-  // them.
+  // Editing a provider shows its headers in the dialog, unfolded.
   const edited = await edit(user, "Routed");
   expect(document.querySelector<HTMLDetailsElement>("dialog .adv")!.open).toBe(
     true,
@@ -351,7 +348,7 @@ it("gives a provider the headers that its endpoint needs", async () => {
     edited.getByRole<HTMLInputElement>("textbox", { name: "Header value" })
       .value,
   ).toBe("team-a");
-  // What the API refuses of a header shows in the dialog.
+  // The API's refusal of a header shows in the dialog.
   const save = edited.getByRole("button", { name: "Save provider" });
   await user.clear(kept);
   await user.type(kept, "Authorization");
@@ -413,7 +410,7 @@ it("keeps a header value that Aviary stores, and takes one from a store", async 
   await user.click(form.getByRole("button", { name: "Add provider" }));
   await row("Routed");
 
-  // The stored value stays while the URL does.
+  // The stored value is kept while the URL stays the same.
   const edited = await edit(user, "Routed");
   expect(edited.getByText("Stored")).toBeTruthy();
   expect(edited.queryByLabelText("Header value")).toBeNull();
@@ -446,7 +443,7 @@ it("opens a provider with its key in a store at that store", async () => {
   expect((inStore as HTMLInputElement).checked).toBe(true);
   const path = form.getByRole("textbox", { name: "Path" });
   expect((path as HTMLInputElement).value).toBe("aviary/llm");
-  // What the API cannot read from the store, it says.
+  // The API says when it cannot read the secret from the store.
   await user.clear(path);
   await user.type(path, "aviary/missing");
   await user.click(form.getByRole("button", { name: "Save provider" }));

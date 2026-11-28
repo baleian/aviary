@@ -9,9 +9,8 @@ import { oops } from "../../ui/toast.ts";
 import { carriedFile, type Shown, useNear, useThumbnail } from "./shown.ts";
 import { Viewer } from "./Viewer.tsx";
 
-// FileCard is the box of a file: a tile that says what the file is, with a
-// picture of it if there is one, then its name and its size, and at the end
-// what can be done with it. The box opens the file if onOpen is given.
+// FileCard is a file's card: its type or thumbnail, name, size and actions.
+// With onOpen, pressing the card opens the file.
 export function FileCard({
   file,
   note,
@@ -21,9 +20,9 @@ export function FileCard({
   children,
 }: {
   file: Shown;
-  // What stands below the name instead of the size of the file.
+  // Shown below the name instead of the size.
   note?: ReactNode;
-  // How much of the file has gone while it is uploaded, in percent.
+  // Upload progress, in percent.
   gone?: number;
   // Whether the file may be read for its thumbnail.
   reads?: boolean;
@@ -34,7 +33,7 @@ export function FileCard({
   const seen = useNear(box, true);
   const picture = useThumbnail(file, reads && seen);
   const { ext, family } = file.kind;
-  // A name that does not fit is cut before its end, which tells it apart.
+  // A long name is cut before its end, which tells similar names apart.
   const [head, tail] = split(file.name);
   const face = (
     <>
@@ -78,9 +77,8 @@ export function FileCard({
   );
 }
 
-// Carried shows the files that a message carries, in its order. While the
-// API has them, which is until their session ends, a file is saved with the
-// button of its box.
+// Carried shows a message's attachments in order. While the API keeps them,
+// which is until their session ends, each card has a download button.
 export function Carried({
   files,
   kept,
@@ -89,7 +87,7 @@ export function Carried({
   kept: boolean;
 }) {
   const shown = useMemo(() => files.map(carriedFile), [files]);
-  // Those that the web UI can show, and which of them it shows.
+  // The files the web UI can show, and the index of the open one.
   const viewed = useMemo(() => shown.filter((file) => file.kind.view), [shown]);
   const [open, setOpen] = useState<number>();
   return (

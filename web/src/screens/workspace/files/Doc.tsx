@@ -14,7 +14,7 @@ import { kindOf } from "../../../lib/files.ts";
 import { CodeBlock } from "../Markdown.tsx";
 import { beside, nameOf } from "./state.ts";
 
-// Shot is a picture of the workspace in a document.
+// Shot is a workspace image in a document.
 function Shot({
   session,
   path,
@@ -31,8 +31,7 @@ function Shot({
     retry: false,
   });
   const picture = useRef<HTMLImageElement>(null);
-  // The picture is given the address of the file before it is first shown,
-  // and the address is let go of with it.
+  // Set the object URL before the first paint, and revoke it with the image.
   useLayoutEffect(() => {
     if (!data || !picture.current) return;
     const type = kindOf(nameOf(path)).type;
@@ -43,10 +42,9 @@ function Shot({
   return data ? <img ref={picture} alt={alt} /> : <span>{alt}</span>;
 }
 
-// Doc shows a Markdown file of a workspace as the document that it makes.
-// Its pictures are those of the workspace, a link to another file of the
-// workspace opens that file, and nothing is loaded from elsewhere. The HTML
-// in it is not rendered.
+// Doc renders a workspace Markdown file. Its images come from the workspace,
+// a link to another workspace file opens that file, and nothing is loaded
+// from elsewhere. HTML is not rendered.
 export const Doc = memo(function Doc({
   session,
   path,
@@ -54,13 +52,13 @@ export const Doc = memo(function Doc({
   onOpen,
 }: {
   session: string;
-  // The path of the file, which what it names is beside.
+  // The file's path, which relative links resolve against.
   path: string;
   text: string;
   onOpen: (path: string) => void;
 }) {
-  // What draws the links and the pictures stays the same while the file
-  // does: drawn anew, a link would lose the click that is on its way.
+  // Keep the components stable for the file: a link re-created mid-click
+  // would lose the click.
   const components = useMemo(
     (): Components => ({
       a: ({ href = "", children }) => {

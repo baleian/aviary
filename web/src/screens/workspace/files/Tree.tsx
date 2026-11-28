@@ -52,19 +52,18 @@ import {
   useBatch,
 } from "./uploads.ts";
 
-// Where the workspace is in the sandbox, as the agent names it.
+// The workspace's path in the sandbox, as the agent sees it.
 const ROOT = "/home/workspace";
 
 // How tall a row of the tree is, in pixels.
 const ROW = 28;
 
-// A row of the tree: an entry, or what stands for the entries of a
-// directory that are not shown.
+// Row is a row of the tree: an entry, or a stand-in for a directory's
+// entries that are not shown.
 interface Row {
-  // "entry" is a file or a directory. "more" stands for the entries of a
-  // directory that were not read, "wait" for those that are being read,
-  // "fail" for those that could not be, and "none" for those of an empty
-  // directory.
+  // "entry" is a file or a directory. "more" stands for a directory's
+  // entries that were not read, "wait" for those being read, "fail" for
+  // those that could not be read, and "none" for an empty directory.
   is: "entry" | "more" | "wait" | "fail" | "none";
   // The path of the entry, or of the directory that the row is about.
   path: string;
@@ -74,14 +73,14 @@ interface Row {
   why?: string;
 }
 
-// What reading a directory came to.
+// Read is the result of reading a directory.
 interface Read {
   data?: Listing;
   error: Error | null;
   isPending: boolean;
 }
 
-// rowsOf lays the open directories out as the rows of the tree.
+// rowsOf lays out the open directories as the tree's rows.
 function rowsOf(read: Map<string, Read>, open: ReadonlySet<string>): Row[] {
   const rows: Row[] = [];
   const walk = (directory: string, depth: number) => {
@@ -110,10 +109,9 @@ function rowsOf(read: Map<string, Read>, open: ReadonlySet<string>): Row[] {
   return rows;
 }
 
-// Tree is the files of a session's workspace as a tree, with what puts
-// files into it and takes them out. A file opens when it is chosen. pulse
-// changes when the agent of the session has done something, after which the
-// tree is read again.
+// Tree shows a session's workspace files as a tree, with uploads and
+// downloads. Choosing a file opens it. pulse changes when the session's
+// agent has done something, after which the tree is read again.
 export function Tree({
   session,
   shown,
@@ -129,8 +127,8 @@ export function Tree({
   onClose: () => void;
 }) {
   const sid = session.id;
-  // The directories that the tree shows: those that are open, and whose
-  // directories above are open too.
+  // The directories that the tree shows: the open ones whose ancestors are
+  // open too.
   const paths = useMemo(
     () => [
       "",
@@ -147,8 +145,7 @@ export function Tree({
   const rows = rowsOf(read, shown.open);
   const root = read.get("")!;
 
-  // What the directories told of their entries is kept for the files that
-  // are open.
+  // Keep what the listings say of their entries, for the open files.
   useEffect(() => {
     for (const [directory, listing] of read) {
       for (const entry of listing.data?.entries ?? []) {
@@ -157,7 +154,7 @@ export function Tree({
     }
   });
 
-  // The tree follows what the agent does, a moment after it did it.
+  // Read the tree again shortly after the agent has done something.
   const first = useRef(true);
   useEffect(() => {
     if (first.current) {
@@ -176,7 +173,7 @@ export function Tree({
   }, [words]);
 
   const scroller = useRef<HTMLDivElement>(null);
-  // The React Compiler, which the web UI is not built with, cannot memoize
+  // The web UI is not built with the React Compiler, which cannot memoize
   // what the virtualizer returns.
   // oxlint-disable-next-line react/incompatible-library
   const rowsShown = useVirtualizer({
@@ -186,7 +183,7 @@ export function Tree({
     overscan: 16,
   });
 
-  // The row that the keys move from.
+  // The row that the arrow keys move from.
   const [cursor, setCursor] = useState<string>();
   const at = rows.findIndex((row) => row.is === "entry" && row.path === cursor);
 
@@ -232,7 +229,7 @@ export function Tree({
     act();
   }
 
-  // What is being saved, by path.
+  // The paths being downloaded.
   const [saving, setSaving] = useState<ReadonlySet<string>>(new Set());
   async function save(path: string, entry?: Entry) {
     setSaving((was) => new Set(was).add(path));
@@ -253,14 +250,14 @@ export function Tree({
     });
   }
 
-  // Putting files into the workspace.
+  // Uploads into the workspace.
   const limits = useLimits().data;
   const batch = useBatch(sid);
   const files = useRef<HTMLInputElement>(null);
   const folder = useRef<HTMLInputElement>(null);
-  // The directory that the files that are picked go into.
+  // The directory that picked files go into.
   const into = useRef("");
-  // The files that would replace what is there, until a person says so.
+  // Picked files that would replace existing ones, until the person agrees.
   const [asking, setAsking] = useState<{
     directory: string;
     picked: Picked[];
@@ -298,7 +295,7 @@ export function Tree({
     (what === "files" ? files : folder).current?.click();
   }
 
-  // The directory that what is dragged over the tree would go into.
+  // The directory that a drag over the tree would drop into.
   const [over, setOver] = useState<string>();
   const carries = (event: DragEvent) =>
     writes && event.dataTransfer.types.includes("Files");
@@ -699,7 +696,7 @@ export function Tree({
   );
 }
 
-// Mark is the small picture of what an entry is.
+// Mark is the icon of an entry's kind.
 function Mark({ entry }: { entry: Entry }) {
   if (entry.type === "directory") {
     return <Icon name="folder" className="mk dir" />;
@@ -708,8 +705,8 @@ function Mark({ entry }: { entry: Entry }) {
   return <Icon name={glyph} className={"mk " + kind.family} />;
 }
 
-// Sending says how far the files that are put into the workspace have gone,
-// and gives them up or sends again those that failed.
+// Sending shows the progress of uploads into the workspace, and cancels them
+// or sends the failed ones again.
 function Sending({
   session,
   batch,
@@ -720,7 +717,7 @@ function Sending({
   onDone: (batch: Batch) => void;
 }) {
   const gone = batch.bytes ? Math.round((batch.sent / batch.bytes) * 100) : 0;
-  // What has gone without a failure needs no saying once it is done.
+  // A batch that finished without failures needs no notice.
   useEffect(() => {
     if (!batch.going && !batch.failed) dismiss(session);
   }, [session, batch.going, batch.failed]);

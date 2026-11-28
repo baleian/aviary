@@ -9,7 +9,7 @@ import { AgentCard } from "./AgentCard.tsx";
 import { AgentMenu } from "./AgentMenu.tsx";
 import { EditAgent } from "./EditAgent.tsx";
 
-// Agents is the screen of the agents of a project.
+// Agents is the screen that lists a project's agents.
 export function Agents() {
   const context = useProject();
   const manages = can(context, "agents.manage");

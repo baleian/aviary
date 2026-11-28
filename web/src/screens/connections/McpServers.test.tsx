@@ -6,13 +6,13 @@ import { fast, leave, open, titled } from "../../testing.tsx";
 beforeAll(fast);
 afterEach(leave);
 
-// rows returns the rows of the table of servers, once it shows.
+// rows waits for the table of servers and returns its rows.
 async function rows() {
   await screen.findByRole("table");
   return [...document.querySelectorAll<HTMLElement>(".mcps tbody tr")];
 }
 
-// count returns what the table says of how many servers it shows.
+// count returns the number of servers that the table says it shows.
 const count = () => document.querySelector(".tb-h .end")!.textContent;
 
 it("lists the MCP servers, and finds them by a tool", async () => {
@@ -25,7 +25,7 @@ it("lists the MCP servers, and finds them by a tool", async () => {
   expect(all[0].textContent).toContain("tracker.example.com/mcp");
   expect(all[0].textContent).toContain("Streamable HTTP");
 
-  // A server that is found by one of its tools says which.
+  // A server found by one of its tools names the tool.
   const find = screen.getByRole("textbox", { name: "Find a server or a tool" });
   await user.type(find, "job_logs");
   const found = await rows();
@@ -37,7 +37,7 @@ it("lists the MCP servers, and finds them by a tool", async () => {
     "No server or tool matches “job_logss and more”.",
   );
 
-  // A row leads to its server.
+  // Each row links to its server.
   await user.clear(find);
   await user.click(screen.getByRole("link", { name: "Code host" }));
   expect(
@@ -77,7 +77,7 @@ it("adds an MCP server, after a test that lists its tools", async () => {
     form.getByRole<HTMLInputElement>("textbox", { name: /^Slug/ }).value,
   ).toBe("release-notes");
   const test = form.getByRole("button", { name: "Test connection" });
-  // tried returns what the dialog says of a try.
+  // tried tests the connection and returns what the dialog says.
   const tried = async () => {
     await user.click(test);
     return (await form.findByRole("status")).textContent;
@@ -90,8 +90,8 @@ it("adds an MCP server, after a test that lists its tools", async () => {
   // The server wants a token.
   expect(await tried()).toBe("The server refused the request (401).");
 
-  // A header of an MCP server is a secret that Aviary stores, unless it is
-  // said otherwise.
+  // An MCP server's header is a secret that Aviary stores, unless the caller
+  // chooses otherwise.
   await user.click(form.getByRole("button", { name: "Add header" }));
   await user.type(
     form.getByRole("combobox", { name: "Header name" }),
@@ -132,7 +132,7 @@ it("shows a server with its tools, who uses it and its headers", async () => {
   await titled("Code host · Storefront · Aviary");
   const tools = () => [...document.querySelectorAll(".tool-list li")];
   expect(tools().length).toBe(43);
-  // A server of many tools can be searched for one.
+  // A server with many tools can be searched for one.
   await user.type(
     screen.getByRole("textbox", { name: "Find a tool" }),
     "pull_request",

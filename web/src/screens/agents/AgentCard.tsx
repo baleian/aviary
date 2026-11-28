@@ -9,10 +9,9 @@ import { AgentTile } from "../../ui/Avatar.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { Time } from "../../ui/Time.tsx";
 
-// AgentCard is the card of an agent, which leads to its sessions. A full
-// card also says what the agent is for and when it was created. badge
-// stands in the corner of the card instead of its arrow, and more, a
-// button, takes the corner for itself.
+// AgentCard is an agent's card, which links to its sessions. A full card
+// also shows the description and when the agent was created. badge replaces
+// the arrow in the corner; more, a button, takes the corner instead.
 export function AgentCard({
   context,
   agent,

@@ -7,14 +7,15 @@ import { fast, leave, open, titled } from "../../testing.tsx";
 beforeAll(fast);
 afterEach(leave);
 
-// asked sends the backend a request of Alice, an administrator, and returns
-// the body of its answer.
+// asked sends the mock backend a request as Alice, an administrator, and
+// returns the response body.
 async function asked<T>(method: string, path: string, body: unknown = null) {
   const mock = await backend();
   return mock.request(method, path, { token: "alice", body }).body as T;
 }
 
-// storefront returns the project Storefront and its model providers by name.
+// storefront returns the ID of the Storefront project, and the IDs of its
+// model providers by name.
 async function storefront() {
   const { projects } = await asked<{
     projects: { id: string; slug: string }[];
@@ -27,14 +28,13 @@ async function storefront() {
   return { project: project.id, providers: ids };
 }
 
-// options returns the choices of a select box.
 function options(select: HTMLElement) {
   return within(select)
     .getAllByRole("option")
     .map((option) => option.textContent);
 }
 
-// card returns the card of the agent with the name, once it shows.
+// card waits for the named agent's card and returns it.
 async function card(name: string) {
   const link = await screen.findByRole("link", { name: new RegExp(name) });
   return within(link.parentElement!);
@@ -57,7 +57,7 @@ it("lists the agents of a project", async () => {
   const unnamed = screen.getByRole("link", { name: /release-helper/ });
   expect(unnamed.textContent).toContain("No description");
   await titled("Agents · Storefront · Aviary");
-  // The bar marks the screen that is in view, and no other.
+  // The navigation marks the open screen, and no other.
   expect(screen.getByRole("link", { name: "Agents" }).className).toBe("on");
   expect(screen.getByRole("link", { name: "Overview" }).className).toBe("");
 });
@@ -81,7 +81,7 @@ it("creates an agent", async () => {
     "Local model server",
   );
 
-  // The provider lists no models, so the model is entered.
+  // The provider lists no models, so the model is typed in.
   const model = await dialog.findByRole("textbox", { name: "Model" });
   const create = dialog.getByRole("button", { name: "Create agent" });
   await user.click(create);
@@ -89,7 +89,7 @@ it("creates an agent", async () => {
   await user.type(model, "coder-small");
   await user.click(create);
 
-  // The agent is there to be talked to: its workspace opens.
+  // The new agent's workspace opens.
   expect(
     await screen.findByRole("heading", { name: "New session" }),
   ).toBeTruthy();
@@ -100,7 +100,7 @@ it("creates an agent", async () => {
   );
   expect(screen.getByRole("status").textContent).toContain("Created Notes");
 
-  // And it is among the agents of the project.
+  // And it is among the project's agents.
   await user.click(document.querySelector(".l-ag")!);
   const created = await screen.findByRole("link", { name: /Notes/ });
   expect(created.getAttribute("href")).toBe("/p/storefront/agents/notes");
@@ -145,7 +145,7 @@ it("chooses the MCP servers that an agent begins its sessions with", async () =>
     .getByRole("textbox", { name: "Find an MCP server" })
     .closest<HTMLElement>(".fld")!;
   expect(field.querySelector(".lab")!.textContent).toBe("MCP servers2 chosen");
-  // The servers that the agent has come first.
+  // The agent's servers come first.
   const boxes = () => within(field).getAllByRole<HTMLInputElement>("checkbox");
   expect(
     boxes()
@@ -192,7 +192,7 @@ it("chooses the model of an agent among those that its provider lists", async ()
   expect(dialog.queryByRole("textbox", { name: "Model" })).toBeNull();
 
   // Another provider has other models, or lists none: the choice starts
-  // again.
+  // over.
   const provider = dialog.getByRole("combobox", { name: "Model provider" });
   await user.selectOptions(model, "reasoner-mini");
   await user.selectOptions(provider, "Local model server");
@@ -254,13 +254,13 @@ it("has the model of an agent again when its provider is chosen again", async ()
   );
   await user.click(screen.getByRole("menuitem", { name: "Edit agent" }));
   const dialog = within(screen.getByRole("dialog", { name: "Edit Reviewer" }));
-  // chosen returns the box of the models once it has the model.
+  // chosen waits for the model's option and returns its select.
   const chosen = async (model: string) =>
     (await dialog.findByRole("option", { name: model }))
       .parentElement as HTMLSelectElement;
   expect((await chosen("reasoner-mini")).value).toBe("reasoner-mini");
 
-  // At another provider the choice is among its models.
+  // With another provider the choice is among its models.
   const provider = dialog.getByRole("combobox", { name: "Model provider" });
   await user.selectOptions(provider, "Second");
   const other = await chosen("model-a");
@@ -292,7 +292,7 @@ it("has the model entered at a provider that is not reached, and says why", asyn
     "Not reached: upstream connect error or disconnect/reset before headers. reset reason: connection timeout.";
   expect((await dialog.findByRole("status")).textContent).toBe(why);
   expect(dialog.queryByRole("combobox", { name: "Model" })).toBeNull();
-  // The model is entered, as at a provider that lists none.
+  // The model is typed in, as with a provider that lists none.
   const model = dialog.getByRole("textbox", { name: /^Model/ });
   const create = dialog.getByRole("button", { name: "Create agent" });
   await user.click(create);
@@ -306,7 +306,8 @@ it("has the model entered at a provider that is not reached, and says why", asyn
   ).toContain("Gone / coder-xl");
   await leave();
 
-  // An agent that has a model there has it in the field, and keeps it.
+  // An agent whose provider is not reached has its model in the field, and
+  // keeps it.
   await asked("PUT", "/v1/providers/" + providers.get("Company gateway"), {
     name: "Company gateway",
     url: "https://llm.invalid/v1",
@@ -337,7 +338,7 @@ it("waits for the models of a provider before the model is chosen", async () => 
   const create = (
     await screen.findAllByRole("button", { name: /New agent/ })
   )[0];
-  // The backend takes a moment to answer, as an API does.
+  // The mock backend takes a moment to answer, as a real API does.
   const { mock } = await backend();
   mock.speed = 1;
   try {
@@ -390,7 +391,7 @@ it("shows a caller only what their role allows", async () => {
   expect(screen.queryByRole("button", { name: "More" })).toBeNull();
   await leave();
 
-  // An editor manages the agents, but does not end the sessions of others,
+  // An editor manages the agents but cannot end other members' sessions,
   // which deleting an agent does.
   user = open("/p/internal-tools/agents", "bob");
   await user.click(

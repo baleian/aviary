@@ -1,17 +1,17 @@
 import { useSyncExternalStore } from "react";
 import type { Entry } from "../../../api/types.ts";
 
-// What shows of the files of a session: the directories that are open in
-// the tree, the files that are open, and which of them is in view. It lasts
-// as long as the page, so that a session shows again as it was left.
+// Shown is the view of a session's files: the open directories in the tree,
+// the open files, and the one in view. It lasts as long as the page, so that
+// a session shows again as it was left.
 export interface Shown {
   // The paths of the open directories. The workspace itself is always open.
   open: ReadonlySet<string>;
-  // The paths of the open files, in the order of their tabs.
+  // The paths of the open files, in tab order.
   tabs: readonly string[];
   // The tab in view.
   at?: string;
-  // The files that show as they are written, and not as what they make.
+  // The files shown as source instead of rendered.
   source: ReadonlySet<string>;
 }
 
@@ -32,13 +32,13 @@ function change(session: string, how: (was: Shown) => Shown) {
   for (const listener of listeners) listener();
 }
 
-// forget lets go of what showed of the files of every session.
+// forget clears the view of every session's files.
 export function forget() {
   shown.clear();
   for (const listener of listeners) listener();
 }
 
-// useShown returns what shows of the files of the session.
+// useShown returns the view of the session's files.
 export function useShown(session: string): Shown {
   return useSyncExternalStore(subscribe, () => shown.get(session) ?? NOTHING);
 }
@@ -49,7 +49,7 @@ export function parentOf(path: string): string {
   return slash < 0 ? "" : path.slice(0, slash);
 }
 
-// nameOf returns the last name of the path.
+// nameOf returns the last element of the path.
 export function nameOf(path: string): string {
   return path.slice(path.lastIndexOf("/") + 1);
 }
@@ -59,16 +59,16 @@ export function join(directory: string, name: string): string {
   return directory ? directory + "/" + name : name;
 }
 
-// above returns the paths of the directories above the path, the nearest to
-// the workspace first.
+// above returns the paths of the directories above the path, outermost
+// first.
 export function above(path: string): string[] {
   const names = path.split("/").slice(0, -1);
   return names.map((_, index) => names.slice(0, index + 1).join("/"));
 }
 
-// beside returns the path in the workspace that a file names with an
-// address, such as "../charts/a.png": nothing if the address is not one of
-// the workspace, leaves it, or names no path.
+// beside resolves an address in a file, such as "../charts/a.png", to a
+// workspace path. It returns undefined if the address points elsewhere,
+// leaves the workspace, or names no path.
 export function beside(file: string, address: string): string | undefined {
   if (/^([a-z][a-z0-9+.-]*:|\/\/|#)/i.test(address)) return undefined;
   let path = address.split(/[?#]/)[0];
@@ -90,7 +90,7 @@ export function beside(file: string, address: string): string | undefined {
   return names.join("/") || undefined;
 }
 
-// toggle opens a directory of the tree, or closes it.
+// toggle opens or closes a directory in the tree.
 export function toggle(session: string, path: string) {
   change(session, (was) => {
     const open = new Set(was.open);
@@ -99,8 +99,8 @@ export function toggle(session: string, path: string) {
   });
 }
 
-// reveal opens the directories above the path, and the path too if it is
-// told that it is a directory.
+// reveal opens the directories above the path. With itself, the path is a
+// directory and opens too.
 export function reveal(session: string, path: string, itself = false) {
   change(session, (was) => {
     const open = new Set([...was.open, ...above(path)]);
@@ -109,12 +109,12 @@ export function reveal(session: string, path: string, itself = false) {
   });
 }
 
-// collapse closes every directory of the tree.
+// collapse closes every directory in the tree.
 export function collapse(session: string) {
   change(session, (was) => ({ ...was, open: new Set() }));
 }
 
-// openFile opens the file in a tab, if it has none, and brings it in view.
+// openFile opens the file in a tab, unless it has one, and brings it in view.
 export function openFile(session: string, path: string) {
   change(session, (was) => ({
     ...was,
@@ -123,8 +123,8 @@ export function openFile(session: string, path: string) {
   }));
 }
 
-// closeFiles closes the tabs of the paths. If the one in view goes, the one
-// that came after it comes in view, or else the one before it.
+// closeFiles closes the paths' tabs. If the tab in view closes, the next
+// remaining tab comes in view, or else the one before it.
 export function closeFiles(session: string, paths: readonly string[]) {
   change(session, (was) => {
     const tabs = was.tabs.filter((path) => !paths.includes(path));
@@ -138,7 +138,7 @@ export function closeFiles(session: string, paths: readonly string[]) {
   });
 }
 
-// setSource has a file show as it is written, or as what it makes.
+// setSource shows a file as source, or rendered.
 export function setSource(session: string, path: string, on: boolean) {
   change(session, (was) => {
     const source = new Set(was.source);
@@ -148,15 +148,15 @@ export function setSource(session: string, path: string, on: boolean) {
   });
 }
 
-// What is known of the files of a session, by path: as the directories that
-// were read and the searches that were made told it.
+// The entries of each session's files, by path, as directory listings and
+// searches reported them.
 const known = new Map<string, Entry>();
 const keyed = (session: string, path: string) => session + "\n" + path;
 
 const watchers = new Set<() => void>();
 let telling = false;
 
-// note keeps what a directory, or a search, told of an entry.
+// note records what a directory listing or a search reported of an entry.
 export function note(session: string, path: string, entry: Entry) {
   const key = keyed(session, path);
   const had = known.get(key);
@@ -169,7 +169,7 @@ export function note(session: string, path: string, entry: Entry) {
     return;
   }
   known.set(key, entry);
-  // Those that show the entry are told once of all that changed at a time.
+  // Watchers hear once of all the changes made in the same task.
   if (telling) return;
   telling = true;
   queueMicrotask(() => {
@@ -178,7 +178,7 @@ export function note(session: string, path: string, entry: Entry) {
   });
 }
 
-// useEntry returns what is known of the entry at the path, as it changes.
+// useEntry returns the latest known entry at the path.
 export function useEntry(session: string, path: string): Entry | undefined {
   return useSyncExternalStore(
     (watcher) => {

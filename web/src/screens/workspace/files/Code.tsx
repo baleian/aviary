@@ -21,7 +21,7 @@ import {
 import { tags } from "@lezer/highlight";
 import { useEffect, useRef } from "react";
 
-// The colours are those of the page, so that the code follows its theme.
+// The colors are the page's variables, so that the code follows its theme.
 const look = EditorView.theme({
   "&": {
     height: "100%",
@@ -32,7 +32,6 @@ const look = EditorView.theme({
   "&.cm-focused": { outline: "none" },
   ".cm-scroller": {
     fontFamily: "var(--mono)",
-    // Each character shows as it is written.
     fontVariantLigatures: "none",
     lineHeight: "20px",
     overflow: "auto",
@@ -136,10 +135,8 @@ const colours = HighlightStyle.define([
   { tag: tags.invalid, color: "var(--r-ink)" },
 ]);
 
-// Code shows a text as it is written, with the numbers of its lines and in
-// the colours of what it is written in, which its name tells. It is read
-// and searched, and not changed. Lines that do not fit are broken if wrap
-// says so.
+// Code shows text read-only, with line numbers, search, and the highlighting
+// of the language that its name tells. With wrap, long lines wrap.
 export default function Code({
   text,
   name,
@@ -165,7 +162,7 @@ export default function Code({
           drawSelection(),
           EditorState.readOnly.of(true),
           EditorView.editable.of(false),
-          // It takes the focus all the same, for its keys.
+          // Focusable all the same, so that the search keys work.
           EditorView.contentAttributes.of({ tabindex: "0" }),
           syntaxHighlighting(colours),
           highlightSelectionMatches(),

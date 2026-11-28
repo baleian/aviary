@@ -6,8 +6,8 @@ import { Icon } from "../../ui/Icon.tsx";
 import { Menu, MenuItem } from "../../ui/Menu.tsx";
 import { DeleteAgent, EditAgent } from "./EditAgent.tsx";
 
-// AgentMenu is the button that opens the menu of an agent, for a caller who
-// manages the agents. onDeleted is called after the agent was deleted.
+// AgentMenu is an agent's menu button, shown only to callers who manage
+// agents. onDeleted is called after the agent is deleted.
 export function AgentMenu({
   context,
   agent,
@@ -41,7 +41,7 @@ export function AgentMenu({
           text="Edit agent"
           onClick={() => setDoing("edit")}
         />
-        {/* Deleting an agent ends the sessions of every member. */}
+        {/* Deleting an agent ends every member's sessions. */}
         {can(context, "sessions.control_all") && (
           <>
             <hr />

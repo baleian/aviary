@@ -1,20 +1,20 @@
 import { type Kind, kindOf } from "../../../lib/files.ts";
 import type { IconName } from "../../../ui/icons.ts";
 
-// How a file of a workspace is looked at: as code, or as what it makes.
+// How a workspace file is shown: as source, or rendered.
 export type Look = "code" | "markdown" | "page" | "image" | "pdf";
 
 export interface Sort {
   kind: Kind;
-  // How the file shows. A file whose name does not tell shows as code if it
-  // turns out to be text.
+  // Unset when the name does not tell; such a file shows as code if it turns
+  // out to be text.
   look?: Look;
-  // Whether the file can also show as it is written.
+  // Whether a rendered file can also be shown as source.
   written: boolean;
   glyph: IconName;
 }
 
-// The extensions of files that are code or data, which the tree marks.
+// Extensions of code and data files, which get the code glyph.
 const CODE = new Set(
   (
     "json jsonl yaml yml toml xml html htm css scss js mjs cjs jsx ts tsx py " +
@@ -23,7 +23,7 @@ const CODE = new Set(
   ).split(" "),
 );
 
-// sortOf tells how a file is looked at, from its name.
+// sortOf returns how a file is shown, judging by its name.
 export function sortOf(name: string): Sort {
   const kind = kindOf(name);
   const { ext } = kind;
@@ -42,15 +42,16 @@ export function sortOf(name: string): Sort {
       written: false,
       glyph: CODE.has(ext) ? "code" : "doc",
     };
-  // What is known not to be text has no look. Any other may be text.
+  // Anything else has no look: it shows as code only if it turns out to be
+  // text.
   return { kind, written: false, glyph: "file" };
 }
 
-// How much of a file is read to tell whether it is text, in bytes.
+// How many bytes from the start of a file are read to tell whether it is text.
 export const SNIFFED = 8192;
 
-// isText tells whether the bytes are those of a text: a text has no byte
-// that is zero.
+// isText reports whether the bytes look like text: no zero byte among the
+// first SNIFFED.
 export async function isText(bytes: Blob): Promise<boolean> {
   const read = new Uint8Array(await bytes.slice(0, SNIFFED).arrayBuffer());
   return !read.includes(0);

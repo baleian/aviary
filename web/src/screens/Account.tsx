@@ -20,8 +20,7 @@ function copied(value: string | undefined, what: string): ReactNode {
   );
 }
 
-// Identity is the table of what the installation read from the caller's
-// token.
+// Identity lists what the installation read from the caller's token.
 export function Identity({ me }: { me: Me }) {
   const groups = me.groups ?? [];
   return (
@@ -54,7 +53,7 @@ export function Identity({ me }: { me: Me }) {
   );
 }
 
-// Account is the screen of the caller: who the installation takes them for.
+// Account shows who the installation takes the caller for.
 export function Account() {
   const me = useMe().data;
   useTitle("Your account");

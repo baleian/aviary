@@ -17,12 +17,12 @@ import { Time } from "../../ui/Time.tsx";
 import { DeleteMcpServer, EditMcpServer } from "./EditMcpServer.tsx";
 import { Find, None } from "./parts.tsx";
 
-// How many tools a server lists before they can be searched.
+// Tool lists longer than this get a search box.
 const SEARCHED = 8;
 
-// McpServerPage is the screen of one MCP server: its tools, which agents use
-// it, and the headers that its requests carry. Its tools are listed again on
-// request, with what the server stores.
+// McpServerPage is the screen of one MCP server: its tools, the agents that
+// use it, and the headers that its requests carry. Refreshing asks the server
+// for its tools again, and the API stores the new list.
 export function McpServerPage() {
   const context = useProject();
   const { server: slug } = useParams();

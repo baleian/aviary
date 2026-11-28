@@ -51,7 +51,7 @@ function greeting(me: Me): string {
   return name ? `${part}, ${name}` : part;
 }
 
-// KeyPill says where the key of a model provider is kept.
+// KeyPill shows where a model provider's key is kept.
 export function KeyPill({
   context,
   provider,
@@ -78,11 +78,11 @@ export function KeyPill({
   );
 }
 
-// How many connections of a kind the overview shows.
+// How many connections of each kind the overview shows.
 const CONNECTIONS = 3;
 
-// Kind is a kind of connection on the overview: a few of them, and the way
-// to all of them.
+// Kind shows the first few connections of one kind, and links to all of
+// them.
 function Kind({
   to,
   title,
@@ -131,7 +131,7 @@ function Kind({
   );
 }
 
-// wants says in a few words what an approval request asks about.
+// wants sums up what an approval request asks for.
 function wants(request: ApprovalRequest): ReactNode {
   const call = request.tool_call ?? {};
   const input = call.input as { command?: unknown } | undefined;
@@ -155,7 +155,7 @@ const MARKS: Partial<Record<Standing, IconName>> = {
   none: "chat",
 };
 
-// A session of the caller with its agent, and how it stands.
+// Row is one of the caller's sessions, with its agent and its state.
 interface Row {
   session: Session;
   agent: Tinted<Agent>;
@@ -202,7 +202,7 @@ function SessionRow({ context, row }: { context: ProjectContext; row: Row }) {
 }
 
 // useRecent reads the caller's newest sessions in the project. The API lists
-// sessions by agent, so the console asks every agent and merges.
+// sessions by agent, so it reads every agent's and merges them.
 function useRecent(context: ProjectContext, me: Me) {
   const reads =
     can(context, "sessions.run") || can(context, "sessions.view_all");
@@ -232,7 +232,7 @@ function useRecent(context: ProjectContext, me: Me) {
   };
 }
 
-// Start is the first steps of a project without agents.
+// Start shows the first steps of a project without agents.
 function Start({
   context,
   onNewAgent,
@@ -321,8 +321,8 @@ function Face({
   return <Avatar who={person(me, members, user.id)} />;
 }
 
-// Overview is where a person lands in a project: they pick an agent, or go
-// back to what they were doing.
+// Overview is a project's landing screen, where a person picks an agent or
+// goes back to a recent session.
 export function Overview() {
   const context = useProject();
   const me = useMe().data!;

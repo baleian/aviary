@@ -3,9 +3,9 @@ import { Secret, Select } from "../../ui/fields.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import type { HeaderRow, Source } from "./rows.ts";
 
-// Headers is the list of the headers of an endpoint in its dialog: a name
-// for each, and where its value comes from. fresh is where the value of a
-// row that is added comes from, and names are the names to suggest.
+// Headers is the list of an endpoint's headers in its dialog: each one's name
+// and where its value comes from. fresh is the source of a newly added row,
+// and names are the header names to suggest.
 export function Headers({
   context,
   rows,

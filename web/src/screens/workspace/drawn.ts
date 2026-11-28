@@ -14,28 +14,26 @@ import {
   serverOf,
 } from "./tools.ts";
 
-// What the console draws of a turn: what its agent said and did, in order,
-// as surfaces of A2UI. The parts that the agent did not draw itself are drawn
-// with the components of the console's catalog. Tool calls that follow each
-// other are one list of steps.
+// Drawing a turn: what its agent said and did, in order, as A2UI surfaces.
+// The parts that the agent did not draw itself use the components of the web
+// UI's catalog. Consecutive tool calls form one list of steps.
 
 type ToolItem = Extract<Item, { type: "tool_call" }>;
 type ApprovalItem = Extract<Item, { type: "approval" }>;
 type SurfaceItem = Extract<Item, { type: "surface" }>;
 
-// A block is a surface of the console, or one that the agent drew. waits
-// marks a request that waits for a person's answer.
+// A block is a surface that the web UI draws, or one that the agent drew.
+// waits marks a request that waits for a person's answer.
 export type Block =
   | { key: string; drawn: Drawn; waits?: boolean }
   | { key: string; surface: SurfaceItem };
 
-// What people left on the surfaces of a turn when they pressed buttons of
-// them after it ended: the data of each surface, by its ID, in the order of
-// the turns that the buttons began.
+// Left is what people left on a turn's surfaces when they pressed their
+// buttons after the turn ended: each surface's data, by surface ID, in the
+// order of the turns that the presses started.
 export type Left = Map<string, Record<string, unknown>[]>;
 
-// leftOn returns what people left on the surfaces of each turn, by the
-// turn's ID.
+// leftOn returns what people left on each turn's surfaces, by turn ID.
 export function leftOn(turns: Turn[]): Map<string, Left> {
   const left = new Map<string, Left>();
   for (const turn of [...turns].sort((a, b) => a.seq - b.seq)) {
@@ -51,7 +49,7 @@ export function leftOn(turns: Turn[]): Map<string, Left> {
   return left;
 }
 
-// What the parts are drawn with.
+// Setting is what the parts are drawn with.
 export interface Setting {
   servers: McpServer[];
   harness: string;
@@ -59,8 +57,8 @@ export interface Setting {
   over: boolean;
   // Whether the agent may be writing the last item.
   writing: boolean;
-  // Who is to answer the requests of the turn, and whether the reader may
-  // answer them and stop the turn.
+  // Who is to answer the turn's requests, and whether the viewer may answer
+  // them and stop the turn.
   asker: Who;
   answers: boolean;
   stops: boolean;
@@ -70,7 +68,7 @@ export interface Setting {
 const AND = new Intl.ListFormat("en", { type: "conjunction" });
 const OR = new Intl.ListFormat("en", { type: "disjunction" });
 
-// clean leaves out the properties that have no value.
+// clean drops the properties that are undefined.
 function clean<T = Part>(part: Record<string, unknown>): T {
   return Object.fromEntries(
     Object.entries(part).filter(([, value]) => value !== undefined),
@@ -85,7 +83,8 @@ const one = (
     ? { components: [clean({ ...part, id: "root" })], data }
     : { components: [clean({ ...part, id: "root" })] };
 
-// How a request was answered: by which option and whom, or not at all.
+// answered returns how a request was answered: the option and by whom, or
+// nothing if it was not.
 function answered(
   item: ApprovalItem,
   person: (id?: string) => Who,
@@ -107,8 +106,8 @@ function tool(
 ): Part {
   const input = inputOf(item.input);
   const kind = item.kind || "other";
-  // A tool of an MCP server runs on the server, and what it is given says
-  // nothing of the workspace.
+  // An MCP tool runs on its server, so its input says nothing about the
+  // workspace.
   const mcp = !!item.mcp;
   const diff =
     findDiff(item.output) ??
@@ -125,7 +124,7 @@ function tool(
   const command = !mcp && typeof input.command === "string";
   const path = mcp ? "" : pathOf(input);
   const fields = command ? [] : fieldsOf(input, mcp);
-  // The code goes unsaid when the command succeeded and its output shows.
+  // Leave out the exit code when the command succeeded and its output shows.
   const unsaid = code === 0 && !!output;
   return clean({
     id,
@@ -143,7 +142,7 @@ function tool(
       ? fields.map(([name, value]) => ({ name, value }))
       : undefined,
     diff: diff ?? undefined,
-    // What a tool said is its change, unless it failed.
+    // With a diff, the output shows only if the call failed.
     output: output && (!diff || failed) ? output : undefined,
     code: !command && !unsaid && code != null ? code : undefined,
     note: failed && !output ? "The tool call failed." : undefined,
@@ -235,8 +234,8 @@ export function blocksOf(items: Item[], setting: Setting): Block[] {
       item.type === "tool_call" ? [[item.id, item]] : [],
     ),
   );
-  // A harness may give the tool call of a request only by its ID: the call
-  // that it reported fills in the rest.
+  // A harness may give a request's tool call only by its ID; the call that
+  // it reported fills in the rest.
   const described = (request: ApprovalItem): ApprovalItem => {
     const call = calls.get(request.tool_call?.id);
     if (!call) return request;
@@ -268,7 +267,7 @@ export function blocksOf(items: Item[], setting: Setting): Block[] {
     const key = "b" + index;
     if (item.type === "tool_call") {
       const approval = asked(item.id);
-      // A tool call that waits for approval is shown by its request.
+      // A tool call that waits for approval shows as its request.
       if (approval && !approval.outcome) return;
       steps ??= { key, parts: [] };
       steps.parts.push(tool("c" + index, item, approval, setting));
@@ -277,8 +276,8 @@ export function blocksOf(items: Item[], setting: Setting): Block[] {
     if (item.type === "approval") {
       if (!item.outcome) {
         close();
-        // The request stays the same one when the events of the turn come
-        // after its record.
+        // Keyed by the request's ID, so that it stays the same block when
+        // the turn's events arrive after its record.
         out.push({
           key: "r" + (item.id ?? index),
           drawn: request(described(item), setting),
@@ -324,14 +323,14 @@ export function blocksOf(items: Item[], setting: Setting): Block[] {
         drawn: one({
           component: "Reply",
           text: item.text,
-          // An installation that signs nobody in does not say who.
+          // Without sign-in, nobody is named.
           who: item.by ? setting.person(item.by) : undefined,
           pressed: !!item.action,
         }),
       });
     } else if (item.type === "thought") {
       // Thoughts with nothing shown between them, such as calls of show,
-      // read as one.
+      // are joined into one.
       const joined =
         thought && out[out.length - 1] === thought.block ? thought : null;
       const text = joined ? joined.text + "\n\n" + item.text : item.text;

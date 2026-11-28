@@ -8,14 +8,15 @@ import type { Attachment } from "../../api/types.ts";
 import { thumbnail } from "../../lib/thumbnail.ts";
 import { Carried } from "./Files.tsx";
 
-// The browser of the tests draws nothing: a picture of a file is its name.
+// The test DOM draws nothing: a thumbnail is the file's text, which the
+// mocked download makes its name.
 vi.mock("../../lib/thumbnail.ts", () => ({
   thumbnail: vi.fn(async (file: Blob) => "data:," + (await file.text())),
 }));
 
-// What watches whether the cards are near, and what it was told to call.
+// The stubbed IntersectionObserver's callbacks, one for each observed card.
 let watching: (() => void)[] = [];
-// near has every card that is watched be near what the window shows.
+// near reports every observed card as near the viewport.
 const near = () => watching.splice(0).forEach((tell) => tell());
 
 beforeEach(() => {
@@ -62,7 +63,7 @@ const FILES = [
   file("board.xlsx", "application/octet-stream"),
   file("image.png", "image/png"),
   file("design.pdf", "application/pdf"),
-  // Too large to be read for a picture of it.
+  // Too large to be read for a thumbnail.
   file("poster.png", "image/png", (16 << 20) + 1),
 ];
 
@@ -76,7 +77,7 @@ function show(files: Attachment[], kept = true, client = new QueryClient()) {
   return { client, cards };
 }
 
-// pictures returns the picture of each card, if it has one.
+// pictures returns each card's thumbnail, or null.
 const pictures = () =>
   [...document.querySelectorAll(".files .file")].map(
     (card) => card.querySelector("img")?.getAttribute("src") ?? null,
@@ -84,7 +85,7 @@ const pictures = () =>
 
 it("draws a picture of the files that have one, once they are near, and reads no file twice for it", async () => {
   const { client } = show(FILES);
-  // Until then a tile says what the file is.
+  // Until then each tile shows the file's type.
   expect(
     [...document.querySelectorAll(".files .tile")].map((tile) => [
       tile.className,
@@ -109,7 +110,7 @@ it("draws a picture of the files that have one, once they are near, and reads no
       null,
     ]),
   );
-  // Only what can be drawn was read, and not what is too large.
+  // Only the images and PDFs were read, except the one that is too large.
   expect(vi.mocked(api.download).mock.calls).toEqual([
     ["/v1/attachments/image.png", undefined],
     ["/v1/attachments/design.pdf", undefined],
@@ -153,7 +154,7 @@ it("does not read the files of a session that has ended, which are kept no longe
 it("opens a file that the web UI can show, among those of its message that it can", async () => {
   const user = userEvent.setup();
   const { cards } = show(FILES);
-  // A file that cannot be shown is only saved.
+  // A file that cannot be shown can only be downloaded.
   expect(within(cards[1]).queryByRole("button", { name: /^Open/ })).toBeNull();
   expect(
     within(cards[1]).getByRole("button", { name: "Download board.xlsx" }),

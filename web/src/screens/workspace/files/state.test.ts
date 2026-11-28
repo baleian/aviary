@@ -36,12 +36,12 @@ it("finds in the workspace what a document names beside itself", () => {
     ["../README.md#develop", "README.md"],
     ["/src/index.ts?plain=1", "src/index.ts"],
     ["img//shot.png", "docs/img/shot.png"],
-    // An address that is not written as one is taken as it is.
+    // An address that is not percent-encoded is taken as it is.
     ["100%.md", "docs/100%.md"],
   ]) {
     expect(beside("docs/guide.md", address), address).toBe(path);
   }
-  // What is elsewhere, or outside the workspace, is not of the workspace.
+  // Addresses elsewhere or outside the workspace are not workspace files.
   for (const address of [
     "https://example.com/a.png",
     "//example.com/a.png",
@@ -61,11 +61,11 @@ it("keeps the files that are open in the order of their tabs", () => {
   const tabs = () => ({ tabs: result.current.tabs, at: result.current.at });
   act(() => {
     for (const path of ["a.md", "b.md", "c.md"]) openFile("s1", path);
-    // A file that is open comes in view, and gets no second tab.
+    // Opening an open file shows it without a second tab.
     openFile("s1", "a.md");
   });
   expect(tabs()).toEqual({ tabs: ["a.md", "b.md", "c.md"], at: "a.md" });
-  // The tab after the one that closes comes in view, or else the last.
+  // Closing the shown tab shows the next one, or else the last.
   act(() => closeFiles("s1", ["a.md"]));
   expect(tabs()).toEqual({ tabs: ["b.md", "c.md"], at: "b.md" });
   act(() => {
@@ -73,7 +73,7 @@ it("keeps the files that are open in the order of their tabs", () => {
     closeFiles("s1", ["c.md"]);
   });
   expect(tabs()).toEqual({ tabs: ["b.md"], at: "b.md" });
-  // A tab that is not in view closes without a change of the view.
+  // Closing a tab that is not shown leaves the view as it is.
   act(() => {
     openFile("s1", "d.md");
     openFile("s1", "b.md");

@@ -16,10 +16,10 @@ import * as pdf from "../../lib/pdf.ts";
 import type { Shown } from "./shown.ts";
 import { Viewer } from "./Viewer.tsx";
 
-// The browser of the tests has no workers, which PDF.js reads with.
+// The test DOM has no workers, which PDF.js reads with.
 vi.mock("../../lib/pdf.ts", () => ({ open: vi.fn() }));
 
-// The addresses that were made for files, and those that were let go of.
+// The blobs given object URLs, and the URLs revoked.
 let made: Blob[] = [];
 let revoked: string[] = [];
 
@@ -33,7 +33,7 @@ beforeEach(() => {
   vi.spyOn(URL, "revokeObjectURL").mockImplementation((address) => {
     revoked.push(address);
   });
-  // Every page of a PDF is near what is shown.
+  // Every page of a PDF is near the viewport.
   vi.stubGlobal(
     "IntersectionObserver",
     class {
@@ -58,7 +58,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-// shown returns a file of the bytes, which may say that it is larger.
+// shown returns a file of the bytes, with a size that may claim more.
 const shown = (name: string, bytes: BlobPart, size?: number): Shown => {
   const whole = new Blob([bytes]);
   return {
@@ -94,7 +94,7 @@ it("shows a picture as what its name says it is, and at its own size after a cli
   const { viewer, says, unmount } = show([file]);
   expect(viewer.open).toBe(true);
   expect(viewer.getAttribute("aria-label")).toBe("shot.png");
-  // Until the file has come.
+  // Until the file has been read.
   expect(viewer.querySelector(".vw-b .ring")).toBeTruthy();
   const picture = await waitFor(() => {
     const found = viewer.querySelector<HTMLImageElement>(".vw-b img");
@@ -106,7 +106,7 @@ it("shows a picture as what its name says it is, and at its own size after a cli
   expect([made[0].type, made[0].size]).toEqual(["image/png", 22]);
   expect(says()).toBe("22 bytes");
 
-  // The picture says how large it is, and is larger than it is shown.
+  // The image reports its size, which is larger than it is shown.
   Object.defineProperty(picture, "naturalWidth", { value: 1440 });
   Object.defineProperty(picture, "naturalHeight", { value: 900 });
   fireEvent.load(picture);
@@ -117,7 +117,7 @@ it("shows a picture as what its name says it is, and at its own size after a cli
   fireEvent.click(picture);
   expect(picture.className).toBe("shrunk");
 
-  // The address of the file is let go of with the viewer.
+  // The object URL is revoked with the viewer.
   unmount();
   expect(revoked).toEqual(["blob:1"]);
 });
@@ -135,7 +135,7 @@ it("shows the beginning of a text, and says if that is not all of it", async () 
   expect(first.viewer.querySelector(".vw-text p")).toBeNull();
   cleanup();
 
-  // A text that is cut within a character loses what is left of it.
+  // A text cut inside a character drops the part of it that was read.
   const cut = new TextEncoder().encode("에러").slice(0, 4);
   const long = shown("errors.log", cut, 5 << 20);
   const { viewer } = show([long]);
@@ -175,7 +175,7 @@ it("shows the pages of a PDF, and lets go of the document with the viewer", asyn
 });
 
 it("says that a file cannot be shown, or why it could not be read", async () => {
-  // A file that is not the picture that its name says.
+  // A file that is not the image its name says.
   const { viewer } = show([shown("shot.png", "not a picture")]);
   fireEvent.error(
     await waitFor(() => {
@@ -198,7 +198,7 @@ it("says that a file cannot be shown, or why it could not be read", async () => 
   );
   cleanup();
 
-  // The API has the file no longer.
+  // The API no longer has the file.
   const gone = shown("notes.txt", "");
   vi.mocked(gone.read).mockRejectedValue(
     new ApiError(404, { code: "not_found", message: "no such resource" }, {}),
@@ -226,7 +226,7 @@ it("goes through the files with its arrows, and around at the ends", async () =>
   expect(onMove).toHaveBeenLastCalledWith(1);
   cleanup();
 
-  // A file that is alone has nowhere to go.
+  // A single file has nowhere to move.
   const alone = show([shown("a.txt", "a")]);
   expect(alone.viewer.querySelector(".vw-n")).toBeNull();
   expect(screen.queryByRole("button", { name: "Next" })).toBeNull();
@@ -239,7 +239,7 @@ it("closes with its button, with Escape and with a press beside the file", async
   const { viewer, onClose } = show([shown("a.txt", "a")]);
   await user.click(screen.getByRole("button", { name: "Close" }));
   expect(onClose).toHaveBeenCalledTimes(1);
-  // The browser asks a dialog to close when Escape is pressed.
+  // Browsers fire cancel on a dialog when Escape is pressed.
   fireEvent(viewer, new Event("cancel", { cancelable: true }));
   expect(onClose).toHaveBeenCalledTimes(2);
   // What is shown is 800 by 600, with a scrollbar to its right.
@@ -256,7 +256,7 @@ it("closes with its button, with Escape and with a press beside the file", async
   // A press on the scrollbar scrolls.
   press(806, 20);
   expect(onClose).toHaveBeenCalledTimes(3);
-  // A press on the file itself is not one beside it.
+  // A press on the file itself does not close.
   fireEvent.pointerDown(
     await waitFor(() => {
       const found = viewer.querySelector(".vw-text");
@@ -280,7 +280,7 @@ it("saves a file that the API has: what it has read of it, if that is all of it"
   expect(picture.read).toHaveBeenCalledTimes(1);
   cleanup();
 
-  // Of a text only the beginning was read.
+  // Only the start of a text was read, so it is read again in full.
   const text = shown("errors.log", "0123456789");
   const second = show([text], 0, true);
   await waitFor(() => expect(second.viewer.querySelector("pre")).toBeTruthy());
@@ -289,7 +289,7 @@ it("saves a file that the API has: what it has read of it, if that is all of it"
   expect(vi.mocked(text.read).mock.calls).toEqual([[1 << 20], []]);
   cleanup();
 
-  // A file of the browser's own is not saved.
+  // A file that is only in the browser has no download button.
   show([shown("shot.png", "x")]);
   expect(screen.queryByRole("button", { name: "Download" })).toBeNull();
 });

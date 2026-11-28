@@ -8,14 +8,13 @@ import { fast, leave, open, titled } from "../../testing.tsx";
 beforeAll(fast);
 afterEach(leave);
 
-// row returns the row of the store with the name, once it shows.
+// row waits for the named store's row and returns it.
 async function row(name: string) {
   const title = await screen.findByText(name, { selector: ".clist b" });
   return title.closest("li")!;
 }
 
-// dialog opens a dialog with the button that has the name, and returns the
-// dialog with the title.
+// dialog presses the button and returns the dialog with the title.
 async function dialog(user: UserEvent, button: RegExp, title: string) {
   await user.click((await screen.findAllByRole("button", { name: button }))[0]);
   return within(screen.getByRole("dialog", { name: title }));
@@ -28,7 +27,7 @@ it("lists the secret stores, and whose secrets each holds", async () => {
     "https://secrets.example.com:8200 · secret",
   );
   // The provider whose key is in the store comes first, then the MCP
-  // servers whose headers take a secret of it.
+  // servers whose headers take a secret from it.
   const used = store.querySelector(".used")!;
   expect(used.textContent).toMatch(
     /^Holds the secrets of Local model server, Code host and \d+ more$/,
@@ -108,7 +107,7 @@ it("takes the settings of a store of another kind as JSON", async () => {
   await user.type(settings, '{{"region": "eu"}');
   await user.type(form.getByLabelText("Credential"), "token");
   await user.click(register);
-  // This installation has no such kind, and its API says which it has.
+  // The API refuses a kind it does not have and names the ones it has.
   expect((await form.findByRole("alert")).textContent).toBe(
     "Kind must be one of: kv-v2.",
   );

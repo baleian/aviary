@@ -23,26 +23,23 @@ afterEach(async () => {
 });
 
 const BACKEND = "/p/storefront/agents/backend-engineer";
-// The session of the example data whose turn waits for approval.
+// The example session whose turn waits for approval.
 const RETRY = "Add retry with backoff to the webhook sender";
 const REVIEWER = "/p/storefront/agents/reviewer";
 
-// box returns the box in which the message is written.
 const box = () =>
   screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Message" });
 
-// bar returns what the composer says below the message.
 const bar = () => document.querySelector(".composer .bar")!;
 
-// said returns the words of the bar, without the button of the MCP servers.
+// said returns the bar's text without the MCP servers button.
 const said = () => {
   const words = bar().cloneNode(true) as Element;
   words.querySelector(".mcp-b")?.remove();
   return words.textContent;
 };
 
-// pathOf returns the path of the session of the backend engineer with the
-// title.
+// pathOf returns the path of the backend engineer's session with the title.
 async function pathOf(title: string) {
   const mock = await backend();
   const request = (path: string) =>
@@ -61,14 +58,14 @@ async function pathOf(title: string) {
   return `${BACKEND}/s/${sessions.find((each) => each.title === title)!.id}`;
 }
 
-// list returns the list of sessions, once it has some.
+// list waits for the session list to have rows, and returns it.
 async function list() {
   const nav = await screen.findByRole("navigation", { name: "Sessions" });
   await within(nav).findAllByRole("link");
   return within(nav);
 }
 
-// talk starts a session of an agent of Storefront, as if elsewhere: of the
+// talk starts a session of a Storefront agent as if from elsewhere: the
 // reviewer, who works without asking, unless another is named.
 async function talk(title: string, slug = "reviewer") {
   const mock = await backend();
@@ -96,7 +93,7 @@ async function talk(title: string, slug = "reviewer") {
     path: `/p/storefront/agents/${slug}/s/${session.id}`,
     request,
     send,
-    // say sends a message, and waits for the agent to have answered it.
+    // say sends a message, and waits for its turn to end.
     async say(text: string) {
       const turn = send(text);
       await waitFor(() => {
@@ -109,8 +106,8 @@ async function talk(title: string, slug = "reviewer") {
   };
 }
 
-// deafen has the stream of the project tell nothing from now on, as a
-// stream does whose connection hangs.
+// deafen makes the project's stream deliver nothing from now on, as when its
+// connection hangs.
 async function deafen() {
   const carrier = await transport();
   const stream = carrier.stream.bind(carrier);
@@ -121,8 +118,8 @@ async function deafen() {
   );
 }
 
-// queuedFirst has the API tell every turn its place in the queue first, as
-// it does of a turn that waits for nothing but its start.
+// queuedFirst makes every turn's stream report a place in the queue first,
+// as the API does for a turn that waits for nothing but its start.
 async function queuedFirst() {
   const carrier = await transport();
   const stream = carrier.stream.bind(carrier);
@@ -135,8 +132,8 @@ async function queuedFirst() {
   });
 }
 
-// refocus has the window lose the focus and get it back, at which the
-// console reads again what nothing keeps up to date.
+// refocus makes the window lose the focus and get it back, on which the web
+// UI reads again what no stream keeps up to date.
 async function refocus() {
   focusManager.setFocused(false);
   focusManager.setFocused(true);
@@ -253,10 +250,10 @@ it("opens a session at its newest turn", async () => {
   expect(turns[1].querySelector(".bub-a")!.textContent).toContain(
     "Changed and green",
   );
-  // The list marks the session in view.
+  // The list marks the open session.
   const current = sessions.getByRole("link", { current: "page" });
   expect(current.textContent).toContain("Why does the checkout test flake");
-  // The turns came with their list: none is read by itself.
+  // The turns came with their list; none was read on its own.
   const paths = get.mock.calls.map(([path]) => path);
   expect(paths.filter((path) => path.startsWith("/v1/turns/"))).toEqual([]);
 });
@@ -321,7 +318,7 @@ it("shows what the agent has said and done so far in a turn that has not ended",
     return turns[2];
   });
   // The record of a turn that has not ended has none of this: it comes
-  // with the events of the turn.
+  // with the turn's events.
   await waitFor(() =>
     expect(newest.querySelector(".bub-a")?.textContent).toBe(
       "I will create the branch and push it.",
@@ -331,7 +328,7 @@ it("shows what the agent has said and done so far in a turn that has not ended",
   expect(newest.textContent).toContain("is waiting for an answer");
   const head = () => document.querySelector(".conv-h .chip")!.textContent;
   expect(head()).toBe("Waiting for approval");
-  // The branch was made, with Alice's leave. The push waits for an answer.
+  // Alice allowed the branch. The push waits for an answer.
   const steps = () => newest.querySelectorAll(".step");
   expect(steps().length).toBe(1);
   expect(steps()[0].textContent).toContain("git checkout -b retry-backoff");
@@ -397,9 +394,9 @@ it("shows a turn that begins elsewhere, and follows it", async () => {
   expect(head.querySelector(".chip")!.textContent).toBe("Completed");
 });
 
-// sized gives the turns of the conversation a height and a window to show
-// them in, which nothing has without a layout. It returns the view, and
-// what makes the turns taller, as they are when more is written.
+// sized gives the conversation's turns a height and a view to show them in,
+// which happy-dom does not lay out. It returns the view, and grow, which
+// makes the turns taller as they get when more is written.
 function sized(turns: number, shown: number) {
   const view = document.querySelector<HTMLElement>(".conv-s")!;
   let top = 0;
@@ -419,7 +416,7 @@ function sized(turns: number, shown: number) {
     grow(by: number) {
       turns += by;
     },
-    // scroll takes the view to a place, as a person does.
+    // scroll moves the view, as a person does.
     scroll(to: number) {
       view.scrollTop = to;
       fireEvent.scroll(view);
@@ -445,7 +442,7 @@ it("stays at the end of a conversation as it grows, unless it was taken back", a
   await more("Two");
   expect(view.scrollTop).toBe(900);
 
-  // Taken back, however little, it stays where it is.
+  // Scrolled up, however little, it stays where it is.
   scroll(890);
   await more("Three");
   expect(view.scrollTop).toBe(890);
@@ -453,7 +450,7 @@ it("stays at the end of a conversation as it grows, unless it was taken back", a
   await more("Four");
   expect(view.scrollTop).toBe(700);
 
-  // Taken towards the end, it stays where it is until the end is near.
+  // Scrolled down, it stays where it is until it is near the end.
   scroll(1300);
   await more("Five");
   expect(view.scrollTop).toBe(1300);
@@ -478,12 +475,12 @@ it("stays where it was taken back to before its scroll is heard", async () => {
   scroll(600);
   await more("Two", 300);
   expect(view.scrollTop).toBe(900);
-  // The agent writes between the scroll and the event that tells of it.
+  // The agent writes between the scroll and its event.
   view.scrollTop = 890;
   await more("Three", 20);
   expect(view.scrollTop).toBe(890);
-  // The event tells of nothing new: the view is still near the end, and
-  // was not taken there.
+  // The event brings nothing new: the view is still near the end, but was
+  // not scrolled there.
   fireEvent.scroll(view);
   await more("Four", 300);
   expect(view.scrollTop).toBe(890);
@@ -497,8 +494,8 @@ it("stays at the end of a conversation that gets shorter", async () => {
   await waitFor(() => expect(turns()).toBe(1));
   const { view, grow, scroll } = sized(1000, 400);
   scroll(600);
-  // What folds away takes the end with it, and the view: the browser moves
-  // the view back, which is not the caller going back.
+  // When content folds away, the browser moves the view up with the end,
+  // which is not the caller scrolling up.
   grow(-50);
   view.scrollTop = 550;
   await session.say("Two");
@@ -509,7 +506,7 @@ it("stays at the end of a conversation that gets shorter", async () => {
   await waitFor(() => expect(turns()).toBe(3));
   expect(view.scrollTop).toBe(850);
 
-  // The same when the scroll of it is heard first.
+  // The same when its scroll event comes first.
   grow(-50);
   scroll(800);
   grow(300);
@@ -582,7 +579,7 @@ it("sends the first message of a new session, which names it", async () => {
   const user = open(REVIEWER, "alice");
   await list();
   expect(document.activeElement).toBe(box());
-  // The message waits to be accepted until the test says so.
+  // The API holds the message until the test accepts it.
   const post = api.post;
   let accept: (() => void) | undefined;
   vi.spyOn(api, "post").mockImplementation(async (path, body) => {
@@ -595,9 +592,9 @@ it("sends the first message of a new session, which names it", async () => {
   });
   const message = "What does the cart do with an empty bundle?";
   await user.type(box(), message + "{Enter}");
-  // The session is made, named after the message, and opened.
+  // The session is created, titled after the message, and opened.
   expect(await screen.findByRole("heading", { name: message })).toBeTruthy();
-  // Until the message is accepted it stays in the box, on its way.
+  // Until the message is accepted it stays in the box, being sent.
   await waitFor(() => expect(accept).toBeTruthy());
   expect(box().value).toBe(message);
   const send = screen.getByRole<HTMLButtonElement>("button", { name: "Send" });
@@ -645,15 +642,15 @@ it("sends a message to a session, and shows the turn that it begins", async () =
     expect(second.querySelector(".chip")!.textContent).toBe("Completed"),
   );
   expect(document.querySelector(".conv-h")!.textContent).toContain("2 turns");
-  // A message that was begun here is not carried to another session.
+  // A message begun here does not carry over to another session.
   await user.type(box(), "Left behind");
   await user.click(screen.getByRole("link", { name: /New session/ }));
   await screen.findByRole("heading", { name: "New session" });
   expect(box().value).toBe("");
 });
 
-// chosen returns what the composer says of the files that its message
-// carries, and carried what the turn says of those of its message.
+// chosen returns the text of the composer's file cards, and carried that of
+// the cards of a turn's message.
 const chosen = () =>
   [...document.querySelectorAll(".composer .file .what")].map(
     (file) => file.textContent,
@@ -662,16 +659,15 @@ const carried = (turn: Element) =>
   [...turn.querySelectorAll(".said-u .file .what")].map(
     (file) => file.textContent,
   );
-// picker returns what chooses the files of a message, once messages are
-// known to carry files.
+// picker returns the composer's file input, once the limits allow files.
 async function picker() {
   await screen.findByRole("button", { name: "Attach files" });
   return document.querySelector<HTMLInputElement>(
     ".composer input[type=file]",
   )!;
 }
-// toasts returns what the newest toasts say. Two show at most, and an older
-// one may be left from what happened before.
+// toasts returns the text of the newest toasts. At most two show, and an
+// older one may be left from earlier.
 const toasts = (newest: number) =>
   [...document.querySelectorAll(".toast")]
     .slice(-newest)
@@ -687,7 +683,7 @@ it("sends a message with the files that were attached, which its turn then shows
   await screen.findByRole("heading", { name: "With files" });
   fireEvent.change(await picker(), { target: { files: [log(), shot()] } });
   expect(chosen()).toEqual(["checkout-errors.log9 bytes", "image.png2 KB"]);
-  // One is taken from the message again, and another is pasted into it.
+  // One is removed again, and another is pasted in.
   await user.click(screen.getByRole("button", { name: "Remove image.png" }));
   expect(chosen()).toEqual(["checkout-errors.log9 bytes"]);
   const notes = new File(["to do"], "notes.md", { type: "text/markdown" });
@@ -709,12 +705,12 @@ it("sends a message with the files that were attached, which its turn then shows
     "checkout-errors.log9 bytes",
     "notes.md5 bytes",
   ]);
-  // The files went one after another, in their order.
+  // The files were uploaded one at a time, in order.
   expect(upload.mock.calls.map(([path]) => path)).toEqual([
     `/v1/sessions/${session.id}/attachments?name=checkout-errors.log`,
     `/v1/sessions/${session.id}/attachments?name=notes.md`,
   ]);
-  // The box is ready for the next message, which carries none of them.
+  // The box is ready for the next message, without the files.
   expect(box().value).toBe("");
   expect(document.querySelector(".composer .files")).toBeNull();
   // A file that the turn shows is the one that was attached.
@@ -733,7 +729,8 @@ it("shows the picture that was drawn of a chosen file with its message, without 
   const user = open(session.path, "alice");
   await screen.findByRole("heading", { name: "With a picture" });
   fireEvent.change(await picker(), { target: { files: [shot()] } });
-  // What the composer drew of the file. The tests draw nothing.
+  // The composer's thumbnail of the file, set here because the tests draw
+  // nothing.
   const [drawn] = queryClient
     .getQueryCache()
     .findAll({ queryKey: ["thumbnail"] })
@@ -766,7 +763,7 @@ it("begins a session with files alone, which is named after the first", async ()
     dataTransfer: { files: [first, second], types: ["Files"] },
   });
   expect(chosen()).toEqual(["notes-k.txt1 byte", "notes-a.txt1 byte"]);
-  // A message of files alone can be sent.
+  // A message with only files can be sent.
   await user.click(screen.getByRole("button", { name: "Send" }));
   expect(
     await screen.findByRole("heading", { name: "notes-k.txt" }),
@@ -777,8 +774,7 @@ it("begins a session with files alone, which is named after the first", async ()
     return found!;
   });
   expect(turn.querySelector(".bub-u")).toBeNull();
-  // In the order in which they were attached, which is not that of their
-  // names.
+  // In the order they were attached, not by name.
   expect(carried(turn)).toEqual(["notes-k.txt1 byte", "notes-a.txt1 byte"]);
   expect(chosen()).toEqual([]);
 });
@@ -796,7 +792,7 @@ it("takes no more and no larger files than a message may carry, and says so", as
   fireEvent.change(await picker(), {
     target: { files: [large, large, ...files.slice(1)] },
   });
-  // As many as there is room for are taken, in their order.
+  // As many as fit are taken, in order.
   expect(chosen()).toEqual(["a1 byte", "b1 byte", "c1 byte"]);
   expect(toasts(2)).toEqual([
     "2 files are larger than 2 KB.",
@@ -835,7 +831,7 @@ it("keeps a message whose file could not be uploaded, and uploads only what has 
   await waitFor(() =>
     expect(toasts(1)).toEqual(["The installation has no room for the file."]),
   );
-  // The message stays as it was, and the file that has gone says so.
+  // The message stays as it was, and the uploaded file is marked.
   expect(box().value).toBe("Look");
   expect(chosen()).toEqual(["checkout-errors.log9 bytes", "image.png2 KB"]);
   const gone = () =>
@@ -846,7 +842,8 @@ it("keeps a message whose file could not be uploaded, and uploads only what has 
   expect(document.querySelectorAll(".turn").length).toBe(0);
   expect(upload).toHaveBeenCalledTimes(2);
 
-  // The API forgets a file that no message carries for long: all go again.
+  // The API forgets an attachment that no message carries for long: all
+  // are uploaded again.
   const post = api.post.bind(api);
   const forgotten = {
     code: "unknown_attachment",
@@ -859,7 +856,7 @@ it("keeps a message whose file could not be uploaded, and uploads only what has 
   );
   await user.type(box(), "{Enter}");
   await waitFor(() => expect(gone()).toEqual([false, false]));
-  // Only the file that had not gone was uploaded.
+  // Only the file that had failed was uploaded.
   expect(upload).toHaveBeenCalledTimes(3);
   expect(upload.mock.calls[2][0]).toContain("name=image.png");
   expect(box().value).toBe("Look");
@@ -883,7 +880,7 @@ it("says what the turn is doing where the message is written, and stops it", asy
   const user = open(session.path, "alice");
   await screen.findByRole("heading", { name: "To be stopped" });
   const { mock } = await backend();
-  // The agent takes long enough over this to be seen at it.
+  // The agent takes long enough over this to be seen working.
   mock.speed = 5;
   mock.scenario = "long";
   try {
@@ -923,7 +920,7 @@ it("waits before it sends again when the queue is full", async () => {
   await waitFor(() => expect(bar().textContent).toContain("Enter to send"), {
     timeout: 3000,
   });
-  // Without a time from the API the wait is a few seconds.
+  // Without a Retry-After from the API, the wait is a few seconds.
   post.mockRejectedValueOnce(new ApiError(429, refusal, {}));
   await user.type(box(), "{Enter}");
   await waitFor(() =>
@@ -933,7 +930,7 @@ it("waits before it sends again when the queue is full", async () => {
 });
 
 it("reads a session again that is not as the console has it", async () => {
-  // The stream tells the console nothing of what happens elsewhere.
+  // The stream tells the web UI nothing of what happens elsewhere.
   await deafen();
   const busy = await talk("Sent to twice");
   let user = open(busy.path, "alice");
@@ -982,7 +979,7 @@ it("leaves the workspace of an agent that was deleted meanwhile", async () => {
   await user.type(box(), "Anyone?{Enter}");
   expect(await screen.findByText("Reviewer was deleted.")).toBeTruthy();
   await titled("Agents · Storefront · Aviary");
-  // The agents were read again, without the one that was deleted.
+  // The agents are read again, without the deleted one.
   await screen.findByText("Backend engineer");
   expect(screen.queryByText("Reviewer")).toBeNull();
 });
@@ -994,7 +991,7 @@ it("offers to stop a turn only to who may", async () => {
   mock.scenario = "queue";
   try {
     session.send("Wait for it.");
-    // Erin reads every session of Storefront, and controls her own.
+    // Erin can read every Storefront session, and controls her own.
     open(session.path, "erin");
     const shown = await waitFor(() => {
       const found = document.querySelector<HTMLElement>(".turn");
@@ -1039,7 +1036,7 @@ it("shows the files of the messages of a session, and saves the one that is clic
     "error-monitor-export.csv412 KB",
     "image.png94 KB",
   ]);
-  // The message of the next turn carries none.
+  // The next turn's message has none.
   expect(document.querySelector("#turn-2 .files")).toBeNull();
   await user.click(
     within(first).getByRole("button", {
@@ -1049,8 +1046,8 @@ it("shows the files of the messages of a session, and saves the one that is clic
   await waitFor(() => expect(saved?.name).toBe("error-monitor-export.csv"));
   expect([saved!.file.size, saved!.file.type]).toEqual([421888, "text/csv"]);
 
-  // A file that can be shown opens over the page, among those of its
-  // message.
+  // A file that can be shown opens over the page, among its message's
+  // files.
   await user.click(
     within(first).getByRole("button", {
       name: "Open error-monitor-export.csv",
@@ -1089,7 +1086,7 @@ it("says why a message cannot be sent, in the place of its box", async () => {
   expect(screen.queryByRole("textbox", { name: "Message" })).toBeNull();
   await leave();
 
-  // Erin reads every session of Storefront, and runs her own.
+  // Erin can read every Storefront session, and runs her own.
   open(await pathOf("Summarise the open TODOs in src/cart"), "erin");
   await waitFor(() =>
     expect(gate()).toBe("Only Bob Lee can send messages here."),
@@ -1105,7 +1102,7 @@ it("says why a message cannot be sent, in the place of its box", async () => {
   expect(screen.queryByRole("button", { name: /Send again/ })).toBeNull();
   await leave();
 
-  // She audits Data Platform, and runs no session there.
+  // She is an auditor in Data Platform, and cannot run sessions there.
   open("/p/data-platform/agents/sql-analyst", "erin");
   await waitFor(() =>
     expect(gate()).toBe("Your role cannot run sessions here."),
@@ -1133,7 +1130,7 @@ it("says that a turn starts once its session says that it left the queue", async
   const user = open(session.path, "alice");
   await screen.findByRole("heading", { name: "Left the queue" });
   const { mock } = await backend();
-  // The agent takes long enough to start to be seen at it.
+  // The agent takes long enough to start for it to be seen starting.
   mock.speed = 5;
   try {
     await user.type(box(), "Take your time.{Enter}");
@@ -1142,8 +1139,8 @@ it("says that a turn starts once its session says that it left the queue", async
       expect(found).toBeTruthy();
       return found!;
     });
-    // The events of the turn tell its place in the queue, and not that it
-    // has left the queue.
+    // The turn's events report its place in the queue, but not that it has
+    // left the queue.
     await waitFor(() => {
       const [told] = queryClient.getQueryData<Turn[]>(["turns", session.id])!;
       expect(told.position).toBe(1);
@@ -1184,12 +1181,12 @@ it("says that a turn waits for a sandbox that sleeps to wake", async () => {
   }
 });
 
-// card returns the request for approval that waits in the conversation.
+// card waits for the approval request in the conversation, and returns it.
 const card = () => screen.findByRole("group", { name: "Request for approval" });
 
-// A message that is no question has the agents of the mock work with their
-// tools. In the approval scenario, the harness asks before it changes a file
-// and before it runs a command.
+// A message that is not a question makes the mock's agents use their tools.
+// In the approval scenario, the harness asks before it changes a file and
+// before it runs a command.
 const WORK = "Note down that the total rounds twice, and run the tests.";
 
 it("answers a request for approval, and the turn goes on", async () => {
@@ -1222,7 +1219,7 @@ it("answers a request for approval, and the turn goes on", async () => {
 });
 
 it("shows the requests that the record of a turn lists before its events come", async () => {
-  // The events of the turn never come.
+  // The turn's events never come.
   const carrier = await transport();
   const stream = carrier.stream.bind(carrier);
   vi.spyOn(carrier, "stream").mockImplementation((path, options, handlers) =>
@@ -1241,7 +1238,7 @@ it("refuses what an agent asks to do, one request after another", async () => {
   await screen.findByRole("heading", { name: "Asked twice" });
   (await backend()).mock.scenario = "approval";
   await user.type(box(), WORK + "{Enter}");
-  // The change of a file comes first.
+  // The file change comes first.
   let asking = await card();
   expect(asking.querySelector("h3")!.textContent).toBe(
     "May I change this file?",
@@ -1282,7 +1279,7 @@ it("says so when someone else has answered a request first", async () => {
   expect(
     await screen.findByText("Someone has already answered this request."),
   ).toBeTruthy();
-  // The request waits for the harness to say that it has the answer.
+  // The request waits for the harness to confirm the answer.
   expect(asking.querySelector(".appr-w")!.textContent).toBe("Allow once");
   expect(post).toHaveBeenCalledTimes(1);
 });
@@ -1315,7 +1312,7 @@ it("stops a turn from its request for approval", async () => {
 });
 
 it("tells a caller who may not answer whose answer a turn waits for", async () => {
-  // Erin reads every session of Storefront, and controls her own.
+  // Erin can read every Storefront session, and controls her own.
   open(await pathOf(RETRY), "erin");
   const asking = await card();
   expect(asking.querySelector(".appr-w")!.textContent).toMatch(
@@ -1332,7 +1329,7 @@ it("tells the caller of a request that waits in another session", async () => {
   session.send(WORK);
   const told = await screen.findByText("is waiting for you");
   expect(told.textContent).toBe("Backend engineer is waiting for you");
-  // A request is told of once, however its session changes meanwhile.
+  // A request is announced once, however its session changes meanwhile.
   session.request("PATCH", "/v1/sessions/" + session.id, {
     title: "Asks elsewhere",
   });
@@ -1342,7 +1339,7 @@ it("tells the caller of a request that waits in another session", async () => {
   await new Promise((resolve) => setTimeout(resolve, 150));
   expect(screen.getAllByText("is waiting for you").length).toBe(1);
   await user.click(screen.getByRole("link", { name: "Review" }));
-  // The request is in the conversation that opens, and is not told of
+  // The request is in the conversation that opens, and is not announced
   // again there.
   expect(
     await screen.findByRole("heading", { name: "Still asks elsewhere" }),
@@ -1375,7 +1372,7 @@ it("tells nobody of a request that is not theirs to answer", async () => {
   expect(screen.queryByText("is waiting for you")).toBeNull();
 });
 
-// details returns the pane of the details, and what each of its rows says.
+// details returns the details pane, and the text of each row by its name.
 function details() {
   const pane = document.querySelector<HTMLElement>(".pane.details")!;
   const rows = new Map<string, string>();
@@ -1404,7 +1401,7 @@ it("shows the details of a session and of its agent beside the conversation", as
   expect(rows.get("Turns")).toBe("22 completed");
   expect(rows.get("Sandbox")).toBe("Asleep");
   expect(rows.has("Ended")).toBe(false);
-  // The tokens are those that its turns took together.
+  // The tokens are the sum over its turns.
   const mock = await backend();
   const { turns } = mock.request(
     "GET",
@@ -1463,7 +1460,7 @@ it("tells of the agent beside the start of a new session", async () => {
   expect([...rows.keys()]).toEqual(["Slug", "Harness", "Model", "Provider"]);
 });
 
-// servers returns the MCP servers in the details of a session.
+// servers returns the MCP servers section of the session's details.
 const servers = () =>
   [...document.querySelectorAll<HTMLElement>(".details .r-s")].find((part) =>
     part.querySelector("h4")?.textContent?.startsWith("MCP servers"),
@@ -1472,7 +1469,7 @@ const servers = () =>
 it("begins a session with the MCP servers chosen before its first message", async () => {
   const user = open("/p/storefront/agents/backend-engineer", "alice");
   const button = await screen.findByRole("button", { name: "MCP servers" });
-  // A new session begins with the servers of its agent.
+  // A new session starts with its agent's servers.
   expect(button.textContent).toBe("5");
   await user.click(button);
   await user.type(
@@ -1507,7 +1504,8 @@ it("turns the MCP servers of a session off and on from its details", async () =>
   const user = open(path, "alice");
   await waitFor(() => expect(servers()).toBeTruthy());
   expect(servers().querySelector("h4 small")!.textContent).toBe("5 on");
-  // The session turned one server on itself, and one of its agent off.
+  // The session turned on a server of its own, and turned off one of its
+  // agent's.
   const errors = [...servers().querySelectorAll("li")].find((item) =>
     item.textContent!.includes("Error monitor"),
   )!;
@@ -1542,7 +1540,7 @@ it("says of how many turns the details tell when not all were read", async () =>
     expect(document.querySelectorAll(".turn").length).toBe(20),
   );
   expect(details().rows.get("Turns")).toBe("22of those shown: 20 completed");
-  // tokens returns the heading of the tokens of the session.
+  // tokens returns the heading of the session's tokens.
   const tokens = () =>
     [...details().pane.querySelectorAll(".r-s h4")].find((head) =>
       head.textContent!.startsWith("Tokens"),
@@ -1569,7 +1567,7 @@ it("hides the details, and keeps them so", async () => {
   await user.click(button());
   expect(document.querySelector(".pane.details")).toBeNull();
   expect(button().getAttribute("aria-pressed")).toBe("false");
-  // Also at the start of a new session, and when the console is opened
+  // Also at the start of a new session, and when the web UI is opened
   // again.
   await user.click(screen.getByRole("link", { name: /New session/ }));
   await screen.findByRole("heading", { name: "New session" });
@@ -1582,7 +1580,7 @@ it("hides the details, and keeps them so", async () => {
   expect(document.querySelector(".pane.details")).toBeNull();
   await user.click(button());
   expect(details().rows.get("Sandbox")).toBe("Asleep");
-  // The pane closes itself, too.
+  // The pane's own button closes it too.
   await user.click(
     within(details().pane).getByRole("button", { name: "Close" }),
   );
@@ -1593,7 +1591,7 @@ it("hides the details, and keeps them so", async () => {
   expect(document.querySelector(".pane.details")).toBeNull();
 });
 
-// heading returns the title of the session in view, as its head shows it.
+// heading returns the open session's title, as its header shows it.
 const heading = () => document.querySelector(".conv-h h1")!.textContent;
 
 it("renames a session where its title is", async () => {
@@ -1604,16 +1602,16 @@ it("renames a session where its title is", async () => {
     screen.getByRole<HTMLInputElement>("textbox", {
       name: "Title of the session",
     });
-  // The title is there to be written over.
+  // The title is selected, ready to be typed over.
   expect(document.activeElement).toBe(field());
   expect(field().value).toBe("Before");
   expect([field().selectionStart, field().selectionEnd]).toEqual([0, 6]);
-  // An input method uses Enter to finish a character.
+  // Input methods use Enter while composing.
   await user.keyboard("  After ");
   fireEvent.keyDown(field(), { key: "Enter", isComposing: true });
   expect(field().value).toBe("  After ");
-  // Enter keeps the title, without the spaces around it. The field that
-  // loses the focus before the API has answered does not keep it again.
+  // Enter saves the title, trimmed. Losing the focus before the API has
+  // answered does not save it again.
   const patched = api.patch;
   let answer: (() => void) | undefined;
   const patch = vi.spyOn(api, "patch").mockImplementation(async (at, body) => {
@@ -1645,7 +1643,7 @@ it("renames a session where its title is", async () => {
   expect(heading()).toBe("After");
   expect(read()).toBe("After");
 
-  // Leaving the field keeps what was written, also nothing.
+  // Leaving the field saves what was written, even an empty title.
   await user.click(screen.getByTitle("Rename the session"));
   await user.clear(field());
   await user.click(box());
@@ -1671,7 +1669,7 @@ it("says so when a session could not be renamed", async () => {
   expect(patch).toHaveBeenCalledTimes(1);
 });
 
-// more opens the menu of the session in view, and returns what it offers.
+// more opens the menu of the session in view, and returns its items.
 async function more(user: ReturnType<typeof open>) {
   const head = document.querySelector<HTMLElement>(".conv-h")!;
   await user.click(within(head).getByRole("button", { name: "More" }));
@@ -1762,7 +1760,7 @@ it("copies the link and the ID of a session", async () => {
 });
 
 it("lets only who controls a session rename and end it", async () => {
-  // Erin reads every session of Storefront, and controls her own.
+  // Erin can read every Storefront session, and controls her own.
   const path = await pathOf("Summarise the open TODOs in src/cart");
   const user = open(path, "erin");
   await screen.findByRole("heading", {
@@ -1776,7 +1774,7 @@ it("takes the title that the harness suggests, but not over a person's", async (
   const user = open(REVIEWER, "alice");
   await list();
   const { mock } = await backend();
-  // The session is named after its first message, and then by its harness.
+  // The session is titled after its first message, and then by its harness.
   mock.scenario = "retitle";
   await user.type(box(), "What is in the cart?{Enter}");
   await waitFor(() => expect(heading()).toBe("A title that the harness wrote"));
@@ -1831,7 +1829,7 @@ it("reads the sessions once the stream of the project is open, and not before", 
   const session = await talk("Read late");
   const carrier = await transport();
   const stream = carrier.stream.bind(carrier);
-  // The stream of the project is open when the test says so.
+  // The project's stream opens when the test says so.
   let opened: (() => void) | undefined;
   vi.spyOn(carrier, "stream").mockImplementation((path, options, handlers) =>
     path.startsWith("/v1/projects/")
@@ -1871,8 +1869,8 @@ it("shows a session as the stream told it while it was read", async () => {
   vi.spyOn(api, "get").mockImplementation(async (asked: string) => {
     const body = await get(asked);
     if (asked === path) {
-      // The stream tells of the change before the answer arrives, which
-      // is of the session as it was.
+      // The stream reports the change before the response arrives, which
+      // holds the session as it was.
       session.request("PATCH", path, { title: "Renamed during the read" });
       await new Promise((resolve) => setTimeout(resolve, 120));
     }
@@ -1925,7 +1923,7 @@ it("does not open a session that is not of the agent, or that is not there", asy
   ).toBeTruthy();
   await leave();
 
-  // Nor does the console find an agent that the project does not have.
+  // Nor does the web UI find an agent that the project does not have.
   open("/p/storefront/agents/nobody", "alice");
   expect(
     await screen.findByRole("heading", { name: "Not found" }),
@@ -1980,8 +1978,8 @@ it("lets a caller who manages the agents change the agent from its workspace", a
   expect(screen.getByRole("menuitem", { name: "Delete agent…" })).toBeTruthy();
 });
 
-// sessionAt returns the path of the session of an agent with the title, as
-// the user who reads it finds it.
+// sessionAt returns the path of the agent's session with the title, as the
+// user finds it.
 async function sessionAt(user: string, agent: string, title: string) {
   const mock = await backend();
   const request = (path: string) =>
@@ -2021,7 +2019,7 @@ it("answers a form that an agent waits on, and follows the agent as it goes on",
   const go = within(form).getByRole<HTMLButtonElement>("button", {
     name: "Schedule the rollout",
   });
-  // The form takes a note for the changelog before it can be sent.
+  // The form needs a note for the changelog before it can be sent.
   expect(go.disabled).toBe(true);
   await user.type(
     within(form).getByRole("textbox", { name: "Note for the changelog" }),
@@ -2059,7 +2057,7 @@ it("talks a draft over with its agent in the draft, in one turn, until it is sen
     ),
     "carol",
   );
-  // The button of a dashboard, which its agent never waited on, is the next
+  // A button on a dashboard that its agent never waited on sends the next
   // message, in whose turn the agent drafts the email and waits on it. Its
   // harness asks before it runs a command.
   const dashboard = await waitFor(() => {
@@ -2077,15 +2075,15 @@ it("talks a draft over with its agent in the draft, in one turn, until it is sen
     document.querySelector<HTMLElement>(".turn:last-child .a2-ask");
   await waitFor(() => expect(waiting()).toBeTruthy());
   const turns = document.querySelectorAll(".turn").length;
-  // A button of the draft answers it, and the agent changes the draft.
+  // A button on the draft answers it, and the agent changes the draft.
   await user.click(
     within(waiting()!).getByRole("button", { name: "Make it shorter" }),
   );
   await waitFor(() =>
     expect(waiting()?.textContent).toContain("20 minutes on Tuesday?"),
   );
-  // So do words written in the draft. The message box waits meanwhile, as
-  // while the agent works.
+  // So does text written in the draft. Meanwhile the message box waits, as
+  // it does while the agent works.
   const box = screen.getByRole<HTMLTextAreaElement>("textbox", {
     name: "Message",
   });
@@ -2113,7 +2111,7 @@ it("talks a draft over with its agent in the draft, in one turn, until it is sen
   );
   const last = document.querySelector<HTMLElement>(".turn:last-child")!;
   expect(document.querySelectorAll(".turn")).toHaveLength(turns);
-  // The answers are folded within the draft, and nothing else came of them.
+  // The answers are folded inside the draft, and started no other turn.
   expect(last.querySelector(".a2-trail summary")!.textContent).toBe(
     "3 answers",
   );

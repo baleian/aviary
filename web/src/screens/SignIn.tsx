@@ -8,7 +8,7 @@ import { begin, signInFailure, signsIn } from "../session/auth.ts";
 import { Unreachable, Wait } from "../shell/Signed.tsx";
 import { Icon, Use } from "../ui/Icon.tsx";
 
-// While the backend of the mock answers, its accounts sign in.
+// With the mock backend, its accounts stand in for an identity provider.
 const FakeAccounts = __FAKE_API__
   ? lazy(() => import("./FakeAccounts.tsx"))
   : null;
@@ -73,10 +73,10 @@ function Art() {
   );
 }
 
-// SignIn is the screen of a console without a caller. Aviary does not sign
-// users in: the identity provider of the installation does, and the console
-// gets a token from it. The browser goes there and comes back to this
-// screen, which goes on to where the caller was going.
+// SignIn is the screen shown before sign-in. The installation's identity
+// provider signs users in and the web UI gets a token from it: the browser
+// goes there, comes back to this screen, and continues to where the caller
+// was going.
 export function SignIn() {
   const me = useMe();
   const location = useLocation();

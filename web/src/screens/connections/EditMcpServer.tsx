@@ -15,8 +15,9 @@ import { toast } from "../../ui/toast.ts";
 import { type HeaderRow, readHeaders, rowsOf } from "./rows.ts";
 import { Headers } from "./Headers.tsx";
 
-// DeleteMcpServer asks whether to delete an MCP server, and does. Once the
-// caller has gone on, what the project has is read again.
+// DeleteMcpServer asks whether to delete an MCP server, and deletes it. The
+// project's servers and agents are refetched after onClose, once the caller
+// has moved on.
 export function DeleteMcpServer({
   context,
   server,
@@ -53,9 +54,9 @@ export function DeleteMcpServer({
 }
 
 // EditMcpServer is the dialog that adds an MCP server to a project, or
-// replaces one: all of it but its slug. The secrets that it stores stay
-// while its URL does. The connection can be tested before it is saved, by
-// asking the server for its tools.
+// replaces all of one but its slug. Stored secrets are kept while the URL
+// stays the same. Testing the connection asks the server for its tools
+// before anything is saved.
 export function EditMcpServer({
   context,
   existing,
@@ -77,7 +78,7 @@ export function EditMcpServer({
   const [tried, setTried] = useState<ReturnType<typeof said>>();
   const keeps = !!existing && url.trim() === existing.url;
 
-  // endpoint reads what the form holds of how the server is reached.
+  // endpoint reads the server's URL, transport and headers from the form.
   function endpoint(data: FormData): Record<string, unknown> {
     const at = text(data, "url");
     if (!at) throw new Wrong("Enter the URL of the MCP server.");

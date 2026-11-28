@@ -46,7 +46,7 @@ it("shows a block of code as it is, and colours the lines of a diff", () => {
   expect(diff).toContain('<span class="hk">@@ -1 +1 @@</span>');
   expect(diff).toContain('<span class="dl">-old</span>');
   expect(diff).toContain('<span class="ad">+new</span>');
-  // A block that is not closed yet, as while it is being written.
+  // A block that is not closed yet, as while the agent is still writing.
   expect(html("```\nstill writing")).toContain(
     '<pre class="code">still writing</pre>',
   );

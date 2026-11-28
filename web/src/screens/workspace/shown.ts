@@ -5,21 +5,20 @@ import type { Attachment } from "../../api/types.ts";
 import { type Kind, kindOf } from "../../lib/files.ts";
 import { thumbnail } from "../../lib/thumbnail.ts";
 
-// A file as the workspace shows it: one that a message carries, or one that
-// is chosen for the message that is being written.
+// Shown is a file the workspace shows: a message's attachment, or a file
+// chosen for the message being written.
 export interface Shown {
-  // Tells the file from every other that is shown.
+  // Unique among the shown files.
   key: string;
   name: string;
   // In bytes.
   size: number;
   kind: Kind;
-  // read returns the file, or no more than its first bytes if it is told
-  // how many.
+  // read returns the file, or at most its first `first` bytes.
   read: (first?: number) => Promise<Blob>;
 }
 
-// carriedFile returns the file of an attachment, which the API has.
+// carriedFile returns an attachment, read from the API.
 export function carriedFile(attachment: Attachment): Shown {
   return {
     key: attachment.id,
@@ -30,11 +29,10 @@ export function carriedFile(attachment: Attachment): Shown {
   };
 }
 
-// chosenKey returns what tells a file that was chosen in the browser from
-// every other, from the number that it was chosen as.
+// chosenKey returns the key of a file chosen in the browser, from its number.
 export const chosenKey = (key: number) => "chosen-" + key;
 
-// chosenFile returns a file that was chosen in the browser.
+// chosenFile returns a file chosen in the browser.
 export function chosenFile(key: number, file: File): Shown {
   return {
     key: chosenKey(key),
@@ -45,15 +43,14 @@ export function chosenFile(key: number, file: File): Shown {
   };
 }
 
-// thumbnailKey names the thumbnail of a file among what has been read.
+// thumbnailKey is the query key of a file's thumbnail.
 export const thumbnailKey = (key: string) => ["thumbnail", key];
 
-// The largest file that is read for its thumbnail, in bytes.
+// The largest file read for a thumbnail, in bytes.
 const LARGEST = 16 << 20;
 
-// useThumbnail returns a small picture of the file once there is one, as an
-// address to show. The file is read for it only if reads says so, and not
-// again after that.
+// useThumbnail returns the URL of the file's thumbnail once it is made. The
+// file is read only while reads is true, and only once.
 export function useThumbnail(file: Shown, reads: boolean): string | undefined {
   const { data } = useQuery({
     queryKey: thumbnailKey(file.key),
@@ -69,8 +66,8 @@ export function useThumbnail(file: Shown, reads: boolean): string | undefined {
   return data ?? undefined;
 }
 
-// useNear tells whether the element is near what the window shows. With
-// once, it stays true after the element has been near.
+// useNear reports whether the element is near the viewport. With once, it
+// stays true after the first time.
 export function useNear(
   element: RefObject<Element | null>,
   once = false,

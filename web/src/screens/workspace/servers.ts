@@ -4,21 +4,20 @@ import type { Agent, Me, Session } from "../../api/types.ts";
 import { oops } from "../../ui/toast.ts";
 import type { Compose } from "./compose.ts";
 
-// The MCP servers of a session, or of the session that is about to begin:
-// which are on, which the agent begins its sessions with, and how to change
-// them, for a caller who may. A turn that runs keeps the servers that it
-// began with.
+// McpChoice is the MCP servers of a session, or of the session about to
+// start: which are on, the agent's defaults, and how to change them if the
+// caller may. A running turn keeps the servers it started with.
 export interface McpChoice {
   on: string[];
   defaults: string[];
   onToggle?: (server: string, on: boolean) => void;
-  // Goes back to the servers of the agent.
+  // Goes back to the agent's servers.
   onReset?: () => void;
   running: boolean;
 }
 
-// mcpOf works out the MCP servers of a session, or of a new one of the agent
-// if there is none.
+// mcpOf returns the MCP choice of a session, or of a new session of the agent
+// when session is unset.
 export function mcpOf({
   context,
   agent,
@@ -34,7 +33,7 @@ export function mcpOf({
   session?: Session;
   running?: boolean;
 }): McpChoice {
-  // The servers of the agent that the project still has.
+  // The agent's servers that the project still has.
   const defaults = (agent.mcp_servers ?? []).filter((id) =>
     context.mcpServers.some((server) => server.id === id),
   );
@@ -69,7 +68,7 @@ export function mcpOf({
   };
 }
 
-// differs reports whether a choice is not that of the agent.
+// differs reports whether a choice differs from the agent's defaults.
 export function differs(choice: McpChoice): boolean {
   return (
     choice.on.length !== choice.defaults.length ||

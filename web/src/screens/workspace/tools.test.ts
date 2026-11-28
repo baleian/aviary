@@ -97,7 +97,7 @@ it("reads the plain fields of an input that are not shown as what they are", () 
     ["limit", "20"],
     ["literal", "false"],
   ]);
-  // The command, the file and the text of an edit have places of their own.
+  // The command, the file and an edit's text are shown elsewhere.
   expect(
     fieldsOf({
       command: "ls",

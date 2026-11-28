@@ -10,7 +10,7 @@ import { Time } from "../../ui/Time.tsx";
 import { EditStore } from "./EditStore.tsx";
 import { Find, Head, None } from "./parts.tsx";
 
-// inStore says whether the headers take a secret of the store.
+// inStore reports whether any of the headers takes a secret from the store.
 const inStore = (headers: Header[] | undefined, store: string) =>
   (headers ?? []).some(
     (header) =>
@@ -19,11 +19,11 @@ const inStore = (headers: Header[] | undefined, store: string) =>
       header.secret.store === store,
   );
 
-// How many there are before the list offers to search them.
+// Lists longer than this get a search box.
 const SEARCHED = 4;
 
-// Stores is the screen of the secret stores of a project: where the keys of
-// its model providers and the secrets of its MCP servers may be kept.
+// Stores is the screen of a project's secret stores, which can hold its model
+// providers' keys and its MCP servers' secrets.
 export function Stores() {
   const context = useProject();
   const { project, providers, mcpServers, stores } = context;
