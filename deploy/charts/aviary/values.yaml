@@ -129,8 +129,9 @@ sandboxes:
   retentionSeconds: 0
   # Hosts that every sandbox may reach besides its turn's model provider and
   # MCP servers, as URLs whose paths are ignored. A host name may be "*" for
-  # any host, or start with "*." for any host in a domain. A URL without a
-  # port means its scheme's default port. The egress gateway passes HTTPS to
+  # any host, or start with "*." for one more label: "*.example.com" matches
+  # api.example.com, but not example.com or a.api.example.com. A URL without
+  # a port means its scheme's default port. The egress gateway passes HTTPS to
   # these hosts through unread, unless it adds a secret to their requests.
   allowedHosts: ["https://*", "http://*"]
   # A host name, not an IP address, that the sandboxes and the Supervisors
