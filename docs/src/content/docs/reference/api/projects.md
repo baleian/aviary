@@ -13,7 +13,7 @@ description: The requests for projects, their members, the roles and the caller.
 POST /v1/projects
 ```
 
-Creates a project. Body: `{"slug": "...", "name": "..."}`. Returns 409 if another project has the slug. Administrators only.
+Creates a project and returns 201 with it. Body: `{"slug": "...", "name": "..."}`. Returns 409 if another project has the slug. Administrators only.
 
 ### List projects
 
@@ -21,7 +21,7 @@ Creates a project. Body: `{"slug": "...", "name": "..."}`. Returns 409 if anothe
 GET /v1/projects
 ```
 
-Lists the caller's projects, oldest first: `{"projects": [...]}`. These are the projects that the caller or one of the caller's groups is a member of, and all projects for an administrator.
+Lists the caller's projects, oldest first: `{"projects": [...]}`. These are the projects that the caller or one of the caller's groups is a member of, or all projects for an administrator.
 
 ### Read a project
 
@@ -39,7 +39,7 @@ Returns the project.
 GET /v1/projects/{id}/members
 ```
 
-Lists the members of the project in the order in which they were added: `{"members": [...]}`. See [Roles](../../use/projects.md#roles).
+Lists the project's members in the order in which they were added: `{"members": [...]}`. See [Roles](../../use/projects.md#roles).
 
 ### Add a member
 
@@ -47,7 +47,7 @@ Lists the members of the project in the order in which they were added: `{"membe
 POST /v1/projects/{id}/members
 ```
 
-Adds a user or a group to the project. Body: `{"user": "..."}` with a username, or `{"group": "..."}` with the name of a group of the identity provider, and with it `{"role": "..."}` or `{"permissions": [...]}`. Administrators only. Returns 409 if the project already has that member.
+Adds a user or a group to the project, and returns 201 with the member. Body: `{"user": "..."}` with a username, or `{"group": "..."}` with the name of a group of the identity provider, and with it `"role": "..."` or `"permissions": [...]`. The user does not have to have sent a request yet. Returns 409 if the project already has that member. Administrators only.
 
 ### Change a member
 
@@ -81,7 +81,7 @@ Lists the roles and their permissions: `{"roles": [{"name": "editor", "permissio
 PUT /v1/roles/{name}
 ```
 
-Sets the permissions of a role. Body: `{"permissions": [...]}`. Administrators only: other callers get 403. Returns 400 for an unknown permission and 404 for an unknown role.
+Sets a role's permissions. Body: `{"permissions": [...]}`. Returns 400 for an unknown permission and 404 for an unknown role. Administrators only: other callers get 403.
 
 ## The caller
 
@@ -91,4 +91,4 @@ Sets the permissions of a role. Body: `{"permissions": [...]}`. Administrators o
 GET /v1/me
 ```
 
-Returns the caller, as the identity provider identifies it. See [Authentication](../../operate/authentication.md).
+Returns the caller as the identity provider identifies it: `{"id": "...", "subject": "...", "username": "...", "display_name": "...", "groups": [...], "admin": false}`, where `id` is the caller's user ID. Callers that may not use the rest of the API can still call it. See [Authentication](../../operate/authentication.md).
