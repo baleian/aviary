@@ -394,9 +394,9 @@ it("shows a turn that begins elsewhere, and follows it", async () => {
   expect(head.querySelector(".chip")!.textContent).toBe("Completed");
 });
 
-// sized gives the conversation's turns a height and a view to show them in,
-// which happy-dom does not lay out. It returns the view, and grow, which
-// makes the turns taller as they get when more is written.
+// sized gives the conversation's turns and its view a height, since happy-dom
+// does no layout. It returns the view, grow, which changes the turns' height
+// as more is written, and scroll.
 function sized(turns: number, shown: number) {
   const view = document.querySelector<HTMLElement>(".conv-s")!;
   let top = 0;

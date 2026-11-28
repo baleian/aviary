@@ -319,7 +319,8 @@ it("shows a page that the agent wrote apart from the web UI", async () => {
     return frame!;
   });
   // The page shows in a frame with an opaque origin, which can reach nothing
-  // of the caller's, loaded from the web UI's server and not from srcdoc.
+  // of the caller's. The frame loads a page of the web UI's server, not
+  // srcdoc.
   expect(page.getAttribute("sandbox")).toBe("allow-scripts");
   expect(page.getAttribute("src")).toBe("/sandbox.html");
   expect(page.getAttribute("srcdoc")).toBeNull();

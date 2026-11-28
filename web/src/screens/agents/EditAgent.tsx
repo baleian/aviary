@@ -13,8 +13,8 @@ import { Icon } from "../../ui/Icon.tsx";
 import { toast } from "../../ui/toast.ts";
 import { matches } from "../../lib/mcp.ts";
 
-// ModelField is the agent's model: chosen from the models the provider
-// lists, or typed in if the provider lists none or cannot be reached. The
+// ModelField lets the user choose the agent's model from those the provider
+// lists, or type it in if the provider lists none or cannot be reached. The
 // reason it cannot be reached shows below the field.
 function ModelField({ provider, kept }: { provider: string; kept?: string }) {
   const listed = useQuery({
@@ -51,7 +51,7 @@ function ModelField({ provider, kept }: { provider: string; kept?: string }) {
   return (
     <Field label="Model">
       <Select
-        // Not the element of the loading state, so that defaultValue applies.
+        // A new element, not the loading one, so that defaultValue applies.
         key="listed"
         name="model"
         defaultValue={kept ?? models[0]}
@@ -161,9 +161,9 @@ function McpField({
   );
 }
 
-// EditAgent is the dialog that creates an agent, or replaces all of one but
-// its slug and harness. A project without a model provider is sent to add
-// one first.
+// EditAgent is the dialog that creates an agent, or replaces an existing one
+// except for its slug and harness. A project without a model provider is sent
+// to add one first.
 export function EditAgent({
   context,
   existing,

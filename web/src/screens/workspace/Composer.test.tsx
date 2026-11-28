@@ -100,7 +100,8 @@ it("takes what is written, and sends it with Enter or the button", async () => {
   expect(written.onSend).toHaveBeenCalledTimes(2);
 });
 
-// file returns a file of the size, and pending makes one a message's file.
+// file makes a file of the given size, and pending wraps it as one of the
+// message's files.
 const file = (name: string, bytes: number, type = "text/plain") =>
   new File([new Uint8Array(bytes)], name, { type });
 const pending = (key: number, of: File, more: Partial<Pending> = {}) => ({

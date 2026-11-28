@@ -12,7 +12,7 @@ async function rows() {
   return [...document.querySelectorAll<HTMLElement>(".mcps tbody tr")];
 }
 
-// count returns the number of servers that the table says it shows.
+// count returns the server count in the table's header.
 const count = () => document.querySelector(".tb-h .end")!.textContent;
 
 it("lists the MCP servers, and finds them by a tool", async () => {

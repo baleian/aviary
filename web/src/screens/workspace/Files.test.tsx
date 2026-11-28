@@ -8,8 +8,8 @@ import type { Attachment } from "../../api/types.ts";
 import { thumbnail } from "../../lib/thumbnail.ts";
 import { Carried } from "./Files.tsx";
 
-// The test DOM draws nothing: a thumbnail is the file's text, which the
-// mocked download makes its name.
+// The test DOM draws nothing, so a thumbnail is the file's text, which the
+// mocked download sets to the file's name.
 vi.mock("../../lib/thumbnail.ts", () => ({
   thumbnail: vi.fn(async (file: Blob) => "data:," + (await file.text())),
 }));

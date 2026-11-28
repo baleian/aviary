@@ -99,8 +99,8 @@ export function toggle(session: string, path: string) {
   });
 }
 
-// reveal opens the directories above the path. With itself, the path is a
-// directory and opens too.
+// reveal opens the directories above the path. If itself is true, the path is
+// a directory and opens too.
 export function reveal(session: string, path: string, itself = false) {
   change(session, (was) => {
     const open = new Set([...was.open, ...above(path)]);

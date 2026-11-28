@@ -90,7 +90,7 @@ const COOLDOWN = 5;
 
 const NONE: Pending[] = [];
 
-// How many files have been added, which numbers them.
+// The number of files added so far, which gives each file its key.
 let added = 0;
 
 // Draft is a message being written, and the session it is written to.
@@ -273,11 +273,11 @@ export function useCompose(
         code === "attachment_too_large" ||
         code === "too_many_attachments"
       ) {
-        // The installation's attachment limits are not those the web UI has.
+        // The web UI's copy of the attachment limits is out of date.
         oops(error);
         await queryClient.invalidateQueries({ queryKey: ["limits"] });
       } else if (code === "session_busy" || code === "session_ended") {
-        // The session is not in the state the web UI has.
+        // The web UI's copy of the session is out of date.
         oops(error);
         if (session) await rereadSession(session);
       } else if (code === "agent_deleted") {

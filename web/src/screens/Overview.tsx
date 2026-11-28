@@ -202,7 +202,7 @@ function SessionRow({ context, row }: { context: ProjectContext; row: Row }) {
 }
 
 // useRecent reads the caller's newest sessions in the project. The API lists
-// sessions by agent, so it reads every agent's and merges them.
+// sessions by agent, so it reads each agent's sessions and merges them.
 function useRecent(context: ProjectContext, me: Me) {
   const reads =
     can(context, "sessions.run") || can(context, "sessions.view_all");

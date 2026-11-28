@@ -135,8 +135,9 @@ const colours = HighlightStyle.define([
   { tag: tags.invalid, color: "var(--r-ink)" },
 ]);
 
-// Code shows text read-only, with line numbers, search, and the highlighting
-// of the language that its name tells. With wrap, long lines wrap.
+// Code shows text read-only, with line numbers, search, and syntax
+// highlighting for the language that its name suggests. With wrap, long lines
+// wrap.
 export default function Code({
   text,
   name,

@@ -103,8 +103,8 @@ export function FilesPane({
         )}
         {viewing && tree && <Separator className="fp-sep" />}
         {(tree || !viewing) && (
-          // Beside open files the tree is another panel than when it is
-          // alone: one that keeps its pixel width as the pane grows.
+          // Beside open files the tree is a different panel from the one it
+          // fills alone, and keeps its pixel width as the pane grows.
           <Panel
             id={viewing ? "tree" : "alone"}
             panelRef={beside}

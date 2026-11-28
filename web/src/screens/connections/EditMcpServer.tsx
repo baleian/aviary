@@ -54,8 +54,8 @@ export function DeleteMcpServer({
 }
 
 // EditMcpServer is the dialog that adds an MCP server to a project, or
-// replaces all of one but its slug. Stored secrets are kept while the URL
-// stays the same. Testing the connection asks the server for its tools
+// replaces an existing one except for its slug. Stored secrets are kept while
+// the URL stays the same. Testing the connection asks the server for its tools
 // before anything is saved.
 export function EditMcpServer({
   context,

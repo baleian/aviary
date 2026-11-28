@@ -4,8 +4,8 @@ import type { Agent, Me, Session } from "../../api/types.ts";
 import { oops } from "../../ui/toast.ts";
 import type { Compose } from "./compose.ts";
 
-// McpChoice is the MCP servers of a session, or of the session about to
-// start: which are on, the agent's defaults, and how to change them if the
+// McpChoice describes the MCP servers of a session, or of the session about
+// to start: which are on, the agent's defaults, and how to change them if the
 // caller may. A running turn keeps the servers it started with.
 export interface McpChoice {
   on: string[];

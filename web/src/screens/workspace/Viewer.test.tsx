@@ -135,7 +135,7 @@ it("shows the beginning of a text, and says if that is not all of it", async () 
   expect(first.viewer.querySelector(".vw-text p")).toBeNull();
   cleanup();
 
-  // A text cut inside a character drops the part of it that was read.
+  // A text cut inside a character drops that partial character.
   const cut = new TextEncoder().encode("에러").slice(0, 4);
   const long = shown("errors.log", cut, 5 << 20);
   const { viewer } = show([long]);
