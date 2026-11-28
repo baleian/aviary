@@ -46,10 +46,10 @@ func filters(envoy map[string]any, prefix string) ([]any, []string) {
 }
 
 // The egress gateway asks the Supervisors whom a sandbox's connection is for:
-// on the CONNECT leg before the router, and for each request on the legs
-// that read requests, after the policy. It fails a connection or a request that
+// on the CONNECT leg before the router, and on the legs that read requests,
+// once per request after the policy. It fails a connection or a request that
 // gets no answer. Every JSON line of its access log carries the answer, and
-// the legs that read requests log all of them.
+// the legs that read requests log every request.
 func TestEgressGatewayAttributesConnectionsAndRequests(t *testing.T) {
 	objects := chart(t, "default")
 	var envoy map[string]any

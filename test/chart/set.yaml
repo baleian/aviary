@@ -21,7 +21,7 @@ supervisor:
   allowedOrigins: [https://aviary.example.com]
 stateMetrics:
   enabled: false
-# Substrate installed apart from Aviary.
+# Substrate installed separately from Aviary.
 substrate:
   install: false
   namespace: substrate-system

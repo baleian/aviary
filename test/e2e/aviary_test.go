@@ -99,10 +99,11 @@ func TestAviary(t *testing.T) {
 	t.Run("a turn waits for a Supervisor", waits)
 }
 
-// TestMoved runs again, on the installation that `make e2e-move` has moved
-// to MySQL, Redis and Keycloak, the tests that depend most on the database,
-// the event log and the identity provider, and the test of what each user
-// may do. The plugin tests cover the rest against each product.
+// TestMoved runs on the installation that `make e2e-move` has moved to
+// MySQL, Redis and Keycloak. It reruns the tests that depend most on the
+// database, the event log and the identity provider, and adds the test of
+// what each user may do. The plugin tests cover the rest against each
+// product.
 func TestMoved(t *testing.T) {
 	if !identity {
 		t.Fatal("the installation does not authenticate requests: run `make e2e-move` to move it to MySQL, Redis and Keycloak")
@@ -608,10 +609,10 @@ func egress(t *testing.T) {
 		session := agent.session(t)
 		fetched := run(t, session, fetch+"http://"+mockHost+"/healthz")
 		again := run(t, session, "say again")
-		// The egress gateway's access log names, for each request that a
-		// sandbox sends, the turn, session, agent and project of the turn
-		// that sends it, even on a connection that an earlier turn opened, as
-		// the harness's connection to its model may be.
+		// For each request that a sandbox sends, the egress gateway's access
+		// log names the sending turn and its session, agent and project, even
+		// on a connection that an earlier turn opened, such as the harness's
+		// connection to its model.
 		want := map[string]string{"turn": fetched.ID, "session": session, "agent": agent.id, "project": project}
 		var logged map[string]any
 		eventually(t, soon, "the egress gateway did not log the requests of the turns to "+mockHost, func() bool {
@@ -746,7 +747,7 @@ func models(t *testing.T) {
 }
 
 // A provider's key may be kept in a secret store of the project. A Supervisor
-// reads it when the egress gateway asks for it for a model request, and
+// reads it when the egress gateway needs it for a model request, and
 // caches it for the configured time, after which model requests carry the
 // store's current key.
 func secretStore(t *testing.T) {

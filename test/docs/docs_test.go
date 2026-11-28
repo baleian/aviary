@@ -43,7 +43,8 @@ func found(t *testing.T, directory, ending string, pattern *regexp.Regexp) []str
 	return slices.Compact(all)
 }
 
-// same fails the test for each name that only one of code and pages has.
+// same fails the test for each name that is only in the code or only in the
+// pages.
 func same(t *testing.T, kind string, code, pages []string) {
 	t.Helper()
 	if len(code) == 0 {

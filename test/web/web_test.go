@@ -84,8 +84,8 @@ func (a *api) got() []asked {
 	return append([]asked(nil), a.asked...)
 }
 
-// browser sends requests as they are: it does not follow redirects, and it
-// decompresses nothing by itself.
+// browser neither follows redirects nor decompresses responses, so the tests
+// see what the server sends.
 var browser = &http.Client{
 	Timeout:       patience,
 	Transport:     &http.Transport{DisableCompression: true},

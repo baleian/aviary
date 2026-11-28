@@ -118,7 +118,7 @@ SQLC_RUN := docker run --rm --user $$(id -u):$$(id -g) \
 CARGO := cargo$(if $(CRATES_IO), --config 'source.crates-io.replace-with="mirror"' --config 'source.mirror.registry="$(CRATES_IO)"')
 RENDER := helm template aviary deploy/charts/aviary --namespace aviary-system --values test/chart/required.yaml
 NGINX_IMAGE = $(DOCKER_IO)/$(shell sed -n 's/^FROM [^ ]*\/\(nginxinc[^ ]*\).*/\1/p' images/web/Dockerfile)
-# The web server tests play the API behind the server.
+# The web server tests act as the API behind the server.
 WEB_SERVERS = NGINX_IMAGE=$(NGINX_IMAGE) docker compose --file test/web/compose.yaml --project-name aviary-test-web
 AMONG_WEB_SERVERS := --network aviary-test-web_default --env AVIARY_TEST_WEB=1 --network-alias api.test
 SERVICES := docker compose --file test/compose.yaml --project-name aviary-test-supervisor
