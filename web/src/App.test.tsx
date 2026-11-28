@@ -13,7 +13,7 @@ const toSignIn = { name: /Continue with your organization/ };
 
 it("asks a caller to sign in, and goes on to where they were going", async () => {
   const user = open("/me");
-  // The name is a picture, which says it.
+  // The wordmark is an image labeled with the name.
   expect(await screen.findByRole("img", { name: "Aviary" })).toBeTruthy();
   await user.click(await screen.findByRole("button", toSignIn));
   await user.click(await screen.findByRole("button", { name: /Bob Lee/ }));
@@ -36,7 +36,7 @@ it("shows the caller's projects", async () => {
   expect(storefront.getAttribute("href")).toBe("/p/storefront");
   const home = screen.getByRole("link", { name: "Aviary" });
   expect(home.getAttribute("href")).toBe("/projects");
-  // Bob is no member of the other projects, and no administrator.
+  // Bob is not a member of the other projects, nor an administrator.
   expect(screen.queryByRole("link", { name: /Data Platform/ })).toBeNull();
   expect(screen.getByRole("button", { name: /Bob Lee$/ })).toBeTruthy();
   await titled("Projects · Aviary");
@@ -54,7 +54,7 @@ it("signs out from the menu of the account", async () => {
   expect(prefs.get("mock.token")).toBeNull();
   expect(queryClient.getQueryData(["projects"])).toBeUndefined();
 
-  // What the console read for Alice is not shown to Bob.
+  // What was loaded for Alice is not shown to Bob.
   await user.click(await screen.findByRole("button", toSignIn));
   await user.click(await screen.findByRole("button", { name: /Bob Lee/ }));
   expect(await screen.findByRole("link", { name: /Storefront/ })).toBeTruthy();

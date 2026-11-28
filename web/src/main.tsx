@@ -15,13 +15,13 @@ import "./styles/shell.css";
 import "./styles/screens.css";
 import "./styles/a2ui.css";
 
-// The symbols that the icons and the logo refer to.
+// The SVG symbols that the icons and the logo use.
 document.body.insertAdjacentHTML("afterbegin", sprite);
 
 const root = createRoot(document.getElementById("root")!);
 root.render(<Wait />);
-// The console shows once it knows who is signed in, so that its first
-// requests carry the caller's token.
+// Render the app once the signed-in user is known, so that its first
+// requests carry the token.
 void start().finally(() =>
   root.render(
     <StrictMode>

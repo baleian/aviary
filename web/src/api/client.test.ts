@@ -13,14 +13,14 @@ import { backend } from "./fake.ts";
 import { transport } from "./transport.ts";
 import type { Attachment, Limits, Me, Session, Turn } from "./types.ts";
 
-// The tests run as development does, so the backend of the mock answers. A
-// token is the name of one of its accounts, and alice is an administrator.
+// The tests run against the mock backend. A token is the name of one of its
+// accounts, and alice is an administrator.
 beforeAll(() => {
   prefs.set("mock.speed", "0");
 });
 
-// storefront returns the project of the example data, and one of its
-// agents, as Alice reads them.
+// storefront signs in as Alice and returns the IDs of the Storefront project
+// and one of its agents.
 async function storefront() {
   authorize("alice");
   const { projects } = await api.get<{
@@ -73,7 +73,7 @@ describe("api", () => {
     expect(log).toMatchObject({ name: "checkout-errors.log", size: 1843200 });
     const file = await api.download("/v1/attachments/" + log.id);
     expect([file.size, file.type]).toEqual([1843200, "text/plain"]);
-    // No more than the beginning of it, if that is asked for.
+    // Or only its first bytes.
     const begun = await api.download("/v1/attachments/" + log.id, 64);
     expect([begun.size, begun.type]).toEqual([64, "text/plain"]);
     expect(await begun.text()).toBe((await file.text()).slice(0, 64));
@@ -128,7 +128,7 @@ describe("api", () => {
     const turn = await api.post<Turn>(`/v1/sessions/${id}/messages`, {
       attachments: [report.id, notes.id, again.id],
     });
-    // Two files of one name have different names in their message.
+    // Two files with the same name get distinct names in the message.
     expect(turn.attachments!.map((each) => [each.id, each.name])).toEqual([
       [report.id, "보고서 2026.pdf"],
       [notes.id, "notes.txt"],
@@ -137,7 +137,7 @@ describe("api", () => {
     expect(turn.text).toBe("");
     const record = await api.get<Turn>("/v1/turns/" + turn.id);
     expect(record.attachments).toEqual(turn.attachments);
-    // A file is what was uploaded.
+    // The downloaded file is what was uploaded.
     const file = await api.download("/v1/attachments/" + again.id);
     expect(await file.text()).toBe("done");
   });
@@ -179,7 +179,8 @@ describe("api", () => {
       status: 400,
       code: "too_many_attachments",
     });
-    // A message carries files of its session that no message carries yet.
+    // A message carries only files of its session that no message carries
+    // yet.
     const other = await session();
     const theirs = await upload(`/v1/sessions/${other.id}/attachments?name=a`);
     for (const unknown of [
@@ -206,7 +207,7 @@ describe("api", () => {
       code: "unknown_attachment",
     });
 
-    // An installation that takes no files says so.
+    // An installation that accepts no files reports 0.
     mock.setLimits(4, 0);
     expect(await api.get<Limits>("/v1/limits")).toMatchObject({
       max_attachment_bytes: 0,
@@ -235,8 +236,8 @@ describe("api", () => {
   });
 });
 
-// The API refuses a token that it does not know, as it does one that has
-// expired: "ghost" is no account of the example data.
+// The API rejects an unknown token as it does an expired one: "ghost" is not
+// a mock account.
 describe("a token that the API refuses", () => {
   afterEach(() => {
     renewWith(undefined);
@@ -244,7 +245,8 @@ describe("a token that the API refuses", () => {
     vi.restoreAllMocks();
   });
 
-  // sends returns the tokens of the requests that are sent from now on.
+  // sends returns a function that lists the tokens of the requests sent from
+  // now on.
   async function sends() {
     const send = vi.spyOn(await transport(), "send");
     return () => send.mock.calls.map(([, , options]) => options.token);
@@ -289,7 +291,7 @@ describe("a token that the API refuses", () => {
   it("is not renewed again for a request that it failed before it was renewed", async () => {
     const carrier = await transport();
     const send = carrier.send.bind(carrier);
-    // The answer to the projects comes after the token was renewed.
+    // The response to /v1/projects arrives after the token was renewed.
     let late = () => {};
     vi.spyOn(carrier, "send").mockImplementation(async (...sent) => {
       const reply = await send(...sent);
@@ -400,7 +402,7 @@ describe("a token that the API refuses", () => {
     const stop = api.changes(project, { onSession: () => {}, onOpen, onError });
     await vi.waitFor(() => expect(onOpen).toHaveBeenCalledTimes(1));
     // The token expires while the stream is open. The API ends a stream
-    // after a few minutes, and refuses the next one.
+    // after a few minutes, and rejects the next one.
     authorize("ghost");
     await vi.advanceTimersByTimeAsync(7 * 60 * 1000);
     await vi.waitFor(() => expect(onOpen).toHaveBeenCalledTimes(2));
@@ -494,7 +496,7 @@ describe("api.changes", () => {
     await vi.waitFor(() => expect(sessions.length).toBe(1));
     expect(sessions[0]).toMatchObject({ id: created.id, agent_id: agent });
 
-    // After it is stopped, nothing more is told.
+    // Once stopped, it reports nothing more.
     stop();
     await api.patch(`/v1/sessions/${created.id}`, { title: "Renamed" });
     await new Promise((resolve) => setTimeout(resolve, 80));
@@ -529,7 +531,7 @@ describe("api.changes", () => {
     vi.useFakeTimers();
     const onOpen = vi.fn();
     const stop = api.changes(project, { onSession: () => {}, onOpen });
-    // Far sooner than after a connection that broke.
+    // Far sooner than after a broken connection.
     await vi.advanceTimersByTimeAsync(20);
     expect(stream).toHaveBeenCalledTimes(2);
     expect(onOpen).toHaveBeenCalledTimes(2);
@@ -541,8 +543,8 @@ describe("api.changes", () => {
     const { project } = await storefront();
     const carrier = await transport();
     const stream = vi.spyOn(carrier, "stream");
-    // The first two tries fail: no connection, and then something in the
-    // way of the API that answers for it.
+    // The first two attempts fail: no connection, and then a proxy in front
+    // of the API that answers for it.
     stream.mockImplementationOnce((_path, _options, handlers) => {
       queueMicrotask(() => handlers.onError(new TypeError("fetch failed")));
       return () => {};
@@ -602,8 +604,8 @@ describe("api.events", () => {
     }
   });
 
-  // asked sends a message to an agent of the example data that works
-  // without asking, and returns its turn once the turn has ended.
+  // asked sends a message to a mock agent that works without approvals, and
+  // returns the turn once it has ended.
   async function asked(text: string) {
     authorize("alice");
     const { projects } = await api.get<{
@@ -657,13 +659,13 @@ describe("api.events", () => {
       });
       return () => {};
     });
-    // Then the API ends the stream before the turn has ended, as an API
-    // that shuts down does.
+    // Then the API ends the stream before the turn has ended, as it does
+    // when it shuts down.
     stream.mockImplementationOnce((_path, _options, handlers) => {
       queueMicrotask(() => {
         handlers.onOpen();
         handlers.onEvent(event("7-2", "message.delta"));
-        // An event without an ID leaves the place in the stream as it is.
+        // An event without an ID does not move the resume position.
         handlers.onEvent(event("", "session.update"));
         handlers.onEnd();
       });
@@ -672,7 +674,7 @@ describe("api.events", () => {
     stream.mockImplementationOnce((_path, _options, handlers) => {
       queueMicrotask(() => {
         handlers.onOpen();
-        // An event that the API makes from the record has no ID.
+        // An event that the API builds from the turn's record has no ID.
         handlers.onEvent(event("", "turn.cancelled"));
         handlers.onEnd();
       });

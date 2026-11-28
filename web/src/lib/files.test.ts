@@ -20,19 +20,19 @@ it("tells what a file is from the extension of its name", () => {
     family: "text",
     view: "text",
   });
-  // A table that is text is shown as text.
+  // A spreadsheet in a text format is shown as text.
   expect(kindOf("export.csv")).toEqual({
     ext: "csv",
     family: "sheet",
     view: "text",
   });
-  // What the web UI cannot show has no view.
+  // Files that the web UI cannot preview have no view.
   expect(kindOf("board.xlsx")).toEqual({ ext: "xlsx", family: "sheet" });
   expect(kindOf("deck.pptx")).toEqual({ ext: "pptx", family: "slides" });
   expect(kindOf("letter.docx")).toEqual({ ext: "docx", family: "doc" });
   expect(kindOf("call.mp4")).toEqual({ ext: "mp4", family: "media" });
   expect(kindOf("logs.tar.gz")).toEqual({ ext: "gz", family: "archive" });
-  // A picture that browsers do not draw.
+  // An image format that browsers do not render.
   expect(kindOf("IMG_0042.heic")).toEqual({ ext: "heic", family: "image" });
   expect(kindOf("data.bin")).toEqual({ ext: "bin", family: "other" });
 });
@@ -54,15 +54,15 @@ it("goes by the media type where the name does not tell", () => {
     ext: "",
     family: "other",
   });
-  // The name is believed before the type: a picture is drawn as what its
-  // name says, and a page that calls itself a picture is not drawn at all.
+  // The name wins over the media type: an image is rendered as its
+  // extension says, and a page labeled as an image is not rendered at all.
   expect(kindOf("page.html", "image/png")).toEqual({
     ext: "html",
     family: "text",
     view: "text",
   });
   expect(kindOf("shot.png", "text/html").type).toBe("image/png");
-  // A type that is no picture's is not handed to the browser as one.
+  // An unknown image type is not handed to the browser.
   expect(kindOf("odd", "image/x-unknown")).toEqual({
     ext: "",
     family: "other",
@@ -84,17 +84,17 @@ it("splits a long name before its end, which tells it apart", () => {
     "결제 웹훅 재시도 ",
     "설계.pdf",
   ]);
-  // A name without an extension keeps its last letters.
+  // A name without an extension keeps its last characters.
   expect(split("a-very-long-name-without-any")).toEqual([
     "a-very-long-name-without-",
     "any",
   ]);
-  // What follows a dot far from the end is no extension.
+  // A dot far from the end does not start an extension.
   expect(split("release.notes-for-everyone")).toEqual([
     "release.notes-for-every",
     "one",
   ]);
-  // The two parts are the name.
+  // The two parts join back into the name.
   for (const name of ["a.b", ".gitignore", "x", "report final (3).tar.gz"]) {
     expect(split(name).join("")).toBe(name);
   }

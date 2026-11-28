@@ -3,7 +3,8 @@ import { cls } from "../lib/cls.ts";
 import { Icon } from "./Icon.tsx";
 import type { IconName } from "./icons.ts";
 
-// Blank is a page that says one thing. A full one has no bar above it.
+// Blank is a page with a single message. full is for a page without the top
+// bar.
 export function Blank({
   glyph,
   tone,
@@ -36,7 +37,7 @@ export function Blank({
   );
 }
 
-// Empty stands where a list has nothing to show.
+// Empty stands in for an empty list.
 export function Empty({
   glyph,
   title,
@@ -60,7 +61,7 @@ export function Empty({
   );
 }
 
-// Loading stands where something is being read.
+// Loading stands in for content that is loading.
 export function Loading({ lines = 3 }: { lines?: number }) {
   return (
     <div

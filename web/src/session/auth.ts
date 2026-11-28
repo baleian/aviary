@@ -6,16 +6,14 @@ import { queryClient } from "../query.ts";
 import type { Issuer } from "./issuer.ts";
 import { readSettings } from "./settings.ts";
 
-// Who is signed in: the token that the requests carry. The OpenID Connect
-// issuer of the installation signs callers in, if the installation names
-// one. In development the accounts of the mock sign in instead, and the
-// token of one is its name.
+// The installation's OpenID Connect issuer signs callers in, if it names
+// one. With the mock backend, the mock's accounts sign in instead: an
+// account's token is its name, stored under KEY.
 const KEY = "mock.token";
 
-// The path that the issuer sends the browser back to: the sign-in screen.
+// The sign-in screen, where the issuer sends the browser back.
 const RETURN = "/signin";
 
-// Whether somebody is signed in.
 let signedIn = false;
 // Changes when the caller does, and not when the caller's token is renewed.
 let caller = 0;
@@ -26,35 +24,35 @@ let failure = "";
 let entered = 0;
 const listeners = new Set<() => void>();
 
-// How long after a sign-in a refused token counts as never accepted, in ms.
+// How long after a sign-in a rejected token counts as never accepted, in ms.
 const FRESH = 10_000;
 
-// enter makes the bearer of a token the caller: "" for nobody.
+// enter makes token the caller's: "" signs nobody in.
 function enter(token: string) {
   signedIn = token !== "";
   authorize(token);
   caller++;
-  // What the console has read was read for the caller before.
+  // Drop what was loaded for the previous caller.
   queryClient.clear();
   for (const listener of listeners) listener();
 }
 
-// start reads what the installation sets for the console, and finds out who
-// is signed in. The console shows after it, so that its first requests go
-// to the API of the installation with the caller's token.
+// start reads the installation's settings and finds out who is signed in.
+// The web UI renders after it, so that its first requests go to the
+// installation's API with the caller's token.
 export async function start(): Promise<void> {
   if (__FAKE_API__) return;
   const { api, oidc } = await readSettings();
   if (api) reach(api);
   if (!oidc) return;
-  // What talks to the issuer is loaded only where there is one.
+  // Load the OpenID Connect client only if there is an issuer.
   const { openIssuer } = await import("./issuer.ts");
   await signInWith(openIssuer(oidc, location.origin + RETURN));
 }
 
-// signInWith has an issuer sign the callers in: undefined for none. The
-// caller who signed in before is the caller again. If the issuer has just
-// sent the browser back, the sign-in ends here, and the browser goes on to
+// signInWith signs callers in with door, or nobody if door is undefined. A
+// caller who signed in before is signed in again. If the issuer has just
+// sent the browser back, signInWith finishes the sign-in and goes on to
 // where the caller was going.
 export async function signInWith(door: Issuer | undefined): Promise<void> {
   issuer = door;
@@ -78,21 +76,19 @@ export async function signInWith(door: Issuer | undefined): Promise<void> {
   }
 }
 
-// renew has the issuer renew the token of the caller, which the API has
-// refused.
+// renew asks the issuer for a new token after the API rejected the caller's.
 async function renew() {
   const next = await issuer?.renew();
   if (next) authorize(next);
 }
 
-// signsIn reports whether the installation names an issuer for the console
-// to sign callers in with.
+// signsIn reports whether there is an issuer to sign callers in.
 export function signsIn(): boolean {
   return !!issuer;
 }
 
-// begin sends the browser to the issuer to sign a caller in, who then comes
-// back to the path of the console.
+// begin sends the browser to the issuer to sign in, and then back to the
+// path back.
 export function begin(back: string): Promise<void> {
   failure = "";
   return issuer!.begin(back);
@@ -103,7 +99,7 @@ export function signInFailure(): string {
   return failure;
 }
 
-// signIn signs in an account of the mock, by its token.
+// signIn signs in a mock account by its token.
 export function signIn(token: string) {
   prefs.set(KEY, token || null);
   enter(token);
@@ -128,8 +124,8 @@ export function useCaller(): number {
 }
 
 if (__FAKE_API__) enter(prefs.get(KEY) ?? "");
-// A token that the API refuses has expired and could not be renewed, or is
-// not one of this installation.
+// A token that the API rejects has expired and could not be renewed, or is
+// not valid for this installation.
 onUnauthenticated(() => {
   if (!signedIn) return;
   if (Date.now() - entered < FRESH) {

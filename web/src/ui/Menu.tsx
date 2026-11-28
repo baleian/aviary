@@ -16,7 +16,7 @@ import type { IconName } from "./icons.ts";
 
 const Close = createContext<() => void>(() => {});
 
-// What Menu gives the button that opens it.
+// MenuButton holds the props that Menu passes to its button.
 export interface MenuButton {
   ref: RefObject<HTMLButtonElement | null>;
   "aria-haspopup": "true";
@@ -24,10 +24,10 @@ export interface MenuButton {
   onClick: () => void;
 }
 
-// Menu is a button and the menu that it opens below itself, or above if
-// there is no room below. button draws the button with what it is given.
-// The menu closes when one of its items is chosen, on a press outside it, on
-// Escape, and when the page goes elsewhere.
+// Menu is a button with a menu that opens below it, or above if there is no
+// room below. button renders the button with the given props. The menu
+// closes when an item is chosen, on a press outside it, on Escape, on
+// navigation, and when the window is resized.
 export function Menu({
   button,
   align = "left",
@@ -40,7 +40,7 @@ export function Menu({
   children: ReactNode;
 }) {
   const location = useLocation();
-  // The menu is open at the location at which it was opened.
+  // The menu is open only at the location where it was opened.
   const [openedAt, setOpenedAt] = useState<string | null>(null);
   const open = openedAt === location.key;
   const anchor = useRef<HTMLButtonElement>(null);
@@ -106,8 +106,7 @@ export function Menu({
   );
 }
 
-// MenuItem is a row of a menu: a link if it has a "to", and a button
-// otherwise.
+// MenuItem is a menu row: a link if it has to, and a button otherwise.
 export function MenuItem({
   text,
   small,
@@ -124,9 +123,9 @@ export function MenuItem({
   // A line below the text.
   small?: ReactNode;
   glyph?: IconName;
-  // What comes before the text instead of an icon.
+  // Shown before the text instead of an icon.
   lead?: ReactNode;
-  // Whether the row is the one in effect.
+  // Marks the current choice.
   on?: boolean;
   danger?: boolean;
   disabled?: boolean;

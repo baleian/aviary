@@ -42,7 +42,7 @@ export function ProjectTile({
   );
 }
 
-// AgentTile is the picture of an agent: a bird in one of six plumages.
+// AgentTile is an agent's picture: a bird in one of six colors.
 export function AgentTile({
   agent,
   size,

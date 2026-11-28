@@ -1,18 +1,18 @@
 import type { Item } from "./types.ts";
 
-// What a turn has said and done so far, assembled from its events the way
-// the API assembles the items of a turn that has ended.
+// Said is what a turn has said and done so far, assembled from its events
+// the same way the API assembles the items of an ended turn.
 export interface Said {
   items: Item[];
-  // The message that the last item is a piece of, if that item is text.
+  // The message ID of the last item, if that item is text.
   message?: unknown;
 }
 
 export const NOTHING: Said = { items: [] };
 
-// add returns what the turn has said and done after its next event. An
-// event that is not of an item returns the same, and turn.rewound nothing:
-// the events of the turn follow it again, from the first.
+// add returns said after the turn's next event. An event that is not about
+// an item returns said unchanged, and turn.rewound returns NOTHING: the
+// turn's events follow it again from the first.
 export function add(
   said: Said,
   type: string,
@@ -27,7 +27,7 @@ export function add(
       const kind = type === "message.delta" ? "message" : "thought";
       const message = data.message_id ?? null;
       const last = said.items.at(-1);
-      // The pieces of a message that follow each other are one text.
+      // Consecutive pieces of a message join into one text.
       if (last?.type === kind && said.message === message) {
         const joined = { ...last, text: last.text + data.text };
         return { items: said.items.with(-1, joined), message };
@@ -39,7 +39,7 @@ export function add(
     case "tool.update":
       return { ...said, items: merge(said.items, "tool_call", data) };
     case "plan.update": {
-      // The plan stays where it began, as it last stood.
+      // The plan keeps its first position, with its latest entries.
       const plan = { ...data, type: "plan" } as Item;
       const at = said.items.findIndex((item) => item.type === "plan");
       const items = at < 0 ? [...said.items, plan] : said.items.with(at, plan);
@@ -53,7 +53,7 @@ export function add(
     case "approval.resolved":
       return { ...said, items: merge(said.items, "approval", data) };
     case "surface.update": {
-      // The messages of a surface come one at a time.
+      // A surface's messages arrive one at a time.
       const at = said.items.findIndex(
         (item) => item.type === "surface" && item.id === data.id,
       );
@@ -88,8 +88,8 @@ export function add(
         items: merge(said.items, "surface", { id: data.id, waiting: false }),
       };
     case "surface.answered": {
-      // The data that the person sent is the surface's from then on, and
-      // the answer comes next in the turn.
+      // The data that the person sent becomes the surface's data, and the
+      // answer follows in the turn.
       const at = said.items.findIndex(
         (item) => item.type === "surface" && item.id === data.id,
       );
@@ -125,8 +125,8 @@ export function add(
   }
 }
 
-// merge puts the fields of an event into the item with its ID, which begins
-// with the first event that names it.
+// merge copies an event's fields into the item with the event's ID, which
+// the first event that names it creates.
 function merge(
   items: Item[],
   type: "tool_call" | "approval" | "surface",

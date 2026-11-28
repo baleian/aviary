@@ -25,7 +25,7 @@ export const PERMISSIONS: Permission[] = [
   "sessions.control_all",
 ];
 
-// What the console shows of a project on every screen of it.
+// What every project screen shows of the project.
 export interface ProjectContext {
   project: Tinted<Project>;
   agents: Tinted<Agent>[];
@@ -34,12 +34,11 @@ export interface ProjectContext {
   stores: SecretStore[];
   members: Member[];
   roles: Role[];
-  // What the caller may do in the project.
+  // The caller's permissions in the project.
   permissions: Permission[];
 }
 
-// The keys under which the console keeps what it read of a project, for
-// reading it again after a change.
+// The query keys of a project's data, for invalidating them after a change.
 export const keys = {
   agents: (project: string) => ["agents", project],
   providers: (project: string) => ["providers", project],
@@ -50,8 +49,8 @@ export const keys = {
   roles: ["roles"],
 };
 
-// permissionsIn works out what the caller may do in a project, from its
-// members and the roles. The API has no request that returns it.
+// permissionsIn works out the caller's permissions in a project from its
+// members and the roles. No API request returns them.
 export function permissionsIn(
   me: Me,
   members: Member[],
@@ -72,10 +71,9 @@ export function can(context: ProjectContext, permission: Permission): boolean {
   return context.permissions.includes(permission);
 }
 
-// sessionAccess returns what the caller may do with a session: whether it is
-// the caller's own, whether the caller may send messages to it, and whether
-// the caller may rename and end it. Without an identity provider every
-// session is the caller's.
+// sessionAccess returns whether a session is the caller's own, whether the
+// caller may send messages to it, and whether the caller may rename and end
+// it. Without an identity provider, every session is the caller's.
 export function sessionAccess(
   context: ProjectContext,
   me: Me,
@@ -91,7 +89,7 @@ export function sessionAccess(
 }
 
 // controls reports whether the caller may stop a turn and answer its
-// requests for approval.
+// approval requests.
 export function controls(context: ProjectContext, me: Me, turn: Turn): boolean {
   if (me.admin) return true;
   return turn.created_by === me.id
@@ -99,17 +97,17 @@ export function controls(context: ProjectContext, me: Me, turn: Turn): boolean {
     : can(context, "sessions.control_all");
 }
 
-// What useProjectContext found: the project, or that it is still being
-// read, or that the caller has no such project, or that reading it failed.
+// The result of useProjectContext: the project, or that it is still
+// loading, that the caller has no such project, or that loading failed.
 export type Found =
   | { state: "ready"; context: ProjectContext }
   | { state: "pending" }
   | { state: "missing" }
   | { state: "failed"; error: Error };
 
-// useProjectContext reads the project with the slug. The API does not tell
-// a project that does not exist from one that the caller is no member of,
-// and neither does the console.
+// useProjectContext reads the project with the slug. Like the API, it does
+// not distinguish a project that does not exist from one that the caller is
+// not a member of.
 export function useProjectContext(slug: string): Found {
   const me = useMe().data;
   const projects = useProjects().data;
@@ -200,7 +198,7 @@ export function useProjectContext(slug: string): Found {
   return context ? { state: "ready", context } : { state: "pending" };
 }
 
-// What each permission allows, in the words of the console.
+// What each permission allows, as the web UI describes it.
 export const ALLOWS: Record<Permission, string> = {
   "project.view": "See the project",
   "agents.manage": "Manage agents",
@@ -220,7 +218,7 @@ export const ROLE_NOTES: Record<string, string> = {
   auditor: "Reads every session",
 };
 
-// summary says in a few words what a set of permissions allows.
+// summary describes briefly what a set of permissions allows.
 export function summary(permissions: Permission[]): string {
   if (PERMISSIONS.every((permission) => permissions.includes(permission))) {
     return "Everything in this project";
@@ -237,9 +235,9 @@ export function summary(permissions: Permission[]): string {
   return ["See the project", ...words].join(" · ");
 }
 
-// mine returns the members of a project through which the caller is in it:
-// the caller as a user, and the caller's groups. A member who has not signed
-// in yet has no ID, and is nobody so far.
+// mine returns the project members through which the caller belongs to it:
+// the caller as a user, and the caller's groups. A user member who has not
+// signed in yet has no ID and matches nobody.
 export function mine(me: Me, members: Member[]): Member[] {
   return members.filter((member) =>
     member.user

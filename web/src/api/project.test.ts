@@ -18,8 +18,8 @@ const roles: Role[] = [
 
 const bob: Me = { id: "u-bob", groups: ["team-a"], admin: false };
 
-// member returns a member of the project: a user by ID, or else a group,
-// with a role, or else with permissions of its own.
+// member returns a project member, a user by ID or else a group, with a
+// role or else with its own permissions.
 function member(
   who: { user?: string; group?: string },
   grant: string | Permission[],
@@ -83,7 +83,7 @@ describe("permissionsIn", () => {
   it("gives nothing to a caller who is no member", () => {
     const members = [
       member({ user: "u-carol" }, "owner"),
-      // A member who has not signed in yet has no ID.
+      // A user member who has not signed in yet has no ID.
       { ...member({ user: "dana" }, "owner"), user: { username: "dana" } },
     ];
     expect(permissionsIn(bob, members, roles)).toEqual([]);

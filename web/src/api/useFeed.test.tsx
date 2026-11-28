@@ -24,7 +24,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-// following shows the feed of a project, and whether it is ready.
+// following renders useFeed for a project and returns whether it is ready.
 function following(id: string | undefined) {
   return renderHook(() => {
     useFeed(id);
@@ -61,10 +61,9 @@ it("has the sessions read again each time the stream has opened again", async ()
   const invalidate = vi.spyOn(queryClient, "invalidateQueries");
   const feed = following(project);
   await vi.waitFor(() => expect(feed.result.current).toBe(true));
-  // What was read after the first opening has missed nothing.
+  // Reads after the first opening missed nothing.
   expect(invalidate).not.toHaveBeenCalled();
-  // The API ends a stream after a few minutes, and the console opens it
-  // again.
+  // The API ends a stream after a few minutes, and the web UI reopens it.
   await act(() => vi.advanceTimersByTimeAsync(7 * 60 * 1000));
   expect(invalidate).toHaveBeenCalledTimes(2);
   expect(invalidate).toHaveBeenCalledWith({ queryKey: ["sessions"] });

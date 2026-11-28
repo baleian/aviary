@@ -9,42 +9,41 @@ import {
 } from "vite";
 import { viteStaticCopy } from "vite-plugin-static-copy";
 
-// AVIARY_API names an API for the development server to pass the requests
-// of the console on to, such as http://localhost:8080. Without it the
-// console is answered from example data, in the browser.
+// AVIARY_API is the API that the development server proxies /v1 to, such as
+// http://localhost:8080. Without it or AVIARY_PUBLIC_API, the web UI uses
+// the mock backend in the browser.
 //
-// AVIARY_PUBLIC_API names an API that the browser calls itself, at another
-// address than the console's: one that allows the origin of the console.
+// AVIARY_PUBLIC_API is an API that the browser calls directly, at another
+// origin. It must allow the web UI's origin.
 //
-// If the API authenticates its callers, AVIARY_OIDC_ISSUER and
-// AVIARY_OIDC_CLIENT_ID name the OpenID Connect issuer and the client that
-// the console signs them in with, and AVIARY_OIDC_SCOPES the scopes that it
-// asks for, if not "openid profile email".
+// If the API authenticates callers, AVIARY_OIDC_ISSUER and
+// AVIARY_OIDC_CLIENT_ID name the OpenID Connect issuer and client to sign in
+// with, and AVIARY_OIDC_SCOPES the scopes to request (default
+// "openid profile email").
 export default defineConfig(({ command, mode }) => {
   const env = loadEnv(mode, process.cwd(), "AVIARY_");
   const api = env.AVIARY_API;
-  // The tests are answered from the example data, whatever API the
-  // environment names. A build never is.
+  // Tests always use the mock backend, whatever the environment says. A
+  // build never does.
   const fake =
     mode === "test" || (command === "serve" && !api && !env.AVIARY_PUBLIC_API);
   return {
     plugins: [react(), settings(env), framed(), pdfData()],
     define: { __FAKE_API__: JSON.stringify(fake) },
-    // A build carries the licenses of the packages that it bundles, fonts
-    // included: most of them have to accompany every copy.
+    // Most licenses of the bundled packages, fonts included, must accompany
+    // every copy.
     build: { license: { fileName: "licenses.md" } },
     server: { proxy: api ? { "/v1": passOn(api) } : undefined },
     test: {
-      // Node's own localStorage warns unless it is given a file to keep.
+      // Node's built-in localStorage warns unless it is given a file.
       execArgv: ["--no-experimental-webstorage"],
     },
   };
 });
 
-// pdfData puts what PDF.js reads when a document needs it at /pdfjs, as the
-// package names it and with its licenses: the fonts and the character maps
-// that a PDF may leave out, and the decoders of pictures that browsers do
-// not have.
+// pdfData serves the files that PDF.js loads on demand at /pdfjs, with their
+// licenses: the standard fonts and character maps that a PDF may omit, and
+// the image decoders that browsers lack.
 function pdfData() {
   const from = "node_modules/pdfjs-dist/";
   const data = [
@@ -61,8 +60,8 @@ function pdfData() {
   });
 }
 
-// settings has the development server serve what an installation sets for
-// its console, at /config.json, from the environment.
+// settings serves the installation's settings for the web UI at
+// /config.json, from the environment.
 function settings(env: Record<string, string>): Plugin {
   const body = JSON.stringify({
     api: env.AVIARY_PUBLIC_API ?? "",
@@ -83,9 +82,8 @@ function settings(env: Record<string, string>): Plugin {
   };
 }
 
-// framed has the development server send the page in which a page of a
-// workspace shows as the server of the image sends it: without an origin,
-// and only into a frame of the web UI.
+// framed sends /sandbox.html with the same policy as the web image's server:
+// an opaque origin, and only the web UI may frame it.
 function framed(): Plugin {
   const confine: Connect.NextHandleFunction = (request, response, next) => {
     if (request.url?.split("?")[0] === "/sandbox.html") {
@@ -107,15 +105,15 @@ function framed(): Plugin {
   };
 }
 
-// passOn returns how the development server passes requests on to an API.
+// passOn returns the proxy options for the API at target.
 function passOn(target: string): ProxyOptions {
   return {
     target,
     changeOrigin: true,
     configure(proxy) {
-      // A stream of events is open once its headers have come, which may be
-      // long before its first event. They are passed on at once, and not
-      // with the first of what follows them.
+      // An event stream opens when its headers arrive, which may be long
+      // before the first event, so flush them instead of waiting for the
+      // first chunk.
       proxy.on("proxyRes", (answer, _request, response) => {
         if (answer.headers["content-type"]?.startsWith("text/event-stream")) {
           setImmediate(() => response.flushHeaders());

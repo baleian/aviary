@@ -1,11 +1,10 @@
 import { isSlug } from "./slug.ts";
 
-// What a form does not accept of what a person entered. Its message is shown
-// to them.
+// Wrong is a validation error whose message is shown to the user.
 export class Wrong extends Error {}
 
-// named reads the name and the slug of a form, and throws if the slug is not
-// one.
+// named reads a form's name and slug, and throws Wrong if the slug is
+// invalid.
 export function named(data: FormData): { slug: string; name: string } {
   const slug = text(data, "slug");
   if (!slug) throw new Wrong("Enter a slug.");
@@ -17,7 +16,7 @@ export function named(data: FormData): { slug: string; name: string } {
   return { slug, name: text(data, "name") };
 }
 
-// text reads a field of a form, without the space around it.
+// text returns a form field's trimmed value, or "" if it has none.
 export function text(data: FormData, field: string): string {
   const value = data.get(field);
   return typeof value === "string" ? value.trim() : "";

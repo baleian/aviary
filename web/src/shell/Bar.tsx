@@ -29,7 +29,7 @@ function ThemeRow() {
   );
 }
 
-// Account is the button of the caller, and the menu that it opens.
+// Account is the caller's button and its menu.
 function Account({ me }: { me: Me }) {
   // Without an identity provider nobody signs in, and the caller has no ID.
   if (!me.id) {
@@ -86,8 +86,8 @@ function Account({ me }: { me: Me }) {
   );
 }
 
-// Bar is the bar at the top of every signed-in screen: the project in view
-// and the way to another, the screens of the project, and the caller.
+// Bar is the top bar of every signed-in screen: the project switcher, the
+// project's tabs, and the caller's menu.
 export function Bar({ me }: { me: Me }) {
   const { dark } = useTheme();
   const projects = useProjects().data ?? [];

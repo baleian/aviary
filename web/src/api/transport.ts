@@ -1,22 +1,22 @@
 import { http } from "./http.ts";
 
-// The answer to a request. The names of its headers are in lower case.
+// The response to a request. Header names are in lower case.
 export interface Reply {
   status: number;
   headers: Record<string, string>;
   body: unknown;
 }
 
-// An event of a stream of server-sent events. The data is JSON text.
+// A server-sent event. The data is JSON text.
 export interface ServerEvent {
   id: string;
   type: string;
   data: string;
 }
 
-// What a stream calls as it goes: onOpen once the API has accepted it, then
-// onEvent for each event, and at last either onEnd, when the API ends the
-// stream, or onError, when the API refuses it or the connection breaks.
+// A stream calls onOpen once the API has accepted it, then onEvent for each
+// event, and finally either onEnd when the API ends the stream, or onError
+// when the API rejects it or the connection breaks.
 export interface StreamHandlers {
   onOpen: () => void;
   onEvent: (event: ServerEvent) => void;
@@ -24,20 +24,20 @@ export interface StreamHandlers {
   onError: (error: Reply | Error) => void;
 }
 
-// A Transport carries the requests of the console to the API.
+// A Transport carries the web UI's requests to the API.
 export interface Transport {
-  // send returns the answer to a request, whatever its status. It fails
-  // only if no answer comes.
+  // send returns the response to a request, whatever its status. It fails
+  // only if no response comes.
   send(
     method: string,
     path: string,
     options: { token: string; body?: unknown },
   ): Promise<Reply>;
 
-  // upload returns the answer to a request whose body is the file, of the
-  // type that the file says it is: a POST, unless it is told to PUT.
-  // onProgress is called with the bytes of the file that have gone, as they
-  // go. The signal gives the upload up: it then fails with an AbortError.
+  // upload sends the file as the request body, with the file's type, by
+  // POST unless method is PUT, and returns the response. onProgress is
+  // called with the number of bytes sent. signal aborts the upload, which
+  // then fails with an AbortError.
   upload(
     path: string,
     options: {
@@ -49,17 +49,16 @@ export interface Transport {
     },
   ): Promise<Reply>;
 
-  // download returns the answer to a GET, with the file that it carries if
-  // it does not refuse: all of the file, or no more than its first bytes if
-  // it is told how many.
+  // download returns the response to a GET, with its file if the request
+  // succeeded: the whole file, or only its first bytes if first is set.
   download(
     path: string,
     options: { token: string; first?: number },
   ): Promise<Reply & { file?: Blob }>;
 
-  // stream follows the server-sent events of a path, after the event with
-  // the ID if one is given. It returns a function that closes the stream,
-  // after which nothing more is called.
+  // stream follows the server-sent events at path, resuming after the event
+  // with the ID after if it is given. It returns a function that closes the
+  // stream, after which no handler is called.
   stream(
     path: string,
     options: { token: string; after?: string },
@@ -69,8 +68,8 @@ export interface Transport {
 
 let chosen: Promise<Transport> | undefined;
 
-// transport returns what carries the requests of the console: HTTP, or the
-// backend of the mock, which answers from example data in the browser.
+// transport returns the web UI's transport: HTTP, or the mock backend, which
+// answers from example data in the browser.
 export function transport(): Promise<Transport> {
   chosen ??= __FAKE_API__
     ? import("./fake.ts").then((module) => module.fake())

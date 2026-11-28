@@ -1,8 +1,8 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { openIssuer } from "./issuer.ts";
 
-// The library that talks to the issuer is stood in for: what it is given,
-// and what it answers. A browser and a real issuer check the rest.
+// A stand-in for the OpenID Connect library records its settings and returns
+// what a test gives it. The rest needs a browser and a real issuer.
 const library = vi.hoisted(() => ({
   settings: undefined as unknown,
   getUser: vi.fn(),

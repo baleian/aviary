@@ -1,12 +1,9 @@
 import type { McpServerTools, Tool, Transport } from "../api/types.ts";
 import { plural, sentence, transportName } from "./format.ts";
 
-// What the console finds among the MCP servers of a project, and what it
-// says of them.
-
-// matches reports whether an MCP server answers to what was sought: its
-// name, its slug, or one of its tools. It returns the tool that matched, if
-// a tool did.
+// matches reports whether an MCP server's name, slug or one of its tools
+// contains sought. It returns null for no match, and the tool's name if only
+// a tool matched.
 export function matches(
   server: { name: string; slug: string; tools?: { name: string }[] },
   sought: string,
@@ -20,8 +17,8 @@ export function matches(
   return tool ? { tool: tool.name } : null;
 }
 
-// said puts what came of asking a server for its tools in words, as a test
-// of the connection to it. transport is how the server was reached.
+// said describes the result of listing a server's tools, as a test of the
+// connection. transport is the transport that was used.
 export function said(
   asked: McpServerTools,
   transport: Transport,
@@ -30,7 +27,7 @@ export function said(
     return { tone: "bad", text: sentence("Not reached: " + asked.reason) };
   }
   const status = asked.status ?? 0;
-  // A server that answered, but did not list its tools, says why.
+  // A server that answered without listing its tools has a reason.
   if (status >= 200 && status < 300 && asked.reason) {
     return { tone: "bad", text: sentence(asked.reason) };
   }

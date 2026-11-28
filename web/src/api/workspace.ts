@@ -3,9 +3,8 @@ import { queryClient } from "../query.ts";
 import { api } from "./client.ts";
 import type { Entry, Found, Listing } from "./types.ts";
 
-// The files of a session's workspace: what its sandbox has under
-// /home/workspace. A path is relative to the workspace, and "" is the
-// workspace itself.
+// The files of a session's workspace, /home/workspace in its sandbox. Paths
+// are relative to the workspace, and "" is the workspace itself.
 
 const base = (session: string) => `/v1/sessions/${session}/files`;
 const at = (path: string) => "path=" + encodeURIComponent(path);
@@ -17,8 +16,8 @@ const listingKey = (session: string, path: string) => [
   path,
 ];
 
-// How many pages of a directory have been read, by session and path: a
-// directory that is read again is read as far as it was.
+// How many pages of each directory have been read, by session and path, so
+// that a directory read again is read as far as before.
 const pages = new Map<string, number>();
 const paged = (session: string, path: string) => session + "\n" + path;
 
@@ -44,9 +43,9 @@ async function listing(session: string, path: string): Promise<Listing> {
   return { entries, next: read.next };
 }
 
-// useListings reads the directories of a workspace at the paths, each as
-// far as more() has taken it. They are read again only when refresh() says
-// so: reading wakes a sandbox that sleeps.
+// useListings reads the workspace directories at paths, each as far as
+// more() has paged it. They are read again only on refresh(), because
+// reading wakes a sleeping sandbox.
 export function useListings(session: string, paths: string[], reads: boolean) {
   return useQueries({
     queries: paths.map((path) => ({
@@ -60,7 +59,7 @@ export function useListings(session: string, paths: string[], reads: boolean) {
   });
 }
 
-// more reads the next page of a directory, after those that were read.
+// more reads a directory's next page.
 export async function more(session: string, path: string): Promise<void> {
   const key = listingKey(session, path);
   const had = queryClient.getQueryData<Listing>(key);
@@ -74,13 +73,13 @@ export async function more(session: string, path: string): Promise<void> {
   );
 }
 
-// refresh reads again what was read of a workspace: its directories, and
-// the files that are shown.
+// refresh reloads what was read of a workspace: its directories and the
+// files shown.
 export function refresh(session: string): Promise<void> {
   return queryClient.invalidateQueries({ queryKey: ["files", session] });
 }
 
-// readNames reads the names of all the entries of a directory.
+// readNames reads the names of all entries in a directory.
 export async function readNames(
   session: string,
   path: string,
@@ -94,8 +93,7 @@ export async function readNames(
   return names;
 }
 
-// readFile reads a file of a workspace, or no more than its first bytes if
-// it is told how many.
+// readFile reads a workspace file, or only its first bytes if first is set.
 export function readFile(
   session: string,
   path: string,
@@ -104,13 +102,13 @@ export function readFile(
   return api.download(`${base(session)}/content?${at(path)}`, first);
 }
 
-// readArchive reads a directory of a workspace as a ZIP file.
+// readArchive reads a workspace directory as a ZIP file.
 export function readArchive(session: string, path: string): Promise<Blob> {
   return api.download(`${base(session)}/archive?${at(path)}`);
 }
 
-// putFile writes a file into a workspace, at the path, in place of the one
-// that is there. The directories above it are made.
+// putFile writes a file at path in a workspace, replacing any file there and
+// creating the parent directories.
 export function putFile(
   session: string,
   path: string,
@@ -124,8 +122,8 @@ export function putFile(
   );
 }
 
-// useSearch finds the files and directories of a workspace whose names have
-// the words.
+// useSearch finds the workspace files and directories whose names contain
+// words.
 export function useSearch(session: string, words: string) {
   return useQuery({
     queryKey: ["files", session, "search", words],

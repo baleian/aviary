@@ -33,7 +33,8 @@ afterEach(() => {
   queryClient.clear();
 });
 
-// answering returns how to have the API answer the next request.
+// answering stubs api.get and returns a function that answers the next
+// request.
 function answering() {
   let answer!: (body: unknown) => void;
   vi.spyOn(api, "get").mockReturnValue(
@@ -61,7 +62,7 @@ it("adds earlier turns before the turns that they were read for", async () => {
   await read;
   expect(seqs()).toEqual([19, 20, 21, 22]);
 
-  // The turns are read again while the earlier ones are on their way.
+  // The turns are read again while the earlier ones are loading.
   answer = answering();
   read = olderTurns("s1");
   queryClient.setQueryData(TURNS, [turn(41), turn(42)]);
@@ -91,7 +92,7 @@ it("adds older sessions after the sessions that they were read for", async () =>
   await read;
   expect(listed()).toEqual([["s9", "s8", "s7", "s6"], false]);
 
-  // The list is read again while the older ones are on their way.
+  // The list is read again while the older ones are loading.
   answer = answering();
   read = olderSessions("a1");
   queryClient.setQueryData<SessionPage>(LIST, {
@@ -117,13 +118,13 @@ it("adds a turn that the session got to the turns that were read", async () => {
   };
   await join(1);
   await join(2);
-  // A turn that is there is left alone.
+  // A turn that is already there is left alone.
   await join(2);
   await join(1);
   expect(seqs()).toEqual([1, 2]);
   expect(invalidate).not.toHaveBeenCalled();
 
-  // With more turns missing than the one, all are read again.
+  // If other turns are missing too, all are read again.
   await join(5);
   expect(seqs()).toEqual([1, 2]);
   expect(invalidate).toHaveBeenCalledWith({ queryKey: TURNS });
@@ -150,7 +151,7 @@ it("says where a turn is after each event that tells it", () => {
     started_at: NOW,
   });
   const running = turn(1, { state: "running", started_at: "earlier" });
-  // A time that the turn has is kept.
+  // A time that the turn already has is kept.
   expect(advance(running, event("turn.started"), NOW)).toEqual(running);
   const ended = { ...running, ended_at: "later" };
   expect(advance(ended, event("turn.cancelled"), NOW).ended_at).toBe("later");
@@ -190,8 +191,8 @@ it("says where a turn is after each event that tells it", () => {
   );
 });
 
-// following follows the turn t2 of the turns that were read, and returns
-// how to have an event of it come.
+// following follows the cached turn t2 with api.events stubbed, and returns a
+// function that delivers its next event.
 function following(onError = vi.fn(), onTitle?: (title: unknown) => void) {
   let tell!: (event: TurnEvent) => void;
   const stop = vi.fn();
@@ -222,15 +223,15 @@ it("keeps a turn as its events say it stands, with what it has said so far", () 
   expect(read()[1].items).toEqual([{ type: "message", text: "Hello" }]);
   expect(read()[1].started_at).toBe(started);
 
-  // A request that waits makes the turn wait, until it has its answer.
+  // A pending request makes the turn wait until it is answered.
   tell("approval.requested", { id: "1", options: [] });
   expect(read()[1].approvals).toMatchObject([{ id: "1" }]);
   tell("approval.resolved", { id: "1", outcome: "selected", option_id: "a" });
   expect(read()[1].approvals).toEqual([]);
   expect(read()[1].items!.length).toBe(2);
 
-  // An event that is not of the turn changes nothing, and no other turn is
-  // touched.
+  // An event that is not about the turn changes nothing, and other turns
+  // are untouched.
   const before = read();
   tell("session.update", { title: "A title" });
   expect(read()).toBe(before);
@@ -261,7 +262,7 @@ it("leaves a turn as its record has it once the turn has ended", () => {
     items: [{ type: "message", text: "From the record." }],
   });
   queryClient.setQueryData(TURNS, [record]);
-  // The events come again from the first, though the record was read
+  // The events start again from the first, though the record was read
   // meanwhile.
   const tell = following();
   tell("turn.started");
@@ -287,7 +288,7 @@ it("puts the record of a turn in its place once the turn has ended", async () =>
   tell("message.delta", { text: "Almost." });
   let answer = answering();
   tell("turn.completed", { stop_reason: "end_turn" });
-  // The turn has ended at once, with what it said.
+  // The turn ends at once, with what it said.
   expect(read()[0]).toMatchObject({
     state: "completed",
     stop_reason: "end_turn",
@@ -304,7 +305,7 @@ it("puts the record of a turn in its place once the turn has ended", async () =>
   await waitFor(() => expect(read()[0]).toEqual(record));
   expect(onError).not.toHaveBeenCalled();
 
-  // A record that cannot be read leaves the turn as its events told it.
+  // If the record cannot be read, the turn stays as its events reported it.
   queryClient.setQueryData(TURNS, [turn(2, { state: "running" })]);
   const failed = new Error("no answer");
   vi.spyOn(api, "get").mockRejectedValue(failed);
@@ -325,7 +326,7 @@ it("keeps what the events of a turn told when the turns are read again", async (
     told,
   ]);
   // The API lists the newest turn first, and a turn that has not ended
-  // without what it has said.
+  // without its items.
   const answer = answering();
   const wrapper = ({ children }: { children: ReactNode }) =>
     createElement(QueryClientProvider, { client: queryClient }, children);
@@ -355,15 +356,15 @@ it("keeps a turn that was added while the turns were read", async () => {
   const wrapper = ({ children }: { children: ReactNode }) =>
     createElement(QueryClientProvider, { client: queryClient }, children);
   const { result } = renderHook(() => useTurns("s1"), { wrapper });
-  // A message is sent before the answer comes, which is of the turns as
-  // they were.
+  // A message is sent before the response, which has the turns as they
+  // were.
   queryClient.setQueryData(TURNS, [...read(), turn(2, { state: "queued" })]);
   answer({ turns: [turn(1, { ended_at: "x", state: "completed" })] });
   await waitFor(() => expect(result.current.data![0].state).toBe("completed"));
   expect(result.current.data!.map((each) => each.seq)).toEqual([1, 2]);
 });
 
-// answered has the API answer the next request that is posted.
+// answered stubs api.post to respond with body.
 const answered = (body: unknown) =>
   vi.spyOn(api, "post").mockResolvedValue(body);
 
@@ -390,7 +391,7 @@ it("adds the turn of a message that it sends to the turns that were read", async
     text: "Next",
   });
   expect(seqs()).toEqual([1, 2]);
-  // The session may have told of the turn before the answer came.
+  // The session's update may have added the turn before the response.
   await sendMessage("s1", "Next");
   expect(seqs()).toEqual([1, 2]);
 });
@@ -438,8 +439,8 @@ it("keeps a turn that it stops as the API then has it", async () => {
   );
   await stopTurn("s1", "t2");
   expect(post).toHaveBeenCalledWith("/v1/turns/t2/cancel");
-  // What its events told stays, and so do the files of its message: the
-  // answer does not have them.
+  // What its events reported stays, and so do its attachments: the
+  // response lacks them.
   expect(read()[1]).toEqual(
     turn(2, {
       state: "running",
@@ -451,7 +452,7 @@ it("keeps a turn that it stops as the API then has it", async () => {
   );
   expect(read()[0]).toBe(first);
 
-  // A turn that has ended is as its record has it.
+  // A turn that has ended stays as its record has it.
   const ended = turn(2, { state: "completed", ended_at: "x" });
   queryClient.setQueryData(TURNS, [turn(1), ended]);
   await stopTurn("s1", "t2");
@@ -466,7 +467,7 @@ it("takes a turn that ended by itself for stopped", async () => {
     .mockRejectedValueOnce(new ApiError(409, refusal, {}));
   await stopTurn("s1", "t2");
   expect(read()[0].state).toBe("running");
-  // Any other refusal is the caller's to show.
+  // Any other error is for the caller to show.
   const other = new ApiError(403, { code: "forbidden", message: "no" }, {});
   post.mockRejectedValueOnce(other);
   await expect(stopTurn("s1", "t2")).rejects.toBe(other);
@@ -496,7 +497,7 @@ it("has the browser save the file of an attachment under its name", async () => 
     expect(download).toHaveBeenCalledWith("/v1/attachments/a1");
     expect(address).toHaveBeenCalledWith(file);
     expect(saved).toEqual(["blob:the-file", "보고서 (2).pdf"]);
-    // The address is given up once the browser has the file.
+    // The object URL is revoked once the browser has the file.
     expect(revoke).not.toHaveBeenCalled();
     vi.advanceTimersByTime(1000);
     expect(revoke).toHaveBeenCalledWith("blob:the-file");
@@ -536,7 +537,7 @@ it("passes on the title that a harness suggests for the session", () => {
   expect(onTitle).not.toHaveBeenCalled();
   tell("session.update", { title: "A title" });
   expect(onTitle).toHaveBeenCalledWith("A title");
-  // Nobody has to listen.
+  // onTitle is optional.
   following()("session.update", { title: "Another" });
 });
 
@@ -565,22 +566,22 @@ it("takes the title that a harness suggests only in the place of none, or of its
     .mockImplementation((path, body) =>
       Promise.resolve(titled(path.split("/").pop()!, (body as Session).title)),
     );
-  // A session without a title takes it, cut to a length.
+  // A session without a title takes it, truncated.
   queryClient.setQueryData(["session", "s1"], titled("s1", ""));
   await suggestTitle("s1", "word ".repeat(40));
   expect(title("s1").length).toBe(120);
   expect(title("s1").endsWith("…")).toBe(true);
-  // And another after it: the first was not a person's.
+  // And a later one: the first was not written by a person.
   await suggestTitle("s1", "Second thoughts");
   expect(title("s1")).toBe("Second thoughts");
 
-  // A session that the console named after its first message takes it.
+  // So does a session that the web UI named after its first message.
   vi.spyOn(api, "post").mockResolvedValue(titled("s2", "Fix the cart"));
   await startSession("a1", "Fix the cart");
   await suggestTitle("s2", "Cart totals");
   expect(title("s2")).toBe("Cart totals");
 
-  // A title that was there is someone's, and stays.
+  // A title that was already there is someone's, and stays.
   queryClient.setQueryData(["session", "s3"], titled("s3", "Named elsewhere"));
   await suggestTitle("s3", "Suggested");
   expect(title("s3")).toBe("Named elsewhere");
@@ -613,8 +614,8 @@ it("takes from its session that a turn has left the queue, and was told to stop"
     ended,
     turn(2, { state: "queued", position: 1, items }),
   ]);
-  // The turn was taken from the queue: its harness does not have the
-  // message yet.
+  // The turn left the queue, and its harness does not have the message
+  // yet.
   await noteTurn("s1", turn(2, { state: "running" }));
   expect(read()[1]).toEqual(turn(2, { state: "running", position: 1, items }));
   await noteTurn(
@@ -631,12 +632,12 @@ it("takes from its session that a turn has left the queue, and was told to stop"
     }),
   );
 
-  // A turn only moves on: what its events told is newer than what its
-  // session says after them.
+  // A turn only moves forward: what its events reported is newer than what
+  // its session reports after them.
   await noteTurn("s1", turn(2, { state: "queued", started_at: "later" }));
   expect(read()[1]).toMatchObject({ state: "running", started_at: "s" });
 
-  // A turn that has ended, and one that was not read, are left alone.
+  // A turn that has ended, and one that is not cached, are left alone.
   const before = read();
   await noteTurn("s1", turn(1, { state: "running" }));
   await noteTurn("s1", turn(9, { state: "running" }));
@@ -652,7 +653,7 @@ it("reads the record of a turn that its session says has ended, once", async () 
     turn(2, { state: "completed", ended_at: "2026-11-22T10:00:09Z" }),
   );
   expect(api.get).toHaveBeenCalledWith("/v1/turns/t2");
-  // The events of the turn say the same meanwhile.
+  // The turn's events report the same meanwhile.
   following()("turn.completed", { stop_reason: "end_turn" });
   expect(api.get).toHaveBeenCalledTimes(1);
   const record = turn(2, {

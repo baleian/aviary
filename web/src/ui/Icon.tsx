@@ -1,8 +1,8 @@
 import type { SVGProps } from "react";
 import type { IconName, SymbolName } from "./icons.ts";
 
-// Icon shows an icon of the sprite. className adds to its class, such as
-// "lg" for a larger one.
+// Icon renders an icon from the sprite. className adds classes, such as
+// "lg" for a larger icon.
 export function Icon({
   name,
   className,
@@ -17,7 +17,7 @@ export function Icon({
   );
 }
 
-// Use shows another symbol of the sprite, such as the wordmark.
+// Use renders another symbol from the sprite, such as the wordmark.
 export function Use({
   symbol,
   ...props

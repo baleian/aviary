@@ -5,16 +5,16 @@ import type { Session } from "../api/types.ts";
 import { label } from "../lib/format.ts";
 import { toast } from "../ui/toast.ts";
 
-// The requests for approval that the caller has been told of.
+// Approval requests that the caller was already notified of.
 const announced = new Set<string>();
 
-// How long the caller is told of a request that waits, in ms.
+// How long a notification shows, in ms.
 const SHOWN = 9000;
 
-// useAnnounce returns what tells the caller that a turn waits for an answer
-// that the caller may give, wherever in the project the caller is. It is
-// given each session of the project that changes. A request of the session
-// in view shows in its conversation, and is not told of.
+// useAnnounce returns a function that notifies the caller, anywhere in the
+// project, when a turn waits for an approval that the caller may give. Call
+// it with each project session that changes. Requests in the session in view
+// show in its conversation instead.
 export function useAnnounce(
   context: ProjectContext | undefined,
 ): (session: Session) => void {
