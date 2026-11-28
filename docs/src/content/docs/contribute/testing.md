@@ -68,7 +68,8 @@ Images built outside this repository are tested the same way; see
 1. `make e2e-up` creates the cluster, set up like the local cluster with
    Agent Substrate, PostgreSQL and Valkey, plus the mock model server and an
    OpenBao secret store, in which a test keeps a provider key.
-   `make e2e-run` runs all the tests, `TestAviary`.
+   `make e2e-run` runs `TestAviary`: every test that needs no identity
+   provider.
 2. `make e2e-move` moves the installation to MySQL, Redis and Keycloak,
    which are installed while the first part runs, and deletes PostgreSQL
    and Valkey. The chart upgrade migrates MySQL and starts the Supervisors
@@ -103,7 +104,7 @@ make e2e-run TESTS='-run "TestAviary/(the_installation|a_turn_waits)"'
 
 Keep the first test in the pattern: it waits until a new cluster runs turns,
 and nothing else runs if it fails. The tests that run in parallel are one
-level below `turns`.
+level below `turns` and `surfaces`.
 
 Tests that depend on the harness run for each harness in `E2E_HARNESSES`;
 the others run with the first one.

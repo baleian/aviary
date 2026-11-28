@@ -32,7 +32,7 @@ use it: see
   `"api_key": {"stored": true}`.
 - **A stored secret stays with its URL.** When you replace a provider, a
   secret given as `{"stored": true}` is kept only if the URL stays the same,
-  so a secret never goes to an endpoint that it was not given for.
+  so a stored secret does not follow the provider to another endpoint.
 - **A secret can stay in one of the project's secret stores.** Aviary then
   stores the secret's location, not the secret, and reads it from the store
   when a model request needs it. See [Secret stores](./secret-stores.md).

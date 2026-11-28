@@ -41,6 +41,10 @@ take room on the workers.
 A sleeping sandbox's snapshot keeps its processes and their memory, its
 files and its home. When the sandbox wakes, the harness continues where it
 was, and so does a turn that was running when the sandbox went to sleep.
+Substrate keeps the memory only when it can, and may keep only the files,
+as under memory pressure on the node: the sandbox then starts again with
+its home, a turn that was running fails, and the next turn's harness
+resumes the session.
 
 The home is the actor's durable directory: it holds the harness's state, the
 agent's files and what the agent installs with npm or pip. A snapshot takes

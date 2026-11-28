@@ -91,6 +91,6 @@
   <!-- The end -->
   <rect class="zone" x="40" y="236" width="820" height="56" rx="10"/>
   <text class="n" x="56" y="259">Ended</text>
-  <text class="d" x="108" y="259">by its owner, with its agent or after a time: the sandbox is deleted with its snapshot.</text>
+  <text class="d" x="108" y="259">by a user, with its agent or after a time: the sandbox is deleted with its snapshot.</text>
   <text class="d" x="108" y="275">The conversation stays.</text>
 </svg>

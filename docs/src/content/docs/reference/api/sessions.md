@@ -61,7 +61,8 @@ A session, as these requests return it, has:
   delay. A session has no `sandbox` before its first turn, unless a file was
   written into its [workspace](#workspace), and after it has ended.
 - **`last_turn`.** The newest turn, if the session has turns: the turn as in
-  [Turn records](./turns.md#turn-records), without its `text` and `items`.
+  [Turn records](./turns.md#turn-records), without its `text`,
+  `attachments` and `items`.
 - **`end_reason`.** `expired` for a session that ended because its last
   message was older than `sandboxes.retentionSeconds` (see
   [Configuration](../configuration.md#sandboxes)), and `agent_deleted` for

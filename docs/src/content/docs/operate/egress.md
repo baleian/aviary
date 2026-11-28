@@ -19,8 +19,13 @@ allows:
 The gateway refuses connections to any other host, and the sandbox resolves
 only the names of the hosts that it may reach. A name is resolved exactly as
 it is given, so a Service in the cluster needs its full name, such as
-`models.llm.svc.cluster.local`. Hosts are names: an IP address is reachable
-only through a pattern that allows every host, such as `https://*`.
+`models.llm.svc.cluster.local`. The policy names hosts, not IP addresses, so
+reach a host by its name.
+
+The gateway checks each new connection, and each request that it reads,
+against the sandbox's policy. A connection that it passes through unread is
+checked only when it opens: it keeps going until it ends, even if a later
+turn's policy no longer allows its host.
 
 ## Secrets
 
@@ -45,8 +50,9 @@ HTTPS connections to other hosts pass through the gateway unread.
 ## What the sandboxes may reach
 
 - `sandboxes.allowedHosts` lists the hosts that every sandbox may reach, as
-  URLs such as `https://*.example.com`. By default, any host on the HTTPS
-  and HTTP ports.
+  URLs such as `https://*.example.com`, where `*` stands for exactly one
+  label, or alone for any host. By default, any host on the HTTPS and HTTP
+  ports.
 - `sandboxes.localhost` names the host that replaces `localhost` or a
   loopback address in the URLs of model providers and MCP servers, for an
   installation on one machine.

@@ -15,11 +15,12 @@ bucket, keeps the snapshots of sleeping sandboxes, so a session can wake on
 any worker that has room. It also keeps the files that messages carry.
 
 A sandbox reaches the outside only through Substrate's **egress gateway**,
-and only the hosts of its turn. For each connection and request, the
-gateway asks a Supervisor whom it is for and logs the answer. It gets the
-secrets of the turn's provider and MCP servers from a Supervisor too, and
-adds them to the requests. The Supervisor runs as many replicas as the
-installation sets, and any replica serves any request.
+and only the hosts that the installation and its turn allow. For each
+connection and request, the gateway asks a Supervisor whom it is for and
+logs the answer. It gets the secrets of the turn's provider and MCP servers
+from a Supervisor too, and adds them to the requests. The Supervisor runs
+as many replicas as the installation sets, and any replica serves any
+request.
 
 ## The path of a turn
 
@@ -49,7 +50,7 @@ installation sets, and any replica serves any request.
 6. When the runner reports that the turn has ended, the Supervisor ends the
    turn and stores what the agent said and did. The harness and the files
    stay in the sandbox for the next turn. A session with no running turn is
-   put to sleep after a while, or when a queued turn needs its room: a
+   put to sleep after a while, or when another sandbox needs its room: a
    [snapshot](../operate/storage.md#the-snapshot) holds its sandbox, which
    leaves its worker. The next message wakes the session on a worker that
    has room, and the harness continues where it left off.

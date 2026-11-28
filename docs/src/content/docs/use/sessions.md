@@ -4,8 +4,8 @@ description: How a conversation with an agent runs, with its messages, files, wo
 ---
 
 A session is one conversation with an agent. It belongs to the user who
-created it, and only that user can send it messages. Each message is a
-turn.
+created it, and only that user or an administrator can send it messages.
+Each message is a turn.
 
 ![A session in the web UI](../../../assets/screens/session.png)
 

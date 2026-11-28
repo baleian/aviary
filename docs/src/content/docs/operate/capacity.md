@@ -46,12 +46,12 @@ replica can serve any request. A turn does not belong to one Supervisor: if
 the Supervisor that follows it goes away, another continues the turn from
 what was recorded.
 
-The events of a running turn are kept in the event log until the turn ends.
-If the event log loses them, as one that keeps its data in memory does when
-it restarts, the Supervisor reads the turn's events from its runner again
-and records them, so the turn continues with everything that the agent said
-and did. If the turn's sandbox is gone as well, the turn fails with what the
-event log still has.
+The event log keeps the events of running turns. If it loses a turn's
+events, as one that keeps its data in memory does when it restarts, the
+Supervisor reads the turn's events from its runner again and records them,
+so the turn continues with everything that the agent said and did. If the
+turn's sandbox is gone as well, the turn fails with what the event log still
+has.
 
 Supervisors do not wait for turns when they stop, as when their Deployment
 is scaled in or rolled out: another Supervisor continues the turns from what

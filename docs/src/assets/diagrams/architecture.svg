@@ -175,7 +175,7 @@
   <text class="d c" x="806" y="591">that the</text>
   <text class="d c" x="806" y="606">installation allows</text>
   <path class="e way" d="M540 454V520" marker-end="url(#w)"/>
-  <text class="l way" x="548" y="504">with the secrets added, to the turn's hosts only</text>
+  <text class="l way" x="548" y="504">with the secrets added, to allowed hosts only</text>
 
   <!-- Legend -->
   <rect class="box back" x="28" y="564" width="26" height="16" rx="4"/>
