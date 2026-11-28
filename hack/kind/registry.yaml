@@ -1,8 +1,7 @@
-# The registry of the local cluster, which holds the harness images. Substrate
-# pulls the image of a sandbox itself, by its digest, and takes
-# localhost:5001 for the registry that substrate.atelet.localhostRegistry
-# names: it pulls such an image from this one over HTTP. make images puts the
-# images in from a node.
+# The local cluster's registry, which holds the harness and runner images.
+# Substrate pulls sandbox images itself, by digest, and pulls localhost:5001
+# images over HTTP from the registry that substrate.atelet.localhostRegistry
+# names: this one. make images pushes the images from a node.
 apiVersion: apps/v1
 kind: Deployment
 metadata:

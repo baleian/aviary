@@ -1,44 +1,42 @@
-# The settings of a checkout: lines of NAME=value in .env, which Git ignores.
-# They take precedence over the environment, and the commands that make runs
-# have them in theirs.
+# Per-checkout settings: NAME=value lines in .env, which Git ignores. They
+# override the environment and are exported to the commands that make runs.
 ifneq ($(wildcard .env),)
 include .env
 export $(shell sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\) *=.*/\1/p' .env)
 endif
 
-# The public registries that the images come from. In a network that does
-# not reach one, .env, the environment or the command line names its mirror:
-# a registry, with a path if the mirror has one, such as
-# mirror.example.com/docker-hub.
+# The public registries that images come from. Where one is unreachable, set
+# it to a mirror in .env, the environment or the command line: a registry
+# host with an optional path, such as mirror.example.com/docker-hub.
 DOCKER_IO ?= docker.io
 GCR_IO ?= gcr.io
 GHCR_IO ?= ghcr.io
 QUAY_IO ?= quay.io
 REGISTRY_K8S_IO ?= registry.k8s.io
 export DOCKER_IO GCR_IO
-# The repository of Agent Substrate, whose source has the manifests of its
-# releases, or a mirror of it.
+# The Agent Substrate repository, or a mirror that serves its tag archives
+# at the same paths.
 SUBSTRATE_REPO ?= https://github.com/agent-substrate/substrate
-# The host of the public bucket of gVisor, gs://gvisor, from which the local
-# cluster takes the releases that its sandboxes run in, or a mirror of it
-# that serves the bucket.
+# The host of gVisor's public bucket, gs://gvisor, or a mirror that serves
+# the bucket at the same paths. make gvisor downloads the releases that the
+# sandboxes run in from it.
 STORAGE_GOOGLEAPIS_COM ?= https://storage.googleapis.com
 
 CLUSTER := aviary
 KIND_CONFIG ?= hack/kind/cluster.yaml
-# A directory of this machine in which the local cluster keeps its volumes
-# and the Secrets that their data depends on, so that a new cluster continues
-# with the data of the last one. Without it, the data goes with the cluster.
+# A directory on this machine where the local cluster keeps its volumes and
+# the Secrets their data depends on, so that a new cluster continues with the
+# last one's data. When empty, the data is deleted with the cluster.
 DATA ?=
-# The e2e runs in a cluster of its own. Clusters with different names can run
-# the e2e at the same time.
+# The e2e runs in its own cluster. Clusters with different names can run the
+# e2e at the same time.
 E2E_CLUSTER ?= aviary-e2e
 E2E_OUT := .out/e2e/$(E2E_CLUSTER)
 E2E_KUBECONFIG := $(CURDIR)/$(E2E_OUT)/host.kubeconfig
-# A run that names a target of the e2e works on the cluster of the e2e with
-# all of its targets. That cluster binds no port on the host, keeps no data
-# and has a kubeconfig of its own: kind locks the kubeconfig that it writes,
-# and the kubeconfig of the user stays untouched.
+# When make is run with an e2e target, every target in that run works on the
+# e2e cluster. That cluster binds no host port, keeps no data and has its own
+# kubeconfig: kind locks the kubeconfig it writes, and the user's kubeconfig
+# stays untouched.
 E2E := $(filter e2e e2e-up e2e-move e2e-run e2e-down,$(MAKECMDGOALS))
 ifneq ($(E2E),)
 CLUSTER := $(E2E_CLUSTER)
@@ -48,19 +46,18 @@ export KUBECONFIG := $(E2E_KUBECONFIG)
 endif
 KEPT := $(abspath $(patsubst ~/%,$(HOME)/%,$(DATA)))
 NODE_IMAGE := $(DOCKER_IO)/kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
-# Agent Substrate, which runs the sandboxes: the release whose manifests the
-# chart deploy/charts/substrate is made of. The source of the release is
-# verified against its checksum and is not kept in the repository.
+# The Agent Substrate release that deploy/charts/substrate and the
+# substrate-keys image are built from. Its source archive is verified
+# against the checksum and is not kept in the repository.
 SUBSTRATE := v1.0.1
 SUBSTRATE_SHA256 := a5ac0caa5e2bde5a0f8acd478db1b07a1b8f4942f594d570186dc0a5cd84cddb
 SUBSTRATE_SOURCE := .out/substrate-$(SUBSTRATE).tar.gz
 SUBSTRATE_OUT := .out/substrate-$(SUBSTRATE)
-# The chart of Substrate, packaged where the chart of Aviary depends on it.
+# The Substrate chart, packaged among the Aviary chart's dependencies.
 SUBSTRATE_CHART := deploy/charts/aviary/charts/substrate-$(shell sed -n 's/^version: //p' deploy/charts/substrate/Chart.yaml).tgz
-# The values of the local cluster for Substrate: the passwords of its
-# database and the keys of the S3 gateway.
+# Substrate's values for the local cluster: its database connection strings.
 SUBSTRATE_VALUES := .out/$(CLUSTER)-substrate.yaml
-# The harness images and the runner image of the cluster, at its registry,
+# Values that name the cluster's harness and runner images in its registry,
 # by digest.
 HARNESS_VALUES := .out/$(CLUSTER)-harnesses.yaml
 GO_IMAGE := $(DOCKER_IO)/library/golang:1.27.4-trixie@sha256:b54b2639de8c1bfe538ec5ffc45f29b1932235ac5f6d63c059853646677112d9
@@ -81,19 +78,19 @@ WEB_IMAGE := aviary-web:dev
 # Images that test-harness tests, for example
 # make test-harness HARNESS_IMAGES=<image>
 HARNESS_IMAGES ?= $(OPENCODE_IMAGE) $(CODEX_IMAGE) $(CLAUDE_CODE_IMAGE)
-# The builds take the mirrors of the registries and, if the environment names
-# them, those of the packages: GOPROXY, NPM_CONFIG_REGISTRY, CRATES_IO for
-# crates.io and DEB_DEBIAN_ORG for http://deb.debian.org.
+# Image builds take the registry mirrors and, if set in the environment, the
+# package mirrors: GOPROXY, NPM_CONFIG_REGISTRY, CRATES_IO for crates.io and
+# DEB_DEBIAN_ORG for http://deb.debian.org.
 BUILD := docker build $(addprefix --build-arg ,DOCKER_IO GCR_IO GOPROXY NPM_CONFIG_REGISTRY CRATES_IO DEB_DEBIAN_ORG)
 
 KUBECTL := kubectl --context kind-$(CLUSTER)
 HELM := helm --kube-context kind-$(CLUSTER)
-# With DATA, every node of the cluster mounts the directory of the volumes
-# where the cluster makes them, and a Secret that the data depends on is kept
-# with it. KEPT_MOUNTS adds the mount to the nodes of a kind configuration.
-# KEPT_SECRET applies the Secret of the directory, before a target would
-# create another, and KEEP_SECRET writes it there: their arguments are its
-# name and its namespace.
+# With DATA, every node mounts DATA/volumes where the cluster makes its
+# volumes, and the Secrets the data depends on are kept in DATA/secrets.
+# KEPT_MOUNTS adds the mount to each node of a kind configuration.
+# KEPT_SECRET, given a Secret's name, applies the kept copy before a target
+# would create a new Secret; KEEP_SECRET, given its name and namespace,
+# saves it.
 ifneq ($(KEPT),)
 KEPT_MOUNTS := awk -v volumes='$(KEPT)/volumes' '{ print } /^  - role:/ { printf "    extraMounts:\n      - {hostPath: \"%s\", containerPath: /var/local-path-provisioner}\n", volumes }'
 KEPT_SECRET = [ ! -e '$(KEPT)/secrets/$(1).json' ] || $(KUBECTL) apply --filename '$(KEPT)/secrets/$(1).json'
@@ -101,8 +98,8 @@ KEEP_SECRET = secret=$$($(KUBECTL) get secret $(1) --namespace $(2) --output jso
 	(umask 077 && printf '%s\n' "$$secret" | \
 		jq '{apiVersion, kind, type, data, metadata: {name: .metadata.name, namespace: .metadata.namespace}}' > '$(KEPT)/secrets/$(1).json')
 endif
-# The registries that have a mirror, each as registry=mirror, for the nodes
-# of the cluster.
+# The registries that have a mirror, as registry=mirror, for the cluster's
+# nodes.
 NODE_MIRRORS := $(filter-out docker.io=docker.io gcr.io=gcr.io ghcr.io=ghcr.io quay.io=quay.io registry.k8s.io=registry.k8s.io, \
 	docker.io=$(DOCKER_IO) gcr.io=$(GCR_IO) ghcr.io=$(GHCR_IO) quay.io=$(QUAY_IO) registry.k8s.io=$(REGISTRY_K8S_IO))
 # The harnesses that the e2e tests. The first also runs the tests that do not
@@ -110,19 +107,18 @@ NODE_MIRRORS := $(filter-out docker.io=docker.io gcr.io=gcr.io ghcr.io=ghcr.io q
 E2E_HARNESSES ?= opencode codex claude-code
 # Runs Go in a container, so the host needs no Go toolchain. The arguments
 # are the module directory and extra docker options. The aviary-go volume
-# caches modules and builds. Go takes its module proxy from GOPROXY, if the
-# environment names one.
+# caches modules and builds, and GOPROXY is passed on from the environment.
 IN_GO = docker run --rm --user $$(id -u):$$(id -g) --env HOME=/tmp --env GOCACHE=/go/cache --env GOPROXY \
 	--volume aviary-go:/go --volume $(CURDIR):/src --workdir /src/$(1) $(2) $(GO_IMAGE)
 GO = $(call IN_GO,$(1),$(2)) go
 GO_TEST := test -race -shuffle=on -count=1 -timeout 2m
 SQLC_RUN := docker run --rm --user $$(id -u):$$(id -g) \
 	--volume $(CURDIR)/supervisor:/src --workdir /src $(SQLC_IMAGE)
-# Cargo takes the crates of crates.io from the registry in CRATES_IO, if any.
+# With CRATES_IO, Cargo takes crates.io packages from that registry.
 CARGO := cargo$(if $(CRATES_IO), --config 'source.crates-io.replace-with="mirror"' --config 'source.mirror.registry="$(CRATES_IO)"')
 RENDER := helm template aviary deploy/charts/aviary --namespace aviary-system --values test/chart/required.yaml
 NGINX_IMAGE = $(DOCKER_IO)/$(shell sed -n 's/^FROM [^ ]*\/\(nginxinc[^ ]*\).*/\1/p' images/web/Dockerfile)
-# The tests of the web server stand in for the API behind it.
+# The web server tests play the API behind the server.
 WEB_SERVERS = NGINX_IMAGE=$(NGINX_IMAGE) docker compose --file test/web/compose.yaml --project-name aviary-test-web
 AMONG_WEB_SERVERS := --network aviary-test-web_default --env AVIARY_TEST_WEB=1 --network-alias api.test
 SERVICES := docker compose --file test/compose.yaml --project-name aviary-test-supervisor
@@ -165,7 +161,7 @@ test-supervisor:
 	$(call GO,supervisor,$(IN_SERVICES)) $(GO_TEST) $(TESTS); \
 		status=$$?; $(SERVICES) down --volumes; exit $$status
 
-# Builds the Supervisor from another module, with plugins of its own.
+# Builds the Supervisor from another module with its own plugins.
 test-plugin: TESTS ?= ./...
 test-plugin:
 	$(call GO,test/plugin) $(GO_TEST) $(TESTS)
@@ -181,15 +177,14 @@ test-web: web/node_modules/.package-lock.json
 	cd web && npm test -- $(TESTS)
 
 # Builds the documentation, which checks the links between its pages, and
-# checks that its reference has the requests and the metrics of the
-# Supervisor.
+# checks that the reference lists the Supervisor's requests and metrics.
 test-docs: TESTS ?= ./docs/...
 test-docs: docs
 	$(call GO,test) $(GO_TEST) $(TESTS)
 
-# Renders the chart with its default values and the required ones, with
-# those in test/chart and with a claim of the installation for the store of
-# its objects, checks the output, and checks that invalid values are refused.
+# Lints and renders the chart with the default and required values, with each
+# values file in test/chart and with an existing claim for the store's volume,
+# checks the output, and checks that invalid values are refused.
 test-chart: TESTS ?= ./chart/...
 test-chart: $(SUBSTRATE_CHART)
 	helm lint --strict --quiet deploy/charts/aviary --values test/chart/required.yaml
@@ -207,9 +202,9 @@ test-chart: $(SUBSTRATE_CHART)
 	! $(RENDER) --set substrate.gvisor.location=https://mirror.example.com/gvisor > /dev/null 2>&1
 	$(call GO,test,--env AVIARY_TEST_RENDERED=/src/.out/chart) $(GO_TEST) $(TESTS)
 
-# Runs the server of the web UI's image with the configuration of the image,
-# in front of an API and alone, and sends it requests. A page and a file
-# stand in for the web UI.
+# Runs the web UI image's server with the image's configuration, in front of
+# an API and alone, and sends it requests. Two pages and a file stand in for
+# the web UI.
 test-web-server: TESTS ?= ./web/...
 test-web-server:
 	mkdir -p .out/web/assets
@@ -221,8 +216,8 @@ test-web-server:
 		status=$$?; [ $$status = 0 ] || $(WEB_SERVERS) logs --no-color --tail 40; \
 		$(WEB_SERVERS) down --volumes; exit $$status
 
-# Tests the harness images in containers, without a cluster. Few run at a
-# time, since every harness needs memory.
+# Tests the harness images in containers, without a cluster. Only a few run
+# at a time, since each harness needs a lot of memory.
 test-harness: build $(RUNNER_A2UI)
 	AVIARY_HARNESS_IMAGES="$(HARNESS_IMAGES)" AVIARY_RUNNER_IMAGE=$(RUNNER_IMAGE) AVIARY_MODEL_IMAGE=$(MOCK_LLM_IMAGE) $(CARGO) test --locked --package aviary-runner --test harness -- \
 		--ignored --test-threads 3 $(TESTS)
@@ -239,9 +234,9 @@ $(SUBSTRATE_OUT)/source/go.mod: $(SUBSTRATE_SOURCE)
 	mkdir -p $(SUBSTRATE_OUT)/source
 	tar --extract --gzip -m --file $< --directory $(SUBSTRATE_OUT)/source --strip-components 1
 
-# The templates of the chart of Substrate made of the manifests of the
-# release, which its kustomize directory patches and fills with the values
-# of the chart, and its CRDs.
+# Generates the Substrate chart's templates and CRDs from the release's
+# manifests, which the chart's kustomize directory patches and helm.awk fills
+# with the chart's values.
 deploy/charts/substrate/templates/upstream.yaml: $(SUBSTRATE_OUT)/source/go.mod deploy/charts/substrate/kustomize/kustomization.yaml deploy/charts/substrate/kustomize/helm.awk
 	mkdir -p $(SUBSTRATE_OUT)/render/upstream deploy/charts/substrate/crds
 	cp -R $(SUBSTRATE_OUT)/source/manifests/ate-install/. $(SUBSTRATE_OUT)/render/upstream
@@ -254,23 +249,22 @@ deploy/charts/substrate/templates/upstream.yaml: $(SUBSTRATE_OUT)/source/go.mod 
 $(SUBSTRATE_CHART): deploy/charts/substrate/templates/upstream.yaml $(wildcard deploy/charts/substrate/*.yaml deploy/charts/substrate/templates/*)
 	helm package deploy/charts/substrate --destination $(@D)
 
-# Packages the chart as .out/aviary-<version>.tgz, with that of Substrate.
+# Packages the chart, with the Substrate chart, as .out/aviary-<version>.tgz.
 chart: $(SUBSTRATE_CHART)
 	helm package deploy/charts/aviary --destination .out
 
-# Installs the packages of the console in the versions that
-# web/package-lock.json names.
+# Installs the web UI's packages at the versions in web/package-lock.json.
 web/node_modules/.package-lock.json: web/package-lock.json
 	cd web && npm ci
 
-# Installs the packages of the documentation in the versions that
-# docs/package-lock.json names.
+# Installs the documentation's packages at the versions in
+# docs/package-lock.json.
 docs/node_modules/.package-lock.json: docs/package-lock.json
 	cd docs && npm ci
 
-# Bundles the A2UI agent SDK that the runner runs, from the packages that
-# runner/a2ui/package-lock.json names, and writes the skill that teaches
-# agents to draw from the catalog of agents.
+# Bundles the A2UI agent SDK for the runner, from the packages in
+# runner/a2ui/package-lock.json, and generates from the agent catalogs the
+# skill that teaches agents to draw.
 $(RUNNER_A2UI): runner/a2ui/node_modules/.package-lock.json web/src/a2ui/agent-catalogs.json $(wildcard runner/a2ui/*.js runner/a2ui/*.md runner/a2ui/shims/*.js)
 	cd runner/a2ui && npm run build
 
@@ -285,13 +279,13 @@ endif
 	kind get clusters 2>/dev/null | grep -qx $(CLUSTER) || \
 		kind create cluster --name $(CLUSTER) --image $(NODE_IMAGE) --config $(if $(KEPT),.out/cluster.yaml,$(KIND_CONFIG))
 ifneq ($(KEPT),)
-# A cluster that was made without the directory cannot be given it.
+# kind cannot add a mount to a cluster that was made without DATA.
 	docker inspect --format '{{range .Mounts}}{{println .Type .Destination}}{{end}}' $(CLUSTER)-control-plane | \
 		grep -qx 'bind /var/local-path-provisioner' || \
 		{ echo "The cluster $(CLUSTER) keeps no data, as it was made without DATA: make cluster-down deletes it." >&2; exit 1; }
 	$(KUBECTL) replace --force --filename hack/kind/storage-class.yaml
 endif
-# The nodes pull the images of a registry that has a mirror from the mirror.
+# The nodes pull the images of a mirrored registry from its mirror.
 	for mirror in $(NODE_MIRRORS); do \
 		registry=$${mirror%%=*}; mirror=$${mirror#*=}; \
 		case $$mirror in */*) root=$${mirror%%/*}/v2/$${mirror#*/};; *) root=$$mirror/v2;; esac; \
@@ -307,11 +301,10 @@ cluster-down:
 	kind delete cluster --name $(CLUSTER)
 
 # Prepares the local cluster for Agent Substrate, which the chart installs.
-# The nodes answer ARP for the addresses that they route, which gVisor needs
-# on kind, and a registry holds the harness images. A PostgreSQL of its own
-# keeps the records of Substrate, with the users and the schema that the
-# script of the release makes, and SUBSTRATE_VALUES gives the chart their
-# passwords.
+# The nodes answer ARP for the addresses they route, which gVisor needs on
+# kind, and a registry holds the harness and runner images. Substrate's own
+# PostgreSQL gets the users and schema that the release's setup script
+# creates, and SUBSTRATE_VALUES gives the chart their connection strings.
 substrate: $(SUBSTRATE_OUT)/source/go.mod
 	for node in $$(kind get nodes --name $(CLUSTER)); do \
 		docker exec $$node sysctl -q -w net.ipv4.conf.all.proxy_arp=1 || exit 1; \
@@ -374,7 +367,7 @@ redis:
 	$(KUBECTL) --namespace aviary-data rollout status deployment/redis --timeout 300s
 
 # The next two targets install a secret store in the local cluster, for
-# trying the secret stores of projects. Aviary itself does not need one.
+# trying projects' secret stores. Aviary itself does not need one.
 openbao:
 	$(KUBECTL) get secret openbao-root --namespace aviary-data >/dev/null 2>&1 || \
 		$(KUBECTL) create secret generic openbao-root --namespace aviary-data \
@@ -397,17 +390,17 @@ keycloak:
 	$(KUBECTL) --namespace aviary-data rollout status deployment/keycloak --timeout 300s
 	@echo "Keycloak is at http://localhost:8081"
 
-# Installs Headlamp in the local cluster, a web UI for its resources, logs
-# and events, at http://localhost:4466.
+# Installs Headlamp, a web UI for the cluster's resources, logs and events,
+# at http://localhost:4466.
 headlamp:
 	$(KUBECTL) apply -f hack/kind/headlamp.yaml
 	$(KUBECTL) --namespace headlamp rollout status deployment/headlamp --timeout 300s
 	@echo "Headlamp is at http://localhost:4466"
 
-# Installs Prometheus, which scrapes the metrics of Aviary and of Agent
-# Substrate, Loki with Alloy, which collects the logs of their pods, and
-# Grafana with the dashboards in deploy/grafana, at http://localhost:3000.
-# Grafana restarts, since it reads its data sources when it starts.
+# Installs Prometheus for the metrics of Aviary and Agent Substrate, Loki and
+# Alloy for their pods' logs, and Grafana with the dashboards in
+# deploy/grafana at http://localhost:3000. Grafana is restarted, since it
+# reads its data sources only when it starts.
 grafana:
 	$(KUBECTL) create namespace monitoring --dry-run=client --output yaml | $(KUBECTL) apply -f -
 	$(KUBECTL) create configmap grafana-dashboards --namespace monitoring \
@@ -420,9 +413,9 @@ grafana:
 	done
 	@echo "Grafana is at http://localhost:3000"
 
-# Builds the web UI and installs it in the local cluster, after make deploy,
-# at http://localhost:8082. Its server passes the requests of /v1 on to the
-# API. The image ID restarts its pod when the image changes.
+# Builds the web UI and installs it in the local cluster at
+# http://localhost:8082, after make deploy. Its server forwards /v1 requests
+# to the API. The image ID annotation restarts the pod when the image changes.
 web:
 	$(BUILD) --file images/web/Dockerfile --tag $(WEB_IMAGE) .
 	kind load docker-image --name $(CLUSTER) $(WEB_IMAGE)
@@ -433,27 +426,24 @@ web:
 	$(KUBECTL) --namespace aviary-system rollout status deployment/aviary-web --timeout 120s
 	@echo "The web UI is at http://localhost:8082"
 
-# Serves the console at http://localhost:5173 from its source in web/. A
-# change to the source shows in the browser when the file is saved. The
-# console is answered from example data, in the browser, unless API names an
-# API for it to use, for example that of the local cluster:
+# Serves the web UI from web/ at http://localhost:5173, reloading it when a
+# file is saved. Without API it runs on example data in the browser; API
+# names an API to use instead, such as the local cluster's:
 # make web-dev API=http://localhost:8080
-# If the API authenticates its callers, the environment names the OpenID
-# Connect issuer and the client that the console signs them in with, for
-# example those of make keycloak:
+# If the API authenticates callers, set the OpenID Connect issuer and client
+# in the environment, for example those of make keycloak:
 # AVIARY_OIDC_ISSUER=http://keycloak.localhost:8081/realms/aviary \
 # AVIARY_OIDC_CLIENT_ID=aviary make web-dev API=http://localhost:8080
 web-dev: web/node_modules/.package-lock.json
 	cd web && $(if $(API),AVIARY_API=$(API) )npm run dev
 
-# Builds the documentation into docs/dist, as a site of static files. The
-# build fails if a link between its pages leads nowhere. Astro, which builds
-# the site, reports nothing of its use.
+# Builds the documentation into docs/dist as a static site. The build fails
+# on a link between pages that leads nowhere.
 docs: docs/node_modules/.package-lock.json
 	cd docs && ASTRO_TELEMETRY_DISABLED=1 npm run build
 
-# Serves the documentation at http://localhost:4321 from its source in
-# docs/. A change to a page shows in the browser when its file is saved.
+# Serves the documentation from docs/ at http://localhost:4321, reloading a
+# page when its file is saved.
 docs-dev: docs/node_modules/.package-lock.json
 	cd docs && ASTRO_TELEMETRY_DISABLED=1 npm run dev
 
@@ -467,9 +457,10 @@ build: $(SUBSTRATE_OUT)/source/go.mod
 	$(BUILD) --file images/mock-llm/Dockerfile --tag $(MOCK_LLM_IMAGE) .
 	$(BUILD) --file images/substrate-keys/Dockerfile --tag $(SUBSTRATE_KEYS_IMAGE) $(SUBSTRATE_OUT)/source
 
-# Loads the images into the nodes of the cluster, and puts the harness images
-# and the runner image into its registry, from a node, as Substrate takes
-# them: by digest, at localhost:5001. HARNESS_VALUES names them for the chart.
+# Loads the images into the cluster's nodes, and pushes the harness and
+# runner images from a node into the cluster's registry, where Substrate
+# pulls them by digest as localhost:5001. HARNESS_VALUES names them for the
+# chart.
 images: build
 	kind load docker-image --name $(CLUSTER) $(SUPERVISOR_IMAGE) $(MOCK_LLM_IMAGE) $(SUBSTRATE_KEYS_IMAGE)
 	kind load docker-image --name $(CLUSTER) --nodes $(CLUSTER)-control-plane $(OPENCODE_IMAGE) $(CODEX_IMAGE) $(CLAUDE_CODE_IMAGE) $(RUNNER_IMAGE)
@@ -490,9 +481,9 @@ images: build
 	done
 	mv $(HARNESS_VALUES).new $(HARNESS_VALUES)
 
-# Creates the Secrets that the chart reads, and fails unless the cluster has
-# one database and one event log. Their URLs are built from their passwords.
-# The encryption key is created once: secrets encrypted with it cannot be
+# Creates the Secrets the chart reads, with the URLs of the cluster's
+# database and event log, and fails unless it has exactly one of each. The
+# encryption key is created only once: secrets encrypted with it cannot be
 # decrypted with another.
 secrets:
 	@installed() { $(KUBECTL) get secret "$$@" --namespace aviary-data --ignore-not-found --output name | wc -l; }; \
@@ -522,14 +513,13 @@ secrets:
 			--from-literal=k1=$$(openssl rand -base64 32)
 	$(call KEEP_SECRET,aviary-encryption,aviary-system)
 
-# Installs Aviary with Agent Substrate in the cluster, after make substrate
-# and make images, and copies the releases of gVisor into the store of the
-# chart with make gvisor. The image ID restarts the pods that run the
-# Supervisor image when the image changes. A model provider at localhost is
-# a model server on the machine that runs the cluster: the name
-# host.aviary-system.svc.cluster.local, which hack/kind/aviary-values.yaml
-# gives the sandboxes for it, has the address that Docker gives containers
-# for their host. VALUES adds values files, for example
+# Installs Aviary with Agent Substrate, after make substrate and make images,
+# and runs make gvisor. The image ID annotation restarts the pods that run
+# the Supervisor image when the image changes. The Service host.aviary-system
+# has the address Docker gives containers for their host, and
+# hack/kind/aviary-values.yaml makes it the sandboxes' localhost, so a model
+# provider at localhost reaches a model server on this machine. VALUES adds
+# values files, for example
 # make deploy VALUES=my-values.yaml
 deploy: secrets $(SUBSTRATE_CHART)
 	host=$$(docker run --rm --add-host host:host-gateway --entrypoint getent $(NODE_IMAGE) ahostsv4 host | head -n 1 | cut -d ' ' -f 1) && \
@@ -548,13 +538,13 @@ deploy: secrets $(SUBSTRATE_CHART)
 	$(MAKE) gvisor
 	@echo "The API is at http://localhost:8080"
 
-# Copies into the store of the chart the releases of gVisor that the
-# SandboxConfig of the cluster locates there, for the architectures of its
-# nodes, from the same names under STORAGE_GOOGLEAPIS_COM. atelet downloads
-# them from the store, and tries again until they are there. A release is
-# downloaded once, into .out/gvisor, and checked against its sha256. It is
-# sent from the node of a gateway: the policy of the store lets in no other
-# pods, but a node always reaches its own pods.
+# Copies the gVisor releases that the cluster's SandboxConfig locates in the
+# chart's store, for the nodes' architectures, from the same paths under
+# STORAGE_GOOGLEAPIS_COM. atelet downloads them from the store and retries
+# until they are there. Each release is downloaded once into .out/gvisor and
+# verified against its sha256. The upload runs on a store pod's node: the
+# store's network policy admits no other pods, but a node always reaches its
+# own pods.
 gvisor:
 	mkdir -p .out/gvisor
 	config=$$($(KUBECTL) get sandboxconfig gvisor-default --output json) && \
@@ -584,22 +574,22 @@ gvisor:
 		docker exec $$node rm /tmp/gvisor.tar.zstd || exit 1; \
 	done
 
-# Runs the e2e in a new cluster of its own, in two parts. All the tests run
-# on the installation of e2e-up. Then e2e-move moves it to MySQL, Redis and
-# Keycloak, which are installed while the first part runs, and the tests
-# that depend most on the database, the event log and the identity provider
-# run again there. The cluster is deleted if the tests pass. After a failure
-# it stays, with its logs and kubeconfig in .out/e2e/<cluster>:
+# Runs the e2e in a new cluster of its own, in two parts. All tests run on
+# the installation from e2e-up. Then e2e-move moves it to MySQL, Redis and
+# Keycloak, installed while the first part runs, and the tests that depend
+# most on the database, the event log and the identity provider run again.
+# The cluster is deleted if the tests pass. After a failure it is kept, with
+# its logs and kubeconfig in .out/e2e/<cluster>:
 # KUBECONFIG=.out/e2e/aviary-e2e/host.kubeconfig kubectl get pods --all-namespaces
-# make e2e-run reruns the tests of the part that the installation is in, and
-# make e2e-down deletes the cluster.
+# make e2e-run reruns the tests of the current part, and make e2e-down
+# deletes the cluster.
 e2e: e2e-up
 	$(MAKE) -j2 e2e-run mysql redis keycloak
 	$(MAKE) e2e-move
 	$(MAKE) e2e-run
 	$(MAKE) e2e-down
 
-# The values of the chart in the cluster of the e2e.
+# The chart's values in the e2e cluster.
 E2E_VALUES = --values test/e2e/values.yaml --values $(SUBSTRATE_VALUES) --values $(HARNESS_VALUES)
 
 # Installs Aviary in a new cluster for the e2e, on PostgreSQL and Valkey,
@@ -612,10 +602,10 @@ e2e-up: $(SUBSTRATE_CHART)
 	$(MAKE) gvisor CLUSTER=$(CLUSTER) DATA=
 	$(KUBECTL) --namespace aviary-e2e rollout status deployment/mock-llm --timeout 120s
 
-# Moves the installation of the e2e to MySQL, Redis and Keycloak, installing
-# those that the cluster does not have: PostgreSQL and Valkey are deleted,
-# the Secrets name MySQL and Redis, and the chart, upgraded with Keycloak,
-# migrates MySQL. The annotation restarts the pods that read the Secrets.
+# Moves the e2e installation to MySQL, Redis and Keycloak, installing any that
+# the cluster lacks: it deletes PostgreSQL and Valkey, points the Secrets at
+# MySQL and Redis, and upgrades the chart with Keycloak; the upgrade migrates
+# MySQL. The annotations restart the pods that read the Secrets.
 e2e-move: $(SUBSTRATE_CHART)
 	$(MAKE) mysql redis keycloak CLUSTER=$(CLUSTER) DATA=
 	$(KUBECTL) delete --filename hack/kind/postgres.yaml --filename hack/kind/valkey.yaml --ignore-not-found
@@ -628,9 +618,9 @@ e2e-move: $(SUBSTRATE_CHART)
 		--wait --timeout 10m
 
 # The tests run on the kind network and reach the API at the node port that
-# hack/kind/api.yaml opens. They are those of the part that the installation
-# is in: TestAviary, or TestMoved once e2e-move has moved it. The moved
-# installation authenticates requests, and the tests sign in.
+# hack/kind/api.yaml opens. They are the current part's tests: TestAviary, or
+# TestMoved once e2e-move has run. The moved installation authenticates
+# requests, and the tests sign in.
 e2e-run:
 	mkdir -p $(E2E_OUT)
 	kind get kubeconfig --internal --name $(CLUSTER) > $(E2E_OUT)/kubeconfig

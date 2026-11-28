@@ -1,5 +1,5 @@
-# Grafana for the local cluster, installed by `make grafana`, which keeps the
-# dashboards of deploy/grafana in the ConfigMap grafana-dashboards.
+# Grafana for the local cluster, installed by `make grafana`, which puts the
+# dashboards in deploy/grafana into the ConfigMap grafana-dashboards.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -25,7 +25,8 @@ data:
         url: http://prometheus:9090
         isDefault: true
         jsonData:
-          # The scrape interval, from which $__rate_interval is derived.
+          # Prometheus's scrape interval, from which $__rate_interval is
+          # derived.
           timeInterval: 15s
       - name: Loki
         type: loki

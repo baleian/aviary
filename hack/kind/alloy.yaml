@@ -1,5 +1,5 @@
-# Alloy for the local cluster, installed by `make grafana`, which sends the
-# logs of the pods of Aviary and of Agent Substrate to Loki.
+# Alloy for the local cluster, installed by `make grafana`. It sends the logs
+# of the Aviary and Agent Substrate pods to Loki.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -35,8 +35,8 @@ metadata:
   name: alloy
   namespace: monitoring
 data:
-  # Labels each line with the namespace, the pod, the container and, for the
-  # components of Agent Substrate, the app of its pod. Alloy reads the file
+  # Labels each line with its namespace, pod, container and, for Agent
+  # Substrate's components, the pod's app label. Alloy reads this file only
   # when it starts.
   config.alloy: |
     discovery.kubernetes "pods" {

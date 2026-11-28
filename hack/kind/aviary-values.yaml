@@ -1,12 +1,9 @@
-# The workers and the harnesses of the local cluster. make images puts the
-# harness images and the runner image into the registry of the cluster, and
-# names them by digest in a values file of its own. A model provider at localhost is a model
-# server on the machine that runs the cluster, at the name that make deploy
-# gives that machine. Substrate keeps its records in the PostgreSQL that make
-# substrate installs, whose passwords make substrate writes in a values file
-# of its own, and its snapshots in the store of the chart. atelet downloads
-# the releases of gVisor from the store as well, where make deploy copies
-# them, under the names that they have at storage.googleapis.com.
+# Values for the local cluster. make images and make substrate write the image
+# digests and Substrate's database connection strings into values files of
+# their own. sandboxes.localhost is the name that make deploy gives this
+# machine, so a model provider at localhost reaches a model server on it.
+# make gvisor copies the gVisor releases into the chart's store at
+# gvisor.location, under their names at storage.googleapis.com.
 substrate:
   atelet:
     localhostRegistry: kind-registry.aviary-data.svc.cluster.local:5000

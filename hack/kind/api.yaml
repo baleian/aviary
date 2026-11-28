@@ -1,7 +1,7 @@
 # Exposes the Aviary API on a node port, which hack/kind/cluster.yaml maps to
-# localhost:8080 and where the e2e reaches it as a client would. A client
-# cannot authenticate through the API server proxy, which does not pass on
-# the Authorization header.
+# localhost:8080 and the e2e uses as a client would. Clients cannot
+# authenticate through the API server proxy, which drops the Authorization
+# header.
 apiVersion: v1
 kind: Service
 metadata:

@@ -1,13 +1,13 @@
-# Loki for the local cluster, installed by `make grafana`, which keeps the
-# logs that hack/kind/alloy.yaml collects.
+# Loki for the local cluster, installed by `make grafana`. It stores the logs
+# that hack/kind/alloy.yaml collects.
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: loki
   namespace: monitoring
 data:
-  # One process with all of the components, which keeps the logs on its own
-  # disk while its pod lives.
+  # Runs all components in one process and keeps the logs on the pod's disk,
+  # so they last only as long as the pod.
   loki.yaml: |
     auth_enabled: false
     server:
