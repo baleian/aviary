@@ -253,7 +253,7 @@ it("closes with its button, with Escape and with a press beside the file", async
   };
   press(790, 20);
   expect(onClose).toHaveBeenCalledTimes(3);
-  // A press on the scrollbar scrolls.
+  // A press on the scrollbar does not close it.
   press(806, 20);
   expect(onClose).toHaveBeenCalledTimes(3);
   // A press on the file itself does not close.

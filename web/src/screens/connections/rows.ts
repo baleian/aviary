@@ -10,7 +10,7 @@ import { text, Wrong } from "../../lib/form.ts";
 export type Source = "value" | "stored" | "store";
 
 // HeaderRow is a header's row in a form. A row with a stored secret keeps it
-// unless it is replaced.
+// unless it is replaced or the URL changes.
 export interface HeaderRow {
   id: number;
   name: string;

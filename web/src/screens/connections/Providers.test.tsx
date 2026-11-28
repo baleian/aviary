@@ -36,8 +36,8 @@ it("lists the model providers, and where their keys are", async () => {
     "Used byBackend engineerReviewerrelease-helper",
   );
   expect(gateway.textContent).toContain("Key stored");
-  // A provider is listed by its name and its URL; where its key is in the
-  // store is not shown.
+  // A provider is listed by its name and its URL, and its key by the store
+  // that holds it.
   const local = await row("Local model server");
   expect(local.querySelector(".tx")!.textContent).toBe(
     "Local model serverhttp://10.0.0.5:8000/v1",

@@ -10,8 +10,8 @@ import { fast, leave, open, titled } from "../testing.tsx";
 beforeAll(fast);
 afterEach(leave);
 
-// part waits for the sessions to load and returns the part of the page with
-// the class.
+// part waits for the agents' cards and returns the part of the page with the
+// class.
 async function part(name: string) {
   await screen.findAllByRole("link", { name: /Backend engineer/ });
   return within(document.querySelector<HTMLElement>("." + name)!);
@@ -118,8 +118,7 @@ it("follows the sessions as they change, without being read again", async () => 
   expect(rows.getAllByRole("link")[0].textContent).toContain("Made elsewhere");
   expect(rows.getAllByRole("link").length).toBe(6);
 
-  // Answering the request lets the turn go on, and nothing waits for the
-  // caller.
+  // Once the request is answered, nothing waits for the caller.
   const turn = session.last_turn!;
   const asked = turn.approvals![0];
   request("POST", `/v1/turns/${turn.id}/approvals/${asked.id}`, {

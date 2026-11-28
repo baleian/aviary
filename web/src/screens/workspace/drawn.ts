@@ -329,8 +329,8 @@ export function blocksOf(items: Item[], setting: Setting): Block[] {
         }),
       });
     } else if (item.type === "thought") {
-      // Thoughts with nothing shown between them, as when only calls of show
-      // separate them, are joined into one.
+      // Thoughts with nothing shown between them are joined into one, as
+      // when only calls of show that changed earlier surfaces separate them.
       const joined =
         thought && out[out.length - 1] === thought.block ? thought : null;
       const text = joined ? joined.text + "\n\n" + item.text : item.text;

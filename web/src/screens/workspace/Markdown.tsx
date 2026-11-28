@@ -10,7 +10,8 @@ export function CodeBlock({
 }: {
   text: string;
   language?: string;
-  // Whether to hide a diff's file header lines.
+  // Whether to hide a diff's file header lines, and the bare "@@" that
+  // starts a diff the web UI made.
   bare?: boolean;
 }) {
   const diff = language === "diff" || /^(@@ |\+\+\+ |--- )/m.test(text);

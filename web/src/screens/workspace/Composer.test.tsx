@@ -89,7 +89,7 @@ it("takes what is written, and sends it with Enter or the button", async () => {
   const written = show({ text: "Hello" });
   expect(written.box.value).toBe("Hello");
   expect(written.send.disabled).toBe(false);
-  // Shift+Enter is a new line, and input methods use Enter while composing.
+  // Shift+Enter, and Enter while an input method composes, do not send.
   await user.type(written.box, "{Shift>}{Enter}{/Shift}");
   fireEvent.keyDown(written.box, { key: "Enter", isComposing: true });
   fireEvent.keyDown(written.box, { key: "Enter", keyCode: 229 });

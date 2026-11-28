@@ -329,7 +329,7 @@ export function Conversation({
   };
 
   // Words written on a surface that the unfinished turn's agent waits on go
-  // to the agent, with the surface's data.
+  // to the agent, with the surface's data if the person changed it.
   const say = (turn: Turn) =>
     turn === live && may
       ? async (

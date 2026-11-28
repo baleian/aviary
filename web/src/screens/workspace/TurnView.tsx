@@ -73,14 +73,14 @@ interface Trail {
 }
 
 // Drawn is a surface that the agent drew. While the agent waits for an
-// answer on it, it stands out and takes the person's actions, with a box for
-// words below it. What the agent then does with an answer stays inside it:
-// while the turn runs, only that the agent is working and the requests that
-// wait for a person; once the turn has ended, all of it, folded. After the
-// turn, a surface that the agent never waited on takes actions too, which
-// become the next message, and shows what the person left on it; one that
-// it waited on keeps what was sent. A surface that the agent deleted stays
-// as it was and takes nothing.
+// answer on it, it stands out, and a person who may answer acts on it or
+// writes in a box below it. What the agent then does with an answer stays
+// inside it: while the turn runs, only that the agent is working and the
+// requests that wait for a person; once the turn has ended, all of it,
+// folded. After the turn, a surface that the agent never waited on shows
+// what people left on it, and with onAct takes actions, which become the
+// next message; one that it waited on keeps what was sent. A surface that
+// the agent deleted stays as it was and takes nothing.
 function Drawn({
   item,
   over,
