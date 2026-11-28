@@ -1,7 +1,7 @@
 # Agent Substrate's PostgreSQL for the local cluster, installed by
 # `make substrate`. The Secret substrate-postgres holds the passwords of the
 # administrator and of Substrate's users. `make substrate` creates the users
-# with the release's setup script, which takes their passwords from the
+# with the release's setup script, and passes it their passwords from the
 # container's environment.
 apiVersion: apps/v1
 kind: StatefulSet

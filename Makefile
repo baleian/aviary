@@ -399,9 +399,9 @@ headlamp:
 	@echo "Headlamp is at http://localhost:4466"
 
 # Installs Prometheus for the metrics of Aviary and Agent Substrate, Loki and
-# Alloy for their pods' logs, and Grafana with the dashboards in
-# deploy/grafana at http://localhost:3000. Grafana is restarted, since it
-# reads its data sources only when it starts.
+# Alloy for the logs of the pods in aviary-system and ate-system, and Grafana
+# with the dashboards in deploy/grafana at http://localhost:3000. Grafana is
+# restarted, since it reads its data sources only when it starts.
 grafana:
 	$(KUBECTL) create namespace monitoring --dry-run=client --output yaml | $(KUBECTL) apply -f -
 	$(KUBECTL) create configmap grafana-dashboards --namespace monitoring \
@@ -541,11 +541,11 @@ deploy: secrets $(SUBSTRATE_CHART)
 
 # Copies the gVisor releases that the cluster's SandboxConfig locates in the
 # chart's store, for the nodes' architectures, from the same paths under
-# STORAGE_GOOGLEAPIS_COM. atelet downloads them from the store and retries
-# until they are there. Each release is downloaded once into .out/gvisor and
-# verified against its sha256. The upload runs on a store pod's node: the
-# store's network policy admits no other pods, but a node always reaches its
-# own pods.
+# STORAGE_GOOGLEAPIS_COM. atelet downloads them from the store, and tries
+# again after a failed download. Each release is downloaded once into
+# .out/gvisor and verified against its sha256. The upload runs on a store
+# pod's node: the store's network policy admits only the pods that use the
+# store, but a node always reaches its own pods.
 gvisor:
 	mkdir -p .out/gvisor
 	config=$$($(KUBECTL) get sandboxconfig gvisor-default --output json) && \

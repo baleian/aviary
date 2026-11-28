@@ -327,7 +327,8 @@ func TestNoPermissions(t *testing.T) {
 			}
 		}
 	}
-	// The schema is migrated once per release, before the Supervisors start.
+	// The schema is migrated on every install and upgrade, before the
+	// Supervisors start.
 	migrate := find(chart(t, "default"), "Job", "aviary-migrate")
 	if at(migrate, "metadata", "annotations", "helm.sh/hook") != "pre-install,pre-upgrade" ||
 		!reflect.DeepEqual(at(migrate, "spec", "template", "spec", "containers", 0, "args"), []any{"migrate"}) {

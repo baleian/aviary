@@ -1,6 +1,7 @@
 # Values for the e2e: replicated components, and the mock model server as the
 # only host that sandboxes reach besides their turn's provider and MCP
-# servers. make e2e-up adds the harness images.
+# servers. make e2e-up adds the harness images and Substrate's database
+# connection strings.
 supervisor:
   replicas: 2
   # The secret store that `make openbao` installs. The short cache lets a
@@ -13,8 +14,8 @@ substrate:
   atelet:
     localhostRegistry: kind-registry.aviary-data.svc.cluster.local:5000
   snapshots:
-    # Short, so that a session that sleeps between two tests wakes from the
-    # object storage.
+    # Short, so that a sandbox that sleeps for a while in a test wakes from
+    # the object storage.
     uploadDelay: 5s
     detachDelay: 30s
   # Two gateways share the store's volume, and either serves any request.

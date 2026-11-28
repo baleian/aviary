@@ -59,8 +59,8 @@ spec:
       targetPort: http
 ---
 # The mock model server as the tests' MCP servers, each at its own host: the
-# egress gateway puts a header's secret into every request to a host,
-# whichever server the request is for.
+# egress gateway puts a header's secret into the requests to a host,
+# whichever server they are for.
 apiVersion: v1
 kind: Service
 metadata:

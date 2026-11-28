@@ -1307,8 +1307,8 @@ func mcpCalls(t *testing.T, of turn) []string {
 	return called
 }
 
-// awake is longer than a harness waits for the result of a call while it is
-// awake: OpenCode waits a minute.
+// awake is longer than some harnesses wait for the result of a call while
+// they are awake: OpenCode waits a minute.
 const awake = 65 * time.Second
 
 // An agent draws surfaces with show. A surface that it waits on puts its
