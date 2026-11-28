@@ -39,8 +39,8 @@ turns servers on and off in its details, from its next message on.
 - **The host of a server is a name**, as for a model provider: the
   sandboxes of the sessions that have the server on may reach it.
 - **An agent names the servers that its sessions start with**, and a
-  session can turn any of the project's servers on or off. A session keeps
-  only where it differs from its agent, and follows the agent otherwise.
+  session can turn any of the project's servers on or off. A session stores
+  only how it differs from its agent, and follows the agent otherwise.
   Deleting a server removes it from the agents and sessions that had it.
 - **A turn's harness reaches the servers that its session has on** at their
   URLs, with their headers. It sends a placeholder in place of each secret,

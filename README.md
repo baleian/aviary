@@ -79,8 +79,8 @@ make deploy            # install Aviary and Agent Substrate with the Helm chart
 make web               # build and install the web UI
 ```
 
-Then open the web UI at http://localhost:8082, add a model provider, create
-an agent and send it a message. The
+Then open the web UI at http://localhost:8082, create a project, add a model
+provider, create an agent and send it a message. The
 [quick start](docs/src/content/docs/start/quick-start.md) lists the tools
 your machine needs and walks through each step.
 

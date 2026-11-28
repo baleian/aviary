@@ -57,7 +57,7 @@ that directory beside the conversation, and updates as the agent works.
 
 - **Browsing.** The tree opens directories in place and finds files by name.
   A file opens in a tab: text as it is written, and Markdown, web pages,
-  pictures and PDFs rendered. Of a long text file, the first mebibyte shows.
+  pictures and PDFs rendered. A long text file shows only its first mebibyte.
 - **Web pages.** A page that the agent wrote runs its scripts, for example a
   report with a chart. It runs isolated from the web UI, with no access to
   your data. It can load resources by full URL, such as a library, but not
@@ -118,7 +118,7 @@ message. See [MCP servers](./mcp-servers.md).
 
 ## Ending a session
 
-**End session**, in a session's menu, deletes its sandbox with its snapshot
+**End the session…**, in a session's menu, deletes its sandbox with its snapshot
 and everything the agent had in it. The conversation stays readable, and
 the session accepts no more messages. A session cannot be ended while it
 has an unfinished turn.

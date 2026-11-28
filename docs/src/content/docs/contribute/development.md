@@ -73,9 +73,9 @@ DATA=/home/me/aviary-data
 ```
 
 `make cluster-up` then creates a cluster whose nodes keep their volumes
-under `volumes` in that directory, each in a directory named after its
-claim: the database, and the object storage with the sandboxes' snapshots
-and the files that messages carry. `make substrate`, `make postgres`,
+under `volumes` in that directory, each in `<namespace>/<claim>`: the
+database, and the object storage with the sandboxes' snapshots and the
+files that messages carry. `make substrate`, `make postgres`,
 `make mysql` and `make deploy` keep the database passwords and the
 encryption key, which the data depends on, under `secrets`. A new cluster
 created with the same directory has the projects, sessions and turns of the
