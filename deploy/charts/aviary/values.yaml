@@ -120,10 +120,10 @@ sandboxes:
   # or file request wakes it on a worker with room, and what was running goes
   # on. A turn that has waited this long for a person's answer sleeps too,
   # until the answer; one whose agent waits for an answer on a surface that
-  # it drew sleeps after a short wait. With 0, a session sleeps only to make
-  # room for a queued turn.
+  # it drew sleeps after a short wait. With 0, a session sleeps only when
+  # another sandbox needs its room or its worker goes away.
   idleSeconds: 300
-  # Seconds after its last turn after which a session ends: its sandbox and
+  # Seconds after its last message after which a session ends: its sandbox and
   # snapshot are deleted, and its conversation stays in the database. 0 keeps
   # the sandbox until the session is ended.
   retentionSeconds: 0
@@ -143,9 +143,9 @@ sandboxes:
 
 runtime:
   # Maximum number of queued turns. A turn is queued until a worker has room
-  # for its session's sandbox, and queued turns run in arrival order. Beyond
-  # the limit, new messages are refused and the client is told to retry
-  # later. 0 means no limit.
+  # for its session's sandbox, and turns get that room in arrival order.
+  # Beyond the limit, new messages are refused and the client is told to
+  # retry later. 0 means no limit.
   maxQueuedTurns: 500
   # Seconds a turn may stay queued before it expires. 0 means no limit.
   maxQueueWaitSeconds: 120
@@ -158,9 +158,9 @@ runtime:
   # turn that runs longer fails, and what runs in its sandbox is stopped.
   # Must be positive.
   maxTurnSeconds: 1800
-  # Maximum bytes of the input or output of a tool call that turn events
+  # Maximum bytes of a text in a tool call's input or output that turn events
   # report. Longer text is truncated in the events; the agent itself gets all
-  # of it. 0 means no limit.
+  # of it. 0 means no limit. Changes apply to new sessions.
   maxToolOutputBytes: 65536
   # Maximum bytes of a message attachment, and maximum number of attachments
   # per message. maxAttachments 0 disables attachments.

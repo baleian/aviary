@@ -1,7 +1,7 @@
 # The Substrate release's manifests, patched for Aviary. make renders them
 # with upstream/ as the release's manifests/ate-install directory, and
 # kustomize/helm.awk turns AVIARY_VALUE_<name> and AVIARY_INCLUDE_<name> into
-# the templates of templates/_helpers.tpl.
+# the chart's templates substrate.<name>.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 

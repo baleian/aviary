@@ -592,7 +592,7 @@
     {
       "type": "timeseries",
       "title": "Oldest turn by state",
-      "description": "Age of the oldest turn in each state: since its message for a queued turn, and since it left the queue for the others. An age well beyond the limit of its state means that no Supervisor is ending the turn.",
+      "description": "Age of the oldest turn in each state: since its message for a queued turn, and since it left the queue for the others. A queued or starting turn well beyond its state's limit means that no Supervisor is ending it.",
       "id": 102,
       "gridPos": {"h": 8, "w": 8, "x": 16, "y": 19},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
@@ -909,7 +909,7 @@
     {
       "type": "timeseries",
       "title": "Queue length when accepted",
-      "description": "Queued turns, the new one included, when turns were accepted. 0 for a turn that started at once.",
+      "description": "Queued turns, the new one included, when turns were accepted: 1 when no other turn was queued.",
       "id": 28,
       "gridPos": {"h": 8, "w": 6, "x": 6, "y": 43},
       "interval": "1m",
@@ -985,7 +985,7 @@
     {
       "type": "timeseries",
       "title": "Approval requests waiting",
-      "description": "Approval requests that wait for a person's answer. A turn can have several.",
+      "description": "Requests that wait for a person's answer: approval requests, and surfaces that an agent waits on. A turn can have several.",
       "id": 103,
       "gridPos": {"h": 8, "w": 6, "x": 18, "y": 43},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
@@ -1459,7 +1459,7 @@
     {
       "type": "stat",
       "title": "Secret reads in range",
-      "description": "Values read from secret stores in the selected range, and reads that failed. A model request whose key cannot be read gets 503.",
+      "description": "Values read from secret stores in the selected range, and reads that failed. A model or MCP request whose secret cannot be read fails.",
       "id": 73,
       "gridPos": {"h": 8, "w": 6, "x": 18, "y": 78},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
