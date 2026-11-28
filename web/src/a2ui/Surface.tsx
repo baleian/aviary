@@ -5,7 +5,9 @@ import {
   type ProcessableMessage,
 } from "@a2ui/web_core";
 import {
+  type Ref,
   useEffect,
+  useImperativeHandle,
   useLayoutEffect,
   useState,
   useSyncExternalStore,
@@ -138,6 +140,12 @@ class Feed {
   }
 }
 
+// What a surface tells of itself: its data, if a person has changed it since
+// its messages left it.
+export interface SurfaceHandle {
+  edited(): Record<string, unknown> | undefined;
+}
+
 // Surface shows a surface: one that an agent draws with its messages, or one
 // that the console draws. Its actions go to onAction. locked shows its
 // inputs as they are, without letting them change.
@@ -148,6 +156,7 @@ export function Surface({
   locked = false,
   className,
   onAction,
+  ref,
 }: {
   id: string;
   messages?: A2uiMessage[];
@@ -155,6 +164,7 @@ export function Surface({
   locked?: boolean;
   className?: string;
   onAction?: OnAction;
+  ref?: Ref<SurfaceHandle>;
 }) {
   // What the surface has when it first shows is given at once. What comes
   // later is given before the page is painted again: the components that
@@ -169,6 +179,10 @@ export function Surface({
   useLayoutEffect(() => {
     feed.take(id, messages, drawn, now);
   });
+  useImperativeHandle(ref, () => ({ edited: () => feed.edited(id) }), [
+    feed,
+    id,
+  ]);
 
   const [busy, setBusy] = useState<string>();
   useEffect(() => {

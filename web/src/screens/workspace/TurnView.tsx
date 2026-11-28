@@ -1,6 +1,6 @@
 import type { ActionPayload } from "@a2ui/web_core";
-import { memo, type ReactNode } from "react";
-import { Surface } from "../../a2ui/Surface.tsx";
+import { memo, type ReactNode, useRef } from "react";
+import { Surface, type SurfaceHandle } from "../../a2ui/Surface.tsx";
 import type { Tinted } from "../../api/queries.ts";
 import type { Agent, Item, McpServer, Turn } from "../../api/types.ts";
 import { cls } from "../../lib/cls.ts";
@@ -11,7 +11,7 @@ import { Chip } from "../../ui/Chip.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { Time } from "../../ui/Time.tsx";
 import type { Who } from "../../ui/who.ts";
-import { type Block, blocksOf } from "./drawn.ts";
+import { type Block, blocksOf, type Left } from "./drawn.ts";
 import { Carried } from "./Files.tsx";
 import { Say } from "./Say.tsx";
 
@@ -57,8 +57,13 @@ type OnAct = (
 ) => Promise<boolean>;
 
 // What sends what a person wrote on a surface that waits for them to its
-// agent. It reports whether the words were taken.
-type OnSay = (surface: string, text: string) => Promise<boolean>;
+// agent, with the data of the surface if they changed it. It reports whether
+// the words were taken.
+type OnSay = (
+  surface: string,
+  text: string,
+  data?: Record<string, unknown>,
+) => Promise<boolean>;
 
 // What came of the answers on a surface: the blocks of what was answered and
 // what the agent did with it, and how many answers there were.
@@ -73,15 +78,17 @@ interface Trail {
 // does with an answer stays within it: while the turn goes on, only that the
 // agent works and the requests that wait for a person, and once the turn has
 // ended, all of it, folded. Once the turn has ended, a surface that the agent
-// never waited on takes actions too, which are then the next message: one
-// that it waited on keeps what was sent. One that the agent deleted stays as
-// it was, and takes nothing.
+// never waited on takes actions too, which are then the next message, and
+// shows what the person left on it with them: one that it waited on keeps
+// what was sent. One that the agent deleted stays as it was, and takes
+// nothing.
 function Drawn({
   item,
   over,
   asker,
   agent,
   trail,
+  left = [],
   render,
   onAct,
   onSay,
@@ -92,17 +99,29 @@ function Drawn({
   // The agent's name.
   agent: string;
   trail?: Trail;
+  // What people left on the surface when they pressed its buttons after
+  // its turn ended.
+  left?: Record<string, unknown>[];
   render: (block: Block) => ReactNode;
   onAct?: OnAct;
   onSay?: OnSay;
 }) {
+  const view = useRef<SurfaceHandle>(null);
   const waiting = !!item.waiting && !over;
   const deleted = "deleteSurface" in (item.messages.at(-1) ?? {});
   const locked = deleted || !onAct || (over ? !!item.asked : !waiting);
+  const messages = [
+    ...(deleted ? item.messages.slice(0, -1) : item.messages),
+    ...left.map((value) => ({
+      version: "1.0",
+      updateDataModel: { surfaceId: item.id, path: "/", value },
+    })),
+  ];
   const surface = (
     <Surface
+      ref={view}
       id={item.id}
-      messages={deleted ? item.messages.slice(0, -1) : item.messages}
+      messages={messages}
       className="drawn"
       locked={locked}
       onAction={(action, data) =>
@@ -116,7 +135,10 @@ function Drawn({
     <div className={cls("a2-form", waiting && "a2-ask")}>
       {surface}
       {waiting && onSay && (
-        <Say to={agent} onSay={(text) => onSay(item.id, text)} />
+        <Say
+          to={agent}
+          onSay={(text) => onSay(item.id, text, view.current?.edited())}
+        />
       )}
       {waiting && !onAct && (
         <p className="appr-w">
@@ -187,6 +209,7 @@ function Blocks({
   writing,
   asker,
   person,
+  left,
   onAnswer,
   onStop,
   onAct,
@@ -203,6 +226,7 @@ function Blocks({
   // Who is to answer the requests of the turn.
   asker: Who;
   person: (id?: string) => Who;
+  left?: Left;
   onAnswer?: (request: string, option: string) => Promise<boolean>;
   onStop?: () => void;
   onAct?: OnAct;
@@ -251,6 +275,7 @@ function Blocks({
         asker={asker}
         agent={agent}
         trail={trailOf(block.surface.id)}
+        left={left?.get(block.surface.id)}
         render={render}
         onAct={onAct}
         onSay={onSay}
@@ -411,6 +436,7 @@ export const TurnView = memo(function TurnView({
   person,
   kept = true,
   awaits,
+  left,
   onStop,
   onAgain,
   onAnswer,
@@ -426,6 +452,9 @@ export const TurnView = memo(function TurnView({
   // Whether the API still has the files of the message: it keeps them
   // until the session ends.
   kept?: boolean;
+  // What people left on the surfaces of the turn when they pressed their
+  // buttons after it ended.
+  left?: Left;
   // What the turn waits for before it starts: for the sandbox of its
   // session to wake, if it was asleep.
   awaits?: "wake";
@@ -510,6 +539,7 @@ export const TurnView = memo(function TurnView({
             writing={stands === "running"}
             asker={person(turn.created_by)}
             person={person}
+            left={left}
             onAnswer={onAnswer}
             onStop={onStop}
             onAct={onAct}

@@ -36,11 +36,12 @@ it was and takes nothing more.
 An agent may wait on a surface until you answer there: a form to fill in, a
 choice to make, a draft to agree on. The session then needs your input, and
 the surface has a border while it waits. You answer with one of its buttons,
-or in words, in the box at its foot. The agent gets your answer and goes on
-in the same turn. It may change the surface and wait on it again, as when
-you ask it to shorten a draft, until you send the draft or stop. The message
-box sends nothing meanwhile, as while the agent works: to talk of something
-else, answer the surface or stop the turn first.
+or in words, in the box at its foot, and the surface keeps what you changed
+on it either way. The agent gets your answer and goes on in the same turn.
+It may change the surface and wait on it again, as when you ask it to
+shorten a draft, until you send the draft or stop. The message box sends
+nothing meanwhile, as while the agent works: to talk of something else,
+answer the surface or stop the turn first.
 
 What the agent does after an answer stays with the surface. While it works,
 the surface says so. Once the turn has ended, a line under the surface
@@ -61,7 +62,8 @@ A surface that the agent did not wait on, such as a dashboard, keeps its
 buttons once its turn has ended. A button sends the next message: the text
 of the button, and its action with what the action carries, such as the
 values of a form, which the agent takes up as a new request. The button of
-a row of a table tells which row it is on.
+a row of a table tells which row it is on. The surface keeps what you chose
+or wrote on it.
 
 ## In the API
 

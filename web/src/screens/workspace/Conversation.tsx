@@ -4,6 +4,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -37,6 +38,7 @@ import { person } from "../../ui/who.ts";
 import { barred, type Compose } from "./compose.ts";
 import { Composer, Gate } from "./Composer.tsx";
 import { Details } from "./Details.tsx";
+import { leftOn } from "./drawn.ts";
 import { FilesPane } from "./files/Pane.tsx";
 import { useShown } from "./files/state.ts";
 import { mcpOf } from "./servers.ts";
@@ -93,6 +95,7 @@ export function Conversation({
   const [loading, setLoading] = useState(false);
   const list = turns.data ?? NONE;
   const newest = list.at(-1);
+  const left = useMemo(() => leftOn(list), [list]);
   const who = useCallback(
     (user?: string) => person(me, context.members, user),
     [me, context.members],
@@ -275,9 +278,10 @@ export function Conversation({
       }
     : undefined;
   const why = barred(context, me, session.data);
-  // What a person does on a surface goes to the agent that waits for it,
-  // with the data of the surface if they changed it, or else, once its turn
-  // has ended, is the next message of the session.
+  // What a person does on a surface goes to the agent that waits for it, or
+  // else, once its turn has ended, is the next message of the session. The
+  // data of the surface goes along if they changed it, for the surface to
+  // show it as they left it.
   const act = (turn: Turn) => {
     if (!turn.ended_at) {
       return turn === live && may
@@ -305,7 +309,11 @@ export function Conversation({
         : undefined;
     }
     if (why || unfinished) return undefined;
-    return async (surface: string, action: ActionPayload) => {
+    return async (
+      surface: string,
+      action: ActionPayload,
+      data?: Record<string, unknown>,
+    ) => {
       try {
         toEnd();
         await sendMessage(id, action.userMessage || action.name, [], {
@@ -313,6 +321,7 @@ export function Conversation({
           surface,
           name: action.name,
           ...(action.context && { context: action.context }),
+          ...(data && { data }),
         });
       } catch (failure) {
         oops(failure);
@@ -322,12 +331,17 @@ export function Conversation({
   };
 
   // What a person writes on a surface that the agent of the turn that has
-  // not ended waits on goes to the agent.
+  // not ended waits on goes to the agent, with the data of the surface too.
   const say = (turn: Turn) =>
     turn === live && may
-      ? async (surface: string, text: string) => {
+      ? async (
+          surface: string,
+          text: string,
+          data?: Record<string, unknown>,
+        ) => {
           try {
-            if (!(await answerSurface(live.id, surface, { text }))) {
+            const answer = { text, ...(data && { data }) };
+            if (!(await answerSurface(live.id, surface, answer))) {
               toast("Someone has already answered this.");
             }
             return true;
@@ -373,6 +387,7 @@ export function Conversation({
                 person={who}
                 kept={!session.data.ended_at}
                 awaits={turn.id === compose.woken ? "wake" : undefined}
+                left={left.get(turn.id)}
                 onStop={turn.id === unfinished ? stop : undefined}
                 onAnswer={turn.id === unfinished ? answer : undefined}
                 onAct={act(turn)}

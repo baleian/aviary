@@ -328,7 +328,8 @@ export interface Answer {
 }
 
 // What a person did, once its turn had ended, on a surface that an agent
-// never waited on: the action, as A2UI names it, with its context. The
+// never waited on: the action, as A2UI names it, with its context, and the
+// data of the surface if they changed it, which the surface then shows. The
 // message of the turn that it began is the text of the action.
 export interface Acted {
   // The turn that drew the surface.
@@ -336,6 +337,7 @@ export interface Acted {
   surface: string;
   name: string;
   context?: Record<string, unknown>;
+  data?: Record<string, unknown>;
 }
 
 export interface PlanEntry {

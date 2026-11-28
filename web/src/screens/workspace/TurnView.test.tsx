@@ -9,6 +9,7 @@ import type { Tinted } from "../../api/queries.ts";
 import type { Agent, Item, McpServer, Turn } from "../../api/types.ts";
 import * as toasts from "../../ui/toast.ts";
 import type { Who } from "../../ui/who.ts";
+import { type Left, leftOn } from "./drawn.ts";
 import { TurnView } from "./TurnView.tsx";
 
 afterEach(() => {
@@ -60,7 +61,12 @@ function show(
       action: ActionPayload,
       data?: Record<string, unknown>,
     ) => Promise<boolean>;
-    onSay?: (surface: string, text: string) => Promise<boolean>;
+    onSay?: (
+      surface: string,
+      text: string,
+      data?: Record<string, unknown>,
+    ) => Promise<boolean>;
+    left?: Left;
   } = {},
 ) {
   // Without items the turn is as its record has it before it has ended.
@@ -932,12 +938,22 @@ it("takes the words of a person who may answer on a surface that waits", async (
   expect(send.disabled).toBe(true);
   // Words that were not taken stay.
   await user.type(reply, "Shorter, please{Enter}");
-  expect(onSay).toHaveBeenCalledWith("s1", "Shorter, please");
+  expect(onSay).toHaveBeenCalledWith("s1", "Shorter, please", undefined);
   expect(reply.value).toBe("Shorter, please");
   taken = true;
   await user.click(send);
   expect(onSay).toHaveBeenCalledTimes(2);
   expect(reply.value).toBe("");
+  // What the person changed on the surface goes with their words.
+  await user.type(
+    within(element).getByRole("textbox", { name: "Name" }),
+    "Ada",
+  );
+  await user.type(reply, "Use my name{Enter}");
+  expect(onSay).toHaveBeenLastCalledWith("s1", "Use my name", {
+    total: 412,
+    form: { name: "Ada" },
+  });
   // Shift and Enter is a new line.
   await user.type(reply, "a{Shift>}{Enter}{/Shift}b");
   expect(reply.value).toBe("a\nb");
@@ -1073,6 +1089,35 @@ it("says that what the agent drew could not all be shown", () => {
   expect(element.querySelector(".a2-broken summary")!.textContent).toBe(
     "Part of this could not be shown",
   );
+});
+
+it("shows a surface as people left it with its buttons after its turn", () => {
+  const acted = (seq: number, name?: string): Turn =>
+    turn({
+      id: `t${seq}`,
+      seq,
+      action: {
+        turn: "t1",
+        surface: "s1",
+        name: "go",
+        ...(name && { data: { total: 412, form: { name } } }),
+      },
+    });
+  // In the order of the turns that the buttons began, and only what was
+  // changed.
+  const left = leftOn([acted(6), acted(5, "Grace"), turn({}), acted(4, "Ada")]);
+  expect(left.get("t1")?.get("s1")).toEqual([
+    { total: 412, form: { name: "Ada" } },
+    { total: 412, form: { name: "Grace" } },
+  ]);
+  const { element } = show({}, [drawn()], {
+    onAct: vi.fn(),
+    left: left.get("t1"),
+  });
+  const name = within(element).getByRole<HTMLInputElement>("textbox", {
+    name: "Name",
+  });
+  expect(name.value).toBe("Grace");
 });
 
 it("keeps a surface that the agent deleted as it was, taking nothing", () => {

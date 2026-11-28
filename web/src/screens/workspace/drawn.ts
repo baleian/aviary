@@ -1,5 +1,5 @@
 import type { Drawn, Part } from "../../a2ui/Surface.tsx";
-import type { Item, McpServer } from "../../api/types.ts";
+import type { Item, McpServer, Turn } from "../../api/types.ts";
 import { label, transportName } from "../../lib/format.ts";
 import type { Who } from "../../ui/who.ts";
 import {
@@ -28,6 +28,28 @@ type SurfaceItem = Extract<Item, { type: "surface" }>;
 export type Block =
   | { key: string; drawn: Drawn; waits?: boolean }
   | { key: string; surface: SurfaceItem };
+
+// What people left on the surfaces of a turn when they pressed buttons of
+// them after it ended: the data of each surface, by its ID, in the order of
+// the turns that the buttons began.
+export type Left = Map<string, Record<string, unknown>[]>;
+
+// leftOn returns what people left on the surfaces of each turn, by the
+// turn's ID.
+export function leftOn(turns: Turn[]): Map<string, Left> {
+  const left = new Map<string, Left>();
+  for (const turn of [...turns].sort((a, b) => a.seq - b.seq)) {
+    const acted = turn.action;
+    if (!acted?.data) continue;
+    const surfaces: Left = left.get(acted.turn) ?? new Map();
+    left.set(acted.turn, surfaces);
+    surfaces.set(acted.surface, [
+      ...(surfaces.get(acted.surface) ?? []),
+      acted.data,
+    ]);
+  }
+  return left;
+}
 
 // What the parts are drawn with.
 export interface Setting {
