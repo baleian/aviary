@@ -8,8 +8,8 @@ publish = false
 agent-client-protocol = { version = "5.2.0", features = ["process", "unstable_end_turn_token_usage"] }
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio"] }
 futures = { version = "0.3.34", default-features = false, features = ["async-await", "std"] }
-jsonschema = { version = "0.63.2", default-features = false }
 rmcp = { version = "3.12.0", default-features = false, features = ["server", "transport-io"] }
+rquickjs = { version = "0.15.0", features = ["parallel"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 time = { version = "0.3.55", default-features = false, features = ["std"] }

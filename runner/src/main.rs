@@ -92,6 +92,7 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::{oneshot, watch};
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
+mod a2ui;
 mod files;
 mod mcp;
 mod surfaces;
@@ -279,8 +280,6 @@ struct Turn {
     /// How many requests for a person the turn has made: its approval
     /// requests and the calls of show that wait on a surface.
     requests: usize,
-    /// What the agent has drawn in the turn.
-    drawn: surfaces::Drawn,
     /// The call of show that waits for a person to answer, if any.
     waiting: Option<Waiting>,
 }
@@ -303,6 +302,7 @@ impl Turn {
         if name == FINISHED || name == FAILED {
             self.ended = true;
             self.waiting = None;
+            surfaces::end(&self.id);
         }
     }
 }
@@ -435,8 +435,7 @@ impl Runner {
                 waiting.surface
             ));
         }
-        let surfaces = turn.drawn.take(&show)?;
-        for (surface, message) in surfaces.into_iter().zip(show.messages) {
+        for (surface, message) in surfaces::take(&turn.id, &show)? {
             turn.push(SURFACE_UPDATE, &json!({"id": surface, "message": message}));
         }
         let shown = match show.waits {
@@ -595,7 +594,6 @@ async fn start(
         ended: false,
         tell,
         requests: 0,
-        drawn: surfaces::Drawn::default(),
         waiting: None,
     });
     let _ = runner.orders.unbounded_send(Order { start, told });

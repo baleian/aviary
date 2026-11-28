@@ -66,6 +66,9 @@ HARNESS_VALUES := .out/$(CLUSTER)-harnesses.yaml
 GO_IMAGE := $(DOCKER_IO)/library/golang:1.27.4-trixie@sha256:b54b2639de8c1bfe538ec5ffc45f29b1932235ac5f6d63c059853646677112d9
 SQLC_IMAGE := $(DOCKER_IO)/sqlc/sqlc:1.31.1@sha256:70f53171d27b2424e9358869975455a6e955a5aa8e58a998a270a6e34e525537
 
+# The A2UI agent SDK, bundled for the runner.
+RUNNER_A2UI := runner/a2ui/dist/a2ui.js
+
 SUPERVISOR_IMAGE := aviary-supervisor:dev
 RUNNER_IMAGE := aviary-runner:dev
 HARNESS_BASE_IMAGE := aviary-harness-base:dev
@@ -139,7 +142,7 @@ sqlc:
 
 # Checks formatting, runs the linters, and checks that the generated code is
 # up to date.
-lint: web/node_modules/.package-lock.json docs/node_modules/.package-lock.json
+lint: web/node_modules/.package-lock.json docs/node_modules/.package-lock.json $(RUNNER_A2UI)
 	@files=$$($(call IN_GO) gofmt -l supervisor test) || exit 1; \
 		[ -z "$$files" ] || { echo "gofmt would change these files:"; echo "$$files"; exit 1; }
 	for module in supervisor test test/mock-llm test/plugin; do $(call GO,$$module) vet ./... || exit 1; done
@@ -167,7 +170,7 @@ test-plugin: TESTS ?= ./...
 test-plugin:
 	$(call GO,test/plugin) $(GO_TEST) $(TESTS)
 
-test-runner:
+test-runner: $(RUNNER_A2UI)
 	$(CARGO) test --locked --package aviary-runner $(TESTS)
 
 test-mock-llm: TESTS ?= ./...
@@ -220,7 +223,7 @@ test-web-server:
 
 # Tests the harness images in containers, without a cluster. Few run at a
 # time, since every harness needs memory.
-test-harness: build
+test-harness: build $(RUNNER_A2UI)
 	AVIARY_HARNESS_IMAGES="$(HARNESS_IMAGES)" AVIARY_RUNNER_IMAGE=$(RUNNER_IMAGE) AVIARY_MODEL_IMAGE=$(MOCK_LLM_IMAGE) $(CARGO) test --locked --package aviary-runner --test harness -- \
 		--ignored --test-threads 3 $(TESTS)
 
@@ -264,6 +267,14 @@ web/node_modules/.package-lock.json: web/package-lock.json
 # docs/package-lock.json names.
 docs/node_modules/.package-lock.json: docs/package-lock.json
 	cd docs && npm ci
+
+# Bundles the A2UI agent SDK that the runner runs, from the packages that
+# runner/a2ui/package-lock.json names.
+$(RUNNER_A2UI): runner/a2ui/node_modules/.package-lock.json $(wildcard runner/a2ui/*.js runner/a2ui/shims/*.js)
+	cd runner/a2ui && npm run build
+
+runner/a2ui/node_modules/.package-lock.json: runner/a2ui/package-lock.json
+	cd runner/a2ui && npm ci
 
 cluster-up:
 ifneq ($(KEPT),)

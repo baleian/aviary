@@ -76,13 +76,16 @@ async fn a_call_of_show_draws_surfaces_and_is_not_a_tool_call() {
 async fn the_agent_is_told_what_is_wrong_with_what_it_draws() {
     let home = Home::new();
     let runner = start(runner(&home)).await;
-    let gone = json!({"messages": [{"version": "1.0", "deleteSurface": {"surfaceId": "s"}}]});
-    let events = runner.run("t1", &format!("show {gone}")).await;
+    let nowhere = json!({"messages": [{"version": "1.0", "updateComponents": {
+        "surfaceId": "nowhere", "components": [{"id": "root", "component": "Text", "text": "Hi"}],
+    }}]});
+    let events = runner.run("t1", &format!("show {nowhere}")).await;
     assert!(!names(&events).contains(&"surface.update"));
-    assert_eq!(
-        said(&events),
-        "error: messages[0]: this turn has no surface \"s\": a turn creates its surfaces with \
-         createSurface"
+    // What the A2UI SDK says, which names the surface.
+    let error = said(&events);
+    assert!(
+        error.starts_with("error: ") && error.contains("nowhere"),
+        "{error}"
     );
     let wrong = json!({"messages": "s"});
     let events = runner.run("t2", &format!("show {wrong}")).await;
