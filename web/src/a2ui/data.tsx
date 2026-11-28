@@ -6,10 +6,10 @@ import { CommonSchemas } from "@a2ui/web_core/v1_0";
 import { type ReactNode, useId, useState } from "react";
 import { z } from "zod";
 import { cls } from "../lib/cls.ts";
-import { CodeBlock } from "../screens/workspace/Markdown.tsx";
+import { CodeBlock, Markdown } from "../screens/workspace/Markdown.tsx";
 import { CopyButton } from "../ui/CopyButton.tsx";
 import { Icon } from "../ui/Icon.tsx";
-import type { IconName } from "../ui/icons.ts";
+import { ICONS, type IconName } from "../ui/icons.ts";
 import {
   Cell,
   type Column,
@@ -33,9 +33,9 @@ import {
 } from "./numbers.ts";
 import { useStanding } from "./standing.ts";
 
-// Components that show data: figures, charts, tables and the like. Their
-// colours follow the categorical palette of the console in a fixed order,
-// and every chart can be read as a table too.
+// Components that show data: figures, charts, tables, notices and the like.
+// Their colours follow the categorical palette of the console in a fixed
+// order, and every chart can be read as a table too.
 
 // ---- Badge -----------------------------------------------------------------
 
@@ -504,6 +504,48 @@ const Code = createComponentImplementation(CodeApi, ({ props }) => {
   );
 });
 
+// ---- Notice ------------------------------------------------------------------
+
+const NoticeApi = {
+  name: "Notice",
+  schema: z.object({
+    text: CommonSchemas.DynamicString,
+    title: CommonSchemas.DynamicString.optional(),
+    tone: z.enum(["info", "good", "warn", "bad", "wait"]).optional(),
+    icon: z.string().optional(),
+  }),
+};
+
+const NOTICE_ICONS: Record<string, IconName> = {
+  info: "info",
+  good: "ok",
+  warn: "warn",
+  bad: "fail",
+  wait: "plug",
+};
+
+const Notice = createComponentImplementation(NoticeApi, ({ props }) => {
+  const tone = props.tone ?? "info";
+  return (
+    <div className={cls("a2-notice", tone)}>
+      <span className="a2-notice-i">
+        <Icon
+          name={
+            ICONS.includes(props.icon as IconName)
+              ? (props.icon as IconName)
+              : NOTICE_ICONS[tone]
+          }
+          className="lg"
+        />
+      </span>
+      <div>
+        {props.title && <b>{props.title}</b>}
+        <Markdown text={String(props.text ?? "")} />
+      </div>
+    </div>
+  );
+});
+
 export const DATA_PARTS: ReactComponentImplementation[] = [
   Badge,
   Stat,
@@ -513,4 +555,5 @@ export const DATA_PARTS: ReactComponentImplementation[] = [
   Timeline,
   KeyValue,
   Code,
+  Notice,
 ];

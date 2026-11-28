@@ -111,6 +111,11 @@ AVIARY_OIDC_CLIENT_ID=aviary make web-dev API=http://localhost:8080
 a query or a migration. `make lint` fails if the generated code is not up to
 date.
 
+`npm --prefix web test -- -u catalogs` writes
+`web/src/a2ui/agent-catalogs.json`, the JSON Schemas of the components that
+agents draw A2UI surfaces with, from the components of the web UI. Run it
+after changing one of them. The web tests fail if the file is not up to date.
+
 ## Before you send a change
 
 ```sh

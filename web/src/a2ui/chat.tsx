@@ -13,9 +13,9 @@ import { kids } from "./layout.tsx";
 import { useStanding } from "./standing.ts";
 import { type Answered, AnswerLine, Command } from "./views.tsx";
 
-// The parts of a conversation, as components of the catalog of the console:
-// what an agent says and thinks, its plan, the tools that it calls and the
-// requests that it makes of a person.
+// The parts of a conversation, as components of the catalog of the console,
+// which agents do not draw with: what an agent says and thinks, its plan,
+// the tools that it calls and the requests that it makes of a person.
 
 const glyph = (name: unknown, or: IconName): IconName =>
   ICONS.includes(name as IconName) ? (name as IconName) : or;
@@ -445,39 +445,6 @@ const Line = createComponentImplementation(LineApi, ({ props }) => (
   </p>
 ));
 
-const NoticeApi = {
-  name: "Notice",
-  schema: z.object({
-    text: CommonSchemas.DynamicString,
-    title: CommonSchemas.DynamicString.optional(),
-    tone: z.enum(["info", "good", "warn", "bad", "wait"]).optional(),
-    icon: z.string().optional(),
-  }),
-};
-
-const NOTICE_ICONS: Record<string, IconName> = {
-  info: "info",
-  good: "ok",
-  warn: "warn",
-  bad: "fail",
-  wait: "plug",
-};
-
-const Notice = createComponentImplementation(NoticeApi, ({ props }) => {
-  const tone = props.tone ?? "info";
-  return (
-    <div className={cls("a2-notice", tone)}>
-      <span className="a2-notice-i">
-        <Icon name={glyph(props.icon, NOTICE_ICONS[tone])} className="lg" />
-      </span>
-      <div>
-        {props.title && <b>{props.title}</b>}
-        <Markdown text={String(props.text ?? "")} />
-      </div>
-    </div>
-  );
-});
-
 export const CHAT_PARTS: ReactComponentImplementation[] = [
   Message,
   Thought,
@@ -487,5 +454,4 @@ export const CHAT_PARTS: ReactComponentImplementation[] = [
   Answer,
   Request,
   Line,
-  Notice,
 ];

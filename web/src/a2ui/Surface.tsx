@@ -9,7 +9,7 @@ import {
 import { cls } from "../lib/cls.ts";
 import { sentence } from "../lib/format.ts";
 import { Icon } from "../ui/Icon.tsx";
-import { CATALOGS, CHAT } from "./catalogs.ts";
+import { AGENT_CATALOGS, CONSOLE, CONSOLE_CATALOGS } from "./catalogs.ts";
 import { StandingContext } from "./standing.ts";
 
 // A message of an agent to the surfaces that it draws, as A2UI defines it:
@@ -40,7 +40,7 @@ const VERSION = "1.0";
 // outside React, which the surface reads. It tells when the surface is
 // created and when a message fails.
 class Feed {
-  readonly processor = new MessageProcessor<ReactCatalogComponent>(CATALOGS);
+  readonly processor: MessageProcessor<ReactCatalogComponent>;
   error?: string;
   // How many of the messages were processed, or what was drawn last.
   private seen = 0;
@@ -48,7 +48,12 @@ class Feed {
   private version = 0;
   private readonly listeners = new Set<() => void>();
 
-  constructor() {
+  // An agent's surface is drawn with the catalogs of agents, and the console's
+  // with its own.
+  constructor(agent: boolean) {
+    this.processor = new MessageProcessor<ReactCatalogComponent>(
+      agent ? AGENT_CATALOGS : CONSOLE_CATALOGS,
+    );
     this.processor.model.onSurfaceCreated.subscribe(() => this.changed());
   }
 
@@ -115,7 +120,7 @@ export function Surface({
   // show it follow what they show, and change then.
   const now = drawn && JSON.stringify(drawn);
   const [feed] = useState(() => {
-    const feed = new Feed();
+    const feed = new Feed(!drawn);
     feed.take(id, messages, drawn, now);
     return feed;
   });
@@ -169,7 +174,7 @@ function redraw(id: string, drawn: Drawn, before?: string): A2uiMessage[] {
         version: VERSION,
         createSurface: {
           surfaceId: id,
-          catalogId: CHAT,
+          catalogId: CONSOLE,
           components: drawn.components,
           dataModel,
         },

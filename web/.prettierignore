@@ -1,3 +1,4 @@
 dist
 package-lock.json
 public/fonts
+src/a2ui/agent-catalogs.json

@@ -2,14 +2,14 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it } from "vitest";
-import { CHAT } from "./catalogs.ts";
+import { AGENT } from "./catalogs.ts";
 import { type A2uiMessage, Surface } from "./Surface.tsx";
 
 afterEach(cleanup);
 
 const created = (components: unknown[], dataModel = {}): A2uiMessage => ({
   version: "1.0",
-  createSurface: { surfaceId: "s1", catalogId: CHAT, components, dataModel },
+  createSurface: { surfaceId: "s1", catalogId: AGENT, components, dataModel },
 });
 
 it("fills in a surface as its messages come", () => {
