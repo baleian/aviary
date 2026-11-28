@@ -16,10 +16,10 @@ any worker that has room. It also keeps the files that messages carry.
 
 A sandbox reaches the outside only through Substrate's **egress gateway**,
 and only the hosts of its turn. For each connection and request, the
-gateway asks a Supervisor whom it is for, which it logs, and for the
-secrets of the turn's provider and MCP servers, which it adds to the
-requests. The Supervisor runs as many replicas as the installation sets,
-and any replica serves any request.
+gateway asks a Supervisor whom it is for and logs the answer. It gets the
+secrets of the turn's provider and MCP servers from a Supervisor too, and
+adds them to the requests. The Supervisor runs as many replicas as the
+installation sets, and any replica serves any request.
 
 ## The path of a turn
 

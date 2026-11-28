@@ -7,10 +7,9 @@ Aviary does not sign users in or store passwords. The installation names an
 identity provider in `supervisor.auth.provider`, and callers send a token
 from that provider with every request. A request without a valid token that
 the provider issued for this installation returns 401. A caller becomes a
-user of the installation with its first request. `GET /v1/me` returns the
-caller's user ID, what the installation read from the token, and whether the
-caller is an administrator: `{"id": "...", "subject": "...", "username":
-"...", "display_name": "...", "groups": [...], "admin": false}`.
+user of the installation with its first request.
+[`GET /v1/me`](../reference/api/projects.md#read-the-caller) shows what the
+installation read from the caller's token.
 
 The groups that the provider reports for a caller decide what the caller may
 do. Aviary has no built-in groups: you name groups of your provider in the

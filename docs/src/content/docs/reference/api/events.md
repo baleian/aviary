@@ -42,7 +42,7 @@ see `runner/src/main.rs`.
 
 | Failure reason | Meaning |
 | --- | --- |
-| `harness_error` | The harness could not be started or returned an error. A harness also reports this way that the model endpoint refused it. |
+| `harness_error` | The harness could not be started or returned an error. A harness also reports a refusal by the model endpoint this way. |
 | `resume_failed` | The harness could not continue the session, because its saved conversation is missing or unreadable. The session's next turn tries again, so a session whose harness cannot recover fails every turn. |
 | `startup_timed_out` | The harness did not receive the message within `runtime.maxStartupSeconds`, for example because the sandbox could not be created. The message says what the turn waited for, such as a worker with room for the sandbox. A sandbox that was still being created or woken is kept with the agent's files, and the session's next turn uses it. |
 | `timed_out` | The turn ran for longer than `runtime.maxTurnSeconds`. |

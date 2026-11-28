@@ -98,7 +98,7 @@ Sends a message. Body: `{"text": "...", "attachments": ["..."], "action": {...}}
 
 Returns 202 with the turn, whose `created_by` is set as for a session. Returns 409 if a turn of the session has not ended or the session has ended; 429 with `Retry-After` if too many turns are queued; 400 `too_many_attachments` if the message names more files than `runtime.maxAttachments`; and 400 `unknown_attachment` if one of them is not a file of the session that no message carries yet.
 
-Before the turn starts, the files are written into the session's sandbox at `/home/.attachments/<seq>/<name>`, where `seq` is the turn's, and they stay there for the turns that follow. The harness gets the text followed by a link to each file, in the message's order, so that the agent knows which files came with the message and in what order.
+[Files](../../use/sessions.md#files) describes where the agent finds the files.
 
 ## Attachments
 

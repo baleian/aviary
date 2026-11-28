@@ -59,7 +59,7 @@ The runner talks to the harness over its standard input and output with the
   stays for the next turn. When a message carries an action that a person
   took on a surface of an earlier turn, such as pressing one of its buttons,
   the prompt has a second text after the message's text: the action, in the
-  form in which A2UI tells an agent about one,
+  form that A2UI uses to tell an agent about one,
   `{"version": "1.0", "action": {"name": "...", "surfaceId": "...", "context": {...}}}`.
 - **Files.** After the text, the prompt has a `resource_link` for each file
   that the message carries, in the message's order: the file's name, and its

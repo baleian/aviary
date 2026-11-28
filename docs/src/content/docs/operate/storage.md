@@ -30,7 +30,8 @@ where its snapshot is kept while it sleeps, and when it is deleted.
    never. Its sandbox is deleted with its snapshot, and its conversation
    stays readable.
 
-Sleeping and ending after a time can each be turned off: see
+With `sandboxes.idleSeconds` set to 0, a session sleeps only to make room
+for a queued turn: see
 [Configuration](../reference/configuration.md#sandboxes).
 [Capacity and availability](./capacity.md#sandboxes) says which sandboxes
 take room on the workers.

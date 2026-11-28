@@ -109,8 +109,8 @@ pods that reach its API, and three Secrets in it:
 
 | Secret | Default name | Contents |
 | --- | --- | --- |
-| The database | `aviary-database` | The database URL, under the key `uri`. Its scheme selects the plugin: `postgresql://…` for PostgreSQL, `mysql://…` for MySQL. |
-| The event log | `aviary-events` | The event log URL, under the key `uri`: `valkey://…` for Valkey, `valkeys://…` for Valkey with TLS. |
+| The database | `aviary-database` | The database URL, under the key `uri`. Its scheme selects the [plugin](./plugins.md), such as `postgresql://…` or `mysql://…`. |
+| The event log | `aviary-events` | The event log URL, under the key `uri`. Its scheme selects the [plugin](./plugins.md), such as `valkey://…` or `redis://…`. |
 | The encryption keys | `aviary-encryption` | The keys that encrypt secrets, such as model provider API keys, before they are stored. Each entry is 32 random bytes in base64. `supervisor.encryption.key` names the entry that encrypts new secrets, `k1` by default. A secret that was encrypted with a key cannot be decrypted without it. |
 
 ```sh

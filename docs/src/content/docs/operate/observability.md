@@ -5,8 +5,8 @@ description: Where to find an installation's metrics, logs and turn records.
 
 ## Metrics
 
-The Supervisor pods and the state metrics pod serve Prometheus metrics on
-port 9092 at `/metrics`. [Metrics](../reference/metrics.md) lists them.
+The Supervisor pods and the state metrics pod serve Prometheus metrics:
+[Metrics](../reference/metrics.md) lists them and where to scrape them.
 Agent Substrate's components in `ate-system` serve their own metrics at
 `/metrics`, on the container port named `prometheus` or `metrics`: 9090 for
 the API server, atelet, the router and the egress gateway, and 8080 for the

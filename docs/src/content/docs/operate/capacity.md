@@ -34,8 +34,7 @@ session's, and wakes with the answer. Each worker has the room that
 so `workers.replicas` and `workers.resources` limit how many sessions are
 awake at once and the resources that they use. A sleeping sandbox takes no
 room on a worker: its [snapshot](./storage.md#the-snapshot) is all that a
-sleeping session costs. For more room, add workers, by hand or with an
-autoscaler of the WorkerPool.
+sleeping session costs. For more room, raise `workers.replicas`.
 
 ## Replicas
 

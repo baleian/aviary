@@ -21,8 +21,8 @@ in a values file of your own: with `--values` when you
 
 | Value | Description |
 | --- | --- |
-| `supervisor.database.secretName`, `.secretKey` | The Secret in the release namespace that holds the database URL, and its key. The URL scheme selects the plugin: `postgresql://…` for PostgreSQL, `mysql://…` for MySQL. |
-| `supervisor.events.secretName`, `.secretKey` | The Secret in the release namespace that holds the event log URL, and its key: `valkey://…` for Valkey, `valkeys://…` for Valkey with TLS. |
+| `supervisor.database.secretName`, `.secretKey` | The Secret in the release namespace that holds the database URL, and its key. The URL's scheme selects the [plugin](../operate/plugins.md). |
+| `supervisor.events.secretName`, `.secretKey` | The Secret in the release namespace that holds the event log URL, and its key. The URL's scheme selects the [plugin](../operate/plugins.md). |
 | `supervisor.encryption.secretName`, `.key` | The Secret with the keys that encrypt secrets, such as model provider API keys, before they are stored, and the entry that encrypts new secrets. Each entry is 32 random bytes in base64. To rotate, add an entry, name it in `key`, and keep the old entries. |
 | `supervisor.secretStores.allowedHosts` | Hosts at which projects may register secret stores: `*` for any host, a host name for that host on the default HTTPS and HTTP ports, or a host name with a port. Empty, the default, disables secret stores. |
 | `supervisor.secretStores.cacheSeconds` | Seconds for which a value read from a secret store is cached. Default 60. 0 reads the store every time the egress gateway asks for the secret. |
@@ -42,7 +42,7 @@ in a values file of your own: with `--values` when you
 | Value | Description |
 | --- | --- |
 | `substrate.install` | Whether the chart installs [Agent Substrate](../operate/installation.md#agent-substrate) in `ate-system`. Default true. If false, Substrate must already be installed in the cluster for Aviary, and messages carry files only if `substrate.objectStorage.location` names the object storage, with `substrate.objectStorage.secret` as its key if it needs one. |
-| `substrate.namespace` | The namespace of Substrate's control plane, whose API, router and egress gateway the Supervisors reach. Default `ate-system`. |
+| `substrate.namespace` | The namespace of Substrate's control plane, whose API, router and egress gateway the Supervisors reach. Default `ate-system`. The chart installs Substrate only in `ate-system`, so another namespace needs `substrate.install: false`. |
 | `substrate.atespace` | The atespace that holds the sandboxes and their templates. Default `aviary`. |
 | `substrate.objectStorage.location` | The S3 location of the object storage, which keeps the snapshots of sleeping sandboxes and the files that messages carry, such as `s3://my-bucket/` or `s3://my-bucket/prefix/`. Without it, the chart's own store keeps them in a volume. See [Sessions and storage](../operate/storage.md#the-object-storage). |
 | `substrate.snapshots.uploadDelay` | How long after a snapshot is taken it is uploaded to the object storage. Default `5m`. |
@@ -72,7 +72,7 @@ in a values file of your own: with `--values` when you
 
 | Value | Description |
 | --- | --- |
-| `sandboxes.idleSeconds` | Seconds without a running turn, and without a request for the files of its workspace, after which a session is put to sleep: its sandbox leaves its worker, and a snapshot keeps it with its memory. The next turn, or the next request for its files, wakes it on a worker that has room, and what was running goes on. A turn that has waited this long for a person's answer also sleeps until the answer, and a turn whose agent waits for an answer on a surface that it drew sleeps after 10 seconds. Default 300. 0 disables sleeping. |
+| `sandboxes.idleSeconds` | Seconds without a running turn, and without a request for the files of its workspace, after which a session is put to sleep: its sandbox leaves its worker, and a snapshot keeps it with its memory. The next turn, or the next request for its files, wakes it on a worker that has room, and what was running goes on. A turn that has waited this long for a person's answer also sleeps until the answer, and a turn whose agent waits for an answer on a surface that it drew sleeps after 10 seconds. Default 300. With 0, a session sleeps only to make room for a queued turn. |
 | `sandboxes.allowedHosts` | Hosts that every sandbox may reach, besides its turn's model provider and MCP servers, as URLs: `https://*` for any host on the HTTPS port, `https://*.example.com` for any host in a domain, `http://packages.example.com:8080` for a host on a port. A path is ignored. Default `["https://*", "http://*"]`. See [Network and egress](../operate/egress.md). |
 | `sandboxes.localhost` | A host name that the sandboxes and the Supervisors reach for a model provider or an MCP server whose URL is at `localhost` or a loopback address. Empty by default: such a provider is not reached. An installation on one machine can name that machine here. |
 | `sandboxes.retentionSeconds` | Seconds after its last turn after which a session ends: its sandbox is deleted with its home, and its conversation stays readable. A session that ends this way has the `end_reason` `expired`. Default 0, which keeps the sandbox until the session is ended. |
