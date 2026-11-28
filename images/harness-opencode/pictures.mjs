@@ -5,7 +5,7 @@
 // takes images, or it cannot be asked now.
 
 // How long the model server may take to begin an answer, in ms. The harness
-// starts once both answers have begun.
+// starts once both requests have an answer or have failed.
 const WAIT = 20000;
 
 // 64 by 64 pixels: a model may refuse an image that is smaller than the

@@ -21,7 +21,7 @@ server {
         return 204;
     }
 
-    # The page in which the web UI shows a web page that an agent wrote. It
+    # The page in which the web UI shows a web page from a workspace. It
     # has no origin, so the scripts that it runs cannot reach the web UI's
     # data, and it loads only in a frame of the web UI.
     location = /sandbox.html {
