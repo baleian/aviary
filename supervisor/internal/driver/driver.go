@@ -93,10 +93,11 @@ type Config struct {
 	// server's URL.
 	Localhost string
 	// Idle is how long a session's sandbox may go unused, without a running
-	// turn or a request for its files, before it is put to sleep, and how
-	// long a turn may wait for a person before its sandbox is (for an answer
-	// on a surface, WaitAwake if that is shorter). Zero keeps idle sandboxes
-	// awake until another sandbox needs their room or their worker goes away.
+	// turn or a request for its files, before it is put to sleep. A turn may
+	// wait for a person that long before its sandbox is put to sleep, or
+	// WaitAwake for an answer on a surface if that is shorter. Zero keeps idle
+	// sandboxes awake until another sandbox needs their room or their worker
+	// goes away.
 	Idle time.Duration
 	// Retention is how long a session is kept after its last message. After
 	// that its sandbox is deleted, and the session ends. Zero keeps it until
@@ -670,7 +671,8 @@ func (d *Driver) reap(ctx context.Context, sessionID uuid.UUID, made sandbox.San
 // sessions have not run a turn or used their files for that long, and those
 // of the turns that have waited that long for a person. A turn that is given
 // to a sandbox right between the check and the suspension sleeps with it: the
-// follower of the turn then wakes the sandbox again, and the turn goes on.
+// follower of the turn then wakes the sandbox again, and the turn goes on if
+// the snapshot kept it.
 func (d *Driver) lull(ctx context.Context) {
 	idle, err := d.store.IdleSandboxes(ctx, lulled)
 	if err != nil {
