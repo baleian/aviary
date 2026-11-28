@@ -208,8 +208,8 @@ func (suite suite) testApprovals(t *testing.T) {
 	}
 }
 
-// A call of the agent that waits on a surface is a request of the turn, which
-// a person answers with what they said there.
+// The agent's call that waits on a surface is a request of the turn, which a
+// person answers with what they said there.
 func (suite suite) testSurfaces(t *testing.T) {
 	t.Parallel()
 	st := suite.open(t)

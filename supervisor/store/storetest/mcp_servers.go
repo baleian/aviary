@@ -165,8 +165,7 @@ func (suite suite) testAgentMcpServers(t *testing.T) {
 	if err != nil || !slices.Equal(agent.McpServers, []uuid.UUID{first, third}) {
 		t.Fatalf("CreateAgent = %v, %v, want its servers in the order of the project's", agent.McpServers, err)
 	}
-	// read returns the servers of the agent, as it is read alone and with the
-	// others of the project.
+	// read returns the agent's servers, checking that Agent and Agents agree.
 	read := func() []uuid.UUID {
 		t.Helper()
 		alone, err := st.Agent(ctx, agent.ID)
@@ -228,7 +227,6 @@ func (suite suite) testSessionMcpServers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// of returns the servers of the sessions.
 	of := func(sessions ...uuid.UUID) map[uuid.UUID][]uuid.UUID {
 		t.Helper()
 		got, err := st.SessionMcpServers(ctx, sessions)

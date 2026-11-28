@@ -21,8 +21,8 @@ type Database interface {
 	// Open returns a new Store on the database, as one more Supervisor opens
 	// it. The Store is closed when the test ends.
 	Open(t *testing.T) store.Store
-	// Age moves all recorded times of the turns and of their approval
-	// requests back by the given duration.
+	// Age moves all recorded times of the turns and their approval requests
+	// back by the given duration.
 	Age(t *testing.T, by time.Duration, turns ...uuid.UUID)
 }
 

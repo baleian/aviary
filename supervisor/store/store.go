@@ -1,5 +1,5 @@
-// Package store defines the records of the Supervisor and the Store interface
-// that keeps them in a database. A Plugin provides the Store for one kind of
+// Package store defines the Supervisor's records and the Store interface that
+// keeps them in a database. A Plugin provides the Store for one kind of
 // database.
 package store
 
@@ -25,8 +25,9 @@ var (
 	ErrSlugTaken    = errors.New("slug is taken")
 	ErrTurnEnded    = errors.New("turn has ended")
 	ErrAgentDeleted = errors.New("agent is deleted")
-	// ErrUnknownAttachment means that a message names an attachment that is
-	// not of its session, or that another message carries.
+	// ErrUnknownAttachment means that a message names an attachment that its
+	// session does not have, names one twice, or names one that another
+	// message carries.
 	ErrUnknownAttachment = errors.New("unknown attachment")
 )
 
@@ -52,8 +53,7 @@ type Project struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
-// User is a user as authenticated by the identity provider of the
-// installation.
+// User is a user authenticated by the installation's identity provider.
 type User struct {
 	ID uuid.UUID `json:"id"`
 	// Subject is the provider's stable identifier for the user.
@@ -68,7 +68,7 @@ type User struct {
 type Agent struct {
 	ID        uuid.UUID `json:"id"`
 	ProjectID uuid.UUID `json:"project_id"`
-	// Slug is unique among the agents of the project.
+	// Slug is unique among the project's agents that are not deleted.
 	Slug string `json:"slug"`
 	// Name is a display name. It is empty if none was given.
 	Name string `json:"name"`
@@ -85,8 +85,8 @@ type Agent struct {
 	// Instructions, if not empty, are given to the agent before every turn.
 	Instructions string `json:"instructions,omitempty"`
 	Model        Model  `json:"model"`
-	// McpServers are the MCP servers of the project that the agent begins
-	// its sessions with, in the order of the project's servers.
+	// McpServers are the project's MCP servers that the agent's sessions
+	// start with, in the order of the project's servers.
 	McpServers []uuid.UUID `json:"mcp_servers,omitempty"`
 }
 
@@ -162,7 +162,7 @@ const (
 	SandboxLost   = "lost"
 )
 
-// End reasons of the sessions that no caller ended.
+// End reasons for sessions that no caller ended.
 const (
 	// EndExpired is the end reason of a session that was unused for longer
 	// than the installation keeps sandboxes: its sandbox was deleted with
@@ -193,15 +193,15 @@ type Provider struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
-// Header is a header of the requests to an endpoint. It has a value that is
-// not a secret, a secret that Aviary stores, or a secret in a secret store of
-// the project.
+// Header is a header of the requests to an endpoint. It has a plain value, a
+// secret that Aviary stores, or a secret in one of the project's secret
+// stores.
 type Header struct {
-	// Name is the name of the header, in lowercase.
+	// Name is the header's name, in lowercase.
 	Name  string `json:"name"`
 	Value string `json:"value,omitempty"`
-	// Sealed is the stored secret, sealed for the place of the header, such
-	// as ProviderHeaderPlace.
+	// Sealed is the stored secret, sealed for the header's place, such as
+	// ProviderHeaderPlace.
 	Sealed []byte `json:"sealed,omitempty"`
 	// At locates the secret if it is kept in a secret store.
 	At *SecretReference `json:"at,omitempty"`
@@ -214,7 +214,8 @@ const (
 	TransportSSE  = "sse"
 )
 
-// McpServer is an MCP server of a project, whose tools its agents can use.
+// McpServer is a project's MCP server, whose tools the project's agents can
+// use.
 type McpServer struct {
 	ID        uuid.UUID `json:"id"`
 	ProjectID uuid.UUID `json:"project_id"`
@@ -242,8 +243,8 @@ type Tool struct {
 	Description string `json:"description,omitempty"`
 }
 
-// SecretReference locates a value in a secret store of the project: the path
-// of a secret in the store and the key of the value within the secret.
+// SecretReference locates a value in one of the project's secret stores: the
+// secret's path in the store and the value's key within the secret.
 type SecretReference struct {
 	Store uuid.UUID `json:"store"`
 	Path  string    `json:"path"`
@@ -258,7 +259,7 @@ type SecretStore struct {
 	Name      string
 	// Kind selects the secret store plugin that reads the store.
 	Kind string
-	// Settings are the settings of the store that its kind defines, without
+	// Settings are the store's settings as its kind defines them, without
 	// secrets.
 	Settings json.RawMessage
 	// Credential authenticates the Supervisor to the store. It is sealed for
@@ -302,10 +303,9 @@ type Attachment struct {
 	// TurnID is the turn of the message that carries the file, or uuid.Nil
 	// while no message does.
 	TurnID uuid.UUID `json:"-"`
-	// Name is the name of the file. The files of a message have different
-	// names.
+	// Name is the file's name. A message's files have different names.
 	Name string `json:"name"`
-	// MediaType is what the uploader said that the file is.
+	// MediaType is the media type that the uploader gave.
 	MediaType string `json:"media_type"`
 	Size      int64  `json:"size"`
 	// CreatedBy is the user who uploaded the file, or uuid.Nil if the request
@@ -314,9 +314,9 @@ type Attachment struct {
 	CreatedAt time.Time `json:"-"`
 }
 
-// UniqueNames returns the names with those that occur again changed, so that
-// all differ: "report.pdf" a second time becomes "report (2).pdf". The files
-// of a message are written to one directory.
+// UniqueNames returns the names with repeated ones changed so that all
+// differ: a second "report.pdf" becomes "report (2).pdf". A message's files
+// are written to one directory.
 func UniqueNames(names []string) []string {
 	unique, taken := make([]string, len(names)), make(map[string]bool, len(names))
 	for i, name := range names {
@@ -351,9 +351,8 @@ type Turn struct {
 	Usage             *Usage     `json:"usage,omitempty"`
 	CancelRequestedAt *time.Time `json:"cancel_requested_at,omitempty"`
 	Failure           *Failure   `json:"failure,omitempty"`
-	// Action is what a person did on a surface of an earlier turn, if the
-	// message is that: the turn, the surface and the action of the button,
-	// as JSON.
+	// Action is set if the message is what a person did on a surface of an
+	// earlier turn: the turn, the surface and the button's action, as JSON.
 	Action json.RawMessage `json:"action,omitempty"`
 }
 
@@ -415,7 +414,7 @@ type DispatchedTurn struct {
 
 // UnfinishedTurn is a turn that has not ended, as the state metrics count it.
 type UnfinishedTurn struct {
-	// Harness is that of the session's agent.
+	// Harness is the harness of the session's agent.
 	Harness string
 	// State is TurnQueued, TurnDispatching or TurnRunning.
 	State string
@@ -435,7 +434,7 @@ type FollowedTurn struct {
 	Turn
 	AgentID   uuid.UUID
 	ProjectID uuid.UUID
-	// Harness and Instructions are those of the session's agent.
+	// Harness and Instructions come from the session's agent.
 	Harness      string
 	Instructions string
 	ProviderURL  string
@@ -447,12 +446,11 @@ type FollowedTurn struct {
 	Dispatched time.Duration
 }
 
-// QueuedTurn is a turn of the queue, with the sandbox of its session.
+// QueuedTurn is a queued turn with its session's sandbox.
 type QueuedTurn struct {
 	TurnID, SessionID uuid.UUID
 	Harness           string
-	// Sandbox and SandboxState are those of the turn's session, empty if it
-	// has no sandbox.
+	// Sandbox and SandboxState are empty if the session has no sandbox.
 	Sandbox, SandboxState string
 	// Waited is how long the turn has been queued.
 	Waited time.Duration
@@ -470,7 +468,7 @@ type IdleSandbox struct {
 }
 
 // Origin identifies the source of a request from a sandbox: the turn that
-// runs in it, and the session, agent and project of the turn.
+// runs in it, and the turn's session, agent and project.
 type Origin struct {
 	TurnID    uuid.UUID
 	SessionID uuid.UUID
@@ -490,18 +488,18 @@ type Origin struct {
 	SecretStore *SecretStore
 }
 
-// The kinds of the requests of a turn that wait for a person.
+// Kinds of a turn's requests that wait for a person.
 const (
-	// AskedApproval is a request of the harness for a person's approval,
-	// which is answered with one of its options.
+	// AskedApproval is the harness's request for a person's approval,
+	// answered with one of its options.
 	AskedApproval = "approval"
-	// AskedSurface is a call of the agent that waits until a person answers
-	// on a surface that the agent drew.
+	// AskedSurface is the agent's call that waits until a person answers on
+	// a surface that the agent drew.
 	AskedSurface = "surface"
 )
 
-// Approval is a request of a turn for a person: of its harness for an
-// approval, or of its agent for an answer on a surface.
+// Approval is a turn's request for a person: its harness's request for an
+// approval, or its agent's call that waits for an answer on a surface.
 type Approval struct {
 	// Request is the request as the runner reported it.
 	Request json.RawMessage
@@ -627,11 +625,10 @@ type Store interface {
 	// Agent returns the agent, also if it is deleted.
 	Agent(ctx context.Context, id uuid.UUID) (Agent, error)
 
-	// ReplaceAgent replaces the name, description, instructions, approval,
-	// model and MCP servers of the agent with the same ID. It returns
-	// ErrNotFound if there is no such agent, ErrAgentDeleted if it is
-	// deleted, and an error if the provider of its model or one of its MCP
-	// servers does not exist.
+	// ReplaceAgent replaces the name, description, instructions, model and
+	// MCP servers of the agent with the same ID. It returns ErrNotFound if
+	// there is no such agent, ErrAgentDeleted if it is deleted, and an error
+	// if the provider of its model or one of its MCP servers does not exist.
 	ReplaceAgent(ctx context.Context, agent Agent) (Agent, error)
 
 	// DeleteAgent marks the agent as deleted and ends its sessions that have
@@ -663,10 +660,10 @@ type Store interface {
 	// session, and ErrSessionEnded if it has ended.
 	ResetSessionMcpServers(ctx context.Context, sessionID uuid.UUID) (Session, error)
 
-	// SessionMcpServers returns the MCP servers that the next turns of the
-	// sessions have, by session: those of their agents but for what each
-	// session turned on or off, in the order of the project's servers. A
-	// session that has ended, or has none, is left out.
+	// SessionMcpServers returns the MCP servers of each session's next turns,
+	// keyed by session ID: the agent's servers with what the session turned
+	// on or off, in the order of the project's servers. A session that has
+	// ended, or has no servers, is absent from the map.
 	SessionMcpServers(ctx context.Context, sessionIDs []uuid.UUID) (map[uuid.UUID][]uuid.UUID, error)
 
 	Session(ctx context.Context, id uuid.UUID) (Session, error)
@@ -701,24 +698,23 @@ type Store interface {
 	// state without sandboxes may be absent from the map.
 	SandboxCounts(ctx context.Context) (map[string]int, error)
 
-	// ExpectAttachments records that the object storage may have attachments
-	// of the session. It is called before the first is written there, so that
-	// none is left when the session ends. It returns ErrNotFound if there is no
-	// such session, and ErrSessionEnded if it has ended.
+	// ExpectAttachments records that the object storage may hold the
+	// session's attachments. Callers call it before writing the first one, so
+	// that none is left behind when the session ends. It returns ErrNotFound
+	// if there is no such session, and ErrSessionEnded if it has ended.
 	ExpectAttachments(ctx context.Context, sessionID uuid.UUID) error
 
-	// CreateAttachment records a file that was uploaded for a message of the
-	// attachment's session to carry, with the ID that it is given, since the
-	// file is in the object storage under that ID. It returns ErrNotFound if there is
-	// no such session, and ErrSessionEnded if it has ended.
+	// CreateAttachment records a file uploaded for a message of the
+	// attachment's session to carry. It keeps the given ID, under which the
+	// file is in the object storage. It returns ErrNotFound if there is no such
+	// session, and ErrSessionEnded if it has ended.
 	CreateAttachment(ctx context.Context, attachment Attachment) (Attachment, error)
 
-	// Attachment returns the attachment, or ErrNotFound.
 	Attachment(ctx context.Context, id uuid.UUID) (Attachment, error)
 
-	// TurnAttachments returns the attachments that the messages of the turns
-	// carry, in the order of each message, keyed by turn ID. A turn without
-	// attachments is absent from the map.
+	// TurnAttachments returns the attachments that the turns' messages carry,
+	// in each message's order, keyed by turn ID. A turn without attachments
+	// is absent from the map.
 	TurnAttachments(ctx context.Context, turnIDs []uuid.UUID) (map[uuid.UUID][]Attachment, error)
 
 	// UnsentAttachments returns up to limit attachments that were created
@@ -911,11 +907,11 @@ type Store interface {
 	EndTurn(ctx context.Context, turnID uuid.UUID, succeeded bool, failure Failure,
 		items func(context.Context) ([]json.RawMessage, error)) (Turn, bool, error)
 
-	// AddApproval stores a request of the turn for a person, of the kind, under
-	// the ID that the runner gave it: an approval request of the harness, or
-	// a call of the agent that waits on a surface, whose request has the ID
-	// of the surface as id. Adding a request that exists changes nothing. It
-	// fails if the turn does not exist.
+	// AddApproval stores the turn's request for a person, of the kind, under
+	// the ID that the runner gave it: the harness's approval request, or the
+	// agent's call that waits on a surface, whose request has the surface's
+	// ID as id. Adding an existing request changes nothing. It fails if the
+	// turn does not exist.
 	AddApproval(ctx context.Context, turnID uuid.UUID, id, kind string, request json.RawMessage) error
 
 	// ResolveApproval records that the harness has received its answer to the

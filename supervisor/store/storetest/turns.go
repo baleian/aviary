@@ -433,7 +433,6 @@ func (suite suite) testIdleSandboxes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// The stores of the other tests have idle sandboxes too.
 		var ids []uuid.UUID
 		var mine []store.IdleSandbox
 		for _, each := range idle {
@@ -454,8 +453,8 @@ func (suite suite) testIdleSandboxes(t *testing.T) {
 	}
 }
 
-// UseSandbox makes a sandbox idle only since its use, which then counts as
-// that of the sandbox that the session has.
+// UseSandbox makes a sandbox idle only since its use, and counts only for the
+// session's current sandbox.
 func (suite suite) testUseSandbox(t *testing.T) {
 	t.Parallel()
 	st := suite.open(t)
@@ -487,7 +486,6 @@ func (suite suite) testUseSandbox(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// The stores of the other tests have idle sandboxes too.
 		var ids []uuid.UUID
 		for _, each := range idle {
 			if slices.Contains(sessions, each.SessionID) {
@@ -499,12 +497,12 @@ func (suite suite) testUseSandbox(t *testing.T) {
 	if ids := mine(); !slices.Equal(ids, sessions) {
 		t.Fatalf("IdleSandboxes = %v, want %v, the longest idle first", ids, sessions)
 	}
-	// The sandbox that was idle the longest is used: it is the last to be
+	// The sandbox that was idle the longest is used: it becomes the least
 	// idle, though its turn has waited the longest.
 	if err := st.UseSandbox(ctx, sessions[0], "sandbox-0"); err != nil {
 		t.Fatal(err)
 	}
-	// A use of a sandbox that the session does not have is none.
+	// A use of a sandbox that the session does not have does not count.
 	if err := st.UseSandbox(ctx, sessions[1], "sandbox-0"); err != nil {
 		t.Fatal(err)
 	}

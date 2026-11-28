@@ -166,8 +166,7 @@ delete from agent_mcp_servers where agent_id = ?;
 insert into agent_mcp_servers (agent_id, mcp_server_id) values (?, ?);
 
 -- name: IsAgentMcpServer :one
--- Reports whether the agent of the session begins its sessions with the
--- server.
+-- Reports whether the session's agent starts its sessions with the server.
 select exists (
     select 1 from sessions join agent_mcp_servers on agent_mcp_servers.agent_id = sessions.agent_id
     where sessions.id = sqlc.arg(session_id) and agent_mcp_servers.mcp_server_id = sqlc.arg(mcp_server_id)
@@ -183,9 +182,9 @@ delete from session_mcp_servers where session_id = ? and mcp_server_id = ?;
 delete from session_mcp_servers where session_id = ?;
 
 -- name: ListSessionMcpServers :many
--- Returns the MCP servers that the next turns of the sessions that have not
--- ended have: those of their agents, but for what each session turned on or
--- off, in the order of the project's servers.
+-- Returns the MCP servers of the next turns of the sessions that have not
+-- ended: the agent's servers with what each session turned on or off, in the
+-- order of the project's servers.
 select sessions.id as session_id, mcp_servers.id as mcp_server_id
 from sessions
 join agents on agents.id = sessions.agent_id
@@ -244,7 +243,7 @@ select * from attachments where id = ?;
 select * from attachments where turn_id in (sqlc.slice('turn_ids')) order by turn_id, position;
 
 -- name: LockUnsentAttachments :many
--- Locks those of the attachments that are of the session and that no message
+-- Locks the given attachments that are the session's and that no message
 -- carries, until the transaction ends.
 select * from attachments
 where id in (sqlc.slice('ids')) and session_id = sqlc.arg(session_id) and turn_id is null
@@ -260,8 +259,8 @@ select * from attachments where turn_id is null and created_at < sqlc.arg(before
 delete from attachments where id = ? and turn_id is null;
 
 -- name: ListLeftAttachments :many
--- Lists the sessions that ended before before and may have left attachments
--- in the object storage.
+-- Lists the sessions that ended before the given time and may have left
+-- attachments in the object storage.
 select id from sessions
 where has_attachments = true and ended_at < sqlc.arg(before)
 order by ended_at limit ?;
@@ -298,7 +297,7 @@ select count(*) from turns where state = 'queued';
 select id from turns where state = 'queued' order by created_at, id;
 
 -- name: NextTurns :many
--- Lists the oldest queued turns, with the sandboxes of their sessions.
+-- Lists the oldest queued turns, with their sessions' sandboxes.
 select turns.id as turn_id, turns.session_id, agents.harness, coalesce(sessions.sandbox, '') as sandbox,
        coalesce(sessions.sandbox_state, '') as sandbox_state,
        cast(timestampdiff(microsecond, turns.created_at, now(6)) as signed) as waited
@@ -310,12 +309,9 @@ order by turns.created_at, turns.id
 limit ?;
 
 -- name: IdleSandboxes :many
--- Lists the sessions whose sandboxes are recorded awake and that have no
--- unfinished turn, the longest idle first: idle is the microseconds since
--- the session's last turn ended. A session whose unfinished turn waits for a
--- person and is not asked to stop is idle too, since the oldest of the turn's
--- requests that wait for an answer was made. A sandbox
--- that was used since is idle only since then.
+-- Lists the sessions whose sandboxes are recorded awake and idle, as
+-- store.Store.IdleSandboxes describes, the longest idle first; idle is in
+-- microseconds.
 select sessions.id, coalesce(sessions.sandbox, '') as sandbox,
        cast(timestampdiff(microsecond,
                           greatest(coalesce((select last.ended_at from turns as last
@@ -397,7 +393,7 @@ where turns.session_id = ? and turns.state = 'running';
 
 -- name: LastTurn :one
 -- Returns the origin of the session's dispatched turn with the highest
--- number, which the unique key of the session's turns finds.
+-- number; the unique key on (session_id, seq) serves the order.
 select turns.id as turn_id, sessions.id as session_id, agents.id as agent_id, agents.project_id, turns.created_by,
        coalesce(users.subject, '') as subject, coalesce(users.username, '') as username
 from turns
@@ -473,7 +469,7 @@ where approvals.turn_id = sqlc.arg(turn_id) and approvals.id = sqlc.arg(id)
   and exists (select 1 from turns where turns.id = approvals.turn_id and turns.ended_at is null);
 
 -- name: SurfaceCalls :many
--- The calls of the turn that waited on surfaces, the last first.
+-- Lists the turn's calls that waited on surfaces, the last first.
 select id, request from approvals
 where turn_id = ? and kind = 'surface'
 order by requested_at desc;

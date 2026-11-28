@@ -17,8 +17,8 @@ import (
 // Only Migrate changes the schema. Open only checks it, so that Supervisors of
 // two releases can share a database.
 //
-// MySQL cannot roll back a schema change that fails halfway, so each
-// migration makes a single change.
+// MySQL commits each schema change at once, so a migration that fails
+// halfway is not rolled back.
 
 //go:embed migrations/*.sql
 var migrations embed.FS
