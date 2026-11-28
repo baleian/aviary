@@ -27,9 +27,10 @@ overview says that an agent is waiting for you.
   [Harness images](../operate/harness-images.md). Claude Code still asks
   whether to carry out a plan that it made in plan mode, and asks for
   confirmation before a few actions in any mode.
-- **A request waits until a person answers it.** After the request has
-  waited for `sandboxes.idleSeconds`, the session goes to sleep, and the
-  answer wakes it where it left off. Time spent waiting does not count
+- **A request waits until a person answers it.** Meanwhile the session's
+  sandbox goes to sleep as an idle one does (see
+  [Sessions and storage](../operate/storage.md#the-life-of-a-sandbox)), and
+  the answer wakes it where it left off. Time spent waiting does not count
   toward `runtime.maxTurnSeconds`. Cancelling the turn ends its requests as
   `cancelled`.
 - **What an option does depends on the harness too.** After a refusal,

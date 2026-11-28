@@ -87,7 +87,7 @@ from outside, or never reached its harness.
 | `completed` | `end_turn`, `max_tokens`, `max_turn_requests` or `refusal` | The harness ended the turn. |
 | `completed` | `cancelled` | The harness ended the turn because a person refused what it asked approval for. Claude Code does this when a person refuses its plan. |
 | `cancelled` | `cancelled` | The turn was cancelled, and the harness stopped when it was asked to. |
-| `cancelled` | none | Without `started_at`, the turn was cancelled before its harness received the message. Otherwise its harness did not stop in time, and its sandbox went back to its last snapshot. |
+| `cancelled` | none | Without `started_at`, the turn was cancelled before its harness received the message. Otherwise the turn ended in another way after it was asked to stop, as when its harness did not stop in time and its sandbox went back to its last snapshot. |
 | `failed` | none | The turn failed, for the reason in `failure`. |
 | `expired` | none | The turn was queued for longer than allowed. |
 

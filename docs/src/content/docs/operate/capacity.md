@@ -11,8 +11,10 @@ how many turns run at once: see [Sandboxes](#sandboxes). A turn whose
 session's sandbox is awake starts at once. Other turns wait in a queue, in
 the order in which they were sent, and each leaves the queue as soon as a
 worker takes its sandbox. When no worker has room, the sandbox that has been
-idle the longest is put to sleep to make room. While every awake sandbox is
-running a turn, the queue waits until one of those turns ends.
+idle the longest is put to sleep to make room; a sandbox whose turn waits
+for a person's answer counts as idle. While every awake sandbox runs a turn
+that does not wait for a person, the queue waits until one of those turns
+ends or starts to wait.
 
 When the queue holds `runtime.maxQueuedTurns` turns, new messages get 429. A
 turn that stays queued longer than `runtime.maxQueueWaitSeconds` expires. A
@@ -27,7 +29,7 @@ and the turns.
 
 The workers of Agent Substrate hold the sandboxes that are awake: those that
 run a turn, and those of sessions used within the last
-`sandboxes.idleSeconds`, unless a queued turn needs their room. A turn that
+`sandboxes.idleSeconds`, unless another sandbox needs their room. A turn that
 waits for a person's answer is idle too: its sandbox sleeps like an idle
 session's, and wakes with the answer. Each worker has the room that
 `workers.resources` gives it and holds the sandboxes whose limits fit in it,

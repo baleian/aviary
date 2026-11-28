@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 394" role="img" aria-labelledby="title desc">
   <title id="title">What leaves a sandbox</title>
-  <desc id="desc">A sandbox sends its model and MCP requests to their URLs with a placeholder in place of each secret, and its other connections to the allowed hosts. Everything passes through Agent Substrate's egress gateway. The gateway asks the Supervisor whom each connection or request is for, and logs it. It reads the requests to the turn's provider and MCP servers, gets their secrets from the Supervisor and adds them, passes connections to the other allowed hosts through unread, and refuses every other host.</desc>
+  <desc id="desc">A sandbox sends its model and MCP requests to their URLs with a placeholder in place of each secret, and its other connections to the allowed hosts. Everything passes through Agent Substrate's egress gateway. The gateway asks the Supervisor whom each connection or request is for, and logs it. It reads the requests to the turn's provider and MCP servers, gets their secrets from the Supervisor and adds them, passes HTTPS connections to the other allowed hosts through unread, and refuses every other host.</desc>
   <style>
     svg {
       --bg: #ffffff; --frame: #d9e0ea;
@@ -96,7 +96,7 @@
   <path class="e way" d="M256 261H364" marker-end="url(#w)"/>
   <rect class="box" x="366" y="226" width="268" height="70" rx="8"/>
   <text class="n" x="378" y="248">lets allowed hosts through</text>
-  <text class="d" x="378" y="266">unread: of HTTPS it sees only</text>
+  <text class="d" x="378" y="266">of HTTPS, it sees only</text>
   <text class="d" x="378" y="281">the host and the port</text>
   <text class="d" x="366" y="326">Refuses a host that the policy of the</text>
   <text class="d" x="366" y="341">sandbox does not name. Its log says</text>

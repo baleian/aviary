@@ -8,7 +8,8 @@ project with its members, model providers, MCP servers, secret stores and
 agents, and each agent's sessions with their conversations. In a session
 you send messages with attached files, open the pictures, PDFs and text
 files that messages carry, follow a turn as the agent works, answer its
-approval requests, and browse the files that the agent works on.
+approval requests and surfaces, and browse the files that the agent works
+on.
 
 ![The overview of a project](../../../assets/screens/overview.png)
 
@@ -28,9 +29,9 @@ What you see and what you may change depend on your
 You first choose a project, and can switch to another at any time from the
 menu next to the logo. A project has these tabs:
 
-- **Overview.** The project's agents, your recent sessions and the
-  project's connections. A request for approval that waits for you shows at
-  the top.
+- **Overview.** The project's agents, your recent sessions, and the
+  project's connections and members. A request for approval that waits for
+  you shows at the top.
 - **Agents.** The project's [agents](./agents.md). Open one to see its
   sessions.
 - **Model providers**, **MCP servers** and **Secret stores.** What the

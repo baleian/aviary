@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 330" role="img" aria-labelledby="title desc">
   <title id="title">The life of a sandbox</title>
-  <desc id="desc">An awake session's sandbox takes room on a worker. After a while without a turn, or when its worker goes away, it is put to sleep: it leaves the worker, and a snapshot that Agent Substrate keeps holds it. The next turn wakes it on a worker that has room. When the session ends, the sandbox is deleted with its snapshot, and the conversation stays.</desc>
+  <desc id="desc">An awake session's sandbox takes room on a worker. After a while without a turn, when another sandbox needs its room, or when its worker goes away, it is put to sleep: it leaves the worker, and a snapshot that Agent Substrate keeps holds it. The next turn, or a request for its files, wakes it on a worker that has room. When the session ends, the sandbox is deleted with its snapshot, and the conversation stays.</desc>
   <style>
     svg {
       --bg: #ffffff; --frame: #d9e0ea;
@@ -79,13 +79,14 @@
 
   <!-- Without a turn -->
   <path class="e" d="M330 100H568" marker-end="url(#a)"/>
-  <text class="l c" x="450" y="78">5 minutes without a turn,</text>
+  <text class="l c" x="450" y="64">5 minutes without a turn,</text>
+  <text class="l c" x="450" y="78">when its room is needed,</text>
   <text class="l c" x="450" y="92">or its worker goes away</text>
   <text class="m c" x="450" y="118">idleSeconds</text>
 
   <!-- The next turn -->
   <path class="e way" d="M715 166V206H185V168" marker-end="url(#w)"/>
-  <text class="l way c" x="450" y="199">the next turn wakes it on a worker that has room</text>
+  <text class="l way c" x="450" y="199">the next turn, or a request for its files, wakes it on a worker that has room</text>
 
   <!-- The end -->
   <rect class="zone" x="40" y="236" width="820" height="56" rx="10"/>

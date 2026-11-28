@@ -21,10 +21,10 @@ project:
 
 | Permission | Allows |
 | --- | --- |
-| `project.view` | Viewing the project and its agents, model providers, MCP servers and secret stores, without their secrets. Every member has it. |
+| `project.view` | Viewing the project and its members, agents, model providers, MCP servers and secret stores, without their secrets. Every member has it. |
 | `agents.manage` | Creating and changing agents in the project, and listing the models of its providers. Deleting an agent also needs `sessions.control_all`, since it ends every member's sessions. |
 | `connections.manage` | Registering and replacing the project's model providers, MCP servers and secret stores, deleting its MCP servers, refreshing their tools, and listing the models of an endpoint or the tools of a server before it is registered. |
-| `sessions.run` | Creating sessions and, in one's own sessions, sending messages, uploading files, turning MCP servers on or off, stopping turns, answering approval requests and surfaces, reading the conversation, changing the title and ending the session. |
+| `sessions.run` | Creating sessions, and everything in one's own sessions: reading the conversation and the workspace, sending messages, uploading files, turning MCP servers on or off, stopping turns, answering approval requests and surfaces, changing the title and ending the session. |
 | `sessions.view_all` | Reading other members' sessions. |
 | `sessions.control_all` | Stopping other members' turns, answering their approval requests and surfaces, and changing the titles of their sessions and ending them. Includes `sessions.view_all`. |
 
@@ -49,8 +49,9 @@ do, and an administrator adds a person or a group there.
 
 ## Sessions of other members
 
-A session belongs to the caller who created it, and only that caller can
-send it messages. Reading other members' sessions needs
+A session belongs to the caller who created it. Apart from administrators,
+only that caller can send it messages, upload files to it and turn its MCP
+servers on or off. Reading other members' sessions needs
 `sessions.view_all`; stopping their turns, answering their requests,
 changing their titles and ending them needs `sessions.control_all`.
 

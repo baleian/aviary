@@ -57,8 +57,8 @@ Aviary is at an early stage and has only run on a local cluster.
 ## Limitations
 
 - **No inspection of what an agent sends.** Aviary does not read what a
-  sandbox sends over HTTPS. The egress gateway reads only the requests that
-  it adds secrets to.
+  sandbox sends over HTTPS. The egress gateway reads only the HTTPS requests
+  that it adds secrets to.
 - **No measured token usage.** A turn's usage is what its harness reports.
 - **No copy of an ended session's files.** The sandbox is deleted with its
   snapshot, and Aviary keeps no copy.

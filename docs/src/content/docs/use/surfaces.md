@@ -49,10 +49,11 @@ counts your answers, and expands to show them with what the agent did.
 
 - **The first answer counts.** Anyone who answers after it is told that the
   surface already has an answer.
-- **The sandbox sleeps meanwhile.** Ten seconds after the agent starts to
-  wait, the session's sandbox goes to sleep, and your answer wakes it where
-  it left off. Time spent waiting does not count toward
-  `runtime.maxTurnSeconds`.
+- **The sandbox sleeps meanwhile.** Soon after the agent starts to wait,
+  the session's sandbox goes to sleep (see
+  [Sessions and storage](../operate/storage.md#the-life-of-a-sandbox)), and
+  your answer wakes it where it left off. Time spent waiting does not count
+  toward `runtime.maxTurnSeconds`.
 - **Stop turn** ends the turn, and the wait with it.
 - A surface that waited accepts no answers once its turn has ended.
 

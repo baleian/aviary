@@ -26,12 +26,12 @@ where its snapshot is kept while it sleeps, and when it is deleted.
    sleeps after 10 seconds, because a harness gives up on a call that it
    waits on for long while it is awake.
 3. **Ended.** A session ends when a user ends it, when its agent is deleted,
-   or `sandboxes.retentionSeconds` after its last turn, which by default is
-   never. Its sandbox is deleted with its snapshot, and its conversation
+   or `sandboxes.retentionSeconds` after its last message, which by default
+   is never. Its sandbox is deleted with its snapshot, and its conversation
    stays readable.
 
-With `sandboxes.idleSeconds` set to 0, a session sleeps only to make room
-for a queued turn: see
+With `sandboxes.idleSeconds` set to 0, a session sleeps only when another
+sandbox needs its room or its worker goes away: see
 [Configuration](../reference/configuration.md#sandboxes).
 [Capacity and availability](./capacity.md#sandboxes) says which sandboxes
 take room on the workers.
@@ -54,11 +54,11 @@ The worker that takes a snapshot keeps it, and uploads it to the
 on that worker if it has room. After that the snapshot leaves the worker,
 and the sandbox wakes from the object storage on any worker that has room.
 So the workers keep only the snapshots of sessions that went to sleep
-recently, and the object storage keeps those of all sessions that have not
-ended. When a sandbox's worker goes away, as when its node is drained, a
-Supervisor first puts the sandbox to sleep, and its snapshot is uploaded at
-once. A sandbox that crashes is reverted to its last snapshot, and the turn
-that it was running fails.
+recently, and the object storage keeps the uploaded snapshots of all
+sessions that have not ended. When a sandbox's worker goes away, as when
+its node is drained, a Supervisor first puts the sandbox to sleep, and its
+snapshot is uploaded at once. A sandbox that crashes is reverted to its last
+snapshot, and the turn that it was running fails.
 
 A sandbox keeps the template that it was created with, so a change to a
 harness's image or resources applies to new sessions.

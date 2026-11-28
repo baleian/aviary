@@ -102,7 +102,7 @@ show:
 | --- | --- |
 | Not started | The session has no sandbox yet: its first turn, or the first file written into its workspace, creates it. |
 | Awake | The session's sandbox runs on a worker. |
-| Asleep | The session was idle, and a snapshot holds its sandbox with the agent's files. The next message wakes the session. |
+| Asleep | A snapshot holds the session's sandbox with the agent's files. The next message, or opening the session's files, wakes it. |
 | Lost | The sandbox is gone although the session has not ended, for example because it was deleted in Agent Substrate. Everything the agent had in it is gone, and the next turn gets a new sandbox. |
 | Deleted | The session has ended, and its sandbox was deleted. |
 
@@ -124,6 +124,6 @@ the session accepts no more messages. A session cannot be ended while it
 has an unfinished turn.
 
 A session also ends when its agent is deleted and, if the installation is
-configured to, after it has gone unused for a set time.
+configured to, a set time after its last message.
 
 For the API, see [Sessions and messages](../reference/api/sessions.md).

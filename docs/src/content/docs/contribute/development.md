@@ -5,9 +5,8 @@ description: How to run Aviary from a checkout in a local cluster, and see your 
 
 ## What you need
 
-You need Docker, [kind](https://kind.sigs.k8s.io), kubectl, Helm, jq, make,
-curl, openssl and bash. Tested with kind 0.33, Helm 4.3 and Docker 29 on
-Linux.
+You need the tools that the
+[quick start](../start/quick-start.md#before-you-begin) lists.
 
 Go runs in a container, so the host needs no Go toolchain. `make lint`,
 `make test` and `make test-harness` also need Rust, which rustup installs at

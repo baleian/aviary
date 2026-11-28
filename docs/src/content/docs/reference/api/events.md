@@ -19,8 +19,8 @@ discards it.
 | `turn.started` | The harness has received the message. |
 | `turn.rewound` | The event log lost events of the turn. Its events follow again, from `turn.started`. |
 | `message.delta`, `thought.delta` | `text`: the next piece of what the agent says or thinks. Pieces with the same `message_id` belong together. |
-| `tool.call` | `id`, `title`, `kind`, `status`, `input`: the agent started to use a tool. A call to a tool of an MCP server also has `mcp`: the `server` by ID, its `slug`, and the `tool`. |
-| `tool.update` | `id`, and those of `title`, `kind`, `status`, `input` and `output` that changed. Text in `input` or `output` longer than `runtime.maxToolOutputBytes` is truncated, and says so at its end. |
+| `tool.call` | `id`, `title`, `kind`, `status`, `input`: the agent started to use a tool. A call to a tool of an MCP server also has `mcp`: the `server` by ID, its `slug`, and the `tool`. Text in `input` is truncated as in `tool.update`. |
+| `tool.update` | `id`, and those of `title`, `kind`, `status`, `input` and `output` that changed. Each text in `input` or `output` that is longer than `runtime.maxToolOutputBytes` is truncated, and says so at its end. |
 | `plan.update` | `entries`: the agent's plan, each entry with `content`, `priority` and `status`. |
 | `session.update` | `title`: a title that the harness gives the session. Aviary does not apply it: a client that wants it changes the session's title. |
 | `mcp.unsupported` | `servers`: the MCP servers that are on for the session but whose transport the harness does not support, each with `id`, `name` and `transport`. The turn runs without them. |
@@ -46,9 +46,9 @@ see `runner/src/main.rs`.
 | `resume_failed` | The harness could not continue the session, because its saved conversation is missing or unreadable. The session's next turn tries again, so a session whose harness cannot recover fails every turn. |
 | `startup_timed_out` | The harness did not receive the message within `runtime.maxStartupSeconds`, for example because the sandbox could not be created. The message says what the turn waited for, such as a worker with room for the sandbox. A sandbox that was still being created or woken is kept with the agent's files, and the session's next turn uses it. |
 | `timed_out` | The turn ran for longer than `runtime.maxTurnSeconds`. |
-| `sandbox_lost` | The session's sandbox is gone, with everything that the agent had in it. The session's next turn gets a new one. |
+| `sandbox_lost` | The session's sandbox is gone, with everything that the agent had in it, and the session's next turn gets a new one. A sandbox that crashed while the turn ran fails it the same way: the sandbox goes back to its last snapshot, and the session's next turn wakes it there. |
 | `attachment_failed` | A file that the message carries could not be written into the session's sandbox, because its home has no room. The message names the file. |
-| `session_expired` | The session was not used for longer than `sandboxes.retentionSeconds`. Its sandbox is gone, and the session has ended. A message fails this way only if it arrives before a Supervisor has ended the session. |
+| `session_expired` | The session's previous message is older than `sandboxes.retentionSeconds`, and its sandbox is gone: the session has ended. A message fails this way only if it arrives before a Supervisor has ended the session. |
 | `runner_error` | The runner failed in another way. |
 
 A failed turn also has its reason and message in its `failure` field.

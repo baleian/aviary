@@ -40,7 +40,7 @@ servers, at the same host and port cannot both send a header of the same
 name if one of them has a secret value: such an MCP server is left out of
 the turn, and the Supervisor logs a warning.
 
-Connections to other hosts pass through the gateway unread.
+HTTPS connections to other hosts pass through the gateway unread.
 
 ## What the sandboxes may reach
 

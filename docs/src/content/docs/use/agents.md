@@ -33,8 +33,8 @@ reached, you type the model's name. Creating and changing agents needs the
 
 **Edit agent**, in an agent's menu, changes everything but its slug and its
 harness. The agent's sessions use the change from their next turn. If the
-model or the instructions changed, that turn starts a new harness, which
-resumes the session.
+model, the instructions or the MCP servers changed, that turn starts a new
+harness, which resumes the session.
 
 ## Deleting an agent
 

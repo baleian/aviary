@@ -26,7 +26,7 @@ The harness runs in this environment:
 | Working directory | `/home/workspace` |
 | Model endpoint | `AVIARY_LLM_BASE_URL`, `AVIARY_LLM_API_KEY`, `AVIARY_LLM_MODEL`, and `AVIARY_LLM_HEADERS`, the provider's headers as a JSON object. The URL is the provider's. The key, and each header with a secret value, is the placeholder `aviary`, which the egress gateway replaces. |
 | MCP servers | `AVIARY_MCP_SERVERS`: the names of the MCP servers that the harness gets when it starts, separated by spaces, so that the image can set the harness up for each. |
-| Persistence | The home is the sandbox's durable directory, which its snapshot keeps while the session sleeps. The harness keeps running across a sleep, and between turns until the agent's model or instructions or the session's MCP servers change: the next turn then gets a new harness, which resumes the session. |
+| Persistence | The home is the sandbox's durable directory, which its snapshot keeps while the session sleeps. The harness keeps running across a sleep, and between turns until the model, its provider's URL or headers, the agent's instructions or the session's MCP servers change: the next turn then gets a new harness, which resumes the session. |
 | Network | The hosts that the installation allows and those of the turn, through Agent Substrate's egress gateway, which takes the connections without a proxy setting. For the hosts whose requests get secrets, the gateway reads the HTTPS traffic with a certificate that the sandbox trusts: `/etc/aviary/trust/ca.pem` holds it with the public certificate authorities, and `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `GIT_SSL_CAINFO` and `PIP_CERT` name that file. Names resolve only for the allowed hosts. The runner listens on port 80, where Substrate reaches it. |
 
 The runner talks to the harness over its standard input and output with the
@@ -80,8 +80,9 @@ The runner talks to the harness over its standard input and output with the
   person with the options that the harness gave, and answers with the option
   that the person picks. The harness waits for as long as the turn runs. A
   request that is still open when the turn is cancelled is answered as
-  cancelled. A request about a call of `show` is answered with an option
-  that allows it, without asking a person.
+  cancelled. In an image that sets `AVIARY_MCP_TOOL_TITLE`, a request about
+  a call of `show` is answered with an option that allows it, without asking
+  a person.
 
 ## What the image must provide
 
@@ -225,8 +226,8 @@ images in this repository handle these cases:
   api.anthropic.com whether the page's host is safe, and fails if it cannot.
   The image turns these off.
 - **Startup time.** The harness starts with a session's first turn, and
-  again with the first turn after the agent's model or instructions or the
-  session's MCP servers change, so its startup time adds to those turns.
+  again with each turn that gets a new harness, so its startup time adds to
+  those turns.
 
 ## The images in this repository
 
