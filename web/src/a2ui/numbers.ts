@@ -80,8 +80,8 @@ export function show(value: number, how: How = {}, compact = false): string {
   }
 }
 
-// ticks returns round values from below the lowest to above the highest, at
-// most about count steps apart.
+// ticks returns round values from low or below to high or above, in about
+// count equal steps.
 export function ticks(low: number, high: number, count = 4): number[] {
   const span = high - low || Math.abs(high) || 1;
   const raw = span / count;
