@@ -325,7 +325,7 @@ func TestTurnsOfASession(t *testing.T) {
 			t.Errorf("list turns %q = %v, want %v", query, texts, expected)
 		}
 	}
-	// A running turn has an empty list of items, not null.
+	// A turn that has not ended has an empty list of items, not null.
 	if running := listed(other, ""); len(running) != 1 || running[0].Items == nil || len(running[0].Items) != 0 {
 		t.Errorf("turns of the other session = %+v, want one with empty items", running)
 	}

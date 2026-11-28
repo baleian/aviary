@@ -20,7 +20,7 @@ const (
 	reads act = iota
 	// sends sends a message, uploads an attachment, writes a workspace file
 	// or changes the session's MCP servers. Only the user who created the
-	// session may.
+	// session, or an admin, may.
 	sends
 	// controls cancels a turn or answers its approval requests and surfaces.
 	// Turns that other users sent need sessions.control_all.

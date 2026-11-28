@@ -765,10 +765,10 @@ func reported(turn store.Turn) store.Turn {
 	return turn
 }
 
-// turnRecord is a turn with its attachments and its items, which are stored
-// when the turn ends; until then clients follow the turn's events. Until the
-// turn ends, Approvals holds its pending approval requests and Surfaces the
-// surfaces that wait for an answer.
+// turnRecord is a turn with its attachments and its items. The items are
+// stored when the turn ends; until then clients follow the turn's events.
+// Until the turn ends, Approvals holds its pending approval requests and
+// Surfaces the surfaces that wait for an answer.
 type turnRecord struct {
 	store.Turn
 	Attachments []store.Attachment `json:"attachments,omitempty"`

@@ -16,14 +16,16 @@ const (
 	// providers, MCP servers and secret stores, without secrets. Every member
 	// has it.
 	projectView = "project.view"
-	// agentsManage allows creating and replacing agents and, together with
-	// sessionsControlAll, deleting them.
+	// agentsManage allows creating and replacing agents, listing the models
+	// of the project's providers and, together with sessionsControlAll,
+	// deleting agents.
 	agentsManage = "agents.manage"
 	// connectionsManage allows registering and replacing model providers, MCP
-	// servers and secret stores, and deleting MCP servers.
+	// servers and secret stores, deleting MCP servers and refreshing their
+	// tools.
 	connectionsManage = "connections.manage"
-	// sessionsRun allows creating sessions, and every act on one's own
-	// sessions and on the turns one sent.
+	// sessionsRun allows creating sessions and every act on one's own
+	// sessions, except cancelling or answering turns that others sent.
 	sessionsRun = "sessions.run"
 	// sessionsViewAll allows reading other members' sessions.
 	sessionsViewAll = "sessions.view_all"

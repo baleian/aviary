@@ -357,8 +357,8 @@ func TestFilesThatAreRefused(t *testing.T) {
 		t.Errorf("the sandbox is %s after requests that the API refuses by itself, want it asleep", state)
 	}
 
-	// A session that has ended has no files, and a session that does not
-	// exist none either.
+	// The files of a session that has ended are refused, and a session that
+	// does not exist is not found.
 	if status, _ := s.request("DELETE", "/v1/sessions/"+session, "", nil); status != http.StatusOK {
 		t.Fatalf("DELETE session: status %d", status)
 	}

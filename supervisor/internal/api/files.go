@@ -20,9 +20,9 @@ import (
 // A session's workspace is the directory in its sandbox where its agent
 // works. The sandbox's runner, which is woken for these requests, reads and
 // writes the files. A path is relative to the workspace, uses slashes, and
-// is empty for the workspace itself. A session without a sandbox has no
-// files: its workspace lists as empty, and writing the first file creates the
-// sandbox.
+// is empty for the workspace itself. An ended session's files cannot be read
+// or written. Another session without a sandbox has no files: its workspace
+// lists as empty, and writing the first file creates the sandbox.
 
 var (
 	errInvalidPath      = &apiError{status: http.StatusBadRequest, Code: "invalid_request", Message: "path must be a relative path below the workspace, such as src/main.go"}

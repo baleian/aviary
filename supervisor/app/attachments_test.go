@@ -252,7 +252,7 @@ func TestAttachmentNamesAndKinds(t *testing.T) {
 		".env":                     "env",
 		"...hidden":                "hidden",
 		"tab\there\x00.txt":        "tabhere.txt",
-		// A name is cut before its extension, and not within a character.
+		// A name that is too long is cut before its extension.
 		long + ".docx": strings.Repeat("가", 65) + ".docx",
 	} {
 		status, uploaded, refused := s.upload(session, given, "text/plain", strings.NewReader("a"))

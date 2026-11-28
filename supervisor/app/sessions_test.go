@@ -146,8 +146,8 @@ func TestSessionSandbox(t *testing.T) {
 	}
 }
 
-// A session unused for longer than its sandbox is kept ends when the sandbox
-// is gone, and says why it ended.
+// A session unused for longer than Retention ends, even if its sandbox is
+// already gone, and says why it ended.
 func TestSessionExpires(t *testing.T) {
 	t.Parallel()
 	aviary := install(t, func(config *driver.Config) {
@@ -171,7 +171,7 @@ func TestSessionExpires(t *testing.T) {
 	runner.report(started("harness-session"))
 	runner.report(finished("end_turn", nil))
 
-	// Two hours later, the sandbox has expired.
+	// Its last message was two hours ago, and its sandbox is gone.
 	aviary.records.Age(2*time.Hour, uuid.MustParse(first.ID))
 	runner.lose()
 	eventually(t, patience, "the session whose sandbox expired has not ended", func() bool {

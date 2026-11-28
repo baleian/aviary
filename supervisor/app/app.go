@@ -87,7 +87,7 @@ const (
 	apiAddr            = ":8080"
 	credentialsAddr    = ":50051"
 	metricsAddr        = ":9092"
-	// shutdownTimeout is how long in-flight requests get to finish.
+	// shutdownTimeout is how long in-flight HTTP requests get to finish.
 	shutdownTimeout = 10 * time.Second
 	// identityPatience bounds connecting to the identity provider at startup.
 	identityPatience = 30 * time.Second
