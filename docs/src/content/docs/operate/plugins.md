@@ -28,11 +28,11 @@ cluster.
 | Product | Version | Plugin | Tested by |
 | --- | --- | --- | --- |
 | PostgreSQL | 18 | `store/postgres` | Plugin tests and the e2e |
-| MySQL | 8.4 | `store/mysql` | Plugin tests, and the e2e in a cluster with MySQL, `make cluster-up mysql valkey e2e` |
+| MySQL | 8.4 | `store/mysql` | Plugin tests, and the tests of the e2e that depend most on the database |
 | Valkey | 9.1 | `events/resp` | Plugin tests and the e2e |
-| Redis | 7.2 | `events/resp` | Plugin tests, and the e2e in a cluster with Redis, `make cluster-up postgres redis e2e` |
+| Redis | 7.2 | `events/resp` | Plugin tests, and the tests of the e2e that depend most on the event log |
 | OpenBao | 2.7 | `secret/kv2` | Plugin tests and the e2e |
-| Keycloak | 26.8 | `identity/oidc` | The e2e in a cluster with Keycloak, `make cluster-up postgres valkey keycloak e2e`. The plugin tests use an issuer of their own. |
+| Keycloak | 26.8 | `identity/oidc` | The tests of the e2e that depend on the identity provider. The plugin tests use an issuer of their own. |
 
 Other versions, and other products that speak the same protocol, may work
 but are not tested. Redis 7.2 is the last Redis release under the BSD

@@ -1,7 +1,8 @@
 // Package e2e tests that the parts of Aviary work together as the chart
 // installs them in a cluster. `make e2e` creates a kind cluster, installs
-// Aviary with the values in this directory, runs the tests, and deletes the
-// cluster if they pass.
+// Aviary with the values in this directory, runs TestAviary, moves the
+// installation to MySQL, Redis and Keycloak to run TestMoved, and deletes
+// the cluster if they pass.
 //
 // The model endpoint is mock-llm, which follows a script: each message to a
 // session is an instruction. See test/mock-llm/main.go.
@@ -53,8 +54,8 @@ var (
 	// apiURL is the Aviary API at a node port of the cluster.
 	apiURL = os.Getenv("AVIARY_E2E_API")
 	// identity reports whether the installation authenticates requests with
-	// the cluster's identity provider, as in a cluster with Keycloak, which
-	// `make keycloak` installs.
+	// the cluster's identity provider, as the one that `make e2e-move` moves
+	// to Keycloak does.
 	identity = os.Getenv("AVIARY_E2E_IDENTITY") != ""
 	// harnesses are the names of the installed harnesses. Tests that do not
 	// depend on the harness use the first.
@@ -140,7 +141,7 @@ func token(user string) (string, error) {
 		err = json.Unmarshal(raw, &answer)
 	}
 	if err != nil || answer.AccessToken == "" {
-		return "", fmt.Errorf("get token for %s from the identity provider: %v: %s (`make keycloak` installs the provider)", user, err, raw)
+		return "", fmt.Errorf("get token for %s from the identity provider: %v: %s (`make e2e-move` installs the provider)", user, err, raw)
 	}
 	tokens.of[user] = answer.AccessToken
 	return answer.AccessToken, nil

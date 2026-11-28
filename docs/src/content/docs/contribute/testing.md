@@ -19,7 +19,7 @@ make e2e           # all components together, in a kind cluster of its own
 | Lint | `make lint` | gofmt, go vet, rustfmt, clippy, the Go code generator, for `web/` Prettier, oxlint and the TypeScript compiler, and Prettier for the code in `docs/`. | The code is formatted, the linters pass, and the generated code is up to date. |
 | Unit and component | `make test` | Each part on its own, with the test playing what it talks to. | What each part does: the Supervisor, the runner, the chart, the mock model server, the code in `web/`, the server of the web UI's image, and the documentation: its links, and the requests and metrics of its reference. |
 | Harness | `make test-harness` | The harness images in containers, each with the runner mounted from its image, against the mock model server. The tests are in `runner/tests/harness.rs`. | A harness and the runner work together: sessions, tools, the tools of MCP servers, cancellation, failures, what the agent installs, and what the harness requests from outside. |
-| e2e | `make e2e` | Aviary as the chart installs it, on Agent Substrate, in a kind cluster that the run creates and deletes. The tests are in `test/e2e/`. | The parts work together: a turn from the API to its session's sandbox and back, sessions that sleep and wake, what a sandbox can reach and the secrets that the egress gateway puts into its requests, the tools of MCP servers, ending a session, losing a sandbox, and turns while the Supervisors are replaced. |
+| e2e | `make e2e` | Aviary as the chart installs it, on Agent Substrate, in a kind cluster that the run creates and deletes: on PostgreSQL and Valkey, and then moved to MySQL, Redis and Keycloak. The tests are in `test/e2e/`. | The parts work together: a turn from the API to its session's sandbox and back, sessions that sleep and wake, what a sandbox can reach and the secrets that the egress gateway puts into its requests, the tools of MCP servers, ending a session, losing a sandbox, and turns while the Supervisors are replaced. After the move, the same for the tests that depend most on the database, the event log and the identity provider. |
 
 No test needs a model. The mock model server in `test/mock-llm` follows a
 script: each message to a session is an instruction, such as `say done` or
@@ -63,28 +63,26 @@ repository are tested the same way; see [Harness images](../operate/harness-imag
 
 ## e2e
 
-`make e2e` runs `make e2e-up`, `make e2e-run` and `make e2e-down`. The cluster
-is set up like the local cluster, with Agent Substrate, plus the mock model
-server and an OpenBao secret store, in which a test keeps a provider key. The
-tests read the sandboxes from the API of Substrate.
+`make e2e` runs the e2e in two parts, in one cluster:
 
-- `E2E_CLUSTER` names the cluster for all three targets. Defaults to
-  `aviary-e2e`.
-- The cluster has PostgreSQL and Valkey. For another, name the targets that
-  make it before `e2e`, as for the local cluster: `make cluster-up mysql
-  redis e2e`. A run that names a target of the e2e works on the cluster of
-  the e2e with all of its targets.
-- `keycloak` among them installs Keycloak as the identity provider that
-  authenticates API requests. The tests then send their requests with the
-  tokens of its users, and one more test checks what each user may do.
+1. `make e2e-up` creates the cluster, set up like the local cluster with
+   Agent Substrate, PostgreSQL and Valkey, plus the mock model server and an
+   OpenBao secret store, in which a test keeps a provider key. `make e2e-run`
+   runs all the tests, `TestAviary`.
+2. `make e2e-move` moves the installation to MySQL, Redis and Keycloak,
+   which the cluster installs while the first part runs, and deletes
+   PostgreSQL and Valkey. The upgrade of the chart migrates MySQL and starts
+   the Supervisors on it, and they authenticate requests with Keycloak.
+   `make e2e-run` then runs `TestMoved`: the tests in which the database, the
+   event log and the identity provider take the most part, with the tokens
+   of the users of Keycloak, and a test of what each user may do. The plugin
+   tests cover the rest against each product.
 
-Clusters with different names are independent, so the e2e can run in several
-at once, each configured differently. Each cluster has its own kubeconfig, and
-yours is not changed.
-
-```sh
-make e2e & make cluster-up mysql valkey keycloak e2e E2E_CLUSTER=aviary-e2e-mysql & wait
-```
+`make e2e-down` then deletes the cluster. The tests read the sandboxes from
+the API of Substrate. `E2E_CLUSTER` names the cluster for all the targets,
+and defaults to `aviary-e2e`. Clusters with different names are
+independent, so several can run the e2e at once. Each cluster has its own
+kubeconfig, and yours is not changed.
 
 If a test fails, the cluster is kept, and the logs of the Supervisors, the
 state metrics and of Substrate, the pods, and the cluster events
@@ -95,7 +93,8 @@ cluster's kubeconfig is there too, until `make e2e-down` deletes the cluster:
 KUBECONFIG=.out/e2e/aviary-e2e/host.kubeconfig kubectl get pods --all-namespaces
 ```
 
-`make e2e-run` runs the tests again in the existing cluster, or some of them:
+`make e2e-run` runs the tests of the part that the installation is in again,
+or some of them:
 
 ```sh
 make e2e-run TESTS='-run "TestAviary/(the_installation|turns)/a_turn_is_cancelled"'
@@ -104,7 +103,7 @@ make e2e-run TESTS='-run "TestAviary/(the_installation|a_turn_waits)"'
 
 Keep the first test in the pattern: it waits until a new cluster runs turns,
 and nothing else runs if it fails. The tests that run in parallel are one
-level below `turns`. In a cluster that has Keycloak, the tests sign in.
+level below `turns`.
 
 Tests that depend on the harness run for each harness in `E2E_HARNESSES`; the
 others run with the first.

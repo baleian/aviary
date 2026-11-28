@@ -24,12 +24,22 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// The tests under "turns" run in parallel, each with its own sessions, and
-// then those under "surfaces", whose turns wait long for people, so that the
+// TestAviary runs all the tests, on the installation of `make e2e-up`. The
+// tests under "turns" run in parallel, each with its own sessions, and then
+// those under "surfaces", whose turns wait long for people, so that the
 // tests before them do not wait for room meanwhile. The last two take the
 // Supervisors down, which would break the others' open requests, so they run
 // last.
 func TestAviary(t *testing.T) {
+	// `make e2e-move` then moves the installation to another database, and
+	// the Supervisors there know none of these sessions, so the tests end once
+	// the sandboxes of their sessions are gone. A deletion that fails is
+	// retried at the next look at the sandboxes.
+	t.Cleanup(func() {
+		eventually(t, look+soon, "the sandboxes of the ended sessions are left behind", func() bool {
+			return sandboxCount(t) == 0
+		})
+	})
 	if !t.Run("the installation runs turns", installation) {
 		t.Fatal("installation runs no turns; not running the other tests")
 	}
@@ -67,9 +77,6 @@ func TestAviary(t *testing.T) {
 			"a client watches the sessions of a project":    watches,
 			"the Supervisors report turn metrics":           supervisorMetrics,
 		}
-		if identity {
-			tests["the API authenticates and authorizes callers"] = callers
-		}
 		for name, test := range tests {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
@@ -90,6 +97,36 @@ func TestAviary(t *testing.T) {
 	}
 	t.Run("a turn outlasts its Supervisors", outlasts)
 	t.Run("a turn waits for a Supervisor", waits)
+}
+
+// TestMoved runs again, on the installation that `make e2e-move` has moved
+// to MySQL, Redis and Keycloak, the tests in which the database, the event
+// log and the identity provider take the most part, and the test of what
+// each user may do. The plugin tests cover the rest against each product.
+func TestMoved(t *testing.T) {
+	if !identity {
+		t.Fatal("the installation does not authenticate requests: run `make e2e-move` to move it to MySQL, Redis and Keycloak")
+	}
+	if !t.Run("the installation runs turns", installation) {
+		t.Fatal("installation runs no turns; not running the other tests")
+	}
+	t.Run("turns", func(t *testing.T) {
+		tests := map[string]func(*testing.T){
+			harnesses[0] + " session":                      func(t *testing.T) { session(t, harnesses[0]) },
+			"a turn is cancelled":                          cancel,
+			"a session is ended":                           ended,
+			"an agent is deleted":                          deletes,
+			"a client watches the sessions of a project":   watches,
+			"a sandbox reaches only the hosts that it may": egress,
+			"the API authenticates and authorizes callers": callers,
+		}
+		for name, test := range tests {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				test(t)
+			})
+		}
+	})
 }
 
 // unique returns prefix with a random suffix.

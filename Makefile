@@ -39,7 +39,7 @@ E2E_KUBECONFIG := $(CURDIR)/$(E2E_OUT)/host.kubeconfig
 # all of its targets. That cluster binds no port on the host, keeps no data
 # and has a kubeconfig of its own: kind locks the kubeconfig that it writes,
 # and the kubeconfig of the user stays untouched.
-E2E := $(filter e2e e2e-up e2e-run e2e-down,$(MAKECMDGOALS))
+E2E := $(filter e2e e2e-up e2e-move e2e-run e2e-down,$(MAKECMDGOALS))
 ifneq ($(E2E),)
 CLUSTER := $(E2E_CLUSTER)
 KIND_CONFIG := hack/kind/e2e-cluster.yaml
@@ -133,7 +133,7 @@ IN_SERVICES := --network aviary-test-supervisor_default \
 	--env AVIARY_TEST_REDIS_URL=redis://default:test@events-redis:6379 \
 	--env AVIARY_TEST_SECRET_STORE_URL=http://secret-store:8200
 
-.PHONY: sqlc lint test test-supervisor test-plugin test-runner test-mock-llm test-web test-web-server test-chart test-docs test-harness chart cluster-up cluster-down substrate postgres mysql valkey redis openbao vault keycloak headlamp grafana web web-dev docs docs-dev build images secrets deploy gvisor e2e e2e-up e2e-run e2e-down
+.PHONY: sqlc lint test test-supervisor test-plugin test-runner test-mock-llm test-web test-web-server test-chart test-docs test-harness chart cluster-up cluster-down substrate postgres mysql valkey redis openbao vault keycloak headlamp grafana web web-dev docs docs-dev build images secrets deploy gvisor e2e e2e-up e2e-move e2e-run e2e-down
 
 # Generates the Go code of the SQL queries. Run it after changing a query or
 # a migration.
@@ -584,48 +584,62 @@ gvisor:
 		docker exec $$node rm /tmp/gvisor.tar.zstd || exit 1; \
 	done
 
-# Runs the e2e in a new cluster of its own, which is deleted if the tests
-# pass. After a failure the cluster stays, with its logs and kubeconfig in
-# .out/e2e/<cluster>:
+# Runs the e2e in a new cluster of its own, in two parts. All the tests run
+# on the installation of e2e-up. Then e2e-move moves it to MySQL, Redis and
+# Keycloak, which are installed while the first part runs, and the tests
+# that depend most on the database, the event log and the identity provider
+# run again there. The cluster is deleted if the tests pass. After a failure
+# it stays, with its logs and kubeconfig in .out/e2e/<cluster>:
 # KUBECONFIG=.out/e2e/aviary-e2e/host.kubeconfig kubectl get pods --all-namespaces
-# make e2e-run reruns the tests, and make e2e-down deletes the cluster. The
-# cluster has PostgreSQL and Valkey, unless the targets before e2e make it,
-# for example with MySQL, Redis and Keycloak:
-# make cluster-up mysql redis keycloak e2e E2E_CLUSTER=aviary-e2e-mysql
+# make e2e-run reruns the tests of the part that the installation is in, and
+# make e2e-down deletes the cluster.
 e2e: e2e-up
+	$(MAKE) -j2 e2e-run mysql redis keycloak
+	$(MAKE) e2e-move
 	$(MAKE) e2e-run
 	$(MAKE) e2e-down
 
-ifneq ($(E2E),)
-# The e2e starts from a new cluster.
-cluster-up: | cluster-down
-endif
+# The values of the chart in the cluster of the e2e.
+E2E_VALUES = --values test/e2e/values.yaml --values $(SUBSTRATE_VALUES) --values $(HARNESS_VALUES)
 
-# Installs Aviary in the cluster of the e2e as the tests need it, with the
-# mock model server and OpenBao, and with Keycloak if the cluster has it.
+# Installs Aviary in a new cluster for the e2e, on PostgreSQL and Valkey,
+# with the mock model server and OpenBao.
 e2e-up: $(SUBSTRATE_CHART)
-ifeq ($(filter cluster-up,$(MAKECMDGOALS)),)
 	$(MAKE) cluster-down cluster-up postgres valkey CLUSTER=$(CLUSTER) KIND_CONFIG=$(KIND_CONFIG) DATA=
-endif
 	$(MAKE) substrate openbao images secrets CLUSTER=$(CLUSTER) DATA=
 	$(KUBECTL) apply --filename test/e2e/mock-llm.yaml --filename hack/kind/api.yaml
-	keycloak=$$($(KUBECTL) get deployment keycloak --namespace aviary-data --ignore-not-found --output name) && \
-	$(HELM) upgrade --install aviary deploy/charts/aviary \
-		--namespace aviary-system --values test/e2e/values.yaml --values $(SUBSTRATE_VALUES) --values $(HARNESS_VALUES) \
-		$${keycloak:+--values hack/kind/aviary-keycloak-values.yaml} --wait --timeout 10m
+	$(HELM) upgrade --install aviary deploy/charts/aviary --namespace aviary-system $(E2E_VALUES) --wait --timeout 10m
 	$(MAKE) gvisor CLUSTER=$(CLUSTER) DATA=
 	$(KUBECTL) --namespace aviary-e2e rollout status deployment/mock-llm --timeout 120s
 
+# Moves the installation of the e2e to MySQL, Redis and Keycloak, installing
+# those that the cluster does not have: PostgreSQL and Valkey are deleted,
+# the Secrets name MySQL and Redis, and the chart, upgraded with Keycloak,
+# migrates MySQL. The annotation restarts the pods that read the Secrets.
+e2e-move: $(SUBSTRATE_CHART)
+	$(MAKE) mysql redis keycloak CLUSTER=$(CLUSTER) DATA=
+	$(KUBECTL) delete --filename hack/kind/postgres.yaml --filename hack/kind/valkey.yaml --ignore-not-found
+	$(KUBECTL) delete secret postgres-users valkey-users --namespace aviary-data --ignore-not-found
+	$(MAKE) secrets CLUSTER=$(CLUSTER) DATA=
+	$(HELM) upgrade aviary deploy/charts/aviary --namespace aviary-system $(E2E_VALUES) \
+		--values hack/kind/aviary-keycloak-values.yaml \
+		--set-string 'supervisor.podAnnotations.aviary\.io/database=mysql' \
+		--set-string 'stateMetrics.podAnnotations.aviary\.io/database=mysql' \
+		--wait --timeout 10m
+
 # The tests run on the kind network and reach the API at the node port that
-# hack/kind/api.yaml opens. They sign in if the cluster has Keycloak.
+# hack/kind/api.yaml opens. They are those of the part that the installation
+# is in: TestAviary, or TestMoved once e2e-move has moved it. The moved
+# installation authenticates requests, and the tests sign in.
 e2e-run:
 	mkdir -p $(E2E_OUT)
 	kind get kubeconfig --internal --name $(CLUSTER) > $(E2E_OUT)/kubeconfig
-	keycloak=$$($(KUBECTL) get deployment keycloak --namespace aviary-data --ignore-not-found --output name) && \
+	auth=$$($(HELM) get values aviary --namespace aviary-system --output json | jq --compact-output '.supervisor.auth.provider // empty') && \
+	tests=TestAviary && { [ -z "$$auth" ] || tests=TestMoved; } && \
 	$(call GO,test,--network kind --env AVIARY_E2E_KUBECONFIG=/src/$(E2E_OUT)/kubeconfig \
 		--env AVIARY_E2E_API=http://$(CLUSTER)-control-plane:30080 \
-		--env AVIARY_E2E_IDENTITY=$${keycloak:+keycloak} \
-		--env AVIARY_E2E_HARNESSES="$(E2E_HARNESSES)") test -count=1 -timeout 20m -v ./e2e/... $(TESTS); \
+		--env AVIARY_E2E_IDENTITY=$${auth:+keycloak} \
+		--env AVIARY_E2E_HARNESSES="$(E2E_HARNESSES)") test -count=1 -timeout 20m -v ./e2e/... -run "^$$tests\$$" $(TESTS); \
 		status=$$?; [ $$status = 0 ] || { \
 			for part in supervisor state-metrics; do \
 				$(KUBECTL) --namespace aviary-system logs --selector app.kubernetes.io/component=$$part \
