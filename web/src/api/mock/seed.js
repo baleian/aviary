@@ -1,5 +1,5 @@
-// The example data of the mock: an installation with four projects, as the
-// Supervisor would have it in its database.
+// The mock's example data: an installation with four projects, as the
+// Supervisor would store it in its database.
 
 import {
   exportForm,
@@ -34,10 +34,8 @@ export const PERMISSIONS = [
   "sessions.control_all",
 ];
 
-// The tools that the MCP servers of the example data list, by host. Another
-// host lists one tool of its own.
 // More MCP servers of the storefront, as a project that has many: the slug,
-// the name, the host, the transport, and the names of their tools.
+// name, host and transport of each, and the things that its tools list.
 export const MORE = [
   [
     "billing",
@@ -133,6 +131,8 @@ export const MORE = [
   ],
 ];
 
+// The tools that the example MCP servers list, by host. Any other host lists
+// a tool of its own.
 export const TOOLS = {
   "tracker.example.com": [
     ["search_issues", "Search issues by text, state, label and assignee."],
@@ -208,8 +208,8 @@ export const TOOLS = {
   ],
 };
 
-// A server of many lists, for each thing that it holds, a tool that lists
-// them and one that gets one of them.
+// Each server in MORE lists, for each thing that it holds, a tool that lists
+// them and one that gets one.
 for (const [, name, host, , things] of MORE) {
   TOOLS[host] = things.split(" ").flatMap((thing) => [
     [`list_${thing}`, `List the ${thing} of ${name}.`],
@@ -225,8 +225,8 @@ const OPENCODE_OPTIONS = [
 
 export function seed(now) {
   const random = seeded(20261121);
-  // The IDs count from a fixed day, so that they are the same after every
-  // reload and the address of a session keeps working.
+  // The IDs count from a fixed day, so that they stay the same across
+  // reloads and the URL of a session keeps working.
   const id = (ago) => uuid7(EPOCH - ago, random);
   const at = (ago) => new Date(now - ago).toISOString();
   const call = () =>
@@ -237,7 +237,7 @@ export function seed(now) {
     ).join("");
 
   const db = {
-    // What the chart values of the installation say.
+    // The installation's chart values.
     config: {
       idp: true,
       admins: ["aviary-admins"],
@@ -248,15 +248,13 @@ export function seed(now) {
         "openbao.aviary-data:8200",
       ],
       secretStoreKinds: ["kv-v2"],
-      // How large a file of a message may be, and how many a message may
-      // carry.
+      // The largest attachment, and the most attachments per message.
       maxAttachmentBytes: 64 * 1024 * 1024,
       maxAttachments: 10,
-      // How large a file that is put into a workspace may be.
+      // The largest file that can be uploaded to a workspace.
       maxFileBytes: 256 * 1024 * 1024,
     },
-    // The accounts of the identity provider. A token of the mock is the key
-    // of an account.
+    // The identity provider's accounts. A mock token is an account's key.
     accounts: {
       alice: {
         subject: "6f1c2d3e-0001-4a10-9c1e-5a1d2b3c4d01",
@@ -304,8 +302,8 @@ export function seed(now) {
     agents: [],
     sessions: [],
     turns: [],
-    // The files that messages carry, each with its turn and its place in
-    // the message of the turn.
+    // Message attachments, each with its turn and its position in the
+    // turn's message.
     attachments: [],
     items: new Map(),
     // Turns that are left running, with the script that continues them.
@@ -652,7 +650,7 @@ export function seed(now) {
     4 * DAY - 3 * HOUR,
   );
 
-  // The MCP servers that the agents' sessions begin with.
+  // bind sets the MCP servers that an agent's sessions start with.
   const bind = (agentID, servers) => {
     db.agents.find((other) => other.id === agentID).mcp_servers = servers;
   };
@@ -780,8 +778,7 @@ export function seed(now) {
       failure,
       unstarted,
       by = of.created_by,
-      // The files that the message carries: the name, what it is and the
-      // size of each.
+      // The message's attachments: the name, media type and size of each.
       files = [],
     } = how;
     const record = {
@@ -904,8 +901,8 @@ export function seed(now) {
     });
   }
 
-  // A call of a tool of an MCP server, as OpenCode reports it and the
-  // runner records it.
+  // A call to an MCP server's tool, as OpenCode reports it and the runner
+  // records it.
   const mcpCall = (server, tool, input, output) => {
     const { slug } = db.mcpServers.find((other) => other.id === server);
     return {
@@ -1448,7 +1445,7 @@ export function seed(now) {
     {
       took: 73000,
       usage: [11200, 980],
-      // As many as a message carries.
+      // As many as a message may carry.
       files: [
         ["subscriptions-2026-q3.csv", "text/csv", 48234496],
         ["cancellations-2026-q3.csv", "text/csv", 6815744],
@@ -1648,8 +1645,8 @@ export function seed(now) {
         ],
       },
     );
-    // The agent waited on the draft, made it shorter when it was asked to,
-    // and sent it: one turn, in which the draft changed where it is.
+    // In one turn, the agent waited on the draft, shortened it when asked,
+    // and sent it, changing the draft in place.
     const send = bash(
       "mailctl send --draft win_back_acme --from me",
       "Sent to jordan.reyes@acme.example\n",
@@ -1717,7 +1714,7 @@ export function seed(now) {
           think(
             "I need the tables, the time and the bucket before I create the job.",
           ),
-          // What the person filled in is the form's from then on.
+          // What the person filled in becomes the form's data.
           drew([...form, update("export", "/", { form: values })], {
             asked: true,
           }),
@@ -1745,8 +1742,8 @@ export function seed(now) {
     );
   }
 
-  // The sandbox of a session is awake while a turn runs and for a while
-  // after, and asleep from then on. An ended session has none.
+  // A session's sandbox is awake while a turn runs and for a while after,
+  // then asleep. An ended session has none.
   for (const record of db.sessions) {
     const turns = db.turns.filter(
       (other) => other.session_id === record.id && other.started_at,

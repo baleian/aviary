@@ -1,10 +1,10 @@
-// The surfaces that the agents of the mock draw, as A2UI messages: the same
-// ones in the example data and in the turns that the mock plays. Each
-// function returns the messages of one surface in the order that an agent
-// streams them: the surface with its data first, then its components a few
-// at a time, so that it fills in as it comes.
+// The surfaces that the mock agents draw, as A2UI messages, both in the
+// example data and in the turns that the mock plays. Each function returns
+// one surface's messages in the order that an agent streams them: the
+// surface with its data first, then its components a few at a time, so that
+// it fills in as it arrives.
 
-// The catalog of the console. It has the basic components of A2UI too.
+// The web UI's catalog, which also has A2UI's basic components.
 export const CATALOG = "urn:aviary:a2ui:v1";
 const BASIC = "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json";
 const VERSION = "1.0";
@@ -16,7 +16,7 @@ const required = (path, message) => ({
   message,
 });
 
-// The components, with their properties.
+// Component builders.
 const text = (id, value, more = {}) => ({
   id,
   component: "Text",
@@ -51,8 +51,8 @@ const event = (name, userMessage, context = {}) => ({
   event: { name, userMessage, context },
 });
 
-// surface returns the messages that draw a surface, its components sent in
-// groups of size.
+// surface returns the messages that draw a surface, with its components sent
+// in groups of size.
 function surface(
   id,
   components,
@@ -846,7 +846,7 @@ export function retention(id = "churn_q3") {
 }
 
 // The draft of a win-back email, which the agent waits on: winBack draws it,
-// and shorter(), revised(), mailed() and unsent() change it where it is.
+// and revised(), mailed() and unsent() change it in place.
 export const DRAFT =
   "**Subject:** Before you go: 30% off your next three months\n\nHi Jordan,\n\nI saw that Acme used checkout exports a lot less since the August pricing change. If cost is the reason, I can hold your Team plan at **30% off for three months** while we look at your seat count together.\n\nWould 20 minutes on Tuesday work?";
 export const SHORT =
@@ -900,7 +900,7 @@ export function winBack(id, account = "Acme Corp") {
 
 export const revised = (id, mail) => [update(id, "/mail", mail)];
 
-// done replaces the buttons of the draft with what became of it.
+// done replaces the draft's buttons with a notice of its outcome.
 function done(id, state, tone, notice) {
   return [
     update(id, "/state", state),
@@ -1238,8 +1238,8 @@ export const FUNNEL = {
   before: [2.9, 3.0, 3.1, 3.0, 3.4, 3.8, 3.6],
 };
 
-// funnel draws the checkout of the week. Its line of this week fills in as
-// the agent reads the days: begun says how many it has at first.
+// funnel draws the week's checkout. This week's line fills in as the agent
+// reads the days; begun is how many days it starts with.
 export function funnel(id, begun = 1) {
   return surface(
     id,

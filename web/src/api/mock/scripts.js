@@ -1,6 +1,6 @@
-// What the agents of the mock do in a turn. No model is behind them: each
-// script plays the events that a harness would send, in the shapes that the
-// OpenCode and Codex harnesses of this repository really send them.
+// What the mock agents do in a turn. No model is behind them: each script
+// plays the events that a harness would send, in the shapes that this
+// repository's OpenCode and Codex harnesses send them.
 //
 // A script gets a context from the backend (see run() in backend.js):
 //
@@ -9,11 +9,11 @@
 //   await ctx.say(text)                     message.delta events
 //   await ctx.plan([[content, status]...])  a plan.update event
 //   await ctx.tool({...})                   a tool call, which waits for approval if the harness asks
-//   await ctx.mcp(server, tool, {...})      a call of a tool of an MCP server
+//   await ctx.mcp(server, tool, {...})      a call to an MCP server's tool
 //   await ctx.draw(id, [...], gap)          the messages of a surface, as the agent streams them
 //   await ctx.ask(id)                       waits for a person to answer on the surface, and returns the answer
-//   ctx.servers                             the MCP servers of the turn
-//   ctx.fail(reason, message)               ends the turn as failed
+//   ctx.servers                             the turn's MCP servers
+//   ctx.fail(reason, message, ends)         ends the turn as failed, and the session if ends
 
 import {
   DRAFT,
@@ -39,7 +39,7 @@ const quote = (text) =>
 
 const hostOf = (server) => new URL(server.url).hostname;
 
-// tools tells which MCP servers the turn has, and their tools.
+// tools lists the turn's MCP servers and their tools.
 async function tools(ctx) {
   await ctx.think("The question is what I can use in this session.");
   if (!ctx.servers.length) {
@@ -60,8 +60,8 @@ async function tools(ctx) {
   );
 }
 
-// What the agents of the mock look up in an MCP server, by its host: the
-// words of a request that call for it, and the calls that they make.
+// What the mock agents look up in an MCP server, by its host: the words in a
+// request that call for it, and the calls that they make.
 const USES = [
   {
     host: "tracker.example.com",
@@ -277,7 +277,7 @@ async function work(ctx) {
   );
 }
 
-// long keeps working until it is stopped, to try "Stop turn".
+// long works for a while, to try "Stop turn".
 async function long(ctx) {
   await ctx.say(
     "This will take a while. I am going through the source tree, one file after another.",
@@ -397,8 +397,8 @@ function failing(reason) {
   return script;
 }
 
-// retitle has the harness name its session, as a harness does with the
-// session_info_update of the Agent Client Protocol.
+// retitle has the harness name its session, as a harness does with the Agent
+// Client Protocol's session_info_update.
 async function retitle(ctx) {
   await ctx.pause(400);
   ctx.emit("session.update", { title: "A title that the harness wrote" });
@@ -407,7 +407,7 @@ async function retitle(ctx) {
 
 // ---- Surfaces -----------------------------------------------------------------
 
-// rollOut rolls the release out as the form of the rollout says.
+// rollOut rolls the release out as the rollout form says.
 async function rollOut(ctx, action) {
   if (action?.name !== "schedule_rollout") {
     await ctx.say("All right. 4.2 stays where it is until you say so.");
@@ -471,8 +471,7 @@ async function seedRollout(ctx) {
   await rollOut(ctx, (await ctx.ask("rollout_42")).action);
 }
 
-// visualize looks at the checkout of the week and draws it, filling in the
-// line of each day as it reads it.
+// visualize charts the week's checkout, adding each day as it reads it.
 async function visualize(ctx) {
   await ctx.think(
     "The question is about the week. I will read the checkout events by day and compare them with last week.",
@@ -505,7 +504,7 @@ async function visualize(ctx) {
   );
 }
 
-// ask draws a form of what the agent needs, and goes on with the answer.
+// form draws a form for what the agent needs, and goes on with the answer.
 async function form(ctx) {
   await ctx.think(
     "I need a few things from you before I set this up. A form is faster than questions one at a time.",
@@ -559,7 +558,7 @@ async function showcase(ctx) {
 }
 
 // acted answers a message that a person sent from a surface of an earlier
-// turn: what they pressed, with what the surface held.
+// turn: the button they pressed, with the surface's data.
 async function acted(ctx) {
   const { name, context = {} } = ctx.turn.action;
   const id = `${name}_${ctx.turn.seq}`;
@@ -587,9 +586,8 @@ async function acted(ctx) {
   }
 }
 
-// mail drafts a win-back email and talks it over in the draft, which it
-// waits on: it makes it shorter or changes it as it is told, until it is
-// sent or left.
+// mail drafts a win-back email and waits on the draft, shortening or
+// changing it as told, until it is sent or dropped.
 async function mail(ctx, id, account) {
   await ctx.say(
     "Here is a draft with the offer that worked best last quarter.",
@@ -623,7 +621,7 @@ async function mail(ctx, id, account) {
         await ctx.say("Shorter: the offer and the ask, nothing else.");
         break;
       default:
-        // What the person wrote, which goes into the draft.
+        // What the person wrote goes into the draft.
         body += `\n\nP.S. ${answer.text.charAt(0).toUpperCase()}${answer.text.slice(1)}`;
         await ctx.draw(id, revised(id, body));
         await ctx.say("Changed. Anything else, or shall I send it?");
@@ -631,7 +629,7 @@ async function mail(ctx, id, account) {
   }
 }
 
-// What the agents draw for, by the words of a request.
+// What the agents draw, by the words of a request.
 const DRAWS = [
   [
     /\b(what can you (draw|show)|show me what|components?|gallery|showcase|a2ui)\b/i,
@@ -649,11 +647,10 @@ const DRAWS = [
   [/\b(form|set ?up|configure|schedule|export)\b/i, form],
 ];
 
-// script returns what a turn plays for a scenario: the name of a script
-// here, or "fail:" and a reason. A message that was sent from a surface has
-// what was done there. Otherwise "approval" works, and "auto" answers a
-// question and works on anything else, unless it asks for something to be
-// drawn.
+// script returns the script that a turn plays for a scenario: the name of a
+// script here, or "fail:" and a reason. A message sent from a surface plays
+// acted. Otherwise "approval" plays work, and any other scenario draws what
+// the message asks for, answers a question, or works on anything else.
 export function script(scenario, text, action) {
   if (scenario.startsWith("fail:")) return failing(scenario.slice(5));
   const named = { answer, work, long, retitle, seedPush, seedRollout }[

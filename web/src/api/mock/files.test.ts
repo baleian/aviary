@@ -15,7 +15,7 @@ it("makes a file of the example data of its size, and the same each time", async
     ["board.xlsx", "application/octet-stream", 912384],
     ["design.pdf", "application/pdf", 2411724],
     ["flow.svg", "image/svg+xml", 1024],
-    // A browser draws this one: the tests have nothing to draw with.
+    // A browser draws this one; the tests have no canvas to draw with.
     ["image.png", "image/png", 96256],
   ] as const) {
     const file = await made(name, type, size);
@@ -41,7 +41,7 @@ it("makes a PDF that says where its parts are", async () => {
   const pdf = await (await made("design.pdf", "application/pdf", 9000)).text();
   expect(pdf.startsWith("%PDF-1.4\n")).toBe(true);
   expect(pdf.endsWith("%%EOF\n")).toBe(true);
-  // The table of the document names the place of each of its objects.
+  // The cross-reference table gives the offset of each object.
   const table = Number(/startxref\n(\d+)\n/.exec(pdf)![1]);
   expect(pdf.slice(table, table + 5)).toBe("xref\n");
   const places = [...pdf.slice(table).matchAll(/^(\d{10}) 00000 n $/gm)];

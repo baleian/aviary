@@ -1,6 +1,6 @@
-// The workspaces of the example data: what the sandbox of a session has
-// under /home/workspace. A workspace is made when it is first read, from the
-// session that it is of. A file has no bytes until it is read.
+// The example data's workspaces: what a session's sandbox has under
+// /home/workspace. A workspace is made from its session when it is first
+// read, and a file's bytes when the file is read.
 
 import { bytesOf } from "./files.js";
 import { seeded } from "./util.js";
@@ -9,8 +9,7 @@ const MINUTE = 60000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 
-// The most bytes that are made for a file of the example data, however
-// large it says it is.
+// The most bytes made for an example file, however large its size.
 const MOST = 24 << 20;
 
 const encoder = new TextEncoder();
@@ -18,19 +17,18 @@ const bytes = (text) => encoder.encode(text).length;
 
 // ---- Nodes ----------------------------------------------------------------
 
-// A directory has its entries by name, or what makes them when they are
-// first read. A file has its text, or the bytes that were written to it, or
-// only a size. A link has the path that it points at.
+// A directory has its entries by name, or a function that makes them when
+// they are first read. A file has its text, the bytes written to it, or only
+// a size. A link has its target path.
 const directory = (entries, at) => ({ kind: "directory", entries, at });
 const link = (target) => ({ kind: "symlink", target });
-// ago gives what a spec makes another time than that of its workspace: so
-// long before now.
+// ago gives the nodes of a spec the time ms before now, instead of their
+// workspace's time.
 const ago = (ms, spec) => ({ ago: ms, spec });
 
-// grow makes the node of a spec, as of the time at: an object is a
-// directory, a function a directory that is made when it is read, a string
-// the text of a file, and a number the size of one, whose bytes are made
-// when it is read.
+// grow makes the node of a spec with the time at: an object is a directory,
+// a function a directory made when it is read, a string a file's text, and a
+// number a file's size, whose bytes are made when it is read.
 function grow(spec, at, now) {
   if (spec && spec.ago != null) return grow(spec.spec, now - spec.ago, now);
   if (spec && spec.kind === "symlink") return { ...spec, at };
@@ -449,8 +447,8 @@ const ARCHITECTURE = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 3
 </svg>
 `;
 
-// A report as an agent writes one: a page that stands by itself, with its
-// styles and its script in it.
+// A report as an agent writes one: a self-contained page with its styles and
+// script inline.
 const REPORT = `<!doctype html>
 <html lang="en">
 <head>
@@ -581,14 +579,14 @@ const TYPES = {
 const ext = (name) =>
   name.includes(".") ? name.slice(name.lastIndexOf(".") + 1).toLowerCase() : "";
 
-// Files that are not text, of which the example data has only the size.
+// Binary files, of which the example data has only the size.
 const BINARY = new Set(
   "bin sqlite parquet zip gz tgz woff2 wasm xlsx docx pptx mp4 idx pack".split(
     " ",
   ),
 );
 
-// The lines that a source file of the example data repeats, by extension.
+// By extension, the lines that an example source file repeats.
 const SOURCES = {
   ts: (name, n) =>
     [
@@ -676,7 +674,7 @@ async function made(name, size) {
 
 // ---- The workspaces ---------------------------------------------------------
 
-// many returns a spec of so many files, named by a function of their number.
+// many returns a spec of count files, named by name(n).
 function many(count, name, size) {
   const spec = {};
   for (let n = 1; n <= count; n++)
@@ -692,8 +690,8 @@ const PACKAGES =
     " ",
   );
 
-// The packages of a project, which are many: each name a few times over,
-// as the versions of a large tree are.
+// A project's many packages: each name several times over, as in a large
+// dependency tree.
 function packages() {
   const spec = { ".bin": many(18, (n) => PACKAGES[n * 3], 412) };
   const pkg = () => ({
@@ -718,8 +716,7 @@ function packages() {
   return spec;
 }
 
-// The repository of the storefront, which the sessions of its engineers
-// have checked out.
+// The storefront repository, which its engineers' sessions have checked out.
 function storefront() {
   return {
     ".git": () => ({
@@ -828,7 +825,7 @@ function storefront() {
   };
 }
 
-// What a session adds to the repository, by the title of the session.
+// What a session adds to the repository, by session title.
 const ADDED = {
   "Triage last night's checkout errors": () => ({
     reports: ago(70 * MINUTE, {
@@ -867,8 +864,8 @@ const ADDED = {
   }),
 };
 
-// The workspace of an analyst, which is no repository: queries, what they
-// returned, and what was drawn of it.
+// An analyst's workspace, which is not a repository: queries, their results,
+// and charts of them.
 function analysis() {
   return {
     "README.md":
@@ -903,16 +900,15 @@ function analysis() {
 
 const workspaces = new Map();
 
-// forget lets go of the workspaces, as when the example data begins anew.
+// forget drops the workspaces, as when the example data is reset.
 export function forget() {
   workspaces.clear();
 }
 
-// workspaceOf returns the workspace of a session of an agent: the root of
-// its files. Once the agent has worked in the session, a session of an
-// analyst has an analysis, and any other the repository of the storefront
-// with what the session added to it. Until then the workspace has only what
-// was written to it.
+// workspaceOf returns the root of a session's workspace. Once the agent has
+// worked in the session, an analyst's session has an analysis, and any
+// other has the storefront repository with what the session added to it.
+// Until then the workspace has only what was written to it.
 export function workspaceOf(session, agent, now, worked) {
   let root = workspaces.get(session.id);
   if (!root) {
@@ -937,8 +933,8 @@ export class NoSuchFile extends Error {}
 export class NotADirectory extends Error {}
 export class IsADirectory extends Error {}
 
-// parts returns the names of a path below the workspace, or nothing if it
-// leaves the workspace or names nothing.
+// parts returns the names in a path below the workspace, or null if the path
+// has a "." or ".." part.
 export function parts(path) {
   const names = String(path ?? "")
     .split("/")
@@ -946,8 +942,8 @@ export function parts(path) {
   return names.some((name) => name === "." || name === "..") ? null : names;
 }
 
-// find returns the node at the path. A link is followed where it stays in
-// the workspace.
+// find returns the node at path, following links that stay in the
+// workspace.
 function find(root, path, hops = 0) {
   const names = parts(path);
   if (!names || hops > 8) throw new NoSuchFile();
@@ -967,8 +963,8 @@ function find(root, path, hops = 0) {
   return node;
 }
 
-// resolve returns the path that a link in the directory points at, or
-// nothing if it leaves the workspace.
+// resolve returns the path that a link in directory points at, or null if
+// it leaves the workspace.
 function resolve(directory, target) {
   if (target.startsWith("/")) return null;
   const names = [...directory];
@@ -1001,8 +997,8 @@ function record(name, node) {
   return entry;
 }
 
-// list returns the entries of a directory, the directories first and each
-// kind by name: up to limit of them, after the one named after.
+// list returns up to limit entries of a directory after the one named after,
+// directories first and each group by name.
 export function list(root, path, after, limit) {
   const node = find(root, path);
   if (node.kind !== "directory") throw new NotADirectory();
@@ -1035,8 +1031,8 @@ export async function read(root, path) {
   return made(name, node.size);
 }
 
-// write puts the file at the path, with the directories above it, and
-// returns its entry and whether it replaced one.
+// write puts the file at path, creating the parent directories, and returns
+// its entry and whether it replaced a file.
 export function write(root, path, blob, now) {
   const names = parts(path);
   if (!names?.length) throw new NoSuchFile();
@@ -1060,14 +1056,14 @@ export function write(root, path, blob, now) {
   return { entry: record(name, file), replaced: !!had };
 }
 
-// edit changes the text of a file as an agent does: what follows `before`
-// is replaced by what follows it in `after`, or `after` is added at the end.
+// edit changes the text of a file as an agent does: it replaces `before`
+// with `after` if the text has it, and otherwise appends `after`.
 export async function edit(root, path, before, after, now) {
   let text = "";
   try {
     text = await (await read(root, path)).text();
   } catch {
-    // The agent makes the file.
+    // The file does not exist yet: the edit creates it.
   }
   const changed =
     before && text.includes(before)
@@ -1079,8 +1075,9 @@ export async function edit(root, path, before, after, now) {
 // The most entries that a search looks at.
 const LOOKED = 60000;
 
-// search returns the files and directories whose names have the words, the
-// nearest to the root first: up to limit of them.
+// search returns up to limit files and directories whose names contain
+// query: those whose names begin with it first, then the nearest to the
+// root.
 export function search(root, query, limit) {
   const wanted = query.toLowerCase();
   const found = [];
@@ -1124,14 +1121,14 @@ function crc32(data) {
   return (crc ^ 0xffffffff) >>> 0;
 }
 
-// The most bytes of one file that an archive of the example data holds.
+// The most bytes of a file that an example archive holds.
 const ARCHIVED = 4 << 20;
 
-// The most files that an archive of the example data holds.
+// The most files that an example archive holds.
 const FILES = 4000;
 
-// archive returns the directory at the path as a ZIP file, whose files are
-// stored as they are. The paths in it begin with the name of the directory.
+// archive returns the directory at path as an uncompressed ZIP file, whose
+// paths begin with top.
 export async function archive(root, path, top) {
   const node = find(root, path);
   if (node.kind !== "directory") throw new NotADirectory();
