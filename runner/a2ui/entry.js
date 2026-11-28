@@ -1,10 +1,11 @@
 // The A2UI agent SDK, as the runner calls it in QuickJS, on a global. It
-// checks what an agent draws in a turn against the catalogs and the surfaces
-// that the turn has drawn, and keeps what is right.
+// compiles what an agent writes in A2UI Express into A2UI messages, checks
+// them against the catalog and the surfaces that the turn has drawn, and
+// keeps what is right.
 import {
   A2uiRequestProcessor,
   Catalog,
-  DirectJsonFormatFactory,
+  ExpressFormatFactory,
 } from "@a2ui/agent";
 import structuredClone from "@ungap/structured-clone";
 
@@ -46,15 +47,16 @@ globalThis.a2ui = {
     processor = new A2uiRequestProcessor(
       loaded,
       undefined,
-      new DirectJsonFormatFactory(),
+      new ExpressFormatFactory(),
     );
   },
 
-  // draw takes what a call of the agent draws in the turn, as text, if all
-  // of it is right, and returns its messages as JSON. Otherwise it takes
-  // none of it and throws what is wrong. The rules, as JSON, are the bytes
-  // that a message and the messages of a turn may have, how many surfaces a
-  // turn may create, and the surface that the call waits on, if any.
+  // draw takes what a call of the agent draws in the turn, in A2UI Express,
+  // with or without the tags of a block, if all of it is right, and returns
+  // its messages as JSON. Otherwise it takes none of it and throws what is
+  // wrong. The rules, as JSON, are the bytes that a message and the messages
+  // of a turn may have, how many surfaces a turn may create, and the surface
+  // that the call waits on, if any.
   draw(turn, text, rules) {
     const { message: largest, turn: most, surfaces, waits } = JSON.parse(rules);
     let drawn = turns.get(turn);
@@ -62,29 +64,39 @@ globalThis.a2ui = {
       drawn = { state: processor.createState(), bytes: 0, created: 0 };
       turns.set(turn, drawn);
     }
+    if (/^\s*[[{]/.test(text)) {
+      throw new Error(
+        "ui is A2UI Express, not JSON: write it as the skill aviary-a2ui says",
+      );
+    }
     const kept = drawn.state.transaction((state) => {
-      const parts = processor.parseResponse(text, { state, wrapped: false });
+      const wrapped = text.includes("<a2ui>");
+      const parts = processor.parseResponse(text, { state, wrapped });
       const messages = parts.flatMap((part) =>
         part.type === "a2ui" ? part.a2ui : [],
       );
+      if (!messages.length) {
+        throw new Error(
+          "ui draws nothing: write A2UI Express between <a2ui> and </a2ui>",
+        );
+      }
       let total = drawn.bytes;
       let created = drawn.created;
-      messages.forEach((message, at) => {
+      for (const message of messages) {
         const kind = DRAWING.find((name) => name in message);
         if (!kind) {
-          throw new Error(
-            `messages[${at}]: a call draws with ${DRAWING.join(", ")}`,
-          );
+          throw new Error(`the console draws with ${DRAWING.join(", ")}`);
         }
         const size = bytes(JSON.stringify(message));
         if (size > largest) {
+          const surface = JSON.stringify(message[kind].surfaceId);
           throw new Error(
-            `messages[${at}]: the message has ${size} bytes, and a message may have ${largest}`,
+            `surface ${surface} has a message of ${size} bytes, and a message may have ${largest}`,
           );
         }
         total += size;
         if (kind === "createSurface") created += 1;
-      });
+      }
       if (total > most)
         throw new Error(`the messages of a turn may have ${most} bytes in all`);
       if (created > surfaces)

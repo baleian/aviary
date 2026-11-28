@@ -1,11 +1,11 @@
 //! The runner's own MCP server, which every harness gets: `aviary-runner mcp
-//! <socket>` serves it on its standard input and output. Its tool `show`
-//! draws surfaces in the conversation. It passes each call to the runner over
+//! <socket> [<skill>]` serves it on its standard input and output. Its tool
+//! `show` draws surfaces in the conversation, which agents write in A2UI
+//! Express as the skill aviary-a2ui, at the path of skill, tells them. It passes each call to the runner over
 //! the Unix socket and returns what the runner replies, which for a call that
 //! waits on a surface comes once a person answers there.
 
 use std::error::Error;
-use std::fmt::Write as _;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 
-use crate::surfaces::{self, CATALOG, MAX_MESSAGE_BYTES, MAX_SURFACES, MAX_TURN_BYTES};
+use crate::surfaces::SKILL;
 
 /// The name of the server, after which the harness names its tool.
 pub const SERVER: &str = "aviary";
@@ -38,11 +38,13 @@ pub enum Reply {
     Error(String),
 }
 
-/// Serves the MCP server until the harness closes its standard input.
-pub async fn serve(socket: PathBuf) -> Result<(), Box<dyn Error>> {
+/// Serves the MCP server until the harness closes its standard input. skill
+/// is the path of the skill that teaches agents to draw, if the runner wrote
+/// it.
+pub async fn serve(socket: PathBuf, skill: Option<PathBuf>) -> Result<(), Box<dyn Error>> {
     let server = Server {
         socket,
-        show: show(),
+        show: show(skill.as_deref()),
     };
     server
         .serve(rmcp::transport::stdio())
@@ -115,69 +117,37 @@ async fn ask(socket: &Path, arguments: &Value) -> Reply {
         .unwrap_or_else(|error| Reply::Error(format!("The runner did not answer: {error}")))
 }
 
-/// Returns the tool `show`, with what the agent needs to know to draw: the
-/// messages, and the components of the catalog.
-fn show() -> Tool {
-    let mut description = format!(
+/// Returns the tool `show`. What an agent needs to know to draw is in the
+/// skill, at the path of skill.
+fn show(skill: Option<&Path>) -> Tool {
+    let read = match skill {
+        Some(path) => format!("the skill {SKILL}, at {}", path.display()),
+        None => format!("the skill {SKILL}"),
+    };
+    let description = format!(
         "Shows a surface in the conversation: something that you draw for the person you work \
          with, such as a chart, a table, a few figures or a form. Draw one when it says more \
          than text would.
 
-`messages` are A2UI v1.0 messages, applied in order. Each has \"version\": \"1.0\" and one of:
-- \"createSurface\": {{\"surfaceId\", \"catalogId\": \"{CATALOG}\", \"dataModel\"?, \"components\"?}}
-- \"updateComponents\": {{\"surfaceId\", \"components\"}}: adds components, or replaces those with the same IDs
-- \"updateDataModel\": {{\"surfaceId\", \"path\"?, \"value\"}}: sets the value at a JSON Pointer, or the whole data model
-- \"deleteSurface\": {{\"surfaceId\"}}
-A surface belongs to the turn that creates it, and one of its components has the ID \"root\". \
-A component is {{\"id\", \"component\": <type>, ...properties}} and names its children by their IDs. \
-A property takes a value, {{\"@path\": \"/a/b\"}} for a value of the data model, or \
-{{\"@call\": <function>, \"args\": {{...}}}}. An input writes its value at the path of its value. \
-A List whose children are a template, {{\"componentId\", \"path\"}}, draws the component for each item \
-of the list at the path, in which a path without a leading / is relative to the item.
+Write it in A2UI Express, in an <a2ui> block, as `ui`. Before you draw, read {read}: the \
+rules of A2UI Express, the components and examples.
 
-Components:
-"
-    );
-    for (name, schema) in surfaces::components(CATALOG) {
-        description += &signature(&name, &schema);
-        description.push('\n');
-    }
-    let _ = write!(
-        description,
-        "
-Chart: \"series\": [{{\"name\", \"values\": [numbers]}}] along \"labels\"; a heatmap has \"rows\" of \
-series instead; \"marks\": [{{\"at\": <index>, \"label\"}}]. Table: \"columns\": [{{\"key\", \
-\"label\", \"kind\"?}}], \"rows\": [objects with those keys]. KeyValue \"items\": [{{\"label\", \"value\"}}]. Timeline \"items\": \
-[{{\"title\", \"time\"?, \"text\"?, \"tone\"?}}]. Tones are neutral, info, good, warn and bad.
-Functions: required, regex, length, numeric, email, formatString, formatNumber, formatCurrency, \
-formatDate, pluralize, openUrl, and, or, not.
-A Button's \"action\" is {{\"event\": {{\"name\", \"userMessage\"?, \"context\"?: {{<key>: <value>}}}}}}.
-
-`waits` names a surface on which a person answers before you go on, such as a form to fill in, a \
-choice to make or a draft to agree on. show then returns when the person answers: \
-{{\"text\", \"action\": {{\"name\", \"context\"}}}} for a button that they pressed, or {{\"text\"}} for \
-what they wrote. To talk a draft over, change the same surface and wait on it again. Without \
-`waits`, show returns at once, and a button of the surface that a person presses after the turn \
-sends the next message: its text, and after it the action as A2UI tells an agent of one, \
-{{\"version\": \"1.0\", \"action\": {{\"name\", \"surfaceId\", \"context\"}}}}.
-
-A message has at most {MAX_MESSAGE_BYTES} bytes, and a turn at most {MAX_TURN_BYTES} bytes of \
-messages and {MAX_SURFACES} surfaces."
+`waits` names a surface on which a person answers before you go on, such as a form to fill in or \
+a draft to agree on, and show then returns their answer. Without it, show returns at once."
     );
     let input = json!({
         "type": "object",
         "properties": {
-            "messages": {
-                "type": "array",
-                "items": {"type": "object"},
-                "description": "A2UI v1.0 messages, applied in order.",
+            "ui": {
+                "type": "string",
+                "description": "The surfaces to draw or change, in A2UI Express: an <a2ui> block.",
             },
             "waits": {
                 "type": "string",
                 "description": "The ID of a surface on which a person answers before show returns.",
             },
         },
-        "required": ["messages"],
+        "required": ["ui"],
     });
     let Value::Object(input) = input else {
         unreachable!()
@@ -186,61 +156,24 @@ messages and {MAX_SURFACES} surfaces."
         .with_annotations(ToolAnnotations::new().read_only(true).open_world(false))
 }
 
-/// Returns how the description names a component and its properties: those
-/// that it may leave out with a ?, and the values of those that have a few.
-fn signature(name: &str, schema: &Value) -> String {
-    let required: Vec<&str> = schema["required"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .collect();
-    let properties = schema["properties"].as_object().into_iter().flatten();
-    let named: Vec<String> = properties
-        .filter(|(property, _)| !matches!(property.as_str(), "id" | "component" | "weight"))
-        .map(|(property, schema)| {
-            let mut named = property.clone();
-            if !required.contains(&property.as_str()) {
-                named.push('?');
-            }
-            if let Some(values) = schema["enum"].as_array() {
-                let values: Vec<&str> = values.iter().filter_map(Value::as_str).collect();
-                named += "=";
-                named += &values.join("|");
-            }
-            named
-        })
-        .collect();
-    format!("{name}({})", named.join(", "))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn components_are_named_with_their_properties() {
-        let schema = json!({
-            "properties": {
-                "id": {}, "component": {}, "weight": {},
-                "kind": {"enum": ["line", "bar"]}, "title": {}, "rows": {},
-            },
-            "required": ["id", "component", "kind", "rows"],
-        });
-        assert_eq!(
-            signature("Chart", &schema),
-            "Chart(kind=line|bar, title?, rows)"
+    fn show_tells_where_the_skill_is() {
+        let skill = Path::new("/home/.aviary/skills/aviary-a2ui/SKILL.md");
+        let described = show(Some(skill)).description.unwrap_or_default();
+        assert!(
+            described.contains(
+                "read the skill aviary-a2ui, at /home/.aviary/skills/aviary-a2ui/SKILL.md:"
+            ),
+            "{described}"
         );
-    }
-
-    #[test]
-    fn the_description_names_every_component() {
-        let description = show().description.unwrap_or_default();
-        for name in surfaces::components(CATALOG).keys() {
-            assert!(
-                description.contains(&format!("\n{name}(")),
-                "{name} is not in the description"
-            );
-        }
+        let described = show(None).description.unwrap_or_default();
+        assert!(
+            described.contains("read the skill aviary-a2ui:"),
+            "{described}"
+        );
     }
 }

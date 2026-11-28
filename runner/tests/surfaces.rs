@@ -9,22 +9,12 @@ use support::{Event, Home, names, runner, said, start};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 
-const CATALOG: &str = "urn:aviary:a2ui:v1";
-
-/// The messages of a draft that a person answers on.
-fn draft() -> Value {
-    json!([
-        {"version": "1.0", "createSurface": {"surfaceId": "mail", "catalogId": CATALOG,
-            "dataModel": {"body": "Hi"}}},
-        {"version": "1.0", "updateComponents": {"surfaceId": "mail", "components": [
-            {"id": "root", "component": "Column", "children": ["body", "send"]},
-            {"id": "body", "component": "TextField", "label": "Body", "value": {"@path": "/body"}},
-            {"id": "send", "component": "Button", "child": "send_l",
-                "action": {"event": {"name": "send", "context": {"body": {"@path": "/body"}}}}},
-            {"id": "send_l", "component": "Text", "text": "Send"},
-        ]}},
-    ])
-}
+/// A draft that a person answers on, in A2UI Express.
+const DRAFT: &str = r#"<a2ui>
+surface("mail")
+$/body = "Hi"
+root = Column([TextField("Body", $/body), Button(Text("Send"), action=Event("send", {body: $/body}))])
+</a2ui>"#;
 
 fn data(events: &[Event], name: &str) -> Vec<Value> {
     events
@@ -47,19 +37,16 @@ async fn a_call_of_show_draws_surfaces_and_is_not_a_tool_call() {
     let runner = start(command).await;
     assert_eq!(said(&runner.run("t1", "tools").await), "show");
 
-    let messages = json!([
-        {"version": "1.0", "createSurface": {"surfaceId": "figures", "catalogId": CATALOG}},
-        {"version": "1.0", "updateComponents": {"surfaceId": "figures", "components": [
-            {"id": "root", "component": "Stat", "label": "Runs", "value": 3},
-        ]}},
-    ]);
-    let call = json!({"messages": messages});
+    let call = json!({"ui": "<a2ui>\nsurface(\"figures\")\nroot = Stat(\"Runs\", 3)\n</a2ui>"});
     let events = runner.run("t2", &format!("show {call} ; tool ls")).await;
+    // What the agent wrote, as A2UI.
     assert_eq!(
         data(&events, "surface.update"),
         [
-            json!({"id": "figures", "message": messages[0]}),
-            json!({"id": "figures", "message": messages[1]}),
+            json!({"id": "figures", "message": {"version": "1.0", "createSurface": {
+                "surfaceId": "figures", "catalogId": "urn:aviary:a2ui:v1",
+                "components": [{"id": "root", "component": "Stat", "label": "Runs", "value": 3}],
+            }}})
         ]
     );
     assert_eq!(said(&events), "Shown.");
@@ -76,9 +63,7 @@ async fn a_call_of_show_draws_surfaces_and_is_not_a_tool_call() {
 async fn the_agent_is_told_what_is_wrong_with_what_it_draws() {
     let home = Home::new();
     let runner = start(runner(&home)).await;
-    let nowhere = json!({"messages": [{"version": "1.0", "updateComponents": {
-        "surfaceId": "nowhere", "components": [{"id": "root", "component": "Text", "text": "Hi"}],
-    }}]});
+    let nowhere = json!({"ui": "<a2ui>\nsurface(\"nowhere\", update=true)\n$/x = 1\n</a2ui>"});
     let events = runner.run("t1", &format!("show {nowhere}")).await;
     assert!(!names(&events).contains(&"surface.update"));
     // What the A2UI SDK says, which names the surface.
@@ -87,11 +72,11 @@ async fn the_agent_is_told_what_is_wrong_with_what_it_draws() {
         error.starts_with("error: ") && error.contains("nowhere"),
         "{error}"
     );
-    let wrong = json!({"messages": "s"});
+    let wrong = json!({"messages": []});
     let events = runner.run("t2", &format!("show {wrong}")).await;
     assert_eq!(
         said(&events),
-        "error: messages is not a list: expected value at line 1 column 1"
+        "error: unknown field `messages`, expected `ui` or `waits`"
     );
     // Without a tool title from the image, the call is a tool call.
     assert_eq!(data(&events, "tool.call")[0]["title"], "show");
@@ -101,7 +86,7 @@ async fn the_agent_is_told_what_is_wrong_with_what_it_draws() {
 async fn a_call_that_waits_returns_the_answer_of_a_person() {
     let home = Home::new();
     let runner = start(runner(&home)).await;
-    let call = json!({"messages": draft(), "waits": "mail"});
+    let call = json!({"ui": DRAFT, "waits": "mail"});
     assert_eq!(
         runner.turn("t1", &format!("show {call}")).await,
         StatusCode::NO_CONTENT
@@ -144,7 +129,7 @@ async fn a_call_that_waits_returns_the_answer_of_a_person() {
     assert_eq!(rest.last().unwrap().data["stop_reason"], "end_turn");
 
     // What a person writes is an answer too.
-    let call = json!({"messages": draft(), "waits": "mail"});
+    let call = json!({"ui": DRAFT, "waits": "mail"});
     runner.turn("t2", &format!("show {call}")).await;
     let mut following = runner.follow("t2", 0).await;
     following.until("surface.waiting").await;
@@ -159,7 +144,7 @@ async fn a_call_that_waits_returns_the_answer_of_a_person() {
 async fn waits_are_numbered_with_the_approval_requests() {
     let home = Home::new();
     let runner = start(runner(&home)).await;
-    let call = json!({"messages": draft(), "waits": "mail"});
+    let call = json!({"ui": DRAFT, "waits": "mail"});
     runner.turn("t1", &format!("ask ; show {call}")).await;
     let mut following = runner.follow("t1", 0).await;
     let asked = following.until("approval.requested").await;
@@ -178,7 +163,7 @@ async fn waits_are_numbered_with_the_approval_requests() {
 async fn stopping_the_turn_ends_its_wait() {
     let home = Home::new();
     let runner = start(runner(&home)).await;
-    let call = json!({"messages": draft(), "waits": "mail"});
+    let call = json!({"ui": DRAFT, "waits": "mail"});
     runner.turn("t1", &format!("show {call}")).await;
     let mut following = runner.follow("t1", 0).await;
     following.until("surface.waiting").await;
@@ -200,7 +185,7 @@ async fn stopping_the_turn_ends_its_wait() {
 async fn a_call_that_the_harness_cancels_ends_its_wait() {
     let home = Home::new();
     let runner = start(runner(&home)).await;
-    let call = json!({"messages": draft(), "waits": "mail"});
+    let call = json!({"ui": DRAFT, "waits": "mail"});
     let events = runner.run("t1", &format!("giveup 300 {call}")).await;
     assert_eq!(said(&events), "gave up");
     assert_eq!(
@@ -220,14 +205,14 @@ async fn a_call_that_the_harness_cancels_ends_its_wait() {
 async fn a_turn_waits_on_one_surface_at_a_time() {
     let home = Home::new();
     let runner = start(runner(&home)).await;
-    let call = json!({"messages": draft(), "waits": "mail"});
+    let call = json!({"ui": DRAFT, "waits": "mail"});
     runner.turn("t1", &format!("show {call}")).await;
     let mut following = runner.follow("t1", 0).await;
     following.until("surface.waiting").await;
     // Another call that waits, as from a harness that calls tools at once.
     let socket = format!("/tmp/aviary-runner-{}.sock", runner.child.id().unwrap());
     let mut other = UnixStream::connect(socket).await.unwrap();
-    let call = json!({"messages": [], "waits": "mail"});
+    let call = json!({"ui": "<a2ui>\nsurface(\"mail\", update=true)\n$/body = \"Hi\"\n</a2ui>", "waits": "mail"});
     other
         .write_all(format!("{call}\n").as_bytes())
         .await

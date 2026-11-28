@@ -1,7 +1,7 @@
-//! The A2UI agent SDK, which the runner runs in QuickJS. It checks what an
-//! agent draws in a turn against the catalogs that agents draw with and the
-//! surfaces that the turn has drawn, as the renderer of the console would,
-//! and keeps what is right.
+//! The A2UI agent SDK, which the runner runs in QuickJS. It turns what an
+//! agent writes in A2UI Express into A2UI messages, checks them against the
+//! catalog of agents and the surfaces that the turn has drawn, as the
+//! renderer of the console would, and keeps what is right.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, OnceLock};
@@ -13,9 +13,13 @@ use serde_json::{Value, json};
 /// The SDK and what the runner calls of it, bundled by runner/a2ui.
 const SDK: &str = include_str!("../a2ui/dist/a2ui.js");
 
-/// The catalogs that agents draw with, as A2UI catalog documents. The web UI
-/// writes them from the catalogs that it draws with.
-pub const CATALOGS: &str = include_str!("../../web/src/a2ui/agent-catalogs.json");
+/// The catalog that agents draw with, as an A2UI catalog document in a list.
+/// The web UI writes it from the catalogs that it draws with.
+const CATALOGS: &str = include_str!("../../web/src/a2ui/agent-catalogs.json");
+
+/// The skill that teaches agents to draw, which runner/a2ui writes with the
+/// SDK: the text of each of its files by its path.
+const SKILL: &str = include_str!("../a2ui/dist/skill.json");
 
 /// How long a call of the SDK may run.
 const LONGEST: Duration = Duration::from_secs(10);
@@ -117,9 +121,19 @@ fn since_epoch() -> u64 {
     EPOCH.elapsed().as_millis() as u64
 }
 
-/// Draws in the turn what a call of the agent draws, A2UI messages as the
-/// text of a JSON array, if all of it is right and keeps to the rules, and
-/// returns the messages. Otherwise it draws none of it, and the error says
+/// Returns the files of the skill that teaches agents to draw, by their
+/// paths in it.
+pub fn skill() -> Vec<(String, String)> {
+    let files: serde_json::Map<String, Value> =
+        serde_json::from_str(SKILL).expect("parse skill.json");
+    files
+        .into_iter()
+        .map(|(path, text)| (path, text.as_str().unwrap_or_default().to_owned()))
+        .collect()
+}
+
+/// Draws in the turn what a call of the agent draws, in A2UI Express, if all
+/// of it is right and keeps to the rules, and returns its A2UI messages. Otherwise it draws none of it, and the error says
 /// what is wrong.
 pub fn draw(turn: &str, text: &str, rules: &Rules) -> Result<Vec<Value>, String> {
     let sdk = LOADED.get_or_init(Sdk::load).as_ref()?;

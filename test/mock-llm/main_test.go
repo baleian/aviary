@@ -27,6 +27,8 @@ type sent struct {
 	toolOutput string
 	// noTool is set for a harness that offers the model no tool.
 	noTool bool
+	// What the harness says of its tool.
+	toolDescription string
 }
 
 // parameters returns the parameters of the harness's tool, with command as
@@ -144,7 +146,7 @@ func chat(t *testing.T, url string, conversation sent) reply {
 	request := map[string]any{"model": "mock", "stream": true, "messages": messages}
 	if !conversation.noTool {
 		request["tools"] = []any{map[string]any{"type": "function", "function": map[string]any{
-			"name": "bash", "parameters": conversation.parameters("command"),
+			"name": "bash", "description": conversation.toolDescription, "parameters": conversation.parameters("command"),
 		}}}
 	}
 	status, stream, refusal := events(t, url+"/v1/chat/completions", apiKey, request)
@@ -182,7 +184,8 @@ func respond(t *testing.T, url string, conversation sent) reply {
 	request := map[string]any{"model": "mock", "stream": true, "instructions": conversation.system, "input": input}
 	if !conversation.noTool {
 		request["tools"] = []any{map[string]any{
-			"type": "function", "name": "shell", "parameters": conversation.parameters("cmd"),
+			"type": "function", "name": "shell", "description": conversation.toolDescription,
+			"parameters": conversation.parameters("cmd"),
 		}}
 	}
 	status, stream, refusal := events(t, url+"/v1/responses", apiKey, request)
@@ -224,7 +227,9 @@ func message(t *testing.T, url string, conversation sent) reply {
 	}
 	request := map[string]any{"model": "mock", "stream": true, "system": text(conversation.system), "messages": messages}
 	if !conversation.noTool {
-		request["tools"] = []any{map[string]any{"name": "Bash", "input_schema": conversation.parameters("command")}}
+		request["tools"] = []any{map[string]any{
+			"name": "Bash", "description": conversation.toolDescription, "input_schema": conversation.parameters("command"),
+		}}
 	}
 	status, stream, refusal := events(t, url+"/v1/messages", apiKey, request)
 	answer := reply{status: status, refusal: refusal}
@@ -281,6 +286,10 @@ func TestScript(t *testing.T) {
 				{
 					name: "find in a message added by the harness",
 					sent: sent{said: []string{"<context>plum</context>", "find plum"}}, text: "present",
+				},
+				{
+					name: "find in the description of a tool",
+					sent: sent{toolDescription: "Skills: plum", said: []string{"find plum"}}, text: "present",
 				},
 				{
 					name: "find text that was not sent",

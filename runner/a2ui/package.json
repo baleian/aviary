@@ -4,7 +4,7 @@
   "type": "module",
   "description": "The A2UI agent SDK, bundled for the QuickJS of the runner.",
   "scripts": {
-    "build": "esbuild entry.js --bundle --format=iife --platform=neutral --main-fields=module,main --target=es2020 --minify --legal-comments=eof --alias:fs=./shims/fs.js --alias:node:fs=./shims/fs.js --alias:path=./shims/path.js --alias:node:path=./shims/path.js --alias:url=./shims/fs.js --alias:node:url=./shims/fs.js --alias:node:util=./shims/fs.js --outfile=dist/a2ui.js"
+    "build": "esbuild entry.js --bundle --format=iife --platform=neutral --main-fields=module,main --target=es2020 --minify --legal-comments=eof --alias:fs=./shims/fs.js --alias:node:fs=./shims/fs.js --alias:path=./shims/path.js --alias:node:path=./shims/path.js --alias:url=./shims/fs.js --alias:node:url=./shims/fs.js --alias:node:util=./shims/fs.js --outfile=dist/a2ui.js && node skill.js ../../web/src/a2ui/agent-catalogs.json dist/skill.json"
   },
   "dependencies": {
     "@a2ui/agent": "0.2.1",

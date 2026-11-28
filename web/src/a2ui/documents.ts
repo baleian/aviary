@@ -69,16 +69,12 @@ Example 3: A dashboard of figures, a chart and a table
 ]
 \`\`\``;
 
-// documents returns the catalogs that agents draw with as A2UI catalog
-// documents. That of agents has the instructions of the basic catalog, with
-// whose components agents draw too, and those of the components that show
-// data. The console itself draws without them.
+// documents returns the catalog that agents draw with as an A2UI catalog
+// document, in a list. It has the instructions of the basic catalog, whose
+// components it has too, and those of the components that show data, which
+// the console itself draws without.
 export function documents() {
   const instructions = `${(basicCatalog.instructions ?? "").replaceAll(BASIC_ID, AGENT)}\n\n${DATA}`;
-  return AGENT_CATALOGS.map((catalog) =>
-    (catalog.id === AGENT
-      ? catalog.copyWith({ instructions })
-      : catalog
-    ).toJson(),
-  );
+  const agent = AGENT_CATALOGS.find((catalog) => catalog.id === AGENT)!;
+  return [agent.copyWith({ instructions }).toJson()];
 }

@@ -112,12 +112,15 @@ a query or a migration. `make lint` fails if the generated code is not up to
 date.
 
 `npm --prefix web test -- -u catalogs` writes
-`web/src/a2ui/agent-catalogs.json`, the A2UI catalog documents of the
+`web/src/a2ui/agent-catalogs.json`, the A2UI catalog document of the
 components that agents draw surfaces with, from the components of the web
-UI. Run it after changing one of them. The web tests fail if the file is not
-up to date. The runner is built with the file and with the A2UI agent SDK,
+UI, their descriptions and the instructions in `web/src/a2ui/documents.ts`.
+Run it after changing one of them. The web tests fail if the file is not up
+to date. The runner is built with the file and with the A2UI agent SDK,
 which `runner/a2ui` bundles from the versions that its `package-lock.json`
-names, and checks with the SDK what agents draw. `make test-runner` and
+names. The SDK turns what agents write into A2UI and checks it, and writes
+from the file the skill `aviary-a2ui`, which teaches agents to draw, after
+what `runner/a2ui/aviary.md` says of `show`. `make test-runner` and
 `make lint` bundle it first.
 
 ## Before you send a change

@@ -30,7 +30,8 @@
 //	               line, or "nothing" if there are none
 //	find <text>    replies "present" if the harness sent the text along with
 //	               the conversation, as it does with an agent's
-//	               instructions, and "absent" if not
+//	               instructions and the descriptions of its tools, and
+//	               "absent" if not
 //	fail <text>    refuses the request with the text as the error, as a
 //	               model server refuses an unknown caller
 //	flaky <text>   refuses the request once, as an overloaded model server
@@ -368,7 +369,7 @@ func (c conversation) next() answer {
 		return c.use(rest)
 	case word == "describe":
 		return c.describe(rest)
-	case word == "find" && strings.Contains(strings.Join(c.sent, "\n"), rest):
+	case word == "find" && c.mentions(rest):
 		return answer{text: "present"}
 	case word == "find":
 		return answer{text: "absent"}
@@ -391,6 +392,25 @@ func (c conversation) next() answer {
 		return answer{text: "nothing"}
 	}
 	return answer{text: strings.Join(before, "\n")}
+}
+
+// mentions reports whether the harness sent the text along with the
+// conversation: in what it added to the messages, such as an agent's
+// instructions, or in the description of a tool that it offers.
+func (c conversation) mentions(text string) bool {
+	if strings.Contains(strings.Join(c.sent, "\n"), text) {
+		return true
+	}
+	var described func(tools []tool) bool
+	described = func(tools []tool) bool {
+		for _, offered := range tools {
+			if strings.Contains(offered.Description, text) || described(offered.Tools) {
+				return true
+			}
+		}
+		return false
+	}
+	return described(c.tools)
 }
 
 // use calls a tool of an MCP server. rest is the server's name, the tool's

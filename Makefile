@@ -269,8 +269,9 @@ docs/node_modules/.package-lock.json: docs/package-lock.json
 	cd docs && npm ci
 
 # Bundles the A2UI agent SDK that the runner runs, from the packages that
-# runner/a2ui/package-lock.json names.
-$(RUNNER_A2UI): runner/a2ui/node_modules/.package-lock.json $(wildcard runner/a2ui/*.js runner/a2ui/shims/*.js)
+# runner/a2ui/package-lock.json names, and writes the skill that teaches
+# agents to draw from the catalog of agents.
+$(RUNNER_A2UI): runner/a2ui/node_modules/.package-lock.json web/src/a2ui/agent-catalogs.json $(wildcard runner/a2ui/*.js runner/a2ui/*.md runner/a2ui/shims/*.js)
 	cd runner/a2ui && npm run build
 
 runner/a2ui/node_modules/.package-lock.json: runner/a2ui/package-lock.json

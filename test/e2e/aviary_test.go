@@ -1280,16 +1280,13 @@ const awake = 65 * time.Second
 // surface that the agent did not wait on sends the next message.
 func surfaces(t *testing.T, name string) {
 	session := newAgent(t, harness(name)).session(t)
-	figures := `{"messages": [
-		{"version": "1.0", "createSurface": {"surfaceId": "figures", "catalogId": "urn:aviary:a2ui:v1"}},
-		{"version": "1.0", "updateComponents": {"surfaceId": "figures", "components": [
-			{"id": "root", "component": "Stat", "label": "Trials", "value": 42}]}}]}`
+	figures := `{"ui": "<a2ui>\nsurface(\"figures\")\nroot = Stat(\"Trials\", 42)\n</a2ui>"}`
 	drew := run(t, session, "use aviary show "+figures)
 	if said := drew.said(); !strings.Contains(said, "Shown.") {
 		t.Errorf("the agent that drew a surface said %q", said)
 	}
-	if drawn := itemsOf(t, drew, "surface"); len(drawn) != 1 || drawn[0]["id"] != "figures" || len(drawn[0]["messages"].([]any)) != 2 {
-		t.Errorf("surfaces of the turn = %v, want figures with its two messages", drawn)
+	if drawn := itemsOf(t, drew, "surface"); len(drawn) != 1 || drawn[0]["id"] != "figures" || len(drawn[0]["messages"].([]any)) != 1 {
+		t.Errorf("surfaces of the turn = %v, want figures with its message", drawn)
 	}
 
 	pressed, err := json.Marshal(map[string]any{"text": "attached", "action": map[string]any{
@@ -1308,13 +1305,7 @@ func surfaces(t *testing.T, name string) {
 	}
 
 	// The agent waits on a draft, and its sandbox sleeps until the answer.
-	draft := `{"waits": "mail", "messages": [
-		{"version": "1.0", "createSurface": {"surfaceId": "mail", "catalogId": "urn:aviary:a2ui:v1", "dataModel": {"body": "Hi Kim"}}},
-		{"version": "1.0", "updateComponents": {"surfaceId": "mail", "components": [
-			{"id": "root", "component": "Column", "children": ["body", "send"]},
-			{"id": "body", "component": "TextField", "label": "Body", "value": {"@path": "/body"}},
-			{"id": "send", "component": "Button", "child": "send_l", "action": {"event": {"name": "send_now"}}},
-			{"id": "send_l", "component": "Text", "text": "Send"}]}}]}`
+	draft := `{"waits": "mail", "ui": "<a2ui>\nsurface(\"mail\")\n$/body = \"Hi Kim\"\nroot = Column([TextField(\"Body\", $/body), Button(Text(\"Send\"), action=Event(\"send_now\"))])\n</a2ui>"}`
 	asked := send(t, session, "use aviary show "+draft)
 	events := read(t, asked.ID)
 	events.until(t, "waited on its surface", func(next event) bool { return next.Type == "surface.waiting" })

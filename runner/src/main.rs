@@ -101,6 +101,8 @@ mod workspace;
 const HARNESS_COMMAND: &str = "AVIARY_HARNESS_COMMAND";
 const MAX_TOOL_OUTPUT: &str = "AVIARY_MAX_TOOL_OUTPUT_BYTES";
 const INSTRUCTIONS_FILE: &str = "AVIARY_INSTRUCTIONS_FILE";
+/// The directory in which the harness reads skills.
+const SKILLS_DIR: &str = "AVIARY_SKILLS_DIR";
 const MCP_TOOL_TITLE: &str = "AVIARY_MCP_TOOL_TITLE";
 const MCP_SERVERS: &str = "AVIARY_MCP_SERVERS";
 const ADDRESS: &str = "AVIARY_RUNNER_ADDRESS";
@@ -139,8 +141,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     if arguments.next().is_some_and(|command| command == "mcp") {
         let socket = arguments
             .next()
-            .ok_or("usage: aviary-runner mcp <socket>")?;
-        return runtime.block_on(mcp::serve(socket.into()));
+            .ok_or("usage: aviary-runner mcp <socket> [<skill>]")?;
+        let skill = arguments.next().map(PathBuf::from);
+        return runtime.block_on(mcp::serve(socket.into(), skill));
     }
     runtime.block_on(serve())
 }
@@ -149,9 +152,17 @@ fn main() -> Result<(), Box<dyn Error>> {
 async fn serve() -> Result<(), Box<dyn Error>> {
     // The harness works in the workspace of the session's home, which a new
     // session does not have yet.
-    let workspace = Path::new(&env::var("HOME")?).join("workspace");
+    let home = PathBuf::from(env::var("HOME")?);
+    let workspace = home.join("workspace");
     fs::create_dir_all(&workspace)?;
     env::set_current_dir(&workspace)?;
+    // The skill that teaches agents to draw, where show says that it is, and
+    // where the harness reads skills, if the image says.
+    let skills = home.join(".aviary/skills");
+    surfaces::install(&skills)?;
+    if let Ok(directory) = env::var(SKILLS_DIR) {
+        surfaces::install(Path::new(&directory))?;
+    }
     let address = env::var(ADDRESS).unwrap_or_else(|_| LISTENS.to_owned());
     let listener = TcpListener::bind(&address).await?;
     // Whoever starts the runner on port 0 reads the address from this line.
@@ -178,6 +189,11 @@ async fn serve() -> Result<(), Box<dyn Error>> {
         McpServerStdio::new(mcp::SERVER, env::current_exe()?).args(vec![
             "mcp".to_owned(),
             socket.to_string_lossy().into_owned(),
+            skills
+                .join(surfaces::SKILL)
+                .join("SKILL.md")
+                .to_string_lossy()
+                .into_owned(),
         ]),
     );
     let (orders, ordered) = mpsc::unbounded();

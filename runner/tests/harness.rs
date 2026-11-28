@@ -1214,7 +1214,13 @@ async fn harness_goes_on_without_a_server_that_refuses_it() {
 fn show_description() -> String {
     use std::io::{BufRead, BufReader, Write};
     let mut server = std::process::Command::new(env!("CARGO_BIN_EXE_aviary-runner"))
-        .args(["mcp", "/nonexistent.sock"])
+        // As the runner of a sandbox starts it, with the path of the skill
+        // in the home.
+        .args([
+            "mcp",
+            "/nonexistent.sock",
+            "/home/.aviary/skills/aviary-a2ui/SKILL.md",
+        ])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .spawn()
@@ -1264,12 +1270,28 @@ async fn the_model_is_told_all_of_show() {
             assert_eq!(told["description"], described, "{}", bench.image);
             assert_eq!(
                 told["parameters"],
-                json!(["messages", "waits"]),
+                json!(["ui", "waits"]),
                 "{}",
                 bench.image
             );
-            assert_eq!(told["required"], json!(["messages"]), "{}", bench.image);
+            assert_eq!(told["required"], json!(["ui"]), "{}", bench.image);
         }
+    })
+    .await;
+}
+
+/// The harness tells its model of the skill with which the runner teaches
+/// agents to draw, from where the image says that the harness reads skills.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the harness images"]
+async fn the_model_is_told_of_the_skill() {
+    each(|bench| async move {
+        let session = bench.session().await;
+        session
+            .say("find Draw charts, tables, figures and forms in the conversation")
+            .await
+            .completed()
+            .says("present");
     })
     .await;
 }
@@ -1305,25 +1327,21 @@ async fn the_model_is_told_the_action_of_a_message() {
     .await;
 }
 
-/// The messages of a draft that a person answers on.
-fn draft(surface: &str) -> Value {
-    json!([
-        {"version": "1.0", "createSurface": {"surfaceId": surface, "catalogId": "urn:aviary:a2ui:v1",
-            "dataModel": {"body": "Hi Kim"}}},
-        {"version": "1.0", "updateComponents": {"surfaceId": surface, "components": [
-            {"id": "root", "component": "Column", "children": ["body", "send"]},
-            {"id": "body", "component": "TextField", "label": "Body", "value": {"@path": "/body"}},
-            {"id": "send", "component": "Button", "child": "send_l",
-                "action": {"event": {"name": "send_now", "context": {"body": {"@path": "/body"}}}}},
-            {"id": "send_l", "component": "Text", "text": "Send"},
-        ]}},
-    ])
+/// A draft that a person answers on, in A2UI Express.
+fn draft(surface: &str) -> String {
+    format!(
+        r#"<a2ui>
+surface("{surface}")
+$/body = "Hi Kim"
+root = Column([TextField("Body", $/body), Button(Text("Send"), action=Event("send_now", {{body: $/body}}))])
+</a2ui>"#
+    )
 }
 
 /// Starts a turn whose agent draws a draft with show and waits on it, and
 /// returns the turn once the call waits.
 async fn waiting(session: &Sitting) -> Turn<'_> {
-    let call = json!({"messages": draft("mail"), "waits": "mail"});
+    let call = json!({"ui": draft("mail"), "waits": "mail"});
     let text = format!("use aviary show {call}");
     let mut turn = session
         .start(Message {
@@ -1367,7 +1385,7 @@ async fn the_agent_waits_on_a_surface_for_an_answer() {
             .iter()
             .filter(|event| event.name == "surface.update")
             .count();
-        assert_eq!(drawn, 2, "{}: {:?}", ended.image, ended.events);
+        assert_eq!(drawn, 1, "{}: {:?}", ended.image, ended.events);
         assert!(
             find(&ended.events, "surface.answered").is_some(),
             "{}",
@@ -1376,7 +1394,7 @@ async fn the_agent_waits_on_a_surface_for_an_answer() {
         // The title of the call, as the image says the harness gives it,
         // keeps the call out of the turn's tool calls.
         assert!(
-            !tools(&ended.events).contains("createSurface"),
+            !tools(&ended.events).contains("a2ui"),
             "{}: the call of show is a tool call: {:?}",
             ended.image,
             ended.events

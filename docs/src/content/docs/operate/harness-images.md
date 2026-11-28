@@ -47,8 +47,11 @@ The runner talks to the harness over its standard input and output with the
   `stdio`, which the harness starts from the runner's image. Its tool `show`
   draws surfaces in the conversation, such as charts, tables and forms, and
   a call of it may wait until a person answers on one of them: the answer is
-  the result of the call. The runner reports what a call draws, and not the
-  call.
+  the result of the call. The agent writes a surface in A2UI Express, which
+  the runner turns into A2UI with the A2UI agent SDK, and reports what a call
+  draws, and not the call. The skill `aviary-a2ui` tells the agent how. The
+  runner writes it into `/home/.aviary/skills`, whose path the description
+  of `show` gives, and into `AVIARY_SKILLS_DIR`.
 - **Turns.** For each turn, the runner sends `session/prompt` with the
   message as text. The turn ends when the prompt returns, and the harness
   stays for the next turn. A message that is what a person did on a surface
@@ -118,6 +121,11 @@ The runner talks to the harness over its standard input and output with the
    image that does not set it, the calls of the tools of MCP servers look
    like those of the harness's own tools, and those of `show` are reported as
    tool calls.
+9. **Where the harness reads skills**, in `AVIARY_SKILLS_DIR`, such as
+   `/home/.claude/skills`. When it starts, the runner writes the skill
+   `aviary-a2ui` there, in a directory of its name, so that the harness tells
+   its model of it. In an image that does not set it, the agent reads the
+   skill where the description of `show` says.
 
 Environment variables that start with `AVIARY_` are reserved for Aviary. The
 harness also sees the ones that the runner uses, such as
