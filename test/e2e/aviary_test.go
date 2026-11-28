@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -23,9 +24,11 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// The tests under "turns" run in parallel, each with its own sessions. The
-// last two take the Supervisors down, which would break the others' open
-// requests, so they run last.
+// The tests under "turns" run in parallel, each with its own sessions, and
+// then those under "surfaces", whose turns wait long for people, so that the
+// tests before them do not wait for room meanwhile. The last two take the
+// Supervisors down, which would break the others' open requests, so they run
+// last.
 func TestAviary(t *testing.T) {
 	if !t.Run("the installation runs turns", installation) {
 		t.Fatal("installation runs no turns; not running the other tests")
@@ -74,7 +77,15 @@ func TestAviary(t *testing.T) {
 			})
 		}
 	})
-	if !together {
+	surfaced := together && t.Run("surfaces", func(t *testing.T) {
+		for _, harness := range harnesses {
+			t.Run(harness+" agent waits on a surface while its sandbox sleeps", func(t *testing.T) {
+				t.Parallel()
+				surfaces(t, harness)
+			})
+		}
+	})
+	if !surfaced {
 		t.Fatal("not running the tests that replace the Supervisors, to keep their logs of the failed turns")
 	}
 	t.Run("a turn outlasts its Supervisors", outlasts)
@@ -375,11 +386,37 @@ func workspaceFiles(t *testing.T) {
 		Size                     *int64
 	}
 	type listing struct{ Entries []entry }
+	// send sends a request for the files and returns the status, the header
+	// and the body of the response. The workers may all be busy with the
+	// turns of other tests, so that the sandbox cannot wake: a request that
+	// is refused with 503 is sent again after its Retry-After, as a client
+	// does.
+	send := func(method, what, body string, headers ...string) (int, http.Header, []byte) {
+		t.Helper()
+		for deadline := time.Now().Add(patience); ; {
+			response, err := call(ctx, administrator, method, files+what, body, headers...)
+			if err != nil {
+				t.Fatalf("%s files%s: %v", method, what, err)
+			}
+			answer, err := io.ReadAll(response.Body)
+			response.Body.Close()
+			if err != nil {
+				t.Fatalf("%s files%s: %v", method, what, err)
+			}
+			wait, _ := strconv.Atoi(response.Header.Get("Retry-After"))
+			if response.StatusCode != http.StatusServiceUnavailable || wait <= 0 || time.Now().After(deadline) {
+				return response.StatusCode, response.Header, answer
+			}
+			t.Logf("%s files%s: %d %s; sending it again in %d s", method, what, response.StatusCode, answer, wait)
+			time.Sleep(time.Duration(wait) * time.Second)
+		}
+	}
 	list := func(what string) []entry {
 		t.Helper()
 		var listed listing
-		if status := request(t, "GET", files+what, "", &listed); status != http.StatusOK {
-			t.Fatalf("GET files%s: status %d, want 200", what, status)
+		status, _, body := send("GET", what, "")
+		if status != http.StatusOK || json.Unmarshal(body, &listed) != nil {
+			t.Fatalf("GET files%s: %d %s, want 200 with a listing", what, status, body)
 		}
 		return listed.Entries
 	}
@@ -387,16 +424,7 @@ func workspaceFiles(t *testing.T) {
 	// directory as an archive.
 	read := func(what string, headers ...string) (int, http.Header, []byte) {
 		t.Helper()
-		response, err := call(ctx, administrator, "GET", files+what, "", headers...)
-		if err != nil {
-			t.Fatalf("GET files%s: %v", what, err)
-		}
-		defer response.Body.Close()
-		body, err := io.ReadAll(response.Body)
-		if err != nil {
-			t.Fatalf("GET files%s: %v", what, err)
-		}
-		return response.StatusCode, response.Header, body
+		return send("GET", what, "", headers...)
 	}
 
 	// A session has no files before it has a sandbox, and reading makes none.
@@ -412,8 +440,9 @@ func workspaceFiles(t *testing.T) {
 	for path, content := range map[string]string{"data/large.bin": string(large), report: "to do"} {
 		var written entry
 		began := time.Now()
-		status := request(t, "PUT", files+"/content?path="+url.QueryEscape(path), content, &written)
-		if status != http.StatusCreated || written.Type != "file" || written.Size == nil || *written.Size != int64(len(content)) {
+		status, _, body := send("PUT", "/content?path="+url.QueryEscape(path), content)
+		if status != http.StatusCreated || json.Unmarshal(body, &written) != nil || written.Type != "file" ||
+			written.Size == nil || *written.Size != int64(len(content)) {
 			t.Fatalf("PUT %s: got %d %+v, want 201 with its %d bytes", path, status, written, len(content))
 		}
 		t.Logf("wrote %s, %d bytes, in %s", path, len(content), time.Since(began).Round(time.Millisecond))
@@ -1239,4 +1268,76 @@ func mcpCalls(t *testing.T, of turn) []string {
 		}
 	}
 	return called
+}
+
+// awake is longer than a harness waits for the result of a call while it is
+// awake: OpenCode waits a minute.
+const awake = 65 * time.Second
+
+// An agent draws surfaces with show. A surface that it waits on puts its
+// sandbox to sleep soon after, for as long as the person takes, and the
+// answer wakes the sandbox and is the result of the call. A button of a
+// surface that the agent did not wait on sends the next message.
+func surfaces(t *testing.T, name string) {
+	session := newAgent(t, harness(name)).session(t)
+	figures := `{"ui": "<a2ui>\nsurface(\"figures\")\nroot = Stat(\"Trials\", 42)\n</a2ui>"}`
+	drew := run(t, session, "use aviary show "+figures)
+	if said := drew.said(); !strings.Contains(said, "Shown.") {
+		t.Errorf("the agent that drew a surface said %q", said)
+	}
+	if drawn := itemsOf(t, drew, "surface"); len(drawn) != 1 || drawn[0]["id"] != "figures" || len(drawn[0]["messages"].([]any)) != 1 {
+		t.Errorf("surfaces of the turn = %v, want figures with its message", drawn)
+	}
+
+	pressed, err := json.Marshal(map[string]any{"text": "attached", "action": map[string]any{
+		"turn": drew.ID, "surface": "figures", "name": "win_back", "context": map[string]string{"segment": "trial"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var next turn
+	if status := request(t, "POST", "/v1/sessions/"+session+"/messages", string(pressed), &next); status != http.StatusAccepted {
+		t.Fatalf("message with an action: status %d, want 202", status)
+	}
+	read(t, next.ID).end(t)
+	if said := record(t, next.ID).said(); !strings.Contains(said, "win_back") || !strings.Contains(said, `"surfaceId":"figures"`) {
+		t.Errorf("the model was told %q of the action, want win_back on figures", said)
+	}
+
+	// The agent waits on a draft, and its sandbox sleeps until the answer.
+	draft := `{"waits": "mail", "ui": "<a2ui>\nsurface(\"mail\")\n$/body = \"Hi Kim\"\nroot = Column([TextField(\"Body\", $/body), Button(Text(\"Send\"), action=Event(\"send_now\"))])\n</a2ui>"}`
+	asked := send(t, session, "use aviary show "+draft)
+	events := read(t, asked.ID)
+	events.until(t, "waited on its surface", func(next event) bool { return next.Type == "surface.waiting" })
+	asleep(t, session)
+	time.Sleep(awake)
+	if found := actorOf(t, session); found == nil || found.State != ateapi.ActorState_ACTOR_STATE_SUSPENDED {
+		t.Fatalf("sandbox of the session that waits = %+v, want it asleep", found)
+	}
+	answer := `{"text": "Send it now", "action": {"name": "send_now", "context": {"body": "Hi Kim"}}, "data": {"body": "Hi Kim"}}`
+	if status := request(t, "POST", "/v1/turns/"+asked.ID+"/surfaces/mail/answer", answer, nil); status != http.StatusAccepted {
+		t.Fatalf("answer: status %d, want 202", status)
+	}
+	if last := events.end(t); last.Type != "turn.completed" {
+		t.Fatalf("the turn that waited ended with %s %s", last.Type, last.Data)
+	}
+	answered := record(t, asked.ID)
+	if said := answered.said(); !strings.Contains(said, "Send it now") || !strings.Contains(said, "send_now") {
+		t.Errorf("the agent got %q as the answer", said)
+	}
+	if answers := itemsOf(t, answered, "answer"); len(answers) != 1 || answers[0]["surface"] != "mail" || answers[0]["text"] != "Send it now" {
+		t.Errorf("answers of the turn = %v", answers)
+	}
+
+	// A turn that is stopped while it waits ends.
+	stopped := send(t, session, "use aviary show "+draft)
+	stopping := read(t, stopped.ID)
+	stopping.until(t, "waited on its surface", func(next event) bool { return next.Type == "surface.waiting" })
+	asleep(t, session)
+	if status := request(t, "POST", "/v1/turns/"+stopped.ID+"/cancel", "", nil); status != http.StatusAccepted {
+		t.Fatalf("cancel: status %d, want 202", status)
+	}
+	if last := stopping.end(t); last.Type != "turn.cancelled" {
+		t.Errorf("the turn stopped while it waited ended with %s %s", last.Type, last.Data)
+	}
 }

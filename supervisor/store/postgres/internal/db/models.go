@@ -40,6 +40,8 @@ type Approval struct {
 	AnsweredBy  *uuid.UUID
 	Outcome     *string
 	ResolvedAt  *time.Time
+	Kind        string
+	Answer      []byte
 }
 
 type Attachment struct {
@@ -142,6 +144,7 @@ type Turn struct {
 	ThoughtTokens     *int64
 	CachedReadTokens  *int64
 	CachedWriteTokens *int64
+	Action            []byte
 }
 
 type User struct {

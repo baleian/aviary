@@ -1,6 +1,19 @@
 // The example data of the mock: an installation with four projects, as the
 // Supervisor would have it in its database.
 
+import {
+  exportForm,
+  exportPlan,
+  gallery,
+  incident,
+  mailed,
+  readiness,
+  retention,
+  revised,
+  SHORT,
+  update,
+  winBack,
+} from "./surfaces.js";
 import { uuid7, seeded } from "./util.js";
 
 const MINUTE = 60000;
@@ -1467,6 +1480,270 @@ export function seed(now) {
       ],
     },
   );
+
+  // What a person answered on a surface that the agent waited on.
+  const reply = (surface, text, name, by, context) => ({
+    type: "answer",
+    surface,
+    text,
+    action: { name, ...(context && { context }) },
+    by,
+  });
+  // A surface that an agent drew, from its messages.
+  const drew = (messages, more = {}) => ({
+    type: "surface",
+    id: messages[0].createSurface.surfaceId,
+    messages,
+    ...more,
+  });
+  {
+    const story = mcpCall(
+      errors,
+      "event_counts",
+      { issue: "STOREFRONT-1F2", interval: "5m", since: "-2h" },
+      "22:50 3\n22:55 2\n…\n23:40 61\n23:45 184\n23:50 236\n…\n00:20 8\n00:25 5\n",
+    );
+    turn(triage, "Draw me what happened last night.", 70 * MINUTE, {
+      took: 34000,
+      usage: [18930, 1460],
+      items: [
+        story,
+        bash(
+          "kubectl rollout history deploy/storefront-api -n storefront",
+          "REVISION  CHANGE-CAUSE\n41        4.1.2\n42        4.1.3\n43        rollback to 4.1.2\n",
+        ),
+        drew(incident("incident")),
+        say(
+          "The errors began two minutes after **4.1.3** went out and stopped four minutes after the rollback. Only `POST /checkout/total` and `/confirm` were hit: the new code read `total` before the cart had one.",
+        ),
+      ],
+    });
+  }
+
+  // --- Storefront, a release that an agent prepares with surfaces ---------------
+  const helper = db.agents.find((agent) => agent.slug === "release-helper").id;
+  const release = session(
+    helper,
+    alice,
+    "Get 4.2 ready to ship",
+    26 * HOUR + 40 * MINUTE,
+  );
+  {
+    const tests = bash(
+      "npm test -- --reporter=dot",
+      "...........................................\n\n Test Files  3 passed (3)\n      Tests  412 passed (412)\n   Duration  2m 41s\n",
+    );
+    const first = turn(
+      release,
+      "Is 4.2 ready to ship? Show me where it stands.",
+      26 * HOUR + 39 * MINUTE,
+      {
+        took: 64000,
+        usage: [24120, 2210],
+        items: [
+          think(
+            "I will run the tests, look at what is still open for 4.2 and compare staging with 4.1, then put it on one page.",
+          ),
+          plan(
+            ["Run the full test suite"],
+            ["Find what is still open for 4.2"],
+            ["Compare staging with 4.1"],
+          ),
+          tests,
+          mcpCall(
+            tracker,
+            "search_issues",
+            { query: "milestone:4.2", state: "open" },
+            "#482 Checkout total is off by one cent with two coupons (open, bug, checkout, blocker)\n#471 Expired coupon still applied on CI (open, flaky-test)\n",
+          ),
+          drew(readiness("release_42")),
+          say(
+            "4.2 is close. The tests, the load test and the security scan pass, and checkout is **12% faster** at p95. Two things block it: **#482** and the coupon test that flakes on CI.",
+          ),
+        ],
+      },
+    );
+    const fix = edit(
+      "src/checkout/total.ts",
+      "return round(sum(lines))",
+      "return sum(lines.map(round))",
+      "--- a/src/checkout/total.ts\n+++ b/src/checkout/total.ts\n@@ -31,5 +31,5 @@ export function total(cart: Cart): Money {\n   const lines = cart.lines.map(priced)\n-  return round(sum(lines))\n+  return sum(lines.map(round))\n }",
+    );
+    const timers = edit(
+      "test/checkout/total.test.ts",
+      "await new Promise((r) => setTimeout(r, 1000))",
+      "vi.advanceTimersByTime(1000)",
+      "--- a/test/checkout/total.test.ts\n+++ b/test/checkout/total.test.ts\n@@ -40,7 +40,8 @@ describe('total', () => {\n   it('drops an expired coupon', async () => {\n+    vi.useFakeTimers()\n     const expires = Date.now() + 1000\n     const cart = withCoupon(expires)\n-    await new Promise((r) => setTimeout(r, 1000))\n+    vi.advanceTimersByTime(1000)\n     expect(total(cart)).toBe(100)",
+    );
+    const again = bash(
+      "npm test -- checkout --repeat 20",
+      " ✓ test/checkout/total.test.ts (9 tests) × 20 runs\n\n Test Files  1 passed (1)\n      Tests  180 passed (180)\n",
+    );
+    const second = turn(
+      release,
+      "Fix the two blockers of 4.2 first",
+      26 * HOUR,
+      {
+        took: 83000,
+        usage: [31840, 1630],
+        items: [
+          think(
+            "#482 rounds the sum of the lines; each line has to be rounded first. The coupon test waits a real second, which CI does not always give it.",
+          ),
+          fix,
+          asked(1, fix, "once", alice),
+          timers,
+          again,
+          asked(2, again, "always", alice),
+          say(
+            "Both are fixed. Each line is rounded before the sum now, so two coupons no longer lose a cent, and the coupon test uses fake timers: it passed **20 runs out of 20**.",
+          ),
+        ],
+      },
+    );
+    second.action = {
+      surface: "release_42",
+      turn: first.id,
+      name: "fix_blockers",
+      context: {},
+    };
+    const rolling = turn(release, "Roll it out.", 8 * MINUTE, {
+      state: "running",
+    });
+    db.live.push({ turn: rolling.id, script: "seedRollout" });
+  }
+
+  const shown = session(backend, bob, "What can you draw here?", 27 * HOUR);
+  turn(shown, "What can you draw in this conversation?", 27 * HOUR - MINUTE, {
+    took: 9000,
+    usage: [6120, 1980],
+    items: [
+      drew(gallery("gallery")),
+      say(
+        "Ask for any of it in your own words: a chart of something in the workspace, a form for what I need from you, or a table to pick from.",
+      ),
+    ],
+  });
+
+  {
+    const planned = turn(
+      churn,
+      "Plot it, and show me who is likely to leave next.",
+      7 * HOUR,
+      {
+        took: 58000,
+        usage: [17420, 2380],
+        items: [
+          think(
+            "The weekly counts are in the table already. For who is next I will score the accounts by seats, logins and the support tickets of the last month.",
+          ),
+          bash(
+            "psql -f queries/at_risk.sql",
+            " account      | plan | seats | health\n--------------+------+-------+--------\n Acme Corp    | Team |   140 |   0.32\n Bluefin Labs | Pro  |    38 |   0.41\n Cedar Health | Team |    96 |   0.47\n(10 rows)\n",
+          ),
+          drew(retention("churn_q3")),
+          say(
+            "Churn fell **0.6 points** over the quarter, nearly all of it on Basic. Price is still the first reason to leave. **Acme Corp** is the account to call first: 140 seats and the lowest health of all.",
+          ),
+        ],
+      },
+    );
+    // The agent waited on the draft, made it shorter when it was asked to,
+    // and sent it: one turn, in which the draft changed where it is.
+    const send = bash(
+      "mailctl send --draft win_back_acme --from me",
+      "Sent to jordan.reyes@acme.example\n",
+    );
+    const mail = turn(churn, "Win back Acme Corp", 6 * HOUR, {
+      took: 96000,
+      usage: [31210, 1480],
+      items: [
+        drew(
+          [
+            ...winBack("win_back_acme", "Acme Corp"),
+            ...revised("win_back_acme", SHORT),
+            ...mailed("win_back_acme", "Acme Corp"),
+          ],
+          { asked: true },
+        ),
+        say(
+          "Here is a draft. I kept the offer to the one that worked best last quarter: 30% off for three months, which saved 31 accounts.",
+        ),
+        reply("win_back_acme", "Make the email shorter", "shorter", carol),
+        think("Two sentences can go: the offer and the ask are what matter."),
+        say("Shorter: the offer and the ask, nothing else."),
+        reply(
+          "win_back_acme",
+          "Send the win-back email to Acme Corp",
+          "send_email",
+          carol,
+        ),
+        send,
+      ],
+    });
+    mail.action = {
+      turn: planned.id,
+      surface: "churn_q3",
+      name: "win_back",
+      context: { row: "Acme Corp" },
+    };
+  }
+
+  const doctor = db.agents.find((agent) => agent.slug === "pipeline-doctor").id;
+  const nightly = session(
+    doctor,
+    carol,
+    "Nightly export of the orders tables",
+    26 * HOUR,
+  );
+  {
+    const values = {
+      tables: ["orders", "order_lines"],
+      time: "02:00",
+      format: ["parquet"],
+      keep: 30,
+      bucket: "s3://acme-exports/warehouse",
+    };
+    const form = exportForm("export");
+    const plan2 = exportPlan("export_plan", values);
+    turn(
+      nightly,
+      "Set up a nightly export of the orders tables to our bucket.",
+      26 * HOUR - MINUTE,
+      {
+        took: 212000,
+        usage: [12880, 1544],
+        items: [
+          think(
+            "I need the tables, the time and the bucket before I create the job.",
+          ),
+          // What the person filled in is the form's from then on.
+          drew([...form, update("export", "/", { form: values })], {
+            asked: true,
+          }),
+          reply(
+            "export",
+            "Export to s3://acme-exports/warehouse every night at 02:00",
+            "set_up_export",
+            carol,
+            values,
+          ),
+          bash(
+            "warehouse export create --tables analytics.orders,analytics.order_lines --at 02:00 --format parquet --keep 30d --to s3://acme-exports/warehouse",
+            "Created export job nightly-orders (next run 02:00 UTC)\nStarted a first run: run-4f1c\n",
+          ),
+          drew([
+            ...plan2,
+            update("export_plan", "/done", 1),
+            update("export_plan", "/what", "Wrote 1,204,388 rows in 3m 12s"),
+          ]),
+          say(
+            "The export runs every night at 02:00 UTC. The first run is done: 1.2 million rows, as Parquet.",
+          ),
+        ],
+      },
+    );
+  }
 
   // The sandbox of a session is awake while a turn runs and for a while
   // after, and asleep from then on. An ended session has none.

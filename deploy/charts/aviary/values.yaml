@@ -119,22 +119,17 @@ workers:
 sandboxes:
   # Seconds without a running turn, and without a request for the files of
   # its workspace, after which a session is put to sleep: its sandbox leaves
-  # its worker, and a snapshot keeps it. The next turn, or the next request
-  # for its files, wakes it on a worker that has room. With memory snapshots,
-  # a turn that has waited this long for a person to answer it sleeps too,
-  # until the answer. 0 disables sleeping.
+  # its worker, and a snapshot keeps its processes and their memory, its
+  # files and its home. The next turn, or the next request for its files,
+  # wakes it on a worker that has room, and what was running goes on. A turn
+  # that has waited this long for a person to answer it sleeps too, until the
+  # answer, and one whose agent waits for an answer on a surface that it drew
+  # sleeps after 10 seconds. 0 disables sleeping.
   idleSeconds: 300
   # Seconds after its last turn after which a session ends: its sandbox is
   # deleted with its snapshot, and its conversation stays in the database.
   # 0 keeps the sandbox until the session is ended.
   retentionSeconds: 0
-  # What the snapshot of a sleeping sandbox keeps:
-  #   memory   its processes and their memory, its files and its home. A
-  #            turn that was running goes on when it wakes.
-  #   rootfs   its files and its home. The harness starts again, and resumes
-  #            its session.
-  #   volumes  its home. The harness starts again, and resumes its session.
-  snapshot: memory
   # Hosts that every sandbox may reach, besides the model provider and the
   # MCP servers of its turn, as URLs, whose paths are ignored. A name may be
   # "*" for any host, or begin with "*." for any host of a domain. A URL
@@ -161,10 +156,9 @@ runtime:
   # which includes waking the sandbox on its worker and pulling the harness
   # image onto the worker. A turn that takes longer fails. 0 means no limit.
   maxStartupSeconds: 120
-  # Seconds a turn may run after it leaves the queue, including the time it
-  # waits for approval, except with memory snapshots, with which its sandbox
-  # can sleep meanwhile. A turn that runs longer fails, and what runs in its
-  # sandbox is stopped.
+  # Seconds a turn may run after it leaves the queue, without the time that
+  # it waits for a person to answer it, while its sandbox can sleep. A turn
+  # that runs longer fails, and what runs in its sandbox is stopped.
   maxTurnSeconds: 1800
   # Maximum bytes of the input or output of a tool call that turn events
   # report. Longer text is truncated in the events; the agent itself gets all

@@ -81,7 +81,7 @@ func (s supervisor) sessionOf(harness string) uuid.UUID {
 // queue queues a message to the session, with no queue limit.
 func (s supervisor) queue(session uuid.UUID) store.Turn {
 	s.t.Helper()
-	turn, _, err := s.CreateTurn(ctx, session, uuid.Nil, "hello", nil, 0)
+	turn, _, err := s.CreateTurn(ctx, session, uuid.Nil, "hello", nil, nil, 0)
 	if err != nil {
 		s.t.Fatal(err)
 	}
@@ -146,7 +146,7 @@ func (suite suite) testCreateTurn(t *testing.T) {
 	if first.Seq != 1 || first.State != store.TurnQueued || first.Text != "hello" {
 		t.Errorf("first turn = %+v", first)
 	}
-	if _, _, err := st.CreateTurn(ctx, session, uuid.Nil, "again", nil, 0); !errors.Is(err, store.ErrSessionBusy) {
+	if _, _, err := st.CreateTurn(ctx, session, uuid.Nil, "again", nil, nil, 0); !errors.Is(err, store.ErrSessionBusy) {
 		t.Errorf("CreateTurn with an unfinished turn = %v, want ErrSessionBusy", err)
 	}
 	if _, _, err := st.CancelTurn(ctx, first.ID); err != nil {
@@ -155,7 +155,7 @@ func (suite suite) testCreateTurn(t *testing.T) {
 	if second := st.queue(session); second.Seq != 2 {
 		t.Errorf("second turn Seq = %d, want 2", second.Seq)
 	}
-	if _, _, err := st.CreateTurn(ctx, uuid.New(), uuid.Nil, "hello", nil, 0); !errors.Is(err, store.ErrNotFound) {
+	if _, _, err := st.CreateTurn(ctx, uuid.New(), uuid.Nil, "hello", nil, nil, 0); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("CreateTurn on a nonexistent session = %v, want ErrNotFound", err)
 	}
 }
@@ -191,7 +191,7 @@ func (suite suite) testConcurrentCreateTurn(t *testing.T) {
 	session := st.session()
 	var accepted, busy atomic.Int32
 	atOnce(20, func(int) {
-		_, _, err := st.CreateTurn(ctx, session, uuid.Nil, "hello", nil, 0)
+		_, _, err := st.CreateTurn(ctx, session, uuid.Nil, "hello", nil, nil, 0)
 		switch {
 		case err == nil:
 			accepted.Add(1)
@@ -211,7 +211,7 @@ func (suite suite) testCreateTurnQueueLimit(t *testing.T) {
 	st := suite.open(t)
 	const maxWaiting = 2
 	send := func(session uuid.UUID) (int, error) {
-		_, waiting, err := st.CreateTurn(ctx, session, uuid.Nil, "hello", nil, maxWaiting)
+		_, waiting, err := st.CreateTurn(ctx, session, uuid.Nil, "hello", nil, nil, maxWaiting)
 		return waiting, err
 	}
 	for _, expected := range []int{1, 2} {
@@ -249,7 +249,7 @@ func (suite suite) testConcurrentCreateTurnQueueLimit(t *testing.T) {
 	var accepted, refused atomic.Int32
 	atOnce(12, func(i int) {
 		// Three may wait.
-		_, _, err := supervisors[i].CreateTurn(ctx, sessions[i], uuid.Nil, "hello", nil, 3)
+		_, _, err := supervisors[i].CreateTurn(ctx, sessions[i], uuid.Nil, "hello", nil, nil, 3)
 		switch {
 		case err == nil:
 			accepted.Add(1)
@@ -376,8 +376,8 @@ func (suite suite) testConcurrentDispatchTurnAndCancelTurn(t *testing.T) {
 }
 
 // IdleSandboxes lists the awake sandboxes of the sessions that have no
-// unfinished turn, the longest idle first, and with waiting those whose turns
-// wait for a person too.
+// unfinished turn, and of those whose turns wait for a person, the longest
+// idle first.
 func (suite suite) testIdleSandboxes(t *testing.T) {
 	t.Parallel()
 	st := suite.open(t)
@@ -397,7 +397,7 @@ func (suite suite) testIdleSandboxes(t *testing.T) {
 		session := st.session()
 		sandboxOf(session, name, store.SandboxAwake)
 		turn := st.running(session).TurnID
-		if err := st.AddApproval(ctx, turn, "1", []byte(`{}`)); err != nil {
+		if err := st.AddApproval(ctx, turn, "1", store.AskedApproval, []byte(`{}`)); err != nil {
 			t.Fatal(err)
 		}
 		return session, turn
@@ -427,9 +427,9 @@ func (suite suite) testIdleSandboxes(t *testing.T) {
 	sandboxOf(asleep, "asleep", store.SandboxAsleep)
 
 	sessions := append([]uuid.UUID{busy, asleep, waits, answered, stopping}, ended...)
-	mine := func(waiting bool) ([]uuid.UUID, []store.IdleSandbox) {
+	mine := func() ([]uuid.UUID, []store.IdleSandbox) {
 		t.Helper()
-		idle, err := st.IdleSandboxes(ctx, 1000, waiting)
+		idle, err := st.IdleSandboxes(ctx, 1000)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -443,14 +443,13 @@ func (suite suite) testIdleSandboxes(t *testing.T) {
 		}
 		return ids, mine
 	}
-	if ids, idle := mine(false); !slices.Equal(ids, ended) || idle[0].Sandbox != "idle-0" || idle[0].Idle < idle[1].Idle || idle[1].Idle < 0 {
-		t.Errorf("IdleSandboxes = %+v, want the two sessions whose turns ended, the earlier first", idle)
+	// The turn that waits began to wait before the others ended, the earlier
+	// of which is idle the longer.
+	if ids, idle := mine(); !slices.Equal(ids, []uuid.UUID{waits, ended[0], ended[1]}) || idle[0].Sandbox != "waits" ||
+		idle[1].Sandbox != "idle-0" || idle[1].Idle < idle[2].Idle || idle[2].Idle < 0 {
+		t.Errorf("IdleSandboxes = %+v, want the one that waits and then the two whose turns ended, the earlier first", idle)
 	}
-	// The turn that waits began to wait before the others ended.
-	if ids, idle := mine(true); !slices.Equal(ids, []uuid.UUID{waits, ended[0], ended[1]}) || idle[0].Sandbox != "waits" {
-		t.Errorf("IdleSandboxes with the turns that wait = %+v, want the one that waits and then those that ended", idle)
-	}
-	if one, err := st.IdleSandboxes(ctx, 1, true); err != nil || len(one) != 1 {
+	if one, err := st.IdleSandboxes(ctx, 1); err != nil || len(one) != 1 {
 		t.Errorf("IdleSandboxes up to 1 = %+v, %v", one, err)
 	}
 }
@@ -475,7 +474,7 @@ func (suite suite) testUseSandbox(t *testing.T) {
 		sessions = append(sessions, session)
 	}
 	waits := st.running(sessions[0]).TurnID
-	if err := st.AddApproval(ctx, waits, "1", []byte(`{}`)); err != nil {
+	if err := st.AddApproval(ctx, waits, "1", store.AskedApproval, []byte(`{}`)); err != nil {
 		t.Fatal(err)
 	}
 	for _, session := range sessions[1:] {
@@ -484,7 +483,7 @@ func (suite suite) testUseSandbox(t *testing.T) {
 	}
 	mine := func() []uuid.UUID {
 		t.Helper()
-		idle, err := st.IdleSandboxes(ctx, 1000, true)
+		idle, err := st.IdleSandboxes(ctx, 1000)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1012,7 +1011,7 @@ func (suite suite) testUnfinishedTurns(t *testing.T) {
 	}
 	// Of three requests, one has an answer and one is resolved.
 	for _, id := range []string{"1", "2", "3"} {
-		if err := st.AddApproval(ctx, asking.TurnID, id, []byte(`{}`)); err != nil {
+		if err := st.AddApproval(ctx, asking.TurnID, id, store.AskedApproval, []byte(`{}`)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1064,7 +1063,7 @@ func (suite suite) testCancelledContext(t *testing.T) {
 	session := st.session()
 	gone, leave := context.WithCancel(ctx)
 	leave()
-	if _, _, err := st.CreateTurn(gone, session, uuid.Nil, "hello", nil, 0); err == nil {
+	if _, _, err := st.CreateTurn(gone, session, uuid.Nil, "hello", nil, nil, 0); err == nil {
 		t.Error("CreateTurn succeeded with a cancelled context")
 	}
 	if turns, err := st.Turns(ctx, session, math.MaxInt32, 10); err != nil || len(turns) != 0 {
@@ -1093,5 +1092,26 @@ func (suite suite) testNotFound(t *testing.T) {
 		if err := get(); !errors.Is(err, store.ErrNotFound) {
 			t.Errorf("%s = %v, want ErrNotFound", name, err)
 		}
+	}
+}
+
+// A turn keeps the action of its message, and a turn without one has none.
+func (suite suite) testTurnAction(t *testing.T) {
+	t.Parallel()
+	st := suite.open(t)
+	session := st.session()
+	first := st.queue(session)
+	if first.Action != nil {
+		t.Errorf("turn without an action has %s", first.Action)
+	}
+	st.end(st.dispatch().TurnID, true, store.Failure{})
+	const action = `{"turn": "` + "0193a8b0-0000-7000-8000-000000000001" + `", "surface": "churn", "name": "win_back", "context": {"segment": "trial"}}`
+	turn, _, err := st.CreateTurn(ctx, session, uuid.Nil, "Win them back", nil, json.RawMessage(action), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read, err := st.Turn(ctx, turn.ID)
+	if err != nil || !keeps(t, turn.Action, action) || !keeps(t, read.Action, action) {
+		t.Errorf("turn with an action = %s, read %s, want %s: %v", turn.Action, read.Action, action, err)
 	}
 }

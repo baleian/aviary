@@ -17,7 +17,7 @@ func (suite suite) testConcurrentAnswerApproval(t *testing.T) {
 	t.Parallel()
 	st := suite.open(t)
 	dispatch := st.running(st.session())
-	if err := st.AddApproval(ctx, dispatch.TurnID, "1", []byte(`{}`)); err != nil {
+	if err := st.AddApproval(ctx, dispatch.TurnID, "1", store.AskedApproval, []byte(`{}`)); err != nil {
 		t.Fatal(err)
 	}
 	supervisors := st.supervisors(8)
@@ -54,7 +54,7 @@ func (suite suite) testWaitedForAnswers(t *testing.T) {
 		t.Errorf("WaitedForAnswers of a turn that asked nothing = %v, want 0", waited)
 	}
 	for _, id := range []string{"1", "2"} {
-		if err := st.AddApproval(ctx, turn, id, []byte(`{}`)); err != nil {
+		if err := st.AddApproval(ctx, turn, id, store.AskedApproval, []byte(`{}`)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -110,14 +110,14 @@ func (suite suite) testApprovals(t *testing.T) {
 	// The input of a tool call may contain U+0000, which a database may be
 	// unable to store.
 	const first, second = `{"id": "1", "note": "a\u0000b"}`, `{"id": "2"}`
-	if err := st.AddApproval(ctx, turn, "1", []byte(first)); err != nil {
+	if err := st.AddApproval(ctx, turn, "1", store.AskedApproval, []byte(first)); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.AddApproval(ctx, turn, "2", []byte(second)); err != nil {
+	if err := st.AddApproval(ctx, turn, "2", store.AskedApproval, []byte(second)); err != nil {
 		t.Fatal(err)
 	}
 	// A runner reports a request again after it lost its Supervisor.
-	if err := st.AddApproval(ctx, turn, "1", []byte(`{"id": "another"}`)); err != nil {
+	if err := st.AddApproval(ctx, turn, "1", store.AskedApproval, []byte(`{"id": "another"}`)); err != nil {
 		t.Fatal(err)
 	}
 	if waiting := waiting(); !keepsAll(t, waiting, first, second) {
@@ -129,7 +129,7 @@ func (suite suite) testApprovals(t *testing.T) {
 	if _, err := st.Approval(ctx, turn, "3"); err != store.ErrNotFound {
 		t.Errorf("Approval of an unreported request = %v, want ErrNotFound", err)
 	}
-	if err := st.AddApproval(ctx, uuid.New(), "1", []byte(`{}`)); err == nil {
+	if err := st.AddApproval(ctx, uuid.New(), "1", store.AskedApproval, []byte(`{}`)); err == nil {
 		t.Error("AddApproval succeeded for a nonexistent turn")
 	}
 
@@ -158,7 +158,7 @@ func (suite suite) testApprovals(t *testing.T) {
 		t.Errorf("WaitingApprovals after an answer = %s, want request 2", waiting)
 	}
 	other := st.running(st.session())
-	on := []store.Answer{{TurnID: turn, ID: "1", OptionID: "once"}}
+	on := []store.Answer{{TurnID: turn, ID: "1", Kind: store.AskedApproval, OptionID: "once"}}
 	if all, mine, others := answers(nil), answers(&dispatch), answers(&other); !slices.Equal(all, on) || !slices.Equal(mine, on) || len(others) != 0 {
 		t.Errorf("Answers = %v, for the turn %v, for another turn %v", all, mine, others)
 	}
@@ -190,10 +190,10 @@ func (suite suite) testApprovals(t *testing.T) {
 
 	// Nor does a request of an ended turn, and the turn's undelivered answers
 	// are no longer listed.
-	if err := st.AddApproval(ctx, other.TurnID, "1", []byte(`{}`)); err != nil {
+	if err := st.AddApproval(ctx, other.TurnID, "1", store.AskedApproval, []byte(`{}`)); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.AddApproval(ctx, other.TurnID, "2", []byte(`{}`)); err != nil {
+	if err := st.AddApproval(ctx, other.TurnID, "2", store.AskedApproval, []byte(`{}`)); err != nil {
 		t.Fatal(err)
 	}
 	if answered, err := st.AnswerApproval(ctx, other.TurnID, "1", "once", uuid.Nil); err != nil || !answered {
@@ -205,5 +205,88 @@ func (suite suite) testApprovals(t *testing.T) {
 	}
 	if answers := answers(nil); len(answers) != 0 {
 		t.Errorf("Answers after the turn ended = %v, want none", answers)
+	}
+}
+
+// A call of the agent that waits on a surface is a request of the turn, which
+// a person answers with what they said there.
+func (suite suite) testSurfaces(t *testing.T) {
+	t.Parallel()
+	st := suite.open(t)
+	dispatch := st.running(st.session())
+	turn := dispatch.TurnID
+	waiting := func() []string {
+		t.Helper()
+		surfaces, err := st.WaitingSurfaces(ctx, turn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return surfaces
+	}
+	if surfaces := waiting(); surfaces == nil || len(surfaces) != 0 {
+		t.Errorf("WaitingSurfaces of a turn that waits on none = %#v, want []", surfaces)
+	}
+	if _, _, err := st.AnswerSurface(ctx, turn, "mail", []byte(`{"text": "Send"}`), uuid.Nil); err != store.ErrNotFound {
+		t.Errorf("AnswerSurface of a surface that no call waited on = %v, want ErrNotFound", err)
+	}
+	for _, call := range [][2]string{{"1", "figures"}, {"2", "mail"}} {
+		request := `{"id": "` + call[1] + `", "request": "` + call[0] + `"}`
+		if err := st.AddApproval(ctx, turn, call[0], store.AskedSurface, []byte(request)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.AddApproval(ctx, turn, "3", store.AskedApproval, []byte(`{"id": "3"}`)); err != nil {
+		t.Fatal(err)
+	}
+	// Approval requests and surfaces wait apart.
+	if surfaces := waiting(); !slices.Equal(surfaces, []string{"figures", "mail"}) {
+		t.Errorf("WaitingSurfaces = %v, want figures and mail", surfaces)
+	}
+	if requests, err := st.WaitingApprovals(ctx, turn); err != nil || !keepsAll(t, requests, `{"id": "3"}`) {
+		t.Errorf("WaitingApprovals = %s, want request 3: %v", requests, err)
+	}
+
+	// The first answer stands, and records the user who gave it.
+	user, err := st.UserOf(ctx, "subject-a", "alice@example.com", "Alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const said = `{"text": "Send", "action": {"name": "send", "context": {"to": "kim@example.com"}}, "data": {"note": "a\u0000b"}}`
+	if id, answered, err := st.AnswerSurface(ctx, turn, "mail", []byte(said), user.ID); err != nil || !answered || id != "2" {
+		t.Fatalf("AnswerSurface = %q, %t, want 2, true: %v", id, answered, err)
+	}
+	if id, answered, err := st.AnswerSurface(ctx, turn, "mail", []byte(`{"text": "No"}`), uuid.Nil); err != nil || answered || id != "2" {
+		t.Errorf("second AnswerSurface = %q, %t, want 2, false: %v", id, answered, err)
+	}
+	if asked, err := st.Approval(ctx, turn, "2"); err != nil || !asked.Answered || asked.AnsweredBy != user.ID {
+		t.Errorf("answered call = %+v: %v", asked, err)
+	}
+	if surfaces := waiting(); !slices.Equal(surfaces, []string{"figures"}) {
+		t.Errorf("WaitingSurfaces after an answer = %v, want figures", surfaces)
+	}
+	answers, err := st.Answers(ctx, &turn)
+	if err != nil || len(answers) != 1 || answers[0].Kind != store.AskedSurface || answers[0].ID != "2" ||
+		answers[0].OptionID != "" || !keeps(t, json.RawMessage(answers[0].Said), said) {
+		t.Fatalf("Answers = %+v, want the answer on mail: %v", answers, err)
+	}
+
+	// The harness has the answer, and the agent waits on the surface again.
+	if _, _, first, err := st.ResolveApproval(ctx, turn, "2", "answered"); err != nil || !first {
+		t.Fatalf("ResolveApproval = %t: %v", first, err)
+	}
+	if _, answered, err := st.AnswerSurface(ctx, turn, "mail", []byte(`{"text": "Late"}`), uuid.Nil); err != nil || answered {
+		t.Errorf("AnswerSurface of a resolved call = %t, want false: %v", answered, err)
+	}
+	if err := st.AddApproval(ctx, turn, "4", store.AskedSurface, []byte(`{"id": "mail", "request": "4"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if id, answered, err := st.AnswerSurface(ctx, turn, "mail", []byte(`{"text": "Shorter"}`), uuid.Nil); err != nil || !answered || id != "4" {
+		t.Errorf("AnswerSurface of the next call = %q, %t, want 4, true: %v", id, answered, err)
+	}
+
+	// A call of an ended turn takes no answer.
+	st.end(turn, false, store.Failure{Reason: store.FailureSandboxLost})
+	if _, answered, err := st.AnswerSurface(ctx, turn, "figures", []byte(`{"text": "Ok"}`), uuid.Nil); err != nil || answered {
+		t.Errorf("AnswerSurface for an ended turn = %t, want false: %v", answered, err)
 	}
 }

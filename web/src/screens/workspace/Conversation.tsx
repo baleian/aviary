@@ -1,8 +1,10 @@
+import type { ActionPayload } from "@a2ui/web_core";
 import {
   type ReactNode,
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -10,10 +12,12 @@ import { Link } from "react-router";
 import { ApiError } from "../../api/client.ts";
 import {
   answerRequest,
+  answerSurface,
   followTurn,
   joinTurn,
   noteTurn,
   olderTurns,
+  sendMessage,
   stopTurn,
   suggestTitle,
   useSession,
@@ -34,6 +38,7 @@ import { person } from "../../ui/who.ts";
 import { barred, type Compose } from "./compose.ts";
 import { Composer, Gate } from "./Composer.tsx";
 import { Details } from "./Details.tsx";
+import { leftOn } from "./drawn.ts";
 import { FilesPane } from "./files/Pane.tsx";
 import { useShown } from "./files/state.ts";
 import { mcpOf } from "./servers.ts";
@@ -90,6 +95,7 @@ export function Conversation({
   const [loading, setLoading] = useState(false);
   const list = turns.data ?? NONE;
   const newest = list.at(-1);
+  const left = useMemo(() => leftOn(list), [list]);
   const who = useCallback(
     (user?: string) => person(me, context.members, user),
     [me, context.members],
@@ -272,6 +278,79 @@ export function Conversation({
       }
     : undefined;
   const why = barred(context, me, session.data);
+  // What a person does on a surface goes to the agent that waits for it, or
+  // else, once its turn has ended, is the next message of the session. The
+  // data of the surface goes along if they changed it, for the surface to
+  // show it as they left it.
+  const act = (turn: Turn) => {
+    if (!turn.ended_at) {
+      return turn === live && may
+        ? async (
+            surface: string,
+            action: ActionPayload,
+            data?: Record<string, unknown>,
+          ) => {
+            try {
+              const taken = await answerSurface(live.id, surface, {
+                text: action.userMessage || action.name,
+                action: {
+                  name: action.name,
+                  ...(action.context && { context: action.context }),
+                },
+                ...(data && { data }),
+              });
+              if (!taken) toast("Someone has already answered this.");
+              return true;
+            } catch (failure) {
+              oops(failure);
+              return false;
+            }
+          }
+        : undefined;
+    }
+    if (why || unfinished) return undefined;
+    return async (
+      surface: string,
+      action: ActionPayload,
+      data?: Record<string, unknown>,
+    ) => {
+      try {
+        toEnd();
+        await sendMessage(id, action.userMessage || action.name, [], {
+          turn: turn.id,
+          surface,
+          name: action.name,
+          ...(action.context && { context: action.context }),
+          ...(data && { data }),
+        });
+      } catch (failure) {
+        oops(failure);
+      }
+      return false;
+    };
+  };
+
+  // What a person writes on a surface that the agent of the turn that has
+  // not ended waits on goes to the agent, with the data of the surface too.
+  const say = (turn: Turn) =>
+    turn === live && may
+      ? async (
+          surface: string,
+          text: string,
+          data?: Record<string, unknown>,
+        ) => {
+          try {
+            const answer = { text, ...(data && { data }) };
+            if (!(await answerSurface(live.id, surface, answer))) {
+              toast("Someone has already answered this.");
+            }
+            return true;
+          } catch (failure) {
+            oops(failure);
+            return false;
+          }
+        }
+      : undefined;
 
   return (
     <Split beside={beside} side={side(session.data)}>
@@ -308,8 +387,11 @@ export function Conversation({
                 person={who}
                 kept={!session.data.ended_at}
                 awaits={turn.id === compose.woken ? "wake" : undefined}
+                left={left.get(turn.id)}
                 onStop={turn.id === unfinished ? stop : undefined}
                 onAnswer={turn.id === unfinished ? answer : undefined}
+                onAct={act(turn)}
+                onSay={say(turn)}
                 onAgain={why ? undefined : compose.fill}
               />
             ))}

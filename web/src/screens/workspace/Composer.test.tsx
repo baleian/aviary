@@ -325,13 +325,15 @@ it("says what the turn that has not ended is doing, and stops it", async () => {
       "Waiting for approval",
       "Stop turn",
     ],
+    // The agent waits on a surface, where it is answered.
+    [{ surfaces: ["mail"] }, "Waiting for an answer", "Stop turn"],
     [{ cancel_requested_at: "x" }, "Stopping…", null],
   ];
   for (const [of, doing, button] of cases) {
     const { box, send, bar, onSend, onStop } = show({ text: "Next" }, turn(of));
     expect(bar.querySelector(".msg")!.textContent).toBe(doing);
-    // A turn that waits for a person shows the shield, and any other turns.
-    const waits = doing === "Waiting for approval";
+    // A turn that waits for a person shows what for, and any other turns.
+    const waits = doing.startsWith("Waiting");
     expect(!!bar.querySelector(".ring")).toBe(!waits);
     expect(send.disabled).toBe(true);
     await user.type(box, "{Enter}");

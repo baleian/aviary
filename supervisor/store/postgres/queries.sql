@@ -242,10 +242,10 @@ select pg_advisory_xact_lock(@key);
 
 -- name: CreateTurn :one
 -- Returns no row if the session does not exist or has ended.
-insert into turns (id, session_id, seq, state, text, created_by)
+insert into turns (id, session_id, seq, state, text, created_by, action)
 select @id::uuid, sessions.id,
        (select coalesce(max(seq), 0) + 1 from turns where session_id = sessions.id),
-       'queued', @text::text, sqlc.narg(created_by)::uuid
+       'queued', @text::text, sqlc.narg(created_by)::uuid, sqlc.narg(action)::jsonb
 from sessions where sessions.id = @session_id and sessions.ended_at is null
 returning *;
 
@@ -330,9 +330,9 @@ limit @max;
 -- name: IdleSandboxes :many
 -- Lists the sessions whose sandboxes are recorded awake and that have no
 -- unfinished turn, the longest idle first: idle is the seconds since the
--- session's last turn ended. With @waiting, a session whose unfinished turn
--- waits for a person and is not asked to stop is idle too, since the oldest
--- of the turn's requests that wait for an answer was made. A sandbox that
+-- session's last turn ended. A session whose unfinished turn waits for a
+-- person and is not asked to stop is idle too, since the oldest of the turn's
+-- requests that wait for an answer was made. A sandbox that
 -- was used since is idle only since then. A session's unfinished turn is its
 -- last.
 select sessions.id, coalesce(sessions.sandbox, '') as sandbox,
@@ -342,7 +342,7 @@ from sessions
 left join lateral (select turns.id, turns.ended_at, turns.cancel_requested_at from turns
                    where turns.session_id = sessions.id order by turns.seq desc limit 1) as last on true
 left join lateral (select min(approvals.requested_at) as at from approvals
-                   where sqlc.arg(waiting)::boolean and last.ended_at is null and last.cancel_requested_at is null
+                   where last.ended_at is null and last.cancel_requested_at is null
                      and approvals.turn_id = last.id and approvals.answered_at is null
                      and approvals.resolved_at is null) as asked on true
 where sessions.sandbox is not null and sessions.sandbox_state = 'awake'
@@ -467,7 +467,7 @@ select turn_id, item from turn_items where turn_id = any(@turn_ids::uuid[]) orde
 -- name: AddApproval :exec
 -- Does nothing if the request exists, since a runner may report a request
 -- again.
-insert into approvals (turn_id, id, request) values (@turn_id, @id, @request)
+insert into approvals (turn_id, id, kind, request) values (@turn_id, @id, @kind, @request)
 on conflict (turn_id, id) do nothing;
 
 -- name: ResolveApproval :one
@@ -490,9 +490,29 @@ where approvals.turn_id = @turn_id and approvals.id = @id
   and approvals.answered_at is null and approvals.resolved_at is null
   and turns.id = approvals.turn_id and turns.ended_at is null;
 
+-- name: LastSurfaceCall :one
+-- The last call of the turn that waited on the surface.
+select id from approvals
+where turn_id = @turn_id and kind = 'surface' and request->>'id' = @surface::text
+order by requested_at desc limit 1;
+
+-- name: AnswerSurface :execrows
+-- Records what a person said, unless the call has an answer already or is
+-- resolved, or its turn has ended.
+update approvals set answer = @answer, answered_at = now(), answered_by = sqlc.narg(answered_by)
+from turns
+where approvals.turn_id = @turn_id and approvals.id = @id
+  and approvals.answered_at is null and approvals.resolved_at is null
+  and turns.id = approvals.turn_id and turns.ended_at is null;
+
 -- name: WaitingApprovals :many
 select request from approvals
-where turn_id = @turn_id and answered_at is null and resolved_at is null
+where turn_id = @turn_id and kind = 'approval' and answered_at is null and resolved_at is null
+order by requested_at, id;
+
+-- name: WaitingSurfaces :many
+select (request->>'id')::text as surface from approvals
+where turn_id = @turn_id and kind = 'surface' and answered_at is null and resolved_at is null
 order by requested_at, id;
 
 -- name: WaitedForAnswers :one
@@ -505,7 +525,7 @@ from approvals where turn_id = @turn_id;
 -- name: Answers :many
 -- Lists the answers not yet delivered to the harnesses of unfinished turns:
 -- those of the turn, or of all turns if turn_id is null.
-select approvals.turn_id, approvals.id, approvals.option_id::text as option_id
+select approvals.turn_id, approvals.id, approvals.kind, coalesce(approvals.option_id, '')::text as option_id, approvals.answer
 from approvals
 join turns on turns.id = approvals.turn_id
 where approvals.answered_at is not null and approvals.resolved_at is null and turns.ended_at is null

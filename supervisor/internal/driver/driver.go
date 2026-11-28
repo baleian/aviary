@@ -54,6 +54,12 @@ const (
 	// UnsentFor is the default time for which an attachment is kept while no
 	// message carries it.
 	UnsentFor = time.Hour
+	// WaitAwake is the default time for which the sandbox of a turn stays
+	// awake once a call of its agent waits for a person to answer on a
+	// surface, so that a quick answer does not wait for the sandbox to wake.
+	// It is well within the minute that OpenCode waits for a call while it is
+	// awake.
+	WaitAwake = 10 * time.Second
 )
 
 // Sandboxes manages the sandbox of each session. It is implemented by
@@ -88,13 +94,9 @@ type Config struct {
 	// Localhost, if not empty, is the host that sandboxes reach in place of
 	// the local host of the URL of a model provider or an MCP server.
 	Localhost string
-	// Halt stops what runs in a sandbox by reverting it to its last
-	// snapshot, rather than by putting it to sleep. A sandbox whose snapshot
-	// keeps its processes has to be stopped that way.
-	Halt bool
 	// Idle is how long a session may go without a running turn before its
-	// sandbox is put to sleep, and with Halt how long a turn may wait for a
-	// person before its sandbox is. Zero disables sleeping.
+	// sandbox is put to sleep, and how long a turn may wait for a person
+	// before its sandbox is. Zero disables sleeping.
 	Idle time.Duration
 	// Retention is how long a session is kept after its last message. After
 	// that its sandbox is deleted, and the session ends. Zero keeps it until
@@ -123,11 +125,12 @@ type Config struct {
 	// MaxFileBytes limits the size of a file that is written into the
 	// workspace of a session.
 	MaxFileBytes int64
-	// Sweep, CancelGrace and UnsentFor default to the constants of the same
-	// name.
+	// Sweep, CancelGrace, UnsentFor and WaitAwake default to the constants
+	// of the same name.
 	Sweep       time.Duration
 	CancelGrace time.Duration
 	UnsentFor   time.Duration
+	WaitAwake   time.Duration
 }
 
 type Driver struct {
@@ -167,6 +170,9 @@ func New(config Config, sandboxes Sandboxes, st store.Store, ev *events.Streams,
 	if config.UnsentFor == 0 {
 		config.UnsentFor = UnsentFor
 	}
+	if config.WaitAwake == 0 {
+		config.WaitAwake = WaitAwake
+	}
 	return &Driver{
 		config: config, id: uuid.New(), sandboxes: sandboxes, store: st, events: ev, metrics: m,
 		wake: make(chan struct{}, 1), following: map[uuid.UUID]*orders{},
@@ -194,14 +200,16 @@ func (d *Driver) Wake() {
 }
 
 // Accept queues the message as the session's next turn. by is the user who
-// sent it, or uuid.Nil if requests are not authenticated, and attachments
-// are the files that it carries. It returns ErrTooManyAttachments if they
-// are more than MaxAttachments, and the errors of store.CreateTurn.
-func (d *Driver) Accept(ctx context.Context, sessionID, by uuid.UUID, text string, attachments []uuid.UUID) (store.Turn, error) {
+// sent it, or uuid.Nil if requests are not authenticated, attachments are
+// the files that it carries, and action is what a person did on a surface,
+// if the message is that. It returns ErrTooManyAttachments if the
+// attachments are more than MaxAttachments, and the errors of
+// store.CreateTurn.
+func (d *Driver) Accept(ctx context.Context, sessionID, by uuid.UUID, text string, attachments []uuid.UUID, action json.RawMessage) (store.Turn, error) {
 	if len(attachments) > d.config.MaxAttachments {
 		return store.Turn{}, ErrTooManyAttachments
 	}
-	turn, queued, err := d.store.CreateTurn(ctx, sessionID, by, text, attachments, d.config.MaxQueuedTurns)
+	turn, queued, err := d.store.CreateTurn(ctx, sessionID, by, text, attachments, action, d.config.MaxQueuedTurns)
 	switch {
 	case err == nil:
 		d.metrics.Accepted(queued)
@@ -405,11 +413,11 @@ func (d *Driver) wakeUp(ctx context.Context, id string) error {
 }
 
 // makeRoom puts to sleep the sandbox that has been idle the longest, so that
-// a turn that needs room gets it, and reports whether there was one. With
-// Halt, the sandbox of a turn that waits for a person is idle too: its
-// snapshot keeps the turn.
+// a turn that needs room gets it, and reports whether there was one. The
+// sandbox of a turn that waits for a person is idle too: its snapshot keeps
+// the turn.
 func (d *Driver) makeRoom(ctx context.Context) bool {
-	idle, err := d.store.IdleSandboxes(ctx, 1, d.config.Halt)
+	idle, err := d.store.IdleSandboxes(ctx, 1)
 	if err != nil {
 		slog.ErrorContext(ctx, "list idle sandboxes", "error", err)
 		return false
@@ -658,13 +666,12 @@ func (d *Driver) reap(ctx context.Context, sessionID uuid.UUID, made sandbox.San
 }
 
 // lull puts to sleep the sandboxes that have been idle for Idle: those of the
-// sessions whose last turns ended that long ago, and with Halt those of the
-// turns that have waited that long for a person. A turn that is given to a
-// sandbox right between the check and the suspension is stopped with it,
-// unless the snapshot keeps the processes: the follower of the turn then
-// wakes the sandbox again, and the turn goes on.
+// sessions whose last turns ended that long ago, and those of the turns that
+// have waited that long for a person. A turn that is given to a sandbox right
+// between the check and the suspension sleeps with it: the follower of the
+// turn then wakes the sandbox again, and the turn goes on.
 func (d *Driver) lull(ctx context.Context) {
-	idle, err := d.store.IdleSandboxes(ctx, lulled, d.config.Halt)
+	idle, err := d.store.IdleSandboxes(ctx, lulled)
 	if err != nil {
 		slog.ErrorContext(ctx, "list idle sandboxes", "error", err)
 		return
@@ -691,14 +698,10 @@ func (d *Driver) suspend(ctx context.Context, sessionID uuid.UUID, name string) 
 	return d.store.SetSandboxState(ctx, sessionID, name, store.SandboxAsleep)
 }
 
-// halt stops what runs in the session's sandbox, and records that it is
-// asleep. A sandbox whose snapshot keeps its processes is reverted to its
-// last snapshot: what it did since is lost. Any other is put to sleep, which
-// ends its processes and keeps its files.
+// halt stops what runs in the session's sandbox by reverting it to its last
+// snapshot, and records that it is asleep: what the sandbox did since is
+// lost.
 func (d *Driver) halt(ctx context.Context, sessionID uuid.UUID, name string) error {
-	if !d.config.Halt {
-		return d.suspend(ctx, sessionID, name)
-	}
 	if err := d.sandboxes.Revert(ctx, name); err != nil {
 		return err
 	}

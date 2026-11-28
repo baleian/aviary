@@ -146,6 +146,16 @@ impl Session {
         .await
     }
 
+    /// Answers the surface that request `request` of the turn waits on.
+    pub async fn answer_surface(&self, id: &str, request: &str, answer: Value) -> StatusCode {
+        self.sent(
+            self.client
+                .put(format!("{}/turns/{id}/surfaces/{request}", self.url))
+                .json(&answer),
+        )
+        .await
+    }
+
     /// Asks whether the runner serves.
     pub async fn healthy(&self) -> StatusCode {
         self.sent(self.client.get(format!("{}/healthz", self.url)))
@@ -313,6 +323,30 @@ impl Following {
             self.read
                 .push_str(&String::from_utf8(bytes.unwrap()).unwrap());
         }
+    }
+}
+
+impl Following {
+    /// Returns the next event named `name`, skipping the others.
+    pub async fn until(&mut self, name: &str) -> Event {
+        loop {
+            let event = self
+                .next()
+                .await
+                .unwrap_or_else(|| panic!("the turn ended before {name}"));
+            if event.name == name {
+                return event;
+            }
+        }
+    }
+
+    /// Returns the events until the end of the turn.
+    pub async fn rest(&mut self) -> Vec<Event> {
+        let mut events = Vec::new();
+        while let Some(event) = self.next().await {
+            events.push(event);
+        }
+        events
     }
 }
 

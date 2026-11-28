@@ -133,9 +133,6 @@ type Settings struct {
 	Atespace string
 	// Pool selects the workers of the sandboxes by the labels of their pool.
 	Pool map[string]string
-	// Snapshot is what the snapshot of a sleeping sandbox keeps: "memory",
-	// "rootfs" or "volumes".
-	Snapshot string
 	// MaxToolOutputBytes caps the text of a tool call that the runner
 	// reports. Zero means no limit.
 	MaxToolOutputBytes int
@@ -144,13 +141,6 @@ type Settings struct {
 	// Runner is the image of the runner, by its digest. A sandbox runs the
 	// runner from it, so that the image of a harness does not contain it.
 	Runner string
-}
-
-// Snapshot levels, as the settings name them.
-var snapshots = map[string]ateapi.SnapshotFidelity{
-	"memory":  ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY,
-	"rootfs":  ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_ROOTFS,
-	"volumes": ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_VOLUMES,
 }
 
 // Client manages the sandboxes of the sessions.
@@ -172,9 +162,6 @@ type Client struct {
 func New(settings Settings) (*Client, error) {
 	if len(validation.IsDNS1123Label(settings.Atespace)) > 0 {
 		return nil, fmt.Errorf("atespace %q is not a DNS label", settings.Atespace)
-	}
-	if _, known := snapshots[settings.Snapshot]; !known {
-		return nil, fmt.Errorf("snapshot %q is not memory, rootfs or volumes", settings.Snapshot)
 	}
 	c := &Client{settings: settings, templates: map[string]*ateapi.ActorTemplate{}, made: map[string]bool{}}
 	for name, harness := range settings.Harnesses {
@@ -296,8 +283,10 @@ func (c *Client) template(name string, harness Harness) (*ateapi.ActorTemplate, 
 				TrustBundle: &ateapi.TrustBundleDataSource{Names: []string{"system-roots.ate.dev", "egress-mitm.ate.dev"}, Path: "ca.pem"},
 			}}}},
 		},
-		Resources:      &ateapi.ResourceRequirements{Limits: &ateapi.Resources{CpuMillicores: cpu.MilliValue(), MemoryBytes: memory.Value()}},
-		SnapshotConfig: &ateapi.SnapshotConfig{PreferredFidelity: snapshots[c.settings.Snapshot]},
+		Resources: &ateapi.ResourceRequirements{Limits: &ateapi.Resources{CpuMillicores: cpu.MilliValue(), MemoryBytes: memory.Value()}},
+		// The snapshot of a sleeping sandbox keeps its processes and their
+		// memory, so a turn that was running goes on when it wakes.
+		SnapshotConfig: &ateapi.SnapshotConfig{PreferredFidelity: ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY},
 	}
 	definition, err := proto.MarshalOptions{Deterministic: true}.Marshal(template)
 	if err != nil {

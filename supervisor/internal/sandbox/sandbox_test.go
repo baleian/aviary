@@ -239,7 +239,7 @@ func served(t *testing.T) (*Client, *control) {
 	t.Cleanup(func() { conn.Close() })
 	c := &Client{
 		settings: Settings{
-			Atespace: "aviary", Pool: map[string]string{"pool": "sandboxes"}, Snapshot: "rootfs", Router: "https://router.example.com/",
+			Atespace: "aviary", Pool: map[string]string{"pool": "sandboxes"}, Router: "https://router.example.com/",
 			Runner: "registry.example.com/runner@sha256:89ab",
 		},
 		conn: conn, control: ateapi.NewControlClient(conn), templates: map[string]*ateapi.ActorTemplate{}, made: map[string]bool{},
@@ -281,7 +281,7 @@ func TestCreate(t *testing.T) {
 	}
 	template := c.templates["opencode"]
 	if !strings.HasPrefix(template.GetMetadata().GetName(), "opencode-") || api.actors[name].GetActorTemplate().GetName() != template.GetMetadata().GetName() ||
-		template.GetSnapshotConfig().GetPreferredFidelity() != ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_ROOTFS ||
+		template.GetSnapshotConfig().GetPreferredFidelity() != ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY ||
 		template.GetResources().GetLimits().GetCpuMillicores() != 2000 || template.GetWorkerSelector().GetMatchLabels()["pool"] != "sandboxes" {
 		t.Errorf("template %v of actor %v", template, api.actors[name])
 	}

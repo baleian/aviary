@@ -224,8 +224,8 @@ select name from locks where name = ? for update;
 select cast(coalesce(max(seq), 0) + 1 as signed) as seq from turns where session_id = ?;
 
 -- name: CreateTurn :exec
-insert into turns (id, session_id, seq, state, text, created_by)
-values (sqlc.arg(id), sqlc.arg(session_id), sqlc.arg(seq), 'queued', sqlc.arg(text), sqlc.narg(created_by));
+insert into turns (id, session_id, seq, state, text, created_by, action)
+values (sqlc.arg(id), sqlc.arg(session_id), sqlc.arg(seq), 'queued', sqlc.arg(text), sqlc.narg(created_by), sqlc.narg(action));
 
 -- name: GetTurn :one
 select * from turns where id = ?;
@@ -312,9 +312,9 @@ limit ?;
 -- name: IdleSandboxes :many
 -- Lists the sessions whose sandboxes are recorded awake and that have no
 -- unfinished turn, the longest idle first: idle is the microseconds since
--- the session's last turn ended. With waiting, a session whose unfinished
--- turn waits for a person and is not asked to stop is idle too, since the
--- oldest of the turn's requests that wait for an answer was made. A sandbox
+-- the session's last turn ended. A session whose unfinished turn waits for a
+-- person and is not asked to stop is idle too, since the oldest of the turn's
+-- requests that wait for an answer was made. A sandbox
 -- that was used since is idle only since then.
 select sessions.id, coalesce(sessions.sandbox, '') as sandbox,
        cast(timestampdiff(microsecond,
@@ -332,11 +332,11 @@ from sessions
 where sessions.sandbox is not null and sessions.sandbox_state = 'awake'
   and (not exists (select 1 from turns
                    where turns.session_id = sessions.id and turns.state in ('queued', 'dispatching', 'running'))
-       or sqlc.arg(waiting) and exists (select 1 from turns
-                                        join approvals on approvals.turn_id = turns.id
-                                        where turns.session_id = sessions.id and turns.state = 'running'
-                                          and turns.cancel_requested_at is null
-                                          and approvals.answered_at is null and approvals.resolved_at is null))
+       or exists (select 1 from turns
+                  join approvals on approvals.turn_id = turns.id
+                  where turns.session_id = sessions.id and turns.state = 'running'
+                    and turns.cancel_requested_at is null
+                    and approvals.answered_at is null and approvals.resolved_at is null))
 order by idle desc, sessions.id
 limit ?;
 
@@ -452,7 +452,7 @@ select turn_id, item from turn_items where turn_id in (sqlc.slice('turn_ids')) o
 -- name: AddApproval :exec
 -- Does nothing if the request exists, since a runner may report a request
 -- again.
-insert into approvals (turn_id, id, request) values (?, ?, ?)
+insert into approvals (turn_id, id, kind, request) values (?, ?, ?, ?)
 on duplicate key update turn_id = turn_id;
 
 -- name: GetApproval :one
@@ -472,9 +472,28 @@ where approvals.turn_id = sqlc.arg(turn_id) and approvals.id = sqlc.arg(id)
   and approvals.answered_at is null and approvals.resolved_at is null
   and exists (select 1 from turns where turns.id = approvals.turn_id and turns.ended_at is null);
 
+-- name: SurfaceCalls :many
+-- The calls of the turn that waited on surfaces, the last first.
+select id, request from approvals
+where turn_id = ? and kind = 'surface'
+order by requested_at desc;
+
+-- name: AnswerSurface :execrows
+-- Records what a person said, unless the call has an answer already or is
+-- resolved, or its turn has ended.
+update approvals set answer = sqlc.arg(answer), answered_at = now(6), answered_by = sqlc.narg(answered_by)
+where approvals.turn_id = sqlc.arg(turn_id) and approvals.id = sqlc.arg(id)
+  and approvals.answered_at is null and approvals.resolved_at is null
+  and exists (select 1 from turns where turns.id = approvals.turn_id and turns.ended_at is null);
+
 -- name: WaitingApprovals :many
 select request from approvals
-where turn_id = ? and answered_at is null and resolved_at is null
+where turn_id = ? and kind = 'approval' and answered_at is null and resolved_at is null
+order by requested_at, id;
+
+-- name: WaitingSurfaces :many
+select request from approvals
+where turn_id = ? and kind = 'surface' and answered_at is null and resolved_at is null
 order by requested_at, id;
 
 -- name: WaitedForAnswers :one
@@ -489,7 +508,7 @@ from approvals where turn_id = ?;
 -- those of the turn, or of all turns if turn_id is null. Only dispatched
 -- turns have requests, and they are found by their state, which has an
 -- index: the requests of all turns that have ended are not read.
-select approvals.turn_id, approvals.id, coalesce(approvals.option_id, '') as option_id
+select approvals.turn_id, approvals.id, approvals.kind, coalesce(approvals.option_id, '') as option_id, approvals.answer
 from turns
 join approvals on approvals.turn_id = turns.id
 where turns.state in ('dispatching', 'running')

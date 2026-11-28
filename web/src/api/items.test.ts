@@ -216,3 +216,71 @@ it("assembles what the API records of the turn", async () => {
     ).toEqual(record.items);
   }
 });
+
+it("puts the messages of a surface together, with the answers on it in their order", () => {
+  const created = {
+    version: "1.0",
+    createSurface: { surfaceId: "s1", catalogId: "c1" },
+  };
+  const changed = {
+    version: "1.0",
+    updateDataModel: { surfaceId: "s1", path: "/total", value: 412 },
+  };
+  const action = { name: "go", context: { name: "Ada" } };
+  expect(
+    said(
+      ["surface.update", { id: "s1", message: created }],
+      piece("Look."),
+      ["surface.waiting", { id: "s1" }],
+      [
+        "surface.answered",
+        { id: "s1", text: "Go", action, data: { name: "Ada" }, by: "u1" },
+      ],
+      ["surface.update", { id: "s1", message: changed }],
+    ),
+  ).toEqual([
+    {
+      type: "surface",
+      id: "s1",
+      // The data that the person sent is the surface's from then on.
+      messages: [
+        created,
+        {
+          version: "1.0",
+          updateDataModel: {
+            surfaceId: "s1",
+            path: "/",
+            value: { name: "Ada" },
+          },
+        },
+        changed,
+      ],
+      waiting: false,
+      asked: true,
+    },
+    { type: "message", text: "Look." },
+    { type: "answer", surface: "s1", text: "Go", action, by: "u1" },
+  ]);
+});
+
+it("stops a surface waiting when its call ends without an answer", () => {
+  const created = {
+    version: "1.0",
+    createSurface: { surfaceId: "s1", catalogId: "c1" },
+  };
+  expect(
+    said(
+      ["surface.update", { id: "s1", message: created }],
+      ["surface.waiting", { id: "s1", request: "1" }],
+      ["surface.cancelled", { id: "s1", request: "1" }],
+    ),
+  ).toEqual([
+    {
+      type: "surface",
+      id: "s1",
+      messages: [created],
+      waiting: false,
+      asked: true,
+    },
+  ]);
+});

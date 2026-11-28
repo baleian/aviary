@@ -2,8 +2,9 @@
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
-import type { Item } from "../../api/types.ts";
-import { Request } from "./Request.tsx";
+import type { Tinted } from "../../api/queries.ts";
+import type { Agent, Item, McpServer, Turn } from "../../api/types.ts";
+import { TurnView } from "./TurnView.tsx";
 
 afterEach(cleanup);
 
@@ -15,6 +16,51 @@ const options = [
   { id: "reject", name: "Reject", kind: "reject_once" },
 ];
 
+const agent: Tinted<Agent> = {
+  id: "a1",
+  project_id: "p1",
+  slug: "helper",
+  name: "Helper",
+  description: "",
+  harness: "opencode",
+  model: { provider: "pr1", name: "m" },
+  created_at: "2026-11-22T09:00:00Z",
+  updated_at: "2026-11-22T09:00:00Z",
+  tint: 0,
+};
+
+// ask draws a turn that waits for its request, and returns the card of the
+// request.
+function ask(
+  item: ApprovalItem,
+  more: {
+    servers?: McpServer[];
+    onAnswer?: (request: string, option: string) => Promise<boolean>;
+    onStop?: () => void;
+  } = {},
+) {
+  const turn: Turn = {
+    id: "t1",
+    session_id: "s1",
+    seq: 1,
+    state: "running",
+    text: "Go.",
+    created_by: "Bo Ra",
+    created_at: "2026-11-22T10:00:00Z",
+    started_at: "2026-11-22T10:00:02Z",
+    items: [item],
+  };
+  render(
+    <TurnView
+      turn={turn}
+      agent={agent}
+      person={(id) => ({ name: id ?? "Nobody", known: !!id })}
+      {...more}
+    />,
+  );
+  return screen.getByRole("group", { name: "Request for approval" });
+}
+
 // show draws a request for what a tool call is about to do, and returns its
 // card with what it was given to call.
 function show(
@@ -24,15 +70,10 @@ function show(
 ) {
   const onAnswer = vi.fn(() => Promise.resolve(true));
   const onStop = vi.fn();
-  render(
-    <Request
-      item={{ type: "approval", id: "7", tool_call: call, options, ...more }}
-      asked={{ name: "Bo Ra", known: true }}
-      onAnswer={may ? onAnswer : undefined}
-      onStop={may ? onStop : undefined}
-    />,
+  const card = ask(
+    { type: "approval", id: "7", tool_call: call, options, ...more },
+    may ? { onAnswer, onStop } : {},
   );
-  const card = screen.getByRole("group", { name: "Request for approval" });
   return { card, onAnswer, onStop };
 }
 
@@ -51,27 +92,36 @@ it("asks to run a command, and shows the command", () => {
 });
 
 it("asks for a tool of an MCP server by the tool and the server", () => {
-  render(
-    <Request
-      item={{
-        type: "approval",
-        id: "7",
-        tool_call: {
-          id: "c1",
-          kind: "execute",
-          title: "mcp.ci.run_job",
-          // What a tool of a server is given is not a command of the
-          // workspace, nor a file of it.
-          input: { command: "deploy", path: "jobs/deploy" },
-          mcp: { server: "m1", slug: "ci", tool: "run_job" },
+  const card = ask(
+    {
+      type: "approval",
+      id: "7",
+      tool_call: {
+        id: "c1",
+        kind: "execute",
+        title: "mcp.ci.run_job",
+        // What a tool of a server is given is not a command of the
+        // workspace, nor a file of it.
+        input: { command: "deploy", path: "jobs/deploy" },
+        mcp: { server: "m1", slug: "ci", tool: "run_job" },
+      },
+      options,
+    },
+    {
+      servers: [
+        {
+          id: "m1",
+          project_id: "p1",
+          slug: "ci",
+          name: "Build server",
+          url: "https://ci.example.com/mcp",
+          transport: "http",
+          created_at: "2026-11-22T09:00:00Z",
+          updated_at: "2026-11-22T09:00:00Z",
         },
-        options,
-      }}
-      server="Build server"
-      asked={{ name: "Bo Ra", known: true }}
-    />,
+      ],
+    },
   );
-  const card = screen.getByRole("group", { name: "Request for approval" });
   expect(card.querySelector("h3")!.textContent).toBe("May I do this?");
   expect(card.querySelector(".cmd")!.textContent).toBe("›run_jobBuild server");
   expect(card.querySelector(".cmd .tag")!.className).toBe("tag srv");

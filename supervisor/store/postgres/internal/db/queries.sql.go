@@ -27,20 +27,26 @@ func (q *Queries) AddAgentMcpServer(ctx context.Context, arg AddAgentMcpServerPa
 }
 
 const addApproval = `-- name: AddApproval :exec
-insert into approvals (turn_id, id, request) values ($1, $2, $3)
+insert into approvals (turn_id, id, kind, request) values ($1, $2, $3, $4)
 on conflict (turn_id, id) do nothing
 `
 
 type AddApprovalParams struct {
 	TurnID  uuid.UUID
 	ID      string
+	Kind    string
 	Request []byte
 }
 
 // Does nothing if the request exists, since a runner may report a request
 // again.
 func (q *Queries) AddApproval(ctx context.Context, arg AddApprovalParams) error {
-	_, err := q.db.Exec(ctx, addApproval, arg.TurnID, arg.ID, arg.Request)
+	_, err := q.db.Exec(ctx, addApproval,
+		arg.TurnID,
+		arg.ID,
+		arg.Kind,
+		arg.Request,
+	)
 	return err
 }
 
@@ -128,8 +134,38 @@ func (q *Queries) AnswerApproval(ctx context.Context, arg AnswerApprovalParams) 
 	return result.RowsAffected(), nil
 }
 
+const answerSurface = `-- name: AnswerSurface :execrows
+update approvals set answer = $1, answered_at = now(), answered_by = $2
+from turns
+where approvals.turn_id = $3 and approvals.id = $4
+  and approvals.answered_at is null and approvals.resolved_at is null
+  and turns.id = approvals.turn_id and turns.ended_at is null
+`
+
+type AnswerSurfaceParams struct {
+	Answer     []byte
+	AnsweredBy *uuid.UUID
+	TurnID     uuid.UUID
+	ID         string
+}
+
+// Records what a person said, unless the call has an answer already or is
+// resolved, or its turn has ended.
+func (q *Queries) AnswerSurface(ctx context.Context, arg AnswerSurfaceParams) (int64, error) {
+	result, err := q.db.Exec(ctx, answerSurface,
+		arg.Answer,
+		arg.AnsweredBy,
+		arg.TurnID,
+		arg.ID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const answers = `-- name: Answers :many
-select approvals.turn_id, approvals.id, approvals.option_id::text as option_id
+select approvals.turn_id, approvals.id, approvals.kind, coalesce(approvals.option_id, '')::text as option_id, approvals.answer
 from approvals
 join turns on turns.id = approvals.turn_id
 where approvals.answered_at is not null and approvals.resolved_at is null and turns.ended_at is null
@@ -139,7 +175,9 @@ where approvals.answered_at is not null and approvals.resolved_at is null and tu
 type AnswersRow struct {
 	TurnID   uuid.UUID
 	ID       string
+	Kind     string
 	OptionID string
+	Answer   []byte
 }
 
 // Lists the answers not yet delivered to the harnesses of unfinished turns:
@@ -153,7 +191,13 @@ func (q *Queries) Answers(ctx context.Context, turnID *uuid.UUID) ([]AnswersRow,
 	var items []AnswersRow
 	for rows.Next() {
 		var i AnswersRow
-		if err := rows.Scan(&i.TurnID, &i.ID, &i.OptionID); err != nil {
+		if err := rows.Scan(
+			&i.TurnID,
+			&i.ID,
+			&i.Kind,
+			&i.OptionID,
+			&i.Answer,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -191,7 +235,7 @@ update turns set
        ended_at = case when state = 'queued' then now() end,
        cancel_requested_at = coalesce(cancel_requested_at, now())
 where id = $1 and ended_at is null
-returning id, session_id, seq, created_by, state, text, created_at, dispatched_at, started_at, cancel_requested_at, ended_at, stop_reason, failure_reason, failure_message, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens
+returning id, session_id, seq, created_by, state, text, created_at, dispatched_at, started_at, cancel_requested_at, ended_at, stop_reason, failure_reason, failure_message, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens, action
 `
 
 // Ends a queued turn at once, and only requests cancellation of a dispatched
@@ -220,6 +264,7 @@ func (q *Queries) CancelTurn(ctx context.Context, id uuid.UUID) (Turn, error) {
 		&i.ThoughtTokens,
 		&i.CachedReadTokens,
 		&i.CachedWriteTokens,
+		&i.Action,
 	)
 	return i, err
 }
@@ -604,18 +649,19 @@ func (q *Queries) CreateSession(ctx context.Context, arg CreateSessionParams) (S
 }
 
 const createTurn = `-- name: CreateTurn :one
-insert into turns (id, session_id, seq, state, text, created_by)
+insert into turns (id, session_id, seq, state, text, created_by, action)
 select $1::uuid, sessions.id,
        (select coalesce(max(seq), 0) + 1 from turns where session_id = sessions.id),
-       'queued', $2::text, $3::uuid
-from sessions where sessions.id = $4 and sessions.ended_at is null
-returning id, session_id, seq, created_by, state, text, created_at, dispatched_at, started_at, cancel_requested_at, ended_at, stop_reason, failure_reason, failure_message, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens
+       'queued', $2::text, $3::uuid, $4::jsonb
+from sessions where sessions.id = $5 and sessions.ended_at is null
+returning id, session_id, seq, created_by, state, text, created_at, dispatched_at, started_at, cancel_requested_at, ended_at, stop_reason, failure_reason, failure_message, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens, action
 `
 
 type CreateTurnParams struct {
 	ID        uuid.UUID
 	Text      string
 	CreatedBy *uuid.UUID
+	Action    []byte
 	SessionID uuid.UUID
 }
 
@@ -625,6 +671,7 @@ func (q *Queries) CreateTurn(ctx context.Context, arg CreateTurnParams) (Turn, e
 		arg.ID,
 		arg.Text,
 		arg.CreatedBy,
+		arg.Action,
 		arg.SessionID,
 	)
 	var i Turn
@@ -649,6 +696,7 @@ func (q *Queries) CreateTurn(ctx context.Context, arg CreateTurnParams) (Turn, e
 		&i.ThoughtTokens,
 		&i.CachedReadTokens,
 		&i.CachedWriteTokens,
+		&i.Action,
 	)
 	return i, err
 }
@@ -846,7 +894,7 @@ update turns set ended_at = now(), state = ending.state,
        failure_message = case when ending.state = 'failed' then nullif($2::text, '') end
 from ending
 where turns.id = $3 and turns.ended_at is null
-returning turns.id, turns.session_id, turns.seq, turns.created_by, turns.state, turns.text, turns.created_at, turns.dispatched_at, turns.started_at, turns.cancel_requested_at, turns.ended_at, turns.stop_reason, turns.failure_reason, turns.failure_message, turns.total_tokens, turns.input_tokens, turns.output_tokens, turns.thought_tokens, turns.cached_read_tokens, turns.cached_write_tokens
+returning turns.id, turns.session_id, turns.seq, turns.created_by, turns.state, turns.text, turns.created_at, turns.dispatched_at, turns.started_at, turns.cancel_requested_at, turns.ended_at, turns.stop_reason, turns.failure_reason, turns.failure_message, turns.total_tokens, turns.input_tokens, turns.output_tokens, turns.thought_tokens, turns.cached_read_tokens, turns.cached_write_tokens, turns.action
 `
 
 type EndTurnParams struct {
@@ -887,6 +935,7 @@ func (q *Queries) EndTurn(ctx context.Context, arg EndTurnParams) (Turn, error) 
 		&i.ThoughtTokens,
 		&i.CachedReadTokens,
 		&i.CachedWriteTokens,
+		&i.Action,
 	)
 	return i, err
 }
@@ -906,7 +955,7 @@ func (q *Queries) ExpectAttachments(ctx context.Context, id uuid.UUID) (uuid.UUI
 const expireTurns = `-- name: ExpireTurns :many
 update turns set state = 'expired', ended_at = now()
 where state = 'queued' and created_at < now() - make_interval(secs => $1::float8)
-returning id, session_id, seq, created_by, state, text, created_at, dispatched_at, started_at, cancel_requested_at, ended_at, stop_reason, failure_reason, failure_message, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens
+returning id, session_id, seq, created_by, state, text, created_at, dispatched_at, started_at, cancel_requested_at, ended_at, stop_reason, failure_reason, failure_message, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens, action
 `
 
 func (q *Queries) ExpireTurns(ctx context.Context, seconds float64) ([]Turn, error) {
@@ -939,6 +988,7 @@ func (q *Queries) ExpireTurns(ctx context.Context, seconds float64) ([]Turn, err
 			&i.ThoughtTokens,
 			&i.CachedReadTokens,
 			&i.CachedWriteTokens,
+			&i.Action,
 		); err != nil {
 			return nil, err
 		}
@@ -963,7 +1013,7 @@ func (q *Queries) FollowTurn(ctx context.Context, id uuid.UUID) (int64, error) {
 }
 
 const followedTurn = `-- name: FollowedTurn :one
-select turns.id, turns.session_id, turns.seq, turns.created_by, turns.state, turns.text, turns.created_at, turns.dispatched_at, turns.started_at, turns.cancel_requested_at, turns.ended_at, turns.stop_reason, turns.failure_reason, turns.failure_message, turns.total_tokens, turns.input_tokens, turns.output_tokens, turns.thought_tokens, turns.cached_read_tokens, turns.cached_write_tokens, agents.id as agent_id, agents.project_id, agents.harness, agents.instructions,
+select turns.id, turns.session_id, turns.seq, turns.created_by, turns.state, turns.text, turns.created_at, turns.dispatched_at, turns.started_at, turns.cancel_requested_at, turns.ended_at, turns.stop_reason, turns.failure_reason, turns.failure_message, turns.total_tokens, turns.input_tokens, turns.output_tokens, turns.thought_tokens, turns.cached_read_tokens, turns.cached_write_tokens, turns.action, agents.id as agent_id, agents.project_id, agents.harness, agents.instructions,
        providers.url as provider_url, agents.model, sessions.sandbox, sessions.sandbox_state,
        extract(epoch from now() - coalesce(turns.dispatched_at, turns.created_at))::float8 as dispatched
 from turns
@@ -1010,6 +1060,7 @@ func (q *Queries) FollowedTurn(ctx context.Context, id uuid.UUID) (FollowedTurnR
 		&i.Turn.ThoughtTokens,
 		&i.Turn.CachedReadTokens,
 		&i.Turn.CachedWriteTokens,
+		&i.Turn.Action,
 		&i.AgentID,
 		&i.ProjectID,
 		&i.Harness,
@@ -1073,7 +1124,7 @@ func (q *Queries) GetAgent(ctx context.Context, id uuid.UUID) (Agent, error) {
 }
 
 const getApproval = `-- name: GetApproval :one
-select turn_id, id, request, requested_at, option_id, answered_at, answered_by, outcome, resolved_at from approvals where turn_id = $1 and id = $2
+select turn_id, id, request, requested_at, option_id, answered_at, answered_by, outcome, resolved_at, kind, answer from approvals where turn_id = $1 and id = $2
 `
 
 type GetApprovalParams struct {
@@ -1094,6 +1145,8 @@ func (q *Queries) GetApproval(ctx context.Context, arg GetApprovalParams) (Appro
 		&i.AnsweredBy,
 		&i.Outcome,
 		&i.ResolvedAt,
+		&i.Kind,
+		&i.Answer,
 	)
 	return i, err
 }
@@ -1270,7 +1323,7 @@ func (q *Queries) GetSession(ctx context.Context, id uuid.UUID) (Session, error)
 }
 
 const getTurn = `-- name: GetTurn :one
-select id, session_id, seq, created_by, state, text, created_at, dispatched_at, started_at, cancel_requested_at, ended_at, stop_reason, failure_reason, failure_message, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from turns where id = $1
+select id, session_id, seq, created_by, state, text, created_at, dispatched_at, started_at, cancel_requested_at, ended_at, stop_reason, failure_reason, failure_message, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens, action from turns where id = $1
 `
 
 func (q *Queries) GetTurn(ctx context.Context, id uuid.UUID) (Turn, error) {
@@ -1297,6 +1350,7 @@ func (q *Queries) GetTurn(ctx context.Context, id uuid.UUID) (Turn, error) {
 		&i.ThoughtTokens,
 		&i.CachedReadTokens,
 		&i.CachedWriteTokens,
+		&i.Action,
 	)
 	return i, err
 }
@@ -1355,19 +1409,14 @@ from sessions
 left join lateral (select turns.id, turns.ended_at, turns.cancel_requested_at from turns
                    where turns.session_id = sessions.id order by turns.seq desc limit 1) as last on true
 left join lateral (select min(approvals.requested_at) as at from approvals
-                   where $1::boolean and last.ended_at is null and last.cancel_requested_at is null
+                   where last.ended_at is null and last.cancel_requested_at is null
                      and approvals.turn_id = last.id and approvals.answered_at is null
                      and approvals.resolved_at is null) as asked on true
 where sessions.sandbox is not null and sessions.sandbox_state = 'awake'
   and (last.id is null or last.ended_at is not null or asked.at is not null)
 order by idle desc, sessions.id
-limit $2
+limit $1
 `
-
-type IdleSandboxesParams struct {
-	Waiting bool
-	Max     int32
-}
 
 type IdleSandboxesRow struct {
 	ID      uuid.UUID
@@ -1377,13 +1426,13 @@ type IdleSandboxesRow struct {
 
 // Lists the sessions whose sandboxes are recorded awake and that have no
 // unfinished turn, the longest idle first: idle is the seconds since the
-// session's last turn ended. With @waiting, a session whose unfinished turn
-// waits for a person and is not asked to stop is idle too, since the oldest
-// of the turn's requests that wait for an answer was made. A sandbox that
+// session's last turn ended. A session whose unfinished turn waits for a
+// person and is not asked to stop is idle too, since the oldest of the turn's
+// requests that wait for an answer was made. A sandbox that
 // was used since is idle only since then. A session's unfinished turn is its
 // last.
-func (q *Queries) IdleSandboxes(ctx context.Context, arg IdleSandboxesParams) ([]IdleSandboxesRow, error) {
-	rows, err := q.db.Query(ctx, idleSandboxes, arg.Waiting, arg.Max)
+func (q *Queries) IdleSandboxes(ctx context.Context, max int32) ([]IdleSandboxesRow, error) {
+	rows, err := q.db.Query(ctx, idleSandboxes, max)
 	if err != nil {
 		return nil, err
 	}
@@ -1455,6 +1504,25 @@ func (q *Queries) IsMember(ctx context.Context, arg IsMemberParams) (bool, error
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
+}
+
+const lastSurfaceCall = `-- name: LastSurfaceCall :one
+select id from approvals
+where turn_id = $1 and kind = 'surface' and request->>'id' = $2::text
+order by requested_at desc limit 1
+`
+
+type LastSurfaceCallParams struct {
+	TurnID  uuid.UUID
+	Surface string
+}
+
+// The last call of the turn that waited on the surface.
+func (q *Queries) LastSurfaceCall(ctx context.Context, arg LastSurfaceCallParams) (string, error) {
+	row := q.db.QueryRow(ctx, lastSurfaceCall, arg.TurnID, arg.Surface)
+	var id string
+	err := row.Scan(&id)
+	return id, err
 }
 
 const lastTurn = `-- name: LastTurn :one
@@ -1563,7 +1631,7 @@ func (q *Queries) ListAgents(ctx context.Context, projectID uuid.UUID) ([]Agent,
 }
 
 const listLastTurns = `-- name: ListLastTurns :many
-select distinct on (session_id) id, session_id, seq, created_by, state, text, created_at, dispatched_at, started_at, cancel_requested_at, ended_at, stop_reason, failure_reason, failure_message, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from turns where session_id = any($1::uuid[]) order by session_id, seq desc
+select distinct on (session_id) id, session_id, seq, created_by, state, text, created_at, dispatched_at, started_at, cancel_requested_at, ended_at, stop_reason, failure_reason, failure_message, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens, action from turns where session_id = any($1::uuid[]) order by session_id, seq desc
 `
 
 // Lists the newest turn of each of the sessions that has one.
@@ -1597,6 +1665,7 @@ func (q *Queries) ListLastTurns(ctx context.Context, sessionIds []uuid.UUID) ([]
 			&i.ThoughtTokens,
 			&i.CachedReadTokens,
 			&i.CachedWriteTokens,
+			&i.Action,
 		); err != nil {
 			return nil, err
 		}
@@ -2172,7 +2241,7 @@ func (q *Queries) ListTurnItems(ctx context.Context, turnIds []uuid.UUID) ([]Lis
 }
 
 const listTurns = `-- name: ListTurns :many
-select id, session_id, seq, created_by, state, text, created_at, dispatched_at, started_at, cancel_requested_at, ended_at, stop_reason, failure_reason, failure_message, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from turns where session_id = $1 and seq < $2 order by seq desc limit $3
+select id, session_id, seq, created_by, state, text, created_at, dispatched_at, started_at, cancel_requested_at, ended_at, stop_reason, failure_reason, failure_message, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens, action from turns where session_id = $1 and seq < $2 order by seq desc limit $3
 `
 
 type ListTurnsParams struct {
@@ -2211,6 +2280,7 @@ func (q *Queries) ListTurns(ctx context.Context, arg ListTurnsParams) ([]Turn, e
 			&i.ThoughtTokens,
 			&i.CachedReadTokens,
 			&i.CachedWriteTokens,
+			&i.Action,
 		); err != nil {
 			return nil, err
 		}
@@ -3047,7 +3117,7 @@ func (q *Queries) WaitedForAnswers(ctx context.Context, turnID uuid.UUID) (float
 
 const waitingApprovals = `-- name: WaitingApprovals :many
 select request from approvals
-where turn_id = $1 and answered_at is null and resolved_at is null
+where turn_id = $1 and kind = 'approval' and answered_at is null and resolved_at is null
 order by requested_at, id
 `
 
@@ -3064,6 +3134,32 @@ func (q *Queries) WaitingApprovals(ctx context.Context, turnID uuid.UUID) ([][]b
 			return nil, err
 		}
 		items = append(items, request)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const waitingSurfaces = `-- name: WaitingSurfaces :many
+select (request->>'id')::text as surface from approvals
+where turn_id = $1 and kind = 'surface' and answered_at is null and resolved_at is null
+order by requested_at, id
+`
+
+func (q *Queries) WaitingSurfaces(ctx context.Context, turnID uuid.UUID) ([]string, error) {
+	rows, err := q.db.Query(ctx, waitingSurfaces, turnID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var surface string
+		if err := rows.Scan(&surface); err != nil {
+			return nil, err
+		}
+		items = append(items, surface)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

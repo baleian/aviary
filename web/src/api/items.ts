@@ -52,6 +52,74 @@ export function add(
     case "approval.requested":
     case "approval.resolved":
       return { ...said, items: merge(said.items, "approval", data) };
+    case "surface.update": {
+      // The messages of a surface come one at a time.
+      const at = said.items.findIndex(
+        (item) => item.type === "surface" && item.id === data.id,
+      );
+      if (at < 0) {
+        const begun = {
+          type: "surface",
+          id: data.id,
+          messages: [data.message],
+        };
+        return { ...said, items: [...said.items, begun as Item] };
+      }
+      const surface = said.items[at] as Extract<Item, { type: "surface" }>;
+      const messages = [
+        ...surface.messages,
+        data.message as Record<string, unknown>,
+      ];
+      return { ...said, items: said.items.with(at, { ...surface, messages }) };
+    }
+    case "surface.waiting":
+      return {
+        ...said,
+        items: merge(said.items, "surface", {
+          id: data.id,
+          waiting: true,
+          asked: true,
+        }),
+      };
+    case "surface.cancelled":
+      // The call that waited on the surface ended without an answer.
+      return {
+        ...said,
+        items: merge(said.items, "surface", { id: data.id, waiting: false }),
+      };
+    case "surface.answered": {
+      // The data that the person sent is the surface's from then on, and
+      // the answer comes next in the turn.
+      const at = said.items.findIndex(
+        (item) => item.type === "surface" && item.id === data.id,
+      );
+      let items = said.items;
+      if (at >= 0) {
+        const surface = items[at] as Extract<Item, { type: "surface" }>;
+        const messages = data.data
+          ? [
+              ...surface.messages,
+              {
+                version: "1.0",
+                updateDataModel: {
+                  surfaceId: data.id,
+                  path: "/",
+                  value: data.data,
+                },
+              },
+            ]
+          : surface.messages;
+        items = items.with(at, { ...surface, messages, waiting: false });
+      }
+      const answer = {
+        type: "answer",
+        surface: data.id,
+        text: data.text,
+        ...(data.action ? { action: data.action } : {}),
+        ...(data.by ? { by: data.by } : {}),
+      } as Item;
+      return { ...said, items: [...items, answer] };
+    }
     default:
       return said;
   }
@@ -61,7 +129,7 @@ export function add(
 // with the first event that names it.
 function merge(
   items: Item[],
-  type: "tool_call" | "approval",
+  type: "tool_call" | "approval" | "surface",
   data: Record<string, unknown>,
 ): Item[] {
   const at = items.findIndex(

@@ -70,8 +70,6 @@ spec:
               value: {{ .Values.substrate.atespace | quote }}
             - name: AVIARY_SANDBOX_POOL
               value: {{ include "aviary.pool" . | quote }}
-            - name: AVIARY_SANDBOX_SNAPSHOT
-              value: {{ .Values.sandboxes.snapshot | quote }}
             - name: AVIARY_SANDBOX_HOSTS
               value: {{ .Values.sandboxes.allowedHosts | toJson | quote }}
             - name: AVIARY_SANDBOX_IDLE_SECONDS

@@ -1979,3 +1979,155 @@ it("lets a caller who manages the agents change the agent from its workspace", a
   expect(screen.getByRole("menuitem", { name: "Edit agent" })).toBeTruthy();
   expect(screen.getByRole("menuitem", { name: "Delete agent…" })).toBeTruthy();
 });
+
+// sessionAt returns the path of the session of an agent with the title, as
+// the user who reads it finds it.
+async function sessionAt(user: string, agent: string, title: string) {
+  const mock = await backend();
+  const request = (path: string) =>
+    mock.request("GET", path, { token: user, body: null }).body;
+  const [, , project, , slug] = agent.split("/");
+  const { projects } = request("/v1/projects") as {
+    projects: { id: string; slug: string }[];
+  };
+  const { id } = projects.find((each) => each.slug === project)!;
+  const { agents } = request(`/v1/projects/${id}/agents`) as {
+    agents: { id: string; slug: string }[];
+  };
+  const of = agents.find((each) => each.slug === slug)!;
+  const { sessions } = request(`/v1/agents/${of.id}/sessions?limit=100`) as {
+    sessions: { id: string; title: string }[];
+  };
+  return `${agent}/s/${sessions.find((each) => each.title === title)!.id}`;
+}
+
+it("answers a form that an agent waits on, and follows the agent as it goes on", async () => {
+  const user = open(
+    await sessionAt(
+      "alice",
+      "/p/storefront/agents/release-helper",
+      "Get 4.2 ready to ship",
+    ),
+    "alice",
+  );
+  const form = await waitFor(() => {
+    const asked = document.querySelector<HTMLElement>(".a2-ask");
+    expect(asked).toBeTruthy();
+    return asked!;
+  });
+  expect(
+    document.querySelector(".turn:last-child .turn-h .chip")!.textContent,
+  ).toBe("Needs input");
+  const go = within(form).getByRole<HTMLButtonElement>("button", {
+    name: "Schedule the rollout",
+  });
+  // The form takes a note for the changelog before it can be sent.
+  expect(go.disabled).toBe(true);
+  await user.type(
+    within(form).getByRole("textbox", { name: "Note for the changelog" }),
+    "Retries and rounding.",
+  );
+  await user.click(go);
+  // The agent goes on, and asks before it runs what it was told to.
+  const asking = await screen.findByRole("group", {
+    name: "Request for approval",
+  });
+  await user.click(
+    within(asking).getByRole("button", { name: "Yes, proceed" }),
+  );
+  await waitFor(() =>
+    expect(document.querySelector(".turn:last-child .done-l")).toBeTruthy(),
+  );
+  // The answer stays with the form, in the turn that waited for it.
+  const trail = document.querySelector(".turn:last-child .a2-trail")!;
+  expect(trail.querySelector("summary")!.textContent).toBe("1 answer");
+  expect(trail.querySelector(".a2-reply")!.textContent).toBe(
+    "Roll out 4.2 to canary at 10% · Alice Kim",
+  );
+  expect(document.querySelectorAll(".turn")).toHaveLength(3);
+  expect(go.disabled).toBe(true);
+  expect(screen.getByText("Healthy")).toBeTruthy();
+});
+
+it("talks a draft over with its agent in the draft, in one turn, until it is sent", async () => {
+  const mock = await backend();
+  const user = open(
+    await sessionAt(
+      "carol",
+      "/p/data-platform/agents/sql-analyst",
+      "Weekly churn by plan",
+    ),
+    "carol",
+  );
+  // The button of a dashboard, which its agent never waited on, is the next
+  // message, in whose turn the agent drafts the email and waits on it. Its
+  // harness asks before it runs a command.
+  const dashboard = await waitFor(() => {
+    const found = document.querySelector<HTMLElement>(
+      '[data-surface="churn_q3"]',
+    );
+    expect(found).toBeTruthy();
+    return found!;
+  });
+  mock.mock.scenario = "approval";
+  await user.click(
+    within(dashboard).getAllByRole("button", { name: "Win back" })[0],
+  );
+  const waiting = () =>
+    document.querySelector<HTMLElement>(".turn:last-child .a2-ask");
+  await waitFor(() => expect(waiting()).toBeTruthy());
+  const turns = document.querySelectorAll(".turn").length;
+  // A button of the draft answers it, and the agent changes the draft.
+  await user.click(
+    within(waiting()!).getByRole("button", { name: "Make it shorter" }),
+  );
+  await waitFor(() =>
+    expect(waiting()?.textContent).toContain("20 minutes on Tuesday?"),
+  );
+  // So do words written in the draft. The message box waits meanwhile, as
+  // while the agent works.
+  const box = screen.getByRole<HTMLTextAreaElement>("textbox", {
+    name: "Message",
+  });
+  await user.type(box, "And the other accounts?{Enter}");
+  const reply = within(waiting()!).getByRole("textbox", { name: "Answer" });
+  expect(reply.getAttribute("placeholder")).toBe("Reply to SQL analyst…");
+  await user.type(reply, "mention the Tuesday call{Enter}");
+  await waitFor(() =>
+    expect(waiting()?.textContent).toContain("P.S. Mention the Tuesday call"),
+  );
+  expect(box.value).toBe("And the other accounts?");
+  await user.click(
+    within(waiting()!).getByRole("button", {
+      name: "Send it from my address",
+    }),
+  );
+  // What the agent then asks shows with the draft.
+  const asking = await screen.findByRole("group", {
+    name: "Request for approval",
+  });
+  expect(asking.closest(".a2-form")).toBeTruthy();
+  await user.click(within(asking).getByRole("button", { name: "Allow once" }));
+  await waitFor(() =>
+    expect(document.querySelector(".turn:last-child .done-l")).toBeTruthy(),
+  );
+  const last = document.querySelector<HTMLElement>(".turn:last-child")!;
+  expect(document.querySelectorAll(".turn")).toHaveLength(turns);
+  // The answers are folded within the draft, and nothing else came of them.
+  expect(last.querySelector(".a2-trail summary")!.textContent).toBe(
+    "3 answers",
+  );
+  expect(
+    [...last.querySelectorAll(".a2-trail .a2-reply")].map(
+      (each) => each.textContent,
+    ),
+  ).toEqual([
+    "Make the email shorter · Carol Park",
+    "mention the Tuesday call · Carol Park",
+    "Send the win-back email to Acme Corp · Carol Park",
+  ]);
+  expect(last.querySelectorAll(".a2-reply")).toHaveLength(3);
+  expect(
+    last.querySelector('[data-surface^="win_back"]')!.textContent,
+  ).toContain("Sent to Acme Corp");
+});

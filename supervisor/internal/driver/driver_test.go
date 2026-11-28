@@ -102,7 +102,7 @@ func (i *installation) sessionOf(id uuid.UUID) store.Session {
 // send accepts the message as the session's next turn and wakes the driver.
 func (i *installation) send(driver *Driver, session store.Session, text string) store.Turn {
 	i.t.Helper()
-	turn, err := driver.Accept(ctx, session.ID, uuid.Nil, text, nil)
+	turn, err := driver.Accept(ctx, session.ID, uuid.Nil, text, nil, nil)
 	if err != nil {
 		i.t.Fatal(err)
 	}
@@ -379,18 +379,6 @@ func TestATurnThatRunsForTooLongIsGivenUp(t *testing.T) {
 	}
 	if told := i.told(turn.ID); !slices.Equal(told, []string{events.TurnStarted, events.TurnFailed}) {
 		t.Errorf("events = %v", told)
-	}
-}
-
-func TestATurnThatWaitsForAPersonHasNoMoreTimeThanAnyOther(t *testing.T) {
-	i := install(t, func(config *Config) { config.MaxTurn = 300 * time.Millisecond })
-	driver, _ := i.supervisor()
-	turn := i.send(driver, i.session(store.Agent{}), "hello")
-	given := i.service.Turn(t)
-	given.Tell("started", started)
-	given.Tell("approval.requested", asks)
-	if ended := i.ended(turn.ID); !failed(ended, store.FailureTimedOut) {
-		t.Errorf("ended turn = %+v, failure = %+v", ended, ended.Failure)
 	}
 }
 
@@ -1255,7 +1243,7 @@ func TestASessionThatIsNotUsedForLongerThanRetentionEnds(t *testing.T) {
 	if reason := i.sessionOf(session.ID).EndReason; reason != store.EndExpired {
 		t.Errorf("end reason of the session = %q, want expired", reason)
 	}
-	if _, err := driver.Accept(ctx, session.ID, uuid.Nil, "once more", nil); !errors.Is(err, store.ErrSessionEnded) {
+	if _, err := driver.Accept(ctx, session.ID, uuid.Nil, "once more", nil, nil); !errors.Is(err, store.ErrSessionEnded) {
 		t.Errorf("Accept on an ended session = %v, want ErrSessionEnded", err)
 	}
 	if len(i.service.Made()) != 0 || len(i.service.Given()) != 2 {

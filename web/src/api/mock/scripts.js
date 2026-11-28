@@ -10,8 +10,29 @@
 //   await ctx.plan([[content, status]...])  a plan.update event
 //   await ctx.tool({...})                   a tool call, which waits for approval if the harness asks
 //   await ctx.mcp(server, tool, {...})      a call of a tool of an MCP server
+//   await ctx.draw(id, [...], gap)          the messages of a surface, as the agent streams them
+//   await ctx.ask(id)                       waits for a person to answer on the surface, and returns the answer
 //   ctx.servers                             the MCP servers of the turn
 //   ctx.fail(reason, message)               ends the turn as failed
+
+import {
+  DRAFT,
+  exportForm,
+  exportPlan,
+  funnel,
+  funnelData,
+  gallery,
+  releaseNotes,
+  rollout,
+  rolloutForm,
+  mailed,
+  revised,
+  rolloutWaves,
+  SHORT,
+  unsent,
+  update,
+  winBack,
+} from "./surfaces.js";
 
 const quote = (text) =>
   text.length > 140 ? text.slice(0, 139).trimEnd() + "…" : text;
@@ -384,15 +405,265 @@ async function retitle(ctx) {
   await answer(ctx);
 }
 
+// ---- Surfaces -----------------------------------------------------------------
+
+// rollOut rolls the release out as the form of the rollout says.
+async function rollOut(ctx, action) {
+  if (action?.name !== "schedule_rollout") {
+    await ctx.say("All right. 4.2 stays where it is until you say so.");
+    return;
+  }
+  const values = action.context ?? {};
+  const where = [].concat(values.environment ?? [])[0] ?? "canary";
+  const traffic = Number(values.traffic ?? 10);
+  await ctx.think(
+    `${traffic}% on ${where} first${values.guard ? ", with the guard on" : ""}. I will start it and watch the first wave.`,
+  );
+  const started = await ctx.tool({
+    kind: "execute",
+    command: `deployctl rollout storefront@4.2.0 --env ${where} --traffic ${traffic}${values.guard ? " --guard 'errors>2%/5m'" : ""}`,
+    asks: true,
+    output: `Rollout r-4207 created for storefront@4.2.0 on ${where}\nWave 1: ${traffic}% of traffic\n`,
+    takes: 900,
+  });
+  if (!started) return ctx.refused();
+  const id = "rollout_live_" + ctx.turn.seq;
+  await ctx.draw(id, rollout(id, { environment: where, traffic }), 110);
+  for (const wave of rolloutWaves(id, traffic)) {
+    await ctx.pause(1500);
+    await ctx.draw(id, wave, 40);
+  }
+  await ctx.draw(id, [
+    update(id, "/steps", [
+      { time: "14:02", title: "Scheduled by Alice Kim", tone: "info" },
+      {
+        time: "14:03",
+        title: `Wave 1: ${traffic}% of traffic`,
+        text: "Errors 0.19%, p95 281 ms",
+        tone: "good",
+      },
+      {
+        time: "14:08",
+        title: "Watching",
+        text: "Next wave at 50% when you say so.",
+        tone: "dusk",
+      },
+    ]),
+  ]);
+  await ctx.say(
+    `4.2 is on **${where}** at ${traffic}% and healthy: errors stay at 0.19% and p95 at 281 ms.` +
+      (values.notify?.length
+        ? ` I told ${[]
+            .concat(values.notify)
+            .map((one) => "#" + one)
+            .join(" and ")}.`
+        : ""),
+  );
+}
+
+// seedRollout is the turn that the example data leaves waiting: it asks how
+// to roll the release out, and rolls it out as it is told.
+async function seedRollout(ctx) {
+  await ctx.say(
+    "4.2 is built and both blockers are fixed. Tell me how to roll it out.",
+  );
+  await ctx.draw("rollout_42", rolloutForm("rollout_42"));
+  await rollOut(ctx, (await ctx.ask("rollout_42")).action);
+}
+
+// visualize looks at the checkout of the week and draws it, filling in the
+// line of each day as it reads it.
+async function visualize(ctx) {
+  await ctx.think(
+    "The question is about the week. I will read the checkout events by day and compare them with last week.",
+  );
+  await ctx.tool({
+    kind: "execute",
+    command: "psql -f queries/checkout_week.sql",
+    output:
+      " day | sessions | orders | conversion\n-----+----------+--------+-----------\n Mon |    24120 |    748 |       3.1\n Tue |    25210 |    832 |       3.3\n(7 rows)\n",
+    takes: 800,
+  });
+  const id = "funnel_" + ctx.turn.seq;
+  await ctx.draw(id, funnel(id, 1), 130);
+  for (let days = 2; days <= 7; days++) {
+    await ctx.pause(420);
+    await ctx.draw(id, [
+      update(
+        id,
+        "/",
+        funnelData(
+          days,
+          days < 7 ? "Reading the week" : "Up to date",
+          days < 7 ? "info" : "good",
+        ),
+      ),
+    ]);
+  }
+  await ctx.say(
+    "Conversion went up every day but Sunday and ended **0.5 points** above last week. Most carts are still left when the shipping costs show up.",
+  );
+}
+
+// ask draws a form of what the agent needs, and goes on with the answer.
+async function form(ctx) {
+  await ctx.think(
+    "I need a few things from you before I set this up. A form is faster than questions one at a time.",
+  );
+  const id = "form_" + ctx.turn.seq;
+  await ctx.draw(id, exportForm(id), 120);
+  await setUp(ctx, (await ctx.ask(id)).action);
+}
+
+// setUp creates the export that the form asked for.
+async function setUp(ctx, action) {
+  const values = action?.context ?? {};
+  await ctx.tool({
+    kind: "execute",
+    command: `warehouse export create --tables ${[]
+      .concat(values.tables ?? ["orders"])
+      .map((one) => "analytics." + one)
+      .join(
+        ",",
+      )} --at ${values.time ?? "02:00"} --to ${values.bucket ?? "s3://"}`,
+    output:
+      "Created export job nightly-orders\nStarted a first run: run-4f1c\n",
+    takes: 700,
+  });
+  const id = "plan_" + ctx.turn.seq;
+  await ctx.draw(id, exportPlan(id, values), 90);
+  const steps = [
+    [0.25, "orders: 310,000 rows"],
+    [0.55, "orders: 806,000 rows"],
+    [0.8, "order_lines: 240,000 rows"],
+    [1, "Wrote 1,204,388 rows in 3m 12s"],
+  ];
+  for (const [done, what] of steps) {
+    await ctx.pause(900);
+    await ctx.draw(
+      id,
+      [update(id, "/done", done), update(id, "/what", what)],
+      20,
+    );
+  }
+  await ctx.say("Set up. It runs every night, and the first run is done.");
+}
+
+async function showcase(ctx) {
+  await ctx.draw(
+    "gallery_" + ctx.turn.seq,
+    gallery("gallery_" + ctx.turn.seq),
+    110,
+  );
+  await ctx.say("All of it is A2UI. Ask for any of it in your own words.");
+}
+
+// acted answers a message that a person sent from a surface of an earlier
+// turn: what they pressed, with what the surface held.
+async function acted(ctx) {
+  const { name, context = {} } = ctx.turn.action;
+  const id = `${name}_${ctx.turn.seq}`;
+  switch (name) {
+    case "draft_notes":
+      await ctx.tool({
+        kind: "execute",
+        command: "git log --oneline v4.1.2..HEAD",
+        reads: true,
+        output:
+          "a41c2e9 Round prices per line (#207)\n93be1f0 Retry with backoff for webhooks (#211)\n5d02aa1 Session timeout to 45 minutes (#203)\n0c9e771 Drop the v1 cart endpoints (#199)\n",
+        takes: 400,
+      });
+      await ctx.draw(id, releaseNotes(id));
+      await ctx.say("Here are the notes, from the four changes since 4.1.2.");
+      return;
+    case "fix_blockers":
+    case "open_pr":
+    case "post_notes":
+      return work(ctx);
+    case "win_back":
+      return mail(ctx, id, String(context.row || "Acme Corp"));
+    default:
+      await ctx.say(`I have what you chose: **${quote(ctx.turn.text)}**.`);
+  }
+}
+
+// mail drafts a win-back email and talks it over in the draft, which it
+// waits on: it makes it shorter or changes it as it is told, until it is
+// sent or left.
+async function mail(ctx, id, account) {
+  await ctx.say(
+    "Here is a draft with the offer that worked best last quarter.",
+  );
+  await ctx.draw(id, winBack(id, account));
+  let body = DRAFT;
+  for (;;) {
+    const answer = await ctx.ask(id);
+    switch (answer.action?.name) {
+      case "send_email": {
+        const sent = await ctx.tool({
+          kind: "execute",
+          command: `mailctl send --draft ${id} --from me`,
+          asks: true,
+          output: "Sent to jordan.reyes@acme.example\n",
+          takes: 600,
+        });
+        if (!sent) return ctx.refused();
+        await ctx.draw(id, mailed(id, account));
+        return;
+      }
+      case "dont_send":
+        await ctx.draw(id, unsent(id));
+        return;
+      case "shorter":
+        await ctx.think(
+          "Two sentences can go: the offer and the ask are what matter.",
+        );
+        body = SHORT;
+        await ctx.draw(id, revised(id, body));
+        await ctx.say("Shorter: the offer and the ask, nothing else.");
+        break;
+      default:
+        // What the person wrote, which goes into the draft.
+        body += `\n\nP.S. ${answer.text.charAt(0).toUpperCase()}${answer.text.slice(1)}`;
+        await ctx.draw(id, revised(id, body));
+        await ctx.say("Changed. Anything else, or shall I send it?");
+    }
+  }
+}
+
+// What the agents draw for, by the words of a request.
+const DRAWS = [
+  [
+    /\b(what can you (draw|show)|show me what|components?|gallery|showcase|a2ui)\b/i,
+    showcase,
+  ],
+  [/\b(charts?|graphs?|plot|visuali[sz]e|dashboard|trend)\b/i, visualize],
+  [
+    /\b(roll ?out|deploy|ship it)\b/i,
+    async (ctx) => {
+      const id = "rollout_" + ctx.turn.seq;
+      await ctx.draw(id, rolloutForm(id), 120);
+      await rollOut(ctx, (await ctx.ask(id)).action);
+    },
+  ],
+  [/\b(form|set ?up|configure|schedule|export)\b/i, form],
+];
+
 // script returns what a turn plays for a scenario: the name of a script
-// here, or "fail:" and a reason. "auto" answers a question and works on
-// anything else.
-export function script(scenario, text) {
+// here, or "fail:" and a reason. A message that was sent from a surface has
+// what was done there. Otherwise "approval" works, and "auto" answers a
+// question and works on anything else, unless it asks for something to be
+// drawn.
+export function script(scenario, text, action) {
   if (scenario.startsWith("fail:")) return failing(scenario.slice(5));
-  const named = { answer, work, long, retitle, seedPush, approval: work }[
+  const named = { answer, work, long, retitle, seedPush, seedRollout }[
     scenario
   ];
   if (named) return named;
+  if (action) return acted;
+  if (scenario === "approval") return work;
+  const drawn = DRAWS.find(([words]) => words.test(text));
+  if (drawn) return drawn[1];
   const question = text.trim().length < 28 || /\?\s*$/.test(text.trim());
   return question ? answer : work;
 }

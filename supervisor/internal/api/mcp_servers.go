@@ -68,6 +68,10 @@ func (a *api) mcpServerAt(r *http.Request, id, projectID uuid.UUID, existing *st
 	return read, nil
 }
 
+// runnerServer is the name of the MCP server that the runner gives every
+// harness, for drawing surfaces.
+const runnerServer = "aviary"
+
 // createMcpServer registers an MCP server with the tools that it lists. A
 // server that does not list them is registered all the same.
 func (a *api) createMcpServer(w http.ResponseWriter, r *http.Request) error {
@@ -84,6 +88,9 @@ func (a *api) createMcpServer(w http.ResponseWriter, r *http.Request) error {
 	}
 	if err := checkSlug(request.Slug); err != nil {
 		return err
+	}
+	if request.Slug == runnerServer {
+		return invalid("slug must not be " + runnerServer + ", the name of the MCP server of the runner, which every harness gets")
 	}
 	id, err := uuid.NewV7()
 	if err != nil {

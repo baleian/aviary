@@ -26,7 +26,7 @@ The harness runs in this environment:
 | Working directory | `/home/workspace` |
 | Model endpoint | `AVIARY_LLM_BASE_URL`, `AVIARY_LLM_API_KEY` and `AVIARY_LLM_MODEL`, and `AVIARY_LLM_HEADERS`, the headers of the provider as a JSON object. The URL is the provider's, and the key and the headers that have secrets are a placeholder, `aviary`, which the egress gateway replaces. |
 | MCP servers | `AVIARY_MCP_SERVERS`: the names of the MCP servers that the harness gets when it starts, separated by spaces, so that the image can set the harness up for each. |
-| Persistence | The home is the durable directory of the sandbox, which its snapshot keeps while the session sleeps. With `memory` snapshots the harness keeps running across a sleep; with `rootfs` and `volumes` it starts again when the sandbox wakes, and with `volumes` the rest of the file system comes from the image again. The harness keeps running between turns until the agent's model or instructions or the session's MCP servers are changed: the next turn then gets a new harness, which resumes the session. |
+| Persistence | The home is the durable directory of the sandbox, which its snapshot keeps while the session sleeps. The harness keeps running across a sleep, and between turns until the agent's model or instructions or the session's MCP servers are changed: the next turn then gets a new harness, which resumes the session. |
 | Network | The hosts that the installation allows and those of the turn, through the egress gateway of Agent Substrate, which takes the connections without a proxy setting. It reads the HTTPS of the hosts into whose requests it puts secrets, with a certificate that the sandbox trusts: `/etc/aviary/trust/ca.pem` has it with the public authorities, and `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `GIT_SSL_CAINFO` and `PIP_CERT` name that file. Names resolve only for those hosts. The runner listens on port 80, where Substrate reaches it. |
 
 The runner talks to the harness over its standard input and output with the
@@ -43,9 +43,21 @@ The runner talks to the harness over its standard input and output with the
   out, and each turn says so. Each server has its URL and its headers, which
   every request to it must carry, with the placeholder `aviary` in place of
   a secret. The harness names the server's tools after the server's `name`.
+- **Surfaces.** `mcpServers` also has the runner's own server, `aviary`, of
+  `stdio`, which the harness starts from the runner's image. Its tool `show`
+  draws surfaces in the conversation, such as charts, tables and forms, and
+  a call of it may wait until a person answers on one of them: the answer is
+  the result of the call. The agent writes a surface in A2UI Express, which
+  the runner turns into A2UI with the A2UI agent SDK, and reports what a call
+  draws, and not the call. The skill `aviary-a2ui` tells the agent how. The
+  runner writes it into `/home/.aviary/skills`, whose path the description
+  of `show` gives, and into `AVIARY_SKILLS_DIR`.
 - **Turns.** For each turn, the runner sends `session/prompt` with the
   message as text. The turn ends when the prompt returns, and the harness
-  stays for the next turn.
+  stays for the next turn. A message that is what a person did on a surface
+  of an earlier turn, with a button of it, has a second text after its
+  text: the action as A2UI tells an agent of one,
+  `{"version": "1.0", "action": {"name": "...", "surfaceId": "...", "context": {...}}}`.
 - **Files.** After the text, the prompt has a `resource_link` for each file
   that the message carries, in the order of the message: the name of the
   file, and its `file` URI in the home. A message of files alone has no
@@ -65,7 +77,8 @@ The runner talks to the harness over its standard input and output with the
   person with the options that the harness gave, and answers with the option
   that the person picks. The harness waits for as long as the turn runs. A
   request that is still open when the turn is cancelled is answered as
-  cancelled.
+  cancelled. A request about a call of `show` is answered with an option
+  that allows it, without a person.
 
 ## What the image must provide
 
@@ -104,8 +117,15 @@ The runner talks to the harness over its standard input and output with the
    `AVIARY_MCP_TOOL_TITLE`, with `{server}` and `{tool}` in place of the
    server's name and the tool's: `{server}: {tool}` for a title such as
    `tracker: search_issues`. The runner then records the server and the tool
-   of each such call. In an image that does not set it, the calls of the
-   tools of MCP servers look like those of the harness's own tools.
+   of each such call, and tells the calls of `show` from the others. In an
+   image that does not set it, the calls of the tools of MCP servers look
+   like those of the harness's own tools, and those of `show` are reported as
+   tool calls.
+9. **Where the harness reads skills**, in `AVIARY_SKILLS_DIR`, such as
+   `/home/.claude/skills`. When it starts, the runner writes the skill
+   `aviary-a2ui` there, in a directory of its name, so that the harness tells
+   its model of it. In an image that does not set it, the agent reads the
+   skill where the description of `show` says.
 
 Environment variables that start with `AVIARY_` are reserved for Aviary. The
 harness also sees the ones that the runner uses, such as

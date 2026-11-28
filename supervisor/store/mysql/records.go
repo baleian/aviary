@@ -1200,7 +1200,7 @@ func (s *records) ReplaceSecretStore(ctx context.Context, secrets store.SecretSt
 	return s.SecretStore(ctx, secrets.ID)
 }
 
-func (s *records) CreateTurn(ctx context.Context, sessionID, by uuid.UUID, text string, attachments []uuid.UUID, maxWaiting int) (store.Turn, int, error) {
+func (s *records) CreateTurn(ctx context.Context, sessionID, by uuid.UUID, text string, attachments []uuid.UUID, action json.RawMessage, maxWaiting int) (store.Turn, int, error) {
 	id, err := uuid.NewV7()
 	if err != nil {
 		return store.Turn{}, 0, err
@@ -1230,6 +1230,9 @@ func (s *records) CreateTurn(ctx context.Context, sessionID, by uuid.UUID, text 
 		params := db.CreateTurnParams{ID: key.ID(id), SessionID: key.ID(sessionID), Seq: int32(seq), Text: text}
 		if by != uuid.Nil {
 			params.CreatedBy = (*key.ID)(&by)
+		}
+		if action != nil {
+			params.Action = &action
 		}
 		err = queries.CreateTurn(ctx, params)
 		if failed(err, duplicateEntry) {
@@ -1347,8 +1350,8 @@ func (s *records) DispatchTurn(ctx context.Context, turnID uuid.UUID) (bool, err
 	return taken == 1, err
 }
 
-func (s *records) IdleSandboxes(ctx context.Context, limit int, waiting bool) ([]store.IdleSandbox, error) {
-	rows, err := s.queries.IdleSandboxes(ctx, db.IdleSandboxesParams{Waiting: waiting, Limit: int32(limit)})
+func (s *records) IdleSandboxes(ctx context.Context, limit int) ([]store.IdleSandbox, error) {
+	rows, err := s.queries.IdleSandboxes(ctx, int32(limit))
 	if err != nil {
 		return nil, err
 	}
@@ -1612,8 +1615,8 @@ func (s *records) EndTurn(ctx context.Context, turnID uuid.UUID, succeeded bool,
 	return turn, ended, nil
 }
 
-func (s *records) AddApproval(ctx context.Context, turnID uuid.UUID, id string, request json.RawMessage) error {
-	return s.queries.AddApproval(ctx, db.AddApprovalParams{TurnID: key.ID(turnID), ID: id, Request: request})
+func (s *records) AddApproval(ctx context.Context, turnID uuid.UUID, id, kind string, request json.RawMessage) error {
+	return s.queries.AddApproval(ctx, db.AddApprovalParams{TurnID: key.ID(turnID), ID: id, Kind: kind, Request: request})
 }
 
 func (s *records) ResolveApproval(ctx context.Context, turnID uuid.UUID, id, outcome string) (store.Approval, time.Duration, bool, error) {
@@ -1647,6 +1650,35 @@ func (s *records) AnswerApproval(ctx context.Context, turnID uuid.UUID, id, opti
 	return answered == 1, err
 }
 
+func (s *records) AnswerSurface(ctx context.Context, turnID uuid.UUID, surface string, answer json.RawMessage, by uuid.UUID) (string, bool, error) {
+	calls, err := s.queries.SurfaceCalls(ctx, key.ID(turnID))
+	if err != nil {
+		return "", false, err
+	}
+	at := slices.IndexFunc(calls, func(call db.SurfaceCallsRow) bool { return store.SurfaceOf(call.Request) == surface })
+	if at < 0 {
+		return "", false, store.ErrNotFound
+	}
+	params := db.AnswerSurfaceParams{TurnID: key.ID(turnID), ID: calls[at].ID, Answer: &answer}
+	if by != uuid.Nil {
+		params.AnsweredBy = (*key.ID)(&by)
+	}
+	answered, err := s.queries.AnswerSurface(ctx, params)
+	return calls[at].ID, answered == 1, err
+}
+
+func (s *records) WaitingSurfaces(ctx context.Context, turnID uuid.UUID) ([]string, error) {
+	rows, err := s.queries.WaitingSurfaces(ctx, key.ID(turnID))
+	if err != nil {
+		return nil, err
+	}
+	surfaces := make([]string, len(rows))
+	for i, row := range rows {
+		surfaces[i] = store.SurfaceOf(row)
+	}
+	return surfaces, nil
+}
+
 func (s *records) WaitingApprovals(ctx context.Context, turnID uuid.UUID) ([]json.RawMessage, error) {
 	rows, err := s.queries.WaitingApprovals(ctx, key.ID(turnID))
 	if err != nil {
@@ -1667,7 +1699,10 @@ func (s *records) Answers(ctx context.Context, turnID *uuid.UUID) ([]store.Answe
 	}
 	answers := make([]store.Answer, len(rows))
 	for i, row := range rows {
-		answers[i] = store.Answer{TurnID: uuid.UUID(row.TurnID), ID: row.ID, OptionID: row.OptionID}
+		answers[i] = store.Answer{TurnID: uuid.UUID(row.TurnID), ID: row.ID, Kind: row.Kind, OptionID: row.OptionID}
+		if row.Answer != nil {
+			answers[i].Said = string(*row.Answer)
+		}
 	}
 	return answers, nil
 }
@@ -1735,6 +1770,9 @@ func turnFrom(row db.Turn) store.Turn {
 		StopReason:        row.StopReason,
 		EndedAt:           row.EndedAt,
 		CancelRequestedAt: row.CancelRequestedAt,
+	}
+	if row.Action != nil {
+		turn.Action = *row.Action
 	}
 	if row.FailureReason != nil {
 		turn.Failure = &store.Failure{Reason: *row.FailureReason}

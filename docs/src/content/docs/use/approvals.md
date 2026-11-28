@@ -27,12 +27,10 @@ project says that an agent is waiting for you.
   [Harness images](../operate/harness-images.md). Claude Code still asks
   whether to carry out a plan that it made in plan mode, and before a few
   actions that it has a person confirm in any mode.
-- **A request waits until a person answers it.** With `memory` snapshots,
-  the default, the session sleeps after it has waited for
-  `sandboxes.idleSeconds`, and the answer wakes it where it was. The time
-  spent waiting does not count toward `runtime.maxTurnSeconds`. With other
-  snapshots the sandbox keeps running, the time counts, and a turn whose
-  time runs out while it waits fails as `timed_out`. Cancelling the turn
+- **A request waits until a person answers it.** The session sleeps after
+  it has waited for `sandboxes.idleSeconds`, and the answer wakes it where
+  it was. The time spent waiting does not count toward
+  `runtime.maxTurnSeconds`. Cancelling the turn
   ends its requests as `cancelled`.
 - **What an option does depends on the harness too.** After a refusal,
   Claude Code tells the model and goes on, but a refused plan ends the turn.

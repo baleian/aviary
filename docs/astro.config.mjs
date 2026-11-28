@@ -79,6 +79,7 @@ export default defineConfig({
             "use/secret-stores",
             "use/agents",
             "use/sessions",
+            "use/surfaces",
             "use/approvals",
           ],
         },

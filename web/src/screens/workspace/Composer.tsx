@@ -29,6 +29,7 @@ const DOING: Record<string, string> = {
   queued: "Queued",
   starting: "Starting…",
   waiting: "Waiting for approval",
+  asking: "Waiting for an answer",
   stopping: "Stopping…",
 };
 
@@ -86,8 +87,8 @@ function Chosen({
 // Composer is the box in which a message is written and sent, with the files
 // that it carries: those that are chosen, dropped on it or pasted into it.
 // While a turn of the session has not ended it says what the turn is doing,
-// and a caller who may can stop it. The MCP servers of the session are
-// turned on and off from it, if the project has any.
+// and a caller who may can stop it. The MCP servers of the session are turned on and off from it, if
+// the project has any.
 export function Composer({
   context,
   agent,
@@ -280,8 +281,8 @@ export function Composer({
           </>
         ) : stands ? (
           <>
-            {stands === "waiting" ? (
-              <Icon name="shield" />
+            {stands === "waiting" || stands === "asking" ? (
+              <Icon name={stands === "waiting" ? "shield" : "edit"} />
             ) : (
               <span className="ring" />
             )}

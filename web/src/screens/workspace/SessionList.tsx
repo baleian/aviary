@@ -77,8 +77,8 @@ export function SessionList({
             )}
             <span>
               <Time value={session.created_at} /> ·{" "}
-              {stands === "waiting" ? (
-                <span className="c-wait">Needs approval</span>
+              {stands === "waiting" || stands === "asking" ? (
+                <span className="c-wait">{standingText(session)}</span>
               ) : (
                 standingText(session)
               )}

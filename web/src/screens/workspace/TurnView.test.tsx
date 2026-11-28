@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import type { ActionPayload } from "@a2ui/web_core";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -8,6 +9,7 @@ import type { Tinted } from "../../api/queries.ts";
 import type { Agent, Item, McpServer, Turn } from "../../api/types.ts";
 import * as toasts from "../../ui/toast.ts";
 import type { Who } from "../../ui/who.ts";
+import { type Left, leftOn } from "./drawn.ts";
 import { TurnView } from "./TurnView.tsx";
 
 afterEach(() => {
@@ -54,6 +56,17 @@ function show(
     onStop?: () => void;
     onAgain?: (text: string) => void;
     onAnswer?: (request: string, option: string) => Promise<boolean>;
+    onAct?: (
+      surface: string,
+      action: ActionPayload,
+      data?: Record<string, unknown>,
+    ) => Promise<boolean>;
+    onSay?: (
+      surface: string,
+      text: string,
+      data?: Record<string, unknown>,
+    ) => Promise<boolean>;
+    left?: Left;
   } = {},
 ) {
   // Without items the turn is as its record has it before it has ended.
@@ -169,6 +182,28 @@ it("says that a file could not be saved", async () => {
   expect(file.disabled).toBe(false);
 });
 
+it("shows thoughts with nothing between them as one", async () => {
+  const user = userEvent.setup();
+  const { element } = show({}, [
+    { type: "thought", text: "Draw a form." },
+    { type: "thought", text: "Its components are a list." },
+    {
+      type: "tool_call",
+      id: "c1",
+      title: "ls",
+      kind: "execute",
+      status: "completed",
+    },
+    { type: "thought", text: "Done." },
+  ]);
+  const thoughts = [...element.querySelectorAll<HTMLElement>(".th")];
+  expect(thoughts).toHaveLength(2);
+  await user.click(within(thoughts[0]).getByText("Thought"));
+  expect(thoughts[0].querySelector("p")!.textContent).toBe(
+    "Draw a form.\n\nIts components are a list.",
+  );
+});
+
 it("shows what the agent said, thought and planned, in order", () => {
   const { element } = show({}, [
     { type: "thought", text: "Let me look." },
@@ -182,10 +217,11 @@ it("shows what the agent said, thought and planned, in order", () => {
     },
     { type: "message", text: "Done with **it**." },
   ]);
-  const blocks = [...element.querySelector(".ag-c")!.children].map(
-    (child) => child.className,
-  );
-  expect(blocks.slice(1, 4)).toEqual(["th", "plan", "bub-a"]);
+  // Each part is a surface of its own, in order.
+  const blocks = [
+    ...element.querySelectorAll(".ag-c .th, .ag-c .plan, .ag-c .bub-a"),
+  ].map((child) => child.className);
+  expect(blocks).toEqual(["th", "plan", "bub-a"]);
   expect(element.querySelector(".plan-h small")!.textContent).toBe(
     "1 of 3 done",
   );
@@ -544,7 +580,7 @@ it("leaves a tool call that waits for approval to its request", () => {
   expect(steps.length).toBe(1);
   expect(steps[0].querySelector(".tag")!.textContent).toBe("read");
   // The request comes where it was made: after the steps before it.
-  const blocks = [...element.querySelector(".ag-c")!.children];
+  const blocks = [...element.querySelectorAll(".ag-n, .steps, .appr")];
   expect(blocks.map((block) => block.className)).toEqual([
     "ag-n",
     "steps",
@@ -801,4 +837,321 @@ it("offers to send again the message of a turn that did not run to its end", asy
     expect(element.querySelector(".acts")).toBeNull();
     cleanup();
   }
+});
+
+// drawn returns a surface that the agent drew: a figure, a field and a
+// button that sends what the field holds.
+const drawn = (more: Partial<Extract<Item, { type: "surface" }>> = {}) =>
+  ({
+    type: "surface",
+    id: "s1",
+    messages: [
+      {
+        version: "1.0",
+        createSurface: {
+          surfaceId: "s1",
+          catalogId: "urn:aviary:a2ui:v1",
+          dataModel: { total: 412, form: { name: "" } },
+        },
+      },
+      {
+        version: "1.0",
+        updateComponents: {
+          surfaceId: "s1",
+          components: [
+            {
+              id: "root",
+              component: "Column",
+              children: ["total", "name", "go"],
+            },
+            {
+              id: "total",
+              component: "Stat",
+              label: "Tests passing",
+              value: { "@path": "/total" },
+            },
+            {
+              id: "name",
+              component: "TextField",
+              label: "Name",
+              value: { "@path": "/form/name" },
+            },
+            {
+              id: "go",
+              component: "Button",
+              child: "go_label",
+              variant: "primary",
+              action: {
+                event: {
+                  name: "go",
+                  userMessage: "Go",
+                  context: { name: { "@path": "/form/name" } },
+                },
+              },
+            },
+            { id: "go_label", component: "Text", text: "Go" },
+          ],
+        },
+      },
+    ],
+    ...more,
+  }) as Item;
+
+it("draws what the agent drew, and sends what is done on it", async () => {
+  const onAct = vi.fn(async () => false);
+  const user = userEvent.setup();
+  const { element } = show({}, [drawn()], { onAct });
+  expect(element.querySelector(".a2-stat")!.textContent).toContain("412");
+  await user.type(
+    within(element).getByRole("textbox", { name: "Name" }),
+    "Ada",
+  );
+  await user.click(within(element).getByRole("button", { name: "Go" }));
+  // The data of the surface goes along, since the person changed it.
+  expect(onAct).toHaveBeenCalledWith(
+    "s1",
+    expect.objectContaining({
+      name: "go",
+      userMessage: "Go",
+      context: { name: "Ada" },
+    }),
+    { total: 412, form: { name: "Ada" } },
+  );
+});
+
+it("takes the words of a person who may answer on a surface that waits", async () => {
+  const user = userEvent.setup();
+  const live = { state: "running" as const, ended_at: undefined };
+  let taken = false;
+  const onSay = vi.fn(async () => taken);
+  const { element } = show(live, [drawn({ waiting: true, asked: true })], {
+    onAct: vi.fn(),
+    onSay,
+  });
+  const reply = within(element).getByRole<HTMLTextAreaElement>("textbox", {
+    name: "Answer",
+  });
+  expect(reply.placeholder).toBe("Reply to Helper…");
+  const send = within(element).getByRole<HTMLButtonElement>("button", {
+    name: "Send answer",
+  });
+  expect(send.disabled).toBe(true);
+  // Words that were not taken stay.
+  await user.type(reply, "Shorter, please{Enter}");
+  expect(onSay).toHaveBeenCalledWith("s1", "Shorter, please", undefined);
+  expect(reply.value).toBe("Shorter, please");
+  taken = true;
+  await user.click(send);
+  expect(onSay).toHaveBeenCalledTimes(2);
+  expect(reply.value).toBe("");
+  // What the person changed on the surface goes with their words.
+  await user.type(
+    within(element).getByRole("textbox", { name: "Name" }),
+    "Ada",
+  );
+  await user.type(reply, "Use my name{Enter}");
+  expect(onSay).toHaveBeenLastCalledWith("s1", "Use my name", {
+    total: 412,
+    form: { name: "Ada" },
+  });
+  // Shift and Enter is a new line.
+  await user.type(reply, "a{Shift>}{Enter}{/Shift}b");
+  expect(reply.value).toBe("a\nb");
+  cleanup();
+  // A reader who may not answer has nowhere to.
+  const reading = show(live, [drawn({ waiting: true, asked: true })]);
+  expect(
+    within(reading.element).queryByRole("textbox", { name: "Answer" }),
+  ).toBeNull();
+});
+
+it("sets apart a surface that the agent waits on, and keeps the answers on it", () => {
+  const live = { state: "running" as const, ended_at: undefined };
+  const waiting = show(live, [drawn({ waiting: true, asked: true })]);
+  expect(waiting.element.querySelector(".a2-ask")).toBeTruthy();
+  // A reader who may not answer learns who is to.
+  expect(waiting.text).toContain("Waiting for Alice to answer");
+  cleanup();
+  // While the turn goes on, a surface takes actions only while its agent
+  // waits on it.
+  const going = show(live, [drawn()], { onAct: vi.fn() });
+  expect(
+    within(going.element).getByRole<HTMLButtonElement>("button", {
+      name: "Go",
+    }).disabled,
+  ).toBe(true);
+  cleanup();
+
+  // What the agent does with an answer stays within the surface: while the
+  // turn goes on, that it works, and the requests that wait for a person.
+  const answer: Item = {
+    type: "answer",
+    surface: "s1",
+    text: "Go",
+    action: { name: "go" },
+    by: "Bob",
+  };
+  const working = show(live, [
+    drawn({ asked: true }),
+    answer,
+    { type: "message", text: "On it." },
+    { type: "approval", id: "1", tool_call: { title: "rm -r build" } },
+  ]);
+  const form = working.element.querySelector(".a2-form")!;
+  expect(form.querySelector(".state")!.textContent).toBe("Working…");
+  expect(
+    within(form as HTMLElement).getByRole("group", {
+      name: "Request for approval",
+    }),
+  ).toBeTruthy();
+  expect(working.text).not.toContain("On it.");
+  cleanup();
+
+  // Once the turn has ended, the surface keeps what was sent, and the
+  // answers with what came of them are folded within it.
+  const sent = drawn({ asked: true }) as Extract<Item, { type: "surface" }>;
+  sent.messages.push({
+    version: "1.0",
+    updateDataModel: {
+      surfaceId: "s1",
+      path: "/",
+      value: { total: 412, form: { name: "Ada" } },
+    },
+  });
+  const answered = show(
+    {},
+    [sent, answer, { type: "message", text: "Done." }],
+    {
+      onAct: vi.fn(),
+    },
+  );
+  expect(answered.element.querySelector(".a2-ask")).toBeNull();
+  const trail = answered.element.querySelector("details.a2-trail")!;
+  expect(trail.querySelector("summary")!.textContent).toBe("1 answer");
+  expect(trail.querySelector(".a2-reply")!.textContent).toBe("Go · Bob");
+  expect(trail.querySelector(".bub-a")!.textContent).toBe("Done.");
+  expect(answered.element.querySelectorAll(".bub-a")).toHaveLength(1);
+  const name = within(answered.element).getByRole<HTMLInputElement>("textbox", {
+    name: "Name",
+  });
+  expect(name.value).toBe("Ada");
+  expect(name.disabled).toBe(true);
+  const go = within(answered.element).getByRole<HTMLButtonElement>("button", {
+    name: "Go",
+  });
+  expect(go.disabled).toBe(true);
+  cleanup();
+
+  // What the harness tells of after the surface and before the answer is
+  // folded too, but not what follows a surface that nobody answered.
+  const late = show(
+    {},
+    [
+      sent,
+      { type: "thought", text: "Waiting." },
+      answer,
+      { type: "message", text: "Done." },
+    ],
+    { onAct: vi.fn() },
+  );
+  expect(late.element.querySelector("details.a2-trail")!.textContent).toContain(
+    "Waiting.",
+  );
+  cleanup();
+  const stopped = show(
+    {},
+    [drawn({ asked: true }), { type: "message", text: "Stopped." }],
+    { onAct: vi.fn() },
+  );
+  expect(stopped.element.querySelector("details.a2-trail")).toBeNull();
+  expect(stopped.text).toContain("Stopped.");
+  cleanup();
+
+  // An installation that signs nobody in does not say who answered.
+  const unsigned = show({}, [sent, { ...answer, by: undefined }], {
+    onAct: vi.fn(),
+  });
+  expect(unsigned.element.querySelector(".a2-reply")!.textContent).toBe("Go");
+});
+
+it("says that what the agent drew could not all be shown", () => {
+  const broken = drawn() as Extract<Item, { type: "surface" }>;
+  broken.messages.push({
+    version: "1.0",
+    updateComponents: {
+      surfaceId: "s1",
+      components: [{ id: "more", component: "Button", child: "go_label" }],
+    },
+  });
+  const { element } = show({}, [broken]);
+  // The rest of the surface shows.
+  expect(element.querySelector(".a2-stat")).toBeTruthy();
+  expect(element.querySelector(".a2-broken summary")!.textContent).toBe(
+    "Part of this could not be shown",
+  );
+});
+
+it("shows a surface as people left it with its buttons after its turn", () => {
+  const acted = (seq: number, name?: string): Turn =>
+    turn({
+      id: `t${seq}`,
+      seq,
+      action: {
+        turn: "t1",
+        surface: "s1",
+        name: "go",
+        ...(name && { data: { total: 412, form: { name } } }),
+      },
+    });
+  // In the order of the turns that the buttons began, and only what was
+  // changed.
+  const left = leftOn([acted(6), acted(5, "Grace"), turn({}), acted(4, "Ada")]);
+  expect(left.get("t1")?.get("s1")).toEqual([
+    { total: 412, form: { name: "Ada" } },
+    { total: 412, form: { name: "Grace" } },
+  ]);
+  const { element } = show({}, [drawn()], {
+    onAct: vi.fn(),
+    left: left.get("t1"),
+  });
+  const name = within(element).getByRole<HTMLInputElement>("textbox", {
+    name: "Name",
+  });
+  expect(name.value).toBe("Grace");
+});
+
+it("keeps a surface that the agent deleted as it was, taking nothing", () => {
+  const deleted = (item: Item) => {
+    const surface = item as Extract<Item, { type: "surface" }>;
+    surface.messages.push({
+      version: "1.0",
+      deleteSurface: { surfaceId: surface.id },
+    });
+    return surface;
+  };
+  // Even one that would take actions once its turn has ended.
+  const { element } = show({}, [deleted(drawn())], { onAct: vi.fn() });
+  expect(element.querySelector(".a2-stat")!.textContent).toContain("412");
+  const go = within(element).getByRole<HTMLButtonElement>("button", {
+    name: "Go",
+  });
+  expect(go.disabled).toBe(true);
+  cleanup();
+  // The answers on it stay folded within it.
+  const answered = show({}, [
+    deleted(drawn({ asked: true })),
+    { type: "answer", surface: "s1", text: "Never mind" },
+    { type: "message", text: "Closed." },
+  ]);
+  expect(
+    answered.element.querySelector("details.a2-trail summary")!.textContent,
+  ).toBe("1 answer");
+  cleanup();
+  // What only deletes a surface of another turn shows nothing, and nothing
+  // says that it is coming.
+  const elsewhere = show({}, [
+    deleted({ type: "surface", id: "s0", messages: [] }),
+  ]);
+  expect(elsewhere.element.querySelector(".drawn")).toBeNull();
+  expect(elsewhere.element.querySelector("[aria-busy]")).toBeNull();
 });

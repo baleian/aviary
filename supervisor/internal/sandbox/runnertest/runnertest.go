@@ -153,6 +153,7 @@ type Turn struct {
 	Instructions string            `json:"instructions"`
 	Environment  map[string]string `json:"environment"`
 	McpServers   []McpServer       `json:"mcp_servers"`
+	Action       json.RawMessage   `json:"action"`
 
 	closed chan struct{}
 
@@ -165,6 +166,10 @@ type Turn struct {
 	stops, seenStops int
 	answers          [][2]string
 	seenAnswers      int
+	// said holds the request and the answer of each answer on a surface, and
+	// seenSaid counts those that the test has waited for.
+	said     [][2]string
+	seenSaid int
 	// cuts counts the times the event streams were cut off.
 	cuts int
 	// changed is closed when there is more to read.
@@ -214,6 +219,18 @@ func (rn *Runner) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			turn.mu.Lock()
 			defer turn.mu.Unlock()
 			turn.answers = append(turn.answers, [2]string{r.PathValue("request"), answer.Option})
+		})
+	})
+	mux.HandleFunc("PUT /turns/{turn}/surfaces/{request}", func(w http.ResponseWriter, r *http.Request) {
+		var answer json.RawMessage
+		if json.NewDecoder(r.Body).Decode(&answer) != nil {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			return
+		}
+		rn.tell(w, r, func(turn *Turn) {
+			turn.mu.Lock()
+			defer turn.mu.Unlock()
+			turn.said = append(turn.said, [2]string{r.PathValue("request"), string(answer)})
 		})
 	})
 	mux.HandleFunc("PUT /files/{path...}", rn.file)
@@ -388,6 +405,25 @@ func (t *Turn) Stopped(tb testing.TB) {
 		t.mu.Unlock()
 		if time.Now().After(end) {
 			tb.Fatalf("turn %s was not cancelled", t.ID)
+		}
+	}
+}
+
+// Said waits for the next answer on a surface that a call of the turn waits
+// on, and returns the request and the answer.
+func (t *Turn) Said(tb testing.TB) (request, answer string) {
+	tb.Helper()
+	for end := time.Now().Add(patience); ; time.Sleep(5 * time.Millisecond) {
+		t.mu.Lock()
+		if t.seenSaid < len(t.said) {
+			t.seenSaid++
+			said := t.said[t.seenSaid-1]
+			t.mu.Unlock()
+			return said[0], said[1]
+		}
+		t.mu.Unlock()
+		if time.Now().After(end) {
+			tb.Fatalf("no surface of turn %s was answered", t.ID)
 		}
 	}
 }

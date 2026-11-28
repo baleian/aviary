@@ -1,61 +1,23 @@
-import { memo, type ReactNode } from "react";
+import type { ActionPayload } from "@a2ui/web_core";
+import { memo, type ReactNode, useRef } from "react";
+import { Surface, type SurfaceHandle } from "../../a2ui/Surface.tsx";
 import type { Tinted } from "../../api/queries.ts";
-import type {
-  Agent,
-  Item,
-  McpServer,
-  PlanEntry,
-  Turn,
-} from "../../api/types.ts";
+import type { Agent, Item, McpServer, Turn } from "../../api/types.ts";
 import { cls } from "../../lib/cls.ts";
-import {
-  clock,
-  duration,
-  label,
-  num,
-  transportName,
-} from "../../lib/format.ts";
+import { clock, duration, label, num, plural } from "../../lib/format.ts";
 import { followed, type Status, STATUS_NAMES } from "../../lib/sessions.ts";
 import { AgentTile, Avatar } from "../../ui/Avatar.tsx";
 import { Chip } from "../../ui/Chip.tsx";
 import { Icon } from "../../ui/Icon.tsx";
-import type { IconName } from "../../ui/icons.ts";
 import { Time } from "../../ui/Time.tsx";
 import type { Who } from "../../ui/who.ts";
+import { type Block, blocksOf, type Left } from "./drawn.ts";
 import { Carried } from "./Files.tsx";
-import { CodeBlock, Markdown } from "./Markdown.tsx";
-import { Command, Request } from "./Request.tsx";
-import {
-  changed,
-  exitCode,
-  fieldsOf,
-  findDiff,
-  inputOf,
-  outputText,
-  pathOf,
-  serverOf,
-} from "./tools.ts";
+import { Say } from "./Say.tsx";
 
-type ToolItem = Extract<Item, { type: "tool_call" }>;
-type ApprovalItem = Extract<Item, { type: "approval" }>;
-type UnsupportedItem = Extract<Item, { type: "mcp_unsupported" }>;
+type SurfaceItem = Extract<Item, { type: "surface" }>;
 
 const NONE: McpServer[] = [];
-
-const AND = new Intl.ListFormat("en", { type: "conjunction" });
-const OR = new Intl.ListFormat("en", { type: "disjunction" });
-
-// The icon of each kind of tool call.
-const KINDS: Record<string, IconName> = {
-  read: "doc",
-  edit: "edit",
-  delete: "trash",
-  move: "arrow",
-  search: "search",
-  execute: "term",
-  think: "think",
-  fetch: "globe",
-};
 
 // What each failure reason of the API means for the person who reads it.
 const FAILURES: Record<string, string> = {
@@ -82,293 +44,181 @@ const DOING: Partial<Record<Status, string>> = {
   starting: "is starting",
   running: "is working",
   waiting: "is waiting for an answer",
+  asking: "is waiting for an answer",
   stopping: "is stopping",
 };
 
-function Plan({ entries, over }: { entries: PlanEntry[]; over: boolean }) {
-  const done = entries.filter((entry) => entry.status === "completed").length;
+// What sends what a person did on a surface to its agent: the surface, the
+// action, as A2UI gives it, and the data of the surface if they changed it.
+type OnAct = (
+  surface: string,
+  action: ActionPayload,
+  data?: Record<string, unknown>,
+) => Promise<boolean>;
+
+// What sends what a person wrote on a surface that waits for them to its
+// agent, with the data of the surface if they changed it. It reports whether
+// the words were taken.
+type OnSay = (
+  surface: string,
+  text: string,
+  data?: Record<string, unknown>,
+) => Promise<boolean>;
+
+// What came of the answers on a surface: the blocks of what was answered and
+// what the agent did with it, and how many answers there were.
+interface Trail {
+  blocks: Block[];
+  answers: number;
+}
+
+// Drawn is a surface that the agent drew. While the agent waits for a person
+// to answer on it, it stands out and takes their actions, and their words
+// below it. What the agent then
+// does with an answer stays within it: while the turn goes on, only that the
+// agent works and the requests that wait for a person, and once the turn has
+// ended, all of it, folded. Once the turn has ended, a surface that the agent
+// never waited on takes actions too, which are then the next message, and
+// shows what the person left on it with them: one that it waited on keeps
+// what was sent. One that the agent deleted stays as it was, and takes
+// nothing.
+function Drawn({
+  item,
+  over,
+  asker,
+  agent,
+  trail,
+  left = [],
+  render,
+  onAct,
+  onSay,
+}: {
+  item: SurfaceItem;
+  over: boolean;
+  asker: Who;
+  // The agent's name.
+  agent: string;
+  trail?: Trail;
+  // What people left on the surface when they pressed its buttons after
+  // its turn ended.
+  left?: Record<string, unknown>[];
+  render: (block: Block) => ReactNode;
+  onAct?: OnAct;
+  onSay?: OnSay;
+}) {
+  const view = useRef<SurfaceHandle>(null);
+  const waiting = !!item.waiting && !over;
+  const deleted = "deleteSurface" in (item.messages.at(-1) ?? {});
+  const locked = deleted || !onAct || (over ? !!item.asked : !waiting);
+  const messages = [
+    ...(deleted ? item.messages.slice(0, -1) : item.messages),
+    ...left.map((value) => ({
+      version: "1.0",
+      updateDataModel: { surfaceId: item.id, path: "/", value },
+    })),
+  ];
+  const surface = (
+    <Surface
+      ref={view}
+      id={item.id}
+      messages={messages}
+      className="drawn"
+      locked={locked}
+      onAction={(action, data) =>
+        onAct?.(item.id, action, data) ?? Promise.resolve(false)
+      }
+    />
+  );
+  if (!waiting && !trail) return surface;
+  const working = !over && !waiting;
   return (
-    <div className="plan">
-      <div className="plan-h">
-        <Icon name="list" />
-        Plan
-        <span className="pips">
-          {entries.map((entry, index) => (
-            <i
-              key={index}
-              className={cls(
-                entry.status === "completed" && "done",
-                entry.status === "in_progress" && "now",
-              )}
-            />
-          ))}
-        </span>
-        <small className={cls(done === entries.length && "all")}>
-          {done} of {entries.length} done
-        </small>
-      </div>
-      <ol>
-        {entries.map((entry, index) => (
-          <li key={index} className={entry.status}>
-            {entry.status === "completed" ? (
-              <span className="c-ok">
-                <Icon name="ok" className="lg" />
-              </span>
-            ) : entry.status === "in_progress" && !over ? (
-              <span className="ring" />
-            ) : (
-              <span className="todo" />
-            )}
-            <span>{entry.content}</span>
-            {entry.priority === "high" && (
-              <span className="pri">high priority</span>
-            )}
-          </li>
-        ))}
-      </ol>
+    <div className={cls("a2-form", waiting && "a2-ask")}>
+      {surface}
+      {waiting && onSay && (
+        <Say
+          to={agent}
+          onSay={(text) => onSay(item.id, text, view.current?.edited())}
+        />
+      )}
+      {waiting && !onAct && (
+        <p className="appr-w">
+          <Icon name="info" />
+          Waiting for {asker.name} to answer
+        </p>
+      )}
+      {working && (
+        <p className="state">
+          <span className="ring" />
+          <span>Working…</span>
+        </p>
+      )}
+      {!over &&
+        trail?.blocks
+          .filter((block) => "drawn" in block && block.waits)
+          .map(render)}
+      {over && trail && (
+        <details className="a2-trail">
+          <summary>
+            {plural(trail.answers, "answer")}
+            <Icon name="chev" className="chev" />
+          </summary>
+          <div className="a2-trail-b">{trail.blocks.map(render)}</div>
+        </details>
+      )}
     </div>
   );
 }
 
-// Answered is the line that says how an approval request ended. Alone, it
-// also says what the request was about.
-function Answered({
-  item,
-  alone,
-  server,
-  person,
-}: {
-  item: ApprovalItem;
-  alone?: boolean;
-  // The MCP server of the tool call, if it calls a tool of one.
-  server?: string;
-  person: (id?: string) => Who;
-}) {
-  const option = item.options?.find((other) => other.id === item.option_id);
-  if (item.outcome !== "selected" || !option) {
-    return (
-      <p className={cls("answer no", alone && "alone")}>
-        <Icon name="shield" />
-        <span>Not answered</span>
-      </p>
-    );
+// trailsOf splits the items of a turn into those that show by themselves and
+// the trails of the surfaces that were answered: what came after a surface
+// that the agent waited on and that a person answered, until the agent drew
+// another surface. A harness may tell of what it did before the answer after
+// the surface, as it tells of its thoughts.
+function trailsOf(items: Item[]) {
+  const answered = new Set(
+    items.flatMap((item) => (item.type === "answer" ? [item.surface] : [])),
+  );
+  const shown: Item[] = [];
+  const trails = new Map<string, Item[]>();
+  let into: string | undefined;
+  for (const item of items) {
+    if (item.type === "answer" && item.surface !== into) {
+      into = item.surface;
+      if (!trails.has(into)) trails.set(into, []);
+    } else if (item.type === "surface") {
+      into = undefined;
+      shown.push(item);
+      if (item.asked && answered.has(item.id)) {
+        into = item.id;
+        if (!trails.has(into)) trails.set(into, []);
+      }
+      continue;
+    }
+    (into === undefined ? shown : trails.get(into)!).push(item);
   }
-  const allowed = option.kind.startsWith("allow");
-  return (
-    <p className={cls("answer", !allowed && "no", alone && "alone")}>
-      <Icon name="shield" />
-      <span>
-        {alone && item.tool_call?.mcp ? (
-          <>
-            <b>{item.tool_call.mcp.tool}</b> on {server}:{" "}
-          </>
-        ) : (
-          alone &&
-          item.tool_call?.title && (
-            <>
-              <b>{item.tool_call.title}</b>:{" "}
-            </>
-          )
-        )}
-        <b>{option.name}</b>
-        {item.answered_by && <> by {person(item.answered_by).name}</>}
-      </span>
-    </p>
-  );
+  return { shown, trails };
 }
 
-// Step is a tool call: what was run or changed, and what came of it.
-const Step = memo(function Step({
-  item,
-  approval,
-  server,
-  over,
-  person,
-}: {
-  item: ToolItem;
-  approval?: ApprovalItem;
-  // The MCP server of the tool call, if it calls a tool of one.
-  server?: string;
-  over: boolean;
-  person: (id?: string) => Who;
-}) {
-  const input = inputOf(item.input);
-  const kind = item.kind || "other";
-  // A tool of an MCP server runs on the server, and what it is given says
-  // nothing of the workspace.
-  const mcp = !!item.mcp;
-  const diff =
-    findDiff(item.output) ??
-    findDiff(item.input) ??
-    (mcp ? null : changed(input));
-  const output = outputText(item.output);
-  const code = exitCode(item.output);
-  const failed = item.status === "failed";
-  const raw = Object.fromEntries(
-    (["input", "output", "meta"] as const)
-      .filter((field) => item[field] !== undefined)
-      .map((field) => [field, item[field]]),
-  );
-  const title = item.mcp?.tool ?? (item.title || kind);
-  const command = !mcp && typeof input.command === "string";
-  const path = mcp ? "" : pathOf(input);
-  const fields = command ? [] : fieldsOf(input, mcp);
-  // The code goes unsaid when the command succeeded and its output shows.
-  const unsaid = code === 0 && !!output;
-  const mark =
-    item.status === "completed" ? (
-      <span className="c-ok">
-        <Icon name="ok" className="lg" />
-      </span>
-    ) : item.status === "failed" ? (
-      <span className="c-fail">
-        <Icon name="fail" className="lg" />
-      </span>
-    ) : over ? (
-      <span className="c-grey" title="Did not finish">
-        <Icon name="cancel" className="lg" />
-      </span>
-    ) : item.status === "in_progress" ? (
-      <span className="ring" />
-    ) : (
-      <span className="c-grey" title="Pending">
-        <Icon name="clock" className="lg" />
-      </span>
-    );
-  return (
-    <details className="step">
-      <summary>
-        <span className={cls("kd", approval && "y")}>
-          <Icon
-            name={
-              approval
-                ? "shield"
-                : item.mcp
-                  ? "plug"
-                  : (KINDS[kind] ?? "wrench")
-            }
-          />
-        </span>
-        <span
-          className={cls(
-            "step-t",
-            kind === "execute" && title === input.command && "cmdline",
-          )}
-        >
-          {title}
-        </span>
-        {item.mcp ? (
-          <span className="tag srv">{server}</span>
-        ) : (
-          <span className="tag">{kind}</span>
-        )}
-        {mark}
-        <Icon name="chev" className="chev" />
-      </summary>
-      <div className="step-b">
-        {approval && (
-          <Answered item={approval} server={server} person={person} />
-        )}
-        {command ? (
-          <Command input={input} exit={unsaid ? null : code} />
-        ) : (
-          path && (
-            <p className="step-p">
-              <Icon name="doc" />
-              {path}
-            </p>
-          )
-        )}
-        {fields.length > 0 && (
-          <dl className="step-f">
-            {fields.map(([name, value]) => (
-              <div key={name}>
-                <dt>{name}</dt>
-                <dd>{value}</dd>
-              </div>
-            ))}
-          </dl>
-        )}
-        {diff && <CodeBlock text={diff} language="diff" bare={!!path} />}
-        {/* What a tool said is its change, unless it failed. */}
-        {output && (!diff || failed) && (
-          <pre className={cls("code", failed && "bad")}>{output}</pre>
-        )}
-        {!command && !unsaid && code != null && (
-          <p className="step-n">
-            Exited with code <b>{code}</b>.
-          </p>
-        )}
-        {failed && !output && <p className="step-n">The tool call failed.</p>}
-        {Object.keys(raw).length > 0 && (
-          <details className="raw">
-            <summary>
-              <Icon name="chev" className="chev" />
-              Raw
-            </summary>
-            <pre className="code">{JSON.stringify(raw, null, 2)}</pre>
-          </details>
-        )}
-      </div>
-    </details>
-  );
-});
-
-// Unsupported names the MCP servers that the turn ran without, since its
-// harness does not support how they are reached.
-function Unsupported({
-  item,
-  servers,
-  harness,
-}: {
-  item: UnsupportedItem;
-  servers: McpServer[];
-  harness: string;
-}) {
-  const left = item.servers ?? [];
-  if (!left.length) return null;
-  const names = left.map((each) => {
-    const server = servers.find((other) => other.id === each.id);
-    return server ? label(server) : each.name;
-  });
-  const transports = [
-    ...new Set(left.map((each) => transportName(each.transport))),
-  ];
-  return (
-    <p className="state">
-      <span className="c-wait">
-        <Icon name="plug" className="lg" />
-      </span>
-      <span>
-        {AND.formatToParts(names).map((part, index) =>
-          part.type === "element" ? (
-            <b key={index}>{part.value}</b>
-          ) : (
-            part.value
-          ),
-        )}{" "}
-        {names.length === 1 ? "was" : "were"} left out: the {harness} harness
-        does not support {OR.format(transports)} servers.
-      </span>
-    </p>
-  );
-}
-
-// Blocks is what the agent said and did, in order. Tool calls that follow
-// each other are one list of steps.
+// Blocks is what the agent said and did, in order, each part a surface.
 function Blocks({
   items,
   servers,
+  agent,
   harness,
   over,
   writing,
   asker,
   person,
+  left,
   onAnswer,
   onStop,
+  onAct,
+  onSay,
 }: {
   items: Item[];
   servers: McpServer[];
+  // The agent's name.
+  agent: string;
   harness: string;
   over: boolean;
   // Whether the agent may be writing the last item.
@@ -376,122 +226,69 @@ function Blocks({
   // Who is to answer the requests of the turn.
   asker: Who;
   person: (id?: string) => Who;
+  left?: Left;
   onAnswer?: (request: string, option: string) => Promise<boolean>;
   onStop?: () => void;
+  onAct?: OnAct;
+  onSay?: OnSay;
 }) {
-  const approvals = items.filter((item) => item.type === "approval");
-  const asked = (call?: string) =>
-    approvals.find((item) => call && item.tool_call?.id === call);
-  const calls = new Map(
-    items.flatMap((item) =>
-      item.type === "tool_call" ? [[item.id, item]] : [],
-    ),
-  );
-  // A harness may give the tool call of a request only by its ID: the call
-  // that it reported fills in the rest.
-  const described = (request: ApprovalItem): ApprovalItem => {
-    const call = calls.get(request.tool_call?.id);
-    if (!call) return request;
-    const { title, kind, input, mcp } = call;
-    return {
-      ...request,
-      tool_call: { title, kind, input, mcp, ...request.tool_call },
+  const setting = {
+    servers,
+    harness,
+    over,
+    writing,
+    asker,
+    person,
+    answers: !!onAnswer,
+    stops: !!onStop,
+  };
+  const { shown, trails } = trailsOf(items);
+  const blocks = blocksOf(shown, setting);
+  // The requests of the turn are answered through their surfaces.
+  const answer = async (action: ActionPayload) => {
+    if (action.name === "stop") {
+      onStop?.();
+      return false;
+    }
+    if (action.name !== "answer" || !onAnswer) return false;
+    const { request, option } = action.context as {
+      request: string;
+      option: string;
     };
+    return onAnswer(request, option);
   };
-  const out: ReactNode[] = [];
-  let steps: ReactNode[] | null = null;
-  const close = () => {
-    if (steps)
-      out.push(
-        <div key={"steps" + out.length} className="steps">
-          {steps}
-        </div>,
-      );
-    steps = null;
-  };
-  items.forEach((item, index) => {
-    if (item.type === "tool_call") {
-      const approval = asked(item.id);
-      // A tool call that waits for approval is shown by its request.
-      if (approval && !approval.outcome) return;
-      steps ??= [];
-      steps.push(
-        <Step
-          key={item.id ?? index}
-          item={item}
-          approval={approval}
-          server={serverOf(item, servers)}
-          over={over}
-          person={person}
-        />,
-      );
-      return;
-    }
-    if (item.type === "approval") {
-      if (!item.outcome) {
-        close();
-        const request = described(item);
-        // The request stays the same one when the events of the turn come
-        // after its record.
-        out.push(
-          <Request
-            key={"request" + (item.id ?? index)}
-            item={request}
-            server={request.tool_call && serverOf(request.tool_call, servers)}
-            asked={asker}
-            onAnswer={onAnswer}
-            onStop={onStop}
-          />,
-        );
-      } else if (!calls.has(item.tool_call?.id)) {
-        // The answer to a request shows with its tool call, if it has one.
-        close();
-        out.push(
-          <Answered
-            key={index}
-            item={item}
-            alone
-            server={item.tool_call && serverOf(item.tool_call, servers)}
-            person={person}
-          />,
-        );
+  const trailOf = (id: string): Trail | undefined => {
+    const trail = trails.get(id);
+    return (
+      trail && {
+        blocks: blocksOf(trail, { ...setting, writing: false }),
+        answers: trail.filter((item) => item.type === "answer").length,
       }
-      return;
-    }
-    close();
-    if (item.type === "message") {
-      const typing = writing && index === items.length - 1;
-      out.push(
-        <div key={index} className={cls("bub-a", typing && "typing")}>
-          <Markdown text={item.text} />
-        </div>,
-      );
-    } else if (item.type === "thought") {
-      out.push(
-        <details key={index} className="th">
-          <summary>
-            <Icon name="think" />
-            Thought
-            <Icon name="chev" className="chev" />
-          </summary>
-          <p>{item.text}</p>
-        </details>,
-      );
-    } else if (item.type === "plan") {
-      out.push(<Plan key={index} entries={item.entries ?? []} over={over} />);
-    } else if (item.type === "mcp_unsupported") {
-      out.push(
-        <Unsupported
-          key={index}
-          item={item}
-          servers={servers}
-          harness={harness}
-        />,
-      );
-    }
-  });
-  close();
-  return <>{out}</>;
+    );
+  };
+  const render = (block: Block): ReactNode =>
+    "surface" in block ? (
+      <Drawn
+        key={block.key}
+        item={block.surface}
+        over={over}
+        asker={asker}
+        agent={agent}
+        trail={trailOf(block.surface.id)}
+        left={left?.get(block.surface.id)}
+        render={render}
+        onAct={onAct}
+        onSay={onSay}
+      />
+    ) : (
+      <Surface
+        key={block.key}
+        id={block.key}
+        drawn={block.drawn}
+        onAction={answer}
+      />
+    );
+  return <>{blocks.map(render)}</>;
 }
 
 // Footer says how the turn stands, below what the agent wrote.
@@ -556,7 +353,7 @@ function Footer({
       </p>
     ) : null;
   }
-  if (stands === "waiting") return null;
+  if (stands === "waiting" || stands === "asking") return null;
   if (stands === "completed") {
     const usage = turn.usage;
     const stopped = turn.stop_reason && STOPS[turn.stop_reason];
@@ -639,9 +436,12 @@ export const TurnView = memo(function TurnView({
   person,
   kept = true,
   awaits,
+  left,
   onStop,
   onAgain,
   onAnswer,
+  onAct,
+  onSay,
 }: {
   turn: Turn;
   agent: Tinted<Agent>;
@@ -652,6 +452,9 @@ export const TurnView = memo(function TurnView({
   // Whether the API still has the files of the message: it keeps them
   // until the session ends.
   kept?: boolean;
+  // What people left on the surfaces of the turn when they pressed their
+  // buttons after it ended.
+  left?: Left;
   // What the turn waits for before it starts: for the sandbox of its
   // session to wake, if it was asleep.
   awaits?: "wake";
@@ -663,6 +466,12 @@ export const TurnView = memo(function TurnView({
   // Answers a request of the turn for approval with one of its options,
   // for a caller who may. It reports whether the request has its answer.
   onAnswer?: (request: string, option: string) => Promise<boolean>;
+  // Sends what a person did on a surface of the turn to its agent, for a
+  // caller who may. It reports whether the surface waits for it to tell.
+  onAct?: OnAct;
+  // Sends what a person wrote on a surface that the agent of the turn
+  // waits on, for a caller who may.
+  onSay?: OnSay;
 }) {
   const stands = followed(turn);
   // The record of a turn that has not ended has no items, and lists the
@@ -703,7 +512,12 @@ export const TurnView = memo(function TurnView({
           {!!turn.attachments?.length && (
             <Carried files={turn.attachments} kept={kept} />
           )}
-          {turn.text && <div className="bub-u">{turn.text}</div>}
+          {turn.text && (
+            <div className={cls("bub-u", turn.action && "act")}>
+              {turn.action && <Icon name="spark" />}
+              {turn.text}
+            </div>
+          )}
         </div>
         <Avatar who={person(turn.created_by)} />
       </div>
@@ -719,13 +533,17 @@ export const TurnView = memo(function TurnView({
           <Blocks
             items={items}
             servers={servers}
+            agent={label(agent)}
             harness={agent.harness}
             over={over}
             writing={stands === "running"}
             asker={person(turn.created_by)}
             person={person}
+            left={left}
             onAnswer={onAnswer}
             onStop={onStop}
+            onAct={onAct}
+            onSay={onSay}
           />
           <Footer
             turn={turn}

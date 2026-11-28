@@ -71,6 +71,7 @@ var (
 	errAgentGone   = &apiError{status: http.StatusConflict, Code: "agent_deleted", Message: "the agent is deleted"}
 	errTurnEnded   = &apiError{status: http.StatusConflict, Code: "turn_ended", Message: "the turn has ended"}
 	errAnswered    = &apiError{status: http.StatusConflict, Code: "approval_answered", Message: "the approval request already has an answer"}
+	errSaid        = &apiError{status: http.StatusConflict, Code: "surface_answered", Message: "the surface already has an answer"}
 	errQueueFull   = &apiError{status: http.StatusTooManyRequests, Code: "queue_full", Message: "too many turns are queued; retry later", retryAfter: 5}
 	errInternal    = &apiError{status: http.StatusInternalServerError, Code: "internal", Message: "internal error"}
 	errNoBody      = &apiError{status: http.StatusBadRequest, Code: "invalid_request", Message: "request body is required"}
@@ -154,6 +155,7 @@ func New(ctx context.Context, st store.Store, ev *events.Streams, dr *driver.Dri
 	mux.Handle("GET /v1/turns/{tid}", a.withTurn(reads, a.getTurn))
 	mux.Handle("POST /v1/turns/{tid}/cancel", a.withTurn(controls, a.cancelTurn))
 	mux.Handle("POST /v1/turns/{tid}/approvals/{rid}", a.withTurn(controls, a.answerApproval))
+	mux.Handle("POST /v1/turns/{tid}/surfaces/{sid}/answer", a.withTurn(controls, a.answerSurface))
 	mux.Handle("GET /v1/turns/{tid}/events", a.withTurn(reads, a.streamEvents))
 	// Health checks are not authenticated.
 	all := http.NewServeMux()
@@ -511,6 +513,7 @@ type lastTurn struct {
 	// Text is never set. It keeps the text of the turn out of the JSON.
 	Text      string            `json:"text,omitempty"`
 	Approvals []json.RawMessage `json:"approvals,omitempty"`
+	Surfaces  []string          `json:"surfaces,omitempty"`
 }
 
 func (a *api) sessionRecords(ctx context.Context, sessions []store.Session) ([]sessionRecord, error) {
@@ -536,6 +539,9 @@ func (a *api) sessionRecords(ctx context.Context, sessions []store.Session) ([]s
 		records[i].LastTurn = &lastTurn{Turn: reported(turn)}
 		if turn.EndedAt == nil {
 			if records[i].LastTurn.Approvals, err = a.store.WaitingApprovals(ctx, turn.ID); err != nil {
+				return nil, err
+			}
+			if records[i].LastTurn.Surfaces, err = a.store.WaitingSurfaces(ctx, turn.ID); err != nil {
 				return nil, err
 			}
 		}
@@ -667,6 +673,7 @@ func (a *api) createMessage(w http.ResponseWriter, r *http.Request) error {
 	var request struct {
 		Text        string      `json:"text"`
 		Attachments []uuid.UUID `json:"attachments"`
+		Action      *acted      `json:"action"`
 	}
 	if err := decode(w, r, &request); err != nil {
 		return err
@@ -674,7 +681,13 @@ func (a *api) createMessage(w http.ResponseWriter, r *http.Request) error {
 	if request.Text == "" && len(request.Attachments) == 0 {
 		return invalid("text is required, unless the message carries attachments")
 	}
-	turn, err := a.driver.Accept(r.Context(), sessionID, callerOf(r).id, request.Text, request.Attachments)
+	var action json.RawMessage
+	if request.Action != nil {
+		if action, err = a.actionOf(r.Context(), sessionID, *request.Action); err != nil {
+			return err
+		}
+	}
+	turn, err := a.driver.Accept(r.Context(), sessionID, callerOf(r).id, request.Text, request.Attachments, action)
 	if err != nil {
 		return err
 	}
@@ -767,6 +780,7 @@ type turnRecord struct {
 	Attachments []store.Attachment `json:"attachments,omitempty"`
 	Items       []json.RawMessage  `json:"items"`
 	Approvals   []json.RawMessage  `json:"approvals,omitempty"`
+	Surfaces    []string           `json:"surfaces,omitempty"`
 }
 
 func (a *api) records(ctx context.Context, turns []store.Turn) ([]turnRecord, error) {
@@ -788,6 +802,9 @@ func (a *api) records(ctx context.Context, turns []store.Turn) ([]turnRecord, er
 		records[i] = turnRecord{Turn: reported(turn), Attachments: carried[turn.ID], Items: append([]json.RawMessage{}, items[turn.ID]...)}
 		if turn.EndedAt == nil {
 			if records[i].Approvals, err = a.store.WaitingApprovals(ctx, turn.ID); err != nil {
+				return nil, err
+			}
+			if records[i].Surfaces, err = a.store.WaitingSurfaces(ctx, turn.ID); err != nil {
 				return nil, err
 			}
 		}
@@ -852,6 +869,107 @@ func (a *api) answerApproval(w http.ResponseWriter, r *http.Request) error {
 		slog.ErrorContext(r.Context(), "announce approval answer", "turn", turnID, "error", err)
 	}
 	respond(w, http.StatusAccepted, answer)
+	return nil
+}
+
+// said is what a person says on a surface: by a button, its action, and the
+// data of the surface if the person changed it.
+type said struct {
+	Text   string          `json:"text"`
+	Action *pressed        `json:"action,omitempty"`
+	Data   json.RawMessage `json:"data,omitempty"`
+}
+
+// pressed is the action of a button of a surface, with its context.
+type pressed struct {
+	Name    string          `json:"name"`
+	Context json.RawMessage `json:"context,omitempty"`
+}
+
+// acted is the action of a button on a surface of an ended turn of the
+// session, which a message carries.
+type acted struct {
+	Turn    uuid.UUID       `json:"turn"`
+	Surface string          `json:"surface"`
+	Name    string          `json:"name"`
+	Context json.RawMessage `json:"context,omitempty"`
+	Data    json.RawMessage `json:"data,omitempty"`
+}
+
+// object reports whether the JSON value is an object, or absent.
+func object(value json.RawMessage) bool {
+	return len(value) == 0 || value[0] == '{'
+}
+
+// actionOf checks the action that a message carries, and returns it as the
+// turn keeps it.
+func (a *api) actionOf(ctx context.Context, sessionID uuid.UUID, action acted) (json.RawMessage, error) {
+	switch {
+	case action.Surface == "":
+		return nil, invalid("action.surface is required")
+	case action.Name == "":
+		return nil, invalid("action.name is required")
+	case !object(action.Context) || !object(action.Data):
+		return nil, invalid("action.context and action.data must be objects")
+	}
+	drew, err := a.store.Turn(ctx, action.Turn)
+	if errors.Is(err, store.ErrNotFound) || err == nil && (drew.SessionID != sessionID || drew.EndedAt == nil) {
+		return nil, invalid("action.turn must be an ended turn of the session")
+	}
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(action)
+}
+
+// answerSurface records what a person said on a surface that a call of the
+// agent waits on, by a button or in words, and passes it on to the runner.
+// The surface.answered event reports when the agent has it. The first answer
+// wins.
+func (a *api) answerSurface(w http.ResponseWriter, r *http.Request) error {
+	turnID, err := pathID(r, "tid")
+	if err != nil {
+		return err
+	}
+	var answer said
+	if err := decode(w, r, &answer); err != nil {
+		return err
+	}
+	switch {
+	case answer.Text == "":
+		return invalid("text is required")
+	case answer.Action != nil && answer.Action.Name == "":
+		return invalid("action.name is required")
+	case answer.Action != nil && !object(answer.Action.Context) || !object(answer.Data):
+		return invalid("action.context and data must be objects")
+	}
+	given, err := json.Marshal(answer)
+	if err != nil {
+		return err
+	}
+	surface := r.PathValue("sid")
+	request, answered, err := a.store.AnswerSurface(r.Context(), turnID, surface, given, callerOf(r).id)
+	if err != nil {
+		return err
+	}
+	if !answered {
+		if turn, err := a.store.Turn(r.Context(), turnID); err != nil {
+			return err
+		} else if turn.EndedAt != nil {
+			return errTurnEnded
+		}
+		return errSaid
+	}
+	// If the announcement fails, the Supervisor that follows the turn finds
+	// the answer later.
+	if err := a.events.AnnounceAnswer(r.Context(), turnID); err != nil {
+		slog.ErrorContext(r.Context(), "announce surface answer", "turn", turnID, "error", err)
+	}
+	respond(w, http.StatusAccepted, struct {
+		Surface string `json:"surface"`
+		Request string `json:"request"`
+		said
+	}{surface, request, answer})
 	return nil
 }
 

@@ -39,6 +39,41 @@ function add(items, type, data) {
     case "approval.resolved":
       Object.assign(find(items, "approval", data.id), data);
       return true;
+    case "surface.update": {
+      const surface = find(items, "surface", data.id);
+      surface.id = data.id;
+      (surface.messages ??= []).push(data.message);
+      return true;
+    }
+    case "surface.waiting":
+      Object.assign(find(items, "surface", data.id), {
+        waiting: true,
+        asked: true,
+      });
+      return true;
+    case "surface.cancelled":
+      find(items, "surface", data.id).waiting = false;
+      return true;
+    case "surface.answered": {
+      // The data that the person sent is the surface's from then on, and
+      // the answer comes next in the turn.
+      const surface = find(items, "surface", data.id);
+      surface.waiting = false;
+      if (data.data) {
+        (surface.messages ??= []).push({
+          version: "1.0",
+          updateDataModel: { surfaceId: data.id, path: "/", value: data.data },
+        });
+      }
+      items.push({
+        type: "answer",
+        surface: data.id,
+        text: data.text,
+        ...(data.action && { action: data.action }),
+        ...(data.by && { by: data.by }),
+      });
+      return true;
+    }
     default:
       return false;
   }

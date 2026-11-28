@@ -13,6 +13,7 @@ import "./styles/tokens.css";
 import "./styles/base.css";
 import "./styles/shell.css";
 import "./styles/screens.css";
+import "./styles/a2ui.css";
 
 // The symbols that the icons and the logo refer to.
 document.body.insertAdjacentHTML("afterbegin", sprite);

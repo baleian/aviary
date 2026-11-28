@@ -20,9 +20,11 @@ awake, what its snapshot keeps while it sleeps, and when it is deleted.
    a request for the files of its workspace, 300 by default, put the
    session to sleep: a snapshot keeps the sandbox, and it leaves its worker.
    Its next turn, or the next request for its files, wakes it from the
-   snapshot on a worker that has room. With `memory` snapshots, a turn that
-   has waited as long for a person to answer it sleeps as well, and the
-   answer wakes it.
+   snapshot on a worker that has room. A turn that has waited as long for a
+   person to answer it sleeps as well, and the answer wakes it. A turn whose
+   agent waits for an answer on a surface that it drew sleeps after 10
+   seconds, since a harness gives up on a call that it waits on for long
+   while it is awake.
 3. **Ended.** A session ends when its owner ends it, when its agent is
    deleted, or `sandboxes.retentionSeconds` after its last turn, which by
    default is never. Its sandbox is deleted with its snapshot, and its
@@ -35,13 +37,9 @@ take the room of workers.
 
 ## The snapshot
 
-`sandboxes.snapshot` says what the snapshot of a sleeping sandbox keeps:
-
-| Value | What a sandbox wakes with |
-| --- | --- |
-| `memory`, the default | Its processes and their memory, its files and its home. A harness goes on where it was, and so does a turn that was running when the sandbox moved. |
-| `rootfs` | Its files and its home. The harness starts again, and resumes its session from the home. |
-| `volumes` | Its home. The harness starts again, and resumes its session from the home. |
+The snapshot of a sleeping sandbox keeps its processes and their memory, its
+files and its home. When the sandbox wakes, the harness goes on where it
+was, and so does a turn that was running when the sandbox moved.
 
 The home is the durable directory of the actor: the state of the harness,
 the files of the agent and what the agent installs with npm or pip. A
