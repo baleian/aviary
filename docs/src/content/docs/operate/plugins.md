@@ -11,7 +11,7 @@ An installation can use the plugins that its Supervisor was built with.
 | Component | Interface | Selected by | Plugins in this repository |
 | --- | --- | --- | --- |
 | Database for the Supervisor's records | `store.Plugin` in `supervisor/store` | The scheme of the URL in the Secret that `supervisor.database` names | `store/postgres`: PostgreSQL, at `postgres://` or `postgresql://`. `store/mysql`: MySQL, at `mysql://` |
-| Event log for the events of turns | `events.Plugin` in `supervisor/events` | The scheme of the URL in the Secret that `supervisor.events` names | `events/resp`: a RESP server with stream and publish commands, at `valkey://`, `valkeys://`, `redis://` or `rediss://` |
+| Event log for the events of turns | `events.Plugin` in `supervisor/events` | The scheme of the URL in the Secret that `supervisor.events` names | `events/resp`: a RESP server with streams, Lua scripts and pub/sub, at `valkey://`, `valkeys://`, `redis://` or `rediss://` |
 | Secret stores of projects | `secret.Plugin` in `supervisor/secret` | The `kind` that a project gives when it registers a store | `secret/kv2`: KV version 2 with AppRole login, as the kind `kv-v2` |
 | Identity provider that authenticates API requests | `identity.Plugin` in `supervisor/identity` | The `kind` in `supervisor.auth.provider` | `identity/oidc`: an OpenID Connect issuer, as the kind `oidc` |
 

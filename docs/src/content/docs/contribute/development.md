@@ -84,7 +84,7 @@ the last one is untested.
 
 The cluster keeps the directory of a deleted volume until you delete it. The
 files belong to the containers' users, so deleting them may need root. The
-event log is kept only in memory: a turn that is running when the cluster
+event log is kept only in memory. A turn that is running when the cluster
 stops does not continue. A cluster created without `DATA` cannot be given it
 later, and the e2e cluster keeps nothing.
 

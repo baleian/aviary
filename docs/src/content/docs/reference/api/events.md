@@ -19,12 +19,12 @@ discards it.
 | `turn.started` | The harness has received the message. |
 | `turn.rewound` | The event log lost events of the turn. Its events follow again, from `turn.started`. |
 | `message.delta`, `thought.delta` | `text`: the next piece of what the agent says or thinks. Pieces with the same `message_id` belong together. |
-| `tool.call` | `id`, `title`, `kind`, `status`, `input`: the agent started to use a tool. A call to a tool of an MCP server also has `mcp`: the `server` by ID, its `slug`, and the `tool`. Text in `input` is truncated as in `tool.update`. |
-| `tool.update` | `id`, and those of `title`, `kind`, `status`, `input` and `output` that changed. Each text in `input` or `output` that is longer than `runtime.maxToolOutputBytes` is truncated, and says so at its end. |
+| `tool.call` | `id`, `title`, `kind`, `status`, `input`, and `output` and `meta` if the harness gives them: the agent started to use a tool. A call to a tool of an MCP server also has `mcp`: the `server` by ID, its `slug`, and the `tool`; for a failed call of the runner's `show`, `server` and `slug` are `aviary`. Text is truncated as in `tool.update`. |
+| `tool.update` | `id`, and those of `title`, `kind`, `status`, `input`, `output` and `meta` that changed. `meta` is the harness's own data about the call. A failed call without `output` has the harness's text about the failure as its `output`. Each text in `input`, `output` or `meta` that is longer than `runtime.maxToolOutputBytes` is truncated, and says so at its end. |
 | `plan.update` | `entries`: the agent's plan, each entry with `content`, `priority` and `status`. |
 | `session.update` | `title`: a title that the harness gives the session. Aviary does not apply it: a client that wants it changes the session's title. |
 | `mcp.unsupported` | `servers`: the MCP servers that are on for the session but whose transport the harness does not support, each with `id`, `name` and `transport`. The turn runs without them. |
-| `approval.requested` | The harness asks a person, and waits. `id`: the request. `tool_call`: what the harness is about to do, with the fields of `tool.call`. `options`: the possible answers, each with `id`, `name` and `kind`, which is `allow_once`, `allow_always`, `reject_once` or `reject_always`. |
+| `approval.requested` | The harness asks a person, and waits. `id`: the request. `tool_call`: what the harness is about to do, with those fields of `tool.call` that the harness gives, which may be only the `id` of a call that it reported. `options`: the possible answers, each with `id`, `name` and `kind`, which is `allow_once`, `allow_always`, `reject_once` or `reject_always`. |
 | `approval.resolved` | The harness has its answer to the request `id`. `outcome`: `selected` with the chosen `option_id`, or `cancelled` if the turn was stopped before an answer came. `answered_by`: with an identity provider, the ID of the user who answered. |
 | `surface.update` | `id`: a surface that the agent draws, and `message`: its next A2UI message, which the runner has checked against the components that agents draw with. A surface belongs to the turn that creates it. |
 | `surface.waiting` | The agent waits until a person answers on the surface `id`. `request`: the request's ID in the turn, numbered together with the approval requests. |
@@ -46,10 +46,10 @@ see `runner/src/main.rs`.
 | `resume_failed` | The harness could not continue the session, because its saved conversation is missing or unreadable. The session's next turn tries again, so a session whose harness cannot recover fails every turn. |
 | `startup_timed_out` | The harness did not receive the message within `runtime.maxStartupSeconds`, for example because the sandbox could not be created. The message says what the turn waited for, such as a worker with room for the sandbox. A sandbox that was still being created or woken is kept with the agent's files, and the session's next turn uses it. |
 | `timed_out` | The turn ran for longer than `runtime.maxTurnSeconds`. |
-| `sandbox_lost` | The session's sandbox is gone, with everything that the agent had in it, and the session's next turn gets a new one. A sandbox that crashed while the turn ran fails it the same way: the sandbox goes back to its last snapshot, and the session's next turn wakes it there. |
+| `sandbox_lost` | The session's sandbox is gone, with everything that the agent had in it, and the session's next turn gets a new one. A sandbox that crashed while the turn ran fails it the same way: the sandbox goes back to its last snapshot in the object storage, and the session's next turn wakes it there. |
 | `attachment_failed` | A file that the message carries could not be written into the session's sandbox, because its home has no room. The message names the file. |
 | `session_expired` | The session's previous message is older than `sandboxes.retentionSeconds`, and its sandbox is gone: the session has ended. A message fails this way only if it arrives before a Supervisor has ended the session. |
-| `runner_error` | The runner failed in another way. |
+| `runner_error` | The runner failed in another way, or no longer has the turn, as when the sandbox woke with only its files: see [The snapshot](../../operate/storage.md#the-snapshot). |
 
 A failed turn also has its reason and message in its `failure` field.
 Whether an error of the model endpoint fails the turn depends on the
@@ -68,9 +68,9 @@ returns it. A session is sent when:
 - it is created, gets another title, or ends;
 - an MCP server is turned on or off for it;
 - its sandbox wakes, sleeps or is lost;
-- its newest turn changes: a message is accepted, the turn starts, an
-  approval request is made or answered, the agent waits on a surface or a
-  person answers there, the turn is asked to stop, or it ends.
+- its newest turn changes: a message is accepted, the turn leaves the queue
+  or starts, an approval request is made or answered, the agent waits on a
+  surface or a person answers there, the turn is asked to stop, or it ends.
 
 Changes in quick succession are sent as one event, with the session as it
 is then. A caller is sent the sessions that it may read: its own with

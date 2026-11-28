@@ -116,7 +116,7 @@ func (suite suite) testApprovals(t *testing.T) {
 	if err := st.AddApproval(ctx, turn, "2", store.AskedApproval, []byte(second)); err != nil {
 		t.Fatal(err)
 	}
-	// A runner reports a request again after it lost its Supervisor.
+	// A Supervisor that takes the turn over reads the request again.
 	if err := st.AddApproval(ctx, turn, "1", store.AskedApproval, []byte(`{"id": "another"}`)); err != nil {
 		t.Fatal(err)
 	}
