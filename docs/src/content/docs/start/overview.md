@@ -58,12 +58,12 @@ Aviary is at an early stage and has only run on a local cluster.
 
 - **No inspection of what an agent sends.** Aviary does not read what a
   sandbox sends over HTTPS. The egress gateway reads only the HTTPS requests
-  that it adds secrets to.
+  to the hosts that get secrets.
 - **No measured token usage.** A turn's usage is what its harness reports.
 - **No copy of an ended session's files.** The sandbox is deleted with its
   snapshot, and Aviary keeps no copy.
-- **Secrets by host.** The egress gateway adds a secret to a header of every
-  request to its host, whatever the path: see
+- **Secrets by host.** The egress gateway puts a secret into every request
+  to its host that has the secret's header, whatever the path: see
   [Network and egress](../operate/egress.md#secrets).
 - **Tested only on a local cluster.** Aviary has not run on a cloud
   provider's Kubernetes or under load, and its object storage has not been

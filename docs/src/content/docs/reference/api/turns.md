@@ -35,7 +35,7 @@ Cancels a turn. A queued turn ends at once: returns 200 with the turn. A running
 POST /v1/turns/{id}/approvals/{request}
 ```
 
-Answers one of the turn's approval requests. Body: `{"option_id": "..."}`, the `id` of one of the request's options. Returns 202 when the answer is on its way to the harness, 400 if the request has no such option, and 409 if the request already has an answer or the turn has ended.
+Answers one of the turn's approval requests. Body: `{"option_id": "..."}`, the `id` of one of the request's options. Returns 202 with the request's `id` and the `option_id` when the answer is on its way to the harness; 400 if the request has no such option; 404 if the turn has no such request; and 409 `approval_answered` if the request already has an answer or no longer waits, or `turn_ended`.
 
 ### Answer on a surface
 
@@ -63,8 +63,8 @@ for an hour after the turn ends.
 | `tool_call` | The fields of `tool.call`, with the call's updates applied. |
 | `plan` | `entries`: the plan as it last stood. |
 | `mcp_unsupported` | The fields of `mcp.unsupported`. |
-| `approval` | The fields of `approval.requested`, and how the request ended: `outcome` and, if an option was selected, `option_id`. |
-| `surface` | `id`: a surface that the agent drew; `messages`: its A2UI messages, in order; and `asked` if the agent waited on it. From an answer on, the data that the person left there is one of the surface's messages. |
+| `approval` | The fields of `approval.requested`, and those of `approval.resolved` once the request has ended: `outcome`, `option_id` and `answered_by`. |
+| `surface` | `id`: a surface that the agent drew; `messages`: its A2UI messages, in order; and `asked` if the agent waited on it. An answer with `data` adds it to `messages` as an `updateDataModel` message, so that the surface shows what the person left there. |
 | `answer` | What a person said on a surface: `surface`, `text`, the button's `action` if any, and `by`. |
 
 A turn that has not ended has `approvals`, its approval requests that are
@@ -85,7 +85,7 @@ from outside, or never reached its harness.
 | `state` | `stop_reason` | Meaning |
 | --- | --- | --- |
 | `completed` | `end_turn`, `max_tokens`, `max_turn_requests` or `refusal` | The harness ended the turn. |
-| `completed` | `cancelled` | The harness ended the turn because a person refused what it asked approval for. Claude Code does this when a person refuses its plan. |
+| `completed` | `cancelled` | The harness ended the turn because a person refused what it asked approval for. Which refusals do this depends on the harness: see [Harness images](../../operate/harness-images.md#what-to-watch-for). |
 | `cancelled` | `cancelled` | The turn was cancelled, and the harness stopped when it was asked to. |
 | `cancelled` | none | Without `started_at`, the turn was cancelled before its harness received the message. Otherwise the turn ended in another way after it was asked to stop, as when its harness did not stop in time and its sandbox went back to its last snapshot. |
 | `failed` | none | The turn failed, for the reason in `failure`. |
@@ -94,8 +94,8 @@ from outside, or never reached its harness.
 The items are what the user saw. The harness may remember less of a turn
 that did not complete: if what runs in the sandbox is stopped before the
 turn ends, as when the turn runs too long, the harness stops before it can
-save what it was saying. The sandbox goes back to its last snapshot, and
-what the agent did since then is lost.
+save what it was saying. The sandbox goes back to its last snapshot in the
+object storage, and what the agent did since then is lost.
 
 `usage` is the token usage that the harness reported when it ended the
 turn: `total_tokens`, `input_tokens` and `output_tokens`, and
@@ -104,5 +104,5 @@ harness reports them. It is what the harness reports, not a measurement,
 and harnesses count differently: Codex and Claude Code report the sum over
 a turn's model requests, OpenCode only the last request. The egress
 gateway logs each connection and request of a sandbox, and the Supervisors
-log each secret that they put into one, with its turn: see
+log each secret that they give it for one, with its turn: see
 [Network and egress](../../operate/egress.md).

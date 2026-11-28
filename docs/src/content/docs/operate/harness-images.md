@@ -25,8 +25,8 @@ The harness runs in this environment:
 | Home | `/home`, also in `HOME`. The files that messages carry are in `/home/.attachments/<turn>/`, under the number of their message's turn. |
 | Working directory | `/home/workspace` |
 | Model endpoint | `AVIARY_LLM_BASE_URL`, `AVIARY_LLM_API_KEY`, `AVIARY_LLM_MODEL`, and `AVIARY_LLM_HEADERS`, the provider's headers as a JSON object. The URL is the provider's. The key, and each header with a secret value, is the placeholder `aviary`, which the egress gateway replaces. |
-| MCP servers | `AVIARY_MCP_SERVERS`: the names of the MCP servers that the harness gets when it starts, separated by spaces, so that the image can set the harness up for each. |
-| Persistence | The home is the sandbox's durable directory, which its snapshot keeps while the session sleeps. The harness keeps running across a sleep, and between turns until the model, its provider's URL or headers, the agent's instructions or the session's MCP servers change: the next turn then gets a new harness, which resumes the session. |
+| MCP servers | `AVIARY_MCP_SERVERS`: the names of the session's MCP servers when the harness starts, separated by spaces and without `aviary`, so that the image can set the harness up for each. |
+| Persistence | The home is the sandbox's durable directory, which its snapshot keeps while the session sleeps. The harness keeps running between turns, and across a sleep if the [snapshot](./storage.md#the-snapshot) keeps the sandbox's memory. A turn gets a new harness, which resumes the session, when the last one exited or failed a turn, or when the model, its provider's URL or headers, the agent's instructions or the session's MCP servers changed. |
 | Network | The hosts that the installation allows and those of the turn, through Agent Substrate's egress gateway, which takes the connections without a proxy setting. For the hosts whose requests get secrets, the gateway reads the HTTPS traffic with a certificate that the sandbox trusts: `/etc/aviary/trust/ca.pem` holds it with the public certificate authorities, and `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `GIT_SSL_CAINFO` and `PIP_CERT` name that file. Names resolve only for the allowed hosts. The runner listens on port 80, where Substrate reaches it. |
 
 The runner talks to the harness over its standard input and output with the
@@ -50,7 +50,8 @@ The runner talks to the harness over its standard input and output with the
   forms, and a call to it can wait until a person answers on one of them:
   the answer is the call's result. The agent writes a surface in A2UI
   Express, which the runner turns into A2UI with the A2UI agent SDK. The
-  runner reports what a call draws, not the call itself. The skill
+  runner reports what a call draws, and the call itself only if it fails or
+  the image does not set `AVIARY_MCP_TOOL_TITLE`. The skill
   `aviary-a2ui` tells the agent how; the runner writes it into
   `/home/.aviary/skills`, whose path the description of `show` gives, and
   into `AVIARY_SKILLS_DIR`.
@@ -215,7 +216,8 @@ images in this repository handle these cases:
 - **Refusals.** OpenCode and Codex end the turn when a person refuses an
   action: OpenCode with the stop reason `end_turn`, Codex with `cancelled`.
   Claude Code tells the model that the action was refused, and the turn goes
-  on. Aviary records the turn as the harness ends it.
+  on, but a refused plan ends the turn with `cancelled`. Aviary records the
+  turn as the harness ends it.
 - **How long "always" lasts.** An `allow_always` answer lasts as long as the
   harness remembers it. OpenCode forgets it when its process exits. Codex
   writes a rule into its directory in the session home, and reads it again

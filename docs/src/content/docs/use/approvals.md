@@ -22,8 +22,9 @@ overview says that an agent is waiting for you.
 
 - **What a harness asks depends on the harness** and on how its image
   configures it. Aviary passes the requests and the answers through
-  unchanged. The images in this repository start their harnesses so that
-  they do not ask before acting: see
+  unchanged, except that the runner allows a call of
+  [`show`](./surfaces.md) itself. The images in this repository start their
+  harnesses so that they do not ask before acting: see
   [Harness images](../operate/harness-images.md). Claude Code still asks
   whether to carry out a plan that it made in plan mode, and asks for
   confirmation before a few actions in any mode.
