@@ -52,8 +52,8 @@ const VERSION = "1.0";
 class Feed {
   readonly processor: MessageProcessor<ReactCatalogComponent>;
   error?: string;
-  // How many of the messages were processed and the data that they left, or
-  // what was drawn last.
+  // For messages: how many were processed and the data that they left. For
+  // a drawn surface: the JSON of what was drawn last.
   private seen = 0;
   private left = "";
   private last?: string;
@@ -78,9 +78,9 @@ class Feed {
 
   snapshot = () => this.version;
 
-  // take gives the processor what it has not had yet: the new messages, one
-  // at a time, or what is drawn now, with now its JSON. A message that fails
-  // leaves the surface as the other messages made it.
+  // take passes the processor what it has not processed yet: the new
+  // messages, one at a time, or drawn, whose JSON is now, if it changed. A
+  // message that fails leaves the surface as the other messages made it.
   take(id: string, messages?: A2uiMessage[], drawn?: Drawn, now?: string) {
     if (messages && messages.length > this.seen) {
       for (const message of messages.slice(this.seen)) {
@@ -165,9 +165,9 @@ export function Surface({
   onAction?: OnAction;
   ref?: Ref<SurfaceHandle>;
 }) {
-  // What the surface has when it first renders is processed at once, and
-  // what comes later before the next paint, so that the components update
-  // with what they show.
+  // What the surface has on its first render is processed at once, and what
+  // comes later in a layout effect, so that the components update before
+  // the next paint.
   const now = drawn && JSON.stringify(drawn);
   const [feed] = useState(() => {
     const feed = new Feed(!drawn);

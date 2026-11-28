@@ -106,7 +106,7 @@ export function Menu({
   );
 }
 
-// MenuItem is a menu row: a link if it has to, and a button otherwise.
+// MenuItem is a menu row: a link if to is set, and a button otherwise.
 export function MenuItem({
   text,
   small,

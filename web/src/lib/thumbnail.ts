@@ -1,7 +1,7 @@
 import type { Kind } from "./files.ts";
 
-// The thumbnail's side in pixels: twice the tile's, for high-density
-// screens.
+// The thumbnail's side in pixels, larger than its tile so that it stays sharp
+// on high-density screens.
 const SIDE = 96;
 
 // thumbnail renders a square thumbnail of a file: the center of an image, or

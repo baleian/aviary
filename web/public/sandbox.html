@@ -4,10 +4,9 @@
     <meta charset="utf-8" />
     <title>Preview</title>
     <script>
-      // The web UI shows an agent's web page in a frame of this page. The
-      // server sends this page with an opaque origin, so the scripts of the
-      // shown page cannot reach the web UI. The web UI posts the page, which
-      // replaces this one.
+      // The web UI loads this page in a frame and posts it an agent's web
+      // page, which replaces this one. The server sends this page with an
+      // opaque origin, so the shown page's scripts cannot reach the web UI.
       addEventListener("message", function (event) {
         // Accept only the web UI that frames this page.
         if (event.source !== parent || event.origin !== location.origin) return;

@@ -42,10 +42,10 @@ import { useStanding } from "./standing.ts";
 
 const ToneSchema = z.enum(["neutral", "info", "good", "warn", "bad", "dusk"]);
 
-// The schema descriptions are what the catalog tells agents about these
-// components. A property of one of A2UI's common types is described as the
-// basic catalog describes it, so that the binder still resolves it, and so
-// is each component, with spec.
+// The catalog tells agents about these components through their schema
+// descriptions. Properties of A2UI's common types are described the way the
+// basic catalog describes them, so that the binder still resolves them, and
+// spec describes each component the same way.
 const dynamicString = (description: string) =>
   CommonSchemas.DynamicString.describe(
     `REF:#/$defs/DynamicString|${description}`,

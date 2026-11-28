@@ -91,7 +91,8 @@ function Entered({ me }: { me: Me }) {
   const projects = useProjects();
   if (projects.isPending) return <Wait />;
   if (projects.isError) {
-    // The API lets such a caller read only their own identity.
+    // A caller in no group that may use the installation can read only
+    // their own identity.
     const shut =
       projects.error instanceof ApiError && projects.error.status === 403;
     return shut ? <Shut me={me} /> : <Unreachable error={projects.error} />;

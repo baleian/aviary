@@ -4,7 +4,7 @@
 // surface with its data first, then its components a few at a time, so that
 // it fills in as it arrives.
 
-// The web UI's catalog, which also has A2UI's basic components.
+// The catalog that agents draw with, which also has A2UI's basic components.
 export const CATALOG = "urn:aviary:a2ui:v1";
 const BASIC = "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json";
 const VERSION = "1.0";

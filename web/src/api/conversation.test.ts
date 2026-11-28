@@ -325,8 +325,8 @@ it("keeps what the events of a turn told when the turns are read again", async (
     turn(1, { ended_at: "x", items: [{ type: "message", text: "Old." }] }),
     told,
   ]);
-  // The API lists the newest turn first, and a turn that has not ended
-  // without its items.
+  // The API lists the newest turn first, and lists a turn that has not
+  // ended without its items.
   const answer = answering();
   const wrapper = ({ children }: { children: ReactNode }) =>
     createElement(QueryClientProvider, { client: queryClient }, children);

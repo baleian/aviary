@@ -11,9 +11,9 @@ import { type How, show, ticks, useWidth } from "./numbers.ts";
 // figure's sparkline, and table cells. Series take the colors of the
 // categorical palette in a fixed order.
 
-// A table column, and how its cells show: as text, a number, a badge in the
-// tone that tones gives its value, a bar of a fraction from 0 to 1, a change
-// whose good direction is better, or code.
+// A table column. kind sets how its cells show: as text, a number, a badge
+// in the tone that tones maps its value to, a bar of a fraction from 0 to 1,
+// a change that is good in the direction of better, or code.
 export interface Column extends How {
   key: string;
   label: string;

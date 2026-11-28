@@ -779,8 +779,8 @@ function emit(turnID, type, data) {
 
 // ---- Changes --------------------------------------------------------------
 
-// changed sends the change streams every session that changed since they
-// were last told of it, as it is now. Changes that come together are sent
+// changed sends the change streams the current state of every session that
+// changed since they last received it. Changes that come together are sent
 // once.
 function changed() {
   if (telling || !told) return;
@@ -2028,7 +2028,7 @@ route("POST", "/v1/agents/{aid}/sessions", ({ who, body }, aid) => {
   db.sessions.push(session);
   return [201, sessionRecord(session)];
 });
-// The sessions that the caller may read: its own with sessions.run, and
+// The sessions that the caller may read: their own with sessions.run, and
 // everyone's with sessions.view_all or as an administrator.
 route("GET", "/v1/agents/{aid}/sessions", ({ who, query }, aid) => {
   if (!UUID.test(aid)) notFound();
@@ -2601,12 +2601,11 @@ export function open(turnID, { token = "", after = "" } = {}, onEvent, onEnd) {
 const STREAM_LIFE = 5 * 60 * 1000;
 
 // watch answers GET /v1/projects/{id}/events. If the request is rejected, it
-// returns the response. Otherwise it calls onEvent with a "session" event for
-// each project session that changes from then on and that the caller may
-// read, as the session is after the change. The stream ends after a few
-// minutes, so that the caller's token and permissions are checked again when
-// the next one opens; onEnd is called then. The returned close() ends the
-// stream earlier.
+// returns the response. Otherwise it calls onEvent with a "session" event
+// for the new state of each project session that changes from then on and
+// that the caller may read. The stream ends after a few minutes, so that the
+// caller's token and permissions are checked again when the next one opens;
+// onEnd is called then. The returned close() ends the stream earlier.
 export function watch(
   projectID,
   { token = "" } = {},

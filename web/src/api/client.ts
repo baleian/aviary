@@ -147,8 +147,8 @@ export const api = {
   },
 
   // changes follows a project's changes: GET /v1/projects/{id}/events. It
-  // calls onSession with each changed session that the caller may read, as
-  // it is after the change. The stream does not replay earlier changes, so
+  // calls onSession with the new state of each changed session that the
+  // caller may read. The stream does not replay earlier changes, so
   // onOpen is called each time it opens: data loaded before then may be
   // stale. The stream reopens when the API ends it or the connection breaks,
   // and gives up with onError if the API rejects it. changes returns a

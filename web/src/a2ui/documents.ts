@@ -70,9 +70,9 @@ Example 3: A dashboard of figures, a chart and a table
 \`\`\``;
 
 // documents returns the catalog that agents draw with, as a list of one A2UI
-// catalog document. Its instructions are those of the basic catalog, whose
-// components it includes, followed by those of the components that show
-// data.
+// catalog document. Its instructions are the basic catalog's, whose
+// components it includes, followed by the instructions for the components
+// that show data.
 export function documents() {
   const instructions = `${(basicCatalog.instructions ?? "").replaceAll(BASIC_ID, AGENT)}\n\n${DATA}`;
   const agent = AGENT_CATALOGS.find((catalog) => catalog.id === AGENT)!;

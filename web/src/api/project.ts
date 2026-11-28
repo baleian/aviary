@@ -25,7 +25,7 @@ export const PERMISSIONS: Permission[] = [
   "sessions.control_all",
 ];
 
-// What every project screen shows of the project.
+// The project data that every project screen uses.
 export interface ProjectContext {
   project: Tinted<Project>;
   agents: Tinted<Agent>[];

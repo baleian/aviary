@@ -36,8 +36,8 @@ export function status(turn: Turn): Status {
 
 // followed returns the status of a turn whose events the web UI follows. A
 // turn that waits in the queue has a position. A queued turn without one was
-// dispatched at once and waits only for its sandbox, though its state stays
-// "queued" until the harness has the message.
+// dispatched at once and waits only for its sandbox: its cached state stays
+// "queued" until the web UI learns that it left the queue.
 export function followed(turn: Turn): Status {
   const stands = status(turn);
   return stands === "queued" && !turn.position ? "starting" : stands;
@@ -58,8 +58,7 @@ export function standingText(session: Session): string {
   return STATUS_NAMES[stands];
 }
 
-// working reports whether stands is that of a dispatched turn that has not
-// ended.
+// working reports whether stands means a dispatched turn that has not ended.
 export function working(stands: Standing): boolean {
   return ["starting", "running", "waiting", "asking", "stopping"].includes(
     stands,
