@@ -557,7 +557,8 @@ const DateTimeInput = createComponentImplementation(
     const time = !!props.enableTime;
     const type = date && time ? "datetime-local" : time ? "time" : "date";
     const raw = String(props.value ?? "");
-    // A datetime-local input takes neither seconds nor a time zone.
+    // The inputs reject a time zone, so the value is cut to the date and
+    // the minutes.
     const value =
       type === "datetime-local"
         ? raw.slice(0, 16)

@@ -63,8 +63,9 @@ async function renewed(refused: string): Promise<boolean> {
 
 const refused = new Set<() => void>();
 
-// onUnauthenticated calls listener whenever the API rejects a request for
-// lack of a valid token. It returns a function that removes the listener.
+// onUnauthenticated calls listener whenever a request fails for lack of a
+// valid token that could not be renewed. It returns a function that removes
+// the listener.
 export function onUnauthenticated(listener: () => void): () => void {
   refused.add(listener);
   return () => {

@@ -1283,10 +1283,9 @@ function run(turn, play, { answers = {}, instant = false, asks = false } = {}) {
   (async () => {
     try {
       if (!turn.started_at && !play.never) {
-        // A session's first turn waits for its sandbox to be created, as
-        // does the turn after the sandbox was lost; a later turn waits for a
-        // sleeping sandbox to wake. The session reports its sandbox awake
-        // from the moment that it is created or woken.
+        // A turn waits for a sandbox to be created if its session has none
+        // or lost it, and for a sleeping one to wake. The session reports
+        // its sandbox awake from the moment that it is created or woken.
         const wait =
           !session.sandbox || session.sandbox === "lost"
             ? 1900
@@ -2139,8 +2138,7 @@ route("GET", "/v1/limits", () => {
 
 // ---- The files of a workspace -----------------------------------------------
 
-// The most directory entries that one response lists, and the most results
-// that a search returns.
+// The default numbers of entries in a directory listing and in a search.
 const LISTED = 200;
 const FOUND = 100;
 
@@ -2150,9 +2148,9 @@ const BEGINS = 1600;
 
 // filesOf returns the session's workspace for a caller who may do the act,
 // and how long the response waits for the sandbox. A sleeping sandbox is
-// woken if a worker has room for it. A session without turns has no sandbox
-// and an empty workspace; writing to it creates the sandbox. An ended
-// session has no files.
+// woken if a worker has room for it. A session without a sandbox has an
+// empty workspace; writing to it creates the sandbox. An ended session has
+// no files.
 function filesOf(who, sid, act) {
   const session = withSession(who, sid, act);
   if (session.ended_at) refuse(409, "session_ended", "the session has ended");

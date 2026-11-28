@@ -1,5 +1,5 @@
 // Settings are the installation's settings for the web UI, read from
-// /config.json at the web UI's origin before anything renders.
+// /config.json at the web UI's origin before the screens render.
 export interface Settings {
   // The API's URL if it is at another origin, such as
   // https://api.example.com. The API must allow the web UI's origin.

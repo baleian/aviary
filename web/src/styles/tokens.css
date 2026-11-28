@@ -1,6 +1,7 @@
-/* Design tokens. Every color in the web UI is one of these, so that the dark
-   theme is one block of overrides. The document's data-theme sets the theme,
-   and an element can set the other one for its part of the page. */
+/* Design tokens. Every color that differs between the themes is one of these,
+   so that the dark theme is one block of overrides. The document's
+   data-theme sets the theme, and an element can set the other one for its
+   part of the page. */
 :root,
 [data-theme="light"] {
   color-scheme: light;

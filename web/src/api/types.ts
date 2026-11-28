@@ -122,7 +122,7 @@ export interface McpServer {
   url: string;
   transport: Transport;
   headers?: Header[];
-  // The tools that the server listed when it was last asked, and when.
+  // The tools that the server last listed, and when.
   tools?: Tool[];
   tools_listed_at?: string;
   created_at: string;
@@ -224,7 +224,7 @@ export interface Attachment {
 }
 
 // A turn: a message to a session, and what the agent did with it. A session
-// includes its newest turn, without the text.
+// includes its newest turn, without the text and the items.
 export interface Turn {
   id: string;
   session_id: string;
@@ -244,7 +244,7 @@ export interface Turn {
   // report it, not its record.
   position?: number;
   failure?: { reason: string; message?: string };
-  // Why the model stopped, for a turn that completed.
+  // Why the harness ended the turn, if it reported a reason.
   stop_reason?: string;
   usage?: Usage;
   // Approval requests that wait for an answer, while the turn has not ended.
@@ -351,7 +351,8 @@ export interface Session {
   ended_at?: string;
   // Why the session ended, unless a caller ended it.
   end_reason?: "expired" | "agent_deleted";
-  // Absent before the first turn and after the session has ended.
+  // Absent while the session has no sandbox: until its first turn or the
+  // first file written to its workspace, and after it has ended.
   sandbox?: "awake" | "asleep" | "lost";
   // IDs of the MCP servers for the next turn: the agent's, with what the
   // session turned on or off.

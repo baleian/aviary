@@ -89,7 +89,7 @@ export function sessionAccess(
 }
 
 // controls reports whether the caller may stop a turn and answer its
-// approval requests.
+// approval requests and surfaces.
 export function controls(context: ProjectContext, me: Me, turn: Turn): boolean {
   if (me.admin) return true;
   return turn.created_by === me.id
