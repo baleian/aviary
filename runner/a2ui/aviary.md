@@ -18,5 +18,5 @@ A turn creates at most {surfaces} surfaces, with at most {turn} bytes of A2UI, e
 A2UI has had several versions, whose names differ, and you may remember another. Write only what this skill says, and do not guess a component or a property:
 
 - `guide.md`: how to lay out a surface and show data, with examples.
-- `components/<Name>.md`: the signature of a component and what its properties mean. Read each that you use. The components are {components}.
+- `components/<Name>.md`: the signature of a component and what its properties mean. Those of {common}, which most surfaces use, are at the end of this file. Read the files of the others that you use: {components}.
 - `functions.md`: the functions, such as `formatString`, and the checks of inputs.

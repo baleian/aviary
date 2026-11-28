@@ -38,6 +38,9 @@ const written = (components, functions) => {
   );
 };
 
+// The components that most surfaces use, whose signatures SKILL.md has.
+const COMMON = ["Column", "Row", "Card", "Text", "Button", "TextField"];
+
 const names = [...catalog.components.keys()].sort();
 const files = {};
 for (const name of names) {
@@ -60,15 +63,18 @@ files["guide.md"] =
 const core = new SkillGenerator(
   new ExpressFormat([catalog]),
 ).generateCoreSkill().content;
-const aviary = readFileSync(
-  new URL("aviary.md", import.meta.url),
-  "utf8",
-).replace("{components}", names.join(", "));
+const common = written(COMMON, []);
+const aviary = readFileSync(new URL("aviary.md", import.meta.url), "utf8")
+  .replace("{common}", COMMON.join(", "))
+  .replace(
+    "{components}",
+    names.filter((name) => !COMMON.includes(name)).join(", "),
+  );
 files["SKILL.md"] = new Skill({
   name: "aviary-a2ui",
   description:
     "Draw charts, tables, figures and forms in the conversation with show, the tool of the MCP server aviary, in A2UI Express. Read it before you call show.",
-  content: `${aviary.trim()}\n\n${core.trim()}\n`,
+  content: `${aviary.trim()}\n\n${core.trim()}\n\n${common.slice(0, common.indexOf(FUNCTIONS)).trim()}\n`,
 }).toMarkdown();
 
 for (const [path, text] of Object.entries(files)) {

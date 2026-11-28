@@ -315,8 +315,15 @@ root = Column([Text("Plan"), Button(Text("Go"), "primary", Event("go", {env: $/e
             let text = fs::read_to_string(root.join(file)).unwrap();
             assert!(!text.trim().is_empty(), "{file}");
         }
-        // Every component that SKILL.md names has its file.
-        let named = skill.split("The components are ").nth(1).unwrap();
+        // SKILL.md has the signatures of the components that most surfaces
+        // use, and every other component that it names has its file.
+        for component in ["Column", "Row", "Card", "Text", "Button", "TextField"] {
+            assert!(skill.contains(&format!("• {component}(")), "{component}");
+        }
+        let named = skill
+            .split("Read the files of the others that you use: ")
+            .nth(1)
+            .unwrap();
         let named = &named[..named.find('.').unwrap()];
         for component in named.split(", ") {
             let file = root.join("components").join(format!("{component}.md"));
