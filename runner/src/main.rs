@@ -25,22 +25,22 @@
 //! the agent cannot answer its own approval requests.
 //!
 //! Each permission request from the harness becomes an approval request of
-//! the turn, which waits until a person answers it.
+//! the turn, which waits until a person answers it or the turn is cancelled.
 //!
 //! Every harness also gets the runner's own MCP server, `aviary`, whose tool
 //! `show` draws surfaces in the conversation: the runner checks each call's
 //! A2UI messages and reports them as turn events. If the image says how the
-//! harness titles tool calls, a call of show is reported as a tool call only
-//! when it fails. A call may wait on one of the surfaces until a person
-//! answers there; the wait is a request of the turn, numbered with its
-//! approval requests, and the answer is the call's result.
+//! harness titles tool calls, a call of show needs no approval and is
+//! reported as a tool call only when it fails. A call may wait on one of the
+//! surfaces until a person answers there; the wait is a request of the turn,
+//! numbered with its approval requests, and the answer is the call's result.
 //!
-//! The harness is started for the first turn and kept for later turns, until
-//! a turn has a different environment, instructions or set of MCP servers:
-//! that turn gets a new harness. The runner stores the harness session ID in
-//! the home, which outlives the sandbox's processes, so a new harness, or a
-//! new runner in a sandbox that kept only its files, resumes the same
-//! session.
+//! The harness is started for the first turn and kept for later turns. A turn
+//! gets a new harness if the last one exited or failed, or if the turn has a
+//! different environment, instructions or set of MCP servers. The runner
+//! stores the harness session ID in the home, which outlives the sandbox's
+//! processes, so a new harness, or a new runner in a sandbox that kept only
+//! its files, resumes the same session.
 //!
 //! A harness reaches its MCP servers at their URLs, with each server's
 //! headers. A server whose transport the harness does not support is left
