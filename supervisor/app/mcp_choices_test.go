@@ -86,8 +86,8 @@ func (s *supervisor) agentProvider(agent string) string {
 	return read.Model.Provider
 }
 
-// A session has its agent's MCP servers except those that it turns on or
-// off, from when it begins until it ends, and follows its agent in the rest.
+// A session turns MCP servers on or off from when it begins until it ends,
+// and has its agent's servers for the rest, following changes to the agent.
 // Its record lists the MCP servers of its next turns.
 func TestSessionsTurnMcpServersOnAndOff(t *testing.T) {
 	t.Parallel()
@@ -165,7 +165,7 @@ func TestSessionsTurnMcpServersOnAndOff(t *testing.T) {
 		t.Errorf("servers after going back to the agent's = %v", got)
 	}
 
-	// A session that has ended has none, and they stay.
+	// A session that has ended has none, and they cannot be changed.
 	if got := on("DELETE", "/v1/sessions/"+plain.ID, "", http.StatusOK); got != nil {
 		t.Errorf("servers of an ended session = %v, want none", got)
 	}

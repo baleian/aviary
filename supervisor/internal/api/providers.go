@@ -343,7 +343,7 @@ type listed struct {
 // endpointModels lists the models of a model endpoint that need not be
 // registered: the request gives a provider's URL, headers and key, which are
 // not stored. If the request names a registered provider, its stored secrets
-// are used as a replacement of the provider would keep them.
+// are used while the URL stays the same, as when the provider is replaced.
 func (a *api) endpointModels(w http.ResponseWriter, r *http.Request) error {
 	projectID, err := pathID(r, "pid")
 	if err != nil {
@@ -412,8 +412,8 @@ func (a *api) listModels(w http.ResponseWriter, r *http.Request, provider store.
 	return nil
 }
 
-// ask sends GET models under the URL of the provider's endpoint, and returns
-// the result.
+// ask sends GET {url}/models to the provider's endpoint, and returns the
+// result.
 func (a *api) ask(ctx context.Context, provider store.Provider) (listed, error) {
 	at, err := url.Parse(provider.URL)
 	if err != nil {

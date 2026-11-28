@@ -53,7 +53,7 @@ func TestConnectionsOfASandboxAreAttributed(t *testing.T) {
 	want["turn"] = second.ID
 	attributed("next turn", want)
 
-	// A sandbox that is not that of a session is refused.
+	// A sandbox that belongs to no session is refused.
 	if got, code := s.attribute("not-a-session"); code != codes.PermissionDenied {
 		t.Errorf("connection of another sandbox attributed to %v (%v), want PermissionDenied", got, code)
 	}

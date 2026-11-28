@@ -115,7 +115,7 @@ func kept(server *objectstest.Server) []string {
 }
 
 // carrying sends the message with the attachments, and returns the status
-// and the answer as it is.
+// and the decoded response.
 func (s *supervisor) carrying(session, text string, attachments ...string) (int, map[string]any) {
 	s.t.Helper()
 	body, err := json.Marshal(map[string]any{"text": text, "attachments": attachments})
@@ -376,7 +376,7 @@ func TestMessageRefusesAttachmentsThatAreNotItsOwn(t *testing.T) {
 	if status, _ := s.request("GET", "/v1/sessions/"+session+"/turns", "", &list); status != http.StatusOK || len(list.Turns) != 1 {
 		t.Errorf("the session has %d turns after refused messages (status %d), want its one turn", len(list.Turns), status)
 	}
-	// Two files of one name get different names in the message.
+	// Two files with the same name get different names in the message.
 	again := s.attach(session, "mine.txt", "d")
 	status, second := s.carrying(session, "two", mine.ID, again.ID)
 	if status != http.StatusAccepted {

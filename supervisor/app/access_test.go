@@ -140,8 +140,8 @@ func TestWhoMayDoWhat(t *testing.T) {
 		{"GET", "/v1/sessions/" + session + "/turns", ``, reading},
 		{"GET", "/v1/turns/" + turn, ``, reading},
 		{"GET", "/v1/turns/" + turn + "/events", ``, reading},
-		// Besides admins, only the creator of the session may send messages,
-		// and turn MCP servers on and off for them.
+		// Besides admins, only the session's creator may send messages and
+		// turn its MCP servers on and off.
 		{"POST", "/v1/sessions/" + session + "/messages", `{}`, "pffpfffffh"},
 		{"PUT", "/v1/sessions/" + session + "/mcp-servers/" + tools, `{"enabled": true}`, "pffpfffffh"},
 		// The same holds for uploading the files that messages carry, which

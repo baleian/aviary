@@ -540,7 +540,7 @@ func browserOrigins() ([]string, error) {
 
 // crossOrigin returns the API for browsers: pages of the origins may call
 // it, and pages of other origins may not. Without origins it returns api
-// unchanged, which browsers let only pages of the API's own origin call.
+// unchanged, and browsers let only pages of the API's own origin call it.
 func crossOrigin(origins []string, api http.Handler) http.Handler {
 	if len(origins) == 0 {
 		return api

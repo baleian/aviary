@@ -686,7 +686,7 @@ func (a *api) createMessage(w http.ResponseWriter, r *http.Request) error {
 	}
 	carried, err := a.store.TurnAttachments(r.Context(), []uuid.UUID{turn.ID})
 	if err != nil {
-		// The turn is already accepted, so the response names it without them.
+		// The turn is already accepted, so it is returned without them.
 		slog.ErrorContext(r.Context(), "read attachments of turn", "turn", turn.ID, "error", err)
 	}
 	// The turn is accepted once stored, so failing to publish its position
@@ -756,9 +756,8 @@ func (a *api) listTurns(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// reported returns the turn as the API reports it: a dispatched turn has left
-// the queue and is reported as running, since which Supervisor follows it is
-// internal.
+// reported returns the turn as the API reports it: a turn that has left the
+// queue is running, whether or not a Supervisor follows it yet.
 func reported(turn store.Turn) store.Turn {
 	if turn.State == store.TurnDispatching {
 		turn.State = store.TurnRunning

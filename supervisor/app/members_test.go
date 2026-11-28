@@ -47,7 +47,8 @@ func TestMembers(t *testing.T) {
 		team.Group != "team-a" || team.User != nil || team.Role != "editor" || team.Permissions != nil || team.ProjectID != project || team.ID == "" {
 		t.Errorf("add group = %d %+v", status, team)
 	}
-	// Custom permissions are completed and ordered as those of a role.
+	// Custom permissions, like a role's, include the implied ones in canonical
+	// order.
 	if status, _ := s.request(http.MethodPost, "/v1/projects/"+project+"/members", `{"user": "alice@example.com", "permissions": ["sessions.control_all"]}`, &alice); status != http.StatusCreated ||
 		alice.User == nil || alice.User.Username != "alice@example.com" || alice.User.ID != "" || alice.Group != "" || alice.Role != "custom" ||
 		!slices.Equal(alice.Permissions, []string{"project.view", "sessions.view_all", "sessions.control_all"}) {

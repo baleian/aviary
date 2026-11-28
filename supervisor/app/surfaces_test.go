@@ -18,8 +18,8 @@ func drew(surface string, drawn any) message {
 	return message{"surface.update", map[string]any{"id": surface, "message": drawn}}
 }
 
-// waitsOn is the event of an agent's call that waits on the surface, whose
-// request ID is request.
+// waitsOn is the event of an agent's call, with the request ID request, that
+// waits on the surface.
 func waitsOn(surface, request string) message {
 	return message{"surface.waiting", map[string]string{"id": surface, "request": request}}
 }

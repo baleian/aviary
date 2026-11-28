@@ -24,8 +24,8 @@ var (
 )
 
 // maxFileName is the longest name of an attachment, in bytes. It leaves room
-// within the file system's name limit for the number that tells apart the
-// files of one name in a message.
+// within the file system's name limit for the number that store.UniqueNames
+// adds to a repeated name.
 const maxFileName = 200
 
 // getLimits returns the installation's limits on attachments and on files

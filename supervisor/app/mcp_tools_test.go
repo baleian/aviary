@@ -115,7 +115,7 @@ func TestTheToolsOfAnMcpServerAreListed(t *testing.T) {
 			t.Errorf("%s: %+v, want %+v", name, got, test.want)
 		}
 	}
-	// A server that answers, but not as MCP does, is reached and lists no
+	// A server that answers, but not as an MCP server, is reached and lists no
 	// tools.
 	for name, body := range map[string]string{
 		"a page":                  `{"url": "https://page.example.com/mcp", "transport": "http"}`,
@@ -127,7 +127,7 @@ func TestTheToolsOfAnMcpServerAreListed(t *testing.T) {
 		}
 	}
 
-	// Nothing of it is stored.
+	// Nothing is stored.
 	var registered struct {
 		McpServers []struct{ ID string } `json:"mcp_servers"`
 	}
@@ -207,7 +207,7 @@ func TestTheToolsOfAnMcpServerAreKept(t *testing.T) {
 	}
 
 	// A server that lists other tools now has them once it is asked again.
-	// Asking it changes nothing else of it.
+	// Asking changes nothing else about it.
 	serve(mcpEndpoint(false, "t0ken", "search_issues", "get_issue", "create_issue"))
 	if got := s.toolsListing("POST", "/v1/mcp-servers/"+created+"/tools", ""); got != (toolsGot{reached: true, status: http.StatusOK, tools: "create_issue,get_issue,search_issues"}) {
 		t.Errorf("tools listed again: %+v", got)

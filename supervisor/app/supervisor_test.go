@@ -664,15 +664,15 @@ func (s *supervisor) attribute(sandbox string) (map[string]string, codes.Code) {
 // Model providers and MCP servers.
 
 // endpoints serve the model providers and MCP servers that Supervisors ask,
-// in place of the hosts of their URLs. A request to another host fails, as
-// one to a host that cannot be reached does.
+// in place of the hosts of their URLs. A request to another host fails like
+// one to an unreachable host.
 type endpoints struct {
 	t         *testing.T
 	transport http.RoundTripper
 
 	mu sync.Mutex
-	// at are the addresses of the servers of the endpoints, by host, and got
-	// are the requests that the endpoints got.
+	// at maps each host to the address of its endpoint's server, and got
+	// holds the requests that the endpoints got.
 	at  map[string]string
 	got []passed
 }
@@ -683,8 +683,8 @@ type passed struct {
 	secure                            bool
 }
 
-// serve serves the endpoint at the host, with its port unless it is that of
-// the scheme.
+// serve serves the endpoint at host, which includes the port unless the port
+// is the scheme's default.
 func (e *endpoints) serve(host string, endpoint http.HandlerFunc) {
 	server := httptest.NewServer(endpoint)
 	e.t.Cleanup(server.Close)

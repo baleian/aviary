@@ -12,8 +12,8 @@ import (
 	"aviary/supervisor/internal/driver"
 )
 
-// reaching returns an installation whose Supervisors reach the endpoints in
-// place of the hosts of their URLs, by host.
+// reaching returns an installation whose Supervisors reach each host in
+// served at its endpoint.
 func reaching(t *testing.T, served map[string]http.HandlerFunc, changes ...func(*driver.Config)) *installation {
 	t.Helper()
 	aviary := install(t, changes...)
@@ -135,8 +135,8 @@ func TestTheModelsOfAnEndpointAreListed(t *testing.T) {
 		"no header for an endpoint with one": {`{"url": "https://gateway.example.com/v1"}`, listed{reached: true, status: http.StatusBadRequest}},
 		"an endpoint that redirects":         {`{"url": "https://moved.example.com/v1"}`, listed{reached: true, status: http.StatusFound}},
 		"an endpoint that is not reached":    {`{"url": "https://nowhere.example.com/v1"}`, listed{reason: "the endpoint cannot be reached"}},
-		// An answer that is not a list of models as the OpenAI API gives it
-		// has no models, and a model without an ID is left out.
+		// An answer that is not a list of models in the OpenAI API's form has
+		// no models, and a model without an ID is left out.
 		"an answer that is no list":   {`{"url": "https://other.example.com/v1"}`, listed{reached: true, status: http.StatusOK}},
 		"a list without models":       {`{"url": "https://none.example.com/v1"}`, listed{reached: true, status: http.StatusOK}},
 		"a list with a model to name": {`{"url": "https://some.example.com/v1"}`, listed{reached: true, status: http.StatusOK, models: "the-only-one"}},
@@ -163,7 +163,7 @@ func TestTheModelsOfAnEndpointAreListed(t *testing.T) {
 		t.Errorf("an endpoint with its key in a secret store: %+v", got)
 	}
 
-	// Nothing of it is stored.
+	// Nothing is stored.
 	var registered struct{ Providers []struct{ ID string } }
 	if status, _ := s.request("GET", "/v1/projects/"+project+"/providers", "", &registered); status != http.StatusOK || len(registered.Providers) != 0 {
 		t.Errorf("providers after the listings: status %d, %v", status, registered.Providers)
@@ -222,8 +222,8 @@ func TestTheModelsOfAProviderAreListed(t *testing.T) {
 }
 
 // Before a provider is replaced, it can be tried with its stored secrets: the
-// request names it, and the secrets are used as a replacement would keep
-// them, only while the URL stays the same.
+// request names it, and the secrets are used only while the URL stays the
+// same, as when the provider is replaced.
 func TestAProviderIsTriedWithTheSecretsThatItStores(t *testing.T) {
 	t.Parallel()
 	aviary := reaching(t, map[string]http.HandlerFunc{
@@ -263,7 +263,7 @@ func TestAProviderIsTriedWithTheSecretsThatItStores(t *testing.T) {
 			t.Errorf("%s: %d %q, want 400 %q", name, status, refused.Message, test.why)
 		}
 	}
-	// A try changes nothing of the provider.
+	// A try leaves the provider unchanged.
 	if got := s.listing("GET", "/v1/providers/"+stored+"/models", ""); got != (listed{reached: true, status: http.StatusOK, models: "model-a,model-b"}) {
 		t.Errorf("the provider after the tries: %+v", got)
 	}

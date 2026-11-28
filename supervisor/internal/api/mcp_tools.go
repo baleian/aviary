@@ -153,7 +153,7 @@ func cut(text string, size int) string {
 // serverTools lists the tools of an MCP server that need not be registered:
 // the request gives the server's URL, transport and headers, which are not
 // stored. If the request names a registered server, its stored secrets are
-// used as a replacement of the server would keep them.
+// used while the URL stays the same, as when the server is replaced.
 func (a *api) serverTools(w http.ResponseWriter, r *http.Request) error {
 	projectID, err := pathID(r, "pid")
 	if err != nil {

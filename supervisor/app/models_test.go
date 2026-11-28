@@ -70,8 +70,8 @@ func TestAgentNamesItsModel(t *testing.T) {
 		}
 	}
 
-	// A replaced key goes into the next request, and a replaced URL is that
-	// of the next turn.
+	// A replaced key goes into the next request, and a replaced URL applies
+	// from the next turn.
 	replace := func(body string) {
 		t.Helper()
 		if status, _ := s.request("PUT", "/v1/providers/"+provider, body, nil); status != http.StatusOK {
@@ -110,7 +110,7 @@ func TestAgentNamesItsModel(t *testing.T) {
 	if egress := aviary.made(runner.Sandbox).Egress; !reflect.DeepEqual(egress, keyed(model)) {
 		t.Errorf("egress of the next turn = %+v, want the key for the provider's new host", egress)
 	}
-	// A provider without a key is reached as it is.
+	// A provider without a key is reached without a secret.
 	replace(`{"name": "a provider", "url": "http://model.example.com:8000"}`)
 	if _, code, why := s.fetch(runner.Sandbox, key); code != codes.NotFound || why != "the model provider has no API key" {
 		t.Errorf("the key of a provider without one: refused with %v %q", code, why)
@@ -143,8 +143,8 @@ func TestModelRequestsCarryTheHeadersOfTheirProvider(t *testing.T) {
 		t.Errorf("egress = %+v, want only the key", egress)
 	}
 
-	// Replaced headers are those of the next turn, and a provider without a
-	// key has its headers all the same.
+	// Replaced headers apply from the next turn, and a provider without a key
+	// still has its headers.
 	if status, _ := s.request("PUT", "/v1/providers/"+provider, gateway+`, "headers": [{"name": "x-gateway-route", "value": "team-b"}]}`, nil); status != http.StatusOK {
 		t.Fatalf("PUT provider: status %d, want 200", status)
 	}
@@ -184,7 +184,7 @@ func TestModelRequestsCarryTheSecretsOfTheirHeaders(t *testing.T) {
 		t.Errorf("egress = %+v, want %+v", egress, want)
 	}
 
-	// A secret that a store holds goes without the line break at its end.
+	// A secret from a store is sent without its trailing line break.
 	for uri, secret := range map[string]string{token: "s3cret", team: "t0ken"} {
 		if got, code, why := s.fetch(runner.Sandbox, uri); code != codes.OK || got != secret {
 			t.Errorf("secret %s = %q, refused with %v %q", uri, got, code, why)

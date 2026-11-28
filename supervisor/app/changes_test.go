@@ -174,7 +174,7 @@ func TestSessionChangesAreStreamed(t *testing.T) {
 	}
 	sent("the new title", func(session, _ map[string]any) bool { return session["title"] == "Fix the tests" })
 
-	// A session is sent as it is read.
+	// A session is sent in the form that GET returns.
 	if status, _ := s.request("DELETE", path, "", nil); status != http.StatusOK {
 		t.Fatalf("DELETE %s: status %d, want 200", path, status)
 	}
