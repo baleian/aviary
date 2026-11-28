@@ -371,7 +371,7 @@ export function rolloutForm(id = "rollout_42") {
         variant: "longText",
         placeholder: "What changes for integrators",
         value: at("/form/note"),
-        checks: [required("/form/note", "Write a line for the changelog")],
+        "@checks": [required("/form/note", "Write a line for the changelog")],
       },
       row("acts", ["go", "later"]),
       ...button(
@@ -392,7 +392,9 @@ export function rolloutForm(id = "rollout_42") {
           },
         ),
         "primary",
-        { checks: [required("/form/note", "Write a line for the changelog")] },
+        {
+          "@checks": [required("/form/note", "Write a line for the changelog")],
+        },
       ),
       ...button("later", "Not now", event("not_now", "Not now"), "borderless"),
     ],
@@ -1122,7 +1124,7 @@ export function exportForm(id = "export") {
         label: "Bucket",
         value: at("/form/bucket"),
         placeholder: "s3://",
-        checks: BUCKET,
+        "@checks": BUCKET,
       },
       row("acts", ["go"]),
       ...button(
@@ -1142,7 +1144,7 @@ export function exportForm(id = "export") {
           },
         ),
         "primary",
-        { checks: BUCKET },
+        { "@checks": BUCKET },
       ),
     ],
     {
