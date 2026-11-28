@@ -1074,3 +1074,39 @@ it("says that what the agent drew could not all be shown", () => {
     "Part of this could not be shown",
   );
 });
+
+it("keeps a surface that the agent deleted as it was, taking nothing", () => {
+  const deleted = (item: Item) => {
+    const surface = item as Extract<Item, { type: "surface" }>;
+    surface.messages.push({
+      version: "1.0",
+      deleteSurface: { surfaceId: surface.id },
+    });
+    return surface;
+  };
+  // Even one that would take actions once its turn has ended.
+  const { element } = show({}, [deleted(drawn())], { onAct: vi.fn() });
+  expect(element.querySelector(".a2-stat")!.textContent).toContain("412");
+  const go = within(element).getByRole<HTMLButtonElement>("button", {
+    name: "Go",
+  });
+  expect(go.disabled).toBe(true);
+  cleanup();
+  // The answers on it stay folded within it.
+  const answered = show({}, [
+    deleted(drawn({ asked: true })),
+    { type: "answer", surface: "s1", text: "Never mind" },
+    { type: "message", text: "Closed." },
+  ]);
+  expect(
+    answered.element.querySelector("details.a2-trail summary")!.textContent,
+  ).toBe("1 answer");
+  cleanup();
+  // What only deletes a surface of another turn shows nothing, and nothing
+  // says that it is coming.
+  const elsewhere = show({}, [
+    deleted({ type: "surface", id: "s0", messages: [] }),
+  ]);
+  expect(elsewhere.element.querySelector(".drawn")).toBeNull();
+  expect(elsewhere.element.querySelector("[aria-busy]")).toBeNull();
+});

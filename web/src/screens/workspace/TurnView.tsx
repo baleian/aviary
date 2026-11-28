@@ -74,7 +74,8 @@ interface Trail {
 // agent works and the requests that wait for a person, and once the turn has
 // ended, all of it, folded. Once the turn has ended, a surface that the agent
 // never waited on takes actions too, which are then the next message: one
-// that it waited on keeps what was sent.
+// that it waited on keeps what was sent. One that the agent deleted stays as
+// it was, and takes nothing.
 function Drawn({
   item,
   over,
@@ -96,11 +97,12 @@ function Drawn({
   onSay?: OnSay;
 }) {
   const waiting = !!item.waiting && !over;
-  const locked = !onAct || (over ? !!item.asked : !waiting);
+  const deleted = "deleteSurface" in (item.messages.at(-1) ?? {});
+  const locked = deleted || !onAct || (over ? !!item.asked : !waiting);
   const surface = (
     <Surface
       id={item.id}
-      messages={item.messages}
+      messages={deleted ? item.messages.slice(0, -1) : item.messages}
       className="drawn"
       locked={locked}
       onAction={(action, data) =>

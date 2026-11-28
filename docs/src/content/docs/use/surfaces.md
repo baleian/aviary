@@ -28,7 +28,8 @@ call that was refused shows among the agent's steps, with what was wrong. A
 turn creates at most 32 surfaces, with at most 2 MiB of messages, each at
 most 256 KiB. A surface belongs to the turn that draws it: a later turn
 draws a new surface rather than change it, so the conversation keeps each
-one as it was.
+one as it was. An agent may close a surface of its turn, which then stays as
+it was and takes nothing more.
 
 ## A surface that waits for you
 

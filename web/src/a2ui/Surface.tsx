@@ -201,9 +201,7 @@ export function Surface({
 
   const surface = feed.processor.model.surfacesMap.get(id);
   if (!surface) {
-    if (feed.error !== undefined) return <Broken reason={feed.error} />;
-    // The surface has not been created yet: its components are coming.
-    return messages?.length ? <div className="a2-wait" aria-busy /> : null;
+    return feed.error === undefined ? null : <Broken reason={feed.error} />;
   }
   return (
     <StandingContext.Provider value={{ busy, locked }}>
