@@ -2,8 +2,8 @@ package api
 
 import "testing"
 
-// What a runner says of the range that it sends is passed on to the client
-// only in the form of such a header.
+// A runner's Content-Range is passed on to the client only if it has the
+// header's form.
 func TestTheRangeThatARunnerNamesHasItsForm(t *testing.T) {
 	for said, part := range map[string]bool{
 		"bytes 2-5/12": true, "bytes 0-0/1": true,

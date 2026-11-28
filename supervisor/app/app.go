@@ -1,7 +1,7 @@
 // Package app runs the Supervisor. It reads its settings from the
 // environment and connects to the database, the event log, the secret stores
-// and the identity provider through the plugins of the build. A build is a
-// main package that calls Main with its plugins.
+// and the identity provider through the build's plugins. A build is a main
+// package that calls Main with its plugins.
 package app
 
 import (
@@ -91,8 +91,8 @@ const (
 	shutdownTimeout = 10 * time.Second
 	// identityPatience bounds connecting to the identity provider at startup.
 	identityPatience = 30 * time.Second
-	// keepaliveInterval is the interval and the timeout of the keepalive
-	// pings of the credentials server.
+	// keepaliveInterval is the interval and the timeout of the credentials
+	// server's keepalive pings.
 	keepaliveInterval = 30 * time.Second
 )
 
@@ -250,9 +250,9 @@ func sandboxHostsOf() ([]sandbox.Host, error) {
 	return hosts, nil
 }
 
-// credentialsTLS returns the TLS of the credentials server: its certificate,
-// which the egress gateway trusts, and only the gateway as its client. The
-// files are renewed, so they are read for each connection.
+// credentialsTLS returns the credentials server's TLS configuration: its
+// certificate, which the egress gateway trusts, and only the gateway as its
+// client. The files are renewed, so they are read for each connection.
 func credentialsTLS() (*tls.Config, error) {
 	files := map[string]string{}
 	for _, name := range []string{credentialsCert, credentialsClients, egressGateway} {
@@ -362,11 +362,11 @@ func serve(ctx context.Context, database string, plugins Plugins) error {
 }
 
 // serveOn serves on the listeners until ctx is done. keys seal the stored
-// secrets, stores read the secrets kept in secret stores, callers says who
-// may use the API, origins are the origins whose pages may call it from a
-// browser, and atespace holds the sandboxes. The secrets of providers and
-// servers are served over TLS with secured, or without TLS if it is nil.
-// reach asks providers and servers for their models and tools.
+// secrets, stores read the secrets in secret stores, callers says who may use
+// the API, origins are the origins whose pages may call it from a browser,
+// and atespace holds the sandboxes. The credentials server uses TLS with
+// secured, or no TLS if it is nil. reach asks providers and MCP servers for
+// their models and tools.
 func serveOn(ctx context.Context, on ports, st store.Store, ev *events.Streams, sandboxes driver.Sandboxes, config driver.Config, keys *secret.Keys, stores *secret.Stores, callers api.Callers, origins []string, atespace string, secured *tls.Config, reach *http.Client) error {
 	m := metrics.New(slices.Sorted(maps.Keys(config.Harnesses)), stores.Kinds())
 	stores.Asked = m.SecretRead
@@ -378,7 +378,7 @@ func serveOn(ctx context.Context, on ports, st store.Store, ev *events.Streams, 
 	}
 	// The egress gateway asks for secrets on a port of its own. A peer that
 	// disappears does not close its connections, so both ends send keepalive
-	// pings: the server sends its own and permits those of the gateway.
+	// pings: the server sends its own and permits the gateway's.
 	options := []grpc.ServerOption{
 		grpc.KeepaliveParams(keepalive.ServerParameters{Time: keepaliveInterval, Timeout: keepaliveInterval}),
 		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{
@@ -391,8 +391,8 @@ func serveOn(ctx context.Context, on ports, st store.Store, ev *events.Streams, 
 	}
 	credentialsServer := grpc.NewServer(options...)
 	credprovider.RegisterCredentialProviderServer(credentialsServer, credentials.New(&credentials.Resolver{Store: st, Keys: keys, Stores: stores}, atespace))
-	// It also tells the gateway whom the connections and requests of a sandbox
-	// are for.
+	// It also tells the gateway whom a sandbox's connections and requests are
+	// for.
 	extprocv3.RegisterExternalProcessorServer(credentialsServer, attribution.New(st, atespace))
 	// Metrics have a port of their own, so that they are not exposed with the
 	// API. They are served until serveOn returns.
@@ -497,10 +497,10 @@ func callersOf(ctx context.Context, plugins []identity.Plugin) (api.Callers, err
 	return callers, err
 }
 
-// localhostOfProviders reads the host that stands in for the local host of
-// the URL of a model provider or an MCP server: a host name, which the
-// Supervisor and the sandboxes reach. It is optional: without it nothing
-// stands in, and sandboxes do not reach the local host.
+// localhostOfProviders reads the host name that replaces the local host in
+// the URLs of model providers and MCP servers, for both the Supervisor and
+// the sandboxes. It is optional: without it nothing replaces the local host,
+// and sandboxes do not reach it.
 func localhostOfProviders() (string, error) {
 	host := os.Getenv(modelsLocalhost)
 	if host == "" {
@@ -514,7 +514,8 @@ func localhostOfProviders() (string, error) {
 
 // browserOrigins reads the origins whose pages may call the API from a
 // browser, a JSON list such as ["https://aviary.example.com"]. "*" is every
-// origin, and a host may have one "*" for any part of it.
+// origin, and an origin may have one "*" as a wildcard, as in
+// "https://*.example.com".
 func browserOrigins() ([]string, error) {
 	encoded, err := env(allowedOrigins)
 	if err != nil {
@@ -538,8 +539,8 @@ func browserOrigins() ([]string, error) {
 }
 
 // crossOrigin returns the API for browsers: pages of the origins may call
-// it, and pages of other origins may not. Without origins it is the API as
-// it is, which a browser lets only the pages of the API's own address call.
+// it, and pages of other origins may not. Without origins it returns api
+// unchanged, which browsers let only pages of the API's own origin call.
 func crossOrigin(origins []string, api http.Handler) http.Handler {
 	if len(origins) == 0 {
 		return api
@@ -548,9 +549,9 @@ func crossOrigin(origins []string, api http.Handler) http.Handler {
 		AllowedOrigins: origins,
 		AllowedMethods: []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete},
 		AllowedHeaders: []string{"Authorization", "Content-Type", "Last-Event-ID"},
-		// A page may read when to send a refused message again.
+		// A page may read when to retry a refused request.
 		ExposedHeaders: []string{"Retry-After"},
-		// Seconds for which a browser remembers what it may send.
+		// Seconds for which a browser caches a preflight response.
 		MaxAge: 600,
 	}).Handler(api)
 }

@@ -48,9 +48,9 @@ const (
 	another = "https://elsewhere.example.com"
 )
 
-// A browser asks before it sends what a page of another origin may not send
-// by itself. It is told what the pages of an allowed origin may send, and
-// it asks without a token.
+// A browser sends a preflight request before a cross-origin request that
+// needs one. It is told what the pages of an allowed origin may send, and it
+// asks without a token.
 func TestBrowsersAreToldWhatPagesMaySend(t *testing.T) {
 	t.Parallel()
 	installation := install(t)
@@ -92,8 +92,8 @@ func TestBrowsersAreToldWhatPagesMaySend(t *testing.T) {
 	}
 }
 
-// The answers to the pages of an allowed origin say so, whatever they are,
-// so that the page may read them. The answers to others do not.
+// Every response to a page of an allowed origin says so, whatever its status,
+// so that the page may read it. Responses to other origins do not.
 func TestPagesOfAllowedOriginsReadTheAnswers(t *testing.T) {
 	t.Parallel()
 	installation := install(t)
@@ -112,7 +112,8 @@ func TestPagesOfAllowedOriginsReadTheAnswers(t *testing.T) {
 			t.Errorf("GET %s from the page = %d %v, want %d that the page may read", path, response.StatusCode, response.Header, want)
 		}
 	}
-	// A refusal for want of a token can be read too: the page signs in then.
+	// A refusal for a missing token can be read too, so that the page can
+	// sign in.
 	if response := s.asked(http.MethodGet, "/v1/me", page); response.StatusCode != http.StatusUnauthorized || response.Header.Get("Access-Control-Allow-Origin") != page {
 		t.Errorf("GET /v1/me without a token = %d, allowed for %q", response.StatusCode, response.Header.Get("Access-Control-Allow-Origin"))
 	}

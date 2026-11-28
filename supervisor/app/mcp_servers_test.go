@@ -29,9 +29,9 @@ type mcpServer struct {
 	UpdatedAt     time.Time       `json:"updated_at"`
 }
 
-// A project registers MCP servers, each by a slug of its own. The headers of a
-// server are those of a provider, and authorization is one of them: their
-// secrets are stored or kept in a secret store, and never returned.
+// A project registers MCP servers, each with a slug of its own. A server's
+// headers work like a provider's and may include authorization: their secrets
+// are stored or kept in a secret store, and never returned.
 func TestMcpServers(t *testing.T) {
 	t.Parallel()
 	aviary := install(t)

@@ -38,14 +38,13 @@ type api struct {
 	driver *driver.Driver
 	// keys encrypt secrets before they are stored.
 	keys *secret.Keys
-	// stores checks the secret stores that projects register, and the keys
-	// that providers reference in them.
+	// stores checks the projects' secret stores and reads the secrets
+	// referenced in them.
 	stores  *secret.Stores
 	callers Callers
-	// resolver reads the secrets of providers and MCP servers, which the API
-	// sends them with when it asks them for their models and tools.
-	// outbound sends those requests, and follows no redirect: the answer of
-	// the endpoint is the result.
+	// resolver reads the secrets of providers and MCP servers for the
+	// requests that list their models and tools. outbound sends those
+	// requests and follows no redirect.
 	resolver *credentials.Resolver
 	outbound *http.Client
 	changes  *changes
@@ -91,9 +90,9 @@ func New(ctx context.Context, st store.Store, ev *events.Streams, dr *driver.Dri
 	}
 	go a.sendChanges(ctx)
 	mux := http.NewServeMux()
-	// Admins may do everything. Other callers have, in a project, the
-	// permissions of the members that are them or one of their groups. A
-	// route names the permissions that it needs there.
+	// Admins may do everything. Other callers have, in each project, the
+	// permissions of their memberships, directly or through a group. A route
+	// names the permissions it needs there.
 	mux.Handle("GET /v1/roles", handler(a.listRoles))
 	mux.Handle("PUT /v1/roles/{name}", a.administrator(a.setRole))
 	mux.Handle("GET /v1/harnesses", handler(a.listHarnesses))
@@ -101,8 +100,7 @@ func New(ctx context.Context, st store.Store, ev *events.Streams, dr *driver.Dri
 	mux.Handle("POST /v1/projects", a.administrator(a.createProject))
 	mux.Handle("GET /v1/projects", handler(a.listProjects))
 	mux.Handle("GET /v1/projects/{pid}", a.inProject(needs{projectView}, a.getProject))
-	// Every member may watch. What a member is sent depends on which
-	// sessions it may read.
+	// Every member may watch, and is sent only the sessions it may read.
 	mux.Handle("GET /v1/projects/{pid}/events", a.inProject(needs{projectView}, a.streamChanges))
 	mux.Handle("GET /v1/projects/{pid}/members", a.inProject(needs{projectView}, a.listMembers))
 	mux.Handle("POST /v1/projects/{pid}/members", a.administrator(a.addMember))
@@ -129,12 +127,11 @@ func New(ctx context.Context, st store.Store, ev *events.Streams, dr *driver.Dri
 	mux.Handle("GET /v1/projects/{pid}/agents", a.inProject(needs{projectView}, a.listAgents))
 	mux.Handle("GET /v1/agents/{aid}", a.ofProject(needs{projectView}, "aid", a.ofAgent, a.getAgent))
 	mux.Handle("PUT /v1/agents/{aid}", a.ofProject(needs{agentsManage}, "aid", a.ofAgent, a.replaceAgent))
-	// Deleting an agent ends the sessions of every member, so it also needs
-	// the permission to end them.
+	// Deleting an agent ends every member's sessions, so it also needs the
+	// permission to end them.
 	mux.Handle("DELETE /v1/agents/{aid}", a.ofProject(needs{agentsManage, sessionsControlAll}, "aid", a.ofAgent, a.deleteAgent))
 	mux.Handle("POST /v1/agents/{aid}/sessions", a.ofProject(needs{sessionsRun}, "aid", a.ofAgent, a.createSession))
-	// Every member may list them. What is listed depends on which sessions
-	// the member may read.
+	// Every member may list sessions, and sees only those it may read.
 	mux.Handle("GET /v1/agents/{aid}/sessions", a.ofProject(needs{projectView}, "aid", a.ofAgent, a.listSessions))
 	mux.Handle("GET /v1/sessions/{sid}", a.withSession(reads, a.getSession))
 	mux.Handle("PATCH /v1/sessions/{sid}", a.withSession(retitles, a.updateSession))
@@ -184,8 +181,8 @@ func (a *api) createProject(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// listProjects lists the projects of which the caller or one of its groups
-// is a member, or all projects for an admin.
+// listProjects lists the projects that the caller belongs to, directly or
+// through a group, or all projects for an admin.
 func (a *api) listProjects(w http.ResponseWriter, r *http.Request) error {
 	who := callerOf(r)
 	list := a.store.Projects
@@ -245,13 +242,12 @@ type agentRequest struct {
 	McpServers []string `json:"mcp_servers"`
 }
 
-// agentFrom returns the agent that the request describes, without its slug
-// and harness, which the caller checks. The agent is one of the project.
+// agentFrom returns the project's agent that the request describes, without
+// its slug and harness, which the caller checks.
 func (a *api) agentFrom(r *http.Request, projectID uuid.UUID, request agentRequest) (store.Agent, error) {
 	if request.Model == nil {
 		return store.Agent{}, invalid("model is required")
 	}
-	// The provider must belong to the agent's project.
 	providerID, err := uuid.Parse(request.Model.Provider)
 	if err != nil {
 		return store.Agent{}, invalid("model.provider must be the ID of a provider of the project")
@@ -275,8 +271,8 @@ func (a *api) agentFrom(r *http.Request, projectID uuid.UUID, request agentReque
 	}, nil
 }
 
-// mcpServersOf validates the MCP servers that a request names in mcp_servers,
-// which are servers of the project, and returns them without repeats.
+// mcpServersOf checks that each ID in a request's mcp_servers names one of
+// the project's MCP servers, and returns the IDs without repeats.
 func (a *api) mcpServersOf(r *http.Request, projectID uuid.UUID, named []string) ([]uuid.UUID, error) {
 	if len(named) == 0 {
 		return nil, nil
@@ -329,9 +325,9 @@ func (a *api) createAgent(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// replaceAgent replaces what can be changed of an agent. Its slug names it,
-// and only its harness can continue the conversations of its sessions, so
-// the request leaves both out or as they are.
+// replaceAgent replaces an agent's fields other than its slug, which names
+// it, and its harness, the only one that can continue its sessions'
+// conversations. The request leaves both out or gives them unchanged.
 func (a *api) replaceAgent(w http.ResponseWriter, r *http.Request) error {
 	id, err := pathID(r, "aid")
 	if err != nil {
@@ -364,8 +360,8 @@ func (a *api) replaceAgent(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// deleteAgent deletes the agent: its sessions end, and their sandboxes are
-// deleted. The agent and the conversations are kept.
+// deleteAgent marks the agent deleted, ends its sessions and deletes their
+// sandboxes. The agent's record and its conversations are kept.
 func (a *api) deleteAgent(w http.ResponseWriter, r *http.Request) error {
 	id, err := pathID(r, "aid")
 	if err != nil {
@@ -424,8 +420,8 @@ func (a *api) createSession(w http.ResponseWriter, r *http.Request) error {
 	if err := decode(w, r, &request); err != nil && !errors.Is(err, errNoBody) {
 		return err
 	}
-	// A session that is given its MCP servers keeps how they differ from its
-	// agent's, so that it follows the agent in the rest.
+	// A session given its own MCP servers stores only how they differ from
+	// its agent's, so that it follows the agent in the rest.
 	var mcp map[uuid.UUID]bool
 	if request.McpServers != nil {
 		agent, err := a.store.Agent(r.Context(), agentID)
@@ -460,9 +456,8 @@ func (a *api) createSession(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// listSessions lists the sessions of the agent that the caller may read: its
-// own with sessions.run, and everyone's with sessions.view_all or as an
-// admin.
+// listSessions lists the agent's sessions that the caller may read: its own
+// with sessions.run, and everyone's with sessions.view_all or as an admin.
 func (a *api) listSessions(w http.ResponseWriter, r *http.Request) error {
 	agentID, err := pathID(r, "aid")
 	if err != nil {
@@ -476,8 +471,6 @@ func (a *api) listSessions(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	// A caller reads its own sessions with sessions.run, and everyone's
-	// with sessions.view_all.
 	by, readable := uuid.Nil, true
 	if !holds(r, sessionsViewAll) {
 		by, readable = callerOf(r).id, holds(r, sessionsRun)
@@ -498,19 +491,20 @@ func (a *api) listSessions(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// sessionRecord is a session with its newest turn, if it has one, and the
-// MCP servers that its next turns have, while it has not ended.
+// sessionRecord is a session with its newest turn, if any, and, until the
+// session ends, the MCP servers of its next turns.
 type sessionRecord struct {
 	store.Session
 	LastTurn   *lastTurn   `json:"last_turn,omitempty"`
 	McpServers []uuid.UUID `json:"mcp_servers,omitempty"`
 }
 
-// lastTurn is a turn as its session carries it: a turn record without the
-// text and the items.
+// lastTurn is the newest turn as a session record carries it: a turn record
+// without the text and the items.
 type lastTurn struct {
 	store.Turn
-	// Text is never set. It keeps the text of the turn out of the JSON.
+	// Text shadows the turn's text and is never set, which keeps the text
+	// out of the JSON.
 	Text      string            `json:"text,omitempty"`
 	Approvals []json.RawMessage `json:"approvals,omitempty"`
 	Surfaces  []string          `json:"surfaces,omitempty"`
@@ -571,8 +565,7 @@ func (a *api) getSession(w http.ResponseWriter, r *http.Request) error {
 	return a.respondSession(w, r, session)
 }
 
-// updateSession changes the session's title, the one field that can be
-// changed.
+// updateSession changes the session's title, its only mutable field.
 func (a *api) updateSession(w http.ResponseWriter, r *http.Request) error {
 	id, err := pathID(r, "sid")
 	if err != nil {
@@ -594,8 +587,8 @@ func (a *api) updateSession(w http.ResponseWriter, r *http.Request) error {
 	return a.respondSession(w, r, session)
 }
 
-// setSessionMcpServer turns an MCP server of the project on or off for the
-// next turns of the session.
+// setSessionMcpServer turns one of the project's MCP servers on or off for
+// the session's next turns.
 func (a *api) setSessionMcpServer(w http.ResponseWriter, r *http.Request) error {
 	sessionID, err := pathID(r, "sid")
 	if err != nil {
@@ -635,8 +628,8 @@ func (a *api) setSessionMcpServer(w http.ResponseWriter, r *http.Request) error 
 	return a.respondSession(w, r, session)
 }
 
-// resetSessionMcpServers gives the next turns of the session the MCP servers
-// of its agent again.
+// resetSessionMcpServers gives the session's next turns its agent's MCP
+// servers again.
 func (a *api) resetSessionMcpServers(w http.ResponseWriter, r *http.Request) error {
 	id, err := pathID(r, "sid")
 	if err != nil {
@@ -693,7 +686,7 @@ func (a *api) createMessage(w http.ResponseWriter, r *http.Request) error {
 	}
 	carried, err := a.store.TurnAttachments(r.Context(), []uuid.UUID{turn.ID})
 	if err != nil {
-		// The turn is accepted, so the answer names it also without them.
+		// The turn is already accepted, so the response names it without them.
 		slog.ErrorContext(r.Context(), "read attachments of turn", "turn", turn.ID, "error", err)
 	}
 	// The turn is accepted once stored, so failing to publish its position
@@ -730,9 +723,9 @@ func (a *api) getTurn(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// listTurns lists the turns of a session, newest first. The query parameter
-// limit caps their number, and before, a sequence number, lists only the
-// turns before it, for paging. Sequence numbers start at 1.
+// listTurns lists a session's turns, newest first. The query parameter limit
+// caps their number, and before, a sequence number, lists only the turns
+// before it, for paging. Sequence numbers start at 1.
 func (a *api) listTurns(w http.ResponseWriter, r *http.Request) error {
 	sessionID, err := pathID(r, "sid")
 	if err != nil {
@@ -763,8 +756,9 @@ func (a *api) listTurns(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// reported returns the turn as the API reports it. A turn that has left the
-// queue runs: when a Supervisor follows it is between the Supervisors.
+// reported returns the turn as the API reports it: a dispatched turn has left
+// the queue and is reported as running, since which Supervisor follows it is
+// internal.
 func reported(turn store.Turn) store.Turn {
 	if turn.State == store.TurnDispatching {
 		turn.State = store.TurnRunning
@@ -773,8 +767,9 @@ func reported(turn store.Turn) store.Turn {
 }
 
 // turnRecord is a turn with its items, which are stored when the turn ends;
-// until then clients follow the turn's events. Approvals holds the pending
-// approval requests of a turn that has not ended.
+// until then clients follow the turn's events. Until the turn ends, Approvals
+// holds its pending approval requests and Surfaces the surfaces that wait for
+// an answer.
 type turnRecord struct {
 	store.Turn
 	Attachments []store.Attachment `json:"attachments,omitempty"`
@@ -872,22 +867,22 @@ func (a *api) answerApproval(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// said is what a person says on a surface: by a button, its action, and the
-// data of the surface if the person changed it.
+// said is a person's answer on a surface: the text, the action of the button
+// pressed, if any, and the surface's data if the person changed it.
 type said struct {
 	Text   string          `json:"text"`
 	Action *pressed        `json:"action,omitempty"`
 	Data   json.RawMessage `json:"data,omitempty"`
 }
 
-// pressed is the action of a button of a surface, with its context.
+// pressed is a surface button's action, with its context.
 type pressed struct {
 	Name    string          `json:"name"`
 	Context json.RawMessage `json:"context,omitempty"`
 }
 
-// acted is the action of a button on a surface of an ended turn of the
-// session, which a message carries.
+// acted is a button's action on a surface of one of the session's ended
+// turns, carried by a message.
 type acted struct {
 	Turn    uuid.UUID       `json:"turn"`
 	Surface string          `json:"surface"`
@@ -901,8 +896,7 @@ func object(value json.RawMessage) bool {
 	return len(value) == 0 || value[0] == '{'
 }
 
-// actionOf checks the action that a message carries, and returns it as the
-// turn keeps it.
+// actionOf checks a message's action and returns it as the turn stores it.
 func (a *api) actionOf(ctx context.Context, sessionID uuid.UUID, action acted) (json.RawMessage, error) {
 	switch {
 	case action.Surface == "":
@@ -922,8 +916,8 @@ func (a *api) actionOf(ctx context.Context, sessionID uuid.UUID, action acted) (
 	return json.Marshal(action)
 }
 
-// answerSurface records what a person said on a surface that a call of the
-// agent waits on, by a button or in words, and passes it on to the runner.
+// answerSurface records a person's answer, by a button or in words, on a
+// surface that an agent's call waits on, and passes it on to the runner.
 // The surface.answered event reports when the agent has it. The first answer
 // wins.
 func (a *api) answerSurface(w http.ResponseWriter, r *http.Request) error {

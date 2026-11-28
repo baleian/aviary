@@ -28,8 +28,8 @@ type secretValue struct {
 
 // secretField is a secret in a request: its value, which is stored
 // encrypted; its location in one of the project's secret stores, which is
-// stored in place of the value; or, for the secret that is stored,
-// {"stored": true}, which keeps it.
+// stored instead of the value; or {"stored": true}, which keeps the stored
+// secret.
 type secretField struct {
 	Value  string `json:"value"`
 	Store  string `json:"store"`
@@ -43,8 +43,8 @@ type stored struct {
 	Stored bool `json:"stored"`
 }
 
-// secretAnswered returns how a response shows a secret: as stored, by its
-// location, or as none.
+// secretAnswered returns a secret as a response shows it: as stored, by its
+// location, or nil for none.
 func secretAnswered(sealed []byte, at *store.SecretReference) any {
 	switch {
 	case at != nil:
@@ -109,12 +109,12 @@ func (a *api) readProvider(w http.ResponseWriter, r *http.Request, id, projectID
 	return read, err
 }
 
-// providerAt validates the URL, the headers and the key of the provider with
-// the ID, and returns the provider without a name. A secret given by value is
-// sealed for its place in that provider. A secret in a secret store is read
-// once, so that one that cannot be read is reported at once rather than
-// during a turn. An existing provider keeps the secrets that it stores only
-// while its URL stays the same, so that they go to no other endpoint.
+// providerAt validates the URL, headers and key of the provider with the ID,
+// and returns the provider without a name. A secret given by value is sealed
+// for its place in that provider. A secret in a secret store is read once, so
+// that an unreadable one is reported now rather than during a turn. An
+// existing provider keeps its stored secrets only while its URL stays the
+// same, so that they go to no other endpoint.
 func (a *api) providerAt(r *http.Request, id, projectID uuid.UUID, existing *store.Provider, address string, headers []headerField, key *secretField) (store.Provider, error) {
 	if err := endpoint(address, "set the endpoint's key in api_key"); err != nil {
 		return store.Provider{}, err
@@ -137,10 +137,10 @@ func (a *api) providerAt(r *http.Request, id, projectID uuid.UUID, existing *sto
 	return read, nil
 }
 
-// headersAt validates the headers of an endpoint, and returns them as they are
-// kept. authorization is as for headersOf. had are the headers that the
-// endpoint has, whose stored secrets the request can keep if keeps is true,
-// and place returns the place that the secret of a header is sealed for.
+// headersAt validates an endpoint's headers and returns them as they are
+// stored. authorization is as for headersOf. had are the endpoint's current
+// headers, whose stored secrets the request can keep if keeps is true, and
+// place returns the place that a header's secret is sealed for.
 func (a *api) headersAt(r *http.Request, projectID uuid.UUID, given []headerField, authorization bool, had []store.Header, keeps bool,
 	place func(name string) string) ([]store.Header, error) {
 	headers, err := headersOf(given, authorization)
@@ -165,10 +165,10 @@ func (a *api) headersAt(r *http.Request, projectID uuid.UUID, given []headerFiel
 	return kept, nil
 }
 
-// secretOf returns a secret of a request as it is kept: sealed for the place,
-// or located in a secret store of the project. had is the secret that is
-// stored in its place, if there is one, which the request can keep if keeps
-// is true. where names the secret in what is refused.
+// secretOf returns a request's secret as it is stored: sealed for the place,
+// or located in one of the project's secret stores. had is the secret stored
+// in that place, if any, which the request can keep if keeps is true. where
+// names the secret in error messages.
 func (a *api) secretOf(r *http.Request, projectID uuid.UUID, where, place string, given secretField, had []byte, keeps bool) ([]byte, *store.SecretReference, error) {
 	located := given.Store != "" || given.Path != "" || given.Key != ""
 	switch {
@@ -194,8 +194,8 @@ func (a *api) secretOf(r *http.Request, projectID uuid.UUID, where, place string
 		`for one in a secret store of the project, or {"stored": true} for the one that is stored`)
 }
 
-// inStore checks that the secret is in a secret store of the project and can
-// be read.
+// inStore checks that the secret is in one of the project's secret stores and
+// can be read.
 func (a *api) inStore(r *http.Request, projectID uuid.UUID, where string, secret secretField) (store.SecretReference, error) {
 	id, err := uuid.Parse(secret.Store)
 	if err != nil {
@@ -218,8 +218,8 @@ func (a *api) inStore(r *http.Request, projectID uuid.UUID, where string, secret
 	return store.SecretReference{Store: id, Path: secret.Path, Key: secret.Key}, nil
 }
 
-// The headers of an endpoint are few and small: every request to it carries
-// them. A secret whose length is not known counts as secretBytes.
+// An endpoint's headers are few and small: every request to it carries them.
+// A secret whose length is not known counts as secretBytes.
 const (
 	maxHeaders     = 20
 	maxHeaderBytes = 8192
@@ -227,17 +227,17 @@ const (
 )
 
 // reservedHeaders are the headers that an endpoint cannot have, besides
-// those of Aviary, of the egress gateway and of MCP: they say where a request
-// goes or how it is carried.
+// Aviary's, the egress gateway's and MCP's: they say where a request goes or
+// how it is carried.
 var reservedHeaders = []string{
 	"connection", "content-length", "expect", "host", "keep-alive", "proxy-authenticate", "proxy-authorization",
 	"proxy-connection", "te", "trailer", "transfer-encoding", "upgrade",
 }
 
-// headersOf validates the headers of an endpoint, and returns them with their
-// names in lowercase and their values without spaces at their ends. A header
-// has a value or a secret. authorization is one of them only for an endpoint
-// that takes no key of its own.
+// headersOf validates an endpoint's headers, and returns them with lowercase
+// names and values trimmed of spaces. A header has a value or a secret.
+// authorization allows an authorization header, for an endpoint that takes no
+// key of its own.
 func headersOf(given []headerField, authorization bool) ([]headerField, error) {
 	if len(given) > maxHeaders {
 		return nil, invalid(fmt.Sprintf("headers must be at most %d", maxHeaders))
@@ -280,8 +280,8 @@ func headersOf(given []headerField, authorization bool) ([]headerField, error) {
 	return headers, nil
 }
 
-// endpoint validates the base URL of an endpoint. secrets says where the
-// secrets of the endpoint go instead of the URL.
+// endpoint validates an endpoint's base URL. secrets says where the
+// endpoint's secrets go instead of the URL.
 func endpoint(address, secrets string) error {
 	parsed, err := url.Parse(address)
 	switch {
@@ -320,30 +320,30 @@ func (a *api) createProvider(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// listTimeout is how long the model request of a listing may take. It is a
-// variable for tests.
+// listTimeout is how long listing an endpoint's models or an MCP server's
+// tools may take. It is a variable for tests.
 var listTimeout = 15 * time.Second
 
 // maxListBytes limits how much of an endpoint's list of models is read.
 const maxListBytes = 1 << 20
 
-// listed is what came of asking a model endpoint for its models.
+// listed is the result of asking a model endpoint for its models.
 type listed struct {
-	// Reached reports whether the endpoint answered. Status is its answer,
-	// and Reason is why there was none.
+	// Reached reports whether the endpoint responded. Status is the
+	// response's status, and Reason is why there was no response.
 	Reached bool   `json:"reached"`
 	Status  int    `json:"status,omitempty"`
 	Reason  string `json:"reason,omitempty"`
 	// Models are the IDs of the models that the endpoint listed, if it
-	// answered with a list of models.
+	// responded with a list of models.
 	Models     []string `json:"models,omitempty"`
 	DurationMS int64    `json:"duration_ms"`
 }
 
 // endpointModels lists the models of a model endpoint that need not be
-// registered: the request gives the URL, the headers and the key of a
-// provider, which is not stored. A provider that the request names lends the
-// secrets that it stores, as it would keep them if it were replaced.
+// registered: the request gives a provider's URL, headers and key, which are
+// not stored. If the request names a registered provider, its stored secrets
+// are used as a replacement of the provider would keep them.
 func (a *api) endpointModels(w http.ResponseWriter, r *http.Request) error {
 	projectID, err := pathID(r, "pid")
 	if err != nil {
@@ -401,8 +401,8 @@ func (a *api) providerModels(w http.ResponseWriter, r *http.Request) error {
 	return a.listModels(w, r, provider)
 }
 
-// listModels asks the endpoint of the provider for its models, with the
-// provider's headers and key, as the model requests of a turn have them.
+// listModels asks the provider's endpoint for its models, with the headers
+// and key that a turn's model requests carry.
 func (a *api) listModels(w http.ResponseWriter, r *http.Request, provider store.Provider) error {
 	result, err := a.ask(r.Context(), provider)
 	if err != nil {
@@ -412,8 +412,8 @@ func (a *api) listModels(w http.ResponseWriter, r *http.Request, provider store.
 	return nil
 }
 
-// ask sends the provider's endpoint the model request of a listing, GET
-// models under its URL, and returns what came of it.
+// ask sends GET models under the URL of the provider's endpoint, and returns
+// the result.
 func (a *api) ask(ctx context.Context, provider store.Provider) (listed, error) {
 	at, err := url.Parse(provider.URL)
 	if err != nil {
@@ -478,8 +478,8 @@ func (a *api) ask(ctx context.Context, provider store.Provider) (listed, error) 
 	return result, nil
 }
 
-// modelsIn returns the IDs of the models in a list of models as the OpenAI
-// API gives it, {"data": [{"id": "..."}]}, or nil if the body is not one.
+// modelsIn returns the model IDs in a list of models in the OpenAI API's
+// form, {"data": [{"id": "..."}]}, or nil if the body is not one.
 func modelsIn(body io.Reader) []string {
 	var list struct {
 		Data []struct {
@@ -533,8 +533,8 @@ func (a *api) listProviders(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// replaceProvider replaces the name, URL, headers and key of a provider
-// together. The secrets that it stores stay only with its URL, so that they
+// replaceProvider replaces a provider's name, URL, headers and key together.
+// Its stored secrets are kept only while its URL stays the same, so that they
 // cannot be redirected to another endpoint.
 func (a *api) replaceProvider(w http.ResponseWriter, r *http.Request) error {
 	id, err := pathID(r, "provider")

@@ -158,8 +158,8 @@ func TestSandboxSettings(t *testing.T) {
 	}
 }
 
-// The host that stands in for the local host of a provider's URL is a host
-// name, and is optional.
+// The host that replaces the local host in a provider's URL is a host name,
+// and is optional.
 func TestLocalhostOfProviders(t *testing.T) {
 	for _, host := range []string{"", "host.example.com", "aviary-host.aviary-system"} {
 		t.Setenv(modelsLocalhost, host)

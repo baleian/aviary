@@ -16,7 +16,7 @@ import (
 	"aviary/supervisor/store"
 )
 
-// in returns an api_key that refers to a value in a secret store.
+// in returns a secret that refers to a value in a secret store.
 func in(store, path, key string) string {
 	return fmt.Sprintf(`{"store": %q, "path": %q, "key": %q}`, store, path, key)
 }

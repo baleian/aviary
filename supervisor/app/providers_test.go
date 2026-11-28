@@ -182,9 +182,9 @@ func TestProviders(t *testing.T) {
 	}
 }
 
-// The values of the headers of a provider are not secrets: a provider is
-// returned with them, as they are kept. PUT replaces them with the rest of
-// the provider.
+// The values of a provider's headers are not secrets: a provider is returned
+// with them as they are stored. PUT replaces them with the rest of the
+// provider.
 func TestProviderHeaders(t *testing.T) {
 	t.Parallel()
 	aviary := install(t)
@@ -254,7 +254,8 @@ func TestProviderHeaders(t *testing.T) {
 // The value of a header can be a secret: one that Aviary stores, sealed for
 // its provider and its name, or one in a secret store of the project. A
 // provider is returned with the secret as stored or by its location. A stored
-// secret stays while the URL does, so that it goes to no other endpoint.
+// secret is kept only while the URL stays the same, so that it goes to no
+// other endpoint.
 func TestProviderHeaderSecrets(t *testing.T) {
 	t.Parallel()
 	aviary := install(t)

@@ -22,15 +22,15 @@ const (
 	// connectionsManage allows registering and replacing model providers, MCP
 	// servers and secret stores, and deleting MCP servers.
 	connectionsManage = "connections.manage"
-	// sessionsRun allows creating sessions, and in one's own sessions
-	// sending messages, cancelling turns, answering approval requests,
-	// reading and ending them.
+	// sessionsRun allows creating sessions and, in one's own sessions,
+	// reading them, sending messages, cancelling turns, answering approval
+	// requests and surfaces, and renaming and ending the sessions.
 	sessionsRun = "sessions.run"
-	// sessionsViewAll allows reading the sessions of other members.
+	// sessionsViewAll allows reading other members' sessions.
 	sessionsViewAll = "sessions.view_all"
-	// sessionsControlAll allows cancelling the turns of other members,
-	// answering their approval requests and ending their sessions. It
-	// implies sessionsViewAll.
+	// sessionsControlAll allows cancelling other members' turns, answering
+	// their approval requests and surfaces, and renaming and ending their
+	// sessions. It implies sessionsViewAll.
 	sessionsControlAll = "sessions.control_all"
 )
 

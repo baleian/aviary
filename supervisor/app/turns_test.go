@@ -143,7 +143,7 @@ func (elsewhere) Follow(context.Context, uuid.UUID, uuid.UUID, time.Duration) (b
 	return false, nil
 }
 
-// A turn that has left the queue runs, as the API tells it, also before a
+// The API reports a turn that has left the queue as running, even before a
 // Supervisor follows it.
 func TestATurnThatLeftTheQueueIsRunning(t *testing.T) {
 	t.Parallel()
@@ -174,7 +174,7 @@ func TestATurnThatLeftTheQueueIsRunning(t *testing.T) {
 	if status, _ := s.request("GET", "/v1/sessions/"+session, "", &read); status != http.StatusOK || read.LastTurn.State != "running" {
 		t.Errorf("newest turn of the session = %d %+v, want it as running", status, read.LastTurn)
 	}
-	// It is told to stop as a turn that runs is.
+	// It is asked to stop like a running turn.
 	var stopping turn
 	if status, _ := s.request("POST", "/v1/turns/"+accepted.ID+"/cancel", "", &stopping); status != http.StatusAccepted ||
 		stopping.State != "running" || stopping.CancelRequestedAt == nil {

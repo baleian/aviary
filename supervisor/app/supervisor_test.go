@@ -145,7 +145,7 @@ type supervisor struct {
 	*installation
 	api, metrics string
 	// gateway asks for secrets as the egress gateway does, and processor
-	// asks whom a connection of a sandbox is for.
+	// asks whom a sandbox's connection is for.
 	gateway   credprovider.CredentialProviderClient
 	processor extprocv3.ExternalProcessorClient
 	// stop cancels the Supervisor's context, as SIGTERM does, and waits for
@@ -534,7 +534,7 @@ func (r *runner) report(told message) {
 	}
 }
 
-// lose deletes the runner's sandbox and its volume, as if it had expired.
+// lose deletes the runner's sandbox, as if something else had deleted it.
 func (r *runner) lose() {
 	r.installation.service.Lose(r.Sandbox)
 }

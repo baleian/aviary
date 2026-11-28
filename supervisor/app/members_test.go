@@ -157,8 +157,8 @@ func TestMembersAreGivenByAdministrators(t *testing.T) {
 	}
 }
 
-// A caller sees the projects of which the caller or one of its groups is a
-// member, and an admin sees all of them.
+// A caller sees the projects that it belongs to, directly or through a group,
+// and an admin sees all of them.
 func TestProjectsOfACaller(t *testing.T) {
 	installation := install(t)
 	installation.callers = api.Callers{

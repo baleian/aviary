@@ -72,8 +72,8 @@ func TestSessionEnds(t *testing.T) {
 	}
 }
 
-// A session says whether its sandbox is awake, asleep or lost, and nothing of
-// a sandbox that it does not have.
+// A session says whether its sandbox is awake, asleep or lost, and says
+// nothing of a sandbox when it has none.
 func TestSessionSandbox(t *testing.T) {
 	t.Parallel()
 	aviary := install(t, func(config *driver.Config) {
@@ -146,8 +146,8 @@ func TestSessionSandbox(t *testing.T) {
 	}
 }
 
-// A session that was not used for longer than its sandbox is kept ends when
-// the sandbox is gone, and says why it ended.
+// A session unused for longer than its sandbox is kept ends when the sandbox
+// is gone, and says why it ended.
 func TestSessionExpires(t *testing.T) {
 	t.Parallel()
 	aviary := install(t, func(config *driver.Config) {
@@ -187,7 +187,7 @@ func TestSessionExpires(t *testing.T) {
 		t.Errorf("send to an expired session = %d %s, want 409 session_ended", status, refusal.Code)
 	}
 
-	// A session that a caller ends says nothing of why.
+	// A session that a caller ends has no end_reason.
 	var ended map[string]any
 	if status, _ := s.request("DELETE", "/v1/sessions/"+s.session(), "", &ended); status != http.StatusOK || ended["ended_at"] == nil {
 		t.Fatalf("end session = %d %v", status, ended)

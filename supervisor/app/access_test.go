@@ -144,8 +144,8 @@ func TestWhoMayDoWhat(t *testing.T) {
 		// and turn MCP servers on and off for them.
 		{"POST", "/v1/sessions/" + session + "/messages", `{}`, "pffpfffffh"},
 		{"PUT", "/v1/sessions/" + session + "/mcp-servers/" + tools, `{"enabled": true}`, "pffpfffffh"},
-		// So for the files that the messages carry, which are read by those
-		// who may read the session.
+		// The same holds for uploading the files that messages carry, which
+		// those who may read the session can download.
 		{"POST", "/v1/sessions/" + session + "/attachments?name=a.txt", `a`, "pffpfffffh"},
 		{"GET", "/v1/attachments/" + file, ``, reading},
 		{"GET", "/v1/attachments/" + none, ``, "hhhhhhhhhh"},

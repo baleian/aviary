@@ -17,19 +17,19 @@ import (
 	"aviary/supervisor/store"
 )
 
-// A server lists at most maxTools tools, and the description of a tool is
-// kept up to maxDescription bytes: every member reads them with the servers
-// of the project.
+// At most maxTools tools of a server are kept, each with up to maxDescription
+// bytes of its description: every member reads them with the project's
+// servers.
 const (
 	maxTools       = 1000
 	maxDescription = 1000
 )
 
-// toolsListed is what came of asking an MCP server for its tools.
+// toolsListed is the result of asking an MCP server for its tools.
 type toolsListed struct {
-	// Reached reports whether the server answered. Status is the status of
-	// the answer that was not a success, or 200, and Reason is why there was
-	// no answer, or why the answers did not list tools.
+	// Reached reports whether the server responded. Status is the first
+	// status that was not a success, or 200, and Reason is why there was no
+	// response, or why the responses did not list tools.
 	Reached bool   `json:"reached"`
 	Status  int    `json:"status,omitempty"`
 	Reason  string `json:"reason,omitempty"`
@@ -38,16 +38,15 @@ type toolsListed struct {
 	DurationMS int64         `json:"duration_ms"`
 }
 
-// headed sends the requests of an MCP client to the server with the
-// server's headers, and keeps the status of the first answer that was not a
-// success.
+// headed adds the server's headers to an MCP client's requests, and keeps
+// the first status that was not a success.
 type headed struct {
 	headers http.Header
 	next    http.RoundTripper
 
 	mu sync.Mutex
-	// answered reports whether the server answered, and status is the
-	// status of its first answer that was not a success.
+	// answered reports whether the server responded, and status is its first
+	// status that was not a success.
 	answered bool
 	status   int
 }
@@ -70,9 +69,8 @@ func (h *headed) RoundTrip(request *http.Request) (*http.Response, error) {
 	return answer, nil
 }
 
-// listTools asks the MCP server for its tools, with the server's headers, as
-// a harness reaches the server. It returns the tools only if the server
-// listed them.
+// listTools asks the MCP server for its tools with the server's headers, as a
+// harness would. It returns the tools only if the server listed them.
 func (a *api) listTools(ctx context.Context, server store.McpServer) (toolsListed, error) {
 	headers := http.Header{}
 	for _, header := range server.Headers {
@@ -102,8 +100,8 @@ func (a *api) listTools(ctx context.Context, server store.McpServer) (toolsListe
 	case ctx.Err() != nil:
 		return toolsListed{}, ctx.Err()
 	case err == nil:
-		// What the server answers once it has listed its tools, as when it
-		// does not end sessions, does not matter.
+		// A status that is not a success after the tools are listed, as from
+		// a server that does not end sessions, does not matter.
 		return toolsListed{Reached: true, Status: http.StatusOK, Tools: &tools, DurationMS: took}, nil
 	case errors.Is(asked.Err(), context.DeadlineExceeded):
 		return toolsListed{Reason: "the server did not answer in " + listTimeout.String(), DurationMS: took}, nil
@@ -140,7 +138,7 @@ func toolsAt(ctx context.Context, transport mcp.Transport) ([]store.Tool, error)
 	return tools, nil
 }
 
-// cut returns the text, cut to at most size bytes at the start of a
+// cut returns the text cut to at most size bytes, without splitting a
 // character.
 func cut(text string, size int) string {
 	if len(text) <= size {
@@ -153,9 +151,9 @@ func cut(text string, size int) string {
 }
 
 // serverTools lists the tools of an MCP server that need not be registered:
-// the request gives the URL, the transport and the headers of a server,
-// which is not stored. A server that the request names lends the secrets
-// that it stores, as it would keep them if it were replaced.
+// the request gives the server's URL, transport and headers, which are not
+// stored. If the request names a registered server, its stored secrets are
+// used as a replacement of the server would keep them.
 func (a *api) serverTools(w http.ResponseWriter, r *http.Request) error {
 	projectID, err := pathID(r, "pid")
 	if err != nil {
@@ -205,8 +203,8 @@ func (a *api) serverTools(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// refreshTools asks an MCP server for its tools again, with what it stores,
-// and keeps them if it lists them.
+// refreshTools asks a registered MCP server for its tools again, and stores
+// them if it lists them.
 func (a *api) refreshTools(w http.ResponseWriter, r *http.Request) error {
 	id, err := pathID(r, "server")
 	if err != nil {
@@ -229,8 +227,8 @@ func (a *api) refreshTools(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// withTools returns the server with the tools that it lists now, if it lists
-// them, and otherwise as it is.
+// withTools returns the server with the tools that it lists now, or
+// unchanged if it does not list them.
 func (a *api) withTools(r *http.Request, server store.McpServer) (store.McpServer, error) {
 	listed, err := a.listTools(r.Context(), server)
 	if err != nil || listed.Tools == nil {

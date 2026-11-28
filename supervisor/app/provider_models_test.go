@@ -23,8 +23,8 @@ func reaching(t *testing.T, served map[string]http.HandlerFunc, changes ...func(
 	return aviary
 }
 
-// listed is what came of asking a provider for its models. models are the IDs
-// that it listed, joined with commas.
+// listed is the result of asking a provider for its models. models are the
+// IDs that it listed, joined with commas.
 type listed struct {
 	reached bool
 	status  int
@@ -33,7 +33,7 @@ type listed struct {
 }
 
 // listing sends a request that lists the models of a provider, and returns
-// what came of it.
+// the result.
 func (s *supervisor) listing(method, path, body string) listed {
 	s.t.Helper()
 	var got struct {
@@ -71,7 +71,7 @@ func keyedEndpoint(key string) http.HandlerFunc {
 }
 
 // routedEndpoint lists a model to a request with the header, and answers 400
-// to any other, as a gateway does that routes its requests by a header.
+// to any other, like a gateway that routes its requests by a header.
 func routedEndpoint(name, value string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get(name) != value {
@@ -87,10 +87,10 @@ func answers(body string) http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, body) }
 }
 
-// The models of an endpoint are listed before it is registered: the
-// Supervisor asks the endpoint for them with the key and the headers, as a
-// turn's model requests carry them. The result is the models and the status
-// that the endpoint answered with, or why there was no answer.
+// The models of an endpoint can be listed before it is registered: the
+// Supervisor asks the endpoint for them with the key and the headers that a
+// turn's model requests carry. The result is the models and the response's
+// status, or why there was no response.
 func TestTheModelsOfAnEndpointAreListed(t *testing.T) {
 	t.Parallel()
 	elsewhere := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
@@ -206,7 +206,7 @@ func TestTheModelsOfAProviderAreListed(t *testing.T) {
 			t.Errorf("a provider %s: %+v, want %+v", name, got, test.want)
 		}
 	}
-	// A provider that is replaced is asked where it then is.
+	// A replaced provider is asked at its new URL.
 	if status, _ := s.request("PUT", "/v1/providers/"+gone, `{"name": "back", "url": "http://model.example.com:8000/custom/v2", "api_key": {"value": "sk-a-key"}}`, nil); status != http.StatusOK {
 		t.Fatalf("replace provider: status %d", status)
 	}
@@ -221,9 +221,9 @@ func TestTheModelsOfAProviderAreListed(t *testing.T) {
 	}
 }
 
-// A provider is tried before it is replaced with the secrets that it stores:
-// the request names it, and they are lent as a replacement would keep them,
-// only while the URL stays the same.
+// Before a provider is replaced, it can be tried with its stored secrets: the
+// request names it, and the secrets are used as a replacement would keep
+// them, only while the URL stays the same.
 func TestAProviderIsTriedWithTheSecretsThatItStores(t *testing.T) {
 	t.Parallel()
 	aviary := reaching(t, map[string]http.HandlerFunc{

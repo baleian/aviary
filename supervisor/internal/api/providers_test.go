@@ -18,9 +18,9 @@ import (
 	memorystore "aviary/supervisor/store/memory"
 )
 
-// The harness sends the headers of an endpoint with every request as they
-// are kept, so they are checked when they are given: a header that would send
-// a request elsewhere, or change how it is carried, is refused.
+// Every request to an endpoint carries its headers as they are stored, so
+// they are checked when they are given: a header that would send a request
+// elsewhere, or change how it is carried, is refused.
 func TestTheHeadersOfAnEndpointAreChecked(t *testing.T) {
 	plain := func(name, value string) headerField { return headerField{Name: name, Value: value} }
 	kept, err := headersOf([]headerField{plain("X-Team", " a team\t"), plain("accept-language", `en;q=0.8, "*"`)}, false)
@@ -91,8 +91,6 @@ func TestTheHeadersOfAnEndpointAreChecked(t *testing.T) {
 	}
 }
 
-// The models of an endpoint that does not answer are not waited for longer
-// than a listing may take.
 func TestTheListingOfAnEndpointThatDoesNotAnswerEnds(t *testing.T) {
 	timeout := listTimeout
 	listTimeout = 200 * time.Millisecond
@@ -128,7 +126,7 @@ func TestTheListingOfAnEndpointThatDoesNotAnswerEnds(t *testing.T) {
 		t.Errorf("the models of an endpoint that does not answer: status %d, %+v after %s", status, got, took)
 	}
 
-	// Nor is an endpoint reached that is gone.
+	// An endpoint that is gone is not reached either.
 	endpoint.Close()
 	got = listed{}
 	if status := post("/v1/projects/"+project.ID+"/providers/models", `{"url": "`+endpoint.URL+`/v1"}`, &got); status != http.StatusOK || got.Reached || got.Reason != "the endpoint cannot be reached" {

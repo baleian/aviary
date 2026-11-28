@@ -28,7 +28,7 @@ func (r *runner) next(s *supervisor, session string) *runner {
 
 // An agent's model is a provider of its project and a model name. The
 // harness reaches the provider at its URL, and the egress gateway puts the
-// provider's key into the requests of the turn's sandbox to the provider.
+// provider's key into the sandbox's requests to the provider.
 func TestAgentNamesItsModel(t *testing.T) {
 	t.Parallel()
 	aviary := install(t)
@@ -121,8 +121,8 @@ func TestAgentNamesItsModel(t *testing.T) {
 	}
 }
 
-// An endpoint may need headers besides its key, as a gateway does that
-// routes by one. The harness sends them with its model requests.
+// An endpoint may need headers besides its key, like a gateway that routes
+// by a header. The harness sends them with its model requests.
 func TestModelRequestsCarryTheHeadersOfTheirProvider(t *testing.T) {
 	t.Parallel()
 	aviary := install(t)
@@ -221,7 +221,7 @@ func TestModelRequestsCarryTheSecretsOfTheirHeaders(t *testing.T) {
 	}
 }
 
-// A sandbox reaches the local host of a provider's URL at the host that the
+// A sandbox reaches a provider at the local host through the host that the
 // installation names in its place.
 func TestAProviderAtTheLocalHostIsReachedWhereTheInstallationSays(t *testing.T) {
 	t.Parallel()

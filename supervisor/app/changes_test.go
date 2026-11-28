@@ -59,8 +59,8 @@ func (r *reader) session(sent event) map[string]any {
 	return session
 }
 
-// sent waits for the stream to send a session that holds accepts, and
-// returns it. The sessions that it sends before are passed over.
+// sent waits for the stream to send a session for which holds returns true,
+// and returns it. The sessions that it sends before are passed over.
 func (r *reader) sent(what string, holds func(session map[string]any) bool) map[string]any {
 	r.t.Helper()
 	deadline := time.After(soon)
@@ -91,8 +91,8 @@ func TestSessionChangesAreStreamed(t *testing.T) {
 	s.session()
 	id := s.create("/v1/agents/"+agent+"/sessions", `{"title": "Fix the build"}`)
 	path := "/v1/sessions/" + id
-	// sent waits for the session in a state that holds accepts. last is its
-	// newest turn.
+	// sent waits for the session in a state for which holds returns true.
+	// last is its newest turn.
 	sent := func(what string, holds func(session, last map[string]any) bool) {
 		t.Helper()
 		stream.sent(what, func(session map[string]any) bool {
@@ -155,7 +155,7 @@ func TestSessionChangesAreStreamed(t *testing.T) {
 		return last["id"] == second.ID && last["state"] == "cancelled"
 	})
 
-	// So is which MCP servers its next turns have.
+	// So are the MCP servers of its next turns.
 	server := s.server(project, "tools")
 	if status, _ := s.request("PUT", path+"/mcp-servers/"+server, `{"enabled": true}`, nil); status != http.StatusOK {
 		t.Fatalf("turn an MCP server on: status %d, want 200", status)

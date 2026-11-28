@@ -86,9 +86,9 @@ func (s *supervisor) agentProvider(agent string) string {
 	return read.Model.Provider
 }
 
-// A session has the MCP servers of its agent but for those that it turns on
-// or off, from when it begins until it ends, and follows its agent in the
-// rest. Its record says which servers its next turns have.
+// A session has its agent's MCP servers except those that it turns on or
+// off, from when it begins until it ends, and follows its agent in the rest.
+// Its record lists the MCP servers of its next turns.
 func TestSessionsTurnMcpServersOnAndOff(t *testing.T) {
 	t.Parallel()
 	aviary := install(t)

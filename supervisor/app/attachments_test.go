@@ -17,9 +17,9 @@ import (
 	"aviary/supervisor/internal/objects/objectstest"
 )
 
-// attaching lets the messages of an installation carry files, which the
-// object storage that is returned keeps in the bucket "aviary": up to three
-// files of a mebibyte each.
+// attaching lets an installation's messages carry up to three files of a
+// mebibyte each, which the returned object storage keeps in the bucket
+// "aviary".
 func attaching(t *testing.T) (func(*driver.Config), *objectstest.Server) {
 	t.Helper()
 	server := objectstest.New(t)
@@ -205,8 +205,8 @@ func TestAttachmentsAreUploadedAndCarriedByAMessage(t *testing.T) {
 	for name, value := range map[string]string{
 		"Content-Type":   "application/pdf",
 		"Content-Length": fmt.Sprint(len(report)),
-		// A browser saves the file, and does not open it at the address of
-		// the API.
+		// A browser saves the file, and does not render it at the API's
+		// origin.
 		"Content-Disposition":     "attachment; filename*=utf-8''%EB%B3%B4%EA%B3%A0%EC%84%9C%202026.pdf",
 		"X-Content-Type-Options":  "nosniff",
 		"Content-Security-Policy": "sandbox",
@@ -235,9 +235,9 @@ func TestAttachmentsAreUploadedAndCarriedByAMessage(t *testing.T) {
 	}
 }
 
-// A file is kept under the last element of the name that it was uploaded
-// with, without what a file name should not have, and as what the uploader
-// said that it is.
+// A file is stored under the last element of the name that it was uploaded
+// with, without what a file name should not have, and with the media type
+// that the uploader gave.
 func TestAttachmentNamesAndKinds(t *testing.T) {
 	t.Parallel()
 	attachments, _ := attaching(t)
@@ -279,9 +279,9 @@ func TestAttachmentNamesAndKinds(t *testing.T) {
 	}
 }
 
-// A file that is larger than an attachment may be is refused before it is
-// read, and nothing of it stays in the object storage. A message carries no
-// more files than it may, and needs a text only without files.
+// A file larger than the attachment limit is refused before it is read, and
+// nothing of it stays in the object storage. A message carries no more files
+// than the limit, and needs text only when it carries no files.
 func TestAttachmentLimits(t *testing.T) {
 	t.Parallel()
 	attachments, objects := attaching(t)
@@ -450,10 +450,9 @@ func TestAnUploadIsRefusedWhenTheObjectStorageIsFull(t *testing.T) {
 	}
 }
 
-// The files that a message carries are in the home of the session's sandbox
-// when its turn is given to the runner, under the number of the turn, and
-// stay there for the turns that follow. The runner is told of them in the
-// order of the message.
+// A message's files are in the home of the session's sandbox, under the
+// turn's number, when its turn is given to the runner, and stay there for the
+// turns that follow. The runner is told of them in the message's order.
 func TestTheFilesOfAMessageAreInTheSandboxBeforeItsTurn(t *testing.T) {
 	t.Parallel()
 	attachments, _ := attaching(t)

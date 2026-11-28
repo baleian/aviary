@@ -18,11 +18,11 @@ import (
 )
 
 const (
-	// settle is how long a changed session waits to be sent, so that changes
-	// that follow each other at once are sent as one.
+	// settle is how long a changed session waits before it is sent, so that
+	// changes in quick succession are sent as one.
 	settle = 50 * time.Millisecond
-	// behind is how many sessions may wait to be written to a stream of
-	// changes. A client that falls further behind loses its stream.
+	// behind is how many sessions may wait to be written to a change stream.
+	// A client that falls further behind loses its stream.
 	behind = 64
 )
 
@@ -31,8 +31,7 @@ const (
 // again. It is a variable for tests.
 var streamLife = 5 * time.Minute
 
-// changes sends the sessions that have changed to the streams of their
-// projects.
+// changes sends changed sessions to their projects' streams.
 type changes struct {
 	// wake signals that changed is not empty.
 	wake chan struct{}
@@ -40,7 +39,7 @@ type changes struct {
 	mu sync.Mutex
 	// streams are the open streams of each project.
 	streams map[uuid.UUID]map[*changeStream]struct{}
-	// changed are the sessions that have changed and are not sent yet.
+	// changed are the changed sessions that are not sent yet.
 	changed map[uuid.UUID]struct{}
 }
 
@@ -92,8 +91,8 @@ func (c *changes) of(projectID uuid.UUID) []*changeStream {
 	return slices.Collect(maps.Keys(c.streams[projectID]))
 }
 
-// announced notes that the session has changed. Without open streams there
-// is no one to send it to.
+// announced notes that the session has changed. Without open streams the
+// change is dropped.
 func (c *changes) announced(sessionID uuid.UUID) {
 	c.mu.Lock()
 	watched := len(c.streams) > 0
@@ -111,7 +110,7 @@ func (c *changes) announced(sessionID uuid.UUID) {
 	}
 }
 
-// take returns the sessions that have changed since it last did.
+// take returns the sessions that have changed since the previous call.
 func (c *changes) take() []uuid.UUID {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -120,8 +119,8 @@ func (c *changes) take() []uuid.UUID {
 	return taken
 }
 
-// send gives the encoded session to the stream. A stream with no room is
-// ended instead: its client opens another, and reads the sessions again.
+// send queues the encoded session on the stream. A stream with no room is
+// ended instead: its client opens another and reads the sessions again.
 // Only one goroutine may call send.
 func (c *changes) send(projectID uuid.UUID, stream *changeStream, session []byte) {
 	select {
@@ -134,7 +133,7 @@ func (c *changes) send(projectID uuid.UUID, stream *changeStream, session []byte
 }
 
 // sendChanges sends the sessions that the Supervisors announce as changed to
-// the streams of their projects, until ctx is done.
+// their projects' streams, until ctx is done.
 func (a *api) sendChanges(ctx context.Context) {
 	go a.events.WatchChanges(ctx, a.changes.announced)
 	for {
@@ -149,8 +148,8 @@ func (a *api) sendChanges(ctx context.Context) {
 			return
 		}
 		for _, sessionID := range a.changes.take() {
-			// A session that is not sent is seen when its stream ends and
-			// the client reads the sessions again.
+			// A client sees a session that is not sent when its stream ends
+			// and it reads the sessions again.
 			if err := a.sendChange(ctx, sessionID); err != nil && ctx.Err() == nil {
 				slog.ErrorContext(ctx, "send session change", "session", sessionID, "error", err)
 			}
@@ -188,11 +187,10 @@ func (a *api) sendChange(ctx context.Context, sessionID uuid.UUID) error {
 	return nil
 }
 
-// streamChanges sends the sessions of the project that the caller may read
-// as server-sent events, each when it or its newest turn has changed. The
-// stream starts with the changes that follow its opening, so a client reads
-// the sessions after it has opened the stream, and again whenever it opens
-// another.
+// streamChanges sends, as server-sent events, each of the project's sessions
+// that the caller may read whenever the session or its newest turn changes.
+// The stream carries only the changes made after it opens, so a client reads
+// the sessions after it opens the stream, and again whenever it opens another.
 func (a *api) streamChanges(w http.ResponseWriter, r *http.Request) error {
 	projectID, err := pathID(r, "pid")
 	if err != nil {
@@ -211,12 +209,12 @@ func (a *api) streamChanges(w http.ResponseWriter, r *http.Request) error {
 	default:
 		reads = func(store.Session) bool { return false }
 	}
-	// The stream is open before the response begins, so that it has every
-	// change that follows what the client reads next.
+	// The stream opens before the response begins, so that it has every
+	// change after what the client reads next.
 	stream := a.changes.add(projectID, reads)
 	defer a.changes.remove(projectID, stream)
-	// Streams that were opened together, as after a Supervisor has stopped,
-	// do not end together.
+	// Streams opened together, as after a Supervisor has stopped, do not end
+	// together.
 	ends := time.NewTimer(streamLife + rand.N(streamLife/4))
 	defer ends.Stop()
 	idle := time.NewTicker(keepalive)

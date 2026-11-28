@@ -13,13 +13,13 @@ import (
 	"aviary/supervisor/internal/sandbox"
 )
 
-// drew is the event of a message of the surface.
+// drew is the event of one of the surface's messages.
 func drew(surface string, drawn any) message {
 	return message{"surface.update", map[string]any{"id": surface, "message": drawn}}
 }
 
-// waitsOn is the event of a call of the agent that waits on the surface, as
-// request of the turn.
+// waitsOn is the event of an agent's call that waits on the surface, whose
+// request ID is request.
 func waitsOn(surface, request string) message {
 	return message{"surface.waiting", map[string]string{"id": surface, "request": request}}
 }
@@ -168,8 +168,8 @@ func TestASurfaceThatWaitsIsCancelledWithItsTurn(t *testing.T) {
 	}
 }
 
-// A message may be what a person did on a surface of an ended turn of the
-// session: the turn keeps the action, and its runner gets it.
+// A message may carry what a person did on a surface of one of the session's
+// ended turns: the turn keeps the action, and its runner gets it.
 func TestAMessageCarriesTheActionOfASurface(t *testing.T) {
 	t.Parallel()
 	aviary := install(t)
