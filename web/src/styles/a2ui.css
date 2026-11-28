@@ -1191,17 +1191,24 @@ dialog.a2-modal {
 .a2-table tbody tr:hover {
   background: var(--surface-hover);
 }
-.a2-table tbody tr.on {
-  background: var(--k50);
-}
 .a2-table code {
   font: 500 12px/18px var(--mono);
   color: var(--ink2);
 }
+/* The buttons of the rows stay in sight while the table scrolls sideways. */
 .a2-table .a2-act {
+  position: sticky;
+  right: 0;
   width: 1%;
   padding: 4px 10px;
   text-align: right;
+  background: var(--surface);
+}
+.a2-table thead .a2-act {
+  background: var(--surface-2);
+}
+.a2-table tbody tr:hover .a2-act {
+  background: var(--surface-hover);
 }
 .a2-none {
   color: var(--mist);

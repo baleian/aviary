@@ -815,16 +815,7 @@ export function retention(id = "churn_q3") {
         ],
         rows: accounts,
         rowKey: "account",
-        selected: at("/chosen"),
-        action: event(
-          "win_back",
-          call("formatString", {
-            value: "Draft a win-back email for ${/chosen}",
-          }),
-          {
-            account: at("/chosen"),
-          },
-        ),
+        action: event("win_back"),
         actionLabel: "Win back",
         shown: 5,
       },

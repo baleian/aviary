@@ -60,7 +60,8 @@ counts your answers, and opens to show them with what the agent did.
 A surface that the agent did not wait on, such as a dashboard, keeps its
 buttons once its turn has ended. A button sends the next message: the text
 of the button, and its action with what the action carries, such as the
-values of a form, which the agent takes up as a new request.
+values of a form, which the agent takes up as a new request. The button of
+a row of a table tells which row it is on.
 
 ## In the API
 

@@ -856,7 +856,7 @@
           },
           "delta": {
             "$ref": "common_types.json#/$defs/DynamicNumber",
-            "description": "The change against an earlier period: a share of it, 0.12 for 12%, unless deltaFormat says otherwise."
+            "description": "The change against an earlier period, as deltaFormat says. Defaults to a share of the figure, 0.12 for 12%."
           },
           "deltaFormat": {
             "type": "string",
@@ -865,7 +865,7 @@
               "points",
               "number"
             ],
-            "description": "How delta is written: as a percent, as points, or as a number in the format of the figure."
+            "description": "How delta is given and written: percent, a share of the figure, 0.12 for 12%; points, the change of a percent figure in its units, 0.003 for 0.3 pts; or number, the change in the units and format of the figure."
           },
           "against": {
             "$ref": "common_types.json#/$defs/DynamicString",
@@ -1009,7 +1009,7 @@
                     "delta",
                     "mono"
                   ],
-                  "description": "How the cells show: text, a number written as format says, a badge whose tone tones gives, a bar of a share from 0 to 1, a change as a share, or code."
+                  "description": "How the cells show: text; number, written as format says; badge, toned as tones says; bar, a share from 0 to 1; delta, a change, as a share, 0.12 for 12%, unless format says otherwise; or mono, for code."
                 },
                 "tones": {
                   "type": "object",
@@ -1025,6 +1025,14 @@
                     ]
                   },
                   "description": "For a badge column, the tone of each value: {value: neutral, info, good, warn, bad or dusk}."
+                },
+                "better": {
+                  "type": "string",
+                  "enum": [
+                    "up",
+                    "down"
+                  ],
+                  "description": "For a delta column, which way of a change is good: up or down. Defaults to up."
                 },
                 "format": {
                   "type": "string",
@@ -1065,13 +1073,9 @@
             "type": "string",
             "description": "The column whose value names a row. Defaults to the first column."
           },
-          "selected": {
-            "$ref": "common_types.json#/$defs/DynamicString",
-            "description": "The name of the row that was chosen. Bind it to a path of the data model, and the context of the action can tell the row with that path."
-          },
           "action": {
             "$ref": "common_types.json#/$defs/Action",
-            "description": "What a button on each row does: it chooses the row, and then this."
+            "description": "What the button of each row does. Its context has the name of the row, its value of rowKey, as row."
           },
           "actionLabel": {
             "type": "string",

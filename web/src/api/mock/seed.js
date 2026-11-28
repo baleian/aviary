@@ -1654,7 +1654,7 @@ export function seed(now) {
       "mailctl send --draft win_back_acme --from me",
       "Sent to jordan.reyes@acme.example\n",
     );
-    const mail = turn(churn, "Draft a win-back email for Acme Corp", 6 * HOUR, {
+    const mail = turn(churn, "Win back Acme Corp", 6 * HOUR, {
       took: 96000,
       usage: [31210, 1480],
       items: [
@@ -1685,7 +1685,7 @@ export function seed(now) {
       turn: planned.id,
       surface: "churn_q3",
       name: "win_back",
-      context: { account: "Acme Corp" },
+      context: { row: "Acme Corp" },
     };
   }
 

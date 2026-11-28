@@ -105,3 +105,104 @@ it("tells what a button says with its action", async () => {
   );
   expect(said).toEqual(["Make it shorter", "Send it", "Ask Kim first"]);
 });
+
+// The button of a row of a table tells which row it is on, whatever the
+// agent gave the action, and says so in the person's words.
+it("tells which row of a table a button is on", async () => {
+  const user = userEvent.setup();
+  const onAction = vi.fn(async () => false);
+  const table = (id: string, more: object) => ({
+    id,
+    component: "Table",
+    columns: [{ key: "plan", label: "Plan" }],
+    rows: { "@path": "/plans" },
+    ...more,
+  });
+  render(
+    <Surface
+      id="s1"
+      messages={[
+        created(
+          [
+            { id: "root", component: "Column", children: ["bare", "told"] },
+            table("bare", { action: { event: { name: "open" } } }),
+            table("told", {
+              action: { event: { name: "show", context: { by: "plan" } } },
+              actionLabel: "Details",
+            }),
+          ],
+          { plans: [{ plan: "Pro" }, { plan: "Enterprise" }] },
+        ),
+      ]}
+      onAction={onAction}
+    />,
+  );
+  await user.click(screen.getAllByRole("button", { name: "Open" })[1]);
+  await user.click(screen.getAllByRole("button", { name: "Details" })[0]);
+  const sent = onAction.mock.calls.map((call) => {
+    const [action] = call as unknown as [
+      { name: string; context: unknown; userMessage: string },
+    ];
+    return [action.name, action.context, action.userMessage];
+  });
+  expect(sent).toEqual([
+    ["open", { row: "Enterprise" }, "Open Enterprise"],
+    ["show", { row: "Pro", by: "plan" }, "Details Pro"],
+  ]);
+});
+
+it("writes changes and figures as people read them", () => {
+  render(
+    <Surface
+      id="s1"
+      messages={[
+        created([
+          {
+            id: "root",
+            component: "Column",
+            children: ["plans", "conversion", "details"],
+          },
+          {
+            id: "plans",
+            component: "Table",
+            columns: [
+              { key: "plan", label: "Plan" },
+              { key: "growth", label: "Growth", kind: "delta" },
+              { key: "churn", label: "Churn", kind: "delta", better: "down" },
+            ],
+            rows: [{ plan: "Pro", growth: 0.128, churn: 0.004 }],
+          },
+          {
+            id: "conversion",
+            component: "Stat",
+            label: "Conversion",
+            value: 0.038,
+            format: "percent",
+            delta: 0.003,
+            deltaFormat: "points",
+          },
+          {
+            id: "details",
+            component: "KeyValue",
+            items: [{ label: "MRR", value: 24662000 }],
+          },
+        ]),
+      ]}
+    />,
+  );
+  // A change is a share, and goes up for the better unless the column says.
+  const changes = [...document.querySelectorAll(".a2-table .a2-delta")];
+  expect(changes.map((change) => change.textContent)).toEqual([
+    "+12.8%",
+    "+0.4%",
+  ]);
+  expect(changes.map((change) => change.classList.contains("good"))).toEqual([
+    true,
+    false,
+  ]);
+  // Points are of a percent figure, in its units.
+  expect(document.querySelector(".a2-stat .a2-delta")!.textContent).toContain(
+    "0.3 pts",
+  );
+  expect(document.querySelector(".a2-kv dd")!.textContent).toBe("24,662,000");
+});

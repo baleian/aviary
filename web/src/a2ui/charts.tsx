@@ -13,12 +13,13 @@ import { type How, show, ticks, useWidth } from "./numbers.ts";
 
 // A column of a table: how its cells show, as text, a number, a badge
 // whose tone the value names in tones, a bar of a share from 0 to 1, a
-// change, or code.
+// change, whose good way better names, or code.
 export interface Column extends How {
   key: string;
   label: string;
   kind?: "text" | "number" | "badge" | "bar" | "delta" | "mono";
   tones?: Record<string, string>;
+  better?: "up" | "down";
 }
 
 export function Spark({ values }: { values: number[] }) {
@@ -689,15 +690,19 @@ export function Cell({ column, value }: { column: Column; value: unknown }) {
     }
     case "delta": {
       const number = Number(value);
+      const good = number > 0 === ((column.better ?? "up") === "up");
       return (
         <span
           className={cls(
             "a2-delta",
-            number > 0 ? "bad" : number < 0 ? "good" : "flat",
+            number === 0 ? "flat" : good ? "good" : "bad",
           )}
         >
           {number > 0 ? "+" : number < 0 ? "−" : ""}
-          {show(Math.abs(number), column)}
+          {show(Math.abs(number), {
+            ...column,
+            format: column.format ?? "percent",
+          })}
         </span>
       );
     }

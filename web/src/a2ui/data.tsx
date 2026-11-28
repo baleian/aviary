@@ -100,12 +100,12 @@ const StatApi = {
         ),
         ...HowSchema,
         delta: dynamicNumber(
-          "The change against an earlier period: a share of it, 0.12 for 12%, unless deltaFormat says otherwise.",
+          "The change against an earlier period, as deltaFormat says. Defaults to a share of the figure, 0.12 for 12%.",
         ).optional(),
         deltaFormat: z
           .enum(["percent", "points", "number"])
           .describe(
-            "How delta is written: as a percent, as points, or as a number in the format of the figure.",
+            "How delta is given and written: percent, a share of the figure, 0.12 for 12%; points, the change of a percent figure in its units, 0.003 for 0.3 pts; or number, the change in the units and format of the figure.",
           )
           .optional(),
         against: dynamicString(
@@ -139,7 +139,7 @@ const Stat = createComponentImplementation(StatApi, ({ props }) => {
     delta == null
       ? ""
       : props.deltaFormat === "points"
-        ? `${Math.abs(delta).toFixed(1)} pts`
+        ? `${(Math.abs(delta) * 100).toFixed(1)} pts`
         : props.deltaFormat === "number"
           ? show(Math.abs(delta), props, true)
           : show(Math.abs(delta), { format: "percent" });
@@ -304,13 +304,19 @@ const ColumnSchema = z.object({
   kind: z
     .enum(["text", "number", "badge", "bar", "delta", "mono"])
     .describe(
-      "How the cells show: text, a number written as format says, a badge whose tone tones gives, a bar of a share from 0 to 1, a change as a share, or code.",
+      "How the cells show: text; number, written as format says; badge, toned as tones says; bar, a share from 0 to 1; delta, a change, as a share, 0.12 for 12%, unless format says otherwise; or mono, for code.",
     )
     .optional(),
   tones: z
     .record(z.string(), ToneSchema)
     .describe(
       "For a badge column, the tone of each value: {value: neutral, info, good, warn, bad or dusk}.",
+    )
+    .optional(),
+  better: z
+    .enum(["up", "down"])
+    .describe(
+      "For a delta column, which way of a change is good: up or down. Defaults to up.",
     )
     .optional(),
   ...HowSchema,
@@ -331,11 +337,8 @@ const TableApi = {
             "The column whose value names a row. Defaults to the first column.",
           )
           .optional(),
-        selected: dynamicString(
-          "The name of the row that was chosen. Bind it to a path of the data model, and the context of the action can tell the row with that path.",
-        ).optional(),
         action: CommonSchemas.Action.describe(
-          "REF:#/$defs/Action|What a button on each row does: it chooses the row, and then this.",
+          "REF:#/$defs/Action|What the button of each row does. Its context has the name of the row, its value of rowKey, as row.",
         ).optional(),
         actionLabel: z
           .string()
@@ -357,7 +360,7 @@ const TableApi = {
 
 type Row = Record<string, unknown>;
 
-const Table = createComponentImplementation(TableApi, ({ props }) => {
+const Table = createComponentImplementation(TableApi, ({ props, context }) => {
   const { locked } = useStanding();
   const [order, setOrder] = useState<[string, 1 | -1] | null>(null);
   const [all, setAll] = useState(false);
@@ -381,6 +384,22 @@ const Table = createComponentImplementation(TableApi, ({ props }) => {
   const numeric = (column: Column) =>
     ["number", "delta", "bar"].includes(column.kind ?? "") ||
     (!column.kind && typeof rows[0]?.[column.key] === "number");
+  // The button of a row sends the row's name with the context of the action,
+  // and says it in the person's words, unless the agent gave them.
+  const act = (name: string) => {
+    const { event } = context.componentModel.properties.action as {
+      event?: { context?: Record<string, unknown>; userMessage?: unknown };
+    };
+    if (!event) return void props.action?.();
+    void context.dispatchAction({
+      event: {
+        ...event,
+        context: { row: name, ...event.context },
+        userMessage:
+          event.userMessage ?? `${props.actionLabel ?? "Open"} ${name}`,
+      },
+    });
+  };
   return (
     <div className="a2-table-w">
       <table className="a2-table">
@@ -414,17 +433,14 @@ const Table = createComponentImplementation(TableApi, ({ props }) => {
                 </th>
               );
             })}
-            {props.action && <th />}
+            {props.action && <th className="a2-act" />}
           </tr>
         </thead>
         <tbody>
           {visible.map((row, index) => {
             const name = String(row[key] ?? index);
             return (
-              <tr
-                key={name + index}
-                className={cls(props.selected === name && "on")}
-              >
+              <tr key={name + index}>
                 {columns.map((column) => (
                   <td
                     key={column.key}
@@ -439,10 +455,7 @@ const Table = createComponentImplementation(TableApi, ({ props }) => {
                       type="button"
                       className="btn sec sm"
                       disabled={locked}
-                      onClick={() => {
-                        props.setSelected?.(name);
-                        void props.action?.();
-                      }}
+                      onClick={() => act(name)}
                     >
                       {props.actionLabel ?? "Open"}
                     </button>
@@ -584,7 +597,7 @@ const KeyValueApi = {
 const KeyValue = createComponentImplementation(KeyValueApi, ({ props }) => {
   const items = (Array.isArray(props.items) ? props.items : []) as {
     label: string;
-    value: string;
+    value: string | number;
     mono?: boolean;
   }[];
   return (
@@ -597,7 +610,11 @@ const KeyValue = createComponentImplementation(KeyValueApi, ({ props }) => {
       {items.map((item) => (
         <div key={item.label}>
           <dt>{item.label}</dt>
-          <dd className={cls(item.mono && "mono")}>{String(item.value)}</dd>
+          <dd className={cls(item.mono && "mono")}>
+            {typeof item.value === "number"
+              ? show(item.value)
+              : String(item.value)}
+          </dd>
         </div>
       ))}
     </dl>

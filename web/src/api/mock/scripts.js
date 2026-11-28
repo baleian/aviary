@@ -581,7 +581,7 @@ async function acted(ctx) {
     case "post_notes":
       return work(ctx);
     case "win_back":
-      return mail(ctx, id, String(context.account || "Acme Corp"));
+      return mail(ctx, id, String(context.row || "Acme Corp"));
     default:
       await ctx.say(`I have what you chose: **${quote(ctx.turn.text)}**.`);
   }
