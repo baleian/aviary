@@ -26,9 +26,11 @@ blue-green deployment.
 
 ## Rolling back
 
-**To the previous release:** roll back the release, for example with
-`helm rollback`. The schema stays as it is, and the older Supervisor runs on
-it. Nothing is lost.
+**To the previous release:** roll back the release with `helm rollback`,
+which does not run the migration Job. The schema stays as it is, and the
+older Supervisor runs on it. Nothing is lost. Installing the older chart
+over the newer one instead, with `helm upgrade` or a GitOps tool, runs the
+older release's migration Job, which fails on the newer schema.
 
 **Further back:** the same, as long as the floor allows it. If it does not,
 the older Supervisor reports this at startup and does not start, and the

@@ -27,8 +27,8 @@ certificate authorities that their images include. rustup takes the Rust
 toolchain from the server in its own variable, `RUSTUP_DIST_SERVER`.
 
 The nodes of the local cluster pull Substrate's images from `ghcr.io` or its
-mirror. Substrate's workers pull the images of a sandbox themselves, without
-the nodes' mirrors, so the local cluster keeps the harness images and the
+mirror. atelet pulls the images of a sandbox itself, without the nodes'
+mirrors, so the local cluster keeps the harness images and the
 runner image in a registry of its own. In a cluster of your own,
 `substrate.images.registry` names a mirror of Substrate's images, and
 [Images](./installation.md#images) lists every image that the chart values
