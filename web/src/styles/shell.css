@@ -213,7 +213,7 @@
   font: 600 13px/20px var(--sans);
 }
 
-/* A whole page that says one thing: not found, not allowed, loading. */
+/* A page with a single message: not found, no access, loading. */
 .blank {
   min-height: calc(100vh - var(--nav-h));
   display: grid;
