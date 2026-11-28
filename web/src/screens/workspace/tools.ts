@@ -119,7 +119,7 @@ export function outsideOf(input: Record<string, unknown>): string[] {
 }
 
 // serverOf returns the name of a tool call's MCP server, or the call's slug
-// if the project no longer has the server.
+// if the project has no such server, as for the runner's own.
 export function serverOf(
   call: ToolCall,
   servers: McpServer[],

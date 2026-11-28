@@ -30,8 +30,9 @@ and the turns.
 The workers of Agent Substrate hold the sandboxes that are awake: those that
 run a turn, and those of sessions used within the last
 `sandboxes.idleSeconds`, unless another sandbox needs their room. A turn that
-waits for a person's answer is idle too: its sandbox sleeps like an idle
-session's, and wakes with the answer. Each worker has the room that
+waits for a person's answer is idle too: its sandbox sleeps, as
+[The life of a sandbox](./storage.md#the-life-of-a-sandbox) describes, and
+wakes with the answer. Each worker has the room that
 `workers.resources` gives it and holds the sandboxes whose limits fit in it,
 so `workers.replicas` and `workers.resources` limit how many sessions are
 awake at once and the resources that they use. A sleeping sandbox takes no

@@ -22,8 +22,9 @@ as data, and the web UI renders the surface.
 
 An agent cannot draw parts of the web UI itself, such as an approval
 request or a person's message, so nothing it draws can pass for one. The
-runner checks every message against the components and refuses one that
-does not fit: the agent is told what is wrong and can draw it again. A
+runner checks every message against the components and refuses a call
+with one that does not fit, drawing none of it: the agent is told what is
+wrong and can draw it again. A
 refused call shows among the agent's steps, with what was wrong. A turn
 creates at most 32 surfaces, with at most 2 MiB of messages, each at most
 256 KiB. A surface belongs to the turn that draws it: a later turn draws a

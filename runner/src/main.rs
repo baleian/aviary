@@ -294,7 +294,8 @@ struct Turn {
     /// An event's number is its index plus one.
     events: Vec<Event>,
     ended: bool,
-    /// Sends cancellations and answers to the harness loop, in order.
+    /// Sends cancellations and answers to approval requests to the harness
+    /// loop, in order.
     tell: mpsc::UnboundedSender<Told>,
     /// How many requests for a person the turn has made: its approval
     /// requests and the calls of show that wait on a surface.

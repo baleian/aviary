@@ -317,7 +317,7 @@ const RequestApi = {
         action: CommonSchemas.Action,
       }),
     ),
-    // Who may answer, shown to a reader who may not.
+    // Who is to answer, shown to a reader who may not.
     waiting: z.string().optional(),
     stop: CommonSchemas.Action.optional(),
   }),
