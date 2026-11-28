@@ -43,6 +43,12 @@ The runner talks to the harness over its standard input and output with the
   out, and each turn says so. Each server has its URL and its headers, which
   every request to it must carry, with the placeholder `aviary` in place of
   a secret. The harness names the server's tools after the server's `name`.
+- **Surfaces.** `mcpServers` also has the runner's own server, `aviary`, of
+  `stdio`, which the harness starts from the runner's image. Its tool `show`
+  draws surfaces in the conversation, such as charts, tables and forms, and
+  a call of it may wait until a person answers on one of them: the answer is
+  the result of the call. The runner reports what a call draws, and not the
+  call.
 - **Turns.** For each turn, the runner sends `session/prompt` with the
   message as text. The turn ends when the prompt returns, and the harness
   stays for the next turn.
@@ -65,7 +71,8 @@ The runner talks to the harness over its standard input and output with the
   person with the options that the harness gave, and answers with the option
   that the person picks. The harness waits for as long as the turn runs. A
   request that is still open when the turn is cancelled is answered as
-  cancelled.
+  cancelled. A request about a call of `show` is answered with an option
+  that allows it, without a person.
 
 ## What the image must provide
 
@@ -104,8 +111,10 @@ The runner talks to the harness over its standard input and output with the
    `AVIARY_MCP_TOOL_TITLE`, with `{server}` and `{tool}` in place of the
    server's name and the tool's: `{server}: {tool}` for a title such as
    `tracker: search_issues`. The runner then records the server and the tool
-   of each such call. In an image that does not set it, the calls of the
-   tools of MCP servers look like those of the harness's own tools.
+   of each such call, and tells the calls of `show` from the others. In an
+   image that does not set it, the calls of the tools of MCP servers look
+   like those of the harness's own tools, and those of `show` are reported as
+   tool calls.
 
 Environment variables that start with `AVIARY_` are reserved for Aviary. The
 harness also sees the ones that the runner uses, such as

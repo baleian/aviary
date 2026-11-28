@@ -115,6 +115,7 @@ date.
 `web/src/a2ui/agent-catalogs.json`, the JSON Schemas of the components that
 agents draw A2UI surfaces with, from the components of the web UI. Run it
 after changing one of them. The web tests fail if the file is not up to date.
+The runner is built with the file, and checks what agents draw against it.
 
 ## Before you send a change
 

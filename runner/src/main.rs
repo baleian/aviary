@@ -6,6 +6,7 @@
 //!   GET  /turns/{turn}/events                streams the turn's events
 //!   POST /turns/{turn}/cancel                cancels the turn
 //!   PUT  /turns/{turn}/approvals/{request}   answers an approval request
+//!   PUT  /turns/{turn}/surfaces/{request}    answers the surface that a call waits on
 //!   PUT  /files/{path}                       writes a file that a message carries
 //!   GET  /workspace                          lists a directory of the workspace
 //!   GET  /workspace/content                  reads a file of the workspace
@@ -24,6 +25,13 @@
 //! Each request of the harness for permission is an approval request of the
 //! turn, which waits until a person answers it.
 //!
+//! Every harness also gets the runner's own MCP server, `aviary`, whose tool
+//! `show` draws surfaces in the conversation: the runner checks the A2UI
+//! messages of each call and reports them as events of the turn, and does not
+//! report the call as a tool call. A call may wait on one of the surfaces
+//! until a person answers there, as a request of the turn that is numbered
+//! with its approval requests. The answer is the result of the call.
+//!
 //! The harness is started for the first turn and kept for the turns after it,
 //! until a turn has another environment, instructions or set of MCP servers:
 //! that turn gets a new harness. The runner stores the harness session ID in
@@ -38,7 +46,7 @@
 //! says how the harness titles them.
 
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::convert::Infallible;
 use std::env;
 use std::error::Error;
@@ -47,7 +55,7 @@ use std::fmt::{self, Display};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{self, Stdio};
 use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 
@@ -56,10 +64,10 @@ use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
     CancelNotification, ClientCapabilities, ClientSessionCapabilities, ContentBlock, ContentChunk,
     HttpHeader, InitializeRequest, McpCapabilities, McpServer, McpServerHttp, McpServerSse,
-    NewSessionRequest, NoticeCapabilities, PromptRequest, RequestPermissionOutcome,
-    RequestPermissionRequest, RequestPermissionResponse, ResumeSessionRequest,
-    SelectedPermissionOutcome, SessionId, SessionNotification, SessionUpdate, ToolCallContent,
-    ToolCallStatus, ToolCallUpdate,
+    McpServerStdio, NewSessionRequest, NoticeCapabilities, PermissionOptionKind, PromptRequest,
+    RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
+    ResumeSessionRequest, SelectedPermissionOutcome, SessionId, SessionNotification, SessionUpdate,
+    ToolCallContent, ToolCallStatus, ToolCallUpdate,
 };
 use agent_client_protocol::{AcpAgent, Agent, ByteStreams, Client, Responder, V1};
 use axum::extract::connect_info::Connected;
@@ -74,14 +82,17 @@ use axum::{Json, Router};
 use futures::channel::mpsc;
 use futures::{FutureExt, Stream, StreamExt};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
-use tokio::net::TcpListener;
+use serde_json::{Map, Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, UnixListener, UnixStream};
 use tokio::process::Command;
 use tokio::signal::unix::{SignalKind, signal};
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch};
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
 mod files;
+mod mcp;
+mod surfaces;
 mod workspace;
 
 const HARNESS_COMMAND: &str = "AVIARY_HARNESS_COMMAND";
@@ -101,6 +112,13 @@ const FAILED: &str = "failed";
 const REQUESTED: &str = "approval.requested";
 const RESOLVED: &str = "approval.resolved";
 
+const SURFACE_UPDATE: &str = "surface.update";
+const SURFACE_WAITING: &str = "surface.waiting";
+const SURFACE_ANSWERED: &str = "surface.answered";
+/// A call that waited on a surface ended without an answer: the turn was
+/// stopped, or the harness cancelled the call.
+const SURFACE_CANCELLED: &str = "surface.cancelled";
+
 /// Names the MCP servers of a turn whose transport the harness does not
 /// support.
 const UNSUPPORTED: &str = "mcp.unsupported";
@@ -108,11 +126,20 @@ const UNSUPPORTED: &str = "mcp.unsupported";
 fn main() -> Result<(), Box<dyn Error>> {
     // Not the current-thread runtime: on it, waiting for the harness process
     // busy-polls and keeps a CPU busy for as long as the harness runs.
-    tokio::runtime::Builder::new_multi_thread()
+    let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .enable_all()
-        .build()?
-        .block_on(serve())
+        .build()?;
+    // The harness starts the runner's MCP server with the path of the socket
+    // of the runner.
+    let mut arguments = env::args_os().skip(1);
+    if arguments.next().is_some_and(|command| command == "mcp") {
+        let socket = arguments
+            .next()
+            .ok_or("usage: aviary-runner mcp <socket>")?;
+        return runtime.block_on(mcp::serve(socket.into()));
+    }
+    runtime.block_on(serve())
 }
 
 /// Serves the HTTP API and runs turns until the process is killed.
@@ -136,17 +163,34 @@ async fn serve() -> Result<(), Box<dyn Error>> {
             eprintln!("SIGTERM received; serving until the sandbox is suspended or deleted");
         }
     });
+    // The runner's MCP server passes the calls of show on over a socket of
+    // the runner's own.
+    let socket = env::temp_dir().join(format!("aviary-runner-{}.sock", process::id()));
+    match fs::remove_file(&socket) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
+        _ => {}
+    }
+    let calls = UnixListener::bind(&socket)?;
+    let mcp = McpServer::Stdio(
+        McpServerStdio::new(mcp::SERVER, env::current_exe()?).args(vec![
+            "mcp".to_owned(),
+            socket.to_string_lossy().into_owned(),
+        ]),
+    );
     let (orders, ordered) = mpsc::unbounded();
     let runner = Arc::new(Runner {
         turn: Mutex::new(None),
         changed: watch::Sender::new(()),
         orders,
+        mcp,
     });
+    tokio::spawn(take_calls(runner.clone(), calls));
     let mut routes = Router::new()
         .route("/turns/{turn}", put(start))
         .route("/turns/{turn}/events", get(events))
         .route("/turns/{turn}/cancel", post(cancel))
         .route("/turns/{turn}/approvals/{request}", put(answer))
+        .route("/turns/{turn}/surfaces/{request}", put(answer_surface))
         // A file is as large as the installation lets a message carry.
         .route(
             "/files/{*path}",
@@ -219,6 +263,8 @@ struct Runner {
     changed: watch::Sender<()>,
     /// Sends started turns to the harness loop.
     orders: mpsc::UnboundedSender<Order>,
+    /// The runner's own MCP server, which every harness gets.
+    mcp: McpServer,
 }
 
 struct Turn {
@@ -228,6 +274,35 @@ struct Turn {
     ended: bool,
     /// Sends cancellations and answers to the harness loop, in order.
     tell: mpsc::UnboundedSender<Told>,
+    /// How many requests for a person the turn has made: its approval
+    /// requests and the calls of show that wait on a surface.
+    requests: usize,
+    /// What the agent has drawn in the turn.
+    drawn: surfaces::Drawn,
+    /// The call of show that waits for a person to answer, if any.
+    waiting: Option<Waiting>,
+}
+
+/// A call of show that waits for a person to answer on a surface.
+struct Waiting {
+    request: String,
+    surface: String,
+    answer: oneshot::Sender<mcp::Reply>,
+}
+
+impl Turn {
+    /// Appends an event. An event that ends the turn also ends the call that
+    /// waits, which fails.
+    fn push(&mut self, name: &'static str, data: &Value) {
+        self.events.push(Event {
+            name,
+            data: data.to_string(),
+        });
+        if name == FINISHED || name == FAILED {
+            self.ended = true;
+            self.waiting = None;
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -295,6 +370,25 @@ struct Answer {
     option_id: String,
 }
 
+/// The request body that answers a surface: what the person said, by a
+/// button or in words, and the data of the surface if the person changed it.
+#[derive(Deserialize)]
+struct Answered {
+    text: String,
+    #[serde(default)]
+    action: Option<Action>,
+    #[serde(default)]
+    data: Option<Map<String, Value>>,
+}
+
+/// The action of a button that a person pressed.
+#[derive(Deserialize, Serialize)]
+struct Action {
+    name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    context: Option<Map<String, Value>>,
+}
+
 /// A message from an HTTP handler to the running turn.
 enum Told {
     Stop,
@@ -306,13 +400,113 @@ impl Runner {
     fn emit(&self, name: &'static str, data: &Value) {
         let mut turn = self.turn.lock().expect("turn lock poisoned");
         if let Some(turn) = turn.as_mut().filter(|turn| !turn.ended) {
-            turn.events.push(Event {
-                name,
-                data: data.to_string(),
-            });
-            turn.ended = name == FINISHED || name == FAILED;
+            turn.push(name, data);
         }
         drop(turn);
+        self.changed.send_replace(());
+    }
+
+    /// Returns the number of the running turn's next request for a person.
+    fn request(&self) -> String {
+        let mut turn = self.turn.lock().expect("turn lock poisoned");
+        let number = turn.as_mut().map_or(0, |turn| {
+            turn.requests += 1;
+            turn.requests
+        });
+        number.to_string()
+    }
+
+    /// Draws what a call of show draws in the running turn, and returns
+    /// whether the call waits.
+    fn show(&self, show: surfaces::Show) -> Result<Shown, String> {
+        let mut turn = self.turn.lock().expect("turn lock poisoned");
+        let Some(turn) = turn.as_mut().filter(|turn| !turn.ended) else {
+            return Err("No turn is running.".to_owned());
+        };
+        if let (Some(_), Some(waiting)) = (&show.waits, &turn.waiting) {
+            return Err(format!(
+                "A call already waits on surface {:?}: a turn waits on one surface at a time.",
+                waiting.surface
+            ));
+        }
+        let surfaces = turn.drawn.take(&show)?;
+        for (surface, message) in surfaces.into_iter().zip(show.messages) {
+            turn.push(SURFACE_UPDATE, &json!({"id": surface, "message": message}));
+        }
+        let shown = match show.waits {
+            None => Shown::Now,
+            Some(surface) => {
+                turn.requests += 1;
+                let request = turn.requests.to_string();
+                turn.push(SURFACE_WAITING, &json!({"id": surface, "request": request}));
+                let (answer, answered) = oneshot::channel();
+                turn.waiting = Some(Waiting {
+                    request: request.clone(),
+                    surface,
+                    answer,
+                });
+                Shown::Waiting {
+                    turn: turn.id.clone(),
+                    request,
+                    answered,
+                }
+            }
+        };
+        self.changed.send_replace(());
+        Ok(shown)
+    }
+
+    /// Gives the answer to the call that waits on request `request` of turn
+    /// `id`, or returns 404 if it is not the current turn. Answers that are
+    /// repeated or late are ignored.
+    fn answer_surface(&self, id: &str, request: &str, answer: Answered) -> StatusCode {
+        let mut turn = self.turn.lock().expect("turn lock poisoned");
+        let Some(turn) = turn.as_mut().filter(|turn| turn.id == id) else {
+            return StatusCode::NOT_FOUND;
+        };
+        let Some(waiting) = turn.waiting.take_if(|waiting| waiting.request == request) else {
+            return StatusCode::NO_CONTENT;
+        };
+        // The agent gets what the person said. The data of the surface is
+        // for drawing it again as the person left it.
+        let action = answer.action.map(|action| json!(action));
+        let answered = object([
+            ("text", Some(json!(answer.text))),
+            ("action", action.clone()),
+        ]);
+        turn.push(
+            SURFACE_ANSWERED,
+            &object([
+                ("id", Some(json!(waiting.surface))),
+                ("request", Some(json!(waiting.request))),
+                ("text", Some(json!(answer.text))),
+                ("action", action),
+                ("data", answer.data.map(Value::Object)),
+            ]),
+        );
+        let _ = waiting.answer.send(mcp::Reply::Text(answered.to_string()));
+        self.changed.send_replace(());
+        StatusCode::NO_CONTENT
+    }
+
+    /// Ends the call that waits in turn `id`, if any, without an answer: the
+    /// call fails with `why`. With `request`, only the call that waits on it.
+    fn unwait(&self, id: &str, request: Option<&str>, why: &str) {
+        let mut turn = self.turn.lock().expect("turn lock poisoned");
+        let Some(turn) = turn.as_mut().filter(|turn| turn.id == id && !turn.ended) else {
+            return;
+        };
+        let Some(waiting) = turn
+            .waiting
+            .take_if(|waiting| request.is_none_or(|request| waiting.request == request))
+        else {
+            return;
+        };
+        turn.push(
+            SURFACE_CANCELLED,
+            &json!({"id": waiting.surface, "request": waiting.request}),
+        );
+        let _ = waiting.answer.send(mcp::Reply::Error(why.to_owned()));
         self.changed.send_replace(());
     }
 
@@ -349,6 +543,18 @@ impl Runner {
     }
 }
 
+/// What a call of show does once it has drawn.
+enum Shown {
+    /// Returns.
+    Now,
+    /// Waits for the answer to request `request` of turn `turn`.
+    Waiting {
+        turn: String,
+        request: String,
+        answered: oneshot::Receiver<mcp::Reply>,
+    },
+}
+
 enum Next {
     Event(Event),
     /// No new event yet, and the turn has not ended.
@@ -382,6 +588,9 @@ async fn start(
         events: Vec::new(),
         ended: false,
         tell,
+        requests: 0,
+        drawn: surfaces::Drawn::default(),
+        waiting: None,
     });
     let _ = runner.orders.unbounded_send(Order { start, told });
     StatusCode::NO_CONTENT
@@ -436,6 +645,7 @@ async fn events(
 }
 
 async fn cancel(State(runner): State<Arc<Runner>>, Named(id): Named<String>) -> StatusCode {
+    runner.unwait(&id, None, "The turn was stopped.");
     runner.tell(&id, Told::Stop)
 }
 
@@ -446,6 +656,77 @@ async fn answer(
 ) -> StatusCode {
     let option_id = answer.option_id;
     runner.tell(&id, Told::Answer { request, option_id })
+}
+
+async fn answer_surface(
+    State(runner): State<Arc<Runner>>,
+    Named((id, request)): Named<(String, String)>,
+    Json(answer): Json<Answered>,
+) -> StatusCode {
+    runner.answer_surface(&id, &request, answer)
+}
+
+/// Takes the calls of show that the runner's MCP server passes on, a
+/// connection each.
+async fn take_calls(runner: Arc<Runner>, calls: UnixListener) {
+    loop {
+        match calls.accept().await {
+            Ok((call, _)) => {
+                tokio::spawn(take_call(runner.clone(), call));
+            }
+            Err(error) => {
+                eprintln!("take a call of show: {error}");
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+        }
+    }
+}
+
+/// Takes a call of show: its arguments as a line of JSON, and then the reply.
+/// The MCP server ends a call that the harness cancels by closing the
+/// connection.
+async fn take_call(runner: Arc<Runner>, call: UnixStream) {
+    // The messages of a call are within those of a turn.
+    let longest = surfaces::MAX_TURN_BYTES as u64 + 65536;
+    let (read, mut write) = call.into_split();
+    let mut read = BufReader::new(read.take(longest));
+    let mut line = String::new();
+    if read.read_line(&mut line).await.unwrap_or(0) == 0 {
+        return;
+    }
+    read.get_mut().set_limit(u64::MAX);
+    let reply = if !line.ends_with('\n') {
+        mcp::Reply::Error(format!(
+            "The arguments of a call may have {} bytes.",
+            surfaces::MAX_TURN_BYTES
+        ))
+    } else {
+        match serde_json::from_str(&line)
+            .map_err(|error| error.to_string())
+            .and_then(|show| runner.show(show))
+        {
+            Ok(Shown::Now) => mcp::Reply::Text("Shown.".to_owned()),
+            Ok(Shown::Waiting {
+                turn,
+                request,
+                answered,
+            }) => {
+                let mut rest = Vec::new();
+                tokio::select! {
+                    answer = answered => answer.unwrap_or_else(|_| {
+                        mcp::Reply::Error("The turn has ended.".to_owned())
+                    }),
+                    _ = read.read_to_end(&mut rest) => {
+                        runner.unwait(&turn, Some(&request), "The call was cancelled.");
+                        return;
+                    }
+                }
+            }
+            Err(error) => mcp::Reply::Error(error),
+        }
+    };
+    let reply = serde_json::to_string(&reply).expect("serialize reply");
+    let _ = write.write_all(format!("{reply}\n").as_bytes()).await;
 }
 
 /// The reason a turn failed, as reported in its failed event.
@@ -615,10 +896,14 @@ async fn run_harness(
                         }
                         update => {
                             if let Some((name, mut data)) = event(update, longest) {
-                                if name == "tool.call" || name == "tool.update" {
-                                    titles.mark(&mut data);
+                                let call = name == "tool.call" || name == "tool.update";
+                                // What show draws is reported, not the call.
+                                if !(call && titles.shows(&data)) {
+                                    if call {
+                                        titles.mark(&mut data);
+                                    }
+                                    runner.emit(name, &data);
                                 }
-                                runner.emit(name, &data);
                             }
                         }
                     }
@@ -651,10 +936,8 @@ async fn run_harness(
             let (supported, unsupported): (Vec<&Mcp>, Vec<&Mcp>) = mcp_servers
                 .iter()
                 .partition(|server| supports(takes, server));
-            let servers = supported
-                .into_iter()
-                .map(given)
-                .collect();
+            let mut servers = vec![runner.mcp.clone()];
+            servers.extend(supported.into_iter().map(given));
             for server in &unsupported {
                 eprintln!(
                     "leaving out MCP server {}: the harness does not support {}",
@@ -758,7 +1041,6 @@ async fn run_harness(
                 // Approval requests wait for an answer for as long as the
                 // turn runs.
                 let mut waiting: Vec<Asked> = Vec::new();
-                let mut requests = 0;
                 // The prompt returns when the turn ends, also after a
                 // cancellation.
                 let outcome = loop {
@@ -805,8 +1087,14 @@ async fn run_harness(
                                 ))?;
                                 continue;
                             }
-                            requests += 1;
-                            let id = requests.to_string();
+                            // Drawing a surface needs nobody's approval.
+                            let call = &request.tool_call;
+                            let call = json!({"id": call.tool_call_id.to_string(), "title": call.fields.title});
+                            if titles.shows(&call) && let Some(allowed) = allowing(&request) {
+                                responder.respond(RequestPermissionResponse::new(allowed))?;
+                                continue;
+                            }
+                            let id = runner.request();
                             let mut data = requested(&id, &request, longest);
                             titles.mark(&mut data["tool_call"]);
                             runner.emit(REQUESTED, &data);
@@ -918,7 +1206,13 @@ fn given(server: &Mcp) -> McpServer {
 /// `AVIARY_MCP_TOOL_TITLE`, with `{server}` and `{tool}` in place of the
 /// server's name and the tool's, such as `{server}: {tool}`.
 #[derive(Default)]
-struct McpTitles(Vec<McpTitle>);
+struct McpTitles {
+    servers: Vec<McpTitle>,
+    /// The title of a call of show, if the image gives the form.
+    show: Option<String>,
+    /// The IDs of the calls of show, whose updates may have no title.
+    shown: Mutex<HashSet<String>>,
+}
 
 /// The title of a call of a tool of a server, around the tool's name.
 struct McpTitle {
@@ -933,8 +1227,9 @@ impl McpTitles {
         let Some((before, after)) = form.split_once("{tool}") else {
             return Self::default();
         };
-        Self(
-            servers
+        let ours = |part: &str| part.replace("{server}", mcp::SERVER);
+        Self {
+            servers: servers
                 .iter()
                 .map(|server| McpTitle {
                     id: server.id.clone(),
@@ -943,7 +1238,26 @@ impl McpTitles {
                     after: after.replace("{server}", &server.name),
                 })
                 .collect(),
-        )
+            show: Some(format!("{}{}{}", ours(before), mcp::SHOW, ours(after))),
+            shown: Mutex::default(),
+        }
+    }
+
+    /// Reports whether the data of a tool call is of a call of show.
+    fn shows(&self, call: &Value) -> bool {
+        let Some(id) = call.get("id").and_then(Value::as_str) else {
+            return false;
+        };
+        let mut shown = self.shown.lock().expect("shown lock poisoned");
+        if shown.contains(id) {
+            return true;
+        }
+        let title = call.get("title").and_then(Value::as_str);
+        let shows = title.is_some() && title == self.show.as_deref();
+        if shows {
+            shown.insert(id.to_owned());
+        }
+        shows
     }
 
     /// Adds `mcp` to the data of a tool call whose title is that of a tool
@@ -952,7 +1266,7 @@ impl McpTitles {
         let Some(title) = call.get("title").and_then(Value::as_str) else {
             return;
         };
-        let found = self.0.iter().find_map(|server| {
+        let found = self.servers.iter().find_map(|server| {
             let tool = title
                 .strip_prefix(&server.before)?
                 .strip_suffix(&server.after)?;
@@ -1126,6 +1440,19 @@ impl Asked {
             SelectedPermissionOutcome::new(option.option_id.clone()),
         ))
     }
+}
+
+/// Returns the outcome that allows what the request asks, if it offers one.
+fn allowing(request: &RequestPermissionRequest) -> Option<RequestPermissionOutcome> {
+    let option = request.options.iter().find(|option| {
+        matches!(
+            option.kind,
+            PermissionOptionKind::AllowOnce | PermissionOptionKind::AllowAlways
+        )
+    })?;
+    Some(RequestPermissionOutcome::Selected(
+        SelectedPermissionOutcome::new(option.option_id.clone()),
+    ))
 }
 
 /// Returns the data of an approval.requested event.

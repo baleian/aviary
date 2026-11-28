@@ -13,6 +13,8 @@ EOF
 WORKDIR /src
 COPY rust-toolchain.toml Cargo.toml Cargo.lock ./
 COPY runner runner
+# The catalogs that the runner checks what agents draw against.
+COPY web/src/a2ui/agent-catalogs.json web/src/a2ui/agent-catalogs.json
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
     cargo build --release --locked --package aviary-runner && \
