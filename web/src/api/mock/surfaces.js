@@ -854,44 +854,88 @@ export function retention(id = "churn_q3") {
   );
 }
 
+// The draft of a win-back email, which the agent waits on: winBack draws it,
+// and shorter(), revised(), mailed() and unsent() change it where it is.
+export const DRAFT =
+  "**Subject:** Before you go: 30% off your next three months\n\nHi Jordan,\n\nI saw that Acme used checkout exports a lot less since the August pricing change. If cost is the reason, I can hold your Team plan at **30% off for three months** while we look at your seat count together.\n\nWould 20 minutes on Tuesday work?";
+export const SHORT =
+  "**Subject:** 30% off your next three months\n\nHi Jordan,\n\nIf cost is why Acme uses exports less since August, I can hold your Team plan at **30% off for three months**.\n\n20 minutes on Tuesday?";
+
 export function winBack(id, account = "Acme Corp") {
-  return surface(id, [
-    card("root", "body"),
-    col("body", ["head", "kv", "mail", "acts"]),
-    row("head", ["title", "tone"], {
-      align: "center",
-      justify: "spaceBetween",
-    }),
-    text("title", `# Win-back email for ${account}`),
-    badge("tone", "Draft", "dusk"),
-    {
-      id: "kv",
-      component: "KeyValue",
-      columns: 3,
-      items: [
-        { label: "To", value: "Jordan Reyes, Head of Ops" },
-        { label: "Offer", value: "3 months at 30% off" },
-        { label: "Seats at risk", value: "140" },
-      ],
-    },
-    text(
-      "mail",
-      "**Subject:** Before you go: 30% off your next three months\n\nHi Jordan,\n\nI saw that Acme used checkout exports a lot less since the August pricing change. If cost is the reason, I can hold your Team plan at **30% off for three months** while we look at your seat count together.\n\nWould 20 minutes on Tuesday work?",
-    ),
-    row("acts", ["send", "edit"]),
-    ...button(
-      "send",
-      "Send it from my address",
-      event("send_email", `Send the win-back email to ${account}`, { account }),
-      "primary",
-    ),
-    ...button(
-      "edit",
-      "Make it shorter",
-      event("shorter", "Make the email shorter", { account }),
-    ),
-  ]);
+  return surface(
+    id,
+    [
+      card("root", "body"),
+      col("body", ["head", "kv", "mail", "acts"]),
+      row("head", ["title", "tone"], {
+        align: "center",
+        justify: "spaceBetween",
+      }),
+      text("title", `# Win-back email for ${account}`),
+      { id: "tone", component: "Badge", text: at("/state"), tone: at("/tone") },
+      {
+        id: "kv",
+        component: "KeyValue",
+        columns: 3,
+        items: [
+          { label: "To", value: "Jordan Reyes, Head of Ops" },
+          { label: "Offer", value: "3 months at 30% off" },
+          { label: "Seats at risk", value: "140" },
+        ],
+      },
+      text("mail", at("/mail")),
+      row("acts", ["send", "edit", "drop"]),
+      ...button(
+        "send",
+        "Send it from my address",
+        event("send_email", `Send the win-back email to ${account}`),
+        "primary",
+      ),
+      ...button(
+        "edit",
+        "Make it shorter",
+        event("shorter", "Make the email shorter"),
+      ),
+      ...button(
+        "drop",
+        "Don't send",
+        event("dont_send", "Don't send it"),
+        "borderless",
+      ),
+    ],
+    { mail: DRAFT, state: "Draft", tone: "dusk" },
+  );
 }
+
+export const revised = (id, mail) => [update(id, "/mail", mail)];
+
+// done replaces the buttons of the draft with what became of it.
+function done(id, state, tone, notice) {
+  return [
+    update(id, "/state", state),
+    update(id, "/tone", tone),
+    {
+      version: VERSION,
+      updateComponents: {
+        surfaceId: id,
+        components: [{ id: "acts", component: "Notice", ...notice }],
+      },
+    },
+  ];
+}
+
+export const mailed = (id, account) =>
+  done(id, "Sent", "good", {
+    tone: "good",
+    title: `Sent to ${account}`,
+    text: "From your address, with the offer code **STAY30**. I will tell you when Jordan answers.",
+  });
+
+export const unsent = (id) =>
+  done(id, "Not sent", "neutral", {
+    tone: "info",
+    text: "Not sent. The draft stays here.",
+  });
 
 // ---- A showcase of what can be drawn ---------------------------------------------
 
@@ -1334,17 +1378,5 @@ export function releaseNotes(id) {
       "Post to #releases",
       event("post_notes", "Post the release notes to #releases"),
     ),
-  ]);
-}
-
-export function sent(id, account) {
-  return surface(id, [
-    {
-      id: "root",
-      component: "Notice",
-      tone: "good",
-      title: `Sent to ${account}`,
-      text: "From your address, with the offer code **STAY30**. I will tell you when Jordan answers.",
-    },
   ]);
 }

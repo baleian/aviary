@@ -6,8 +6,11 @@ import {
   exportPlan,
   gallery,
   incident,
+  mailed,
   readiness,
   retention,
+  revised,
+  SHORT,
   update,
   winBack,
 } from "./surfaces.js";
@@ -1478,6 +1481,14 @@ export function seed(now) {
     },
   );
 
+  // What a person answered on a surface that the agent waited on.
+  const reply = (surface, text, name, by, context) => ({
+    type: "answer",
+    surface,
+    text,
+    action: { name, ...(context && { context }) },
+    by,
+  });
   // A surface that an agent drew, from its messages.
   const drew = (messages, more = {}) => ({
     type: "surface",
@@ -1595,7 +1606,6 @@ export function seed(now) {
       turn: first.id,
       name: "fix_blockers",
       context: {},
-      by: alice,
     };
     const rolling = turn(release, "Roll it out.", 8 * MINUTE, {
       state: "running",
@@ -1638,22 +1648,44 @@ export function seed(now) {
         ],
       },
     );
+    // The agent waited on the draft, made it shorter when it was asked to,
+    // and sent it: one turn, in which the draft changed where it is.
+    const send = bash(
+      "mailctl send --draft win_back_acme --from me",
+      "Sent to jordan.reyes@acme.example\n",
+    );
     const mail = turn(churn, "Draft a win-back email for Acme Corp", 6 * HOUR, {
-      took: 21000,
-      usage: [19210, 1120],
+      took: 96000,
+      usage: [31210, 1480],
       items: [
-        drew(winBack("win_back_acme", "Acme Corp")),
+        drew(
+          [
+            ...winBack("win_back_acme", "Acme Corp"),
+            ...revised("win_back_acme", SHORT),
+            ...mailed("win_back_acme", "Acme Corp"),
+          ],
+          { asked: true },
+        ),
         say(
           "Here is a draft. I kept the offer to the one that worked best last quarter: 30% off for three months, which saved 31 accounts.",
         ),
+        reply("win_back_acme", "Make the email shorter", "shorter", carol),
+        think("Two sentences can go: the offer and the ask are what matter."),
+        say("Shorter: the offer and the ask, nothing else."),
+        reply(
+          "win_back_acme",
+          "Send the win-back email to Acme Corp",
+          "send_email",
+          carol,
+        ),
+        send,
       ],
     });
     mail.action = {
-      surface: "churn_q3",
       turn: planned.id,
+      surface: "churn_q3",
       name: "win_back",
       context: { account: "Acme Corp" },
-      by: carol,
     };
   }
 
@@ -1685,16 +1717,17 @@ export function seed(now) {
           think(
             "I need the tables, the time and the bucket before I create the job.",
           ),
-          drew([...form, update("export", "/form", values)], {
-            waiting: false,
-            action: {
-              surface: "export",
-              name: "set_up_export",
-              context: values,
-              text: "Export orders,order_lines to s3://acme-exports/warehouse every night at 02:00",
-              by: carol,
-            },
+          // What the person filled in is the form's from then on.
+          drew([...form, update("export", "/", { form: values })], {
+            asked: true,
           }),
+          reply(
+            "export",
+            "Export to s3://acme-exports/warehouse every night at 02:00",
+            "set_up_export",
+            carol,
+            values,
+          ),
           bash(
             "warehouse export create --tables analytics.orders,analytics.order_lines --at 02:00 --format parquet --keep 30d --to s3://acme-exports/warehouse",
             "Created export job nightly-orders (next run 02:00 UTC)\nStarted a first run: run-4f1c\n",

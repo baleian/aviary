@@ -87,14 +87,16 @@ function Chosen({
 // Composer is the box in which a message is written and sent, with the files
 // that it carries: those that are chosen, dropped on it or pasted into it.
 // While a turn of the session has not ended it says what the turn is doing,
-// and a caller who may can stop it. The MCP servers of the session are
-// turned on and off from it, if the project has any.
+// and a caller who may can stop it, or answer the surface that its agent
+// waits on. The MCP servers of the session are turned on and off from it, if
+// the project has any.
 export function Composer({
   context,
   agent,
   compose,
   mcp,
   turn,
+  answering = false,
   onSend,
   onStop,
 }: {
@@ -104,6 +106,9 @@ export function Composer({
   mcp: McpChoice;
   // The turn of the session that has not ended, if there is one.
   turn?: Turn;
+  // Whether what is written answers the surface that the agent of the turn
+  // waits on, rather than being the next message.
+  answering?: boolean;
   onSend: () => void;
   // Stops the turn, for a caller who may.
   onStop?: () => void;
@@ -136,7 +141,9 @@ export function Composer({
   }, [text]);
 
   const empty = !text.trim() && !files.length;
-  const blocked = empty || sending || cooldown > 0 || !!turn;
+  const blocked = answering
+    ? !text.trim() || !!files.length || sending
+    : empty || sending || cooldown > 0 || !!turn;
   function keyed(event: KeyboardEvent<HTMLTextAreaElement>) {
     // Enter sends, except while an input method composes a character.
     const composing = event.nativeEvent.isComposing || event.keyCode === 229;
@@ -233,7 +240,7 @@ export function Composer({
         }}
         rows={1}
         aria-label="Message"
-        placeholder={`Message ${label(agent)}…`}
+        placeholder={`${answering ? "Answer" : "Message"} ${label(agent)}…`}
         value={text}
         autoFocus
         // What is on its way is not written on.
@@ -250,7 +257,7 @@ export function Composer({
               type="button"
               title="Attach files"
               aria-label="Attach files"
-              disabled={sending}
+              disabled={sending || answering}
               onClick={() => picker.current?.click()}
             >
               <Icon name="clip" />

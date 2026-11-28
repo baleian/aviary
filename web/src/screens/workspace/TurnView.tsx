@@ -1,17 +1,17 @@
 import type { ActionPayload } from "@a2ui/web_core/v1_0";
-import { memo } from "react";
+import { memo, type ReactNode } from "react";
 import { Surface } from "../../a2ui/Surface.tsx";
 import type { Tinted } from "../../api/queries.ts";
 import type { Agent, Item, McpServer, Turn } from "../../api/types.ts";
 import { cls } from "../../lib/cls.ts";
-import { clock, duration, label, num } from "../../lib/format.ts";
+import { clock, duration, label, num, plural } from "../../lib/format.ts";
 import { followed, type Status, STATUS_NAMES } from "../../lib/sessions.ts";
 import { AgentTile, Avatar } from "../../ui/Avatar.tsx";
 import { Chip } from "../../ui/Chip.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { Time } from "../../ui/Time.tsx";
 import type { Who } from "../../ui/who.ts";
-import { blocksOf } from "./drawn.ts";
+import { type Block, blocksOf } from "./drawn.ts";
 import { Carried } from "./Files.tsx";
 
 type SurfaceItem = Extract<Item, { type: "surface" }>;
@@ -47,64 +47,107 @@ const DOING: Partial<Record<Status, string>> = {
   stopping: "is stopping",
 };
 
-// Drawn is a surface that the agent drew. One that it waits on stands out
-// until a person acts on it, and then shows what they did.
+// What sends what a person did on a surface to its agent: the surface, the
+// action, as A2UI gives it, and the data of the surface if they changed it.
+type OnAct = (
+  surface: string,
+  action: ActionPayload,
+  data?: Record<string, unknown>,
+) => Promise<boolean>;
+
+// What came of the answers on a surface: the blocks of what was answered and
+// what the agent did with it, and how many answers there were.
+interface Trail {
+  blocks: Block[];
+  answers: number;
+}
+
+// Drawn is a surface that the agent drew. While the agent waits for a person
+// to answer on it, it stands out and takes their actions. What the agent then
+// does with an answer stays within it: while the turn goes on, only that the
+// agent works and the requests that wait for a person, and once the turn has
+// ended, all of it, folded. Once the turn has ended, a surface that the agent
+// never waited on takes actions too, which are then the next message: one
+// that it waited on keeps what was sent.
 function Drawn({
   item,
   over,
   asker,
-  person,
+  trail,
+  render,
   onAct,
 }: {
   item: SurfaceItem;
   over: boolean;
   asker: Who;
-  person: (id?: string) => Who;
-  onAct?: (surface: string, action: ActionPayload) => Promise<boolean>;
+  trail?: Trail;
+  render: (block: Block) => ReactNode;
+  onAct?: OnAct;
 }) {
-  const waiting = !!item.waiting && !item.action && !over;
-  // A surface of a turn that goes on takes actions only while its agent
-  // waits for one.
-  const locked = !!item.action || !onAct || (!over && !waiting);
+  const waiting = !!item.waiting && !over;
+  const locked = !onAct || (over ? !!item.asked : !waiting);
   const surface = (
     <Surface
       id={item.id}
       messages={item.messages}
       className="drawn"
       locked={locked}
-      onAction={(action) => onAct?.(item.id, action) ?? Promise.resolve(false)}
+      onAction={(action, data) =>
+        onAct?.(item.id, action, data) ?? Promise.resolve(false)
+      }
     />
   );
-  const acted = item.action && (
-    <p className="a2-acted">
-      <Icon name="ok" />
-      <span>
-        <b>{item.action.text || item.action.name}</b>
-        {item.action.by && <> · {person(item.action.by).name}</>}
-      </span>
-    </p>
-  );
-  if (!waiting) {
-    return acted ? (
-      <>
-        {surface}
-        {acted}
-      </>
-    ) : (
-      surface
-    );
-  }
+  if (!waiting && !trail) return surface;
+  const working = !over && !waiting;
   return (
-    <div className="a2-ask">
+    <div className={cls("a2-form", waiting && "a2-ask")}>
       {surface}
-      {!onAct && (
+      {waiting && !onAct && (
         <p className="appr-w">
           <Icon name="info" />
           Waiting for {asker.name} to answer
         </p>
       )}
+      {working && (
+        <p className="state">
+          <span className="ring" />
+          <span>Working…</span>
+        </p>
+      )}
+      {!over &&
+        trail?.blocks
+          .filter((block) => "drawn" in block && block.waits)
+          .map(render)}
+      {over && trail && (
+        <details className="a2-trail">
+          <summary>
+            {plural(trail.answers, "answer")}
+            <Icon name="chev" className="chev" />
+          </summary>
+          <div className="a2-trail-b">{trail.blocks.map(render)}</div>
+        </details>
+      )}
     </div>
   );
+}
+
+// trailsOf splits the items of a turn into those that show by themselves and
+// the trails of the surfaces that were answered: what came after the first
+// answer on a surface, until the agent drew another surface.
+function trailsOf(items: Item[]) {
+  const shown: Item[] = [];
+  const trails = new Map<string, Item[]>();
+  let into: string | undefined;
+  for (const item of items) {
+    if (item.type === "answer" && item.surface !== into) {
+      into = item.surface;
+      if (!trails.has(into)) trails.set(into, []);
+    } else if (item.type === "surface" && into !== undefined) {
+      into = undefined;
+    }
+    (into === undefined ? shown : trails.get(into)!).push(item);
+  }
+  return { shown, trails };
 }
 
 // Blocks is what the agent said and did, in order, each part a surface.
@@ -131,9 +174,9 @@ function Blocks({
   person: (id?: string) => Who;
   onAnswer?: (request: string, option: string) => Promise<boolean>;
   onStop?: () => void;
-  onAct?: (surface: string, action: ActionPayload) => Promise<boolean>;
+  onAct?: OnAct;
 }) {
-  const blocks = blocksOf(items, {
+  const setting = {
     servers,
     harness,
     over,
@@ -142,7 +185,9 @@ function Blocks({
     person,
     answers: !!onAnswer,
     stops: !!onStop,
-  });
+  };
+  const { shown, trails } = trailsOf(items);
+  const blocks = blocksOf(shown, setting);
   // The requests of the turn are answered through their surfaces.
   const answer = async (action: ActionPayload) => {
     if (action.name === "stop") {
@@ -156,29 +201,35 @@ function Blocks({
     };
     return onAnswer(request, option);
   };
-  return (
-    <>
-      {blocks.map((block) =>
-        "surface" in block ? (
-          <Drawn
-            key={block.key}
-            item={block.surface}
-            over={over}
-            asker={asker}
-            person={person}
-            onAct={onAct}
-          />
-        ) : (
-          <Surface
-            key={block.key}
-            id={block.key}
-            drawn={block.drawn}
-            onAction={answer}
-          />
-        ),
-      )}
-    </>
-  );
+  const trailOf = (id: string): Trail | undefined => {
+    const trail = trails.get(id);
+    return (
+      trail && {
+        blocks: blocksOf(trail, { ...setting, writing: false }),
+        answers: trail.filter((item) => item.type === "answer").length,
+      }
+    );
+  };
+  const render = (block: Block): ReactNode =>
+    "surface" in block ? (
+      <Drawn
+        key={block.key}
+        item={block.surface}
+        over={over}
+        asker={asker}
+        trail={trailOf(block.surface.id)}
+        render={render}
+        onAct={onAct}
+      />
+    ) : (
+      <Surface
+        key={block.key}
+        id={block.key}
+        drawn={block.drawn}
+        onAction={answer}
+      />
+    );
+  return <>{blocks.map(render)}</>;
 }
 
 // Footer says how the turn stands, below what the agent wrote.
@@ -353,7 +404,7 @@ export const TurnView = memo(function TurnView({
   onAnswer?: (request: string, option: string) => Promise<boolean>;
   // Sends what a person did on a surface of the turn to its agent, for a
   // caller who may. It reports whether the surface waits for it to tell.
-  onAct?: (surface: string, action: ActionPayload) => Promise<boolean>;
+  onAct?: OnAct;
 }) {
   const stands = followed(turn);
   // The record of a turn that has not ended has no items, and lists the

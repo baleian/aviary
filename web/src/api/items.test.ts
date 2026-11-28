@@ -217,7 +217,7 @@ it("assembles what the API records of the turn", async () => {
   }
 });
 
-it("puts the messages of a surface together, with what was done on it", () => {
+it("puts the messages of a surface together, with the answers on it in their order", () => {
   const created = {
     version: "1.0",
     createSurface: { surfaceId: "s1", catalogId: "c1" },
@@ -226,23 +226,39 @@ it("puts the messages of a surface together, with what was done on it", () => {
     version: "1.0",
     updateDataModel: { surfaceId: "s1", path: "/total", value: 412 },
   };
-  const action = { surface: "s1", name: "go", text: "Go" };
+  const action = { name: "go", context: { name: "Ada" } };
   expect(
     said(
       ["surface.update", { id: "s1", message: created }],
       piece("Look."),
+      ["surface.waiting", { id: "s1" }],
+      [
+        "surface.answered",
+        { id: "s1", text: "Go", action, data: { name: "Ada" }, by: "u1" },
+      ],
       ["surface.update", { id: "s1", message: changed }],
-      ["surface.waiting", { id: "s1", waiting: true }],
-      ["surface.acted", { id: "s1", waiting: false, action }],
     ),
   ).toEqual([
     {
       type: "surface",
       id: "s1",
-      messages: [created, changed],
+      // The data that the person sent is the surface's from then on.
+      messages: [
+        created,
+        {
+          version: "1.0",
+          updateDataModel: {
+            surfaceId: "s1",
+            path: "/",
+            value: { name: "Ada" },
+          },
+        },
+        changed,
+      ],
       waiting: false,
-      action,
+      asked: true,
     },
     { type: "message", text: "Look." },
+    { type: "answer", surface: "s1", text: "Go", action, by: "u1" },
   ]);
 });

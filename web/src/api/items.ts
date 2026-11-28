@@ -73,8 +73,47 @@ export function add(
       return { ...said, items: said.items.with(at, { ...surface, messages }) };
     }
     case "surface.waiting":
-    case "surface.acted":
-      return { ...said, items: merge(said.items, "surface", data) };
+      return {
+        ...said,
+        items: merge(said.items, "surface", {
+          id: data.id,
+          waiting: true,
+          asked: true,
+        }),
+      };
+    case "surface.answered": {
+      // The data that the person sent is the surface's from then on, and
+      // the answer comes next in the turn.
+      const at = said.items.findIndex(
+        (item) => item.type === "surface" && item.id === data.id,
+      );
+      let items = said.items;
+      if (at >= 0) {
+        const surface = items[at] as Extract<Item, { type: "surface" }>;
+        const messages = data.data
+          ? [
+              ...surface.messages,
+              {
+                version: "1.0",
+                updateDataModel: {
+                  surfaceId: data.id,
+                  path: "/",
+                  value: data.data,
+                },
+              },
+            ]
+          : surface.messages;
+        items = items.with(at, { ...surface, messages, waiting: false });
+      }
+      const answer = {
+        type: "answer",
+        surface: data.id,
+        text: data.text,
+        ...(data.action ? { action: data.action } : {}),
+        ...(data.by ? { by: data.by } : {}),
+      } as Item;
+      return { ...said, items: [...items, answer] };
+    }
     default:
       return said;
   }

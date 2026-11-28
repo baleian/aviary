@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { ApiError } from "../../api/client.ts";
 import {
+  answerSurface,
   rereadSession,
   sendMessage,
   startSession,
@@ -62,6 +63,9 @@ export interface Compose {
   woken?: string;
   // send sends the message. The composer says when there is one to send.
   send: () => Promise<void>;
+  // answer sends what is written as the answer to the surface that the
+  // agent of the turn waits on. Files do not go with an answer.
+  answer: (turn: string, surface: string) => Promise<void>;
   // The MCP servers that a new session is to begin with, if they are not
   // those of its agent.
   servers?: string[];
@@ -296,6 +300,23 @@ export function useCompose(
     }
   }
 
+  async function answer(turn: string, surface: string) {
+    const session = sid;
+    setSending(true);
+    try {
+      if (await answerSurface(turn, surface, { text: text.trim() })) {
+        // What was begun in another session meanwhile stays.
+        setDraft((now) => (now.sid === session ? { ...now, text: "" } : now));
+      } else {
+        toast("Someone has already answered this.");
+      }
+    } catch (error) {
+      oops(error);
+    } finally {
+      setSending(false);
+    }
+  }
+
   return {
     text,
     setText,
@@ -309,6 +330,7 @@ export function useCompose(
     cooldown,
     woken,
     send,
+    answer,
     servers,
     setServers,
   };

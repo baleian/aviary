@@ -30,9 +30,13 @@ export interface Drawn {
   data?: Record<string, unknown>;
 }
 
-// What happens to an action: true if the surface waits for it to have an
-// effect, such as a request that stays until its answer is heard.
-export type OnAction = (action: ActionPayload) => Promise<boolean>;
+// What happens to an action, which comes with the data of the surface if a
+// person changed it: true if the surface waits for it to have an effect, such
+// as a request that stays until its answer is heard.
+export type OnAction = (
+  action: ActionPayload,
+  data?: Record<string, unknown>,
+) => Promise<boolean>;
 
 const VERSION = "1.0";
 
@@ -42,8 +46,10 @@ const VERSION = "1.0";
 class Feed {
   readonly processor: MessageProcessor<ReactCatalogComponent>;
   error?: string;
-  // How many of the messages were processed, or what was drawn last.
+  // How many of the messages were processed, and the data that they left,
+  // or what was drawn last.
   private seen = 0;
+  private left = "";
   private last?: string;
   private version = 0;
   private readonly listeners = new Set<() => void>();
@@ -82,6 +88,7 @@ class Feed {
         }
       }
       this.seen = messages.length;
+      this.left = JSON.stringify(this.data(id) ?? null);
     }
     if (drawn && now) {
       if (now !== this.last) {
@@ -89,6 +96,18 @@ class Feed {
         this.last = now;
       }
     }
+  }
+
+  // edited returns the data of the surface if a person has changed it since
+  // the messages left it.
+  edited(id: string): Record<string, unknown> | undefined {
+    const data = this.data(id);
+    return JSON.stringify(data ?? null) === this.left ? undefined : data;
+  }
+
+  private data(id: string) {
+    return this.processor.model.surfacesMap.get(id)?.dataModel.get("/") as
+      Record<string, unknown> | undefined;
   }
 
   private changed() {
@@ -134,14 +153,16 @@ export function Surface({
     const subscription = feed.processor.model.onAction.subscribe(
       async (action) => {
         setBusy(action.sourceComponentId);
-        const waits = await (onAction?.(action) ?? Promise.resolve(false));
+        const waits = await (onAction?.(action, feed.edited(id)) ??
+          Promise.resolve(false));
         if (!waits) setBusy(undefined);
       },
     );
     return () => subscription.unsubscribe();
-  }, [feed, onAction]);
-  // What was on its way has had its effect once the surface changes.
-  const shown = messages ? messages.length : now;
+  }, [feed, id, onAction]);
+  // What was on its way has had its effect once the surface changes, or
+  // takes actions again.
+  const shown = `${messages ? messages.length : now}:${locked}`;
   const [was, setWas] = useState(shown);
   if (was !== shown) {
     setWas(shown);

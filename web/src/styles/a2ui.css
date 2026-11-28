@@ -70,23 +70,53 @@
     0 18px 40px -22px var(--c-glow),
     var(--sh1);
 }
-.a2-acted {
+/* A surface that the agent waited on, with what came of its answers: while
+   the turn goes on, that the agent works and the requests that wait, and
+   then all of it, folded. */
+.a2-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  align-self: stretch;
+}
+.a2-trail summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px;
+  font: 500 12.5px/18px var(--sans);
+  color: var(--slate);
+  cursor: pointer;
+  list-style: none;
+}
+.a2-trail summary::-webkit-details-marker {
+  display: none;
+}
+.a2-trail summary:hover {
+  color: var(--ink2);
+}
+.a2-trail[open] summary .chev {
+  transform: rotate(90deg);
+}
+.a2-trail-b {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 6px 0 0 6px;
+  padding-left: 14px;
+  border-left: 2px solid var(--line2);
+}
+
+/* What a person answered on a surface. */
+.a2-reply {
   display: flex;
   align-items: center;
   gap: 8px;
-  align-self: stretch;
-  margin-top: -4px;
-  padding: 7px 12px;
-  border-radius: 12px;
-  background: var(--surface-2);
-  border: 1px solid var(--line);
   font: 500 12.5px/18px var(--sans);
   color: var(--slate);
 }
-.a2-acted .i {
-  color: var(--green);
-}
-.a2-acted b {
+.a2-reply b {
   color: var(--ink2);
   font-weight: 700;
 }

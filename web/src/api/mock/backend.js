@@ -429,7 +429,7 @@ function turnRecord(turn) {
       .map((asked) => asked.request);
     if (waiting.length) record.approvals = waiting;
     const asking = [...(surfacesOf.get(turn.id)?.values() || [])]
-      .filter((asked) => !asked.action)
+      .filter((asked) => !asked.answer)
       .map((asked) => asked.id);
     if (asking.length) record.surfaces = asking;
   }
@@ -1216,21 +1216,23 @@ function run(turn, play, { answers = {}, instant = false, asks = false } = {}) {
         send("surface.update", { id, message });
       }
     },
-    // ask waits for a person to act on a surface, and returns what they did.
+    // ask waits for a person to answer on a surface, and returns the
+    // answer: what they said or the button that they pressed, with the data
+    // of the surface if they changed it.
     ask: async (id) => {
-      const asked = { id, action: null };
+      const asked = { id, answer: null };
       if (!surfacesOf.has(turn.id)) surfacesOf.set(turn.id, new Map());
       surfacesOf.get(turn.id).set(id, asked);
-      send("surface.waiting", { id, waiting: true });
+      send("surface.waiting", { id });
       state.instant = false;
       await new Promise((resolve, reject) => {
         asked.settle = resolve;
         state.wake = () => reject(new Cancelled());
       });
       state.wake = null;
+      send("surface.answered", { id, ...asked.answer });
       await pause(160);
-      send("surface.acted", { id, waiting: false, action: asked.action });
-      return asked.action;
+      return asked.answer;
     },
     tool: async (spec) => {
       const done = await (harness === "codex"
@@ -1418,7 +1420,7 @@ function accept(session, who, words, scenario, files = [], action) {
     created_by: who.id,
     created_at: iso(),
   };
-  if (action) turn.action = { ...action, by: who.id };
+  if (action) turn.action = action;
   db.turns.push(turn);
   db.items.set(turn.id, []);
   const names = uniqueNames(attached.map((attachment) => attachment.name));
@@ -2376,30 +2378,42 @@ route("POST", "/v1/turns/{tid}/approvals/{rid}", ({ who, body }, tid, rid) => {
 });
 route(
   "POST",
-  "/v1/turns/{tid}/surfaces/{sid}/actions",
+  "/v1/turns/{tid}/surfaces/{sid}/answer",
   ({ who, body }, tid, sid) => {
     const turn = withTurn(who, tid, "controls");
-    const done = decode(body, ["name", "context", "text"]);
-    if (typeof done.name !== "string" || !done.name)
-      invalid("name is required");
+    const given = decode(body, ["text", "action", "data"]);
+    const words = text(given.text);
+    const object = (value) =>
+      value === undefined ||
+      (typeof value === "object" && value !== null && !Array.isArray(value));
+    if (
+      !words ||
+      !object(given.action) ||
+      !object(given.data) ||
+      (given.action &&
+        (typeof given.action.name !== "string" ||
+          !given.action.name ||
+          !object(given.action.context)))
+    )
+      invalid("request body is not valid JSON for this endpoint");
     const asked = surfacesOf.get(tid)?.get(sid);
     if (!asked) notFound();
     if (turn.ended_at) refuse(409, "turn_ended", "the turn has ended");
-    if (asked.action)
-      refuse(
-        409,
-        "surface_answered",
-        "someone has already acted on the surface",
-      );
-    asked.action = {
-      surface: sid,
-      name: done.name,
-      ...(done.context && { context: done.context }),
-      ...(done.text && { text: done.text }),
+    if (asked.answer)
+      refuse(409, "surface_answered", "someone has already answered");
+    asked.answer = {
+      text: words,
+      ...(given.action && {
+        action: {
+          name: given.action.name,
+          ...(given.action.context && { context: given.action.context }),
+        },
+      }),
+      ...(given.data && { data: given.data }),
       by: who.id,
     };
     asked.settle?.();
-    return [202, asked.action];
+    return [202, asked.answer];
   },
 );
 // The file of an attachment is a download: see download().

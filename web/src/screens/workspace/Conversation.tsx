@@ -10,8 +10,8 @@ import {
 import { Link } from "react-router";
 import { ApiError } from "../../api/client.ts";
 import {
-  actOn,
   answerRequest,
+  answerSurface,
   followTurn,
   joinTurn,
   noteTurn,
@@ -275,17 +275,27 @@ export function Conversation({
       }
     : undefined;
   const why = barred(context, me, session.data);
+  // The surface that the agent of the turn that has not ended waits on.
+  const asked = live?.surfaces?.[0];
   // What a person does on a surface goes to the agent that waits for it,
-  // or else, once its turn has ended, is the next message of the session.
+  // with the data of the surface if they changed it, or else, once its turn
+  // has ended, is the next message of the session.
   const act = (turn: Turn) => {
     if (!turn.ended_at) {
       return turn === live && may
-        ? async (surface: string, action: ActionPayload) => {
+        ? async (
+            surface: string,
+            action: ActionPayload,
+            data?: Record<string, unknown>,
+          ) => {
             try {
-              const taken = await actOn(live.id, surface, {
-                name: action.name,
-                context: action.context,
-                text: action.userMessage,
+              const taken = await answerSurface(live.id, surface, {
+                text: action.userMessage || action.name,
+                action: {
+                  name: action.name,
+                  ...(action.context && { context: action.context }),
+                },
+                ...(data && { data }),
               });
               if (!taken) toast("Someone has already answered this.");
               return true;
@@ -301,10 +311,10 @@ export function Conversation({
       try {
         toEnd();
         await sendMessage(id, action.userMessage || action.name, [], {
-          surface,
           turn: turn.id,
+          surface,
           name: action.name,
-          context: action.context,
+          ...(action.context && { context: action.context }),
         });
       } catch (failure) {
         oops(failure);
@@ -382,11 +392,16 @@ export function Conversation({
             compose={compose}
             mcp={mcp(session.data)!}
             turn={live}
+            // What is written while the agent waits on a surface answers
+            // it, for a caller who may.
+            answering={!!(may && asked)}
             // A message that is sent is seen: the conversation goes to its
             // end.
             onSend={() => {
               toEnd();
-              void compose.send();
+              void (may && asked
+                ? compose.answer(live.id, asked)
+                : compose.send());
             }}
             onStop={stop}
           />

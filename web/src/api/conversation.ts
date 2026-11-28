@@ -12,6 +12,7 @@ import {
 import { add, NOTHING } from "./items.ts";
 import type {
   Acted,
+  Answer,
   ApprovalRequest,
   Attachment,
   Limits,
@@ -316,16 +317,16 @@ export async function answerRequest(
   }
 }
 
-// actOn sends what a person did on a surface of a turn to its agent, which
-// waits for it. The events of the turn say when the agent has it. It reports
-// whether it was taken: someone else may have acted on the surface first.
-export async function actOn(
+// answerSurface answers a surface of a turn whose agent waits for it. The
+// events of the turn say when the agent has the answer. It reports whether
+// the answer was taken: someone else may have answered first.
+export async function answerSurface(
   turn: string,
   surface: string,
-  action: Omit<Acted, "surface" | "turn" | "by">,
+  answer: Answer,
 ): Promise<boolean> {
   try {
-    await api.post(`/v1/turns/${turn}/surfaces/${surface}/actions`, action);
+    await api.post(`/v1/turns/${turn}/surfaces/${surface}/answer`, answer);
     return true;
   } catch (error) {
     if (error instanceof ApiError && error.code === "surface_answered") {
@@ -391,9 +392,7 @@ export function followTurn(
           (item) => item.type === "approval" && !item.outcome,
         );
         const asking = said.items.flatMap((item) =>
-          item.type === "surface" && item.waiting && !item.action
-            ? [item.id]
-            : [],
+          item.type === "surface" && item.waiting ? [item.id] : [],
         );
         return {
           // An agent that says or does something has the message.

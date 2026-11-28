@@ -445,6 +445,33 @@ const Line = createComponentImplementation(LineApi, ({ props }) => (
   </p>
 ));
 
+const ReplyApi = {
+  name: "Reply",
+  schema: z.object({
+    text: CommonSchemas.DynamicString,
+    // Who answered, as the console shows people.
+    who: z.object({
+      name: z.string(),
+      known: z.boolean(),
+      key: z.string().optional(),
+      title: z.string().optional(),
+    }),
+    // Whether the answer was a button of the surface rather than words.
+    pressed: z.boolean().optional(),
+  }),
+};
+
+// Reply is what a person answered on a surface that the agent waited on, as
+// a line of what happened on it.
+const Reply = createComponentImplementation(ReplyApi, ({ props }) => (
+  <p className="a2-reply">
+    <Icon name={props.pressed ? "spark" : "chat"} />
+    <span>
+      <b>{String(props.text ?? "")}</b> · {props.who.name}
+    </span>
+  </p>
+));
+
 export const CHAT_PARTS: ReactComponentImplementation[] = [
   Message,
   Thought,
@@ -454,4 +481,5 @@ export const CHAT_PARTS: ReactComponentImplementation[] = [
   Answer,
   Request,
   Line,
+  Reply,
 ];

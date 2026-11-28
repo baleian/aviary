@@ -10,10 +10,13 @@
 //   await ctx.plan([[content, status]...])  a plan.update event
 //   await ctx.tool({...})                   a tool call, which waits for approval if the harness asks
 //   await ctx.mcp(server, tool, {...})      a call of a tool of an MCP server
+//   await ctx.draw(id, [...], gap)          the messages of a surface, as the agent streams them
+//   await ctx.ask(id)                       waits for a person to answer on the surface, and returns the answer
 //   ctx.servers                             the MCP servers of the turn
 //   ctx.fail(reason, message)               ends the turn as failed
 
 import {
+  DRAFT,
   exportForm,
   exportPlan,
   funnel,
@@ -22,8 +25,11 @@ import {
   releaseNotes,
   rollout,
   rolloutForm,
+  mailed,
+  revised,
   rolloutWaves,
-  sent,
+  SHORT,
+  unsent,
   update,
   winBack,
 } from "./surfaces.js";
@@ -462,7 +468,7 @@ async function seedRollout(ctx) {
     "4.2 is built and both blockers are fixed. Tell me how to roll it out.",
   );
   await ctx.draw("rollout_42", rolloutForm("rollout_42"));
-  await rollOut(ctx, await ctx.ask("rollout_42"));
+  await rollOut(ctx, (await ctx.ask("rollout_42")).action);
 }
 
 // visualize looks at the checkout of the week and draws it, filling in the
@@ -506,8 +512,7 @@ async function form(ctx) {
   );
   const id = "form_" + ctx.turn.seq;
   await ctx.draw(id, exportForm(id), 120);
-  const action = await ctx.ask(id);
-  await setUp(ctx, action);
+  await setUp(ctx, (await ctx.ask(id)).action);
 }
 
 // setUp creates the export that the form asked for.
@@ -574,25 +579,55 @@ async function acted(ctx) {
     case "fix_blockers":
     case "open_pr":
     case "post_notes":
-    case "shorter":
       return work(ctx);
     case "win_back":
-      await ctx.draw(id, winBack(id, String(context.account || "Acme Corp")));
-      await ctx.say(
-        "Here is a draft with the offer that worked best last quarter.",
-      );
-      return;
-    case "send_email":
-      await ctx.pause(600);
-      await ctx.draw(id, sent(id, String(context.account || "Acme Corp")));
-      return;
-    case "schedule_rollout":
-    case "not_now":
-      return rollOut(ctx, ctx.turn.action);
-    case "set_up_export":
-      return setUp(ctx, ctx.turn.action);
+      return mail(ctx, id, String(context.account || "Acme Corp"));
     default:
       await ctx.say(`I have what you chose: **${quote(ctx.turn.text)}**.`);
+  }
+}
+
+// mail drafts a win-back email and talks it over in the draft, which it
+// waits on: it makes it shorter or changes it as it is told, until it is
+// sent or left.
+async function mail(ctx, id, account) {
+  await ctx.draw(id, winBack(id, account));
+  await ctx.say(
+    "Here is a draft with the offer that worked best last quarter.",
+  );
+  let body = DRAFT;
+  for (;;) {
+    const answer = await ctx.ask(id);
+    switch (answer.action?.name) {
+      case "send_email": {
+        const sent = await ctx.tool({
+          kind: "execute",
+          command: `mailctl send --draft ${id} --from me`,
+          asks: true,
+          output: "Sent to jordan.reyes@acme.example\n",
+          takes: 600,
+        });
+        if (!sent) return ctx.refused();
+        await ctx.draw(id, mailed(id, account));
+        return;
+      }
+      case "dont_send":
+        await ctx.draw(id, unsent(id));
+        return;
+      case "shorter":
+        await ctx.think(
+          "Two sentences can go: the offer and the ask are what matter.",
+        );
+        body = SHORT;
+        await ctx.draw(id, revised(id, body));
+        await ctx.say("Shorter: the offer and the ask, nothing else.");
+        break;
+      default:
+        // What the person wrote, which goes into the draft.
+        body += `\n\nP.S. ${answer.text.charAt(0).toUpperCase()}${answer.text.slice(1)}`;
+        await ctx.draw(id, revised(id, body));
+        await ctx.say("Changed. Anything else, or shall I send it?");
+    }
   }
 }
 
@@ -608,29 +643,25 @@ const DRAWS = [
     async (ctx) => {
       const id = "rollout_" + ctx.turn.seq;
       await ctx.draw(id, rolloutForm(id), 120);
-      await rollOut(ctx, await ctx.ask(id));
+      await rollOut(ctx, (await ctx.ask(id)).action);
     },
   ],
   [/\b(form|set ?up|configure|schedule|export)\b/i, form],
 ];
 
 // script returns what a turn plays for a scenario: the name of a script
-// here, or "fail:" and a reason. "auto" answers a question and works on
-// anything else, unless it asks for something to be drawn. A message that
-// was sent from a surface has what was done there.
+// here, or "fail:" and a reason. A message that was sent from a surface has
+// what was done there. Otherwise "approval" works, and "auto" answers a
+// question and works on anything else, unless it asks for something to be
+// drawn.
 export function script(scenario, text, action) {
   if (scenario.startsWith("fail:")) return failing(scenario.slice(5));
-  const named = {
-    answer,
-    work,
-    long,
-    retitle,
-    seedPush,
-    seedRollout,
-    approval: work,
-  }[scenario];
+  const named = { answer, work, long, retitle, seedPush, seedRollout }[
+    scenario
+  ];
   if (named) return named;
   if (action) return acted;
+  if (scenario === "approval") return work;
   const drawn = DRAWS.find(([words]) => words.test(text));
   if (drawn) return drawn[1];
   const question = text.trim().length < 28 || /\?\s*$/.test(text.trim());

@@ -25,7 +25,12 @@ const turn = (more: Partial<Turn>): Turn => ({
 
 // show draws the composer of a message, and returns what it was given to
 // call.
-function show(of: Partial<Compose> = {}, live?: Turn, stops = true) {
+function show(
+  of: Partial<Compose> = {},
+  live?: Turn,
+  stops = true,
+  answering = false,
+) {
   const compose: Compose = {
     text: "",
     setText: vi.fn(),
@@ -38,6 +43,7 @@ function show(of: Partial<Compose> = {}, live?: Turn, stops = true) {
     sending: false,
     cooldown: 0,
     send: vi.fn(),
+    answer: vi.fn(),
     setServers: vi.fn(),
     ...of,
   };
@@ -53,6 +59,7 @@ function show(of: Partial<Compose> = {}, live?: Turn, stops = true) {
         compose={compose}
         mcp={{ on: [], defaults: [], running: false }}
         turn={live}
+        answering={answering}
         onSend={onSend}
         onStop={stops ? onStop : undefined}
       />
@@ -423,4 +430,23 @@ it("says why a message cannot be sent, in the place of the composer", () => {
   expect(
     gate("ended", { ended_at: "x", end_reason: "agent_deleted" }).textContent,
   ).toBe("This session ended because its agent was deleted.");
+});
+
+it("answers the surface that the agent of a turn waits on, with words and no files", async () => {
+  const user = userEvent.setup();
+  const { onSend, box, send } = show(
+    { text: "Mention the Tuesday call", carries: 4 },
+    turn({ surfaces: ["mail"] }),
+    true,
+    true,
+  );
+  expect(box.placeholder).toBe("Answer Helper…");
+  // What is written goes while the turn runs.
+  expect(send.disabled).toBe(false);
+  expect(
+    screen.getByRole<HTMLButtonElement>("button", { name: "Attach files" })
+      .disabled,
+  ).toBe(true);
+  await user.click(send);
+  expect(onSend).toHaveBeenCalledOnce();
 });

@@ -23,8 +23,11 @@ type ToolItem = Extract<Item, { type: "tool_call" }>;
 type ApprovalItem = Extract<Item, { type: "approval" }>;
 type SurfaceItem = Extract<Item, { type: "surface" }>;
 
+// A block is a surface of the console, or one that the agent drew. waits
+// marks a request that waits for a person's answer.
 export type Block =
-  { key: string; drawn: Drawn } | { key: string; surface: SurfaceItem };
+  | { key: string; drawn: Drawn; waits?: boolean }
+  | { key: string; surface: SurfaceItem };
 
 // What the parts are drawn with.
 export interface Setting {
@@ -256,6 +259,7 @@ export function blocksOf(items: Item[], setting: Setting): Block[] {
         out.push({
           key: "r" + (item.id ?? index),
           drawn: request(described(item), setting),
+          waits: true,
         });
       } else if (!calls.has(item.tool_call?.id)) {
         // The answer to a request shows with its tool call, if it has one.
@@ -290,6 +294,16 @@ export function blocksOf(items: Item[], setting: Setting): Block[] {
           },
           { text: item.text, typing },
         ),
+      });
+    } else if (item.type === "answer") {
+      out.push({
+        key,
+        drawn: one({
+          component: "Reply",
+          text: item.text,
+          who: setting.person(item.by),
+          pressed: !!item.action,
+        }),
       });
     } else if (item.type === "thought") {
       out.push({

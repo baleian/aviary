@@ -55,7 +55,11 @@ function show(
     onStop?: () => void;
     onAgain?: (text: string) => void;
     onAnswer?: (request: string, option: string) => Promise<boolean>;
-    onAct?: (surface: string, action: ActionPayload) => Promise<boolean>;
+    onAct?: (
+      surface: string,
+      action: ActionPayload,
+      data?: Record<string, unknown>,
+    ) => Promise<boolean>;
   } = {},
 ) {
   // Without items the turn is as its record has it before it has ended.
@@ -874,6 +878,7 @@ it("draws what the agent drew, and sends what is done on it", async () => {
     "Ada",
   );
   await user.click(within(element).getByRole("button", { name: "Go" }));
+  // The data of the surface goes along, since the person changed it.
   expect(onAct).toHaveBeenCalledWith(
     "s1",
     expect.objectContaining({
@@ -881,33 +886,82 @@ it("draws what the agent drew, and sends what is done on it", async () => {
       userMessage: "Go",
       context: { name: "Ada" },
     }),
+    { total: 412, form: { name: "Ada" } },
   );
 });
 
-it("sets apart a surface that the agent waits on, and keeps what was done on it", () => {
-  const waiting = show({ state: "running", ended_at: undefined }, [
-    drawn({ waiting: true }),
-  ]);
+it("sets apart a surface that the agent waits on, and keeps the answers on it", () => {
+  const live = { state: "running" as const, ended_at: undefined };
+  const waiting = show(live, [drawn({ waiting: true, asked: true })]);
   expect(waiting.element.querySelector(".a2-ask")).toBeTruthy();
-  // A reader who may not act learns who is to.
+  // A reader who may not answer learns who is to.
   expect(waiting.text).toContain("Waiting for Alice to answer");
   cleanup();
+  // While the turn goes on, a surface takes actions only while its agent
+  // waits on it.
+  const going = show(live, [drawn()], { onAct: vi.fn() });
+  expect(
+    within(going.element).getByRole<HTMLButtonElement>("button", {
+      name: "Go",
+    }).disabled,
+  ).toBe(true);
+  cleanup();
 
-  const acted = show(
+  // What the agent does with an answer stays within the surface: while the
+  // turn goes on, that it works, and the requests that wait for a person.
+  const answer: Item = {
+    type: "answer",
+    surface: "s1",
+    text: "Go",
+    action: { name: "go" },
+    by: "Bob",
+  };
+  const working = show(live, [
+    drawn({ asked: true }),
+    answer,
+    { type: "message", text: "On it." },
+    { type: "approval", id: "1", tool_call: { title: "rm -r build" } },
+  ]);
+  const form = working.element.querySelector(".a2-form")!;
+  expect(form.querySelector(".state")!.textContent).toBe("Working…");
+  expect(
+    within(form as HTMLElement).getByRole("group", {
+      name: "Request for approval",
+    }),
+  ).toBeTruthy();
+  expect(working.text).not.toContain("On it.");
+  cleanup();
+
+  // Once the turn has ended, the surface keeps what was sent, and the
+  // answers with what came of them are folded within it.
+  const sent = drawn({ asked: true }) as Extract<Item, { type: "surface" }>;
+  sent.messages.push({
+    version: "1.0",
+    updateDataModel: {
+      surfaceId: "s1",
+      path: "/",
+      value: { total: 412, form: { name: "Ada" } },
+    },
+  });
+  const answered = show(
     {},
-    [drawn({ action: { surface: "s1", name: "go", text: "Go", by: "Bob" } })],
-    { onAct: vi.fn() },
+    [sent, answer, { type: "message", text: "Done." }],
+    {
+      onAct: vi.fn(),
+    },
   );
-  expect(acted.element.querySelector(".a2-ask")).toBeNull();
-  expect(acted.element.querySelector(".a2-acted")!.textContent).toBe(
-    "Go · Bob",
-  );
-  // What was sent stays as it was.
-  const name = within(acted.element).getByRole<HTMLInputElement>("textbox", {
+  expect(answered.element.querySelector(".a2-ask")).toBeNull();
+  const trail = answered.element.querySelector("details.a2-trail")!;
+  expect(trail.querySelector("summary")!.textContent).toBe("1 answer");
+  expect(trail.querySelector(".a2-reply")!.textContent).toBe("Go · Bob");
+  expect(trail.querySelector(".bub-a")!.textContent).toBe("Done.");
+  expect(answered.element.querySelectorAll(".bub-a")).toHaveLength(1);
+  const name = within(answered.element).getByRole<HTMLInputElement>("textbox", {
     name: "Name",
   });
+  expect(name.value).toBe("Ada");
   expect(name.disabled).toBe(true);
-  const go = within(acted.element).getByRole<HTMLButtonElement>("button", {
+  const go = within(answered.element).getByRole<HTMLButtonElement>("button", {
     name: "Go",
   });
   expect(go.disabled).toBe(true);

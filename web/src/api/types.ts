@@ -289,13 +289,25 @@ export type Item =
       meta?: unknown;
     } & ToolCall)
   // A surface that the agent drew: its messages, in their order, as A2UI
-  // defines them. The agent may wait for a person to act on it.
+  // defines them, with the data that people sent from it. It is waiting
+  // while the agent waits for a person to answer on it, and asked if the
+  // agent waited on it at all.
   | {
       type: "surface";
       id: string;
       messages: Record<string, unknown>[];
       waiting?: boolean;
-      action?: Acted;
+      asked?: boolean;
+    }
+  // What a person answered on a surface that the agent waited on, where it
+  // came in the turn: what the conversation shows of it, and the action of
+  // the button that they pressed, if they pressed one.
+  | {
+      type: "answer";
+      surface: string;
+      text: string;
+      action?: { name: string; context?: Record<string, unknown> };
+      by?: string;
     }
   | ({
       type: "approval";
@@ -306,16 +318,24 @@ export type Item =
       answered_by?: string;
     } & Partial<ApprovalRequest>);
 
-// What a person did on a surface that an agent drew: the action, as A2UI
-// names it, with its context and the text that tells it in a conversation.
+// What a person answers on a surface that an agent waits on: what the
+// conversation shows of it, the action of the button that they pressed, and
+// the data of the surface if they changed it.
+export interface Answer {
+  text: string;
+  action?: { name: string; context?: Record<string, unknown> };
+  data?: Record<string, unknown>;
+}
+
+// What a person did, once its turn had ended, on a surface that an agent
+// never waited on: the action, as A2UI names it, with its context. The
+// message of the turn that it began is the text of the action.
 export interface Acted {
-  surface: string;
   // The turn that drew the surface.
-  turn?: string;
+  turn: string;
+  surface: string;
   name: string;
   context?: Record<string, unknown>;
-  text?: string;
-  by?: string;
 }
 
 export interface PlanEntry {
