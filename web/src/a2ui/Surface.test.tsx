@@ -129,8 +129,8 @@ it("tells what a button says with its action", async () => {
   expect(said).toEqual(["Make it shorter", "Send it", "Ask Kim first"]);
 });
 
-// A table row's button reports its row, whatever context the agent gave the
-// action, and names the row in the person's message.
+// A table row's button reports its row with the context that the agent gave
+// the action, if any, and names the row in the person's message.
 it("tells which row of a table a button is on", async () => {
   const user = userEvent.setup();
   const onAction = vi.fn(async () => false);

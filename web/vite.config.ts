@@ -10,8 +10,8 @@ import {
 import { viteStaticCopy } from "vite-plugin-static-copy";
 
 // AVIARY_API is the API that the development server proxies /v1 to, such as
-// http://localhost:8080. Without it or AVIARY_PUBLIC_API, the web UI uses
-// the mock backend in the browser.
+// http://localhost:8080. Without it or AVIARY_PUBLIC_API, the development
+// server runs the web UI on the mock backend in the browser.
 //
 // AVIARY_PUBLIC_API is an API that the browser calls directly, at another
 // origin. It must allow the web UI's origin.

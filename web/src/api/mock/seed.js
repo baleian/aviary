@@ -21,8 +21,8 @@ const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 const EPOCH = Date.UTC(2026, 0, 1);
 
-// How long a session may go without a running turn before its sandbox is put
-// to sleep. Short, so that it can be watched.
+// How long a sandbox may go unused, by turns or by reads and writes of its
+// files, before it is put to sleep. Short, so that it can be watched.
 export const IDLE = 90000;
 
 export const PERMISSIONS = [

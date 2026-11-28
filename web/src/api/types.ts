@@ -224,7 +224,7 @@ export interface Attachment {
 }
 
 // A turn: a message to a session, and what the agent did with it. A session
-// includes its newest turn, without the text and the items.
+// includes its newest turn, without its text, attachments and items.
 export interface Turn {
   id: string;
   session_id: string;

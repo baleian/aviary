@@ -55,7 +55,7 @@ it("goes by the media type where the name does not tell", () => {
     family: "other",
   });
   // The name wins over the media type: an image is rendered as its
-  // extension says, and a page labeled as an image is not rendered at all.
+  // extension says, and a page labeled as an image is shown as text.
   expect(kindOf("page.html", "image/png")).toEqual({
     ext: "html",
     family: "text",

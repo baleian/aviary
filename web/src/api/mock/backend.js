@@ -2673,8 +2673,8 @@ export function reset() {
       asks: true,
     });
   }
-  // Play the turns that the example data leaves running up to where they
-  // wait. That is the data's starting state, not a change to it.
+  // What the turns above play up to where they wait is the data's starting
+  // state, not a change to it.
   setTimeout(() => {
     told = new Map(
       db.sessions.map((session) => [

@@ -127,7 +127,8 @@ export async function fake(): Promise<Transport> {
           throw new DOMException("the upload was given up", "AbortError");
       };
       await answering();
-      // At the usual pace, report progress in steps so that it shows.
+      // Unless the mock answers at once, report progress in steps so that
+      // it shows.
       if (mock.speed > 0) {
         for (const part of [0.3, 0.7]) {
           given();

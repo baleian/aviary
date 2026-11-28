@@ -5,7 +5,7 @@ import type { Session } from "../api/types.ts";
 import { label } from "../lib/format.ts";
 import { toast } from "../ui/toast.ts";
 
-// Approval requests that the caller was already notified of.
+// Approval requests already seen, which are not announced again.
 const announced = new Set<string>();
 
 // How long a notification shows, in ms.

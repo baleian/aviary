@@ -218,11 +218,12 @@ export function isLast(type: string): boolean {
   ].includes(type);
 }
 
-// follow keeps an API stream open until it is stopped. A broken stream
-// reopens after a delay that grows each time. When the API ends the stream,
-// onEnd says when to reopen it: now, later as after a break, or never. If
-// the API rejects the stream, follow gives up with onError, except that a
-// stream rejected for its token reopens once if the token can be renewed.
+// follow keeps an API stream open until it is stopped. A stream that breaks,
+// or that fails with a status of 500 or more, reopens after a delay that
+// grows each time. When the API ends the stream, onEnd says when to reopen
+// it: now, later as after a break, or never. If the API rejects the stream,
+// follow gives up with onError, except that a stream rejected for its token
+// reopens once if the token can be renewed.
 function follow(
   path: string,
   handlers: {
