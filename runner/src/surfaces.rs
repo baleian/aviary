@@ -5,8 +5,10 @@
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
-use jsonschema::Validator;
-use serde::Deserialize;
+use jsonschema::error::ValidationErrorKind;
+use jsonschema::{ValidationError, Validator};
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value, json};
 
 /// The catalogs that agents draw with, as the JSON Schemas of their
@@ -27,10 +29,22 @@ pub const MAX_SURFACES: usize = 32;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Show {
+    #[serde(deserialize_with = "listed")]
     pub messages: Vec<Value>,
     /// The surface on which a person answers before the call returns.
     #[serde(default)]
     pub waits: Option<String>,
+}
+
+/// Takes the messages also as the text of their JSON, in which models often
+/// give a list.
+fn listed<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Value>, D::Error> {
+    match Value::deserialize(deserializer)? {
+        Value::Array(messages) => Ok(messages),
+        Value::String(text) => serde_json::from_str(&text)
+            .map_err(|error| D::Error::custom(format!("messages is not a list: {error}"))),
+        _ => Err(D::Error::custom("messages is a list of A2UI messages")),
+    }
 }
 
 /// What a person did on a surface of an earlier turn, as the Supervisor
@@ -351,9 +365,22 @@ fn check(catalog: Option<&str>, components: &[Value]) -> Result<(), String> {
         let Some(validator) = found.components.get(kind) else {
             return Err(failed(format!("{kind} is not a component of {named}")));
         };
+        // A component with a wrong property fails its schema, which then
+        // has evaluated none of its properties: they are unexpected only if
+        // nothing else is wrong.
+        let unexpected = |error: &ValidationError| {
+            matches!(
+                error.kind(),
+                ValidationErrorKind::UnevaluatedProperties { .. }
+            )
+        };
+        let mut errors: Vec<_> = validator.iter_errors(component).collect();
+        if errors.iter().any(|error| !unexpected(error)) {
+            errors.retain(|error| !unexpected(error));
+        }
         // A few are enough to go on with.
-        let errors: Vec<String> = validator
-            .iter_errors(component)
+        let errors: Vec<String> = errors
+            .iter()
             .take(5)
             .map(|error| match error.instance_path().to_string() {
                 at if at.is_empty() => error.to_string(),
@@ -490,6 +517,13 @@ mod tests {
                 "messages[0]: components[0] (root): /kind: ",
             ),
             (
+                json!([create(
+                    "c",
+                    json!([{"id": "root", "component": "Button", "child": "l", "action": {"name": "go"}}])
+                )]),
+                "messages[0]: components[0] (root): /action: {\"name\":\"go\"} is not valid under any of the schemas listed in the 'oneOf' keyword",
+            ),
+            (
                 json!([create("c", json!([text("root", "Hi")])), {"version": "1.0", "deleteSurface": {"surfaceId": "d"}}]),
                 "messages[1]: this turn has no surface \"d\"",
             ),
@@ -499,12 +533,40 @@ mod tests {
                 Err(error) => error,
             };
             assert!(error.starts_with(want), "{messages}: {error}, want {want}");
+            // Only what is wrong.
+            assert!(
+                want.contains("Unevaluated") || !error.contains("Unevaluated"),
+                "{messages}: {error}"
+            );
         }
         // Nothing of a refused call is taken, not even its first messages.
         let error = drawn
             .take(&show(json!([{"version": "1.0", "updateComponents": {"surfaceId": "c", "components": [text("root", "Hi")]}}])))
             .unwrap_err();
         assert!(error.contains("no surface \"c\""), "{error}");
+    }
+
+    #[test]
+    fn messages_may_be_the_text_of_their_json() {
+        let messages = json!([create("s", json!([text("root", "Hi")]))]);
+        let call: Show = serde_json::from_value(json!({"messages": messages.to_string()})).unwrap();
+        assert_eq!(Value::Array(call.messages), messages);
+        for (messages, want) in [
+            (
+                json!("[{\"version\""),
+                "messages is not a list: EOF while parsing",
+            ),
+            (
+                json!({"version": "1.0"}),
+                "messages is a list of A2UI messages",
+            ),
+        ] {
+            let error = serde_json::from_value::<Show>(json!({"messages": messages}))
+                .err()
+                .unwrap()
+                .to_string();
+            assert!(error.starts_with(want), "{error}, want {want}");
+        }
     }
 
     #[test]

@@ -707,7 +707,10 @@ async fn take_call(runner: Arc<Runner>, call: UnixStream) {
             surfaces::MAX_TURN_BYTES
         ))
     } else {
+        // The agent did not write this line: errors of its arguments do not
+        // say where they are in it.
         match serde_json::from_str(&line)
+            .and_then(serde_json::from_value)
             .map_err(|error| error.to_string())
             .and_then(|show| runner.show(show))
         {

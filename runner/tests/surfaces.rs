@@ -86,10 +86,9 @@ async fn the_agent_is_told_what_is_wrong_with_what_it_draws() {
     );
     let wrong = json!({"messages": "s"});
     let events = runner.run("t2", &format!("show {wrong}")).await;
-    assert!(
-        said(&events).starts_with("error: invalid type"),
-        "{}",
-        said(&events)
+    assert_eq!(
+        said(&events),
+        "error: messages is not a list: expected value at line 1 column 1"
     );
     // Without a tool title from the image, the call is a tool call.
     assert_eq!(data(&events, "tool.call")[0]["title"], "show");
