@@ -14,7 +14,7 @@ variables:
 | --- | --- |
 | `AVIARY_API` | The API to which the server passes requests under `/v1`, such as `http://aviary-supervisor.aviary-system`. Empty by default: the server then serves only the web UI. |
 | `AVIARY_PUBLIC_API` | The address at which the browser calls the API, if it is not the web UI's address, such as `https://api.example.com`. Empty by default. |
-| `AVIARY_OIDC_ISSUER`, `AVIARY_OIDC_CLIENT_ID` | The OpenID Connect issuer and client with which the web UI signs callers in. Empty by default: nobody signs in, as with an API that has no identity provider. |
+| `AVIARY_OIDC_ISSUER`, `AVIARY_OIDC_CLIENT_ID` | The OpenID Connect issuer and client with which the web UI signs callers in. Empty by default, for an API without an identity provider: nobody signs in. |
 | `AVIARY_OIDC_SCOPES` | The scopes that the web UI requests from the issuer, separated by spaces. Default `openid profile email`. |
 | `AVIARY_REMOTE_IMAGES` | Whether the web UI loads the images that agents show from other sites, over HTTPS: `true` or `false`. Default `true`. Such a site sees who reads the conversation, and an image's address can carry whatever an agent puts into it. With `false`, the web UI shows only images from its own address and from messages, and shows the others as missing. |
 

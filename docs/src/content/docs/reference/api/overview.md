@@ -12,11 +12,11 @@ With an identity provider, every request needs a token from that provider
 in the `Authorization: Bearer <token>` header, or it returns 401 (see
 [Authentication](../../operate/authentication.md)). In a project, a caller
 has the permissions that the project grants to the caller and to the
-caller's groups (see [Roles](../../use/projects.md#roles)). A request about
-a project that the caller is not a member of returns 404, and a request
-that needs a permission the caller lacks returns 403. Administrators may do
-everything. Without an identity provider, requests are not authenticated,
-and every caller is an administrator.
+caller's groups (see [Permissions](../../use/projects.md#permissions)). A
+request about a project that the caller is not a member of returns 404, and
+a request that needs a permission the caller lacks returns 403.
+Administrators may do everything. Without an identity provider, requests
+are not authenticated, and every caller is an administrator.
 
 ## Names
 

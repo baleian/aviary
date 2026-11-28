@@ -3,7 +3,7 @@ title: Authentication
 description: How to configure the identity provider, and who may use the API.
 ---
 
-Aviary does not sign users in or store passwords. The installation names an
+Aviary has no passwords or sign-in of its own. The installation names an
 identity provider in `supervisor.auth.provider`, and callers send a token
 from that provider with every request. A request without a valid token that
 the provider issued for this installation returns 401. A caller becomes a
@@ -46,7 +46,8 @@ supervisor:
 - **`claims`** names the token claims that identify the caller. `subject` is
   the caller's permanent ID at the provider, `sub` by default. `username` is
   a human-readable name, unique among the users; callers have one only if you
-  name its claim. `displayName` defaults to `name`, and `groups` to `groups`.
+  name its claim, and a caller without one can be a project member only
+  through a group. `displayName` defaults to `name`, and `groups` to `groups`.
   Name a nested claim by its dotted path, such as `realm_access.roles`. If
   `username` is `email`, the address is used only if the token has
   `"email_verified": true`.

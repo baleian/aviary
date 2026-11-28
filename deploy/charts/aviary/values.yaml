@@ -66,7 +66,9 @@ supervisor:
   # Origins whose pages may call the API from a browser, such as the web UI's
   # when it is served from another address than the API:
   #   https://aviary.example.com
-  # "*" allows every origin. Pages at the API's own address need none.
+  # "*" allows every origin, and a "*" inside an origin matches any
+  # characters, as in https://*.example.com. Pages at the API's own address
+  # need none.
   allowedOrigins: []
 
 # The installation's state metrics, such as the number of sandboxes in each

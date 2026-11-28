@@ -7,8 +7,9 @@ description: The terms that the rest of the documentation uses.
 
 A project holds what a team works with: its model providers, MCP servers,
 secret stores and agents, and the members who may use them. A member is a
-user or a group, and the member's [role](../use/projects.md#roles) decides
-what it may do in the project. Administrators create projects.
+user or a group, and its [role](../use/projects.md#roles), or its own
+permissions, decides what it may do in the project. Administrators create
+projects.
 
 ## Model provider
 

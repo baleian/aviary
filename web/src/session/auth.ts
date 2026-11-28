@@ -51,9 +51,9 @@ export async function start(): Promise<void> {
 }
 
 // signInWith makes door the issuer that signs callers in, or leaves none if
-// door is undefined. A caller who signed in before is signed in again. If the issuer has just
-// sent the browser back, signInWith finishes the sign-in and goes on to
-// where the caller was going.
+// door is undefined. A caller who signed in before is signed in again. If
+// the issuer has just sent the browser back, signInWith finishes the sign-in
+// and goes on to where the caller was going.
 export async function signInWith(door: Issuer | undefined): Promise<void> {
   issuer = door;
   renewWith(door && renew);

@@ -22,8 +22,8 @@ var errMemberExists = &apiError{status: http.StatusConflict, Code: "member_exist
 type memberRecord struct {
 	ID        uuid.UUID `json:"id"`
 	ProjectID uuid.UUID `json:"project_id"`
-	// User is set if the member is a user. It has only the username of a
-	// user who has not sent a request yet.
+	// User is set if the member is a user. It has only the username until a
+	// user has that username.
 	User  *memberUser `json:"user,omitempty"`
 	Group string      `json:"group,omitempty"`
 	// Role is the member's role, or "custom" for a member with its own

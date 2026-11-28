@@ -39,7 +39,7 @@ Returns the project.
 GET /v1/projects/{id}/members
 ```
 
-Lists the project's members in the order in which they were added: `{"members": [...]}`. See [Roles](../../use/projects.md#roles).
+Lists the project's members in the order in which they were added: `{"members": [...]}`. See [Members](../../use/projects.md#members).
 
 ### Add a member
 
@@ -91,4 +91,4 @@ Sets a role's permissions. Body: `{"permissions": [...]}`. Returns 400 for an un
 GET /v1/me
 ```
 
-Returns the caller as the identity provider identifies it: `{"id": "...", "subject": "...", "username": "...", "display_name": "...", "groups": [...], "admin": false}`, where `id` is the caller's user ID. Callers that may not use the rest of the API can still call it. See [Authentication](../../operate/authentication.md).
+Returns the caller as the identity provider identifies it: `{"id": "...", "subject": "...", "username": "...", "display_name": "...", "groups": [...], "admin": false}`, where `id` is the caller's user ID. Empty fields are left out: without an identity provider, it returns `{"admin": true}`. Callers that may not use the rest of the API can still call it. See [Authentication](../../operate/authentication.md).

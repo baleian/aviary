@@ -36,7 +36,7 @@ or its own set of permissions, shown as `"role": "custom"` with the
 permissions. A member with a role gets whatever the role allows at the
 time. A member with its own permissions keeps them as they were given.
 
-A user can be made a member before their first request: the first user who
+A username can be made a member before any user has it: the first user who
 then sends a request with that username becomes the member. From then on
 the membership belongs to that user, not to the username: if the provider
 later gives the username to someone else, the member is still the original

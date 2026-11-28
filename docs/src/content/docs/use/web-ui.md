@@ -22,7 +22,7 @@ and signs you out; **Your account** in it shows what Aviary knows about
 you, including your groups.
 
 What you see and what you may change depend on your
-[role](./projects.md#roles) in the project.
+[permissions](./projects.md#permissions) in the project.
 
 ## Finding your way
 
