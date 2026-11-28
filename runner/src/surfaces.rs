@@ -244,10 +244,29 @@ root = Column([Text("Plan"), Button(Text("Go"), "primary", Event("go", {env: $/e
         )
         .unwrap();
         let update = show("<a2ui>\nsurface(\"s\", update=true)\n$/x = 1\n</a2ui>");
-        assert!(drawn("theirs", &update).is_err());
+        let delete = show("<a2ui>\ndeleteSurface(\"s\")\n</a2ui>");
+        // Another turn neither changes nor deletes it, and is told what to
+        // do instead.
+        for call in [&update, &delete] {
+            let error = drawn("theirs", call).unwrap_err();
+            assert!(
+                error.starts_with("this turn has no surface \"s\".")
+                    && error.contains("draw a new surface"),
+                "{error}"
+            );
+        }
         drawn("mine", &update).unwrap();
         end("mine");
         assert!(drawn("mine", &update).is_err());
+        // A turn deletes what it drew, even in the call that draws it, and
+        // then has it no more.
+        let drawn_and_deleted =
+            "<a2ui>\nsurface(\"t\")\nroot = Text(\"Hi\")\ndeleteSurface(\"t\")\n</a2ui>";
+        assert_eq!(
+            kinds("closes", drawn_and_deleted),
+            ["createSurface", "deleteSurface"]
+        );
+        assert!(drawn("closes", &show("<a2ui>\ndeleteSurface(\"t\")\n</a2ui>")).is_err());
     }
 
     #[test]

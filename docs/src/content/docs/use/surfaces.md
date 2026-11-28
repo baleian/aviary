@@ -25,7 +25,9 @@ approval or the message of a person, so nothing that it draws passes for
 one. The runner checks every message against the components and refuses one
 that does not fit: the agent is told what is wrong, and draws it again. A
 turn creates at most 32 surfaces, with at most 2 MiB of messages, each at
-most 256 KiB. A surface belongs to the turn that draws it.
+most 256 KiB. A surface belongs to the turn that draws it: a later turn
+draws a new surface rather than change it, so the conversation keeps each
+one as it was.
 
 ## A surface that waits for you
 

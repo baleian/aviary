@@ -66,10 +66,9 @@ async fn the_agent_is_told_what_is_wrong_with_what_it_draws() {
     let nowhere = json!({"ui": "<a2ui>\nsurface(\"nowhere\", update=true)\n$/x = 1\n</a2ui>"});
     let events = runner.run("t1", &format!("show {nowhere}")).await;
     assert!(!names(&events).contains(&"surface.update"));
-    // What the A2UI SDK says, which names the surface.
     let error = said(&events);
     assert!(
-        error.starts_with("error: ") && error.contains("nowhere"),
+        error.starts_with("error: this turn has no surface \"nowhere\"."),
         "{error}"
     );
     let wrong = json!({"messages": []});

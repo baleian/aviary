@@ -6,6 +6,7 @@ import {
   A2uiRequestProcessor,
   Catalog,
   ExpressFormatFactory,
+  RendererState,
 } from "@a2ui/agent";
 import structuredClone from "@ungap/structured-clone";
 
@@ -22,6 +23,29 @@ const DRAWING = [
   "updateDataModel",
   "deleteSurface",
 ];
+
+// The surfaces of a turn, as the renderer holds them. Each turn draws new
+// surfaces, as in a chat: a message may change or delete only a surface that
+// the turn drew, and those of earlier turns stay as they were.
+class Turn extends RendererState {
+  apply(payload) {
+    const drew = new Set(this.surfaceIds);
+    for (const message of [payload].flat()) {
+      const kind = DRAWING.find((name) => name in message);
+      const id = message[kind]?.surfaceId;
+      if (kind === "createSurface") {
+        drew.add(id);
+      } else if (kind && !drew.has(id)) {
+        throw new Error(
+          `this turn has no surface ${JSON.stringify(id)}. A turn changes and deletes only the surfaces that it drew, and those of earlier turns stay as they were: to show more of one, draw a new surface with all that it shows`,
+        );
+      } else if (kind === "deleteSurface") {
+        drew.delete(id);
+      }
+    }
+    return super.apply(payload);
+  }
+}
 
 let processor;
 // What each turn has drawn: its surfaces, as the renderer holds them, and
@@ -61,7 +85,7 @@ globalThis.a2ui = {
     const { message: largest, turn: most, surfaces, waits } = JSON.parse(rules);
     let drawn = turns.get(turn);
     if (!drawn) {
-      drawn = { state: processor.createState(), bytes: 0, created: 0 };
+      drawn = { state: new Turn(processor.catalogs), bytes: 0, created: 0 };
       turns.set(turn, drawn);
     }
     if (/^\s*[[{]/.test(text)) {
