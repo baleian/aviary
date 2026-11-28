@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import { AGENT } from "./catalogs.ts";
@@ -29,6 +29,29 @@ it("fills in a surface as its messages come", () => {
   ];
   rerender(<Surface id="s1" messages={next} />);
   expect(document.querySelector(".a2-text")!.textContent).toBe("done");
+});
+
+it("loads a picture from another site, and shows one that does not load as missing", () => {
+  const url = "https://images.example.com/poster.jpg";
+  render(
+    <Surface
+      id="s1"
+      messages={[
+        created([
+          { id: "root", component: "Image", url, description: "The poster" },
+        ]),
+      ]}
+    />,
+  );
+  const picture = screen.getByRole("img", { name: "The poster" });
+  expect(picture.getAttribute("src")).toBe(url);
+  // As when the policy of the installation keeps the browser from loading
+  // pictures of other sites.
+  fireEvent.error(picture);
+  expect(document.querySelector("img")).toBeNull();
+  expect(document.querySelector(".a2-unloaded")!.textContent).toBe(
+    "The poster",
+  );
 });
 
 it("shows a chart as a table too", async () => {

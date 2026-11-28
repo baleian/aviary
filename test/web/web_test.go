@@ -150,15 +150,19 @@ func get(t *testing.T, url string, headers ...string) (*http.Response, string) {
 }
 
 // The page is served with the headers that confine what it loads, and is
-// asked for again every time.
+// asked for again every time. It may load pictures from other sites over
+// HTTPS, unless the installation turns them off, as the server alone does.
 func TestServesThePage(t *testing.T) {
-	for _, server := range []string{fronting, alone} {
+	for server, pictures := range map[string]string{
+		fronting: "img-src 'self' data: blob: https:;",
+		alone:    "img-src 'self' data: blob:;",
+	} {
 		response, body := get(t, server+"/")
 		if response.StatusCode != http.StatusOK || body != page || !strings.HasPrefix(response.Header.Get("Content-Type"), "text/html") {
 			t.Errorf("%s/ = %d %q (%s), want the page", server, response.StatusCode, body, response.Header.Get("Content-Type"))
 		}
 		policy := response.Header.Get("Content-Security-Policy")
-		for _, part := range []string{"default-src 'self'", "img-src 'self' data: blob:", "frame-ancestors 'none'", "object-src 'none'", "base-uri 'none'"} {
+		for _, part := range []string{"default-src 'self'", pictures, "frame-ancestors 'none'", "object-src 'none'", "base-uri 'none'"} {
 			if !strings.Contains(policy, part) {
 				t.Errorf("%s/: Content-Security-Policy %q lacks %q", server, policy, part)
 			}

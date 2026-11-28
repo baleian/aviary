@@ -62,9 +62,9 @@ const Text = createComponentImplementation(TextApi, ({ props }) => {
   );
 });
 
-// What a picture, a video or a sound may be loaded from: the console's own
-// origin, or the data of the message. An agent's address elsewhere would
-// tell another site who reads the conversation.
+// What a video or a sound may be loaded from: the console's own origin, or
+// the data of the message. An agent's address elsewhere would tell another
+// site who reads the conversation.
 function loadable(url: string): boolean {
   if (/^(data:(image|video|audio)\/|blob:)/i.test(url)) return true;
   try {
@@ -91,16 +91,21 @@ const FITS: Record<string, CSSProperties["objectFit"]> = {
   scaleDown: "scale-down",
 };
 
+// A picture may also be at another site, over HTTPS. The
+// Content-Security-Policy of the installation decides whether the browser
+// loads it from there, and a picture that does not load shows as missing.
 const Image = createComponentImplementation(ImageApi, ({ props }) => {
   const url = String(props.url ?? "");
   const size = SIZES[props.variant ?? "mediumFeature"];
-  if (!loadable(url))
+  const [failed, setFailed] = useState<string>();
+  if (failed === url || !(loadable(url) || /^https:/i.test(url)))
     return <Unloaded text={props.description ?? undefined} size={size} />;
   return (
     <img
       className={cls("a2-img", size)}
       src={url}
       alt={props.description ?? ""}
+      onError={() => setFailed(url)}
       style={{ objectFit: FITS[props.fit ?? "fill"], ...grow(props.weight) }}
     />
   );

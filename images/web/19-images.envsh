@@ -1,0 +1,12 @@
+#!/bin/sh
+# Says where the web UI may load pictures from, for the template of the
+# configuration of the server: its own address and the data of the page,
+# and any site over HTTPS unless AVIARY_REMOTE_IMAGES is false.
+case "${AVIARY_REMOTE_IMAGES:-true}" in
+true) export AVIARY_IMAGE_SOURCES="'self' data: blob: https:" ;;
+false) export AVIARY_IMAGE_SOURCES="'self' data: blob:" ;;
+*)
+    echo "AVIARY_REMOTE_IMAGES is \"$AVIARY_REMOTE_IMAGES\": it must be true or false" >&2
+    exit 1
+    ;;
+esac

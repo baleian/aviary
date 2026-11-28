@@ -10,8 +10,9 @@ server {
     # The web UI loads its scripts, styles and fonts only from its own
     # address, and is not shown in a frame. It may call the API and the
     # issuer wherever they are, and draw the pictures among the files that
-    # it has read from the API: the browser names those with blob.
-    add_header Content-Security-Policy "default-src 'self'; connect-src *; img-src 'self' data: blob:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'" always;
+    # it has read from the API, which the browser names with blob, and those
+    # that AVIARY_IMAGE_SOURCES allows besides.
+    add_header Content-Security-Policy "default-src 'self'; connect-src *; img-src ${AVIARY_IMAGE_SOURCES}; font-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'" always;
     add_header X-Content-Type-Options nosniff always;
     # The address of a sign-in that comes back carries its code.
     add_header Referrer-Policy no-referrer always;

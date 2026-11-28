@@ -25,6 +25,9 @@ ENV AVIARY_PUBLIC_API=""
 # with, and the scopes that it asks for, separated by spaces: if empty,
 # "openid profile email". Without an issuer nobody signs in.
 ENV AVIARY_OIDC_ISSUER="" AVIARY_OIDC_CLIENT_ID="" AVIARY_OIDC_SCOPES=""
-COPY --chmod=755 images/web/19-api.envsh /docker-entrypoint.d/
+# Whether the web UI loads the pictures that agents show from other sites,
+# over HTTPS: true or false. Such a site sees who reads the conversation.
+ENV AVIARY_REMOTE_IMAGES="true"
+COPY --chmod=755 images/web/19-api.envsh images/web/19-images.envsh /docker-entrypoint.d/
 COPY images/web/default.conf.template images/web/config.json.template /etc/nginx/templates/
 COPY --from=build /src/dist /usr/share/nginx/html
