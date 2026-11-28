@@ -1,14 +1,14 @@
 ---
 title: Database migrations
-description: The rules for a change of the schema of the Supervisor's database.
+description: The rules for changing the schema of the Supervisor's database.
 ---
 
-The schema of the Supervisor's database changes in migrations, one step
-each, in the order of their numbers. Each database plugin has its own, in
-`supervisor/store/postgres/migrations` and
-`supervisor/store/mysql/migrations`, so a change of the schema is a
-migration in both. They are written for
-[goose](https://github.com/pressly/goose) and embedded in the Supervisor.
+The schema of the Supervisor's database changes through migrations, one
+step each, applied in the order of their numbers. Each database plugin has
+its own, in `supervisor/store/postgres/migrations` and
+`supervisor/store/mysql/migrations`, so a schema change is a migration in
+both. They are written for [goose](https://github.com/pressly/goose) and
+embedded in the Supervisor.
 
 [Upgrades and rollbacks](../operate/upgrades.md) describes how a release
 applies them, and how Supervisors of two releases run on one database.
@@ -30,11 +30,11 @@ applies them, and how Supervisors of two releases run on one database.
      release: `update schema_floor set version = <that version>;`
 
    Supervisors from before the first release then refuse to start on this
-   database, which is what makes the removal safe.
-4. **Write the Down part.** It undoes the Up part. The Down part of a migration
-   that raised the floor restores the previous value.
+   database, which makes the removal safe.
+4. **Write the Down part.** It undoes the Up part. In a migration that
+   raised the floor, the Down part restores the previous value.
 5. **Keep it quick.** A release waits for its migrations. Move the data of a
-   large table in a separate job, in batches, not in a migration.
+   large table in batches, in a separate job, not in a migration.
 6. **Do not queue behind locks.** A schema change that waits for a lock on a
    table makes every query on that table wait behind it. In PostgreSQL, a
    migration that changes a table in use begins with
