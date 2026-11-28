@@ -97,7 +97,8 @@ export interface Agent {
   // The ID of a project provider, and that provider's name for the model.
   model: { provider: string; name: string };
   instructions?: string;
-  // IDs of the project's MCP servers that new sessions start with.
+  // IDs of the project's MCP servers that the agent's sessions have on,
+  // except where a session turned one on or off.
   mcp_servers?: string[];
   created_at: string;
   updated_at: string;

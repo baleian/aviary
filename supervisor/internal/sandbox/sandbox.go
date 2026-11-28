@@ -130,8 +130,8 @@ type Settings struct {
 	Atespace string
 	// Pool selects the sandboxes' workers by the labels of their pool.
 	Pool map[string]string
-	// MaxToolOutputBytes caps the output of a tool call that the runner
-	// reports. Zero means no limit.
+	// MaxToolOutputBytes caps each text in a tool call's input and output
+	// that the runner reports. Zero means no limit.
 	MaxToolOutputBytes int
 	// Harnesses are the harnesses that agents can use, by name.
 	Harnesses map[string]Harness
