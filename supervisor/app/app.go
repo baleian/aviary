@@ -87,7 +87,7 @@ const (
 	apiAddr            = ":8080"
 	credentialsAddr    = ":50051"
 	metricsAddr        = ":9092"
-	// shutdownTimeout is how long in-flight API requests get to finish.
+	// shutdownTimeout is how long in-flight requests get to finish.
 	shutdownTimeout = 10 * time.Second
 	// identityPatience bounds connecting to the identity provider at startup.
 	identityPatience = 30 * time.Second
@@ -377,8 +377,8 @@ func serveOn(ctx context.Context, on ports, st store.Store, ev *events.Streams, 
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	// The egress gateway asks for secrets on a port of its own. A peer that
-	// disappears does not close its connections, so both ends send keepalive
-	// pings: the server sends its own and permits the gateway's.
+	// disappears does not close its connections, so the server sends
+	// keepalive pings and permits the gateway's.
 	options := []grpc.ServerOption{
 		grpc.KeepaliveParams(keepalive.ServerParameters{Time: keepaliveInterval, Timeout: keepaliveInterval}),
 		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{

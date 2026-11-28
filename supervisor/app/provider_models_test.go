@@ -146,8 +146,7 @@ func TestTheModelsOfAnEndpointAreListed(t *testing.T) {
 			t.Errorf("%s: %+v, want %+v", name, got, test.want)
 		}
 	}
-	// A provider without a key sends none, not even the token of the
-	// listing.
+	// A listing for a provider without a key sends no authorization header.
 	if got := s.modelsAt(project, `{"url": "https://open.example.com/custom/v2"}`); got != (listed{reached: true, status: http.StatusOK}) {
 		t.Errorf("a provider without a key: %+v", got)
 	}
@@ -270,7 +269,8 @@ func TestAProviderIsTriedWithTheSecretsThatItStores(t *testing.T) {
 }
 
 // The models of an endpoint are not listed if its provider would not be
-// registered.
+// registered, or if the request has a field that a listing does not take,
+// such as a name.
 func TestAnEndpointWhoseModelsAreNotListed(t *testing.T) {
 	t.Parallel()
 	aviary := install(t)

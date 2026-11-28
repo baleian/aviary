@@ -26,7 +26,7 @@ import (
 
 const maxBodyBytes = 1 << 20
 
-// Default and maximum page sizes of the list endpoints.
+// Default and maximum page sizes of the session and turn lists.
 const (
 	defaultListed = 20
 	maxListed     = 100
@@ -79,9 +79,9 @@ var (
 // slugForm matches a slug: a lowercase DNS label (RFC 1035).
 var slugForm = regexp.MustCompile(`^[a-z]([-a-z0-9]{0,61}[a-z0-9])?$`)
 
-// New returns the API handler. Event streams stay open until their clients
-// disconnect or ctx is done. reach asks model providers and MCP servers for
-// their models and tools, and follows no redirect.
+// New returns the API handler. Its event streams end when ctx is done, if
+// not before. reach asks model providers and MCP servers for their models and
+// tools, and follows no redirect.
 func New(ctx context.Context, st store.Store, ev *events.Streams, dr *driver.Driver, keys *secret.Keys, stores *secret.Stores, callers Callers, reach *http.Client) http.Handler {
 	a := &api{
 		store: st, events: ev, driver: dr, keys: keys, stores: stores, callers: callers,
@@ -500,7 +500,7 @@ type sessionRecord struct {
 }
 
 // lastTurn is the newest turn as a session record carries it: a turn record
-// without the text and the items.
+// without the text, the attachments and the items.
 type lastTurn struct {
 	store.Turn
 	// Text shadows the turn's text and is never set, which keeps the text
@@ -565,7 +565,7 @@ func (a *api) getSession(w http.ResponseWriter, r *http.Request) error {
 	return a.respondSession(w, r, session)
 }
 
-// updateSession changes the session's title, its only mutable field.
+// updateSession sets the session's title.
 func (a *api) updateSession(w http.ResponseWriter, r *http.Request) error {
 	id, err := pathID(r, "sid")
 	if err != nil {
@@ -765,10 +765,10 @@ func reported(turn store.Turn) store.Turn {
 	return turn
 }
 
-// turnRecord is a turn with its items, which are stored when the turn ends;
-// until then clients follow the turn's events. Until the turn ends, Approvals
-// holds its pending approval requests and Surfaces the surfaces that wait for
-// an answer.
+// turnRecord is a turn with its attachments and its items, which are stored
+// when the turn ends; until then clients follow the turn's events. Until the
+// turn ends, Approvals holds its pending approval requests and Surfaces the
+// surfaces that wait for an answer.
 type turnRecord struct {
 	store.Turn
 	Attachments []store.Attachment `json:"attachments,omitempty"`
@@ -967,8 +967,8 @@ func (a *api) answerSurface(w http.ResponseWriter, r *http.Request) error {
 }
 
 // cancelTurn cancels a turn. A queued turn ends at once, with 200. A running
-// turn ends when its harness has stopped, so the response is 202. Cancelling
-// a cancelled turn succeeds.
+// turn is asked to stop and ends later, so the response is 202. Cancelling a
+// cancelled turn succeeds.
 func (a *api) cancelTurn(w http.ResponseWriter, r *http.Request) error {
 	id, err := pathID(r, "tid")
 	if err != nil {

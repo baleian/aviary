@@ -15,10 +15,12 @@ import (
 type act int
 
 const (
-	// reads reads a session and its turns. Other users' sessions need
-	// sessions.view_all.
+	// reads reads a session, its turns, its attachments and its workspace
+	// files. Other users' sessions need sessions.view_all.
 	reads act = iota
-	// sends sends a message. Only the user who created the session may.
+	// sends sends a message, uploads an attachment, writes a workspace file
+	// or changes the session's MCP servers. Only the user who created the
+	// session may.
 	sends
 	// controls cancels a turn or answers its approval requests and surfaces.
 	// Turns that other users sent need sessions.control_all.

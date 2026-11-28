@@ -219,7 +219,8 @@ func (a *api) inStore(r *http.Request, projectID uuid.UUID, where string, secret
 }
 
 // An endpoint's headers are few and small: every request to it carries them.
-// A secret whose length is not known counts as secretBytes.
+// A secret counts as at least secretBytes, since a stored one's length is not
+// known.
 const (
 	maxHeaders     = 20
 	maxHeaderBytes = 8192

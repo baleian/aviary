@@ -224,8 +224,8 @@ func TestTheToolsOfAnMcpServerAreKept(t *testing.T) {
 	if names, _, _ := read(created); names != "create_issue,get_issue,search_issues" {
 		t.Errorf("tools of a server that did not list them again: %q", names)
 	}
-	// A server is replaced with what it lists then, and registered without
-	// tools if it lists none.
+	// A server is replaced with the tools that it lists then, and one that
+	// does not list them is registered without tools.
 	serve(mcpEndpoint(false, "t0ken", "get_issue"))
 	if status, _ := s.request("PUT", "/v1/mcp-servers/"+created, `{`+tracker+`, "headers": [{"name": "authorization", "secret": {"stored": true}}]}`, nil); status != http.StatusOK {
 		t.Fatalf("PUT server: status %d", status)

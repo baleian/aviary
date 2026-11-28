@@ -82,9 +82,8 @@ func (a *api) streamEvents(w http.ResponseWriter, r *http.Request) error {
 		if len(batch) > 0 {
 			continue
 		}
-		// If the turn has ended, its last event is missing from the event
-		// log: it was not written, or it has expired. It is then made from
-		// the turn's record.
+		// If the turn has ended, its last event is made from its record: the
+		// event log may lack it, as when it was not written or has expired.
 		if turn, err = a.store.Turn(ctx, turnID); err != nil {
 			slog.ErrorContext(ctx, "read turn", "turn", turnID, "error", err)
 			return nil

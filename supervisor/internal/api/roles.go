@@ -12,7 +12,7 @@ import (
 
 // Permissions of project members. A role is a set of them.
 const (
-	// projectView allows reading the project and its agents, model
+	// projectView allows reading the project and its members, agents, model
 	// providers, MCP servers and secret stores, without secrets. Every member
 	// has it.
 	projectView = "project.view"
@@ -22,9 +22,8 @@ const (
 	// connectionsManage allows registering and replacing model providers, MCP
 	// servers and secret stores, and deleting MCP servers.
 	connectionsManage = "connections.manage"
-	// sessionsRun allows creating sessions and, in one's own sessions,
-	// reading them, sending messages, cancelling turns, answering approval
-	// requests and surfaces, and renaming and ending the sessions.
+	// sessionsRun allows creating sessions, and every act on one's own
+	// sessions and on the turns one sent.
 	sessionsRun = "sessions.run"
 	// sessionsViewAll allows reading other members' sessions.
 	sessionsViewAll = "sessions.view_all"
