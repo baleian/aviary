@@ -237,7 +237,7 @@ func (d *Driver) attempt(ctx, following context.Context, r *run, given bool) (*s
 		if d.expired(ctx, turn) {
 			r.giveUp(store.Failure{
 				Reason:  store.FailureSessionExpired,
-				Message: fmt.Sprintf("the session was not used for longer than %s, and has ended", d.config.Retention),
+				Message: fmt.Sprintf("the session's previous message is older than %s and its sandbox is gone: the session has ended", d.config.Retention),
 			})
 			return nil, nil
 		}
