@@ -387,7 +387,7 @@ const (
 	// with the agent's files: the session has ended.
 	FailureSessionExpired = "session_expired"
 	// FailureAttachment means that a file that the message carries could not
-	// be written into the session's sandbox, as when its volume is full.
+	// be written into the session's sandbox, because its home has no room.
 	FailureAttachment = "attachment_failed"
 	// FailureRunner means that the runner failed in some other way.
 	FailureRunner = "runner_error"
@@ -464,7 +464,7 @@ type QueuedTurn struct {
 }
 
 // IdleSandbox is the awake sandbox of a session that has no unfinished turn,
-// or whose unfinished turn waits for a person.
+// or whose unfinished turn waits for a person and is not asked to stop.
 type IdleSandbox struct {
 	SessionID uuid.UUID
 	Sandbox   string

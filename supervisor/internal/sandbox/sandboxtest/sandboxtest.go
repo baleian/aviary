@@ -18,9 +18,9 @@ import (
 )
 
 // Service implements driver.Sandboxes in memory. A sandbox is created asleep,
-// as Substrate creates an actor, and unless KeepProcesses is called its
-// snapshot does not keep its processes: a sandbox that is put to sleep or
-// reverted wakes up with a runner that has no turn.
+// as Substrate creates an actor. A sandbox that is put to sleep wakes up with
+// a runner that has no turn, unless KeepProcesses is called, and one that is
+// reverted always does.
 type Service struct {
 	*runnertest.Runners
 	// server serves the runner of each sandbox under /{name}/.
