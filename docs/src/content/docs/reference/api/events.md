@@ -66,7 +66,8 @@ type `session`, and its data is the session as `GET /v1/sessions/{id}`
 returns it. A session is sent when:
 
 - it is created, gets another title, or ends;
-- an MCP server is turned on or off for it;
+- an MCP server is turned on or off for it, its agent's MCP servers change,
+  or one of its MCP servers is deleted;
 - its sandbox wakes, sleeps or is lost;
 - its newest turn changes: a message is accepted, the turn leaves the queue
   or starts, an approval request is made or answered, the agent waits on a

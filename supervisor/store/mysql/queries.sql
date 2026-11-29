@@ -101,6 +101,9 @@ select * from sessions
 where agent_id = sqlc.arg(agent_id) and created_by = sqlc.arg(created_by) and id < sqlc.arg(before)
 order by id desc limit ?;
 
+-- name: ListOpenSessions :many
+select id from sessions where agent_id in (sqlc.slice('agent_ids')) and ended_at is null;
+
 -- name: LockSession :one
 -- Locks the session until the transaction ends, which serializes accepting
 -- its messages and ending it.

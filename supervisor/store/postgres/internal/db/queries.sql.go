@@ -1813,6 +1813,30 @@ func (q *Queries) ListMembers(ctx context.Context, projectID uuid.UUID) ([]ListM
 	return items, nil
 }
 
+const listOpenSessions = `-- name: ListOpenSessions :many
+select id from sessions where agent_id = any($1::uuid[]) and ended_at is null
+`
+
+func (q *Queries) ListOpenSessions(ctx context.Context, agentIds []uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listOpenSessions, agentIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listPermissions = `-- name: ListPermissions :many
 select coalesce(project_members.permissions, roles.permissions)::text[] as permissions
 from project_members left join roles on roles.name = project_members.role

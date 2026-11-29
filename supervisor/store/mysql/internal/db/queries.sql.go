@@ -1646,6 +1646,43 @@ func (q *Queries) ListMembers(ctx context.Context, projectID key.ID) ([]ListMemb
 	return items, nil
 }
 
+const listOpenSessions = `-- name: ListOpenSessions :many
+select id from sessions where agent_id in (/*SLICE:agent_ids*/?) and ended_at is null
+`
+
+func (q *Queries) ListOpenSessions(ctx context.Context, agentIds []key.ID) ([]key.ID, error) {
+	query := listOpenSessions
+	var queryParams []interface{}
+	if len(agentIds) > 0 {
+		for _, v := range agentIds {
+			queryParams = append(queryParams, v)
+		}
+		query = strings.Replace(query, "/*SLICE:agent_ids*/?", strings.Repeat(",?", len(agentIds))[1:], 1)
+	} else {
+		query = strings.Replace(query, "/*SLICE:agent_ids*/?", "NULL", 1)
+	}
+	rows, err := q.db.QueryContext(ctx, query, queryParams...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []key.ID
+	for rows.Next() {
+		var id key.ID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listPermissions = `-- name: ListPermissions :many
 select cast(coalesce(project_members.permissions, roles.permissions) as json) as permissions
 from project_members left join roles on roles.name = project_members.role

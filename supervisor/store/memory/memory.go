@@ -1022,6 +1022,20 @@ func (s *Store) Sessions(ctx context.Context, agentID, by, before uuid.UUID, lim
 	return sessions[:min(limit, len(sessions))], nil
 }
 
+func (s *Store) OpenSessions(ctx context.Context, agentIDs []uuid.UUID) ([]uuid.UUID, error) {
+	if err := s.begin(ctx); err != nil {
+		return nil, err
+	}
+	defer s.mu.Unlock()
+	var open []uuid.UUID
+	for _, session := range s.sessions {
+		if session.EndedAt == nil && slices.Contains(agentIDs, session.AgentID) {
+			open = append(open, session.ID)
+		}
+	}
+	return open, nil
+}
+
 func (s *Store) CreateProvider(ctx context.Context, provider store.Provider) (store.Provider, error) {
 	if err := s.begin(ctx); err != nil {
 		return store.Provider{}, err

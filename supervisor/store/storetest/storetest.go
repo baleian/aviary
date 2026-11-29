@@ -109,6 +109,7 @@ func Run(t *testing.T, create func(t *testing.T) Database) {
 		"AgentSlugs":                          suite.testAgentSlugs,
 		"ListAgents":                          suite.testListAgents,
 		"ListSessions":                        suite.testListSessions,
+		"OpenSessions":                        suite.testOpenSessions,
 		"SetSandbox":                          suite.testSetSandbox,
 		"SetSandboxState":                     suite.testSetSandboxState,
 		"SessionsWithSandbox":                 suite.testSessionsWithSandbox,

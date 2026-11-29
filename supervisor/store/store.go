@@ -757,6 +757,10 @@ type Store interface {
 	// the cursor for the next.
 	Sessions(ctx context.Context, agentID, by, before uuid.UUID, limit int) ([]Session, error)
 
+	// OpenSessions returns the IDs of the agents' sessions that have not
+	// ended, in no particular order.
+	OpenSessions(ctx context.Context, agentIDs []uuid.UUID) ([]uuid.UUID, error)
+
 	// CreateProvider creates the provider with the ID that it is given, since
 	// its API key is sealed for that ID. It returns ErrNotFound if the project
 	// does not exist, and an error if the key's secret store does not.

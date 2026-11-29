@@ -98,6 +98,9 @@ group by sandbox_state;
 -- would block updates of the session, which could deadlock.
 select id from sessions where id = @id for key share;
 
+-- name: ListOpenSessions :many
+select id from sessions where agent_id = any(@agent_ids::uuid[]) and ended_at is null;
+
 -- name: LockSession :one
 -- Locks the session until the transaction ends, so that no message is
 -- accepted and no other transaction ends it meanwhile.

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"reflect"
+	"strconv"
 	"testing"
 	"time"
 
@@ -186,6 +187,68 @@ func TestSessionChangesAreStreamed(t *testing.T) {
 		_, has := read["sandbox"]
 		return read["ended_at"] != nil && !has && reflect.DeepEqual(session, read)
 	})
+}
+
+// A session is also sent when the MCP servers of its next turns change with
+// its agent's, or because one of them is deleted. The sessions whose servers
+// stay, and those that have ended, are not.
+func TestSessionChangesThroughMcpServersAreStreamed(t *testing.T) {
+	t.Parallel()
+	aviary := install(t)
+	s := aviary.supervisor()
+	s.hears()
+	project := s.project()
+	tools, docs := s.server(project, "tools"), s.server(project, "docs")
+	agent := s.agent(project, `{"harness": "opencode", "mcp_servers": ["`+tools+`", "`+docs+`"]}`)
+	sessions := "/v1/agents/" + agent + "/sessions"
+	stream := s.changes(project)
+	// keeping turns tools off, so it keeps its servers when its agent drops
+	// tools.
+	following, keeping, ended := s.create(sessions, ""), s.create(sessions, `{"mcp_servers": ["`+docs+`"]}`), s.create(sessions, "")
+	if status, _ := s.request("DELETE", "/v1/sessions/"+ended, "", nil); status != http.StatusOK {
+		t.Fatalf("DELETE session: status %d, want 200", status)
+	}
+	bystander := s.create("/v1/agents/"+s.agent(project, `{"harness": "opencode"}`)+"/sessions", "")
+
+	// sent returns the MCP servers of the sessions sent, but for the
+	// bystander's, until its title has changed twice: the first change can
+	// be sent together with those before it, in any order, but the second is
+	// sent after them.
+	marks := 0
+	sent := func() map[string][]any {
+		t.Helper()
+		servers := map[string][]any{}
+		for range 2 {
+			marks++
+			title := "mark " + strconv.Itoa(marks)
+			if status, _ := s.request("PATCH", "/v1/sessions/"+bystander, `{"title": "`+title+`"}`, nil); status != http.StatusOK {
+				t.Fatalf("PATCH session: status %d, want 200", status)
+			}
+			stream.sent(title, func(session map[string]any) bool {
+				if session["id"] == bystander {
+					return session["title"] == title
+				}
+				servers[session["id"].(string)], _ = session["mcp_servers"].([]any)
+				return false
+			})
+		}
+		return servers
+	}
+	sent()
+
+	body := `{"model": {"provider": "` + s.agentProvider(agent) + `", "name": "a-model"}, "mcp_servers": ["` + docs + `"]}`
+	if status, _ := s.request("PUT", "/v1/agents/"+agent, body, nil); status != http.StatusOK {
+		t.Fatalf("PUT agent: status %d, want 200", status)
+	}
+	if got, want := sent(), map[string][]any{following: {docs}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("sessions sent after the agent's MCP servers changed = %v, want %v", got, want)
+	}
+	if status, _ := s.request("DELETE", "/v1/mcp-servers/"+docs, "", nil); status != http.StatusNoContent {
+		t.Fatalf("DELETE MCP server: status %d, want 204", status)
+	}
+	if got, want := sent(), map[string][]any{following: nil, keeping: nil}; !reflect.DeepEqual(got, want) {
+		t.Errorf("sessions sent after their MCP server was deleted = %v, want %v", got, want)
+	}
 }
 
 // A stream of changes starts with the changes that follow its opening, and

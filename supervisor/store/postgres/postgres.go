@@ -791,6 +791,10 @@ func (s *records) Sessions(ctx context.Context, agentID, by, before uuid.UUID, l
 	return sessions, nil
 }
 
+func (s *records) OpenSessions(ctx context.Context, agentIDs []uuid.UUID) ([]uuid.UUID, error) {
+	return s.queries.ListOpenSessions(ctx, agentIDs)
+}
+
 func (s *records) CreateProvider(ctx context.Context, provider store.Provider) (store.Provider, error) {
 	headers, err := headersIn(provider.Headers)
 	if err != nil {

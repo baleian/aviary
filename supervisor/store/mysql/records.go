@@ -938,6 +938,15 @@ func (s *records) Sessions(ctx context.Context, agentID, by, before uuid.UUID, l
 	return sessions, nil
 }
 
+func (s *records) OpenSessions(ctx context.Context, agentIDs []uuid.UUID) ([]uuid.UUID, error) {
+	of := make([]key.ID, len(agentIDs))
+	for i, id := range agentIDs {
+		of[i] = key.ID(id)
+	}
+	rows, err := s.queries.ListOpenSessions(ctx, of)
+	return ids(rows), err
+}
+
 func sessionFrom(row db.Session) store.Session {
 	session := store.Session{
 		ID: uuid.UUID(row.ID), AgentID: uuid.UUID(row.AgentID), Title: row.Title, CreatedAt: row.CreatedAt, EndedAt: row.EndedAt,
