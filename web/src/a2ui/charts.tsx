@@ -149,8 +149,8 @@ export function DataTable({
   );
 }
 
-// The room around the plot, for the axis values, the category labels and the
-// labels at the ends of the lines.
+// The room above, right of and below the plot, for the labels at its edges.
+// Plot sizes the room on the left to the widest axis value.
 const PAD = { top: 14, right: 14, bottom: 28 };
 
 // bar returns the path of a bar whose data end is rounded and whose baseline
