@@ -19,9 +19,9 @@ export function Avatar({
       </span>
     );
   }
-  const colour = ["", "a2", "a3", "a4"][pick(who.key || who.name, 4)];
+  const color = ["", "a2", "a3", "a4"][pick(who.key || who.name, 4)];
   return (
-    <span className={cls("av", colour, size)} title={who.name}>
+    <span className={cls("av", color, size)} title={who.name}>
       {initials(who.name)}
     </span>
   );
@@ -34,9 +34,9 @@ export function ProjectTile({
   project: Tinted<Project>;
   size?: "lg";
 }) {
-  const colour = ["", "p2", "p3", "p4"][project.tint % 4];
+  const color = ["", "p2", "p3", "p4"][project.tint % 4];
   return (
-    <span className={cls("pt", colour, size)} aria-hidden="true">
+    <span className={cls("pt", color, size)} aria-hidden="true">
       {label(project)[0]}
     </span>
   );

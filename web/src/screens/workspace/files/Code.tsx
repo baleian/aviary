@@ -93,7 +93,7 @@ const look = EditorView.theme({
   },
 });
 
-const colours = HighlightStyle.define([
+const colors = HighlightStyle.define([
   {
     tag: [tags.keyword, tags.modifier, tags.operatorKeyword, tags.tagName],
     color: "var(--hl-key)",
@@ -165,7 +165,7 @@ export default function Code({
           EditorView.editable.of(false),
           // Focusable all the same, so that the search keys work.
           EditorView.contentAttributes.of({ tabindex: "0" }),
-          syntaxHighlighting(colours),
+          syntaxHighlighting(colors),
           highlightSelectionMatches(),
           search({ top: true }),
           keymap.of([...searchKeymap, ...defaultKeymap]),

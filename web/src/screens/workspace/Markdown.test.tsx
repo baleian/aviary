@@ -39,7 +39,7 @@ it("keeps small headings from growing smaller than the text", () => {
   expect(md).toContain("<h3>Sixth</h3>");
 });
 
-it("shows a block of code as it is, and colours the lines of a diff", () => {
+it("shows a block of code as it is, and colors the lines of a diff", () => {
   const plain = html("```ts\nconst a = 1;\n```");
   expect(plain).toContain('<pre class="code">const a = 1;</pre>');
   const diff = html("```diff\n@@ -1 +1 @@\n-old\n+new\n same\n```");
