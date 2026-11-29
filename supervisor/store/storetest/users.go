@@ -1,6 +1,7 @@
 package storetest
 
 import (
+	"strconv"
 	"testing"
 
 	"github.com/google/uuid"
@@ -94,6 +95,34 @@ func (suite suite) testConcurrentUserOf(t *testing.T) {
 		if user.ID == uuid.Nil || user.ID != users[0].ID || user.Username != "alice@example.com" || user.DisplayName != "Alice" {
 			t.Fatalf("concurrent UserOf = %+v, want one user", users)
 		}
+	}
+}
+
+// Concurrent first sightings of users whom the provider gives the same
+// username all succeed, and leave the username with one of them.
+func (suite suite) testConcurrentUsername(t *testing.T) {
+	t.Parallel()
+	st := suite.open(t)
+	// UserOf retries when another Supervisor takes the username meanwhile,
+	// which each of the others can do once, so a few retries suffice.
+	supervisors := st.supervisors(4)
+	atOnce(len(supervisors), func(i int) {
+		if _, err := supervisors[i].UserOf(ctx, "subject-"+strconv.Itoa(i), "alice@example.com", "Alice"); err != nil {
+			t.Error(err)
+		}
+	})
+	holders := 0
+	for i := range supervisors {
+		user, err := st.UserOf(ctx, "subject-"+strconv.Itoa(i), "", "Alice")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if user.Username == "alice@example.com" {
+			holders++
+		}
+	}
+	if holders != 1 {
+		t.Errorf("%d users have the username, want 1", holders)
 	}
 }
 

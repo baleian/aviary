@@ -101,6 +101,7 @@ func Run(t *testing.T, create func(t *testing.T) Database) {
 		"CreatedBy":                           suite.testCreatedBy,
 		"Users":                               suite.testUsers,
 		"ConcurrentUserOf":                    suite.testConcurrentUserOf,
+		"ConcurrentUsername":                  suite.testConcurrentUsername,
 		"Agents":                              suite.testAgents,
 		"ReplaceAgent":                        suite.testReplaceAgent,
 		"DeleteAgent":                         suite.testDeleteAgent,

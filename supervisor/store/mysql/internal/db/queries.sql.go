@@ -3093,7 +3093,7 @@ func (q *Queries) SurfaceCalls(ctx context.Context, turnID key.ID) ([]SurfaceCal
 	return items, nil
 }
 
-const updateUser = `-- name: UpdateUser :exec
+const updateUser = `-- name: UpdateUser :execrows
 update users set username = coalesce(?, username), display_name = ?
 where subject = ?
 `
@@ -3105,9 +3105,12 @@ type UpdateUserParams struct {
 }
 
 // Updates the user with the subject. A null username keeps the current one.
-func (q *Queries) UpdateUser(ctx context.Context, arg UpdateUserParams) error {
-	_, err := q.db.ExecContext(ctx, updateUser, arg.Username, arg.DisplayName, arg.Subject)
-	return err
+func (q *Queries) UpdateUser(ctx context.Context, arg UpdateUserParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, updateUser, arg.Username, arg.DisplayName, arg.Subject)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const useSandbox = `-- name: UseSandbox :exec

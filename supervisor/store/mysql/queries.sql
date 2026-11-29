@@ -537,7 +537,7 @@ update users set username = null where username = sqlc.arg(username) and subject
 -- name: CreateUser :exec
 insert into users (id, subject, username, display_name) values (?, ?, ?, ?);
 
--- name: UpdateUser :exec
+-- name: UpdateUser :execrows
 -- Updates the user with the subject. A null username keeps the current one.
 update users set username = coalesce(sqlc.narg(username), username), display_name = sqlc.arg(display_name)
 where subject = sqlc.arg(subject);

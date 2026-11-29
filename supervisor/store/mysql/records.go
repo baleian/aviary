@@ -227,24 +227,45 @@ func (s *records) UserOf(ctx context.Context, subject, username, displayName str
 	}
 	var given *string
 	if username != "" {
-		if err := s.queries.FreeUsername(ctx, db.FreeUsernameParams{Username: &username, Subject: subject}); err != nil {
-			return store.User{}, err
-		}
 		given = &username
 	}
-	// The user may exist, or another Supervisor may create it concurrently.
-	err = s.queries.CreateUser(ctx, db.CreateUserParams{ID: key.ID(id), Subject: subject, Username: given, DisplayName: displayName})
-	if failed(err, duplicateEntry) {
-		err = s.queries.UpdateUser(ctx, db.UpdateUserParams{Username: given, DisplayName: displayName, Subject: subject})
+	// Another Supervisor can create the user concurrently, or give the
+	// username to another user after it was freed. Concurrent writes of a
+	// username can also deadlock. A retry frees the username again.
+	for attempt := 1; ; attempt++ {
+		err = s.see(ctx, key.ID(id), subject, given, displayName)
+		if attempt < 5 && (failed(err, duplicateEntry) || failed(err, deadlock)) {
+			continue
+		}
+		if err == nil && username != "" {
+			err = s.claim(ctx, username)
+		}
+		if err != nil {
+			return store.User{}, err
+		}
+		row, err = s.queries.GetUserBySubject(ctx, subject)
+		return userFrom(row), err
 	}
-	if err == nil && username != "" {
-		err = s.claim(ctx, username)
+}
+
+// see takes the username, unless it is nil, from any other user, and creates
+// the user with the subject or updates it if it exists.
+func (s *records) see(ctx context.Context, id key.ID, subject string, username *string, displayName string) error {
+	if username != nil {
+		if err := s.queries.FreeUsername(ctx, db.FreeUsernameParams{Username: username, Subject: subject}); err != nil {
+			return err
+		}
 	}
-	if err != nil {
-		return store.User{}, err
+	refused := s.queries.CreateUser(ctx, db.CreateUserParams{ID: id, Subject: subject, Username: username, DisplayName: displayName})
+	if !failed(refused, duplicateEntry) {
+		return refused
 	}
-	row, err = s.queries.GetUserBySubject(ctx, subject)
-	return userFrom(row), err
+	updated, err := s.queries.UpdateUser(ctx, db.UpdateUserParams{Username: username, DisplayName: displayName, Subject: subject})
+	if err == nil && updated == 0 {
+		// No user has the subject, so the username was the duplicate.
+		return refused
+	}
+	return err
 }
 
 // claim gives the members awaited under username to the user who has it.
