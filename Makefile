@@ -400,14 +400,21 @@ headlamp:
 
 # Installs Prometheus for the metrics of Aviary and Agent Substrate, Loki and
 # Alloy for the logs of the pods in aviary-system and ate-system, and Grafana
-# with the dashboards in deploy/grafana at http://localhost:3000. Grafana is
-# restarted, since it reads its data sources only when it starts.
+# with the dashboards in deploy/grafana at http://localhost:3000. Each reads
+# its configuration only when it starts, so Grafana is restarted, and the
+# others, whose data lasts only as long as their pods, are restarted when
+# their ConfigMap changes.
 grafana:
 	$(KUBECTL) create namespace monitoring --dry-run=client --output yaml | $(KUBECTL) apply -f -
 	$(KUBECTL) create configmap grafana-dashboards --namespace monitoring \
 		--from-file deploy/grafana/aviary.json --from-file deploy/grafana/substrate.json --dry-run=client --output yaml | \
 		$(KUBECTL) apply --server-side -f -
 	$(KUBECTL) apply -f hack/kind/prometheus.yaml -f hack/kind/loki.yaml -f hack/kind/alloy.yaml -f hack/kind/grafana.yaml
+	for app in prometheus loki alloy; do \
+		version=$$($(KUBECTL) --namespace monitoring get configmap $$app --output jsonpath='{.metadata.resourceVersion}') && \
+		$(KUBECTL) --namespace monitoring patch deployment $$app --type merge \
+			--patch '{"spec": {"template": {"metadata": {"annotations": {"aviary.io/config-version": "'$$version'"}}}}}' || exit 1; \
+	done
 	$(KUBECTL) --namespace monitoring rollout restart deployment/grafana
 	for app in prometheus loki alloy grafana; do \
 		$(KUBECTL) --namespace monitoring rollout status deployment/$$app --timeout 300s || exit 1; \
