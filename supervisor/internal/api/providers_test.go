@@ -23,8 +23,8 @@ import (
 // elsewhere, or change how it is carried, is refused.
 func TestTheHeadersOfAnEndpointAreChecked(t *testing.T) {
 	plain := func(name, value string) headerField { return headerField{Name: name, Value: value} }
-	kept, err := headersOf([]headerField{plain("X-Team", " a team\t"), plain("accept-language", `en;q=0.8, "*"`)}, false)
-	if want := []headerField{plain("x-team", "a team"), plain("accept-language", `en;q=0.8, "*"`)}; err != nil || !slices.Equal(kept, want) {
+	kept, err := headersOf([]headerField{plain("X-Team", " a team\t"), plain("accept-language", `en;q=0.8, "*"`), plain("X_Team.v2~a", "b")}, false)
+	if want := []headerField{plain("x-team", "a team"), plain("accept-language", `en;q=0.8, "*"`), plain("x_team.v2~a", "b")}; err != nil || !slices.Equal(kept, want) {
 		t.Errorf("headersOf = %v, %v, want %v", kept, err, want)
 	}
 	if kept, err := headersOf(nil, false); err != nil || kept != nil {
@@ -54,6 +54,7 @@ func TestTheHeadersOfAnEndpointAreChecked(t *testing.T) {
 	}
 
 	const name, reserved = "headers[0].name must be the name of an HTTP header", ", which is reserved"
+	const characters = "headers[0].name must have only letters, digits, hyphens, dots, underscores and tildes"
 	const value = "headers[0].value must be the value of an HTTP header, and not empty"
 	const size = "the names and values of headers must be at most 8192 bytes together"
 	for _, test := range []struct {
@@ -65,6 +66,11 @@ func TestTheHeadersOfAnEndpointAreChecked(t *testing.T) {
 		{[]headerField{plain(":path", "/")}, name},
 		{[]headerField{plain("x-team:", "a")}, name},
 		{[]headerField{plain("x-tëam", "a")}, name},
+		// A secret's URI names its header, without escaping.
+		{[]headerField{plain("x-team#1", "a")}, characters},
+		{[]headerField{{Name: "x-team%2f", Secret: &secretField{Value: "a"}}}, characters},
+		{[]headerField{plain("x-team!", "a")}, characters},
+		{[]headerField{plain("x-team+1", "a")}, characters},
 		{[]headerField{plain("Authorization", "Bearer a")}, "headers[0].name must not be authorization; set the endpoint's key in api_key"},
 		{[]headerField{plain("Host", "other.example.com")}, "headers[0].name must not be host" + reserved},
 		{[]headerField{plain("content-length", "0")}, "headers[0].name must not be content-length" + reserved},

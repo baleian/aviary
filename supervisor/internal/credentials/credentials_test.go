@@ -17,7 +17,7 @@ func TestURIs(t *testing.T) {
 		ProviderKey(id, api):                        {kind: providers, id: id, endpoint: at},
 		ProviderKey(id, model):                      {kind: providers, id: id, endpoint: plain},
 		ProviderHeader(id, api, "X-Team"):           {kind: providers, id: id, endpoint: at, header: "x-team"},
-		ProviderHeader(id, api, "x-a#b%c"):          {kind: providers, id: id, endpoint: at, header: "x-a#b%c"},
+		ProviderHeader(id, api, "X_Team.v2~a"):      {kind: providers, id: id, endpoint: at, header: "x_team.v2~a"},
 		McpServerHeader(id, model, "authorization"): {kind: mcpServers, id: id, endpoint: plain, header: "authorization"},
 	} {
 		if got, err := parse(uri); err != nil || got != want {

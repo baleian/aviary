@@ -243,6 +243,10 @@ func TestProviderHeaders(t *testing.T) {
 	if status, _, _ := answer("PUT", path, gateway+`, "headers": [{"name": "x-gateway-route", "value": "team-b", "secret": true}]}`); status != http.StatusBadRequest {
 		t.Errorf("PUT with a header that has another field: status %d, want 400", status)
 	}
+	status, _, why = answer("PUT", path, gateway+`, "headers": [{"name": "x-team#1", "secret": {"value": "s3cret"}}]}`)
+	if status != http.StatusBadRequest || why != "headers[0].name must have only letters, digits, hyphens, dots, underscores and tildes" {
+		t.Errorf("PUT with a header name that a secret's URI cannot hold: status %d, %q", status, why)
+	}
 	if status, read, _ := answer("GET", path, ""); status != http.StatusOK || lines(read.Headers) != given {
 		t.Errorf("provider after refused requests: status %d, headers %q, want %q", status, lines(read.Headers), given)
 	}

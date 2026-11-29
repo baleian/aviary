@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -236,6 +237,11 @@ var reservedHeaders = []string{
 	"proxy-connection", "te", "trailer", "transfer-encoding", "upgrade",
 }
 
+// headerName matches the header names that an endpoint can have: a secret's
+// URI names its header, and an egress policy cannot have a URI with escaped
+// characters.
+var headerName = regexp.MustCompile(`^[a-z0-9._~-]+$`)
+
 // headersOf validates an endpoint's headers, and returns them with lowercase
 // names and values trimmed of spaces. A header has a value or a secret.
 // authorization allows an authorization header, for an endpoint that takes no
@@ -252,6 +258,8 @@ func headersOf(given []headerField, authorization bool) ([]headerField, error) {
 		switch {
 		case !httpguts.ValidHeaderFieldName(name):
 			return nil, invalid(at + ".name must be the name of an HTTP header")
+		case !headerName.MatchString(name):
+			return nil, invalid(at + ".name must have only letters, digits, hyphens, dots, underscores and tildes")
 		case name == "authorization" && !authorization:
 			return nil, invalid(at + ".name must not be authorization; set the endpoint's key in api_key")
 		case slices.Contains(reservedHeaders, name) || strings.HasPrefix(name, "x-aviary-") || strings.HasPrefix(name, "x-envoy-") ||

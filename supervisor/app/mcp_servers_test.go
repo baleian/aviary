@@ -126,6 +126,8 @@ func TestMcpServers(t *testing.T) {
 			http.StatusBadRequest, "url must have a host name, not an IP address"},
 		"a header of MCP": {"POST", servers, `{"slug": "other", "url": "https://other.example.com/mcp", "transport": "http", "headers": [{"name": "Mcp-Session-Id", "value": "a"}]}`,
 			http.StatusBadRequest, "headers[0].name must not be mcp-session-id, which is reserved"},
+		"a header name that a secret's URI cannot hold": {"POST", servers, `{"slug": "other", "url": "https://other.example.com/mcp", "transport": "http",
+			"headers": [{"name": "x-token|1", "secret": {"value": "t0ken"}}]}`, http.StatusBadRequest, "headers[0].name must have only letters, digits, hyphens, dots, underscores and tildes"},
 		"a stored secret for another URL": {"PUT", path, `{"url": "https://other.example.com/mcp", "transport": "http", "headers": [{"name": "authorization", "secret": {"stored": true}}]}`,
 			http.StatusBadRequest, "headers[0].secret must be given again: the URL changed"},
 	} {

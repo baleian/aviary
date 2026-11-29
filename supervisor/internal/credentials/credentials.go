@@ -64,14 +64,11 @@ func McpServerHeader(server uuid.UUID, host sandbox.Host, name string) string {
 	return uri(mcpServers, server, host, headerPart, strings.ToLower(name))
 }
 
-// uri returns the URI of a secret for the requests to host. The name of a
-// header may have characters that a URI escapes, such as "#".
+// uri returns the URI of a secret for the requests to host. An egress policy
+// cannot have a URI with escaped characters, so the names of headers have
+// only characters that a URI holds as they are.
 func uri(kind string, id uuid.UUID, host sandbox.Host, parts ...string) string {
-	escaped := make([]string, len(parts))
-	for i, part := range parts {
-		escaped[i] = url.PathEscape(part)
-	}
-	return "ate-secret://" + Class + "/default/" + kind + "/" + id.String() + "/" + endpoint(host) + "/" + strings.Join(escaped, "/")
+	return "ate-secret://" + Class + "/default/" + kind + "/" + id.String() + "/" + endpoint(host) + "/" + strings.Join(parts, "/")
 }
 
 // endpoint names the scheme, host and port of requests, as in

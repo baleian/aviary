@@ -470,6 +470,7 @@ const plainPath = (path) =>
   !path.split("/").some((segment) => segment === "." || segment === "..");
 
 const HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9a-z]+$/;
+const URI_HEADER_NAME = /^[a-z0-9._~-]+$/;
 const RESERVED_HEADERS = [
   "connection",
   "content-length",
@@ -565,6 +566,11 @@ function headersOf(
     const name = text(named).toLowerCase();
     if (!HEADER_NAME.test(name))
       invalid(at + ".name must be the name of an HTTP header");
+    if (!URI_HEADER_NAME.test(name))
+      invalid(
+        at +
+          ".name must have only letters, digits, hyphens, dots, underscores and tildes",
+      );
     if (name === "authorization" && !authorization)
       invalid(
         at +
