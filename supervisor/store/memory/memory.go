@@ -1885,7 +1885,10 @@ func (s *Store) WaitedForAnswers(ctx context.Context, turnID uuid.UUID) (time.Du
 		return 0, nil
 	}
 	now := s.now()
+	// The requests are oldest first, so each one adds the time that it waited
+	// after those before it.
 	var waited time.Duration
+	var covered time.Time
 	for _, approval := range turn.approvals {
 		until := now
 		switch {
@@ -1894,7 +1897,13 @@ func (s *Store) WaitedForAnswers(ctx context.Context, turnID uuid.UUID) (time.Du
 		case approval.resolved:
 			until = approval.resolvedAt
 		}
-		waited += until.Sub(approval.requestedAt)
+		from := approval.requestedAt
+		if covered.After(from) {
+			from = covered
+		}
+		if until.After(from) {
+			waited, covered = waited+until.Sub(from), until
+		}
 	}
 	return waited, nil
 }

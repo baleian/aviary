@@ -495,11 +495,20 @@ where turn_id = ? and kind = 'surface' and answered_at is null and resolved_at i
 order by requested_at, id;
 
 -- name: WaitedForAnswers :one
--- The microseconds that the turn's requests waited for their answers, until
--- now for those that wait. A request resolved without an answer waited until
--- it was resolved.
-select cast(coalesce(sum(timestampdiff(microsecond, requested_at, coalesce(answered_at, resolved_at, now(6)))), 0) as signed) as waited
-from approvals where turn_id = ?;
+-- The microseconds during which at least one of the turn's requests waited
+-- for an answer, until now if one waits. A request resolved without an answer
+-- waited until it was resolved. Each request adds the time that it waited
+-- after those made before it.
+with waits as (
+    select id, requested_at, coalesce(answered_at, resolved_at, now(6)) as waited_until
+    from approvals where turn_id = ?
+), added as (
+    select waited_until, greatest(requested_at, coalesce(max(waited_until) over (
+        order by requested_at, id rows between unbounded preceding and 1 preceding), requested_at)) as since
+    from waits
+)
+select cast(coalesce(sum(timestampdiff(microsecond, since, waited_until)), 0) as signed) as waited
+from added where waited_until > since;
 
 -- name: Answers :many
 -- Lists the answers not yet delivered to the harnesses of unfinished turns:

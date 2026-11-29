@@ -954,8 +954,9 @@ type Store interface {
 	// turn wait for an answer, oldest first.
 	WaitingSurfaces(ctx context.Context, turnID uuid.UUID) ([]string, error)
 
-	// WaitedForAnswers returns how long the turn's requests waited for their
-	// answers, together, until now for those that wait.
+	// WaitedForAnswers returns how long the turn has waited for answers: the
+	// time during which at least one of its requests waited, until now if one
+	// still waits.
 	WaitedForAnswers(ctx context.Context, turnID uuid.UUID) (time.Duration, error)
 
 	// Answers returns the answers that have not yet been delivered to the

@@ -513,11 +513,20 @@ where turn_id = @turn_id and kind = 'surface' and answered_at is null and resolv
 order by requested_at, id;
 
 -- name: WaitedForAnswers :one
--- The seconds that the turn's requests waited for their answers, until now
--- for those that wait. A request resolved without an answer waited until it
--- was resolved.
-select coalesce(sum(extract(epoch from coalesce(answered_at, resolved_at, now()) - requested_at)), 0)::float8 as waited
-from approvals where turn_id = @turn_id;
+-- The seconds during which at least one of the turn's requests waited for an
+-- answer, until now if one waits. A request resolved without an answer
+-- waited until it was resolved. Each request adds the time that it waited
+-- after those made before it.
+with waits as (
+    select id, requested_at, coalesce(answered_at, resolved_at, now()) as waited_until
+    from approvals where turn_id = @turn_id
+), added as (
+    select waited_until, greatest(requested_at, coalesce(max(waited_until) over (
+        order by requested_at, id rows between unbounded preceding and 1 preceding), requested_at)) as since
+    from waits
+)
+select coalesce(sum(extract(epoch from waited_until - since)), 0)::float8 as waited
+from added where waited_until > since;
 
 -- name: Answers :many
 -- Lists the answers not yet delivered to the harnesses of unfinished turns:

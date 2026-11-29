@@ -3099,13 +3099,22 @@ func (q *Queries) UseSandbox(ctx context.Context, arg UseSandboxParams) error {
 }
 
 const waitedForAnswers = `-- name: WaitedForAnswers :one
-select coalesce(sum(extract(epoch from coalesce(answered_at, resolved_at, now()) - requested_at)), 0)::float8 as waited
-from approvals where turn_id = $1
+with waits as (
+    select id, requested_at, coalesce(answered_at, resolved_at, now()) as waited_until
+    from approvals where turn_id = $1
+), added as (
+    select waited_until, greatest(requested_at, coalesce(max(waited_until) over (
+        order by requested_at, id rows between unbounded preceding and 1 preceding), requested_at)) as since
+    from waits
+)
+select coalesce(sum(extract(epoch from waited_until - since)), 0)::float8 as waited
+from added where waited_until > since
 `
 
-// The seconds that the turn's requests waited for their answers, until now
-// for those that wait. A request resolved without an answer waited until it
-// was resolved.
+// The seconds during which at least one of the turn's requests waited for an
+// answer, until now if one waits. A request resolved without an answer
+// waited until it was resolved. Each request adds the time that it waited
+// after those made before it.
 func (q *Queries) WaitedForAnswers(ctx context.Context, turnID uuid.UUID) (float64, error) {
 	row := q.db.QueryRow(ctx, waitedForAnswers, turnID)
 	var waited float64
