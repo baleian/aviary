@@ -531,6 +531,11 @@ func (a *api) sessionRecords(ctx context.Context, sessions []store.Session) ([]s
 	}
 	records := make([]sessionRecord, len(sessions))
 	for i, session := range sessions {
+		// A sandbox that could not be deleted when its session ended stays
+		// recorded until a later look deletes it.
+		if session.EndedAt != nil {
+			session.SandboxState = ""
+		}
 		records[i] = sessionRecord{Session: session, McpServers: servers[session.ID]}
 		turn, found := last[session.ID]
 		if !found {

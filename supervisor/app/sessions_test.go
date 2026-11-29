@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"net/http"
 	"testing"
 	"time"
@@ -143,6 +144,38 @@ func TestSessionSandbox(t *testing.T) {
 	}
 	if state, has := read()["sandbox"]; has {
 		t.Errorf("sandbox of an ended session = %v, want none", state)
+	}
+}
+
+// An ended session shows no sandbox, even while one that could not be
+// deleted stays recorded for a later look to delete.
+func TestAnEndedSessionWhoseSandboxIsNotDeletedYet(t *testing.T) {
+	t.Parallel()
+	aviary := install(t)
+	s := aviary.supervisor()
+	session := s.session()
+	s.run(s.send(session, "hello").ID, "hi")
+	// The session ends, and its sandbox is not deleted.
+	id := uuid.MustParse(session)
+	if _, err := aviary.records.EndSession(context.Background(), id, ""); err != nil {
+		t.Fatal(err)
+	}
+	var read map[string]any
+	if status, _ := s.request("GET", "/v1/sessions/"+session, "", &read); status != http.StatusOK || read["ended_at"] == nil {
+		t.Fatalf("GET ended session = %d %v", status, read)
+	}
+	if state, has := read["sandbox"]; has {
+		t.Errorf("sandbox of an ended session = %v, want none", state)
+	}
+	var list struct{ Sessions []map[string]any }
+	if status, _ := s.request("GET", "/v1/agents/"+read["agent_id"].(string)+"/sessions", "", &list); status != http.StatusOK || len(list.Sessions) != 1 {
+		t.Fatalf("list sessions = %d %v", status, list.Sessions)
+	}
+	if state, has := list.Sessions[0]["sandbox"]; has {
+		t.Errorf("sandbox of an ended session in the list = %v, want none", state)
+	}
+	if recorded, err := aviary.records.Session(context.Background(), id); err != nil || recorded.Sandbox == "" || len(aviary.service.Made()) != 1 {
+		t.Errorf("ended session = %+v, %v, with sandboxes %v; want it to record the sandbox that is still there", recorded, err, aviary.service.Made())
 	}
 }
 
