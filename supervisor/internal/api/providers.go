@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strings"
@@ -292,6 +293,12 @@ func endpoint(address, secrets string) error {
 		return invalid("url must not contain a user name or password; " + secrets)
 	case parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "":
 		return invalid("url must not have a query or fragment")
+	}
+	// A sandbox's egress policy names the hosts of its endpoints, and cannot
+	// name an IP address. A loopback address stands for the local host, as
+	// localhost does.
+	if ip, err := netip.ParseAddr(parsed.Hostname()); err == nil && !ip.IsLoopback() {
+		return invalid("url must have a host name, not an IP address")
 	}
 	return nil
 }

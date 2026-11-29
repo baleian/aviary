@@ -179,7 +179,7 @@ func TestListsOfConnections(t *testing.T) {
 	aviary.secrets.put(address, "llm/model", "api_key", key)
 	stored := s.create(providers(project), keyed(`{"value": "`+key+`"}`))
 	located := s.create(providers(project), keyed(in(first, "llm/model", "api_key")))
-	keyless := s.create(providers(project), `{"name": "keyless", "url": "http://10.0.0.5:8000/v1"}`)
+	keyless := s.create(providers(project), `{"name": "keyless", "url": "http://models.example.com:8000/v1"}`)
 	theirs := s.create(providers(other), keyed(`{"value": "`+key+`"}`))
 	servers := func(project string) string { return "/v1/projects/" + project + "/mcp-servers" }
 	tracker := s.create(servers(project), `{"slug": "tracker", "url": "https://tracker.example.com/mcp", "transport": "http",

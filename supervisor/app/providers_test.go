@@ -171,15 +171,27 @@ func TestProviders(t *testing.T) {
 	if sealed, _ := kept(created.ID); sealed != nil {
 		t.Errorf("stored key not removed: %q", sealed)
 	}
-	local := answer("POST", providers, `{"name": "local", "url": "http://10.0.0.5:8000/v1", "api_key": null}`, http.StatusCreated)
-	if read := answer("GET", "/v1/providers/"+local.ID, "", http.StatusOK); read.APIKey != nil || read.URL != "http://10.0.0.5:8000/v1" {
+	local := answer("POST", providers, `{"name": "local", "url": "http://models.example.com:8000/v1", "api_key": null}`, http.StatusCreated)
+	if read := answer("GET", "/v1/providers/"+local.ID, "", http.StatusOK); read.APIKey != nil || read.URL != "http://models.example.com:8000/v1" {
 		t.Errorf("provider without a key = %+v", read)
 	}
 	// A provider without a stored key has none to keep.
-	if status, _ := s.request("PUT", "/v1/providers/"+local.ID, `{"name": "local", "url": "http://10.0.0.5:8000/v1", "api_key": {"stored": true}}`, &refused); status != http.StatusBadRequest ||
+	if status, _ := s.request("PUT", "/v1/providers/"+local.ID, `{"name": "local", "url": "http://models.example.com:8000/v1", "api_key": {"stored": true}}`, &refused); status != http.StatusBadRequest ||
 		refused.Message != "api_key has no stored secret to keep" {
 		t.Errorf("PUT that keeps a key that is not stored: %d %q", status, refused.Message)
 	}
+
+	// Sandboxes reach a provider by the name of its host. A loopback address
+	// stands for the local host.
+	for _, address := range []string{"http://10.0.0.5:8000/v1", "https://[2001:db8::5]/v1", "http://[fe80::1%25eth0]:8000/v1"} {
+		for method, path := range map[string]string{"POST": providers, "PUT": "/v1/providers/" + local.ID} {
+			if status, _ := s.request(method, path, `{"name": "local", "url": "`+address+`"}`, &refused); status != http.StatusBadRequest ||
+				refused.Message != "url must have a host name, not an IP address" {
+				t.Errorf("%s of a provider at %s: %d %q", method, address, status, refused.Message)
+			}
+		}
+	}
+	answer("POST", providers, `{"name": "on this machine", "url": "http://127.0.0.1:11434/v1"}`, http.StatusCreated)
 }
 
 // The values of a provider's headers are not secrets: a provider is returned

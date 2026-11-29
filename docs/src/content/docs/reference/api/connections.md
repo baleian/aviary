@@ -14,7 +14,7 @@ description: The requests for a project's model providers, MCP servers and secre
 POST /v1/projects/{id}/providers
 ```
 
-Creates a model provider in the project and returns 201 with it. Body: `{"name": "...", "url": "...", "api_key": {"value": "..."}}`. `url` is the base URL of a model endpoint, and the key is sent to it as a bearer token. For a key in one of the project's secret stores, give its location instead: `"api_key": {"store": "...", "path": "...", "key": "..."}`. Leave out `api_key` for an endpoint that takes no key. Other headers that the endpoint needs go in `headers`: `[{"name": "...", "value": "..."}]`, or with a `secret`, given as a key is, in place of the value: `{"name": "...", "secret": {"value": "..."}}`. `authorization` is not one of them: the key goes in `api_key`. Responses never contain a secret: a stored one shows as `{"stored": true}`, and one in a secret store as its location. See [Model providers](../../use/model-providers.md).
+Creates a model provider in the project and returns 201 with it. Body: `{"name": "...", "url": "...", "api_key": {"value": "..."}}`. `url` is the base URL of a model endpoint, and the key is sent to it as a bearer token. Its host must be a name: a `url` with an IP address in place of the name returns 400, unless the address is a loopback address, which stands for `localhost`. For a key in one of the project's secret stores, give its location instead: `"api_key": {"store": "...", "path": "...", "key": "..."}`. Leave out `api_key` for an endpoint that takes no key. Other headers that the endpoint needs go in `headers`: `[{"name": "...", "value": "..."}]`, or with a `secret`, given as a key is, in place of the value: `{"name": "...", "secret": {"value": "..."}}`. `authorization` is not one of them: the key goes in `api_key`. Responses never contain a secret: a stored one shows as `{"stored": true}`, and one in a secret store as its location. See [Model providers](../../use/model-providers.md).
 
 ### List model providers
 
@@ -64,7 +64,7 @@ Lists the models of a provider in the same way, with the provider's URL, headers
 POST /v1/projects/{id}/mcp-servers
 ```
 
-Registers an MCP server in the project and returns 201 with it. Body: `{"slug": "...", "name": "...", "url": "...", "transport": "http"}`, with `"transport": "sse"` for a server that is reached over SSE. Headers that the server needs go in `headers`, as for a provider, and may include `authorization`. Aviary asks the server for its tools, and a server that lists them has `tools`; one that does not is registered without them. The slug `aviary` is reserved for the runner's own MCP server. Returns 409 if another server in the project has the slug. See [MCP servers](../../use/mcp-servers.md).
+Registers an MCP server in the project and returns 201 with it. Body: `{"slug": "...", "name": "...", "url": "...", "transport": "http"}`, with `"transport": "sse"` for a server that is reached over SSE. The host of `url` must be a name, as for a provider. Headers that the server needs go in `headers`, as for a provider, and may include `authorization`. Aviary asks the server for its tools, and a server that lists them has `tools`; one that does not is registered without them. The slug `aviary` is reserved for the runner's own MCP server. Returns 409 if another server in the project has the slug. See [MCP servers](../../use/mcp-servers.md).
 
 ### List MCP servers
 

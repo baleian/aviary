@@ -21,7 +21,9 @@ only the names that its policy allows. A search domain that the resolver
 appends to a short name makes another name, so give a Service in the cluster
 its full name, such as `models.llm.svc.cluster.local`. The policy cannot
 name an IP address: only a pattern that allows every host, such as
-`http://*`, lets a sandbox connect to one, so reach hosts by name.
+`http://*`, lets a sandbox connect to one, so reach hosts by name. For the
+same reason, a model provider or an MCP server cannot be registered at an
+IP address other than a loopback address.
 
 The gateway checks each new connection, and each request that it reads,
 against the sandbox's policy. A connection that it passes through unread is

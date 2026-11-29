@@ -61,9 +61,10 @@ use it: see
   does not connect to loopback or link-local addresses, or to the addresses
   of cloud metadata servers.
 - **A provider's host must be a name**, which the sandboxes of its turns may
-  reach whatever `sandboxes.allowedHosts` says. A provider at an IP address
-  is not reached, and a Service in the cluster needs its full name, such as
-  `models.llm.svc.cluster.local`.
-- **A provider at `localhost` is not reached** unless `sandboxes.localhost`
-  names a host that stands in for it. The sandboxes and the Supervisor then
-  reach that host, on the port of the provider's URL.
+  reach whatever `sandboxes.allowedHosts` says. A URL with an IP address in
+  its place is refused, except a loopback address. A Service in the cluster
+  needs its full name, such as `models.llm.svc.cluster.local`.
+- **A provider at `localhost` or a loopback address is not reached** unless
+  `sandboxes.localhost` names a host that stands in for it. The sandboxes
+  and the Supervisor then reach that host, on the port of the provider's
+  URL.
