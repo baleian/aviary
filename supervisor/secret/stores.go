@@ -21,9 +21,10 @@ import (
 	"aviary/supervisor/store"
 )
 
-// timeout bounds each request to a store. It must stay below the time that
-// the egress gateway waits for a request's secrets, since resolving them may
-// read a store.
+// timeout bounds a read from a store, with the logins that it needs, and the
+// login that checks a store. It must stay below the time that the egress
+// gateway waits for a request's secrets, since resolving them may read a
+// store.
 const timeout = 3 * time.Second
 
 // Cache limits. A value is at most maxValue bytes. At most maxValues values
@@ -74,6 +75,7 @@ type Stores struct {
 	hosts   []string
 	plugins map[string]Plugin
 	client  *http.Client
+	timeout time.Duration
 	// Asked, if not nil, is called after every read from a store with the
 	// store's kind, the duration and the error. Set it before the first
 	// Read.
@@ -121,8 +123,7 @@ func NewStores(hosts []string, remembered time.Duration, plugins ...Plugin) (*St
 	// Connect directly, never through a proxy from the environment.
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
-	stores := &Stores{hosts: hosts, plugins: map[string]Plugin{}, lasts: remembered, closed: make(chan struct{}), client: &http.Client{
-		Timeout:   timeout,
+	stores := &Stores{hosts: hosts, plugins: map[string]Plugin{}, timeout: timeout, lasts: remembered, closed: make(chan struct{}), client: &http.Client{
 		Transport: transport,
 		// Redirects are not followed, since they could lead to a host that
 		// is not allowed.
@@ -189,6 +190,8 @@ func (s *Stores) Check(ctx context.Context, kind string, settings json.RawMessag
 	if !s.allows(address) {
 		return errors.New("settings: host is not in supervisor.secretStores.allowedHosts")
 	}
+	ctx, cancel := context.WithTimeout(ctx, s.timeout)
+	defer cancel()
 	if _, _, err := plugin.Login(ctx, s.client, settings, credential); err != nil {
 		return fmt.Errorf("login failed: %w", err)
 	}
@@ -218,14 +221,15 @@ func (s *Stores) Read(ctx context.Context, from store.SecretStore, credential, p
 	if kept := s.values.Get(at); kept != nil {
 		return kept.Value(), nil
 	}
-	// The shared read is not canceled with the first caller, since other
-	// callers may be waiting for it.
-	asking := context.WithoutCancel(ctx)
 	asked := s.reading.DoChan(fmt.Sprintf("%s %d %q %q", at.id, at.at, path, key), func() (any, error) {
 		// Another caller may have cached the value meanwhile.
 		if kept := s.values.Get(at); kept != nil {
 			return kept.Value(), nil
 		}
+		// The shared read is not canceled with the first caller, since other
+		// callers may be waiting for it.
+		asking, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.timeout)
+		defer cancel()
 		began := time.Now()
 		read, err := s.ask(asking, plugin, from, credential, path, key)
 		if err == nil && len(read) > maxValue {

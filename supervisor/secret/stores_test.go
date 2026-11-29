@@ -167,15 +167,19 @@ func TestStoreIsAskedWithCare(t *testing.T) {
 	}))
 	t.Cleanup(slow.Close)
 	hurried := stores(t, "*")
-	hurried.client.Timeout = 100 * time.Millisecond
+	hurried.timeout = 100 * time.Millisecond
 	began := time.Now()
 	if err := hurried.Check(ctx, "asking", at(slow.URL), "a credential"); err == nil || time.Since(began) > 2*time.Second {
 		t.Errorf("Check of a slow store took %s: %v", time.Since(began), err)
 	}
-	// The default client times out before the egress gateway stops waiting
-	// for a secret, and uses no proxy.
-	client := stores(t, "*").client
-	if transport, ok := client.Transport.(*http.Transport); client.Timeout != timeout || timeout > 4*time.Second || !ok || transport.Proxy != nil {
-		t.Errorf("client transport = %+v, timeout = %s", client.Transport, client.Timeout)
+	// A read gives up before the egress gateway stops waiting for the
+	// request's secrets, and the client uses no proxy.
+	careful := stores(t, "*")
+	if transport, ok := careful.client.Transport.(*http.Transport); careful.timeout != timeout || timeout >= gatewayWait || !ok || transport.Proxy != nil {
+		t.Errorf("timeout = %s, client transport = %+v", careful.timeout, careful.client.Transport)
 	}
 }
+
+// gatewayWait is how long Agent Substrate's egress gateway waits for all the
+// secrets of a request.
+const gatewayWait = 4 * time.Second
