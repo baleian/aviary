@@ -594,7 +594,7 @@ func driverConfig(ctx context.Context) (driver.Config, error) {
 	}
 	seconds, err := strconv.Atoi(idle)
 	if err != nil || seconds < 0 {
-		return config, fmt.Errorf("%s must be a number of seconds, or 0 to disable sleeping", sandboxIdle)
+		return config, fmt.Errorf("%s must be a number of seconds, or 0 to keep idle sandboxes awake until another sandbox needs their room or their worker goes away", sandboxIdle)
 	}
 	config.Idle = time.Duration(seconds) * time.Second
 	// Without object storage, messages carry no files.
