@@ -60,7 +60,7 @@ type session struct {
 	// attachments reports whether the object storage may hold the session's
 	// attachments.
 	attachments bool
-	// sandboxUsedAt is when the sandbox was last used apart from the turns,
+	// sandboxUsedAt is when the sandbox's last use apart from the turns ends,
 	// or zero.
 	sandboxUsedAt time.Time
 }
@@ -830,7 +830,7 @@ func (s *Store) SetSandboxState(ctx context.Context, sessionID uuid.UUID, sandbo
 	return nil
 }
 
-func (s *Store) UseSandbox(ctx context.Context, sessionID uuid.UUID, sandbox string) error {
+func (s *Store) UseSandbox(ctx context.Context, sessionID uuid.UUID, sandbox string, lasting time.Duration) error {
 	if err := s.begin(ctx); err != nil {
 		return err
 	}
@@ -839,7 +839,9 @@ func (s *Store) UseSandbox(ctx context.Context, sessionID uuid.UUID, sandbox str
 	if !found || sandbox == "" || session.Sandbox != sandbox {
 		return nil
 	}
-	session.sandboxUsedAt = s.now()
+	if until := s.now().Add(lasting); until.After(session.sandboxUsedAt) {
+		session.sandboxUsedAt = until
+	}
 	return nil
 }
 
@@ -1468,7 +1470,7 @@ func (s *Store) IdleSandboxes(ctx context.Context, limit int) ([]store.IdleSandb
 	now := s.now()
 	var idle []store.IdleSandbox
 	for _, session := range s.sessions {
-		if session.Sandbox == "" || session.SandboxState != store.SandboxAwake {
+		if session.Sandbox == "" || session.SandboxState != store.SandboxAwake || session.sandboxUsedAt.After(now) {
 			continue
 		}
 		since := session.CreatedAt

@@ -78,8 +78,9 @@ update sessions set sandbox_state = sqlc.arg(state)::text
 where id = @id and sandbox = sqlc.arg(sandbox)::text;
 
 -- name: UseSandbox :exec
--- Records the use only while the session has the sandbox.
-update sessions set sandbox_used_at = now()
+-- Records the use only while the session has the sandbox, and keeps a use
+-- that ends later. sandbox_used_at is when the use ends.
+update sessions set sandbox_used_at = greatest(sandbox_used_at, now() + make_interval(secs => @seconds::float8))
 where id = @id and sandbox = sqlc.arg(sandbox)::text;
 
 -- name: ListSessionsWithSandbox :many
@@ -342,6 +343,7 @@ left join lateral (select min(approvals.requested_at) as at from approvals
                      and approvals.turn_id = last.id and approvals.answered_at is null
                      and approvals.resolved_at is null) as asked on true
 where sessions.sandbox is not null and sessions.sandbox_state = 'awake'
+  and (sessions.sandbox_used_at is null or sessions.sandbox_used_at <= now())
   and (last.id is null or last.ended_at is not null or asked.at is not null)
 order by idle desc, sessions.id
 limit @max;

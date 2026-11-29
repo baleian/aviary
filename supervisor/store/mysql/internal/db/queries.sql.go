@@ -1202,6 +1202,7 @@ select sessions.id, coalesce(sessions.sandbox, '') as sandbox,
                           now(6)) as signed) as idle
 from sessions
 where sessions.sandbox is not null and sessions.sandbox_state = 'awake'
+  and (sessions.sandbox_used_at is null or sessions.sandbox_used_at <= now(6))
   and (not exists (select 1 from turns
                    where turns.session_id = sessions.id and turns.state in ('queued', 'dispatching', 'running'))
        or exists (select 1 from turns
@@ -3098,18 +3099,21 @@ func (q *Queries) UpdateUser(ctx context.Context, arg UpdateUserParams) error {
 }
 
 const useSandbox = `-- name: UseSandbox :exec
-update sessions set sandbox_used_at = now(6)
+update sessions
+set sandbox_used_at = greatest(coalesce(sandbox_used_at, now(6)), now(6) + interval ? microsecond)
 where id = ? and sandbox = ?
 `
 
 type UseSandboxParams struct {
-	ID      key.ID
-	Sandbox *string
+	Microseconds interface{}
+	ID           key.ID
+	Sandbox      *string
 }
 
-// Records the use only while the session has the sandbox.
+// Records the use only while the session has the sandbox, and keeps a use
+// that ends later. sandbox_used_at is when the use ends.
 func (q *Queries) UseSandbox(ctx context.Context, arg UseSandboxParams) error {
-	_, err := q.db.ExecContext(ctx, useSandbox, arg.ID, arg.Sandbox)
+	_, err := q.db.ExecContext(ctx, useSandbox, arg.Microseconds, arg.ID, arg.Sandbox)
 	return err
 }
 

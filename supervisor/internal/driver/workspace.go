@@ -16,7 +16,7 @@ import (
 
 // A session's workspace is in its sandbox, which must be awake for its files
 // to be read or written. A sleeping sandbox is woken for them as for a turn,
-// and its idle time counts from their last use.
+// and is not idle while they are in use.
 
 // ErrNoSandbox means that the session has no sandbox, and so no files.
 var ErrNoSandbox = errors.New("the session has no sandbox")
@@ -116,24 +116,22 @@ func (d *Driver) ready(ctx context.Context, id string) error {
 	}
 }
 
-// hold records that the session's sandbox is used: now, when the returned
-// function lets go of it and, if Idle is set, often enough in between that
-// the sandbox's idle time does not reach Idle.
+// hold records that the session's sandbox is in use until the returned
+// function lets go of it, and for up to a lease after that. Meanwhile the
+// sandbox is not idle, and is not put to sleep to make room.
 func (d *Driver) hold(ctx context.Context, sessionID uuid.UUID, id string) func() {
-	// The use is recorded even after the request is over.
+	// The use is recorded until it is let go of, even if the request is
+	// cancelled first.
 	ctx = context.WithoutCancel(ctx)
 	use := func() {
-		if err := d.store.UseSandbox(ctx, sessionID, id); err != nil {
+		if err := d.store.UseSandbox(ctx, sessionID, id, d.lease()); err != nil {
 			slog.ErrorContext(ctx, "record the use of a sandbox", "session", sessionID, "sandbox", id, "error", err)
 		}
 	}
 	use()
-	if d.config.Idle == 0 {
-		return use
-	}
 	done := make(chan struct{})
 	go func() {
-		again := time.NewTicker(max(d.config.Idle/3, time.Millisecond))
+		again := time.NewTicker(d.config.Sweep)
 		defer again.Stop()
 		for {
 			select {
@@ -145,10 +143,5 @@ func (d *Driver) hold(ctx context.Context, sessionID uuid.UUID, id string) func(
 		}
 	}()
 	var once sync.Once
-	return func() {
-		once.Do(func() {
-			close(done)
-			use()
-		})
-	}
+	return func() { once.Do(func() { close(done) }) }
 }

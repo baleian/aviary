@@ -629,8 +629,8 @@ func (s *records) SetSandboxState(ctx context.Context, sessionID uuid.UUID, sand
 	return s.queries.SetSandboxState(ctx, db.SetSandboxStateParams{ID: sessionID, Sandbox: sandbox, State: state})
 }
 
-func (s *records) UseSandbox(ctx context.Context, sessionID uuid.UUID, sandbox string) error {
-	return s.queries.UseSandbox(ctx, db.UseSandboxParams{ID: sessionID, Sandbox: sandbox})
+func (s *records) UseSandbox(ctx context.Context, sessionID uuid.UUID, sandbox string, lasting time.Duration) error {
+	return s.queries.UseSandbox(ctx, db.UseSandboxParams{ID: sessionID, Sandbox: sandbox, Seconds: lasting.Seconds()})
 }
 
 func (s *records) SessionsWithSandbox(ctx context.Context) ([]store.Session, error) {

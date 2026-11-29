@@ -75,8 +75,10 @@ update sessions set sandbox_state = sqlc.arg(state)
 where id = sqlc.arg(id) and sandbox = sqlc.arg(sandbox);
 
 -- name: UseSandbox :exec
--- Records the use only while the session has the sandbox.
-update sessions set sandbox_used_at = now(6)
+-- Records the use only while the session has the sandbox, and keeps a use
+-- that ends later. sandbox_used_at is when the use ends.
+update sessions
+set sandbox_used_at = greatest(coalesce(sandbox_used_at, now(6)), now(6) + interval sqlc.arg(microseconds) microsecond)
 where id = sqlc.arg(id) and sandbox = sqlc.arg(sandbox);
 
 -- name: ListSessionsWithSandbox :many
@@ -327,6 +329,7 @@ select sessions.id, coalesce(sessions.sandbox, '') as sandbox,
                           now(6)) as signed) as idle
 from sessions
 where sessions.sandbox is not null and sessions.sandbox_state = 'awake'
+  and (sessions.sandbox_used_at is null or sessions.sandbox_used_at <= now(6))
   and (not exists (select 1 from turns
                    where turns.session_id = sessions.id and turns.state in ('queued', 'dispatching', 'running'))
        or exists (select 1 from turns

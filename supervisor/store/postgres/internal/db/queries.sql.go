@@ -1413,6 +1413,7 @@ left join lateral (select min(approvals.requested_at) as at from approvals
                      and approvals.turn_id = last.id and approvals.answered_at is null
                      and approvals.resolved_at is null) as asked on true
 where sessions.sandbox is not null and sessions.sandbox_state = 'awake'
+  and (sessions.sandbox_used_at is null or sessions.sandbox_used_at <= now())
   and (last.id is null or last.ended_at is not null or asked.at is not null)
 order by idle desc, sessions.id
 limit $1
@@ -3080,18 +3081,20 @@ func (q *Queries) StartTurn(ctx context.Context, turnID uuid.UUID) (float64, err
 }
 
 const useSandbox = `-- name: UseSandbox :exec
-update sessions set sandbox_used_at = now()
-where id = $1 and sandbox = $2::text
+update sessions set sandbox_used_at = greatest(sandbox_used_at, now() + make_interval(secs => $1::float8))
+where id = $2 and sandbox = $3::text
 `
 
 type UseSandboxParams struct {
+	Seconds float64
 	ID      uuid.UUID
 	Sandbox string
 }
 
-// Records the use only while the session has the sandbox.
+// Records the use only while the session has the sandbox, and keeps a use
+// that ends later. sandbox_used_at is when the use ends.
 func (q *Queries) UseSandbox(ctx context.Context, arg UseSandboxParams) error {
-	_, err := q.db.Exec(ctx, useSandbox, arg.ID, arg.Sandbox)
+	_, err := q.db.Exec(ctx, useSandbox, arg.Seconds, arg.ID, arg.Sandbox)
 	return err
 }
 

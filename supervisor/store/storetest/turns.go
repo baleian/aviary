@@ -453,8 +453,8 @@ func (suite suite) testIdleSandboxes(t *testing.T) {
 	}
 }
 
-// UseSandbox makes a sandbox idle only since its use, and counts only for the
-// session's current sandbox.
+// UseSandbox makes a sandbox idle only once its use ends, and counts only for
+// the session's current sandbox.
 func (suite suite) testUseSandbox(t *testing.T) {
 	t.Parallel()
 	st := suite.open(t)
@@ -499,14 +499,14 @@ func (suite suite) testUseSandbox(t *testing.T) {
 	}
 	// The sandbox that was idle the longest is used: it becomes the least
 	// idle, though its turn has waited the longest.
-	if err := st.UseSandbox(ctx, sessions[0], "sandbox-0"); err != nil {
+	if err := st.UseSandbox(ctx, sessions[0], "sandbox-0", 0); err != nil {
 		t.Fatal(err)
 	}
 	// A use of a sandbox that the session does not have does not count.
-	if err := st.UseSandbox(ctx, sessions[1], "sandbox-0"); err != nil {
+	if err := st.UseSandbox(ctx, sessions[1], "sandbox-0", 0); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.UseSandbox(ctx, uuid.New(), "sandbox-0"); err != nil {
+	if err := st.UseSandbox(ctx, uuid.New(), "sandbox-0", 0); err != nil {
 		t.Fatal(err)
 	}
 	want := []uuid.UUID{sessions[1], sessions[2], sessions[0]}
@@ -514,12 +514,29 @@ func (suite suite) testUseSandbox(t *testing.T) {
 		t.Errorf("IdleSandboxes after a sandbox was used = %v, want %v", ids, want)
 	}
 	// And then the one that is used after it.
-	if err := st.UseSandbox(ctx, sessions[1], "sandbox-1"); err != nil {
+	if err := st.UseSandbox(ctx, sessions[1], "sandbox-1", 0); err != nil {
 		t.Fatal(err)
 	}
 	want = []uuid.UUID{sessions[2], sessions[0], sessions[1]}
 	if ids := mine(); !slices.Equal(ids, want) {
 		t.Errorf("IdleSandboxes after another was used = %v, want %v", ids, want)
+	}
+	// A sandbox is not idle while its use lasts, which a shorter use does not
+	// cut short.
+	if err := st.UseSandbox(ctx, sessions[2], "sandbox-2", time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UseSandbox(ctx, sessions[2], "sandbox-2", 0); err != nil {
+		t.Fatal(err)
+	}
+	want = []uuid.UUID{sessions[0], sessions[1]}
+	if ids := mine(); !slices.Equal(ids, want) {
+		t.Errorf("IdleSandboxes while a sandbox is in use = %v, want %v", ids, want)
+	}
+	time.Sleep(time.Second)
+	want = []uuid.UUID{sessions[0], sessions[1], sessions[2]}
+	if ids := mine(); !slices.Equal(ids, want) {
+		t.Errorf("IdleSandboxes once the use has ended = %v, want %v", ids, want)
 	}
 }
 

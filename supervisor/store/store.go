@@ -463,8 +463,8 @@ type IdleSandbox struct {
 	SessionID uuid.UUID
 	Sandbox   string
 	// Idle is how long ago the session's last turn ended, or its unfinished
-	// turn began to wait for a person, or the sandbox was last used, if that
-	// was later.
+	// turn began to wait for a person, or the sandbox's last use ended, if
+	// that was later.
 	Idle time.Duration
 }
 
@@ -687,10 +687,11 @@ type Store interface {
 	// as when the sandbox was deleted meanwhile.
 	SetSandboxState(ctx context.Context, sessionID uuid.UUID, sandbox, state string) error
 
-	// UseSandbox records that the session's sandbox is used now, apart from
-	// its turns, as when its files are read: it is idle only since then. It
-	// changes nothing if the session's sandbox is not the named one.
-	UseSandbox(ctx context.Context, sessionID uuid.UUID, sandbox string) error
+	// UseSandbox records that the session's sandbox is in use from now for
+	// lasting, apart from its turns, as while its files are read. A recorded
+	// use that ends later is kept. It changes nothing if the session's
+	// sandbox is not the named one.
+	UseSandbox(ctx context.Context, sessionID uuid.UUID, sandbox string, lasting time.Duration) error
 
 	// SessionsWithSandbox returns the sessions that have a sandbox, in no
 	// particular order. Sessions that have ended are among them.
@@ -849,7 +850,7 @@ type Store interface {
 	// first. A session whose unfinished turn waits for a person is idle too,
 	// since the oldest of the turn's requests that wait for an answer was
 	// made, unless the turn is asked to stop. A sandbox that UseSandbox
-	// recorded as used since then is idle only since that.
+	// records as in use is left out, and is idle only since that use ends.
 	IdleSandboxes(ctx context.Context, limit int) ([]IdleSandbox, error)
 
 	// CancelTurn cancels the turn. A queued turn ends at once; a dispatched

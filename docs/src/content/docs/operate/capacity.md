@@ -12,9 +12,10 @@ session's sandbox is awake starts at once. Other turns wait in a queue, in
 the order in which they were sent, and each leaves the queue as soon as a
 worker takes its sandbox. When no worker has room, the sandbox that has been
 idle the longest is put to sleep to make room; a sandbox whose turn waits
-for a person's answer counts as idle. While every awake sandbox runs a turn
-that does not wait for a person, the queue waits until one of those turns
-ends or starts to wait.
+for a person's answer counts as idle, and one whose files are being read or
+written does not. While every awake sandbox runs a turn that does not wait
+for a person, or has its files read or written, the queue waits until one of
+them is idle.
 
 When the queue holds `runtime.maxQueuedTurns` turns, new messages get 429. A
 turn that stays queued longer than `runtime.maxQueueWaitSeconds` expires. A
