@@ -49,7 +49,7 @@ it("passes the requests of the API on to the API that is named", async () => {
   expect(await answer.json()).toEqual({ asked: "/v1/me" });
 });
 
-it("serves the settings of the console from the environment", async () => {
+it("serves the settings of the web UI from the environment", async () => {
   vi.stubEnv("AVIARY_OIDC_ISSUER", "https://login.example.com/realms/main");
   vi.stubEnv("AVIARY_OIDC_CLIENT_ID", "aviary");
   const url = await serving((_request, response) => response.end());
@@ -65,7 +65,7 @@ it("serves the settings of the console from the environment", async () => {
   });
 });
 
-it("tells the console of an API that the browser calls itself", async () => {
+it("tells the web UI of an API that the browser calls itself", async () => {
   vi.stubEnv("AVIARY_PUBLIC_API", "https://api.example.com");
   const url = await serving((_request, response) => response.end());
   const answer = await fetch(url + "config.json");

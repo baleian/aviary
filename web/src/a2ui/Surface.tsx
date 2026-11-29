@@ -15,7 +15,7 @@ import {
 import { cls } from "../lib/cls.ts";
 import { sentence } from "../lib/format.ts";
 import { Icon } from "../ui/Icon.tsx";
-import { AGENT_CATALOGS, CONSOLE, CONSOLE_CATALOGS } from "./catalogs.ts";
+import { AGENT_CATALOGS, CHAT, CHAT_CATALOGS } from "./catalogs.ts";
 import { StandingContext } from "./standing.ts";
 
 // An A2UI message from an agent to its surfaces, such as
@@ -64,7 +64,7 @@ class Feed {
   // surface its catalogs.
   constructor(agent: boolean) {
     this.processor = new MessageProcessor<ReactCatalogComponent>(
-      agent ? AGENT_CATALOGS : CONSOLE_CATALOGS,
+      agent ? AGENT_CATALOGS : CHAT_CATALOGS,
     );
     this.processor.model.onSurfaceCreated.subscribe(() => this.changed());
   }
@@ -236,7 +236,7 @@ function redraw(id: string, drawn: Drawn, before?: string): A2uiMessage[] {
         version: VERSION,
         createSurface: {
           surfaceId: id,
-          catalogId: CONSOLE,
+          catalogId: CHAT,
           components: drawn.components,
           dataModel,
         },

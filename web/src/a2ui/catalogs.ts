@@ -15,7 +15,7 @@ export const AGENT = "urn:aviary:a2ui:v1";
 // The catalog of the surfaces that the web UI draws itself, which adds the
 // parts of a conversation. Agents cannot draw with it, so nothing that an
 // agent draws can look like a prompt of the web UI or a person's message.
-export const CONSOLE = "urn:aviary:a2ui:chat:v1";
+export const CHAT = "urn:aviary:a2ui:chat:v1";
 
 const AGENT_PARTS = [...BASIC, ...DATA_PARTS];
 
@@ -26,6 +26,6 @@ export const AGENT_CATALOGS = [
 ];
 
 // The catalogs of the web UI's own surfaces.
-export const CONSOLE_CATALOGS = [
-  new Catalog(CONSOLE, "1.0", [...AGENT_PARTS, ...CHAT_PARTS], BASIC_FUNCTIONS),
+export const CHAT_CATALOGS = [
+  new Catalog(CHAT, "1.0", [...AGENT_PARTS, ...CHAT_PARTS], BASIC_FUNCTIONS),
 ];

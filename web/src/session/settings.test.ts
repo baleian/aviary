@@ -28,7 +28,7 @@ it("reads the issuer that signs the callers in", async () => {
   expect(fetched).toHaveBeenCalledWith("/config.json", { cache: "no-store" });
 });
 
-it("reads the address of an API that is not at the console's own", async () => {
+it("reads the address of an API that is not at the web UI's own", async () => {
   for (const [api, address] of [
     ["https://api.example.com", "https://api.example.com"],
     // Trailing slashes are removed: the API's paths begin with one.

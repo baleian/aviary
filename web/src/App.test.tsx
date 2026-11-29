@@ -121,7 +121,7 @@ it("has nobody sign in without an identity provider", async () => {
   }
 });
 
-it("says that a path is not one of the console's", async () => {
+it("says that a path is not one of the web UI's", async () => {
   const user = open("/nowhere", "alice");
   expect(
     await screen.findByRole("heading", { name: "Not found" }),
