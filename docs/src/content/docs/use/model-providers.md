@@ -39,7 +39,8 @@ use it: see
 - **A key goes only to its host.** A turn's harness sends its model requests
   to the provider's URL with a placeholder key, and the egress gateway
   replaces it with the real key in every request to the URL's host and
-  port. A request to another host carries no key. See
+  port. A request to another host carries no key, and a provider without a
+  key gets the placeholder itself, as `Authorization: Bearer aviary`. See
   [Network and egress](../operate/egress.md#secrets).
 - **An endpoint can need headers besides its key**, such as a gateway that
   routes requests by a header. A provider has up to 20 of them, as
