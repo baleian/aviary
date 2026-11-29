@@ -462,6 +462,14 @@ function endpoint(address, secrets) {
     address.includes("#")
   )
     invalid("url must not have a query or fragment");
+  // A sandbox's egress policy names hosts, not IP addresses. A loopback
+  // address stands for the local host, as localhost does.
+  const host = parsed.hostname.replace(/^\[|\]$/g, "");
+  if (
+    (/^[\d.]+$/.test(host) && !host.startsWith("127.")) ||
+    (host.includes(":") && host !== "::1")
+  )
+    invalid("url must have a host name, not an IP address");
 }
 
 const SEGMENTS = /^[^/]+(\/[^/]+)*$/;
@@ -1689,7 +1697,7 @@ const MODELS = {
 // the key. The mock endpoints answer by the request: a host under ".invalid"
 // is not reached, a key that begins with "wrong" is rejected, a host that
 // begins with "routed." answers 400 without the header x-gateway-route, a
-// URL that ends in "/none" has no models, and 10.0.0.5 answers without a
+// URL that ends in "/none" has no models, and localhost answers without a
 // list.
 function modelsAt(address, key, headers = []) {
   const at = new URL(address);
@@ -1709,7 +1717,7 @@ function modelsAt(address, key, headers = []) {
     listed.status = 400;
   else if (at.pathname.replace(/\/$/, "").endsWith("/none"))
     listed.status = 404;
-  else if (at.hostname !== "10.0.0.5")
+  else if (at.hostname !== "localhost")
     listed.models = MODELS[at.hostname] ?? ["model-a", "model-b"];
   return listed;
 }

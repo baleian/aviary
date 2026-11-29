@@ -40,7 +40,7 @@ it("lists the model providers, and where their keys are", async () => {
   // that holds it.
   const local = await row("Local model server");
   expect(local.querySelector(".tx")!.textContent).toBe(
-    "Local model serverhttp://10.0.0.5:8000/v1",
+    "Local model serverhttp://localhost:11434/v1",
   );
   expect(local.textContent).toContain("Used byDocs writer");
   expect(local.textContent).toContain("Key in Platform secrets");
@@ -183,6 +183,11 @@ it("tries a provider with what its dialog holds, and adds nothing", async () => 
   await user.type(url, "lab.example.com");
   expect((await tried()).textContent).toBe(
     "Url must be a URL that begins with http:// or https://.",
+  );
+  await user.clear(url);
+  await user.type(url, "http://10.0.0.5:8000/v1");
+  expect((await tried()).textContent).toBe(
+    "Url must have a host name, not an IP address.",
   );
 
   expect(screen.getByRole("dialog")).toBeTruthy();

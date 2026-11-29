@@ -206,7 +206,7 @@ it("sums up the connections and the members", async () => {
   expect(conn.getAllByRole("listitem").map((item) => item.textContent)).toEqual(
     [
       "Company gatewayhttps://llm.example.com/v1Key stored",
-      "Local model serverhttp://10.0.0.5:8000/v1Key in Platform secrets",
+      "Local model serverhttp://localhost:11434/v1Key in Platform secrets",
       "Issue trackerhttps://tracker.example.com/mcp5 tools",
       "Code hosthttps://git.example.com/mcp43 tools",
       "Docs searchhttps://docs.example.com/sse2 tools",
