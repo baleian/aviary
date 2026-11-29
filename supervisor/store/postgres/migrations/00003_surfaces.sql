@@ -7,8 +7,8 @@ alter table approvals add column kind text not null default 'approval';
 -- What a person said on the surface: the text, the action of the button that
 -- the person pressed, and the data of the surface. Null until then.
 alter table approvals add column answer jsonb;
--- What a person did on a surface of an earlier turn, if the message of the
--- turn is that.
+-- What a person did on a surface of an earlier turn, if that is the turn's
+-- message.
 alter table turns add column action jsonb;
 
 -- +goose Down

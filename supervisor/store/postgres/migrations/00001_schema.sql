@@ -163,8 +163,8 @@ create table sessions (
     sandbox_state text,
     created_at timestamptz not null default now(),
     ended_at timestamptz,
-    -- 'expired' if the session ended because it expired. Null if a caller
-    -- ended it.
+    -- 'expired' if the session expired, or 'agent_deleted' if its agent was
+    -- deleted. Null if a caller ended it.
     end_reason text,
     -- Whether the object storage may hold files of the session, which are
     -- deleted after it ends.
@@ -191,13 +191,13 @@ create table turns (
     state text not null,
     text text not null,
     created_at timestamptz not null default now(),
-    -- started_at is when the harness received the message. A turn that
-    -- ended without it never reached its harness.
+    -- started_at is when the turn's harness was ready for the message. A turn
+    -- that ended without it never got that far.
     dispatched_at timestamptz,
     started_at timestamptz,
     cancel_requested_at timestamptz,
     ended_at timestamptz,
-    -- Why the harness ended the turn, as the runner reported it.
+    -- Why the turn ended, as its runner reported it.
     stop_reason text,
     failure_reason text,
     failure_message text,
@@ -224,21 +224,24 @@ create table turn_items (
     primary key (turn_id, seq)
 );
 
--- Approval requests of a turn's harness and their answers. A request waits
--- while its turn runs. It is resolved when the harness has its answer: the
--- option that a person chose or, if the turn was cancelled first, none.
+-- A turn's requests that wait for a person, and their answers: the harness's
+-- approval requests and, by kind, the agent's calls that wait on a surface.
+-- A request is resolved once it no longer waits: when its answer reaches the
+-- harness, or when it is cancelled.
 create table approvals (
     turn_id uuid not null references turns (id),
     -- The ID that the runner gave the request within its turn.
     id text not null,
-    -- The tool call that the harness asks about and the options it accepts.
+    -- The request as the runner reported it: for an approval request, the
+    -- tool call that the harness asks about and the options it accepts.
     request jsonb not null,
     requested_at timestamptz not null default now(),
     -- answered_by is null if the request was not authenticated.
     option_id text,
     answered_at timestamptz,
     answered_by uuid references users (id),
-    -- How the request was resolved: 'selected' or 'cancelled'.
+    -- How the request was resolved: 'selected' for an approval request and
+    -- 'answered' for a surface, or 'cancelled'.
     outcome text,
     resolved_at timestamptz,
     primary key (turn_id, id)
