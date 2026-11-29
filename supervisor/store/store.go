@@ -973,7 +973,8 @@ type Plugin interface {
 	// Open connects to the database at address. It fails if the schema does
 	// not suit this build, as when it has not been migrated.
 	Open(ctx context.Context, address string) (Store, error)
-	// Migrate brings the schema of the database at address up to date.
+	// Migrate brings the schema of the database at address up to date. It
+	// leaves a newer schema as it is if Open accepts it, and fails otherwise.
 	Migrate(ctx context.Context, address string) error
 	// MigrateTo migrates the schema to version, forward or back.
 	MigrateTo(ctx context.Context, address string, version int64) error

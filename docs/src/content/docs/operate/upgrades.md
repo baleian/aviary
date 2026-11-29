@@ -24,16 +24,20 @@ If either check fails, the Supervisor does not start. This lets Supervisors of
 two releases run on one database: during a rollout, after a rollback, and in a
 blue-green deployment.
 
+On a schema newer than the release, `aviary-supervisor migrate` changes
+nothing, and fails if the floor excludes the release.
+
 ## Rolling back
 
-**To the previous release:** roll back the release with `helm rollback`,
-which does not run the migration Job. The schema stays as it is, and the
-older Supervisor runs on it. Nothing is lost. Installing the older chart
-over the newer one instead, with `helm upgrade` or a GitOps tool, runs the
-older release's migration Job, which fails on the newer schema.
+**To the previous release:** roll back the release with `helm rollback`, or
+install the older chart over the newer one with `helm upgrade` or a GitOps
+tool. The schema stays as it is: `helm rollback` does not run the migration
+Job, and the older release's Job leaves the newer schema alone. The older
+Supervisor runs on it. Nothing is lost.
 
 **Further back:** the same, as long as the floor allows it. If it does not,
-the older Supervisor reports this at startup and does not start, and the
+the older release's migration Job fails, or, after `helm rollback`, the older
+Supervisor reports this at startup and does not start. Either way, the
 running Supervisors stay.
 
 **Undoing a schema change:** `aviary-supervisor migrate <version>` migrates

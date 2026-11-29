@@ -130,10 +130,11 @@ func Main(plugins Plugins) {
 }
 
 // Run serves until ctx is done. With the arguments "migrate [<version>]", it
-// instead migrates the database schema to the latest or the given version,
-// up or down. Serving does not migrate: a release runs "migrate" once, before
-// it starts the Supervisors. With the argument "state-metrics", it instead
-// serves the state metrics of the installation until ctx is done.
+// instead migrates the database schema up to the latest version, or to the
+// given version, up or down. Serving does not migrate: a release runs
+// "migrate" once, before it starts the Supervisors. With the argument
+// "state-metrics", it instead serves the state metrics of the installation
+// until ctx is done.
 func Run(ctx context.Context, args []string, plugins Plugins) error {
 	database, err := env(databaseURL)
 	if err != nil {
