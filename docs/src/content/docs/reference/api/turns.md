@@ -63,7 +63,7 @@ for an hour after the turn ends.
 | `tool_call` | The fields of `tool.call`, with the call's updates applied. |
 | `plan` | `entries`: the plan as it last stood. |
 | `mcp_unsupported` | The fields of `mcp.unsupported`. |
-| `approval` | The fields of `approval.requested`, and those of `approval.resolved` once the request has ended: `outcome`, `option_id` and `answered_by`. |
+| `approval` | The fields of `approval.requested`, and those of `approval.resolved` once the request is resolved: `outcome`, `option_id` and `answered_by`. A request without `outcome` was not resolved before the turn ended, as when the harness exited. |
 | `surface` | `id`: a surface that the agent drew; `messages`: its A2UI messages, in order; and `asked` if the agent waited on it. An answer with `data` adds it to `messages` as an `updateDataModel` message, so that the surface shows what the person left there. |
 | `answer` | What a person said on a surface: `surface`, `text`, the button's `action` if any, and `by`. |
 

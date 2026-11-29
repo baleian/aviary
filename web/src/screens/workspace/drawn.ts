@@ -229,6 +229,10 @@ export function blocksOf(items: Item[], setting: Setting): Block[] {
   const approvals = items.filter((item) => item.type === "approval");
   const asked = (call?: string) =>
     approvals.find((item) => call && item.tool_call?.id === call);
+  // A request without an outcome waits only while the turn runs: a turn can
+  // end before its requests are answered, as when the harness exits.
+  const waits = (request?: ApprovalItem) =>
+    !!request && !request.outcome && !setting.over;
   const calls = new Map(
     items.flatMap((item) =>
       item.type === "tool_call" ? [[item.id, item]] : [],
@@ -268,13 +272,13 @@ export function blocksOf(items: Item[], setting: Setting): Block[] {
     if (item.type === "tool_call") {
       const approval = asked(item.id);
       // A tool call that waits for approval shows as its request.
-      if (approval && !approval.outcome) return;
+      if (waits(approval)) return;
       steps ??= { key, parts: [] };
       steps.parts.push(tool("c" + index, item, approval, setting));
       return;
     }
     if (item.type === "approval") {
-      if (!item.outcome) {
+      if (waits(item)) {
         close();
         // Keyed by the request's ID, so that it stays the same block when
         // the turn's events arrive after its record.
