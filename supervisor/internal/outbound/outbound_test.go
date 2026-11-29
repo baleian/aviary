@@ -6,15 +6,19 @@ import (
 	"testing"
 )
 
-// The client does not connect to the Supervisor's own host or to link-local
-// addresses.
+// The client does not connect to the Supervisor's own host, to link-local
+// addresses or to metadata servers.
 func TestRefusedAddresses(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		t.Error("the client reached a loopback address")
 	}))
 	defer server.Close()
 	client := Client("")
-	for _, address := range []string{server.URL, "http://169.254.169.254/latest/meta-data", "http://[::1]:1/", "http://0.0.0.0:1/", "http://[fe80::1]:1/"} {
+	for _, address := range []string{
+		server.URL, "http://169.254.169.254/latest/meta-data", "http://[::1]:1/", "http://0.0.0.0:1/", "http://[fe80::1]:1/",
+		"http://[fd00:ec2::254]/latest/meta-data", "http://[fd00:ec2::23]/v1/credentials", "http://[fd20:ce::254]/computeMetadata/v1",
+		"http://[::ffff:169.254.169.254]/latest/meta-data",
+	} {
 		if answer, err := client.Get(address); !Refused(err) {
 			if err == nil {
 				answer.Body.Close()

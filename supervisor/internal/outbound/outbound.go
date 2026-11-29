@@ -1,7 +1,8 @@
 // Package outbound connects the Supervisor to projects' model providers and
 // MCP servers, to ask them for their models and tools. It refuses addresses
-// of the Supervisor's own host and link, so that a URL that a project
-// registers cannot reach into the Supervisor or its node's metadata.
+// of the Supervisor's own host and link, and of clouds' metadata servers, so
+// that a URL that a project registers cannot reach into the Supervisor or its
+// node's metadata.
 package outbound
 
 import (
@@ -10,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -38,8 +40,16 @@ func Through(localhost string, transport http.RoundTripper) *http.Client {
 	}
 }
 
-// refuse refuses a connection to a loopback, link-local, unspecified or
-// multicast address. It runs after the name is resolved.
+// metadata are the IPv6 addresses at which clouds serve their instances'
+// metadata and credentials. Unlike the IPv4 ones, they are not link-local.
+var metadata = []netip.Addr{
+	netip.MustParseAddr("fd00:ec2::254"),
+	netip.MustParseAddr("fd00:ec2::23"),
+	netip.MustParseAddr("fd20:ce::254"),
+}
+
+// refuse refuses a connection to a loopback, link-local, unspecified,
+// multicast or metadata address. It runs after the name is resolved.
 func refuse(_, address string, _ syscall.RawConn) error {
 	host, _, err := net.SplitHostPort(address)
 	if err != nil {
@@ -50,7 +60,8 @@ func refuse(_, address string, _ syscall.RawConn) error {
 		return err
 	}
 	ip = ip.Unmap()
-	if ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() {
+	if ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() ||
+		slices.Contains(metadata, ip.WithZone("")) {
 		return fmt.Errorf("%w: %s", ErrRefused, ip)
 	}
 	return nil

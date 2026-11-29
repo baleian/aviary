@@ -58,7 +58,8 @@ use it: see
   endpoint that it cannot reach, or a key that the endpoint refuses, shows
   at once instead of as a failed turn. An endpoint that has no list of
   models answers 404, which still shows that it was reached. The Supervisor
-  does not connect to loopback or link-local addresses.
+  does not connect to loopback or link-local addresses, or to the addresses
+  of cloud metadata servers.
 - **A provider's host must be a name**, which the sandboxes of its turns may
   reach whatever `sandboxes.allowedHosts` says. A provider at an IP address
   is not reached, and a Service in the cluster needs its full name, such as
