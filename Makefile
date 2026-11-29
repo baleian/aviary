@@ -399,11 +399,11 @@ headlamp:
 	@echo "Headlamp is at http://localhost:4466"
 
 # Installs Prometheus for the metrics of Aviary and Agent Substrate, Loki and
-# Alloy for the logs of the pods in aviary-system and ate-system, and Grafana
-# with the dashboards in deploy/grafana at http://localhost:3000. Each reads
-# its configuration only when it starts, so Grafana is restarted, and the
-# others, whose data lasts only as long as their pods, are restarted when
-# their ConfigMap changes.
+# Alloy for the logs of the pods in aviary-system, ate-system and
+# aviary-runtime, and Grafana with the dashboards in deploy/grafana at
+# http://localhost:3000. Each reads its configuration only when it starts, so
+# Grafana is restarted, and the others, whose data lasts only as long as their
+# pods, are restarted when their ConfigMap changes.
 grafana:
 	$(KUBECTL) create namespace monitoring --dry-run=client --output yaml | $(KUBECTL) apply -f -
 	$(KUBECTL) create configmap grafana-dashboards --namespace monitoring \
