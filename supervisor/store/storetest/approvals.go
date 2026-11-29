@@ -77,6 +77,10 @@ func (suite suite) testWaitedForAnswers(t *testing.T) {
 	if again := waited(); again != resolved {
 		t.Errorf("WaitedForAnswers after the last request was resolved = %v and then %v, want no change", resolved, again)
 	}
+	st.database.Age(t, time.Hour, turn)
+	if aged := waited(); aged != resolved {
+		t.Errorf("WaitedForAnswers an hour after the requests were answered or resolved = %v, want %v", aged, resolved)
+	}
 }
 
 func (suite suite) testApprovals(t *testing.T) {

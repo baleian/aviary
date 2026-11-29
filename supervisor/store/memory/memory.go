@@ -124,8 +124,8 @@ func New() *Store {
 // Close does nothing, since the Supervisors of a test share the Store.
 func (*Store) Close() {}
 
-// Age moves the turns' recorded times, and when their requests were made and
-// resolved, back by the given duration, so that tests can let time pass.
+// Age moves the recorded times of the turns and their requests back by the
+// given duration, so that tests can let time pass.
 func (s *Store) Age(by time.Duration, turns ...uuid.UUID) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -142,7 +142,8 @@ func (s *Store) Age(by time.Duration, turns ...uuid.UUID) {
 			turn.dispatchedAt, turn.StartedAt = earlier(turn.dispatchedAt), earlier(turn.StartedAt)
 			turn.CancelRequestedAt, turn.EndedAt = earlier(turn.CancelRequestedAt), earlier(turn.EndedAt)
 			for _, approval := range turn.approvals {
-				approval.requestedAt, approval.resolvedAt = approval.requestedAt.Add(-by), approval.resolvedAt.Add(-by)
+				approval.requestedAt = approval.requestedAt.Add(-by)
+				approval.answeredAt, approval.resolvedAt = approval.answeredAt.Add(-by), approval.resolvedAt.Add(-by)
 			}
 		}
 	}
