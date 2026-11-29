@@ -19,7 +19,7 @@ Creates a session, which belongs to the caller. The body is optional: `{"title":
 GET /v1/agents/{id}/sessions
 ```
 
-Lists the agent's sessions that the caller may read, newest first: `{"sessions": [...]}`. These are the caller's own with `sessions.run`, and everyone's with `sessions.view_all`. `?limit=` sets the page size: 20 by default, at most 100. `?before=` takes a session's ID and returns the sessions before it; use it to read the next page.
+Lists the agent's sessions that the caller may read, newest first: `{"sessions": [...]}`. These are the caller's own with `sessions.run`, and everyone's with `sessions.view_all`; `?mine=true` lists only the caller's own. `?limit=` sets the page size: 20 by default, at most 100. `?before=` takes a session's ID and returns the sessions before it; use it to read the next page.
 
 ### Read a session
 

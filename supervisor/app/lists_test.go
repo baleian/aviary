@@ -20,7 +20,7 @@ import (
 func TestLists(t *testing.T) {
 	installation := install(t)
 	provider := tokens{"admin": {Subject: "admin", Groups: []string{"platform"}}}
-	for _, caller := range []string{"ann", "ben", "viewer", "auditor", "stranger"} {
+	for _, caller := range []string{"ann", "ben", "viewer", "auditor", "owner", "stranger"} {
 		provider[caller] = identity.Caller{Subject: caller, Username: caller + "@example.com"}
 	}
 	installation.callers = api.Callers{Provider: provider, Admins: []string{"platform"}}
@@ -33,7 +33,7 @@ func TestLists(t *testing.T) {
 
 	project, other := as("admin").project(), s.project()
 	members := map[string]string{}
-	for caller, role := range map[string]string{"ann": "user", "ben": "user", "viewer": "viewer", "auditor": "auditor"} {
+	for caller, role := range map[string]string{"ann": "user", "ben": "user", "viewer": "viewer", "auditor": "auditor", "owner": "owner"} {
 		members[caller] = s.create("/v1/projects/"+project+"/members", `{"user": "`+caller+`@example.com", "role": "`+role+`"}`)
 	}
 	first, second := s.agent(project, `{"harness": "opencode", "instructions": "Be brief."}`), s.agent(project, `{"harness": "codex"}`)
@@ -70,6 +70,7 @@ func TestLists(t *testing.T) {
 		created = append(created, as(caller).create("/v1/agents/"+first+"/sessions", ""))
 	}
 	apart := as("ann").create("/v1/agents/"+second+"/sessions", "")
+	owned := as("owner").create("/v1/agents/"+second+"/sessions", "")
 	ann, ben := []string{created[0], created[2], created[4]}, []string{created[1], created[3]}
 	type session struct {
 		ID        string `json:"id"`
@@ -85,6 +86,7 @@ func TestLists(t *testing.T) {
 		{"ann", first, "?limit=2&before=" + ann[1], []string{ann[0]}},
 		{"ann", first, "?before=" + ben[1], []string{ann[1], ann[0]}},
 		{"ann", second, "", []string{apart}},
+		{"ann", second, "?mine=true", []string{apart}},
 		{"ben", first, "", []string{ben[1], ben[0]}},
 		{"ben", second, "", []string{}},
 		// A caller who may read no session gets an empty list.
@@ -93,8 +95,13 @@ func TestLists(t *testing.T) {
 		{"auditor", first, "?limit=2", []string{created[4], created[3]}},
 		{"auditor", first, "?limit=2&before=" + created[3], []string{created[2], created[1]}},
 		{"auditor", first, "?before=" + created[0], []string{}},
+		{"auditor", first, "?mine=true", []string{}},
+		{"owner", second, "", []string{owned, apart}},
+		{"owner", second, "?mine=false", []string{owned, apart}},
+		{"owner", second, "?mine=true", []string{owned}},
 		{"admin", first, "?limit=100", []string{created[4], created[3], created[2], created[1], created[0]}},
-		{"admin", second, "", []string{apart}},
+		{"admin", second, "", []string{owned, apart}},
+		{"admin", second, "?mine=true", []string{}},
 		{"admin", elsewhere, "", []string{}},
 	} {
 		var answer struct{ Sessions []session }
@@ -134,6 +141,7 @@ func TestLists(t *testing.T) {
 		{"ann", "/v1/agents/" + first + "/sessions?before=the-last", http.StatusBadRequest},
 		{"ann", "/v1/agents/" + first + "/sessions?limit=0", http.StatusBadRequest},
 		{"ann", "/v1/agents/" + first + "/sessions?limit=101", http.StatusBadRequest},
+		{"ann", "/v1/agents/" + first + "/sessions?mine=yes", http.StatusBadRequest},
 		// Whether the caller may ask is checked before what it asks.
 		{"stranger", "/v1/agents/" + first + "/sessions?limit=0", http.StatusNotFound},
 		{"admin", "/v1/agents/" + none + "/sessions?limit=0", http.StatusNotFound},

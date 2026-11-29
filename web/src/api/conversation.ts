@@ -54,7 +54,7 @@ export async function olderSessions(agent: string): Promise<void> {
   const key = listKey(agent);
   const last = queryClient.getQueryData<SessionPage>(key)?.sessions.at(-1);
   if (!last) return;
-  const older = await readSessions(agent, PAGE, last.id);
+  const older = await readSessions(agent, PAGE, { before: last.id });
   // The list may have been read again meanwhile and end elsewhere.
   queryClient.setQueryData<SessionPage>(key, (list) =>
     list?.sessions.at(-1)?.id === last.id

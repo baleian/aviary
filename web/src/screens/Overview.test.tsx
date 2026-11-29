@@ -98,6 +98,40 @@ it("shows no more than the newest few sessions", async () => {
   expect(rows[1].textContent).toContain("First of two");
 });
 
+it("lists the caller's own sessions when others have newer ones", async () => {
+  const mock = await backend();
+  const request = (
+    token: string,
+    method: string,
+    path: string,
+    body: unknown = null,
+  ) => mock.request(method, path, { token, body }).body;
+  const { projects } = request("alice", "GET", "/v1/projects") as {
+    projects: { id: string; slug: string }[];
+  };
+  const storefront = projects.find((project) => project.slug === "storefront")!;
+  const { agents } = request(
+    "alice",
+    "GET",
+    `/v1/projects/${storefront.id}/agents`,
+  ) as { agents: { id: string }[] };
+  // Alice, an administrator, may read Bob's sessions, which are newer than
+  // hers.
+  for (const agent of agents) {
+    for (let made = 0; made < 7; made++) {
+      request("bob", "POST", `/v1/agents/${agent.id}/sessions`, {
+        title: "Made by Bob",
+      });
+    }
+  }
+
+  open("/p/storefront", "alice");
+  const rows = await (await part("rows")).findAllByRole("link");
+  expect(rows.length).toBe(6);
+  expect(rows[0].textContent).toContain("Explain the bundle rule in the cart");
+  for (const row of rows) expect(row.textContent).not.toContain("Made by Bob");
+});
+
 it("follows the sessions as they change, without being read again", async () => {
   open("/p/storefront", "alice");
   const waiting = await screen.findByRole("link", {

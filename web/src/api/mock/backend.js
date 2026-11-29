@@ -2028,14 +2028,19 @@ route("POST", "/v1/agents/{aid}/sessions", ({ who, body }, aid) => {
   return [201, sessionRecord(session)];
 });
 // The sessions that the caller may read: their own with sessions.run, and
-// everyone's with sessions.view_all or as an administrator.
+// everyone's with sessions.view_all or as an administrator. With mine, only
+// their own.
 route("GET", "/v1/agents/{aid}/sessions", ({ who, query }, aid) => {
   if (!UUID.test(aid)) notFound();
   const limit = page(query, "limit", 20, 100);
   const before = query.get("before") || "ffffffff-ffff-ffff-ffff-ffffffffffff";
   if (!UUID.test(before)) invalid("before must be an ID");
+  const mine = query.get("mine") || "false";
+  if (mine !== "true" && mine !== "false") {
+    invalid("mine must be true or false");
+  }
   const agent = one(db.agents, aid);
-  let by = null,
+  let by = mine === "true" ? who.id : null,
     readable = true;
   if (!who.admin) {
     const permissions = held(who, agent.project_id);

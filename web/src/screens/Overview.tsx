@@ -201,9 +201,9 @@ function SessionRow({ context, row }: { context: ProjectContext; row: Row }) {
   );
 }
 
-// useRecent returns the caller's sessions among each agent's newest ones,
-// newest first. The API lists sessions by agent, so it reads each agent's
-// sessions and merges them.
+// useRecent returns the caller's newest sessions, newest first. The API lists
+// sessions by agent, so it reads each agent's newest of the caller's own and
+// merges them.
 function useRecent(context: ProjectContext, me: Me) {
   const reads =
     can(context, "sessions.run") || can(context, "sessions.view_all");
@@ -211,15 +211,16 @@ function useRecent(context: ProjectContext, me: Me) {
   const ready = useFeedReady();
   const lists = useQueries({
     queries: context.agents.map((agent) => ({
-      queryKey: ["sessions", agent.id, { limit: RECENT }],
-      queryFn: () => readSessions(agent.id, RECENT),
+      queryKey: ["sessions", agent.id, { limit: RECENT, mine: true }],
+      queryFn: () => readSessions(agent.id, RECENT, { mine: true }),
       enabled: reads && ready,
     })),
   });
   const rows: Row[] = [];
   for (const [index, list] of lists.entries()) {
     for (const session of list.data?.sessions ?? []) {
-      // Without an identity provider every session is the caller's.
+      // The feed adds others' sessions to the list too. Without an identity
+      // provider every session is the caller's.
       if (me.id && session.created_by !== me.id) continue;
       const agent = context.agents[index];
       rows.push({ session, agent, stands: standing(session) });

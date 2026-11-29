@@ -61,21 +61,23 @@ export function take(session: Session) {
   );
 }
 
-// readSessions reads up to count of an agent's sessions, newest first: the
-// newest, or those before the session with the ID before. A session that
-// changes while they are read is returned as the stream reported it, which
-// is newer, and a session created meanwhile is included.
+// readSessions reads up to count of an agent's sessions that the caller may
+// read, or with mine only the caller's own, newest first: the newest, or
+// those before the session with the ID before. A session that changes while
+// they are read is returned as the stream reported it, which is newer, and a
+// session created meanwhile is included, whoever created it.
 export async function readSessions(
   agent: string,
   count: number,
-  before?: string,
+  { before, mine }: { before?: string; mine?: boolean } = {},
 ): Promise<SessionPage> {
   const since = clock;
   // Ask for one more than is returned, to tell whether there are older ones.
   const limit = Math.min(count + 1, LISTED);
   const { sessions } = await api.get<{ sessions: Session[] }>(
     `/v1/agents/${agent}/sessions?limit=${limit}` +
-      (before ? `&before=${before}` : ""),
+      (before ? `&before=${before}` : "") +
+      (mine ? "&mine=true" : ""),
   );
   const newer = [...told.values()].filter((each) => each.at > since);
   let read = sessions.map(
