@@ -201,6 +201,24 @@ async fn file_is_read_whole_or_a_range_of_it() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn file_that_the_runner_may_not_read_is_refused() {
+    let home = Home::new();
+    let file = home.path().join("workspace/secret.key");
+    fs::write(&file, "secret").unwrap();
+    fs::set_permissions(&file, Permissions::from_mode(0o000)).unwrap();
+    // Root reads any file.
+    if File::open(&file).is_ok() {
+        return;
+    }
+    let runner = start(runner(&home)).await;
+
+    let (status, _, refused) = runner.content("secret.key", None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let refused: Value = serde_json::from_slice(&refused).unwrap();
+    assert_eq!(refused, json!({"code": "not_permitted"}));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn file_is_written_with_the_directories_above_it() {
     let home = Home::new();
     let workspace = home.path().join("workspace");

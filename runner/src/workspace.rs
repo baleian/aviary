@@ -34,7 +34,6 @@ use time::{OffsetDateTime, PrimitiveDateTime};
 use tokio::sync::mpsc;
 use tokio::task;
 use tokio_util::io::{StreamReader, SyncIoBridge};
-use tower::ServiceExt;
 use tower_http::services::ServeFile;
 use walkdir::WalkDir;
 use zip::result::ZipResult;
@@ -323,10 +322,8 @@ pub async fn read(Query(asked): Query<At>, request: Request) -> Result<Response,
         Ok(found)
     })
     .await?;
-    match ServeFile::new(file).oneshot(request).await {
-        Ok(answer) => Ok(answer.map(Body::new)),
-        Err(never) => match never {},
-    }
+    // call would answer PermissionDenied with an empty 404.
+    Ok(ServeFile::new(file).try_call(request).await?.map(Body::new))
 }
 
 /// Writes the request body to the file at the path, replacing any existing
