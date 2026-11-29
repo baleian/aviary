@@ -3,11 +3,11 @@ import { useCaller } from "../session/auth.ts";
 import { api } from "./client.ts";
 import type { Me, Project } from "./types.ts";
 
-// A record with the number that picks its colour: its place in the list
-// that it came in, so that neighbours differ.
+// A record with tint, which picks its color: its index in the list that it
+// came in, so that neighbors differ.
 export type Tinted<T> = T & { tint: number };
 
-// useMe reads the caller. The request fails with the status 401 if nobody is
+// useMe reads the caller. The request fails with status 401 if nobody is
 // signed in and the installation has an identity provider.
 export function useMe() {
   const caller = useCaller();

@@ -6,8 +6,8 @@ import (
 	"testing"
 )
 
-// The client does not connect to the Supervisor's own host, nor to addresses
-// of its link.
+// The client does not connect to the Supervisor's own host or to link-local
+// addresses.
 func TestRefusedAddresses(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		t.Error("the client reached a loopback address")

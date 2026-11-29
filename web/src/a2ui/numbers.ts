@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { z } from "zod";
 
-// How the components of data write numbers, and how wide they are drawn.
+// How the data components format numbers, and measure their own width.
 
 export const FormatSchema = z
   .enum(["number", "percent", "currency", "duration", "bytes"])
@@ -34,8 +34,8 @@ export const HowSchema = {
     .optional(),
 };
 
-// show writes a number as its format says. compact writes a large one
-// shorter, as on an axis: 12.9K, $4.2M.
+// show formats a number as how says. compact shortens a large one, as on an
+// axis: 12.9K, $4.2M.
 export function show(value: number, how: How = {}, compact = false): string {
   if (!Number.isFinite(value)) return "–";
   const big = compact && Math.abs(value) >= 10000;
@@ -80,8 +80,8 @@ export function show(value: number, how: How = {}, compact = false): string {
   }
 }
 
-// ticks returns round values from below the lowest to above the highest, at
-// most about count steps apart.
+// ticks returns round values from low or below to high or above, in about
+// count equal steps.
 export function ticks(low: number, high: number, count = 4): number[] {
   const span = high - low || Math.abs(high) || 1;
   const raw = span / count;
@@ -101,7 +101,8 @@ export const numbers = (value: unknown): number[] =>
 export const texts = (value: unknown): string[] =>
   Array.isArray(value) ? value.map((each) => String(each)) : [];
 
-// useWidth returns how wide an element is, as it changes.
+// useWidth returns a ref and the element's current width, or fallback until
+// it is measured.
 export function useWidth(fallback: number) {
   const ref = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);

@@ -48,9 +48,9 @@ func (l fileListing) names() []string {
 // unsized is a body whose length the request does not tell.
 type unsized struct{ io.Reader }
 
-// files sends a request about the files of the session: what is the rest of
-// its address, and header the names and values of its header. It returns the
-// status, the header and the body of the answer.
+// files sends a request about the session's files: what is the rest of its
+// path, and header gives header names and values in turn. It returns the
+// response's status, header and body.
 func (s *supervisor) files(method, session, what string, body io.Reader, header ...string) (int, http.Header, string) {
 	s.t.Helper()
 	request, err := http.NewRequest(method, s.api+"/v1/sessions/"+session+"/files"+what, body)
@@ -86,7 +86,7 @@ func (s *supervisor) listed(session, what string) fileListing {
 	return listing
 }
 
-// code returns the code of an answer that refuses.
+// code returns the error code of a refusal.
 func code(body string) string {
 	var refusal declined
 	_ = json.Unmarshal([]byte(body), &refusal)
@@ -224,8 +224,8 @@ func TestTheFilesOfAWorkspace(t *testing.T) {
 		}
 	}
 
-	// An archive that the sandbox does not finish is cut off, so that it is
-	// not taken for all of it.
+	// An archive that the sandbox does not finish is cut off, so that the
+	// client does not take it for complete.
 	home.Cut()
 	response, err := httpClient.Get(s.api + "/v1/sessions/" + session + "/files/archive")
 	if err == nil {
@@ -236,8 +236,8 @@ func TestTheFilesOfAWorkspace(t *testing.T) {
 		t.Errorf("an archive that the sandbox broke off was read to its end, status %d; want the response cut off", response.StatusCode)
 	}
 
-	// A link tells what it names, and is listed as that if it is a file of
-	// the workspace.
+	// A link tells what it names, and has its target's type if the target is
+	// in the workspace.
 	home.Link("latest", "notes.txt")
 	home.Link("cache", "/var/cache")
 	linked := s.listed(session, "")
@@ -357,8 +357,8 @@ func TestFilesThatAreRefused(t *testing.T) {
 		t.Errorf("the sandbox is %s after requests that the API refuses by itself, want it asleep", state)
 	}
 
-	// A session that has ended has no files, and a session that does not
-	// exist none either.
+	// The files of a session that has ended are refused, and a session that
+	// does not exist is not found.
 	if status, _ := s.request("DELETE", "/v1/sessions/"+session, "", nil); status != http.StatusOK {
 		t.Fatalf("DELETE session: status %d", status)
 	}
@@ -420,7 +420,7 @@ func TestASandboxIsWokenForItsFiles(t *testing.T) {
 	}
 	aviary.service.Room(0)
 
-	// So for a sandbox that has crashed, until it is reverted.
+	// The same holds for a sandbox that has crashed, until it is reverted.
 	aviary.service.Crash(name, "out of memory")
 	unavailable("that has crashed", "sandbox_unavailable")
 

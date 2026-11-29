@@ -12,11 +12,11 @@ import (
 	"aviary/supervisor/store"
 )
 
-// announcing is a Store that announces every session that is changed through
-// it, or whose turns are, so that the Supervisors can send the session to the
-// clients that watch it. Two changes are left to the one that follows at
-// once: dispatching a turn, which is then followed, and recording how its
-// harness finished, after which the turn ends.
+// announcing is a Store that announces every session changed through it,
+// directly or through its turns, so that the Supervisors can send the session
+// to the clients that watch it. Two changes are not announced because another
+// follows at once: dispatching a turn, which is then followed, and recording
+// how its harness finished, after which the turn ends.
 type announcing struct {
 	store.Store
 	events *events.Streams
@@ -30,7 +30,7 @@ func (a announcing) changed(ctx context.Context, sessionID uuid.UUID) {
 	}
 }
 
-// turnChanged announces the session of the turn.
+// turnChanged announces the turn's session.
 func (a announcing) turnChanged(ctx context.Context, turnID uuid.UUID) {
 	turn, err := a.Turn(ctx, turnID)
 	if err != nil {

@@ -9,8 +9,8 @@ import { Blank } from "../ui/Blank.tsx";
 import { useAnnounce } from "./announce.tsx";
 import { Wait } from "./Signed.tsx";
 
-// Missing is the screen of what the caller cannot see: it does not exist,
-// or the caller has no access to it.
+// Missing is shown for something that does not exist or that the caller
+// cannot access.
 export function Missing() {
   return (
     <Blank
@@ -26,7 +26,7 @@ export function Missing() {
   );
 }
 
-// Failed is the screen of a request that the API refused.
+// Failed is shown for a failed request.
 export function Failed({ error }: { error: Error }) {
   const refused = error instanceof ApiError && error.status === 403;
   return (
@@ -43,15 +43,15 @@ export function Failed({ error }: { error: Error }) {
   );
 }
 
-// ProjectFrame is the frame of the screens of a project: it reads the
-// project of the path, and gives it to the screen.
+// ProjectFrame loads the project in the path and passes it to the project's
+// screens.
 export function ProjectFrame() {
   const { project: slug = "" } = useParams();
   const found = useProjectContext(slug);
   const ready = found.state === "ready";
   const announce = useAnnounce(ready ? found.context : undefined);
   useFeed(ready ? found.context.project.id : undefined, announce);
-  // The console comes back to the project that was last in view.
+  // Home opens the last viewed project.
   useEffect(() => {
     if (ready) prefs.set("project", slug);
   }, [ready, slug]);

@@ -1,6 +1,6 @@
 import { toast } from "./toast.ts";
 
-// copy puts a text on the clipboard, and says whether it did. what names
+// copy writes text to the clipboard and reports whether it did. what names
 // the text, such as "link".
 export async function copy(text: string, what: string) {
   try {

@@ -58,7 +58,7 @@ describe("standing", () => {
   it("is that of the newest turn while it has not ended", () => {
     const waits = session({ last_turn: turn({ approvals: asks }) });
     expect(standing(waits)).toBe("waiting");
-    // Also in a session that is being ended.
+    // Also while the session is ending.
     expect(standing({ ...waits, ended_at: "x" })).toBe("waiting");
   });
 

@@ -1,21 +1,21 @@
-# Binds no port on the host, so that clusters of the e2e can run at once.
+# Binds no host port, so that several e2e clusters can run at once.
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
 nodes:
   - role: control-plane
   - role: worker
   - role: worker
-# Agent Substrate issues the certificates of its components and of the
-# Supervisors as pod certificates, and publishes the certificates that sign
-# them as cluster trust bundles.
+# Agent Substrate issues pod certificates to its components and the
+# Supervisors, and publishes its signing certificates as cluster trust
+# bundles.
 featureGates:
   ClusterTrustBundle: true
   ClusterTrustBundleProjection: true
   PodCertificateRequest: true
 runtimeConfig:
   "certificates.k8s.io/v1beta1": "true"
-# containerd reads the mirrors of registries from the files that
-# make cluster-up writes on the nodes.
+# containerd reads registry mirrors from the files that make cluster-up
+# writes on the nodes.
 containerdConfigPatches:
   - |
     [plugins."io.containerd.grpc.v1.cri".registry]

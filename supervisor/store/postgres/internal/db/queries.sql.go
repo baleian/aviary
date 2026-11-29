@@ -621,9 +621,9 @@ type CreateSessionParams struct {
 	AgentID   uuid.UUID
 }
 
-// Returns no row if the agent does not exist or is deleted. The agent is
-// locked as the insert locks it anyway, but before it is read: an agent
-// that is being deleted is read as deleted.
+// Returns no row if the agent does not exist or is deleted. It takes the key
+// share lock that the insert takes anyway, but before reading the agent, so
+// that an agent being deleted is read as deleted.
 func (q *Queries) CreateSession(ctx context.Context, arg CreateSessionParams) (Session, error) {
 	row := q.db.QueryRow(ctx, createSession,
 		arg.ID,
@@ -1424,13 +1424,9 @@ type IdleSandboxesRow struct {
 	Idle    float64
 }
 
-// Lists the sessions whose sandboxes are recorded awake and that have no
-// unfinished turn, the longest idle first: idle is the seconds since the
-// session's last turn ended. A session whose unfinished turn waits for a
-// person and is not asked to stop is idle too, since the oldest of the turn's
-// requests that wait for an answer was made. A sandbox that
-// was used since is idle only since then. A session's unfinished turn is its
-// last.
+// Lists the sessions whose sandboxes are recorded awake and idle, as
+// store.Store.IdleSandboxes describes, the longest idle first; idle is in
+// seconds. A session's unfinished turn is its last.
 func (q *Queries) IdleSandboxes(ctx context.Context, max int32) ([]IdleSandboxesRow, error) {
 	rows, err := q.db.Query(ctx, idleSandboxes, max)
 	if err != nil {
@@ -1476,8 +1472,7 @@ type IsAgentMcpServerParams struct {
 	McpServerID uuid.UUID
 }
 
-// Reports whether the agent of the session begins its sessions with the
-// server.
+// Reports whether the session's agent starts its sessions with the server.
 func (q *Queries) IsAgentMcpServer(ctx context.Context, arg IsAgentMcpServerParams) (bool, error) {
 	row := q.db.QueryRow(ctx, isAgentMcpServer, arg.SessionID, arg.McpServerID)
 	var column_1 bool
@@ -1517,7 +1512,7 @@ type LastSurfaceCallParams struct {
 	Surface string
 }
 
-// The last call of the turn that waited on the surface.
+// Returns the turn's last call that waited on the surface.
 func (q *Queries) LastSurfaceCall(ctx context.Context, arg LastSurfaceCallParams) (string, error) {
 	row := q.db.QueryRow(ctx, lastSurfaceCall, arg.TurnID, arg.Surface)
 	var id string
@@ -1548,7 +1543,7 @@ type LastTurnRow struct {
 }
 
 // Returns the origin of the session's dispatched turn with the highest
-// number, which the unique key of the session's turns finds.
+// number; the unique key on (session_id, seq) serves the order.
 func (q *Queries) LastTurn(ctx context.Context, sessionID uuid.UUID) (LastTurnRow, error) {
 	row := q.db.QueryRow(ctx, lastTurn, sessionID)
 	var i LastTurnRow
@@ -1688,7 +1683,7 @@ type ListLeftAttachmentsParams struct {
 	Count  int32
 }
 
-// Lists the sessions that ended before before and may have left attachments
+// Lists the sessions that ended before @before and may have left attachments
 // in the object storage.
 func (q *Queries) ListLeftAttachments(ctx context.Context, arg ListLeftAttachmentsParams) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, listLeftAttachments, arg.Before, arg.Count)
@@ -1819,7 +1814,7 @@ type ListPermissionsParams struct {
 }
 
 // Returns, for each member of the project that is the user or one of the
-// groups, its own permissions or those of its role.
+// groups, its own permissions or its role's.
 func (q *Queries) ListPermissions(ctx context.Context, arg ListPermissionsParams) ([][]string, error) {
 	rows, err := q.db.Query(ctx, listPermissions, arg.ProjectID, arg.UserID, arg.Groups)
 	if err != nil {
@@ -2024,9 +2019,9 @@ type ListSessionMcpServersRow struct {
 	McpServerID uuid.UUID
 }
 
-// Returns the MCP servers that the next turns of the sessions that have not
-// ended have: those of their agents, but for what each session turned on or
-// off, in the order of the project's servers.
+// Returns, for each session that has not ended, the MCP servers of its next
+// turns: the agent's servers with what the session turned on or off, in the
+// order of the project's servers.
 func (q *Queries) ListSessionMcpServers(ctx context.Context, sessionIds []uuid.UUID) ([]ListSessionMcpServersRow, error) {
 	rows, err := q.db.Query(ctx, listSessionMcpServers, sessionIds)
 	if err != nil {
@@ -2313,7 +2308,7 @@ type ListUnfinishedTurnsRow struct {
 
 // Lists the turns that have not ended. age is the seconds since the turn left
 // the queue or, for a queued turn, since its message. asking is the number of
-// its approval requests that wait for a person.
+// its requests that wait for a person.
 func (q *Queries) ListUnfinishedTurns(ctx context.Context) ([]ListUnfinishedTurnsRow, error) {
 	rows, err := q.db.Query(ctx, listUnfinishedTurns)
 	if err != nil {
@@ -2478,7 +2473,7 @@ type LockUnsentAttachmentsParams struct {
 	SessionID uuid.UUID
 }
 
-// Locks those of the attachments that are of the session and that no message
+// Locks the given attachments that are the session's and that no message
 // carries, until the transaction ends.
 func (q *Queries) LockUnsentAttachments(ctx context.Context, arg LockUnsentAttachmentsParams) ([]Attachment, error) {
 	rows, err := q.db.Query(ctx, lockUnsentAttachments, arg.Ids, arg.SessionID)
@@ -2531,7 +2526,7 @@ type NextTurnsRow struct {
 	Waited       float64
 }
 
-// Lists the oldest queued turns, with the sandboxes of their sessions.
+// Lists the oldest queued turns, with their sessions' sandboxes.
 func (q *Queries) NextTurns(ctx context.Context, max int32) ([]NextTurnsRow, error) {
 	rows, err := q.db.Query(ctx, nextTurns, max)
 	if err != nil {
@@ -2784,9 +2779,8 @@ type ResolveApprovalRow struct {
 	Waited  float64
 }
 
-// Records that the harness has received its answer, and returns the request
-// and the seconds it waited. It returns no row if the request was already
-// resolved.
+// Records the request's outcome, and returns the request and the seconds it
+// waited. It returns no row if the request was already resolved.
 func (q *Queries) ResolveApproval(ctx context.Context, arg ResolveApprovalParams) (ResolveApprovalRow, error) {
 	row := q.db.QueryRow(ctx, resolveApproval, arg.Outcome, arg.TurnID, arg.ID)
 	var i ResolveApprovalRow
@@ -3015,7 +3009,8 @@ type SetSandboxParams struct {
 }
 
 // Changes the session's sandbox only if it is still @was. An empty string
-// means none. A sandbox that is set is asleep, as sandboxes are created.
+// means none. A sandbox that is set is recorded asleep, since sandboxes are
+// created asleep.
 func (q *Queries) SetSandbox(ctx context.Context, arg SetSandboxParams) (int64, error) {
 	result, err := q.db.Exec(ctx, setSandbox, arg.Sandbox, arg.ID, arg.Was)
 	if err != nil {
@@ -3106,8 +3101,8 @@ from approvals where turn_id = $1
 `
 
 // The seconds that the turn's requests waited for their answers, until now
-// for those that wait. A request that the turn's end resolved waited until
-// then.
+// for those that wait. A request resolved without an answer waited until it
+// was resolved.
 func (q *Queries) WaitedForAnswers(ctx context.Context, turnID uuid.UUID) (float64, error) {
 	row := q.db.QueryRow(ctx, waitedForAnswers, turnID)
 	var waited float64

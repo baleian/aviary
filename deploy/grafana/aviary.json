@@ -12,7 +12,7 @@
       }
     ]
   },
-  "description": "Sandboxes, turns, latency, tokens and secret stores of an Aviary installation, from its metrics, and what its sandboxes sent out, from the log of the egress gateway.",
+  "description": "Sandboxes, turns, latency, tokens and secret stores of an Aviary installation, from its metrics, and what its sandboxes sent out, from the egress gateway's log.",
   "editable": true,
   "graphTooltip": 1,
   "links": [],
@@ -65,7 +65,7 @@
     {
       "type": "stat",
       "title": "Turns",
-      "description": "Turns that have left the queue and not ended, whether starting, running or awaiting approval, and turns that wait in the queue, now.",
+      "description": "Turns that have left the queue and not ended, whether starting, running or awaiting approval, and turns waiting in the queue, now.",
       "id": 3,
       "gridPos": {"h": 4, "w": 4, "x": 4, "y": 1},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
@@ -539,7 +539,7 @@
     {
       "type": "timeseries",
       "title": "Turns by state",
-      "description": "Turns that have not ended. A turn that has left the queue is starting until its harness has the message, and then running, or awaiting approval while one of its requests waits for a person. All three take room among the turns that may run at once.",
+      "description": "Turns that have not ended. A turn that has left the queue is starting until its harness has the message, and then running, or awaiting approval while one of its requests waits for a person.",
       "id": 101,
       "gridPos": {"h": 8, "w": 12, "x": 4, "y": 19},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
@@ -592,7 +592,7 @@
     {
       "type": "timeseries",
       "title": "Oldest turn by state",
-      "description": "Age of the oldest turn in each state: since its message for a queued turn, and since it left the queue for the others. An age well beyond the limit of its state means that no Supervisor is ending the turn.",
+      "description": "Age of the oldest turn in each state: since its message for a queued turn, and since it left the queue for the others. A queued or starting turn well beyond its state's limit means that no Supervisor is ending it.",
       "id": 102,
       "gridPos": {"h": 8, "w": 8, "x": 16, "y": 19},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
@@ -909,7 +909,7 @@
     {
       "type": "timeseries",
       "title": "Queue length when accepted",
-      "description": "Queued turns, the new one included, when turns were accepted. 0 for a turn that started at once.",
+      "description": "Queued turns, the new one included, when turns were accepted: 1 when no other turn was queued.",
       "id": 28,
       "gridPos": {"h": 8, "w": 6, "x": 6, "y": 43},
       "interval": "1m",
@@ -985,7 +985,7 @@
     {
       "type": "timeseries",
       "title": "Approval requests waiting",
-      "description": "Approval requests that wait for a person's answer. A turn can have several.",
+      "description": "Requests that wait for a person's answer: approval requests, and surfaces that an agent waits on. A turn can have several.",
       "id": 103,
       "gridPos": {"h": 8, "w": 6, "x": 18, "y": 43},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
@@ -1459,7 +1459,7 @@
     {
       "type": "stat",
       "title": "Secret reads in range",
-      "description": "Values read from secret stores in the selected range, and reads that failed. A model request whose key cannot be read gets 503.",
+      "description": "Values read from secret stores in the selected range, and reads that failed. A model or MCP request whose secret cannot be read fails.",
       "id": 73,
       "gridPos": {"h": 8, "w": 6, "x": 18, "y": 78},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
@@ -1518,7 +1518,7 @@
     {
       "type": "table",
       "title": "Requests that leave the sandboxes",
-      "description": "What the sandboxes sent out, from the log of the egress gateway: each connection that it passed on unread, to its host, and each request that it read, to its host and path. Requests that the gateway refused are left out. The user is the name of who sent the turn's message, or the identity provider's subject if it gave no name.",
+      "description": "What the sandboxes sent out, from the egress gateway's log: each connection that it passed through unread, by host, and each request that it read, by host and path. Requests that the gateway refused are left out. The user is the name of whoever sent the turn's message, or the identity provider's subject if it gave no name.",
       "id": 91,
       "gridPos": {"h": 12, "w": 24, "x": 0, "y": 87},
       "datasource": {"type": "loki", "uid": "${logs}"},

@@ -1,18 +1,16 @@
 import type { Session, Turn } from "../api/types.ts";
 import { clip } from "./format.ts";
 
-// How a turn stands. Besides the states of the API it tells apart the
-// moments of a running turn that look different: before its harness has the
-// message, while it waits for a person to approve or to answer, and after it
-// was told to stop.
+// Status is a turn's state, with the phases of a running turn that the web
+// UI shows differently: before the harness has the message, while it waits
+// for an approval or an answer, and after it was asked to stop.
 export type Status =
   Turn["state"] | "starting" | "waiting" | "asking" | "stopping";
 
-// How a session stands: as its newest turn, or "ended" for a session that
-// has ended, or "none" for one without turns.
+// Standing is the status of a session's newest turn, "ended" for an ended
+// session, or "none" for a session without turns.
 export type Standing = Status | "ended" | "none";
 
-// What the console calls each way that a turn or a session stands.
 export const STATUS_NAMES: Record<Standing, string> = {
   queued: "Queued",
   starting: "Starting",
@@ -36,10 +34,10 @@ export function status(turn: Turn): Status {
   return turn.started_at ? "running" : "starting";
 }
 
-// followed returns how a turn stands whose events the console follows. A
-// turn that has to wait is told its place in the queue. One without a place
-// was taken at once and waits only for its sandbox, though its record says
-// "queued" until its harness has the message.
+// followed returns the status of a turn whose events the web UI follows. A
+// turn that waits in the queue has a position. A queued turn without one was
+// dispatched at once and waits only for its sandbox: its cached state stays
+// "queued" until the web UI learns that it left the queue.
 export function followed(turn: Turn): Status {
   const stands = status(turn);
   return stands === "queued" && !turn.position ? "starting" : stands;
@@ -52,22 +50,22 @@ export function standing(session: Session): Standing {
   return turn ? status(turn) : "none";
 }
 
-// standingText says in a word or two how a session stands. A session that
-// expired says so.
+// standingText returns a session's standing in words, and "Expired" for a
+// session that expired.
 export function standingText(session: Session): string {
   const stands = standing(session);
   if (stands === "ended" && session.end_reason === "expired") return "Expired";
   return STATUS_NAMES[stands];
 }
 
-// working reports whether a session takes room among the turns that run.
+// working reports whether stands means a dispatched turn that has not ended.
 export function working(stands: Standing): boolean {
   return ["starting", "running", "waiting", "asking", "stopping"].includes(
     stands,
   );
 }
 
-// suggest makes the title of a session from its first message.
+// suggest returns a session title for its first message.
 export function suggest(text: string): string {
   return clip(text.split("\n").find((line) => line.trim()) ?? text, 72);
 }

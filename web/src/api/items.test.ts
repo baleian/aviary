@@ -6,7 +6,7 @@ import type { Turn } from "./types.ts";
 
 type Event = [type: string, data: Record<string, unknown>];
 
-// said returns what a turn has said and done after the events.
+// said returns a turn's items after the events.
 const said = (...events: Event[]) =>
   events.reduce<Said>((so, [type, data]) => add(so, type, data), NOTHING).items;
 
@@ -51,7 +51,7 @@ it("keeps a tool call where it began, with its updates applied", () => {
     ["tool.call", { id: "c1", title: "bash", kind: "execute", input: {} }],
     piece("Running it.", "m1"),
     ["tool.update", { id: "c1", status: "completed", output: "done" }],
-    // The message goes on: the update began no item.
+    // The message continues: the update started no item.
     piece(" Done.", "m1"),
     ["tool.call", { id: "c2", kind: "read" }],
     piece("Next.", "m1"),
@@ -192,8 +192,8 @@ it("assembles what the API records of the turn", async () => {
       `/v1/agents/${agent.id}/sessions`,
       { title: "Assembled" },
     );
-    // A request that is not a question has the agents of the mock work
-    // with their tools.
+    // A message that is not a question makes the mock agents use their
+    // tools.
     const turn = await api.post<Turn>(`/v1/sessions/${session.id}/messages`, {
       text: "Note down that the checkout total rounds twice, and run the tests.",
     });
@@ -242,7 +242,7 @@ it("puts the messages of a surface together, with the answers on it in their ord
     {
       type: "surface",
       id: "s1",
-      // The data that the person sent is the surface's from then on.
+      // The data that the person sent becomes the surface's data.
       messages: [
         created,
         {

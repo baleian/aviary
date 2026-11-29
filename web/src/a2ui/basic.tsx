@@ -39,9 +39,9 @@ import { type Children, grow, kids } from "./layout.tsx";
 import { useStanding } from "./standing.ts";
 import { Errors, Unloaded } from "./views.tsx";
 
-// The implementations of the basic catalog of A2UI, as the console looks.
+// The components of A2UI's basic catalog, in the web UI's style.
 
-// Whether a text is the label of a control, which shows it on one line.
+// Whether a text is a control's label, which shows it on one line.
 const Inline = createContext(false);
 
 const Text = createComponentImplementation(TextApi, ({ props }) => {
@@ -62,9 +62,9 @@ const Text = createComponentImplementation(TextApi, ({ props }) => {
   );
 });
 
-// What a video or a sound may be loaded from: the console's own origin, or
-// the data of the message. An agent's address elsewhere would tell another
-// site who reads the conversation.
+// Where a video or audio may be loaded from: the web UI's own origin, or the
+// message's data. A URL on another site would tell that site who reads the
+// conversation.
 function loadable(url: string): boolean {
   if (/^(data:(image|video|audio)\/|blob:)/i.test(url)) return true;
   try {
@@ -91,9 +91,9 @@ const FITS: Record<string, CSSProperties["objectFit"]> = {
   scaleDown: "scale-down",
 };
 
-// A picture may also be at another site, over HTTPS. The
-// Content-Security-Policy of the installation decides whether the browser
-// loads it from there, and a picture that does not load shows as missing.
+// An image may also come from another site over HTTPS. The installation's
+// Content-Security-Policy decides whether the browser loads it, and an image
+// that does not load shows as missing.
 const Image = createComponentImplementation(ImageApi, ({ props }) => {
   const url = String(props.url ?? "");
   const size = SIZES[props.variant ?? "mediumFeature"];
@@ -111,7 +111,7 @@ const Image = createComponentImplementation(ImageApi, ({ props }) => {
   );
 });
 
-// The icons of A2UI, as the icons of the console.
+// A2UI's icons, mapped to the web UI's icons.
 const ICONS: Record<string, IconName> = {
   accountCircle: "user",
   add: "plus",
@@ -557,7 +557,8 @@ const DateTimeInput = createComponentImplementation(
     const time = !!props.enableTime;
     const type = date && time ? "datetime-local" : time ? "time" : "date";
     const raw = String(props.value ?? "");
-    // An input of a date and a time takes neither seconds nor a zone.
+    // The inputs take no time zone, so the value keeps only its date, its
+    // time to the minute, or both.
     const value =
       type === "datetime-local"
         ? raw.slice(0, 16)

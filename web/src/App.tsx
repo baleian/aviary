@@ -16,15 +16,15 @@ import { ProjectFrame } from "./shell/ProjectFrame.tsx";
 import { NotFound, Signed, Wait } from "./shell/Signed.tsx";
 import { Toasts } from "./ui/Toasts.tsx";
 
-// The workspace is loaded when it is first opened: it brings what renders
-// the Markdown of the agents, which the other screens do not need.
+// The workspace is loaded on first use: it brings the Markdown renderer,
+// which no other screen needs.
 const Workspace = lazy(async () => {
   const module = await import("./screens/workspace/Workspace.tsx");
   return { default: module.Workspace };
 });
 
-// Home goes to where a caller begins: the project that was last in view, or
-// the caller's only project, or else the list of projects.
+// Home redirects to the last viewed project, the caller's only project, or
+// else the project list.
 function Home() {
   const projects = useProjects().data ?? [];
   const last = prefs.get("project");
@@ -34,8 +34,6 @@ function Home() {
   return <Navigate to={known ? `/p/${known.slug}` : "/projects"} replace />;
 }
 
-// App is the console: its screens, by their paths, and the messages that
-// show above them.
 export function App() {
   return (
     <>

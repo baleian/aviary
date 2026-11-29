@@ -5,19 +5,19 @@
   </picture>
 </h1>
 <p align="center">
-  AI agent harnesses on Kubernetes, each session in a sandbox of its own.
+  AI agent harnesses on Kubernetes, each session in its own sandbox.
 </p>
 
 Aviary runs AI agent harnesses, such as OpenCode, Codex and Claude Code, on
 Kubernetes. You connect your model providers, describe your agents, and give
 them work in a web UI or through an API. Each conversation is a session with
-a sandbox of its own, which
-[Agent Substrate](https://github.com/agent-substrate/substrate) runs: the
-agent's harness in gVisor, with a home that keeps the conversation and the
-files of the session between turns.
+its own sandbox, run by
+[Agent Substrate](https://github.com/agent-substrate/substrate): the agent's
+harness runs in gVisor, and its home directory keeps the conversation and
+the session's files between turns.
 
 > **Status:** Aviary is at an early stage and has only run on a local
-> cluster. See its
+> cluster. See the
 > [limitations](docs/src/content/docs/start/overview.md#limitations).
 
 ## How it works
@@ -26,46 +26,45 @@ files of the session between turns.
   <img src="docs/src/assets/diagrams/architecture.svg" width="900" alt="The parts of Aviary, and what each of them talks to">
 </p>
 
-Clients call the API of the **Supervisor**, which has Agent Substrate run
-the sandbox of each session and gives its turns to the **runner** in the
-sandbox. A sandbox reaches the outside only through the **egress gateway**
-of Substrate, which asks the Supervisor for the secrets of the turn and puts
-them into its requests.
+Clients call the **Supervisor**'s API. The Supervisor has Agent Substrate
+run each session's sandbox, and hands the session's turns to the **runner**
+inside it. A sandbox reaches the outside only through Substrate's **egress
+gateway**, which gets the turn's secrets from the Supervisor and adds them
+to outgoing requests.
 [How it works](docs/src/content/docs/start/how-it-works.md) follows a
 message from the API to the sandbox and back.
 
 ## Why Aviary
 
-- **Sessions that last.** A session keeps its conversation and its files
-  across turns. One that is not in use is put to sleep: a snapshot keeps
-  it, so it uses no CPU or memory, and its next turn wakes it where it was.
+- **Sessions that last.** A session keeps its conversation and files across
+  turns. An idle session is put to sleep: a snapshot holds it, so it uses no
+  CPU or memory, and the next turn wakes it where it left off.
 - **No keys in sandboxes.** A project registers its model providers, and no
-  sandbox holds a provider's API key: the key is put into a model request on
-  its way out.
+  sandbox holds a provider's API key: the key is added to each model request
+  on its way out.
 - **Controlled egress.** An agent reaches only the hosts that the
-  installation and its turn allow, and every connection that leaves its
-  sandbox is logged with the turn and the user that it is for.
+  installation and its turn allow, and every connection that leaves a
+  sandbox is logged with its turn and user.
 - **A person in the loop.** An agent acts without asking. When its harness
-  asks a person, as for the approval of a plan, the turn waits for the
-  answer.
+  asks a person, for example to approve a plan, or the agent waits on a form
+  that it draws in the conversation, the turn waits for the answer.
 - **Made for many users.** With an identity provider, callers are
-  authenticated and limited to what their role allows in each project. The
-  turns that run at once are limited, and further turns wait in order.
+  authenticated and limited to what their role allows in each project.
+  Turns run as workers have room, and the rest wait in order.
 - **Your harnesses, models and infrastructure.** A harness is an image that
   speaks the [Agent Client Protocol](https://agentclientprotocol.com). A
   model provider is a URL and a key: a provider's API, an AI gateway or your
-  own model server. The database and the event log are reached through
-  plugins.
+  own model server. The Supervisor reaches its database and event log
+  through plugins.
 
 ## Who it is for
 
 - **People who give agents work.** Register your model providers and MCP
   servers, describe your agents, and work with them in the web UI. Aviary
-  runs in a Kubernetes cluster today, which the quick start creates on your
-  machine.
-- **Platform engineers.** Run agents for the users of an organization on a
-  cluster of your own: connect Aviary to your database, identity provider
-  and storage, and decide what the sandboxes run and reach.
+  runs in a Kubernetes cluster; the quick start creates one on your machine.
+- **Platform engineers.** Run agents for the users of an organization on
+  your own cluster: connect Aviary to your database, identity provider and
+  storage, and decide what the sandboxes run and reach.
 - **Contributors.** See how the parts fit together, build and test them, and
   add a harness or a plugin.
 
@@ -73,17 +72,17 @@ message from the API to the sandbox and back.
 
 ```sh
 make cluster-up        # create a kind cluster
-make substrate         # install what Agent Substrate, which runs the sandboxes, needs
-make postgres valkey   # install a database and an event log in it
-make images            # build the images and put them in the cluster
+make substrate         # prepare the cluster for Agent Substrate
+make postgres valkey   # install a database and an event log
+make images            # build the images and load them into the cluster
 make deploy            # install Aviary and Agent Substrate with the Helm chart
-make web               # build the web UI and install it
+make web               # build and install the web UI
 ```
 
-The web UI is then at http://localhost:8082. Add a model provider, create an
-agent and send it a message. The
-[quick start](docs/src/content/docs/start/quick-start.md) lists what your
-machine needs, and has the details.
+Then open the web UI at http://localhost:8082, create a project, add a model
+provider, create an agent and send it a message. The
+[quick start](docs/src/content/docs/start/quick-start.md) lists the tools
+your machine needs and walks through each step.
 
 ## Documentation
 
@@ -114,8 +113,8 @@ machine needs, and has the details.
   [Configuration](docs/src/content/docs/reference/configuration.md) ·
   [Metrics](docs/src/content/docs/reference/metrics.md)
 
-The pages are in [`docs/`](docs), and `make docs-dev` serves them as a site
-at http://localhost:4321.
+The pages are in [`docs/`](docs); `make docs-dev` serves them as a site at
+http://localhost:4321.
 
 ## License
 

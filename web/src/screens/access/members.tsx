@@ -19,14 +19,14 @@ import { nameOf } from "../../ui/who.ts";
 
 // held returns the permissions that a set of ticked boxes stands for: seeing
 // the project is always among them, and controlling every session includes
-// seeing them.
+// seeing every session.
 function held(ticked: Permission[]): Permission[] {
   const set = new Set<Permission>([...ticked, "project.view"]);
   if (set.has("sessions.control_all")) set.add("sessions.view_all");
   return PERMISSIONS.filter((permission) => set.has(permission));
 }
 
-// PermissionBoxes is the list of the permissions, with a box each.
+// PermissionBoxes is a checkbox for each permission.
 function PermissionBoxes({
   value,
   onChange,
@@ -65,7 +65,7 @@ function PermissionBoxes({
 }
 
 // AddMember is the dialog that adds a person or a group to a project, with
-// a role or with permissions of its own.
+// a role or with custom permissions.
 export function AddMember({
   context,
   onClose,
@@ -160,8 +160,8 @@ export function AddMember({
   );
 }
 
-// CustomPermissions is the dialog that gives a member permissions of its
-// own, in place of a role.
+// CustomPermissions is the dialog that gives a member custom permissions in
+// place of a role.
 export function CustomPermissions({
   context,
   member,
@@ -195,7 +195,8 @@ export function CustomPermissions({
   );
 }
 
-// RemoveMember asks whether to remove a member from a project, and does.
+// RemoveMember asks whether to remove a member from a project, and removes
+// it.
 export function RemoveMember({
   context,
   member,

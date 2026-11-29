@@ -1,6 +1,5 @@
 // Package resp implements an events.Log on a server that speaks RESP and
-// supports streams, Lua scripts and pub/sub. More than one product serves
-// this protocol.
+// supports streams, Lua scripts and pub/sub, such as Valkey or Redis.
 //
 // The URL of such a log has the scheme valkey or redis, or valkeys or rediss
 // for TLS:
@@ -36,9 +35,10 @@ const (
 
 // receive records message ARGV[1] of the turn's runner and, if ARGV[2] is not
 // empty, appends the event of type ARGV[2] with data ARGV[3] to the stream,
-// atomically. It ignores a message that is already recorded, since a runner
-// may resend a message that the Supervisor it lost is still recording. It
-// returns -1 for a message that does not follow the last recorded one.
+// atomically. It ignores a message that is already recorded, since
+// Supervisors that follow the same turn, or read its events again, receive
+// the same messages. It returns -1 for a message that does not follow the
+// last recorded one.
 var receive = valkey.NewLuaScript(`
 local last = tonumber(redis.call('GET', KEYS[2]) or '0')
 local seq = tonumber(ARGV[1])
@@ -215,9 +215,9 @@ func key(turnID uuid.UUID) string {
 	return "turn:" + turnID.String()
 }
 
-// receivedKey returns the key of the sequence number of the last recorded
-// message. Its hash tag puts it in the cluster slot of the turn's stream, so
-// that one script can use both.
+// receivedKey returns the key that holds the sequence number of the last
+// recorded message. Its hash tag puts it in the cluster slot of the turn's
+// stream, so that one script can use both.
 func receivedKey(turnID uuid.UUID) string {
 	return "{turn:" + turnID.String() + "}:received"
 }

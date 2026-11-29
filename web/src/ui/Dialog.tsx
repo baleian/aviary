@@ -10,12 +10,12 @@ import { cls } from "../lib/cls.ts";
 import { sentence } from "../lib/format.ts";
 import { Icon } from "./Icon.tsx";
 
-// Dialog is a dialog with a form. onSubmit runs when the form is sent: the
-// dialog shows the message of what it throws, and closes with what it
-// returns. onClose gets that, or null if the dialog was dismissed.
+// Dialog is a modal form. On submit, it shows the message of an error that
+// onSubmit throws, or closes with what onSubmit returns. onClose receives
+// that result, or null if the dialog was dismissed.
 //
-// The focus goes to the field marked data-autofocus, or else to the first
-// field, or else to the button that sends the form.
+// Focus starts on the field marked data-autofocus, else the first field,
+// else the submit button.
 export function Dialog<T>({
   title,
   lead,
@@ -29,7 +29,7 @@ export function Dialog<T>({
   title: ReactNode;
   // A line below the title.
   lead?: ReactNode;
-  // The text of the button that sends the form.
+  // The submit button's text.
   action?: string;
   danger?: boolean;
   size?: "wide" | "slim";
@@ -79,7 +79,7 @@ export function Dialog<T>({
         onClose(null);
       }}
       onPointerDown={(event) => {
-        // A press on the backdrop is a press on the dialog itself.
+        // A press on the backdrop targets the dialog element itself.
         if (event.target === event.currentTarget) onClose(null);
       }}
     >

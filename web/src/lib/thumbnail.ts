@@ -1,12 +1,12 @@
 import type { Kind } from "./files.ts";
 
-// The side of a thumbnail, in pixels: twice that of the tile it is shown
-// in, for the screens that have the pixels.
+// The thumbnail's side in pixels, larger than its tile so that it stays sharp
+// on high-density screens.
 const SIDE = 96;
 
-// thumbnail draws a small square picture of a file: the middle of a picture,
-// or the top of the first page of a PDF. It returns the picture itself, as a
-// data URL, or null for a file that the browser cannot draw.
+// thumbnail renders a square thumbnail of a file: the center of an image, or
+// the top of a PDF's first page. It returns a data URL, or null if the
+// browser cannot render the file.
 export async function thumbnail(
   file: Blob,
   kind: Kind,
@@ -15,13 +15,14 @@ export async function thumbnail(
     if (kind.view === "pdf") return await ofPage(file);
     if (kind.view === "image") return await ofPicture(file, kind.type);
   } catch {
-    // The file is not what its name says, or the browser does not draw it.
+    // The file does not match its name, or the browser cannot render it.
   }
   return null;
 }
 
 async function ofPicture(file: Blob, type = ""): Promise<string | null> {
-  // The file is drawn as what its name says it is, whatever it came as.
+  // Render the file as the type that its name gives, whatever type it came
+  // with.
   const address = URL.createObjectURL(file.slice(0, file.size, type));
   try {
     const picture = new Image();
@@ -45,8 +46,8 @@ async function ofPage(file: Blob): Promise<string | null> {
   }
 }
 
-// square returns as much of a picture as fills a square: from its top if at
-// is 0, and from its middle if at is 0.5.
+// square crops a picture to a square: from the top if at is 0, and from the
+// middle if at is 0.5.
 function square(
   picture: CanvasImageSource,
   width: number,

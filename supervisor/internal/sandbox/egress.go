@@ -13,14 +13,14 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 )
 
-// Egress says where a sandbox may connect. Nothing else is reached: the
-// egress gateway of Substrate refuses it.
+// Egress says where a sandbox may connect. Substrate's egress gateway refuses
+// any other connection.
 type Egress struct {
-	// Hosts are reached as they are. The gateway passes their TLS through
-	// unread, and puts nothing into their requests.
+	// Hosts that Secrets does not name get no secrets: the gateway passes
+	// their TLS through and adds nothing to their requests.
 	Hosts []Host
-	// Secrets go into the requests of their hosts. The gateway reads the TLS
-	// of these hosts, with a certificate of its own that the sandbox trusts.
+	// Secrets go into the requests to their hosts. The gateway terminates TLS
+	// for these hosts with its own certificate, which the sandbox trusts.
 	Secrets []Secret
 }
 
@@ -33,19 +33,19 @@ type Host struct {
 	Port int
 }
 
-// Secret goes into a header of the requests to its host: the gateway puts
-// Prefix and the secret that URI names in place of the header's value. A
-// request without the header goes on as it is.
+// Secret goes into a header of the requests to its host: the gateway replaces
+// the header's value with Prefix followed by the secret that URI names. A
+// request without the header is sent unchanged.
 type Secret struct {
 	Host
 	Header, Prefix, URI string
 }
 
-// HostOf returns the host of an http or https URL, with the port of its
-// scheme unless it has one. The name of a URL may be "*", or begin with "*."
-// for any host of a domain. An address in place of a name is refused, since
-// the gateway connects to names only, and so is the local host, which would
-// be the gateway's own.
+// HostOf returns the host of an http or https URL, with the scheme's default
+// port unless the URL has one. The host name may be "*", or have "*" as its
+// leftmost label, which matches exactly one label. An IP address is refused,
+// since the gateway's rules name hosts, and so is localhost, since the
+// gateway does not connect to loopback addresses.
 func HostOf(address string) (Host, error) {
 	at, err := url.Parse(address)
 	if err != nil {
@@ -79,8 +79,8 @@ func HostOf(address string) (Host, error) {
 	return host, nil
 }
 
-// kind is the kind of rule of a host: HTTP, HTTPS that the gateway reads,
-// and TLS that it passes through.
+// kind is a host's kind of rule: plain HTTP, HTTPS that the gateway
+// terminates, or TLS that it passes through.
 type kind int
 
 const (
@@ -89,14 +89,15 @@ const (
 	passthroughRule
 )
 
-// key identifies a rule: one decides each name and port.
+// key identifies a rule: there is one for each name and port.
 type key struct {
 	name string
 	port int
 }
 
-// rules returns the egress as the rules of a policy, in a stable order. A
-// host whose requests get secrets is read, whatever else allows it.
+// rules returns the egress as the rules of a policy, in a stable order. The
+// gateway reads the requests to a host that gets secrets, even if Hosts also
+// has the host.
 func (e Egress) rules() ([]*ateapi.EgressRule, error) {
 	kinds := map[key]kind{}
 	secrets := map[key][]*ateapi.CredentialHeader{}

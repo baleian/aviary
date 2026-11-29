@@ -16,8 +16,8 @@ import (
 )
 
 // A harness reaches the MCP servers that its session has on at their URLs,
-// with their headers. It has a placeholder in place of each secret, which
-// the egress gateway replaces as long as the session has the server on.
+// with their headers. It gets a placeholder for each secret, which the egress
+// gateway replaces while the session has the server on.
 func TestRequestsToTheMcpServersOfASession(t *testing.T) {
 	t.Parallel()
 	aviary := install(t)

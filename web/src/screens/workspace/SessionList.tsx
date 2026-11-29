@@ -13,9 +13,8 @@ import { oops } from "../../ui/toast.ts";
 import { person } from "../../ui/who.ts";
 import { SandboxMark, SessionTitle, StateIcon } from "./marks.tsx";
 
-// SessionList is the list of the sessions of an agent, newest first, with
-// the one in view marked. A caller who reads the sessions of others can
-// leave them out.
+// SessionList lists an agent's sessions, newest first, marking the open one.
+// A caller who can read other people's sessions can filter them out.
 export function SessionList({
   context,
   agent,
@@ -25,7 +24,7 @@ export function SessionList({
   context: ProjectContext;
   agent: Tinted<Agent>;
   me: Me;
-  // The ID of the session in view.
+  // The ID of the open session.
   current?: string;
 }) {
   const list = useSessionList(agent.id);

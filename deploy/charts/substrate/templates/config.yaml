@@ -26,8 +26,8 @@ data:
       level: "info"
     }
 ---
-# The API server checks the service account tokens of its callers. An issuer
-# inside the cluster is reached with the service account of the API server.
+# The API server checks its callers' service account tokens. It reaches an
+# issuer inside the cluster with its own service account.
 apiVersion: v1
 kind: ConfigMap
 metadata:

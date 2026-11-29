@@ -2,9 +2,9 @@
 <defs>
 <linearGradient id="glass" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="var(--glass-1)"/><stop offset="1" stop-color="var(--glass-2)"/></linearGradient>
 
-<!-- The name, in strokes like those of the A of the icon, public/favicon.svg. The wing of the icon
-     crosses the A in the colour --dot. The letters stand in the middle of the height: there is as
-     much room over the capitals as the tail of the y takes. -->
+<!-- The wordmark, in the strokes of the A in public/favicon.svg. The wing crosses the A in the
+     color --dot. The letters are centered vertically: the space above the capitals equals the
+     descender of the y. -->
 <symbol id="wordmark" viewBox="-2 2 437 176"><mask id="wf" maskUnits="userSpaceOnUse" x="-2" y="2" width="437" height="176"><rect x="-2" y="2" width="437" height="176" fill="#fff"/><path d="M12.6 127.4Q34.9 92.7 99.3 86.4Q72.1 128.5 12.6 127.4Z" fill="#000" stroke="#000" stroke-width="8.8" stroke-linejoin="round"/></mask><g fill="none" stroke="currentColor" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"><path d="M51.3 50L92.6 130" mask="url(#wf)"/><path d="M12.6 127.4Q34.9 92.7 99.3 86.4Q72.1 128.5 12.6 127.4Z" fill="var(--dot,currentColor)" stroke="none"/><path d="M10 130L51.3 50 M113.8 80L139.6 130L165.4 80 M195.4 80L195.4 130 M282.4 80L282.4 130 M322.4 80L322.4 130 M322.4 105A23 23 0 0 1 345.4 80h3 M371.4 80L397.2 130 M423 80L397.2 130L378.6 166"/><circle cx="257.4" cy="105" r="25"/></g><circle cx="195.4" cy="49" r="11.5" fill="currentColor"/></symbol>
 
 <symbol id="wing" viewBox="0 0 36 18"><path d="M0 17Q10 2 36 0Q24 18 0 17Z"/></symbol>

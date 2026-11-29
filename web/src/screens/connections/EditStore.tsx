@@ -8,12 +8,12 @@ import { Dialog } from "../../ui/Dialog.tsx";
 import { Field, Secret, Select } from "../../ui/fields.tsx";
 import { toast } from "../../ui/toast.ts";
 
-// The kind of store whose settings the console has fields for.
+// The kind of store that the dialog has settings fields for.
 const BUILTIN = "kv-v2";
 
-// EditStore is the dialog that registers a secret store, or replaces one
-// whole, so the credential is entered again. A store of another kind than
-// the built-in one gives its settings as JSON.
+// EditStore is the dialog that registers a secret store or replaces one
+// whole, so the credential is entered again. A store of any other kind takes
+// its settings as JSON.
 export function EditStore({
   context,
   existing,

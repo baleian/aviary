@@ -10,8 +10,8 @@ import (
 )
 
 // mcpServer is the API representation of an MCP server. A stored secret is
-// shown only as stored, and a secret in a secret store by its location. The
-// tools of a server are there once it has listed them.
+// shown only as stored, and a secret in a secret store by its location. Tools
+// is set once the server has listed its tools.
 type mcpServer struct {
 	store.McpServer
 	Headers []header      `json:"headers,omitempty"`
@@ -40,11 +40,10 @@ type mcpServerRequest struct {
 	Headers   []headerField `json:"headers"`
 }
 
-// mcpServerAt validates what the request sets of the MCP server with the ID,
-// but its slug, and returns the server as it is kept. A secret given by value
-// is sealed for its place in that server. An existing server keeps the
-// secrets that it stores, and the tools that it last listed, while its URL
-// stays the same.
+// mcpServerAt validates the request's fields other than the slug, and returns
+// the MCP server with the ID as it is stored. A secret given by value is
+// sealed for its place in that server. While its URL stays the same, an
+// existing server keeps its stored secrets and the tools it last listed.
 func (a *api) mcpServerAt(r *http.Request, id, projectID uuid.UUID, existing *store.McpServer, request mcpServerRequest) (store.McpServer, error) {
 	if err := endpoint(request.URL, "set the server's secrets in its headers"); err != nil {
 		return store.McpServer{}, err
@@ -68,12 +67,12 @@ func (a *api) mcpServerAt(r *http.Request, id, projectID uuid.UUID, existing *st
 	return read, nil
 }
 
-// runnerServer is the name of the MCP server that the runner gives every
-// harness, for drawing surfaces.
+// runnerServer is the name of the runner's own MCP server, which every
+// harness gets for drawing surfaces.
 const runnerServer = "aviary"
 
 // createMcpServer registers an MCP server with the tools that it lists. A
-// server that does not list them is registered all the same.
+// server that does not list them is still registered.
 func (a *api) createMcpServer(w http.ResponseWriter, r *http.Request) error {
 	projectID, err := pathID(r, "pid")
 	if err != nil {
@@ -148,8 +147,8 @@ func (a *api) listMcpServers(w http.ResponseWriter, r *http.Request) error {
 }
 
 // replaceMcpServer replaces all of an MCP server but its slug, which names its
-// tools, and lists its tools again. The secrets that it stores stay only with
-// its URL, so that they cannot be redirected to another server.
+// tools, and lists its tools again. Its stored secrets are kept only while its
+// URL stays the same, so that they cannot be redirected to another server.
 func (a *api) replaceMcpServer(w http.ResponseWriter, r *http.Request) error {
 	id, err := pathID(r, "server")
 	if err != nil {

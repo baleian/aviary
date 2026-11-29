@@ -1,6 +1,6 @@
-// Package docs tests that the reference of the documentation names what the
-// Supervisor has, and nothing else: the requests of the API and the metrics.
-// `make test-docs` runs it in a checkout, where the pages and the code are.
+// Package docs tests that the documentation's reference names exactly the
+// Supervisor's API requests and metrics. `make test-docs` runs it in a
+// checkout, which has both the pages and the code.
 package docs
 
 import (
@@ -18,8 +18,8 @@ const (
 	supervisor = "../../supervisor/internal"
 )
 
-// found returns what the pattern captures in the files of a directory whose
-// paths end as given, sorted and each once. Tests are left out.
+// found returns what the pattern captures in the files under directory whose
+// paths end with ending, sorted and without duplicates. Go tests are skipped.
 func found(t *testing.T, directory, ending string, pattern *regexp.Regexp) []string {
 	t.Helper()
 	var all []string
@@ -43,7 +43,8 @@ func found(t *testing.T, directory, ending string, pattern *regexp.Regexp) []str
 	return slices.Compact(all)
 }
 
-// same fails the test for each name that the code or the pages have alone.
+// same fails the test for each name that is only in the code or only in the
+// pages.
 func same(t *testing.T, kind string, code, pages []string) {
 	t.Helper()
 	if len(code) == 0 {

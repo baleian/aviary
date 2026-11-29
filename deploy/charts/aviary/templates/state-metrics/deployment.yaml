@@ -1,7 +1,7 @@
 {{- if .Values.stateMetrics.enabled }}
-# Serves the state metrics of the installation, which it reads from the
-# database at every scrape. It is one pod, replaced before its successor
-# starts: two would report every count twice.
+# Serves the installation's state metrics, which it reads from the database
+# at every scrape. It is one pod, replaced before its successor starts: two
+# would report every count twice.
 apiVersion: apps/v1
 kind: Deployment
 metadata:

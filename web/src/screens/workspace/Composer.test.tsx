@@ -23,8 +23,7 @@ const turn = (more: Partial<Turn>): Turn => ({
   ...more,
 });
 
-// show draws the composer of a message, and returns what it was given to
-// call.
+// show renders the composer, and returns it with the callbacks it was given.
 function show(of: Partial<Compose> = {}, live?: Turn, stops = true) {
   const compose: Compose = {
     text: "",
@@ -78,7 +77,7 @@ it("takes what is written, and sends it with Enter or the button", async () => {
   expect(empty.send.disabled).toBe(true);
   await user.type(empty.box, "H");
   expect(empty.compose.setText).toHaveBeenCalledWith("H");
-  // Nothing is sent of an empty box, or of one with only spaces.
+  // An empty box, or one with only spaces, sends nothing.
   await user.type(empty.box, "{Enter}");
   expect(empty.onSend).not.toHaveBeenCalled();
   cleanup();
@@ -90,8 +89,7 @@ it("takes what is written, and sends it with Enter or the button", async () => {
   const written = show({ text: "Hello" });
   expect(written.box.value).toBe("Hello");
   expect(written.send.disabled).toBe(false);
-  // Shift and Enter is a new line, and an input method uses Enter to
-  // finish a character.
+  // Shift+Enter, and Enter while an input method composes, do not send.
   await user.type(written.box, "{Shift>}{Enter}{/Shift}");
   fireEvent.keyDown(written.box, { key: "Enter", isComposing: true });
   fireEvent.keyDown(written.box, { key: "Enter", keyCode: 229 });
@@ -102,8 +100,8 @@ it("takes what is written, and sends it with Enter or the button", async () => {
   expect(written.onSend).toHaveBeenCalledTimes(2);
 });
 
-// file returns a file of a size, and pending the same as a message carries
-// it.
+// file makes a file of the given size, and pending wraps it as one of the
+// message's files.
 const file = (name: string, bytes: number, type = "text/plain") =>
   new File([new Uint8Array(bytes)], name, { type });
 const pending = (key: number, of: File, more: Partial<Pending> = {}) => ({
@@ -125,14 +123,14 @@ it("offers to attach files only if a message may carry any", async () => {
     ".composer input[type=file]",
   )!;
   expect([picker.multiple, picker.hidden]).toEqual([true, true]);
-  // The button opens what chooses files.
+  // The button opens the file picker.
   const opened = vi.spyOn(picker, "click").mockImplementation(() => {});
   await user.click(attach);
   expect(opened).toHaveBeenCalledTimes(1);
   const chosen = [file("notes.txt", 5), file("image.png", 9, "image/png")];
   fireEvent.change(picker, { target: { files: chosen } });
   expect(compose.add).toHaveBeenCalledWith(chosen);
-  // The same file can be chosen again, and the message is written on.
+  // The same file can be chosen again, and the box has the focus.
   expect(picker.value).toBe("");
   expect(document.activeElement).toBe(box);
 });
@@ -156,7 +154,7 @@ it("shows the files that the message carries, and takes one from it", async () =
     screen.getByRole("button", { name: "Remove checkout-errors.log" }),
   );
   expect(compose.remove).toHaveBeenCalledWith(1);
-  // A message of files alone can be sent.
+  // A message with only files can be sent.
   expect(send.disabled).toBe(false);
   await user.type(box, "{Enter}");
   expect(onSend).toHaveBeenCalledTimes(1);
@@ -194,7 +192,7 @@ it("says how far the files have gone while the message is on its way", () => {
     ...document.querySelectorAll(".composer .file"),
   ].map((file) => ({
     says: file.querySelector(".what")!.textContent,
-    // The mark of a file that has gone, and the bar of one that goes.
+    // The check mark of an uploaded file, and the bar of one uploading.
     mark: file.querySelector("small use")?.getAttribute("href"),
     bar: file.querySelector<HTMLElement>(".gone")?.style.width,
   }));
@@ -202,7 +200,7 @@ it("says how far the files have gone while the message is on its way", () => {
   expect(going).toEqual({ says: "going.bin45%", bar: "45%" });
   expect(waiting).toEqual({ says: "waiting.txt200 bytes" });
   expect(empty).toEqual({ says: "empty.txt100%", bar: "100%" });
-  // What is on its way is not changed.
+  // Nothing can change while the message is sent.
   for (const remove of screen.getAllByRole<HTMLButtonElement>("button", {
     name: /^Remove /,
   })) {
@@ -221,7 +219,7 @@ it("takes the files that are pasted into the message, and leaves text to the box
   const pasted = fireEvent.paste(box, {
     clipboardData: { files: [shot], types: ["Files"] },
   });
-  // The paste is the composer's: the box does not get the name of the file.
+  // The composer takes the paste, so the box does not get the file's name.
   expect(pasted).toBe(false);
   expect(compose.add).toHaveBeenCalledWith([shot]);
   const text = fireEvent.paste(box, {
@@ -231,7 +229,7 @@ it("takes the files that are pasted into the message, and leaves text to the box
   expect(compose.add).toHaveBeenCalledTimes(1);
   cleanup();
 
-  // Without files to carry, a paste is the box's.
+  // If messages carry no files, the box gets the paste.
   const none = show();
   const left = fireEvent.paste(none.box, {
     clipboardData: { files: [shot], types: ["Files"] },
@@ -248,9 +246,9 @@ it("takes the files that are dropped on it, and shows that it would", () => {
   const box = composer.querySelector("textarea")!;
   fireEvent.dragEnter(composer, dragged);
   expect(composer.classList.contains("over")).toBe(true);
-  // Taking the drag is what lets the files be dropped.
+  // Taking the drag lets the files be dropped.
   expect(fireEvent.dragOver(composer, dragged)).toBe(false);
-  // Going over what is in the composer is not leaving it.
+  // Moving over the composer's elements does not leave it.
   fireEvent.dragEnter(box, dragged);
   fireEvent.dragLeave(composer, dragged);
   expect(composer.classList.contains("over")).toBe(true);
@@ -264,7 +262,7 @@ it("takes the files that are dropped on it, and shows that it would", () => {
   fireEvent.dragEnter(composer, dragged);
   fireEvent.dragLeave(composer, dragged);
   expect(composer.classList.contains("over")).toBe(false);
-  // What is dragged but is no file is not the composer's.
+  // The composer ignores a drag without files.
   const words = { dataTransfer: { files: [], types: ["text/plain"] } };
   fireEvent.dragEnter(composer, words);
   expect(composer.classList.contains("over")).toBe(false);
@@ -273,7 +271,7 @@ it("takes the files that are dropped on it, and shows that it would", () => {
   expect(compose.add).toHaveBeenCalledTimes(1);
   cleanup();
 
-  // Nor is a file, if messages carry none or one is on its way.
+  // And one with files, if messages carry none or one is being sent.
   const none = show();
   const closed = document.querySelector<HTMLElement>(".composer")!;
   fireEvent.dragEnter(closed, dragged);
@@ -325,14 +323,14 @@ it("says what the turn that has not ended is doing, and stops it", async () => {
       "Waiting for approval",
       "Stop turn",
     ],
-    // The agent waits on a surface, where it is answered.
+    // The agent waits for an answer on a surface.
     [{ surfaces: ["mail"] }, "Waiting for an answer", "Stop turn"],
     [{ cancel_requested_at: "x" }, "Stopping…", null],
   ];
   for (const [of, doing, button] of cases) {
     const { box, send, bar, onSend, onStop } = show({ text: "Next" }, turn(of));
     expect(bar.querySelector(".msg")!.textContent).toBe(doing);
-    // A turn that waits for a person shows what for, and any other turns.
+    // A turn that waits for a person shows what for; any other, a spinner.
     const waits = doing.startsWith("Waiting");
     expect(!!bar.querySelector(".ring")).toBe(!waits);
     expect(send.disabled).toBe(true);
@@ -344,7 +342,7 @@ it("says what the turn that has not ended is doing, and stops it", async () => {
     expect(onStop).toHaveBeenCalledTimes(button ? 1 : 0);
     cleanup();
   }
-  // A caller who may not stop the turn is not offered to.
+  // A caller who may not stop the turn gets no button for it.
   show({}, turn({}), false);
   expect(screen.queryByRole("button", { name: /turn/ })).toBeNull();
 });

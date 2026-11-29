@@ -2,7 +2,7 @@ import { memo, type ReactElement, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
-// CodeBlock is a block of code. The lines of a diff are coloured.
+// CodeBlock shows a block of code, coloring the lines of a diff.
 export function CodeBlock({
   text,
   language,
@@ -10,14 +10,15 @@ export function CodeBlock({
 }: {
   text: string;
   language?: string;
-  // Whether a diff is shown without the lines that name its files.
+  // Whether to hide a diff's file header lines, and the bare "@@" that
+  // starts a diff the web UI made.
   bare?: boolean;
 }) {
   const diff = language === "diff" || /^(@@ |\+\+\+ |--- )/m.test(text);
   if (!diff) return <pre className="code">{text}</pre>;
   const lines = text.split("\n");
-  // A diff names its files before its first hunk. From there on a line that
-  // begins with "-" or "+" was taken out or put in, however it goes on.
+  // Lines before the first hunk name the files. After it, a line starting
+  // with "-" or "+" is a removal or an addition, even "---" or "+++".
   const first = lines.findIndex((line) => line.startsWith("@@"));
   return (
     <pre className="code diff">
@@ -25,7 +26,7 @@ export function CodeBlock({
         {lines.map((line, index) => {
           const names =
             index < first || (first < 0 && /^(\+\+\+|---)/.test(line));
-          // A hunk that says no lines is one that the console made.
+          // A bare "@@" is the hunk header of a diff the web UI made.
           if (bare && (names || line === "@@")) return null;
           const kind =
             names || line.startsWith("@@")
@@ -48,9 +49,9 @@ export function CodeBlock({
   );
 }
 
-// Markdown shows the Markdown that an agent wrote. The text of an agent is
-// not trusted: its HTML is not rendered, its images are not loaded, and only
-// a link to a web or mail address is a link.
+// Markdown renders an agent's Markdown. Agent text is untrusted: its HTML is
+// not rendered, its images are not loaded, and only web and mail addresses
+// become links.
 export const Markdown = memo(function Markdown({ text }: { text: string }) {
   return (
     <div className="md">

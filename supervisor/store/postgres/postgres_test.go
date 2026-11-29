@@ -91,7 +91,8 @@ func TestStore(t *testing.T) {
 
 // What the Supervisors do for every message, request and sweep finds the
 // unfinished turns and the sessions with a sandbox through indexes: it reads
-// no table from end to end, however many sessions and turns have ended.
+// none of the tables of sessions, turns, turn items and approvals from end to
+// end, however many sessions and turns have ended.
 func TestRoutineSkipsEndedRecords(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

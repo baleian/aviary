@@ -5,7 +5,7 @@ import { label } from "../../lib/format.ts";
 import { AgentTile } from "../../ui/Avatar.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 
-// Users says which agents use a connection.
+// Users lists the agents that use a connection.
 export function Users({ agents }: { agents: Tinted<Agent>[] }) {
   if (!agents.length) return <div className="used">Not used yet</div>;
   return (
@@ -22,7 +22,7 @@ export function Users({ agents }: { agents: Tinted<Agent>[] }) {
   );
 }
 
-// Find is the box that narrows a list to what is sought.
+// Find is a search box that filters a list.
 export function Find({
   value,
   onChange,
@@ -46,8 +46,8 @@ export function Find({
   );
 }
 
-// Head is the head of a page of a project: the project, the title, and what
-// can be done there.
+// Head is a project page's header: the project, the title and the page's
+// actions.
 export function Head({
   over,
   title,
@@ -68,7 +68,7 @@ export function Head({
   );
 }
 
-// None is the row of a list that nothing that was sought matches.
+// None is shown in place of a list when nothing matches the search.
 export function None({ sought, what }: { sought: string; what: string }) {
   return (
     <p className="sub none-found">

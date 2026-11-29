@@ -1,7 +1,8 @@
-// The Supervisor of the mock. It answers the requests of the console from
-// memory, with the paths, status codes, permissions and events of the real
-// API (docs/src/content/docs/reference/api), so that the console is written
-// against the real thing. Development and the tests use it. A build does not.
+// The mock Supervisor. It answers the web UI's requests from memory, with the
+// paths, status codes, permissions and events of the real API
+// (docs/src/content/docs/reference/api), so that the web UI is written
+// against the real thing. The tests and a development server without an API
+// use it; a build does not.
 
 import { uuid7, copy } from "./util.js";
 import { seed, PERMISSIONS, IDLE, TOOLS } from "./seed.js";
@@ -10,11 +11,11 @@ import { assemble } from "./items.js";
 import { bytesOf } from "./files.js";
 import * as workspace from "./workspace.js";
 
-// What the mock is set to do.
+// The mock's settings.
 export const mock = {
   // What the next turn plays: "auto", "queue", "queue_full", "expire",
-  // "approval", which works with a harness that asks a person before it acts,
-  // or a script of scripts.js. It goes back to "auto" once it is used.
+  // "approval" (a harness that asks a person before it acts), or a script
+  // from scripts.js. It goes back to "auto" once used.
   scenario: "auto",
   // How fast the agents work: 1 is their usual pace, 0 is at once.
   speed: 1,
@@ -26,17 +27,16 @@ let db;
 let eventsOf;
 let watchers;
 let approvalsOf;
-// The surfaces that the agent of a turn waits on, by the ID of the turn and
-// then of the surface.
+// The surfaces that a turn's agent waits on, by turn ID and then surface ID.
 let surfacesOf;
 let serversOf;
 let runs;
 let feeds;
 let told;
-// The files that were uploaded, by the ID of their attachment.
+// Uploaded files, by attachment ID.
 let uploads;
-// When the files of a session's sandbox were last read or written, by the
-// ID of the session.
+// When the files of a session's sandbox were last read or written, by
+// session ID.
 let used;
 let telling = 0;
 let serial = 0;
@@ -71,8 +71,8 @@ const lacks = (permission) =>
 
 // ---- Callers and permissions ----------------------------------------------
 
-// identify returns the caller of a request. A token of the mock is the key of
-// an account of its identity provider.
+// identify returns a request's caller. A mock token is the key of an account
+// of the mock identity provider.
 function identify(token) {
   if (!db.config.idp) return { id: undefined, groups: [], admin: true };
   const account = Object.hasOwn(db.accounts, token) ? db.accounts[token] : null;
@@ -162,7 +162,7 @@ function administrator(who) {
     refuse(403, "forbidden", "only installation administrators can do this");
 }
 
-// mayWith checks an act on a session, or on its turn that sender sent.
+// mayWith checks an act on a session, or on its turn that sender created.
 function mayWith(who, session, sender, act) {
   if (who.admin) return;
   const agent = one(db.agents, session.agent_id);
@@ -285,8 +285,8 @@ function memberRecord(member) {
   return record;
 }
 
-// headerRecords returns headers as the API shows them: a value as it is, and
-// of a secret only where it is.
+// headerRecords returns headers as the API shows them: a value as is, and a
+// secret only by where it is kept.
 const headerRecords = (headers) =>
   headers.map((header) =>
     header.sealed
@@ -331,9 +331,9 @@ function mcpServerRecord(server) {
   return record;
 }
 
-// mcpOf returns the MCP servers, by ID, that the next turn of a session has:
-// those of its agent, but for what the session turned on or off, in the
-// order of the project's servers.
+// mcpOf returns the IDs of the MCP servers for a session's next turn: its
+// agent's, with what the session turned on or off, in the order of the
+// project's servers.
 function mcpOf(session) {
   const agent = db.agents.find((other) => other.id === session.agent_id);
   const chosen = session.mcp || {};
@@ -360,8 +360,8 @@ function storeRecord(store) {
   };
 }
 
-// sessionRecord is a session with its newest turn, as far as a list of
-// sessions shows a turn: without its text and items.
+// sessionRecord returns a session with its newest turn, without the turn's
+// text and items.
 function sessionRecord(session) {
   const { allowed: _, mcp: ____, ...record } = session;
   if (!session.ended_at) {
@@ -391,8 +391,8 @@ function fileName(given) {
   return printable.join("").trim().replace(/^\.+/, "").trim();
 }
 
-// uniqueNames returns the names with those that occur again changed, so
-// that all differ: "report.pdf" a second time becomes "report (2).pdf".
+// uniqueNames renames repeated names so that all differ: a second
+// "report.pdf" becomes "report (2).pdf".
 function uniqueNames(names) {
   const taken = new Set();
   return names.map((name) => {
@@ -407,8 +407,8 @@ function uniqueNames(names) {
   });
 }
 
-// carried returns the files that the message of a turn carries, in its
-// order, as a turn names them.
+// carried returns the attachments of a turn's message, in order, as a turn
+// lists them.
 function carried(turn) {
   return db.attachments
     .filter((attachment) => attachment.turn_id === turn.id)
@@ -416,9 +416,9 @@ function carried(turn) {
     .map(({ id, name, media_type, size }) => ({ id, name, media_type, size }));
 }
 
-// turnRecord is a turn with the files of its message, with its items, which
-// exist once the turn has ended, and with the approval requests that wait
-// for an answer while it has not.
+// turnRecord returns a turn with its attachments and its items, which exist
+// once the turn has ended, and, while it has not, the approval requests and
+// surfaces that wait for an answer.
 function turnRecord(turn) {
   const record = { ...turn, items: db.items.get(turn.id) || [] };
   const files = carried(turn);
@@ -486,12 +486,12 @@ const RESERVED_HEADERS = [
 ];
 const bytes = (value) => new TextEncoder().encode(value).length;
 
-// secretOf checks a secret of a request, named by where it is in the body,
-// and returns it as it is kept: {sealed} for one that Aviary keeps, {at} for
-// one in a secret store of the project. {"stored": true} keeps the secret
-// that the record had, if it had one: keeps says whether the request keeps
-// what is stored, which it does only while the URL stays the same. A secret
-// that the mock seals begins with "wrong" if it is the wrong one.
+// secretOf checks a request's secret, named by its place in the body, and
+// returns it as stored: {sealed} for one that Aviary keeps, {at} for one in
+// a secret store of the project. {"stored": true} keeps the record's secret,
+// if it had one; keeps says whether the request may keep stored secrets,
+// which it may only while the URL stays the same. A sealed secret that
+// begins with "wrong" is the wrong one.
 function secretOf(secret, where, projectID, { had = false, keeps = false }) {
   const shape =
     `${where} must be {"value": "…"} for a secret that Aviary stores, {"store": "…", "path": "…", "key": "…"} ` +
@@ -526,9 +526,9 @@ function secretOf(secret, where, projectID, { had = false, keeps = false }) {
     );
   if (!store)
     invalid(`${where}.store must be the ID of a secret store of the project`);
-  // The secret is read once, so that one that cannot be read is reported now
-  // and not during a turn. The store of the mock has no secret below
-  // "missing", and no key named "none".
+  // Read the secret once, so that one that cannot be read is reported now
+  // and not during a turn. The mock store has no secret below "missing", and
+  // no key named "none".
   const cannot = (why) =>
     invalid(`cannot read ${where} from the secret store: ${why}`);
   if (!plainPath(secret.path))
@@ -540,11 +540,11 @@ function secretOf(secret, where, projectID, { had = false, keeps = false }) {
   return { at: { store: secret.store, path: secret.path, key: secret.key } };
 }
 
-// headersOf checks the headers of an endpoint, and returns them as they are
-// kept: their names in lowercase, and each with its value, without spaces at
-// its ends, or its secret. had are the headers that the endpoint had, and
-// keeps says whether the request may keep their stored secrets. A provider
-// takes its key in api_key, and not in the header authorization.
+// headersOf checks an endpoint's headers and returns them as stored: names in
+// lower case, each with its trimmed value or its secret. had are the
+// endpoint's current headers, and keeps says whether the request may keep
+// their stored secrets. A provider takes its key in api_key, not in an
+// authorization header.
 function headersOf(
   given,
   { projectID, had = [], keeps = false, authorization = false },
@@ -613,9 +613,9 @@ function readProvider(body, projectID, existing) {
   return { name: request.name, ...providerAt(request, projectID, existing) };
 }
 
-// providerAt checks the URL, the headers and the key of a provider of the
-// project, and returns them as they are kept. A provider that exists keeps
-// its stored secrets while its URL stays the same.
+// providerAt checks the URL, headers and key of a project provider, and
+// returns them as stored. An existing provider keeps its stored secrets
+// while its URL stays the same.
 function providerAt(request, projectID, existing) {
   endpoint(text(request.url), "set the endpoint's key in api_key");
   const keeps = !!existing && existing.url === request.url;
@@ -640,9 +640,9 @@ function providerAt(request, projectID, existing) {
 
 const TRANSPORTS = ["http", "sse"];
 
-// mcpServerAt checks what a request sets of an MCP server of the project,
-// besides its slug, and returns it as it is kept. A server that exists keeps
-// its stored secrets while its URL stays the same.
+// mcpServerAt checks what a request sets on a project MCP server, besides its
+// slug, and returns it as stored. An existing server keeps its stored
+// secrets while its URL stays the same.
 function mcpServerAt(request, projectID, existing) {
   endpoint(text(request.url), "set the server's secrets in its headers");
   if (!TRANSPORTS.includes(request.transport))
@@ -661,13 +661,12 @@ function mcpServerAt(request, projectID, existing) {
   };
 }
 
-// toolsAt asks the MCP server at the address for its tools, with the
-// headers. The servers of the mock answer by what is asked: a host below
-// ".invalid" is not reached, a secret that begins with "wrong" is refused, a
-// host that begins with "auth." refuses a request without authorization, a
-// host that begins with "www." answers with a page, a URL that ends in /sse
-// is not reached by Streamable HTTP, and one that ends in /mcp is not reached
-// by SSE.
+// toolsAt asks the MCP server at address for its tools, with the headers.
+// The mock servers answer by the request: a host under ".invalid" is not
+// reached, a secret that begins with "wrong" is rejected, a host that begins
+// with "auth." rejects a request without authorization, a host that begins
+// with "www." answers with a web page, a URL that ends in /sse answers
+// Streamable HTTP with 405, and one that ends in /mcp answers SSE with 405.
 function toolsAt(address, transport, headers) {
   const at = new URL(address);
   if (at.hostname.endsWith(".invalid"))
@@ -752,8 +751,8 @@ function readStore(body) {
     hosts.includes(`${address.hostname}:${port}`) ||
     (hosts.includes(address.hostname) && ["443", "80"].includes(port));
   if (!listed) wrong("host is not in supervisor.secretStores.allowedHosts");
-  // The Supervisor logs in to the store before it accepts it. The store of
-  // the mock refuses the credential "wrong".
+  // The Supervisor logs in to the store before it accepts it. The mock store
+  // rejects the credential "wrong".
   if (request.credential.value === "wrong")
     invalid("login failed: store returned status 400");
   return {
@@ -780,9 +779,9 @@ function emit(turnID, type, data) {
 
 // ---- Changes --------------------------------------------------------------
 
-// changed tells the streams of changes about every session that no longer
-// is as they were told, with the session as it is now. Changes that come
-// together are told once.
+// changed sends the change streams the current state of every session that
+// changed since they last received it. Changes that come together are sent
+// once.
 function changed() {
   if (telling || !told) return;
   telling = setTimeout(() => {
@@ -868,8 +867,8 @@ const callID = () =>
 const relative = (path) => path.replace(/^\/home\/workspace\//, "");
 const base = (path) => path.split("/").pop();
 
-// rootOf returns the workspace of a session: the files of its sandbox. That
-// of a session whose agent has not worked yet has only what was put there.
+// rootOf returns a session's workspace: the files of its sandbox. Until the
+// agent has worked in the session, it has only what was uploaded to it.
 function rootOf(session) {
   const agent = db.agents.find((other) => other.id === session.agent_id);
   const worked = db.turns.some(
@@ -878,8 +877,8 @@ function rootOf(session) {
   return workspace.workspaceOf(session, agent, Date.now(), worked);
 }
 
-// did changes the files of the workspace as a tool call of an agent does:
-// an edit changes its file, and the tests leave their coverage.
+// did changes the workspace files as an agent's tool call does: an edit
+// changes its file, and the tests leave their coverage.
 async function did(session, _agent, spec) {
   const root = rootOf(session);
   const now = Date.now();
@@ -915,16 +914,14 @@ async function did(session, _agent, spec) {
   }
 }
 
-// run plays a script as the turn. answers, by request ID, are the approvals
-// that a person has already given: the turn does not wait for those. asks is
-// set for a harness that asks a person before the calls that the script
-// marks.
+// run plays a script as the turn. answers, by request ID, are approvals that
+// a person has already given, which the turn does not wait for. asks is set
+// for a harness that asks a person before the calls that the script marks.
 function run(turn, play, { answers = {}, instant = false, asks = false } = {}) {
   const session = db.sessions.find((other) => other.id === turn.session_id);
   const agent = db.agents.find((other) => other.id === session.agent_id);
   const harness = agent.harness === "codex" ? "codex" : "opencode";
-  // Codex does not support MCP servers of SSE, and the runner leaves them
-  // out.
+  // Codex does not support SSE MCP servers, and the runner leaves them out.
   const given = serversOf.get(turn.id) || [];
   const supported = (server) =>
     harness !== "codex" || server.transport !== "sse";
@@ -1150,9 +1147,9 @@ function run(turn, play, { answers = {}, instant = false, asks = false } = {}) {
     return true;
   };
 
-  // A tool of an MCP server, with the title and the kind that each harness
-  // gives it. The runner adds the server and the tool, from the servers that
-  // it gave the harness.
+  // A call to an MCP server's tool, with the title and kind that each
+  // harness gives it. The runner adds the server and the tool, from the
+  // servers that it gave the harness.
   const mcpTool = async (server, tool, { input, output, asks }) => {
     const id = callID();
     const call = {
@@ -1208,8 +1205,8 @@ function run(turn, play, { answers = {}, instant = false, asks = false } = {}) {
       });
       await pause(200);
     },
-    // draw sends the messages of a surface, as an agent streams them: gap is
-    // how long it takes between them, in ms.
+    // draw sends a surface's messages as an agent streams them, gap ms
+    // apart.
     draw: async (id, messages, gap = 160) => {
       for (const [index, message] of messages.entries()) {
         if (index) await pause(gap);
@@ -1217,8 +1214,8 @@ function run(turn, play, { answers = {}, instant = false, asks = false } = {}) {
       }
     },
     // ask waits for a person to answer on a surface, and returns the
-    // answer: what they said or the button that they pressed, with the data
-    // of the surface if they changed it.
+    // answer: what they said or the button that they pressed, with the
+    // surface's data if they changed it.
     ask: async (id) => {
       const asked = { id, answer: null };
       if (!surfacesOf.has(turn.id)) surfacesOf.set(turn.id, new Map());
@@ -1238,7 +1235,7 @@ function run(turn, play, { answers = {}, instant = false, asks = false } = {}) {
       const done = await (harness === "codex"
         ? codexTool(spec)
         : opencodeTool(spec));
-      // What the call did to the files of the workspace.
+      // Apply what the call did to the workspace files.
       if (done) await did(session, agent, spec);
       return done;
     },
@@ -1286,10 +1283,9 @@ function run(turn, play, { answers = {}, instant = false, asks = false } = {}) {
   (async () => {
     try {
       if (!turn.started_at && !play.never) {
-        // The first turn of a session waits for its sandbox to be created, as
-        // does the turn after the sandbox was lost. A later one waits for it
-        // to wake if it sleeps. The session says that its sandbox is awake
-        // from the moment that it is created or woken.
+        // A turn waits for a sandbox to be created if its session has none
+        // or lost it, and for a sleeping one to wake. The session reports
+        // its sandbox awake from the moment that it is created or woken.
         const wait =
           !session.sandbox || session.sandbox === "lost"
             ? 1900
@@ -1322,9 +1318,9 @@ function run(turn, play, { answers = {}, instant = false, asks = false } = {}) {
           turn.started_at ? { stop_reason: "cancelled" } : {},
         );
       } else if (error instanceof Failed) {
-        // A turn that ran for too long leaves its sandbox asleep, and the
-        // session says of a sandbox that is gone that it is lost. A session
-        // that expired has ended.
+        // A turn that timed out leaves its sandbox asleep, and a session
+        // whose sandbox is gone reports it lost. An expired session has
+        // ended.
         if (error.failure.reason === "timed_out") session.sandbox = "asleep";
         if (error.failure.reason === "sandbox_lost") session.sandbox = "lost";
         if (error.endsSession) {
@@ -1342,14 +1338,14 @@ function run(turn, play, { answers = {}, instant = false, asks = false } = {}) {
   })();
 }
 
-// lull puts to sleep the sandboxes of the sessions that have run no turn for
-// a while, as the Supervisor does from time to time.
+// lull puts to sleep the sandboxes of sessions that have been idle for a
+// while, as the Supervisor does.
 function lull() {
   for (const session of db.sessions) {
     if (session.sandbox !== "awake") continue;
     const turns = db.turns.filter((turn) => turn.session_id === session.id);
     if (turns.some((turn) => !turn.ended_at)) continue;
-    // Reading and writing its files is a use of the sandbox too.
+    // Reading and writing its files also counts as use.
     const last = Math.max(
       used.get(session.id) ?? 0,
       ...turns.map((turn) => Date.parse(turn.ended_at)),
@@ -1359,8 +1355,8 @@ function lull() {
   changed();
 }
 
-// cancel stops what a turn is doing. The requests that still wait for an
-// answer end as cancelled.
+// cancel stops a turn. Its approval requests that still wait for an answer
+// end as cancelled.
 function cancel(turn) {
   const state = runs.get(turn.id);
   for (const asked of approvalsOf.get(turn.id)?.values() || []) {
@@ -1385,14 +1381,15 @@ function chosen() {
   return scenario;
 }
 
-// accept makes a message the next turn of its session, with the files that
-// were uploaded for it, and starts it as the scenario says.
+// accept makes a message, with the files uploaded for it, the session's next
+// turn, and starts it as the scenario says.
 function accept(session, who, words, scenario, files = [], action) {
   if (session.ended_at) refuse(409, "session_ended", "the session has ended");
   const turns = db.turns.filter((turn) => turn.session_id === session.id);
   if (turns.some((turn) => !turn.ended_at))
     refuse(409, "session_busy", "the session has an unfinished turn");
-  // A message carries files of its session that no message carries yet.
+  // A message carries only files of its session that no message carries
+  // yet.
   const attached = files.map((id) =>
     db.attachments.find(
       (attachment) =>
@@ -1449,7 +1446,7 @@ function accept(session, who, words, scenario, files = [], action) {
     queueMicrotask(dispatch);
     return turn;
   }
-  // The turn waits in the queue: behind two others, which then run.
+  // The turn waits in the queue behind two others.
   const waiting = { cancelled: false, wake: null };
   runs.set(turn.id, waiting);
   const wait = (ms) =>
@@ -1675,19 +1672,19 @@ route("POST", "/v1/projects/{pid}/providers", ({ who, body }, pid) => {
   db.providers.push(provider);
   return [201, providerRecord(provider)];
 });
-// The models that the endpoints of the example data list, by host. Another
-// host lists two models of its own.
+// The models that the example endpoints list, by host. Any other host lists
+// two models of its own.
 const MODELS = {
   "llm.example.com": ["coder-large", "coder-small", "reasoner-mini"],
   "vllm.models.svc.cluster.local": ["qwen-coder-32b"],
 };
 
-// modelsAt asks the endpoint at the address for its models, with the headers
-// and the key. The endpoints of the mock answer by what is asked: a host
-// below ".invalid" is not reached, a key that begins with "wrong" is refused,
-// a host that begins with "routed." answers 400 without the header
-// x-gateway-route, a URL that ends in "/none" has no models, and 10.0.0.5
-// answers without a list.
+// modelsAt asks the endpoint at address for its models, with the headers and
+// the key. The mock endpoints answer by the request: a host under ".invalid"
+// is not reached, a key that begins with "wrong" is rejected, a host that
+// begins with "routed." answers 400 without the header x-gateway-route, a
+// URL that ends in "/none" has no models, and 10.0.0.5 answers without a
+// list.
 function modelsAt(address, key, headers = []) {
   const at = new URL(address);
   if (at.hostname.endsWith(".invalid"))
@@ -1711,9 +1708,8 @@ function modelsAt(address, key, headers = []) {
   return listed;
 }
 
-// The models of an endpoint are listed without its provider being kept. The
-// provider that the request names, if it names one, lends the secrets that it
-// stores.
+// Lists an endpoint's models without storing the provider. The provider that
+// the request names, if any, lends its stored secrets.
 route("POST", "/v1/projects/{pid}/providers/models", ({ who, body }, pid) => {
   inProject(who, pid, "connections.manage");
   const request = decode(body, ["url", "headers", "api_key", "provider"]);
@@ -1739,8 +1735,8 @@ route("PUT", "/v1/providers/{id}", ({ who, body }, id) => {
   const provider = one(db.providers, id);
   may(who, provider.project_id, "connections.manage");
   const read = readProvider(body, provider.project_id, provider);
-  // The name, the URL, the headers and the key are replaced together: a
-  // provider that is given no headers or no key has none afterwards.
+  // The name, URL, headers and key are replaced together: a provider given
+  // no headers or no key has none afterward.
   delete provider.api_key_sealed;
   delete provider.api_key_at;
   Object.assign(provider, read, { updated_at: iso() });
@@ -1758,8 +1754,8 @@ route("GET", "/v1/projects/{pid}/mcp-servers", ({ who }, pid) => {
     },
   ];
 });
-// A server is asked for its tools when it is saved, and the tools that it
-// lists are kept with it.
+// A server is asked for its tools when it is saved, and keeps the tools that
+// it lists.
 route("POST", "/v1/projects/{pid}/mcp-servers", ({ who, body }, pid) => {
   inProject(who, pid, "connections.manage");
   const request = decode(body, ["slug", "name", "url", "transport", "headers"]);
@@ -1787,8 +1783,8 @@ route("POST", "/v1/projects/{pid}/mcp-servers", ({ who, body }, pid) => {
   db.mcpServers.push(server);
   return [201, mcpServerRecord(server)];
 });
-// The tools of a server are listed without the server being kept. The server
-// that the request names, if it names one, lends the secrets that it stores.
+// Lists a server's tools without storing the server. The server that the
+// request names, if any, lends its stored secrets.
 route("POST", "/v1/projects/{pid}/mcp-servers/tools", ({ who, body }, pid) => {
   inProject(who, pid, "connections.manage");
   const request = decode(body, ["url", "transport", "headers", "server"]);
@@ -1815,8 +1811,8 @@ route("PUT", "/v1/mcp-servers/{id}", ({ who, body }, id) => {
     invalid("slug cannot be changed");
   const read = mcpServerAt(request, server.project_id, server);
   const listed = toolsAt(read.url, read.transport, read.headers);
-  // The rest is replaced together, and the tools are those that the server
-  // lists now, if it answered.
+  // The rest is replaced together, with the tools that the server lists
+  // now, if it answered.
   Object.assign(server, read, { updated_at: iso() });
   if (listed.tools) {
     server.tools = listed.tools;
@@ -1824,8 +1820,8 @@ route("PUT", "/v1/mcp-servers/{id}", ({ who, body }, id) => {
   }
   return [200, mcpServerRecord(server)];
 });
-// A server that is deleted leaves the agents that begin their sessions with
-// it, and the sessions that turned it on or off.
+// Deleting a server removes it from the agents whose sessions start with it,
+// and from the sessions that turned it on or off.
 route("DELETE", "/v1/mcp-servers/{id}", ({ who }, id) => {
   const server = one(db.mcpServers, id);
   may(who, server.project_id, "connections.manage");
@@ -1839,7 +1835,7 @@ route("DELETE", "/v1/mcp-servers/{id}", ({ who }, id) => {
   }
   return [204, null];
 });
-// A server is asked for its tools again, with what it stores, and keeps them
+// Asks a server for its tools again, with its stored secrets, and keeps them
 // if it answers.
 route("POST", "/v1/mcp-servers/{id}/tools", ({ who }, id) => {
   const server = one(db.mcpServers, id);
@@ -1852,8 +1848,8 @@ route("POST", "/v1/mcp-servers/{id}/tools", ({ who }, id) => {
   return [200, listed];
 });
 
-// agentSettings checks what a request sets of an agent of the project,
-// besides its slug and its harness, and returns it.
+// agentSettings checks what a request sets on a project agent, besides its
+// slug and harness, and returns it.
 function agentSettings(request, pid) {
   if (request.model == null) invalid("model is required");
   decode(request.model, ["provider", "name"]);
@@ -1877,8 +1873,8 @@ function agentSettings(request, pid) {
   return settings;
 }
 
-// mcpServersOf checks a list of MCP servers of the project, by ID, named by
-// where it is in the body.
+// mcpServersOf checks a list of the project's MCP server IDs, named by its
+// place in the body.
 function mcpServersOf(given, pid, where) {
   if (given == null) return [];
   if (!Array.isArray(given))
@@ -1939,7 +1935,8 @@ route("PUT", "/v1/agents/{aid}", ({ who, body }, aid) => {
   const agent = one(db.agents, aid);
   may(who, agent.project_id, "agents.manage");
   const request = decode(body, AGENT);
-  // The slug and the harness stay: the body leaves them out, or as they are.
+  // The slug and harness do not change: the body leaves them out or repeats
+  // them.
   if (text(request.slug) && request.slug !== agent.slug)
     invalid("slug cannot be changed");
   if (text(request.harness) && request.harness !== agent.harness)
@@ -1947,7 +1944,7 @@ route("PUT", "/v1/agents/{aid}", ({ who, body }, aid) => {
   const settings = agentSettings(request, agent.project_id);
   if (agent.deleted_at) refuse(409, "agent_deleted", "the agent is deleted");
   // The rest is replaced together: what the body leaves out is empty
-  // afterwards.
+  // afterward.
   delete agent.instructions;
   delete agent.mcp_servers;
   Object.assign(agent, settings, { updated_at: iso() });
@@ -1955,8 +1952,8 @@ route("PUT", "/v1/agents/{aid}", ({ who, body }, aid) => {
 });
 route("DELETE", "/v1/agents/{aid}", ({ who }, aid) => {
   const agent = one(db.agents, aid);
-  // The sessions of every member end, so it takes the permission to end them
-  // too.
+  // Every member's sessions end, so this also takes the permission to end
+  // them.
   may(who, agent.project_id, "agents.manage");
   may(who, agent.project_id, "sessions.control_all");
   if (agent.deleted_at) return [200, agent];
@@ -1972,8 +1969,8 @@ route("DELETE", "/v1/agents/{aid}", ({ who }, aid) => {
   ) {
     refuse(409, "session_busy", "the session has an unfinished turn");
   }
-  // Its sessions end as when a caller ends them, and say why. The agent is
-  // kept, and is no longer listed.
+  // Its sessions end as if a caller ended them, with the reason. The agent
+  // is kept, but no longer listed.
   const now = iso();
   for (const session of live) {
     Object.assign(session, { ended_at: now, end_reason: "agent_deleted" });
@@ -2011,8 +2008,8 @@ route("POST", "/v1/agents/{aid}/sessions", ({ who, body }, aid) => {
     created_at: iso(),
   };
   if (who.id) session.created_by = who.id;
-  // A session that is given its MCP servers keeps how they differ from its
-  // agent's, so that it follows the agent in the rest.
+  // A session given its MCP servers stores how they differ from its
+  // agent's, so that it follows the agent for the others.
   if (request.mcp_servers != null) {
     const on = mcpServersOf(
       request.mcp_servers,
@@ -2030,7 +2027,7 @@ route("POST", "/v1/agents/{aid}/sessions", ({ who, body }, aid) => {
   db.sessions.push(session);
   return [201, sessionRecord(session)];
 });
-// The sessions that the caller may read: its own with sessions.run, and
+// The sessions that the caller may read: their own with sessions.run, and
 // everyone's with sessions.view_all or as an administrator.
 route("GET", "/v1/agents/{aid}/sessions", ({ who, query }, aid) => {
   if (!UUID.test(aid)) notFound();
@@ -2094,9 +2091,9 @@ route("DELETE", "/v1/sessions/{sid}", ({ who }, sid) => {
   delete session.sandbox;
   return [200, sessionRecord(session)];
 });
-// A session turns an MCP server of its project on or off for its next turns.
-// Who may send it messages may. A server that is as the agent has it follows
-// the agent from then on.
+// Turns one of the project's MCP servers on or off for a session's next
+// turns, for whoever may send the session messages. A server set as the
+// agent has it follows the agent from then on.
 route(
   "PUT",
   "/v1/sessions/{sid}/mcp-servers/{msid}",
@@ -2118,15 +2115,15 @@ route(
     return [200, sessionRecord(session)];
   },
 );
-// A session goes back to the MCP servers of its agent.
+// Resets a session to its agent's MCP servers.
 route("DELETE", "/v1/sessions/{sid}/mcp-servers", ({ who }, sid) => {
   const session = withSession(who, sid, "sends");
   if (session.ended_at) refuse(409, "session_ended", "the session has ended");
   delete session.mcp;
   return [200, sessionRecord(session)];
 });
-// What the installation sets for the files that messages carry, and for a
-// file that is put into a workspace.
+// The installation's limits on attachments and on files uploaded to a
+// workspace.
 route("GET", "/v1/limits", () => {
   const { maxAttachmentBytes, maxAttachments, maxFileBytes } = db.config;
   return [
@@ -2141,8 +2138,7 @@ route("GET", "/v1/limits", () => {
 
 // ---- The files of a workspace -----------------------------------------------
 
-// The most entries of a directory that one answer lists, and the most that a
-// search returns.
+// The default numbers of entries in a directory listing and in a search.
 const LISTED = 200;
 const FOUND = 100;
 
@@ -2150,11 +2146,11 @@ const FOUND = 100;
 const WAKES = 900;
 const BEGINS = 1600;
 
-// filesOf returns the workspace of the session for a caller who may do the
-// act, and how long the answer waits for its sandbox. A sandbox that sleeps
-// is woken, if a worker has room for it. A session that has had no turn has
-// no sandbox, and nothing in its workspace: writing to it makes one. A
-// session that has ended has no files.
+// filesOf returns the session's workspace for a caller who may do the act,
+// and how long the response waits for the sandbox. A sleeping sandbox is
+// woken if a worker has room for it. A session without a sandbox has an
+// empty workspace; writing to it creates the sandbox. An ended session has
+// no files.
 function filesOf(who, sid, act) {
   const session = withSession(who, sid, act);
   if (session.ended_at) refuse(409, "session_ended", "the session has ended");
@@ -2182,8 +2178,8 @@ function filesOf(who, sid, act) {
   };
 }
 
-// within runs what reads or writes a workspace, and refuses as the API does
-// what it finds wrong with the path.
+// within runs a workspace read or write, and rejects a bad path as the API
+// does.
 function within(work) {
   try {
     return work();
@@ -2197,8 +2193,8 @@ function within(work) {
   }
 }
 
-// pathOf returns the path that a request names, which stays below the
-// workspace: names with slashes between them.
+// pathOf returns the path that a request names, which must stay below the
+// workspace.
 function pathOf(query) {
   const path = query.get("path") ?? "";
   const names = path === "" ? [] : path.split("/");
@@ -2218,7 +2214,7 @@ route("GET", "/v1/sessions/{sid}/files", ({ who, query }, sid) => {
   );
   return [200, listed, waits];
 });
-// The files and directories whose names have the words of the query.
+// Finds the files and directories whose names contain the query.
 route("GET", "/v1/sessions/{sid}/files/search", ({ who, query }, sid) => {
   const { root, waits } = filesOf(who, sid, "reads");
   const wanted = text(query.get("query")).trim();
@@ -2243,8 +2239,8 @@ route("GET", "/v1/sessions/{sid}/files/archive", ({ who, query }, sid) => {
     refuse(400, "not_a_directory", "the path does not name a directory");
   return [200, entry, waits];
 });
-// The body of the request is the file, which replaces the one at the path.
-// Only who may send the session messages may write to its workspace.
+// The request body is the file, which replaces any file at the path. Only
+// whoever may send the session messages may write to its workspace.
 route(
   "PUT",
   "/v1/sessions/{sid}/files/content",
@@ -2494,9 +2490,9 @@ export function request(method, path, { token = "", body = null } = {}) {
   }
 }
 
-// download answers GET /v1/attachments/{id}: with the answer of the API, and
-// with the file if the request is not refused. A file of the example data
-// is made when it is read.
+// download answers the GETs of attachments and of workspace files and
+// archives, with the API's response, and with the file if the request
+// succeeds. An example-data file is made when it is read.
 export async function download(path, { token = "" } = {}) {
   const response = request("GET", path, { token });
   if (response.status !== 200) return { response };
@@ -2534,10 +2530,10 @@ export async function download(path, { token = "" } = {}) {
   };
 }
 
-// open answers GET /v1/turns/{id}/events. If the request is refused, it
+// open answers GET /v1/turns/{id}/events. If the request is rejected, it
 // returns the response. Otherwise it calls onEvent with each event after the
-// one named by after, as they happen, and onEnd after the last event of the
-// turn. The returned close() ends the stream, as a client that goes away.
+// one named by after, as they happen, and onEnd after the turn's last event.
+// The returned close() ends the stream, as a client that disconnects does.
 export function open(turnID, { token = "", after = "" } = {}, onEvent, onEnd) {
   const response = request("GET", `/v1/turns/${turnID}/events`, { token });
   if (response.status !== 200) return { response };
@@ -2576,8 +2572,8 @@ export function open(turnID, { token = "", after = "" } = {}, onEvent, onEnd) {
         return;
       }
     }
-    // The last event of an ended turn is missing if its events are gone. It
-    // is then made from the record of the turn.
+    // If an ended turn's events are gone, its last event is made from the
+    // turn's record.
     const turn = db.turns.find((other) => other.id === turnID);
     if (turn.ended_at) {
       const [type, data] = last(turn);
@@ -2602,13 +2598,12 @@ export function open(turnID, { token = "", after = "" } = {}, onEvent, onEnd) {
 // How long a stream of changes stays open, in ms, or up to a quarter longer.
 const STREAM_LIFE = 5 * 60 * 1000;
 
-// watch answers GET /v1/projects/{id}/events. If the request is refused, it
-// returns the response. Otherwise it calls onEvent with a "session" event for
-// every session of the project that changes from then on and that the caller
-// may read: the session as it is after the change. The API ends the stream
-// after a few minutes, so that the caller's token and permissions are checked
-// again when the next one opens; onEnd is called then. The returned close()
-// ends the stream before that.
+// watch answers GET /v1/projects/{id}/events. If the request is rejected, it
+// returns the response. Otherwise it calls onEvent with a "session" event
+// for the new state of each project session that changes from then on and
+// that the caller may read. The stream ends after a few minutes, so that the
+// caller's token and permissions are checked again when the next one opens;
+// onEnd is called then. The returned close() ends the stream earlier.
 export function watch(
   projectID,
   { token = "" } = {},
@@ -2653,7 +2648,7 @@ export function watch(
 // ---- The controls of the mock ---------------------------------------------
 
 export function reset() {
-  // What was about to be told of the data before is not told of the new.
+  // Drop the pending change notices about the old data.
   clearTimeout(telling);
   telling = 0;
   db = seed(Date.now());
@@ -2678,8 +2673,8 @@ export function reset() {
       asks: true,
     });
   }
-  // The turns that the example data leaves running are played up to where
-  // they wait. That is how the data begins, and no change of it.
+  // What the turns above play up to where they wait is the data's starting
+  // state, not a change to it.
   setTimeout(() => {
     told = new Map(
       db.sessions.map((session) => [
@@ -2703,10 +2698,9 @@ export function setIdentityProvider(on) {
   db.config.idp = on;
 }
 
-// setLimits sets how large a file of a message may be, in bytes, and how
-// many files a message may carry: 0 for an installation that takes none.
-// fileBytes, if it is given, is how large a file that is put into a workspace
-// may be.
+// setLimits sets the largest attachment in bytes and the most attachments
+// per message, 0 for an installation that accepts none, and, if fileBytes is
+// given, the largest file that can be uploaded to a workspace.
 export function setLimits(bytes, files, fileBytes = db.config.maxFileBytes) {
   Object.assign(db.config, {
     maxAttachmentBytes: bytes,

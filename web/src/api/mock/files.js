@@ -1,9 +1,9 @@
-// The files of the example data. A file has no bytes until it is read: they
-// are made then from its name, and are as many as its size says.
+// The files of the example data. A file's bytes are made when it is read,
+// from its name, to the size that it lists.
 
 import { seeded } from "./util.js";
 
-// seedOf returns a number for a name, which what is made for it begins from.
+// seedOf returns the seed of the content made for a name.
 function seedOf(name) {
   let sum = 0;
   for (const letter of name) sum = (sum * 31 + letter.codePointAt(0)) >>> 0;
@@ -23,8 +23,7 @@ const ERRORS = [
 const PLANS = ["basic", "pro", "team", "enterprise"];
 const REGIONS = ["emea", "amer", "apac"];
 
-// What a text of the example data begins with, and the line that it goes
-// on with, by the extension of its name.
+// By extension: the head of a text, and a function that makes its lines.
 const TEXTS = {
   log: [
     "",
@@ -97,7 +96,7 @@ const TEXTS = {
   ],
 };
 
-// text returns a text of the size: lines that repeat after a while.
+// text returns size bytes of text, in lines that repeat after a while.
 function text(name, size) {
   const ext = name.slice(name.lastIndexOf(".") + 1).toLowerCase();
   const [head, line] = TEXTS[ext] ?? TEXTS[ext === "tsv" ? "csv" : "txt"];
@@ -126,7 +125,8 @@ const PROSE = [
   "and the delivery is listed for a person to send again.",
 ];
 
-// pdf returns a document of a few pages, in the fonts that every reader has.
+// pdf returns a document of a few pages, in the standard fonts that every
+// reader has.
 function pdf(name, size) {
   const escaped = (words) => words.replace(/[()\\]/g, "\\$&");
   const write = (x, y, points, words, bold) =>
@@ -152,7 +152,7 @@ function pdf(name, size) {
       y -= line ? 16 : 10;
     }
     y -= 14;
-    // A chart of bars, and a table below it.
+    // A bar chart, and a table below it.
     body += box(64, y - 150, 467, 150, 0.95);
     for (let bar = 0; bar < 12; bar++) {
       const tall = 20 + Math.floor(random() * 110);
@@ -180,7 +180,8 @@ function pdf(name, size) {
     return body;
   });
 
-  // The document with a filler of so many bytes, which makes up its size.
+  // build returns the document with a filler stream of filler bytes, which
+  // pads it to its size.
   const build = (filler) => {
     const objects = [
       "<< /Type /Catalog /Pages 2 0 R >>",
@@ -212,7 +213,8 @@ function pdf(name, size) {
   };
   let filler = 0;
   let whole = build(filler);
-  // The filler says how long it is, in digits that count too.
+  // The filler's length is written in digits that count toward the size
+  // too, so adjust it until the size is right.
   for (let tries = 0; tries < 4 && whole.length !== size; tries++) {
     filler = Math.max(0, filler + size - whole.length);
     whole = build(filler);
@@ -222,9 +224,9 @@ function pdf(name, size) {
 
 // ---- Pictures -------------------------------------------------------------
 
-// picture draws what a screenshot of a dashboard may look like: as wide as
-// a screen, or as tall as that of a phone. It returns nothing where nothing
-// can be drawn.
+// picture draws something like a screenshot of a dashboard, as wide as a
+// desktop screen or as tall as a phone's. It returns undefined where there
+// is no OffscreenCanvas.
 async function picture(name, type) {
   if (typeof OffscreenCanvas === "undefined") return undefined;
   const random = seeded(seedOf(name));
@@ -266,7 +268,7 @@ async function picture(name, type) {
   c.fill();
   words(name.replace(/\.\w+$/, ""), 80, 45, 700, 22, ink);
 
-  // The numbers of the day, then a chart, then a table.
+  // Number tiles, then a chart, then a table.
   const edge = 32;
   const across = tall ? 2 : 4;
   const tile = (width - edge * (across + 1)) / across;
@@ -364,7 +366,7 @@ async function picture(name, type) {
   return canvas.convertToBlob({ type });
 }
 
-// An example of a drawing: a few boxes and what joins them.
+// An example diagram: a few boxes and the lines between them.
 const DRAWING = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 360" width="720" height="360" font-family="system-ui, sans-serif" font-size="18" font-weight="600">
 <rect width="720" height="360" fill="#f3f6fb"/>
 <g fill="#fff" stroke="#b9d6fb" stroke-width="2"><rect x="40" y="130" width="170" height="100" rx="16"/><rect x="275" y="40" width="170" height="100" rx="16"/><rect x="275" y="220" width="170" height="100" rx="16"/><rect x="510" y="130" width="170" height="100" rx="16"/></g>
@@ -373,7 +375,7 @@ const DRAWING = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 360" w
 </svg>
 `;
 
-// bytesOf returns the file of an attachment of the example data.
+// bytesOf makes the file of an example-data attachment.
 export async function bytesOf({ name, media_type: type, size }) {
   const ext = name.slice(name.lastIndexOf(".") + 1).toLowerCase();
   if (ext === "pdf") return new Blob([pdf(name, size)], { type });
@@ -382,7 +384,7 @@ export async function bytesOf({ name, media_type: type, size }) {
     (type === "image/png" || type === "image/jpeg") &&
     (await picture(name, type));
   if (!drawn) return new Blob([text(name, size)], { type });
-  // What follows a picture is passed over by those who read it.
+  // Image decoders ignore the padding after the image data.
   const rest = Math.max(0, size - drawn.size);
   return new Blob([drawn, new Uint8Array(rest)], { type });
 }

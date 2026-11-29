@@ -13,9 +13,9 @@ import { kids } from "./layout.tsx";
 import { useStanding } from "./standing.ts";
 import { type Answered, AnswerLine, Command } from "./views.tsx";
 
-// The parts of a conversation, as components of the catalog of the console,
+// The parts of a conversation, as components of the web UI's own catalog,
 // which agents do not draw with: what an agent says and thinks, its plan,
-// the tools that it calls and the requests that it makes of a person.
+// the tools that it calls, and its requests to a person.
 
 const glyph = (name: unknown, or: IconName): IconName =>
   ICONS.includes(name as IconName) ? (name as IconName) : or;
@@ -61,7 +61,7 @@ const PlanApi = {
         priority: z.string().optional(),
       }),
     ),
-    // Whether the turn has ended, and what was in progress stopped there.
+    // Whether the turn has ended, so that what was in progress stopped.
     over: CommonSchemas.DynamicBoolean.optional(),
   }),
 };
@@ -124,12 +124,12 @@ const Steps = createComponentImplementation(
   ),
 );
 
-// How a request for approval was answered, as a tool call shows it.
+// How an approval request was answered, as a tool call shows it.
 const AnsweredSchema = z.object({
   option: z.string().optional(),
   allowed: z.boolean().optional(),
   by: z.string().optional(),
-  // What the request was about, for an answer that shows without its call.
+  // What the request was about, for an answer shown without its call.
   tool: z.string().optional(),
   server: z.string().optional(),
 });
@@ -158,7 +158,7 @@ const ToolCallApi = {
     title: z.string(),
     kind: z.string().optional(),
     status: z.string().optional(),
-    // The MCP server of a call of one of its tools.
+    // The MCP server, for a call to one of its tools.
     server: z.string().optional(),
     // Whether the turn has ended, so that a call that is not done stopped.
     over: z.boolean().optional(),
@@ -171,8 +171,8 @@ const ToolCallApi = {
       .optional(),
     diff: z.string().optional(),
     output: z.string().optional(),
-    // The code that a call which is not a command exited with, and what is
-    // said of a call that failed without saying why.
+    // The exit code of a call that is not a command, and a note for a call
+    // that failed without a reason.
     code: z.number().optional(),
     note: z.string().optional(),
     raw: z.string().optional(),
@@ -284,7 +284,7 @@ const ToolCall = createComponentImplementation(ToolCallApi, ({ props }) => {
   );
 });
 
-// How the button of each kind of answer looks.
+// The button style of each kind of answer.
 const STYLES: Record<string, string> = {
   allow_once: "pri",
   allow_always: "sec",
@@ -300,7 +300,7 @@ const RequestApi = {
   schema: z.object({
     question: z.string(),
     // A command to run, with where it runs and the paths outside the
-    // workspace that it names; or else what else the call is about.
+    // workspace that it names; otherwise the subject of the call.
     command: z.string().optional(),
     cwd: z.string().optional(),
     outside: z.array(z.string()).optional(),
@@ -317,7 +317,7 @@ const RequestApi = {
         action: CommonSchemas.Action,
       }),
     ),
-    // Who is to answer, for a reader who may not.
+    // Who is to answer, shown to a reader who may not.
     waiting: z.string().optional(),
     stop: CommonSchemas.Action.optional(),
   }),
@@ -419,7 +419,7 @@ const Request = createComponentImplementation(
   },
 );
 
-// bold shows the parts of a text between double asterisks in bold.
+// bold renders the parts of text between double asterisks in bold.
 function bold(text: string) {
   return text
     .split(/\*\*(.+?)\*\*/)
@@ -435,7 +435,7 @@ const LineApi = {
   }),
 };
 
-// Line is a line that says how something stands.
+// Line is a status line.
 const Line = createComponentImplementation(LineApi, ({ props }) => (
   <p className="state">
     <span className={`c-${props.tone ?? "grey"}`}>
@@ -449,7 +449,7 @@ const ReplyApi = {
   name: "Reply",
   schema: z.object({
     text: CommonSchemas.DynamicString,
-    // Who answered, as the console shows people, if the API says.
+    // Who answered, as the web UI shows people, if the API reports it.
     who: z
       .object({
         name: z.string(),
@@ -458,13 +458,13 @@ const ReplyApi = {
         title: z.string().optional(),
       })
       .optional(),
-    // Whether the answer was a button of the surface rather than words.
+    // Whether the answer was a surface button rather than words.
     pressed: z.boolean().optional(),
   }),
 };
 
-// Reply is what a person answered on a surface that the agent waited on, as
-// a line of what happened on it.
+// Reply shows a person's answer on a surface that the agent waited on, as a
+// line in the surface's history.
 const Reply = createComponentImplementation(ReplyApi, ({ props }) => (
   <p className="a2-reply">
     <Icon name={props.pressed ? "spark" : "chat"} />

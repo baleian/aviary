@@ -1,31 +1,39 @@
 ---
 title: API overview
-description: How the API authenticates and names things, and all of its requests.
+description: How the API authenticates callers and names things, and all of its requests.
 ---
 
 The Supervisors serve the API under `/v1`. In the local cluster of the
-[quick start](../../start/quick-start.md) it is at http://localhost:8080.
+[quick start](../../start/quick-start.md), it is at http://localhost:8080.
 
 ## Callers
 
-With an identity provider, every request needs a token of that provider in
-the `Authorization: Bearer <token>` header (see
-[Authentication](../../operate/authentication.md)). A caller has the permissions that a
-project grants to the caller and to the caller's groups (see
-[Roles](../../use/projects.md#roles)). A project that the caller is not a member of returns 404,
-and a request that needs a permission that the caller lacks returns 403.
-Administrators may do everything. Without an identity provider, requests are
-not authenticated, and every caller is an administrator.
+With an identity provider, every request needs a token from that provider
+in the `Authorization: Bearer <token>` header, or it returns 401 (see
+[Authentication](../../operate/authentication.md)). In a project, a caller
+has the permissions that the project grants to the caller and to the
+caller's groups (see [Permissions](../../use/projects.md#permissions)). A
+request about a project that the caller is not a member of returns 404, and
+a request that needs a permission the caller lacks returns 403.
+Administrators may do everything. Without an identity provider, requests
+are not authenticated, and every caller is an administrator.
 
 ## Names
 
 Paths name a project, an agent or an MCP server by its ID. Each also has a
 slug, chosen when it is created: 1 to 63 lowercase letters, digits and
 hyphens, beginning with a letter and not ending with a hyphen. A project's
-slug is unique in the installation, and the slug of an agent or an MCP
-server is unique in its project. Slugs cannot be changed. The name of each
-is optional and only for display; a client shows the slug when the name is
-empty.
+slug is unique in the installation, and an agent's or an MCP server's slug
+is unique in its project. Slugs cannot be changed. Their names are optional
+and only for display; a client shows the slug when the name is empty.
+
+## Errors
+
+An error response has the JSON body `{"code": "...", "message": "..."}`:
+`code` names the error, such as `not_found` or `session_busy`, and
+`message` describes it. A request body with a field that the request does
+not take returns 400 `invalid_request`, and a malformed ID in a path
+returns 404.
 
 ## Requests
 
@@ -84,5 +92,6 @@ empty.
 | `GET /v1/turns/{id}` | [Read a turn](./turns.md#read-a-turn) |
 | `POST /v1/turns/{id}/cancel` | [Cancel a turn](./turns.md#cancel-a-turn) |
 | `POST /v1/turns/{id}/approvals/{request}` | [Answer an approval request](./turns.md#answer-an-approval-request) |
+| `POST /v1/turns/{id}/surfaces/{surface}/answer` | [Answer on a surface](./turns.md#answer-on-a-surface) |
 | `GET /v1/turns/{id}/events` | [Follow a turn](./events.md#turn-events) |
 | `GET /v1/projects/{id}/events` | [Follow the sessions of a project](./events.md#session-changes) |

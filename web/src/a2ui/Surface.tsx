@@ -18,27 +18,27 @@ import { Icon } from "../ui/Icon.tsx";
 import { AGENT_CATALOGS, CONSOLE, CONSOLE_CATALOGS } from "./catalogs.ts";
 import { StandingContext } from "./standing.ts";
 
-// A message of an agent to the surfaces that it draws, as A2UI defines it:
-// { version: "1.0", createSurface: {...} } and the like.
+// An A2UI message from an agent to its surfaces, such as
+// { version: "1.0", createSurface: {...} }.
 export type A2uiMessage = Record<string, unknown>;
 
-// A component of a surface: its ID, its type and its properties.
+// A surface component: its ID, type and properties.
 export interface Part {
   id: string;
   component: string;
   [property: string]: unknown;
 }
 
-// What the console draws as a surface of its own: the components, with one
-// of them "root", and the data that they show.
+// A surface that the web UI draws itself: its components, one of them
+// "root", and the data that they show.
 export interface Drawn {
   components: Part[];
   data?: Record<string, unknown>;
 }
 
-// What happens to an action, which comes with the data of the surface if a
-// person changed it: true if the surface waits for it to have an effect, such
-// as a request that stays until its answer is heard.
+// OnAction handles an action, with the surface's data if a person changed
+// it. It resolves to true if the surface should wait for the action to take
+// effect, such as a request that stays until its answer arrives.
 export type OnAction = (
   action: ActionPayload,
   data?: Record<string, unknown>,
@@ -46,22 +46,22 @@ export type OnAction = (
 
 const VERSION = "1.0";
 
-// Feed is the processor of a surface, with what it has been given: a store
-// outside React, which the surface reads. It tells when the surface is
-// created and when a message fails.
+// Feed holds a surface's message processor and what it has been given: a
+// store outside React, which the surface reads. It notifies when the surface
+// is created and when a message fails.
 class Feed {
   readonly processor: MessageProcessor<ReactCatalogComponent>;
   error?: string;
-  // How many of the messages were processed, and the data that they left,
-  // or what was drawn last.
+  // For messages: how many were processed and the data that they left. For
+  // a drawn surface: the JSON of what was drawn last.
   private seen = 0;
   private left = "";
   private last?: string;
   private version = 0;
   private readonly listeners = new Set<() => void>();
 
-  // An agent's surface is drawn with the catalogs of agents, and the console's
-  // with its own.
+  // An agent's surface uses the agents' catalogs, and the web UI's own
+  // surface its catalogs.
   constructor(agent: boolean) {
     this.processor = new MessageProcessor<ReactCatalogComponent>(
       agent ? AGENT_CATALOGS : CONSOLE_CATALOGS,
@@ -78,9 +78,9 @@ class Feed {
 
   snapshot = () => this.version;
 
-  // take gives the processor what it has not had yet: the messages that
-  // came since, one at a time, or what is drawn now, which now writes as
-  // JSON. A message that fails leaves the surface as the others made it.
+  // take passes the processor what it has not processed yet: the new
+  // messages, one at a time, or drawn, whose JSON is now, if it changed. A
+  // message that fails leaves the surface as the other messages made it.
   take(id: string, messages?: A2uiMessage[], drawn?: Drawn, now?: string) {
     if (messages && messages.length > this.seen) {
       for (const message of messages.slice(this.seen)) {
@@ -106,8 +106,7 @@ class Feed {
     }
   }
 
-  // label returns what the button of the surface says, if it says it in
-  // text.
+  // label returns the text of a button on the surface, if it has text.
   label(id: string, button: string): string | undefined {
     const surface = this.processor.model.surfacesMap.get(id);
     const child = surface?.componentsModel.get(button)?.properties.child;
@@ -122,8 +121,8 @@ class Feed {
     return typeof said === "string" && said.trim() ? said.trim() : undefined;
   }
 
-  // edited returns the data of the surface if a person has changed it since
-  // the messages left it.
+  // edited returns the surface's data if a person has changed it since the
+  // messages set it.
   edited(id: string): Record<string, unknown> | undefined {
     const data = this.data(id);
     return JSON.stringify(data ?? null) === this.left ? undefined : data;
@@ -140,15 +139,15 @@ class Feed {
   }
 }
 
-// What a surface tells of itself: its data, if a person has changed it since
-// its messages left it.
+// SurfaceHandle exposes a surface's data, if a person has changed it since
+// its messages set it.
 export interface SurfaceHandle {
   edited(): Record<string, unknown> | undefined;
 }
 
-// Surface shows a surface: one that an agent draws with its messages, or one
-// that the console draws. Its actions go to onAction. locked shows its
-// inputs as they are, without letting them change.
+// Surface shows a surface: one that an agent draws with messages, or one that
+// the web UI draws. Its actions go to onAction. locked shows its inputs
+// read-only.
 export function Surface({
   id,
   messages,
@@ -166,9 +165,9 @@ export function Surface({
   onAction?: OnAction;
   ref?: Ref<SurfaceHandle>;
 }) {
-  // What the surface has when it first shows is given at once. What comes
-  // later is given before the page is painted again: the components that
-  // show it follow what they show, and change then.
+  // What the surface has on its first render is processed at once, and what
+  // comes later in a layout effect, so that the components update before
+  // the next paint.
   const now = drawn && JSON.stringify(drawn);
   const [feed] = useState(() => {
     const feed = new Feed(!drawn);
@@ -189,8 +188,8 @@ export function Surface({
     const subscription = feed.processor.model.onAction.subscribe(
       async (action) => {
         setBusy(action.sourceComponentId);
-        // What a button says is what the person says with it, unless the
-        // agent said otherwise.
+        // A button's text is what the person says with it, unless the agent
+        // gave the action a message.
         const said = action.userMessage
           ? action
           : {
@@ -204,8 +203,8 @@ export function Surface({
     );
     return () => subscription.unsubscribe();
   }, [feed, id, onAction]);
-  // What was on its way has had its effect once the surface changes, or
-  // takes actions again.
+  // A pending action has taken effect once the surface changes, or is
+  // locked or unlocked.
   const shown = `${messages ? messages.length : now}:${locked}`;
   const [was, setWas] = useState(shown);
   if (was !== shown) {
@@ -227,8 +226,8 @@ export function Surface({
   );
 }
 
-// redraw returns the messages that change a surface of the console from
-// what was drawn before, if anything was, to what is drawn now.
+// redraw returns the messages that change one of the web UI's surfaces from
+// what was drawn before, if anything, to what is drawn now.
 function redraw(id: string, drawn: Drawn, before?: string): A2uiMessage[] {
   const dataModel = drawn.data ?? {};
   if (!before) {
@@ -261,7 +260,7 @@ function redraw(id: string, drawn: Drawn, before?: string): A2uiMessage[] {
   return messages;
 }
 
-// Broken says that a surface could not be shown as its agent drew it.
+// Broken reports that a surface could not be shown as its agent drew it.
 function Broken({ reason }: { reason: string }) {
   return (
     <details className="a2-broken">

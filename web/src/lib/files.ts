@@ -1,9 +1,7 @@
-// What the web UI makes of a file from its name and its media type.
-
-// How the web UI can show a file by itself.
+// How the web UI previews a file.
 export type View = "image" | "pdf" | "text";
 
-// What files of a kind have in common, which colours their tile.
+// Family sets the color of a file's tile.
 export type Family =
   | "image"
   | "pdf"
@@ -16,17 +14,16 @@ export type Family =
   | "other";
 
 export interface Kind {
-  // The extension of the name, in lower case and without its dot: "" if it
-  // has none.
+  // The lowercase extension without the dot, or "" if there is none.
   ext: string;
   family: Family;
-  // How the file is shown, if the web UI can show it.
+  // Unset if the web UI cannot preview the file.
   view?: View;
-  // The media type that a browser draws a picture as.
+  // The media type to render an image as.
   type?: string;
 }
 
-// The pictures that browsers draw, and the media type of each.
+// Image formats that browsers render, by extension.
 const PICTURES: Record<string, string> = {
   png: "image/png",
   jpg: "image/jpeg",
@@ -49,7 +46,6 @@ const FAMILIES: [Family, string][] = [
   ["archive", "zip tar gz tgz bz2 xz zst 7z rar"],
 ];
 
-// The extensions of files that are text.
 const TEXTS = new Set(
   (
     "txt text log md markdown json jsonl ndjson csv tsv yaml yml toml ini conf " +
@@ -65,20 +61,21 @@ const BY_EXT = new Map<string, Family>(
   ),
 );
 
-// split returns a name in two parts, of which the second is short and holds
-// the extension: a name that does not fit is cut at the end of the first.
+// split divides a name into a head and a short tail that holds the
+// extension, so that a name too long to fit is truncated at the end of the
+// head. A short name has an empty tail.
 export function split(name: string): [string, string] {
   const dot = name.lastIndexOf(".");
   const ext = dot > 0 && name.length - dot <= 9 ? name.length - dot : 0;
-  // The last of the stem tells names apart that begin alike: "… (2).png".
+  // The end of the stem tells apart names that begin alike: "… (2).png".
   const kept = name.slice(-Math.min(name.length, ext + 3)).trimStart();
   return name.length - kept.length < 8
     ? [name, ""]
     : [name.slice(0, -kept.length), kept];
 }
 
-// kindOf tells what a file is from its name, or else from the media type
-// that whoever uploaded it gave.
+// kindOf classifies a file by its name, or else by the media type that its
+// uploader gave.
 export function kindOf(name: string, mediaType = ""): Kind {
   const dot = name.lastIndexOf(".");
   const ext = dot > 0 ? name.slice(dot + 1).toLowerCase() : "";
@@ -90,7 +87,7 @@ export function kindOf(name: string, mediaType = ""): Kind {
   const family = BY_EXT.get(ext);
   if (TEXTS.has(ext)) return { ext, family: family ?? "text", view: "text" };
   if (family) return { ext, family };
-  // The name does not tell.
+  // An unknown extension: go by the media type.
   if (Object.values(PICTURES).includes(type)) {
     return { ext, family: "image", view: "image", type };
   }

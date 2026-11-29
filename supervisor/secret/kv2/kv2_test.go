@@ -22,9 +22,9 @@ import (
 	"aviary/supervisor/store"
 )
 
-// client sends the requests of the tests. It has a transport of its own:
-// closing an httptest.Server closes the idle connections of the default
-// transport, which can break a request on it whose response has no body.
+// client has its own transport: closing an httptest.Server closes the default
+// transport's idle connections, which can break a request on it whose
+// response has no body.
 var client = &http.Client{Transport: http.DefaultTransport.(*http.Transport).Clone()}
 
 // of returns the settings of a store.
@@ -193,7 +193,7 @@ func role(t *testing.T) (roleID, secretID, path string) {
 	return roleID, secretID, name
 }
 
-// A real store takes the login of a role only with the role's own secret ID.
+// A real store accepts a role's login only with that role's secret ID.
 func TestLoginToAStore(t *testing.T) {
 	t.Parallel()
 	address := testenv.SecretStoreURL(t)

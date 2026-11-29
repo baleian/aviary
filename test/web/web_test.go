@@ -1,7 +1,6 @@
-// Package web tests the server of the web UI's image: nginx with the
-// configuration that the image starts it with, which `make test-web-server`
-// starts once in front of an API and once alone. The tests play the browser
-// and the API.
+// Package web tests the web UI image's server: nginx with the image's
+// configuration, which `make test-web-server` starts once in front of an API
+// and once alone. The tests act as the browser and the API.
 package web
 
 import (
@@ -18,7 +17,7 @@ import (
 	"time"
 )
 
-// The servers: one passes the requests of the API on, and one has no API.
+// The servers: one passes API requests on, and one has no API.
 const (
 	fronting = "http://fronting:8080"
 	alone    = "http://alone:8080"
@@ -30,11 +29,11 @@ const patience = 30 * time.Second
 // page is the page that stands in for the web UI.
 const page = "<!doctype html><title>the web UI</title>\n"
 
-// behind plays the API behind the server.
+// behind is the API behind the server.
 var behind = &api{}
 
-// api answers the requests that the server passes on with answer, and keeps
-// them. It calls begun with a request before it reads the body.
+// api records the requests that the server passes on and answers them with
+// answer. It calls begun with each request before it reads the body.
 type api struct {
 	mu     sync.Mutex
 	asked  []asked
@@ -66,8 +65,7 @@ func (a *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	answer(w, r)
 }
 
-// answers has the API answer with answer from now on, and forget what it
-// was asked.
+// answers sets the API's answer and clears the requests it recorded.
 func (a *api) answers(t *testing.T, answer http.HandlerFunc) {
 	t.Helper()
 	a.mu.Lock()
@@ -86,8 +84,8 @@ func (a *api) got() []asked {
 	return append([]asked(nil), a.asked...)
 }
 
-// browser sends requests as they are: it does not follow redirects, and it
-// decompresses nothing by itself.
+// browser neither follows redirects nor decompresses responses, so the tests
+// see what the server sends.
 var browser = &http.Client{
 	Timeout:       patience,
 	Transport:     &http.Transport{DisableCompression: true},
@@ -149,9 +147,9 @@ func get(t *testing.T, url string, headers ...string) (*http.Response, string) {
 	return response, string(body)
 }
 
-// The page is served with the headers that confine what it loads, and is
-// asked for again every time. It may load pictures from other sites over
-// HTTPS, unless the installation turns them off, as the server alone does.
+// The page is served with headers that restrict what it loads, and is
+// revalidated on every load. It may load pictures from other sites over
+// HTTPS unless the installation turns them off, as the server alone does.
 func TestServesThePage(t *testing.T) {
 	for server, pictures := range map[string]string{
 		fronting: "img-src 'self' data: blob: https:;",
@@ -181,16 +179,16 @@ func TestServesThePage(t *testing.T) {
 	}
 }
 
-// The page in which the web UI shows a web page that an agent wrote has no
-// origin, whatever frames it, and only the web UI frames it.
+// The page in which the web UI shows an agent's web page has no origin,
+// whatever frames it, and only the web UI may frame it.
 func TestServesTheFrameOfAPageWithoutAnOrigin(t *testing.T) {
 	for _, server := range []string{fronting, alone} {
 		response, body := get(t, server+"/sandbox.html")
 		if response.StatusCode != http.StatusOK || !strings.Contains(body, "a frame") {
 			t.Fatalf("%s/sandbox.html = %d %q, want the frame", server, response.StatusCode, body)
 		}
-		// One policy, and not that of the web UI, which would keep the page
-		// out of every frame and its scripts from running.
+		// Only this policy: the web UI's would keep the page out of every frame
+		// and stop its scripts.
 		if policies := response.Header.Values("Content-Security-Policy"); len(policies) != 1 || policies[0] != "sandbox allow-scripts; frame-ancestors 'self'" {
 			t.Errorf("%s/sandbox.html: Content-Security-Policy %q", server, policies)
 		}
@@ -206,8 +204,8 @@ func TestServesTheFrameOfAPageWithoutAnOrigin(t *testing.T) {
 	}
 }
 
-// Every path that is not a file is a screen of the web UI: the page, which
-// reads the path.
+// Every path that is not a file gets the page, which shows the screen for
+// the path, except under the build's directories.
 func TestServesThePageForItsScreens(t *testing.T) {
 	for _, path := range []string{"/projects", "/p/storefront/agents/reviewer/s/0195", "/signin?code=a&state=b", "/v2/nothing"} {
 		response, body := get(t, alone+path)
@@ -215,7 +213,7 @@ func TestServesThePageForItsScreens(t *testing.T) {
 			t.Errorf("%s = %d %q, Cache-Control %q; want the page, not cached", path, response.StatusCode, body, response.Header.Get("Cache-Control"))
 		}
 	}
-	// A file that is not there is not the page.
+	// A missing file is not the page.
 	for _, path := range []string{"/assets/none.js", "/fonts/none/font.woff2"} {
 		if response, _ := get(t, alone+path); response.StatusCode != http.StatusNotFound {
 			t.Errorf("%s = %d, want 404", path, response.StatusCode)
@@ -223,8 +221,8 @@ func TestServesThePageForItsScreens(t *testing.T) {
 	}
 }
 
-// The files of a build have names that change with their contents, so they
-// are kept, and they are compressed for a browser that asks.
+// A build's file names change with their contents, so the files are cached
+// for a long time, and they are compressed for a browser that accepts it.
 func TestServesTheFilesOfABuild(t *testing.T) {
 	response, body := get(t, alone+"/assets/app.js")
 	if response.StatusCode != http.StatusOK || len(body) != 4096 {
@@ -245,7 +243,7 @@ func TestServesTheFilesOfABuild(t *testing.T) {
 	}
 }
 
-// The settings of the web UI are what the environment of the server says.
+// The web UI's settings come from the server's environment.
 func TestTellsTheWebUIItsSettings(t *testing.T) {
 	type settings struct {
 		API  string `json:"api"`
@@ -277,8 +275,8 @@ func TestTellsTheWebUIItsSettings(t *testing.T) {
 	}
 }
 
-// The server in front of the API passes the requests of /v1 on as they
-// are, and the answers back.
+// The server in front of the API passes /v1 requests on unchanged, and the
+// responses back.
 func TestPassesTheAPIOn(t *testing.T) {
 	behind.answers(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") == "" {
@@ -316,8 +314,8 @@ func TestPassesTheAPIOn(t *testing.T) {
 	}
 }
 
-// A file that a message carries is passed on whatever its size, and reaches
-// the API while the browser still sends it: the server keeps none of it.
+// An attachment is passed on whatever its size, and reaches the API while the
+// browser is still sending it: the server buffers none of it.
 func TestPassesAnUploadOnAsItComes(t *testing.T) {
 	begun := make(chan int64, 1)
 	behind.answers(t, func(w http.ResponseWriter, r *http.Request) {
@@ -329,7 +327,7 @@ func TestPassesAnUploadOnAsItComes(t *testing.T) {
 	behind.begun = func(r *http.Request) { begun <- r.ContentLength }
 	behind.mu.Unlock()
 
-	// More megabytes than a server takes unless it is told to.
+	// More than nginx accepts by default.
 	half := strings.Repeat("a", 2<<20)
 	file, sending := io.Pipe()
 	request, _ := http.NewRequest(http.MethodPost, fronting+"/v1/sessions/s1/attachments?name=notes.txt", file)
@@ -377,7 +375,7 @@ func TestPassesAnUploadOnAsItComes(t *testing.T) {
 	}
 }
 
-// Only /v1 is the API: the health of the server is its own, and the rest is
+// Only /v1 goes to the API: /healthz is the server's own, and the rest is
 // the web UI.
 func TestPassesOnlyTheAPIOn(t *testing.T) {
 	behind.answers(t, func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "from the API") })
@@ -427,7 +425,7 @@ func TestPassesAnEventStreamOnAsItComes(t *testing.T) {
 		}
 		io.WriteString(w, "event: turn.completed\ndata: {}\n\n")
 	})
-	// within fails the test if what does not happen within a few seconds.
+	// within fails the test if do does not return within a few seconds.
 	within := func(what string, do func()) {
 		t.Helper()
 		done := make(chan struct{})
@@ -458,7 +456,7 @@ func TestPassesAnEventStreamOnAsItComes(t *testing.T) {
 	if stream.StatusCode != http.StatusOK || stream.Header.Get("Content-Type") != "text/event-stream" {
 		t.Fatalf("stream = %d (%s)", stream.StatusCode, stream.Header.Get("Content-Type"))
 	}
-	// The API is told where the stream goes on from.
+	// The API is told where to resume the stream.
 	if got := <-after; got != "4" {
 		t.Errorf("Last-Event-ID = %q at the API, want 4", got)
 	}

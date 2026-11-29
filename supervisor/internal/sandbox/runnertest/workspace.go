@@ -13,13 +13,14 @@ import (
 	"time"
 )
 
-// The workspace of a home: its files by their paths. A directory is there as
-// long as a file is below it.
+// A home's workspace is its files by path. A directory exists as long as a
+// file is below it.
 
-// Modified is when a fake runner says that every entry was last changed.
+// Modified is the modification time that fake runners report for every
+// entry.
 var Modified = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 
-// Put puts a file into the workspace of the home, as an agent does.
+// Put puts a file into the home's workspace, as an agent does.
 func (h *Home) Put(path, content string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -29,16 +30,16 @@ func (h *Home) Put(path, content string) {
 	h.workspace[path] = content
 }
 
-// Workspace returns the files of the workspace of the home, by their paths.
+// Workspace returns the files of the home's workspace by path.
 func (h *Home) Workspace() map[string]string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return maps.Clone(h.workspace)
 }
 
-// Link puts a link into the workspace of the home, at the top of it. The
-// target is the path of a file in the workspace, or anything else for a link
-// that names nothing there.
+// Link puts a link at the top of the home's workspace. The target is the path
+// of a file in the workspace, or anything else for a link that names nothing
+// there.
 func (h *Home) Link(name, target string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -71,8 +72,8 @@ func (h *Home) denies(path string) bool {
 	return h.denied[path]
 }
 
-// Cut has the runner break off the archives of the workspace that it sends,
-// as one whose sandbox goes away meanwhile.
+// Cut makes the runner break off the workspace archives that it sends, as
+// when its sandbox goes away meanwhile.
 func (h *Home) Cut() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -113,7 +114,7 @@ func inside(path string) bool {
 }
 
 // kindOf returns "file" or "directory" for what the files have at the path,
-// or "" for nothing. The caller holds the lock of the home.
+// or "" for nothing.
 func kindOf(files map[string]string, path string) string {
 	if _, file := files[path]; file {
 		return "file"
@@ -161,8 +162,8 @@ func (rn *Runner) at(w http.ResponseWriter, r *http.Request, kind string) (map[s
 	return nil, "", false
 }
 
-// place orders the entries of a directory: the directories first, and each
-// kind by name.
+// place returns the sort key of a directory's entry: directories first, then
+// by name.
 func place(e entry) string {
 	kind := "f/"
 	if e.Type == "directory" {
@@ -230,7 +231,7 @@ func (rn *Runner) content(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// write writes the body as the file of the path, unless the home is full.
+// write writes the body to the file at the path, unless the home is full.
 func (rn *Runner) write(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Query().Get("path")
 	content, err := io.ReadAll(r.Body)

@@ -11,8 +11,8 @@ import (
 	"aviary/supervisor/store"
 )
 
-// attachment records a file of the name that was uploaded for a message of
-// the session.
+// attachment records a file with the name, uploaded for a message of the
+// session.
 func (s supervisor) attachment(session uuid.UUID, name string) store.Attachment {
 	s.t.Helper()
 	if err := s.ExpectAttachments(ctx, session); err != nil {
@@ -27,7 +27,6 @@ func (s supervisor) attachment(session uuid.UUID, name string) store.Attachment 
 	return recorded
 }
 
-// names returns the names of the attachments.
 func names(attachments []store.Attachment) []string {
 	names := []string{}
 	for _, attachment := range attachments {
@@ -53,7 +52,7 @@ func (suite suite) testAttachments(t *testing.T) {
 	}
 	file := store.Attachment{
 		ID: uuid.New(), SessionID: session, Name: "보고서 2026.pdf", MediaType: "application/pdf", Size: 5 << 30, CreatedBy: uploader,
-		// A file is no attachment of a turn before a message carries it.
+		// A file belongs to no turn until a message carries it.
 		TurnID: uuid.New(),
 	}
 	recorded, err := st.CreateAttachment(ctx, file)
@@ -101,7 +100,7 @@ func (suite suite) testAttachments(t *testing.T) {
 }
 
 // A message carries its attachments in the order in which it names them, and
-// those with the name of an earlier one get another name.
+// an attachment whose name repeats an earlier one's is renamed.
 func (suite suite) testTurnAttachments(t *testing.T) {
 	t.Parallel()
 	st := suite.open(t)
@@ -145,9 +144,9 @@ func (suite suite) testTurnAttachments(t *testing.T) {
 	}
 }
 
-// A message is refused if one of its attachments is not of its session, is
-// carried by another message or is named twice. Nothing changes then: the
-// session takes the next message, with the attachments that were refused.
+// A message is refused if its session does not have one of its attachments,
+// or one is carried by another message or named twice. Nothing changes then:
+// the session takes the next message, with the attachments that were refused.
 func (suite suite) testUnknownAttachments(t *testing.T) {
 	t.Parallel()
 	st := suite.open(t)
@@ -205,7 +204,6 @@ func (suite suite) testUnsentAttachments(t *testing.T) {
 	if _, _, err := st.CreateTurn(ctx, session, uuid.Nil, "look", []uuid.UUID{sent.ID}, nil, 0); err != nil {
 		t.Fatal(err)
 	}
-	// The stores of the other tests have unsent attachments too.
 	mine := func(before time.Time, limit int) []uuid.UUID {
 		t.Helper()
 		unsent, err := st.UnsentAttachments(ctx, before, limit)
@@ -258,7 +256,6 @@ func (suite suite) testLeftAttachments(t *testing.T) {
 	st := suite.open(t)
 	expected, plain := st.session(), st.session()
 	st.attachment(expected, "notes.txt")
-	// The stores of the other tests have left attachments too.
 	left := func(before time.Time) bool {
 		t.Helper()
 		sessions, err := st.LeftAttachments(ctx, before, 1000)
@@ -274,8 +271,8 @@ func (suite suite) testLeftAttachments(t *testing.T) {
 	if left(soon) {
 		t.Error("LeftAttachments lists a session that has not ended")
 	}
-	// The object storage keeps the attachments of a session that has not
-	// ended.
+	// Forgetting the attachments of a session that has not ended changes
+	// nothing.
 	if err := st.ForgetAttachments(ctx, expected); err != nil {
 		t.Fatal(err)
 	}

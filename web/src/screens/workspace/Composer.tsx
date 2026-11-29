@@ -24,7 +24,7 @@ import type { McpChoice } from "./servers.ts";
 import { chosenFile, type Shown } from "./shown.ts";
 import { Viewer } from "./Viewer.tsx";
 
-// What the bar of the composer says while a turn has not ended.
+// What the composer's bar says while a turn has not ended.
 const DOING: Record<string, string> = {
   queued: "Queued",
   starting: "Starting…",
@@ -33,11 +33,11 @@ const DOING: Record<string, string> = {
   stopping: "Stopping…",
 };
 
-// holds reports whether what is dragged is files.
+// holds reports whether the drag carries files.
 const holds = (event: DragEvent) => event.dataTransfer.types.includes("Files");
 
-// Chosen shows a file that the message carries, and how far it has gone
-// while the message is sent. It is taken from the message with its button.
+// Chosen shows one of the message's files, with its upload progress while
+// the message is sent, and a button that removes it.
 function Chosen({
   pending,
   shown,
@@ -84,11 +84,11 @@ function Chosen({
   );
 }
 
-// Composer is the box in which a message is written and sent, with the files
-// that it carries: those that are chosen, dropped on it or pasted into it.
-// While a turn of the session has not ended it says what the turn is doing,
-// and a caller who may can stop it. The MCP servers of the session are turned on and off from it, if
-// the project has any.
+// Composer is the box where a message is written and sent, with its files:
+// chosen, dropped on it or pasted into it. While a turn of the session has
+// not ended it shows what the turn is doing, and a caller who may can stop
+// it. If the project has MCP servers, the session's are turned on and off
+// from it.
 export function Composer({
   context,
   agent,
@@ -102,7 +102,7 @@ export function Composer({
   agent: Agent;
   compose: Compose;
   mcp: McpChoice;
-  // The turn of the session that has not ended, if there is one.
+  // The session's turn that has not ended, if there is one.
   turn?: Turn;
   onSend: () => void;
   // Stops the turn, for a caller who may.
@@ -110,15 +110,15 @@ export function Composer({
 }) {
   const box = useRef<HTMLTextAreaElement | null>(null);
   const picker = useRef<HTMLInputElement | null>(null);
-  // Whether files are dragged over the composer, and over how many of its
-  // elements.
+  // Whether files are dragged over the composer, and how many of its
+  // elements the drag is inside.
   const [over, setOver] = useState(false);
   const inside = useRef(0);
   const { text, files, sending, cooldown, attach } = compose;
   // Whether a message may carry files.
   const takes = compose.carries > 0;
-  // The files as they are shown, and which of those that can be is opened:
-  // by its key, because the files change under it.
+  // The files as shown, and the key of the one open in the viewer: a key,
+  // because the files can change while it is open.
   const shown = useMemo(
     () => files.map(({ key, file }) => chosenFile(key, file)),
     [files],
@@ -127,7 +127,7 @@ export function Composer({
   const [opened, setOpened] = useState<string>();
   const open = viewed.findIndex((file) => file.key === opened);
 
-  // The box is as tall as what is written in it, up to its limit.
+  // Grow with the text, up to a limit.
   useLayoutEffect(() => {
     const node = box.current;
     if (!node) return;
@@ -138,15 +138,15 @@ export function Composer({
   const empty = !text.trim() && !files.length;
   const blocked = empty || sending || cooldown > 0 || !!turn;
   function keyed(event: KeyboardEvent<HTMLTextAreaElement>) {
-    // Enter sends, except while an input method composes a character.
+    // Enter sends, except while an input method is composing.
     const composing = event.nativeEvent.isComposing || event.keyCode === 229;
     if (event.key !== "Enter" || event.shiftKey || composing) return;
     event.preventDefault();
     if (!blocked) onSend();
   }
 
-  // A drag enters and leaves each element of the composer that it goes
-  // over, so the composer counts how far in it is.
+  // A drag enters and leaves each element of the composer that it crosses,
+  // so the composer counts how deep inside it is.
   function entered(event: DragEvent<HTMLDivElement>) {
     if (!takes || !holds(event)) return;
     inside.current++;
@@ -156,8 +156,8 @@ export function Composer({
     if (inside.current > 0 && --inside.current === 0) setOver(false);
   }
   function dragged(event: DragEvent<HTMLDivElement>) {
-    // Taking the drag is what lets the files be dropped: the browser would
-    // open them otherwise.
+    // Taking the drag lets the files be dropped; otherwise the browser
+    // opens them.
     if (takes && holds(event)) event.preventDefault();
   }
   function dropped(event: DragEvent<HTMLDivElement>) {
@@ -170,7 +170,7 @@ export function Composer({
   function pasted(event: ClipboardEvent<HTMLTextAreaElement>) {
     const copied = [...event.clipboardData.files];
     if (!takes || !copied.length) return;
-    // A file is pasted as a file, and not as its name.
+    // Paste the file itself, not its name as text.
     event.preventDefault();
     if (!sending) compose.add(copied);
   }
@@ -236,7 +236,7 @@ export function Composer({
         placeholder={`Message ${label(agent)}…`}
         value={text}
         autoFocus
-        // What is on its way is not written on.
+        // Edits made while sending would be lost when the box is cleared.
         readOnly={sending}
         onChange={(event) => compose.setText(event.target.value)}
         onKeyDown={keyed}
@@ -262,7 +262,7 @@ export function Composer({
               hidden
               onChange={(event) => {
                 compose.add([...(event.target.files ?? [])]);
-                // The same file can be chosen again.
+                // Clear it so that the same file can be chosen again.
                 event.target.value = "";
                 box.current?.focus();
               }}
@@ -327,8 +327,8 @@ function Shut({
   );
 }
 
-// Gate stands in the place of the composer when the caller cannot send a
-// message, and says why.
+// Gate replaces the composer when the caller cannot send a message, and says
+// why.
 export function Gate({
   why,
   context,

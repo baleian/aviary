@@ -11,11 +11,11 @@ import { KeyPill } from "../Overview.tsx";
 import { EditProvider } from "./EditProvider.tsx";
 import { Find, Head, None, Users } from "./parts.tsx";
 
-// How many there are before the list offers to search them.
+// Lists longer than this get a search box.
 const SEARCHED = 4;
 
-// Providers is the screen of the model providers of a project: the endpoints
-// whose models its agents use.
+// Providers is the screen of a project's model providers: the endpoints that
+// serve its agents' models.
 export function Providers() {
   const context = useProject();
   const { project, providers, agents } = context;

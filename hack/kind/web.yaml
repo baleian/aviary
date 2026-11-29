@@ -1,10 +1,8 @@
-# The web UI of Aviary in the local cluster: make web installs it. Its
-# server stands in front of the API: it serves the web UI, and passes the
-# requests of /v1 on to the Supervisor.
+# The Aviary web UI for the local cluster, installed by make web. Its server
+# serves the web UI and forwards /v1 requests to the Supervisor.
 #
-# An installation that signs in with the Keycloak of make keycloak
-# finds the issuer and the client here. Without an identity provider they
-# are not used.
+# The OpenID Connect issuer and client are those of make keycloak. They are
+# not used when the API has no identity provider.
 apiVersion: apps/v1
 kind: Deployment
 metadata:

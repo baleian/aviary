@@ -1,6 +1,6 @@
 // Package chart tests the objects that the chart renders. `make test-chart`
-// renders the chart with its default values and with each values file in
-// this directory, and sets AVIARY_TEST_RENDERED to where the results are.
+// renders the chart with several sets of values, among them the files in
+// this directory, and sets AVIARY_TEST_RENDERED to the output's directory.
 package chart
 
 import (
@@ -143,9 +143,8 @@ func TestSupervisorSettings(t *testing.T) {
 	}
 }
 
-// A number of a million or more in a values file is rendered as it is set,
-// not in the notation of a floating-point number, which the Supervisor does
-// not read.
+// A number of a million or more renders as an integer, not in the exponent
+// notation that Helm gives large numbers, which the Supervisor does not read.
 func TestNumbersOfAMillionOrMore(t *testing.T) {
 	objects := chart(t, "large")
 	settings := env(find(objects, "Deployment", "aviary-supervisor"))
@@ -168,12 +167,12 @@ func TestNumbersOfAMillionOrMore(t *testing.T) {
 	}
 }
 
-// The Supervisor reaches Substrate in the namespace that the values name: its
-// API with a token of the Supervisor's service account, and its router with
-// the certificate of the Supervisor's identity. The egress gateway, whose
-// identity the Supervisor checks, gets secrets on a port of their own, with
-// the certificate of the Supervisor's Service. The kubelet renews the token
-// and the certificates in their files.
+// The Supervisor reaches Substrate in the namespace that the values name: the
+// API with a token for the Supervisor's service account, and the router with
+// the Supervisor's identity certificate. The egress gateway gets secrets on a
+// separate port, served with the Service's certificate, and the Supervisor
+// checks the gateway's identity. The kubelet renews the token and the
+// certificates in their files.
 func TestSupervisorReachesSubstrate(t *testing.T) {
 	for values, namespace := range map[string]string{"default": "ate-system", "set": "substrate-system"} {
 		objects := chart(t, values)
@@ -242,8 +241,8 @@ func TestSupervisorReachesSubstrate(t *testing.T) {
 	}
 }
 
-// The workers of the sandboxes are a WorkerPool of the size that the values
-// say, whose labels the templates of the sandboxes select.
+// The sandboxes' workers are a WorkerPool of the size that the values set,
+// and the sandboxes select its labels.
 func TestWorkers(t *testing.T) {
 	for _, test := range []struct {
 		values, image string
@@ -274,12 +273,12 @@ func TestWorkers(t *testing.T) {
 	}
 }
 
-// One pod serves the state metrics. Of the Supervisor's settings it gets only
-// the database and the harnesses, and it has no access to the cluster.
+// One pod serves the state metrics. It gets only the Supervisor's database
+// and harness settings, and has no access to the cluster.
 func TestStateMetrics(t *testing.T) {
 	objects := chart(t, "default")
 	served := find(objects, "Deployment", "aviary-state-metrics")
-	// Two pods would report every count twice, also while one replaces the
+	// Two pods would report every count twice, even while one replaces the
 	// other.
 	if at(served, "spec", "replicas") != 1 || at(served, "spec", "strategy", "type") != "Recreate" {
 		t.Errorf("state metrics: replicas = %v, strategy = %v; want 1 and Recreate", at(served, "spec", "replicas"), at(served, "spec", "strategy"))
@@ -310,8 +309,8 @@ func TestStateMetrics(t *testing.T) {
 	}
 }
 
-// No component of Aviary has permissions in the cluster: no binding names a
-// service account of the namespace of the release. Substrate has its own.
+// No Aviary component has permissions in the cluster: no binding names a
+// service account in the release's namespace. Substrate has its own.
 func TestNoPermissions(t *testing.T) {
 	for _, object := range chart(t, "default") {
 		switch object["kind"] {
@@ -328,7 +327,8 @@ func TestNoPermissions(t *testing.T) {
 			}
 		}
 	}
-	// The schema is migrated once per release, before the Supervisors start.
+	// The schema is migrated on every install and upgrade, before the
+	// Supervisors start.
 	migrate := find(chart(t, "default"), "Job", "aviary-migrate")
 	if at(migrate, "metadata", "annotations", "helm.sh/hook") != "pre-install,pre-upgrade" ||
 		!reflect.DeepEqual(at(migrate, "spec", "template", "spec", "containers", 0, "args"), []any{"migrate"}) {

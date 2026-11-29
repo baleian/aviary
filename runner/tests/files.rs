@@ -1,4 +1,4 @@
-//! Tests of the files that the messages of a session carry.
+//! Tests of the files attached to a session's messages.
 
 mod support;
 
@@ -23,7 +23,7 @@ async fn file_of_a_message_is_written_below_the_attachments_of_the_home() {
         fs::read_to_string(files.join("3/notes.txt")).unwrap(),
         "to do"
     );
-    // A name is taken as it is, and a file as large as it comes.
+    // Any UTF-8 name is kept, and the runner sets no size limit.
     let large = vec![b'a'; 5 << 20];
     assert_eq!(
         runner
@@ -32,7 +32,7 @@ async fn file_of_a_message_is_written_below_the_attachments_of_the_home() {
         StatusCode::NO_CONTENT
     );
     assert_eq!(fs::read(files.join("3/보고서 (2).pdf")).unwrap(), large);
-    // Sent again, a file replaces the one that is there.
+    // A file sent again replaces the existing one.
     assert_eq!(
         runner.file("3/notes.txt", "done").await,
         StatusCode::NO_CONTENT
@@ -75,9 +75,8 @@ async fn prompt_links_the_files_of_its_message_after_its_text() {
     let files = home.path().join(".attachments");
     let at = |path: &str| format!("file://{}/{path}", files.display());
 
-    // After the text, in the order of the message, which is not that of the
-    // names. A link says its name and where the file is, and not what the
-    // file is.
+    // After the text, in the message's order rather than by name. A link
+    // gives the file's name and location, not its type.
     let start = json!({
         "text": "say with ; links",
         "files": ["1/notes-k.txt", "1/보고서 (2).pdf", "1/notes-a.txt", "1/100% #1?.txt"],
@@ -106,7 +105,7 @@ async fn prompt_links_the_files_of_its_message_after_its_text() {
     // before it are not linked again.
     assert_eq!(said(&runner.run("t3", "links").await), "none");
 
-    // A file is below the directory of the files.
+    // A file must be below the attachments directory.
     for path in ["../workspace/notes.txt", "/etc/passwd", "3/..", ""] {
         let start = json!({"text": "links", "files": [path]});
         assert_eq!(

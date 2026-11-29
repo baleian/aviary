@@ -17,9 +17,9 @@ import (
 	"aviary/supervisor/internal/objects/objectstest"
 )
 
-// attaching lets the messages of an installation carry files, which the
-// object storage that is returned keeps in the bucket "aviary": up to three
-// files of a mebibyte each.
+// attaching lets an installation's messages carry up to three files of a
+// mebibyte each, which the returned object storage keeps in the bucket
+// "aviary".
 func attaching(t *testing.T) (func(*driver.Config), *objectstest.Server) {
 	t.Helper()
 	server := objectstest.New(t)
@@ -115,7 +115,7 @@ func kept(server *objectstest.Server) []string {
 }
 
 // carrying sends the message with the attachments, and returns the status
-// and the answer as it is.
+// and the decoded response.
 func (s *supervisor) carrying(session, text string, attachments ...string) (int, map[string]any) {
 	s.t.Helper()
 	body, err := json.Marshal(map[string]any{"text": text, "attachments": attachments})
@@ -205,8 +205,8 @@ func TestAttachmentsAreUploadedAndCarriedByAMessage(t *testing.T) {
 	for name, value := range map[string]string{
 		"Content-Type":   "application/pdf",
 		"Content-Length": fmt.Sprint(len(report)),
-		// A browser saves the file, and does not open it at the address of
-		// the API.
+		// A browser saves the file, and does not render it at the API's
+		// origin.
 		"Content-Disposition":     "attachment; filename*=utf-8''%EB%B3%B4%EA%B3%A0%EC%84%9C%202026.pdf",
 		"X-Content-Type-Options":  "nosniff",
 		"Content-Security-Policy": "sandbox",
@@ -235,9 +235,9 @@ func TestAttachmentsAreUploadedAndCarriedByAMessage(t *testing.T) {
 	}
 }
 
-// A file is kept under the last element of the name that it was uploaded
-// with, without what a file name should not have, and as what the uploader
-// said that it is.
+// A file is stored under the last element of the name that it was uploaded
+// with, without what a file name should not have, and with the media type
+// that the uploader gave.
 func TestAttachmentNamesAndKinds(t *testing.T) {
 	t.Parallel()
 	attachments, _ := attaching(t)
@@ -252,7 +252,7 @@ func TestAttachmentNamesAndKinds(t *testing.T) {
 		".env":                     "env",
 		"...hidden":                "hidden",
 		"tab\there\x00.txt":        "tabhere.txt",
-		// A name is cut before its extension, and not within a character.
+		// A name that is too long is cut before its extension.
 		long + ".docx": strings.Repeat("가", 65) + ".docx",
 	} {
 		status, uploaded, refused := s.upload(session, given, "text/plain", strings.NewReader("a"))
@@ -279,9 +279,9 @@ func TestAttachmentNamesAndKinds(t *testing.T) {
 	}
 }
 
-// A file that is larger than an attachment may be is refused before it is
-// read, and nothing of it stays in the object storage. A message carries no
-// more files than it may, and needs a text only without files.
+// A file larger than the attachment limit is refused before it is read, and
+// nothing of it stays in the object storage. A message carries no more files
+// than the limit, and needs text only when it carries no files.
 func TestAttachmentLimits(t *testing.T) {
 	t.Parallel()
 	attachments, objects := attaching(t)
@@ -376,7 +376,7 @@ func TestMessageRefusesAttachmentsThatAreNotItsOwn(t *testing.T) {
 	if status, _ := s.request("GET", "/v1/sessions/"+session+"/turns", "", &list); status != http.StatusOK || len(list.Turns) != 1 {
 		t.Errorf("the session has %d turns after refused messages (status %d), want its one turn", len(list.Turns), status)
 	}
-	// Two files of one name get different names in the message.
+	// Two files with the same name get different names in the message.
 	again := s.attach(session, "mine.txt", "d")
 	status, second := s.carrying(session, "two", mine.ID, again.ID)
 	if status != http.StatusAccepted {
@@ -450,10 +450,9 @@ func TestAnUploadIsRefusedWhenTheObjectStorageIsFull(t *testing.T) {
 	}
 }
 
-// The files that a message carries are in the home of the session's sandbox
-// when its turn is given to the runner, under the number of the turn, and
-// stay there for the turns that follow. The runner is told of them in the
-// order of the message.
+// A message's files are in the home of the session's sandbox, under the
+// turn's number, when its turn is given to the runner, and stay there for the
+// turns that follow. The runner is told of them in the message's order.
 func TestTheFilesOfAMessageAreInTheSandboxBeforeItsTurn(t *testing.T) {
 	t.Parallel()
 	attachments, _ := attaching(t)

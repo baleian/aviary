@@ -8,19 +8,19 @@ import { Menu, MenuItem } from "../../ui/Menu.tsx";
 import { matches } from "../../lib/mcp.ts";
 import { differs, type McpChoice } from "./servers.ts";
 
-// How many servers a project has before the picker offers to search them,
-// and how many that are on the details list before the rest is folded.
+// The picker gets a search box when a project has more servers than
+// SEARCHED, and the details list folds the servers after the first LISTED.
 const SEARCHED = 6;
 const LISTED = 6;
 
-// toolsOf says in a few words what a server gives, as far as is known.
+// toolsOf returns how many tools a server has, or "" if they are not listed.
 const toolsOf = (server: McpServer) =>
   server.tools ? plural(server.tools.length, "tool") : "";
 
-// McpPicker is the MCP servers of the project, to turn on and off for a
-// session: those that are on first, then the others. Rows keep the places
-// that they had when the picker opened, so that a row that is switched stays
-// where it is. A search narrows them by name, slug or tool.
+// McpPicker turns the project's MCP servers on and off for a session, those
+// that are on first. Rows keep the order they had when the picker opened, so
+// that a switched row does not move. A search filters them by name, slug or
+// tool.
 function McpPicker({
   context,
   choice,
@@ -143,8 +143,8 @@ function McpPicker({
   );
 }
 
-// McpButton opens the MCP servers of the session from its composer, and
-// shows how many are on.
+// McpButton opens the MCP picker from the composer, and shows how many
+// servers are on.
 export function McpButton({
   context,
   choice,
@@ -180,9 +180,9 @@ export function McpButton({
   );
 }
 
-// McpSummary is the MCP servers that a session has on, in its details: each
-// can be turned off there, and the picker turns on others. Servers that the
-// session turned on itself say so, and the agent's that it turned off are
+// McpSummary lists the MCP servers that a session has on, in its details.
+// Each can be turned off there, and the picker turns on others. Servers the
+// session added are marked, and the agent's servers it turned off are
 // counted.
 export function McpSummary({
   context,

@@ -252,8 +252,8 @@ func TestIssuerChangesItsKey(t *testing.T) {
 	if _, err := provider.Caller(context.Background(), i.token(nil)); err != nil {
 		t.Errorf("token signed with the new key: %v", err)
 	}
-	// The old key is dropped some time after the new keys are fetched, not
-	// at once.
+	// The old key can stay in the cache for a moment after the new keys are
+	// fetched.
 	for forgotten := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
 		if _, err := provider.Caller(context.Background(), before); err != nil {
 			break

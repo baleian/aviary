@@ -41,17 +41,16 @@ func (rs *Runners) Runner(sandbox string, home *Home) *Runner {
 	return &Runner{runners: rs, sandbox: sandbox, home: home}
 }
 
-// Home is the home of a sandbox. It outlives the runners of the sandbox.
+// Home is a sandbox's home. It outlives the sandbox's runners.
 type Home struct {
 	mu sync.Mutex
-	// files are the files that messages carried, by their paths below the
-	// attachments of the home. full makes the home refuse more.
+	// files are the files that messages carried, by their paths in the
+	// home's attachments. full makes the home refuse more.
 	files map[string]string
 	full  bool
-	// workspace are the files of the workspace, by their paths in it, and
-	// links what the links at the top of it name. The runner may not access
-	// the files at the denied paths, and cut makes it break off the archives
-	// that it sends.
+	// workspace are the workspace's files by path, and links the targets of
+	// the links at its top. The runner may not access the files at the
+	// denied paths, and cut makes it break off the archives that it sends.
 	workspace map[string]string
 	links     map[string]string
 	denied    map[string]bool
@@ -59,7 +58,7 @@ type Home struct {
 }
 
 // Files returns the files that messages carried into the home, by their
-// paths below its attachments.
+// paths in its attachments.
 func (h *Home) Files() map[string]string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -242,7 +241,7 @@ func (rn *Runner) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	mux.ServeHTTP(w, r)
 }
 
-// file writes the body as the file of the path, unless the home is full.
+// file writes the body to the file at the path, unless the home is full.
 func (rn *Runner) file(w http.ResponseWriter, r *http.Request) {
 	content, err := io.ReadAll(r.Body)
 	if err != nil {
@@ -290,7 +289,7 @@ func (rn *Runner) start(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case rn.turn != nil && rn.turn.ID == turn.ID:
 	case rn.turn != nil && !rn.turn.over():
-		// As the runner does, the turn is told to stop.
+		// Like the runner, stop the running turn.
 		rn.turn.mu.Lock()
 		rn.turn.stops++
 		rn.turn.mu.Unlock()
@@ -409,8 +408,8 @@ func (t *Turn) Stopped(tb testing.TB) {
 	}
 }
 
-// Said waits for the next answer on a surface that a call of the turn waits
-// on, and returns the request and the answer.
+// Said waits for the next answer on a surface that the runner gets for the
+// turn, and returns the request and the answer.
 func (t *Turn) Said(tb testing.TB) (request, answer string) {
 	tb.Helper()
 	for end := time.Now().Add(patience); ; time.Sleep(5 * time.Millisecond) {

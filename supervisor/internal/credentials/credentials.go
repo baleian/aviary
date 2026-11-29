@@ -1,8 +1,8 @@
 // Package credentials puts the secrets of model providers and MCP servers
-// into the requests of sandboxes, which never hold them. A sandbox sends a
-// placeholder in place of each secret. The egress gateway of Agent Substrate
-// asks the Supervisor for the secret, as the credential provider of the class
-// aviary.io, and puts it in the placeholder's place.
+// into sandboxes' requests, so that sandboxes never hold them. A sandbox
+// sends a placeholder instead of each secret. Agent Substrate's egress
+// gateway asks the Supervisor, its credential provider for the class
+// [Class], for the secret and replaces the placeholder with it.
 package credentials
 
 import (
@@ -25,13 +25,13 @@ import (
 )
 
 // Class names the Supervisor as a credential provider of the egress gateway.
-// It is the host of the URIs of the secrets.
+// It is the host of the secrets' URIs.
 const Class = "aviary.io"
 
 // Placeholder is what a sandbox sends in place of a secret.
 const Placeholder = "aviary"
 
-// What the URIs of secrets name.
+// Path segments of the secrets' URIs.
 const (
 	providers  = "providers"
 	mcpServers = "mcp-servers"
@@ -70,7 +70,7 @@ func Secret(header store.Header) bool {
 	return header.Sealed != nil || header.At != nil
 }
 
-// asked is what the URI of a secret names.
+// asked is what a secret's URI names.
 type asked struct {
 	kind string
 	id   uuid.UUID
@@ -109,9 +109,9 @@ type Resolver struct {
 	Stores *secret.Stores
 }
 
-// ErrUnreadable wraps an error that reading a secret met, such as one of a
-// secret store that cannot be reached. Its message says which secret, and
-// holds nothing of it.
+// ErrUnreadable wraps the error of a secret that cannot be read, such as an
+// unreachable secret store. The message names the secret but holds none of
+// its value.
 var ErrUnreadable = errors.New("the secret cannot be read")
 
 // ProviderKey returns the provider's API key, or "" if it has none. in is
@@ -133,9 +133,9 @@ func (r *Resolver) ProviderKey(ctx context.Context, provider store.Provider, in 
 	return "", nil
 }
 
-// Header returns the value of a header of an endpoint of the project: the
-// value that it has, its stored secret, which is sealed for place, or its
-// secret from a secret store of the project. what names the header in errors.
+// Header returns the value of a header of one of the project's endpoints: its
+// plain value, its stored secret sealed for place, or its secret from one of
+// the project's secret stores. what names the header in errors.
 func (r *Resolver) Header(ctx context.Context, projectID uuid.UUID, header store.Header, place, what string) (string, error) {
 	switch {
 	case header.At != nil:
@@ -181,10 +181,10 @@ func (r *Resolver) read(ctx context.Context, in store.SecretStore, at store.Secr
 	return value, nil
 }
 
-// Service gives the egress gateway the secrets that the requests of
-// sandboxes ask for. It gives a secret only to the sandbox of a session in
-// which a turn runs, and only one of the turn's model provider or of an MCP
-// server that the session has on.
+// Service gives the egress gateway the secrets that sandboxes' requests ask
+// for. It gives a secret only to the sandbox of a session with a running
+// turn, and only a secret of the turn's model provider or of an MCP server
+// that is on in the session.
 type Service struct {
 	credprovider.UnimplementedCredentialProviderServer
 	resolver *Resolver
@@ -197,10 +197,10 @@ func New(resolver *Resolver, atespace string) *Service {
 	return &Service{resolver: resolver, atespace: atespace}
 }
 
-// actorDomain is the trust domain of the SPIFFE IDs of actors.
+// actorDomain is the trust domain of actors' SPIFFE IDs.
 const actorDomain = "substrate-actor.local"
 
-// session returns the session of the sandbox of the actor's SPIFFE ID,
+// session returns the session whose sandbox has the actor's SPIFFE ID,
 // spiffe://substrate-actor.local/actor/<atespace>/session-<ID>.
 func (s *Service) session(actor string) (uuid.UUID, bool) {
 	at, err := url.Parse(actor)
@@ -215,9 +215,9 @@ func (s *Service) session(actor string) (uuid.UUID, bool) {
 	return session, err == nil
 }
 
-// FetchSecret returns the secret that the URI names, for the sandbox of the
-// actor. It logs every secret that it gives, with the turn and the user that
-// the request comes from.
+// FetchSecret returns the secret that the URI names, for the actor's sandbox.
+// It logs every secret that it gives, with the turn and the user that the
+// request comes from.
 func (s *Service) FetchSecret(ctx context.Context, request *credprovider.FetchSecretRequest) (*credprovider.FetchSecretResponse, error) {
 	sessionID, known := s.session(request.GetActorSpiffeId())
 	if !known {
@@ -265,7 +265,7 @@ func (s *Service) FetchSecret(ctx context.Context, request *credprovider.FetchSe
 }
 
 // providerSecret returns the API key of the turn's provider, or the value of
-// the provider's header of the name.
+// the provider's header called name.
 func (s *Service) providerSecret(ctx context.Context, origin store.Origin, name string) (string, error) {
 	provider := origin.Provider
 	if name == "" {

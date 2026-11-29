@@ -19,7 +19,7 @@ import (
 )
 
 // A stream of changes ends by itself, so that the client opens the next one
-// with a token and permissions that are checked again.
+// and its token and permissions are checked again.
 func TestAStreamOfChangesEndsByItself(t *testing.T) {
 	life := streamLife
 	streamLife = 200 * time.Millisecond
@@ -79,7 +79,6 @@ func TestAStreamThatFallsBehindIsEnded(t *testing.T) {
 	}
 }
 
-// A Supervisor without streams does not keep the sessions that change.
 func TestChangesWithoutStreamsAreDropped(t *testing.T) {
 	t.Parallel()
 	watching, project := newChanges(), uuid.New()

@@ -84,7 +84,7 @@ func TestAgentIsReplaced(t *testing.T) {
 		t.Errorf("runner of the replaced agent's turn was given %q", settings)
 	}
 
-	// The slug and the harness may be given, as they are.
+	// The slug and the harness may be given unchanged.
 	var plain map[string]any
 	body = `{"slug": "reviewer", "harness": "codex", ` + model(first, "a-model") + `}`
 	if status, _ := s.request("PUT", path, body, &plain); status != http.StatusOK || plain["slug"] != "reviewer" || plain["harness"] != "codex" ||

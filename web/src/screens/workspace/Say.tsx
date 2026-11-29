@@ -1,14 +1,14 @@
 import { type KeyboardEvent, useLayoutEffect, useRef, useState } from "react";
 import { Use } from "../../ui/Icon.tsx";
 
-// Say is where a person answers in words on a surface that waits for them,
-// as when they ask for a change to a draft. onSay reports whether the words
-// were taken, and the box is emptied if they were.
+// Say is the box for answering a waiting surface in words, for example to ask
+// for a change to a draft. onSay reports whether the text was accepted; if it
+// was, the box is cleared.
 export function Say({
   to,
   onSay,
 }: {
-  // Whom the words go to, as the agent is named.
+  // The agent's name.
   to: string;
   onSay: (text: string) => Promise<boolean>;
 }) {
@@ -16,7 +16,7 @@ export function Say({
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
 
-  // The box is as tall as what is written in it, up to its limit.
+  // Grow with the text, up to a limit.
   useLayoutEffect(() => {
     const node = box.current;
     if (!node) return;
@@ -35,7 +35,7 @@ export function Say({
     }
   }
   function keyed(event: KeyboardEvent<HTMLTextAreaElement>) {
-    // Enter sends, except while an input method composes a character.
+    // Enter sends, except while an input method is composing.
     const composing = event.nativeEvent.isComposing || event.keyCode === 229;
     if (event.key !== "Enter" || event.shiftKey || composing) return;
     event.preventDefault();
@@ -50,7 +50,7 @@ export function Say({
         aria-label="Answer"
         placeholder={`Reply to ${to}…`}
         value={text}
-        // What is on its way is not written on.
+        // Edits made while sending would be lost when the box is cleared.
         readOnly={sending}
         onChange={(event) => setText(event.target.value)}
         onKeyDown={keyed}

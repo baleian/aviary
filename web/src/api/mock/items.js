@@ -13,8 +13,8 @@ function add(items, type, data) {
       let last = items[items.length - 1];
       if (!last || last.type !== kind || last.from !== from) {
         last = { type: kind, text: "" };
-        // from is not part of the item: it tells the pieces of one message
-        // from the next message.
+        // from is not part of the item: it tells one message's pieces from
+        // the next message's.
         Object.defineProperty(last, "from", { value: from, enumerable: false });
         items.push(last);
       }
@@ -55,8 +55,8 @@ function add(items, type, data) {
       find(items, "surface", data.id).waiting = false;
       return true;
     case "surface.answered": {
-      // The data that the person sent is the surface's from then on, and
-      // the answer comes next in the turn.
+      // The data that the person sent becomes the surface's data, and the
+      // answer follows in the turn.
       const surface = find(items, "surface", data.id);
       surface.waiting = false;
       if (data.data) {

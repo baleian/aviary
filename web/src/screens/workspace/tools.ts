@@ -1,11 +1,10 @@
 import type { McpServer, ToolCall } from "../../api/types.ts";
 import { label } from "../../lib/format.ts";
 
-// What the console reads out of a tool call. Harnesses shape the input and
-// the output of their tools differently, and these are the fields they use.
+// Reading tool calls. Harnesses shape their tools' input and output
+// differently; these helpers try the fields that each of them uses.
 
-// findDiff looks for a unified diff in the input or the output of a tool
-// call.
+// findDiff looks for a unified diff in a tool call's input or output.
 export function findDiff(value: unknown, depth = 0): string | null {
   if (typeof value === "string") {
     const diff = /^(@@ |--- |\+\+\+ )/m.test(value) && /^[+-]/m.test(value);
@@ -19,7 +18,8 @@ export function findDiff(value: unknown, depth = 0): string | null {
   return null;
 }
 
-// changed makes a diff of an edit that gives the text before and after.
+// changed returns a diff of an edit whose input gives the text before and
+// after.
 export function changed(input: Record<string, unknown>): string | null {
   const before = input.oldString ?? input.old_string ?? input.old_str;
   const after = input.newString ?? input.new_string ?? input.new_str;
@@ -64,18 +64,18 @@ export function pathOf(input: Record<string, unknown>): string {
   return typeof path === "string" ? path : "";
 }
 
-// inputOf returns the input of a tool call as fields, or none.
+// inputOf returns a tool call's input as an object, or an empty one.
 export function inputOf(input: unknown): Record<string, unknown> {
   return input && typeof input === "object"
     ? (input as Record<string, unknown>)
     : {};
 }
 
-// How many fields of an input are told of.
+// The most fields that fieldsOf returns.
 const FIELDS = 6;
 
-// The fields of an input that are shown as what they are: the command, the
-// file, and the text that an edit takes out and puts in.
+// Input fields shown in places of their own: the command, the file, and an
+// edit's old and new text.
 const SHOWN = new Set([
   "command",
   "cwd",
@@ -90,9 +90,9 @@ const SHOWN = new Set([
   "new_str",
 ]);
 
-// fieldsOf returns the other plain fields of the input of a tool call, as
-// text, such as what a search looks for, or every plain field. What it
-// leaves out is in the raw input.
+// fieldsOf returns the plain fields of a tool call's input as text, such as a
+// search's pattern. Without every, it leaves out those in SHOWN. The raw
+// input has whatever it leaves out.
 export function fieldsOf(
   input: Record<string, unknown>,
   every = false,
@@ -110,16 +110,16 @@ export function fieldsOf(
 }
 
 // outsideOf returns the folders outside the workspace that a tool call
-// reaches, if its input names them. OpenCode asks for them before it asks
-// for the command that reaches them.
+// reaches, if its input names them. OpenCode asks for them before asking for
+// the command itself.
 export function outsideOf(input: Record<string, unknown>): string[] {
   const folders = input.directories;
   if (!Array.isArray(folders)) return [];
   return folders.filter((folder) => typeof folder === "string");
 }
 
-// serverOf names the MCP server of a tool call: as the project names it, or
-// by the slug of the call if the project no longer has the server.
+// serverOf returns the name of a tool call's MCP server, or the call's slug
+// if the project has no such server, as for the runner's own.
 export function serverOf(
   call: ToolCall,
   servers: McpServer[],

@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 
-// Chip is a small label of a state, in the colour of the state.
+// Chip is a small state label in the state's color.
 export function Chip({
   tone,
   children,

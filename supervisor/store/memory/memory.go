@@ -1,6 +1,6 @@
 // Package memory implements store.Store in memory, for tests. The
-// Supervisors of a test share one Store as those of an installation share a
-// database.
+// Supervisors of a test share one Store, as an installation's Supervisors
+// share a database.
 package memory
 
 import (
@@ -24,7 +24,8 @@ import (
 // Store is a store.Store in memory. Use New to create one.
 type Store struct {
 	// mu guards the records and last. Every operation holds it from start to
-	// end, as a database transaction would.
+	// end, as a database transaction would, except that AnnounceQueue
+	// releases it before it calls announce.
 	mu sync.Mutex
 	// announcing serializes AnnounceQueue.
 	announcing sync.Mutex
@@ -56,8 +57,8 @@ type session struct {
 	// mcp are the MCP servers that the session turned on or off where it
 	// differs from its agent.
 	mcp map[uuid.UUID]bool
-	// attachments is whether the object storage may have attachments of the
-	// session.
+	// attachments reports whether the object storage may hold the session's
+	// attachments.
 	attachments bool
 	// sandboxUsedAt is when the sandbox was last used apart from the turns,
 	// or zero.
@@ -74,8 +75,8 @@ type turn struct {
 	attachments []*store.Attachment
 }
 
-// asked returns when the oldest of the turn's approval requests that wait for
-// an answer was made, or zero if none waits.
+// asked returns when the oldest of the turn's requests that wait for an answer
+// was made, or zero if none waits.
 func (t *turn) asked() time.Time {
 	for _, approval := range t.approvals {
 		if !approval.answered && !approval.resolved {
@@ -123,8 +124,8 @@ func New() *Store {
 // Close does nothing, since the Supervisors of a test share the Store.
 func (*Store) Close() {}
 
-// Age moves all recorded times of the turns and of their approval requests
-// back by the given duration, so that tests can let time pass.
+// Age moves the turns' recorded times, and when their requests were made and
+// resolved, back by the given duration, so that tests can let time pass.
 func (s *Store) Age(by time.Duration, turns ...uuid.UUID) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -192,8 +193,8 @@ func providerOf(provider store.Provider) store.Provider {
 	return provider
 }
 
-// headersOf copies the headers of an endpoint. Without headers they are
-// nil, not empty.
+// headersOf copies the headers, returning nil rather than an empty slice for
+// none.
 func headersOf(headers []store.Header) []store.Header {
 	if len(headers) == 0 {
 		return nil
@@ -331,8 +332,8 @@ func (s *Store) agentOf(agent store.Agent) store.Agent {
 	return agent
 }
 
-// ordered returns the MCP servers that are chosen, in the order in which they
-// were created, or nil if none is. The caller holds mu.
+// ordered returns the chosen MCP servers in creation order, or nil if none is
+// chosen. The caller holds mu.
 func (s *Store) ordered(chosen func(uuid.UUID) bool) []uuid.UUID {
 	var servers []store.McpServer
 	for _, server := range s.mcpServers {
@@ -1202,7 +1203,6 @@ func (s *Store) DeleteMcpServer(ctx context.Context, id uuid.UUID) error {
 		return store.ErrNotFound
 	}
 	delete(s.mcpServers, id)
-	// Agents and sessions no longer have the server.
 	for agentID, agent := range s.agents {
 		if slices.Contains(agent.McpServers, id) {
 			agent.McpServers = slices.DeleteFunc(slices.Clone(agent.McpServers), func(other uuid.UUID) bool { return other == id })
@@ -1701,8 +1701,8 @@ func (s *Store) SetFinished(ctx context.Context, turnID uuid.UUID, stopReason st
 	return nil
 }
 
-// EndTurn calls items with mu held, as the database stores call it with the
-// turn locked.
+// EndTurn calls items with mu held, as the SQL drivers call it with the turn
+// locked.
 func (s *Store) EndTurn(ctx context.Context, turnID uuid.UUID, succeeded bool, failure store.Failure,
 	items func(context.Context) ([]json.RawMessage, error)) (store.Turn, bool, error) {
 	if err := s.begin(ctx); err != nil {
@@ -1736,8 +1736,8 @@ func (s *Store) EndTurn(ctx context.Context, turnID uuid.UUID, succeeded bool, f
 	return turn.record(), true, nil
 }
 
-// asked returns the turn's approval request with the given ID and the turn,
-// each nil if it does not exist. The caller holds mu.
+// asked returns the turn's request with the given ID and the turn, each nil if
+// it does not exist. The caller holds mu.
 func (s *Store) asked(turnID uuid.UUID, id string) (*approval, *turn) {
 	turn, found := s.turns[turnID]
 	if !found {

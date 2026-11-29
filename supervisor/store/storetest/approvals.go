@@ -68,7 +68,7 @@ func (suite suite) testWaitedForAnswers(t *testing.T) {
 	if after := waited(); before < 40*time.Millisecond || after-before < 20*time.Millisecond || after-before > time.Minute {
 		t.Errorf("WaitedForAnswers = %v and then %v, want both requests to count, and the one that waits to go on", before, after)
 	}
-	// A request that the end of its turn resolves waits no more.
+	// A request resolved without an answer waits no more.
 	if _, _, _, err := st.ResolveApproval(ctx, turn, "2", "cancelled"); err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +116,7 @@ func (suite suite) testApprovals(t *testing.T) {
 	if err := st.AddApproval(ctx, turn, "2", store.AskedApproval, []byte(second)); err != nil {
 		t.Fatal(err)
 	}
-	// A runner reports a request again after it lost its Supervisor.
+	// A Supervisor that takes the turn over reads the request again.
 	if err := st.AddApproval(ctx, turn, "1", store.AskedApproval, []byte(`{"id": "another"}`)); err != nil {
 		t.Fatal(err)
 	}
@@ -208,8 +208,8 @@ func (suite suite) testApprovals(t *testing.T) {
 	}
 }
 
-// A call of the agent that waits on a surface is a request of the turn, which
-// a person answers with what they said there.
+// The agent's call that waits on a surface is a request of the turn, which a
+// person answers with what they said there.
 func (suite suite) testSurfaces(t *testing.T) {
 	t.Parallel()
 	st := suite.open(t)

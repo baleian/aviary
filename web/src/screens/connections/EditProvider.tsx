@@ -13,12 +13,12 @@ import { toast } from "../../ui/toast.ts";
 import { type HeaderRow, readHeaders, rowsOf } from "./rows.ts";
 import { Headers } from "./Headers.tsx";
 
-// Where a provider gets its key: entered here and kept by Aviary, read from
-// a secret store, or none.
+// Where a provider's key comes from: entered here and stored by Aviary, read
+// from a secret store, or none.
 type How = "value" | "store" | "none";
 
-// said puts what came of asking an endpoint for its models in words, as a
-// test of the connection to it.
+// said describes the result of asking an endpoint for its models, which tests
+// the connection.
 function said(asked: ProviderModels): {
   tone: "ok" | "bad" | "";
   text: string;
@@ -42,10 +42,10 @@ function said(asked: ProviderModels): {
   return { tone: "bad", text: `The endpoint answered ${status}.` };
 }
 
-// EditProvider is the dialog that adds a model provider, or replaces one:
-// its name, URL, headers and key together. The secrets that it stores stay
-// while its URL does. The connection can be tested before they are saved, by
-// asking the endpoint for its models.
+// EditProvider is the dialog that adds a model provider, or replaces one's
+// name, URL, headers and key together. Stored secrets are kept while the URL
+// stays the same. Testing the connection asks the endpoint for its models
+// before anything is saved.
 export function EditProvider({
   context,
   existing,
@@ -65,17 +65,17 @@ export function EditProvider({
   const [rows, setRows] = useState<HeaderRow[]>(() =>
     rowsOf(existing?.headers),
   );
-  // Whether the key that Aviary stores is being replaced.
+  // Whether the stored key is being replaced.
   const [replacing, setReplacing] = useState(false);
   const [trying, setTrying] = useState(false);
   const [tried, setTried] = useState<ReturnType<typeof said>>();
-  // The secrets that are stored stay while the URL is the one that they were
-  // stored for.
+  // Stored secrets are kept only while the URL is the one they were stored
+  // for.
   const keeps = !!existing && url.trim() === existing.url;
   const keptKey = !!kept && !at && keeps && !replacing;
 
-  // endpoint reads the URL, the headers and the key that the form holds. A
-  // row that is left empty is no header.
+  // endpoint reads the URL, headers and key from the form, skipping empty
+  // header rows.
   function endpoint(data: FormData): Record<string, unknown> {
     const body: Record<string, unknown> = { url: text(data, "url") };
     if (!body.url) throw new Wrong("Enter the URL of the model endpoint.");

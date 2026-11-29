@@ -31,7 +31,7 @@ it("takes for text what has no byte that is zero", async () => {
   expect(await isText(new Blob([new Uint8Array([80, 65, 82, 0, 49])]))).toBe(
     false,
   );
-  // Only the beginning is looked at.
+  // Only the start is checked.
   const late = new Uint8Array(10000).fill(65);
   late[9000] = 0;
   expect(await isText(new Blob([late]))).toBe(true);

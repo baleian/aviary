@@ -1,11 +1,11 @@
 import type { Me, Member } from "../api/types.ts";
 
-// How to show a person. A person whom the console cannot name is not known,
-// and shows as anyone.
+// Who is how to show a person. A person that the web UI cannot name is not
+// known and shows as anonymous.
 export interface Who {
   name: string;
   known: boolean;
-  // What picks the colour: the ID of the user.
+  // The user's ID, which picks the color.
   key?: string;
   title?: string;
 }
@@ -16,10 +16,9 @@ export function self(me: Me): Who {
   return { name, known: true, key: me.id };
 }
 
-// person returns how to show the user with the ID. The API reports users by
-// ID. The console knows the caller and the members of the project that are
-// users, and nobody else: not an administrator who is no member, and not the
-// people of a member group.
+// person returns how to show the user with id. The API reports users by ID,
+// and the web UI can name only the caller and the project's user members:
+// not an administrator who is not a member, nor the users of a member group.
 export function person(me: Me, members: Member[], id?: string): Who {
   if (!id) return { name: "Nobody", known: false };
   if (id === me.id) return self(me);
@@ -31,7 +30,7 @@ export function person(me: Me, members: Member[], id?: string): Who {
   return { name: short, known: false, key: id, title: "User " + id };
 }
 
-// nameOf returns what to call a member of a project: the group, or the user.
+// nameOf returns a project member's name: the group's or the user's.
 export function nameOf(member: Member): string {
   return (
     member.group || member.user?.display_name || member.user?.username || ""

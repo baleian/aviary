@@ -27,7 +27,7 @@ type sent struct {
 	toolOutput string
 	// noTool is set for a harness that offers the model no tool.
 	noTool bool
-	// What the harness says of its tool.
+	// The harness's description of its tool.
 	toolDescription string
 }
 
@@ -482,20 +482,15 @@ func TestPackage(t *testing.T) {
 	}
 }
 
-// use calls the first tool whose name names the MCP server and ends with the
-// tool's, in each API's shape of a tool list, and replies with its output.
-// read calls the tool of the harness that reads a file, not one that takes a
-// path for something else, with the argument by which that tool names the
-// file.
-// What a harness puts after an instruction in its message, as it does with
-// the links to the files that the message carries, is attached to the
-// instruction and not of it, on every API.
+// What a harness puts after an instruction in its message, such as the links
+// to the message's attachments, is attached to the instruction and not part
+// of it, on every API.
 func TestAttached(t *testing.T) {
 	t.Parallel()
 	model := httptest.NewServer(newMock(apiKey))
 	defer model.Close()
-	// Each API with how it shapes a part of a user's message, and where the
-	// model's text is in the events of its stream.
+	// Each API with its shape of a part of a user's message, and the path to
+	// the model's text in the events of its stream.
 	for api, shape := range map[string]struct {
 		part string
 		text []any
@@ -504,7 +499,7 @@ func TestAttached(t *testing.T) {
 		"/v1/responses":        {"input_text", []any{"delta"}},
 		"/v1/messages":         {"text", []any{"delta", "text"}},
 	} {
-		// ask sends the user's messages, each of them its parts, and returns
+		// ask sends the user's messages, each given as its parts, and returns
 		// what the model says.
 		ask := func(messages ...[]string) string {
 			var conversation []any
@@ -550,8 +545,8 @@ func TestAttached(t *testing.T) {
 	}
 }
 
-// pictures tells which pictures the harness gave the model, in the shape
-// that each API has for a picture, with a message or as what a tool read.
+// pictures tells which pictures the harness sent, in each API's shape for a
+// picture, in a message or in a tool's output.
 func TestPictures(t *testing.T) {
 	t.Parallel()
 	model := httptest.NewServer(newMock(apiKey))
@@ -622,8 +617,8 @@ func TestPictures(t *testing.T) {
 	}
 }
 
-// Asked as the model that takes only text, the server refuses a request that
-// carries a picture, on every API, and answers every other request.
+// As the text-only model, the server refuses a request that carries a
+// picture, on every API, and answers every other request.
 func TestTextOnly(t *testing.T) {
 	t.Parallel()
 	model := httptest.NewServer(newMock(apiKey))
@@ -634,8 +629,8 @@ func TestTextOnly(t *testing.T) {
 		"/v1/responses":        {"type": "input_image", "image_url": "data:image/png;base64," + png},
 		"/v1/messages":         {"type": "image", "source": map[string]any{"type": "base64", "media_type": "image/png", "data": png}},
 	} {
-		// ask sends a message of the parts to the model of the name, and
-		// returns the status and what the refusal says.
+		// ask sends a message with the parts to the named model, and returns
+		// the status and the refusal's message.
 		ask := func(name string, parts ...any) (int, string) {
 			conversation := []any{map[string]any{"type": "message", "role": "user", "content": parts}}
 			request := map[string]any{"model": name, "stream": true, "messages": conversation, "input": conversation}
@@ -655,12 +650,14 @@ func TestTextOnly(t *testing.T) {
 	}
 }
 
+// read calls the harness's tool that reads a file, not one that takes a path
+// for something else, with the argument by which that tool names the file.
 func TestRead(t *testing.T) {
 	t.Parallel()
 	model := httptest.NewServer(newMock(apiKey))
 	defer model.Close()
-	// takes returns the parameters of a tool: those that it needs, then
-	// those that it takes besides.
+	// takes returns a tool's parameters: the required ones, then the
+	// optional ones.
 	takes := func(required []string, optional ...string) map[string]any {
 		properties := map[string]any{}
 		for _, argument := range slices.Concat(required, optional) {
@@ -727,6 +724,8 @@ func TestRead(t *testing.T) {
 	}
 }
 
+// use calls the first tool whose name ends with the MCP server's name and
+// the tool's, in each API's shape of a tool list.
 func TestUse(t *testing.T) {
 	t.Parallel()
 	model := httptest.NewServer(newMock(apiKey))
@@ -798,8 +797,8 @@ func TestUse(t *testing.T) {
 	}
 }
 
-// describe tells what the harness offers the model of a tool of an MCP
-// server, by each API.
+// describe replies with what the harness tells the model about an MCP
+// server's tool, on each API.
 func TestDescribe(t *testing.T) {
 	t.Parallel()
 	model := httptest.NewServer(newMock(apiKey))

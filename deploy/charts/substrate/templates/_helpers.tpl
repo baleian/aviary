@@ -1,10 +1,10 @@
 {{/*
-The templates that templates/upstream.yaml includes in the manifests of the
-release, where kustomize/kustomization.yaml leaves AVIARY_VALUE_<name> or
+The templates that templates/upstream.yaml includes in the release's
+manifests, where kustomize/kustomization.yaml leaves AVIARY_VALUE_<name> or
 AVIARY_INCLUDE_<name>.
 */}}
 
-{{/* An image of the release, by its name: (list $ "atelet"). */}}
+{{/* A release image by its name: (list $ "atelet"). */}}
 {{- define "substrate.image" -}}
 {{- $root := index . 0 -}}
 {{- $name := index . 1 -}}
@@ -62,12 +62,12 @@ AVIARY_INCLUDE_<name>.
       key: readWrite
 {{- end }}
 
-{{/* The location of the snapshots: that of the values, or the store of the chart. */}}
+{{/* The object storage's location: objectStorage.location, or the chart's store. */}}
 {{- define "substrate.location" -}}
 {{- .Values.objectStorage.location | default "s3://aviary/" -}}
 {{- end }}
 
-{{/* The location of the releases of gVisor, in place of gs://gvisor. */}}
+{{/* The location of the gVisor releases, in place of gs://gvisor. */}}
 {{- define "substrate.gvisor" -}}
 {{- $location := .Values.gvisor.location | trimSuffix "/" -}}
 {{- if not (regexMatch "^(gs|s3)://[^/]+" $location) -}}
@@ -76,7 +76,7 @@ AVIARY_INCLUDE_<name>.
 {{- $location -}}
 {{- end }}
 
-{{/* The Secret of the access key of the object storage, if any. */}}
+{{/* The Secret with the object storage's access key, if any. */}}
 {{- define "substrate.objectStorageSecret" -}}
 {{- if not .Values.objectStorage.location -}}
 substrate-store

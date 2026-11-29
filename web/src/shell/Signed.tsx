@@ -10,7 +10,7 @@ import { Blank, Loading } from "../ui/Blank.tsx";
 import { Icon } from "../ui/Icon.tsx";
 import { Bar } from "./Bar.tsx";
 
-// Wait stands for a screen whose first requests have no answer yet.
+// Wait stands in for a screen whose first requests are pending.
 export function Wait() {
   return (
     <div className="wrap" style={{ paddingTop: "48px" }}>
@@ -19,7 +19,7 @@ export function Wait() {
   );
 }
 
-// Unreachable is the screen of a console that gets no answer from the API.
+// Unreachable is shown when the first requests to the API fail.
 export function Unreachable({ error }: { error: Error }) {
   return (
     <Blank
@@ -31,8 +31,8 @@ export function Unreachable({ error }: { error: Error }) {
   );
 }
 
-// Shut is the screen of a caller who is signed in, but in no group that may
-// use the installation.
+// Shut is shown to a signed-in caller who is in no group that may use the
+// installation.
 function Shut({ me }: { me: Me }) {
   return (
     <Blank
@@ -70,9 +70,9 @@ export function NotFound() {
   );
 }
 
-// Signed is the frame of the screens that need a caller: the bar, and the
-// screen below it. Without a caller it goes to the sign-in screen, which
-// comes back to where the caller was going.
+// Signed shows the screens that need a caller below the top bar. Without a
+// caller, it redirects to the sign-in screen, which then returns to where
+// the caller was going.
 export function Signed() {
   const me = useMe();
   const location = useLocation();
@@ -91,7 +91,8 @@ function Entered({ me }: { me: Me }) {
   const projects = useProjects();
   if (projects.isPending) return <Wait />;
   if (projects.isError) {
-    // The API lets such a caller read nothing but who they are.
+    // A caller in no group that may use the installation can read only
+    // their own identity.
     const shut =
       projects.error instanceof ApiError && projects.error.status === 403;
     return shut ? <Shut me={me} /> : <Unreachable error={projects.error} />;

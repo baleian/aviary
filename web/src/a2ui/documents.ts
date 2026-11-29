@@ -1,9 +1,9 @@
 import { basicCatalog } from "@a2ui/web_core/catalogs/basic/v1";
 import { AGENT, AGENT_CATALOGS, BASIC_ID } from "./catalogs.ts";
 
-// What the catalog of agents tells them of the components that show data,
-// after what the basic catalog of A2UI tells of its own. Its examples are
-// A2UI messages, which a prompt may show in another form.
+// What the agents' catalog says about the components that show data, after
+// the instructions of A2UI's basic catalog. Its examples are A2UI messages,
+// which a prompt may show in another form.
 const DATA = `## Showing data
 
 Show data with the components that are made for it rather than in text: Stat for a figure and how it changed, Chart for values along labels, Table for records, KeyValue for the details of one record, Timeline for what happened and when, Progress for how far something has come, Code for code, and Notice for a note that stands out. Their descriptions give the shapes of their values.
@@ -69,10 +69,10 @@ Example 3: A dashboard of figures, a chart and a table
 ]
 \`\`\``;
 
-// documents returns the catalog that agents draw with as an A2UI catalog
-// document, in a list. It has the instructions of the basic catalog, whose
-// components it has too, and those of the components that show data, which
-// the console itself draws without.
+// documents returns the catalog that agents draw with, as a list of one A2UI
+// catalog document. Its instructions are the basic catalog's, whose
+// components it includes, followed by the instructions for the components
+// that show data.
 export function documents() {
   const instructions = `${(basicCatalog.instructions ?? "").replaceAll(BASIC_ID, AGENT)}\n\n${DATA}`;
   const agent = AGENT_CATALOGS.find((catalog) => catalog.id === AGENT)!;

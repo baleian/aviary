@@ -1,7 +1,7 @@
 #!/bin/sh
-# Says where the web UI may load pictures from, for the template of the
-# configuration of the server: its own address and the data of the page,
-# and any site over HTTPS unless AVIARY_REMOTE_IMAGES is false.
+# Sets where the server's configuration template lets the web UI load images
+# from: its own address, data and blob URLs, and any site over HTTPS unless
+# AVIARY_REMOTE_IMAGES is false.
 case "${AVIARY_REMOTE_IMAGES:-true}" in
 true) export AVIARY_IMAGE_SOURCES="'self' data: blob: https:" ;;
 false) export AVIARY_IMAGE_SOURCES="'self' data: blob:" ;;

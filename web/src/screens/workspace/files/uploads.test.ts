@@ -11,7 +11,7 @@ import {
   useBatch,
 } from "./uploads.ts";
 
-// A file on its way: where it goes, and what ends its request.
+// An upload in flight: where it goes, and the callbacks that end it.
 interface Put {
   path: string;
   file: File;
@@ -55,7 +55,7 @@ afterEach(() => {
 const picked = (...paths: string[]) =>
   paths.map((path) => ({ path, file: new File(["1234"], path) }));
 
-// settle lets what follows the end of a request happen.
+// settle runs what follows the end of a request.
 const settle = () => act(() => new Promise((resolve) => setTimeout(resolve)));
 
 it("names what files take in the directory that they are put into", () => {
@@ -95,12 +95,12 @@ it("sends a few files at a time, each to its place, and tells how far they are",
   });
   act(() => puts[1].progress(3));
   expect(result.current!.sent).toBe(3);
-  // The next file goes once one has arrived.
+  // The next file starts once one has arrived.
   puts[0].arrive();
   await settle();
   expect(puts.map((put) => put.path).at(-1)).toBe("docs/d.txt");
   expect(result.current).toMatchObject({ done: 1, sent: 7, going: true });
-  // More files join what is going.
+  // More files join the running batch.
   act(() => upload("s1", "", picked("e.txt"), done));
   expect(result.current!.total).toBe(5);
   for (const put of puts.slice(1)) put.arrive();
@@ -151,7 +151,7 @@ it("gives up the files that have not gone", async () => {
   act(() => dismiss("s1"));
   expect(result.current).toBeUndefined();
   expect(puts.every((put) => put.signal.aborted)).toBe(true);
-  // What ends afterwards starts nothing, and is not counted.
+  // Requests that end afterwards start nothing and are not counted.
   for (const put of puts) put.fail(new DOMException("given up", "AbortError"));
   await settle();
   expect(puts.length).toBe(3);

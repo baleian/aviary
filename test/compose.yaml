@@ -1,6 +1,6 @@
-# Services for the tests of the Supervisor's plugins; the other Supervisor
-# tests keep their data in memory. `make test-supervisor` creates them anew
-# for every run and removes them afterwards.
+# Services for the Supervisor's plugin tests; the other Supervisor tests keep
+# their data in memory. `make test-supervisor` creates them anew for every
+# run and removes them afterwards.
 services:
   database-postgres:
     image: ${DOCKER_IO:-docker.io}/library/postgres:18.7@sha256:2ea8630df176ad090ec92136dee850397c5af8781e4bcf2e4162593691c61bbc

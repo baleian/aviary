@@ -1,15 +1,16 @@
-// The headers of an endpoint in its dialog: what each row holds, and what
-// the API is sent.
+// The header rows of an endpoint's dialog, and the headers they send to the
+// API.
 
 import type { Header, Secret as Kept } from "../../api/types.ts";
 import { text, Wrong } from "../../lib/form.ts";
 
-// What the value of a header is: text that members of the project can see,
-// a secret that Aviary keeps, or a secret in a secret store of the project.
+// Where a header's value comes from: text that project members can see, a
+// secret that Aviary stores, or a secret in one of the project's secret
+// stores.
 export type Source = "value" | "stored" | "store";
 
-// A header of a form, as its row has it. A row that holds a secret that
-// Aviary keeps shows that it does, and keeps it unless it is replaced.
+// HeaderRow is a header's row in a form. A row with a stored secret keeps it
+// unless it is replaced or the URL changes.
 export interface HeaderRow {
   id: number;
   name: string;
@@ -18,11 +19,11 @@ export interface HeaderRow {
   at?: { store: string; path: string; key: string };
   stored?: boolean;
   replacing?: boolean;
-  // A row that was added takes the focus.
+  // A newly added row takes the focus.
   added?: boolean;
 }
 
-// rowsOf returns the rows of the headers of an endpoint.
+// rowsOf returns the rows of an endpoint's headers.
 export function rowsOf(headers: Header[] = []): HeaderRow[] {
   return headers.map((header, id) => {
     const secret = header.secret;
@@ -47,9 +48,9 @@ export function rowsOf(headers: Header[] = []): HeaderRow[] {
   });
 }
 
-// readHeaders reads the headers of a form, as the API takes them. A row that
-// is left empty is no header. keeps says whether the secrets that are stored
-// stay: they do while the URL is the one that they were stored for.
+// readHeaders returns a form's headers as the API takes them, skipping empty
+// rows. keeps says whether stored secrets are kept, which they are only while
+// the URL is the one they were stored for.
 export function readHeaders(
   data: FormData,
   rows: HeaderRow[],

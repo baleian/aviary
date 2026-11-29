@@ -50,7 +50,7 @@ func TestADirectoryOfAWorkspaceIsListed(t *testing.T) {
 	if file := listed[1]; file.Type != "file" || file.Size == nil || *file.Size != 2 || !file.Modified.Equal(runnertest.Modified) {
 		t.Errorf("the entry of a file = %+v, want its size 2 and when it was changed", file)
 	}
-	// A listing of a part of the entries tells where the next goes on.
+	// A partial listing returns where the next one starts.
 	first, next, err := runner.List(ctx, "", "", 2)
 	if err != nil || next == "" || !slices.Equal(names(first), []string{"src", "b.txt"}) {
 		t.Fatalf("List of two = %v, next %q, %v", names(first), next, err)

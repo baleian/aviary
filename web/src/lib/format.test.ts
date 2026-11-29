@@ -76,7 +76,7 @@ it("clips a text to one line of a length", () => {
   expect(clip("  Fix\n the   cart ", 40)).toBe("Fix the cart");
   expect(clip("Fix the cart", 12)).toBe("Fix the cart");
   expect(clip("Fix the cart now", 12)).toBe("Fix the car…");
-  // No space is left before the mark of the cut.
+  // No space is left before the ellipsis.
   expect(clip("Fix the cart now", 9)).toBe("Fix the…");
 });
 

@@ -38,7 +38,7 @@ func mcpEndpoint(sse bool, token string, tools ...string) http.HandlerFunc {
 	}
 }
 
-// toolsGot is what came of asking an MCP server for its tools. tools are the
+// toolsGot is the result of asking an MCP server for its tools. tools are the
 // names of the tools that it listed, sorted and joined with commas.
 type toolsGot struct {
 	reached bool
@@ -48,7 +48,7 @@ type toolsGot struct {
 }
 
 // toolsListing sends a request that lists the tools of an MCP server, and
-// returns what came of it.
+// returns the result.
 func (s *supervisor) toolsListing(method, path, body string) toolsGot {
 	s.t.Helper()
 	var got struct {
@@ -75,10 +75,10 @@ func (s *supervisor) toolsListing(method, path, body string) toolsGot {
 	return toolsGot{got.Reached, got.Status, got.Reason, strings.Join(names, ",")}
 }
 
-// The tools of an MCP server are listed before it is registered: the
+// The tools of an MCP server can be listed before it is registered: the
 // Supervisor asks the server for them with the server's headers, as a harness
-// reaches the server. The result is the tools, the status of the server's
-// answer that was not a success, or why there was no answer.
+// would. The result is the tools, the first status that was not a success, or
+// why there was no response.
 func TestTheToolsOfAnMcpServerAreListed(t *testing.T) {
 	t.Parallel()
 	aviary := reaching(t, map[string]http.HandlerFunc{
@@ -115,7 +115,7 @@ func TestTheToolsOfAnMcpServerAreListed(t *testing.T) {
 			t.Errorf("%s: %+v, want %+v", name, got, test.want)
 		}
 	}
-	// A server that answers, but not as MCP does, is reached and lists no
+	// A server that answers, but not as an MCP server, is reached and lists no
 	// tools.
 	for name, body := range map[string]string{
 		"a page":                  `{"url": "https://page.example.com/mcp", "transport": "http"}`,
@@ -127,7 +127,7 @@ func TestTheToolsOfAnMcpServerAreListed(t *testing.T) {
 		}
 	}
 
-	// Nothing of it is stored.
+	// Nothing is stored.
 	var registered struct {
 		McpServers []struct{ ID string } `json:"mcp_servers"`
 	}
@@ -136,9 +136,9 @@ func TestTheToolsOfAnMcpServerAreListed(t *testing.T) {
 	}
 }
 
-// An MCP server is registered with the tools that it lists then. It is tried
-// before it is replaced with the secrets that it stores, and lists its tools
-// again on request: if it does not list them, it keeps those that it listed.
+// An MCP server is registered with the tools that it lists then. Before it is
+// replaced, it can be tried with its stored secrets, and it lists its tools
+// again on request: if it does not list them, it keeps those it had.
 func TestTheToolsOfAnMcpServerAreKept(t *testing.T) {
 	t.Parallel()
 	var mu sync.Mutex
@@ -207,7 +207,7 @@ func TestTheToolsOfAnMcpServerAreKept(t *testing.T) {
 	}
 
 	// A server that lists other tools now has them once it is asked again.
-	// Asking it changes nothing else of it.
+	// Asking changes nothing else about it.
 	serve(mcpEndpoint(false, "t0ken", "search_issues", "get_issue", "create_issue"))
 	if got := s.toolsListing("POST", "/v1/mcp-servers/"+created+"/tools", ""); got != (toolsGot{reached: true, status: http.StatusOK, tools: "create_issue,get_issue,search_issues"}) {
 		t.Errorf("tools listed again: %+v", got)
@@ -224,8 +224,8 @@ func TestTheToolsOfAnMcpServerAreKept(t *testing.T) {
 	if names, _, _ := read(created); names != "create_issue,get_issue,search_issues" {
 		t.Errorf("tools of a server that did not list them again: %q", names)
 	}
-	// A server is replaced with what it lists then, and registered without
-	// tools if it lists none.
+	// A server is replaced with the tools that it lists then, and one that
+	// does not list them is registered without tools.
 	serve(mcpEndpoint(false, "t0ken", "get_issue"))
 	if status, _ := s.request("PUT", "/v1/mcp-servers/"+created, `{`+tracker+`, "headers": [{"name": "authorization", "secret": {"stored": true}}]}`, nil); status != http.StatusOK {
 		t.Fatalf("PUT server: status %d", status)

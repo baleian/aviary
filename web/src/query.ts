@@ -1,8 +1,8 @@
 import { QueryClient } from "@tanstack/react-query";
 import { ApiError } from "./api/client.ts";
 
-// What the console has read from the API. A request that the API refused is
-// not sent again by itself. One that got no answer is, twice.
+// A query that the API rejects is not retried. Any other failure, such as no
+// response, is retried twice.
 export const queryClient = new QueryClient({
   defaultOptions: {
     queries: {

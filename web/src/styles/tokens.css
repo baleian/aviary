@@ -1,6 +1,7 @@
-/* Design tokens. Every colour in the application is one of these, so that the
-   dark theme is one block of overrides. The theme is the data-theme of the
-   document, and a part of a page can be given the other one. */
+/* Design tokens. Every color that differs between the themes is one of these,
+   so that the dark theme is one block of overrides. The document's
+   data-theme sets the theme, and an element can set the other one for its
+   part of the page. */
 :root,
 [data-theme="light"] {
   color-scheme: light;
@@ -14,8 +15,8 @@
   --surface-hover: #fafcff;
   --nav: rgba(255, 255, 255, 0.9);
   --overlay: rgba(13, 27, 46, 0.4);
-  /* Behind a file that is shown over the page, and behind what a picture
-     lets through: the same in both themes. */
+  /* Behind a file previewed over the page, and behind transparent images:
+     the same in both themes. */
   --veil: rgba(5, 10, 20, 0.84);
   --paper: #ffffff;
   --paper-2: #e6ebf2;
@@ -80,8 +81,8 @@
   --hl-type: #0b7285;
   --hl-name: #a81f52;
 
-  /* Charts: the series in a fixed order, and the steps of a magnitude from
-     near nothing to the most */
+  /* Charts: the series in a fixed order, and the steps of a sequential ramp
+     from the faintest to the strongest */
   --s1: #0b6fe0;
   --s2: #eb6834;
   --s3: #1baf7a;

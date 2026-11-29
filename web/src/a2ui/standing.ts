@@ -1,7 +1,7 @@
 import { createContext, useContext } from "react";
 
-// What the components of a surface share: the component whose action is on
-// its way, and whether the inputs only show what was given.
+// State that a surface's components share: busy is the component whose
+// action is being sent, and locked makes the inputs read-only.
 export interface Standing {
   busy?: string;
   locked: boolean;

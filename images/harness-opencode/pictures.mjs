@@ -1,21 +1,21 @@
-// Asks the model of the session whether it takes pictures, which nothing
-// else tells: it sends the model a word, and the same word with a small grey
-// picture. A model that answers the first and refuses the second takes no
-// pictures, and "refused" is printed. Otherwise nothing is printed: the
-// model takes pictures, or it cannot be asked now.
+// Asks the session's model whether it takes images, which nothing else
+// tells: it sends the model a word, and the same word with a small gray
+// image. A model that answers the first and refuses the second takes no
+// images, and "refused" is printed. Otherwise nothing is printed: the model
+// takes images, or it cannot be asked now.
 
 // How long the model server may take to begin an answer, in ms. The harness
-// starts once both answers have begun.
+// starts once both requests have an answer or have failed.
 const WAIT = 20000;
 
-// 64 by 64 pixels: a model may refuse a picture that is smaller than the
-// parts that it cuts pictures into.
+// 64 by 64 pixels: a model may refuse an image that is smaller than the
+// patches that it splits images into.
 const PICTURE =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAAAAACPAi4CAAAAKUlEQVR42u3MQREAAAwCIJtb3RD77SAA6VEEAoFAIBAIBAKBQCAQfA8G18/waiADHKgAAAAASUVORK5CYII=";
 
-// takes tells whether the model server takes a message: it begins an answer,
-// and not with an error. It fails if the server cannot be asked, or says
-// that it has no time for the request.
+// takes reports whether the model server takes a message: it begins an
+// answer that is not an error. It throws if the server cannot be reached,
+// does not answer in time, or says that it is busy.
 async function takes(content) {
   const base = process.env.AVIARY_LLM_BASE_URL.replace(/\/+$/, "");
   const response = await fetch(base + "/chat/completions", {
@@ -34,7 +34,7 @@ async function takes(content) {
     signal: AbortSignal.timeout(WAIT),
   });
   if (response.status === 429) throw new Error("the model server is busy");
-  // The answer is not waited for beyond its beginning.
+  // Only the beginning of the answer is read.
   const reader = response.body.getReader();
   const { value } = await reader.read();
   await reader.cancel();

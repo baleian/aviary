@@ -3,13 +3,13 @@ import type { StreamHandlers, Transport } from "./transport.ts";
 
 let address = "";
 
-// reach names the address of the API, if it is not the console's own.
+// reach sets the API's URL, if it is at another origin than the web UI.
 export function reach(api: string) {
   address = api;
 }
 
-// http sends the requests to the API: at the console's own address, unless
-// another was named.
+// http sends requests to the API, at the web UI's origin unless reach set
+// another.
 export const http: Transport = {
   async send(method, path, { token, body }) {
     const headers: Record<string, string> = {};
@@ -27,8 +27,8 @@ export const http: Transport = {
     };
   },
 
-  // fetch does not tell how much of a body has gone, so the file goes with
-  // an XMLHttpRequest.
+  // fetch does not report upload progress, so the file goes with an
+  // XMLHttpRequest.
   upload(path, { token, file, method = "POST", onProgress, signal }) {
     return new Promise((resolve, reject) => {
       const request = new XMLHttpRequest();
@@ -87,8 +87,8 @@ export const http: Transport = {
   },
 };
 
-// follow reads a stream of server-sent events to its end. EventSource is not
-// used, because it cannot send the Authorization header.
+// follow reads a server-sent event stream to its end. It does not use
+// EventSource, which cannot send the Authorization header.
 async function follow(
   path: string,
   headers: Record<string, string>,
@@ -119,8 +119,7 @@ async function follow(
   if (!signal.aborted) handlers.onEnd();
 }
 
-// begin reads the first bytes of a body, and lets go of the rest of it
-// without reading it.
+// begin reads the first bytes of a body and cancels the rest.
 async function begin(
   body: ReadableStream<Uint8Array<ArrayBuffer>>,
   bytes: number,
@@ -138,8 +137,8 @@ async function begin(
   return new Blob(parts).slice(0, bytes, type);
 }
 
-// headersOf reads the headers of an answer as an XMLHttpRequest gives them:
-// a line each, with the names in lower case.
+// headersOf parses the response headers that XMLHttpRequest returns, one per
+// line, with the names in lower case.
 function headersOf(lines: string): Record<string, string> {
   const headers: Record<string, string> = {};
   for (const line of lines.trim().split(/[\r\n]+/)) {
@@ -149,8 +148,8 @@ function headersOf(lines: string): Record<string, string> {
   return headers;
 }
 
-// decode reads the body of an answer. What is in the way of the API, such as
-// a proxy, may answer with something other than JSON.
+// decode parses a response body as JSON, or returns null. A proxy in front
+// of the API may answer with something other than JSON.
 function decode(text: string): unknown {
   if (!text) return null;
   try {

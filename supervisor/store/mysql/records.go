@@ -465,7 +465,7 @@ func setAgentServers(ctx context.Context, queries *db.Queries, agentID uuid.UUID
 	return nil
 }
 
-// agentServers returns the MCP servers of the agents, by agent.
+// agentServers returns the MCP servers of the agents, keyed by agent ID.
 func agentServers(ctx context.Context, queries *db.Queries, agentIDs ...uuid.UUID) (map[uuid.UUID][]uuid.UUID, error) {
 	servers := map[uuid.UUID][]uuid.UUID{}
 	if len(agentIDs) == 0 {
@@ -492,9 +492,8 @@ func withServers(ctx context.Context, queries *db.Queries, agent store.Agent) (s
 	return agent, err
 }
 
-// deleted returns ErrAgentDeleted if the agent exists, which is why a
-// statement for agents that are not deleted found none, and ErrNotFound if
-// it does not.
+// deleted returns why a statement for agents that are not deleted found none:
+// ErrAgentDeleted if the agent exists, and ErrNotFound if it does not.
 func (s *records) deleted(ctx context.Context, id uuid.UUID) error {
 	if _, err := s.Agent(ctx, id); err != nil {
 		return err
@@ -942,8 +941,8 @@ func keyAt(provider store.Provider) (storeID *key.ID, path, name string) {
 	return nil, "", ""
 }
 
-// headersIn returns the headers of an endpoint as their column holds them:
-// null if there are none.
+// headersIn encodes an endpoint's headers for their column, which is null if
+// there are none.
 func headersIn(headers []store.Header) (*json.RawMessage, error) {
 	if len(headers) == 0 {
 		return nil, nil
@@ -956,7 +955,7 @@ func headersIn(headers []store.Header) (*json.RawMessage, error) {
 	return &column, nil
 }
 
-// headersFrom returns the headers that the column of an endpoint holds.
+// headersFrom decodes an endpoint's headers column.
 func headersFrom(column *json.RawMessage) ([]store.Header, error) {
 	if column == nil {
 		return nil, nil
@@ -1036,8 +1035,8 @@ func (s *records) ReplaceProvider(ctx context.Context, provider store.Provider) 
 	return s.Provider(ctx, provider.ID)
 }
 
-// toolsIn returns the tools of an MCP server as their column holds them:
-// null if the server has not listed them.
+// toolsIn encodes an MCP server's tools for their column, which is null if
+// the server has not listed them.
 func toolsIn(tools []store.Tool, listed *time.Time) (*json.RawMessage, error) {
 	if listed == nil {
 		return nil, nil
@@ -1053,7 +1052,7 @@ func toolsIn(tools []store.Tool, listed *time.Time) (*json.RawMessage, error) {
 	return &column, nil
 }
 
-// toolsFrom returns the tools that the column of an MCP server holds.
+// toolsFrom decodes an MCP server's tools column.
 func toolsFrom(column *json.RawMessage) ([]store.Tool, error) {
 	if column == nil {
 		return nil, nil
@@ -1707,9 +1706,9 @@ func (s *records) Answers(ctx context.Context, turnID *uuid.UUID) ([]store.Answe
 	return answers, nil
 }
 
-// attach has the message of the turn carry the attachments, in their order.
-// It returns store.ErrUnknownAttachment unless each is of the session and no
-// message carries it.
+// attach has the turn's message carry the attachments, in their order. It
+// returns store.ErrUnknownAttachment unless each is the session's, is named
+// once, and no message carries it.
 func attach(ctx context.Context, queries *db.Queries, sessionID, turnID uuid.UUID, attachments []uuid.UUID) error {
 	if len(attachments) == 0 {
 		return nil

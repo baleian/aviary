@@ -10,8 +10,8 @@ import { fast, leave, open, titled } from "../testing.tsx";
 beforeAll(fast);
 afterEach(leave);
 
-// part returns the part of the page with the class, once the sessions have
-// been read.
+// part waits for the agents' cards and returns the part of the page with the
+// class.
 async function part(name: string) {
   await screen.findAllByRole("link", { name: /Backend engineer/ });
   return within(document.querySelector<HTMLElement>("." + name)!);
@@ -43,7 +43,7 @@ it("points at the session that waits for the caller", async () => {
   expect(nudge.getAttribute("href")).toMatch(
     /^\/p\/storefront\/agents\/backend-engineer\/s\/[0-9a-f-]{36}$/,
   );
-  // The card of its agent says so too, and those of the others do not.
+  // Its agent's card says so too; the other cards do not.
   const cards = [...document.querySelectorAll(".agents .agent")];
   expect(cards.map((card) => card.querySelector(".chip")?.textContent)).toEqual(
     ["Needs you", undefined, undefined, undefined],
@@ -107,7 +107,7 @@ it("follows the sessions as they change, without being read again", async () => 
   const request = (method: string, path: string, body: unknown = null) =>
     mock.request(method, path, { token: "alice", body }).body;
 
-  // A session that is created shows at the top.
+  // A new session shows at the top.
   const id = waiting.getAttribute("href")!.split("/").pop()!;
   const session = request("GET", `/v1/sessions/${id}`) as Session;
   request("POST", `/v1/agents/${session.agent_id}/sessions`, {
@@ -118,8 +118,7 @@ it("follows the sessions as they change, without being read again", async () => 
   expect(rows.getAllByRole("link")[0].textContent).toContain("Made elsewhere");
   expect(rows.getAllByRole("link").length).toBe(6);
 
-  // An answer to the request lets the turn go on, and nothing waits for the
-  // caller any longer.
+  // Once the request is answered, nothing waits for the caller.
   const turn = session.last_turn!;
   const asked = turn.approvals![0];
   request("POST", `/v1/turns/${turn.id}/approvals/${asked.id}`, {
@@ -169,7 +168,7 @@ it("shows only the caller's own sessions, and what their role allows", async () 
 it("sums up the connections and the members", async () => {
   open("/p/storefront", "alice");
   const conn = await part("conn");
-  // Each kind shows its first few, and leads to the rest.
+  // Each kind shows its first few and links to the rest.
   expect(conn.getAllByRole("listitem").map((item) => item.textContent)).toEqual(
     [
       "Company gatewayhttps://llm.example.com/v1Key stored",

@@ -1,13 +1,13 @@
 // Package kv2 reads secrets from stores that serve the KV version 2 HTTP API
-// with AppRole login. More than one product serves this API.
+// with AppRole login.
 //
 // A store of this kind has these settings:
 //
 //	{"address": "https://store.example.com:8200", "mount": "secret", "role_id": "..."}
 //
-// The address is the URL of the store, the mount is the path at which the
-// store keeps the secrets, and role_id is the role to log in as. The
-// credential of the store is the secret ID of the role.
+// The address is the store's URL, the mount is the path at which the store
+// keeps the secrets, and role_id is the role to log in as. The store's
+// credential is the role's secret ID.
 //
 // A secret is at a path below the mount, such as team/model, and holds
 // values under keys.

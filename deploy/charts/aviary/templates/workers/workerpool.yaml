@@ -1,7 +1,6 @@
-# The workers of the sandboxes: pods of Agent Substrate that hold the
-# sandboxes while they are awake. A worker takes as many as fit in its
-# resources by the limits of their harnesses, and a sandbox wakes on any
-# worker that has room.
+# Agent Substrate's worker pods, which hold the sandboxes while they are
+# awake. A worker takes as many as fit in its resources by their harnesses'
+# limits, and a sandbox wakes on any worker that has room.
 apiVersion: v1
 kind: Namespace
 metadata:

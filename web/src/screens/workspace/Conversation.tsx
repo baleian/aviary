@@ -46,19 +46,19 @@ import { SessionHead } from "./SessionHead.tsx";
 import { type Beside, type Pane, PaneButtons, Split } from "./Split.tsx";
 import { TurnView } from "./TurnView.tsx";
 
-// How near its end the conversation has to be scrolled towards it to stay
-// there as it grows, in pixels.
+// Scrolling down to within this many pixels of the end sticks the view to
+// the end as the conversation grows.
 const NEAR = 96;
 
-// How far from its end the conversation still counts as at it, in pixels.
+// Within this many pixels of the end, the view counts as at the end.
 const AT = 2;
 
 const NONE: Turn[] = [];
 
-// Conversation is a session: its head, its turns from the oldest that was
-// read to the newest, and the box for the next message, with the files of
-// the session or its details beside them if they are shown. It opens at the
-// newest turn, and follows the turn that has not ended.
+// Conversation shows a session: its header, the turns read so far, and the
+// box for the next message, with the session's files or details beside them
+// if they are shown. It opens at the newest turn, and follows the turn that
+// has not ended.
 export function Conversation({
   context,
   agent,
@@ -74,22 +74,21 @@ export function Conversation({
   me: Me;
   id: string;
   compose: Compose;
-  // The pane that shows beside the conversation, and what shows another or
-  // none.
+  // The pane beside the conversation, and what changes it.
   pane: Pane;
   onPane: (pane: Pane) => void;
-  // What the head of the conversation begins with.
+  // What the conversation's header begins with.
   lead?: ReactNode;
 }) {
   const session = useSession(id);
   const turns = useTurns(id);
   const files = useShown(id);
   const scroller = useRef<HTMLDivElement>(null);
-  // How tall the turns were before older ones were added above them.
+  // The scroll height before older turns were added above.
   const before = useRef<number | null>(null);
   // Whether the view stays at the end of the conversation as it grows.
   const stick = useRef(true);
-  // Where the view was when it was last looked at.
+  // The scroll position when it was last checked.
   const top = useRef(0);
   const [away, setAway] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -102,7 +101,7 @@ export function Conversation({
   );
 
   const unfinished = newest && !newest.ended_at ? newest.id : undefined;
-  // A caller who may rename the session takes the title that its harness
+  // A caller who may rename the session applies the title that its harness
   // suggests.
   const renames =
     !!session.data && sessionAccess(context, me, session.data).control;
@@ -113,8 +112,8 @@ export function Conversation({
     return followTurn(id, unfinished, oops, renames ? retitle : undefined);
   }, [id, unfinished, renames]);
 
-  // What the session says of its newest turn shows, and a turn that began
-  // elsewhere joins the turns that are shown.
+  // Apply what the session says of its newest turn, and add a turn that
+  // began elsewhere to the turns shown.
   const last = session.data?.last_turn;
   useEffect(() => {
     if (last) noteTurn(id, last).catch(oops);
@@ -125,8 +124,8 @@ export function Conversation({
     if (joins) joinTurn(id, joins).catch(oops);
   }, [id, joins]);
 
-  // Older turns that are added above leave what is in view where it is.
-  // Otherwise a conversation that is at its end stays there.
+  // Older turns added above keep the view in place. Otherwise a view at the
+  // end stays there.
   useLayoutEffect(() => {
     const node = scroller.current;
     if (!node) return;
@@ -134,8 +133,8 @@ export function Conversation({
       node.scrollTop += node.scrollHeight - before.current;
       before.current = null;
     } else {
-      // A view that was taken back since it was last looked at has left the
-      // end, though its scroll event has not come yet.
+      // A view scrolled up since the last check has left the end, even if
+      // its scroll event has not come yet.
       const left = node.scrollHeight - node.scrollTop - node.clientHeight;
       if (node.scrollTop < top.current && left >= AT) stick.current = false;
       if (stick.current) node.scrollTop = node.scrollHeight;
@@ -149,8 +148,8 @@ export function Conversation({
   const mcp = (of?: Session) =>
     of &&
     mcpOf({ context, agent, me, compose, session: of, running: !!unfinished });
-  // What the agent has done in its newest turn, by which the files of the
-  // session may have changed.
+  // The newest turn's finished tool calls, which may have changed the
+  // session's files.
   const done = (newest?.items ?? []).filter(
     (item) =>
       item.type === "tool_call" &&
@@ -239,9 +238,8 @@ export function Conversation({
     setLoading(false);
   }
 
-  // Going back leaves the end, however little, so that what is written
-  // meanwhile does not pull the view to the end again. Going towards the
-  // end stays there once it is near.
+  // Scrolling up, however little, leaves the end, so that new output does
+  // not pull the view back. Scrolling down sticks to the end once near it.
   function scrolled() {
     const node = scroller.current!;
     const left = node.scrollHeight - node.scrollTop - node.clientHeight;
@@ -260,8 +258,8 @@ export function Conversation({
   }
 
   const live = unfinished ? newest : undefined;
-  // What stops the turn that has not ended and answers its requests, for
-  // a caller who may.
+  // Stopping the unfinished turn and answering its requests, for a caller
+  // who may.
   const may = live && controls(context, me, live);
   const stop = may ? () => void stopTurn(id, live.id).catch(oops) : undefined;
   const answer = may
@@ -278,10 +276,10 @@ export function Conversation({
       }
     : undefined;
   const why = barred(context, me, session.data);
-  // What a person does on a surface goes to the agent that waits for it, or
-  // else, once its turn has ended, is the next message of the session. The
-  // data of the surface goes along if they changed it, for the surface to
-  // show it as they left it.
+  // An action on a surface goes to the agent that waits on it, or, once its
+  // turn has ended, becomes the session's next message. The surface's data
+  // goes along if the person changed it, so that the surface shows it as
+  // they left it.
   const act = (turn: Turn) => {
     if (!turn.ended_at) {
       return turn === live && may
@@ -330,8 +328,8 @@ export function Conversation({
     };
   };
 
-  // What a person writes on a surface that the agent of the turn that has
-  // not ended waits on goes to the agent, with the data of the surface too.
+  // Words written on a surface that the unfinished turn's agent waits on go
+  // to the agent, with the surface's data if the person changed it.
   const say = (turn: Turn) =>
     turn === live && may
       ? async (
@@ -423,8 +421,7 @@ export function Conversation({
             compose={compose}
             mcp={mcp(session.data)!}
             turn={live}
-            // A message that is sent is seen: the conversation goes to its
-            // end.
+            // Sending a message scrolls to the end.
             onSend={() => {
               toEnd();
               void compose.send();

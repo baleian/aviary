@@ -1,5 +1,5 @@
-# Numbers of a million or more, to check that the chart renders them as they
-# are set.
+# Numbers of a million or more, to check that the chart renders them as
+# integers.
 supervisor:
   secretStores:
     cacheSeconds: 1000001

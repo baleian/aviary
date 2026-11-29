@@ -3,16 +3,15 @@ import { queryClient } from "../query.ts";
 import { api } from "./client.ts";
 import type { Session } from "./types.ts";
 
-// The feed keeps what the console has read of the sessions of a project up
-// to date. It follows the stream of the project's changes, and puts every
-// session that changes where the console keeps the sessions that it read.
+// The feed keeps a project's cached sessions up to date. It follows the
+// project's change stream and writes each changed session into the query
+// cache.
 //
-// The stream does not repeat what happened before it opened. So the sessions
-// are read once the stream is open, and read again each time it has opened
-// again.
+// The stream does not replay earlier changes, so sessions are read once the
+// stream is open, and read again each time it reopens.
 
-// The sessions of an agent that were read, newest first, and whether the
-// agent has older ones.
+// A page of an agent's sessions, newest first, and whether the agent has
+// older ones.
 export interface SessionPage {
   sessions: Session[];
   more: boolean;
@@ -21,8 +20,8 @@ export interface SessionPage {
 // The most sessions that the API lists at once.
 const LISTED = 100;
 
-// What the stream has told of each session, and when: a count that grows
-// with every session told.
+// The latest version of each session that the stream reported, and when, as
+// a counter that grows with each report.
 const told = new Map<string, { session: Session; at: number }>();
 let clock = 0;
 // Whether sessions can be read without missing a change: the stream is
@@ -35,12 +34,12 @@ function setReady(value: boolean) {
   for (const listener of listeners) listener();
 }
 
-// take puts a session where the console keeps what it read: in the lists of
-// its agent that have it, and at the top of those that it is newer than. An
-// older session that a list does not have comes with its page.
+// take writes a session into the query cache: into its agent's lists that
+// have it, and at the top of those that it is newer than. A list that lacks
+// an older session gets it with its page.
 export function take(session: Session) {
   told.set(session.id, { session, at: ++clock });
-  // A session that was read by itself stays as the stream tells it.
+  // Update the session's own query only if it was loaded.
   queryClient.setQueryData<Session>(["session", session.id], (read) =>
     read ? session : read,
   );
@@ -62,18 +61,17 @@ export function take(session: Session) {
   );
 }
 
-// readSessions reads up to count sessions of an agent, newest first: its
-// newest ones, or those before the session with an ID. A session that
-// changes while they are read is returned as the stream told it, which is
-// newer, and so is one that is created meanwhile.
+// readSessions reads up to count of an agent's sessions, newest first: the
+// newest, or those before the session with the ID before. A session that
+// changes while they are read is returned as the stream reported it, which
+// is newer, and a session created meanwhile is included.
 export async function readSessions(
   agent: string,
   count: number,
   before?: string,
 ): Promise<SessionPage> {
   const since = clock;
-  // One more is asked for than is returned, which tells whether there are
-  // older ones.
+  // Ask for one more than is returned, to tell whether there are older ones.
   const limit = Math.min(count + 1, LISTED);
   const { sessions } = await api.get<{ sessions: Session[] }>(
     `/v1/agents/${agent}/sessions?limit=${limit}` +
@@ -96,7 +94,7 @@ export async function readSessions(
 }
 
 // readSession reads a session. If the session changes while it is read, it
-// is returned as the stream told it, which is newer.
+// is returned as the stream reported it, which is newer.
 export async function readSession(id: string): Promise<Session> {
   const since = clock;
   const session = await api.get<Session>("/v1/sessions/" + id);
@@ -104,9 +102,8 @@ export async function readSession(id: string): Promise<Session> {
   return newer && newer.at > since ? newer.session : session;
 }
 
-// useFeed follows the changes of the project with the ID, while there is
-// one. onChange is called with each session that changes, after the
-// console has it as it is.
+// useFeed follows the changes of the project with the ID, if it is set.
+// onChange is called with each changed session after the cache has it.
 export function useFeed(
   project: string | undefined,
   onChange?: (session: Session) => void,
@@ -128,8 +125,8 @@ export function useFeed(
         opened = true;
         setReady(true);
       },
-      // Without the stream the console shows what it reads, and nothing
-      // moves.
+      // Without the stream, the web UI shows what it loads, without live
+      // updates.
       onError: () => setReady(true),
     });
     return () => {

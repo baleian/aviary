@@ -45,8 +45,8 @@ it("loads a picture from another site, and shows one that does not load as missi
   );
   const picture = screen.getByRole("img", { name: "The poster" });
   expect(picture.getAttribute("src")).toBe(url);
-  // As when the policy of the installation keeps the browser from loading
-  // pictures of other sites.
+  // As when the installation's policy keeps the browser from loading images
+  // from other sites.
   fireEvent.error(picture);
   expect(document.querySelector("img")).toBeNull();
   expect(document.querySelector(".a2-unloaded")!.textContent).toBe(
@@ -76,7 +76,7 @@ it("shows a chart as a table too", async () => {
       ]}
     />,
   );
-  // The series are told apart by their names, not by their colours alone.
+  // The series are told apart by their names, not by color alone.
   expect(document.querySelector(".a2-legend")!.textContent).toBe("BasicPro");
   await user.click(
     screen.getByRole("button", { name: "Show the data as a table" }),
@@ -85,8 +85,8 @@ it("shows a chart as a table too", async () => {
   expect(rows.map((row) => row.textContent)).toEqual(["Jul16244", "Aug14141"]);
 });
 
-// A person says with a button what it says, unless the agent gave the
-// button words of its own.
+// A button's text is what the person says with it, unless the agent gave the
+// action a message of its own.
 it("tells what a button says with its action", async () => {
   const user = userEvent.setup();
   const onAction = vi.fn(async () => false);
@@ -129,8 +129,8 @@ it("tells what a button says with its action", async () => {
   expect(said).toEqual(["Make it shorter", "Send it", "Ask Kim first"]);
 });
 
-// The button of a row of a table tells which row it is on, whatever the
-// agent gave the action, and says so in the person's words.
+// A table row's button reports its row with the context that the agent gave
+// the action, if any, and names the row in the person's message.
 it("tells which row of a table a button is on", async () => {
   const user = userEvent.setup();
   const onAction = vi.fn(async () => false);
@@ -218,7 +218,8 @@ it("writes changes and figures as people read them", () => {
       ]}
     />,
   );
-  // A change is a share, and goes up for the better unless the column says.
+  // A change is a fraction, and up is better unless the column says
+  // otherwise.
   const changes = [...document.querySelectorAll(".a2-table .a2-delta")];
   expect(changes.map((change) => change.textContent)).toEqual([
     "+12.8%",
@@ -228,7 +229,7 @@ it("writes changes and figures as people read them", () => {
     true,
     false,
   ]);
-  // Points are of a percent figure, in its units.
+  // Points are percentage points of a percent figure.
   expect(document.querySelector(".a2-stat .a2-delta")!.textContent).toContain(
     "0.3 pts",
   );

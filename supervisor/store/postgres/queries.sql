@@ -48,9 +48,9 @@ update agents set deleted_at = now() where id = @id returning *;
 select * from agents where project_id = @project_id and deleted_at is null order by created_at, id;
 
 -- name: CreateSession :one
--- Returns no row if the agent does not exist or is deleted. The agent is
--- locked as the insert locks it anyway, but before it is read: an agent
--- that is being deleted is read as deleted.
+-- Returns no row if the agent does not exist or is deleted. It takes the key
+-- share lock that the insert takes anyway, but before reading the agent, so
+-- that an agent being deleted is read as deleted.
 insert into sessions (id, agent_id, title, created_by)
 select @id::uuid, agents.id, @title::text, sqlc.narg(created_by)::uuid from agents
 where agents.id = @agent_id and agents.deleted_at is null
@@ -65,7 +65,8 @@ update sessions set title = @title where id = @id returning *;
 
 -- name: SetSandbox :execrows
 -- Changes the session's sandbox only if it is still @was. An empty string
--- means none. A sandbox that is set is asleep, as sandboxes are created.
+-- means none. A sandbox that is set is recorded asleep, since sandboxes are
+-- created asleep.
 update sessions
 set sandbox = nullif(sqlc.arg(sandbox)::text, ''),
     sandbox_state = case when sqlc.arg(sandbox)::text <> '' then 'asleep' end
@@ -177,8 +178,7 @@ delete from agent_mcp_servers where agent_id = @agent_id;
 insert into agent_mcp_servers (agent_id, mcp_server_id) values (@agent_id, @mcp_server_id);
 
 -- name: IsAgentMcpServer :one
--- Reports whether the agent of the session begins its sessions with the
--- server.
+-- Reports whether the session's agent starts its sessions with the server.
 select exists (
     select 1 from sessions join agent_mcp_servers on agent_mcp_servers.agent_id = sessions.agent_id
     where sessions.id = @session_id and agent_mcp_servers.mcp_server_id = @mcp_server_id
@@ -194,9 +194,9 @@ delete from session_mcp_servers where session_id = @session_id and mcp_server_id
 delete from session_mcp_servers where session_id = @session_id;
 
 -- name: ListSessionMcpServers :many
--- Returns the MCP servers that the next turns of the sessions that have not
--- ended have: those of their agents, but for what each session turned on or
--- off, in the order of the project's servers.
+-- Returns, for each session that has not ended, the MCP servers of its next
+-- turns: the agent's servers with what the session turned on or off, in the
+-- order of the project's servers.
 select sessions.id as session_id, mcp_servers.id as mcp_server_id
 from sessions
 join agents on agents.id = sessions.agent_id
@@ -270,7 +270,7 @@ select * from attachments where id = @id;
 select * from attachments where turn_id = any(@turn_ids::uuid[]) order by turn_id, position;
 
 -- name: LockUnsentAttachments :many
--- Locks those of the attachments that are of the session and that no message
+-- Locks the given attachments that are the session's and that no message
 -- carries, until the transaction ends.
 select * from attachments
 where id = any(@ids::uuid[]) and session_id = @session_id and turn_id is null
@@ -286,7 +286,7 @@ select * from attachments where turn_id is null and created_at < @before order b
 delete from attachments where id = @id and turn_id is null;
 
 -- name: ListLeftAttachments :many
--- Lists the sessions that ended before before and may have left attachments
+-- Lists the sessions that ended before @before and may have left attachments
 -- in the object storage.
 select id from sessions
 where has_attachments and ended_at is not null and ended_at < @before
@@ -316,7 +316,7 @@ select count(*) from turns where state = 'queued';
 select id from turns where state = 'queued' order by created_at, id;
 
 -- name: NextTurns :many
--- Lists the oldest queued turns, with the sandboxes of their sessions.
+-- Lists the oldest queued turns, with their sessions' sandboxes.
 select turns.id as turn_id, turns.session_id, agents.harness, coalesce(sessions.sandbox, '') as sandbox,
        coalesce(sessions.sandbox_state, '') as sandbox_state,
        extract(epoch from now() - turns.created_at)::float8 as waited
@@ -328,13 +328,9 @@ order by turns.created_at, turns.id
 limit @max;
 
 -- name: IdleSandboxes :many
--- Lists the sessions whose sandboxes are recorded awake and that have no
--- unfinished turn, the longest idle first: idle is the seconds since the
--- session's last turn ended. A session whose unfinished turn waits for a
--- person and is not asked to stop is idle too, since the oldest of the turn's
--- requests that wait for an answer was made. A sandbox that
--- was used since is idle only since then. A session's unfinished turn is its
--- last.
+-- Lists the sessions whose sandboxes are recorded awake and idle, as
+-- store.Store.IdleSandboxes describes, the longest idle first; idle is in
+-- seconds. A session's unfinished turn is its last.
 select sessions.id, coalesce(sessions.sandbox, '') as sandbox,
        extract(epoch from now() - greatest(coalesce(last.ended_at, asked.at, sessions.created_at),
                                            sessions.sandbox_used_at))::float8 as idle
@@ -363,7 +359,7 @@ from turns where ended_at is null and state in ('dispatching', 'running');
 -- name: ListUnfinishedTurns :many
 -- Lists the turns that have not ended. age is the seconds since the turn left
 -- the queue or, for a queued turn, since its message. asking is the number of
--- its approval requests that wait for a person.
+-- its requests that wait for a person.
 select agents.harness, turns.state, (turns.started_at is not null)::boolean as started,
        extract(epoch from now() - coalesce(turns.dispatched_at, turns.created_at))::float8 as age,
        (select count(*) from approvals
@@ -407,7 +403,7 @@ where turns.session_id = @session_id and turns.state = 'running';
 
 -- name: LastTurn :one
 -- Returns the origin of the session's dispatched turn with the highest
--- number, which the unique key of the session's turns finds.
+-- number; the unique key on (session_id, seq) serves the order.
 select turns.id as turn_id, sessions.id as session_id, agents.id as agent_id, agents.project_id, turns.created_by,
        coalesce(users.subject, '')::text as subject, coalesce(users.username, '')::text as username
 from turns
@@ -471,9 +467,8 @@ insert into approvals (turn_id, id, kind, request) values (@turn_id, @id, @kind,
 on conflict (turn_id, id) do nothing;
 
 -- name: ResolveApproval :one
--- Records that the harness has received its answer, and returns the request
--- and the seconds it waited. It returns no row if the request was already
--- resolved.
+-- Records the request's outcome, and returns the request and the seconds it
+-- waited. It returns no row if the request was already resolved.
 update approvals set outcome = @outcome, resolved_at = now()
 where turn_id = @turn_id and id = @id and resolved_at is null
 returning request, extract(epoch from now() - requested_at)::float8 as waited;
@@ -491,7 +486,7 @@ where approvals.turn_id = @turn_id and approvals.id = @id
   and turns.id = approvals.turn_id and turns.ended_at is null;
 
 -- name: LastSurfaceCall :one
--- The last call of the turn that waited on the surface.
+-- Returns the turn's last call that waited on the surface.
 select id from approvals
 where turn_id = @turn_id and kind = 'surface' and request->>'id' = @surface::text
 order by requested_at desc limit 1;
@@ -517,8 +512,8 @@ order by requested_at, id;
 
 -- name: WaitedForAnswers :one
 -- The seconds that the turn's requests waited for their answers, until now
--- for those that wait. A request that the turn's end resolved waited until
--- then.
+-- for those that wait. A request resolved without an answer waited until it
+-- was resolved.
 select coalesce(sum(extract(epoch from coalesce(answered_at, resolved_at, now()) - requested_at)), 0)::float8 as waited
 from approvals where turn_id = @turn_id;
 
@@ -618,7 +613,7 @@ order by projects.created_at, projects.id;
 
 -- name: ListPermissions :many
 -- Returns, for each member of the project that is the user or one of the
--- groups, its own permissions or those of its role.
+-- groups, its own permissions or its role's.
 select coalesce(project_members.permissions, roles.permissions)::text[] as permissions
 from project_members left join roles on roles.name = project_members.role
 where project_members.project_id = @project_id

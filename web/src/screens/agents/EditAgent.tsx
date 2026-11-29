@@ -13,9 +13,9 @@ import { Icon } from "../../ui/Icon.tsx";
 import { toast } from "../../ui/toast.ts";
 import { matches } from "../../lib/mcp.ts";
 
-// ModelField is where the model of an agent is given: chosen among the
-// models that the provider lists, or entered if the provider lists none or
-// is not reached. Why it is not reached shows below the field.
+// ModelField lets the user choose the agent's model from those the provider
+// lists, or type it in if the provider lists none or cannot be reached. The
+// reason it cannot be reached shows below the field.
 function ModelField({ provider, kept }: { provider: string; kept?: string }) {
   const listed = useQuery({
     queryKey: keys.models(provider),
@@ -46,12 +46,12 @@ function ModelField({ provider, kept }: { provider: string; kept?: string }) {
   }
   const models = listed.data.models ?? [];
   if (!models.length) return entered();
-  // The model of the agent stays a choice if the provider no longer lists it.
+  // The agent's model stays a choice if the provider no longer lists it.
   const choices = kept && !models.includes(kept) ? [kept, ...models] : models;
   return (
     <Field label="Model">
       <Select
-        // A box of its own, which begins at the model of the agent.
+        // A new element, not the loading one, so that defaultValue applies.
         key="listed"
         name="model"
         defaultValue={kept ?? models[0]}
@@ -61,14 +61,13 @@ function ModelField({ provider, kept }: { provider: string; kept?: string }) {
   );
 }
 
-// How many MCP servers a project has before the field offers to search them.
+// Projects with more MCP servers than this get a search box.
 const SEARCHED = 6;
 
-// McpField is where the MCP servers of the project are chosen that the
-// sessions of an agent begin with. Those that are chosen come first, in the
-// order that they had when the field appeared, and a search narrows the rest
-// by name, slug or tool. A row that the search hides keeps its box in the
-// form.
+// McpField chooses the project's MCP servers that an agent's sessions start
+// with. The chosen ones come first, in the order they had when the field
+// appeared, and a search filters the rows by name, slug or tool. A row that
+// the search hides keeps its checkbox in the form.
 function McpField({
   context,
   chosen,
@@ -105,7 +104,7 @@ function McpField({
                 aria-label="Find an MCP server"
                 value={sought}
                 onChange={(event) => setSought(event.target.value)}
-                // Enter finds; it does not send the form.
+                // Enter must not submit the form.
                 onKeyDown={(event) => {
                   if (event.key === "Enter") event.preventDefault();
                 }}
@@ -162,9 +161,9 @@ function McpField({
   );
 }
 
-// EditAgent is the dialog that creates an agent, or replaces one: all of it
-// but its slug and its harness, which stay as they are. A project without a
-// model provider is sent to add one first.
+// EditAgent is the dialog that creates an agent, or replaces an existing one
+// except for its slug and harness. A project without a model provider is sent
+// to add one first.
 export function EditAgent({
   context,
   existing,
@@ -259,7 +258,7 @@ export function EditAgent({
         onClose();
         if (!saved) return;
         toast(`${existing ? "Saved" : "Created"} ${label(saved)}`, "ok");
-        // A new agent is there to be talked to.
+        // Open the new agent's workspace.
         if (!existing) {
           void navigate(`/p/${context.project.slug}/agents/${saved.slug}`);
         }
@@ -327,7 +326,7 @@ export function EditAgent({
   );
 }
 
-// DeleteAgent asks whether to delete an agent, and does.
+// DeleteAgent asks whether to delete an agent, and deletes it.
 export function DeleteAgent({
   context,
   agent,

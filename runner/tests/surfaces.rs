@@ -1,5 +1,5 @@
-//! The surfaces that the agent draws with show, the tool of the runner's MCP
-//! server, which the fake harness starts and calls.
+//! Tests of the surfaces that the agent draws with show, the tool of the
+//! runner's MCP server, which the fake harness starts and calls.
 
 mod support;
 
@@ -24,7 +24,7 @@ fn data(events: &[Event], name: &str) -> Vec<Value> {
         .collect()
 }
 
-/// What the call said, as JSON.
+/// Returns the call's result, which the fake harness says, as JSON.
 fn answered(events: &[Event]) -> Value {
     serde_json::from_str(&said(events)).unwrap_or_else(|_| json!(said(events)))
 }
@@ -89,7 +89,7 @@ async fn a_call_of_show_that_fails_is_reported() {
     let runner = start(command).await;
     let nowhere = json!({"ui": "<a2ui>\nsurface(\"nowhere\", update=true)\n$/x = 1\n</a2ui>"});
     let events = runner.run("t1", &format!("show {nowhere}")).await;
-    // Once, when it has failed, with what it was given and what was wrong.
+    // Reported once, after it fails, with its input and the error.
     let calls = data(&events, "tool.call");
     assert_eq!(calls.len(), 1, "{calls:?}");
     assert!(data(&events, "tool.update").is_empty());
@@ -234,7 +234,8 @@ async fn a_turn_waits_on_one_surface_at_a_time() {
     runner.turn("t1", &format!("show {call}")).await;
     let mut following = runner.follow("t1", 0).await;
     following.until("surface.waiting").await;
-    // Another call that waits, as from a harness that calls tools at once.
+    // Another call that waits, as from a harness that calls tools in
+    // parallel.
     let socket = format!("/tmp/aviary-runner-{}.sock", runner.child.id().unwrap());
     let mut other = UnixStream::connect(socket).await.unwrap();
     let call = json!({"ui": "<a2ui>\nsurface(\"mail\", update=true)\n$/body = \"Hi\"\n</a2ui>", "waits": "mail"});
@@ -265,9 +266,9 @@ async fn drawing_needs_no_approval() {
     assert!(!names(&events).contains(&"approval.requested"));
 }
 
-/// A message that is what a person did on a surface of an earlier turn has
-/// the action after its text, as A2UI tells an agent of one, without the data
-/// of the surface.
+/// For a message that reports what a person did on a surface of an earlier
+/// turn, the prompt has the A2UI message that tells an agent of the action
+/// after the text, without the surface's data.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_action_of_a_message_follows_its_text() {
     let home = Home::new();

@@ -1,7 +1,7 @@
-//! The A2UI agent SDK, which the runner runs in QuickJS. It turns what an
-//! agent writes in A2UI Express into A2UI messages, checks them against the
-//! catalog of agents and the surfaces that the turn has drawn, as the
-//! renderer of the console would, and keeps what is right.
+//! Runs the A2UI agent SDK in QuickJS. The SDK turns what an agent writes in
+//! A2UI Express into A2UI messages and checks them against the agents'
+//! catalog and the surfaces that the turn has drawn, as the web UI's renderer
+//! would.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, OnceLock};
@@ -10,15 +10,15 @@ use std::time::{Duration, Instant};
 use rquickjs::{CatchResultExt, CaughtError, Context, Ctx, FromJs, Function, Object, Runtime};
 use serde_json::{Value, json};
 
-/// The SDK and what the runner calls of it, bundled by runner/a2ui.
+/// The SDK and the functions that the runner calls, bundled by runner/a2ui.
 const SDK: &str = include_str!("../a2ui/dist/a2ui.js");
 
-/// The catalog that agents draw with, as an A2UI catalog document in a list.
-/// The web UI writes it from the catalogs that it draws with.
+/// The catalog that agents draw with: a list of one A2UI catalog document.
+/// The web UI writes it from the catalogs that it renders.
 const CATALOGS: &str = include_str!("../../web/src/a2ui/agent-catalogs.json");
 
 /// The skill that teaches agents to draw, which runner/a2ui writes with the
-/// SDK: the text of each of its files by its path.
+/// SDK: each file's text by its path.
 const SKILL: &str = include_str!("../a2ui/dist/skill.json");
 
 /// How long a call of the SDK may run.
@@ -26,13 +26,13 @@ const LONGEST: Duration = Duration::from_secs(10);
 /// How much memory the SDK may hold.
 const MEMORY: usize = 256 * 1024 * 1024;
 
-/// What a call of the agent may draw in a turn.
+/// Limits on what an agent's call may draw in a turn.
 pub struct Rules<'a> {
-    /// Bytes of a message.
+    /// The most bytes that a message may have.
     pub message: usize,
-    /// Bytes of all the messages of a turn.
+    /// The most bytes that all of a turn's messages may have.
     pub turn: usize,
-    /// Surfaces that a turn creates.
+    /// The most surfaces that a turn may create.
     pub surfaces: usize,
     /// The surface that the call waits on, which the turn must have.
     pub waits: Option<&'a str>,
@@ -75,8 +75,8 @@ impl Sdk {
         Ok(sdk)
     }
 
-    /// Calls a function of the SDK's global with text arguments, within the
-    /// time that a call may run, and returns what it returns.
+    /// Calls a function of the SDK's global with string arguments, interrupting
+    /// it after LONGEST, and returns its result.
     fn call<R>(&self, name: &str, arguments: &[&str]) -> Result<R, String>
     where
         R: for<'js> FromJs<'js>,
@@ -132,9 +132,9 @@ pub fn skill() -> Vec<(String, String)> {
         .collect()
 }
 
-/// Draws in the turn what a call of the agent draws, in A2UI Express, if all
-/// of it is right and keeps to the rules, and returns its A2UI messages. Otherwise it draws none of it, and the error says
-/// what is wrong.
+/// Draws what an agent's call draws in the turn, in A2UI Express, and returns
+/// its A2UI messages. If any of it is wrong or breaks the rules, it draws none
+/// of it, and the error says what is wrong.
 pub fn draw(turn: &str, text: &str, rules: &Rules) -> Result<Vec<Value>, String> {
     let sdk = LOADED.get_or_init(Sdk::load).as_ref()?;
     let rules = json!({

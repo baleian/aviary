@@ -1,5 +1,3 @@
-// How the console writes times, names and messages.
-
 const MONTHS = [
   "Jan",
   "Feb",
@@ -23,9 +21,9 @@ export function clock(value: string | Date): string {
   return two(date.getHours()) + ":" + two(date.getMinutes());
 }
 
-// when returns a short form of a time: "Today 14:02", "Yesterday 09:15",
-// "Mon 16:20" within a week, and then "Nov 12", with the year if it is
-// another one.
+// when formats a time briefly: "Today 14:02", "Yesterday 09:15", "Mon 16:20"
+// within a week, and "Nov 12" after that, with the year if it is not the
+// current one.
 export function when(value: string | Date, now = new Date()): string {
   const date = new Date(value);
   const midnight = (day: Date) =>
@@ -59,24 +57,23 @@ export function initials(name: string): string {
   return letters.toUpperCase();
 }
 
-// pick returns a number below count that stays the same for a text, so that
-// the same person always has the same colour.
+// pick hashes text to a number below count, so that the same person always
+// gets the same color.
 export function pick(text: string, count: number): number {
   let sum = 0;
   for (const letter of text) sum = (sum * 31 + letter.codePointAt(0)!) >>> 0;
   return sum % count;
 }
 
-// sentence makes a message of the API a sentence: its messages begin in
-// lower case and end without a full stop.
+// sentence capitalizes an API message and ends it with a period: API
+// messages begin in lower case and have no final punctuation.
 export function sentence(message: string): string {
   const text = (message || "Something went wrong").trim();
   const stop = /[.!?…]$/.test(text) ? "" : ".";
   return text[0].toUpperCase() + text.slice(1) + stop;
 }
 
-// label returns the name to show for a project or an agent: its name, or its
-// slug if it has none.
+// label returns a project's or agent's name, or its slug if it has none.
 export function label(record: { name: string; slug: string }): string {
   return record.name || record.slug;
 }
@@ -85,7 +82,7 @@ export function num(value: number): string {
   return value.toLocaleString("en-US");
 }
 
-// size writes a number of bytes as the size of a file: "340 KB", "1.2 MB".
+// size formats a number of bytes: "340 KB", "1.2 MB".
 export function size(bytes: number): string {
   const units = ["bytes", "KB", "MB", "GB"];
   let value = bytes;
@@ -95,17 +92,17 @@ export function size(bytes: number): string {
     unit++;
   }
   if (unit === 0) return plural(bytes, "byte");
-  // One decimal while the number is short.
+  // One decimal below 10.
   const short = value < 10 ? Math.round(value * 10) / 10 : Math.round(value);
   return `${short} ${units[unit]}`;
 }
 
-// plural counts things in words: "1 member", "3 members".
+// plural formats a count with its noun: "1 member", "3 members".
 export function plural(count: number, one: string, many = one + "s"): string {
   return `${num(count)} ${count === 1 ? one : many}`;
 }
 
-// duration writes a length of time: "42s", "3m 07s", "1h 05m".
+// duration formats milliseconds: "42s", "3m 07s", "1h 05m".
 export function duration(ms: number): string {
   const seconds = Math.max(0, Math.round(ms / 1000));
   if (seconds < 60) return seconds + "s";
@@ -114,8 +111,7 @@ export function duration(ms: number): string {
   return `${Math.floor(minutes / 60)}h ${two(minutes % 60)}m`;
 }
 
-// clip writes a text on one line, cut short if it is longer than longest
-// characters.
+// clip puts text on one line and truncates it to at most longest characters.
 export function clip(text: string, longest: number): string {
   const flat = text.replace(/\s+/g, " ").trim();
   return flat.length > longest
@@ -123,7 +119,7 @@ export function clip(text: string, longest: number): string {
     : flat;
 }
 
-// transportName names how an MCP server is reached.
+// transportName returns the display name of an MCP transport.
 export function transportName(transport: "http" | "sse"): string {
   return transport === "sse" ? "SSE" : "Streamable HTTP";
 }

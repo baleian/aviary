@@ -15,13 +15,15 @@ import (
 type act int
 
 const (
-	// reads reads a session and its turns. Other users' sessions need
-	// sessions.view_all.
+	// reads reads a session, its turns, its attachments and its workspace
+	// files. Other users' sessions need sessions.view_all.
 	reads act = iota
-	// sends sends a message. Only the user who created the session may.
+	// sends sends a message, uploads an attachment, writes a workspace file
+	// or changes the session's MCP servers. Only the user who created the
+	// session, or an admin, may.
 	sends
-	// controls cancels a turn or answers its approval requests. Turns that
-	// other users sent need sessions.control_all.
+	// controls cancels a turn or answers its approval requests and surfaces.
+	// Turns that other users sent need sessions.control_all.
 	controls
 	// ends ends a session. Other users' sessions need sessions.control_all.
 	ends
@@ -49,17 +51,18 @@ func (a *api) held(r *http.Request, projectID uuid.UUID) ([]string, error) {
 	return held, err
 }
 
-// needs are the permissions that a request needs in its project: all of
+// needs are the permissions that a request needs in its project, all of
 // them.
 type needs []string
 
-// heldKey is the context key of the permissions that the caller has in the
-// project of the request.
+// heldKey is the context key of the caller's permissions in the request's
+// project.
 type heldKey struct{}
 
-// admit returns the request with the permissions that its caller has in the
-// project, for holds. An admin has all of them. It returns an error if the
-// caller lacks one that the request needs, which names the first such.
+// admit returns the request with the caller's permissions in the project
+// stored in its context, for holds. An admin has all of them. If the caller
+// lacks a needed permission, admit returns an error that names the first one
+// missing.
 func (a *api) admit(r *http.Request, projectID uuid.UUID, needed needs) (*http.Request, error) {
 	held := permissions
 	if !callerOf(r).admin {
@@ -76,16 +79,16 @@ func (a *api) admit(r *http.Request, projectID uuid.UUID, needed needs) (*http.R
 	return r.WithContext(context.WithValue(r.Context(), heldKey{}, held)), nil
 }
 
-// holds reports whether the caller has the permission in the project of the
-// request. It is for the handlers behind inProject and ofProject whose
-// answer depends on what else the caller may do there.
+// holds reports whether the caller has the permission in the request's
+// project. Handlers behind inProject and ofProject use it when their response
+// depends on what else the caller may do there.
 func holds(r *http.Request, permission string) bool {
 	held, _ := r.Context().Value(heldKey{}).([]string)
 	return slices.Contains(held, permission)
 }
 
-// mayWith returns an error unless the caller may do the act on the session,
-// or on its turn that sender sent.
+// mayWith returns an error unless the caller may do the act on the session.
+// For controls, sender is the user who sent the turn.
 func (a *api) mayWith(r *http.Request, session store.Session, sender uuid.UUID, do act) error {
 	who := callerOf(r)
 	if who.admin {

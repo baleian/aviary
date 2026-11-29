@@ -34,17 +34,17 @@ metadata:
   name: prometheus
   namespace: monitoring
 data:
-  # Scrapes only the Supervisors, the state metrics and the components of
-  # Agent Substrate, and keeps only the metrics that
-  # deploy/grafana/aviary.json and deploy/grafana/substrate.json chart.
-  # Prometheus reads the file when it starts.
+  # Scrapes only the Supervisors, the state metrics and Agent Substrate's
+  # components, and drops most metrics that deploy/grafana/aviary.json and
+  # deploy/grafana/substrate.json do not chart. Prometheus reads this file
+  # only when it starts.
   prometheus.yml: |
     global:
       scrape_interval: 15s
     scrape_configs:
       # The API server, atelet, the router, the egress gateway and the
-      # controller, at their ports of metrics. The proxies of the router and
-      # of the gateway have their own, of other metrics.
+      # controller, on their metrics ports. The router's and the gateway's
+      # proxies expose other metrics on ports of their own, not scraped.
       - job_name: substrate
         kubernetes_sd_configs:
           - role: pod

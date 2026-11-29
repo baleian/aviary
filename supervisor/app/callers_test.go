@@ -91,7 +91,7 @@ func TestCallersAreAskedWhoTheyAre(t *testing.T) {
 
 // A caller becomes a user on the first request. The user ID is the same for
 // every token of the subject and through every Supervisor, and differs from
-// that of every other subject.
+// every other subject's.
 func TestCallersAreUsers(t *testing.T) {
 	installation := install(t)
 	installation.callers = api.Callers{Provider: tokens{

@@ -499,7 +499,7 @@ func TestATurnThatItsRunnerHasLostIsNotRunAgain(t *testing.T) {
 	if !failed(ended, store.FailureRunner) || !strings.Contains(ended.Failure.Message, "no longer has the turn") {
 		t.Errorf("ended turn = %+v, failure = %+v", ended, ended.Failure)
 	}
-	// The sandbox is kept, with its volume.
+	// The sandbox is kept, with its home.
 	if i.sandbox(session) != given.Sandbox || len(i.service.Made()) != 1 {
 		t.Errorf("session sandbox = %q, sandboxes = %v", i.sandbox(session), i.service.Made())
 	}
@@ -659,8 +659,9 @@ func TestATurnThatAnotherSupervisorHasTakenIsNotRecordedAgain(t *testing.T) {
 	}
 }
 
-// A runner that still runs a turn that has ended for the store, as one that a
-// snapshot kept, stops it when it is given the next turn, which then runs.
+// A runner that still runs a turn that the store records as ended, such as one
+// that a snapshot kept, stops it when it is given the next turn, which then
+// runs.
 func TestARunnerStopsATurnThatWasLeftBehind(t *testing.T) {
 	i := install(t)
 	driver, _ := i.supervisor()
@@ -1251,8 +1252,8 @@ func TestASessionThatIsNotUsedForLongerThanRetentionEnds(t *testing.T) {
 	}
 }
 
-// A session ends at the look at the sandboxes after Retention, whether its
-// sandbox is there or lost, unless a turn of it has not ended.
+// A session ends at the first look at the sandboxes after Retention, whether
+// its sandbox is there or lost.
 func TestASessionEndsAfterRetention(t *testing.T) {
 	i := install(t, func(config *Config) { config.Retention = time.Hour })
 	// ran returns a session that has run a turn, with the turn and the name of
@@ -1376,9 +1377,9 @@ func TestAHarnessThatAnInstallationHas(t *testing.T) {
 }
 
 // The egress gateway puts a secret into a header of every request to its
-// host, so an MCP server is left out of a turn if a header of its clashes with
-// one of the provider or of another server at its host: either of them has a
-// secret.
+// host that has the header, so an MCP server is left out of a turn if the
+// provider or another server at its host sends one of its headers, and either
+// puts a secret into it.
 func TestMcpServersThatClashAreLeftOut(t *testing.T) {
 	i := install(t)
 	driver, _ := i.supervisor()

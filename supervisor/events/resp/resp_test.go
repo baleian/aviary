@@ -77,7 +77,7 @@ func TestOpenKeepsThePasswordToItself(t *testing.T) {
 	}
 }
 
-// Messages that are not turn IDs are ignored.
+// Messages that are not IDs are ignored.
 func TestWatchPassesOverWhatIsNoTurn(t *testing.T) {
 	t.Parallel()
 	log, channel := open(t), "tests:"+uuid.NewString()

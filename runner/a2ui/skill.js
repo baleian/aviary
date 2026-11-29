@@ -1,7 +1,7 @@
 // Writes the skill aviary-a2ui, which teaches agents to draw surfaces with
-// show, as JSON: the text of each of its files by its path. What it says of
-// A2UI is what the A2UI agent SDK writes from the catalog of agents, and what
-// it says of show is aviary.md. The runner fills in its limits.
+// show, as JSON that maps each file's path to its text. The A2UI agent SDK
+// writes the part about A2UI from the agents' catalog, and aviary.md is the
+// part about show. The runner fills in the limits.
 //
 //   node skill.js <catalog documents> <out>
 import { readFileSync, writeFileSync } from "node:fs";
@@ -20,13 +20,13 @@ const catalog = Catalog.fromJson(
   JSON.parse(readFileSync(documents, "utf8"))[0],
 );
 
-// The signatures of the components and the functions of a catalog, as the
-// SDK writes them for A2UI Express, and its instructions.
+// The headings under which the SDK writes a catalog's component and
+// function signatures for A2UI Express, and its instructions.
 const COMPONENTS = "## Positional Component Signatures";
 const FUNCTIONS = "\n\n## Positional Function Signatures";
 const INSTRUCTIONS = "## Catalog Instructions\n\n";
-// written returns them for the components and the functions named, or all
-// of either if it names none.
+// written returns what the SDK writes for the components and functions
+// named. Leaving out either list keeps all of them.
 const written = (components, functions) => {
   let pruned = catalog;
   if (components)
@@ -38,7 +38,7 @@ const written = (components, functions) => {
   );
 };
 
-// The components that most surfaces use, whose signatures SKILL.md has.
+// The components that most surfaces use. Their signatures go in SKILL.md.
 const COMMON = ["Column", "Row", "Card", "Text", "Button", "TextField"];
 
 const names = [...catalog.components.keys()].sort();

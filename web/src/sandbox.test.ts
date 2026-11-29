@@ -1,8 +1,7 @@
 import { expect, it, vi } from "vitest";
 import frame from "../public/sandbox.html?raw";
 
-// The script of the page in which the web UI shows a web page of a
-// workspace, as the server sends it.
+// The script of the frame in which the web UI shows a workspace's web pages.
 const script = /<script>([\s\S]*?)<\/script>/.exec(frame)![1];
 
 it("shows in the frame only what the web UI that frames it passes on", () => {
@@ -25,11 +24,11 @@ it("shows in the frame only what the web UI that frames it passes on", () => {
   );
   const page = "<!doctype html><title>A report</title>";
   const said = { source: parent, origin: "https://aviary.example.com" };
-  // Another page that has the frame, or that opened this page, is not heard.
+  // Messages from other windows or origins are ignored.
   hear({ ...said, source: {}, data: { page } });
   hear({ ...said, origin: "https://elsewhere.example.com", data: { page } });
   hear({ ...said, origin: "null", data: { page } });
-  // Nor is what is no page.
+  // So are messages without a page.
   hear({ ...said, data: { page: 1 } });
   hear({ ...said, data: null });
   expect(written).toEqual([]);

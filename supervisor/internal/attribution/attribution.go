@@ -1,9 +1,8 @@
-// Package attribution tells the egress gateway of Agent Substrate whom the
-// connections and requests of a sandbox are for: the turn, the session, its
-// agent and project, and the user who sent the turn's message. The gateway
-// asks as an external processor when a sandbox opens a connection, and again
-// for each request that it reads, and writes the answer into the lines of its
-// access log.
+// Package attribution tells Agent Substrate's egress gateway whom a sandbox's
+// connections and requests are for: the turn, the session, its agent and
+// project, and the user who sent the turn's message. The gateway asks as an
+// external processor when a sandbox opens a connection and again for each
+// request that it reads, and writes the answer into its access log lines.
 package attribution
 
 import (
@@ -23,7 +22,7 @@ import (
 	"aviary/supervisor/store"
 )
 
-// Namespace is the namespace of the dynamic metadata that answers the
+// Namespace is the namespace of the dynamic metadata in the answers to the
 // gateway.
 const Namespace = "aviary"
 
@@ -43,10 +42,10 @@ func New(st store.Store, atespace string) *Service {
 	return &Service{store: st, atespace: atespace}
 }
 
-// Process answers the headers of each request with its origin as dynamic
-// metadata, and lets the request go on unchanged. The origin is that of the
-// turn that runs in the sandbox's session or, between turns, of the last one
-// that ran. An error refuses the request.
+// Process answers each request's headers with the request's origin as
+// dynamic metadata, and lets the request continue unchanged. The origin is
+// the turn that runs in the sandbox's session or, between turns, the last
+// turn that ran. An error refuses the request.
 func (s *Service) Process(stream extprocv3.ExternalProcessor_ProcessServer) error {
 	for {
 		request, err := stream.Recv()
@@ -73,7 +72,7 @@ func (s *Service) Process(stream extprocv3.ExternalProcessor_ProcessServer) erro
 	}
 }
 
-// origin returns the dynamic metadata of a request of the actor.
+// origin returns the dynamic metadata for the actor's requests.
 func (s *Service) origin(ctx context.Context, actor string) (*structpb.Struct, error) {
 	sessionID, known := s.session(actor)
 	if !known {
@@ -83,8 +82,8 @@ func (s *Service) origin(ctx context.Context, actor string) (*structpb.Struct, e
 	origin, err := s.store.LastTurn(ctx, sessionID)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
-		// A sandbox runs only for a dispatched turn, so this does not happen
-		// unless the session's records are gone.
+		// A sandbox connects out only once its runner has a turn, so this
+		// happens only if the session's records are gone.
 	case err != nil:
 		if ctx.Err() != nil {
 			return nil, status.FromContextError(ctx.Err()).Err()
@@ -110,12 +109,12 @@ func (s *Service) origin(ctx context.Context, actor string) (*structpb.Struct, e
 	return &structpb.Struct{Fields: map[string]*structpb.Value{Namespace: structpb.NewStructValue(values)}}, nil
 }
 
-// actorDomain is the trust domain of the SPIFFE IDs of actors.
+// actorDomain is the trust domain of actors' SPIFFE IDs.
 const actorDomain = "substrate-actor.local"
 
-// session returns the session of the sandbox of the actor's SPIFFE ID, which
-// is spiffe://substrate-actor.local/<kind>/<atespace>/session-<ID>: the kind
-// is worker-for-actor for the certificate of the actor's tunnel, and actor
+// session returns the session whose sandbox has the actor's SPIFFE ID,
+// spiffe://substrate-actor.local/<kind>/<atespace>/session-<ID>. The kind is
+// worker-for-actor for the certificate of the actor's tunnel, and actor
 // otherwise.
 func (s *Service) session(actor string) (uuid.UUID, bool) {
 	at, err := url.Parse(actor)
@@ -131,8 +130,8 @@ func (s *Service) session(actor string) (uuid.UUID, bool) {
 	return uuid.Nil, false
 }
 
-// actor returns the SPIFFE ID of the actor of the request, or "" if the
-// gateway did not send it.
+// actor returns the SPIFFE ID of the request's actor, or "" if the gateway
+// did not send it.
 func actor(request *extprocv3.ProcessingRequest) string {
 	for _, attributes := range request.GetAttributes() {
 		if value, found := attributes.GetFields()[actorAttribute]; found {

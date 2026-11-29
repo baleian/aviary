@@ -45,7 +45,6 @@ const turn = (more: Partial<Turn>): Turn => ({
   ...more,
 });
 
-// show draws a turn, and returns its text and its element.
 function show(
   of: Partial<Turn>,
   items: Item[] | null = [],
@@ -69,9 +68,9 @@ function show(
     left?: Left;
   } = {},
 ) {
-  // Without items the turn is as its record has it before it has ended.
+  // Without items, the turn is as its record has it before it ends.
   const drawn = items ? turn({ ...of, items }) : turn(of);
-  // The files of a message are read for their pictures.
+  // The message's files are read for their thumbnails.
   const { container } = render(
     <QueryClientProvider client={new QueryClient()}>
       <TurnView turn={drawn} agent={agent} person={person} {...more} />
@@ -119,11 +118,11 @@ it("shows the files that the message carries above its text, in its order, and s
   expect(files.map((file) => file.querySelector(".what")!.textContent)).toEqual(
     ["notes-k.txt5 bytes", "결제 웹훅 재시도 설계.pdf2.3 MB", "image.png94 KB"],
   );
-  // The tile of a file says what it is.
+  // Each tile shows the file's type.
   expect(files.map((file) => file.querySelector(".tile")!.textContent)).toEqual(
     ["txt", "pdf", "png"],
   );
-  // The files come first, as they do where a message is written.
+  // The files come first, as they do in the composer.
   expect(element.querySelector(".said-u")!.lastElementChild!.className).toBe(
     "bub-u",
   );
@@ -132,7 +131,7 @@ it("shows the files that the message carries above its text, in its order, and s
   });
   await user.click(pdf);
   expect(save).toHaveBeenCalledWith(attachments[1]);
-  // While the file comes, it is not asked for again.
+  // While the file downloads, it is not requested again.
   expect(pdf.disabled).toBe(true);
   expect(pdf.querySelector(".ring")).toBeTruthy();
   await user.click(pdf);
@@ -142,7 +141,7 @@ it("shows the files that the message carries above its text, in its order, and s
   expect(pdf.querySelector(".ring")).toBeNull();
   cleanup();
 
-  // A message of files alone has no text.
+  // A message with only files has no text.
   const alone = show({ text: "", attachments: attachments.slice(0, 1) });
   expect(alone.element.querySelector(".bub-u")).toBeNull();
   expect(alone.element.querySelectorAll(".files .file")).toHaveLength(1);
@@ -228,7 +227,7 @@ it("shows what the agent said, thought and planned, in order", () => {
   expect(element.querySelector(".plan li.in_progress")!.textContent).toBe(
     "Writehigh priority",
   );
-  // A step that was under way when the turn ended is no longer.
+  // A step in progress when the turn ended no longer shows as working.
   expect(element.querySelector(".plan .ring")).toBeNull();
   expect(element.querySelector(".bub-a strong")!.textContent).toBe("it");
 });
@@ -267,14 +266,14 @@ it("groups the tool calls that follow each other, with what came of each", () =>
   expect(test.querySelector(".step-b > pre.code")!.textContent).toBe(
     "3 passed",
   );
-  // A command that succeeded and shows its output need not say its code.
+  // A command that succeeded and shows its output leaves out its exit code.
   expect(test.querySelector(".cmd .tag")).toBeNull();
   expect(test.textContent).not.toContain("Exited with code");
   expect(edit.querySelector(".c-fail")).toBeTruthy();
   expect(edit.querySelector(".step-p")!.textContent).toBe("src/a.ts");
   expect(edit.querySelector("span.dl")!.textContent).toBe("- a");
   expect(edit.textContent).toContain("Exited with code 1.");
-  // The whole of a call is there to read, as the harness gave it.
+  // The raw call, as the harness gave it, is there to read.
   expect(edit.querySelector(".raw pre")!.textContent).toContain('"oldString"');
   // A call of a kind without an icon, which the end of the turn cut short.
   const odd = groups[1].querySelector<HTMLElement>(".step")!;
@@ -327,7 +326,7 @@ it("names a tool of an MCP server apart from its server", () => {
     "Issue tracker",
   );
   expect(search.querySelector("use")!.getAttribute("href")).toBe("#i-plug");
-  // What a tool of a server is given is not a command of the workspace.
+  // An MCP tool's input is not a workspace command.
   expect(search.querySelector(".cmd")).toBeNull();
   expect(search.querySelector(".step-f")!.textContent).toContain("search");
   expect(list.querySelector(".step-t")!.textContent).toBe("list_issues");
@@ -367,7 +366,7 @@ it("names the MCP servers that the turn ran without", () => {
   );
 });
 
-// steps draws tool calls, and returns the card of each.
+// steps renders the tool calls and returns their cards.
 function steps(...calls: Record<string, unknown>[]) {
   const items = calls.map(
     (call, index) =>
@@ -383,7 +382,7 @@ function steps(...calls: Record<string, unknown>[]) {
 
 it("says how a command ended where it is shown", () => {
   const [quiet, failed, running] = steps(
-    // A harness that tells only the code that a command exited with.
+    // A harness that reports only the exit code.
     {
       kind: "execute",
       input: {
@@ -406,7 +405,7 @@ it("says how a command ended where it is shown", () => {
     "$git statusin /home/workspaceexit 0",
   );
   expect(quiet.querySelector(".cmd .tag")!.className).toBe("tag");
-  // A command says what was run: what else it was given is in the raw input.
+  // A command shows what was run; the rest of its input is in the raw input.
   expect(quiet.querySelector(".step-f")).toBeNull();
   expect(quiet.querySelector(".step-b > pre")).toBeNull();
   expect(quiet.textContent).not.toContain("Exited with code");
@@ -431,7 +430,7 @@ it("says what a tool call was given, beside its file", () => {
         include: "*.ts",
         literal: false,
         context: 2,
-        // What is not plain text is left to the raw input.
+        // Values that are not plain are left to the raw input.
         globs: ["a", "b"],
         options: { deep: true },
         note: "",
@@ -462,10 +461,10 @@ it("says what a tool call was given, beside its file", () => {
   expect(search.querySelector(".step-b > pre")!.textContent).toBe(
     "src/sender.ts:41: retry",
   );
-  // Only the first fields are told of: the rest is in the raw input.
+  // Only the first fields show; the rest are in the raw input.
   expect(rows(fetch).map(([name]) => name)).toEqual("abcdef".split(""));
   expect(fetch.querySelector(".raw pre")!.textContent).toContain('"g": 7');
-  // A call that failed without a word says only that.
+  // A call that failed without output says only that.
   expect(bare.querySelector(".step-f")).toBeNull();
   expect(bare.querySelector(".step-n")!.textContent).toBe(
     "The tool call failed.",
@@ -503,8 +502,8 @@ it("shows what a tool call changed, without what its card already says", () => {
       output: { error: "The user rejected permission to use this tool." },
     },
   );
-  // The file is named above the change, so the change does not name it
-  // again. A line that was taken out is one, though it begins like a name.
+  // The file is named above the change, so the diff does not name it again.
+  // A removed line counts as one, even though it starts like a file name.
   expect(named.querySelector(".step-p")!.textContent).toBe(
     "/home/workspace/NOTES.md",
   );
@@ -513,7 +512,7 @@ it("shows what a tool call changed, without what its card already says", () => {
     ["ad", "+- a note"],
     ["dl", "--- a rule"],
   ]);
-  // What a tool said of a change that it made is not shown beside it.
+  // What the tool said of a change it made is not shown beside it.
   const blocks = [...named.querySelectorAll(".step-b > pre")];
   expect(blocks.map((block) => block.className)).toEqual(["code diff"]);
   expect(unnamed.querySelector(".step-p")).toBeNull();
@@ -657,7 +656,7 @@ it("shows a request that waits, and who may answer it", async () => {
   expect(onStop).toHaveBeenCalledTimes(1);
   cleanup();
 
-  // A caller who may not answer is told whose turn it is.
+  // A caller who may not answer is told who is to.
   const other = show({ ...waits, created_by: "Bo" }, [
     { type: "approval", ...request },
   ]);
@@ -739,7 +738,7 @@ it("says what a turn that has not ended is doing", () => {
     "In the queue, 2 ahead",
   );
   cleanup();
-  // A turn without a place in the queue was taken, and waits for its
+  // A turn without a place in the queue has left it, and waits for its
   // sandbox.
   for (const taken of [waits, { ...running, started_at: undefined }]) {
     const starting = show(taken);
@@ -758,8 +757,8 @@ it("says what a turn that has not ended is doing", () => {
   );
   expect(working.element.querySelector(".state")!.textContent).toBe("Working…");
   cleanup();
-  // Once the agent has said something, that shows instead, marked as
-  // being written while it is the last.
+  // Once the agent has said something, that shows instead, marked as typing
+  // while it is the last item.
   const said = show(running, [{ type: "message", text: "Looking." }]);
   expect(said.element.querySelector(".state")).toBeNull();
   expect(said.element.querySelector(".bub-a")!.className).toBe("bub-a typing");
@@ -827,7 +826,7 @@ it("offers to send again the message of a turn that did not run to its end", asy
     await user.click(again);
     expect(onAgain).toHaveBeenLastCalledWith("Do it.");
     cleanup();
-    // Not where no message can be sent.
+    // Not for a caller who cannot send messages.
     expect(show({ state }).element.querySelector(".acts")).toBeNull();
     cleanup();
   }
@@ -839,8 +838,8 @@ it("offers to send again the message of a turn that did not run to its end", asy
   }
 });
 
-// drawn returns a surface that the agent drew: a figure, a field and a
-// button that sends what the field holds.
+// drawn returns a surface that the agent drew: a stat, a field, and a button
+// that sends the field's value.
 const drawn = (more: Partial<Extract<Item, { type: "surface" }>> = {}) =>
   ({
     type: "surface",
@@ -907,7 +906,7 @@ it("draws what the agent drew, and sends what is done on it", async () => {
     "Ada",
   );
   await user.click(within(element).getByRole("button", { name: "Go" }));
-  // The data of the surface goes along, since the person changed it.
+  // The surface's data goes along, since the person changed it.
   expect(onAct).toHaveBeenCalledWith(
     "s1",
     expect.objectContaining({
@@ -936,7 +935,7 @@ it("takes the words of a person who may answer on a surface that waits", async (
     name: "Send answer",
   });
   expect(send.disabled).toBe(true);
-  // Words that were not taken stay.
+  // Text that was not accepted stays in the box.
   await user.type(reply, "Shorter, please{Enter}");
   expect(onSay).toHaveBeenCalledWith("s1", "Shorter, please", undefined);
   expect(reply.value).toBe("Shorter, please");
@@ -954,11 +953,11 @@ it("takes the words of a person who may answer on a surface that waits", async (
     total: 412,
     form: { name: "Ada" },
   });
-  // Shift and Enter is a new line.
+  // Shift+Enter is a new line.
   await user.type(reply, "a{Shift>}{Enter}{/Shift}b");
   expect(reply.value).toBe("a\nb");
   cleanup();
-  // A reader who may not answer has nowhere to.
+  // A viewer who may not answer gets no box.
   const reading = show(live, [drawn({ waiting: true, asked: true })]);
   expect(
     within(reading.element).queryByRole("textbox", { name: "Answer" }),
@@ -969,11 +968,11 @@ it("sets apart a surface that the agent waits on, and keeps the answers on it", 
   const live = { state: "running" as const, ended_at: undefined };
   const waiting = show(live, [drawn({ waiting: true, asked: true })]);
   expect(waiting.element.querySelector(".a2-ask")).toBeTruthy();
-  // A reader who may not answer learns who is to.
+  // A viewer who may not answer is told who is to.
   expect(waiting.text).toContain("Waiting for Alice to answer");
   cleanup();
-  // While the turn goes on, a surface takes actions only while its agent
-  // waits on it.
+  // While the turn runs, a surface takes actions only while its agent waits
+  // on it.
   const going = show(live, [drawn()], { onAct: vi.fn() });
   expect(
     within(going.element).getByRole<HTMLButtonElement>("button", {
@@ -982,8 +981,9 @@ it("sets apart a surface that the agent waits on, and keeps the answers on it", 
   ).toBe(true);
   cleanup();
 
-  // What the agent does with an answer stays within the surface: while the
-  // turn goes on, that it works, and the requests that wait for a person.
+  // What the agent does with an answer stays inside the surface: while the
+  // turn runs, only that it is working and the requests that wait for a
+  // person.
   const answer: Item = {
     type: "answer",
     surface: "s1",
@@ -1008,7 +1008,7 @@ it("sets apart a surface that the agent waits on, and keeps the answers on it", 
   cleanup();
 
   // Once the turn has ended, the surface keeps what was sent, and the
-  // answers with what came of them are folded within it.
+  // answers and what followed them are folded inside it.
   const sent = drawn({ asked: true }) as Extract<Item, { type: "surface" }>;
   sent.messages.push({
     version: "1.0",
@@ -1042,7 +1042,7 @@ it("sets apart a surface that the agent waits on, and keeps the answers on it", 
   expect(go.disabled).toBe(true);
   cleanup();
 
-  // What the harness tells of after the surface and before the answer is
+  // What the harness reports after the surface but before the answer is
   // folded too, but not what follows a surface that nobody answered.
   const late = show(
     {},
@@ -1067,7 +1067,7 @@ it("sets apart a surface that the agent waits on, and keeps the answers on it", 
   expect(stopped.text).toContain("Stopped.");
   cleanup();
 
-  // An installation that signs nobody in does not say who answered.
+  // Without sign-in, the answer names nobody.
   const unsigned = show({}, [sent, { ...answer, by: undefined }], {
     onAct: vi.fn(),
   });
@@ -1103,8 +1103,8 @@ it("shows a surface as people left it with its buttons after its turn", () => {
         ...(name && { data: { total: 412, form: { name } } }),
       },
     });
-  // In the order of the turns that the buttons began, and only what was
-  // changed.
+  // In the order of the turns that the presses started, and only those
+  // that changed the data.
   const left = leftOn([acted(6), acted(5, "Grace"), turn({}), acted(4, "Ada")]);
   expect(left.get("t1")?.get("s1")).toEqual([
     { total: 412, form: { name: "Ada" } },
@@ -1137,7 +1137,7 @@ it("keeps a surface that the agent deleted as it was, taking nothing", () => {
   });
   expect(go.disabled).toBe(true);
   cleanup();
-  // The answers on it stay folded within it.
+  // The answers on it stay folded inside it.
   const answered = show({}, [
     deleted(drawn({ asked: true })),
     { type: "answer", surface: "s1", text: "Never mind" },
@@ -1147,8 +1147,8 @@ it("keeps a surface that the agent deleted as it was, taking nothing", () => {
     answered.element.querySelector("details.a2-trail summary")!.textContent,
   ).toBe("1 answer");
   cleanup();
-  // What only deletes a surface of another turn shows nothing, and nothing
-  // says that it is coming.
+  // An item that only deletes another turn's surface shows nothing, not
+  // even a loading state.
   const elsewhere = show({}, [
     deleted({ type: "surface", id: "s0", messages: [] }),
   ]);

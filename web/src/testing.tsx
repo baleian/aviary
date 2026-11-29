@@ -11,20 +11,18 @@ import { forget } from "./screens/workspace/files/state.ts";
 import { signIn, signInWith, signOut } from "./session/auth.ts";
 import { setTheme } from "./theme.ts";
 
-// What the tests of the screens share. They run the console as development
-// does: the backend of the mock answers it, and the accounts of the mock
-// sign in. Alice is an administrator. Carol owns the project Storefront, in
-// which Bob is a user, and Bob is an editor of the project internal-tools.
-// Dave is in no group that may use the installation.
+// Helpers for the screen tests. The tests run the web UI against the mock
+// backend and sign in with its accounts. Alice is an administrator. Carol
+// owns the Storefront project, where Bob is a user; Bob is also an editor of
+// internal-tools. Dave is in no group that may use the installation.
 
-// fast has the backend of the mock answer at once. A file of tests calls it
-// before its tests.
+// fast makes the mock backend respond without delay. Call it before a
+// file's tests.
 export function fast() {
   prefs.set("mock.speed", "0");
 }
 
-// sized gives the window a width in pixels: that of a desktop, until a test
-// gives it another.
+// sized sets the window width in pixels. The default is a desktop width.
 export function sized(width = 1440) {
   const page = window as unknown as {
     happyDOM: { setViewport(to: { width: number; height: number }): void };
@@ -33,8 +31,8 @@ export function sized(width = 1440) {
 }
 sized();
 
-// open shows the console at a path, to the account that is signed in, and
-// returns the person who uses it.
+// open renders the web UI at path, signed in as account, and returns the
+// user-event instance that drives it.
 export function open(path: string, account = "") {
   signIn(account);
   render(
@@ -47,14 +45,14 @@ export function open(path: string, account = "") {
   return userEvent.setup();
 }
 
-// titled waits for the tab to be named after the screen, which happens a
-// moment after the screen is shown.
+// titled waits for the document title, which is set shortly after the
+// screen renders.
 export function titled(title: string) {
   return waitFor(() => expect(document.title).toBe(title));
 }
 
-// leave ends a test: it takes the console away, and puts the browser and
-// the example data back as they began.
+// leave ends a test: it unmounts the web UI and resets the browser state
+// and the mock data.
 export async function leave() {
   cleanup();
   signOut();

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 704" role="img" aria-labelledby="title desc">
   <title id="title">The path of a turn</title>
-  <desc id="desc">A client sends a message. The Supervisor records it as a turn, has Agent Substrate create or wake the session's sandbox, and gives the turn to the runner, which prompts the harness. The model requests of the harness carry a placeholder key and go through the egress gateway of Agent Substrate, which asks the Supervisor for the provider's key and puts it in while the turn runs. What the agent does comes back as events until the turn ends.</desc>
+  <desc id="desc">A client sends a message. The Supervisor records it as a turn, has Agent Substrate create or wake the session's sandbox, and hands the turn to the runner, which prompts the harness. The harness's model requests carry a placeholder key and go through Agent Substrate's egress gateway, which gets the provider's key from the Supervisor while the turn runs and adds it. What the agent does comes back as events until the turn ends.</desc>
   <style>
     svg {
       --bg: #ffffff; --frame: #d9e0ea;

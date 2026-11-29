@@ -20,8 +20,8 @@ import { mcpOf } from "./servers.ts";
 import { SessionList } from "./SessionList.tsx";
 import { type Pane, PaneButtons, Split } from "./Split.tsx";
 
-// Workspace is the screen of an agent: its sessions on the left, and beside
-// them the conversation of the session in view, or the start of a new one.
+// Workspace is an agent's screen: its sessions on the left, and beside them
+// the open session's conversation, or a new session.
 export function Workspace() {
   const context = useProject();
   const me = useMe().data!;
@@ -32,8 +32,8 @@ export function Workspace() {
   return <Sessions context={context} agent={agent} me={me} />;
 }
 
-// paneKept returns the pane that the caller had beside the conversations:
-// the details, unless the caller chose otherwise.
+// paneKept returns the pane the caller last had beside conversations, or the
+// details if they never chose.
 function paneKept(): Pane {
   const kept = prefs.get("pane");
   if (kept === "files") return kept;
@@ -51,8 +51,8 @@ function Sessions({
 }) {
   const navigate = useNavigate();
   const sid = useMatch("/p/:project/agents/:agent/s/:sid")?.params.sid;
-  // The message is the workspace's, so that the first message of a session
-  // stays while the session is created and opens.
+  // The draft belongs to the workspace so that a new session's first message
+  // stays while the session is created and opened.
   const compose = useCompose(context, agent, sid);
   const project = `/p/${context.project.slug}`;
   const base = `${project}/agents/${agent.slug}`;
@@ -63,7 +63,8 @@ function Sessions({
     prefs.set("pane", next ?? "none");
     setPane(next);
   };
-  // The sessions show unless the caller has hidden them, here or before.
+  // The session list shows unless the caller has hidden it, now or on an
+  // earlier visit.
   const [list, setList] = useState(() => prefs.get("list") !== "0");
   const lead = (
     <button

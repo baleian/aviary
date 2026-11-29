@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { prefs } from "./lib/prefs.ts";
 
-// What a person chooses: one of the two themes, or that of the system.
+// "system" follows the system's color scheme.
 export type Theme = "system" | "light" | "dark";
 
 const system = matchMedia("(prefers-color-scheme: dark)");
@@ -17,7 +17,7 @@ function dark(): boolean {
   return theme === "dark" || (theme === "system" && system.matches);
 }
 
-// apply sets the theme of the document, which the styles read.
+// apply sets the document's data-theme, which the styles read.
 // public/theme.js does the same before the first paint.
 function apply() {
   document.documentElement.dataset.theme = dark() ? "dark" : "light";
@@ -36,7 +36,7 @@ function subscribe(listener: () => void) {
   };
 }
 
-// useTheme returns the chosen theme, and whether the page is dark now.
+// useTheme returns the chosen theme and whether the page is dark.
 export function useTheme(): { theme: Theme; dark: boolean } {
   return {
     theme: useSyncExternalStore(subscribe, chosen),

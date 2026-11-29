@@ -17,10 +17,10 @@ import (
 	"aviary/supervisor/internal/sandbox/runnertest"
 )
 
-// Service implements driver.Sandboxes in memory. A sandbox is made asleep, as
-// Substrate makes an actor, and unless KeepProcesses is called its snapshot
-// does not keep its processes: a sandbox that is put to sleep or reverted
-// wakes up with a runner that has no turn.
+// Service implements driver.Sandboxes in memory. A sandbox is created asleep,
+// as Substrate creates an actor, and unless KeepProcesses is called its
+// snapshot does not keep its processes: a sandbox that is put to sleep or
+// reverted wakes up with a runner that has no turn.
 type Service struct {
 	*runnertest.Runners
 	// server serves the runner of each sandbox under /{name}/.
@@ -153,8 +153,9 @@ func (s *Service) Resume(_ context.Context, name string) error {
 	return nil
 }
 
-// Operate has the next attempts to wake the sandbox find another operation
-// on it in progress: so many of them.
+// Operate makes the next attempts calls to Resume that would wake the sandbox
+// return sandbox.ErrOperating, as while another operation on it is in
+// progress.
 func (s *Service) Operate(name string, attempts int) {
 	s.change(name, func(m *made) { m.operating = attempts })
 }
@@ -179,8 +180,8 @@ func (s *Service) awake() int {
 	return awake
 }
 
-// Suspend puts the sandbox to sleep. Its runner goes, which cuts off the
-// event streams of its turn.
+// Suspend puts the sandbox to sleep, which cuts off the event streams of its
+// runner.
 func (s *Service) Suspend(_ context.Context, name string, durable bool) error {
 	return s.change(name, func(m *made) {
 		if durable {
@@ -190,9 +191,8 @@ func (s *Service) Suspend(_ context.Context, name string, durable bool) error {
 	})
 }
 
-// Revert puts the sandbox to sleep as its last snapshot has it, which the
-// fake takes to be one without a turn: it wakes up with a runner that has
-// none.
+// Revert puts the sandbox to sleep at its last snapshot, which the fake takes
+// to have no turn: the sandbox wakes up with a runner that has none.
 func (s *Service) Revert(_ context.Context, name string) error {
 	return s.change(name, func(m *made) {
 		m.message = ""

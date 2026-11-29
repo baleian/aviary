@@ -1,7 +1,7 @@
 // Package events keeps the events of running turns in a log that all
 // Supervisors share, so that any of them can stream a turn's events to a
-// client. The Supervisors also send each other announcements through the log,
-// which a plugin connects to.
+// client. The Supervisors also send each other announcements through the log.
+// Plugins implement the log on an event store.
 package events
 
 import (
@@ -25,8 +25,8 @@ const (
 	TurnQueued = "turn.queued"
 	// TurnStarted reports that the harness has received the message.
 	TurnStarted = "turn.started"
-	// TurnRewound reports that the events of the turn follow again, from
-	// the first: the log had lost some of them.
+	// TurnRewound reports that the turn's events follow again from the
+	// first, because the log lost some of them.
 	TurnRewound = "turn.rewound"
 	// TurnCompleted, TurnFailed, TurnCancelled and TurnExpired report how
 	// the turn ended. One of them is the last event of every turn.
@@ -36,17 +36,17 @@ const (
 	TurnExpired   = "turn.expired"
 )
 
-// cancelChannel carries the announcements of cancel requests.
+// cancelChannel announces cancel requests.
 const cancelChannel = "turns:cancel"
 
-// answerChannel carries the announcements of answers to approval requests.
+// answerChannel announces answers to approval requests and surfaces.
 const answerChannel = "turns:answer"
 
-// changeChannel carries the announcements of sessions that have changed.
+// changeChannel announces sessions that have changed.
 const changeChannel = "sessions:change"
 
-// keptFor is how long the events of a turn are kept after it ends, for
-// clients that are still reading. By then its items are in the database.
+// keptFor is how long a turn's events are kept after it ends, for clients
+// that are still reading. By then its items are in the database.
 const keptFor = time.Hour
 
 // Streams are the event streams of the turns in a Log.
@@ -118,8 +118,8 @@ func (s *Streams) Received(ctx context.Context, turnID uuid.UUID) (uint64, error
 	return s.log.Received(ctx, turnID)
 }
 
-// Rewind deletes what the log has of the turn's events and appends
-// TurnRewound, for a turn whose events are recorded again from the first.
+// Rewind deletes the turn's data from the log and appends TurnRewound, so
+// that the runner's messages are recorded again from the first.
 func (s *Streams) Rewind(ctx context.Context, turnID uuid.UUID) error {
 	if err := s.log.Expire(ctx, turnID, 0); err != nil {
 		return err
@@ -134,8 +134,8 @@ func (s *Streams) Rewind(ctx context.Context, turnID uuid.UUID) error {
 //
 // The lease avoids duplicate work but does not guarantee exclusivity: a log
 // that loses its data can give a followed turn to another Supervisor. What
-// the Supervisors record of a turn is recorded once, however many of them
-// record it.
+// the Supervisors record about a turn takes effect once, however many of
+// them record it.
 func (s *Streams) Follow(ctx context.Context, turnID, follower uuid.UUID, lease time.Duration) (bool, error) {
 	return s.log.Follow(ctx, turnID, follower, lease)
 }
@@ -155,7 +155,7 @@ func (s *Streams) AppendQueued(ctx context.Context, turnID uuid.UUID, position i
 }
 
 // AnnounceCancel tells every Supervisor that the turn was asked to stop,
-// since the turn's runner may be connected to any of them.
+// since any of them may follow the turn.
 func (s *Streams) AnnounceCancel(ctx context.Context, turnID uuid.UUID) error {
 	return s.log.Announce(ctx, cancelChannel, turnID)
 }
@@ -166,8 +166,8 @@ func (s *Streams) WatchCancels(ctx context.Context, cancel func(turnID uuid.UUID
 	s.log.Watch(ctx, cancelChannel, cancel)
 }
 
-// AnnounceAnswer tells every Supervisor that an approval request of the turn
-// was answered.
+// AnnounceAnswer tells every Supervisor that one of the turn's approval
+// requests or surfaces was answered.
 func (s *Streams) AnnounceAnswer(ctx context.Context, turnID uuid.UUID) error {
 	return s.log.Announce(ctx, answerChannel, turnID)
 }
@@ -225,8 +225,8 @@ func IsLast(eventType string) bool {
 	return false
 }
 
-// AppendLast appends the last event of the turn, and schedules the deletion
-// of the turn's data in the log.
+// AppendLast appends the turn's last event and schedules the deletion of the
+// turn's data from the log.
 func (s *Streams) AppendLast(ctx context.Context, turn store.Turn) error {
 	eventType, data := Last(turn)
 	if err := s.Append(ctx, turn.ID, eventType, data); err != nil {

@@ -1,7 +1,7 @@
 # The default provider, for requests that name none, such as the session title
-# that the ACP adapter has a model of its choosing write after the first turn.
-# It points nowhere, so such requests fail. codex-acp-aviary gives sessions
-# the aviary provider.
+# that the ACP adapter asks a model of its own choosing for after the first
+# turn. It points nowhere, so such requests fail. codex-acp-aviary gives
+# sessions the aviary provider.
 model_provider = "nobody"
 
 [model_providers.nobody]

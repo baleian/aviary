@@ -10,10 +10,10 @@ import (
 	"aviary/supervisor/internal/api"
 )
 
-// The egress gateway asks whom each connection of a sandbox, and each request
-// that it reads, is for, and any Supervisor answers with the turn that runs in
-// the sandbox's session or, between turns, the one that ran last, with the
-// user who sent its message.
+// The egress gateway asks whom each of a sandbox's connections, and each
+// request that it reads, is for. Any Supervisor answers with the turn that
+// runs in the sandbox's session or, between turns, the one that ran last, and
+// the user who sent its message.
 func TestConnectionsOfASandboxAreAttributed(t *testing.T) {
 	t.Parallel()
 	installation := install(t)
@@ -53,7 +53,7 @@ func TestConnectionsOfASandboxAreAttributed(t *testing.T) {
 	want["turn"] = second.ID
 	attributed("next turn", want)
 
-	// A sandbox that is not that of a session is refused.
+	// A sandbox that belongs to no session is refused.
 	if got, code := s.attribute("not-a-session"); code != codes.PermissionDenied {
 		t.Errorf("connection of another sandbox attributed to %v (%v), want PermissionDenied", got, code)
 	}

@@ -1,5 +1,5 @@
-//! The files of the session's workspace, for the people of the session to
-//! look at and to add to:
+//! The session's workspace, for the session's users to browse and add files
+//! to:
 //!
 //!   GET /workspace?path=&after=&limit=    lists a directory
 //!   GET /workspace/content?path=          reads a file, or a range of it
@@ -8,11 +8,11 @@
 //!   GET /workspace/archive?path=          sends a directory as a ZIP file
 //!
 //! A path is relative to the workspace, and empty for the workspace itself.
-//! What a link names is served only if it is in the workspace too.
+//! Links are followed only to targets in the workspace.
 //!
-//! A request that is refused says why in the `code` of its answer:
+//! A refused request says why in the `code` field of its JSON body:
 //! `invalid_path`, `not_found`, `is_a_directory`, `not_a_directory`,
-//! `not_permitted` or `no_room`.
+//! `not_permitted` or `no_room`, or `failed` for any other error.
 
 use std::cmp::Ordering;
 use std::env;
@@ -43,32 +43,33 @@ use zip::{CompressionMethod, DateTime, ZipWriter};
 
 use crate::files;
 
-/// The directory of the workspace, in the home.
+/// The workspace directory, relative to the home.
 const DIRECTORY: &str = "workspace";
 
-/// The number of entries that a listing or a search returns unless it is
-/// told another.
+/// The number of entries that a listing or a search returns if the request
+/// sets no limit.
 const LISTED: usize = 1000;
 
-/// The number of entries that a search looks at before it gives up.
+/// The number of entries that a search looks at before it stops.
 const LOOKED: usize = 200_000;
 
-/// The number of entries that a search keeps to choose from.
+/// The number of matches that a search collects to sort and choose from.
 const KEPT: usize = 10_000;
 
-/// How much of an archive is passed on at a time, in bytes, and how many
-/// such parts wait for whoever reads the archive.
+/// The size of an archive chunk, in bytes, and how many chunks may wait for
+/// the reader.
 const PART: usize = 64 << 10;
 const PARTS: usize = 8;
 
-/// A file of this size or more takes the form of a ZIP file that not every
-/// reader knows: ZIP64.
+/// A file of this size or larger is written as ZIP64, which not every reader
+/// supports.
 const LARGE: u64 = u32::MAX as u64;
 
 /// Why a request is refused.
 #[derive(Debug)]
 pub enum Refused {
-    /// The path is not one below the workspace.
+    /// A path or another parameter is not valid, such as a path that does
+    /// not stay below the workspace.
     InvalidPath,
     /// Nothing is at the path, or what is there is outside the workspace.
     NotFound,
@@ -86,7 +87,7 @@ impl From<io::Error> for Refused {
         match error.kind() {
             io::ErrorKind::NotFound => Self::NotFound,
             io::ErrorKind::IsADirectory => Self::IsADirectory,
-            // A directory that is to be made where a file is.
+            // Making a directory where a file is.
             io::ErrorKind::NotADirectory | io::ErrorKind::AlreadyExists => Self::NotADirectory,
             io::ErrorKind::PermissionDenied => Self::NotPermitted,
             io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => Self::NoRoom,
@@ -122,17 +123,17 @@ struct Entry {
     /// or "symlink" if that is missing or outside the workspace.
     #[serde(rename = "type")]
     kind: &'static str,
-    /// In bytes, of a file.
+    /// In bytes, for a file only.
     #[serde(skip_serializing_if = "Option::is_none")]
     size: Option<u64>,
     /// When the entry was last changed, in milliseconds since the epoch.
     modified: u64,
-    /// The path that a link names.
+    /// A link's target.
     #[serde(skip_serializing_if = "Option::is_none")]
     target: Option<String>,
 }
 
-/// Returns the workspace, with its links followed.
+/// Returns the workspace's canonical path.
 fn root() -> Result<PathBuf, Refused> {
     let home =
         env::var_os("HOME").ok_or_else(|| Refused::Failed(io::Error::other("HOME is not set")))?;
@@ -149,8 +150,8 @@ fn below(path: &str) -> Result<&Path, Refused> {
     stays.then_some(path).ok_or(Refused::InvalidPath)
 }
 
-/// Returns where the path leads in the workspace, with its links followed,
-/// if that is in the workspace too.
+/// Returns the canonical path that `path` leads to, or `NotFound` if that is
+/// outside the workspace.
 fn find(root: &Path, path: &str) -> Result<PathBuf, Refused> {
     let found = fs::canonicalize(root.join(below(path)?))?;
     found
@@ -176,7 +177,7 @@ fn modified(of: &Metadata) -> u64 {
         .map_or(0, |since| since.as_millis() as u64)
 }
 
-/// Returns the entry of the name in the directory, if it is still there.
+/// Returns the directory's entry for `name`, or `None` if it is gone.
 fn entry(root: &Path, directory: &Path, name: &str) -> Option<Entry> {
     let path = directory.join(name);
     let own = fs::symlink_metadata(&path).ok()?;
@@ -207,8 +208,8 @@ fn entry(root: &Path, directory: &Path, name: &str) -> Option<Entry> {
     })
 }
 
-/// Where an entry stands in its directory: the directories first, and each
-/// kind by name, whatever the case of its letters.
+/// An entry's position in a listing: directories first, then the rest, each
+/// by name ignoring case.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 struct Place {
     file: bool,
@@ -225,7 +226,7 @@ impl Place {
         }
     }
 
-    /// Returns the place that a listing gave as the one to go on after.
+    /// Parses the `next` of a listing.
     fn after(given: &str) -> Result<Self, Refused> {
         match given.split_once('/') {
             Some(("d", name)) => Ok(Self::of(false, name)),
@@ -252,14 +253,15 @@ pub struct Listed {
 #[derive(Serialize)]
 pub struct Listing {
     entries: Vec<Entry>,
-    /// Where the listing ends, if the directory has more: a listing that is
-    /// given it as `after` goes on from there.
+    /// Set if the directory has more entries: pass it as `after` to list
+    /// them.
     #[serde(skip_serializing_if = "Option::is_none")]
     next: Option<String>,
 }
 
-/// Lists a directory of the workspace: its directories first, and each kind
-/// by name. A link is among what it names.
+/// Lists a workspace directory: directories first, then the rest, each by
+/// name. A link to a directory in the workspace is listed with the
+/// directories.
 pub async fn list(Query(asked): Query<Listed>) -> Result<Json<Listing>, Refused> {
     blocking(move || listing(&asked)).await.map(Json)
 }
@@ -274,7 +276,7 @@ fn listing(asked: &Listed) -> Result<Listing, Refused> {
     let mut places = Vec::new();
     for entry in fs::read_dir(&directory)? {
         let entry = entry?;
-        // A name that is not text cannot be asked for.
+        // A name that is not UTF-8 cannot be asked for.
         let Ok(name) = entry.file_name().into_string() else {
             continue;
         };
@@ -305,8 +307,8 @@ pub struct At {
     path: String,
 }
 
-/// Sends a file of the workspace, or the range of it that the request asks
-/// for. What is neither a file nor a directory, such as a pipe, is not read:
+/// Sends a workspace file, or the range of it that the request asks for.
+/// What is neither a file nor a directory, such as a pipe, is refused:
 /// opening it may never return.
 pub async fn read(Query(asked): Query<At>, request: Request) -> Result<Response, Refused> {
     let file = blocking(move || {
@@ -327,9 +329,9 @@ pub async fn read(Query(asked): Query<At>, request: Request) -> Result<Response,
     }
 }
 
-/// Writes the body of the request as the file at the path, in place of the
-/// one that is there, and answers with its entry: with 201 if there was
-/// none. The directories above it that are missing are made.
+/// Writes the request body to the file at the path, replacing any existing
+/// file, and answers with its entry: 201 if the file is new, 200 otherwise.
+/// Missing parent directories are created.
 pub async fn write(Query(asked): Query<At>, request: Request) -> Result<Response, Refused> {
     let body = request.into_body().into_data_stream();
     let file = SyncIoBridge::new(Box::pin(StreamReader::new(body.map_err(io::Error::other))));
@@ -344,8 +346,8 @@ fn put(path: &str, file: impl Read) -> Result<(StatusCode, Entry), Refused> {
         .and_then(|name| name.to_str())
         .ok_or(Refused::InvalidPath)?;
     let root = root()?;
-    // The directory of the file, with its links followed as far as it is
-    // there: what is missing of it is made where that leads.
+    // Resolve the parent directory, following links as far as it exists,
+    // and make the missing rest where they lead.
     let mut directory = root.clone();
     for part in path.parent().into_iter().flat_map(Path::components) {
         directory.push(part);
@@ -393,10 +395,9 @@ pub struct Finding {
     truncated: bool,
 }
 
-/// Finds the entries of the workspace whose names have the words of the
-/// query, whatever the case of their letters. Those whose names begin with
-/// them come first, and then those nearest to the workspace. The directories
-/// that links name are not looked into.
+/// Finds the workspace entries whose names contain the query, ignoring case.
+/// Names that begin with it come first, then the entries nearest to the
+/// workspace. Linked directories are not searched.
 pub async fn search(Query(asked): Query<Sought>) -> Result<Json<Finding>, Refused> {
     blocking(move || finding(&asked)).await.map(Json)
 }
@@ -407,8 +408,8 @@ fn finding(asked: &Sought) -> Result<Finding, Refused> {
         return Err(Refused::InvalidPath);
     }
     let root = root()?;
-    // What was found: whether its name begins otherwise, how deep it is, and
-    // where.
+    // Each match: whether its name does not begin with the query, its depth,
+    // and its path.
     let mut found: Vec<(bool, usize, PathBuf)> = Vec::new();
     let mut truncated = false;
     let walk = WalkDir::new(&root).min_depth(1).into_iter();
@@ -445,9 +446,9 @@ fn finding(asked: &Sought) -> Result<Finding, Refused> {
     Ok(Finding { entries, truncated })
 }
 
-/// Sends a directory of the workspace as a ZIP file, written while it is
-/// sent. The paths in it begin with the name of the directory. A link is in
-/// it as a link, and what cannot be read is left out.
+/// Streams a workspace directory as a ZIP file. The paths in it begin with
+/// the directory's name. A link is stored as a link, and what cannot be read
+/// is left out.
 pub async fn archive(Query(asked): Query<At>) -> Result<Response, Refused> {
     let (directory, name) = blocking(move || {
         let found = find(&root()?, &asked.path)?;
@@ -466,8 +467,8 @@ pub async fn archive(Query(asked): Query<At>) -> Result<Response, Refused> {
         let to = BufWriter::with_capacity(PART, Pipe(parts.clone()));
         if let Err(error) = pack(&directory, &name, to) {
             let why = error.to_string();
-            // Whoever reads the archive is told that it is not whole, unless
-            // it ended because they went away.
+            // Tell the reader that the archive is incomplete, unless it ended
+            // because the reader went away.
             if parts.blocking_send(Err(io::Error::other(error))).is_ok() {
                 eprintln!("archive {}: {why}", directory.display());
             }
@@ -483,8 +484,8 @@ pub async fn archive(Query(asked): Query<At>) -> Result<Response, Refused> {
         .into_response())
 }
 
-/// Passes what is written on to whoever reads it, and waits while that
-/// falls behind.
+/// Passes what is written to the archive's reader, and blocks while the
+/// reader falls behind.
 struct Pipe(mpsc::Sender<io::Result<Bytes>>);
 
 impl Write for Pipe {
@@ -500,7 +501,7 @@ impl Write for Pipe {
     }
 }
 
-/// Writes the directory as a ZIP file, under the name.
+/// Writes the directory as a ZIP file, with its entries under `name`.
 fn pack(directory: &Path, name: &str, to: impl Write) -> ZipResult<()> {
     let mut archive = ZipWriter::new_stream(to);
     archive.add_directory(name, options(&fs::metadata(directory)?)?)?;
@@ -536,9 +537,9 @@ fn pack(directory: &Path, name: &str, to: impl Write) -> ZipResult<()> {
 }
 
 /// Returns how an entry is written into a ZIP file: compressed, with its
-/// permissions, and with the time at which it was last changed. The date of
-/// a ZIP file names no time zone, and is that of UTC here: a reader that
-/// knows the other form of the time shows the right one.
+/// permissions and modification time. A ZIP file's date has no time zone and
+/// is in UTC here; a reader that knows the extended timestamp shows the right
+/// time.
 fn options(of: &Metadata) -> ZipResult<FullFileOptions<'static, 'static>> {
     let changed = OffsetDateTime::from(of.modified().unwrap_or(SystemTime::now()));
     let date = PrimitiveDateTime::new(changed.date(), changed.time());
@@ -552,8 +553,7 @@ fn options(of: &Metadata) -> ZipResult<FullFileOptions<'static, 'static>> {
     }
 }
 
-/// Runs what reads or writes files, which may take long, off the thread that
-/// serves the requests.
+/// Runs file work, which may block, off the threads that serve requests.
 async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, Refused> + Send + 'static,
 ) -> Result<T, Refused> {
@@ -594,7 +594,7 @@ mod tests {
         places.sort();
         let names: Vec<_> = places.iter().map(|place| place.name.as_str()).collect();
         assert_eq!(names, ["Docs", "src", "A.txt", "a.txt", "b.txt"]);
-        // A listing goes on after the place that the one before it told.
+        // A listing goes on after the `next` of the one before it.
         let after = Place::after(&places[2].told()).unwrap();
         let rest: Vec<_> = places.iter().filter(|place| **place > after).collect();
         assert_eq!(rest.len(), 2);

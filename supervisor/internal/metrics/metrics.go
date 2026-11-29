@@ -46,8 +46,8 @@ var (
 		store.FailureSandboxLost, store.FailureSessionExpired, store.FailureRunner,
 	}
 	tokenKinds = []string{"input", "output", "thought", "cached_read", "cached_write"}
-	// The kinds of the options of the Agent Client Protocol, and the outcomes
-	// recorded besides them.
+	// The option kinds of the Agent Client Protocol, and the other recorded
+	// outcomes.
 	approvalOutcomes = []string{"allow_once", "allow_always", "reject_once", "reject_always", "cancelled", "other"}
 	readOutcomes     = []string{"read", "failed"}
 )

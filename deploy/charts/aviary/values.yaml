@@ -3,9 +3,8 @@ supervisor:
   # Any replica can serve any request.
   replicas: 1
   podAnnotations: {}
-  # Annotations of the service account of the Supervisors, which keep the
-  # files that messages carry in the object storage: for example, the role
-  # that IRSA gives them.
+  # Annotations of the Supervisors' service account, such as an IRSA role for
+  # the object storage that keeps message attachments.
   serviceAccountAnnotations: {}
   resources:
     requests: {cpu: 100m, memory: 128Mi}
@@ -29,8 +28,7 @@ supervisor:
   # are stored in the database.
   encryption:
     # Secret in the release namespace. Each entry is a key under a name of
-    # your choice: 32 random bytes in base64, as `openssl rand -base64 32`
-    # prints them.
+    # your choice: 32 random bytes in base64 (`openssl rand -base64 32`).
     secretName: aviary-encryption
     # The entry that new secrets are encrypted with. To rotate, add an entry
     # and name it here. Keep the old entries: secrets encrypted with them
@@ -46,8 +44,7 @@ supervisor:
     #              secrets.example.com:8200
     # Empty disables secret stores.
     allowedHosts: []
-    # Seconds a value read from a store is cached. 0 reads the store for
-    # every model request.
+    # Seconds to cache a value read from a store. 0 disables caching.
     cacheSeconds: 60
   auth:
     # The identity provider that authenticates API requests. If kind is
@@ -66,15 +63,17 @@ supervisor:
     # Groups whose members may use the API, besides the admins. If empty,
     # every authenticated user may.
     users: []
-  # Origins whose pages may call the API from a browser, such as that of the
-  # web UI if it is served at another address than the API:
+  # Origins whose pages may call the API from a browser, such as the web UI's
+  # when it is served from another address than the API:
   #   https://aviary.example.com
-  # "*" is every origin. Pages at the address of the API itself need none.
+  # "*" allows every origin, and a "*" inside an origin matches any
+  # characters, as in https://*.example.com. Pages at the API's own address
+  # need none.
   allowedOrigins: []
 
-# The state metrics of the installation, such as the number of sandboxes in
-# each state. A pod of its own serves them from the database, with the image
-# of the Supervisor: the Supervisors report only their own work.
+# The installation's state metrics, such as the number of sandboxes in each
+# state. A separate pod serves them from the database with the Supervisor
+# image, since each Supervisor reports only its own work.
 stateMetrics:
   enabled: true
   podAnnotations: {}
@@ -82,108 +81,110 @@ stateMetrics:
     requests: {cpu: 10m, memory: 64Mi}
     limits: {memory: 128Mi}
 
-# Agent Substrate, which runs the sandboxes. The chart installs it from the
-# manifests of its release, with the values under substrate that
-# deploy/charts/substrate/values.yaml describes, of which substrate.database
-# is required. The Supervisors keep the files that messages carry in its
-# object storage, under attachments/. Its installation names the
-# Supervisors as the credential provider aviary.io, at
-# aviary-supervisor.<namespace of the release>.svc:50051, lets them manage
-# the actors of the atespace and read the workers, and lets their router
-# requests in. The namespace of the release has the label
-# ate.dev/api-access=true, so that the Supervisors reach the API.
+# Agent Substrate, which runs the sandboxes. The chart installs it from its
+# release's manifests with the values under substrate, which
+# deploy/charts/substrate/values.yaml describes; substrate.database is
+# required. The Supervisors keep message attachments in its object storage,
+# under attachments/. The installation sets Substrate up for the Supervisors:
+# they are the egress gateway's credential provider aviary.io, at
+# aviary-supervisor.<release namespace>.svc:50051, and tell the gateway whom
+# its traffic is for; they own every atespace; and the router lets them in.
+# The release namespace needs the label ate.dev/api-access=true for the
+# Supervisors to reach Substrate's API.
 substrate:
-  # Whether the chart installs Substrate. Without it, Substrate is installed
-  # in the cluster for Aviary as above, and messages carry files only if
-  # substrate.objectStorage names the location of its object storage, with
-  # substrate.objectStorage.secret as its key if it needs one.
+  # Whether the chart installs Substrate. If false, Substrate must already be
+  # installed for Aviary as described above, and messages carry attachments
+  # only if substrate.objectStorage.location names its object storage, with
+  # substrate.objectStorage.secret holding the access key if one is needed.
   install: true
-  # The namespace of the control plane of Substrate.
+  # The namespace of Substrate's control plane. The chart installs Substrate
+  # in ate-system, so set another namespace only with install: false.
   namespace: ate-system
   # The atespace that holds the sandboxes and their templates.
   atespace: aviary
 
 # The workers that hold the sandboxes while they are awake, in the namespace
-# aviary-runtime. A worker has room for the sandboxes whose limits fit in its
-# resources, and a sandbox that wakes up takes the room of any worker. A
-# sandbox that sleeps takes none, so the pool bounds the sessions that run at
-# once, not those that exist.
+# aviary-runtime. A worker holds as many sandboxes as fit in its resources by
+# their harnesses' limits, and a waking sandbox goes to any worker with room.
+# Sleeping sandboxes take no room, so the pool limits how many sessions run
+# at once, not how many exist.
 workers:
   replicas: 2
   image: ghcr.io/agent-substrate/substrate/ateworker-gvisor:v1.0.1@sha256:fd0c6a46d6c69d485856171e632906e774594bea9d00011a4d7038be3e084a2a
   resources:
     limits: {cpu: "8", memory: 16Gi}
 
-# Each session runs in its own sandbox: an actor of Substrate that runs the
-# harness of its agent in gVisor, with a home of its own at /home.
+# Each session runs in its own sandbox: a Substrate actor that runs the
+# agent's harness in gVisor, with its own home at /home.
 sandboxes:
-  # Seconds without a running turn, and without a request for the files of
-  # its workspace, after which a session is put to sleep: its sandbox leaves
-  # its worker, and a snapshot keeps its processes and their memory, its
-  # files and its home. The next turn, or the next request for its files,
-  # wakes it on a worker that has room, and what was running goes on. A turn
-  # that has waited this long for a person to answer it sleeps too, until the
-  # answer, and one whose agent waits for an answer on a surface that it drew
-  # sleeps after 10 seconds. 0 disables sleeping.
+  # Seconds without a running turn or a request for its workspace files
+  # after which a session is put to sleep: its sandbox leaves its worker, and
+  # a snapshot keeps its processes, their memory and its files. The next turn
+  # or file request wakes it on a worker with room, and what was running goes
+  # on. A turn that has waited this long for a person's answer sleeps too,
+  # until the answer; one whose agent waits for an answer on a surface that
+  # it drew sleeps after a short wait. With 0, a session sleeps only when
+  # another sandbox needs its room or its worker goes away.
   idleSeconds: 300
-  # Seconds after its last turn after which a session ends: its sandbox is
-  # deleted with its snapshot, and its conversation stays in the database.
-  # 0 keeps the sandbox until the session is ended.
+  # Seconds after its last message after which a session ends: its sandbox and
+  # snapshot are deleted, and its conversation stays in the database. 0 keeps
+  # the sandbox until the session is ended.
   retentionSeconds: 0
-  # Hosts that every sandbox may reach, besides the model provider and the
-  # MCP servers of its turn, as URLs, whose paths are ignored. A name may be
-  # "*" for any host, or begin with "*." for any host of a domain. A URL
-  # without a port has that of its scheme. The connections to these hosts
-  # pass through Substrate's egress gateway unread.
+  # Hosts that every sandbox may reach besides its turn's model provider and
+  # MCP servers, as URLs whose paths are ignored. A host name may be "*" for
+  # any host, or start with "*." for one more label: "*.example.com" matches
+  # api.example.com, but not example.com or a.api.example.com. A URL without
+  # a port means its scheme's default port. The egress gateway passes HTTPS to
+  # these hosts through unread, unless it adds a secret to their requests.
   allowedHosts: ["https://*", "http://*"]
-  # The host that the sandboxes and the Supervisors reach for a model
-  # provider or an MCP server whose URL is at localhost or a loopback
-  # address, such as http://localhost:11434/v1: a host name. An installation
-  # on one machine can name that machine, so that the models that run on it
-  # are registered as its users see them. Without it, such a URL is not
-  # reached.
+  # A host name, not an IP address, that the sandboxes and the Supervisors
+  # reach in place of localhost or a loopback address in the URL of a model
+  # provider or an MCP server, such as http://localhost:11434/v1. On a
+  # single-machine installation, name that machine so that users can register
+  # the models that run on it by their localhost URLs. Empty: such URLs are
+  # not reached.
   localhost: ""
 
 runtime:
   # Maximum number of queued turns. A turn is queued until a worker has room
-  # for the sandbox of its session, and queued turns run in the order in
-  # which they arrive. Beyond it, new messages are refused and the client is
-  # told to retry later. 0 means no limit.
+  # for its session's sandbox, and turns get that room in arrival order.
+  # Beyond the limit, new messages are refused and the client is told to
+  # retry later. 0 means no limit.
   maxQueuedTurns: 500
   # Seconds a turn may stay queued before it expires. 0 means no limit.
   maxQueueWaitSeconds: 120
-  # Seconds a turn may take to reach its harness after it leaves the queue,
-  # which includes waking the sandbox on its worker and pulling the harness
-  # image onto the worker. A turn that takes longer fails. 0 means no limit.
+  # Seconds a turn may take after it leaves the queue to reach its harness,
+  # including waking the sandbox and pulling the harness image onto the
+  # worker. A turn that takes longer fails. 0 means no limit.
   maxStartupSeconds: 120
-  # Seconds a turn may run after it leaves the queue, without the time that
-  # it waits for a person to answer it, while its sandbox can sleep. A turn
-  # that runs longer fails, and what runs in its sandbox is stopped.
+  # Seconds a turn may run after it leaves the queue, not counting the time
+  # it waits for a person's answer, during which its sandbox can sleep. A
+  # turn that runs longer fails, and what runs in its sandbox is stopped.
+  # Must be positive.
   maxTurnSeconds: 1800
-  # Maximum bytes of the input or output of a tool call that turn events
+  # Maximum bytes of a text in a tool call's input or output that turn events
   # report. Longer text is truncated in the events; the agent itself gets all
-  # of it. 0 means no limit.
+  # of it. 0 means no limit. Changes apply to new sessions.
   maxToolOutputBytes: 65536
-  # Maximum bytes of a file that a message carries, and maximum number of
-  # files of one message. 0 files means that messages carry none.
+  # Maximum bytes of a message attachment, and maximum number of attachments
+  # per message. maxAttachments 0 disables attachments.
   maxAttachmentBytes: 67108864
   maxAttachments: 10
-  # Maximum bytes of a file that is written into the workspace of a session
-  # through the API. The workspace is part of the snapshots of its sandbox,
-  # which grow with it.
+  # Maximum bytes of a file written into a session's workspace through the
+  # API. The workspace is part of its sandbox's snapshots, which grow with it.
   maxFileBytes: 268435456
-  # Harnesses that agents can use, by name. The image contains the harness,
-  # and Substrate takes it only by its digest. The limits of CPU and memory
-  # are the size of a sandbox of the harness on its worker. A change applies
-  # to new sessions, for example
+  # Harnesses that agents can use, by name. Substrate takes an image only by
+  # its digest. The CPU and memory limits, both required, are the size of
+  # each of the harness's sandboxes on its worker. Changes apply to new
+  # sessions. For example:
   #   opencode:
   #     image: registry.example.com/aviary-harness-opencode@sha256:...
   #     resources:
   #       limits: {cpu: "2", memory: 2Gi}
   harnesses: {}
   runner:
-    # The image of the runner, by its digest, as
+    # The runner image, by its digest, such as
     # registry.example.com/aviary-runner@sha256:... Every sandbox runs the
-    # runner from it, so that the harness images do not contain it. The
-    # harnesses need it. A change applies to new sessions.
+    # runner from it, so the harness images do not contain it. Required with
+    # harnesses. Changes apply to new sessions.
     image: ""

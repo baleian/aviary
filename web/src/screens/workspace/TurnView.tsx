@@ -19,7 +19,7 @@ type SurfaceItem = Extract<Item, { type: "surface" }>;
 
 const NONE: McpServer[] = [];
 
-// What each failure reason of the API means for the person who reads it.
+// What each failure reason from the API means, for the person reading it.
 const FAILURES: Record<string, string> = {
   attachment_failed: "The files did not fit into the sandbox",
   harness_error: "The agent ran into an error",
@@ -48,40 +48,39 @@ const DOING: Partial<Record<Status, string>> = {
   stopping: "is stopping",
 };
 
-// What sends what a person did on a surface to its agent: the surface, the
-// action, as A2UI gives it, and the data of the surface if they changed it.
+// OnAct sends a person's action on a surface to its agent: the surface, the
+// action as A2UI gives it, and the surface's data if they changed it.
 type OnAct = (
   surface: string,
   action: ActionPayload,
   data?: Record<string, unknown>,
 ) => Promise<boolean>;
 
-// What sends what a person wrote on a surface that waits for them to its
-// agent, with the data of the surface if they changed it. It reports whether
-// the words were taken.
+// OnSay sends what a person wrote on a waiting surface to its agent, with the
+// surface's data if they changed it. It reports whether the text was
+// accepted.
 type OnSay = (
   surface: string,
   text: string,
   data?: Record<string, unknown>,
 ) => Promise<boolean>;
 
-// What came of the answers on a surface: the blocks of what was answered and
-// what the agent did with it, and how many answers there were.
+// Trail is what followed the answers on a surface: the blocks of the answers
+// and of what the agent did with them, and how many answers there were.
 interface Trail {
   blocks: Block[];
   answers: number;
 }
 
-// Drawn is a surface that the agent drew. While the agent waits for a person
-// to answer on it, it stands out and takes their actions, and their words
-// below it. What the agent then
-// does with an answer stays within it: while the turn goes on, only that the
-// agent works and the requests that wait for a person, and once the turn has
-// ended, all of it, folded. Once the turn has ended, a surface that the agent
-// never waited on takes actions too, which are then the next message, and
-// shows what the person left on it with them: one that it waited on keeps
-// what was sent. One that the agent deleted stays as it was, and takes
-// nothing.
+// Drawn is a surface that the agent drew. While the agent waits for an
+// answer on it, it stands out, and a person who may answer acts on it or
+// writes in a box below it. What the agent then does with an answer stays
+// inside it: while the turn runs, only that the agent is working and the
+// requests that wait for a person; once the turn has ended, all of it,
+// folded. After the turn, a surface that the agent never waited on shows
+// what people left on it, and with onAct takes actions, which become the
+// next message; one that it waited on keeps what was sent. A surface that
+// the agent deleted stays as it was and takes nothing.
 function Drawn({
   item,
   over,
@@ -169,11 +168,12 @@ function Drawn({
   );
 }
 
-// trailsOf splits the items of a turn into those that show by themselves and
-// the trails of the surfaces that were answered: what came after a surface
-// that the agent waited on and that a person answered, until the agent drew
-// another surface. A harness may tell of what it did before the answer after
-// the surface, as it tells of its thoughts.
+// trailsOf splits a turn's items into those shown on their own and the
+// trails of answered surfaces: what came after a surface that the agent
+// waited on and a person answered, until the agent drew another surface. A
+// trail starts at the surface, not at the answer, because a harness may
+// report what it did before the answer, such as its thoughts, only after the
+// surface.
 function trailsOf(items: Item[]) {
   const answered = new Set(
     items.flatMap((item) => (item.type === "answer" ? [item.surface] : [])),
@@ -199,7 +199,7 @@ function trailsOf(items: Item[]) {
   return { shown, trails };
 }
 
-// Blocks is what the agent said and did, in order, each part a surface.
+// Blocks shows what the agent said and did, in order, each part a surface.
 function Blocks({
   items,
   servers,
@@ -223,7 +223,7 @@ function Blocks({
   over: boolean;
   // Whether the agent may be writing the last item.
   writing: boolean;
-  // Who is to answer the requests of the turn.
+  // Who is to answer the turn's requests.
   asker: Who;
   person: (id?: string) => Who;
   left?: Left;
@@ -244,7 +244,7 @@ function Blocks({
   };
   const { shown, trails } = trailsOf(items);
   const blocks = blocksOf(shown, setting);
-  // The requests of the turn are answered through their surfaces.
+  // The turn's requests are answered through their surfaces.
   const answer = async (action: ActionPayload) => {
     if (action.name === "stop") {
       onStop?.();
@@ -291,7 +291,7 @@ function Blocks({
   return <>{blocks.map(render)}</>;
 }
 
-// Footer says how the turn stands, below what the agent wrote.
+// Footer shows the turn's state below what the agent wrote.
 function Footer({
   turn,
   stands,
@@ -427,8 +427,7 @@ function Footer({
 }
 
 // TurnView is one turn of a conversation: the message that was sent, with
-// the files that it carries, and what the agent said and did, or has said
-// and done so far.
+// its files, and what the agent has said and done so far.
 export const TurnView = memo(function TurnView({
   turn,
   agent,
@@ -445,37 +444,37 @@ export const TurnView = memo(function TurnView({
 }: {
   turn: Turn;
   agent: Tinted<Agent>;
-  // The MCP servers of the project, which name the servers of tool calls.
+  // The project's MCP servers, which name the servers of tool calls.
   servers?: McpServer[];
   // How to show the user with an ID.
   person: (id?: string) => Who;
-  // Whether the API still has the files of the message: it keeps them
-  // until the session ends.
+  // Whether the API still has the message's files, which it keeps until the
+  // session ends.
   kept?: boolean;
-  // What people left on the surfaces of the turn when they pressed their
-  // buttons after it ended.
+  // What people left on the turn's surfaces when they pressed their buttons
+  // after it ended.
   left?: Left;
-  // What the turn waits for before it starts: for the sandbox of its
-  // session to wake, if it was asleep.
+  // What the turn waits for before it starts: its session's sandbox to
+  // wake, if it was asleep.
   awaits?: "wake";
-  // Stops the turn, for a caller who may while it has not ended.
+  // Stops the turn while it has not ended, for a caller who may.
   onStop?: () => void;
-  // Takes the message of a turn that did not run to its end, to send it
-  // again.
+  // Takes the message of a turn that failed or expired, to send it again.
   onAgain?: (text: string) => void;
-  // Answers a request of the turn for approval with one of its options,
-  // for a caller who may. It reports whether the request has its answer.
+  // Answers one of the turn's approval requests with one of its options,
+  // for a caller who may. It reports whether the request now has an answer.
   onAnswer?: (request: string, option: string) => Promise<boolean>;
-  // Sends what a person did on a surface of the turn to its agent, for a
-  // caller who may. It reports whether the surface waits for it to tell.
+  // Sends a person's action on one of the turn's surfaces to its agent, for
+  // a caller who may. It reports whether the pressed button stays busy
+  // until the surface changes.
   onAct?: OnAct;
-  // Sends what a person wrote on a surface that the agent of the turn
-  // waits on, for a caller who may.
+  // Sends what a person wrote on a surface that the turn's agent waits on,
+  // for a caller who may.
   onSay?: OnSay;
 }) {
   const stands = followed(turn);
-  // The record of a turn that has not ended has no items, and lists the
-  // requests that wait: they show before the events of the turn have come.
+  // The record of a turn that has not ended has no items but lists the
+  // waiting requests, so that they show before the turn's events arrive.
   const items = turn.items?.length
     ? turn.items
     : (turn.approvals ?? []).map((request): Item => ({

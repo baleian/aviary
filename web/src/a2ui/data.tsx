@@ -35,17 +35,17 @@ import {
 import { useStanding } from "./standing.ts";
 
 // Components that show data: figures, charts, tables, notices and the like.
-// Their colours follow the categorical palette of the console in a fixed
-// order, and every chart can be read as a table too.
+// Their colors follow the web UI's categorical palette in a fixed order, and
+// every chart can also be read as a table.
 
 // ---- Badge -----------------------------------------------------------------
 
 const ToneSchema = z.enum(["neutral", "info", "good", "warn", "bad", "dusk"]);
 
-// What the catalog tells agents of these components is in the descriptions
-// of their schemas. A property of a common type of A2UI is described as the
-// basic catalog does it, so that the binder still resolves it, and so is a
-// component, with spec.
+// The catalog tells agents about these components through their schema
+// descriptions. Properties of A2UI's common types are described the way the
+// basic catalog describes them, so that the binder still resolves them, and
+// spec describes each component the same way.
 const dynamicString = (description: string) =>
   CommonSchemas.DynamicString.describe(
     `REF:#/$defs/DynamicString|${description}`,
@@ -384,10 +384,10 @@ const Table = createComponentImplementation(TableApi, ({ props, context }) => {
   const numeric = (column: Column) =>
     ["number", "delta", "bar"].includes(column.kind ?? "") ||
     (!column.kind && typeof rows[0]?.[column.key] === "number");
-  // The button of a row sends the row's name with the context of the action,
-  // and says it in the person's words, unless the agent gave them. The
-  // action is resolved against the data model and then sent, as A2UI does
-  // with the action of a button.
+  // A row's button sends the row's name with the action's context, and
+  // names it in the person's message unless the agent gave one. The action
+  // is resolved against the data model before it is sent, as A2UI does with
+  // a button's action.
   const act = async (name: string) => {
     const { event } = context.componentModel.properties.action as {
       event?: { context?: Record<string, unknown>; userMessage?: unknown };

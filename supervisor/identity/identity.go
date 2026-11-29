@@ -1,8 +1,8 @@
-// Package identity authenticates API requests with the tokens of an identity
-// provider. The Supervisor does not manage users or log anyone in: a caller
-// sends a token of the provider with every request. Plugins implement the
-// kinds of providers; a kind is a way of checking tokens, whatever product
-// the provider is.
+// Package identity authenticates API requests with an identity provider's
+// tokens. The Supervisor does not manage users or log anyone in: a caller
+// sends a token from the provider with every request. Plugins implement kinds
+// of providers; a kind is a way of checking tokens, whatever product issues
+// them.
 package identity
 
 import (
@@ -39,8 +39,8 @@ type Provider interface {
 // Plugin connects to the identity providers of one kind. To support another
 // kind, add its plugin to the build.
 type Plugin interface {
-	// Kind returns the name of the kind, which the installation gives with
-	// its provider.
+	// Kind returns the kind's name, which the installation configures
+	// together with the provider's settings.
 	Kind() string
 	// Open validates the settings of a provider and connects to it. The
 	// error says what is wrong with the settings. Settings are not treated

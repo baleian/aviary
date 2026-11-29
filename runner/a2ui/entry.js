@@ -1,7 +1,6 @@
-// The A2UI agent SDK, as the runner calls it in QuickJS, on a global. It
-// compiles what an agent writes in A2UI Express into A2UI messages, checks
-// them against the catalog and the surfaces that the turn has drawn, and
-// keeps what is right.
+// Exposes the A2UI agent SDK to the runner's QuickJS as the global `a2ui`.
+// It compiles what an agent writes in A2UI Express into A2UI messages and
+// checks them against the catalog and the surfaces that the turn has drawn.
 import {
   A2uiRequestProcessor,
   Catalog,
@@ -10,13 +9,13 @@ import {
 } from "@a2ui/agent";
 import structuredClone from "@ungap/structured-clone";
 
-// The SDK clones values with structuredClone of the web platform, which
+// The SDK clones values with the web platform's structuredClone, which
 // QuickJS does not have.
 globalThis.structuredClone ??= (value) =>
   structuredClone(value, { lossy: true });
 
-// The messages that a call may draw with. The console takes no other
-// messages of an agent, such as a call of a function of the renderer.
+// The messages that a call may draw with. The web UI takes no other
+// messages from an agent, such as calls of the renderer's functions.
 const DRAWING = [
   "createSurface",
   "updateComponents",
@@ -24,9 +23,9 @@ const DRAWING = [
   "deleteSurface",
 ];
 
-// The surfaces of a turn, as the renderer holds them. Each turn draws new
-// surfaces, as in a chat: a message may change or delete only a surface that
-// the turn drew, and those of earlier turns stay as they were.
+// A turn's surfaces, as the renderer holds them. Each turn draws new
+// surfaces, as in a chat: a message may change or delete only surfaces that
+// the turn drew, and earlier turns' surfaces stay as they were.
 class Turn extends RendererState {
   apply(payload) {
     const drew = new Set(this.surfaceIds);
@@ -63,7 +62,7 @@ function bytes(text) {
 }
 
 globalThis.a2ui = {
-  // load takes the documents of the catalogs, as JSON.
+  // load takes the catalog documents, as JSON.
   load(catalogs) {
     const loaded = JSON.parse(catalogs).map((document) =>
       Catalog.fromJson(document),
@@ -75,12 +74,12 @@ globalThis.a2ui = {
     );
   },
 
-  // draw takes what a call of the agent draws in the turn, in A2UI Express,
-  // with or without the tags of a block, if all of it is right, and returns
-  // its messages as JSON. Otherwise it takes none of it and throws what is
-  // wrong. The rules, as JSON, are the bytes that a message and the messages
-  // of a turn may have, how many surfaces a turn may create, and the surface
-  // that the call waits on, if any.
+  // draw takes what an agent's call draws in the turn, in A2UI Express with
+  // or without the <a2ui> tags, and returns its messages as JSON. If any of
+  // it is wrong, draw takes none of it and throws what is wrong. rules is
+  // JSON: the most bytes that a message and all of a turn's messages may
+  // have, how many surfaces a turn may create, and the surface that the call
+  // waits on, if any.
   draw(turn, text, rules) {
     const { message: largest, turn: most, surfaces, waits } = JSON.parse(rules);
     let drawn = turns.get(turn);

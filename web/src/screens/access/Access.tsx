@@ -26,10 +26,10 @@ import { oops, toast } from "../../ui/toast.ts";
 import { nameOf, person } from "../../ui/who.ts";
 import { AddMember, CustomPermissions, RemoveMember } from "./members.tsx";
 
-// What a dialog of the screen is open for.
+// The dialog that is open on the screen, and for what.
 type Doing = { add: true } | { custom: Member } | { remove: Member } | null;
 
-// Yours says how the caller is in the project.
+// Yours shows the caller's own access to the project.
 function Yours({ context, me }: { context: ProjectContext; me: Me }) {
   if (me.admin) {
     return (
@@ -233,7 +233,7 @@ function MemberRow({
   );
 }
 
-// changed lists the permissions that a draft of a role gives or takes.
+// changed returns the permissions that a role's draft adds or removes.
 function changed(role: Role, draft: Permission[]): Permission[] {
   return PERMISSIONS.filter(
     (permission) =>
@@ -241,11 +241,11 @@ function changed(role: Role, draft: Permission[]): Permission[] {
   );
 }
 
-// RolesCard is what each role may do, the same in every project. An
-// administrator ticks and clears its boxes, and then saves them together.
+// RolesCard shows what each role may do, which is the same in every project.
+// An administrator ticks and clears the boxes, and saves them together.
 function RolesCard({ context, me }: { context: ProjectContext; me: Me }) {
   const { roles, members } = context;
-  // The boxes that were ticked or cleared and not saved yet, by role.
+  // The unsaved permissions, by role.
   const [draft, setDraft] = useState<Record<string, Permission[]>>({});
   const [saving, setSaving] = useState(false);
   const drafted = (role: Role) => draft[role.name] ?? role.permissions;
@@ -265,7 +265,7 @@ function RolesCard({ context, me }: { context: ProjectContext; me: Me }) {
     const set = new Set(drafted(role));
     if (on) set.add(permission);
     else set.delete(permission);
-    // Controlling every session includes seeing them.
+    // Controlling every session includes seeing every session.
     if (set.has("sessions.control_all")) set.add("sessions.view_all");
     const next = PERMISSIONS.filter((each) => set.has(each));
     setDraft({ ...draft, [role.name]: next });
@@ -396,7 +396,7 @@ function RolesCard({ context, me }: { context: ProjectContext; me: Me }) {
   );
 }
 
-// Access is the screen of who is in a project, and what each role may do.
+// Access is the screen of a project's members, and of what each role may do.
 export function Access() {
   const context = useProject();
   const me = useMe().data!;

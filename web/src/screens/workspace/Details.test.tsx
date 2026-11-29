@@ -42,7 +42,6 @@ const turn = (seq: number, state: Turn["state"], usage?: [number, number]) =>
     usage: usage && { input_tokens: usage[0], output_tokens: usage[1] },
   }) as Turn;
 
-// show draws the details, and returns their pane with what each row says.
 function show(
   of: {
     agent?: Tinted<Agent>;

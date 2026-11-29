@@ -1,7 +1,7 @@
 //! The surfaces that the agent draws in a turn with `show`, the tool of the
-//! runner's MCP server, in A2UI Express, which the A2UI SDK turns into A2UI
-//! v1.0 messages and checks against the catalog of agents before the runner
-//! reports them. The skill aviary-a2ui tells agents how.
+//! runner's MCP server. The agent writes them in A2UI Express, which the A2UI
+//! SDK turns into A2UI v1.0 messages and checks against the agents' catalog
+//! before the runner reports them. The skill aviary-a2ui tells agents how.
 
 use std::fs;
 use std::io;
@@ -13,9 +13,9 @@ use serde_json::{Map, Value, json};
 use crate::a2ui::{self, Rules};
 
 pub const MAX_MESSAGE_BYTES: usize = 256 * 1024;
-/// Of all the messages of a turn.
+/// For all of a turn's messages together.
 pub const MAX_TURN_BYTES: usize = 2 * 1024 * 1024;
-/// That a turn creates.
+/// Created in one turn.
 pub const MAX_SURFACES: usize = 32;
 
 /// The skill that teaches agents to draw surfaces.
@@ -33,8 +33,9 @@ pub struct Show {
 }
 
 /// What a person did on a surface of an earlier turn, as the Supervisor
-/// gives it with a message: the action of a button, with its context. The data
-/// of the surface is for drawing it again, and the agent does not get it.
+/// sends it with a message: a button's action, with its context. The
+/// surface's data, if sent, is for redrawing the surface and does not reach
+/// the agent.
 #[derive(Deserialize)]
 pub struct Acted {
     surface: String,
@@ -44,7 +45,7 @@ pub struct Acted {
 }
 
 impl Acted {
-    /// Returns the action as A2UI tells an agent of one.
+    /// Returns the A2UI message that tells an agent of the action.
     pub fn told(&self) -> String {
         json!({
             "version": "1.0",
@@ -54,9 +55,9 @@ impl Acted {
     }
 }
 
-/// Draws in the turn what a call of show draws, if all of it is right, and
-/// returns each message with its surface. Otherwise it draws none of it, and
-/// the error says what is wrong.
+/// Draws what a call of show draws in the turn, and returns each message with
+/// its surface. If any of it is wrong, it draws none of it, and the error says
+/// what is wrong.
 pub fn take(turn: &str, show: &Show) -> Result<Vec<(String, Value)>, String> {
     let rules = Rules {
         message: MAX_MESSAGE_BYTES,
@@ -87,8 +88,8 @@ pub fn end(turn: &str) {
     a2ui::end(turn);
 }
 
-/// Writes the skill into the directory, in a directory of its name, in place
-/// of what is there.
+/// Writes the skill into a directory named after it in `directory`, replacing
+/// what is there.
 pub fn install(directory: &Path) -> io::Result<()> {
     let root = directory.join(SKILL);
     match fs::remove_dir_all(&root) {
@@ -125,7 +126,7 @@ mod tests {
         take(turn, call).map(|messages| messages.into_iter().map(|(surface, _)| surface).collect())
     }
 
-    /// The kinds of the messages of what the call draws in the turn.
+    /// Returns the kind of each message that the call draws in the turn.
     fn kinds(turn: &str, ui: &str) -> Vec<String> {
         take(turn, &show(ui))
             .unwrap()
@@ -258,8 +259,8 @@ root = Column([Text("Plan"), Button(Text("Go"), "primary", Event("go", {env: $/e
         drawn("mine", &update).unwrap();
         end("mine");
         assert!(drawn("mine", &update).is_err());
-        // A turn deletes what it drew, even in the call that draws it, and
-        // then has it no more.
+        // A turn may delete what it drew, even in the same call, and then no
+        // longer has it.
         let drawn_and_deleted =
             "<a2ui>\nsurface(\"t\")\nroot = Text(\"Hi\")\ndeleteSurface(\"t\")\n</a2ui>";
         assert_eq!(

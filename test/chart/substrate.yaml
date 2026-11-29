@@ -1,4 +1,4 @@
-# Values of Substrate that differ from the defaults, to check that the chart
+# Substrate values that differ from the defaults, to check that the chart
 # applies them.
 substrate:
   images:

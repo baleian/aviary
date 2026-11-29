@@ -1,5 +1,5 @@
-// Package memory implements an events.Log in the memory of the process, for
-// tests. The Supervisors of a test share one Log, as those of an installation
+// Package memory implements an in-process events.Log for tests. The
+// Supervisors of a test share one Log, as the Supervisors of an installation
 // share theirs.
 package memory
 
@@ -52,8 +52,8 @@ func New() *Log {
 // Close does nothing, since the Supervisors of a test share the log.
 func (*Log) Close() {}
 
-// of returns the data of the turn, and creates it if needed. The caller must
-// hold l.mu.
+// of returns the turn's data, creating it if needed. The caller must hold
+// l.mu.
 func (l *Log) of(turnID uuid.UUID) *turn {
 	held, found := l.turns[turnID]
 	if !found {
@@ -64,7 +64,7 @@ func (l *Log) of(turnID uuid.UUID) *turn {
 }
 
 // add appends an event and wakes waiting readers. The caller must hold the
-// lock of the log.
+// log's lock.
 func (t *turn) add(eventType, data string) {
 	t.events = append(t.events, events.Event{ID: strconv.Itoa(len(t.events) + 1), Type: eventType, Data: data})
 	close(t.added)

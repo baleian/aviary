@@ -1,8 +1,8 @@
-// The resources of the API, as docs/src/content/docs/reference/api
-// describes them.
+// The API's resources, as docs/src/content/docs/reference/api describes
+// them.
 
-// The caller, from GET /v1/me. Without an identity provider the caller is
-// nobody in particular, and only "admin" is set.
+// The caller, from GET /v1/me. Without an identity provider, only admin is
+// set.
 export interface Me {
   id?: string;
   subject?: string;
@@ -15,7 +15,7 @@ export interface Me {
 export interface Project {
   id: string;
   slug: string;
-  // For display only, and empty if the project was given none.
+  // For display only; empty if not set.
   name: string;
   created_at: string;
 }
@@ -28,7 +28,7 @@ export type Permission =
   | "sessions.view_all"
   | "sessions.control_all";
 
-// A role and what it allows, the same in every project.
+// A role and its permissions, the same in every project.
 export interface Role {
   name: string;
   permissions: Permission[];
@@ -36,8 +36,8 @@ export interface Role {
   updated_by?: string;
 }
 
-// A user or a group of the identity provider, and what it may do in a
-// project: a role, or the permissions of the role "custom".
+// A project member: a user or group of the identity provider, with a role,
+// or with permissions for the role "custom".
 export interface Member {
   id: string;
   project_id: string;
@@ -51,15 +51,15 @@ export interface Member {
   updated_by?: string;
 }
 
-// Where a secret is: kept by Aviary, or in a secret store of the project.
+// Where a secret is kept: by Aviary, or in one of the project's secret
+// stores.
 export type Secret =
   { stored: true } | { store: string; path: string; key: string };
 
-// Where the key of a model provider is.
 export type ApiKey = Secret;
 
-// A header that the requests to an endpoint carry: a value that members of
-// the project can see, or a secret.
+// A header sent with requests to an endpoint: a value that project members
+// can see, or a secret.
 export interface Header {
   name: string;
   value?: string;
@@ -77,9 +77,8 @@ export interface Provider {
   updated_at: string;
 }
 
-// What came of asking a model provider for its models: whether its endpoint
-// answered, with which status, and if not, why. The models are those that
-// it listed, if it answered with a list.
+// The result of asking a model provider for its models. models is set if
+// the endpoint answered with a list, and reason if it did not answer.
 export interface ProviderModels {
   reached: boolean;
   status?: number;
@@ -95,18 +94,18 @@ export interface Agent {
   name: string;
   description: string;
   harness: string;
-  // A provider of the project, by ID, and its name for the model.
+  // The ID of a project provider, and that provider's name for the model.
   model: { provider: string; name: string };
   instructions?: string;
-  // The MCP servers of the project, by ID, that its sessions begin with.
+  // IDs of the project's MCP servers that the agent's sessions have on,
+  // except where a session turned one on or off.
   mcp_servers?: string[];
   created_at: string;
   updated_at: string;
   deleted_at?: string;
 }
 
-// How an MCP server is reached: Streamable HTTP, or HTTP with server-sent
-// events.
+// An MCP transport: Streamable HTTP, or HTTP with server-sent events.
 export type Transport = "http" | "sse";
 
 export interface Tool {
@@ -117,22 +116,22 @@ export interface Tool {
 export interface McpServer {
   id: string;
   project_id: string;
-  // The name under which agents know the server and its tools.
+  // The name that agents know the server and its tools by.
   slug: string;
-  // For display only, and empty if the server was given none.
+  // For display only; empty if not set.
   name: string;
   url: string;
   transport: Transport;
   headers?: Header[];
-  // The tools that the server listed when it was last asked, and when.
+  // The tools that the server last listed, and when.
   tools?: Tool[];
   tools_listed_at?: string;
   created_at: string;
   updated_at: string;
 }
 
-// What came of asking an MCP server for its tools: whether it answered, with
-// which status, and if not, why.
+// The result of asking an MCP server for its tools. reason says why the
+// server did not answer or did not list its tools.
 export interface McpServerTools {
   reached: boolean;
   status?: number;
@@ -151,25 +150,25 @@ export interface SecretStore {
   name: string;
   // How the store is accessed, such as "kv-v2".
   kind: string;
-  // What the kind needs to reach the store. The credential is not among it,
-  // and is never returned.
+  // What the kind needs to reach the store, without the credential, which
+  // is never returned.
   settings?: Record<string, unknown>;
   created_at: string;
   updated_at: string;
 }
 
-// What a tool call does, as its harness reports it.
+// A tool call, as the harness reports it.
 export interface ToolCall {
   id?: string;
   title?: string;
   kind?: string;
   input?: unknown;
-  // The MCP server and tool of a call of a tool of an MCP server, as the
-  // turn had them when the harness reported the call.
+  // For a call to an MCP server's tool: the server and the tool, as the turn
+  // had them when the harness reported the call.
   mcp?: { server: string; slug: string; tool: string };
 }
 
-// A request of an agent to a person, to approve what it is about to do.
+// An agent's request for a person to approve what it is about to do.
 export interface ApprovalRequest {
   id: string;
   tool_call?: ToolCall;
@@ -179,90 +178,90 @@ export interface ApprovalRequest {
 export type TurnState =
   "queued" | "running" | "completed" | "failed" | "cancelled" | "expired";
 
-// What the installation sets for the files that messages carry: how large
-// a file may be, in bytes, and how many files a message may carry. Both are
-// 0 if it takes none.
+// The installation's limits on message attachments: the largest file in
+// bytes, and the most files per message. Both are 0 if messages take no
+// files.
 export interface Limits {
   max_attachment_bytes: number;
   max_attachments: number;
-  // How large a file that is put into a workspace may be, in bytes.
+  // The largest file that can be uploaded to a workspace, in bytes.
   max_file_bytes: number;
 }
 
-// An entry of a directory of a workspace.
+// A workspace directory entry.
 export interface Entry {
   name: string;
-  // A link is of the type of what it names, or a "symlink" if it names
-  // nothing in the workspace. What is neither a file nor a directory, such
-  // as a pipe, is "other".
+  // A symlink has its target's type, or "symlink" if the target is not in
+  // the workspace. Anything that is neither a file nor a directory, such as
+  // a pipe, is "other".
   type: "file" | "directory" | "symlink" | "other";
-  // In bytes, of a file.
+  // A file's size in bytes.
   size?: number;
   modified_at: string;
-  // The path that a link names.
+  // A symlink's target path.
   target?: string;
 }
 
-// The entries of a directory of a workspace, the directories first and each
-// kind by name. next is set if there are more: it names the last of these.
+// A workspace directory's entries: directories first, each group by name.
+// If there are more, next names the last entry returned.
 export interface Listing {
   entries: Entry[];
   next?: string;
 }
 
-// An entry that a search of a workspace found, with its path there.
+// A workspace search result, with its path in the workspace.
 export interface Found extends Entry {
   path: string;
 }
 
-// A file that a message carries.
+// A file attached to a message.
 export interface Attachment {
   id: string;
   name: string;
-  // What the file is, as whoever uploaded it said: "application/pdf".
+  // The media type that the uploader gave, such as "application/pdf".
   media_type: string;
   // In bytes.
   size: number;
 }
 
 // A turn: a message to a session, and what the agent did with it. A session
-// carries its newest turn without the text.
+// includes its newest turn, without its text, attachments and items.
 export interface Turn {
   id: string;
   session_id: string;
-  // The place of the turn in its session, from 1.
+  // The turn's position in its session, from 1.
   seq: number;
   state: TurnState;
   text?: string;
-  // The files that the message carries, in its order.
+  // The message's attachments, in order.
   attachments?: Attachment[];
   created_by?: string;
   created_at: string;
-  // When the harness had the message.
+  // When the harness received the message.
   started_at?: string;
   ended_at?: string;
   cancel_requested_at?: string;
-  // The place of the turn in the queue, while it waits there. The events of
-  // the turn tell it, and its record does not have it.
+  // The turn's position in the queue while it waits. Only the turn's events
+  // report it, not its record.
   position?: number;
   failure?: { reason: string; message?: string };
-  // Why the model stopped, for a turn that completed.
+  // Why the harness ended the turn, if it reported a reason.
   stop_reason?: string;
   usage?: Usage;
-  // The requests that wait for an answer, while the turn has not ended.
+  // Approval requests that wait for an answer, while the turn has not ended.
   approvals?: ApprovalRequest[];
-  // The surfaces, by ID, that wait for a person to act on them, while the
-  // turn has not ended.
+  // IDs of the surfaces that wait for a person to act, while the turn has
+  // not ended.
   surfaces?: string[];
-  // What a person did on a surface of an earlier turn, if the message of
-  // this turn is that.
+  // Set if this turn's message is what a person did on a surface of an
+  // earlier turn.
   action?: Acted;
-  // What the agent said and did. The record of a turn has it once the turn
-  // has ended. Until then the console assembles it from the events.
+  // What the agent said and did. The turn's record has it once the turn has
+  // ended; until then the web UI assembles it from the events.
   items?: Item[];
 }
 
-// The tokens of a turn, as its harness reports them.
+// A turn's token usage, as the harness reports it.
 export interface Usage {
   input_tokens: number;
   output_tokens: number;
@@ -276,8 +275,8 @@ export type Item =
   | { type: "message"; text: string }
   | { type: "thought"; text: string }
   | { type: "plan"; entries?: PlanEntry[] }
-  // The MCP servers that the session had on, but whose transport the harness
-  // does not support: the turn ran without them.
+  // MCP servers that the session had on but whose transport the harness
+  // does not support. The turn ran without them.
   | {
       type: "mcp_unsupported";
       servers?: { id: string; name: string; transport: Transport }[];
@@ -288,10 +287,9 @@ export type Item =
       output?: unknown;
       meta?: unknown;
     } & ToolCall)
-  // A surface that the agent drew: its messages, in their order, as A2UI
-  // defines them, with the data that people sent from it. It is waiting
-  // while the agent waits for a person to answer on it, and asked if the
-  // agent waited on it at all.
+  // A surface that the agent drew: its A2UI messages in order, with the
+  // data that people sent from it. waiting is set while the agent waits for
+  // an answer on it, and asked if the agent waited on it at all.
   | {
       type: "surface";
       id: string;
@@ -299,9 +297,9 @@ export type Item =
       waiting?: boolean;
       asked?: boolean;
     }
-  // What a person answered on a surface that the agent waited on, where it
-  // came in the turn: what the conversation shows of it, and the action of
-  // the button that they pressed, if they pressed one.
+  // A person's answer on a surface that the agent waited on, at its place in
+  // the turn: the text that the conversation shows, and the action of the
+  // button they pressed, if any.
   | {
       type: "answer";
       surface: string;
@@ -311,26 +309,25 @@ export type Item =
     }
   | ({
       type: "approval";
-      // How the request ended: "selected" with the option that was chosen,
-      // or otherwise without one.
+      // How the request ended: "selected" with the chosen option_id, or
+      // another outcome without one.
       outcome?: string;
       option_id?: string;
       answered_by?: string;
     } & Partial<ApprovalRequest>);
 
-// What a person answers on a surface that an agent waits on: what the
-// conversation shows of it, the action of the button that they pressed, and
-// the data of the surface if they changed it.
+// A person's answer on a surface that an agent waits on: the text that the
+// conversation shows, the action of the button they pressed, and the
+// surface's data if they changed it.
 export interface Answer {
   text: string;
   action?: { name: string; context?: Record<string, unknown> };
   data?: Record<string, unknown>;
 }
 
-// What a person did, once its turn had ended, on a surface that an agent
-// never waited on: the action, as A2UI names it, with its context, and the
-// data of the surface if they changed it, which the surface then shows. The
-// message of the turn that it began is the text of the action.
+// What a person did on a surface after its turn ended: the A2UI action with
+// its context, and the surface's data if they changed it, which the surface
+// then shows. The turn that it starts has the action's text as its message.
 export interface Acted {
   // The turn that drew the surface.
   turn: string;
@@ -355,10 +352,11 @@ export interface Session {
   ended_at?: string;
   // Why the session ended, unless a caller ended it.
   end_reason?: "expired" | "agent_deleted";
-  // Absent before the first turn and after the session has ended.
+  // Absent while the session has no sandbox: until its first turn or the
+  // first file written to its workspace, and after it has ended.
   sandbox?: "awake" | "asleep" | "lost";
-  // The MCP servers, by ID, that its next turn has: those of its agent, but
-  // for what the session turned on or off.
+  // IDs of the MCP servers for the next turn: the agent's, with what the
+  // session turned on or off.
   mcp_servers?: string[];
   last_turn?: Turn;
 }

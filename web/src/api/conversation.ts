@@ -21,29 +21,27 @@ import type {
   Usage,
 } from "./types.ts";
 
-// How many sessions or turns the lists read at a time.
+// How many sessions or turns a list reads at a time.
 const PAGE = 20;
 
 const listKey = (agent: string) => ["sessions", agent, "list"];
 const turnsKey = (session: string) => ["turns", session];
 
-// The titles that the console gave to sessions: to one that it named after
-// its first message, and to one that took what its harness suggested. A
-// session that a person named here has false.
+// The titles that the web UI gave sessions: after the first message, or as
+// the harness suggested. A session that a person renamed here has false.
 const given = new Map<string, string | false>();
 
-// The longest title that the console takes from a harness.
+// The longest title taken from a harness.
 const SUGGESTED = 120;
 
-// useSessionList reads the sessions of an agent, newest first: a page at
-// first, and as many as olderSessions() has added since. The feed keeps
-// them as they are.
+// useSessionList reads an agent's sessions, newest first: one page, and the
+// pages that olderSessions() added since. The feed keeps them up to date.
 export function useSessionList(agent: string) {
   const ready = useFeedReady();
   return useQuery({
     queryKey: listKey(agent),
     queryFn: () => {
-      // What is read again is what was shown, as far as one request reads.
+      // Read again as many as are shown, up to what one request returns.
       const shown = queryClient.getQueryData<SessionPage>(listKey(agent));
       return readSessions(agent, Math.max(shown?.sessions.length ?? 0, PAGE));
     },
@@ -51,14 +49,13 @@ export function useSessionList(agent: string) {
   });
 }
 
-// olderSessions reads the page after the sessions that are listed, and adds
-// it.
+// olderSessions reads the page after the listed sessions and appends it.
 export async function olderSessions(agent: string): Promise<void> {
   const key = listKey(agent);
   const last = queryClient.getQueryData<SessionPage>(key)?.sessions.at(-1);
   if (!last) return;
   const older = await readSessions(agent, PAGE, last.id);
-  // The list may have been read again meanwhile, and end elsewhere.
+  // The list may have been read again meanwhile and end elsewhere.
   queryClient.setQueryData<SessionPage>(key, (list) =>
     list?.sessions.at(-1)?.id === last.id
       ? { sessions: [...list.sessions, ...older.sessions], more: older.more }
@@ -66,7 +63,7 @@ export async function olderSessions(agent: string): Promise<void> {
   );
 }
 
-// useSession reads a session. The feed keeps it as it is.
+// useSession reads a session. The feed keeps it up to date.
 export function useSession(id: string) {
   const ready = useFeedReady();
   return useQuery({
@@ -76,9 +73,9 @@ export function useSession(id: string) {
   });
 }
 
-// useTurns reads the newest turns of a session, oldest first: a page at
-// first, and as many as olderTurns() has added since. followTurn() keeps
-// the one that has not ended as it is.
+// useTurns reads a session's newest turns, oldest first: one page, and the
+// pages that olderTurns() added since. followTurn() keeps the turn that has
+// not ended up to date.
 export function useTurns(session: string) {
   return useQuery({
     queryKey: turnsKey(session),
@@ -86,8 +83,8 @@ export function useTurns(session: string) {
       const { turns } = await api.get<{ turns: Turn[] }>(
         `/v1/sessions/${session}/turns?limit=${PAGE}`,
       );
-      // A turn that has not ended keeps what its events have told, which
-      // its record does not have.
+      // A turn that has not ended keeps what its events reported, which its
+      // record lacks.
       const shown = queryClient.getQueryData<Turn[]>(turnsKey(session)) ?? [];
       const read = turns.reverse().map((turn) => {
         const told = shown.find((other) => other.id === turn.id);
@@ -95,18 +92,18 @@ export function useTurns(session: string) {
           ? turn
           : { ...turn, items: told.items, position: told.position };
       });
-      // A turn that was added while the turns were read stays.
+      // Keep the turns added while the turns were read.
       const last = read.at(-1)?.seq ?? 0;
       return [...read, ...shown.filter((turn) => turn.seq > last)];
     },
-    // The turns are read when their session is opened, and not again by
-    // themselves: that would drop the older ones that were added.
+    // Read the turns when their session opens and not again on their own,
+    // which would drop the older pages that were added.
     refetchOnMount: "always",
     staleTime: Infinity,
   });
 }
 
-// olderTurns reads the page before the turns that are shown, and adds it.
+// olderTurns reads the page before the shown turns and prepends it.
 export async function olderTurns(session: string): Promise<void> {
   const key = turnsKey(session);
   const first = queryClient.getQueryData<Turn[]>(key)?.[0];
@@ -114,15 +111,15 @@ export async function olderTurns(session: string): Promise<void> {
   const { turns } = await api.get<{ turns: Turn[] }>(
     `/v1/sessions/${session}/turns?limit=${PAGE}&before=${first.seq}`,
   );
-  // The turns may have been read again meanwhile, and begin elsewhere.
+  // The turns may have been read again meanwhile and begin elsewhere.
   queryClient.setQueryData<Turn[]>(key, (list) =>
     list?.[0]?.seq === first.seq ? [...turns.reverse(), ...list] : list,
   );
 }
 
-// startSession creates a session of an agent with a title, and keeps it as
-// if it had been read: its conversation opens without a wait. servers are the
-// MCP servers that it begins with, if they are not its agent's.
+// startSession creates an agent's session with a title and caches it, so
+// that its conversation opens without a wait. servers, if set, are the MCP
+// servers that it starts with instead of the agent's.
 export async function startSession(
   agent: string,
   title: string,
@@ -139,15 +136,15 @@ export async function startSession(
   return session;
 }
 
-// renameSession gives a session the title that a person wrote.
+// renameSession sets the title that a person wrote.
 export async function renameSession(id: string, title: string) {
   take(await api.patch<Session>("/v1/sessions/" + id, { title }));
   given.set(id, false);
 }
 
-// suggestTitle takes a title that the harness of a session suggests for
-// it. It replaces no title that a person wrote: a session takes it only
-// while it has none, or the one that the console gave.
+// suggestTitle applies a title that a session's harness suggests. It never
+// replaces a title that a person wrote: it applies only while the session
+// has no title, or the one that the web UI gave.
 export async function suggestTitle(id: string, title: unknown) {
   if (typeof title !== "string" || !title.trim()) return;
   const session = queryClient.getQueryData<Session>(["session", id]);
@@ -161,9 +158,9 @@ export async function suggestTitle(id: string, title: unknown) {
   given.set(id, renamed.title);
 }
 
-// setMcpServer turns an MCP server of the project on or off for the next
-// turns of a session. What is shown changes at once, and is read again if
-// the API refuses the change.
+// setMcpServer turns one of the project's MCP servers on or off for a
+// session's next turns. The cached session changes at once, and is read
+// again if the API rejects the change.
 export async function setMcpServer(
   session: Session,
   server: string,
@@ -190,18 +187,17 @@ export async function setMcpServer(
   }
 }
 
-// resetMcpServers has a session go back to the MCP servers of its agent.
+// resetMcpServers resets a session to its agent's MCP servers.
 export async function resetMcpServers(session: Session): Promise<void> {
   take(await api.delete<Session>(`/v1/sessions/${session.id}/mcp-servers`));
 }
 
-// endSession ends a session, with the files that its agent made.
+// endSession ends a session. Its sandbox is deleted, with the agent's files.
 export async function endSession(id: string) {
   take(await api.delete<Session>("/v1/sessions/" + id));
 }
 
-// useLimits reads what the installation sets for the files that messages
-// carry.
+// useLimits reads the installation's limits on files.
 export function useLimits() {
   return useQuery({
     queryKey: ["limits"],
@@ -210,9 +206,9 @@ export function useLimits() {
   });
 }
 
-// uploadAttachment uploads a file for a message of the session to carry, and
-// returns the attachment. onProgress is called with the bytes of the file
-// that have gone, as they go.
+// uploadAttachment uploads a file to attach to a message in the session, and
+// returns the attachment. onProgress is called with the number of bytes
+// sent.
 export function uploadAttachment(
   session: string,
   file: File,
@@ -226,9 +222,8 @@ export function uploadAttachment(
   );
 }
 
-// sendMessage sends a message to a session, with the files that were
-// uploaded for it, by the IDs of their attachments and in their order. It
-// adds the turn that the message begins to the turns that were read.
+// sendMessage sends a message to a session with the given attachment IDs, in
+// order, and adds the turn that it starts to the cached turns.
 export async function sendMessage(
   session: string,
   text: string,
@@ -240,16 +235,16 @@ export async function sendMessage(
     ...(attachments.length > 0 && { attachments }),
     ...(action && { action }),
   });
-  // The session may have told of the turn already.
+  // The session's update may have added the turn already.
   queryClient.setQueryData<Turn[]>(turnsKey(session), (list = []) =>
     list.some((other) => other.id === turn.id) ? list : [...list, turn],
   );
   return turn;
 }
 
-// saveAttachment reads the file of an attachment, and has the browser save
-// it under its name. The API gives the file only to a caller that it knows,
-// so a link to it would not do.
+// saveAttachment downloads an attachment and has the browser save it under
+// its name. A plain link would not work: the API serves the file only to an
+// authenticated caller.
 export async function saveAttachment(attachment: Attachment): Promise<void> {
   saveFile(
     attachment.name,
@@ -268,9 +263,9 @@ export function saveFile(name: string, file: Blob) {
   setTimeout(() => URL.revokeObjectURL(address), 1000);
 }
 
-// stopTurn asks for a turn to be stopped, or to be taken from the queue,
-// and keeps the turn as the API then has it. A turn that runs goes on until
-// its harness has stopped: its events say when.
+// stopTurn asks the API to stop a turn or take it out of the queue, and
+// caches the turn that the API returns. A running turn goes on until its
+// harness stops, which its events report.
 export async function stopTurn(session: string, id: string): Promise<void> {
   let record: Turn;
   try {
@@ -285,7 +280,7 @@ export async function stopTurn(session: string, id: string): Promise<void> {
       turn.id === id && !turn.ended_at
         ? {
             ...record,
-            // The answer has the turn without what its record has besides.
+            // The response lacks what the cached turn has beyond its record.
             attachments: turn.attachments,
             items: turn.items,
             position: turn.position,
@@ -295,10 +290,10 @@ export async function stopTurn(session: string, id: string): Promise<void> {
   );
 }
 
-// answerRequest answers a request of a turn for approval with one of its
-// options. The events of the turn say when the harness has the answer. It
-// reports whether the answer was taken: a request has one answer, and
-// someone else may have given it.
+// answerRequest answers a turn's approval request with one of its options.
+// The turn's events report when the harness has the answer. It reports
+// whether the answer was accepted: a request takes one answer, and someone
+// else may have given it.
 export async function answerRequest(
   turn: string,
   request: string,
@@ -317,9 +312,9 @@ export async function answerRequest(
   }
 }
 
-// answerSurface answers a surface of a turn whose agent waits for it. The
-// events of the turn say when the agent has the answer. It reports whether
-// the answer was taken: someone else may have answered first.
+// answerSurface answers a surface that the turn's agent waits on. The turn's
+// events report when the agent has the answer. It reports whether the
+// answer was accepted: someone else may have answered first.
 export async function answerSurface(
   turn: string,
   surface: string,
@@ -336,8 +331,8 @@ export async function answerSurface(
   }
 }
 
-// rereadSession reads a session and its turns again, after the API said
-// that they are not as the console has them.
+// rereadSession reads a session and its turns again, after the API reported
+// that the cached ones are out of date.
 export function rereadSession(session: string): Promise<unknown> {
   return Promise.all([
     queryClient.invalidateQueries({ queryKey: ["session", session] }),
@@ -345,26 +340,25 @@ export function rereadSession(session: string): Promise<unknown> {
   ]);
 }
 
-// joinTurn reads the turn with the ID, which the session got after its
-// turns were read, and adds it to them.
+// joinTurn reads a turn that the session got after its turns were read, and
+// appends it.
 export async function joinTurn(session: string, id: string): Promise<void> {
   const key = turnsKey(session);
   const turn = await api.get<Turn>("/v1/turns/" + id);
   const list = queryClient.getQueryData<Turn[]>(key);
   if (!list || list.some((other) => other.id === turn.id)) return;
-  // If the turn is not the next one, more than it are missing.
+  // If the turn is not the next one, others are missing too.
   if (turn.seq !== (list.at(-1)?.seq ?? 0) + 1) {
     return queryClient.invalidateQueries({ queryKey: key });
   }
   queryClient.setQueryData<Turn[]>(key, [...list, turn]);
 }
 
-// followTurn follows the events of a turn that has not ended. It keeps the
-// turn, among the turns that were read, as its events say it stands and
-// with what the agent has said and done so far, and puts the record of the
-// turn in its place once the turn has ended. onTitle is called with a title
-// that the harness suggests for the session. It returns a function that
-// stops following.
+// followTurn follows the events of a turn that has not ended. It updates the
+// cached turn with its status and what the agent has said and done so far,
+// and replaces it with the turn's record once the turn ends. onTitle is
+// called with a title that the harness suggests for the session. It returns
+// a function that stops following.
 export function followTurn(
   session: string,
   id: string,
@@ -375,8 +369,8 @@ export function followTurn(
     queryClient.setQueryData<Turn[]>(turnsKey(session), (list) =>
       list?.map((turn) => (turn.id === id ? next(turn) : turn)),
     );
-  // The events come from the first of the turn, so what the turn has said
-  // is assembled from nothing.
+  // The events start from the turn's first, so the items are assembled
+  // from nothing.
   let said = NOTHING;
   return api.events(id, {
     onEvent: (event) => {
@@ -385,7 +379,7 @@ export function followTurn(
       said = add(said, event.type, event.data);
       const now = new Date().toISOString();
       change((turn) => {
-        // The record of a turn that has ended says more than its events.
+        // An ended turn's record has more than its events.
         if (turn.ended_at) return turn;
         if (said === before) return advance(turn, event, now);
         const waiting = said.items.filter(
@@ -395,7 +389,7 @@ export function followTurn(
           item.type === "surface" && item.waiting ? [item.id] : [],
         );
         return {
-          // An agent that says or does something has the message.
+          // An agent that says or does something has received the message.
           ...advance(turn, { type: "turn.started", data: {} }, now),
           items: said.items,
           approvals: waiting as ApprovalRequest[],
@@ -408,12 +402,11 @@ export function followTurn(
   });
 }
 
-// The turns whose records are being read because they have ended.
+// The reads of ended turns' records in progress.
 const ending = new Map<string, Promise<void>>();
 
-// readEnded puts the record of a turn that has ended in the place of the
-// turn, among the turns that were read. A turn is read once at a time,
-// whoever asks.
+// readEnded replaces a cached turn that has ended with its record. Calls for
+// the same turn share one read.
 function readEnded(session: string, id: string): Promise<void> {
   let reading = ending.get(id);
   if (!reading) {
@@ -430,16 +423,16 @@ function readEnded(session: string, id: string): Promise<void> {
   return reading;
 }
 
-// noteTurn takes what a session says of its newest turn, as the stream of
-// the project tells it. The events of a turn do not say when the turn
-// leaves the queue, nor that it was told to stop from elsewhere: its
-// session does. A turn only moves on: what its events told stays.
+// noteTurn applies a session's newest turn, as the project's stream reports
+// it. A turn's events do not report when it leaves the queue, or that
+// someone else asked it to stop; its session does. A turn only moves
+// forward: what its events reported stays.
 export function noteTurn(session: string, last: Turn): Promise<void> {
   const key = turnsKey(session);
   const list = queryClient.getQueryData<Turn[]>(key);
   const shown = list?.find((turn) => turn.id === last.id);
   if (!shown || shown.ended_at) return Promise.resolve();
-  // The turn has ended, and its events have not said so yet.
+  // The turn has ended before its events report it.
   if (last.ended_at) return readEnded(session, last.id);
   queryClient.setQueryData<Turn[]>(key, (turns) =>
     turns?.map((turn) =>
@@ -457,8 +450,8 @@ export function noteTurn(session: string, last: Turn): Promise<void> {
   return Promise.resolve();
 }
 
-// advance returns a turn as it stands after an event that says where the
-// turn is. now is the time, which these events do not carry.
+// advance returns a turn after one of its lifecycle events. now is the
+// current time, which these events do not carry.
 export function advance(turn: Turn, event: TurnEvent, now: string): Turn {
   const ended = { ended_at: turn.ended_at ?? now };
   switch (event.type) {

@@ -3,11 +3,11 @@ import { expect, it } from "vitest";
 import { AGENT, AGENT_CATALOGS } from "./catalogs.ts";
 import { documents } from "./documents.ts";
 
-// agent-catalogs.json holds the catalog that agents draw with, as an A2UI
-// catalog document in a list, for what reads A2UI outside the console: the
-// runner checks with it what agents draw, and tells agents how to. `npm test
-// -- -u catalogs` writes it again after a component or the instructions
-// change.
+// agent-catalogs.json holds the catalog that agents draw with, as a list of
+// one A2UI catalog document, for readers outside the web UI: the runner uses
+// it to check what agents draw and to tell them how. Run
+// `npm test -- -u catalogs` to rewrite it after a component or the
+// instructions change.
 it("keeps the document of the catalog that agents draw with", async () => {
   await expect(`${JSON.stringify(documents(), null, 2)}\n`).toMatchFileSnapshot(
     "agent-catalogs.json",

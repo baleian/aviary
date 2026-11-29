@@ -8,8 +8,7 @@ import {
 import { slugify } from "../lib/slug.ts";
 import { Icon } from "./Icon.tsx";
 
-// Field is a control of a form with its label, and a hint or a warning below
-// it.
+// Field is a labeled form control with an optional hint or warning below it.
 export function Field({
   label,
   optional,
@@ -18,11 +17,10 @@ export function Field({
   children,
 }: {
   label: string;
-  // Marks the field as one that may be left empty, in these words or as
-  // "optional".
+  // Marks the field as optional, with this text or "optional".
   optional?: boolean | string;
   hint?: ReactNode;
-  // What may be wrong with the field, which can be filled in all the same.
+  // A warning about the value that does not block the form.
   warning?: ReactNode;
   children: ReactNode;
 }) {
@@ -44,7 +42,7 @@ export function Field({
   );
 }
 
-// Select is a choice among options, each a value and its text.
+// Select is a select box of [value, text] options.
 export function Select({
   options,
   ...props
@@ -65,7 +63,7 @@ export function Select({
   );
 }
 
-// Check is a box to tick, with its text.
+// Check is a checkbox with its label.
 export function Check({
   children,
   ...props
@@ -79,8 +77,8 @@ export function Check({
   );
 }
 
-// Options is a choice among a few cards. The body of a card shows below it
-// while it is chosen, and keeps what was entered in it while it is not.
+// Options is a radio group of cards. A card's body shows below it while it
+// is chosen, and keeps its input while hidden.
 export function Options<T extends string>({
   name,
   value,
@@ -134,9 +132,8 @@ export function Secret(props: InputHTMLAttributes<HTMLInputElement>) {
   );
 }
 
-// NameAndSlug is the two fields that name a project or an agent: its name,
-// for people, and its slug, for URLs. The slug follows the name until it is
-// edited by hand. The fields are "name" and "slug".
+// NameAndSlug renders the "name" and "slug" fields of a project or an agent.
+// The slug follows the name until it is edited.
 export function NameAndSlug({ example }: { example: string }) {
   const [slug, setSlug] = useState("");
   const [own, setOwn] = useState(false);

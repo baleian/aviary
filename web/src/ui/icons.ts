@@ -1,4 +1,4 @@
-// The icons of src/assets/sprite.svg: the symbol of "plus" is #i-plus.
+// The icons in src/assets/sprite.svg: "plus" is the symbol #i-plus.
 export const ICONS = [
   "plus",
   "chev",

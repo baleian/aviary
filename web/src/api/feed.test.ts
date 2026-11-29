@@ -14,8 +14,8 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-// reading starts a read of sessions, and returns how to have the API answer
-// it.
+// reading starts readSessions with the API stubbed, and returns answer, which
+// responds to the request.
 function reading(count: number, before?: string) {
   let answer!: (sessions: Session[]) => void;
   const get = vi.spyOn(api, "get").mockReturnValue(
@@ -35,7 +35,7 @@ it("returns a session that changed during the read as the stream told it", async
   answer([session("s3", "read"), session("s2", "read"), session("s1", "read")]);
   expect((await page).sessions.map((each) => each.title)).toEqual([
     "told during the read",
-    // What was told before the read began is older than what was read.
+    // What the stream reported before the read is older than what was read.
     "read",
     "read",
   ]);
@@ -91,7 +91,7 @@ it("asks for one session more, which tells whether there are older ones", async 
   expect(ids(page.sessions)).toEqual(["s5", "s4"]);
   expect(page.more).toBe(false);
 
-  // A session that was created meanwhile leaves an older one to be read.
+  // A session created meanwhile pushes an older one to the next page.
   reader = reading(2);
   take(session("s9", "created during the read"));
   reader.answer(read);

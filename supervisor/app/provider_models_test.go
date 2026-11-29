@@ -12,8 +12,8 @@ import (
 	"aviary/supervisor/internal/driver"
 )
 
-// reaching returns an installation whose Supervisors reach the endpoints in
-// place of the hosts of their URLs, by host.
+// reaching returns an installation whose Supervisors reach each host in
+// served at its endpoint.
 func reaching(t *testing.T, served map[string]http.HandlerFunc, changes ...func(*driver.Config)) *installation {
 	t.Helper()
 	aviary := install(t, changes...)
@@ -23,8 +23,8 @@ func reaching(t *testing.T, served map[string]http.HandlerFunc, changes ...func(
 	return aviary
 }
 
-// listed is what came of asking a provider for its models. models are the IDs
-// that it listed, joined with commas.
+// listed is the result of asking a provider for its models. models are the
+// IDs that it listed, joined with commas.
 type listed struct {
 	reached bool
 	status  int
@@ -33,7 +33,7 @@ type listed struct {
 }
 
 // listing sends a request that lists the models of a provider, and returns
-// what came of it.
+// the result.
 func (s *supervisor) listing(method, path, body string) listed {
 	s.t.Helper()
 	var got struct {
@@ -71,7 +71,7 @@ func keyedEndpoint(key string) http.HandlerFunc {
 }
 
 // routedEndpoint lists a model to a request with the header, and answers 400
-// to any other, as a gateway does that routes its requests by a header.
+// to any other, like a gateway that routes its requests by a header.
 func routedEndpoint(name, value string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get(name) != value {
@@ -87,10 +87,10 @@ func answers(body string) http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, body) }
 }
 
-// The models of an endpoint are listed before it is registered: the
-// Supervisor asks the endpoint for them with the key and the headers, as a
-// turn's model requests carry them. The result is the models and the status
-// that the endpoint answered with, or why there was no answer.
+// The models of an endpoint can be listed before it is registered: the
+// Supervisor asks the endpoint for them with the key and the headers that a
+// turn's model requests carry. The result is the models and the response's
+// status, or why there was no response.
 func TestTheModelsOfAnEndpointAreListed(t *testing.T) {
 	t.Parallel()
 	elsewhere := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
@@ -135,8 +135,8 @@ func TestTheModelsOfAnEndpointAreListed(t *testing.T) {
 		"no header for an endpoint with one": {`{"url": "https://gateway.example.com/v1"}`, listed{reached: true, status: http.StatusBadRequest}},
 		"an endpoint that redirects":         {`{"url": "https://moved.example.com/v1"}`, listed{reached: true, status: http.StatusFound}},
 		"an endpoint that is not reached":    {`{"url": "https://nowhere.example.com/v1"}`, listed{reason: "the endpoint cannot be reached"}},
-		// An answer that is not a list of models as the OpenAI API gives it
-		// has no models, and a model without an ID is left out.
+		// An answer that is not a list of models in the OpenAI API's form has
+		// no models, and a model without an ID is left out.
 		"an answer that is no list":   {`{"url": "https://other.example.com/v1"}`, listed{reached: true, status: http.StatusOK}},
 		"a list without models":       {`{"url": "https://none.example.com/v1"}`, listed{reached: true, status: http.StatusOK}},
 		"a list with a model to name": {`{"url": "https://some.example.com/v1"}`, listed{reached: true, status: http.StatusOK, models: "the-only-one"}},
@@ -146,8 +146,7 @@ func TestTheModelsOfAnEndpointAreListed(t *testing.T) {
 			t.Errorf("%s: %+v, want %+v", name, got, test.want)
 		}
 	}
-	// A provider without a key sends none, not even the token of the
-	// listing.
+	// A listing for a provider without a key sends no authorization header.
 	if got := s.modelsAt(project, `{"url": "https://open.example.com/custom/v2"}`); got != (listed{reached: true, status: http.StatusOK}) {
 		t.Errorf("a provider without a key: %+v", got)
 	}
@@ -163,7 +162,7 @@ func TestTheModelsOfAnEndpointAreListed(t *testing.T) {
 		t.Errorf("an endpoint with its key in a secret store: %+v", got)
 	}
 
-	// Nothing of it is stored.
+	// Nothing is stored.
 	var registered struct{ Providers []struct{ ID string } }
 	if status, _ := s.request("GET", "/v1/projects/"+project+"/providers", "", &registered); status != http.StatusOK || len(registered.Providers) != 0 {
 		t.Errorf("providers after the listings: status %d, %v", status, registered.Providers)
@@ -206,7 +205,7 @@ func TestTheModelsOfAProviderAreListed(t *testing.T) {
 			t.Errorf("a provider %s: %+v, want %+v", name, got, test.want)
 		}
 	}
-	// A provider that is replaced is asked where it then is.
+	// A replaced provider is asked at its new URL.
 	if status, _ := s.request("PUT", "/v1/providers/"+gone, `{"name": "back", "url": "http://model.example.com:8000/custom/v2", "api_key": {"value": "sk-a-key"}}`, nil); status != http.StatusOK {
 		t.Fatalf("replace provider: status %d", status)
 	}
@@ -221,9 +220,9 @@ func TestTheModelsOfAProviderAreListed(t *testing.T) {
 	}
 }
 
-// A provider is tried before it is replaced with the secrets that it stores:
-// the request names it, and they are lent as a replacement would keep them,
-// only while the URL stays the same.
+// Before a provider is replaced, it can be tried with its stored secrets: the
+// request names it, and the secrets are used only while the URL stays the
+// same, as when the provider is replaced.
 func TestAProviderIsTriedWithTheSecretsThatItStores(t *testing.T) {
 	t.Parallel()
 	aviary := reaching(t, map[string]http.HandlerFunc{
@@ -263,14 +262,15 @@ func TestAProviderIsTriedWithTheSecretsThatItStores(t *testing.T) {
 			t.Errorf("%s: %d %q, want 400 %q", name, status, refused.Message, test.why)
 		}
 	}
-	// A try changes nothing of the provider.
+	// A try leaves the provider unchanged.
 	if got := s.listing("GET", "/v1/providers/"+stored+"/models", ""); got != (listed{reached: true, status: http.StatusOK, models: "model-a,model-b"}) {
 		t.Errorf("the provider after the tries: %+v", got)
 	}
 }
 
 // The models of an endpoint are not listed if its provider would not be
-// registered.
+// registered, or if the request has a field that a listing does not take,
+// such as a name.
 func TestAnEndpointWhoseModelsAreNotListed(t *testing.T) {
 	t.Parallel()
 	aviary := install(t)

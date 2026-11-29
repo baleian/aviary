@@ -3,9 +3,8 @@ import { type Account, backend } from "../api/fake.ts";
 import { initials } from "../lib/format.ts";
 import { signIn } from "../session/auth.ts";
 
-// FakeAccounts stands in for the sign-in page of an identity provider during
-// development: it lists the accounts of the mock, and signs in the one that
-// is chosen.
+// FakeAccounts stands in for an identity provider's sign-in page with example
+// data: it lists the mock's accounts and signs in the chosen one.
 export default function FakeAccounts({ onClose }: { onClose: () => void }) {
   const [accounts, setAccounts] = useState<Account[]>([]);
   const dialog = useRef<HTMLDialogElement>(null);
@@ -20,8 +19,7 @@ export default function FakeAccounts({ onClose }: { onClose: () => void }) {
     };
   }, []);
 
-  // The dialog opens once it has its accounts, so that the focus goes to the
-  // first of them.
+  // Open the dialog after the accounts load so that focus lands on the first.
   useEffect(() => {
     if (accounts.length && !dialog.current?.open) dialog.current?.showModal();
   }, [accounts]);
@@ -32,7 +30,7 @@ export default function FakeAccounts({ onClose }: { onClose: () => void }) {
       className="dlg idp"
       onClose={onClose}
       onPointerDown={(event) => {
-        // A press on the backdrop is a press on the dialog itself.
+        // A press on the backdrop targets the dialog element itself.
         if (event.target === event.currentTarget) onClose();
       }}
     >

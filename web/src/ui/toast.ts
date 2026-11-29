@@ -22,8 +22,8 @@ export function dismiss(id: number) {
   show(shown.filter((toast) => toast.id !== id));
 }
 
-// toast shows a message for a while. Two show at most: a newer one is worth
-// more than an older one.
+// toast shows a message for ms milliseconds. At most two show at once: a new
+// one replaces the oldest.
 export function toast(
   message: ReactNode,
   kind: Toast["kind"] = "",

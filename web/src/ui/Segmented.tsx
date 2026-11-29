@@ -2,8 +2,8 @@ import { cls } from "../lib/cls.ts";
 import { Icon } from "./Icon.tsx";
 import type { IconName } from "./icons.ts";
 
-// Segmented is a choice among a few values, each a button with its text and
-// an icon if it has one.
+// Segmented is a segmented control: a button for each choice, with its text
+// and optional icon.
 export function Segmented<T extends string>({
   choices,
   value,

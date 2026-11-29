@@ -4,16 +4,15 @@ import { cls } from "../../lib/cls.ts";
 import { prefs } from "../../lib/prefs.ts";
 import { Icon } from "../../ui/Icon.tsx";
 
-// What the pane beside a conversation shows: the details of the session,
-// the tree of its files, or the tree with the files that are open.
+// What the pane beside a conversation shows: the session's details, its file
+// tree, or the tree with open files.
 export type Beside = "details" | "tree" | "files";
 
-// Which pane the caller has beside the conversations: one of them, or none.
+// The pane the caller has open beside conversations, if any.
 export type Pane = "files" | "details" | null;
 
-// How wide each pane is until the caller gives it another width, and how
-// narrow and how wide it may get: in pixels, or as a share of what the
-// conversation and the pane have together.
+// Each pane's default, minimum and maximum width: in pixels, or as a
+// percentage of the conversation and the pane together.
 const WIDTHS: Record<
   Beside,
   { first: number | string; least: number; most: number | string }
@@ -23,11 +22,10 @@ const WIDTHS: Record<
   files: { first: "62%", least: 440, most: "82%" },
 };
 
-// The narrowest that a conversation gets, in pixels.
+// A conversation's minimum width, in pixels.
 const LEAST = 340;
 
-// Below this width of the window there is no room for a pane beside the
-// conversation.
+// A window this narrow has no room for a pane beside the conversation.
 const NARROW = "(max-width: 1240px)";
 
 function useNarrow(): boolean {
@@ -41,15 +39,14 @@ function useNarrow(): boolean {
   );
 }
 
-// widthOf returns the width that the caller gave a pane, here or before, or
-// else the one that it begins with.
+// widthOf returns the width the caller last gave a pane, or its default.
 const widthOf = (beside: Beside) =>
   prefs.get("pane." + beside) ?? WIDTHS[beside].first;
 
-// Split is a conversation with a pane beside it, if one shows. The line
-// between them is dragged, or moved with the arrow keys, to give each its
-// share of the window, which is kept for each kind of pane. In a narrow
-// window the files lie over the conversation, and the details do not show.
+// Split is a conversation with a pane beside it, if one shows. Dragging the
+// divider, or moving it with the arrow keys, resizes them, and each kind of
+// pane keeps its own width. In a narrow window the files cover the
+// conversation and the details do not show.
 export function Split({
   beside,
   side,
@@ -79,8 +76,8 @@ export function Split({
           </Separator>
         )}
         {shown && (
-          // The pane is named after what it shows, so that each kind keeps
-          // its own width, and what it shows stays as the kind changes.
+          // The panel's id is the kind of pane, so that each kind keeps its
+          // own width; its content stays mounted as the kind changes.
           <Panel
             id={beside}
             defaultSize={widthOf(beside)}
@@ -98,15 +95,15 @@ export function Split({
   );
 }
 
-// PaneButtons show and hide the panes beside a conversation: the files of
-// the session, if it has any to show, and its details.
+// PaneButtons show and hide the panes beside a conversation: the session's
+// files, if a session is open, and its details.
 export function PaneButtons({
   pane,
   files,
   onPane,
 }: {
   pane: Pane;
-  // Whether there is a session whose files can show.
+  // Whether a session is open.
   files: boolean;
   onPane: (pane: Pane) => void;
 }) {

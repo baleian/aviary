@@ -23,14 +23,14 @@ var (
 	errLengthRequired     = &apiError{status: http.StatusLengthRequired, Code: "length_required", Message: "the request must give the length of the file"}
 )
 
-// maxFileName is the longest name of an attachment, in bytes. It leaves
-// room, within the limit of a file name, for the number that a message gives
-// a name that it has twice.
+// maxFileName is the longest name of an attachment, in bytes. It leaves room
+// within the file system's name limit for the number that store.UniqueNames
+// adds to a repeated name.
 const maxFileName = 200
 
-// getLimits tells what the installation sets for the files that messages
-// carry and for those that are written into a workspace, so that a client
-// can refuse a file before it uploads it.
+// getLimits returns the installation's limits on attachments and on files
+// written into a workspace, so that a client can refuse a file before it
+// uploads it.
 func (a *api) getLimits(w http.ResponseWriter, _ *http.Request) error {
 	size, files := a.driver.AttachmentLimits()
 	respond(w, http.StatusOK, struct {
@@ -41,9 +41,9 @@ func (a *api) getLimits(w http.ResponseWriter, _ *http.Request) error {
 	return nil
 }
 
-// uploadAttachment keeps the body of the request as a file for a message of
-// the session to carry. The query parameter name is the name of the file,
-// and the Content-Type header says what the file is.
+// uploadAttachment stores the request body as a file for one of the session's
+// messages to carry. The query parameter name is the file's name, and the
+// Content-Type header its media type.
 func (a *api) uploadAttachment(w http.ResponseWriter, r *http.Request) error {
 	sessionID, err := pathID(r, "sid")
 	if err != nil {
@@ -61,8 +61,8 @@ func (a *api) uploadAttachment(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// downloadAttachment sends the file of the attachment, always as a download:
-// a browser does not open at the address of the API what a user uploaded.
+// downloadAttachment sends the attachment's file, always as a download, so
+// that a browser never renders what a user uploaded at the API's origin.
 func (a *api) downloadAttachment(w http.ResponseWriter, r *http.Request) error {
 	id, err := pathID(r, "attachment")
 	if err != nil {
@@ -86,10 +86,10 @@ func (a *api) downloadAttachment(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// fileName returns the name under which an uploaded file is kept: the last
-// element of the given path, without control characters and without leading
-// dots, and cut before its extension if it is too long. It is empty if
-// nothing of the given name is left.
+// fileName returns the name that an uploaded file is stored under: the last
+// element of the given path, without control characters or leading dots, and
+// cut before its extension if it is too long. It is empty if nothing of the
+// given name is left.
 func fileName(given string) string {
 	if at := strings.LastIndexAny(given, `/\`); at >= 0 {
 		given = given[at+1:]
@@ -116,8 +116,8 @@ func fileName(given string) string {
 	return strings.TrimSpace(stem) + extension
 }
 
-// mediaType returns what the header says that an uploaded file is, without
-// its parameters, or application/octet-stream if it says nothing usable.
+// mediaType returns the media type in an upload's Content-Type header,
+// without its parameters, or application/octet-stream if it has none usable.
 func mediaType(header string) string {
 	said, _, err := mime.ParseMediaType(header)
 	if err != nil || said == "" || len(said) > 127 || !strings.Contains(said, "/") {
@@ -149,8 +149,8 @@ func (a *api) withAttachment(do act, next handler) http.Handler {
 	})
 }
 
-// attached returns the turn as the answer to its message: with the
-// attachments that the message carries, under the names that it gave them.
+// attached returns the turn as the response to its message, with the
+// attachments that the message carries under the names it gave them.
 func attached(turn store.Turn, attachments []store.Attachment) any {
 	return struct {
 		store.Turn

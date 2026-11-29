@@ -1,6 +1,6 @@
-# The values of the chart for Substrate in the local cluster: the connection
-# strings of its database, from the Secret substrate-postgres, which `make
-# substrate` writes as a values file.
+# Substrate's database connection strings for the local cluster, built from
+# the Secret substrate-postgres. `make substrate` writes the output as a
+# values file.
 (.data | map_values(@base64d)) as $passwords
 | "@substrate-postgres.aviary-data:5432/substrate?sslmode=disable" as $database
 | {substrate: {

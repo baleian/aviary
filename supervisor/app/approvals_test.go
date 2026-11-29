@@ -38,9 +38,9 @@ func (s *supervisor) approve(turn, request, body string) (int, map[string]string
 	return status, reply
 }
 
-// The sandbox of a turn that has waited for a person for the idle time
-// sleeps, as that of an idle session does, and an answer wakes it. The time
-// that the turn waited does not count toward its limit.
+// When a turn has waited for a person for the idle time, its sandbox sleeps
+// like an idle session's, and an answer wakes it. The time that the turn
+// waited does not count toward its limit.
 func TestATurnThatWaitsSleeps(t *testing.T) {
 	t.Parallel()
 	aviary := install(t, func(config *driver.Config) {

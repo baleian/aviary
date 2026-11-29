@@ -140,9 +140,9 @@ async fn starting_a_turn_is_idempotent() {
     );
 }
 
-/// A turn that runs when the next one is given was left behind, as by a
-/// snapshot taken while it ran: it is stopped, and the next turn starts once
-/// it has.
+/// A turn still running when the next one arrives was left behind, as by a
+/// snapshot taken while it ran: the runner stops it and refuses the next turn
+/// until it has stopped.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_next_turn_stops_one_left_behind() {
     let home = Home::new();
@@ -297,7 +297,8 @@ async fn new_runner_resumes_the_session() {
     let home = Home::new();
     let first = start(runner(&home)).await;
     let before = first.run("t1", "say one").await;
-    // As when a sandbox sleeps: the runner stops and the home is kept.
+    // As when a sandbox wakes from a snapshot that kept only its files: a new
+    // runner in the same home.
     drop(first);
     let runner = start(runner(&home)).await;
     let after = runner.run("t2", "recall").await;
@@ -315,15 +316,15 @@ async fn turn_runs_on_after_sigterm() {
     runner.turn("t1", "say on ; sleep 60000").await;
     let mut events = runner.follow("t1", 0).await;
     assert_eq!(events.next().await.unwrap().name, "started");
-    // As when the worker of the sandbox goes away: the sandbox is to be
-    // suspended before it does, with the turn in it.
+    // As when the sandbox's worker goes away: the sandbox must still be
+    // suspended, with the turn in it, before the worker goes.
     let pid = runner.child.id().unwrap().to_string();
     let told = std::process::Command::new("kill")
         .args(["-TERM", &pid])
         .status()
         .unwrap();
     assert!(told.success());
-    // The runner would have exited by now if it took SIGTERM for its end.
+    // The runner would have exited by now if SIGTERM stopped it.
     time::sleep(Duration::from_secs(1)).await;
     assert!(
         runner.child.try_wait().unwrap().is_none(),
@@ -503,7 +504,7 @@ async fn turn_with_other_settings_gets_a_new_harness() {
     );
 }
 
-/// The harness reaches the MCP servers of a turn with the headers of each.
+/// The harness reaches a turn's MCP servers with each server's headers.
 #[tokio::test(flavor = "multi_thread")]
 async fn harness_starts_with_the_mcp_servers_of_the_turn() {
     let home = Home::new();
@@ -543,7 +544,7 @@ async fn harness_starts_with_the_mcp_servers_of_the_turn() {
     let none = run("t4", "mcp", json!([])).await;
     assert_eq!(said(&none), "none");
 
-    // The harness also has their names, from its start.
+    // The harness also gets their names in its environment.
     let named = run("t5", "env AVIARY_MCP_SERVERS", json!([tracker, docs])).await;
     assert_eq!(said(&named), "tracker docs");
 }
@@ -576,8 +577,8 @@ async fn mcp_servers_that_the_harness_does_not_support_are_left_out() {
     }
 }
 
-/// The image says how the harness titles a call of a tool of an MCP server,
-/// and such a call names its server and its tool.
+/// The image says how the harness titles calls of MCP servers' tools, and
+/// such a call names its server and tool.
 #[tokio::test(flavor = "multi_thread")]
 async fn calls_of_mcp_tools_name_their_server() {
     let home = Home::new();

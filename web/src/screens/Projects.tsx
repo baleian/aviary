@@ -9,8 +9,7 @@ import { Icon } from "../ui/Icon.tsx";
 import { Time } from "../ui/Time.tsx";
 import { NewProject } from "./NewProject.tsx";
 
-// Projects is the list of the caller's projects. An administrator creates
-// projects here.
+// Projects lists the caller's projects. Administrators create projects here.
 export function Projects() {
   const projects = useProjects().data ?? [];
   const admin = useMe().data?.admin;

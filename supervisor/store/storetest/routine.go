@@ -12,10 +12,11 @@ import (
 	"aviary/supervisor/store"
 )
 
-// Routine takes a session of its own through a turn whose message carries
-// an attachment, and does on the way what the Supervisors do for every
-// message, every request of a sandbox and every sweep. A plugin's test runs it on a database with many ended sessions and
-// turns, to check that this work does not read through them.
+// Routine takes a new session through a turn whose message carries an
+// attachment, calling on the way what the Supervisors call for every message,
+// every request from a sandbox and every sweep. A plugin's test runs it on a
+// database with many ended sessions and turns, to check that this work does
+// not read through them.
 func Routine(t *testing.T, st store.Store) {
 	t.Helper()
 	s := supervisor{Store: st, t: t}

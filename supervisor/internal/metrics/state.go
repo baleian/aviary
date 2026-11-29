@@ -24,14 +24,15 @@ type Counts interface {
 }
 
 // State reports the state of an installation, which it reads from the store
-// whenever it is scraped. Every State of an installation reports the same, so
-// an installation serves one, apart from the metrics of its Supervisors.
+// whenever it is scraped. Every State of an installation reports the same
+// values, so an installation serves one, separately from its Supervisors'
+// metrics.
 type State struct {
 	registry *prometheus.Registry
 }
 
 // NewState returns a State that reads counts. It reports every series of the
-// harnesses, also those without turns.
+// harnesses, including those without turns.
 func NewState(counts Counts, harnesses []string) *State {
 	registry := prometheus.NewRegistry()
 	registry.MustRegister(
@@ -99,8 +100,8 @@ func (s sandboxes) Collect(collected chan<- prometheus.Metric) {
 
 // The states of an unfinished turn that the metrics tell apart. A turn that
 // has left the queue is starting until its harness has the message. From then
-// on it is running, or awaiting approval while a request of it waits for a
-// person.
+// on it is running, or awaiting approval while one of its requests waits for
+// a person.
 const (
 	turnQueued           = "queued"
 	turnStarting         = "starting"
@@ -123,8 +124,8 @@ func stateOf(turn store.UnfinishedTurn) string {
 }
 
 // turns collects the number of unfinished turns of each harness in each
-// state, the age of the oldest of them, and the number of their approval
-// requests that wait for a person.
+// state, the age of the oldest of them, and the number of their requests
+// that wait for a person.
 type turns struct {
 	counts                Counts
 	harnesses             []string

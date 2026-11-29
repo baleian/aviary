@@ -1,10 +1,11 @@
-# Values for the e2e: more than one replica of each component, and the mock
-# model server as the only host that sandboxes reach besides the providers
-# and the servers of their turns. make e2e-up adds the harness images.
+# Values for the e2e: replicated components, and the mock model server as the
+# only host that sandboxes reach besides their turn's provider and MCP
+# servers. make e2e-up adds the harness images and Substrate's database
+# connection strings.
 supervisor:
   replicas: 2
-  # The cluster's secret store, which `make openbao` installs. The short
-  # cache lets a test see a changed value soon.
+  # The secret store that `make openbao` installs. The short cache lets a
+  # test see a changed value soon.
   secretStores:
     allowedHosts:
       - openbao.aviary-data:8200
@@ -13,15 +14,14 @@ substrate:
   atelet:
     localhostRegistry: kind-registry.aviary-data.svc.cluster.local:5000
   snapshots:
-    # Short, so that a session that sleeps between two tests wakes from the
-    # object storage.
+    # Short, so that a sandbox that sleeps for a while in a test wakes from
+    # the object storage.
     uploadDelay: 5s
     detachDelay: 30s
-  # Two gateways share the volume of the object storage, and either serves
-  # any request.
+  # Two gateways share the store's volume, and either serves any request.
   store:
     replicas: 2
-  # The releases of gVisor in the store, where make e2e-up copies them.
+  # Where make e2e-up copies the gVisor releases.
   gvisor:
     location: s3://aviary/gvisor
 workers:
@@ -33,12 +33,12 @@ sandboxes:
   idleSeconds: 30
   allowedHosts:
     - http://mock-llm.aviary-e2e.svc.cluster.local
-  # A provider at localhost is the mock model server, as it is a model on
-  # the machine of an installation that names that machine.
+  # A provider at localhost reaches the mock model server, as a local model
+  # would on an installation that names its own machine.
   localhost: mock-llm.aviary-e2e.svc.cluster.local
 runtime:
   harnesses:
-    # Small, so that the sessions of the parallel tests fit on the workers.
+    # Small, so that the parallel tests' sessions fit on the workers.
     opencode:
       resources:
         limits: {cpu: "1", memory: 1Gi}

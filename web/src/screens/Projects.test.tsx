@@ -23,7 +23,7 @@ it("creates a project, and opens it", async () => {
   expect((slug as HTMLInputElement).value).toBe("billing");
 
   await user.click(dialog.getByRole("button", { name: "Create project" }));
-  // The project opens. A new project begins with its first steps.
+  // The project opens on its first steps.
   expect(
     await screen.findByRole("link", { name: "Add a provider" }),
   ).toBeTruthy();
@@ -32,7 +32,7 @@ it("creates a project, and opens it", async () => {
   expect(screen.getByRole("status").textContent).toContain(
     "Created Billing 2!",
   );
-  // The bar shows the project that is in view.
+  // The top bar shows the open project.
   expect(
     screen.getByRole("button", { name: /Billing 2!/ }).className,
   ).toContain("sw-b");
@@ -93,7 +93,7 @@ it("moves between the projects in the bar", async () => {
   await user.click(screen.getByRole("button", { name: /Data Platform/ }));
   await user.click(screen.getByRole("menuitem", { name: "New project" }));
   const dialog = screen.getByRole("dialog", { name: "New project" });
-  // The browser tells a dialog that Escape was pressed.
+  // Browsers fire cancel on a dialog when Escape is pressed.
   fireEvent(dialog, new Event("cancel", { cancelable: true }));
   expect(screen.queryByRole("dialog")).toBeNull();
 
@@ -127,8 +127,8 @@ it("does not find a project that the caller is no member of", async () => {
   ).toBeTruthy();
 });
 
-// again shows the console again, as after a reload: what the browser
-// keeps stays.
+// again opens the web UI anew, as after a reload, keeping what the browser
+// stores.
 function again(path: string, account: string) {
   cleanup();
   return open(path, account);

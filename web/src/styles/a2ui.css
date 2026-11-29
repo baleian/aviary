@@ -1,7 +1,7 @@
-/* The surfaces of A2UI: what agents draw in a conversation, and the parts
-   of a conversation that the console draws the same way. */
+/* A2UI surfaces: what agents draw in a conversation, and the parts of a
+   conversation that the web UI draws the same way. */
 
-/* A part of a conversation lays out as if it had no surface around it. */
+/* A part of a conversation lays out as if no surface wrapped it. */
 .a2 {
   display: contents;
 }
@@ -86,9 +86,9 @@
   width: 30px;
   height: 30px;
 }
-/* A surface that the agent waited on, with what came of its answers: while
-   the turn goes on, that the agent works and the requests that wait, and
-   then all of it, folded. */
+/* A surface that the agent waited on, with what followed its answers: while
+   the turn runs, the agent's progress and the pending requests, and then
+   all of it, folded. */
 .a2-form {
   display: flex;
   flex-direction: column;
@@ -157,8 +157,7 @@
   gap: 12px;
   min-width: 0;
 }
-/* What a row holds takes its share of the row, but for controls and
-   labels. */
+/* A row's children share its width, except controls and labels. */
 .a2-row
   > *
   > :is(
@@ -1195,7 +1194,7 @@ dialog.a2-modal {
   font: 500 12px/18px var(--mono);
   color: var(--ink2);
 }
-/* The buttons of the rows stay in sight while the table scrolls sideways. */
+/* Row buttons stay in view while the table scrolls horizontally. */
 .a2-table .a2-act {
   position: sticky;
   right: 0;

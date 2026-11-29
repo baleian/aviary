@@ -1,5 +1,5 @@
-// Small settings that the browser keeps, such as the theme. Storage can be
-// unavailable, and then a setting lasts until the page is closed.
+// Small settings kept in the browser, such as the theme. Without storage, a
+// setting lasts until the page is closed.
 const memory = new Map<string, string>();
 
 export const prefs = {

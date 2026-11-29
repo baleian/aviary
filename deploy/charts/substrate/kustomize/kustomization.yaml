@@ -1,7 +1,7 @@
-# The manifests of the Substrate release, as its installer applies them for
-# Aviary. make renders them, with upstream/ the directory manifests/ate-install
-# of the release, and kustomize/helm.awk turns AVIARY_VALUE_<name> and
-# AVIARY_INCLUDE_<name> into the templates of templates/_helpers.tpl.
+# The Substrate release's manifests, patched for Aviary. make renders them
+# with upstream/ as the release's manifests/ate-install directory, and
+# kustomize/helm.awk turns AVIARY_VALUE_<name> and AVIARY_INCLUDE_<name> into
+# the chart's templates substrate.<name>.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 
@@ -68,8 +68,7 @@ patches:
         path: /spec/template/spec/containers/0/args/-
         value: --ingress-allowed-spiffe-ids=AVIARY_VALUE_ingressAllowedSpiffeIds
 
-  # The Supervisors are the credential provider aviary.io of the egress
-  # gateway.
+  # The Supervisors are the egress gateway's credential provider aviary.io.
   - target: {kind: Deployment, name: atenet-egress}
     patch: |-
       - op: test
@@ -90,9 +89,9 @@ patches:
       - op: add
         path: /spec/template/spec/containers/1/args/-
         value: --credential-provider-client-cert=/run/podidentity.podcert.ate.dev/credential-bundle.pem
-  # The gateway trusts the certificate authority of the actors, which it reads
-  # from the Secret of that authority without its key, and starts again when
-  # what _attribution.tpl adds to its configuration changes.
+  # The gateway trusts the actors' certificate authority, which it reads from
+  # that authority's Secret without its key, and restarts when what
+  # _attribution.tpl adds to its configuration changes.
   - patch: |-
       apiVersion: apps/v1
       kind: Deployment
@@ -113,8 +112,8 @@ patches:
                     - key: tls.crt
                       path: ca.crt
 
-  # The image credential provider of the release is that of GKE's nodes, and
-  # an installation names its own.
+  # The release sets up the image credential provider of GKE's nodes; the
+  # values name an installation's own.
   - target: {kind: DaemonSet, name: atelet}
     patch: |-
       - op: test

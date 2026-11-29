@@ -37,8 +37,8 @@
 //!   die                exits without answering the prompt
 //!   leave              exits after answering the prompt
 //!
-//! The script is the first block of the prompt. A prompt that begins with
-//! another block than a text is the script `links`.
+//! The script is the first block of the prompt. A prompt whose first block is
+//! not text runs the script `links`.
 //!
 //! Sessions are stored in .fake-harness in the working directory, so a
 //! session can only be resumed in the same home.
@@ -116,8 +116,8 @@ struct Harness {
     texts: Vec<String>,
 }
 
-/// Returns how `mcp` says the MCP servers of session/new or session/resume:
-/// those of the turn, without the runner's own.
+/// Returns the MCP servers of session/new or session/resume as `mcp` says
+/// them, leaving out the runner's own.
 fn servers(params: &Value) -> Vec<String> {
     let servers = params["mcpServers"].as_array().cloned().unwrap_or_default();
     servers

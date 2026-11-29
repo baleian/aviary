@@ -10,13 +10,12 @@ import { useShown } from "./state.ts";
 import { Tree } from "./Tree.tsx";
 import { View } from "./View.tsx";
 
-// How wide the tree is beside the open files until the caller gives it
-// another width, in pixels.
+// The tree's default width beside open files, in pixels.
 const TREE = 232;
 
-// FilesPane is the pane of the files of a session: the tree of its
-// workspace, and beside it the files that are open, if any are. pulse
-// changes when the agent of the session has done something.
+// FilesPane is a session's files pane: the workspace tree, and beside it the
+// open files, if any. pulse changes when the session's agent has done
+// something.
 export function FilesPane({
   context,
   me,
@@ -31,8 +30,8 @@ export function FilesPane({
   onClose: () => void;
 }) {
   const shown = useShown(session.id);
-  // The tree shows beside the open files unless the caller has hidden it,
-  // here or before.
+  // The tree shows beside open files unless the caller has hidden it, now or
+  // on an earlier visit.
   const [tree, setTree] = useState(() => prefs.get("files.tree") !== "0");
   const [wide, setWide] = useState(false);
   const viewing = shown.tabs.length > 0;
@@ -46,8 +45,8 @@ export function FilesPane({
     return () => document.removeEventListener("keydown", key);
   }, [filling]);
   const beside = usePanelRef();
-  // The tree takes its width again once the first file has opened: it may
-  // have been pressed narrower while the pane made room for the file.
+  // Restore the tree's width once the first file opens: the group may have
+  // squeezed it while making room for the file.
   useEffect(() => {
     if (!viewing || !tree) return;
     const later = requestAnimationFrame(() =>
@@ -104,8 +103,8 @@ export function FilesPane({
         )}
         {viewing && tree && <Separator className="fp-sep" />}
         {(tree || !viewing) && (
-          // Beside the open files the tree is another panel than alone: one
-          // that keeps its width, in pixels, as the pane gets wider.
+          // Beside open files the tree is a different panel from the one it
+          // fills alone, and keeps its pixel width as the pane grows.
           <Panel
             id={viewing ? "tree" : "alone"}
             panelRef={beside}
@@ -117,7 +116,7 @@ export function FilesPane({
             groupResizeBehavior={viewing ? "preserve-pixel-size" : undefined}
           >
             <Tree
-              // The tree of another session begins anew.
+              // Each session's tree starts fresh.
               key={session.id}
               session={session}
               shown={shown}

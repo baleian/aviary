@@ -25,7 +25,8 @@ func walk(value any, visit func(map[string]any)) {
 }
 
 // filters returns the HTTP filters of the HTTP connection manager with the
-// stat prefix, each as its name and the stat prefix of its own, if any.
+// stat prefix, and their names, each followed by the filter's own stat prefix
+// if it has one.
 func filters(envoy map[string]any, prefix string) ([]any, []string) {
 	var chain []any
 	walk(envoy, func(object map[string]any) {
@@ -44,11 +45,11 @@ func filters(envoy map[string]any, prefix string) ([]any, []string) {
 	return chain, names
 }
 
-// The egress gateway asks the Supervisors whom a sandbox's connection is for,
-// before the router of its CONNECT leg, and again for each request of the legs
-// that read requests, after their policy, and fails a connection or a request
-// that they do not answer for. Each JSON line of its access log says it, and
-// the log writes every request of the legs that read them.
+// The egress gateway asks the Supervisors whom a sandbox's connection is for:
+// on the CONNECT leg before the router, and on the legs that read requests,
+// once per request after the policy. It fails a connection or a request that
+// gets no answer. Every JSON line of its access log carries the answer, and
+// the legs that read requests log every request.
 func TestEgressGatewayAttributesConnectionsAndRequests(t *testing.T) {
 	objects := chart(t, "default")
 	var envoy map[string]any

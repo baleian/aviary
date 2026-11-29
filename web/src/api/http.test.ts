@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { http, reach } from "./http.ts";
 
-// answers has the API answer the next request, and returns what records
-// the request.
+// answers stubs fetch to respond with status, body and headers, and returns
+// the stub.
 function answers(status: number, body = "", headers = {}) {
   const fetch = vi.fn(
     async () => new Response(body || null, { status, headers }),
@@ -67,7 +67,7 @@ describe("http", () => {
   });
 
   it("sends a file as it is, and tells how much of it has gone", async () => {
-    // What the browser has for sending a body whose progress it tells.
+    // A stand-in for XMLHttpRequest, which reports upload progress.
     const asked: unknown[] = [];
     let breaks = false;
     class Request {
@@ -116,12 +116,12 @@ describe("http", () => {
       body: { id: "a1" },
     });
 
-    // A file that does not say what it is, without a token.
+    // A file without a type, sent without a token.
     asked.length = 0;
     await http.upload(path, { token: "", file: new Blob(["?"]) });
     expect(asked[2]).toEqual({ "Content-Type": "application/octet-stream" });
 
-    // No answer comes if the connection breaks.
+    // The upload fails if the connection breaks.
     breaks = true;
     await expect(http.upload(path, { token: "", file })).rejects.toThrow(
       "the file could not be sent",
@@ -145,7 +145,7 @@ describe("http", () => {
   });
 
   it("reads no more of a file than its first bytes, if it is told how many", async () => {
-    // The file comes in parts of four bytes, until it is let go of.
+    // The body arrives in chunks of four bytes until it is cancelled.
     let sent = 0;
     let cancelled = false;
     const body = new ReadableStream<Uint8Array>({
@@ -169,7 +169,7 @@ describe("http", () => {
     expect(cancelled).toBe(true);
     expect(sent).toBeLessThan(5);
 
-    // A file that is shorter comes whole.
+    // A shorter file comes whole.
     answers(200, "to do", type);
     const whole = await http.download("/a", { token: "", first: 6 });
     expect(await whole.file!.text()).toBe("to do");
@@ -196,8 +196,8 @@ describe("an API at another address than the console's", () => {
   });
 });
 
-// streams has the API answer the next request with a stream of the chunks,
-// and returns what the stream called, in order.
+// streams stubs fetch to respond with a stream of the chunks, and returns the
+// stub, the handlers, and the handlers' calls in order.
 function streams(status: number, chunks: string[]) {
   const body = new ReadableStream<Uint8Array>({
     start(controller) {

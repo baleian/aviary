@@ -1,9 +1,9 @@
 import { cls } from "../lib/cls.ts";
 import { Icon } from "../ui/Icon.tsx";
 
-// The small parts that the components of the catalogs share.
+// Small parts that the catalogs' components share.
 
-// Unloaded stands for a picture, a video or a sound that is not loaded.
+// Unloaded stands in for an image, a video or audio that is not loaded.
 export function Unloaded({ text, size }: { text?: string; size?: string }) {
   return (
     <div className={cls("a2-unloaded", size)}>
@@ -13,7 +13,7 @@ export function Unloaded({ text, size }: { text?: string; size?: string }) {
   );
 }
 
-// Errors shows what the checks of an input found, once its value has been
+// Errors shows an input's first validation error, once the input has been
 // changed or left.
 export function Errors({
   shown,
@@ -31,8 +31,8 @@ export function Errors({
   );
 }
 
-// How a request for approval was answered: by which option and whom. A
-// line alone also says what the request was about.
+// How an approval request was answered: the option, and by whom. A line
+// shown alone also names the tool that the request was about.
 export interface Answered {
   option?: string;
   allowed?: boolean;
@@ -73,8 +73,8 @@ export function AnswerLine({
   );
 }
 
-// Command is a command that a tool runs. Without a kind it is part of a
-// step, which says where the command runs.
+// Command shows a command that a tool runs. Without a kind it is part of a
+// step, and shows where the command runs.
 export function Command({
   input,
   kind,
@@ -82,7 +82,7 @@ export function Command({
 }: {
   input: Record<string, unknown>;
   kind?: string;
-  // The code that the command exited with, if it is to be said.
+  // The command's exit code, if it is to be shown.
   exit?: number | null;
 }) {
   return (

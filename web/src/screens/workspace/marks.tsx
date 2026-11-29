@@ -13,7 +13,7 @@ const ICONS: Partial<Record<Standing, [tone: string, glyph: IconName]>> = {
   none: ["c-grey", "chat"],
 };
 
-// StateIcon is the small mark of how a session or a turn stands, for lists.
+// StateIcon is the small state icon of a session or a turn, for lists.
 export function StateIcon({ stands }: { stands: Standing }) {
   if (working(stands)) return <span className="ring" />;
   const [tone, glyph] = ICONS[stands] ?? ["c-grey", "cancel"];
@@ -24,7 +24,7 @@ export function StateIcon({ stands }: { stands: Standing }) {
   );
 }
 
-// SessionTitle is the title of a session, or that it has none.
+// SessionTitle shows a session's title, or a placeholder when it has none.
 export function SessionTitle({
   session,
   tag: Tag = "b",
@@ -39,7 +39,7 @@ export function SessionTitle({
   );
 }
 
-// What a session says of its sandbox, each with its word and its glyph.
+// The label and glyph of each sandbox state.
 const SANDBOXES: Record<
   NonNullable<Session["sandbox"]>,
   readonly [word: string, glyph?: IconName]
@@ -49,9 +49,8 @@ const SANDBOXES: Record<
   lost: ["Lost", "warn"],
 };
 
-// SandboxBadge says whether the sandbox of a session is awake, asleep or
-// lost. With always, it also says that there is none: not yet,
-// or no longer.
+// SandboxBadge shows whether a session's sandbox is awake, asleep or lost.
+// With always, it also shows when there is none, not yet or no longer.
 export function SandboxBadge({
   session,
   always,
@@ -65,7 +64,7 @@ export function SandboxBadge({
   if (!session.sandbox) {
     return always ? <span className="sb gone">Not started</span> : null;
   }
-  // The API may say what this build does not know.
+  // The API may send a state this build does not know.
   const [word, glyph] = SANDBOXES[session.sandbox] ?? [session.sandbox];
   return (
     <span
@@ -78,7 +77,7 @@ export function SandboxBadge({
   );
 }
 
-// SandboxMark is the badge of the sandbox without its word, for a list.
+// SandboxMark is the sandbox badge's glyph without its label, for lists.
 export function SandboxMark({ session }: { session: Session }) {
   const mark = session.sandbox && SANDBOXES[session.sandbox];
   if (session.ended_at || !mark) return null;

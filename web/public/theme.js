@@ -1,11 +1,11 @@
 // Sets the theme before the first paint, so that a dark page does not flash
-// light. src/theme.ts keeps it from then on.
+// light. src/theme.ts takes over after that.
 (function () {
   let chosen = "system";
   try {
     chosen = localStorage.getItem("aviary.theme") || "system";
   } catch {
-    // Without storage the theme is that of the system.
+    // Without storage, follow the system.
   }
   const dark =
     chosen === "dark" ||

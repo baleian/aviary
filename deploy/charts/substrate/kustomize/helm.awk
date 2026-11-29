@@ -4,18 +4,18 @@
 #	AVIARY_INCLUDE_<name>   a line of the list or map that the template
 #	                        substrate.<name> renders, at its indentation
 #	ko://go.ate.dev/substrate/cmd/<image>, ${ENVOY_DATAPLANE_IMAGE}
-#	                        the image of the release
+#	                        the release's image
 #	gs://gvisor/<path>      <path> under substrate.gvisor.location
 #
-# and adds to the configuration of the egress gateway what _attribution.tpl
-# defines: its filters before the router of the CONNECT leg, which comes after
-# the leg's ext_proc of stat_prefix egress_identity, its filter of the legs
-# that read requests in place of the #ATE_MITM_EXTPROC_FILTER markers, its
-# cluster in place of the #ATE_MITM_EXTPROC_CLUSTER marker, its fields after
-# the actor of each JSON line of the access log, those of a request in the
-# lines of the legs mitm and cleartext, and the share of the requests that the
-# log writes in place of the 1% of the release. It fails if the configuration
-# does not have each of these places as often as the release has them.
+# It also adds what _attribution.tpl defines to the egress gateway's
+# configuration: the filters before the CONNECT leg's router, which follows
+# the leg's ext_proc with stat_prefix egress_identity; the filter of the legs
+# that read requests, in place of the #ATE_MITM_EXTPROC_FILTER markers; the
+# cluster, in place of the #ATE_MITM_EXTPROC_CLUSTER marker; the fields after
+# the actor in each JSON line of the access log, with a request's fields in
+# the lines of the mitm and cleartext legs; and the share of requests that
+# the log writes, in place of the release's sampling. It fails unless the
+# configuration has each of these places as often as the release has them.
 #
 # Braces in the manifests stay text.
 BEGIN {

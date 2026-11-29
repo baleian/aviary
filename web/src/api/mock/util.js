@@ -1,6 +1,6 @@
-// Small helpers of the mock.
+// Helpers for the mock backend.
 
-// uuid7 returns a UUID of version 7 for a time. IDs made later sort later.
+// uuid7 returns a version 7 UUID for the time ms. Later IDs sort later.
 let lastStamp = 0;
 let sequence = 0;
 export function uuid7(ms = Date.now(), random = Math.random) {
@@ -12,8 +12,8 @@ export function uuid7(ms = Date.now(), random = Math.random) {
   const hex = (n, width) =>
     Math.floor(n).toString(16).padStart(width, "0").slice(-width);
   const stamp = hex(ms, 12);
-  // The IDs of one millisecond are told apart by their place in it, which
-  // comes before what is random.
+  // Within a millisecond, a sequence number before the random bits keeps
+  // the IDs in order.
   const a = hex(sequence * 0x10 + random() * 0x10, 3);
   const b = hex(0x8000 + random() * 0x3fff, 4);
   const c = hex(random() * 0xffffff, 6) + hex(random() * 0xffffff, 6);
@@ -21,7 +21,7 @@ export function uuid7(ms = Date.now(), random = Math.random) {
 }
 
 // seeded returns a random number generator that repeats for a seed, so that
-// the example data has the same IDs after every reload.
+// the example data keeps its IDs across reloads.
 export function seeded(seed) {
   let state = seed >>> 0;
   return () => {

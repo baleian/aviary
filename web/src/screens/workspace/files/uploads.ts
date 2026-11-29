@@ -2,47 +2,46 @@ import { useSyncExternalStore } from "react";
 import { putFile, refresh } from "../../../api/workspace.ts";
 import { join } from "./state.ts";
 
-// A file that is put into a workspace, and where.
+// Picked is a file to upload into a workspace, and where it goes.
 export interface Picked {
-  // The path of the file below the directory that it is put into: its name,
-  // or its place in the folder that it was picked with.
+  // The path below the target directory: the file's name, or its path within
+  // the folder it was picked with.
   path: string;
   file: File;
 }
 
-// The files of a session that are being put into its workspace: how many,
-// how many of them have gone and how many have failed, and the bytes.
+// Batch is the progress of a session's uploads into its workspace.
 export interface Batch {
   total: number;
   done: number;
   failed: number;
   bytes: number;
   sent: number;
-  // Whether files are still going.
+  // Whether uploads are still running.
   going: boolean;
-  // Why the first of those that failed did.
+  // Why the first failed upload failed.
   why?: string;
 }
 
 interface Running extends Batch {
-  // What is left to send, and what gives the uploads up.
+  // The files left to send, and the controller that cancels the uploads.
   waiting: { to: string; file: File }[];
   stop: AbortController;
-  // The bytes of the files that are going, by path.
+  // The bytes sent of each file in flight, by path.
   partial: Map<string, number>;
   // The files that failed, to send again.
   again: { to: string; file: File }[];
-  // When the tree was last told of what has arrived.
+  // When the tree was last refreshed.
   shown: number;
   onDone?: (batch: Batch) => void;
 }
 
-// How many files go at a time.
+// How many files upload at a time.
 const AT_ONCE = 3;
 
 const batches = new Map<string, Running>();
 const listeners = new Set<() => void>();
-// What is told of each session, which changes only when its batch does.
+// Each session's snapshot for useBatch, replaced only when its batch changes.
 const told = new Map<string, Batch | undefined>();
 
 function tell(session: string) {
@@ -64,8 +63,7 @@ function tell(session: string) {
   for (const listener of listeners) listener();
 }
 
-// useBatch returns the files of the session that are being put into its
-// workspace, if there are any.
+// useBatch returns the session's uploads, if there are any.
 export function useBatch(session: string): Batch | undefined {
   return useSyncExternalStore(
     (listener) => {
@@ -78,8 +76,8 @@ export function useBatch(session: string): Batch | undefined {
   );
 }
 
-// upload puts the files into the directory of the session's workspace, a
-// few at a time, and adds to what is already going there. onDone is called
+// upload puts the files into a directory of the session's workspace, a few
+// at a time, joining the running batch if there is one. onDone is called
 // once nothing is left, with how many went and how many failed.
 export function upload(
   session: string,
@@ -114,7 +112,7 @@ export function upload(
   send(session, batch);
 }
 
-// send starts as many of the files that wait as may go at a time.
+// send starts waiting files until AT_ONCE are in flight.
 function send(session: string, batch: Running) {
   if (batch.stop.signal.aborted) return;
   while (batch.partial.size < AT_ONCE && batch.waiting.length) {
@@ -141,7 +139,7 @@ function send(session: string, batch: Running) {
       )
       .finally(() => {
         batch.partial.delete(sending.to);
-        // What the tree shows follows the files as they arrive.
+        // Refresh the tree as files arrive, but not on every file.
         if (Date.now() - batch.shown > 800) {
           batch.shown = Date.now();
           void refresh(session);
@@ -157,7 +155,7 @@ function send(session: string, batch: Running) {
   }
 }
 
-// retry sends again the files of the session that failed.
+// retry sends the session's failed files again.
 export function retry(session: string, onDone?: (batch: Batch) => void) {
   const batch = batches.get(session);
   if (!batch || batch.going || !batch.again.length) return;
@@ -166,8 +164,7 @@ export function retry(session: string, onDone?: (batch: Batch) => void) {
   upload(session, "", again, onDone);
 }
 
-// dismiss gives up the files of the session that have not gone yet, and
-// forgets the batch.
+// dismiss cancels the session's unfinished uploads and forgets the batch.
 export function dismiss(session: string) {
   batches.get(session)?.stop.abort();
   batches.delete(session);
@@ -175,8 +172,8 @@ export function dismiss(session: string) {
   void refresh(session);
 }
 
-// fromInput returns the files that were picked with a file input: by name,
-// or by their place in the folder if a folder was picked.
+// fromInput returns the files picked with a file input, each at its name, or
+// at its path within the folder if a folder was picked.
 export function fromInput(files: FileList): Picked[] {
   return [...files].map((file) => ({
     path: file.webkitRelativePath || file.name,
@@ -184,8 +181,8 @@ export function fromInput(files: FileList): Picked[] {
   }));
 }
 
-// fromDrop returns the files that were dropped, with those of the folders
-// among them. What was dropped is read at once: it is gone after the event.
+// fromDrop returns the dropped files, including those in dropped folders. The
+// items are read at once because the browser clears them after the event.
 export function fromDrop(data: DataTransfer): Promise<Picked[]> {
   const roots: FileSystemEntry[] = [];
   const plain: File[] = [];
@@ -215,7 +212,7 @@ async function collect(entries: FileSystemEntry[]): Promise<Picked[]> {
       return;
     }
     const reader = (entry as FileSystemDirectoryEntry).createReader();
-    // A directory is read a part at a time, until a part is empty.
+    // readEntries returns a directory in parts, until an empty one.
     for (;;) {
       const part = await new Promise<FileSystemEntry[]>((resolve, reject) =>
         reader.readEntries(resolve, reject),
@@ -228,8 +225,8 @@ async function collect(entries: FileSystemEntry[]): Promise<Picked[]> {
   return picked;
 }
 
-// tops returns the names that the files have in the directory that they
-// are put into: of the files themselves, and of the folders that hold them.
+// tops returns the top-level names the files take in the target directory:
+// the files' own names, or those of the folders that hold them.
 export function tops(picked: Picked[]): string[] {
   return [...new Set(picked.map(({ path }) => path.split("/")[0]))];
 }

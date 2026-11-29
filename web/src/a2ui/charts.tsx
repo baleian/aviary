@@ -7,13 +7,13 @@ import {
 import { cls } from "../lib/cls.ts";
 import { type How, show, ticks, useWidth } from "./numbers.ts";
 
-// What the components of data draw: charts, their legends and tables, the
-// line of a figure, and the cells of a table. The series take the colours
-// of the categorical palette in a fixed order.
+// What the data components draw: charts with their legends and tables, a
+// figure's sparkline, and table cells. Series take the colors of the
+// categorical palette in a fixed order.
 
-// A column of a table: how its cells show, as text, a number, a badge
-// whose tone the value names in tones, a bar of a share from 0 to 1, a
-// change, whose good way better names, or code.
+// A table column. kind sets how its cells show: as text, a number, a badge
+// in the tone that tones maps its value to, a bar of a fraction from 0 to 1,
+// a change that is good in the direction of better, or code.
 export interface Column extends How {
   key: string;
   label: string;
@@ -149,12 +149,12 @@ export function DataTable({
   );
 }
 
-// The room around the plot: for the values of the axis, the labels of the
-// categories and the labels at the end of the lines.
+// The room around the plot, for the axis values, the category labels and the
+// labels at the ends of the lines.
 const PAD = { top: 14, right: 14, bottom: 28 };
 
-// top returns the path of a bar whose data end is rounded and whose end at
-// the baseline is square.
+// bar returns the path of a bar whose data end is rounded and whose baseline
+// end is square.
 function bar(x: number, y: number, w: number, h: number, up = true): string {
   if (h <= 0) return "";
   const r = Math.min(4, w / 2, h);
@@ -583,7 +583,8 @@ export function Segments({
   );
 }
 
-// The steps of the sequential ramp, from near nothing to the most.
+// How many steps the sequential ramp has, from the faintest to the
+// strongest.
 const STEPS = 7;
 
 export function Heatmap({

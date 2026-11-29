@@ -7,13 +7,13 @@
 # a token with
 #   curl <keycloak>/realms/aviary/protocol/openid-connect/token \
 #     -d grant_type=password -d client_id=aviary -d username=alice -d password=alice
-# Tokens last an hour, have the audience "aviary", and carry the groups of
-# the user in the claim "groups".
+# Tokens last an hour, have the audience "aviary", and carry the user's
+# groups in the "groups" claim.
 #
-# Keycloak is at http://keycloak.localhost:8081 for a browser on this machine
-# and for the cluster alike, so that its tokens name one issuer: browsers
-# take a name under "localhost" for the machine itself, and in the cluster
-# the name is the Service keycloak of the namespace localhost, below.
+# Keycloak is at http://keycloak.localhost:8081 both for a browser on this
+# machine and inside the cluster, so that its tokens name one issuer:
+# browsers resolve names under "localhost" to this machine, and in the
+# cluster the name is the Service keycloak in the namespace localhost, below.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -97,7 +97,7 @@ spec:
             # requested.
             - name: KC_HOSTNAME
               value: http://keycloak.localhost:8081
-            # Otherwise the JVM sizes its heap from the memory of the node.
+            # Otherwise the JVM sizes its heap from the node's memory.
             - name: JAVA_OPTS_KC_HEAP
               value: -Xms64m -Xmx512m
           ports:

@@ -1,6 +1,6 @@
-# Migrates the database schema before the Supervisors of a release start. A
+# Migrates the database schema before the release's Supervisors start. A
 # failure stops the install or upgrade. The Supervisors never change the
-# schema themselves, so those of the previous release keep running
+# schema themselves, so the previous release's Supervisors keep running
 # meanwhile.
 apiVersion: batch/v1
 kind: Job

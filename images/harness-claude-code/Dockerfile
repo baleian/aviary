@@ -3,16 +3,15 @@ USER root
 ARG NPM_CONFIG_REGISTRY
 RUN --mount=type=cache,target=/root/.npm \
     npm install --global @agentclientprotocol/claude-agent-acp@0.109.1
-# Every session starts in the bypassPermissions mode, in which Claude Code
-# acts without asking, except for what only a person may answer, such as the
-# approval of a plan. WebFetch does not ask api.anthropic.com about a host
-# first: the installation decides which hosts a session reaches.
+# Every session starts in bypassPermissions mode, in which Claude Code acts
+# without asking, except for what only a person can answer, such as approving
+# a plan. WebFetch does not check a host with api.anthropic.com first: the
+# installation decides which hosts a session reaches.
 COPY managed-settings.json /etc/claude-code/managed-settings.json
 COPY --chmod=755 claude-agent-acp-aviary /usr/local/bin/claude-agent-acp-aviary
-# Without telemetry, error reports, update checks and feature flags. Claude
-# Code reads instructions for every session from CLAUDE.md in its directory in
-# the session home. Its adapter titles a call of a tool of an MCP server
-# "server: tool".
+# No telemetry, error reports, update checks or feature flags. Claude Code
+# reads instructions for every session from CLAUDE.md in its directory in the
+# session home. Its ACP adapter titles an MCP tool call "server: tool".
 ENV CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
     AVIARY_HARNESS_COMMAND=claude-agent-acp-aviary \
     AVIARY_INSTRUCTIONS_FILE=/home/.claude/CLAUDE.md \

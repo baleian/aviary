@@ -1,44 +1,43 @@
 import { getDocument, GlobalWorkerOptions, type RenderTask } from "pdfjs-dist";
 
-// PDF.js reads documents in a worker, which this module starts when it is
-// first asked for: the web UI loads the module only to show a PDF.
+// PDF.js parses documents in a worker, which starts when this module is
+// imported. The web UI imports the module only to show a PDF.
 GlobalWorkerOptions.workerPort = new Worker(
   new URL("pdfjs-dist/build/pdf.worker.min.mjs", import.meta.url),
   { type: "module" },
 );
 
-// A page that is being drawn.
+// A page being rendered.
 export interface Drawing {
   done: Promise<void>;
   cancel(): void;
 }
 
-// The pages of a PDF that is open.
+// An open PDF.
 export interface Pages {
   count: number;
-  // How wide the first page is for its height.
+  // The first page's width divided by its height.
   ratio: number;
-  // draw draws a page, of which the first is 1, on the canvas, so many
-  // pixels wide. done fails if the page cannot be drawn, and if cancel
-  // stopped the drawing.
+  // draw renders a page, numbered from 1, on canvas at width pixels. done
+  // rejects if the page cannot be rendered or cancel stopped it.
   draw(page: number, canvas: HTMLCanvasElement, width: number): Drawing;
-  // close lets go of the document, and of what is being drawn of it.
+  // close releases the document and anything being rendered from it.
   close(): void;
 }
 
-// Where the web UI serves what PDF.js reads when a document needs it: see
+// Where the web UI serves the files that PDF.js loads on demand: see
 // vite.config.ts.
 const DATA = "/pdfjs/";
 
-// open reads a PDF. It fails if the file is not one that PDF.js can read.
+// open opens a PDF. It fails if PDF.js cannot read the file.
 export async function open(file: Blob): Promise<Pages> {
   const task = getDocument({
     data: new Uint8Array(await file.arrayBuffer()),
     cMapUrl: DATA + "cmaps/",
     standardFontDataUrl: DATA + "standard_fonts/",
     wasmUrl: DATA + "wasm/",
-    // The content security policy of the web UI lets no WebAssembly be
-    // compiled, so the decoders run as scripts.
+    // The web UI's content security policy does not allow compiling
+    // WebAssembly, so the decoders run as JavaScript.
     useWasm: false,
   });
   const document = await task.promise;

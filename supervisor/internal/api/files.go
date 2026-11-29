@@ -17,12 +17,12 @@ import (
 	"aviary/supervisor/internal/sandbox"
 )
 
-// The workspace of a session is the directory of its sandbox in which its
-// agent works. The runner of the sandbox, which is woken for them, reads and
-// writes its files. A path is relative to the workspace, with slashes
-// between its elements, and empty for the workspace itself. A session
-// without a sandbox has no files: its workspace lists as empty, and it gets a
-// sandbox with the first file that is written there.
+// A session's workspace is the directory in its sandbox where its agent
+// works. The sandbox's runner, which is woken for these requests, reads and
+// writes the files. A path is relative to the workspace, uses slashes, and
+// is empty for the workspace itself. An ended session's files cannot be read
+// or written. Another session without a sandbox has no files: its workspace
+// lists as empty, and writing the first file creates the sandbox.
 
 var (
 	errInvalidPath      = &apiError{status: http.StatusBadRequest, Code: "invalid_request", Message: "path must be a relative path below the workspace, such as src/main.go"}
@@ -37,8 +37,8 @@ var (
 )
 
 const (
-	// Default numbers of entries of a listing of a directory and of a search,
-	// and the maximum of both.
+	// Default numbers of entries in a directory listing and in a search, and
+	// the maximum for both.
 	defaultListedFiles = 200
 	defaultFoundFiles  = 100
 	maxListedFiles     = 1000
@@ -48,8 +48,8 @@ const (
 	maxName = 255
 )
 
-// The Content-Range headers of a part of a file, and of a file that has no
-// such part.
+// The Content-Range header of a part of a file, and of a range that the file
+// does not have.
 var (
 	partOfFile   = regexp.MustCompile(`^bytes \d+-\d+/\d+$`)
 	noPartOfFile = regexp.MustCompile(`^bytes \*/\d+$`)
@@ -58,16 +58,16 @@ var (
 // fileEntry is an entry of a workspace as the API returns it.
 type fileEntry struct {
 	Name string `json:"name"`
-	// Type is "file", "directory", "other", or "symlink" for a link that
-	// names nothing in the workspace. Another link has the type of what it
-	// names.
+	// Type is "file", "directory", "other", or "symlink" for a link whose
+	// target is missing or outside the workspace. Other links have their
+	// target's type.
 	Type string `json:"type"`
 	// Size is the size of a file, in bytes.
 	Size       *int64    `json:"size,omitempty"`
 	ModifiedAt time.Time `json:"modified_at"`
 	// Target is the path that a link names.
 	Target string `json:"target,omitempty"`
-	// Path is where an entry that a search found is in the workspace.
+	// Path is the workspace path of an entry that a search found.
 	Path string `json:"path,omitempty"`
 }
 
@@ -100,8 +100,8 @@ func workspacePath(r *http.Request) (string, error) {
 	return path, nil
 }
 
-// filePath is like workspacePath for a request about a file, whose path is
-// not empty.
+// filePath is like workspacePath, for a request about a file, whose path
+// must not be empty.
 func filePath(r *http.Request) (string, error) {
 	path, err := workspacePath(r)
 	if err == nil && path == "" {
@@ -110,8 +110,7 @@ func filePath(r *http.Request) (string, error) {
 	return path, err
 }
 
-// fileRefusal returns the refusal of the API for an error of a session's
-// workspace, or the error as it is.
+// fileRefusal returns the API error for a workspace error, or err unchanged.
 func fileRefusal(err error) error {
 	switch {
 	case errors.Is(err, driver.ErrNoSandbox), errors.Is(err, sandbox.ErrNotFound):
@@ -134,8 +133,8 @@ func fileRefusal(err error) error {
 	return err
 }
 
-// asDownload makes the response a download of a file with the name: a
-// browser does not open at the address of the API what an agent wrote.
+// asDownload makes the response a download of a file with the name, so that
+// a browser never renders what an agent wrote at the API's origin.
 func asDownload(w http.ResponseWriter, name, mediaType string) {
 	header := w.Header()
 	header.Set("Content-Type", mediaType)
@@ -144,9 +143,9 @@ func asDownload(w http.ResponseWriter, name, mediaType string) {
 	header.Set("Content-Security-Policy", "sandbox")
 }
 
-// pass passes what the runner sends on to the client. The status is already
-// sent, so a response that fails is cut off: the client knows then that it
-// does not have all of it.
+// pass copies what the runner sends to the client. The status is already
+// sent, so a failed copy cuts the response off, and the client knows that it
+// is incomplete.
 func pass(w http.ResponseWriter, r *http.Request, from io.Reader) {
 	if _, err := io.Copy(w, from); err != nil {
 		// A client that went away is not an error.
@@ -157,9 +156,9 @@ func pass(w http.ResponseWriter, r *http.Request, from io.Reader) {
 	}
 }
 
-// listFiles lists a directory of the workspace: its directories first, and
-// each kind by name. The query parameter after is the next of an earlier
-// listing of the directory, which goes on from there.
+// listFiles lists a workspace directory: its directories first, and each kind
+// by name. The query parameter after is the next value of an earlier listing
+// of the directory, which this one continues.
 func (a *api) listFiles(w http.ResponseWriter, r *http.Request) error {
 	sessionID, err := pathID(r, "sid")
 	if err != nil {
@@ -193,7 +192,7 @@ func (a *api) listFiles(w http.ResponseWriter, r *http.Request) error {
 	listed, next, err := workspace.List(r.Context(), path, after, limit)
 	switch {
 	case errors.Is(err, sandbox.ErrInvalidPath):
-		// The path is one below the workspace.
+		// The path is already checked, so the runner refused after.
 		return invalid("after must be the next of a listing of the directory")
 	case err != nil:
 		return fileRefusal(err)
@@ -203,8 +202,8 @@ func (a *api) listFiles(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// searchFiles finds the entries of the workspace whose names have the query,
-// whatever the case of their letters.
+// searchFiles finds the workspace entries whose names contain the query,
+// ignoring case.
 func (a *api) searchFiles(w http.ResponseWriter, r *http.Request) error {
 	sessionID, err := pathID(r, "sid")
 	if err != nil {
@@ -240,8 +239,8 @@ func (a *api) searchFiles(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// readFile sends a file of the workspace, or the range of it that the
-// request asks for, as a download.
+// readFile sends a workspace file, or the range of it that the request asks
+// for, as a download.
 func (a *api) readFile(w http.ResponseWriter, r *http.Request) error {
 	sessionID, err := pathID(r, "sid")
 	if err != nil {
@@ -261,8 +260,8 @@ func (a *api) readFile(w http.ResponseWriter, r *http.Request) error {
 		return fileRefusal(err)
 	}
 	defer content.Body.Close()
-	// What the runner says of the range is passed on only in the form that
-	// such a header has.
+	// The runner's Content-Range is passed on only if it has the header's
+	// form.
 	header := w.Header()
 	status := http.StatusOK
 	switch {
@@ -288,9 +287,8 @@ func (a *api) readFile(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// writeFile writes the body of the request as a file of the workspace, in
-// place of the one that is there, with the directories above it that are
-// missing.
+// writeFile writes the request body to a workspace file, replacing any file
+// at the path and creating the missing directories above it.
 func (a *api) writeFile(w http.ResponseWriter, r *http.Request) error {
 	sessionID, err := pathID(r, "sid")
 	if err != nil {
@@ -300,7 +298,7 @@ func (a *api) writeFile(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	// A file that is refused wakes no sandbox.
+	// A refused file wakes no sandbox.
 	switch size := r.ContentLength; {
 	case size < 0:
 		return errLengthRequired
@@ -324,9 +322,9 @@ func (a *api) writeFile(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// archiveFiles sends a directory of the workspace as a ZIP file, which the
-// runner writes while it is sent. The paths in it begin with the name of the
-// directory, or with "workspace".
+// archiveFiles sends a workspace directory as a ZIP file, which the runner
+// writes while it is sent. The paths in it begin with the directory's name,
+// or with "workspace" for the whole workspace.
 func (a *api) archiveFiles(w http.ResponseWriter, r *http.Request) error {
 	sessionID, err := pathID(r, "sid")
 	if err != nil {

@@ -39,15 +39,15 @@ func variables(container any) map[string]string {
 	return list
 }
 
-// The chart installs Substrate for the Supervisors of the release, with the
-// values of the installation.
+// The chart installs Substrate for the release's Supervisors, with the
+// installation's values.
 func TestSubstrate(t *testing.T) {
 	for _, test := range []struct {
 		values, registry, location, upload, detach, database, storageSecret, gvisor string
 		storage                                                                     map[string]string
 		registryReplacement, credentialProvider                                     bool
 	}{
-		// The store of the chart.
+		// The chart's store.
 		{values: "default", registry: "ghcr.io/agent-substrate/substrate", location: "s3://aviary/", upload: "5m", detach: "30m",
 			database: "substrate-database", storageSecret: "substrate-store", gvisor: "gs://gvisor/",
 			storage: map[string]string{"AWS_REGION": "us-east-1", "AWS_ENDPOINT_URL": "http://substrate-store.aviary-system.svc:7070", "AWS_S3_USE_PATH_STYLE": "true",
@@ -82,8 +82,8 @@ func TestSubstrate(t *testing.T) {
 		if location := at(find(objects, "ConfigMap", "ate-api-server-envvars"), "data", "ATE_API_SNAPSHOT_LOCATION"); location != test.location {
 			t.Errorf("%s: snapshot location = %v, want %s", test.values, location, test.location)
 		}
-		// atelet downloads the releases of gVisor from the location of the
-		// values, at their paths in gs://gvisor.
+		// atelet downloads the gVisor releases from the location in the values,
+		// at their paths in gs://gvisor.
 		releases := 0
 		for _, version := range at(find(objects, "SandboxConfig", "gvisor-default"), "spec", "versions").([]any) {
 			for arch, assets := range at(version, "assets").(map[string]any) {
@@ -128,8 +128,7 @@ func TestSubstrate(t *testing.T) {
 				t.Errorf("%s: %v object storage env = %v", test.values, at(workload, "metadata", "name"), storage)
 			}
 		}
-		// The Supervisors keep the files that messages carry in the same
-		// object storage.
+		// The Supervisors keep message attachments in the same object storage.
 		supervisor := variables(container(find(objects, "Deployment", "aviary-supervisor"), "supervisor"))
 		if supervisor["AVIARY_OBJECT_STORAGE"] != test.location {
 			t.Errorf("%s: Supervisor object storage = %q, want %s", test.values, supervisor["AVIARY_OBJECT_STORAGE"], test.location)
@@ -163,8 +162,8 @@ func TestSubstrate(t *testing.T) {
 	}
 }
 
-// Substrate's own Secrets come from the values when they name none, and the
-// API server checks the tokens of the cluster's issuer.
+// The chart makes Substrate's Secrets from the values when the values name
+// none, and the API server accepts tokens from the cluster's issuer.
 func TestSubstrateSettings(t *testing.T) {
 	objects := chart(t, "default")
 	if find(objects, "Secret", "substrate-database") != nil || find(objects, "Secret", "substrate-object-storage") != nil {
@@ -205,7 +204,7 @@ func TestSubstrateSettings(t *testing.T) {
 		t.Errorf("telemetry = %v", find(objects, "ConfigMap", "ate-otel-config"))
 	}
 
-	// An installation whose Substrate is installed apart.
+	// An installation with Substrate installed separately.
 	for _, object := range chart(t, "set") {
 		if namespace := at(object, "metadata", "namespace"); namespace == "ate-system" || namespace == "podcertificate-controller-system" ||
 			at(object, "metadata", "name") == "substrate-store" {
@@ -214,10 +213,9 @@ func TestSubstrateSettings(t *testing.T) {
 	}
 }
 
-// Without a location of the object storage, the store of the chart keeps the
-// snapshots and the files of messages in a volume, which it makes or which
-// the values name, and only the API server, atelet and the Supervisors reach
-// it.
+// Without an object storage location, the chart's store keeps snapshots and
+// message attachments in a volume, one that it makes or that the values name.
+// Only the API server, atelet and the Supervisors reach it.
 func TestSubstrateStore(t *testing.T) {
 	for _, test := range []struct {
 		values, claim  string

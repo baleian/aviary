@@ -64,7 +64,7 @@ func (suite suite) testMcpServers(t *testing.T) {
 	}
 
 	// The rest of a server is replaced together, and its slug stays. A server
-	// that listed no tools has listed them all the same.
+	// that listed no tools still has ToolsListedAt.
 	relisted := listed.Add(time.Minute)
 	replaced, err := st.ReplaceMcpServer(ctx, store.McpServer{
 		ID: given.ID, Slug: "renamed", Name: "Tracker", URL: "https://tracker.example.com/v2/sse", Transport: store.TransportSSE,
@@ -165,8 +165,7 @@ func (suite suite) testAgentMcpServers(t *testing.T) {
 	if err != nil || !slices.Equal(agent.McpServers, []uuid.UUID{first, third}) {
 		t.Fatalf("CreateAgent = %v, %v, want its servers in the order of the project's", agent.McpServers, err)
 	}
-	// read returns the servers of the agent, as it is read alone and with the
-	// others of the project.
+	// read returns the agent's servers, checking that Agent and Agents agree.
 	read := func() []uuid.UUID {
 		t.Helper()
 		alone, err := st.Agent(ctx, agent.ID)
@@ -228,7 +227,6 @@ func (suite suite) testSessionMcpServers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// of returns the servers of the sessions.
 	of := func(sessions ...uuid.UUID) map[uuid.UUID][]uuid.UUID {
 		t.Helper()
 		got, err := st.SessionMcpServers(ctx, sessions)
@@ -287,7 +285,7 @@ func (suite suite) testSessionMcpServers(t *testing.T) {
 		t.Errorf("SessionMcpServers after a server was deleted = %v, want %v", got, want)
 	}
 
-	// A session that has ended has none, and keeps them as they were.
+	// A session that has ended has no servers, and refuses changes to them.
 	if _, err := st.EndSession(ctx, plain.ID, ""); err != nil {
 		t.Fatal(err)
 	}

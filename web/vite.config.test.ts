@@ -13,9 +13,8 @@ afterEach(async () => {
   for (const close of closing.splice(0)) await close();
 });
 
-// serving starts the development server with an API to pass requests on
-// to, and returns where the development server listens. The API is what
-// answers a request.
+// serving starts the development server in front of an API that answers
+// with api, and returns the development server's URL.
 async function serving(api: Parameters<typeof createApi>[1]) {
   const upstream = createApi(api);
   await new Promise<void>((resolve) =>
@@ -25,8 +24,8 @@ async function serving(api: Parameters<typeof createApi>[1]) {
   closing.push(() => upstream.close());
   const { port } = upstream.address() as AddressInfo;
   vi.stubEnv("AVIARY_API", `http://127.0.0.1:${port}`);
-  // The server keeps what it prepares in a folder of its own, and prepares
-  // no dependencies: a development server that runs meanwhile keeps its own.
+  // Use a cache directory of its own and optimize no dependencies, so that
+  // a development server running at the same time keeps its cache.
   const cacheDir = await mkdtemp(join(tmpdir(), "aviary-web-"));
   closing.push(() => rm(cacheDir, { recursive: true, force: true }));
   const server = await createServer({
@@ -74,7 +73,7 @@ it("tells the console of an API that the browser calls itself", async () => {
 });
 
 it("passes the headers of an event stream on before its first event", async () => {
-  // The stream is open, and nothing happens in it for a long time.
+  // The stream stays open with no events.
   const url = await serving((_request, response) => {
     response.writeHead(200, { "Content-Type": "text/event-stream" });
     response.flushHeaders();
@@ -98,7 +97,7 @@ it("builds the licenses of the packages that it bundles in", async () => {
   const file = output.find((file) => file.fileName === "licenses.md");
   const licenses = file?.type === "asset" ? file.source.toString() : "";
   expect(licenses).toMatch(/^## react - \S+ \(MIT\)$/m);
-  // The fonts too, which only the styles name.
+  // Fonts too, which only the stylesheets reference.
   const fonts = output.filter(
     (file) => file.type === "asset" && file.fileName.endsWith(".woff2"),
   ) as Rolldown.OutputAsset[];

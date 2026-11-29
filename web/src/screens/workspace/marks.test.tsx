@@ -14,7 +14,6 @@ const session = (more: Partial<Session>): Session => ({
   ...more,
 });
 
-// show draws the badge and the mark of the session.
 function show(of: Session) {
   const { container } = render(
     <>

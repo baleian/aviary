@@ -74,7 +74,7 @@
   text-align: left;
 }
 
-/* The sign-in page of the identity provider, which the mock stands in for. */
+/* The mock identity provider's sign-in page. */
 dialog.idp {
   width: min(400px, calc(100vw - 32px));
   border-radius: 12px;
@@ -658,8 +658,8 @@ a:hover .top > .go {
   opacity: 0.6;
 }
 
-/* The workspace of an agent: its sessions, and a conversation with the pane
-   that shows beside it. */
+/* An agent's workspace: its sessions, and a conversation with a pane beside
+   it. */
 .sess {
   display: grid;
   grid-template-columns: 292px minmax(0, 1fr);
@@ -671,8 +671,8 @@ a:hover .top > .go {
 .sess.no-list {
   grid-template-columns: minmax(0, 1fr);
 }
-/* The conversation and the pane beside it share what is left: the line
-   between them is dragged. */
+/* The conversation and the pane beside it share the remaining width, split
+   by a divider that can be dragged. */
 .work {
   position: relative;
   min-width: 0;
@@ -704,8 +704,7 @@ a:hover .top > .go {
   height: 72px;
   background: var(--king);
 }
-/* A conversation that has little room names its panes by their pictures
-   alone. */
+/* In a narrow conversation, the pane tabs show only their icons. */
 .work .conv {
   container: conv / inline-size;
 }
@@ -718,7 +717,8 @@ a:hover .top > .go {
     display: none;
   }
 }
-/* In a narrow window the files lie over the conversation, below its head. */
+/* In a narrow window, the files pane covers the conversation below its
+   header. */
 .over-pane {
   position: absolute;
   inset: 62px 0 0 auto;
@@ -882,7 +882,7 @@ a:hover .top > .go {
   justify-content: center;
   padding: 10px 0 4px;
 }
-/* Whether the sandbox of a session is awake, asleep, lost or gone. */
+/* Whether a session's sandbox is awake, asleep, lost or gone. */
 .sb {
   display: inline-flex;
   align-items: center;
@@ -1042,8 +1042,8 @@ a:hover .top > .go {
   flex: 1;
   min-height: 0;
   overflow: auto;
-  /* The room of the scrollbar is kept on both sides, so that the turns stay
-     in the middle and as wide when the conversation outgrows the window. */
+  /* Reserve the scrollbar's room on both sides, so that the turns stay
+     centered and keep their width when the conversation starts to scroll. */
   scrollbar-gutter: stable both-edges;
   padding: 0 0 8px;
   scroll-behavior: auto;
@@ -1099,7 +1099,7 @@ a:hover .top > .go {
   gap: 10px;
   margin-bottom: 16px;
 }
-/* What the user sent: the text, and below it the files, which may be as
+/* A user's message: the text, and below it the attachments, which may be as
    wide as the conversation. */
 .said-u {
   display: flex;
@@ -1360,8 +1360,8 @@ a:hover .top > .go {
   font: 500 12.5px/20px var(--mono);
   word-spacing: 0;
 }
-/* The MCP server of a tool call, in the place of its kind. On a short line
-   it gives way to the name of the tool. */
+/* A tool call's MCP server, in place of its kind. On a short line it yields
+   to the tool's name. */
 .step-t:has(+ .srv) {
   flex: 0 1 auto;
 }
@@ -1378,8 +1378,8 @@ a:hover .top > .go {
   background: var(--k50);
   color: var(--k-ink);
 }
-/* The inside of a tool card that is opened: a drawer below its line. What
-   is in it scrolls in its own box, and does not make the card wider. */
+/* An open tool card's body: a drawer below its line. Its content scrolls in
+   its own box instead of widening the card. */
 .step-b {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -1610,7 +1610,7 @@ a:hover .top > .go {
   font: 500 13px/20px var(--sans);
 }
 
-/* How a turn stands, below what the agent wrote. */
+/* The turn's status, below what the agent wrote. */
 .state {
   display: flex;
   align-items: center;
@@ -1737,8 +1737,8 @@ a:hover .top > .go {
 .composer.over {
   background: var(--k50);
 }
-/* The files that the message carries, above its text: two rows of them,
-   and the rest below. */
+/* The message's attachments, above its text: two rows show, and the rest
+   scroll. */
 .composer .files {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
@@ -1969,7 +1969,7 @@ a:hover .top > .go {
 .card + .card.sec {
   margin-top: 24px;
 }
-/* The settings of a dialog that few need, folded until they are asked for. */
+/* Dialog settings that few need, collapsed until opened. */
 .adv {
   margin-top: 16px;
 }
@@ -1994,9 +1994,9 @@ a:hover .top > .go {
 .adv > .fld {
   margin-top: 12px;
 }
-/* The headers of an endpoint in its dialog: a name, where the value comes
-   from, and the value. A value in a secret store takes a second line, below
-   the store. */
+/* An endpoint's headers in its dialog: a name, the source of the value, and
+   the value. A value in a secret store takes a second line, below the
+   store. */
 .hdrs {
   display: grid;
   gap: 8px;
@@ -2014,7 +2014,7 @@ a:hover .top > .go {
   grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
   gap: 8px;
 }
-/* A secret that Aviary stores, where its value would be. */
+/* A secret that Aviary stores, in place of its value. */
 .kept {
   display: flex;
   align-items: center;
@@ -2038,7 +2038,7 @@ a:hover .top > .go {
 .opt-body .kept {
   max-width: 320px;
 }
-/* The URL of an MCP server and how it is reached, side by side. */
+/* An MCP server's URL and transport, side by side. */
 .fld-row.url {
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: end;
@@ -2053,7 +2053,7 @@ a:hover .top > .go {
   padding: 0 14px;
   font-size: 13px;
 }
-/* The tools that an MCP server listed when it was tried. */
+/* The tools that an MCP server listed when it was tested. */
 .tools {
   display: flex;
   flex-wrap: wrap;
@@ -2085,7 +2085,7 @@ a:hover .top > .go {
   display: flex;
   gap: 6px;
 }
-/* Trying a model provider in its dialog, and what came of it. */
+/* Testing a model provider in its dialog, and the result. */
 .try {
   display: flex;
   align-items: center;
@@ -2371,7 +2371,7 @@ a:hover .top > .go {
   font: 700 13px/20px var(--sans);
   color: var(--ink);
 }
-/* A choice of many in a dialog, such as the MCP servers of an agent. */
+/* A multiple choice in a dialog, such as an agent's MCP servers. */
 .picks {
   border: 1px solid var(--line2);
   border-radius: 14px;
@@ -2394,8 +2394,8 @@ a:hover .top > .go {
   color: var(--slate);
 }
 
-/* The files that a message carries: a box each, with a tile that says what
-   the file is, and that is a picture of it if there is one. */
+/* A message's attachments: a box each, with a tile that shows the kind of
+   file, or a thumbnail if there is one. */
 .files {
   display: flex;
   flex-wrap: wrap;
@@ -2492,7 +2492,7 @@ a:hover .top > .go {
   object-fit: cover;
   animation: fade 0.2s ease-out;
 }
-/* A picture keeps its edge where it is as light as the box. */
+/* An image keeps a visible edge where it is as light as the box. */
 .file .tile:has(img)::after {
   content: "";
   position: absolute;
@@ -2539,7 +2539,7 @@ a:hover .top > .go {
 .file > .ib {
   flex: none;
 }
-/* How much of a file has gone, along the foot of its box. */
+/* Upload progress, along the bottom of the file's box. */
 .file .gone {
   position: absolute;
   left: 0;
@@ -2549,8 +2549,7 @@ a:hover .top > .go {
   transition: width 0.2s ease-out;
 }
 
-/* A file that is shown over the page, which is dark behind it in both
-   themes. */
+/* A file previewed over the page, on a dark backdrop in both themes. */
 dialog.viewer {
   position: fixed;
   inset: 0;
@@ -2605,8 +2604,7 @@ dialog.viewer::backdrop {
   font-variant-numeric: tabular-nums;
   color: var(--slate);
 }
-/* What is shown is in the middle while it fits, and is scrolled once it
-   does not. */
+/* The content is centered while it fits, and scrolls when it does not. */
 .vw-b {
   display: grid;
   grid-template: minmax(0, 1fr) / minmax(0, 1fr);
@@ -2628,10 +2626,10 @@ dialog.viewer::backdrop {
   max-width: 100%;
   max-height: 100%;
   border-radius: 6px;
-  /* A picture that lets through shows it. */
+  /* A checkerboard shows through a transparent image. */
   background: repeating-conic-gradient(var(--paper-2) 0 25%, var(--paper) 0 50%)
     0 0 / 16px 16px;
-  /* A dark picture keeps its edge. */
+  /* A dark image keeps a visible edge. */
   box-shadow:
     0 0 0 1px var(--line2),
     var(--sh3);
@@ -2728,7 +2726,7 @@ dialog.viewer::backdrop {
   transform: rotate(180deg);
 }
 
-/* The MCP servers of a session: in the composer, and in its details. */
+/* A session's MCP servers, in the composer and in its details. */
 .mcp-b {
   display: inline-flex;
   align-items: center;
@@ -2845,7 +2843,7 @@ dialog.viewer::backdrop {
   margin-left: 0;
 }
 
-/* A box that narrows a list, at the head of a card. */
+/* A filter box at the top of a card. */
 .tb-h .find {
   width: 300px;
 }
@@ -2860,7 +2858,7 @@ td .none-found {
   padding: 8px 4px;
 }
 
-/* The MCP servers of a project, as a table. */
+/* A project's MCP servers, as a table. */
 .mcps tbody tr {
   cursor: pointer;
 }
@@ -2938,8 +2936,8 @@ td .none-found {
   color: var(--slate);
 }
 
-/* One MCP server: its head, its tools, and beside them who uses it and what
-   its requests carry. */
+/* One MCP server: its header, its tools, and beside them the agents that
+   use it and the headers that its requests carry. */
 .back {
   margin-bottom: 12px;
   font: 600 13px/20px var(--sans);
@@ -3041,7 +3039,7 @@ td .none-found {
   font: 500 13px/20px var(--sans);
 }
 
-/* The overview's connections: each kind with a few of its own. */
+/* The overview's connections: a few of each kind. */
 .conn h4 {
   display: flex;
   align-items: center;
@@ -3055,7 +3053,7 @@ td .none-found {
   color: var(--link);
 }
 
-/* The picker of the MCP servers of a session. */
+/* A session's MCP server picker. */
 .mcp-find {
   display: block;
   margin: 4px 6px 6px;
@@ -3149,7 +3147,7 @@ td .none-found {
   margin: 4px 0 0 -12px;
 }
 
-/* The MCP servers of an agent in its dialog: a search, and the list. */
+/* An agent's MCP servers in its dialog: a search box and the list. */
 .picks {
   display: block;
 }
@@ -3190,7 +3188,7 @@ td .none-found {
   background: var(--surface-hover);
 }
 
-/* The project's screens in the bar, in groups. */
+/* The project's tabs in the top bar, in groups. */
 .navt-sep {
   width: 1px;
   height: 18px;
@@ -3200,8 +3198,8 @@ td .none-found {
 .navt .short {
   display: none;
 }
-/* A narrower window takes the short names of the screens, and the caller's
-   picture without the name. */
+/* Narrower windows use the tabs' short names, and then show the caller's
+   avatar without the name. */
 @media (max-width: 1260px) {
   .navt .long {
     display: none;
@@ -3216,8 +3214,7 @@ td .none-found {
   }
 }
 
-/* The files of a session: the tree of its workspace, and beside it the
-   files that are open. */
+/* A session's files: its workspace tree, with the open files beside it. */
 .pane.files.wide {
   position: fixed;
   inset: calc(var(--nav-h) + 16px) 16px 16px;
@@ -3514,8 +3511,8 @@ td .none-found {
   transition: width 0.2s;
 }
 
-/* The files that are open: their tabs, what there is to say of the one in
-   view, and the file. */
+/* The open files: their tabs, the details of the one in view, and the file
+   itself. */
 .fv {
   display: flex;
   flex-direction: column;
@@ -3608,11 +3605,11 @@ td .none-found {
   font: 500 12.5px/18px var(--sans);
   color: var(--slate);
   white-space: nowrap;
-  /* A path that lost its beginning fades in. */
+  /* A path truncated at its start fades in. */
   mask-image: linear-gradient(90deg, transparent, #000 14px);
 }
-/* The path stands at the beginning while it fits, and keeps its end when
-   it does not. */
+/* The path is aligned to its start while it fits, and keeps its end in view
+   when it does not. */
 .crumbs .in {
   flex: none;
   margin-right: auto;

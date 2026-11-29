@@ -1,4 +1,4 @@
-// cls joins the class names that are given, and leaves out what is not one.
+// cls joins the given class names, skipping falsy values.
 export function cls(...names: (string | false | null | undefined)[]): string {
   return names.filter(Boolean).join(" ");
 }

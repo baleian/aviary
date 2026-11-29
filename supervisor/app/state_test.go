@@ -160,7 +160,8 @@ func TestStateMetricsCountTurns(t *testing.T) {
 	// Three turns take the room of the workers: one whose harness does not
 	// have the message yet, one that runs, and one that waits for a person,
 	// whose two requests both wait. A fourth makes room by putting the one
-	// that waits to sleep, since its snapshot keeps it, and a fifth is queued.
+	// that waits to sleep, since its snapshot can keep it, and a fifth is
+	// queued.
 	aviary.given(s.send(s.session(), "one").ID)
 	aviary.given(s.send(s.session(), "two").ID).report(started("harness-session"))
 	third := s.send(s.session(`{"harness": "codex"}`), "three")
