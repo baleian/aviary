@@ -66,7 +66,7 @@ use it: see
   reach whatever `sandboxes.allowedHosts` says. A URL with an IP address in
   its place is refused, except a loopback address. A Service in the cluster
   needs its full name, such as `models.llm.svc.cluster.local`.
-- **A provider at `localhost` or a loopback address is not reached** unless
-  `sandboxes.localhost` names a host that stands in for it. The sandboxes
-  and the Supervisor then reach that host, on the port of the provider's
-  URL.
+- **A provider can be at `localhost` or a loopback address** only if
+  `sandboxes.localhost` names a host that stands in for it; otherwise its URL
+  is refused. The sandboxes and the Supervisor reach that host, on the port
+  of the provider's URL.

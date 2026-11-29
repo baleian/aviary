@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -101,12 +102,16 @@ func TestTheListingOfAnEndpointThatDoesNotAnswerEnds(t *testing.T) {
 	timeout := listTimeout
 	listTimeout = 200 * time.Millisecond
 	t.Cleanup(func() { listTimeout = timeout })
-	// The endpoint holds the request for as long as its client waits.
+	// The endpoint holds the request for as long as its client waits. The
+	// API reaches it at any host name.
 	endpoint := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
 	t.Cleanup(endpoint.Close)
+	reach := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return new(net.Dialer).DialContext(ctx, network, endpoint.Listener.Addr().String())
+	}}}
 	ctx, stop := context.WithCancel(context.Background())
 	t.Cleanup(stop)
-	server := httptest.NewServer(New(ctx, memorystore.New(), events.New(memorylog.New()), nil, testenv.Keys(t), nil, Callers{}, http.DefaultClient))
+	server := httptest.NewServer(New(ctx, memorystore.New(), events.New(memorylog.New()), nil, testenv.Keys(t), nil, Callers{}, reach))
 	t.Cleanup(server.Close)
 	post := func(path, body string, into any) int {
 		t.Helper()
@@ -127,7 +132,7 @@ func TestTheListingOfAnEndpointThatDoesNotAnswerEnds(t *testing.T) {
 
 	began := time.Now()
 	var got listed
-	status := post("/v1/projects/"+project.ID+"/providers/models", `{"url": "`+endpoint.URL+`/v1"}`, &got)
+	status := post("/v1/projects/"+project.ID+"/providers/models", `{"url": "http://models.example.com/v1"}`, &got)
 	if took := time.Since(began); status != http.StatusOK || got.Reached || got.Reason != "the endpoint did not answer in 200ms" || took > 20*listTimeout {
 		t.Errorf("the models of an endpoint that does not answer: status %d, %+v after %s", status, got, took)
 	}
@@ -135,7 +140,7 @@ func TestTheListingOfAnEndpointThatDoesNotAnswerEnds(t *testing.T) {
 	// An endpoint that is gone is not reached either.
 	endpoint.Close()
 	got = listed{}
-	if status := post("/v1/projects/"+project.ID+"/providers/models", `{"url": "`+endpoint.URL+`/v1"}`, &got); status != http.StatusOK || got.Reached || got.Reason != "the endpoint cannot be reached" {
+	if status := post("/v1/projects/"+project.ID+"/providers/models", `{"url": "http://models.example.com/v1"}`, &got); status != http.StatusOK || got.Reached || got.Reason != "the endpoint cannot be reached" {
 		t.Errorf("the models of an endpoint that is gone: status %d, %+v", status, got)
 	}
 }

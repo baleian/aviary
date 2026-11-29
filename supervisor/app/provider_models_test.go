@@ -281,6 +281,7 @@ func TestAnEndpointWhoseModelsAreNotListed(t *testing.T) {
 		"a URL without host": `{"url": "https:///v1"}`,
 		"a URL with a query": `{"url": "https://api.example.com/v1?a=b"}`,
 		"an IP address":      `{"url": "http://10.0.0.5:8000/v1"}`,
+		"the local host":     `{"url": "http://localhost:11434/v1"}`,
 		"a key of two kinds": `{"url": "https://api.example.com/v1", "api_key": {"value": "sk-a-key", "store": "` + uuid.NewString() + `"}}`,
 		"an unknown store":   `{"url": "https://api.example.com/v1", "api_key": ` + in(uuid.NewString(), "llm/model", "api_key") + `}`,
 		"a reserved header":  `{"url": "https://api.example.com/v1", "headers": [{"name": "host", "value": "other.example.com"}]}`,

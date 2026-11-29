@@ -190,6 +190,13 @@ func (d *Driver) Harnesses() []string {
 	return slices.Sorted(maps.Keys(d.config.Harnesses))
 }
 
+// Localhost returns the host that sandboxes reach in place of localhost or a
+// loopback address in an endpoint's URL, or "" if the installation names
+// none and sandboxes do not reach such a URL.
+func (d *Driver) Localhost() string {
+	return d.config.Localhost
+}
+
 // Wake has the driver dispatch queued turns soon. It does not block.
 func (d *Driver) Wake() {
 	select {

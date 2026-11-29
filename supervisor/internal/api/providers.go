@@ -118,7 +118,7 @@ func (a *api) readProvider(w http.ResponseWriter, r *http.Request, id, projectID
 // existing provider keeps its stored secrets only while its URL stays the
 // same, so that they go to no other endpoint.
 func (a *api) providerAt(r *http.Request, id, projectID uuid.UUID, existing *store.Provider, address string, headers []headerField, key *secretField) (store.Provider, error) {
-	if err := endpoint(address, "set the endpoint's key in api_key"); err != nil {
+	if err := a.endpoint(address, "set the endpoint's key in api_key"); err != nil {
 		return store.Provider{}, err
 	}
 	var had store.Provider
@@ -292,7 +292,7 @@ func headersOf(given []headerField, authorization bool) ([]headerField, error) {
 
 // endpoint validates an endpoint's base URL. secrets says where the
 // endpoint's secrets go instead of the URL.
-func endpoint(address, secrets string) error {
+func (a *api) endpoint(address, secrets string) error {
 	parsed, err := url.Parse(address)
 	switch {
 	case err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "":
@@ -303,10 +303,17 @@ func endpoint(address, secrets string) error {
 		return invalid("url must not have a query or fragment")
 	}
 	// A sandbox's egress policy names the hosts of its endpoints, and cannot
-	// name an IP address. A loopback address stands for the local host, as
-	// localhost does.
-	if ip, err := netip.ParseAddr(parsed.Hostname()); err == nil && !ip.IsLoopback() {
+	// name an IP address. localhost and loopback addresses stand for the local
+	// host, which sandboxes reach only if the installation names a host in its
+	// place.
+	host := parsed.Hostname()
+	ip, err := netip.ParseAddr(host)
+	local := strings.EqualFold(host, "localhost") || (err == nil && ip.IsLoopback())
+	switch {
+	case err == nil && !local:
 		return invalid("url must have a host name, not an IP address")
+	case local && a.driver.Localhost() == "":
+		return invalid("url must not be at localhost or a loopback address, which this installation does not reach")
 	}
 	return nil
 }

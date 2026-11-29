@@ -142,7 +142,7 @@ sandboxes:
   # provider or an MCP server, such as http://localhost:11434/v1. On a
   # single-machine installation, name that machine so that users can register
   # the models that run on it by their localhost URLs. Empty: such URLs are
-  # not reached.
+  # refused.
   localhost: ""
 
 runtime:

@@ -181,17 +181,22 @@ func TestProviders(t *testing.T) {
 		t.Errorf("PUT that keeps a key that is not stored: %d %q", status, refused.Message)
 	}
 
-	// Sandboxes reach a provider by the name of its host. A loopback address
-	// stands for the local host.
-	for _, address := range []string{"http://10.0.0.5:8000/v1", "https://[2001:db8::5]/v1", "http://[fe80::1%25eth0]:8000/v1"} {
-		for method, path := range map[string]string{"POST": providers, "PUT": "/v1/providers/" + local.ID} {
-			if status, _ := s.request(method, path, `{"name": "local", "url": "`+address+`"}`, &refused); status != http.StatusBadRequest ||
-				refused.Message != "url must have a host name, not an IP address" {
-				t.Errorf("%s of a provider at %s: %d %q", method, address, status, refused.Message)
+	// Sandboxes reach a provider by the name of its host, and reach the local
+	// host only if the installation names a host in its place.
+	for why, addresses := range map[string][]string{
+		"url must have a host name, not an IP address": {"http://10.0.0.5:8000/v1", "https://[2001:db8::5]/v1", "http://[fe80::1%25eth0]:8000/v1"},
+		"url must not be at localhost or a loopback address, which this installation does not reach": {
+			"http://localhost:11434/v1", "http://LocalHost/v1", "http://127.0.0.1:11434/v1", "https://[::1]:8443/v1",
+		},
+	} {
+		for _, address := range addresses {
+			for method, path := range map[string]string{"POST": providers, "PUT": "/v1/providers/" + local.ID} {
+				if status, _ := s.request(method, path, `{"name": "local", "url": "`+address+`"}`, &refused); status != http.StatusBadRequest || refused.Message != why {
+					t.Errorf("%s of a provider at %s: %d %q, want 400 %q", method, address, status, refused.Message, why)
+				}
 			}
 		}
 	}
-	answer("POST", providers, `{"name": "on this machine", "url": "http://127.0.0.1:11434/v1"}`, http.StatusCreated)
 }
 
 // The values of a provider's headers are not secrets: a provider is returned

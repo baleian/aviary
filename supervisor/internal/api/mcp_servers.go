@@ -45,7 +45,7 @@ type mcpServerRequest struct {
 // sealed for its place in that server. While its URL stays the same, an
 // existing server keeps its stored secrets and the tools it last listed.
 func (a *api) mcpServerAt(r *http.Request, id, projectID uuid.UUID, existing *store.McpServer, request mcpServerRequest) (store.McpServer, error) {
-	if err := endpoint(request.URL, "set the server's secrets in its headers"); err != nil {
+	if err := a.endpoint(request.URL, "set the server's secrets in its headers"); err != nil {
 		return store.McpServer{}, err
 	}
 	if request.Transport != store.TransportHTTP && request.Transport != store.TransportSSE {
