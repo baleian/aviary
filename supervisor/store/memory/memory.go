@@ -874,24 +874,12 @@ func (s *Store) SandboxCounts(ctx context.Context) (map[string]int, error) {
 	return counts, nil
 }
 
-// open returns the session if it has not ended.
-func (s *Store) open(sessionID uuid.UUID) (*session, error) {
-	session, found := s.sessions[sessionID]
-	if !found {
-		return nil, store.ErrNotFound
-	}
-	if session.EndedAt != nil {
-		return nil, store.ErrSessionEnded
-	}
-	return session, nil
-}
-
 func (s *Store) ExpectAttachments(ctx context.Context, sessionID uuid.UUID) error {
 	if err := s.begin(ctx); err != nil {
 		return err
 	}
 	defer s.mu.Unlock()
-	session, err := s.open(sessionID)
+	session, err := s.openSession(sessionID)
 	if err != nil {
 		return err
 	}
@@ -904,7 +892,7 @@ func (s *Store) CreateAttachment(ctx context.Context, attachment store.Attachmen
 		return store.Attachment{}, err
 	}
 	defer s.mu.Unlock()
-	if _, err := s.open(attachment.SessionID); err != nil {
+	if _, err := s.openSession(attachment.SessionID); err != nil {
 		return store.Attachment{}, err
 	}
 	attachment.TurnID, attachment.CreatedAt = uuid.Nil, s.now()
