@@ -37,6 +37,10 @@ func TestHostOf(t *testing.T) {
 			t.Errorf("HostOf(%q) = %+v, want an error", wrong, got)
 		}
 	}
+	// A rule for every host reaches an IP address, but no rule names one.
+	if _, err := HostOf("https://10.0.0.1/v1"); err == nil || err.Error() != "https://10.0.0.1/v1 has an IP address in place of a host name, which an egress policy cannot name" {
+		t.Errorf("HostOf of an IP address: %v", err)
+	}
 }
 
 func TestEgressRules(t *testing.T) {

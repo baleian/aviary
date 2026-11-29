@@ -62,7 +62,7 @@ func HostOf(address string) (Host, error) {
 		return Host{}, fmt.Errorf("%s has no host", address)
 	}
 	if _, err := netip.ParseAddr(host.Name); err == nil {
-		return Host{}, fmt.Errorf("%s has an address in place of a host name, which sandboxes cannot reach", address)
+		return Host{}, fmt.Errorf("%s has an IP address in place of a host name, which an egress policy cannot name", address)
 	}
 	if host.Name == "localhost" {
 		return Host{}, fmt.Errorf("%s is at the local host, which sandboxes cannot reach", address)
