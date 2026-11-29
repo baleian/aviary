@@ -43,8 +43,9 @@ sleeping session costs. For more room, raise `workers.replicas`.
 ## Replicas
 
 The Supervisors and the gateways of the object storage each run as many
-replicas as `supervisor.replicas` and `substrate.store.replicas` say, and any
-replica can serve any request. A turn does not belong to one Supervisor: if
+replicas as `supervisor.replicas` and `substrate.store.replicas` say (the
+gateways run only when the chart keeps the object storage in a volume), and
+any replica can serve any request. A turn does not belong to one Supervisor: if
 the Supervisor that follows it goes away, another continues the turn from
 what was recorded.
 

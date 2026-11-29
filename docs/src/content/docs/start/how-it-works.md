@@ -11,8 +11,8 @@ Clients call the **Supervisor**'s API. The Supervisor has
 actor that runs the agent's harness in gVisor, with its own home directory.
 The Supervisor hands the session's turns to the **runner** in the sandbox
 through Substrate's router. The **object storage**, a volume or an S3
-bucket, keeps the snapshots of sleeping sandboxes, so a session can wake on
-any worker that has room. It also keeps the files that messages carry.
+bucket, keeps the snapshots of sleeping sandboxes once Substrate uploads
+them, so a session can wake on any worker that has room. It also keeps the files that messages carry.
 
 A sandbox reaches the outside only through Substrate's **egress gateway**,
 and only the hosts that the installation and its turn allow. For each

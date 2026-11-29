@@ -84,7 +84,7 @@ and then give a secret's location instead of the secret itself. See
   what the agent does.
 - Agent Substrate's **workers** hold the sandboxes while they are awake, and
   its **egress gateway** is the only way out of a sandbox.
-- The **object storage** keeps the snapshots of sleeping sandboxes and the
-  files that messages carry.
+- The **object storage** keeps the snapshots of sleeping sandboxes, once
+  Substrate uploads them, and the files that messages carry.
 
 [How it works](./how-it-works.md) shows how they fit together.
