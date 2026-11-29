@@ -1233,19 +1233,24 @@ function run(turn, play, { answers = {}, instant = false, asks = false } = {}) {
     },
     // ask waits for a person to answer on a surface, and returns the
     // answer: what they said or the button that they pressed, with the
-    // surface's data if they changed it.
+    // surface's data if they changed it. Its request is numbered together
+    // with the approval requests.
     ask: async (id) => {
-      const asked = { id, answer: null };
+      const asked = { id, request: String(++state.asked), answer: null };
       if (!surfacesOf.has(turn.id)) surfacesOf.set(turn.id, new Map());
       surfacesOf.get(turn.id).set(id, asked);
-      send("surface.waiting", { id });
+      send("surface.waiting", { id, request: asked.request });
       state.instant = false;
       await new Promise((resolve, reject) => {
         asked.settle = resolve;
         state.wake = () => reject(new Cancelled());
       });
       state.wake = null;
-      send("surface.answered", { id, ...asked.answer });
+      send("surface.answered", {
+        id,
+        request: asked.request,
+        ...asked.answer,
+      });
       await pause(160);
       return asked.answer;
     },
@@ -1374,7 +1379,7 @@ function lull() {
 }
 
 // cancel stops a turn. Its approval requests that still wait for an answer
-// end as cancelled.
+// end as cancelled, and so does a call that waits on a surface.
 function cancel(turn) {
   const state = runs.get(turn.id);
   for (const asked of approvalsOf.get(turn.id)?.values() || []) {
@@ -1383,6 +1388,14 @@ function cancel(turn) {
       emit(turn.id, "approval.resolved", {
         id: asked.request.id,
         outcome: "cancelled",
+      });
+    }
+  }
+  for (const asked of surfacesOf.get(turn.id)?.values() || []) {
+    if (!asked.answer) {
+      emit(turn.id, "surface.cancelled", {
+        id: asked.id,
+        request: asked.request,
       });
     }
   }
@@ -2418,7 +2431,7 @@ route(
     if (!asked) notFound();
     if (turn.ended_at) refuse(409, "turn_ended", "the turn has ended");
     if (asked.answer)
-      refuse(409, "surface_answered", "someone has already answered");
+      refuse(409, "surface_answered", "the surface already has an answer");
     asked.answer = {
       text: words,
       ...(given.action && {
@@ -2431,7 +2444,11 @@ route(
       by: who.id,
     };
     asked.settle?.();
-    return [202, asked.answer];
+    const { text: said, action, data } = asked.answer;
+    return [
+      202,
+      { surface: sid, request: asked.request, text: said, action, data },
+    ];
   },
 );
 // The file of an attachment is a download: see download().
