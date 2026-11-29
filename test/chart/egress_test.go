@@ -2,6 +2,7 @@ package chart
 
 import (
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -47,9 +48,10 @@ func filters(envoy map[string]any, prefix string) ([]any, []string) {
 
 // The egress gateway asks the Supervisors whom a sandbox's connection is for:
 // on the CONNECT leg before the router, and on the legs that read requests,
-// once per request after the policy. It fails a connection or a request that
-// gets no answer. Every JSON line of its access log carries the answer, and
-// the legs that read requests log every request.
+// once per request after the policy. It sends them no header but the one
+// that names an MCP server. It fails a connection or a request that gets no
+// answer. Every JSON line of its access log carries the answer, and the legs
+// that read requests log every request.
 func TestEgressGatewayAttributesConnectionsAndRequests(t *testing.T) {
 	objects := chart(t, "default")
 	var envoy map[string]any
@@ -61,7 +63,8 @@ func TestEgressGatewayAttributesConnectionsAndRequests(t *testing.T) {
 		t.Helper()
 		if at(processor, "grpc_service", "envoy_grpc", "cluster_name") != "aviary_supervisor" || at(processor, "failure_mode_allow") != false ||
 			at(processor, "grpc_service", "retry_policy", "num_retries") != 3 ||
-			at(processor, "forward_rules", "disallowed_headers", "patterns", 0, "safe_regex", "regex") != ".*" {
+			!reflect.DeepEqual(at(processor, "forward_rules", "allowed_headers", "patterns"), []any{map[string]any{"exact": "x-aviary-mcp"}}) ||
+			at(processor, "forward_rules", "disallowed_headers") != nil {
 			t.Errorf("ext_proc that asks the Supervisors = %v", processor)
 		}
 	}

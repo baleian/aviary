@@ -391,10 +391,11 @@ func serveOn(ctx context.Context, on ports, st store.Store, ev *events.Streams, 
 		options = append(options, grpc.Creds(grpccredentials.NewTLS(secured)))
 	}
 	credentialsServer := grpc.NewServer(options...)
-	credprovider.RegisterCredentialProviderServer(credentialsServer, credentials.New(&credentials.Resolver{Store: st, Keys: keys, Stores: stores}, atespace, config.Localhost))
+	secrets := credentials.New(&credentials.Resolver{Store: st, Keys: keys, Stores: stores}, atespace, config.Localhost)
+	credprovider.RegisterCredentialProviderServer(credentialsServer, secrets)
 	// It also tells the gateway whom a sandbox's connections and requests are
-	// for.
-	extprocv3.RegisterExternalProcessorServer(credentialsServer, attribution.New(st, atespace))
+	// for, and puts MCP servers' headers into their requests.
+	extprocv3.RegisterExternalProcessorServer(credentialsServer, attribution.New(st, atespace, secrets))
 	// Metrics have a port of their own, so that they are not exposed with the
 	// API. They are served until serveOn returns.
 	metricsMux := http.NewServeMux()

@@ -44,12 +44,6 @@ and port that the turn started with. A secret in a secret store is read when
 the gateway asks for it, and cached for
 `supervisor.secretStores.cacheSeconds`.
 
-The gateway puts a secret into every request to its host and port that has
-the secret's header, whatever the path. So a model provider and an MCP
-server, or two MCP servers, at the same host and port cannot both send a
-header of the same name if one of them has a secret value: such an MCP
-server is left out of the turn, and the Supervisor logs a warning.
-
 HTTPS connections to other hosts pass through the gateway unread.
 
 ## What the sandboxes may reach

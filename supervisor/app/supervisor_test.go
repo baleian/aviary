@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	extprocv3 "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
 	"github.com/google/uuid"
 	credprovider "go.ate.dev/substrate/api/credprovider/v1"
@@ -31,6 +32,7 @@ import (
 	memorylog "aviary/supervisor/events/memory"
 	"aviary/supervisor/internal/api"
 	"aviary/supervisor/internal/attribution"
+	"aviary/supervisor/internal/credentials"
 	"aviary/supervisor/internal/driver"
 	"aviary/supervisor/internal/outbound"
 	"aviary/supervisor/internal/sandbox"
@@ -659,6 +661,64 @@ func (s *supervisor) attribute(sandbox string) (map[string]string, codes.Code) {
 		got[name] = value.GetStringValue()
 	}
 	return got, codes.OK
+}
+
+// asked is the gateway's answer to a request that names an MCP server: the
+// headers that it sets and removes, or the status and the body with which it
+// refuses the request.
+type asked struct {
+	set     map[string]string
+	removed []string
+	status  int
+	body    string
+}
+
+// mcp asks, as the egress gateway does for a request of the sandbox that it
+// reads on the leg's filter chain, for the headers of the MCP server that the
+// request names. host is the host on which the gateway decided the request,
+// and port the port that the sandbox dialed.
+func (s *supervisor) mcp(sandbox, chain, host string, port int, named string) asked {
+	s.t.Helper()
+	stream, err := s.processor.Process(context.Background())
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	defer stream.CloseSend()
+	attributes, err := structpb.NewStruct(map[string]any{
+		"filter_state['dev.ate.actor.identity']":    "spiffe://substrate-actor.local/worker-for-actor/" + atespace + "/" + sandbox,
+		"xds.filter_chain_name":                     chain,
+		"filter_state['dev.ate.connect.authority']": "10.0.0.7:" + strconv.Itoa(port),
+	})
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	decided, err := structpb.NewStruct(map[string]any{"host": host})
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	err = stream.Send(&extprocv3.ProcessingRequest{
+		Request: &extprocv3.ProcessingRequest_RequestHeaders{RequestHeaders: &extprocv3.HttpHeaders{Headers: &corev3.HeaderMap{
+			Headers: []*corev3.HeaderValue{{Key: credentials.ServerHeader, RawValue: []byte(named)}},
+		}}},
+		Attributes:      map[string]*structpb.Struct{"envoy.filters.http.ext_proc": attributes},
+		MetadataContext: &corev3.Metadata{FilterMetadata: map[string]*structpb.Struct{"dev.ate.egress": decided}},
+	})
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	answer, err := stream.Recv()
+	if err != nil {
+		s.t.Fatalf("ask for the headers of an MCP server: %v", err)
+	}
+	if refused := answer.GetImmediateResponse(); refused != nil {
+		return asked{status: int(refused.GetStatus().GetCode()), body: strings.TrimSpace(string(refused.GetBody()))}
+	}
+	mutation := answer.GetRequestHeaders().GetResponse().GetHeaderMutation()
+	got := asked{set: map[string]string{}, removed: mutation.GetRemoveHeaders()}
+	for _, header := range mutation.GetSetHeaders() {
+		got.set[header.GetHeader().GetKey()] = string(header.GetHeader().GetRawValue())
+	}
+	return got
 }
 
 // Model providers and MCP servers.

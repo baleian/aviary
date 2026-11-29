@@ -1,13 +1,17 @@
 // Package credentials puts the secrets of model providers and MCP servers
 // into sandboxes' requests, so that sandboxes never hold them. A sandbox
-// sends a placeholder instead of each secret. Agent Substrate's egress
-// gateway asks the Supervisor, its credential provider for the class
-// [Class], for the secret and replaces the placeholder with it.
+// sends a placeholder instead of each secret.
 //
-// The gateway asks for a secret by its URI alone, so a secret's URI also
-// names the scheme, host and port of the requests that the sandbox's egress
-// policy puts it into. The secret is given only while its provider or server
-// is at them.
+// Agent Substrate's egress gateway asks the Supervisor, its credential
+// provider for the class [Class], for a provider's secret and replaces the
+// placeholder with it. The gateway asks for a secret by its URI alone, so a
+// secret's URI also names the scheme, host and port of the requests that the
+// sandbox's egress policy puts it into. The secret is given only while its
+// provider is at them.
+//
+// A request to an MCP server names the server in [ServerHeader], since
+// servers can share a host and a path, and the Supervisor gives the gateway
+// the server's headers for it with [Service.McpHeaders].
 package credentials
 
 import (
@@ -38,10 +42,13 @@ const Class = "aviary.io"
 // Placeholder is what a sandbox sends in place of a secret.
 const Placeholder = "aviary"
 
+// ServerHeader is the header with which a sandbox's request to an MCP server
+// names the server, by its ID. The gateway removes it from the request.
+const ServerHeader = "x-aviary-mcp"
+
 // Path segments of the secrets' URIs.
 const (
 	providers  = "providers"
-	mcpServers = "mcp-servers"
 	keyPart    = "key"
 	headerPart = "headers"
 )
@@ -56,12 +63,6 @@ func ProviderKey(provider uuid.UUID, host sandbox.Host) string {
 // requests to host.
 func ProviderHeader(provider uuid.UUID, host sandbox.Host, name string) string {
 	return uri(providers, provider, host, headerPart, strings.ToLower(name))
-}
-
-// McpServerHeader returns the URI of a header of an MCP server, for the
-// requests to host.
-func McpServerHeader(server uuid.UUID, host sandbox.Host, name string) string {
-	return uri(mcpServers, server, host, headerPart, strings.ToLower(name))
 }
 
 // uri returns the URI of a secret for the requests to host. An egress policy
@@ -87,10 +88,9 @@ func Secret(header store.Header) bool {
 	return header.Sealed != nil || header.At != nil
 }
 
-// asked is what a secret's URI names.
+// asked is what a secret's URI names: a secret of the provider with the ID.
 type asked struct {
-	kind string
-	id   uuid.UUID
+	id uuid.UUID
 	// endpoint is the scheme, host and port of the requests that the secret
 	// goes into.
 	endpoint string
@@ -113,9 +113,9 @@ func parse(address string) (asked, error) {
 	}
 	switch {
 	case parts[1] == providers && len(parts) == 5 && parts[4] == keyPart:
-		return asked{kind: providers, id: id, endpoint: parts[3]}, nil
-	case (parts[1] == providers || parts[1] == mcpServers) && len(parts) == 6 && parts[4] == headerPart && parts[5] != "":
-		return asked{kind: parts[1], id: id, endpoint: parts[3], header: parts[5]}, nil
+		return asked{id: id, endpoint: parts[3]}, nil
+	case parts[1] == providers && len(parts) == 6 && parts[4] == headerPart && parts[5] != "":
+		return asked{id: id, endpoint: parts[3], header: parts[5]}, nil
 	}
 	return asked{}, fmt.Errorf("%q is not the URI of a secret of %s", address, Class)
 }
@@ -205,7 +205,7 @@ func (r *Resolver) read(ctx context.Context, in store.SecretStore, at store.Secr
 // for. It gives a secret only to the sandbox of a session with a running
 // turn, only a secret of the turn's model provider or of an MCP server that
 // is on in the session, and only while that provider's or server's URL is at
-// the endpoint that the secret's URI names.
+// the endpoint of the request.
 type Service struct {
 	credprovider.UnimplementedCredentialProviderServer
 	resolver *Resolver
@@ -262,12 +262,36 @@ func (s *Service) FetchSecret(ctx context.Context, request *credprovider.FetchSe
 	if err != nil {
 		return nil, status.Error(codes.NotFound, err.Error())
 	}
+	origin, log, err := s.turn(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if what.id != origin.Provider.ID {
+		return nil, status.Error(codes.PermissionDenied, "the model provider is not that of the turn's agent")
+	}
+	if !s.at(origin.Provider.URL, what.endpoint) {
+		return nil, status.Error(codes.PermissionDenied, "the secret is for another endpoint than the model provider's")
+	}
+	value, err := s.providerSecret(ctx, origin, what.header)
+	if err != nil {
+		return nil, err
+	}
+	header := what.header
+	if header == "" {
+		header = "authorization"
+	}
+	log.InfoContext(ctx, "secret put into a request of a sandbox", "provider", what.id, "header", header)
+	return &credprovider.FetchSecretResponse{OpaqueBytes: []byte(value)}, nil
+}
+
+// turn returns the running turn of the session, and a logger that names it.
+func (s *Service) turn(ctx context.Context, sessionID uuid.UUID) (store.Origin, *slog.Logger, error) {
 	origin, err := s.resolver.Store.SessionTurn(ctx, sessionID)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
-		return nil, status.Error(codes.PermissionDenied, "no turn runs in the session")
+		return store.Origin{}, nil, status.Error(codes.PermissionDenied, "no turn runs in the session")
 	case err != nil:
-		return nil, failed(ctx, "look up the running turn of a session", err)
+		return store.Origin{}, nil, failed(ctx, "look up the running turn of a session", err)
 	}
 	log := slog.With("turn", origin.TurnID, "session", origin.SessionID, "agent", origin.AgentID, "project", origin.ProjectID)
 	if origin.UserID != uuid.Nil {
@@ -276,30 +300,7 @@ func (s *Service) FetchSecret(ctx context.Context, request *credprovider.FetchSe
 			log = log.With("username", origin.Username)
 		}
 	}
-	var value string
-	switch what.kind {
-	case providers:
-		if what.id != origin.Provider.ID {
-			return nil, status.Error(codes.PermissionDenied, "the model provider is not that of the turn's agent")
-		}
-		if !s.at(origin.Provider.URL, what.endpoint) {
-			return nil, status.Error(codes.PermissionDenied, "the secret is for another endpoint than the model provider's")
-		}
-		log = log.With("provider", what.id)
-		value, err = s.providerSecret(ctx, origin, what.header)
-	case mcpServers:
-		log = log.With("mcp_server", what.id)
-		value, err = s.mcpSecret(ctx, origin, what)
-	}
-	if err != nil {
-		return nil, err
-	}
-	header := what.header
-	if header == "" {
-		header = "authorization"
-	}
-	log.InfoContext(ctx, "secret put into a request of a sandbox", "header", header)
-	return &credprovider.FetchSecretResponse{OpaqueBytes: []byte(value)}, nil
+	return origin, log, nil
 }
 
 // providerSecret returns the API key of the turn's provider, or the value of
@@ -328,36 +329,52 @@ func (s *Service) providerSecret(ctx context.Context, origin store.Origin, name 
 	return value, nil
 }
 
-// mcpSecret returns the value of a header of an MCP server that the session
-// has on.
-func (s *Service) mcpSecret(ctx context.Context, origin store.Origin, what asked) (string, error) {
+// Header is a header of a request, with its value.
+type Header struct {
+	Name, Value string
+}
+
+// McpHeaders returns the headers of the MCP server, secrets and all, for a
+// request of the session's sandbox to the host. A turn must run in the
+// session, the session must have the server on, and the server's URL must be
+// at the host. It logs every secret that it gives, with the turn and the user
+// that the request comes from.
+func (s *Service) McpHeaders(ctx context.Context, sessionID, serverID uuid.UUID, to sandbox.Host) ([]Header, error) {
+	origin, log, err := s.turn(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
 	on, err := s.resolver.Store.SessionMcpServers(ctx, []uuid.UUID{origin.SessionID})
 	if err != nil {
-		return "", failed(ctx, "look up the MCP servers of a session", err)
+		return nil, failed(ctx, "look up the MCP servers of a session", err)
 	}
-	if !slices.Contains(on[origin.SessionID], what.id) {
-		return "", status.Error(codes.PermissionDenied, "the MCP server is not on in the session")
+	if !slices.Contains(on[origin.SessionID], serverID) {
+		return nil, status.Error(codes.PermissionDenied, "the MCP server is not on in the session")
 	}
-	server, err := s.resolver.Store.McpServer(ctx, what.id)
+	server, err := s.resolver.Store.McpServer(ctx, serverID)
 	switch {
 	case errors.Is(err, store.ErrNotFound) || (err == nil && server.ProjectID != origin.ProjectID):
-		return "", status.Error(codes.NotFound, "no such MCP server")
+		return nil, status.Error(codes.NotFound, "no such MCP server")
 	case err != nil:
-		return "", failed(ctx, "look up an MCP server", err)
+		return nil, failed(ctx, "look up an MCP server", err)
 	}
-	if !s.at(server.URL, what.endpoint) {
-		return "", status.Error(codes.PermissionDenied, "the secret is for another endpoint than the MCP server's")
+	if !s.at(server.URL, endpoint(to)) {
+		return nil, status.Error(codes.PermissionDenied, "the request is for another endpoint than the MCP server's")
 	}
-	i := slices.IndexFunc(server.Headers, func(header store.Header) bool { return strings.EqualFold(header.Name, what.header) })
-	if i < 0 {
-		return "", status.Error(codes.NotFound, "the MCP server has no such header")
+	headers := make([]Header, 0, len(server.Headers))
+	for _, header := range server.Headers {
+		value, err := s.resolver.Header(ctx, server.ProjectID, header, store.McpServerHeaderPlace(server.ID, header.Name), "the MCP server's header "+header.Name)
+		if err != nil {
+			return nil, unreadable(ctx, err)
+		}
+		headers = append(headers, Header{Name: strings.ToLower(header.Name), Value: value})
 	}
-	header := server.Headers[i]
-	value, err := s.resolver.Header(ctx, server.ProjectID, header, store.McpServerHeaderPlace(server.ID, header.Name), "the MCP server's header "+header.Name)
-	if err != nil {
-		return "", unreadable(ctx, err)
+	for _, header := range server.Headers {
+		if Secret(header) {
+			log.InfoContext(ctx, "secret put into a request of a sandbox", "mcp_server", server.ID, "header", strings.ToLower(header.Name))
+		}
 	}
-	return value, nil
+	return headers, nil
 }
 
 // unreadable returns the error of a secret that cannot be read now, which the

@@ -16,12 +16,16 @@ import (
 // Egress says where a sandbox may connect. Substrate's egress gateway refuses
 // any other connection.
 type Egress struct {
-	// Hosts that Secrets does not name get no secrets: the gateway passes
-	// their TLS through and adds nothing to their requests.
+	// Hosts that Secrets and Read do not name get no secrets: the gateway
+	// passes their TLS through and adds nothing to their requests.
 	Hosts []Host
 	// Secrets go into the requests to their hosts. The gateway terminates TLS
 	// for these hosts with its own certificate, which the sandbox trusts.
 	Secrets []Secret
+	// Read are hosts whose requests the gateway reads, terminating their TLS
+	// as for Secrets, to ask the Supervisor for the headers of the MCP server
+	// that a request names.
+	Read []Host
 }
 
 // Host is where a sandbox connects: a host name, or a pattern with "*" as
@@ -124,8 +128,8 @@ type key struct {
 }
 
 // rules returns the egress as the rules of a policy, in a stable order. The
-// gateway reads the requests to a host that gets secrets, even if Hosts also
-// has the host.
+// gateway reads the requests to a host that gets secrets or is in Read, even
+// if Hosts also has the host.
 func (e Egress) rules() ([]*ateapi.EgressRule, error) {
 	kinds := map[key]kind{}
 	secrets := map[key][]*ateapi.CredentialHeader{}
@@ -136,6 +140,13 @@ func (e Egress) rules() ([]*ateapi.EgressRule, error) {
 			if host.TLS {
 				kinds[at] = passthroughRule
 			}
+		}
+	}
+	for _, host := range e.Read {
+		at := key{host.Name, host.Port}
+		kinds[at] = httpRule
+		if host.TLS {
+			kinds[at] = httpsRule
 		}
 	}
 	for _, secret := range e.Secrets {

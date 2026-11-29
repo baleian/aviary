@@ -902,47 +902,17 @@ type setup struct {
 	egress      sandbox.Egress
 }
 
-// sender is a header sent to a host. The egress gateway puts a secret into
-// the header of every request to its host that has the header, so a header
-// with a secret can have only one sender: the turn's provider or one MCP
-// server.
-type sender struct {
-	sandbox.Host
-	header string
-}
-
-// senders records who sends each header to a host, "" for the provider or an
-// MCP server's ID, and whether a secret goes into it.
-type senders map[sender]struct {
-	by     string
-	secret bool
-}
-
-// clash reports whether another sender sends one of the headers to the host,
-// and either of them puts a secret into it.
-func (s senders) clash(host sandbox.Host, by string, headers []store.Header) bool {
-	for _, header := range headers {
-		sent, found := s[sender{host, strings.ToLower(header.Name)}]
-		if found && sent.by != by && (sent.secret || credentials.Secret(header)) {
-			return true
-		}
-	}
-	return false
-}
-
-func (s senders) add(host sandbox.Host, by, header string, secret bool) {
-	s[sender{host, strings.ToLower(header)}] = struct {
-		by     string
-		secret bool
-	}{by, secret}
-}
-
 // setUp returns what the turn's harness is given: the agent's model at its
 // provider's URL, and the MCP servers that the session has turned on, with
 // placeholders in place of their secrets. The sandbox may reach the
 // installation's hosts, the provider and the servers, and the egress gateway
-// puts the secrets into their requests. A server whose headers clash with
-// those of the provider or another server at its host is left out.
+// puts the secrets into their requests.
+//
+// The gateway puts the provider's secrets into every request to its host that
+// has their headers. Servers can share a host, and a path, with each other
+// and with the provider, so a server whose requests the gateway reads is
+// given credentials.ServerHeader with its ID, and the gateway asks the
+// Supervisor for the server's headers for each request that names it.
 func (d *Driver) setUp(ctx context.Context, turn store.FollowedTurn) (setup, error) {
 	agent, err := d.store.Agent(ctx, turn.AgentID)
 	if err != nil {
@@ -961,15 +931,12 @@ func (d *Driver) setUp(ctx context.Context, turn store.FollowedTurn) (setup, err
 		return setup{}, err
 	}
 	set := setup{egress: sandbox.Egress{Hosts: slices.Clone(d.config.Hosts)}}
-	sent := senders{}
 	headers := map[string]string{}
 	var secrets []sandbox.Secret
 	if provider.APIKey != nil || provider.APIKeyAt != nil {
 		secrets = append(secrets, sandbox.Secret{Host: host, Header: "authorization", Prefix: "Bearer ", URI: credentials.ProviderKey(provider.ID, host)})
-		sent.add(host, "", "authorization", true)
 	}
 	for _, header := range provider.Headers {
-		sent.add(host, "", header.Name, credentials.Secret(header))
 		if !credentials.Secret(header) {
 			headers[header.Name] = header.Value
 			continue
@@ -981,6 +948,7 @@ func (d *Driver) setUp(ctx context.Context, turn store.FollowedTurn) (setup, err
 		set.egress.Hosts = append(set.egress.Hosts, host)
 	}
 	set.egress.Secrets = secrets
+	providerHost := host
 	encoded, err := json.Marshal(headers)
 	if err != nil {
 		return setup{}, err
@@ -1014,25 +982,25 @@ func (d *Driver) setUp(ctx context.Context, turn store.FollowedTurn) (setup, err
 			slog.WarnContext(ctx, "MCP server left out of a turn", "server", server.ID, "error", err)
 			continue
 		}
-		if sent.clash(host, server.ID.String(), server.Headers) {
-			slog.WarnContext(ctx, "MCP server left out of a turn: a header of its host has a secret of another sender",
-				"server", server.ID, "host", host.Name)
-			continue
-		}
 		given := sandbox.McpServer{ID: server.ID, Name: server.Slug, Transport: server.Transport, URL: address}
 		secret := false
 		for _, header := range server.Headers {
-			sent.add(host, server.ID.String(), header.Name, credentials.Secret(header))
 			if !credentials.Secret(header) {
 				given.Headers = append(given.Headers, sandbox.McpHeader{Name: header.Name, Value: header.Value})
 				continue
 			}
 			secret = true
 			given.Headers = append(given.Headers, sandbox.McpHeader{Name: header.Name, Value: credentials.Placeholder})
-			set.egress.Secrets = append(set.egress.Secrets, sandbox.Secret{Host: host, Header: header.Name, URI: credentials.McpServerHeader(server.ID, host, header.Name)})
 		}
-		if !secret {
+		if secret {
+			set.egress.Read = append(set.egress.Read, host)
+		} else {
 			set.egress.Hosts = append(set.egress.Hosts, host)
+		}
+		// The gateway reads the requests to a server with a secret, and those
+		// to the provider's host if the provider has secrets.
+		if secret || (len(secrets) > 0 && host == providerHost) {
+			given.Headers = append(given.Headers, sandbox.McpHeader{Name: credentials.ServerHeader, Value: server.ID.String()})
 		}
 		set.servers = append(set.servers, given)
 	}

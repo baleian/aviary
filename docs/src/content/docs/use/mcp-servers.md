@@ -51,8 +51,3 @@ turns servers on and off in its details, from its next message on.
   change starts a new harness, which resumes the session. A harness is not
   given servers whose transport it does not support, and each of its turns
   lists them in an `mcp.unsupported` event.
-- **A server whose header clashes at its host is left out of a turn.** A
-  server at the same host and port as the model provider, or as another of
-  the session's servers, cannot send a header of the same name as theirs,
-  such as `authorization` with the provider's key, when either has a
-  secret: see [Network and egress](../operate/egress.md#secrets).

@@ -3,6 +3,7 @@ package driver
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -13,8 +14,10 @@ import (
 
 	"aviary/supervisor/events"
 	memorylog "aviary/supervisor/events/memory"
+	"aviary/supervisor/internal/credentials"
 	"aviary/supervisor/internal/metrics"
 	"aviary/supervisor/internal/sandbox"
+	"aviary/supervisor/internal/sandbox/runnertest"
 	"aviary/supervisor/internal/sandbox/sandboxtest"
 	"aviary/supervisor/store"
 	memorystore "aviary/supervisor/store/memory"
@@ -1427,11 +1430,11 @@ func TestAHarnessThatAnInstallationHas(t *testing.T) {
 	}
 }
 
-// The egress gateway puts a secret into a header of every request to its
-// host that has the header, so an MCP server is left out of a turn if the
-// provider or another server at its host sends one of its headers, and either
-// puts a secret into it.
-func TestMcpServersThatClashAreLeftOut(t *testing.T) {
+// MCP servers can share a host, and a path, with each other and with the
+// provider. The gateway reads the requests to a server with a secret, and
+// those to the provider's host, which name their server for the Supervisor to
+// put its headers into. The gateway passes the TLS of other servers through.
+func TestMcpServersAtTheSameHost(t *testing.T) {
 	i := install(t)
 	driver, _ := i.supervisor()
 	project, err := i.store.CreateProject(ctx, store.Project{Slug: "project-" + uuid.NewString()})
@@ -1446,14 +1449,11 @@ func TestMcpServersThatClashAreLeftOut(t *testing.T) {
 	plain := func(name string) store.Header { return store.Header{Name: name, Value: "a value"} }
 	var servers []uuid.UUID
 	for _, server := range []store.McpServer{
-		// The provider's key goes into the header.
 		{Slug: "token", URL: "https://gateway.example.com/mcp", Headers: []store.Header{secret("authorization")}},
 		{Slug: "plain", URL: "https://gateway.example.com/mcp", Headers: []store.Header{plain("authorization")}},
-		{Slug: "probe", URL: "https://gateway.example.com/mcp", Headers: []store.Header{plain("x-probe")}},
-		{Slug: "first", URL: "https://tools.example.com/mcp", Headers: []store.Header{secret("x-token")}},
-		// The first server's secret goes into the header.
-		{Slug: "second", URL: "https://tools.example.com/mcp", Headers: []store.Header{secret("x-token")}},
-		{Slug: "elsewhere", URL: "https://tools.example.com:8443/mcp", Headers: []store.Header{secret("x-token")}},
+		{Slug: "prod", URL: "https://tools.example.com/grafana", Headers: []store.Header{secret("authorization"), plain("x-base-url")}},
+		{Slug: "dev", URL: "https://tools.example.com/grafana", Headers: []store.Header{secret("authorization"), plain("x-base-url")}},
+		{Slug: "open", URL: "https://tools.example.com:8443/mcp", Headers: []store.Header{plain("authorization")}},
 	} {
 		server.ID, server.ProjectID, server.Transport = uuid.New(), project.ID, store.TransportHTTP
 		made, err := i.store.CreateMcpServer(ctx, server)
@@ -1474,14 +1474,18 @@ func TestMcpServersThatClashAreLeftOut(t *testing.T) {
 	}
 	i.send(driver, session, "hello")
 	given := i.service.Turn(t)
-	var names []string
+	var named []string
 	for _, server := range given.McpServers {
-		names = append(names, server.Name)
+		marked := slices.Contains(server.Headers, runnertest.McpHeader{Name: credentials.ServerHeader, Value: server.ID})
+		named = append(named, fmt.Sprintf("%s %t", server.Name, marked))
 	}
-	if want := []string{"probe", "first", "elsewhere"}; !slices.Equal(names, want) {
-		t.Errorf("MCP servers of the turn = %v, want %v", names, want)
+	if want := []string{"token true", "plain true", "prod true", "dev true", "open false"}; !slices.Equal(named, want) {
+		t.Errorf("MCP servers of the turn, and whether they name themselves = %v, want %v", named, want)
 	}
-	if secrets := i.service.Made()[given.Sandbox].Egress.Secrets; len(secrets) != 3 {
-		t.Errorf("secrets of the sandbox = %+v, want those of the provider, first and elsewhere", secrets)
+	egress := i.service.Made()[given.Sandbox].Egress
+	gateway, tools := sandbox.Host{TLS: true, Name: "gateway.example.com", Port: 443}, sandbox.Host{TLS: true, Name: "tools.example.com", Port: 443}
+	if len(egress.Secrets) != 1 || !slices.Equal(egress.Read, []sandbox.Host{gateway, tools, tools}) ||
+		!slices.Contains(egress.Hosts, sandbox.Host{TLS: true, Name: "tools.example.com", Port: 8443}) {
+		t.Errorf("egress of the sandbox = %+v, want the provider's key, and the servers with secrets read", egress)
 	}
 }

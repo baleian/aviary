@@ -1230,33 +1230,37 @@ func waits(t *testing.T) {
 
 // An agent uses the tools of the MCP servers turned on in its session, which
 // mock-llm serves. The harness sends each request with the server's headers,
-// and the egress gateway puts the server's token in place of a placeholder.
-// The turn records a server whose transport the harness does not support,
-// and the next turn does not reach a server that the session turns off.
+// and the egress gateway puts the server's secrets in place of placeholders,
+// those of its own server for each of two servers at one URL. The turn
+// records a server whose transport the harness does not support, and the
+// next turn does not reach a server that the session turns off.
 func mcpServers(t *testing.T, harness string) {
 	project := newProject(t)
 	server := func(slug, url, transport string) string {
 		return create(t, "/v1/projects/"+project+"/mcp-servers", fmt.Sprintf(`{"slug": %q, "url": %q, "transport": %q,
-			"headers": [{"name": "authorization", "secret": {"value": "Bearer %s"}}, {"name": "x-probe", "value": "from %s"}]}`,
-			slug, url, transport, mockKey, slug))
+			"headers": [{"name": "authorization", "secret": {"value": "Bearer %s"}}, {"name": "x-token", "secret": {"value": "token of %s"}}, {"name": "x-probe", "value": "from %s"}]}`,
+			slug, url, transport, mockKey, slug, slug))
 	}
-	web, feed := server("web", "http://"+mcpHost+"/mcp", "http"), server("feed", "http://"+sseHost+"/sse", "sse")
+	web, staging := server("web", "http://"+mcpHost+"/mcp", "http"), server("staging", "http://"+mcpHost+"/mcp", "http")
+	feed := server("feed", "http://"+sseHost+"/sse", "sse")
 	// The servers' tools were listed as they were registered.
-	for _, id := range []string{web, feed} {
+	for _, id := range []string{web, staging, feed} {
 		var registered struct{ Tools []struct{ Name string } }
 		if status := request(t, "GET", "/v1/mcp-servers/"+id, "", &registered); status != http.StatusOK || len(registered.Tools) != 1 || registered.Tools[0].Name != "headers" {
 			t.Errorf("tools of server %s: status %d, %+v", id, status, registered.Tools)
 		}
 	}
-	agent := agentOf(t, project, provider(t, project, mockKey), fmt.Sprintf(`{"harness": %q, "mcp_servers": [%q, %q]}`, harness, web, feed))
+	agent := agentOf(t, project, provider(t, project, mockKey), fmt.Sprintf(`{"harness": %q, "mcp_servers": [%q, %q, %q]}`, harness, web, staging, feed))
 	session := agent.session(t)
 
-	used := run(t, session, `use web headers {"names": ["x-probe"]}`)
-	if said := used.said(); !strings.Contains(said, "x-probe: from web") {
-		t.Errorf("the tool of the server said %q", said)
-	}
-	if called := mcpCalls(t, used); !slices.Contains(called, web+" web headers") {
-		t.Errorf("calls of the tools of MCP servers: %v", called)
+	for slug, id := range map[string]string{"web": web, "staging": staging} {
+		used := run(t, session, `use `+slug+` headers {"names": ["x-probe", "x-token", "x-aviary-mcp"]}`)
+		if said, want := used.said(), "x-probe: from "+slug+"\nx-token: token of "+slug+"\nx-aviary-mcp: none"; !strings.Contains(said, want) {
+			t.Errorf("the tool of the server %s said %q, want %q", slug, said, want)
+		}
+		if called := mcpCalls(t, used); !slices.Contains(called, id+" "+slug+" headers") {
+			t.Errorf("calls of the tools of MCP servers: %v", called)
+		}
 	}
 
 	fed := run(t, session, `use feed headers {"names": ["x-probe"]}`)

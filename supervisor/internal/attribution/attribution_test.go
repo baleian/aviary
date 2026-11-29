@@ -7,7 +7,7 @@ import (
 )
 
 func TestSessionOfAnActor(t *testing.T) {
-	s := New(nil, "aviary")
+	s := New(nil, "aviary", nil)
 	id := uuid.New()
 	for _, actor := range []string{
 		"spiffe://substrate-actor.local/worker-for-actor/aviary/session-" + id.String(),

@@ -4,7 +4,9 @@ access log says whom a sandbox's traffic is for: the turn, session, agent and
 project, and the user who sent the turn's message. The gateway asks the
 Supervisors when a sandbox opens a connection, and again for each request
 that it reads. A connection or request that they do not answer for fails.
-helm.awk puts these templates into the configuration.
+The answer for a request that names an MCP server in x-aviary-mcp puts the
+server's headers into it. helm.awk puts these templates into the
+configuration.
 */}}
 
 {{/* The fields of an answer. */}}
@@ -14,8 +16,10 @@ turn session agent project user username subject
 
 {{/*
 The filter that asks the Supervisors, with the actor that the gateway
-authenticated. It sends no headers, since on a request that the gateway reads
-it runs after the request's secrets have been put into them.
+authenticated, the leg, the port that the actor dialed, and the host on which
+the policy decided the request. It sends only x-aviary-mcp of the headers,
+since on a request that the gateway reads it runs after the request's secrets
+have been put into them.
 */}}
 {{- define "substrate.attributionProcessor" -}}
 - name: envoy.filters.http.ext_proc
@@ -36,11 +40,12 @@ it runs after the request's secrets have been put into them.
     message_timeout: 2s
     request_attributes:
     - filter_state['dev.ate.actor.identity']
+    - xds.filter_chain_name
+    - filter_state['dev.ate.connect.authority']
     forward_rules:
-      disallowed_headers:
+      allowed_headers:
         patterns:
-        - safe_regex:
-            regex: ".*"
+        - exact: x-aviary-mcp
     processing_mode:
       request_header_mode: SEND
       response_header_mode: SKIP
@@ -49,9 +54,12 @@ it runs after the request's secrets have been put into them.
       request_trailer_mode: SKIP
       response_trailer_mode: SKIP
     mutation_rules:
-      disallow_all: true
+      disallow_system: true
       disallow_is_error: true
     metadata_options:
+      forwarding_namespaces:
+        untyped:
+        - dev.ate.egress
       receiving_namespaces:
         untyped:
         - aviary

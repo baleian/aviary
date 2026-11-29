@@ -46,22 +46,24 @@ func TestHostOf(t *testing.T) {
 func TestEgressRules(t *testing.T) {
 	api := Host{TLS: true, Name: "api.example.com", Port: 443}
 	model := Host{Name: "model.example.com", Port: 8000}
-	const key, team, token = "ate-secret://aviary.io/default/providers/1/key", "ate-secret://aviary.io/default/providers/1/headers/x-team", "ate-secret://aviary.io/default/mcp-servers/2/headers/x-token"
+	tools := Host{TLS: true, Name: "tools.example.com", Port: 443}
+	const key, team, token = "ate-secret://aviary.io/default/providers/1/key", "ate-secret://aviary.io/default/providers/1/headers/x-team", "ate-secret://aviary.io/default/providers/2/headers/x-token"
 	egress := Egress{
-		Hosts: []Host{{Name: "pypi.example.com", Port: 80}, {TLS: true, Name: "*", Port: 443}, api, model},
+		Hosts: []Host{{Name: "pypi.example.com", Port: 80}, {TLS: true, Name: "*", Port: 443}, api, model, tools},
 		Secrets: []Secret{
 			{Host: api, Header: "X-Team", URI: team},
 			{Host: api, Header: "authorization", Prefix: "Bearer ", URI: key},
 			{Host: model, Header: "x-token", URI: token},
 		},
+		Read: []Host{tools, {Name: "mcp.example.com", Port: 8080}, api},
 	}
 	rules, err := egress.rules()
 	if err != nil {
 		t.Fatal(err)
 	}
 	// Each name and port has a rule, in the order of the names. TLS passes
-	// through unless secrets go into the requests, which the gateway then
-	// reads.
+	// through unless secrets go into the requests or the gateway reads them
+	// for the Supervisor.
 	on := func(port int32) *ateapi.Ports { return &ateapi.Ports{Numbers: []int32{port}} }
 	want := []*ateapi.EgressRule{
 		{TlsPassthrough: &ateapi.TlsPassthroughRule{Hostnames: []string{"*"}, Ports: on(443)}},
@@ -69,10 +71,12 @@ func TestEgressRules(t *testing.T) {
 			{Header: "authorization", Prefix: "Bearer ", CredentialUri: key},
 			{Header: "x-team", CredentialUri: team},
 		}}}},
+		{Http: &ateapi.HttpRule{Hostnames: []string{"mcp.example.com"}, Ports: on(8080)}},
 		{Http: &ateapi.HttpRule{Hostnames: []string{"model.example.com"}, Ports: on(8000), Effects: &ateapi.HttpRuleEffects{ReplaceHeaders: []*ateapi.CredentialHeader{
 			{Header: "x-token", CredentialUri: token},
 		}}}},
 		{Http: &ateapi.HttpRule{Hostnames: []string{"pypi.example.com"}, Ports: on(80)}},
+		{Https: &ateapi.HttpsRule{Hostnames: []string{"tools.example.com"}, Ports: on(443)}},
 	}
 	if len(rules) != len(want) {
 		t.Fatalf("rules = %v, want %v", rules, want)
