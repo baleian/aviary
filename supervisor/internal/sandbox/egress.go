@@ -79,6 +79,34 @@ func HostOf(address string) (Host, error) {
 	return host, nil
 }
 
+// Reached returns the URL as a sandbox reaches it, with localhost, if not
+// empty, in place of a local host.
+func Reached(address, localhost string) (string, error) {
+	at, err := url.Parse(address)
+	if err != nil {
+		return "", err
+	}
+	if localhost == "" || !local(at.Hostname()) {
+		return address, nil
+	}
+	host := localhost
+	if port := at.Port(); port != "" {
+		host += ":" + port
+	}
+	at.Host = host
+	return at.String(), nil
+}
+
+// local reports whether the host is the local host: by that name, or as a
+// loopback address.
+func local(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	address, err := netip.ParseAddr(host)
+	return err == nil && address.IsLoopback()
+}
+
 // kind is a host's kind of rule: plain HTTP, HTTPS that the gateway
 // terminates, or TLS that it passes through.
 type kind int

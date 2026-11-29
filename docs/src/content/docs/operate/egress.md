@@ -38,9 +38,11 @@ harness sends the placeholder `aviary`. The gateway reads the requests to
 such a host, presenting a certificate of its own that the sandbox trusts,
 asks a Supervisor for the secret, and puts it in place of the placeholder. A
 Supervisor gives a secret only while a turn runs in the sandbox's session,
-and only one of the turn's model provider or of an MCP server that the
-session has on. A secret in a secret store is read when the gateway asks for
-it, and cached for `supervisor.secretStores.cacheSeconds`.
+only one of the turn's model provider or of an MCP server that the session
+has on, and only while that provider's or server's URL has the scheme, host
+and port that the turn started with. A secret in a secret store is read when
+the gateway asks for it, and cached for
+`supervisor.secretStores.cacheSeconds`.
 
 The gateway puts a secret into every request to its host and port that has
 the secret's header, whatever the path. So a model provider and an MCP

@@ -51,8 +51,9 @@ use it: see
   location in a secret store, and the egress gateway adds it. Other values
   are not secret, and a provider is returned with them.
 - **A provider can be replaced while turns use it.** Their next model
-  request gets the new key and secrets, and the next turn gets the new URL
-  and headers.
+  request gets the new key and secrets if the URL keeps its scheme, host and
+  port, and no secrets otherwise. The next turn gets the new URL and
+  headers.
 - **A provider's models can be listed**, before it is registered and after.
   The Supervisor asks the endpoint directly, with its key and headers, so an
   endpoint that it cannot reach, or a key that the endpoint refuses, shows

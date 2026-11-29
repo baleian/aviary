@@ -11,8 +11,6 @@ import (
 	"log/slog"
 	"maps"
 	"math"
-	"net/netip"
-	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -947,7 +945,7 @@ func (d *Driver) setUp(ctx context.Context, turn store.FollowedTurn) (setup, err
 	if err != nil {
 		return setup{}, fmt.Errorf("get the model provider of the turn's agent: %w", err)
 	}
-	address, err := d.reached(provider.URL)
+	address, err := sandbox.Reached(provider.URL, d.config.Localhost)
 	if err != nil {
 		return setup{}, fmt.Errorf("the model provider's URL: %w", err)
 	}
@@ -960,7 +958,7 @@ func (d *Driver) setUp(ctx context.Context, turn store.FollowedTurn) (setup, err
 	headers := map[string]string{}
 	var secrets []sandbox.Secret
 	if provider.APIKey != nil || provider.APIKeyAt != nil {
-		secrets = append(secrets, sandbox.Secret{Host: host, Header: "authorization", Prefix: "Bearer ", URI: credentials.ProviderKey(provider.ID)})
+		secrets = append(secrets, sandbox.Secret{Host: host, Header: "authorization", Prefix: "Bearer ", URI: credentials.ProviderKey(provider.ID, host)})
 		sent.add(host, "", "authorization", true)
 	}
 	for _, header := range provider.Headers {
@@ -970,7 +968,7 @@ func (d *Driver) setUp(ctx context.Context, turn store.FollowedTurn) (setup, err
 			continue
 		}
 		headers[header.Name] = credentials.Placeholder
-		secrets = append(secrets, sandbox.Secret{Host: host, Header: header.Name, URI: credentials.ProviderHeader(provider.ID, header.Name)})
+		secrets = append(secrets, sandbox.Secret{Host: host, Header: header.Name, URI: credentials.ProviderHeader(provider.ID, host, header.Name)})
 	}
 	if len(secrets) == 0 {
 		set.egress.Hosts = append(set.egress.Hosts, host)
@@ -1000,7 +998,7 @@ func (d *Driver) setUp(ctx context.Context, turn store.FollowedTurn) (setup, err
 		if err != nil {
 			return setup{}, fmt.Errorf("get MCP server: %w", err)
 		}
-		address, err := d.reached(server.URL)
+		address, err := sandbox.Reached(server.URL, d.config.Localhost)
 		if err != nil {
 			continue
 		}
@@ -1024,7 +1022,7 @@ func (d *Driver) setUp(ctx context.Context, turn store.FollowedTurn) (setup, err
 			}
 			secret = true
 			given.Headers = append(given.Headers, sandbox.McpHeader{Name: header.Name, Value: credentials.Placeholder})
-			set.egress.Secrets = append(set.egress.Secrets, sandbox.Secret{Host: host, Header: header.Name, URI: credentials.McpServerHeader(server.ID, header.Name)})
+			set.egress.Secrets = append(set.egress.Secrets, sandbox.Secret{Host: host, Header: header.Name, URI: credentials.McpServerHeader(server.ID, host, header.Name)})
 		}
 		if !secret {
 			set.egress.Hosts = append(set.egress.Hosts, host)
@@ -1032,32 +1030,4 @@ func (d *Driver) setUp(ctx context.Context, turn store.FollowedTurn) (setup, err
 		set.servers = append(set.servers, given)
 	}
 	return set, nil
-}
-
-// reached returns the URL as a sandbox reaches it, with Localhost in place of
-// a local host.
-func (d *Driver) reached(address string) (string, error) {
-	at, err := url.Parse(address)
-	if err != nil {
-		return "", err
-	}
-	if d.config.Localhost == "" || !local(at.Hostname()) {
-		return address, nil
-	}
-	host := d.config.Localhost
-	if port := at.Port(); port != "" {
-		host += ":" + port
-	}
-	at.Host = host
-	return at.String(), nil
-}
-
-// local reports whether the host is the local host: by that name, or as a
-// loopback address.
-func local(host string) bool {
-	if strings.EqualFold(host, "localhost") {
-		return true
-	}
-	address, err := netip.ParseAddr(host)
-	return err == nil && address.IsLoopback()
 }

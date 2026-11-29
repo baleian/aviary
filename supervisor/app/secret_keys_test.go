@@ -12,6 +12,7 @@ import (
 	"google.golang.org/grpc/codes"
 
 	"aviary/supervisor/internal/credentials"
+	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/testenv"
 	"aviary/supervisor/store"
 )
@@ -133,8 +134,8 @@ func TestModelRequestWithAKeyFromASecretStore(t *testing.T) {
 	aviary.secrets.put(address, "llm/model", "api_key", "sk-the-first")
 	provider := s.create("/v1/projects/"+project+"/providers", keyed(in(kept, "llm/model", "api_key")))
 	agent := s.agent(project, `{"harness": "opencode", "model": {"provider": "`+provider+`", "name": "a-model"}}`)
+	key := credentials.ProviderKey(uuid.MustParse(provider), sandbox.Host{TLS: true, Name: "api.example.com", Port: 443})
 	sandbox := aviary.given(s.send(s.create("/v1/agents/"+agent+"/sessions", ""), "hello").ID).Sandbox
-	key := credentials.ProviderKey(uuid.MustParse(provider))
 	// told returns the key that a Supervisor gives the gateway.
 	told := func(s *supervisor) string {
 		t.Helper()

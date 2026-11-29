@@ -391,7 +391,7 @@ func serveOn(ctx context.Context, on ports, st store.Store, ev *events.Streams, 
 		options = append(options, grpc.Creds(grpccredentials.NewTLS(secured)))
 	}
 	credentialsServer := grpc.NewServer(options...)
-	credprovider.RegisterCredentialProviderServer(credentialsServer, credentials.New(&credentials.Resolver{Store: st, Keys: keys, Stores: stores}, atespace))
+	credprovider.RegisterCredentialProviderServer(credentialsServer, credentials.New(&credentials.Resolver{Store: st, Keys: keys, Stores: stores}, atespace, config.Localhost))
 	// It also tells the gateway whom a sandbox's connections and requests are
 	// for.
 	extprocv3.RegisterExternalProcessorServer(credentialsServer, attribution.New(st, atespace))

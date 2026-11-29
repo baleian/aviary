@@ -56,11 +56,12 @@ func TestAgentNamesItsModel(t *testing.T) {
 	if told := runner.Environment; !maps.Equal(told, expected) {
 		t.Errorf("harness environment = %v, want %v", told, expected)
 	}
-	key := credentials.ProviderKey(uuid.MustParse(provider))
+	api := sandbox.Host{TLS: true, Name: "api.example.com", Port: 443}
+	key := credentials.ProviderKey(uuid.MustParse(provider), api)
 	keyed := func(host sandbox.Host) sandbox.Egress {
-		return sandbox.Egress{Secrets: []sandbox.Secret{{Host: host, Header: "authorization", Prefix: "Bearer ", URI: key}}}
+		return sandbox.Egress{Secrets: []sandbox.Secret{{Host: host, Header: "authorization", Prefix: "Bearer ", URI: credentials.ProviderKey(uuid.MustParse(provider), host)}}}
 	}
-	if egress := aviary.made(runner.Sandbox).Egress; !reflect.DeepEqual(egress, keyed(sandbox.Host{TLS: true, Name: "api.example.com", Port: 443})) {
+	if egress := aviary.made(runner.Sandbox).Egress; !reflect.DeepEqual(egress, keyed(api)) {
 		t.Errorf("egress = %+v, want the key for the provider's host", egress)
 	}
 	// Any Supervisor gives the gateway the key.
@@ -70,15 +71,15 @@ func TestAgentNamesItsModel(t *testing.T) {
 		}
 	}
 
-	// A replaced key goes into the next request, and a replaced URL applies
-	// from the next turn.
+	// A replaced key goes into the next request while the URL keeps its
+	// scheme, host and port, and a replaced URL applies from the next turn.
 	replace := func(body string) {
 		t.Helper()
 		if status, _ := s.request("PUT", "/v1/providers/"+provider, body, nil); status != http.StatusOK {
 			t.Fatalf("PUT provider: status %d, want 200", status)
 		}
 	}
-	replace(`{"name": "a provider", "url": "http://model.example.com:8000", "api_key": {"value": "sk-the-second-key"}}`)
+	replace(`{"name": "a provider", "url": "https://api.example.com/custom/v3", "api_key": {"value": "sk-the-second-key"}}`)
 	if got, code, why := s.fetch(runner.Sandbox, key); code != codes.OK || got != "sk-the-second-key" {
 		t.Errorf("the key of the replaced provider = %q, refused with %v %q", got, code, why)
 	}
@@ -101,6 +102,14 @@ func TestAgentNamesItsModel(t *testing.T) {
 	if _, err := aviary.records.ReplaceProvider(context.Background(), kept); err != nil {
 		t.Fatal(err)
 	}
+	// A provider at another endpoint gets its key only from the next turn
+	// on: the requests of this turn go to the old one.
+	for _, address := range []string{"http://api.example.com:443/v1", "https://api.example.com:8443/v1", "http://model.example.com:8000"} {
+		replace(`{"name": "a provider", "url": "` + address + `", "api_key": {"value": "sk-the-fourth-key"}}`)
+		if got, code, why := s.fetch(runner.Sandbox, key); code != codes.PermissionDenied || why != "the secret is for another endpoint than the model provider's" {
+			t.Errorf("the key of the provider at %s for the old endpoint = %q, refused with %v %q", address, got, code, why)
+		}
+	}
 
 	runner = runner.next(s, session)
 	model := sandbox.Host{Name: "model.example.com", Port: 8000}
@@ -110,9 +119,13 @@ func TestAgentNamesItsModel(t *testing.T) {
 	if egress := aviary.made(runner.Sandbox).Egress; !reflect.DeepEqual(egress, keyed(model)) {
 		t.Errorf("egress of the next turn = %+v, want the key for the provider's new host", egress)
 	}
+	moved := credentials.ProviderKey(uuid.MustParse(provider), model)
+	if got, code, why := s.fetch(runner.Sandbox, moved); code != codes.OK || got != "sk-the-fourth-key" {
+		t.Errorf("the key of the provider at its new endpoint = %q, refused with %v %q", got, code, why)
+	}
 	// A provider without a key is reached without a secret.
 	replace(`{"name": "a provider", "url": "http://model.example.com:8000"}`)
-	if _, code, why := s.fetch(runner.Sandbox, key); code != codes.NotFound || why != "the model provider has no API key" {
+	if _, code, why := s.fetch(runner.Sandbox, moved); code != codes.NotFound || why != "the model provider has no API key" {
 		t.Errorf("the key of a provider without one: refused with %v %q", code, why)
 	}
 	runner = runner.next(s, session)
@@ -138,7 +151,7 @@ func TestModelRequestsCarryTheHeadersOfTheirProvider(t *testing.T) {
 		t.Errorf("AVIARY_LLM_HEADERS = %s", headers)
 	}
 	host := sandbox.Host{TLS: true, Name: "gateway.example.com", Port: 443}
-	key := sandbox.Secret{Host: host, Header: "authorization", Prefix: "Bearer ", URI: credentials.ProviderKey(uuid.MustParse(provider))}
+	key := sandbox.Secret{Host: host, Header: "authorization", Prefix: "Bearer ", URI: credentials.ProviderKey(uuid.MustParse(provider), host)}
 	if egress := aviary.made(runner.Sandbox).Egress; !reflect.DeepEqual(egress, sandbox.Egress{Secrets: []sandbox.Secret{key}}) {
 		t.Errorf("egress = %+v, want only the key", egress)
 	}
@@ -178,7 +191,7 @@ func TestModelRequestsCarryTheSecretsOfTheirHeaders(t *testing.T) {
 	}
 	id := uuid.MustParse(provider)
 	host := sandbox.Host{TLS: true, Name: "gateway.example.com", Port: 443}
-	token, team := credentials.ProviderHeader(id, "x-token"), credentials.ProviderHeader(id, "x-team-token")
+	token, team := credentials.ProviderHeader(id, host, "x-token"), credentials.ProviderHeader(id, host, "x-team-token")
 	want := sandbox.Egress{Secrets: []sandbox.Secret{{Host: host, Header: "x-token", URI: token}, {Host: host, Header: "x-team-token", URI: team}}}
 	if egress := aviary.made(runner.Sandbox).Egress; !reflect.DeepEqual(egress, want) {
 		t.Errorf("egress = %+v, want %+v", egress, want)
@@ -216,7 +229,7 @@ func TestModelRequestsCarryTheSecretsOfTheirHeaders(t *testing.T) {
 		t.Errorf("a secret that does not open: refused with %v %q", code, why)
 	}
 	// A header that the provider does not have has no secret.
-	if _, code, why := s.fetch(runner.Sandbox, credentials.ProviderHeader(id, "x-other")); code != codes.NotFound || why != "the model provider has no such header" {
+	if _, code, why := s.fetch(runner.Sandbox, credentials.ProviderHeader(id, host, "x-other")); code != codes.NotFound || why != "the model provider has no such header" {
 		t.Errorf("a header that the provider does not have: refused with %v %q", code, why)
 	}
 }
