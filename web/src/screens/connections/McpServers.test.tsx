@@ -83,10 +83,11 @@ it("adds an MCP server, after a test that lists its tools", async () => {
     return (await form.findByRole("status")).textContent;
   };
   expect(await tried()).toBe("Enter the URL of the MCP server.");
-  await user.type(
-    form.getByRole("textbox", { name: "URL" }),
-    "https://auth.example.com/mcp",
-  );
+  const url = form.getByRole("textbox", { name: "URL" });
+  await user.type(url, "https://auth.invalid/mcp");
+  expect(await tried()).toBe("Not reached: the server cannot be reached.");
+  await user.clear(url);
+  await user.type(url, "https://auth.example.com/mcp");
   // The server wants a token.
   expect(await tried()).toBe("The server refused the request (401).");
 

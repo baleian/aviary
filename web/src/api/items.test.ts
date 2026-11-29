@@ -1,6 +1,6 @@
 import { beforeAll, expect, it } from "vitest";
 import { prefs } from "../lib/prefs.ts";
-import { api, authorize, type TurnEvent } from "./client.ts";
+import { api, authorize, isLast, type TurnEvent } from "./client.ts";
 import { add, NOTHING, type Said } from "./items.ts";
 import type { Turn } from "./types.ts";
 
@@ -215,6 +215,42 @@ it("assembles what the API records of the turn", async () => {
       said(...events.map((event): Event => [event.type, event.data])),
     ).toEqual(record.items);
   }
+});
+
+it("records that the agent waited on a surface, but not whether it waits", async () => {
+  authorize("alice");
+  const { projects } = await api.get<{
+    projects: { id: string; slug: string }[];
+  }>("/v1/projects");
+  const project = projects.find((each) => each.slug === "storefront")!;
+  const { agents } = await api.get<{ agents: { id: string }[] }>(
+    `/v1/projects/${project.id}/agents`,
+  );
+  const session = await api.post<{ id: string }>(
+    `/v1/agents/${agents[0].id}/sessions`,
+    { title: "Waited" },
+  );
+  // The mock agents draw a form for a rollout, and wait on it.
+  const turn = await api.post<Turn>(`/v1/sessions/${session.id}/messages`, {
+    text: "Roll out 4.2.",
+  });
+  await new Promise<void>((resolve) => {
+    api.events(turn.id, {
+      onEvent: (event) => {
+        if (event.type === "surface.waiting") {
+          void api.post(
+            `/v1/turns/${turn.id}/surfaces/${event.data.id}/answer`,
+            { text: "Not yet" },
+          );
+        }
+        if (isLast(event.type)) resolve();
+      },
+    });
+  });
+  const record = await api.get<Turn>("/v1/turns/" + turn.id);
+  const surface = record.items!.find((item) => item.type === "surface");
+  expect(surface).toMatchObject({ asked: true });
+  expect(surface).not.toHaveProperty("waiting");
 });
 
 it("puts the messages of a surface together, with the answers on it in their order", () => {

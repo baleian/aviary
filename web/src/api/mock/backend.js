@@ -361,7 +361,7 @@ function storeRecord(store) {
 }
 
 // sessionRecord returns a session with its newest turn, without the turn's
-// text and items.
+// text, attachments and items.
 function sessionRecord(session) {
   const { allowed: _, mcp: ____, ...record } = session;
   if (!session.ended_at) {
@@ -372,7 +372,12 @@ function sessionRecord(session) {
     .filter((turn) => turn.session_id === session.id)
     .sort((a, b) => b.seq - a.seq)[0];
   if (newest) {
-    const { text: __, items: ___, ...shown } = turnRecord(newest);
+    const {
+      text: __,
+      attachments: _____,
+      items: ___,
+      ...shown
+    } = turnRecord(newest);
     record.last_turn = shown;
   }
   return record;
@@ -686,8 +691,7 @@ function toolsAt(address, transport, headers) {
   if (at.hostname.endsWith(".invalid"))
     return {
       reached: false,
-      reason:
-        "upstream connect error or disconnect/reset before headers. reset reason: connection timeout",
+      reason: "the server cannot be reached",
       duration_ms: 5004,
     };
   const answered = { reached: true, status: 200, duration_ms: 230 };
@@ -1704,8 +1708,7 @@ function modelsAt(address, key, headers = []) {
   if (at.hostname.endsWith(".invalid"))
     return {
       reached: false,
-      reason:
-        "upstream connect error or disconnect/reset before headers. reset reason: connection timeout",
+      reason: "the endpoint cannot be reached",
       duration_ms: 5003,
     };
   const listed = { reached: true, status: 200, duration_ms: 120 };

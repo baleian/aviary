@@ -46,19 +46,12 @@ function add(items, type, data) {
       return true;
     }
     case "surface.waiting":
-      Object.assign(find(items, "surface", data.id), {
-        waiting: true,
-        asked: true,
-      });
-      return true;
-    case "surface.cancelled":
-      find(items, "surface", data.id).waiting = false;
+      find(items, "surface", data.id).asked = true;
       return true;
     case "surface.answered": {
       // The data that the person sent becomes the surface's data, and the
       // answer follows in the turn.
       const surface = find(items, "surface", data.id);
-      surface.waiting = false;
       if (data.data) {
         (surface.messages ??= []).push({
           version: "1.0",
