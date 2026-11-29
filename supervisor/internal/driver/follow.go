@@ -42,6 +42,8 @@ type run struct {
 	woken bool
 	// givenUp is why the turn was given up, if it was.
 	givenUp *store.Failure
+	// gone is set once the session's sandbox is found gone.
+	gone bool
 }
 
 // again is the interval between attempts to reach the runner.
@@ -200,7 +202,7 @@ func (d *Driver) attempt(ctx, following context.Context, r *run, given bool) (*s
 	turn := r.turn
 	id := r.sandboxID()
 	if id == "" && given {
-		r.giveUp(store.Failure{Reason: store.FailureSandboxLost, Message: "the session's sandbox is gone"})
+		r.lose()
 		return nil, nil
 	}
 	var set setup
@@ -220,7 +222,7 @@ func (d *Driver) attempt(ctx, following context.Context, r *run, given bool) (*s
 	switch {
 	case errors.Is(err, sandbox.ErrNotFound), err == nil && seen.State == sandbox.Lost:
 		if given {
-			r.giveUp(store.Failure{Reason: store.FailureSandboxLost, Message: "the session's sandbox is gone"})
+			r.lose()
 			return nil, nil
 		}
 		// The sandbox was lost after the session's last turn, or was never
@@ -244,14 +246,16 @@ func (d *Driver) attempt(ctx, following context.Context, r *run, given bool) (*s
 	case err != nil:
 		return nil, fmt.Errorf("get sandbox: %w", err)
 	case seen.State == sandbox.Crashed:
-		// Reverted to its last snapshot, the sandbox sleeps, and the next
-		// attempt wakes it. A turn that it had is lost with what it did.
-		if err := d.sandboxes.Revert(following, id); err != nil {
-			return nil, fmt.Errorf("revert the crashed sandbox: %w", err)
-		}
+		// A turn that the sandbox had is lost with what it did. Giving the
+		// turn up reverts the sandbox.
 		if given {
 			r.giveUp(store.Failure{Reason: store.FailureSandboxLost, Message: "the session's sandbox crashed: " + seen.Message})
 			return nil, nil
+		}
+		// Reverted to its last snapshot, the sandbox sleeps, and the next
+		// attempt wakes it.
+		if err := d.sandboxes.Revert(following, id); err != nil {
+			return nil, fmt.Errorf("revert the crashed sandbox: %w", err)
 		}
 		return nil, errors.New("the session's sandbox crashed, and was reverted to its last snapshot")
 	case seen.State == sandbox.Asleep:
@@ -392,7 +396,7 @@ func (d *Driver) giveUp(ctx context.Context, r *run, failure store.Failure) {
 	slog.WarnContext(ctx, "giving up turn", "turn", r.turn.ID, "reason", failure.Reason, "message", failure.Message)
 	if id := r.sandboxID(); id != "" && r.wasGiven() {
 		var err error
-		gone := failure.Reason == store.FailureSandboxLost
+		gone := r.lost()
 		if !gone {
 			err = d.halt(ctx, r.turn.SessionID, id)
 			gone = errors.Is(err, sandbox.ErrNotFound)
@@ -475,12 +479,10 @@ func (d *Driver) read(ctx, following context.Context, r *run, runner *sandbox.Ru
 		seen, gone := d.sandboxes.Sandbox(following, id)
 		switch {
 		case errors.Is(gone, sandbox.ErrNotFound), gone == nil && seen.State == sandbox.Lost:
-			r.giveUp(store.Failure{Reason: store.FailureSandboxLost, Message: "the session's sandbox is gone"})
+			r.lose()
 			return
 		case gone == nil && seen.State == sandbox.Crashed:
-			if err := d.sandboxes.Revert(following, id); err != nil {
-				slog.WarnContext(ctx, "revert the crashed sandbox", "turn", turn.ID, "sandbox", id, "error", err)
-			}
+			// Giving the turn up reverts the sandbox.
 			r.giveUp(store.Failure{Reason: store.FailureSandboxLost, Message: "the session's sandbox crashed: " + seen.Message})
 			return
 		case gone == nil && seen.State == sandbox.Asleep:
@@ -883,6 +885,20 @@ func (r *run) failure() *store.Failure {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.givenUp
+}
+
+// lose gives the turn up, since the session's sandbox is gone.
+func (r *run) lose() {
+	r.mu.Lock()
+	r.gone = true
+	r.mu.Unlock()
+	r.giveUp(store.Failure{Reason: store.FailureSandboxLost, Message: "the session's sandbox is gone"})
+}
+
+func (r *run) lost() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.gone
 }
 
 // poke signals told without blocking. A pending signal covers this one.

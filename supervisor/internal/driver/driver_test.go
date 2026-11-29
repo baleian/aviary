@@ -930,6 +930,25 @@ func TestASessionRecordsWhetherItsSandboxIsAsleep(t *testing.T) {
 		t.Errorf("sandbox state after the turn was given up = %s, want Asleep", state)
 	}
 
+	// A turn whose sandbox crashed is given up, which reverts the sandbox.
+	turn = i.send(driver, session, "and then")
+	if _, err := i.store.DispatchTurn(ctx, turn.ID); err != nil {
+		t.Fatal(err)
+	}
+	if followed, err = i.store.FollowTurn(ctx, turn.ID); err != nil {
+		t.Fatal(err)
+	}
+	r = &run{turn: followed, sandbox: followed.Sandbox, given: true}
+	i.service.Crash(name, "out of memory")
+	if runner, err := driver.attempt(ctx, ctx, r, true); runner != nil || err != nil || r.failure() == nil {
+		t.Fatalf("attempt on a crashed sandbox = %v, %v, failure %v; want the turn given up", runner, err, r.failure())
+	}
+	driver.giveUp(ctx, r, *r.failure())
+	recorded("a turn was given up after its sandbox crashed", store.SandboxAsleep)
+	if state := i.service.State(name); state != sandbox.Asleep {
+		t.Errorf("state of the crashed sandbox after its turn was given up = %s, want Asleep", state)
+	}
+
 	// The sandbox of an idle session is put to sleep.
 	if err := i.service.Resume(ctx, name); err != nil {
 		t.Fatal(err)
@@ -1329,7 +1348,8 @@ func TestACrashedSandboxIsRevertedAndItsSessionGoesOn(t *testing.T) {
 // A turn whose sandbox crashes fails, and the sandbox is reverted for the
 // session's next turn.
 func TestATurnWhoseSandboxCrashesFails(t *testing.T) {
-	i := install(t)
+	// No look at the sandboxes corrects the recorded state meanwhile.
+	i := install(t, func(config *Config) { config.Sweep = time.Minute })
 	driver, _ := i.supervisor()
 	session := i.session(store.Agent{})
 	turn := i.send(driver, session, "hello")
@@ -1341,6 +1361,9 @@ func TestATurnWhoseSandboxCrashesFails(t *testing.T) {
 	ended := i.ended(turn.ID)
 	if !failed(ended, store.FailureSandboxLost) || !strings.Contains(ended.Failure.Message, "out of memory") {
 		t.Errorf("ended turn = %+v, failure = %+v", ended, ended.Failure)
+	}
+	if state, kept := i.service.State(given.Sandbox), i.sessionOf(session.ID).SandboxState; state != sandbox.Asleep || kept != store.SandboxAsleep {
+		t.Errorf("the crashed sandbox is %s, recorded as %q; want it reverted and recorded asleep", state, kept)
 	}
 	next := i.send(driver, session, "and then")
 	if again := i.service.Turn(t); again.ID != next.ID.String() || again.Sandbox != given.Sandbox {
