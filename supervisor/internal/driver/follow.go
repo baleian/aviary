@@ -32,7 +32,7 @@ type run struct {
 	// may have been given to the runner, by this or an earlier Supervisor.
 	runner *sandbox.Runner
 	given  bool
-	// started is set once the harness has the message.
+	// started is set once the harness is ready for the message.
 	started bool
 	// stopping is when the turn was cancelled, or zero.
 	stopping time.Time
@@ -846,7 +846,8 @@ func (r *run) wasGiven() bool {
 	return r.given
 }
 
-// start records that the harness has the message, which moves the deadline.
+// start records that the harness is ready for the message, which moves the
+// deadline.
 func (r *run) start() {
 	r.mu.Lock()
 	r.started = true

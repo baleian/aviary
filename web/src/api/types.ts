@@ -237,7 +237,7 @@ export interface Turn {
   attachments?: Attachment[];
   created_by?: string;
   created_at: string;
-  // When the harness received the message.
+  // When the harness was ready for the message.
   started_at?: string;
   ended_at?: string;
   cancel_requested_at?: string;

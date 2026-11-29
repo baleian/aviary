@@ -3107,7 +3107,7 @@ where id = $1 and started_at is null
 returning coalesce(extract(epoch from now() - dispatched_at), 0)::float8 as startup
 `
 
-// Records that the harness has received the message, and returns the seconds
+// Records that the harness is ready for the message, and returns the seconds
 // since dispatch. It returns no row if the turn had already started.
 func (q *Queries) StartTurn(ctx context.Context, turnID uuid.UUID) (float64, error) {
 	row := q.db.QueryRow(ctx, startTurn, turnID)

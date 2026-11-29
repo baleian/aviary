@@ -101,9 +101,9 @@ type Config struct {
 	// that its sandbox is deleted, and the session ends. Zero keeps it until
 	// the session is ended.
 	Retention time.Duration
-	// MaxStartup limits the time from dispatch until the harness has the
-	// message, which includes waking the sandbox on its worker. Zero means no
-	// limit.
+	// MaxStartup limits the time from dispatch until the harness is ready for
+	// the message, which includes waking the sandbox on its worker. Zero means
+	// no limit.
 	MaxStartup time.Duration
 	// MaxTurn limits the time a turn runs after it is dispatched, not
 	// counting the time that its requests wait for a person.

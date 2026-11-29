@@ -312,7 +312,7 @@
     {
       "type": "stat",
       "title": "Startup p95",
-      "description": "95th percentile of the time from a turn leaving the queue until its harness had the message, over the selected range. It includes creating or waking the sandbox.",
+      "description": "95th percentile of the time from a turn leaving the queue until its harness was ready for the message, over the selected range. It includes creating or waking the sandbox.",
       "id": 9,
       "gridPos": {"h": 4, "w": 12, "x": 12, "y": 5},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
@@ -539,7 +539,7 @@
     {
       "type": "timeseries",
       "title": "Turns by state",
-      "description": "Turns that have not ended. A turn that has left the queue is starting until its harness has the message, and then running, or awaiting approval while one of its requests waits for a person.",
+      "description": "Turns that have not ended. A turn that has left the queue is starting until its harness is ready for the message, and then running, or awaiting approval while one of its requests waits for a person.",
       "id": 101,
       "gridPos": {"h": 8, "w": 12, "x": 4, "y": 19},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
@@ -1069,7 +1069,7 @@
     {
       "type": "timeseries",
       "title": "Startup by harness",
-      "description": "Time from a turn leaving the queue until its harness had the message, by harness. It includes creating or waking the sandbox.",
+      "description": "Time from a turn leaving the queue until its harness was ready for the message, by harness. It includes creating or waking the sandbox.",
       "id": 32,
       "gridPos": {"h": 8, "w": 8, "x": 8, "y": 52},
       "interval": "1m",
@@ -1137,7 +1137,7 @@
     {
       "type": "timeseries",
       "title": "Run duration by state",
-      "description": "Time from a turn's harness having the message until the turn ended, by state.",
+      "description": "Time from a turn's harness being ready for the message until the turn ended, by state.",
       "id": 34,
       "gridPos": {"h": 8, "w": 8, "x": 0, "y": 60},
       "interval": "1m",

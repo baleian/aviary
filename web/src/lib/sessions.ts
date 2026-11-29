@@ -2,8 +2,8 @@ import type { Session, Turn } from "../api/types.ts";
 import { clip } from "./format.ts";
 
 // Status is a turn's state, with the phases of a running turn that the web
-// UI shows differently: before the harness has the message, while it waits
-// for an approval or an answer, and after it was asked to stop.
+// UI shows differently: before the harness is ready for the message, while
+// it waits for an approval or an answer, and after it was asked to stop.
 export type Status =
   Turn["state"] | "starting" | "waiting" | "asking" | "stopping";
 

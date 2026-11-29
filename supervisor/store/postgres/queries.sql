@@ -237,7 +237,7 @@ where id = @id
 returning *;
 
 -- name: StartTurn :one
--- Records that the harness has received the message, and returns the seconds
+-- Records that the harness is ready for the message, and returns the seconds
 -- since dispatch. It returns no row if the turn had already started.
 update turns set started_at = now()
 where id = @turn_id and started_at is null

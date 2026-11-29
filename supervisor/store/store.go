@@ -343,7 +343,7 @@ type Turn struct {
 	// was not authenticated.
 	CreatedBy uuid.UUID `json:"created_by,omitzero"`
 	CreatedAt time.Time `json:"created_at"`
-	// StartedAt is when the harness received the message.
+	// StartedAt is when the harness was ready for the message.
 	StartedAt *time.Time `json:"started_at,omitempty"`
 	// StopReason is why the harness ended the turn, as the runner reported it.
 	StopReason        *string    `json:"stop_reason,omitempty"`
@@ -370,7 +370,7 @@ const (
 	// FailureHarness means that the harness could not be started or returned
 	// an error, as it does when the model provider refuses a request.
 	FailureHarness = "harness_error"
-	// FailureStartup means that the harness did not receive the message in
+	// FailureStartup means that the harness was not ready for the message in
 	// time, for example because the session's sandbox could not be created.
 	FailureStartup = "startup_timed_out"
 	// FailureResume means that the harness could not resume its session
@@ -425,7 +425,8 @@ type UnfinishedTurn struct {
 	Harness string
 	// State is TurnQueued, TurnDispatching or TurnRunning.
 	State string
-	// Started reports whether the harness has received the message.
+	// Started reports whether the turn has started: its harness was ready for
+	// the message.
 	Started bool
 	// Age is how long ago the turn left the queue or, for a queued turn, how
 	// long ago its message was sent.
@@ -895,7 +896,7 @@ type Store interface {
 	// dispatched.
 	LastTurn(ctx context.Context, sessionID uuid.UUID) (Origin, error)
 
-	// StartTurn records that the turn's harness has received the message, and
+	// StartTurn records that the turn's harness is ready for the message, and
 	// returns the time since the turn's dispatch. It reports false, and
 	// changes nothing, if the turn had already started or does not exist.
 	StartTurn(ctx context.Context, turnID uuid.UUID) (time.Duration, bool, error)
