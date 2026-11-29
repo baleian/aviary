@@ -40,11 +40,7 @@ const (
 var (
 	refusals = []string{QueueFull, SessionBusy}
 	// The states in which a turn that ran can end.
-	ranStates = []string{store.TurnCompleted, store.TurnFailed, store.TurnCancelled}
-	failures  = []string{
-		store.FailureHarness, store.FailureStartup, store.FailureResume, store.FailureTimedOut,
-		store.FailureSandboxLost, store.FailureSessionExpired, store.FailureRunner,
-	}
+	ranStates  = []string{store.TurnCompleted, store.TurnFailed, store.TurnCancelled}
 	tokenKinds = []string{"input", "output", "thought", "cached_read", "cached_write"}
 	// The option kinds of the Agent Client Protocol, and the other recorded
 	// outcomes.
@@ -120,7 +116,7 @@ func New(harnesses, secretStoreKinds []string) *Metrics {
 		for _, state := range []string{store.TurnCompleted, store.TurnCancelled, store.TurnExpired} {
 			m.ended.WithLabelValues(harness, state, "")
 		}
-		for _, reason := range failures {
+		for _, reason := range store.FailureReasons {
 			m.ended.WithLabelValues(harness, store.TurnFailed, reason)
 		}
 		for _, state := range ranStates {

@@ -393,6 +393,12 @@ const (
 	FailureRunner = "runner_error"
 )
 
+// FailureReasons are the failure reasons.
+var FailureReasons = []string{
+	FailureHarness, FailureStartup, FailureResume, FailureTimedOut, FailureSandboxLost,
+	FailureSessionExpired, FailureAttachment, FailureRunner,
+}
+
 // Usage is the token usage of a turn as reported by its harness. Harnesses
 // count differently: some report the sum over the turn's model requests,
 // others only the last request.

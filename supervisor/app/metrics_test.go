@@ -21,6 +21,7 @@ func TestMetricsStartAtZero(t *testing.T) {
 		`aviary_turns_ended_total{harness="opencode",reason="",state="expired"} 0`,
 		`aviary_turns_ended_total{harness="codex",reason="sandbox_lost",state="failed"} 0`,
 		`aviary_turns_ended_total{harness="codex",reason="runner_error",state="failed"} 0`,
+		`aviary_turns_ended_total{harness="opencode",reason="attachment_failed",state="failed"} 0`,
 		`aviary_turn_queue_duration_seconds_count{harness="opencode"} 0`,
 		`aviary_turn_startup_duration_seconds_count{harness="opencode"} 0`,
 		`aviary_turn_run_duration_seconds_count{harness="opencode",state="cancelled"} 0`,

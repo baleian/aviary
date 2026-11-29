@@ -3,7 +3,11 @@ package store_test
 import (
 	"context"
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -84,5 +88,35 @@ func TestUniqueNames(t *testing.T) {
 	}
 	if none := store.UniqueNames(nil); len(none) != 0 {
 		t.Errorf("UniqueNames of no names = %q", none)
+	}
+}
+
+// FailureReasons has every failure reason that the package declares, so that
+// the metrics count each from zero.
+func TestFailureReasons(t *testing.T) {
+	file, err := parser.ParseFile(token.NewFileSet(), "store.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var declared []string
+	for _, decl := range file.Decls {
+		if constants, ok := decl.(*ast.GenDecl); ok && constants.Tok == token.CONST {
+			for _, spec := range constants.Specs {
+				spec := spec.(*ast.ValueSpec)
+				for i, name := range spec.Names {
+					if strings.HasPrefix(name.Name, "Failure") {
+						reason, err := strconv.Unquote(spec.Values[i].(*ast.BasicLit).Value)
+						if err != nil {
+							t.Fatal(err)
+						}
+						declared = append(declared, reason)
+					}
+				}
+			}
+		}
+	}
+	slices.Sort(declared)
+	if listed := slices.Sorted(slices.Values(store.FailureReasons)); len(declared) == 0 || !slices.Equal(listed, declared) {
+		t.Errorf("FailureReasons = %q, want the declared reasons %q", listed, declared)
 	}
 }
