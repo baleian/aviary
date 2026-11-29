@@ -60,7 +60,9 @@ func (d *Driver) AttachmentLimits() (size int64, files int) {
 // authenticated, and size is the size that the uploader gave, or -1. It
 // returns ErrNoAttachments if the installation takes none, ErrLengthRequired
 // if the size is not given, ErrAttachmentTooLarge if it is larger than
-// MaxAttachmentBytes, and the errors of store.ExpectAttachments.
+// MaxAttachmentBytes, the errors of store.ExpectAttachments and
+// store.CreateAttachment, and those of the object storage, such as
+// objects.ErrFull.
 func (d *Driver) Attach(ctx context.Context, sessionID, by uuid.UUID, name, mediaType string, size int64, file io.Reader) (store.Attachment, error) {
 	if d.config.Objects == nil || d.config.MaxAttachments == 0 {
 		return store.Attachment{}, ErrNoAttachments

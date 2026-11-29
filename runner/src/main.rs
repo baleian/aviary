@@ -535,6 +535,19 @@ impl Runner {
         self.changed.send_replace(());
     }
 
+    /// Ends the call that waits in the running turn, if any, as unwait does.
+    fn stop_waiting(&self, why: &str) {
+        let id = self
+            .turn
+            .lock()
+            .expect("turn lock poisoned")
+            .as_ref()
+            .map(|turn| turn.id.clone());
+        if let Some(id) = id {
+            self.unwait(&id, None, why);
+        }
+    }
+
     /// Ends the running turn, if there is one, with a failed event.
     fn fail(&self, failure: &Failure) {
         self.emit(FAILED, &failure.to_json());
@@ -669,7 +682,6 @@ async fn events(
 }
 
 async fn cancel(State(runner): State<Arc<Runner>>, Named(id): Named<String>) -> StatusCode {
-    runner.unwait(&id, None, "The turn was stopped.");
     runner.tell(&id, Told::Stop)
 }
 
@@ -1096,6 +1108,9 @@ async fn run_harness(
                                     harness.send_notification(CancelNotification::new(session_id.clone()))?;
                                     stopping = true;
                                 }
+                                // Only now, so that the harness, already
+                                // told to stop, ends the turn as cancelled.
+                                runner.stop_waiting("The turn was stopped.");
                                 // ACP requires pending permission requests
                                 // to be answered as cancelled.
                                 for asked in waiting.drain(..) {

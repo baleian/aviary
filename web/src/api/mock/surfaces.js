@@ -937,7 +937,7 @@ export function gallery(id = "gallery") {
       col("root", ["intro", "tabs"]),
       text(
         "intro",
-        "# What I can draw here\nEverything below is A2UI: the components of the console's catalog and the basic catalog, bound to data that I can change while you look.",
+        "# What I can draw here\nEverything below is A2UI: the components of the web UI's catalog and the basic catalog, bound to data that I can change while you look.",
       ),
       {
         id: "tabs",

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -13,10 +14,11 @@ import (
 )
 
 // announcing is a Store that announces every session changed through it,
-// directly or through its turns, so that the Supervisors can send the session
-// to the clients that watch it. Two changes are not announced because another
-// follows at once: dispatching a turn, which is then followed, and recording
-// how its harness finished, after which the turn ends.
+// directly, through its turns, or through the MCP servers of its next turns,
+// so that the Supervisors can send the session to the clients that watch it.
+// Two changes are not announced because another follows at once: dispatching
+// a turn, which is then followed, and recording how its harness finished,
+// after which the turn ends.
 type announcing struct {
 	store.Store
 	events *events.Streams
@@ -40,12 +42,65 @@ func (a announcing) turnChanged(ctx context.Context, turnID uuid.UUID) {
 	a.changed(ctx, turn.SessionID)
 }
 
+// serversChanged makes the change, and announces the agents' sessions that
+// have not ended and whose MCP servers it changed.
+func (a announcing) serversChanged(ctx context.Context, agentIDs []uuid.UUID, change func() error) error {
+	sessions, err := a.OpenSessions(ctx, agentIDs)
+	if err != nil {
+		return err
+	}
+	before, err := a.SessionMcpServers(ctx, sessions)
+	if err != nil {
+		return err
+	}
+	if err := change(); err != nil {
+		return err
+	}
+	after, err := a.SessionMcpServers(ctx, sessions)
+	if err != nil {
+		slog.ErrorContext(ctx, "read the MCP servers of changed sessions", "error", err)
+		return nil
+	}
+	for _, session := range sessions {
+		if !slices.Equal(before[session], after[session]) {
+			a.changed(ctx, session)
+		}
+	}
+	return nil
+}
+
+func (a announcing) ReplaceAgent(ctx context.Context, agent store.Agent) (store.Agent, error) {
+	var replaced store.Agent
+	err := a.serversChanged(ctx, []uuid.UUID{agent.ID}, func() (err error) {
+		replaced, err = a.Store.ReplaceAgent(ctx, agent)
+		return err
+	})
+	return replaced, err
+}
+
 func (a announcing) DeleteAgent(ctx context.Context, id uuid.UUID) (store.Agent, []store.Session, error) {
 	agent, ended, err := a.Store.DeleteAgent(ctx, id)
 	for _, session := range ended {
 		a.changed(ctx, session.ID)
 	}
 	return agent, ended, err
+}
+
+func (a announcing) DeleteMcpServer(ctx context.Context, id uuid.UUID) error {
+	server, err := a.McpServer(ctx, id)
+	if err != nil {
+		return err
+	}
+	// A session of any of the project's agents can have turned the server on.
+	agents, err := a.Agents(ctx, server.ProjectID)
+	if err != nil {
+		return err
+	}
+	agentIDs := make([]uuid.UUID, len(agents))
+	for i, agent := range agents {
+		agentIDs[i] = agent.ID
+	}
+	return a.serversChanged(ctx, agentIDs, func() error { return a.Store.DeleteMcpServer(ctx, id) })
 }
 
 func (a announcing) CreateSession(ctx context.Context, agentID, by uuid.UUID, title string, mcp map[uuid.UUID]bool) (store.Session, error) {

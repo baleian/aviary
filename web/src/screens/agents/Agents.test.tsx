@@ -288,8 +288,7 @@ it("has the model entered at a provider that is not reached, and says why", asyn
     dialog.getByRole("combobox", { name: "Model provider" }),
     "Gone",
   );
-  const why =
-    "Not reached: upstream connect error or disconnect/reset before headers. reset reason: connection timeout.";
+  const why = "Not reached: the endpoint cannot be reached.";
   expect((await dialog.findByRole("status")).textContent).toBe(why);
   expect(dialog.queryByRole("combobox", { name: "Model" })).toBeNull();
   // The model is typed in, as with a provider that lists none.

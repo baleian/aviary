@@ -250,9 +250,9 @@ async function picture(name, type) {
     c.fill();
     c.stroke();
   };
-  const words = (says, x, y, weight, px, colour) => {
+  const words = (says, x, y, weight, px, color) => {
     c.font = font(weight, px);
-    c.fillStyle = colour;
+    c.fillStyle = color;
     c.fillText(says, x, y);
   };
 

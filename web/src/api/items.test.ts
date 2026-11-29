@@ -1,6 +1,6 @@
 import { beforeAll, expect, it } from "vitest";
 import { prefs } from "../lib/prefs.ts";
-import { api, authorize, type TurnEvent } from "./client.ts";
+import { api, authorize, isLast, type TurnEvent } from "./client.ts";
 import { add, NOTHING, type Said } from "./items.ts";
 import type { Turn } from "./types.ts";
 
@@ -215,6 +215,69 @@ it("assembles what the API records of the turn", async () => {
       said(...events.map((event): Event => [event.type, event.data])),
     ).toEqual(record.items);
   }
+});
+
+// rollout sends a new session a message for which the mock agents draw a
+// rollout form and wait on it. It calls onWait when they wait, and returns
+// the turn with its events once the turn has ended.
+async function rollout(onWait: (turn: Turn, event: TurnEvent) => void) {
+  authorize("alice");
+  const { projects } = await api.get<{
+    projects: { id: string; slug: string }[];
+  }>("/v1/projects");
+  const project = projects.find((each) => each.slug === "storefront")!;
+  const { agents } = await api.get<{ agents: { id: string }[] }>(
+    `/v1/projects/${project.id}/agents`,
+  );
+  const session = await api.post<{ id: string }>(
+    `/v1/agents/${agents[0].id}/sessions`,
+    { title: "Rollout" },
+  );
+  const turn = await api.post<Turn>(`/v1/sessions/${session.id}/messages`, {
+    text: "Roll out 4.2.",
+  });
+  const events: TurnEvent[] = [];
+  await new Promise<void>((resolve) => {
+    api.events(turn.id, {
+      onEvent: (event) => {
+        events.push(event);
+        if (event.type === "surface.waiting") onWait(turn, event);
+        if (isLast(event.type)) resolve();
+      },
+    });
+  });
+  return { turn, events };
+}
+
+it("records that the agent waited on a surface, but not whether it waits", async () => {
+  const { turn } = await rollout(
+    (turn, event) =>
+      void api.post(`/v1/turns/${turn.id}/surfaces/${event.data.id}/answer`, {
+        text: "Not yet",
+      }),
+  );
+  const record = await api.get<Turn>("/v1/turns/" + turn.id);
+  const surface = record.items!.find((item) => item.type === "surface");
+  expect(surface).toMatchObject({ asked: true });
+  expect(surface).not.toHaveProperty("waiting");
+});
+
+it("ends the call that waits on a surface when its turn is stopped", async () => {
+  const { events } = await rollout(
+    (turn) => void api.post(`/v1/turns/${turn.id}/cancel`),
+  );
+  const of = (type: string) =>
+    events.filter((event) => event.type === type).map((event) => event.data);
+  const call = { id: "rollout_1", request: "1" };
+  expect(of("surface.waiting")).toEqual([call]);
+  expect(of("surface.cancelled")).toEqual([call]);
+  expect(events.at(-1)!.type).toBe("turn.cancelled");
+  // The surface no longer waits, as the web UI follows the turn.
+  const items = said(...events.map((event): Event => [event.type, event.data]));
+  expect(items.find((item) => item.type === "surface")).toMatchObject({
+    waiting: false,
+    asked: true,
+  });
 });
 
 it("puts the messages of a surface together, with the answers on it in their order", () => {

@@ -16,7 +16,7 @@ discards it.
 | Event | Data |
 | --- | --- |
 | `turn.queued` | `position`: the turn's place in the queue, 1 for the turn that runs next. |
-| `turn.started` | The harness has received the message. |
+| `turn.started` | The turn's harness is ready for the message. |
 | `turn.rewound` | The event log lost events of the turn. Its events follow again, from `turn.started`. |
 | `message.delta`, `thought.delta` | `text`: the next piece of what the agent says or thinks. Pieces with the same `message_id` belong together. |
 | `tool.call` | `id`, `title`, `kind`, `status`, `input`, and `output` and `meta` if the harness gives them: the agent started to use a tool. A call to a tool of an MCP server also has `mcp`: the `server` by ID, its `slug`, and the `tool`; for a failed call of the runner's `show`, `server` and `slug` are `aviary`. Text is truncated as in `tool.update`. |
@@ -44,7 +44,7 @@ see `runner/src/main.rs`.
 | --- | --- |
 | `harness_error` | The harness could not be started or returned an error. A harness also reports a refusal by the model endpoint this way. |
 | `resume_failed` | The harness could not continue the session, because its saved conversation is missing or unreadable. The session's next turn tries again, so a session whose harness cannot recover fails every turn. |
-| `startup_timed_out` | The harness did not receive the message within `runtime.maxStartupSeconds`, for example because the sandbox could not be created. The message says what the turn waited for, such as a worker with room for the sandbox. A sandbox that was still being created or woken is kept with the agent's files, and the session's next turn uses it. |
+| `startup_timed_out` | The harness was not ready for the message within `runtime.maxStartupSeconds`, for example because the sandbox could not be created. The message says what the turn waited for, such as a worker with room for the sandbox. A sandbox that was still being created or woken is kept with the agent's files, and the session's next turn uses it. |
 | `timed_out` | The turn ran for longer than `runtime.maxTurnSeconds`. |
 | `sandbox_lost` | The session's sandbox is gone, with everything that the agent had in it, and the session's next turn gets a new one. A sandbox that crashed while the turn ran fails it the same way: the sandbox goes back to its last snapshot in the object storage, and the session's next turn wakes it there. |
 | `attachment_failed` | A file that the message carries could not be written into the session's sandbox, because its home has no room. The message names the file. |
@@ -66,7 +66,8 @@ type `session`, and its data is the session as `GET /v1/sessions/{id}`
 returns it. A session is sent when:
 
 - it is created, gets another title, or ends;
-- an MCP server is turned on or off for it;
+- an MCP server is turned on or off for it, its agent's MCP servers change,
+  or one of its MCP servers is deleted;
 - its sandbox wakes, sleeps or is lost;
 - its newest turn changes: a message is accepted, the turn leaves the queue
   or starts, an approval request is made or answered, the agent waits on a

@@ -929,7 +929,7 @@ it("waits before it sends again when the queue is full", async () => {
   expect(document.querySelectorAll(".turn").length).toBe(0);
 });
 
-it("reads a session again that is not as the console has it", async () => {
+it("reads a session again that is not as the web UI has it", async () => {
   // The stream tells the web UI nothing of what happens elsewhere.
   await deafen();
   const busy = await talk("Sent to twice");

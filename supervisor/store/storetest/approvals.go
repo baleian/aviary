@@ -36,8 +36,8 @@ func (suite suite) testConcurrentAnswerApproval(t *testing.T) {
 	}
 }
 
-// WaitedForAnswers adds up how long the turn's requests waited for their
-// answers.
+// WaitedForAnswers counts the time during which at least one of the turn's
+// requests waited for an answer, so requests that wait at once count once.
 func (suite suite) testWaitedForAnswers(t *testing.T) {
 	t.Parallel()
 	st := suite.open(t)
@@ -50,32 +50,64 @@ func (suite suite) testWaitedForAnswers(t *testing.T) {
 		}
 		return waited
 	}
+	// about reports whether waited is the hours, give or take how long the
+	// test takes.
+	about := func(waited time.Duration, hours int) bool {
+		want := time.Duration(hours) * time.Hour
+		return waited >= want && waited < want+time.Minute
+	}
 	if waited := waited(); waited != 0 {
 		t.Errorf("WaitedForAnswers of a turn that asked nothing = %v, want 0", waited)
 	}
-	for _, id := range []string{"1", "2"} {
-		if err := st.AddApproval(ctx, turn, id, store.AskedApproval, []byte(`{}`)); err != nil {
+	ask := func(id, kind string) {
+		t.Helper()
+		if err := st.AddApproval(ctx, turn, id, kind, []byte(`{"id": "`+id+`"}`)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	time.Sleep(20 * time.Millisecond)
-	if answered, err := st.AnswerApproval(ctx, turn, "1", "once", uuid.Nil); err != nil || !answered {
-		t.Fatalf("AnswerApproval = %t, %v", answered, err)
+	answer := func(id string) {
+		t.Helper()
+		if answered, err := st.AnswerApproval(ctx, turn, id, "once", uuid.Nil); err != nil || !answered {
+			t.Fatalf("AnswerApproval(%s) = %t, %v", id, answered, err)
+		}
 	}
-	// The answered request waited, and the other one waits on.
-	before := waited()
-	time.Sleep(20 * time.Millisecond)
-	if after := waited(); before < 40*time.Millisecond || after-before < 20*time.Millisecond || after-before > time.Minute {
-		t.Errorf("WaitedForAnswers = %v and then %v, want both requests to count, and the one that waits to go on", before, after)
+	resolve := func(id string) {
+		t.Helper()
+		if _, _, resolved, err := st.ResolveApproval(ctx, turn, id, "cancelled"); err != nil || !resolved {
+			t.Fatalf("ResolveApproval(%s) = %t, %v", id, resolved, err)
+		}
 	}
-	// A request resolved without an answer waits no more.
-	if _, _, _, err := st.ResolveApproval(ctx, turn, "2", "cancelled"); err != nil {
-		t.Fatal(err)
+	later := func() { st.database.Age(t, time.Hour, turn) }
+
+	// Requests 1 to 3 wait from 5, 4 and 4 hours ago until 3, 3 and 2 hours
+	// ago: the last is a call on a surface, resolved without an answer.
+	// Request 4 waits from an hour ago on.
+	ask("1", store.AskedApproval)
+	later()
+	ask("2", store.AskedApproval)
+	ask("3", store.AskedSurface)
+	later()
+	answer("1")
+	answer("2")
+	later()
+	resolve("3")
+	later()
+	ask("4", store.AskedApproval)
+	later()
+	if waited := waited(); !about(waited, 4) {
+		t.Errorf("WaitedForAnswers = %v, want 4h: 3h of requests 1 to 3 and 1h of request 4", waited)
 	}
+	// The request that waits goes on.
+	later()
+	if waited := waited(); !about(waited, 5) {
+		t.Errorf("WaitedForAnswers an hour later = %v, want 5h", waited)
+	}
+	// None waits once the last is resolved.
+	resolve("4")
 	resolved := waited()
-	time.Sleep(20 * time.Millisecond)
+	later()
 	if again := waited(); again != resolved {
-		t.Errorf("WaitedForAnswers after the last request was resolved = %v and then %v, want no change", resolved, again)
+		t.Errorf("WaitedForAnswers after the last request was resolved = %v and an hour later %v, want no change", resolved, again)
 	}
 }
 

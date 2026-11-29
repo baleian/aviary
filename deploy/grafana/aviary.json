@@ -312,7 +312,7 @@
     {
       "type": "stat",
       "title": "Startup p95",
-      "description": "95th percentile of the time from a turn leaving the queue until its harness had the message, over the selected range. It includes creating or waking the sandbox.",
+      "description": "95th percentile of the time from a turn leaving the queue until its harness was ready for the message, over the selected range. It includes creating or waking the sandbox.",
       "id": 9,
       "gridPos": {"h": 4, "w": 12, "x": 12, "y": 5},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
@@ -539,7 +539,7 @@
     {
       "type": "timeseries",
       "title": "Turns by state",
-      "description": "Turns that have not ended. A turn that has left the queue is starting until its harness has the message, and then running, or awaiting approval while one of its requests waits for a person.",
+      "description": "Turns that have not ended. A turn that has left the queue is starting until its harness is ready for the message, and then running, or awaiting approval while one of its requests waits for a person.",
       "id": 101,
       "gridPos": {"h": 8, "w": 12, "x": 4, "y": 19},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
@@ -644,7 +644,7 @@
     {
       "type": "timeseries",
       "title": "Accepted turns",
-      "description": "Turns accepted per minute, of all harnesses: those that started at once, and those that waited in the queue.",
+      "description": "Turns accepted per minute, of all harnesses: those accepted while no other turn was queued, and those queued behind other turns.",
       "id": 21,
       "gridPos": {"h": 8, "w": 8, "x": 0, "y": 27},
       "interval": "1m",
@@ -652,14 +652,14 @@
       "targets": [
         {
           "datasource": {"type": "prometheus", "uid": "${datasource}"},
-          "expr": "sum(rate(aviary_turn_queue_length_bucket{namespace=\"$namespace\", le=~\"0|0.0\"}[$__rate_interval])) * 60",
-          "legendFormat": "started at once",
+          "expr": "sum(rate(aviary_turn_queue_length_bucket{namespace=\"$namespace\", le=~\"1|1.0\"}[$__rate_interval])) * 60",
+          "legendFormat": "no other turn queued",
           "refId": "A"
         },
         {
           "datasource": {"type": "prometheus", "uid": "${datasource}"},
-          "expr": "(sum(rate(aviary_turn_queue_length_count{namespace=\"$namespace\"}[$__rate_interval])) - sum(rate(aviary_turn_queue_length_bucket{namespace=\"$namespace\", le=~\"0|0.0\"}[$__rate_interval]))) * 60",
-          "legendFormat": "queued",
+          "expr": "(sum(rate(aviary_turn_queue_length_count{namespace=\"$namespace\"}[$__rate_interval])) - sum(rate(aviary_turn_queue_length_bucket{namespace=\"$namespace\", le=~\"1|1.0\"}[$__rate_interval]))) * 60",
+          "legendFormat": "behind other turns",
           "refId": "B"
         }
       ],
@@ -671,8 +671,8 @@
           "custom": {"drawStyle": "bars", "fillOpacity": 80, "lineWidth": 0, "stacking": {"mode": "normal", "group": "A"}}
         },
         "overrides": [
-          {"matcher": {"id": "byName", "options": "started at once"}, "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "green"}}]},
-          {"matcher": {"id": "byName", "options": "queued"}, "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "orange"}}]}
+          {"matcher": {"id": "byName", "options": "no other turn queued"}, "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "green"}}]},
+          {"matcher": {"id": "byName", "options": "behind other turns"}, "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "orange"}}]}
         ]
       },
       "options": {
@@ -948,7 +948,7 @@
     {
       "type": "timeseries",
       "title": "Approval answers by outcome",
-      "description": "Approval requests answered per minute, by the kind of the selected option, or cancelled if the turn was stopped first.",
+      "description": "Approval requests answered per minute, by the kind of the selected option, cancelled if the turn was stopped first, or other for one that the Agent Client Protocol does not define.",
       "id": 29,
       "gridPos": {"h": 8, "w": 6, "x": 12, "y": 43},
       "interval": "1m",
@@ -984,7 +984,7 @@
     },
     {
       "type": "timeseries",
-      "title": "Approval requests waiting",
+      "title": "Requests waiting for an answer",
       "description": "Requests that wait for a person's answer: approval requests, and surfaces that an agent waits on. A turn can have several.",
       "id": 103,
       "gridPos": {"h": 8, "w": 6, "x": 18, "y": 43},
@@ -1069,7 +1069,7 @@
     {
       "type": "timeseries",
       "title": "Startup by harness",
-      "description": "Time from a turn leaving the queue until its harness had the message, by harness. It includes creating or waking the sandbox.",
+      "description": "Time from a turn leaving the queue until its harness was ready for the message, by harness. It includes creating or waking the sandbox.",
       "id": 32,
       "gridPos": {"h": 8, "w": 8, "x": 8, "y": 52},
       "interval": "1m",
@@ -1137,7 +1137,7 @@
     {
       "type": "timeseries",
       "title": "Run duration by state",
-      "description": "Time from a turn's harness having the message until the turn ended, by state.",
+      "description": "Time from a turn's harness being ready for the message until the turn ended, by state.",
       "id": 34,
       "gridPos": {"h": 8, "w": 8, "x": 0, "y": 60},
       "interval": "1m",

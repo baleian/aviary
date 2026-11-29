@@ -45,8 +45,9 @@ turns servers on and off in its details, from its next message on.
 - **A turn's harness reaches the servers that its session has on** at their
   URLs, with their headers. It sends a placeholder in place of each secret,
   and the egress gateway adds the secret while the session has the server
-  on, so a server that is turned off during a turn gets no secret from then
-  on. A harness keeps the servers that it started with: the turn after a
+  on and the server's URL keeps its scheme, host and port. So a server that
+  is turned off, or moved to another host, during a turn gets no secret from
+  then on. A harness keeps the servers that it started with: the turn after a
   change starts a new harness, which resumes the session. A harness is not
   given servers whose transport it does not support, and each of its turns
   lists them in an `mcp.unsupported` event.

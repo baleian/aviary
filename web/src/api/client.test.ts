@@ -137,6 +137,10 @@ describe("api", () => {
     expect(turn.text).toBe("");
     const record = await api.get<Turn>("/v1/turns/" + turn.id);
     expect(record.attachments).toEqual(turn.attachments);
+    // The session has its newest turn without them.
+    const { last_turn } = await api.get<Session>("/v1/sessions/" + id);
+    expect(last_turn).toMatchObject({ id: turn.id });
+    expect(last_turn).not.toHaveProperty("attachments");
     // The downloaded file is what was uploaded.
     const file = await api.download("/v1/attachments/" + again.id);
     expect(await file.text()).toBe("done");

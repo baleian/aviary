@@ -25,7 +25,7 @@ export function Unreachable({ error }: { error: Error }) {
     <Blank
       full
       glyph="warn"
-      title="The console cannot reach Aviary"
+      title="Cannot reach Aviary"
       text={sentence(error.message)}
     />
   );

@@ -130,10 +130,11 @@ func Main(plugins Plugins) {
 }
 
 // Run serves until ctx is done. With the arguments "migrate [<version>]", it
-// instead migrates the database schema to the latest or the given version,
-// up or down. Serving does not migrate: a release runs "migrate" once, before
-// it starts the Supervisors. With the argument "state-metrics", it instead
-// serves the state metrics of the installation until ctx is done.
+// instead migrates the database schema up to the latest version, or to the
+// given version, up or down. Serving does not migrate: a release runs
+// "migrate" once, before it starts the Supervisors. With the argument
+// "state-metrics", it instead serves the state metrics of the installation
+// until ctx is done.
 func Run(ctx context.Context, args []string, plugins Plugins) error {
 	database, err := env(databaseURL)
 	if err != nil {
@@ -390,7 +391,7 @@ func serveOn(ctx context.Context, on ports, st store.Store, ev *events.Streams, 
 		options = append(options, grpc.Creds(grpccredentials.NewTLS(secured)))
 	}
 	credentialsServer := grpc.NewServer(options...)
-	credprovider.RegisterCredentialProviderServer(credentialsServer, credentials.New(&credentials.Resolver{Store: st, Keys: keys, Stores: stores}, atespace))
+	credprovider.RegisterCredentialProviderServer(credentialsServer, credentials.New(&credentials.Resolver{Store: st, Keys: keys, Stores: stores}, atespace, config.Localhost))
 	// It also tells the gateway whom a sandbox's connections and requests are
 	// for.
 	extprocv3.RegisterExternalProcessorServer(credentialsServer, attribution.New(st, atespace))
@@ -594,7 +595,7 @@ func driverConfig(ctx context.Context) (driver.Config, error) {
 	}
 	seconds, err := strconv.Atoi(idle)
 	if err != nil || seconds < 0 {
-		return config, fmt.Errorf("%s must be a number of seconds, or 0 to disable sleeping", sandboxIdle)
+		return config, fmt.Errorf("%s must be a number of seconds, or 0 to keep idle sandboxes awake until another sandbox needs their room or their worker goes away", sandboxIdle)
 	}
 	config.Idle = time.Duration(seconds) * time.Second
 	// Without object storage, messages carry no files.

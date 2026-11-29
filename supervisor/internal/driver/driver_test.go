@@ -930,6 +930,25 @@ func TestASessionRecordsWhetherItsSandboxIsAsleep(t *testing.T) {
 		t.Errorf("sandbox state after the turn was given up = %s, want Asleep", state)
 	}
 
+	// A turn whose sandbox crashed is given up, which reverts the sandbox.
+	turn = i.send(driver, session, "and then")
+	if _, err := i.store.DispatchTurn(ctx, turn.ID); err != nil {
+		t.Fatal(err)
+	}
+	if followed, err = i.store.FollowTurn(ctx, turn.ID); err != nil {
+		t.Fatal(err)
+	}
+	r = &run{turn: followed, sandbox: followed.Sandbox, given: true}
+	i.service.Crash(name, "out of memory")
+	if runner, err := driver.attempt(ctx, ctx, r, true); runner != nil || err != nil || r.failure() == nil {
+		t.Fatalf("attempt on a crashed sandbox = %v, %v, failure %v; want the turn given up", runner, err, r.failure())
+	}
+	driver.giveUp(ctx, r, *r.failure())
+	recorded("a turn was given up after its sandbox crashed", store.SandboxAsleep)
+	if state := i.service.State(name); state != sandbox.Asleep {
+		t.Errorf("state of the crashed sandbox after its turn was given up = %s, want Asleep", state)
+	}
+
 	// The sandbox of an idle session is put to sleep.
 	if err := i.service.Resume(ctx, name); err != nil {
 		t.Fatal(err)
@@ -1252,6 +1271,34 @@ func TestASessionThatIsNotUsedForLongerThanRetentionEnds(t *testing.T) {
 	}
 }
 
+// A message that comes after Retention, to a session whose sandbox is gone,
+// fails and ends the session if no look has ended it yet.
+func TestAMessageAfterRetentionEndsASessionWhoseSandboxIsGone(t *testing.T) {
+	i := install(t, func(config *Config) {
+		config.Retention = time.Hour
+		// No look at the sandboxes ends the session first.
+		config.Sweep = time.Hour
+	})
+	driver, _ := i.supervisor()
+	session := i.session(store.Agent{})
+	first := i.send(driver, session, "hello")
+	given := i.service.Turn(t)
+	given.Tell("started", started)
+	given.Tell("finished", finished)
+	i.ended(first.ID)
+
+	i.store.Age(2*time.Hour, first.ID)
+	i.service.Lose(given.Sandbox)
+	second := i.send(driver, session, "are you there")
+	const why = "the session's previous message is older than 1h0m0s and its sandbox is gone: the session has ended"
+	if ended := i.ended(second.ID); !failed(ended, store.FailureSessionExpired) || ended.Failure.Message != why {
+		t.Errorf("turn after Retention = %+v, failure = %+v", ended, ended.Failure)
+	}
+	if kept := i.sessionOf(session.ID); kept.EndedAt == nil || kept.EndReason != store.EndExpired {
+		t.Errorf("session = %+v, want it ended as expired", kept)
+	}
+}
+
 // A session ends at the first look at the sandboxes after Retention, whether
 // its sandbox is there or lost.
 func TestASessionEndsAfterRetention(t *testing.T) {
@@ -1329,7 +1376,8 @@ func TestACrashedSandboxIsRevertedAndItsSessionGoesOn(t *testing.T) {
 // A turn whose sandbox crashes fails, and the sandbox is reverted for the
 // session's next turn.
 func TestATurnWhoseSandboxCrashesFails(t *testing.T) {
-	i := install(t)
+	// No look at the sandboxes corrects the recorded state meanwhile.
+	i := install(t, func(config *Config) { config.Sweep = time.Minute })
 	driver, _ := i.supervisor()
 	session := i.session(store.Agent{})
 	turn := i.send(driver, session, "hello")
@@ -1341,6 +1389,9 @@ func TestATurnWhoseSandboxCrashesFails(t *testing.T) {
 	ended := i.ended(turn.ID)
 	if !failed(ended, store.FailureSandboxLost) || !strings.Contains(ended.Failure.Message, "out of memory") {
 		t.Errorf("ended turn = %+v, failure = %+v", ended, ended.Failure)
+	}
+	if state, kept := i.service.State(given.Sandbox), i.sessionOf(session.ID).SandboxState; state != sandbox.Asleep || kept != store.SandboxAsleep {
+		t.Errorf("the crashed sandbox is %s, recorded as %q; want it reverted and recorded asleep", state, kept)
 	}
 	next := i.send(driver, session, "and then")
 	if again := i.service.Turn(t); again.ID != next.ID.String() || again.Sandbox != given.Sandbox {

@@ -75,8 +75,10 @@ update sessions set sandbox_state = sqlc.arg(state)
 where id = sqlc.arg(id) and sandbox = sqlc.arg(sandbox);
 
 -- name: UseSandbox :exec
--- Records the use only while the session has the sandbox.
-update sessions set sandbox_used_at = now(6)
+-- Records the use only while the session has the sandbox, and keeps a use
+-- that ends later. sandbox_used_at is when the use ends.
+update sessions
+set sandbox_used_at = greatest(coalesce(sandbox_used_at, now(6)), now(6) + interval sqlc.arg(microseconds) microsecond)
 where id = sqlc.arg(id) and sandbox = sqlc.arg(sandbox);
 
 -- name: ListSessionsWithSandbox :many
@@ -98,6 +100,9 @@ select * from sessions where agent_id = sqlc.arg(agent_id) and id < sqlc.arg(bef
 select * from sessions
 where agent_id = sqlc.arg(agent_id) and created_by = sqlc.arg(created_by) and id < sqlc.arg(before)
 order by id desc limit ?;
+
+-- name: ListOpenSessions :many
+select id from sessions where agent_id in (sqlc.slice('agent_ids')) and ended_at is null;
 
 -- name: LockSession :one
 -- Locks the session until the transaction ends, which serializes accepting
@@ -165,6 +170,10 @@ delete from agent_mcp_servers where agent_id = ?;
 
 -- name: AddAgentMcpServer :exec
 insert into agent_mcp_servers (agent_id, mcp_server_id) values (?, ?);
+
+-- name: HoldMcpServer :one
+-- Keeps the MCP server from being deleted until the transaction ends.
+select id from mcp_servers where id = ? for share;
 
 -- name: IsAgentMcpServer :one
 -- Reports whether the session's agent starts its sessions with the server.
@@ -327,6 +336,7 @@ select sessions.id, coalesce(sessions.sandbox, '') as sandbox,
                           now(6)) as signed) as idle
 from sessions
 where sessions.sandbox is not null and sessions.sandbox_state = 'awake'
+  and (sessions.sandbox_used_at is null or sessions.sandbox_used_at <= now(6))
   and (not exists (select 1 from turns
                    where turns.session_id = sessions.id and turns.state in ('queued', 'dispatching', 'running'))
        or exists (select 1 from turns
@@ -492,11 +502,20 @@ where turn_id = ? and kind = 'surface' and answered_at is null and resolved_at i
 order by requested_at, id;
 
 -- name: WaitedForAnswers :one
--- The microseconds that the turn's requests waited for their answers, until
--- now for those that wait. A request resolved without an answer waited until
--- it was resolved.
-select cast(coalesce(sum(timestampdiff(microsecond, requested_at, coalesce(answered_at, resolved_at, now(6)))), 0) as signed) as waited
-from approvals where turn_id = ?;
+-- The microseconds during which at least one of the turn's requests waited
+-- for an answer, until now if one waits. A request resolved without an answer
+-- waited until it was resolved. Each request adds the time that it waited
+-- after those made before it.
+with waits as (
+    select id, requested_at, coalesce(answered_at, resolved_at, now(6)) as waited_until
+    from approvals where turn_id = ?
+), added as (
+    select waited_until, greatest(requested_at, coalesce(max(waited_until) over (
+        order by requested_at, id rows between unbounded preceding and 1 preceding), requested_at)) as since
+    from waits
+)
+select cast(coalesce(sum(timestampdiff(microsecond, since, waited_until)), 0) as signed) as waited
+from added where waited_until > since;
 
 -- name: Answers :many
 -- Lists the answers not yet delivered to the harnesses of unfinished turns:
@@ -521,7 +540,7 @@ update users set username = null where username = sqlc.arg(username) and subject
 -- name: CreateUser :exec
 insert into users (id, subject, username, display_name) values (?, ?, ?, ?);
 
--- name: UpdateUser :exec
+-- name: UpdateUser :execrows
 -- Updates the user with the subject. A null username keeps the current one.
 update users set username = coalesce(sqlc.narg(username), username), display_name = sqlc.arg(display_name)
 where subject = sqlc.arg(subject);

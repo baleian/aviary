@@ -163,6 +163,35 @@ func TestMigrate(t *testing.T) {
 	}
 }
 
+// Migrate, as the migration of an older release runs it, leaves a newer
+// schema as it is, unless the schema's floor excludes this build.
+func TestMigrateOnANewerSchema(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := newDatabase(t)
+	latest := int64(len(rows(t, database, `select version_id from goose_db_version where version_id > 0`)))
+	exec(t, database, `insert into goose_db_version (version_id, is_applied) values (?, true)`, latest+1)
+	newer := func() []string {
+		return slices.Concat(schema(t, database), rows(t, database, `select version_id from goose_db_version order by 1`))
+	}
+	before := newer()
+	if err := (Plugin{}).Migrate(ctx, database); err != nil {
+		t.Fatalf("Migrate on a newer schema: %v", err)
+	}
+	if after := newer(); !slices.Equal(after, before) {
+		t.Errorf("schema after Migrate on a newer schema:\n%s\nwant:\n%s", strings.Join(after, "\n"), strings.Join(before, "\n"))
+	}
+	// MigrateTo goes back, which needs the newer migration.
+	if err := (Plugin{}).MigrateTo(ctx, database, latest); err == nil {
+		t.Error("MigrateTo this build's version succeeded on a newer schema without its migration")
+	}
+
+	exec(t, database, `update schema_floor set version = ?`, latest+1)
+	if err := (Plugin{}).Migrate(ctx, database); err == nil {
+		t.Error("Migrate succeeded on a schema whose floor excludes this build")
+	}
+}
+
 func TestCheckSchema(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

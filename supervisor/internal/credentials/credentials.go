@@ -3,6 +3,11 @@
 // sends a placeholder instead of each secret. Agent Substrate's egress
 // gateway asks the Supervisor, its credential provider for the class
 // [Class], for the secret and replaces the placeholder with it.
+//
+// The gateway asks for a secret by its URI alone, so a secret's URI also
+// names the scheme, host and port of the requests that the sandbox's egress
+// policy puts it into. The secret is given only while its provider or server
+// is at them.
 package credentials
 
 import (
@@ -12,6 +17,7 @@ import (
 	"log/slog"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
@@ -20,6 +26,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/secret"
 	"aviary/supervisor/store"
 )
@@ -39,29 +46,39 @@ const (
 	headerPart = "headers"
 )
 
-// ProviderKey returns the URI of the API key of a model provider.
-func ProviderKey(provider uuid.UUID) string {
-	return uri(providers, provider, keyPart)
+// ProviderKey returns the URI of the API key of a model provider, for the
+// requests to host.
+func ProviderKey(provider uuid.UUID, host sandbox.Host) string {
+	return uri(providers, provider, host, keyPart)
 }
 
-// ProviderHeader returns the URI of a header of a model provider.
-func ProviderHeader(provider uuid.UUID, name string) string {
-	return uri(providers, provider, headerPart, strings.ToLower(name))
+// ProviderHeader returns the URI of a header of a model provider, for the
+// requests to host.
+func ProviderHeader(provider uuid.UUID, host sandbox.Host, name string) string {
+	return uri(providers, provider, host, headerPart, strings.ToLower(name))
 }
 
-// McpServerHeader returns the URI of a header of an MCP server.
-func McpServerHeader(server uuid.UUID, name string) string {
-	return uri(mcpServers, server, headerPart, strings.ToLower(name))
+// McpServerHeader returns the URI of a header of an MCP server, for the
+// requests to host.
+func McpServerHeader(server uuid.UUID, host sandbox.Host, name string) string {
+	return uri(mcpServers, server, host, headerPart, strings.ToLower(name))
 }
 
-// uri returns the URI of a secret. The name of a header may have characters
-// that a URI escapes, such as "#".
-func uri(kind string, id uuid.UUID, parts ...string) string {
-	escaped := make([]string, len(parts))
-	for i, part := range parts {
-		escaped[i] = url.PathEscape(part)
+// uri returns the URI of a secret for the requests to host. An egress policy
+// cannot have a URI with escaped characters, so the names of headers have
+// only characters that a URI holds as they are.
+func uri(kind string, id uuid.UUID, host sandbox.Host, parts ...string) string {
+	return "ate-secret://" + Class + "/default/" + kind + "/" + id.String() + "/" + endpoint(host) + "/" + strings.Join(parts, "/")
+}
+
+// endpoint names the scheme, host and port of requests, as in
+// "https:api.example.com:443".
+func endpoint(host sandbox.Host) string {
+	scheme := "http"
+	if host.TLS {
+		scheme = "https"
 	}
-	return "ate-secret://" + Class + "/default/" + kind + "/" + id.String() + "/" + strings.Join(escaped, "/")
+	return scheme + ":" + host.Name + ":" + strconv.Itoa(host.Port)
 }
 
 // Secret reports whether the header has a secret value, which the sandbox
@@ -74,6 +91,9 @@ func Secret(header store.Header) bool {
 type asked struct {
 	kind string
 	id   uuid.UUID
+	// endpoint is the scheme, host and port of the requests that the secret
+	// goes into.
+	endpoint string
 	// header is the header's name, lowercase, or empty for an API key.
 	header string
 }
@@ -84,7 +104,7 @@ func parse(address string) (asked, error) {
 		return asked{}, fmt.Errorf("%q is not the URI of a secret of %s", address, Class)
 	}
 	parts := strings.Split(strings.TrimPrefix(at.Path, "/"), "/")
-	if len(parts) < 4 || parts[0] != "default" {
+	if len(parts) < 5 || parts[0] != "default" || parts[3] == "" {
 		return asked{}, fmt.Errorf("%q is not the URI of a secret of %s", address, Class)
 	}
 	id, err := uuid.Parse(parts[2])
@@ -92,10 +112,10 @@ func parse(address string) (asked, error) {
 		return asked{}, fmt.Errorf("%q names no ID", address)
 	}
 	switch {
-	case parts[1] == providers && len(parts) == 4 && parts[3] == keyPart:
-		return asked{kind: providers, id: id}, nil
-	case (parts[1] == providers || parts[1] == mcpServers) && len(parts) == 5 && parts[3] == headerPart && parts[4] != "":
-		return asked{kind: parts[1], id: id, header: parts[4]}, nil
+	case parts[1] == providers && len(parts) == 5 && parts[4] == keyPart:
+		return asked{kind: providers, id: id, endpoint: parts[3]}, nil
+	case (parts[1] == providers || parts[1] == mcpServers) && len(parts) == 6 && parts[4] == headerPart && parts[5] != "":
+		return asked{kind: parts[1], id: id, endpoint: parts[3], header: parts[5]}, nil
 	}
 	return asked{}, fmt.Errorf("%q is not the URI of a secret of %s", address, Class)
 }
@@ -183,18 +203,33 @@ func (r *Resolver) read(ctx context.Context, in store.SecretStore, at store.Secr
 
 // Service gives the egress gateway the secrets that sandboxes' requests ask
 // for. It gives a secret only to the sandbox of a session with a running
-// turn, and only a secret of the turn's model provider or of an MCP server
-// that is on in the session.
+// turn, only a secret of the turn's model provider or of an MCP server that
+// is on in the session, and only while that provider's or server's URL is at
+// the endpoint that the secret's URI names.
 type Service struct {
 	credprovider.UnimplementedCredentialProviderServer
 	resolver *Resolver
 	// atespace holds the sandboxes.
 	atespace string
+	// localhost, if not empty, is the host that sandboxes reach in place of
+	// a local host.
+	localhost string
 }
 
-// New returns the service for the sandboxes of the atespace.
-func New(resolver *Resolver, atespace string) *Service {
-	return &Service{resolver: resolver, atespace: atespace}
+// New returns the service for the sandboxes of the atespace. localhost, if
+// not empty, is the host that sandboxes reach in place of a local host.
+func New(resolver *Resolver, atespace, localhost string) *Service {
+	return &Service{resolver: resolver, atespace: atespace, localhost: localhost}
+}
+
+// at reports whether sandboxes reach the URL at the endpoint.
+func (s *Service) at(address, named string) bool {
+	reached, err := sandbox.Reached(address, s.localhost)
+	if err != nil {
+		return false
+	}
+	host, err := sandbox.HostOf(reached)
+	return err == nil && endpoint(host) == named
 }
 
 // actorDomain is the trust domain of actors' SPIFFE IDs.
@@ -246,6 +281,9 @@ func (s *Service) FetchSecret(ctx context.Context, request *credprovider.FetchSe
 	case providers:
 		if what.id != origin.Provider.ID {
 			return nil, status.Error(codes.PermissionDenied, "the model provider is not that of the turn's agent")
+		}
+		if !s.at(origin.Provider.URL, what.endpoint) {
+			return nil, status.Error(codes.PermissionDenied, "the secret is for another endpoint than the model provider's")
 		}
 		log = log.With("provider", what.id)
 		value, err = s.providerSecret(ctx, origin, what.header)
@@ -306,6 +344,9 @@ func (s *Service) mcpSecret(ctx context.Context, origin store.Origin, what asked
 		return "", status.Error(codes.NotFound, "no such MCP server")
 	case err != nil:
 		return "", failed(ctx, "look up an MCP server", err)
+	}
+	if !s.at(server.URL, what.endpoint) {
+		return "", status.Error(codes.PermissionDenied, "the secret is for another endpoint than the MCP server's")
 	}
 	i := slices.IndexFunc(server.Headers, func(header store.Header) bool { return strings.EqualFold(header.Name, what.header) })
 	if i < 0 {

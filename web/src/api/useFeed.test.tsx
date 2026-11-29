@@ -51,7 +51,7 @@ it("is ready once the stream of the project is open, and not before", async () =
   expect(following(undefined).result.current).toBe(false);
 });
 
-it("is ready when the stream cannot be opened, so that the console still reads", async () => {
+it("is ready when the stream cannot be opened, so that the web UI still reads", async () => {
   const feed = following("not-a-project");
   await vi.waitFor(() => expect(feed.result.current).toBe(true));
 });

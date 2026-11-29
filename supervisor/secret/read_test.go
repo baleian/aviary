@@ -31,7 +31,9 @@ type shelf struct {
 	// down, if not nil, is the error of every call.
 	down error
 	// held, if not nil, blocks reads until it is closed.
-	held          chan struct{}
+	held chan struct{}
+	// slow, if not zero, is how long each login and read takes.
+	slow          time.Duration
 	logins, reads int
 }
 
@@ -48,7 +50,10 @@ func (shelves) Address(settings json.RawMessage) (string, error) {
 	return store.Address, nil
 }
 
-func (s shelves) Login(_ context.Context, _ *http.Client, _ json.RawMessage, credential string) (any, time.Duration, error) {
+func (s shelves) Login(ctx context.Context, _ *http.Client, _ json.RawMessage, credential string) (any, time.Duration, error) {
+	if err := s.take(ctx); err != nil {
+		return nil, 0, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.logins++
@@ -62,12 +67,15 @@ func (s shelves) Login(_ context.Context, _ *http.Client, _ json.RawMessage, cre
 	return s.session, s.good, nil
 }
 
-func (s shelves) Read(_ context.Context, _ *http.Client, _ json.RawMessage, session any, path, key string) (string, error) {
+func (s shelves) Read(ctx context.Context, _ *http.Client, _ json.RawMessage, session any, path, key string) (string, error) {
 	s.mu.Lock()
 	held := s.held
 	s.mu.Unlock()
 	if held != nil {
 		<-held
+	}
+	if err := s.take(ctx); err != nil {
+		return "", err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -86,6 +94,22 @@ func (s shelves) Read(_ context.Context, _ *http.Client, _ json.RawMessage, sess
 		return s.every, nil
 	}
 	return "", errors.New("the store has no such value")
+}
+
+// take waits for as long as a call takes, or until ctx is done.
+func (s *shelf) take(ctx context.Context) error {
+	s.mu.Lock()
+	slow := s.slow
+	s.mu.Unlock()
+	if slow == 0 {
+		return nil
+	}
+	select {
+	case <-time.After(slow):
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // set applies change under the lock.
@@ -257,6 +281,26 @@ func TestReadLogsInWhenItsSessionHasEnded(t *testing.T) {
 	}
 	if value, err := stores.Read(ctx, other, "the-credential", "llm/model", "api_key"); err != nil || value != "sk-the-first" {
 		t.Errorf("Read after a failed login = %q, %v", value, err)
+	}
+}
+
+// A read gives up once it has taken the store's timeout with the login that
+// it needs. A login that succeeded is kept for the next read.
+func TestReadGivesUpInTime(t *testing.T) {
+	t.Parallel()
+	stores, held := shelved(t, lasts)
+	stores.timeout = 500 * time.Millisecond
+	held.set(func(s *shelf) { s.slow = 300 * time.Millisecond })
+	from := aStore()
+	ctx := context.Background()
+	if value, err := stores.Read(ctx, from, "the-credential", "llm/model", "api_key"); !errors.Is(err, context.DeadlineExceeded) || value != "" {
+		t.Errorf("Read that needs a login = %q, %v; want the deadline exceeded", value, err)
+	}
+	if value, err := stores.Read(ctx, from, "the-credential", "llm/model", "api_key"); err != nil || value != "sk-the-first" {
+		t.Errorf("Read with the session of the earlier login = %q, %v", value, err)
+	}
+	if logins, reads := held.asked(); logins != 1 || reads != 1 {
+		t.Errorf("%d logins and %d reads, want 1 and 1", logins, reads)
 	}
 }
 

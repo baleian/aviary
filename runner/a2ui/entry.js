@@ -108,7 +108,7 @@ globalThis.a2ui = {
       for (const message of messages) {
         const kind = DRAWING.find((name) => name in message);
         if (!kind) {
-          throw new Error(`the console draws with ${DRAWING.join(", ")}`);
+          throw new Error(`the web UI draws with ${DRAWING.join(", ")}`);
         }
         const size = bytes(JSON.stringify(message));
         if (size > largest) {

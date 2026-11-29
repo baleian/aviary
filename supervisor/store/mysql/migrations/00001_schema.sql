@@ -178,8 +178,8 @@ create table sessions (
     sandbox_state varchar(32),
     created_at datetime(6) not null default (now(6)),
     ended_at datetime(6),
-    -- 'expired' if the session ended because it expired. Null if a caller
-    -- ended it.
+    -- 'expired' if the session expired, or 'agent_deleted' if its agent was
+    -- deleted. Null if a caller ended it.
     end_reason varchar(32),
     -- Whether the object storage may hold files of the session, which are
     -- deleted after it ends.
@@ -212,13 +212,13 @@ create table turns (
     state varchar(32) not null,
     text mediumtext not null,
     created_at datetime(6) not null default (now(6)),
-    -- started_at is when the harness received the message. A turn that
-    -- ended without it never reached its harness.
+    -- started_at is when the turn's harness was ready for the message. A turn
+    -- that ended without it never got that far.
     dispatched_at datetime(6),
     started_at datetime(6),
     cancel_requested_at datetime(6),
     ended_at datetime(6),
-    -- Why the harness ended the turn, as the runner reported it.
+    -- Why the turn ended, as its runner reported it.
     stop_reason mediumtext,
     failure_reason varchar(64),
     failure_message mediumtext,
@@ -253,22 +253,25 @@ create table turn_items (
     foreign key (turn_id) references turns (id)
 );
 
--- Approval requests of a turn's harness and their answers. A request waits
--- while its turn runs. It is resolved when the harness has its answer: the
--- option that a person chose or, if the turn was cancelled first, none.
+-- A turn's requests that wait for a person, and their answers: the harness's
+-- approval requests and, by kind, the agent's calls that wait on a surface.
+-- A request is resolved once it no longer waits: when its answer reaches the
+-- harness, or when it is cancelled.
 create table approvals (
     turn_id binary(16) not null,
     -- The ID that the runner gave the request within its turn, compared
     -- exactly.
     id varchar(255) character set utf8mb4 collate utf8mb4_bin not null,
-    -- The tool call that the harness asks about and the options it accepts.
+    -- The request as the runner reported it: for an approval request, the
+    -- tool call that the harness asks about and the options it accepts.
     request json not null,
     requested_at datetime(6) not null default (now(6)),
     -- answered_by is null if the request was not authenticated.
     option_id mediumtext,
     answered_at datetime(6),
     answered_by binary(16),
-    -- How the request was resolved: 'selected' or 'cancelled'.
+    -- How the request was resolved: 'selected' for an approval request and
+    -- 'answered' for a surface, or 'cancelled'.
     outcome varchar(64),
     resolved_at datetime(6),
     primary key (turn_id, id),

@@ -237,7 +237,7 @@ export interface Turn {
   attachments?: Attachment[];
   created_by?: string;
   created_at: string;
-  // When the harness received the message.
+  // When the harness was ready for the message.
   started_at?: string;
   ended_at?: string;
   cancel_requested_at?: string;
@@ -356,7 +356,7 @@ export interface Session {
   // first file written to its workspace, and after it has ended.
   sandbox?: "awake" | "asleep" | "lost";
   // IDs of the MCP servers for the next turn: the agent's, with what the
-  // session turned on or off.
+  // session turned on or off. Absent once the session has ended.
   mcp_servers?: string[];
   last_turn?: Turn;
 }

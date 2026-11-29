@@ -50,7 +50,7 @@ func NewState(counts Counts, harnesses []string) *State {
 				[]string{"harness", "state"}, nil,
 			),
 			asking: prometheus.NewDesc(
-				"aviary_approvals_waiting", "Number of approval requests that wait for a person's answer, by harness.",
+				"aviary_approvals_waiting", "Number of requests that wait for a person's answer, by harness: approval requests, and calls that wait on a surface.",
 				[]string{"harness"}, nil,
 			),
 		},
@@ -99,9 +99,9 @@ func (s sandboxes) Collect(collected chan<- prometheus.Metric) {
 }
 
 // The states of an unfinished turn that the metrics tell apart. A turn that
-// has left the queue is starting until its harness has the message. From then
-// on it is running, or awaiting approval while one of its requests waits for
-// a person.
+// has left the queue is starting until its harness is ready for the message.
+// From then on it is running, or awaiting approval while one of its requests
+// waits for a person.
 const (
 	turnQueued           = "queued"
 	turnStarting         = "starting"

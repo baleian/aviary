@@ -25,19 +25,27 @@ var migrations embed.FS
 // undefinedTable is the PostgreSQL error code for a table that does not exist.
 const undefinedTable = "42P01"
 
-// Migrate brings the schema of the database at address up to date.
-func (p Plugin) Migrate(ctx context.Context, address string) error {
+// Migrate brings the schema of the database at address up to date. A newer
+// schema is left as it is if this build can run on it, so that installing an
+// older release does not fail.
+func (Plugin) Migrate(ctx context.Context, address string) error {
 	latest, err := latestMigration()
 	if err != nil {
 		return err
 	}
-	return p.MigrateTo(ctx, address, latest)
+	return migrate(ctx, address, latest, false)
 }
 
 // MigrateTo migrates the schema of the database at address to version, forward
 // or back. Migrating back drops what the newer migrations added, with its
 // data; rolling back a release does not need it.
 func (Plugin) MigrateTo(ctx context.Context, address string, version int64) error {
+	return migrate(ctx, address, version, true)
+}
+
+// migrate migrates the schema to version, and back to it only if back is
+// true. Otherwise a newer schema is checked as Open checks it.
+func migrate(ctx context.Context, address string, version int64, back bool) error {
 	latest, err := latestMigration()
 	if err != nil {
 		return err
@@ -72,6 +80,9 @@ func (Plugin) MigrateTo(ctx context.Context, address string, version int64) erro
 	}
 	move := provider.UpTo
 	if version < current {
+		if !back {
+			return checkSchema(ctx, pool)
+		}
 		move = provider.DownTo
 	}
 	moved, err := move(ctx, version)

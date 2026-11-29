@@ -63,7 +63,7 @@ for an hour after the turn ends.
 | `tool_call` | The fields of `tool.call`, with the call's updates applied. |
 | `plan` | `entries`: the plan as it last stood. |
 | `mcp_unsupported` | The fields of `mcp.unsupported`. |
-| `approval` | The fields of `approval.requested`, and those of `approval.resolved` once the request has ended: `outcome`, `option_id` and `answered_by`. |
+| `approval` | The fields of `approval.requested`, and those of `approval.resolved` once the request is resolved: `outcome`, `option_id` and `answered_by`. A request without `outcome` was not resolved before the turn ended, as when the harness exited. |
 | `surface` | `id`: a surface that the agent drew; `messages`: its A2UI messages, in order; and `asked` if the agent waited on it. An answer with `data` adds it to `messages` as an `updateDataModel` message, so that the surface shows what the person left there. |
 | `answer` | What a person said on a surface: `surface`, `text`, the button's `action` if any, and `by`. |
 
@@ -74,20 +74,20 @@ of an earlier turn has `action`, as the message gave it.
 
 A turn is `queued` until it leaves the queue, then `running` until it ends,
 including while its sandbox starts. `started_at` is set once the harness
-has received the message.
+is ready for the message.
 
 A turn that did not complete keeps what happened until then: the text that
 the agent had written so far, and each tool call with its last status. A
 turn's `state`, `failure` and `stop_reason` say how it ended. A turn has a
-`stop_reason` only if its harness ended it; a turn without one was stopped
-from outside, or never reached its harness.
+`stop_reason` only if its runner reported how it ended; a turn without one
+was stopped from outside, or its harness was never ready for the message.
 
 | `state` | `stop_reason` | Meaning |
 | --- | --- | --- |
 | `completed` | `end_turn`, `max_tokens`, `max_turn_requests` or `refusal` | The harness ended the turn. |
 | `completed` | `cancelled` | The harness ended the turn because a person refused what it asked approval for. Which refusals do this depends on the harness: see [Harness images](../../operate/harness-images.md#what-to-watch-for). |
-| `cancelled` | `cancelled` | The turn was cancelled, and the harness stopped when it was asked to. |
-| `cancelled` | none | Without `started_at`, the turn was cancelled before its harness received the message. Otherwise the turn ended in another way after it was asked to stop, as when its harness did not stop in time and its sandbox went back to its last snapshot. |
+| `cancelled` | `cancelled` | The turn was cancelled, and the harness stopped when it was asked to, or the runner stopped the turn before it sent the harness the message. |
+| `cancelled` | none | Without `started_at`, the turn was cancelled before its harness was ready for the message. Otherwise the turn ended in another way after it was asked to stop, as when its harness did not stop in time and its sandbox went back to its last snapshot. |
 | `failed` | none | The turn failed, for the reason in `failure`. |
 | `expired` | none | The turn was queued for longer than allowed. |
 

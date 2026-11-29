@@ -534,6 +534,12 @@ func (s *records) SetSessionMcpServer(ctx context.Context, sessionID, serverID u
 	if err != nil {
 		return store.Session{}, err
 	}
+	switch _, err := queries.HoldMcpServer(ctx, serverID); {
+	case errors.Is(err, pgx.ErrNoRows):
+		return store.Session{}, store.ErrNotFound
+	case err != nil:
+		return store.Session{}, err
+	}
 	agents, err := queries.IsAgentMcpServer(ctx, db.IsAgentMcpServerParams{SessionID: sessionID, McpServerID: serverID})
 	if err != nil {
 		return store.Session{}, err
@@ -629,8 +635,8 @@ func (s *records) SetSandboxState(ctx context.Context, sessionID uuid.UUID, sand
 	return s.queries.SetSandboxState(ctx, db.SetSandboxStateParams{ID: sessionID, Sandbox: sandbox, State: state})
 }
 
-func (s *records) UseSandbox(ctx context.Context, sessionID uuid.UUID, sandbox string) error {
-	return s.queries.UseSandbox(ctx, db.UseSandboxParams{ID: sessionID, Sandbox: sandbox})
+func (s *records) UseSandbox(ctx context.Context, sessionID uuid.UUID, sandbox string, lasting time.Duration) error {
+	return s.queries.UseSandbox(ctx, db.UseSandboxParams{ID: sessionID, Sandbox: sandbox, Seconds: lasting.Seconds()})
 }
 
 func (s *records) SessionsWithSandbox(ctx context.Context) ([]store.Session, error) {
@@ -783,6 +789,10 @@ func (s *records) Sessions(ctx context.Context, agentID, by, before uuid.UUID, l
 		sessions[i] = sessionFrom(row)
 	}
 	return sessions, nil
+}
+
+func (s *records) OpenSessions(ctx context.Context, agentIDs []uuid.UUID) ([]uuid.UUID, error) {
+	return s.queries.ListOpenSessions(ctx, agentIDs)
 }
 
 func (s *records) CreateProvider(ctx context.Context, provider store.Provider) (store.Provider, error) {

@@ -1187,6 +1187,18 @@ func (q *Queries) HoldAgent(ctx context.Context, id key.ID) (key.ID, error) {
 	return id_2, err
 }
 
+const holdMcpServer = `-- name: HoldMcpServer :one
+select id from mcp_servers where id = ? for share
+`
+
+// Keeps the MCP server from being deleted until the transaction ends.
+func (q *Queries) HoldMcpServer(ctx context.Context, id key.ID) (key.ID, error) {
+	row := q.db.QueryRowContext(ctx, holdMcpServer, id)
+	var id_2 key.ID
+	err := row.Scan(&id_2)
+	return id_2, err
+}
+
 const idleSandboxes = `-- name: IdleSandboxes :many
 select sessions.id, coalesce(sessions.sandbox, '') as sandbox,
        cast(timestampdiff(microsecond,
@@ -1202,6 +1214,7 @@ select sessions.id, coalesce(sessions.sandbox, '') as sandbox,
                           now(6)) as signed) as idle
 from sessions
 where sessions.sandbox is not null and sessions.sandbox_state = 'awake'
+  and (sessions.sandbox_used_at is null or sessions.sandbox_used_at <= now(6))
   and (not exists (select 1 from turns
                    where turns.session_id = sessions.id and turns.state in ('queued', 'dispatching', 'running'))
        or exists (select 1 from turns
@@ -1623,6 +1636,43 @@ func (q *Queries) ListMembers(ctx context.Context, projectID key.ID) ([]ListMemb
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listOpenSessions = `-- name: ListOpenSessions :many
+select id from sessions where agent_id in (/*SLICE:agent_ids*/?) and ended_at is null
+`
+
+func (q *Queries) ListOpenSessions(ctx context.Context, agentIds []key.ID) ([]key.ID, error) {
+	query := listOpenSessions
+	var queryParams []interface{}
+	if len(agentIds) > 0 {
+		for _, v := range agentIds {
+			queryParams = append(queryParams, v)
+		}
+		query = strings.Replace(query, "/*SLICE:agent_ids*/?", strings.Repeat(",?", len(agentIds))[1:], 1)
+	} else {
+		query = strings.Replace(query, "/*SLICE:agent_ids*/?", "NULL", 1)
+	}
+	rows, err := q.db.QueryContext(ctx, query, queryParams...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []key.ID
+	for rows.Next() {
+		var id key.ID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
@@ -3080,7 +3130,7 @@ func (q *Queries) SurfaceCalls(ctx context.Context, turnID key.ID) ([]SurfaceCal
 	return items, nil
 }
 
-const updateUser = `-- name: UpdateUser :exec
+const updateUser = `-- name: UpdateUser :execrows
 update users set username = coalesce(?, username), display_name = ?
 where subject = ?
 `
@@ -3092,35 +3142,50 @@ type UpdateUserParams struct {
 }
 
 // Updates the user with the subject. A null username keeps the current one.
-func (q *Queries) UpdateUser(ctx context.Context, arg UpdateUserParams) error {
-	_, err := q.db.ExecContext(ctx, updateUser, arg.Username, arg.DisplayName, arg.Subject)
-	return err
+func (q *Queries) UpdateUser(ctx context.Context, arg UpdateUserParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, updateUser, arg.Username, arg.DisplayName, arg.Subject)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const useSandbox = `-- name: UseSandbox :exec
-update sessions set sandbox_used_at = now(6)
+update sessions
+set sandbox_used_at = greatest(coalesce(sandbox_used_at, now(6)), now(6) + interval ? microsecond)
 where id = ? and sandbox = ?
 `
 
 type UseSandboxParams struct {
-	ID      key.ID
-	Sandbox *string
+	Microseconds interface{}
+	ID           key.ID
+	Sandbox      *string
 }
 
-// Records the use only while the session has the sandbox.
+// Records the use only while the session has the sandbox, and keeps a use
+// that ends later. sandbox_used_at is when the use ends.
 func (q *Queries) UseSandbox(ctx context.Context, arg UseSandboxParams) error {
-	_, err := q.db.ExecContext(ctx, useSandbox, arg.ID, arg.Sandbox)
+	_, err := q.db.ExecContext(ctx, useSandbox, arg.Microseconds, arg.ID, arg.Sandbox)
 	return err
 }
 
 const waitedForAnswers = `-- name: WaitedForAnswers :one
-select cast(coalesce(sum(timestampdiff(microsecond, requested_at, coalesce(answered_at, resolved_at, now(6)))), 0) as signed) as waited
-from approvals where turn_id = ?
+with waits as (
+    select id, requested_at, coalesce(answered_at, resolved_at, now(6)) as waited_until
+    from approvals where turn_id = ?
+), added as (
+    select waited_until, greatest(requested_at, coalesce(max(waited_until) over (
+        order by requested_at, id rows between unbounded preceding and 1 preceding), requested_at)) as since
+    from waits
+)
+select cast(coalesce(sum(timestampdiff(microsecond, since, waited_until)), 0) as signed) as waited
+from added where waited_until > since
 `
 
-// The microseconds that the turn's requests waited for their answers, until
-// now for those that wait. A request resolved without an answer waited until
-// it was resolved.
+// The microseconds during which at least one of the turn's requests waited
+// for an answer, until now if one waits. A request resolved without an answer
+// waited until it was resolved. Each request adds the time that it waited
+// after those made before it.
 func (q *Queries) WaitedForAnswers(ctx context.Context, turnID key.ID) (int64, error) {
 	row := q.db.QueryRowContext(ctx, waitedForAnswers, turnID)
 	var waited int64

@@ -366,7 +366,8 @@ const FAILURES = {
     never: true,
     after: 800,
     ends: true,
-    message: "the session was not used for longer than 604800 seconds",
+    message:
+      "the session's previous message is older than 604800 seconds and its sandbox is gone: the session has ended",
   },
   runner_error: {
     after: 1200,

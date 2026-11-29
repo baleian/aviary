@@ -458,6 +458,7 @@ func (a *api) createSession(w http.ResponseWriter, r *http.Request) error {
 
 // listSessions lists the agent's sessions that the caller may read: its own
 // with sessions.run, and everyone's with sessions.view_all or as an admin.
+// With mine, it lists only the caller's own.
 func (a *api) listSessions(w http.ResponseWriter, r *http.Request) error {
 	agentID, err := pathID(r, "aid")
 	if err != nil {
@@ -471,9 +472,14 @@ func (a *api) listSessions(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	by, readable := uuid.Nil, true
-	if !holds(r, sessionsViewAll) {
-		by, readable = callerOf(r).id, holds(r, sessionsRun)
+	mine, err := queryBool(r, "mine")
+	if err != nil {
+		return err
+	}
+	viewsAll := holds(r, sessionsViewAll)
+	by, readable := uuid.Nil, viewsAll || holds(r, sessionsRun)
+	if mine || !viewsAll {
+		by = callerOf(r).id
 	}
 	sessions := []store.Session{}
 	if readable {
@@ -525,6 +531,11 @@ func (a *api) sessionRecords(ctx context.Context, sessions []store.Session) ([]s
 	}
 	records := make([]sessionRecord, len(sessions))
 	for i, session := range sessions {
+		// A sandbox that could not be deleted when its session ended stays
+		// recorded until a later look deletes it.
+		if session.EndedAt != nil {
+			session.SandboxState = ""
+		}
 		records[i] = sessionRecord{Session: session, McpServers: servers[session.ID]}
 		turn, found := last[session.ID]
 		if !found {
@@ -1070,6 +1081,18 @@ func queryNumber(r *http.Request, name string, absent, most int) (int, error) {
 		return 0, invalid(name + " must be a number from 1 to " + strconv.Itoa(most))
 	}
 	return number, nil
+}
+
+// queryBool returns the named query parameter, which must be true or false,
+// or false if it is not set.
+func queryBool(r *http.Request, name string) (bool, error) {
+	switch r.URL.Query().Get(name) {
+	case "", "false":
+		return false, nil
+	case "true":
+		return true, nil
+	}
+	return false, invalid(name + " must be true or false")
 }
 
 // queryID returns the named query parameter as a UUID, or absent if it is

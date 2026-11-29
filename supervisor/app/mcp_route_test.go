@@ -36,9 +36,10 @@ func TestRequestsToTheMcpServersOfASession(t *testing.T) {
 	if !reflect.DeepEqual(runner.McpServers, want) {
 		t.Errorf("MCP servers of the turn = %+v, want %+v", runner.McpServers, want)
 	}
-	secret := credentials.McpServerHeader(uuid.MustParse(tracker), "authorization")
+	at := sandbox.Host{TLS: true, Name: "tracker.example.com", Port: 443}
+	secret := credentials.McpServerHeader(uuid.MustParse(tracker), at, "authorization")
 	egress := aviary.made(runner.Sandbox).Egress
-	if !slices.Contains(egress.Secrets, sandbox.Secret{Host: sandbox.Host{TLS: true, Name: "tracker.example.com", Port: 443}, Header: "authorization", URI: secret}) ||
+	if !slices.Contains(egress.Secrets, sandbox.Secret{Host: at, Header: "authorization", URI: secret}) ||
 		len(egress.Secrets) != 2 || len(egress.Hosts) != 0 {
 		t.Errorf("egress = %+v, want the key of the provider and the secret of the server", egress)
 	}
@@ -49,18 +50,37 @@ func TestRequestsToTheMcpServersOfASession(t *testing.T) {
 	// The secrets of a server that the session does not have on are refused.
 	const off = "the MCP server is not on in the session"
 	for name, server := range map[string]string{"a server that is off": docs, "a server of another project": theirs} {
-		if _, code, why := s.fetch(runner.Sandbox, credentials.McpServerHeader(uuid.MustParse(server), "authorization")); code != codes.PermissionDenied || why != off {
+		if _, code, why := s.fetch(runner.Sandbox, credentials.McpServerHeader(uuid.MustParse(server), at, "authorization")); code != codes.PermissionDenied || why != off {
 			t.Errorf("%s: refused with %v %q", name, code, why)
 		}
 	}
-	if _, code, _ := s.fetch(runner.Sandbox, "ate-secret://"+credentials.Class+"/default/mcp-servers/docs/headers/authorization"); code != codes.NotFound {
+	if _, code, _ := s.fetch(runner.Sandbox, "ate-secret://"+credentials.Class+"/default/mcp-servers/docs/https:tracker.example.com:443/headers/authorization"); code != codes.NotFound {
 		t.Errorf("a URI without the ID of a server: refused with %v, want NotFound", code)
 	}
 	if status, _ := s.request("PUT", "/v1/sessions/"+session+"/mcp-servers/"+docs, `{"enabled": true}`, nil); status != http.StatusOK {
 		t.Fatalf("turn the server on: status %d", status)
 	}
-	if _, code, why := s.fetch(runner.Sandbox, credentials.McpServerHeader(uuid.MustParse(docs), "authorization")); code != codes.NotFound || why != "the MCP server has no such header" {
+	if _, code, why := s.fetch(runner.Sandbox, credentials.McpServerHeader(uuid.MustParse(docs), sandbox.Host{Name: "docs.example.com", Port: 8080}, "authorization")); code != codes.NotFound ||
+		why != "the MCP server has no such header" {
 		t.Errorf("a header that the server does not have: refused with %v %q", code, why)
+	}
+	// A server that is replaced gets its new secret while its URL keeps its
+	// scheme, host and port, and no secret from this turn's requests after it
+	// moves to another endpoint.
+	replace := func(url, token string) {
+		t.Helper()
+		body := `{"url": "` + url + `", "transport": "http", "headers": [{"name": "authorization", "secret": {"value": "Bearer ` + token + `"}}]}`
+		if status, _ := s.request("PUT", "/v1/mcp-servers/"+tracker, body, nil); status != http.StatusOK {
+			t.Fatalf("PUT server: status %d", status)
+		}
+	}
+	replace("https://tracker.example.com/v2/mcp", "n3w")
+	if got, code, why := s.fetch(runner.Sandbox, secret); code != codes.OK || got != "Bearer n3w" {
+		t.Errorf("the secret of the replaced server = %q, refused with %v %q", got, code, why)
+	}
+	replace("https://issues.example.com/mcp", "m0ved")
+	if got, code, why := s.fetch(runner.Sandbox, secret); code != codes.PermissionDenied || why != "the secret is for another endpoint than the MCP server's" {
+		t.Errorf("the secret of a server at another endpoint = %q, refused with %v %q", got, code, why)
 	}
 	// A server that the session turns off gets no secrets from then on, in
 	// the same turn.

@@ -23,11 +23,11 @@ overview says that an agent is waiting for you.
 - **What a harness asks depends on the harness** and on how its image
   configures it. Aviary passes the requests and the answers through
   unchanged, except that the runner itself allows calls to
-  [`show`](./surfaces.md). The images in this repository start their
-  harnesses so that they do not ask before acting: see
-  [Harness images](../operate/harness-images.md). Claude Code still asks
-  whether to carry out a plan that it made in plan mode, and asks for
-  confirmation before a few actions in any mode.
+  [`show`](./surfaces.md) when the image sets `AVIARY_MCP_TOOL_TITLE`. The
+  images in this repository start their harnesses so that they do not ask
+  before acting: see [Harness images](../operate/harness-images.md). Claude
+  Code still asks whether to carry out a plan that it made in plan mode, and
+  asks for confirmation before a few actions in any mode.
 - **A request waits until a person answers it.** Meanwhile the session's
   sandbox goes to sleep as an idle one does (see
   [Sessions and storage](../operate/storage.md#the-life-of-a-sandbox)), and

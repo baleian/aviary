@@ -569,6 +569,31 @@ it("says how a request for approval ended, with its tool call or alone", () => {
   expect(alone[1].textContent).toBe("Not answered");
 });
 
+it("says that a request was not answered if its turn ended first", () => {
+  const options = [{ id: "o1", name: "Allow once", kind: "allow_once" }];
+  const { element, text } = show(
+    { state: "failed", failure: { reason: "harness_error" } },
+    [
+      { type: "tool_call", id: "c1", kind: "execute", title: "git push" },
+      { type: "approval", id: "r1", tool_call: { id: "c1" }, options },
+      {
+        type: "approval",
+        id: "r2",
+        tool_call: { id: "gone", title: "rm -r build" },
+        options,
+      },
+    ],
+  );
+  expect(element.querySelector(".appr")).toBeNull();
+  expect(text).not.toContain("Waiting for");
+  const step = element.querySelector(".step")!;
+  expect(step.querySelector(".step-t")!.textContent).toBe("git push");
+  expect(step.querySelector(".answer")!.textContent).toBe("Not answered");
+  expect(element.querySelector(".answer.alone")!.textContent).toBe(
+    "Not answered",
+  );
+});
+
 it("leaves a tool call that waits for approval to its request", () => {
   const { element } = show({ state: "running", ended_at: undefined }, [
     { type: "tool_call", id: "c1", kind: "execute", title: "git push" },

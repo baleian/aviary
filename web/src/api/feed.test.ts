@@ -23,7 +23,7 @@ function reading(count: number, before?: string) {
       answer = (sessions) => resolve({ sessions });
     }),
   );
-  return { page: readSessions("a1", count, before), answer, get };
+  return { page: readSessions("a1", count, { before }), answer, get };
 }
 
 const ids = (sessions: Session[]) => sessions.map((each) => each.id);

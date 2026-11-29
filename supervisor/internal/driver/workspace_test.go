@@ -120,6 +120,35 @@ func TestAnIdleSandboxMakesRoomForTheFilesOfAnother(t *testing.T) {
 	i.ended(turn.ID)
 }
 
+func TestASandboxWhoseFilesAreInUseMakesNoRoom(t *testing.T) {
+	i := install(t)
+	driver, _ := i.supervisor()
+	reading, held := i.worked(driver)
+	session, name := i.worked(driver)
+	i.asleep(session, name)
+	i.service.Room(1)
+
+	// As while a large file is read.
+	workspace, err := driver.Workspace(ctx, reading.ID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := driver.Workspace(ctx, session.ID, false); !errors.Is(err, sandbox.ErrNoWorker) {
+		t.Errorf("Workspace while the only awake sandbox has its files in use: %v, want ErrNoWorker", err)
+	}
+	if state := i.service.State(held); state != sandbox.Running {
+		t.Fatalf("the sandbox whose files are in use is %s, want Running", state)
+	}
+	workspace.Close()
+	i.eventually("the sandbox whose files were in use makes room", func() bool {
+		workspace, err := driver.Workspace(ctx, session.ID, false)
+		if err == nil {
+			workspace.Close()
+		}
+		return err == nil
+	})
+}
+
 func TestASessionWithoutASandboxGetsOneForAFileThatIsWritten(t *testing.T) {
 	i := install(t)
 	driver, _ := i.supervisor()

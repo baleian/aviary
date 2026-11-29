@@ -1387,6 +1387,18 @@ func (q *Queries) GetUserBySubject(ctx context.Context, subject string) (User, e
 	return i, err
 }
 
+const holdMcpServer = `-- name: HoldMcpServer :one
+select id from mcp_servers where id = $1 for key share
+`
+
+// Keeps the MCP server from being deleted until the transaction ends.
+func (q *Queries) HoldMcpServer(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, holdMcpServer, id)
+	var id_2 uuid.UUID
+	err := row.Scan(&id_2)
+	return id_2, err
+}
+
 const holdSession = `-- name: HoldSession :one
 select id from sessions where id = $1 for key share
 `
@@ -1413,6 +1425,7 @@ left join lateral (select min(approvals.requested_at) as at from approvals
                      and approvals.turn_id = last.id and approvals.answered_at is null
                      and approvals.resolved_at is null) as asked on true
 where sessions.sandbox is not null and sessions.sandbox_state = 'awake'
+  and (sessions.sandbox_used_at is null or sessions.sandbox_used_at <= now())
   and (last.id is null or last.ended_at is not null or asked.at is not null)
 order by idle desc, sessions.id
 limit $1
@@ -1793,6 +1806,30 @@ func (q *Queries) ListMembers(ctx context.Context, projectID uuid.UUID) ([]ListM
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listOpenSessions = `-- name: ListOpenSessions :many
+select id from sessions where agent_id = any($1::uuid[]) and ended_at is null
+`
+
+func (q *Queries) ListOpenSessions(ctx context.Context, agentIds []uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listOpenSessions, agentIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -3070,7 +3107,7 @@ where id = $1 and started_at is null
 returning coalesce(extract(epoch from now() - dispatched_at), 0)::float8 as startup
 `
 
-// Records that the harness has received the message, and returns the seconds
+// Records that the harness is ready for the message, and returns the seconds
 // since dispatch. It returns no row if the turn had already started.
 func (q *Queries) StartTurn(ctx context.Context, turnID uuid.UUID) (float64, error) {
 	row := q.db.QueryRow(ctx, startTurn, turnID)
@@ -3080,29 +3117,40 @@ func (q *Queries) StartTurn(ctx context.Context, turnID uuid.UUID) (float64, err
 }
 
 const useSandbox = `-- name: UseSandbox :exec
-update sessions set sandbox_used_at = now()
-where id = $1 and sandbox = $2::text
+update sessions set sandbox_used_at = greatest(sandbox_used_at, now() + make_interval(secs => $1::float8))
+where id = $2 and sandbox = $3::text
 `
 
 type UseSandboxParams struct {
+	Seconds float64
 	ID      uuid.UUID
 	Sandbox string
 }
 
-// Records the use only while the session has the sandbox.
+// Records the use only while the session has the sandbox, and keeps a use
+// that ends later. sandbox_used_at is when the use ends.
 func (q *Queries) UseSandbox(ctx context.Context, arg UseSandboxParams) error {
-	_, err := q.db.Exec(ctx, useSandbox, arg.ID, arg.Sandbox)
+	_, err := q.db.Exec(ctx, useSandbox, arg.Seconds, arg.ID, arg.Sandbox)
 	return err
 }
 
 const waitedForAnswers = `-- name: WaitedForAnswers :one
-select coalesce(sum(extract(epoch from coalesce(answered_at, resolved_at, now()) - requested_at)), 0)::float8 as waited
-from approvals where turn_id = $1
+with waits as (
+    select id, requested_at, coalesce(answered_at, resolved_at, now()) as waited_until
+    from approvals where turn_id = $1
+), added as (
+    select waited_until, greatest(requested_at, coalesce(max(waited_until) over (
+        order by requested_at, id rows between unbounded preceding and 1 preceding), requested_at)) as since
+    from waits
+)
+select coalesce(sum(extract(epoch from waited_until - since)), 0)::float8 as waited
+from added where waited_until > since
 `
 
-// The seconds that the turn's requests waited for their answers, until now
-// for those that wait. A request resolved without an answer waited until it
-// was resolved.
+// The seconds during which at least one of the turn's requests waited for an
+// answer, until now if one waits. A request resolved without an answer
+// waited until it was resolved. Each request adds the time that it waited
+// after those made before it.
 func (q *Queries) WaitedForAnswers(ctx context.Context, turnID uuid.UUID) (float64, error) {
 	row := q.db.QueryRow(ctx, waitedForAnswers, turnID)
 	var waited float64

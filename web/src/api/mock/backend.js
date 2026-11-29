@@ -361,7 +361,7 @@ function storeRecord(store) {
 }
 
 // sessionRecord returns a session with its newest turn, without the turn's
-// text and items.
+// text, attachments and items.
 function sessionRecord(session) {
   const { allowed: _, mcp: ____, ...record } = session;
   if (!session.ended_at) {
@@ -372,7 +372,12 @@ function sessionRecord(session) {
     .filter((turn) => turn.session_id === session.id)
     .sort((a, b) => b.seq - a.seq)[0];
   if (newest) {
-    const { text: __, items: ___, ...shown } = turnRecord(newest);
+    const {
+      text: __,
+      attachments: _____,
+      items: ___,
+      ...shown
+    } = turnRecord(newest);
     record.last_turn = shown;
   }
   return record;
@@ -462,6 +467,14 @@ function endpoint(address, secrets) {
     address.includes("#")
   )
     invalid("url must not have a query or fragment");
+  // A sandbox's egress policy names hosts, not IP addresses. A loopback
+  // address stands for the local host, as localhost does.
+  const host = parsed.hostname.replace(/^\[|\]$/g, "");
+  if (
+    (/^[\d.]+$/.test(host) && !host.startsWith("127.")) ||
+    (host.includes(":") && host !== "::1")
+  )
+    invalid("url must have a host name, not an IP address");
 }
 
 const SEGMENTS = /^[^/]+(\/[^/]+)*$/;
@@ -470,6 +483,7 @@ const plainPath = (path) =>
   !path.split("/").some((segment) => segment === "." || segment === "..");
 
 const HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9a-z]+$/;
+const URI_HEADER_NAME = /^[a-z0-9._~-]+$/;
 const RESERVED_HEADERS = [
   "connection",
   "content-length",
@@ -565,6 +579,11 @@ function headersOf(
     const name = text(named).toLowerCase();
     if (!HEADER_NAME.test(name))
       invalid(at + ".name must be the name of an HTTP header");
+    if (!URI_HEADER_NAME.test(name))
+      invalid(
+        at +
+          ".name must have only letters, digits, hyphens, dots, underscores and tildes",
+      );
     if (name === "authorization" && !authorization)
       invalid(
         at +
@@ -672,8 +691,7 @@ function toolsAt(address, transport, headers) {
   if (at.hostname.endsWith(".invalid"))
     return {
       reached: false,
-      reason:
-        "upstream connect error or disconnect/reset before headers. reset reason: connection timeout",
+      reason: "the server cannot be reached",
       duration_ms: 5004,
     };
   const answered = { reached: true, status: 200, duration_ms: 230 };
@@ -1215,19 +1233,24 @@ function run(turn, play, { answers = {}, instant = false, asks = false } = {}) {
     },
     // ask waits for a person to answer on a surface, and returns the
     // answer: what they said or the button that they pressed, with the
-    // surface's data if they changed it.
+    // surface's data if they changed it. Its request is numbered together
+    // with the approval requests.
     ask: async (id) => {
-      const asked = { id, answer: null };
+      const asked = { id, request: String(++state.asked), answer: null };
       if (!surfacesOf.has(turn.id)) surfacesOf.set(turn.id, new Map());
       surfacesOf.get(turn.id).set(id, asked);
-      send("surface.waiting", { id });
+      send("surface.waiting", { id, request: asked.request });
       state.instant = false;
       await new Promise((resolve, reject) => {
         asked.settle = resolve;
         state.wake = () => reject(new Cancelled());
       });
       state.wake = null;
-      send("surface.answered", { id, ...asked.answer });
+      send("surface.answered", {
+        id,
+        request: asked.request,
+        ...asked.answer,
+      });
       await pause(160);
       return asked.answer;
     },
@@ -1356,7 +1379,7 @@ function lull() {
 }
 
 // cancel stops a turn. Its approval requests that still wait for an answer
-// end as cancelled.
+// end as cancelled, and so does a call that waits on a surface.
 function cancel(turn) {
   const state = runs.get(turn.id);
   for (const asked of approvalsOf.get(turn.id)?.values() || []) {
@@ -1365,6 +1388,14 @@ function cancel(turn) {
       emit(turn.id, "approval.resolved", {
         id: asked.request.id,
         outcome: "cancelled",
+      });
+    }
+  }
+  for (const asked of surfacesOf.get(turn.id)?.values() || []) {
+    if (!asked.answer) {
+      emit(turn.id, "surface.cancelled", {
+        id: asked.id,
+        request: asked.request,
       });
     }
   }
@@ -1683,15 +1714,14 @@ const MODELS = {
 // the key. The mock endpoints answer by the request: a host under ".invalid"
 // is not reached, a key that begins with "wrong" is rejected, a host that
 // begins with "routed." answers 400 without the header x-gateway-route, a
-// URL that ends in "/none" has no models, and 10.0.0.5 answers without a
+// URL that ends in "/none" has no models, and localhost answers without a
 // list.
 function modelsAt(address, key, headers = []) {
   const at = new URL(address);
   if (at.hostname.endsWith(".invalid"))
     return {
       reached: false,
-      reason:
-        "upstream connect error or disconnect/reset before headers. reset reason: connection timeout",
+      reason: "the endpoint cannot be reached",
       duration_ms: 5003,
     };
   const listed = { reached: true, status: 200, duration_ms: 120 };
@@ -1703,7 +1733,7 @@ function modelsAt(address, key, headers = []) {
     listed.status = 400;
   else if (at.pathname.replace(/\/$/, "").endsWith("/none"))
     listed.status = 404;
-  else if (at.hostname !== "10.0.0.5")
+  else if (at.hostname !== "localhost")
     listed.models = MODELS[at.hostname] ?? ["model-a", "model-b"];
   return listed;
 }
@@ -2028,14 +2058,19 @@ route("POST", "/v1/agents/{aid}/sessions", ({ who, body }, aid) => {
   return [201, sessionRecord(session)];
 });
 // The sessions that the caller may read: their own with sessions.run, and
-// everyone's with sessions.view_all or as an administrator.
+// everyone's with sessions.view_all or as an administrator. With mine, only
+// their own.
 route("GET", "/v1/agents/{aid}/sessions", ({ who, query }, aid) => {
   if (!UUID.test(aid)) notFound();
   const limit = page(query, "limit", 20, 100);
   const before = query.get("before") || "ffffffff-ffff-ffff-ffff-ffffffffffff";
   if (!UUID.test(before)) invalid("before must be an ID");
+  const mine = query.get("mine") || "false";
+  if (mine !== "true" && mine !== "false") {
+    invalid("mine must be true or false");
+  }
   const agent = one(db.agents, aid);
-  let by = null,
+  let by = mine === "true" ? who.id : null,
     readable = true;
   if (!who.admin) {
     const permissions = held(who, agent.project_id);
@@ -2396,7 +2431,7 @@ route(
     if (!asked) notFound();
     if (turn.ended_at) refuse(409, "turn_ended", "the turn has ended");
     if (asked.answer)
-      refuse(409, "surface_answered", "someone has already answered");
+      refuse(409, "surface_answered", "the surface already has an answer");
     asked.answer = {
       text: words,
       ...(given.action && {
@@ -2409,7 +2444,11 @@ route(
       by: who.id,
     };
     asked.settle?.();
-    return [202, asked.answer];
+    const { text: said, action, data } = asked.answer;
+    return [
+      202,
+      { surface: sid, request: asked.request, text: said, action, data },
+    ];
   },
 );
 // The file of an attachment is a download: see download().

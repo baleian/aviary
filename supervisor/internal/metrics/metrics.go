@@ -40,11 +40,7 @@ const (
 var (
 	refusals = []string{QueueFull, SessionBusy}
 	// The states in which a turn that ran can end.
-	ranStates = []string{store.TurnCompleted, store.TurnFailed, store.TurnCancelled}
-	failures  = []string{
-		store.FailureHarness, store.FailureStartup, store.FailureResume, store.FailureTimedOut,
-		store.FailureSandboxLost, store.FailureSessionExpired, store.FailureRunner,
-	}
+	ranStates  = []string{store.TurnCompleted, store.TurnFailed, store.TurnCancelled}
 	tokenKinds = []string{"input", "output", "thought", "cached_read", "cached_write"}
 	// The option kinds of the Agent Client Protocol, and the other recorded
 	// outcomes.
@@ -78,12 +74,12 @@ func New(harnesses, secretStoreKinds []string) *Metrics {
 		}, []string{"harness"}),
 		startup: prometheus.NewHistogramVec(prometheus.HistogramOpts{
 			Name:    "aviary_turn_startup_duration_seconds",
-			Help:    "Time from a turn's dispatch until its harness had the message, in seconds.",
+			Help:    "Time from a turn's dispatch until its harness was ready for the message, in seconds.",
 			Buckets: []float64{0.5, 1, 2, 3, 5, 10, 20, 30, 60, 90, 120},
 		}, []string{"harness"}),
 		ran: prometheus.NewHistogramVec(prometheus.HistogramOpts{
 			Name:    "aviary_turn_run_duration_seconds",
-			Help:    "Time from a turn's harness having the message until the turn ended, in seconds.",
+			Help:    "Time from a turn's harness being ready for the message until the turn ended, in seconds.",
 			Buckets: []float64{1, 2, 5, 10, 30, 60, 120, 300, 600, 1800, 3600, 7200, 14400, 43200, 86400},
 		}, []string{"harness", "state"}),
 		tokens: prometheus.NewCounterVec(prometheus.CounterOpts{
@@ -96,7 +92,7 @@ func New(harnesses, secretStoreKinds []string) *Metrics {
 		}, []string{"reason"}),
 		approved: prometheus.NewHistogramVec(prometheus.HistogramOpts{
 			Name:    "aviary_approval_wait_seconds",
-			Help:    "Time that an approval request waited, from the harness asking until it had the answer, in seconds. outcome is the kind of the selected option, or cancelled if the turn was cancelled before anyone answered.",
+			Help:    "Time that an approval request waited, from the harness asking until it had the answer, in seconds. outcome is the kind of the selected option, cancelled if the turn was cancelled before anyone answered, or other for one that the Agent Client Protocol does not define.",
 			Buckets: []float64{1, 5, 15, 30, 60, 120, 300, 600, 1200, 1800, 3600},
 		}, []string{"harness", "outcome"}),
 		secretRead: prometheus.NewHistogramVec(prometheus.HistogramOpts{
@@ -120,7 +116,7 @@ func New(harnesses, secretStoreKinds []string) *Metrics {
 		for _, state := range []string{store.TurnCompleted, store.TurnCancelled, store.TurnExpired} {
 			m.ended.WithLabelValues(harness, state, "")
 		}
-		for _, reason := range failures {
+		for _, reason := range store.FailureReasons {
 			m.ended.WithLabelValues(harness, store.TurnFailed, reason)
 		}
 		for _, state := range ranStates {
@@ -165,8 +161,8 @@ func (m *Metrics) Dispatched(harness string, waited time.Duration) {
 	m.waited.WithLabelValues(harness).Observe(waited.Seconds())
 }
 
-// Started records how long a turn took from dispatch until its harness had
-// the message.
+// Started records how long a turn took from dispatch until its harness was
+// ready for the message.
 func (m *Metrics) Started(harness string, startup time.Duration) {
 	m.startup.WithLabelValues(harness).Observe(startup.Seconds())
 }

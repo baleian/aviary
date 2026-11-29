@@ -16,8 +16,8 @@ chart them.
 | `aviary_turns_followed` | Turns that this Supervisor follows, by `harness`. |
 | `aviary_turns_ended_total` | Ended turns, by `harness`, `state` and, for a failed turn, `reason`. |
 | `aviary_turn_queue_duration_seconds` | Time that a turn waited to run, from its message until it left the queue, by `harness`. |
-| `aviary_turn_startup_duration_seconds` | Time that a turn took to start, from leaving the queue until its harness had the message, by `harness`. |
-| `aviary_turn_run_duration_seconds` | Time that a turn ran, from its harness having the message until the turn ended, by `harness` and `state`. |
+| `aviary_turn_startup_duration_seconds` | Time that a turn took to start, from leaving the queue until its harness was ready for the message, by `harness`. |
+| `aviary_turn_run_duration_seconds` | Time that a turn ran, from its harness being ready for the message until the turn ended, by `harness` and `state`. |
 | `aviary_turn_tokens_total` | Token usage that the harnesses reported, by `harness` and `kind`. Not a measurement: see [Turn records](./api/turns.md#turn-records). |
 | `aviary_approval_wait_seconds` | Time that an approval request waited, from the harness asking until the harness had its answer, by `harness` and `outcome`: the kind of the selected option, `cancelled` if the turn was stopped first, or `other` for a kind that the Agent Client Protocol does not define. |
 | `aviary_messages_refused_total` | Messages that were not accepted as turns, by `reason`: `queue_full` or `session_busy`. |
@@ -45,6 +45,6 @@ at every scrape; a scrape fails while the database cannot be read. Set
 | Metric | Description |
 | --- | --- |
 | `aviary_sandboxes` | Sandboxes of the sessions that have not ended, by `state`: `awake`, `asleep` or `lost`, as in the sessions' `sandbox`. |
-| `aviary_turns` | Turns that have not ended, by `harness` and `state`: `queued`; `starting`, from leaving the queue until the harness has the message; `running`; or `awaiting_approval`, while the turn waits for a person's answer to an approval request or on a surface. |
+| `aviary_turns` | Turns that have not ended, by `harness` and `state`: `queued`; `starting`, from leaving the queue until the harness is ready for the message; `running`; or `awaiting_approval`, while the turn waits for a person's answer to an approval request or on a surface. |
 | `aviary_turns_oldest_age_seconds` | Age of the oldest turn of each `harness` and `state`: the time since its message for a queued turn, and since it left the queue for the others. 0 without such a turn. An age well beyond the limit for its state, `runtime.maxQueueWaitSeconds`, `runtime.maxStartupSeconds` or `runtime.maxTurnSeconds`, means that no Supervisor is ending the turn. The age includes the time that a turn waits for a person's answer, which does not count toward its limit. |
 | `aviary_approvals_waiting` | Requests that are waiting for a person's answer, by `harness`: approval requests, and surfaces that agents wait on. A turn can have several. |

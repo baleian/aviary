@@ -1,5 +1,6 @@
 # Alloy for the local cluster, installed by `make grafana`. It sends the logs
-# of the pods in aviary-system and ate-system to Loki.
+# of the pods in aviary-system, ate-system and aviary-runtime (the workers)
+# to Loki.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -42,7 +43,7 @@ data:
     discovery.kubernetes "pods" {
       role = "pod"
       namespaces {
-        names = ["aviary-system", "ate-system"]
+        names = ["aviary-system", "ate-system", "aviary-runtime"]
       }
     }
 

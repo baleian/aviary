@@ -429,7 +429,7 @@ export function seed(now) {
   const local = provider(
     storefront,
     "Local model server",
-    "http://10.0.0.5:8000/v1",
+    "http://localhost:11434/v1",
     { store: secrets, path: "aviary/llm", key: "api_key" },
     8 * DAY - HOUR,
   );

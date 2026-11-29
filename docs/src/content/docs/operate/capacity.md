@@ -12,9 +12,10 @@ session's sandbox is awake starts at once. Other turns wait in a queue, in
 the order in which they were sent, and each leaves the queue as soon as a
 worker takes its sandbox. When no worker has room, the sandbox that has been
 idle the longest is put to sleep to make room; a sandbox whose turn waits
-for a person's answer counts as idle. While every awake sandbox runs a turn
-that does not wait for a person, the queue waits until one of those turns
-ends or starts to wait.
+for a person's answer counts as idle, and one whose files are being read or
+written does not. While every awake sandbox runs a turn that does not wait
+for a person, or has its files read or written, the queue waits until one of
+them is idle.
 
 When the queue holds `runtime.maxQueuedTurns` turns, new messages get 429. A
 turn that stays queued longer than `runtime.maxQueueWaitSeconds` expires. A
@@ -42,8 +43,9 @@ sleeping session costs. For more room, raise `workers.replicas`.
 ## Replicas
 
 The Supervisors and the gateways of the object storage each run as many
-replicas as `supervisor.replicas` and `substrate.store.replicas` say, and any
-replica can serve any request. A turn does not belong to one Supervisor: if
+replicas as `supervisor.replicas` and `substrate.store.replicas` say (the
+gateways run only when the chart keeps the object storage in a volume), and
+any replica can serve any request. A turn does not belong to one Supervisor: if
 the Supervisor that follows it goes away, another continues the turn from
 what was recorded.
 

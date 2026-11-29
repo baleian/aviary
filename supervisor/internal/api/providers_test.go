@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -23,8 +24,8 @@ import (
 // elsewhere, or change how it is carried, is refused.
 func TestTheHeadersOfAnEndpointAreChecked(t *testing.T) {
 	plain := func(name, value string) headerField { return headerField{Name: name, Value: value} }
-	kept, err := headersOf([]headerField{plain("X-Team", " a team\t"), plain("accept-language", `en;q=0.8, "*"`)}, false)
-	if want := []headerField{plain("x-team", "a team"), plain("accept-language", `en;q=0.8, "*"`)}; err != nil || !slices.Equal(kept, want) {
+	kept, err := headersOf([]headerField{plain("X-Team", " a team\t"), plain("accept-language", `en;q=0.8, "*"`), plain("X_Team.v2~a", "b")}, false)
+	if want := []headerField{plain("x-team", "a team"), plain("accept-language", `en;q=0.8, "*"`), plain("x_team.v2~a", "b")}; err != nil || !slices.Equal(kept, want) {
 		t.Errorf("headersOf = %v, %v, want %v", kept, err, want)
 	}
 	if kept, err := headersOf(nil, false); err != nil || kept != nil {
@@ -54,6 +55,7 @@ func TestTheHeadersOfAnEndpointAreChecked(t *testing.T) {
 	}
 
 	const name, reserved = "headers[0].name must be the name of an HTTP header", ", which is reserved"
+	const characters = "headers[0].name must have only letters, digits, hyphens, dots, underscores and tildes"
 	const value = "headers[0].value must be the value of an HTTP header, and not empty"
 	const size = "the names and values of headers must be at most 8192 bytes together"
 	for _, test := range []struct {
@@ -65,6 +67,11 @@ func TestTheHeadersOfAnEndpointAreChecked(t *testing.T) {
 		{[]headerField{plain(":path", "/")}, name},
 		{[]headerField{plain("x-team:", "a")}, name},
 		{[]headerField{plain("x-tëam", "a")}, name},
+		// A secret's URI names its header, without escaping.
+		{[]headerField{plain("x-team#1", "a")}, characters},
+		{[]headerField{{Name: "x-team%2f", Secret: &secretField{Value: "a"}}}, characters},
+		{[]headerField{plain("x-team!", "a")}, characters},
+		{[]headerField{plain("x-team+1", "a")}, characters},
 		{[]headerField{plain("Authorization", "Bearer a")}, "headers[0].name must not be authorization; set the endpoint's key in api_key"},
 		{[]headerField{plain("Host", "other.example.com")}, "headers[0].name must not be host" + reserved},
 		{[]headerField{plain("content-length", "0")}, "headers[0].name must not be content-length" + reserved},
@@ -95,12 +102,16 @@ func TestTheListingOfAnEndpointThatDoesNotAnswerEnds(t *testing.T) {
 	timeout := listTimeout
 	listTimeout = 200 * time.Millisecond
 	t.Cleanup(func() { listTimeout = timeout })
-	// The endpoint holds the request for as long as its client waits.
+	// The endpoint holds the request for as long as its client waits. The
+	// API reaches it at any host name.
 	endpoint := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
 	t.Cleanup(endpoint.Close)
+	reach := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return new(net.Dialer).DialContext(ctx, network, endpoint.Listener.Addr().String())
+	}}}
 	ctx, stop := context.WithCancel(context.Background())
 	t.Cleanup(stop)
-	server := httptest.NewServer(New(ctx, memorystore.New(), events.New(memorylog.New()), nil, testenv.Keys(t), nil, Callers{}, http.DefaultClient))
+	server := httptest.NewServer(New(ctx, memorystore.New(), events.New(memorylog.New()), nil, testenv.Keys(t), nil, Callers{}, reach))
 	t.Cleanup(server.Close)
 	post := func(path, body string, into any) int {
 		t.Helper()
@@ -121,7 +132,7 @@ func TestTheListingOfAnEndpointThatDoesNotAnswerEnds(t *testing.T) {
 
 	began := time.Now()
 	var got listed
-	status := post("/v1/projects/"+project.ID+"/providers/models", `{"url": "`+endpoint.URL+`/v1"}`, &got)
+	status := post("/v1/projects/"+project.ID+"/providers/models", `{"url": "http://models.example.com/v1"}`, &got)
 	if took := time.Since(began); status != http.StatusOK || got.Reached || got.Reason != "the endpoint did not answer in 200ms" || took > 20*listTimeout {
 		t.Errorf("the models of an endpoint that does not answer: status %d, %+v after %s", status, got, took)
 	}
@@ -129,7 +140,7 @@ func TestTheListingOfAnEndpointThatDoesNotAnswerEnds(t *testing.T) {
 	// An endpoint that is gone is not reached either.
 	endpoint.Close()
 	got = listed{}
-	if status := post("/v1/projects/"+project.ID+"/providers/models", `{"url": "`+endpoint.URL+`/v1"}`, &got); status != http.StatusOK || got.Reached || got.Reason != "the endpoint cannot be reached" {
+	if status := post("/v1/projects/"+project.ID+"/providers/models", `{"url": "http://models.example.com/v1"}`, &got); status != http.StatusOK || got.Reached || got.Reason != "the endpoint cannot be reached" {
 		t.Errorf("the models of an endpoint that is gone: status %d, %+v", status, got)
 	}
 }

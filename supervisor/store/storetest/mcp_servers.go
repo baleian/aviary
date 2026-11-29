@@ -294,10 +294,12 @@ func (suite suite) testSessionMcpServers(t *testing.T) {
 	}
 	none := uuid.New()
 	for name, err := range map[string]struct{ got, want error }{
-		"SetSessionMcpServer of an ended session":    {second(st.SetSessionMcpServer(ctx, plain.ID, b, false)), store.ErrSessionEnded},
-		"ResetSessionMcpServers of an ended session": {second(st.ResetSessionMcpServers(ctx, plain.ID)), store.ErrSessionEnded},
-		"SetSessionMcpServer":                        {second(st.SetSessionMcpServer(ctx, none, b, true)), store.ErrNotFound},
-		"ResetSessionMcpServers":                     {second(st.ResetSessionMcpServers(ctx, none)), store.ErrNotFound},
+		"SetSessionMcpServer of an ended session":     {second(st.SetSessionMcpServer(ctx, plain.ID, b, false)), store.ErrSessionEnded},
+		"ResetSessionMcpServers of an ended session":  {second(st.ResetSessionMcpServers(ctx, plain.ID)), store.ErrSessionEnded},
+		"SetSessionMcpServer":                         {second(st.SetSessionMcpServer(ctx, none, b, true)), store.ErrNotFound},
+		"ResetSessionMcpServers":                      {second(st.ResetSessionMcpServers(ctx, none)), store.ErrNotFound},
+		"SetSessionMcpServer on of a deleted server":  {second(st.SetSessionMcpServer(ctx, chosen.ID, c, true)), store.ErrNotFound},
+		"SetSessionMcpServer off of a deleted server": {second(st.SetSessionMcpServer(ctx, chosen.ID, c, false)), store.ErrNotFound},
 	} {
 		if !errors.Is(err.got, err.want) {
 			t.Errorf("%s = %v, want %v", name, err.got, err.want)

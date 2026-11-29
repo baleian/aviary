@@ -78,8 +78,9 @@ update sessions set sandbox_state = sqlc.arg(state)::text
 where id = @id and sandbox = sqlc.arg(sandbox)::text;
 
 -- name: UseSandbox :exec
--- Records the use only while the session has the sandbox.
-update sessions set sandbox_used_at = now()
+-- Records the use only while the session has the sandbox, and keeps a use
+-- that ends later. sandbox_used_at is when the use ends.
+update sessions set sandbox_used_at = greatest(sandbox_used_at, now() + make_interval(secs => @seconds::float8))
 where id = @id and sandbox = sqlc.arg(sandbox)::text;
 
 -- name: ListSessionsWithSandbox :many
@@ -96,6 +97,9 @@ group by sandbox_state;
 -- only the key share lock that adding the turn takes anyway: a stronger lock
 -- would block updates of the session, which could deadlock.
 select id from sessions where id = @id for key share;
+
+-- name: ListOpenSessions :many
+select id from sessions where agent_id = any(@agent_ids::uuid[]) and ended_at is null;
 
 -- name: LockSession :one
 -- Locks the session until the transaction ends, so that no message is
@@ -177,6 +181,10 @@ delete from agent_mcp_servers where agent_id = @agent_id;
 -- name: AddAgentMcpServer :exec
 insert into agent_mcp_servers (agent_id, mcp_server_id) values (@agent_id, @mcp_server_id);
 
+-- name: HoldMcpServer :one
+-- Keeps the MCP server from being deleted until the transaction ends.
+select id from mcp_servers where id = @id for key share;
+
 -- name: IsAgentMcpServer :one
 -- Reports whether the session's agent starts its sessions with the server.
 select exists (
@@ -229,7 +237,7 @@ where id = @id
 returning *;
 
 -- name: StartTurn :one
--- Records that the harness has received the message, and returns the seconds
+-- Records that the harness is ready for the message, and returns the seconds
 -- since dispatch. It returns no row if the turn had already started.
 update turns set started_at = now()
 where id = @turn_id and started_at is null
@@ -342,6 +350,7 @@ left join lateral (select min(approvals.requested_at) as at from approvals
                      and approvals.turn_id = last.id and approvals.answered_at is null
                      and approvals.resolved_at is null) as asked on true
 where sessions.sandbox is not null and sessions.sandbox_state = 'awake'
+  and (sessions.sandbox_used_at is null or sessions.sandbox_used_at <= now())
   and (last.id is null or last.ended_at is not null or asked.at is not null)
 order by idle desc, sessions.id
 limit @max;
@@ -511,11 +520,20 @@ where turn_id = @turn_id and kind = 'surface' and answered_at is null and resolv
 order by requested_at, id;
 
 -- name: WaitedForAnswers :one
--- The seconds that the turn's requests waited for their answers, until now
--- for those that wait. A request resolved without an answer waited until it
--- was resolved.
-select coalesce(sum(extract(epoch from coalesce(answered_at, resolved_at, now()) - requested_at)), 0)::float8 as waited
-from approvals where turn_id = @turn_id;
+-- The seconds during which at least one of the turn's requests waited for an
+-- answer, until now if one waits. A request resolved without an answer
+-- waited until it was resolved. Each request adds the time that it waited
+-- after those made before it.
+with waits as (
+    select id, requested_at, coalesce(answered_at, resolved_at, now()) as waited_until
+    from approvals where turn_id = @turn_id
+), added as (
+    select waited_until, greatest(requested_at, coalesce(max(waited_until) over (
+        order by requested_at, id rows between unbounded preceding and 1 preceding), requested_at)) as since
+    from waits
+)
+select coalesce(sum(extract(epoch from waited_until - since)), 0)::float8 as waited
+from added where waited_until > since;
 
 -- name: Answers :many
 -- Lists the answers not yet delivered to the harnesses of unfinished turns:

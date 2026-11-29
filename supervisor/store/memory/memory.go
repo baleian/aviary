@@ -60,7 +60,7 @@ type session struct {
 	// attachments reports whether the object storage may hold the session's
 	// attachments.
 	attachments bool
-	// sandboxUsedAt is when the sandbox was last used apart from the turns,
+	// sandboxUsedAt is when the sandbox's last use apart from the turns ends,
 	// or zero.
 	sandboxUsedAt time.Time
 }
@@ -124,8 +124,8 @@ func New() *Store {
 // Close does nothing, since the Supervisors of a test share the Store.
 func (*Store) Close() {}
 
-// Age moves the turns' recorded times, and when their requests were made and
-// resolved, back by the given duration, so that tests can let time pass.
+// Age moves the recorded times of the turns and their requests back by the
+// given duration, so that tests can let time pass.
 func (s *Store) Age(by time.Duration, turns ...uuid.UUID) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -142,7 +142,8 @@ func (s *Store) Age(by time.Duration, turns ...uuid.UUID) {
 			turn.dispatchedAt, turn.StartedAt = earlier(turn.dispatchedAt), earlier(turn.StartedAt)
 			turn.CancelRequestedAt, turn.EndedAt = earlier(turn.CancelRequestedAt), earlier(turn.EndedAt)
 			for _, approval := range turn.approvals {
-				approval.requestedAt, approval.resolvedAt = approval.requestedAt.Add(-by), approval.resolvedAt.Add(-by)
+				approval.requestedAt = approval.requestedAt.Add(-by)
+				approval.answeredAt, approval.resolvedAt = approval.answeredAt.Add(-by), approval.resolvedAt.Add(-by)
 			}
 		}
 	}
@@ -708,8 +709,8 @@ func (s *Store) SetSessionMcpServer(ctx context.Context, sessionID, serverID uui
 	if err != nil {
 		return store.Session{}, err
 	}
-	if err := s.serversExist([]uuid.UUID{serverID}); err != nil {
-		return store.Session{}, err
+	if _, found := s.mcpServers[serverID]; !found {
+		return store.Session{}, store.ErrNotFound
 	}
 	session.mcp = maps.Clone(session.mcp)
 	delete(session.mcp, serverID)
@@ -830,7 +831,7 @@ func (s *Store) SetSandboxState(ctx context.Context, sessionID uuid.UUID, sandbo
 	return nil
 }
 
-func (s *Store) UseSandbox(ctx context.Context, sessionID uuid.UUID, sandbox string) error {
+func (s *Store) UseSandbox(ctx context.Context, sessionID uuid.UUID, sandbox string, lasting time.Duration) error {
 	if err := s.begin(ctx); err != nil {
 		return err
 	}
@@ -839,7 +840,9 @@ func (s *Store) UseSandbox(ctx context.Context, sessionID uuid.UUID, sandbox str
 	if !found || sandbox == "" || session.Sandbox != sandbox {
 		return nil
 	}
-	session.sandboxUsedAt = s.now()
+	if until := s.now().Add(lasting); until.After(session.sandboxUsedAt) {
+		session.sandboxUsedAt = until
+	}
 	return nil
 }
 
@@ -871,24 +874,12 @@ func (s *Store) SandboxCounts(ctx context.Context) (map[string]int, error) {
 	return counts, nil
 }
 
-// open returns the session if it has not ended.
-func (s *Store) open(sessionID uuid.UUID) (*session, error) {
-	session, found := s.sessions[sessionID]
-	if !found {
-		return nil, store.ErrNotFound
-	}
-	if session.EndedAt != nil {
-		return nil, store.ErrSessionEnded
-	}
-	return session, nil
-}
-
 func (s *Store) ExpectAttachments(ctx context.Context, sessionID uuid.UUID) error {
 	if err := s.begin(ctx); err != nil {
 		return err
 	}
 	defer s.mu.Unlock()
-	session, err := s.open(sessionID)
+	session, err := s.openSession(sessionID)
 	if err != nil {
 		return err
 	}
@@ -901,7 +892,7 @@ func (s *Store) CreateAttachment(ctx context.Context, attachment store.Attachmen
 		return store.Attachment{}, err
 	}
 	defer s.mu.Unlock()
-	if _, err := s.open(attachment.SessionID); err != nil {
+	if _, err := s.openSession(attachment.SessionID); err != nil {
 		return store.Attachment{}, err
 	}
 	attachment.TurnID, attachment.CreatedAt = uuid.Nil, s.now()
@@ -1029,6 +1020,20 @@ func (s *Store) Sessions(ctx context.Context, agentID, by, before uuid.UUID, lim
 	}
 	slices.SortFunc(sessions, func(one, other store.Session) int { return bytes.Compare(other.ID[:], one.ID[:]) })
 	return sessions[:min(limit, len(sessions))], nil
+}
+
+func (s *Store) OpenSessions(ctx context.Context, agentIDs []uuid.UUID) ([]uuid.UUID, error) {
+	if err := s.begin(ctx); err != nil {
+		return nil, err
+	}
+	defer s.mu.Unlock()
+	var open []uuid.UUID
+	for _, session := range s.sessions {
+		if session.EndedAt == nil && slices.Contains(agentIDs, session.AgentID) {
+			open = append(open, session.ID)
+		}
+	}
+	return open, nil
 }
 
 func (s *Store) CreateProvider(ctx context.Context, provider store.Provider) (store.Provider, error) {
@@ -1468,7 +1473,7 @@ func (s *Store) IdleSandboxes(ctx context.Context, limit int) ([]store.IdleSandb
 	now := s.now()
 	var idle []store.IdleSandbox
 	for _, session := range s.sessions {
-		if session.Sandbox == "" || session.SandboxState != store.SandboxAwake {
+		if session.Sandbox == "" || session.SandboxState != store.SandboxAwake || session.sandboxUsedAt.After(now) {
 			continue
 		}
 		since := session.CreatedAt
@@ -1882,7 +1887,10 @@ func (s *Store) WaitedForAnswers(ctx context.Context, turnID uuid.UUID) (time.Du
 		return 0, nil
 	}
 	now := s.now()
+	// The requests are oldest first, so each one adds the time that it waited
+	// after those before it.
 	var waited time.Duration
+	var covered time.Time
 	for _, approval := range turn.approvals {
 		until := now
 		switch {
@@ -1891,7 +1899,13 @@ func (s *Store) WaitedForAnswers(ctx context.Context, turnID uuid.UUID) (time.Du
 		case approval.resolved:
 			until = approval.resolvedAt
 		}
-		waited += until.Sub(approval.requestedAt)
+		from := approval.requestedAt
+		if covered.After(from) {
+			from = covered
+		}
+		if until.After(from) {
+			waited, covered = waited+until.Sub(from), until
+		}
 	}
 	return waited, nil
 }

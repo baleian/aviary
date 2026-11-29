@@ -54,7 +54,7 @@ export async function olderSessions(agent: string): Promise<void> {
   const key = listKey(agent);
   const last = queryClient.getQueryData<SessionPage>(key)?.sessions.at(-1);
   if (!last) return;
-  const older = await readSessions(agent, PAGE, last.id);
+  const older = await readSessions(agent, PAGE, { before: last.id });
   // The list may have been read again meanwhile and end elsewhere.
   queryClient.setQueryData<SessionPage>(key, (list) =>
     list?.sessions.at(-1)?.id === last.id
@@ -192,7 +192,9 @@ export async function resetMcpServers(session: Session): Promise<void> {
   take(await api.delete<Session>(`/v1/sessions/${session.id}/mcp-servers`));
 }
 
-// endSession ends a session. Its sandbox is deleted, with the agent's files.
+// endSession ends a session. Its sandbox is deleted with everything in it,
+// and its attachments can no longer be downloaded. It fails with session_busy
+// while one of the session's turns has not ended.
 export async function endSession(id: string) {
   take(await api.delete<Session>("/v1/sessions/" + id));
 }

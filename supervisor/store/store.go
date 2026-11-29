@@ -343,7 +343,7 @@ type Turn struct {
 	// was not authenticated.
 	CreatedBy uuid.UUID `json:"created_by,omitzero"`
 	CreatedAt time.Time `json:"created_at"`
-	// StartedAt is when the harness received the message.
+	// StartedAt is when the harness was ready for the message.
 	StartedAt *time.Time `json:"started_at,omitempty"`
 	// StopReason is why the harness ended the turn, as the runner reported it.
 	StopReason        *string    `json:"stop_reason,omitempty"`
@@ -370,7 +370,7 @@ const (
 	// FailureHarness means that the harness could not be started or returned
 	// an error, as it does when the model provider refuses a request.
 	FailureHarness = "harness_error"
-	// FailureStartup means that the harness did not receive the message in
+	// FailureStartup means that the harness was not ready for the message in
 	// time, for example because the session's sandbox could not be created.
 	FailureStartup = "startup_timed_out"
 	// FailureResume means that the harness could not resume its session
@@ -387,11 +387,17 @@ const (
 	// with the agent's files: the session has ended.
 	FailureSessionExpired = "session_expired"
 	// FailureAttachment means that a file that the message carries could not
-	// be written into the session's sandbox, as when its volume is full.
+	// be written into the session's sandbox, because its home has no room.
 	FailureAttachment = "attachment_failed"
 	// FailureRunner means that the runner failed in some other way.
 	FailureRunner = "runner_error"
 )
+
+// FailureReasons are the failure reasons.
+var FailureReasons = []string{
+	FailureHarness, FailureStartup, FailureResume, FailureTimedOut, FailureSandboxLost,
+	FailureSessionExpired, FailureAttachment, FailureRunner,
+}
 
 // Usage is the token usage of a turn as reported by its harness. Harnesses
 // count differently: some report the sum over the turn's model requests,
@@ -419,7 +425,8 @@ type UnfinishedTurn struct {
 	Harness string
 	// State is TurnQueued, TurnDispatching or TurnRunning.
 	State string
-	// Started reports whether the harness has received the message.
+	// Started reports whether the turn has started: its harness was ready for
+	// the message.
 	Started bool
 	// Age is how long ago the turn left the queue or, for a queued turn, how
 	// long ago its message was sent.
@@ -458,13 +465,13 @@ type QueuedTurn struct {
 }
 
 // IdleSandbox is the awake sandbox of a session that has no unfinished turn,
-// or whose unfinished turn waits for a person.
+// or whose unfinished turn waits for a person and is not asked to stop.
 type IdleSandbox struct {
 	SessionID uuid.UUID
 	Sandbox   string
 	// Idle is how long ago the session's last turn ended, or its unfinished
-	// turn began to wait for a person, or the sandbox was last used, if that
-	// was later.
+	// turn began to wait for a person, or the sandbox's last use ended, if
+	// that was later.
 	Idle time.Duration
 }
 
@@ -653,8 +660,8 @@ type Store interface {
 
 	// SetSessionMcpServer turns the MCP server on or off for the next turns
 	// of the session. The session keeps it only where it differs from the
-	// agent. It returns ErrNotFound if there is no such session, and
-	// ErrSessionEnded if it has ended.
+	// agent. It returns ErrNotFound if there is no such session or MCP
+	// server, and ErrSessionEnded if the session has ended.
 	SetSessionMcpServer(ctx context.Context, sessionID, serverID uuid.UUID, enabled bool) (Session, error)
 
 	// ResetSessionMcpServers gives the next turns of the session the MCP
@@ -687,10 +694,11 @@ type Store interface {
 	// as when the sandbox was deleted meanwhile.
 	SetSandboxState(ctx context.Context, sessionID uuid.UUID, sandbox, state string) error
 
-	// UseSandbox records that the session's sandbox is used now, apart from
-	// its turns, as when its files are read: it is idle only since then. It
-	// changes nothing if the session's sandbox is not the named one.
-	UseSandbox(ctx context.Context, sessionID uuid.UUID, sandbox string) error
+	// UseSandbox records that the session's sandbox is in use from now for
+	// lasting, apart from its turns, as while its files are read. A recorded
+	// use that ends later is kept. It changes nothing if the session's
+	// sandbox is not the named one.
+	UseSandbox(ctx context.Context, sessionID uuid.UUID, sandbox string, lasting time.Duration) error
 
 	// SessionsWithSandbox returns the sessions that have a sandbox, in no
 	// particular order. Sessions that have ended are among them.
@@ -749,6 +757,10 @@ type Store interface {
 	// Session IDs increase with creation time, so the last ID of a page is
 	// the cursor for the next.
 	Sessions(ctx context.Context, agentID, by, before uuid.UUID, limit int) ([]Session, error)
+
+	// OpenSessions returns the IDs of the agents' sessions that have not
+	// ended, in no particular order.
+	OpenSessions(ctx context.Context, agentIDs []uuid.UUID) ([]uuid.UUID, error)
 
 	// CreateProvider creates the provider with the ID that it is given, since
 	// its API key is sealed for that ID. It returns ErrNotFound if the project
@@ -849,7 +861,7 @@ type Store interface {
 	// first. A session whose unfinished turn waits for a person is idle too,
 	// since the oldest of the turn's requests that wait for an answer was
 	// made, unless the turn is asked to stop. A sandbox that UseSandbox
-	// recorded as used since then is idle only since that.
+	// records as in use is left out, and is idle only since that use ends.
 	IdleSandboxes(ctx context.Context, limit int) ([]IdleSandbox, error)
 
 	// CancelTurn cancels the turn. A queued turn ends at once; a dispatched
@@ -884,7 +896,7 @@ type Store interface {
 	// dispatched.
 	LastTurn(ctx context.Context, sessionID uuid.UUID) (Origin, error)
 
-	// StartTurn records that the turn's harness has received the message, and
+	// StartTurn records that the turn's harness is ready for the message, and
 	// returns the time since the turn's dispatch. It reports false, and
 	// changes nothing, if the turn had already started or does not exist.
 	StartTurn(ctx context.Context, turnID uuid.UUID) (time.Duration, bool, error)
@@ -947,8 +959,9 @@ type Store interface {
 	// turn wait for an answer, oldest first.
 	WaitingSurfaces(ctx context.Context, turnID uuid.UUID) ([]string, error)
 
-	// WaitedForAnswers returns how long the turn's requests waited for their
-	// answers, together, until now for those that wait.
+	// WaitedForAnswers returns how long the turn has waited for answers: the
+	// time during which at least one of its requests waited, until now if one
+	// still waits.
 	WaitedForAnswers(ctx context.Context, turnID uuid.UUID) (time.Duration, error)
 
 	// Answers returns the answers that have not yet been delivered to the
@@ -965,7 +978,8 @@ type Plugin interface {
 	// Open connects to the database at address. It fails if the schema does
 	// not suit this build, as when it has not been migrated.
 	Open(ctx context.Context, address string) (Store, error)
-	// Migrate brings the schema of the database at address up to date.
+	// Migrate brings the schema of the database at address up to date. It
+	// leaves a newer schema as it is if Open accepts it, and fails otherwise.
 	Migrate(ctx context.Context, address string) error
 	// MigrateTo migrates the schema to version, forward or back.
 	MigrateTo(ctx context.Context, address string, version int64) error

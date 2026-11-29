@@ -23,7 +23,7 @@ import (
 const (
 	// TurnQueued reports the position of a queued turn.
 	TurnQueued = "turn.queued"
-	// TurnStarted reports that the harness has received the message.
+	// TurnStarted reports that the turn's harness is ready for the message.
 	TurnStarted = "turn.started"
 	// TurnRewound reports that the turn's events follow again from the
 	// first, because the log lost some of them.

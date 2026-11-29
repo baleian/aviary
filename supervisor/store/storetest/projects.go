@@ -821,6 +821,49 @@ func (suite suite) testListSessions(t *testing.T) {
 	}
 }
 
+// OpenSessions finds the sessions of the agents that have not ended.
+func (suite suite) testOpenSessions(t *testing.T) {
+	t.Parallel()
+	st := suite.open(t)
+	// agentOf returns the agent of the session.
+	agentOf := func(id uuid.UUID) uuid.UUID {
+		t.Helper()
+		session, err := st.Session(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return session.AgentID
+	}
+	one, other := st.session(), st.session()
+	agent, another := agentOf(one), agentOf(other)
+	ended, err := st.CreateSession(ctx, agent, uuid.Nil, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.EndSession(ctx, ended.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	second, err := st.CreateSession(ctx, agent, uuid.Nil, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sorted := func(ids []uuid.UUID) []uuid.UUID {
+		return slices.SortedFunc(slices.Values(ids), func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
+	}
+	for _, listed := range []struct {
+		agents, want []uuid.UUID
+	}{
+		{[]uuid.UUID{agent}, []uuid.UUID{one, second.ID}},
+		{[]uuid.UUID{agent, another}, []uuid.UUID{one, second.ID, other}},
+		{[]uuid.UUID{uuid.New()}, nil},
+		{nil, nil},
+	} {
+		if open, err := st.OpenSessions(ctx, listed.agents); err != nil || !slices.Equal(sorted(open), sorted(listed.want)) {
+			t.Errorf("OpenSessions(%v) = %v, %v, want %v", listed.agents, open, err, listed.want)
+		}
+	}
+}
+
 // A session has the title that it was created with, which may be empty. The
 // title can be changed and emptied, also once the session has ended.
 func (suite suite) testSessionTitles(t *testing.T) {

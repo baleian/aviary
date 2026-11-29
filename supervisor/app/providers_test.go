@@ -171,14 +171,31 @@ func TestProviders(t *testing.T) {
 	if sealed, _ := kept(created.ID); sealed != nil {
 		t.Errorf("stored key not removed: %q", sealed)
 	}
-	local := answer("POST", providers, `{"name": "local", "url": "http://10.0.0.5:8000/v1", "api_key": null}`, http.StatusCreated)
-	if read := answer("GET", "/v1/providers/"+local.ID, "", http.StatusOK); read.APIKey != nil || read.URL != "http://10.0.0.5:8000/v1" {
+	local := answer("POST", providers, `{"name": "local", "url": "http://models.example.com:8000/v1", "api_key": null}`, http.StatusCreated)
+	if read := answer("GET", "/v1/providers/"+local.ID, "", http.StatusOK); read.APIKey != nil || read.URL != "http://models.example.com:8000/v1" {
 		t.Errorf("provider without a key = %+v", read)
 	}
 	// A provider without a stored key has none to keep.
-	if status, _ := s.request("PUT", "/v1/providers/"+local.ID, `{"name": "local", "url": "http://10.0.0.5:8000/v1", "api_key": {"stored": true}}`, &refused); status != http.StatusBadRequest ||
+	if status, _ := s.request("PUT", "/v1/providers/"+local.ID, `{"name": "local", "url": "http://models.example.com:8000/v1", "api_key": {"stored": true}}`, &refused); status != http.StatusBadRequest ||
 		refused.Message != "api_key has no stored secret to keep" {
 		t.Errorf("PUT that keeps a key that is not stored: %d %q", status, refused.Message)
+	}
+
+	// Sandboxes reach a provider by the name of its host, and reach the local
+	// host only if the installation names a host in its place.
+	for why, addresses := range map[string][]string{
+		"url must have a host name, not an IP address": {"http://10.0.0.5:8000/v1", "https://[2001:db8::5]/v1", "http://[fe80::1%25eth0]:8000/v1"},
+		"url must not be at localhost or a loopback address, which this installation does not reach": {
+			"http://localhost:11434/v1", "http://LocalHost/v1", "http://127.0.0.1:11434/v1", "https://[::1]:8443/v1",
+		},
+	} {
+		for _, address := range addresses {
+			for method, path := range map[string]string{"POST": providers, "PUT": "/v1/providers/" + local.ID} {
+				if status, _ := s.request(method, path, `{"name": "local", "url": "`+address+`"}`, &refused); status != http.StatusBadRequest || refused.Message != why {
+					t.Errorf("%s of a provider at %s: %d %q, want 400 %q", method, address, status, refused.Message, why)
+				}
+			}
+		}
 	}
 }
 
@@ -230,6 +247,10 @@ func TestProviderHeaders(t *testing.T) {
 	}
 	if status, _, _ := answer("PUT", path, gateway+`, "headers": [{"name": "x-gateway-route", "value": "team-b", "secret": true}]}`); status != http.StatusBadRequest {
 		t.Errorf("PUT with a header that has another field: status %d, want 400", status)
+	}
+	status, _, why = answer("PUT", path, gateway+`, "headers": [{"name": "x-team#1", "secret": {"value": "s3cret"}}]}`)
+	if status != http.StatusBadRequest || why != "headers[0].name must have only letters, digits, hyphens, dots, underscores and tildes" {
+		t.Errorf("PUT with a header name that a secret's URI cannot hold: status %d, %q", status, why)
 	}
 	if status, read, _ := answer("GET", path, ""); status != http.StatusOK || lines(read.Headers) != given {
 		t.Errorf("provider after refused requests: status %d, headers %q, want %q", status, lines(read.Headers), given)

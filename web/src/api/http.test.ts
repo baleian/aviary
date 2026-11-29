@@ -176,7 +176,7 @@ describe("http", () => {
   });
 });
 
-describe("an API at another address than the console's", () => {
+describe("an API at another address than the web UI's", () => {
   it("is sent the requests, and asked for the streams", async () => {
     reach("https://api.example.com");
     const fetch = answers(200, "{}");

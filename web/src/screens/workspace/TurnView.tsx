@@ -27,7 +27,7 @@ const FAILURES: Record<string, string> = {
   startup_timed_out: "The agent did not start in time",
   timed_out: "The turn took too long and was stopped",
   sandbox_lost: "The sandbox was lost, with the files in it",
-  session_expired: "The session was unused for too long and has ended",
+  session_expired: "The session had no message for too long and has ended",
   runner_error: "Something went wrong",
 };
 

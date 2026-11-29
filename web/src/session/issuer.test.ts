@@ -78,7 +78,7 @@ it("ends a sign-in with the ID token and where the caller was going", async () =
   });
 });
 
-it("goes on to the start after a sign-in that names no path of the console", async () => {
+it("goes on to the start after a sign-in that names no path of the web UI", async () => {
   const issuer = openIssuer(SETTINGS, AFTER);
   for (const state of [
     undefined,
