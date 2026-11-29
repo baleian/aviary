@@ -659,8 +659,8 @@ type Store interface {
 
 	// SetSessionMcpServer turns the MCP server on or off for the next turns
 	// of the session. The session keeps it only where it differs from the
-	// agent. It returns ErrNotFound if there is no such session, and
-	// ErrSessionEnded if it has ended.
+	// agent. It returns ErrNotFound if there is no such session or MCP
+	// server, and ErrSessionEnded if the session has ended.
 	SetSessionMcpServer(ctx context.Context, sessionID, serverID uuid.UUID, enabled bool) (Session, error)
 
 	// ResetSessionMcpServers gives the next turns of the session the MCP

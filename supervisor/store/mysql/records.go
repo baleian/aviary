@@ -622,6 +622,9 @@ func (s *records) SetSessionMcpServer(ctx context.Context, sessionID, serverID u
 		if err := openSession(ctx, queries, sessionID); err != nil {
 			return err
 		}
+		if _, err := queries.HoldMcpServer(ctx, key.ID(serverID)); err != nil {
+			return found(err)
+		}
 		agents, err := queries.IsAgentMcpServer(ctx, db.IsAgentMcpServerParams{SessionID: key.ID(sessionID), McpServerID: key.ID(serverID)})
 		if err != nil {
 			return err

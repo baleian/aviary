@@ -168,6 +168,10 @@ delete from agent_mcp_servers where agent_id = ?;
 -- name: AddAgentMcpServer :exec
 insert into agent_mcp_servers (agent_id, mcp_server_id) values (?, ?);
 
+-- name: HoldMcpServer :one
+-- Keeps the MCP server from being deleted until the transaction ends.
+select id from mcp_servers where id = ? for share;
+
 -- name: IsAgentMcpServer :one
 -- Reports whether the session's agent starts its sessions with the server.
 select exists (

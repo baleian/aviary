@@ -1187,6 +1187,18 @@ func (q *Queries) HoldAgent(ctx context.Context, id key.ID) (key.ID, error) {
 	return id_2, err
 }
 
+const holdMcpServer = `-- name: HoldMcpServer :one
+select id from mcp_servers where id = ? for share
+`
+
+// Keeps the MCP server from being deleted until the transaction ends.
+func (q *Queries) HoldMcpServer(ctx context.Context, id key.ID) (key.ID, error) {
+	row := q.db.QueryRowContext(ctx, holdMcpServer, id)
+	var id_2 key.ID
+	err := row.Scan(&id_2)
+	return id_2, err
+}
+
 const idleSandboxes = `-- name: IdleSandboxes :many
 select sessions.id, coalesce(sessions.sandbox, '') as sandbox,
        cast(timestampdiff(microsecond,

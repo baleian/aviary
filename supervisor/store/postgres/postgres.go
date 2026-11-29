@@ -534,6 +534,12 @@ func (s *records) SetSessionMcpServer(ctx context.Context, sessionID, serverID u
 	if err != nil {
 		return store.Session{}, err
 	}
+	switch _, err := queries.HoldMcpServer(ctx, serverID); {
+	case errors.Is(err, pgx.ErrNoRows):
+		return store.Session{}, store.ErrNotFound
+	case err != nil:
+		return store.Session{}, err
+	}
 	agents, err := queries.IsAgentMcpServer(ctx, db.IsAgentMcpServerParams{SessionID: sessionID, McpServerID: serverID})
 	if err != nil {
 		return store.Session{}, err

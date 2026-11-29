@@ -709,8 +709,8 @@ func (s *Store) SetSessionMcpServer(ctx context.Context, sessionID, serverID uui
 	if err != nil {
 		return store.Session{}, err
 	}
-	if err := s.serversExist([]uuid.UUID{serverID}); err != nil {
-		return store.Session{}, err
+	if _, found := s.mcpServers[serverID]; !found {
+		return store.Session{}, store.ErrNotFound
 	}
 	session.mcp = maps.Clone(session.mcp)
 	delete(session.mcp, serverID)

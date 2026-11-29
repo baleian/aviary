@@ -1387,6 +1387,18 @@ func (q *Queries) GetUserBySubject(ctx context.Context, subject string) (User, e
 	return i, err
 }
 
+const holdMcpServer = `-- name: HoldMcpServer :one
+select id from mcp_servers where id = $1 for key share
+`
+
+// Keeps the MCP server from being deleted until the transaction ends.
+func (q *Queries) HoldMcpServer(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, holdMcpServer, id)
+	var id_2 uuid.UUID
+	err := row.Scan(&id_2)
+	return id_2, err
+}
+
 const holdSession = `-- name: HoldSession :one
 select id from sessions where id = $1 for key share
 `
