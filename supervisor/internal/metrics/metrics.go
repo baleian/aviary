@@ -92,7 +92,7 @@ func New(harnesses, secretStoreKinds []string) *Metrics {
 		}, []string{"reason"}),
 		approved: prometheus.NewHistogramVec(prometheus.HistogramOpts{
 			Name:    "aviary_approval_wait_seconds",
-			Help:    "Time that an approval request waited, from the harness asking until it had the answer, in seconds. outcome is the kind of the selected option, or cancelled if the turn was cancelled before anyone answered.",
+			Help:    "Time that an approval request waited, from the harness asking until it had the answer, in seconds. outcome is the kind of the selected option, cancelled if the turn was cancelled before anyone answered, or other for one that the Agent Client Protocol does not define.",
 			Buckets: []float64{1, 5, 15, 30, 60, 120, 300, 600, 1200, 1800, 3600},
 		}, []string{"harness", "outcome"}),
 		secretRead: prometheus.NewHistogramVec(prometheus.HistogramOpts{

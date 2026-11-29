@@ -50,7 +50,7 @@ func NewState(counts Counts, harnesses []string) *State {
 				[]string{"harness", "state"}, nil,
 			),
 			asking: prometheus.NewDesc(
-				"aviary_approvals_waiting", "Number of approval requests that wait for a person's answer, by harness.",
+				"aviary_approvals_waiting", "Number of requests that wait for a person's answer, by harness: approval requests, and calls that wait on a surface.",
 				[]string{"harness"}, nil,
 			),
 		},
