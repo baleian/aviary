@@ -146,6 +146,7 @@ type Turn struct {
 	CachedWriteTokens *int64
 	Action            []byte
 	MessageID         *string
+	ShowsSurfaces     bool
 }
 
 type User struct {

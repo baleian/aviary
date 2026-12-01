@@ -250,10 +250,11 @@ select pg_advisory_xact_lock(@key);
 
 -- name: CreateTurn :one
 -- Returns no row if the session does not exist or has ended.
-insert into turns (id, session_id, seq, state, text, created_by, action, message_id)
+insert into turns (id, session_id, seq, state, text, created_by, action, message_id, shows_surfaces)
 select @id::uuid, sessions.id,
        (select coalesce(max(seq), 0) + 1 from turns where session_id = sessions.id),
-       'queued', @text::text, sqlc.narg(created_by)::uuid, sqlc.narg(action)::jsonb, sqlc.narg(message_id)::text
+       'queued', @text::text, sqlc.narg(created_by)::uuid, sqlc.narg(action)::jsonb, sqlc.narg(message_id)::text,
+       @shows_surfaces::boolean
 from sessions where sessions.id = @session_id and sessions.ended_at is null
 returning *;
 

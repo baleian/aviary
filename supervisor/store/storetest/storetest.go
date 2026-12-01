@@ -163,6 +163,7 @@ func Run(t *testing.T, create func(t *testing.T) Database) {
 		"Surfaces":                            suite.testSurfaces,
 		"TurnAction":                          suite.testTurnAction,
 		"MessageID":                           suite.testMessageID,
+		"ShownSurfaces":                       suite.testShownSurfaces,
 	} {
 		t.Run(name, test)
 	}

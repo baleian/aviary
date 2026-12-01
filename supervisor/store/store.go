@@ -343,6 +343,9 @@ type Message struct {
 	// Action is what a person did on a surface of an earlier turn, as JSON,
 	// if the message is such an action. It is kept with the turn as given.
 	Action json.RawMessage
+	// Surfaces reports whether the sender shows the surfaces that the agent
+	// draws in the turn.
+	Surfaces bool
 }
 
 // Turn is a message to a session and the work that the agent does in reply.
@@ -371,6 +374,9 @@ type Turn struct {
 	// earlier turn: the turn, the surface, the button's action and the
 	// surface's data if the person changed it, as JSON.
 	Action json.RawMessage `json:"action,omitempty"`
+	// Surfaces reports whether the sender of the message shows the surfaces
+	// that the agent draws in the turn.
+	Surfaces bool `json:"-"`
 }
 
 // Failure describes why a turn failed.

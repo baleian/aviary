@@ -1152,3 +1152,27 @@ func (suite suite) testMessageID(t *testing.T) {
 		t.Errorf("turn of the message %s has the message ID %q, read %q: %v", id, turn.MessageID, read.MessageID, err)
 	}
 }
+
+// A turn keeps whether the sender of its message shows surfaces, for the
+// Supervisor that follows it.
+func (suite suite) testShownSurfaces(t *testing.T) {
+	t.Parallel()
+	st := suite.open(t)
+	for _, shows := range []bool{true, false} {
+		session := st.session()
+		turn, _, err := st.CreateTurn(ctx, session, uuid.Nil, store.Message{Text: "hello", Surfaces: shows}, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		read, err := st.Turn(ctx, turn.ID)
+		if err != nil || turn.Surfaces != shows || read.Surfaces != shows {
+			t.Errorf("turn of a sender that shows surfaces (%v) says %v, read %v: %v", shows, turn.Surfaces, read.Surfaces, err)
+		}
+		if _, err := st.DispatchTurn(ctx, turn.ID); err != nil {
+			t.Fatal(err)
+		}
+		if followed, err := st.FollowTurn(ctx, turn.ID); err != nil || followed.Surfaces != shows {
+			t.Errorf("followed turn of a sender that shows surfaces (%v) says %v: %v", shows, followed.Surfaces, err)
+		}
+	}
+}

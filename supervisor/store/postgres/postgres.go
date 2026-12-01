@@ -1031,7 +1031,7 @@ func (s *records) CreateTurn(ctx context.Context, sessionID, by uuid.UUID, messa
 		}
 		return store.Turn{}, 0, err
 	}
-	params := db.CreateTurnParams{ID: id, SessionID: sessionID, Text: message.Text}
+	params := db.CreateTurnParams{ID: id, SessionID: sessionID, Text: message.Text, ShowsSurfaces: message.Surfaces}
 	if by != uuid.Nil {
 		params.CreatedBy = &by
 	}
@@ -1653,6 +1653,7 @@ func turnFrom(row db.Turn) store.Turn {
 		EndedAt:           row.EndedAt,
 		CancelRequestedAt: row.CancelRequestedAt,
 		Action:            row.Action,
+		Surfaces:          row.ShowsSurfaces,
 	}
 	if row.MessageID != nil {
 		turn.MessageID = *row.MessageID
