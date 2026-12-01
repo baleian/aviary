@@ -37,8 +37,9 @@ the agent's project may read it. A deleted agent has no card: returns 404.
 
 ## Operations
 
-The agents support the operations below. The others, such as listing tasks
-and push notifications, are refused with the protocol's errors.
+The agents support the operations below. The others, which are those of
+push notifications and the extended card, are refused with the protocol's
+errors.
 
 | Operation | JSON-RPC method | HTTP+JSON request |
 | --- | --- | --- |
@@ -46,6 +47,7 @@ and push notifications, are refused with the protocol's errors.
 | [Send a message for a stream](#send-a-message-for-a-stream) | `SendStreamingMessage` | `POST /a2a/agents/{id}/message:stream` |
 | [Read a task](#read-a-task) | `GetTask` | `GET /a2a/agents/{id}/tasks/{task}` |
 | [Subscribe to a task](#subscribe-to-a-task) | `SubscribeToTask` | `GET /a2a/agents/{id}/tasks/{task}:subscribe` |
+| [List the tasks of a context](#list-the-tasks-of-a-context) | `ListTasks` | `GET /a2a/agents/{id}/tasks?contextId={context}` |
 | [Cancel a task](#cancel-a-task) | `CancelTask` | `POST /a2a/agents/{id}/tasks/{task}:cancel` |
 
 ### Send a message
@@ -87,6 +89,23 @@ found.
 Answers with the [stream](#streams) of a task that the caller may read. A
 task that has ended has no stream: the request is refused with
 `UnsupportedOperationError`.
+
+### List the tasks of a context
+
+Returns the [tasks](#tasks) of a context, newest first, a page at a time:
+`tasks`, `totalSize` with the number of tasks on all the pages, `pageSize`,
+and `nextPageToken`, which is empty on the last page.
+
+- **The context.** `contextId` is required: the tasks of every context are
+  not listed, and a request without it is refused with
+  `UnsupportedOperationError`. A context that the caller may not read, or
+  that is not the agent's, has no tasks.
+- **The page.** `pageSize` is 50 by default and at most 100, and
+  `pageToken` is the `nextPageToken` of the page before.
+- **The filters.** `status` lists only the tasks in that state, and
+  `statusTimestampAfter` only those whose status is later than that time.
+- **The tasks.** They have their artifacts only with `includeArtifacts`,
+  and their history as `historyLength` has it.
 
 ### Cancel a task
 

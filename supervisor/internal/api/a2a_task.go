@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/google/uuid"
@@ -56,30 +57,18 @@ func statusEvent(turn store.Turn, task *a2a.Task) *a2a.TaskStatusUpdateEvent {
 // statusOf returns the task's status for the state of its turn, since when
 // the turn has been in that state. A turn that did not complete says why.
 func statusOf(turn store.Turn, task *a2a.Task) a2a.TaskStatus {
-	status := a2a.TaskStatus{State: a2a.TaskStateWorking, Timestamp: &turn.CreatedAt}
+	at := since(turn)
+	status := a2a.TaskStatus{State: stateOf(turn), Timestamp: &at}
 	var why string
 	switch turn.State {
-	case store.TurnQueued:
-		status.State = a2a.TaskStateSubmitted
-	case store.TurnCompleted:
-		status.State = a2a.TaskStateCompleted
-	case store.TurnCancelled:
-		status.State = a2a.TaskStateCanceled
 	case store.TurnExpired:
-		status.State, why = a2a.TaskStateRejected, "the task waited in the queue for too long"
+		why = "the task waited in the queue for too long"
 	case store.TurnFailed:
-		status.State = a2a.TaskStateFailed
 		if turn.Failure != nil {
 			if why = turn.Failure.Message; why == "" {
 				why = turn.Failure.Reason
 			}
 		}
-	}
-	switch {
-	case turn.EndedAt != nil:
-		status.Timestamp = turn.EndedAt
-	case turn.StartedAt != nil:
-		status.Timestamp = turn.StartedAt
 	}
 	if why != "" {
 		status.Message = a2a.NewMessageForTask(a2a.MessageRoleAgent, task, a2a.NewTextPart(why))
@@ -87,4 +76,34 @@ func statusOf(turn store.Turn, task *a2a.Task) a2a.TaskStatus {
 		status.Message.ID = uuid.NewSHA1(turn.ID, []byte(status.State)).String()
 	}
 	return status
+}
+
+// stateOf returns the state of the task of a turn in the turn's state.
+func stateOf(turn store.Turn) a2a.TaskState {
+	switch turn.State {
+	case store.TurnQueued:
+		return a2a.TaskStateSubmitted
+	case store.TurnCompleted:
+		return a2a.TaskStateCompleted
+	case store.TurnCancelled:
+		return a2a.TaskStateCanceled
+	case store.TurnExpired:
+		return a2a.TaskStateRejected
+	case store.TurnFailed:
+		return a2a.TaskStateFailed
+	}
+	return a2a.TaskStateWorking
+}
+
+// since returns the time since which the turn has been in its state, by the
+// millisecond, as a status tells it.
+func since(turn store.Turn) time.Time {
+	at := turn.CreatedAt
+	switch {
+	case turn.EndedAt != nil:
+		at = *turn.EndedAt
+	case turn.StartedAt != nil:
+		at = *turn.StartedAt
+	}
+	return at.Truncate(time.Millisecond)
 }

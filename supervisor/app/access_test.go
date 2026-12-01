@@ -183,12 +183,24 @@ func TestWhoMayDoWhat(t *testing.T) {
 		{"GET", "/a2a/agents/" + agent + "/tasks/" + turn + ":subscribe?A2A-Version=1.0", ``, "pphphphphh"},
 		// The task has ended, so those who may cancel it get 400.
 		{"POST", "/a2a/agents/" + agent + "/tasks/" + ended + ":cancel?A2A-Version=1.0", ``, "pphphfhphh"},
+		// Every member is listed the tasks that they may read, possibly none.
+		{"GET", "/a2a/agents/" + agent + "/tasks?contextId=" + session + "&A2A-Version=1.0", ``, everyMember},
 	} {
 		for i, caller := range callers {
 			status := s.answered(caller, row.method, row.path, row.body)
 			if answered := outcome(status); answered != row.may[i] {
 				t.Errorf("%s: %s %s = %d (%c), want %c", caller, row.method, row.path, status, answered, row.may[i])
 			}
+		}
+	}
+	// Over A2A, the tasks of a session are listed to those who may read it.
+	for caller, tasks := range map[string]int{"user": 1, "auditor": 1, "editor": 0, "builder": 0} {
+		var listed struct{ Tasks []struct{ ID string } }
+		as := *s
+		as.token = caller
+		if status, _ := as.request("GET", "/a2a/agents/"+agent+"/tasks?contextId="+session+"&A2A-Version=1.0", "", &listed); status != http.StatusOK ||
+			len(listed.Tasks) != tasks || (tasks == 1 && listed.Tasks[0].ID != turn) {
+			t.Errorf("%s: GET the tasks of the session = %d %+v, want %d", caller, status, listed.Tasks, tasks)
 		}
 	}
 	// Each caller tries to delete an MCP server of its own.

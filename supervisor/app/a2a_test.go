@@ -865,3 +865,154 @@ func TestCancelledTask(t *testing.T) {
 		})
 	}
 }
+
+// The tasks of a context are listed newest first, a page at a time: all of
+// them, or those in a state or with a status after a time.
+func TestListedTasks(t *testing.T) {
+	t.Parallel()
+	for _, binding := range bindings {
+		t.Run(string(binding), func(t *testing.T) {
+			t.Parallel()
+			aviary := install(t)
+			s := aviary.supervisor()
+			project := s.project()
+			agent, other := s.agent(project, `{"harness": "opencode"}`), s.agent(project, `{"harness": "opencode"}`)
+			remote := s.remote(agent, binding)
+			ctx := context.Background()
+
+			// Three completed turns, a failed one and a running one.
+			first := tell(t, remote, saying("", "one"))
+			s.run(string(first.ID), "One.")
+			within := first.ContextID
+			second := tell(t, remote, saying(within, "two"))
+			s.run(string(second.ID), "Two.")
+			third := tell(t, remote, saying(within, "three"))
+			s.run(string(third.ID), "Three.")
+			fourth := tell(t, remote, saying(within, "four"))
+			runner := aviary.given(string(fourth.ID))
+			runner.report(started("harness-session"))
+			runner.report(failed("harness_error", "the model refused the request"))
+			fifth := tell(t, remote, saying(within, "five"))
+			runner = aviary.given(string(fifth.ID))
+			runner.report(started("harness-session"))
+			runner.report(said("Five"))
+
+			list := func(request a2a.ListTasksRequest) *a2a.ListTasksResponse {
+				t.Helper()
+				if request.ContextID == "" {
+					request.ContextID = within
+				}
+				listed, err := remote.ListTasks(ctx, &request)
+				if err != nil {
+					t.Fatalf("list %+v: %v", request, err)
+				}
+				if listed.Tasks == nil {
+					t.Errorf("list %+v: tasks is null, want a list", request)
+				}
+				return listed
+			}
+			ids := func(tasks ...*a2a.Task) []a2a.TaskID {
+				ids := []a2a.TaskID{}
+				for _, task := range tasks {
+					ids = append(ids, task.ID)
+				}
+				return ids
+			}
+			// is reports whether the page has the tasks, of total in all,
+			// and whether another follows it.
+			is := func(page *a2a.ListTasksResponse, total int, more bool, tasks ...*a2a.Task) bool {
+				return slices.Equal(ids(page.Tasks...), ids(tasks...)) && page.TotalSize == total && (page.NextPageToken != "") == more
+			}
+
+			// By default, the tasks have their history and no artifacts.
+			all := list(a2a.ListTasksRequest{})
+			if !is(all, 5, false, fifth, fourth, third, second, first) || all.PageSize != 50 {
+				t.Errorf("tasks = %v of %d in pages of %d, next %q", ids(all.Tasks...), all.TotalSize, all.PageSize, all.NextPageToken)
+			}
+			for _, listed := range all.Tasks {
+				if listed.ContextID != within || len(listed.History) != 1 || listed.Artifacts != nil || listed.Status.Timestamp == nil {
+					t.Errorf("listed task = %+v, history %+v", listed, listed.History)
+				}
+			}
+			if states := []a2a.TaskState{all.Tasks[0].Status.State, all.Tasks[1].Status.State, all.Tasks[2].Status.State}; !slices.Equal(states,
+				[]a2a.TaskState{a2a.TaskStateWorking, a2a.TaskStateFailed, a2a.TaskStateCompleted}) {
+				t.Errorf("states of the newest tasks = %v", states)
+			}
+			none := 0
+			with := list(a2a.ListTasksRequest{IncludeArtifacts: true, HistoryLength: &none, PageSize: 2})
+			if !is(with, 5, true, fifth, fourth) || with.PageSize != 2 || len(with.Tasks[0].History) != 0 ||
+				len(with.Tasks[0].Artifacts) != 1 || with.Tasks[0].Artifacts[0].Parts[0].Text() != "Five" || len(with.Tasks[1].Artifacts) != 0 {
+				t.Errorf("tasks with artifacts = %v of %d, artifacts %+v, history %+v", ids(with.Tasks...), with.TotalSize, with.Tasks[0].Artifacts, with.Tasks[0].History)
+			}
+
+			// A page names the next one, until the last.
+			next := list(a2a.ListTasksRequest{PageSize: 2, PageToken: with.NextPageToken, IncludeArtifacts: true})
+			if !is(next, 5, true, third, second) || next.Tasks[0].Artifacts[0].Parts[0].Text() != "Three." {
+				t.Errorf("second page = %v of %d, next %q", ids(next.Tasks...), next.TotalSize, next.NextPageToken)
+			}
+			if last := list(a2a.ListTasksRequest{PageSize: 2, PageToken: next.NextPageToken}); !is(last, 5, false, first) {
+				t.Errorf("last page = %v of %d, next %q", ids(last.Tasks...), last.TotalSize, last.NextPageToken)
+			}
+			if exact := list(a2a.ListTasksRequest{PageSize: 5}); !is(exact, 5, false, fifth, fourth, third, second, first) {
+				t.Errorf("page of all the tasks = %v of %d, next %q", ids(exact.Tasks...), exact.TotalSize, exact.NextPageToken)
+			}
+
+			// The tasks in a state are counted and paged alone.
+			completed := list(a2a.ListTasksRequest{Status: a2a.TaskStateCompleted, PageSize: 2})
+			if !is(completed, 3, true, third, second) {
+				t.Errorf("completed tasks = %v of %d, next %q", ids(completed.Tasks...), completed.TotalSize, completed.NextPageToken)
+			}
+			if rest := list(a2a.ListTasksRequest{Status: a2a.TaskStateCompleted, PageSize: 2, PageToken: completed.NextPageToken}); !is(rest, 3, false, first) {
+				t.Errorf("completed tasks of the second page = %v of %d, next %q", ids(rest.Tasks...), rest.TotalSize, rest.NextPageToken)
+			}
+			if exact := list(a2a.ListTasksRequest{Status: a2a.TaskStateCompleted, PageSize: 3}); !is(exact, 3, false, third, second, first) {
+				t.Errorf("page of all the completed tasks = %v of %d, next %q", ids(exact.Tasks...), exact.TotalSize, exact.NextPageToken)
+			}
+			if working := list(a2a.ListTasksRequest{Status: a2a.TaskStateWorking}); !is(working, 1, false, fifth) {
+				t.Errorf("working tasks = %v of %d", ids(working.Tasks...), working.TotalSize)
+			}
+			if submitted := list(a2a.ListTasksRequest{Status: a2a.TaskStateSubmitted}); !is(submitted, 0, false) {
+				t.Errorf("submitted tasks = %v of %d", ids(submitted.Tasks...), submitted.TotalSize)
+			}
+
+			// So are the tasks whose status is later than a time, which is
+			// one that a status told.
+			since := all.Tasks[3].Status.Timestamp
+			if later := list(a2a.ListTasksRequest{StatusTimestampAfter: since, PageSize: 2}); !is(later, 3, true, fifth, fourth) {
+				t.Errorf("tasks after the second = %v of %d, next %q", ids(later.Tasks...), later.TotalSize, later.NextPageToken)
+			}
+			if later := list(a2a.ListTasksRequest{StatusTimestampAfter: since, Status: a2a.TaskStateCompleted}); !is(later, 1, false, third) {
+				t.Errorf("completed tasks after the second = %v of %d", ids(later.Tasks...), later.TotalSize)
+			}
+			if latest := list(a2a.ListTasksRequest{StatusTimestampAfter: all.Tasks[0].Status.Timestamp}); !is(latest, 0, false) {
+				t.Errorf("tasks after the newest = %v of %d", ids(latest.Tasks...), latest.TotalSize)
+			}
+
+			// A context that is not the agent's has no tasks.
+			foreign := tell(t, s.remote(other, binding), saying("", "hello"))
+			for what, context := range map[string]string{
+				"another agent's context":       foreign.ContextID,
+				"a context that does not exist": "0193a8b0-0000-7000-8000-000000000001",
+				"a malformed context":           "the-first-one",
+			} {
+				if listed := list(a2a.ListTasksRequest{ContextID: context}); !is(listed, 0, false) {
+					t.Errorf("tasks of %s = %v of %d", what, ids(listed.Tasks...), listed.TotalSize)
+				}
+			}
+			for what, row := range map[string]struct {
+				request a2a.ListTasksRequest
+				refusal error
+			}{
+				"the tasks of every context": {a2a.ListTasksRequest{}, a2a.ErrUnsupportedOperation},
+				"a page of 101 tasks":        {a2a.ListTasksRequest{ContextID: within, PageSize: 101}, a2a.ErrInvalidParams},
+				"a page of -1 tasks":         {a2a.ListTasksRequest{ContextID: within, PageSize: -1}, a2a.ErrInvalidParams},
+				"a malformed page token":     {a2a.ListTasksRequest{ContextID: within, PageToken: "the-next-one"}, a2a.ErrInvalidParams},
+				"the page before the first":  {a2a.ListTasksRequest{ContextID: within, PageToken: "0"}, a2a.ErrInvalidParams},
+			} {
+				if _, err := remote.ListTasks(ctx, &row.request); !errors.Is(err, row.refusal) {
+					t.Errorf("list %s: %v, want %v", what, err, row.refusal)
+				}
+			}
+		})
+	}
+}

@@ -6,7 +6,9 @@ import (
 	"errors"
 	"iter"
 	"log/slog"
+	"math"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
@@ -22,6 +24,13 @@ import (
 var (
 	a2aCapabilities = a2a.AgentCapabilities{Streaming: true}
 	a2aModes        = []string{"text/plain"}
+)
+
+// How many tasks a page of a list has by default and at most, as the
+// protocol has it.
+const (
+	defaultListedTasks = 50
+	maxListedTasks     = 100
 )
 
 // agentKey is the context key of the agent that an A2A request is for.
@@ -196,27 +205,38 @@ func textOf(message *a2a.Message) string {
 // caller may send messages, or a new session of the caller if the ID is
 // empty.
 func (h a2aHandler) sessionOf(ctx context.Context, contextID string) (store.Session, error) {
-	agent := agentOf(ctx)
 	if contextID == "" {
 		if !holdsIn(ctx, sessionsRun) {
 			return store.Session{}, refused(lacks(sessionsRun))
 		}
-		session, err := h.store.CreateSession(ctx, agent.ID, callerIn(ctx).id, "", nil)
+		session, err := h.store.CreateSession(ctx, agentOf(ctx).ID, callerIn(ctx).id, "", nil)
 		return session, refused(err)
 	}
-	unknown := a2a.NewError(a2a.ErrInvalidParams, "message.contextId is not a context of the agent")
+	session, found, err := h.sessionIn(ctx, contextID)
+	switch {
+	case err != nil:
+		return store.Session{}, err
+	case !found:
+		return store.Session{}, a2a.NewError(a2a.ErrInvalidParams, "message.contextId is not a context of the agent")
+	}
+	return session, refused(h.mayWith(ctx, session, uuid.Nil, sends))
+}
+
+// sessionIn returns the session that the context ID names, if it names a
+// session of the agent.
+func (h a2aHandler) sessionIn(ctx context.Context, contextID string) (store.Session, bool, error) {
 	id, err := uuid.Parse(contextID)
 	if err != nil {
-		return store.Session{}, unknown
+		return store.Session{}, false, nil
 	}
 	session, err := h.store.Session(ctx, id)
 	switch {
-	case errors.Is(err, store.ErrNotFound), err == nil && session.AgentID != agent.ID:
-		return store.Session{}, unknown
+	case errors.Is(err, store.ErrNotFound), err == nil && session.AgentID != agentOf(ctx).ID:
+		return store.Session{}, false, nil
 	case err != nil:
-		return store.Session{}, err
+		return store.Session{}, false, err
 	}
-	return session, refused(h.mayWith(ctx, session, uuid.Nil, sends))
+	return session, true, nil
 }
 
 // untilStopping returns a context that is done when ctx is, or when the
@@ -411,22 +431,43 @@ func (h a2aHandler) readable(ctx context.Context, task a2a.TaskID) (store.Turn, 
 // task returns the turn's task with the last history messages, or with all
 // of them if history is nil.
 func (h a2aHandler) task(ctx context.Context, turn store.Turn, history *int) (*a2a.Task, error) {
-	var items []json.RawMessage
-	var err error
-	switch {
-	case turn.EndedAt != nil:
-		var stored map[uuid.UUID][]json.RawMessage
-		stored, err = h.store.TurnItems(ctx, []uuid.UUID{turn.ID})
-		items = stored[turn.ID]
-	case turn.StartedAt != nil:
-		// The items of a turn are stored when it ends. Until then they are
-		// what its events amount to.
-		items, err = h.events.Items(ctx, turn.ID)
-	}
+	tasks, err := h.tasks(ctx, []store.Turn{turn}, true, history)
 	if err != nil {
 		return nil, err
 	}
-	return recent(taskOf(turn, items), history), nil
+	return tasks[0], nil
+}
+
+// tasks returns the tasks of the turns, with their artifacts if artifacts,
+// and with the last history messages, or with all of them if history is nil.
+func (h a2aHandler) tasks(ctx context.Context, turns []store.Turn, artifacts bool, history *int) ([]*a2a.Task, error) {
+	var ended []uuid.UUID
+	for _, turn := range turns {
+		if artifacts && turn.EndedAt != nil {
+			ended = append(ended, turn.ID)
+		}
+	}
+	var stored map[uuid.UUID][]json.RawMessage
+	if len(ended) > 0 {
+		var err error
+		if stored, err = h.store.TurnItems(ctx, ended); err != nil {
+			return nil, err
+		}
+	}
+	tasks := make([]*a2a.Task, len(turns))
+	for i, turn := range turns {
+		items := stored[turn.ID]
+		if artifacts && turn.EndedAt == nil && turn.StartedAt != nil {
+			// The items of a turn are stored when it ends. Until then they
+			// are what its events amount to.
+			var err error
+			if items, err = h.events.Items(ctx, turn.ID); err != nil {
+				return nil, err
+			}
+		}
+		tasks[i] = recent(taskOf(turn, items), history)
+	}
+	return tasks, nil
 }
 
 // recent returns the task with the last history messages, or with all of
@@ -438,8 +479,98 @@ func recent(task *a2a.Task, history *int) *a2a.Task {
 	return task
 }
 
-func (h a2aHandler) ListTasks(context.Context, *a2a.ListTasksRequest) (*a2a.ListTasksResponse, error) {
-	return nil, a2a.ErrUnsupportedOperation
+// ListTasks lists the tasks of a context that the caller may read, the
+// turns of its session, newest first and a page at a time: all of them, or
+// those in a state or with a status after a time. A context that the caller
+// may not read has none.
+func (h a2aHandler) ListTasks(ctx context.Context, request *a2a.ListTasksRequest) (*a2a.ListTasksResponse, error) {
+	size, cursor := request.PageSize, math.MaxInt32
+	switch {
+	case request.ContextID == "":
+		return nil, a2a.NewError(a2a.ErrUnsupportedOperation, "contextId is required: the agent lists the tasks of one context")
+	case size == 0:
+		size = defaultListedTasks
+	case size < 1 || size > maxListedTasks:
+		return nil, a2a.NewError(a2a.ErrInvalidParams, "pageSize must be between 1 and 100")
+	}
+	if request.PageToken != "" {
+		var err error
+		if cursor, err = strconv.Atoi(request.PageToken); err != nil || cursor < 1 {
+			return nil, a2a.NewError(a2a.ErrInvalidParams, "pageToken is not the token of a page")
+		}
+	}
+	listed := &a2a.ListTasksResponse{Tasks: []*a2a.Task{}, PageSize: size}
+	session, found, err := h.sessionIn(ctx, request.ContextID)
+	if err != nil {
+		return nil, err
+	}
+	if found {
+		var failure *apiError
+		if err := h.mayWith(ctx, session, uuid.Nil, reads); errors.As(err, &failure) {
+			found = false
+		} else if err != nil {
+			return nil, err
+		}
+	}
+	if !found {
+		return listed, nil
+	}
+
+	// A session takes its next message once its last turn has ended, so
+	// its turns are in the order of their statuses' times. Without a
+	// filter, the tasks are as many as the turns, and only the page is
+	// read. With one, the turns are read from the newest, to count the
+	// tasks that pass it.
+	filtered := request.Status != a2a.TaskStateUnspecified || request.StatusTimestampAfter != nil
+	before, batch := cursor, size+1
+	if filtered {
+		before, batch = math.MaxInt32, maxListedTasks
+	} else {
+		last, err := h.store.LastTurns(ctx, []uuid.UUID{session.ID})
+		if err != nil {
+			return nil, err
+		}
+		listed.TotalSize = last[session.ID].Seq
+	}
+	var page []store.Turn
+	more := false
+read:
+	for {
+		turns, err := h.store.Turns(ctx, session.ID, before, batch)
+		if err != nil {
+			return nil, err
+		}
+		for _, turn := range turns {
+			before = turn.Seq
+			if after := request.StatusTimestampAfter; after != nil && !since(turn).After(*after) {
+				break read
+			}
+			if request.Status != a2a.TaskStateUnspecified && stateOf(turn) != request.Status {
+				continue
+			}
+			if filtered {
+				listed.TotalSize++
+			}
+			switch {
+			case turn.Seq >= cursor:
+			case len(page) < size:
+				page = append(page, turn)
+			default:
+				more = true
+				if !filtered {
+					break read
+				}
+			}
+		}
+		if len(turns) < batch {
+			break
+		}
+	}
+	if more {
+		listed.NextPageToken = strconv.Itoa(page[len(page)-1].Seq)
+	}
+	listed.Tasks, err = h.tasks(ctx, page, request.IncludeArtifacts, request.HistoryLength)
+	return listed, err
 }
 
 // CancelTask cancels the turn of a task that the caller may read, and
