@@ -832,8 +832,8 @@ impl Display for Failure {
 impl Error for Failure {}
 
 /// Runs turns as they arrive. When the harness exits or fails, the turn it
-/// was running fails, and the next turn starts a new harness that resumes the
-/// session.
+/// was running fails, if it was running one, and the next turn starts a new
+/// harness that resumes the session.
 async fn run_turns(runner: &Arc<Runner>, mut orders: mpsc::UnboundedReceiver<Order>) {
     let mut session = None;
     // A turn that the last harness left to a new one.
@@ -1051,18 +1051,22 @@ async fn run_harness(
             loop {
                 let Order { start, mut told } = match next.take() {
                     Some(order) => order,
-                    None => futures::select! {
+                    // The harness first: a turn that comes as it exits is
+                    // left to a new one.
+                    None => futures::select_biased! {
+                        status = ended => {
+                            // No turn runs on a harness between turns, so
+                            // its exit fails none.
+                            eprintln!("{}", Failure::harness(match status {
+                                Ok(status) => format!("harness exited ({status})"),
+                                Err(error) => format!("wait for harness: {error}"),
+                            }));
+                            return Ok(());
+                        }
                         order = orders.next() => match order {
                             Some(order) => order,
                             None => return Ok(()),
                         },
-                        status = ended => {
-                            unready.set(Some(Failure::harness(match status {
-                                Ok(status) => format!("harness exited ({status})"),
-                                Err(error) => format!("wait for harness: {error}"),
-                            })));
-                            return Err(agent_client_protocol::Error::internal_error());
-                        }
                     },
                 };
                 if start.environment != environment
