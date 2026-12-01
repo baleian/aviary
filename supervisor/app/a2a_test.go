@@ -1893,6 +1893,74 @@ func TestAnswersOverA2AAreTheirSenders(t *testing.T) {
 	}
 }
 
+// An answer that names a request answers that request, whichever of the
+// task's requests waits the longest: a structured input by the ID of an
+// approval request, and an action by its surface. An answer that names none
+// is for the oldest, and one that names a request which does not wait is
+// not taken.
+func TestAnswerToTheRequestThatItNames(t *testing.T) {
+	t.Parallel()
+	const agents = "urn:aviary:a2ui:v1"
+	aviary := install(t)
+	s := aviary.supervisor()
+	remote := s.remote(s.agent(s.project(), `{"harness": "opencode"}`), a2a.TransportProtocolJSONRPC)
+
+	accepted := tell(t, remote, showing(saying("", "clean up"), "1.0", agents))
+	runner := aviary.given(string(accepted.ID))
+	runner.report(started("harness-session"))
+	runner.report(asks("1", "rm -r build"))
+	runner.report(asks("2", "git push"))
+	runner.report(drew("mail", map[string]any{"version": "1.0", "createSurface": map[string]any{"surfaceId": "mail", "catalogId": agents}}))
+	runner.report(waitsOn("mail", "3"))
+	to := func(parts ...*a2a.Part) *a2a.Message {
+		message := a2a.NewMessage(a2a.MessageRoleUser, parts...)
+		message.TaskID = accepted.ID
+		return message
+	}
+	input := func(request, option string) *a2a.Part {
+		part, err := structuredinput.NewResponsePart(request, map[string]any{"option": option})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return part
+	}
+
+	// The second approval request, by its ID, and the surface, by the
+	// action of its button, while the first request still waits.
+	if asks, _ := structuredinput.PendingRequest(tell(t, remote, to(input("2", "never")))); asks == nil || asks.ID != "1" {
+		t.Fatalf("after the answer to the second request, the task asks for %+v, want the first", asks)
+	}
+	if request, option := runner.answer(); request != "2" || option != "never" {
+		t.Errorf("the harness got the answer %s to the request %s, want never to 2", option, request)
+	}
+	runner.report(answered("2", "selected", "never"))
+	tell(t, remote, to(acting(map[string]any{"name": "send_now", "surfaceId": "mail"})))
+	if request, heard := runner.heard(); request != "3" || !sameJSON(t, heard, `{"text": "send_now", "action": {"name": "send_now"}}`) {
+		t.Errorf("the agent heard %s on the request %s, want the action on 3", heard, request)
+	}
+	runner.report(answeredOn("mail", "3", map[string]any{"text": "send_now", "action": map[string]any{"name": "send_now"}}))
+
+	// An answer for a request that does not wait is not taken: the first
+	// still waits, and says why.
+	for what, message := range map[string]*a2a.Message{
+		"an input for a request that has its answer": to(input("2", "once")),
+		"an input for a request that is not one":     to(input("9", "once")),
+		"an action on a surface that does not wait":  to(acting(map[string]any{"name": "send_now", "surfaceId": "chart"})),
+	} {
+		again := tell(t, remote, message)
+		if asks, _ := structuredinput.PendingRequest(again); asks == nil || asks.ID != "1" ||
+			!strings.Contains(again.Status.Message.Parts[0].Text(), "The answer was not taken") {
+			t.Errorf("%s was answered with %+v, want the first request asked again", what, again.Status.Message)
+		}
+	}
+
+	// An answer that names no request is for the oldest.
+	tell(t, remote, to(a2a.NewTextPart("once")))
+	if request, option := runner.answer(); request != "1" || option != "once" {
+		t.Errorf("the harness got the answer %s to the request %s, want once to 1", option, request)
+	}
+}
+
 // A button of a surface that the agent did not wait on outlasts its turn. A
 // message that reports the button's action, and refers to the surface's
 // task, is the next message of the context, and its turn's runner gets the

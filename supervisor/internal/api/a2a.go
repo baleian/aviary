@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -228,11 +229,11 @@ func (h a2aHandler) accept(ctx context.Context, request *a2a.SendMessageRequest)
 	return turn, nil, nil
 }
 
-// answer takes the message as the answer to the request for which the turn
-// of the message's task waits, an approval request or a call that waits on
-// a surface, and returns the turn. The first answer stands. If the message
-// does not answer the request, answer also returns the status that asks
-// again.
+// answer takes the message as the answer to a request for which the turn of
+// the message's task waits, an approval request or a call that waits on a
+// surface, and returns the turn: to the request that the message names, or
+// else to the oldest. The first answer stands. If the message does not
+// answer the request, answer also returns the status that asks again.
 func (h a2aHandler) answer(ctx context.Context, message *a2a.Message) (store.Turn, *a2a.TaskStatus, error) {
 	turn, err := h.readable(ctx, message.TaskID)
 	if err != nil {
@@ -248,12 +249,17 @@ func (h a2aHandler) answer(ctx context.Context, message *a2a.Message) (store.Tur
 	if err := h.mayWith(ctx, session, turn.CreatedBy, controls); err != nil {
 		return store.Turn{}, nil, refused(err)
 	}
-	waiting, err := h.waiting(ctx, turn)
+	if turn.EndedAt != nil {
+		return store.Turn{}, nil, a2a.NewError(a2a.ErrUnsupportedOperation, "the task has ended")
+	}
+	requests, err := h.store.Waiting(ctx, turn.ID)
+	if err != nil {
+		return store.Turn{}, nil, err
+	}
+	waiting, err := addressed(requests, message)
 	switch {
 	case err != nil:
 		return store.Turn{}, nil, err
-	case turn.EndedAt != nil:
-		return store.Turn{}, nil, a2a.NewError(a2a.ErrUnsupportedOperation, "the task has ended")
 	case waiting == nil:
 		return store.Turn{}, nil, a2a.NewError(a2a.ErrUnsupportedOperation, "the task waits for no answer")
 	}
@@ -297,6 +303,33 @@ func (h a2aHandler) waiting(ctx context.Context, turn store.Turn) (*asked, error
 	requests, err := h.store.Waiting(ctx, turn.ID)
 	if err != nil {
 		return nil, err
+	}
+	return oldest(requests)
+}
+
+// addressed returns the request that the message answers, of those that
+// wait: the one that it names, an approval request with the ID of a
+// structured input or a call with the surface of an action, or else the
+// oldest. A message that names a request which does not wait is for the
+// oldest, which refuses it. addressed returns nil if no request waits.
+func addressed(requests []store.Approval, message *a2a.Message) (*asked, error) {
+	for _, part := range message.Parts {
+		var named func(store.Approval) bool
+		if input, tagged := structuredinput.GetPartMetadata(part); tagged && input.Type == structuredinput.PartTypeStructuredInput && input.ID != "" {
+			named = func(request store.Approval) bool {
+				return request.Kind == store.AskedApproval && request.ID == input.ID
+			}
+		} else if action, acts := acting(part); acts {
+			named = func(request store.Approval) bool {
+				return request.Kind == store.AskedSurface && store.SurfaceOf(request.Request) == action["surfaceId"]
+			}
+		} else {
+			continue
+		}
+		if at := slices.IndexFunc(requests, named); at >= 0 {
+			return waitingFor(requests[at])
+		}
+		break
 	}
 	return oldest(requests)
 }

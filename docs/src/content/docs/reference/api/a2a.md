@@ -187,7 +187,10 @@ While a turn's harness waits for a person's approval, the turn's task is
   approval request.
 
 If several requests wait, for approvals or on surfaces, the task asks for
-the oldest.
+the oldest. An answer may be for any of them: a structured input that names
+an approval request by its ID answers that request, and an
+[action](#surfaces) answers on its surface. An answer that names no request
+is for the oldest.
 
 **The answer** is a message with the task's `taskId`: a structured input
 such as `{"option": "allow"}`, or text that is the ID or the name of an
@@ -200,6 +203,8 @@ option, in any case. Answering a task that another member sent needs
 - An answer that chooses none of the options is not taken. The response is
   the task, which still waits: its status message says why and asks again,
   with the extension's validation errors if the schema refuses the input.
+- An answer that names a request which does not wait, as when someone
+  else answered it first, is not taken either.
 - A message to a task that waits for no answer is refused with
   `UnsupportedOperationError`, and one with a `contextId` that is not the
   task's with `InvalidParamsError`.
