@@ -273,21 +273,16 @@ func (h a2aHandler) waiting(ctx context.Context, turn store.Turn) (*asked, error
 	if turn.EndedAt != nil {
 		return nil, nil
 	}
-	requests, err := h.store.WaitingApprovals(ctx, turn.ID)
-	if err != nil || len(requests) == 0 {
-		return nil, err
-	}
-	var oldest struct {
-		ID string `json:"id"`
-	}
-	if err := json.Unmarshal(requests[0], &oldest); err != nil {
-		return nil, err
-	}
-	kept, err := h.store.Approval(ctx, turn.ID, oldest.ID)
+	requests, err := h.store.Waiting(ctx, turn.ID)
 	if err != nil {
 		return nil, err
 	}
-	return asking(kept.Request, kept.RequestedAt)
+	for _, request := range requests {
+		if request.Kind == store.AskedApproval {
+			return asking(request.Request, request.RequestedAt)
+		}
+	}
+	return nil, nil
 }
 
 // textOf returns the text of the message: its text parts, with a blank line
