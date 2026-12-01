@@ -246,7 +246,7 @@ func (t *turn) record() store.Turn {
 	turn := t.Turn
 	turn.StartedAt, turn.StopReason, turn.EndedAt = clone(t.StartedAt), clone(t.StopReason), clone(t.EndedAt)
 	turn.CancelRequestedAt, turn.Failure, turn.Usage = clone(t.CancelRequestedAt), clone(t.Failure), usageOf(t.Usage)
-	turn.Action = bytes.Clone(t.Action)
+	turn.Action, turn.Links = bytes.Clone(t.Action), slices.Clone(t.Links)
 	return turn
 }
 
@@ -1347,6 +1347,7 @@ func (s *Store) CreateTurn(ctx context.Context, sessionID, by uuid.UUID, message
 	created := &turn{Turn: store.Turn{
 		ID: id, SessionID: sessionID, Seq: len(session.turns) + 1, State: store.TurnQueued, CreatedBy: by, CreatedAt: s.now(),
 		MessageID: message.ID, Text: message.Text, Action: bytes.Clone(message.Action), Surfaces: message.Surfaces,
+		Links: slices.Clone(message.Links),
 	}, attachments: carried}
 	for i, name := range store.UniqueNames(names) {
 		carried[i].TurnID, carried[i].Name = id, name

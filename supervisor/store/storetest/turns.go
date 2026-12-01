@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -1174,5 +1175,40 @@ func (suite suite) testShownSurfaces(t *testing.T) {
 		if followed, err := st.FollowTurn(ctx, turn.ID); err != nil || followed.Surfaces != shows {
 			t.Errorf("followed turn of a sender that shows surfaces (%v) says %v: %v", shows, followed.Surfaces, err)
 		}
+	}
+}
+
+// A turn keeps the files elsewhere that its message names, in order, for the
+// Supervisor that follows it.
+func (suite suite) testLinks(t *testing.T) {
+	t.Parallel()
+	st := suite.open(t)
+	session := st.session()
+	if none := st.queue(session); none.Links != nil {
+		t.Errorf("turn of a message that names no files has the links %+v", none.Links)
+	}
+	st.end(st.dispatch().TurnID, true, store.Failure{})
+	// The name of a file may contain U+0000, which a database may be unable
+	// to store.
+	links := []store.Link{
+		{URL: "https://files.example.com/reports/q3.pdf?version=2", Name: "Third quarter.pdf", MediaType: "application/pdf"},
+		{URL: "https://files.example.com/a\u0000b"},
+	}
+	turn, _, err := st.CreateTurn(ctx, session, uuid.Nil, store.Message{Text: "and then", Links: links}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept := func(read []store.Link) bool {
+		return len(read) == 2 && read[0] == links[0] && strings.HasPrefix(read[1].URL, "https://files.example.com/a") && read[1].Name == ""
+	}
+	read, err := st.Turn(ctx, turn.ID)
+	if err != nil || !kept(turn.Links) || !kept(read.Links) {
+		t.Errorf("turn of a message that names files has the links %+v, read %+v: %v", turn.Links, read.Links, err)
+	}
+	if _, err := st.DispatchTurn(ctx, turn.ID); err != nil {
+		t.Fatal(err)
+	}
+	if followed, err := st.FollowTurn(ctx, turn.ID); err != nil || !kept(followed.Links) {
+		t.Errorf("followed turn has the links %+v: %v", followed.Links, err)
 	}
 }

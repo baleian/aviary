@@ -332,6 +332,15 @@ func UniqueNames(names []string) []string {
 	return unique
 }
 
+// Link names a file elsewhere by its address.
+type Link struct {
+	URL string `json:"url"`
+	// Name and MediaType are the file's name and media type, if the one who
+	// named the file gave them.
+	Name      string `json:"name,omitempty"`
+	MediaType string `json:"media_type,omitempty"`
+}
+
 // Message is a message to a session.
 type Message struct {
 	// ID is the ID that the client gave the message, if it gave one. It is
@@ -340,6 +349,9 @@ type Message struct {
 	Text string
 	// Attachments are the files that the message carries, in order.
 	Attachments []uuid.UUID
+	// Links are the files elsewhere that the message names, in order. The
+	// agent is given their addresses.
+	Links []Link
 	// Action is what a person did on a surface of an earlier turn, as JSON,
 	// if the message is such an action. It is kept with the turn as given.
 	Action json.RawMessage
@@ -377,6 +389,8 @@ type Turn struct {
 	// Surfaces reports whether the sender of the message shows the surfaces
 	// that the agent draws in the turn.
 	Surfaces bool `json:"-"`
+	// Links are the files elsewhere that the message names, in order.
+	Links []Link `json:"-"`
 }
 
 // Failure describes why a turn failed.

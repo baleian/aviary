@@ -149,6 +149,7 @@ type Turn struct {
 	Action            *json.RawMessage
 	MessageID         *string
 	ShowsSurfaces     bool
+	Links             *json.RawMessage
 }
 
 type User struct {

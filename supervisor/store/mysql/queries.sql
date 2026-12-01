@@ -233,8 +233,8 @@ select name from locks where name = ? for update;
 select cast(coalesce(max(seq), 0) + 1 as signed) as seq from turns where session_id = ?;
 
 -- name: CreateTurn :exec
-insert into turns (id, session_id, seq, state, text, created_by, action, message_id, shows_surfaces)
-values (sqlc.arg(id), sqlc.arg(session_id), sqlc.arg(seq), 'queued', sqlc.arg(text), sqlc.narg(created_by), sqlc.narg(action), sqlc.narg(message_id), sqlc.arg(shows_surfaces));
+insert into turns (id, session_id, seq, state, text, created_by, action, message_id, shows_surfaces, links)
+values (sqlc.arg(id), sqlc.arg(session_id), sqlc.arg(seq), 'queued', sqlc.arg(text), sqlc.narg(created_by), sqlc.narg(action), sqlc.narg(message_id), sqlc.arg(shows_surfaces), sqlc.narg(links));
 
 -- name: GetTurn :one
 select * from turns where id = ?;

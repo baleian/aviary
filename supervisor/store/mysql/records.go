@@ -1271,6 +1271,13 @@ func (s *records) CreateTurn(ctx context.Context, sessionID, by uuid.UUID, messa
 		if message.Action != nil {
 			params.Action = &message.Action
 		}
+		if len(message.Links) > 0 {
+			links, err := json.Marshal(message.Links)
+			if err != nil {
+				return err
+			}
+			params.Links = (*json.RawMessage)(&links)
+		}
 		err = queries.CreateTurn(ctx, params)
 		if failed(err, duplicateEntry) {
 			return store.ErrSessionBusy
@@ -1816,6 +1823,10 @@ func turnFrom(row db.Turn) store.Turn {
 	}
 	if row.Action != nil {
 		turn.Action = *row.Action
+	}
+	if row.Links != nil {
+		// The links are the store's own records.
+		_ = json.Unmarshal(*row.Links, &turn.Links)
 	}
 	if row.FailureReason != nil {
 		turn.Failure = &store.Failure{Reason: *row.FailureReason}

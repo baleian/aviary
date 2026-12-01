@@ -1041,6 +1041,13 @@ func (s *records) CreateTurn(ctx context.Context, sessionID, by uuid.UUID, messa
 	if message.Action != nil {
 		params.Action = storable(message.Action)
 	}
+	if len(message.Links) > 0 {
+		links, err := json.Marshal(message.Links)
+		if err != nil {
+			return store.Turn{}, 0, err
+		}
+		params.Links = storable(links)
+	}
 	row, err := queries.CreateTurn(ctx, params)
 	var failure *pgconn.PgError
 	switch {
@@ -1654,6 +1661,10 @@ func turnFrom(row db.Turn) store.Turn {
 		CancelRequestedAt: row.CancelRequestedAt,
 		Action:            row.Action,
 		Surfaces:          row.ShowsSurfaces,
+	}
+	if row.Links != nil {
+		// The links are the store's own records.
+		_ = json.Unmarshal(row.Links, &turn.Links)
 	}
 	if row.MessageID != nil {
 		turn.MessageID = *row.MessageID

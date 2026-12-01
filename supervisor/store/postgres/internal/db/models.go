@@ -147,6 +147,7 @@ type Turn struct {
 	Action            []byte
 	MessageID         *string
 	ShowsSurfaces     bool
+	Links             []byte
 }
 
 type User struct {
