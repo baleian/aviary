@@ -81,7 +81,7 @@ export function Conversation({
   lead?: ReactNode;
 }) {
   const session = useSession(id);
-  const turns = useTurns(id);
+  const turns = useTurns(agent.id, id);
   const files = useShown(id);
   const scroller = useRef<HTMLDivElement>(null);
   // The scroll height before older turns were added above.
@@ -109,20 +109,26 @@ export function Conversation({
     if (!unfinished) return;
     const retitle = (title: unknown) =>
       void suggestTitle(id, title).catch(() => {});
-    return followTurn(id, unfinished, oops, renames ? retitle : undefined);
-  }, [id, unfinished, renames]);
+    return followTurn(
+      agent.id,
+      id,
+      unfinished,
+      oops,
+      renames ? retitle : undefined,
+    );
+  }, [agent.id, id, unfinished, renames]);
 
   // Apply what the session says of its newest turn, and add a turn that
   // began elsewhere to the turns shown.
   const last = session.data?.last_turn;
   useEffect(() => {
-    if (last) noteTurn(id, last).catch(oops);
-  }, [id, last]);
+    if (last) noteTurn(agent.id, id, last).catch(oops);
+  }, [agent.id, id, last]);
   const joins =
     turns.data && last && last.seq > (newest?.seq ?? 0) ? last.id : undefined;
   useEffect(() => {
-    if (joins) joinTurn(id, joins).catch(oops);
-  }, [id, joins]);
+    if (joins) joinTurn(agent.id, id, joins).catch(oops);
+  }, [agent.id, id, joins]);
 
   // Older turns added above keep the view in place. Otherwise a view at the
   // end stays there.
@@ -230,7 +236,7 @@ export function Conversation({
     setLoading(true);
     before.current = scroller.current?.scrollHeight ?? null;
     try {
-      await olderTurns(id);
+      await olderTurns(agent.id, id);
     } catch (failure) {
       before.current = null;
       oops(failure);
@@ -261,11 +267,13 @@ export function Conversation({
   // Stopping the unfinished turn and answering its requests, for a caller
   // who may.
   const may = live && controls(context, me, live);
-  const stop = may ? () => void stopTurn(id, live.id).catch(oops) : undefined;
+  const stop = may
+    ? () => void stopTurn(agent.id, id, live.id).catch(oops)
+    : undefined;
   const answer = may
     ? async (request: string, option: string) => {
         try {
-          if (!(await answerRequest(live.id, request, option))) {
+          if (!(await answerRequest(agent.id, live.id, request, option))) {
             toast("Someone has already answered this request.");
           }
           return true;
@@ -289,7 +297,7 @@ export function Conversation({
             data?: Record<string, unknown>,
           ) => {
             try {
-              const taken = await answerSurface(live.id, surface, {
+              const taken = await answerSurface(agent.id, live.id, surface, {
                 text: action.userMessage || action.name,
                 action: {
                   name: action.name,
@@ -314,7 +322,7 @@ export function Conversation({
     ) => {
       try {
         toEnd();
-        await sendMessage(id, action.userMessage || action.name, [], {
+        await sendMessage(agent.id, id, action.userMessage || action.name, [], {
           turn: turn.id,
           surface,
           name: action.name,
@@ -339,7 +347,7 @@ export function Conversation({
         ) => {
           try {
             const answer = { text, ...(data && { data }) };
-            if (!(await answerSurface(live.id, surface, answer))) {
+            if (!(await answerSurface(agent.id, live.id, surface, answer))) {
               toast("Someone has already answered this.");
             }
             return true;

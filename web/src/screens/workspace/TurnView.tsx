@@ -473,8 +473,9 @@ export const TurnView = memo(function TurnView({
   onSay?: OnSay;
 }) {
   const stands = followed(turn);
-  // The record of a turn that has not ended has no items but lists the
-  // waiting requests, so that they show before the turn's events arrive.
+  // A turn that has not ended lists the requests that wait apart from its
+  // items, so that they show even if the turn has none, as when its events
+  // were lost.
   const items = turn.items?.length
     ? turn.items
     : (turn.approvals ?? []).map((request): Item => ({

@@ -2585,11 +2585,16 @@ function controlled(who, agent, tid) {
 
 // taskOf returns the turn as a task: its status, and the turn itself, for the
 // activity extension. The items of a turn that has not ended are what its
-// events amount to so far.
+// events amount to so far, and a turn that waits in the queue has the place
+// there that its events told last.
 function taskOf(turn, withItems = true) {
   const record = turnRecord(turn);
-  if (!turn.ended_at) record.items = assemble(eventsOf.get(turn.id) || []);
+  const events = eventsOf.get(turn.id) || [];
+  if (!turn.ended_at) record.items = assemble(events);
   if (!withItems) delete record.items;
+  const placed = events.findLast((event) => event.type === "turn.queued");
+  if (turn.state === "queued" && placed)
+    record.position = JSON.parse(placed.data).position;
   const waits = record.approvals?.length || record.surfaces?.length;
   return {
     id: turn.id,

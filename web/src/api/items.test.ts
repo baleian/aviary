@@ -1,7 +1,10 @@
 import { beforeAll, expect, it } from "vitest";
 import { prefs } from "../lib/prefs.ts";
-import { api, authorize, isLast, type TurnEvent } from "./client.ts";
-import { add, NOTHING, type Said } from "./items.ts";
+import { a2a } from "./a2a.ts";
+import { api, authorize } from "./client.ts";
+import { backend } from "./fake.ts";
+import { reach } from "./http.ts";
+import { add, NOTHING, recorded, type Said } from "./items.ts";
 import type { Turn } from "./types.ts";
 
 type Event = [type: string, data: Record<string, unknown>];
@@ -10,27 +13,30 @@ type Event = [type: string, data: Record<string, unknown>];
 const said = (...events: Event[]) =>
   events.reduce<Said>((so, [type, data]) => add(so, type, data), NOTHING).items;
 
-const piece = (text: string, message?: string): Event => [
+// piece returns the event of a piece of what the agent says, which begins an
+// item if it says so.
+const piece = (text: string, begins?: boolean): Event => [
   "message.delta",
-  { text, message_id: message },
+  { text, ...(begins && { begins }) },
 ];
 
 it("joins the pieces of a message that follow each other", () => {
-  expect(said(piece("Hel", "m1"), piece("lo", "m1"))).toEqual([
+  expect(said(piece("Hel", true), piece("lo"))).toEqual([
     { type: "message", text: "Hello" },
   ]);
+  // The first piece begins an item, whether it says so or not.
   expect(said(piece("Hel"), piece("lo"))).toEqual([
     { type: "message", text: "Hello" },
   ]);
 });
 
-it("begins a new item with another message, and with a thought", () => {
+it("begins a new item with a piece that begins one, and with a thought", () => {
   expect(
     said(
-      piece("One.", "m1"),
-      piece("Two.", "m2"),
-      ["thought.delta", { text: "Hm.", message_id: "m2" }],
-      piece("Three.", "m2"),
+      piece("One.", true),
+      piece("Two.", true),
+      ["thought.delta", { text: "Hm." }],
+      piece("Three."),
     ),
   ).toEqual([
     { type: "message", text: "One." },
@@ -49,12 +55,12 @@ it("leaves out a piece without text", () => {
 it("keeps a tool call where it began, with its updates applied", () => {
   const items = said(
     ["tool.call", { id: "c1", title: "bash", kind: "execute", input: {} }],
-    piece("Running it.", "m1"),
+    piece("Running it.", true),
     ["tool.update", { id: "c1", status: "completed", output: "done" }],
     // The message continues: the update started no item.
-    piece(" Done.", "m1"),
+    piece(" Done."),
     ["tool.call", { id: "c2", kind: "read" }],
-    piece("Next.", "m1"),
+    piece("Next.", true),
   );
   expect(items).toEqual([
     {
@@ -127,12 +133,12 @@ it("tells a tool call from a request with the same ID", () => {
 it("begins anew when the events of the turn come again", () => {
   expect(
     said(
-      piece("Hel", "m1"),
+      piece("Hel", true),
       ["tool.call", { id: "1", kind: "read" }],
       ["turn.rewound", {}],
       ["turn.started", {}],
-      piece("Hel", "m1"),
-      piece("lo", "m1"),
+      piece("Hel", true),
+      piece("lo"),
       ["tool.call", { id: "1", kind: "read" }],
     ),
   ).toEqual([
@@ -159,8 +165,8 @@ it("changes nothing of what it was given", () => {
   };
   let so = NOTHING;
   const events: Event[] = [
-    piece("a", "m1"),
-    piece("b", "m1"),
+    piece("a", true),
+    piece("b"),
     ["tool.call", { id: "c1" }],
     ["tool.update", { id: "c1", status: "completed" }],
     ["plan.update", { entries: [] }],
@@ -172,11 +178,50 @@ it("changes nothing of what it was given", () => {
   expect(so.items.length).toBe(4);
 });
 
-beforeAll(() => {
-  prefs.set("mock.speed", "0");
+it("goes on from what the record of a turn has", () => {
+  const created = {
+    version: "1.0",
+    createSurface: { surfaceId: "s1", catalogId: "c1" },
+  };
+  const turn = {
+    items: [
+      { type: "thought", text: "Hm." },
+      { type: "surface", id: "s1", messages: [created], asked: true },
+      { type: "surface", id: "s2", messages: [created], asked: true },
+      { type: "message", text: "Hel" },
+    ],
+    // The agent waits on one of the surfaces.
+    surfaces: ["s2"],
+  } as Turn;
+  const so = recorded(turn);
+  expect(so.items).toEqual([
+    turn.items![0],
+    turn.items![1],
+    { ...turn.items![2], waiting: true },
+    turn.items![3],
+  ]);
+  // A piece continues the turn's last item unless it begins one.
+  expect(add(so, ...piece("lo")).items.at(-1)).toEqual({
+    type: "message",
+    text: "Hello",
+  });
+  expect(add(so, ...piece("Next.", true)).items.at(-1)).toEqual({
+    type: "message",
+    text: "Next.",
+  });
+  // A turn without items has said nothing yet.
+  expect(recorded({ surfaces: ["s1"] } as Turn)).toEqual(NOTHING);
 });
 
-it("assembles what the API records of the turn", async () => {
+// The tests below run against the mock backend, at an address of its own.
+beforeAll(() => {
+  prefs.set("mock.speed", "0");
+  reach("http://api.example.test");
+});
+
+// talking signs in as Alice and returns one of Storefront's agents, by its
+// slug, and a new session of it.
+async function talking(slug: string) {
   authorize("alice");
   const { projects } = await api.get<{
     projects: { id: string; slug: string }[];
@@ -185,99 +230,94 @@ it("assembles what the API records of the turn", async () => {
   const { agents } = await api.get<{ agents: { id: string; slug: string }[] }>(
     `/v1/projects/${project.id}/agents`,
   );
+  const agent = agents.find((each) => each.slug === slug)!.id;
+  const session = await api.post<{ id: string }>(
+    `/v1/agents/${agent}/sessions`,
+    { title: "Assembled" },
+  );
+  return { agent, session: session.id };
+}
+
+// followed follows a turn until its stream ends, and returns what the turn
+// has said and done by then: what the stream's turn had, with what the
+// events after it added.
+function followed(agent: string, turn: string) {
+  return new Promise<Said>((resolve, reject) => {
+    let so = NOTHING;
+    a2a.follow(agent, turn, {
+      onTurn: (told) => {
+        so = recorded(told);
+      },
+      onEvent: (event) => {
+        so = add(so, event.type, event.data);
+      },
+      onEnd: () => resolve(so),
+      onError: reject,
+    });
+  });
+}
+
+it("assembles what the API records of the turn", async () => {
+  // The two harnesses shape their tool calls differently.
   for (const slug of ["reviewer", "docs-writer"]) {
-    // The two harnesses shape their tool calls differently.
-    const agent = agents.find((each) => each.slug === slug)!;
-    const session = await api.post<{ id: string }>(
-      `/v1/agents/${agent.id}/sessions`,
-      { title: "Assembled" },
+    const { agent, session } = await talking(slug);
+    // The turn waits in the queue first, so that its stream tells all that
+    // the agent does. A message that is not a question makes the mock
+    // agents use their tools.
+    (await backend()).mock.scenario = "queue";
+    const turn = await a2a.send(
+      agent,
+      session,
+      "Note down that the checkout total rounds twice, and run the tests.",
     );
-    // A message that is not a question makes the mock agents use their
-    // tools.
-    const turn = await api.post<Turn>(`/v1/sessions/${session.id}/messages`, {
-      text: "Note down that the checkout total rounds twice, and run the tests.",
-    });
-    const events: TurnEvent[] = [];
-    const ended = new Promise<void>((resolve) => {
-      api.events(turn.id, {
-        onEvent: (event) => {
-          events.push(event);
-          if (event.type.startsWith("turn.") && event.type !== "turn.started")
-            resolve();
-        },
-      });
-    });
-    await ended;
-    const record = await api.get<Turn>("/v1/turns/" + turn.id);
+    const so = await followed(agent, turn.id);
+    const record = await a2a.turn(agent, turn.id);
     expect(record.state).toBe("completed");
     expect(record.items!.length).toBeGreaterThan(4);
-    expect(
-      said(...events.map((event): Event => [event.type, event.data])),
-    ).toEqual(record.items);
+    expect(so.items).toEqual(record.items);
   }
 });
 
 // rollout sends a new session a message for which the mock agents draw a
-// rollout form and wait on it. It calls onWait when they wait, and returns
-// the turn with its events once the turn has ended.
-async function rollout(onWait: (turn: Turn, event: TurnEvent) => void) {
-  authorize("alice");
-  const { projects } = await api.get<{
-    projects: { id: string; slug: string }[];
-  }>("/v1/projects");
-  const project = projects.find((each) => each.slug === "storefront")!;
-  const { agents } = await api.get<{ agents: { id: string }[] }>(
-    `/v1/projects/${project.id}/agents`,
-  );
-  const session = await api.post<{ id: string }>(
-    `/v1/agents/${agents[0].id}/sessions`,
-    { title: "Rollout" },
-  );
-  const turn = await api.post<Turn>(`/v1/sessions/${session.id}/messages`, {
-    text: "Roll out 4.2.",
-  });
-  const events: TurnEvent[] = [];
-  await new Promise<void>((resolve) => {
-    api.events(turn.id, {
-      onEvent: (event) => {
-        events.push(event);
-        if (event.type === "surface.waiting") onWait(turn, event);
-        if (isLast(event.type)) resolve();
-      },
-    });
-  });
-  return { turn, events };
+// rollout form and wait on it, and returns the turn with what it has said
+// and done when its stream ends there.
+async function rollout() {
+  const { agent, session } = await talking("backend-engineer");
+  (await backend()).mock.scenario = "queue";
+  const turn = await a2a.send(agent, session, "Roll out 4.2.");
+  return { agent, turn, so: await followed(agent, turn.id) };
 }
 
 it("records that the agent waited on a surface, but not whether it waits", async () => {
-  const { turn } = await rollout(
-    (turn, event) =>
-      void api.post(`/v1/turns/${turn.id}/surfaces/${event.data.id}/answer`, {
-        text: "Not yet",
-      }),
-  );
-  const record = await api.get<Turn>("/v1/turns/" + turn.id);
+  const { agent, turn, so } = await rollout();
+  // The stream tells that the agent waits, and so does the turn of a
+  // stream that begins then.
+  const waits = { type: "surface", id: "rollout_1", waiting: true };
+  expect(so.items.at(-1)).toMatchObject({ ...waits, asked: true });
+  expect((await followed(agent, turn.id)).items).toEqual(so.items);
+  await a2a.answer(agent, turn.id, "rollout_1", { text: "Not yet" });
+  await a2a.cancel(agent, turn.id).catch(() => {});
+  const record = await a2a.turn(agent, turn.id);
   const surface = record.items!.find((item) => item.type === "surface");
   expect(surface).toMatchObject({ asked: true });
   expect(surface).not.toHaveProperty("waiting");
+  expect(record.items!.find((item) => item.type === "answer")).toMatchObject({
+    surface: "rollout_1",
+    text: "Not yet",
+  });
 });
 
 it("ends the call that waits on a surface when its turn is stopped", async () => {
-  const { events } = await rollout(
-    (turn) => void api.post(`/v1/turns/${turn.id}/cancel`),
+  const { agent, turn } = await rollout();
+  const stopped = await a2a.cancel(agent, turn.id);
+  expect(stopped.state).toBe("cancelled");
+  // The surface no longer waits.
+  expect(stopped.surfaces ?? []).toEqual([]);
+  const surface = recorded(stopped).items.find(
+    (item) => item.type === "surface",
   );
-  const of = (type: string) =>
-    events.filter((event) => event.type === type).map((event) => event.data);
-  const call = { id: "rollout_1", request: "1" };
-  expect(of("surface.waiting")).toEqual([call]);
-  expect(of("surface.cancelled")).toEqual([call]);
-  expect(events.at(-1)!.type).toBe("turn.cancelled");
-  // The surface no longer waits, as the web UI follows the turn.
-  const items = said(...events.map((event): Event => [event.type, event.data]));
-  expect(items.find((item) => item.type === "surface")).toMatchObject({
-    waiting: false,
-    asked: true,
-  });
+  expect(surface).toMatchObject({ asked: true });
+  expect(surface).not.toHaveProperty("waiting");
 });
 
 it("puts the messages of a surface together, with the answers on it in their order", () => {

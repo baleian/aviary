@@ -178,7 +178,7 @@ it("tells why a message is refused as the API does", async () => {
   expect(await refused(a2a.send(agent, session, "Too soon"))).toMatchObject({
     status: 400,
     code: "session_busy",
-    message: "the context has a task that has not ended",
+    message: "the session has an unfinished turn",
   });
   await a2a.cancel(agent, waiting.id);
   (await backend()).mock.scenario = "queue_full";

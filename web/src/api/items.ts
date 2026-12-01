@@ -1,14 +1,27 @@
-import type { Item } from "./types.ts";
+import type { Item, Turn } from "./types.ts";
 
-// Said is what a turn has said and done so far, assembled from its events
-// the same way the API assembles the items of an ended turn.
+// Said is what a turn has said and done so far: the items of its record,
+// and what its events have added to them since, the same way the API
+// assembles the items of an ended turn.
 export interface Said {
   items: Item[];
-  // The message ID of the last item, if that item is text.
-  message?: unknown;
 }
 
 export const NOTHING: Said = { items: [] };
+
+// recorded returns what a turn that has not ended has said and done so far,
+// as its record has it. The record lists the surfaces that wait for a
+// person apart from its items, and the items say so here, as after the
+// events that told it.
+export function recorded(turn: Turn): Said {
+  const waiting = turn.surfaces ?? [];
+  const items = (turn.items ?? []).map((item) =>
+    item.type === "surface" && waiting.includes(item.id)
+      ? { ...item, waiting: true }
+      : item,
+  );
+  return { items };
+}
 
 // add returns said after the turn's next event. An event that is not about
 // an item returns said unchanged, and turn.rewound returns NOTHING: the
@@ -25,15 +38,14 @@ export function add(
     case "thought.delta": {
       if (typeof data.text !== "string" || !data.text) return said;
       const kind = type === "message.delta" ? "message" : "thought";
-      const message = data.message_id ?? null;
       const last = said.items.at(-1);
-      // Consecutive pieces of a message join into one text.
-      if (last?.type === kind && said.message === message) {
+      // A piece that does not begin an item continues the last one.
+      if (!data.begins && last?.type === kind) {
         const joined = { ...last, text: last.text + data.text };
-        return { items: said.items.with(-1, joined), message };
+        return { items: said.items.with(-1, joined) };
       }
       const begun: Item = { type: kind, text: data.text };
-      return { items: [...said.items, begun], message };
+      return { items: [...said.items, begun] };
     }
     case "tool.call":
     case "tool.update":

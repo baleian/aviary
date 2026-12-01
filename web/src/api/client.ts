@@ -123,6 +123,18 @@ export async function carried(
   });
 }
 
+// The refusals of the A2A protocol that the web UI shows as they are, by
+// the API's codes for them, in the words of the API's own errors: the
+// protocol's speak of contexts and tasks, which the web UI calls sessions
+// and turns.
+const WORDS: Record<string, string> = {
+  session_busy: "the session has an unfinished turn",
+  session_ended: "the session has ended",
+  turn_ended: "the turn has ended",
+  unknown_attachment:
+    "an attachment is not one of the session that no message carries yet",
+};
+
 // plain returns the body of a rejected request as the API's own errors have
 // it. An error of the A2A protocol names the API's error for the refusal by
 // its code, if the API has one. Otherwise its code is the protocol's reason,
@@ -140,8 +152,10 @@ function plain(body: unknown): unknown {
   const named = error.details?.find(
     (detail) => typeof detail.reason === "string",
   );
-  const code = named?.metadata?.code ?? String(named?.reason ?? "");
-  return { code: String(code).toLowerCase(), message: error.message };
+  const code = String(
+    named?.metadata?.code ?? named?.reason ?? "",
+  ).toLowerCase();
+  return { code, message: WORDS[code] ?? error.message };
 }
 
 async function send<T>(
@@ -224,34 +238,6 @@ export const api = {
           handlers.onSession(JSON.parse(event.data) as Session);
         }
       },
-      onEnd: () => "now",
-      onError: handlers.onError,
-    });
-  },
-
-  // events follows a turn's events: GET /v1/turns/{id}/events. It calls
-  // onEvent with each event, from the turn's first to the one that ends it.
-  // A stream that breaks or ends early reopens after the last event
-  // received. After turn.rewound, the turn's events start again from the
-  // first. It gives up with onError if the API rejects it. events returns a
-  // function that stops following.
-  events(
-    turn: string,
-    handlers: {
-      onEvent: (event: TurnEvent) => void;
-      onError?: (error: ApiError) => void;
-    },
-  ): () => void {
-    let last = "";
-    let over = false;
-    return follow(`/v1/turns/${turn}/events`, {
-      after: () => last,
-      onEvent: (event) => {
-        if (event.id) last = event.id;
-        over = isLast(event.type);
-        handlers.onEvent({ type: event.type, data: JSON.parse(event.data) });
-      },
-      onEnd: () => (over ? "never" : "later"),
       onError: handlers.onError,
     });
   },
@@ -273,20 +259,16 @@ export function isLast(type: string): boolean {
   ].includes(type);
 }
 
-// follow keeps an API stream open until it is stopped. A stream that breaks,
-// or that fails with a status of 500 or more, reopens after a delay that
-// grows each time. When the API ends the stream, onEnd says when to reopen
-// it: now, later as after a break, or never. If the API rejects the stream,
-// follow gives up with onError, except that a stream rejected for its token
-// reopens once if the token can be renewed.
+// follow keeps an API stream open until it is stopped. A stream that the
+// API ends reopens at once. One that breaks, or that fails with a status of
+// 500 or more, reopens after a delay that grows each time. If the API
+// rejects the stream, follow gives up with onError, except that a stream
+// rejected for its token reopens once if the token can be renewed.
 function follow(
   path: string,
   handlers: {
-    // The ID of the event to resume after, for a stream that can resume.
-    after?: () => string;
     onOpen?: () => void;
     onEvent: (event: ServerEvent) => void;
-    onEnd: () => "now" | "later" | "never";
     onError?: (error: ApiError) => void;
   },
 ): () => void {
@@ -306,7 +288,7 @@ function follow(
     const sent = token;
     close = carrier.stream(
       path,
-      { token: sent, after: handlers.after?.() },
+      { token: sent },
       {
         onOpen: () => {
           broken = 0;
@@ -314,11 +296,7 @@ function follow(
           handlers.onOpen?.();
         },
         onEvent: handlers.onEvent,
-        onEnd: () => {
-          const next = handlers.onEnd();
-          if (next === "now") void open();
-          if (next === "later") again();
-        },
+        onEnd: () => void open(),
         onError: (error) => {
           // A proxy in front of the API may answer for it while it
           // restarts.
