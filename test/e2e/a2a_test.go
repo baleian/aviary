@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -14,53 +13,6 @@ import (
 	"github.com/a2aproject/a2a-go/v2/a2aclient"
 	"github.com/a2aproject/a2a-go/v2/a2aclient/agentcard"
 )
-
-// asAdministrator sends requests as the administrator does, with the
-// administrator's token if the installation authenticates requests.
-type asAdministrator struct{}
-
-func (asAdministrator) RoundTrip(request *http.Request) (*http.Response, error) {
-	if identity {
-		given, err := token(administrator)
-		if err != nil {
-			return nil, err
-		}
-		request = request.Clone(request.Context())
-		request.Header.Set("Authorization", "Bearer "+given)
-	}
-	return client.Transport.RoundTrip(request)
-}
-
-// activity is the URI of the extension with which an agent tells a turn as
-// Aviary records it.
-const activity = "https://github.com/baleian/aviary/blob/main/docs/src/content/docs/reference/extensions/activity/v1.md"
-
-// asking sends requests as the administrator does, and asks for A2A
-// extensions by their URIs.
-type asking string
-
-func (extensions asking) RoundTrip(request *http.Request) (*http.Response, error) {
-	request = request.Clone(request.Context())
-	request.Header.Set("A2A-Extensions", string(extensions))
-	return asAdministrator{}.RoundTrip(request)
-}
-
-// reaching returns a client of the agent over the binding, which sends as
-// the administrator and asks for the extensions, if any.
-func reaching(t *testing.T, served agent, binding a2a.TransportProtocol, extensions ...string) *a2aclient.Client {
-	t.Helper()
-	authorized := &http.Client{Transport: asAdministrator{}}
-	if len(extensions) > 0 {
-		authorized.Transport = asking(strings.Join(extensions, ", "))
-	}
-	at := []*a2a.AgentInterface{a2a.NewAgentInterface(apiURL+"/a2a/agents/"+served.id, binding)}
-	reached, err := a2aclient.NewFromEndpoints(ctx, at, a2aclient.WithJSONRPCTransport(authorized), a2aclient.WithRESTTransport(authorized))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { reached.Destroy() })
-	return reached
-}
 
 // told sends the message and returns the task that answers it.
 func told(t *testing.T, to *a2aclient.Client, message *a2a.Message) *a2a.Task {
@@ -92,11 +44,11 @@ func saidIn(task *a2a.Task) string {
 // turn, and the next message in the task's context continues the session:
 // its stream tells what the agent says as its task has it afterwards. A
 // client that asks for the activity extension is also told what the agent
-// does, and gets the turn as the API returns it.
+// does, and gets the turn as Aviary records it.
 func overA2A(t *testing.T) {
 	served := newAgent(t, fmt.Sprintf(`{"harness": %q}`, harnesses[0]))
 	address := apiURL + "/a2a/agents/" + served.id
-	authorized := &http.Client{Transport: asAdministrator{}}
+	authorized := &http.Client{Transport: as{user: administrator}}
 	transports := []a2aclient.FactoryOption{a2aclient.WithJSONRPCTransport(authorized), a2aclient.WithRESTTransport(authorized)}
 
 	card, err := agentcard.NewResolver(authorized).Resolve(ctx, address+"/.well-known/agent-card.json")
@@ -119,7 +71,7 @@ func overA2A(t *testing.T) {
 	}
 
 	// The other binding, in the same context, as a stream.
-	over := reaching(t, served, a2a.TransportProtocolHTTPJSON)
+	over := reaching(t, served, administrator, a2a.TransportProtocolHTTPJSON)
 	next := a2a.NewMessage(a2a.MessageRoleUser, a2a.NewTextPart("recall"))
 	next.ContextID = first.ContextID
 	var second *a2a.Task
@@ -162,15 +114,18 @@ func overA2A(t *testing.T) {
 	if err != nil || len(listed.Tasks) != 2 || listed.Tasks[0].ID != second.ID || listed.Tasks[1].ID != first.ID {
 		t.Errorf("tasks of the context = %+v, %v; want the two tasks", listed, err)
 	}
-	var turns struct{ Turns []turn }
-	if status := request(t, "GET", "/v1/sessions/"+first.ContextID+"/turns", "", &turns); status != http.StatusOK ||
-		len(turns.Turns) != 2 || turns.Turns[0].ID != string(second.ID) || turns.Turns[1].ID != string(first.ID) {
-		t.Errorf("turns of the context's session: got %d %+v, want the two tasks", status, turns.Turns)
+	var session struct {
+		LastTurn struct {
+			ID string `json:"id"`
+		} `json:"last_turn"`
+	}
+	if status := request(t, "GET", "/v1/sessions/"+first.ContextID, "", &session); status != http.StatusOK || session.LastTurn.ID != string(second.ID) {
+		t.Errorf("the session of the context: got %d with the newest turn %s, want the second task", status, session.LastTurn.ID)
 	}
 
 	// The stream of a client that asks for the activity extension tells the
 	// events of the turn, and its task has the turn's record.
-	watching := reaching(t, served, a2a.TransportProtocolJSONRPC, activity)
+	watching := reaching(t, served, administrator, a2a.TransportProtocolJSONRPC, activity)
 	acts := a2a.NewMessage(a2a.MessageRoleUser, a2a.NewTextPart("run echo done"))
 	acts.ContextID = first.ContextID
 	var acted *a2a.Task
@@ -199,9 +154,8 @@ func overA2A(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the task of the tool call: %v", err)
 	}
-	var kept map[string]any
-	if status := request(t, "GET", "/v1/turns/"+string(acted.ID), "", &kept); status != http.StatusOK || !reflect.DeepEqual(done.Metadata[activity], kept) {
-		t.Errorf("the task has the turn %+v, want the turn that the API returns: %d %+v", done.Metadata[activity], status, kept)
+	if kept := turnIn(t, done); kept.SessionID != first.ContextID || kept.Seq != 3 || kept.State != "completed" || kept.tools() == "" {
+		t.Errorf("the task has the turn %+v, want the third of its session, completed and with its tool call", kept)
 	}
 	if plain, err := over.GetTask(ctx, &a2a.GetTaskRequest{ID: acted.ID}); err != nil || len(plain.Metadata) != 0 {
 		t.Errorf("the task of a client that does not ask has the metadata %+v, %v", plain, err)
@@ -253,12 +207,7 @@ func drawnIn(message *a2a.Message) string {
 // answers on it. A later message reports the action of a button on the
 // surface of a task that has ended. The session is one throughout.
 func surfacesOverA2A(t *testing.T) {
-	remote := reaching(t, newAgent(t, harness(harnesses[0])), a2a.TransportProtocolJSONRPC)
-	saying := func(context, text string, more ...*a2a.Part) *a2a.Message {
-		message := a2a.NewMessage(a2a.MessageRoleUser, append([]*a2a.Part{a2a.NewTextPart(text)}, more...)...)
-		message.ContextID = context
-		return message
-	}
+	remote := reaching(t, newAgent(t, harness(harnesses[0])), administrator, a2a.TransportProtocolJSONRPC)
 
 	notes := a2a.NewRawPart([]byte("to do"))
 	notes.Filename, notes.MediaType = "notes.txt", "text/plain"
