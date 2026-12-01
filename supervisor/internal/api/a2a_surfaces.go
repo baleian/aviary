@@ -3,6 +3,8 @@ package api
 import (
 	"encoding/json"
 	"slices"
+	"strconv"
+	"strings"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/google/uuid"
@@ -16,8 +18,10 @@ const (
 	a2uiExtension = "https://a2ui.org/a2a-extension/a2ui/v1.0"
 	a2uiType      = "application/a2ui+json"
 	// a2uiShown is the key of a message's metadata under which its sender
-	// says what it shows of A2UI, by version.
+	// says what it shows of A2UI, by version, and a2uiData the key under
+	// which it gives the data of its surfaces.
 	a2uiShown = "a2uiRendererCapabilities"
+	a2uiData  = "a2uiRendererDataModel"
 	// agentCatalog is the A2UI catalog that agents draw with.
 	agentCatalog = "urn:aviary:a2ui:v1"
 )
@@ -64,4 +68,98 @@ func surfaceOf(turn store.Turn, task *a2a.Task, key string, messages []json.RawM
 	// The same message has the same ID, however often it is read.
 	said.ID = uuid.NewSHA1(turn.ID, []byte(key)).String()
 	return said
+}
+
+// acting returns the action that the part reports, if the part carries an
+// A2UI message of a person's action on a surface.
+func acting(part *a2a.Part) (map[string]any, bool) {
+	if part.MediaType != a2uiType && part.Metadata["mimeType"] != a2uiType {
+		return nil, false
+	}
+	message, _ := part.Data().(map[string]any)
+	action, acts := message["action"].(map[string]any)
+	return action, acts
+}
+
+// heard returns the answer that the message gives on the surface that the
+// call waits on, as the API takes one: the message's text, the action that
+// it reports with an A2UI message, and the surface's data as its metadata
+// has it. If the message gives none, heard returns the status that asks
+// again and says why.
+func (a *asked) heard(task *a2a.Task, message *a2a.Message) (json.RawMessage, *a2a.TaskStatus, error) {
+	again := func(why string) (json.RawMessage, *a2a.TaskStatus, error) {
+		asks := a2a.NewMessageForTask(a2a.MessageRoleAgent, task, a.parts("The answer was not taken: "+why+". ")...)
+		at := a.at()
+		return nil, &a2a.TaskStatus{State: a2a.TaskStateInputRequired, Message: asks, Timestamp: &at}, nil
+	}
+	answer := said{Text: strings.TrimSpace(textOf(message))}
+	for _, part := range message.Parts {
+		action, acts := acting(part)
+		if !acts {
+			continue
+		}
+		name, _ := action["name"].(string)
+		switch surface, _ := action["surfaceId"].(string); {
+		case answer.Action != nil:
+			return again("it has more than one action")
+		case surface != a.surface:
+			return again("its action is of another surface")
+		case name == "":
+			return again("its action has no name")
+		}
+		answer.Action = &pressed{Name: name}
+		if context, given := action["context"]; given {
+			encoded, err := json.Marshal(context)
+			if err != nil {
+				return nil, nil, err
+			}
+			if answer.Action.Context = encoded; !object(encoded) {
+				return again("the context of its action is not an object")
+			}
+		}
+		// A button says what its press means, or else is known by its
+		// action.
+		if answer.Text == "" {
+			if answer.Text, _ = action["userMessage"].(string); answer.Text == "" {
+				answer.Text = name
+			}
+		}
+	}
+	if answer.Text == "" {
+		return again("it has neither text nor an action")
+	}
+	model, _ := message.Metadata[a2uiData].(map[string]any)
+	surfaces, _ := model["surfaces"].(map[string]any)
+	if data, changed := surfaces[a.surface].(map[string]any); changed {
+		encoded, err := json.Marshal(data)
+		if err != nil {
+			return nil, nil, err
+		}
+		answer.Data = encoded
+	}
+	encoded, err := json.Marshal(answer)
+	return encoded, nil, err
+}
+
+// answerOf returns the user's message that answers on a surface: what the
+// person said, and the action of the button pressed, if any, as an A2UI
+// message. at is the message's place in its task's history.
+func answerOf(turn store.Turn, task *a2a.Task, at int, surface, text string, action *pressed) *a2a.Message {
+	var parts []*a2a.Part
+	if text != "" {
+		parts = append(parts, a2a.NewTextPart(text))
+	}
+	if action != nil {
+		acted := map[string]any{"name": action.Name, "surfaceId": surface, "context": json.RawMessage("{}")}
+		if len(action.Context) > 0 {
+			acted["context"] = action.Context
+		}
+		// The parts of the action are JSON already.
+		encoded, _ := json.Marshal(map[string]any{"version": "1.0", "action": acted})
+		parts = append(parts, drawn(encoded))
+	}
+	answer := a2a.NewMessageForTask(a2a.MessageRoleUser, task, parts...)
+	// The same answer has the same message, however often it is read.
+	answer.ID = uuid.NewSHA1(turn.ID, []byte("answer "+strconv.Itoa(at))).String()
+	return answer
 }

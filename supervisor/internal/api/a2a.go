@@ -184,10 +184,10 @@ func (h a2aHandler) SendStreamingMessage(ctx context.Context, request *a2a.SendM
 }
 
 // accept takes the request's message and returns its turn. A message to a
-// task answers the approval request for whose answer the task's turn waits:
-// if the answer is not taken, accept also returns the status that asks
-// again. Any other message is queued as the next turn of its context's
-// session, or of a new session if it names no context.
+// task answers the request for whose answer the task's turn waits: if the
+// answer is not taken, accept also returns the status that asks again. Any
+// other message is queued as the next turn of its context's session, or of a
+// new session if it names no context.
 func (h a2aHandler) accept(ctx context.Context, request *a2a.SendMessageRequest) (store.Turn, *a2a.TaskStatus, error) {
 	message := request.Message
 	switch {
@@ -220,10 +220,11 @@ func (h a2aHandler) accept(ctx context.Context, request *a2a.SendMessageRequest)
 	return turn, nil, nil
 }
 
-// answer takes the message as the answer to the approval request for whose
-// answer the turn of the message's task waits, and returns the turn. The
-// first answer stands. If the message chooses none of the request's options,
-// answer also returns the status that asks again.
+// answer takes the message as the answer to the request for which the turn
+// of the message's task waits, an approval request or a call that waits on
+// a surface, and returns the turn. The first answer stands. If the message
+// does not answer the request, answer also returns the status that asks
+// again.
 func (h a2aHandler) answer(ctx context.Context, message *a2a.Message) (store.Turn, *a2a.TaskStatus, error) {
 	turn, err := h.readable(ctx, message.TaskID)
 	if err != nil {
@@ -249,13 +250,24 @@ func (h a2aHandler) answer(ctx context.Context, message *a2a.Message) (store.Tur
 		return store.Turn{}, nil, a2a.NewError(a2a.ErrUnsupportedOperation, "the task waits for no answer")
 	}
 	task := &a2a.Task{ID: a2a.TaskID(turn.ID.String()), ContextID: turn.SessionID.String()}
-	option, again, err := waiting.chosen(ctx, task, message)
-	if err != nil || again != nil {
-		return turn, again, err
-	}
-	answered, err := h.store.AnswerApproval(ctx, turn.ID, waiting.ID, option, callerIn(ctx).id)
-	if err != nil {
-		return store.Turn{}, nil, err
+	var answered bool
+	if waiting.surface != "" {
+		given, again, err := waiting.heard(task, message)
+		if err != nil || again != nil {
+			return turn, again, err
+		}
+		_, answered, err = h.store.AnswerSurface(ctx, turn.ID, waiting.surface, given, callerIn(ctx).id)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return store.Turn{}, nil, err
+		}
+	} else {
+		option, again, err := waiting.chosen(ctx, task, message)
+		if err != nil || again != nil {
+			return turn, again, err
+		}
+		if answered, err = h.store.AnswerApproval(ctx, turn.ID, waiting.ID, option, callerIn(ctx).id); err != nil {
+			return store.Turn{}, nil, err
+		}
 	}
 	if answered {
 		// If the announcement fails, the Supervisor that follows the turn
@@ -267,22 +279,18 @@ func (h a2aHandler) answer(ctx context.Context, message *a2a.Message) (store.Tur
 	return turn, nil, nil
 }
 
-// waiting returns the oldest approval request for whose answer the turn
-// waits, or nil if the turn waits for none.
+// waiting returns the oldest request for whose answer the turn waits, an
+// approval request or a call that waits on a surface, or nil if the turn
+// waits for none.
 func (h a2aHandler) waiting(ctx context.Context, turn store.Turn) (*asked, error) {
 	if turn.EndedAt != nil {
 		return nil, nil
 	}
 	requests, err := h.store.Waiting(ctx, turn.ID)
-	if err != nil {
+	if err != nil || len(requests) == 0 {
 		return nil, err
 	}
-	for _, request := range requests {
-		if request.Kind == store.AskedApproval {
-			return asking(request.Request, request.RequestedAt)
-		}
-	}
-	return nil, nil
+	return waitingFor(requests[0])
 }
 
 // textOf returns the text of the message: its text parts, with a blank line
@@ -375,7 +383,7 @@ func (h a2aHandler) until(ctx context.Context, turn store.Turn, asks bool) (stor
 			switch {
 			case events.IsLast(event.Type):
 				over = true
-			case asks && event.Type == events.ApprovalRequested:
+			case asks && (event.Type == events.ApprovalRequested || event.Type == events.SurfaceWaiting):
 				// The request is stored before its event is written, and
 				// may have its answer by now.
 				if asked, err := h.waiting(ctx, turn); err != nil || asked != nil {
@@ -490,7 +498,7 @@ func (h a2aHandler) stream(ctx context.Context, turn store.Turn, history *int, y
 				if !yield(shown, nil) {
 					return
 				}
-			case event.Type == events.ApprovalRequested:
+			case event.Type == events.ApprovalRequested || event.Type == events.SurfaceWaiting:
 				if _, err := record.Add(event.Type, event.Data); err != nil {
 					slog.WarnContext(ctx, "skip invalid turn event", "turn", turn.ID, "event", event.ID, "error", err)
 				}

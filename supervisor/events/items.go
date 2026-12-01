@@ -33,6 +33,9 @@ const (
 	// SurfaceUpdate carries the next A2UI message of a surface that the
 	// agent draws: the surface's id and the message.
 	SurfaceUpdate = surfaceUpdate
+	// SurfaceWaiting reports that a call of the agent waits until a person
+	// answers on a surface.
+	SurfaceWaiting = surfaceWaiting
 )
 
 // Item types.

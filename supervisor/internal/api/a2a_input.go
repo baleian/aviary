@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"strconv"
 	"strings"
 	"time"
 
@@ -14,10 +15,13 @@ import (
 	"aviary/supervisor/store"
 )
 
-// asked is a request of a turn's harness for a person's approval that waits
-// for its answer. The turn's task then requires input: its status asks with
+// asked is a request of a turn for a person that waits for its answer. The
+// turn's task then requires input.
+//
+// For a request of the harness for an approval, the task's status asks with
 // text for people, with the tool call as data, and with a request of the
-// Structured Input extension for the ID of one of the options.
+// Structured Input extension for the ID of one of the options. For a call of
+// the agent that waits on a surface, it names the surface.
 type asked struct {
 	ID       string          `json:"id"`
 	ToolCall json.RawMessage `json:"tool_call"`
@@ -25,12 +29,23 @@ type asked struct {
 		ID   string `json:"id"`
 		Name string `json:"name"`
 	} `json:"options"`
-	// since is when the harness asked.
+	// surface is the ID of the surface that the call waits on, if the
+	// request is such a call.
+	surface string
+	// since is when the request was made.
 	since time.Time
 	// input is the request as one for a structured input, and schema the
 	// part that carries it.
 	input  *structuredinput.Request
 	schema *a2a.Part
+}
+
+// waitingFor returns the request as a task asks for its answer.
+func waitingFor(request store.Approval) (*asked, error) {
+	if request.Kind == store.AskedSurface {
+		return &asked{ID: request.ID, surface: store.SurfaceOf(request.Request), since: request.RequestedAt}, nil
+	}
+	return asking(request.Request, request.RequestedAt)
 }
 
 // asking returns the approval request, as its runner reported it, that has
@@ -71,9 +86,16 @@ func (a *asked) what() string {
 	return "a tool call"
 }
 
-// parts returns the parts that ask before the schema: the question for
-// people after the preface, and the tool call.
+// parts returns the parts that ask, before the schema of an approval's
+// answer: the question for people after the preface, and the tool call or
+// the surface.
 func (a *asked) parts(preface string) []*a2a.Part {
+	if a.surface != "" {
+		return []*a2a.Part{
+			a2a.NewTextPart(preface + "The agent waits for an answer on the surface " + strconv.Quote(a.surface) + "."),
+			a2a.NewDataPart(map[string]any{"surface": map[string]any{"id": a.surface}}),
+		}
+	}
 	text := preface + "Permission required: " + a.what() + "."
 	var names []string
 	for _, offered := range a.Options {
@@ -101,8 +123,11 @@ func (a *asked) at() time.Time {
 
 // status returns the status of the turn's task while the request waits.
 func (a *asked) status(turn store.Turn, task *a2a.Task) a2a.TaskStatus {
-	message := a2a.NewMessageForTask(a2a.MessageRoleAgent, task, append(a.parts(""), a.schema)...)
-	message.Extensions = []string{structuredinput.URI}
+	message := a2a.NewMessageForTask(a2a.MessageRoleAgent, task, a.parts("")...)
+	if a.surface == "" {
+		message.Parts = append(message.Parts, a.schema)
+		message.Extensions = []string{structuredinput.URI}
+	}
 	// The same request has the same message, however often it is read.
 	message.ID = uuid.NewSHA1(turn.ID, []byte("input "+a.ID)).String()
 	at := a.at()

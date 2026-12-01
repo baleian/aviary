@@ -55,8 +55,9 @@ errors.
 ### Send a message
 
 Queues the message as a turn, and returns the turn's
-[task](#tasks). A message with a `taskId` is the answer to the task's
-[approval request](#approval-requests) instead.
+[task](#tasks). A message with a `taskId` is instead the answer for which
+the task waits: to an [approval request](#approval-requests), or on a
+[surface](#surfaces).
 
 - **The context.** A message without `contextId` starts a session of the
   caller, with the agent's MCP servers and without a title, and the task's
@@ -85,7 +86,7 @@ Queues the message as a turn, and returns the turn's
 - **Surfaces.** The agent draws [surfaces](#surfaces) in the turn only if
   the message says that its sender shows them.
 - **The response.** By default, the response is the task once the turn has
-  ended or waits for an approval. With `configuration.returnImmediately`,
+  ended or waits for a person. With `configuration.returnImmediately`,
   it is the task as it is when the message is accepted. A Supervisor that
   stops answers with the task as it is then, and the turn goes on.
 
@@ -147,7 +148,7 @@ the turn's session.
 | Turn | Task |
 | --- | --- |
 | `queued` | `TASK_STATE_SUBMITTED` |
-| `running` | `TASK_STATE_WORKING`, or `TASK_STATE_INPUT_REQUIRED` while the turn waits for an [approval](#approval-requests). |
+| `running` | `TASK_STATE_WORKING`, or `TASK_STATE_INPUT_REQUIRED` while the turn waits for an [approval](#approval-requests) or on a [surface](#surfaces). |
 | `completed` | `TASK_STATE_COMPLETED` |
 | `failed` | `TASK_STATE_FAILED`. The status message says why. |
 | `cancelled` | `TASK_STATE_CANCELED` |
@@ -156,8 +157,9 @@ the turn's session.
 - **`history`** has the message that started the turn, with the `messageId`
   that its sender gave it. Its files are `url` parts: an attachment with
   the address at which the API serves it, and a file elsewhere with its
-  own. After it comes a message of the agent for each
-  [surface](#surfaces) that the agent drew.
+  own. After it come a message of the agent for each
+  [surface](#surfaces) that the agent drew, and a message of the user for
+  each answer on a surface.
 - **`artifacts`** has the artifact `response` once the agent has said
   something: what the agent has said so far, with a text part for each of
   its messages. The parts read as one text: each part after the first
@@ -180,7 +182,8 @@ While a turn's harness waits for a person's approval, the turn's task is
   whose `option` is the ID of one of the options. Its ID is the ID of the
   approval request.
 
-If several requests wait, the task asks for the oldest.
+If several requests wait, for approvals or on surfaces, the task asks for
+the oldest.
 
 **The answer** is a message with the task's `taskId`: a structured input
 such as `{"option": "allow"}`, or text that is the ID or the name of an
@@ -189,7 +192,7 @@ option, in any case. Answering a task that another member sent needs
 
 - The first answer stands. The response is that of
   [Send a message](#send-a-message) or of its stream: the task goes on
-  until its turn has ended or waits for the next approval.
+  until its turn has ended or waits again.
 - An answer that chooses none of the options is not taken. The response is
   the task, which still waits: its status message says why and asks again,
   with the extension's validation errors if the schema refuses the input.
@@ -220,17 +223,32 @@ it.
   agent draws it, in a message of the agent. A task has, in its `history`,
   one message of the agent for each surface, with all of the surface's
   A2UI messages in order.
+- **An agent may wait on a surface** until a person answers there. The
+  task is then `TASK_STATE_INPUT_REQUIRED`, and its status message names
+  the surface in text and as data, `{"surface": {"id": "..."}}`. The
+  answer is a message with the task's `taskId`, which has any of:
+    - text: what the person said;
+    - a part with an A2UI `action` message of that surface: the button
+      that the person pressed. An answer without text takes the action's
+      `userMessage`, or else its name, as its text;
+    - the extension's `a2uiRendererDataModel` in its `metadata`: the data
+      of the surface as the person left it, which the task's history then
+      has as the surface's last A2UI message.
+
+  The rest is as for an [approval](#approval-requests): who may answer,
+  the first answer, the response, and a message that answers nothing on
+  the surface, which is not taken.
 
 ## Streams
 
 The stream of a task begins with the task as it is, and goes on with what
-happens in its turn until the turn has ended or waits for an
-[approval](#approval-requests). Every 15 seconds, a comment keeps the
-stream from being closed as idle.
+happens in its turn until the turn has ended or waits for a person: for
+an [approval](#approval-requests) or on a [surface](#surfaces). Every 15
+seconds, a comment keeps the stream from being closed as idle.
 
 | Event | Sent when |
 | --- | --- |
-| `statusUpdate` | The turn started: `TASK_STATE_WORKING`. The agent drew on a [surface](#surfaces): `TASK_STATE_WORKING`, with the A2UI message in the status message. The turn waits for an approval: `TASK_STATE_INPUT_REQUIRED`. The turn ended: the task's last status. The last two end the stream. |
+| `statusUpdate` | The turn started: `TASK_STATE_WORKING`. The agent drew on a [surface](#surfaces): `TASK_STATE_WORKING`, with the A2UI message in the status message. The turn waits for a person: `TASK_STATE_INPUT_REQUIRED`. The turn ended: the task's last status. The last two end the stream. |
 | `artifactUpdate` | The agent said something: the next chunk of the artifact `response`. |
 
 - **Chunks.** The first chunk of a task without the artifact makes it, and
