@@ -1489,3 +1489,29 @@ func TestMcpServersAtTheSameHost(t *testing.T) {
 		t.Errorf("egress of the sandbox = %+v, want the provider's key, and the servers with secrets read", egress)
 	}
 }
+
+// The runner of a turn is given the files elsewhere that the turn's message
+// names, by their addresses and names.
+func TestTheRunnerIsGivenTheFilesThatAMessageNames(t *testing.T) {
+	i := install(t)
+	driver, _ := i.supervisor()
+	session := i.session(store.Agent{})
+	links := []store.Link{
+		{URL: "https://files.example.com/q3.pdf", Name: "Third quarter.pdf", MediaType: "application/pdf"},
+		{URL: "https://files.example.com/a.txt"},
+	}
+	if _, err := driver.Accept(ctx, session.ID, uuid.Nil, store.Message{Text: "read these", Links: links}); err != nil {
+		t.Fatal(err)
+	}
+	driver.Wake()
+	want := []runnertest.Link{{URL: "https://files.example.com/q3.pdf", Name: "Third quarter.pdf"}, {URL: "https://files.example.com/a.txt"}}
+	if given := i.service.Turn(t); !slices.Equal(given.Links, want) {
+		t.Errorf("the runner was given the links %+v, want %+v", given.Links, want)
+	}
+	// A message that names none gives none.
+	other := i.session(store.Agent{})
+	i.send(driver, other, "hello")
+	if given := i.service.Turn(t); given.Links != nil {
+		t.Errorf("the runner of a message that names no files was given the links %+v", given.Links)
+	}
+}

@@ -77,6 +77,9 @@ type Turn struct {
 	// Files are the paths at which PutFile wrote the message's files, in the
 	// message's order. The runner links them in the prompt.
 	Files []string `json:"files,omitempty"`
+	// Links are the files elsewhere that the message names, in order. The
+	// runner links them in the prompt after the message's files.
+	Links []Link `json:"links,omitempty"`
 	// Instructions are given to the agent before every turn.
 	Instructions string `json:"instructions"`
 	// Environment holds environment variables of the harness, such as the
@@ -91,6 +94,13 @@ type Turn struct {
 	// that the agent draws. For a sender that shows none, the runner gives
 	// the harness nothing to draw them with.
 	Surfaces bool `json:"surfaces"`
+}
+
+// Link names a file elsewhere by its address, and by its name if it has
+// one.
+type Link struct {
+	URL  string `json:"url"`
+	Name string `json:"name,omitempty"`
 }
 
 // McpServer is an MCP server as a harness reaches it.
