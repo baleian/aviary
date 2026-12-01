@@ -32,8 +32,9 @@ or by its slug where it has none, and lists the address with its bindings:
 at the installation's `supervisor.url` (see
 [Configuration](../configuration.md#supervisor)), or else at the address of
 the request. The agent has one skill, itself, and its capabilities say that
-it streams and that it asks for approvals with the Structured Input
-extension. The card does not say how callers authenticate. Every member of
+it streams, that it asks for approvals with the Structured Input extension,
+and that it draws [surfaces](#surfaces) with the A2A extension of A2UI. The
+card does not say how callers authenticate. Every member of
 the agent's project may read it. A deleted agent has no card: returns 404.
 
 ## Operations
@@ -81,9 +82,8 @@ Queues the message as a turn, and returns the turn's
   with a data part is refused with `ContentTypeNotSupportedError`, and a
   request of more than `runtime.maxMessageBytes` as one that cannot be
   parsed.
-- **Surfaces.** The sender of the message shows no
-  [surfaces](../../use/surfaces.md), so the agent has nothing to draw them
-  with in the turn.
+- **Surfaces.** The agent draws [surfaces](#surfaces) in the turn only if
+  the message says that its sender shows them.
 - **The response.** By default, the response is the task once the turn has
   ended or waits for an approval. With `configuration.returnImmediately`,
   it is the task as it is when the message is accepted. A Supervisor that
@@ -156,7 +156,8 @@ the turn's session.
 - **`history`** has the message that started the turn, with the `messageId`
   that its sender gave it. Its files are `url` parts: an attachment with
   the address at which the API serves it, and a file elsewhere with its
-  own.
+  own. After it comes a message of the agent for each
+  [surface](#surfaces) that the agent drew.
 - **`artifacts`** has the artifact `response` once the agent has said
   something: what the agent has said so far, with a text part for each of
   its messages. The parts read as one text: each part after the first
@@ -196,6 +197,30 @@ option, in any case. Answering a task that another member sent needs
   `UnsupportedOperationError`, and one with a `contextId` that is not the
   task's with `InvalidParamsError`.
 
+## Surfaces
+
+An agent draws [surfaces](../../use/surfaces.md) for a client that shows
+them, as the
+[A2A extension of A2UI 1.0](https://a2ui.org/a2a-extension/a2ui/v1.0) has
+it.
+
+- **A message says that its sender shows them** with the extension's
+  `a2uiRendererCapabilities` in its `metadata`: the catalogs that the
+  sender shows, by version of A2UI. The agent has what it draws with only
+  in a turn whose message lists the agents' catalog, `urn:aviary:a2ui:v1`,
+  for version `1.0`:
+
+  ```json
+  {"a2uiRendererCapabilities": {"1.0": {"supportedCatalogIds": ["urn:aviary:a2ui:v1"]}}}
+  ```
+
+- **A surface is told in A2UI messages**, each as the data of a part with
+  the `mediaType` `application/a2ui+json`, which the part's
+  `metadata.mimeType` says too. A [stream](#streams) has each message as the
+  agent draws it, in a message of the agent. A task has, in its `history`,
+  one message of the agent for each surface, with all of the surface's
+  A2UI messages in order.
+
 ## Streams
 
 The stream of a task begins with the task as it is, and goes on with what
@@ -205,7 +230,7 @@ stream from being closed as idle.
 
 | Event | Sent when |
 | --- | --- |
-| `statusUpdate` | The turn started: `TASK_STATE_WORKING`. The turn waits for an approval: `TASK_STATE_INPUT_REQUIRED`. The turn ended: the task's last status. The last two end the stream. |
+| `statusUpdate` | The turn started: `TASK_STATE_WORKING`. The agent drew on a [surface](#surfaces): `TASK_STATE_WORKING`, with the A2UI message in the status message. The turn waits for an approval: `TASK_STATE_INPUT_REQUIRED`. The turn ended: the task's last status. The last two end the stream. |
 | `artifactUpdate` | The agent said something: the next chunk of the artifact `response`. |
 
 - **Chunks.** The first chunk of a task without the artifact makes it, and

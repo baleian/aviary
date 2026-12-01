@@ -95,6 +95,22 @@ func TestTaskOf(t *testing.T) {
 		t.Errorf("response artifact = %q", said)
 	}
 
+	// Each surface that the agent drew is a message of the agent, the same
+	// however often the task is read.
+	drawn := []json.RawMessage{
+		json.RawMessage(`{"type": "surface", "id": "mail", "messages": [{"version": "1.0", "createSurface": {"surfaceId": "mail"}}]}`),
+		json.RawMessage(`{"type": "surface", "id": "chart", "messages": [{"version": "1.0", "createSurface": {"surfaceId": "chart"}}]}`),
+	}
+	surfaces, again := taskOf(turn, sentIn(turn, nil, ""), drawn, nil).History, taskOf(turn, sentIn(turn, nil, ""), drawn, nil).History
+	if len(surfaces) != 3 || surfaces[1].Role != a2a.MessageRoleAgent || surfaces[1].ID == "" || surfaces[1].ID == surfaces[2].ID ||
+		surfaces[1].ID != again[1].ID || surfaces[2].ID != again[2].ID {
+		t.Errorf("history of a turn with two surfaces = %+v, and %+v when read again", surfaces, again)
+	}
+	// A surface that has no messages is no message of the agent.
+	if empty := taskOf(turn, sentIn(turn, nil, ""), []json.RawMessage{json.RawMessage(`{"type": "surface", "id": "mail", "messages": []}`)}, nil); len(empty.History) != 1 {
+		t.Errorf("history of a turn with a surface without messages = %+v", empty.History)
+	}
+
 	// A message that came without an ID is named after its turn, and a turn
 	// without text has no message to show.
 	if unnamed := taskOf(with(func(turn *store.Turn) { turn.MessageID = "" }), sentIn(turn, nil, ""), nil, nil); unnamed.History[0].ID != turn.ID.String() {

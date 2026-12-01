@@ -9,8 +9,9 @@ It draws with `show`, a tool that the runner gives the harness, in
 [A2UI](https://a2ui.org), a format in which an agent describes an interface
 as data, and the web UI renders the surface. An agent has `show` only in a
 turn whose message came from a client that shows surfaces, as the web UI
-does. A client that sends its messages [over A2A](../reference/api/a2a.md)
-shows none, and the agent answers it in text.
+does. A client that sends its messages over A2A says in each message
+whether it shows them (see [A2A](../reference/api/a2a.md#surfaces)), and
+the agent answers one that does not in text.
 
 ![An email draft that waits for an answer](../../../assets/screens/surface.png)
 

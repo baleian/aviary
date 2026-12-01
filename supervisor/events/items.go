@@ -25,9 +25,15 @@ const (
 	surfaceAnswered   = "surface.answered"
 )
 
-// ApprovalRequested is the runner event with which a turn's harness asks a
-// person, and waits for the answer.
-const ApprovalRequested = approvalRequested
+// Runner events that a reader of a turn's events may tell apart.
+const (
+	// ApprovalRequested reports that the turn's harness asks a person, and
+	// waits for the answer.
+	ApprovalRequested = approvalRequested
+	// SurfaceUpdate carries the next A2UI message of a surface that the
+	// agent draws: the surface's id and the message.
+	SurfaceUpdate = surfaceUpdate
+)
 
 // Item types.
 const (

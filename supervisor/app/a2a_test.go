@@ -8,6 +8,7 @@ import (
 	"iter"
 	"maps"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -228,6 +229,13 @@ func TestAgentCard(t *testing.T) {
 	// extension has it.
 	if draft, declared := structuredinput.DraftFromCard(card); !declared || draft != structuredinput.DefaultDraft {
 		t.Errorf("extensions = %+v, want Structured Input", card.Capabilities.Extensions)
+	}
+	// It draws surfaces as the A2A extension of A2UI has it, with its
+	// catalog.
+	if drawing := slices.IndexFunc(card.Capabilities.Extensions, func(extension a2a.AgentExtension) bool {
+		return extension.URI == "https://a2ui.org/a2a-extension/a2ui/v1.0"
+	}); drawing < 0 || !reflect.DeepEqual(card.Capabilities.Extensions[drawing].Params["supportedCatalogIds"], []any{"urn:aviary:a2ui:v1"}) {
+		t.Errorf("extensions = %+v, want A2UI with the agents' catalog", card.Capabilities.Extensions)
 	}
 	// The card that a client is served works: the client reaches the agent.
 	if _, err := a2aclient.NewFromCard(context.Background(), card); err != nil {
@@ -1450,5 +1458,100 @@ func TestMessageWithFiles(t *testing.T) {
 	elsewhere := a2a.NewMessage(a2a.MessageRoleUser, a2a.NewFileURLPart("https://files.example.com/a.txt", ""))
 	if _, err := remote.SendMessage(context.Background(), &a2a.SendMessageRequest{Message: elsewhere, Config: at}); err != nil {
 		t.Errorf("a file elsewhere in a message to an installation that takes no files: %v", err)
+	}
+}
+
+// showing returns a message whose sender says, as the A2A extension of A2UI
+// has it, that it shows the catalogs.
+func showing(message *a2a.Message, version string, catalogs ...any) *a2a.Message {
+	message.Metadata = map[string]any{"a2uiRendererCapabilities": map[string]any{version: map[string]any{"supportedCatalogIds": catalogs}}}
+	return message
+}
+
+// An agent draws surfaces for a sender that shows them, which a message over
+// A2A says in its metadata. A task tells each A2UI message of a surface as a
+// part of a message of the agent: in its stream as the agent draws, and in
+// its history.
+func TestSurfacesOverA2A(t *testing.T) {
+	t.Parallel()
+	const basic, agents = "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json", "urn:aviary:a2ui:v1"
+	for _, binding := range bindings {
+		t.Run(string(binding), func(t *testing.T) {
+			t.Parallel()
+			aviary := install(t)
+			s := aviary.supervisor()
+			remote := s.remote(s.agent(s.project(), `{"harness": "opencode"}`), binding)
+			ctx := context.Background()
+			// a2ui reports whether the part carries the A2UI message.
+			a2ui := func(part *a2a.Part, message map[string]any) bool {
+				return part.MediaType == "application/a2ui+json" && part.Metadata["mimeType"] == "application/a2ui+json" && reflect.DeepEqual(part.Data(), message)
+			}
+
+			stream := receiving(t, remote.SendStreamingMessage(ctx, &a2a.SendMessageRequest{Message: showing(saying("", "chart it"), "1.0", basic, agents)}))
+			accepted := stream.task()
+			runner := aviary.given(string(accepted.ID))
+			if !runner.Surfaces {
+				t.Error("the runner was told that the sender shows no surfaces")
+			}
+			runner.report(started("harness-session-1"))
+			stream.status()
+			created := map[string]any{"version": "1.0", "createSurface": map[string]any{"surfaceId": "figures", "catalogId": agents}}
+			changed := map[string]any{"version": "1.0", "updateDataModel": map[string]any{"surfaceId": "figures", "path": "/runs", "value": 3.0}}
+			runner.report(drew("figures", created))
+			first := stream.status()
+			if first.State != a2a.TaskStateWorking || first.Message == nil || first.Message.Role != a2a.MessageRoleAgent || first.Message.ID == "" ||
+				!slices.Contains(first.Message.Extensions, "https://a2ui.org/a2a-extension/a2ui/v1.0") ||
+				len(first.Message.Parts) != 1 || !a2ui(first.Message.Parts[0], created) {
+				t.Fatalf("status of the task whose agent drew = %+v, message %+v", first, first.Message)
+			}
+			runner.report(said("Here."))
+			stream.chunk()
+			runner.report(drew("figures", changed))
+			if second := stream.status(); second.Message == nil || second.Message.ID == first.Message.ID ||
+				len(second.Message.Parts) != 1 || !a2ui(second.Message.Parts[0], changed) {
+				t.Errorf("status of the task whose agent drew again = %+v, message %+v", second, second.Message)
+			}
+
+			// The task has the surface in its history: while its turn runs,
+			// and afterwards.
+			drawn := func(read *a2a.Task) *a2a.Message {
+				t.Helper()
+				if len(read.History) != 2 || read.History[0].Role != a2a.MessageRoleUser || read.History[1].Role != a2a.MessageRoleAgent ||
+					len(read.History[1].Parts) != 2 || !a2ui(read.History[1].Parts[0], created) || !a2ui(read.History[1].Parts[1], changed) {
+					t.Fatalf("history of the task = %+v", read.History)
+				}
+				return read.History[1]
+			}
+			working := drawn(task(t, remote, accepted.ID))
+			runner.report(finished("end_turn", nil))
+			if done := stream.status(); done.State != a2a.TaskStateCompleted {
+				t.Errorf("last status = %+v", done)
+			}
+			if err := stream.over(); err != nil {
+				t.Errorf("the stream ended with %v", err)
+			}
+			done := task(t, remote, accepted.ID)
+			if kept := drawn(done); kept.ID == "" || kept.ID != working.ID || len(done.Artifacts) != 1 || done.Artifacts[0].Parts[0].Text() != "Here." {
+				t.Errorf("the task that ended has the surface message %q, then %q, and the artifacts %+v", working.ID, kept.ID, done.Artifacts)
+			}
+
+			// A sender that does not say that it shows the agents' catalog
+			// with A2UI 1.0 shows no surfaces.
+			for what, message := range map[string]*a2a.Message{
+				"a sender that says nothing":           saying("", "hello"),
+				"a sender that shows another catalog":  showing(saying("", "hello"), "1.0", basic),
+				"a sender that shows no catalog":       showing(saying("", "hello"), "1.0"),
+				"a sender that shows it with A2UI 0.9": showing(saying("", "hello"), "0.9", agents),
+			} {
+				if aviary.given(string(tell(t, remote, message).ID)).Surfaces {
+					t.Errorf("the runner of %s was told that the sender shows surfaces", what)
+				}
+			}
+			malformed := saying("", "hello")
+			malformed.Metadata = map[string]any{"a2uiRendererCapabilities": "all"}
+			if aviary.given(string(tell(t, remote, malformed).ID)).Surfaces {
+				t.Error("the runner of a sender whose capabilities are not an object was told that the sender shows surfaces")
+			}
+		})
 	}
 }

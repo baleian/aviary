@@ -25,7 +25,7 @@ import (
 var (
 	a2aCapabilities = a2a.AgentCapabilities{
 		Streaming:  true,
-		Extensions: []a2a.AgentExtension{structuredinput.NewExtension(structuredinput.DefaultDraft)},
+		Extensions: []a2a.AgentExtension{structuredinput.NewExtension(structuredinput.DefaultDraft), a2uiSupport},
 	}
 	// Besides text, an agent takes the answer to an approval request as
 	// data, and asks for it with data.
@@ -211,7 +211,7 @@ func (h a2aHandler) accept(ctx context.Context, request *a2a.SendMessageRequest)
 		return store.Turn{}, nil, err
 	}
 	turn, err := h.driver.Accept(ctx, session.ID, callerIn(ctx).id, store.Message{
-		ID: message.ID, Text: sent.text, Attachments: attachments, Links: sent.links,
+		ID: message.ID, Text: sent.text, Attachments: attachments, Links: sent.links, Surfaces: shows(message),
 	})
 	if err != nil {
 		return store.Turn{}, nil, refused(err)
@@ -470,6 +470,24 @@ func (h a2aHandler) stream(ctx context.Context, turn store.Turn, history *int, y
 				// The status of a turn that has ended by now is the
 				// stream's last event.
 				if turn.EndedAt == nil && !yield(statusEvent(turn, task, nil), nil) {
+					return
+				}
+			case event.Type == events.SurfaceUpdate:
+				if _, err := record.Add(event.Type, event.Data); err != nil {
+					slog.WarnContext(ctx, "skip invalid turn event", "turn", turn.ID, "event", event.ID, "error", err)
+					continue
+				}
+				// The agent drew on a surface: a message of the task, which
+				// goes on working.
+				var update struct {
+					Message json.RawMessage `json:"message"`
+				}
+				// The record has just read the event.
+				_ = json.Unmarshal([]byte(event.Data), &update)
+				shown := statusEvent(turn, task, nil)
+				// Each of a surface's messages is a message of its own here.
+				shown.Status.Message = surfaceOf(turn, task, "event "+event.ID, []json.RawMessage{update.Message})
+				if !yield(shown, nil) {
 					return
 				}
 			case event.Type == events.ApprovalRequested:

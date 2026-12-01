@@ -15,10 +15,11 @@ import (
 const responseArtifact = "response"
 
 // taskOf returns the turn as an A2A task in the context of its session. Its
-// history is the turn's message, with the parts sent, and what the agent
-// said, from the turn's items, is its response artifact: a part for each of
-// the agent's messages, which read as one text. waiting is the approval
-// request for whose answer the turn waits, if it waits for one.
+// history is the turn's message, with the parts sent, followed by a message
+// of the agent for each surface that the agent drew. What the agent said,
+// from the turn's items, is its response artifact: a part for each of the
+// agent's messages, which read as one text. waiting is the approval request
+// for whose answer the turn waits, if it waits for one.
 func taskOf(turn store.Turn, sent a2a.ContentParts, items []json.RawMessage, waiting *asked) *a2a.Task {
 	task := &a2a.Task{ID: a2a.TaskID(turn.ID.String()), ContextID: turn.SessionID.String()}
 	task.Status = statusOf(turn, task, waiting)
@@ -31,15 +32,21 @@ func taskOf(turn store.Turn, sent a2a.ContentParts, items []json.RawMessage, wai
 	}
 	var said a2a.ContentParts
 	for _, encoded := range items {
-		var item struct{ Type, Text string }
+		var item struct {
+			Type, Text, ID string
+			Messages       []json.RawMessage
+		}
 		// The items are the Supervisor's own records.
-		if json.Unmarshal(encoded, &item) != nil || item.Type != "message" || item.Text == "" {
-			continue
+		_ = json.Unmarshal(encoded, &item)
+		switch {
+		case item.Type == "surface" && len(item.Messages) > 0:
+			task.History = append(task.History, surfaceOf(turn, task, "surface "+item.ID, item.Messages))
+		case item.Type == "message" && item.Text != "":
+			if len(said) > 0 {
+				item.Text = "\n\n" + item.Text
+			}
+			said = append(said, a2a.NewTextPart(item.Text))
 		}
-		if len(said) > 0 {
-			item.Text = "\n\n" + item.Text
-		}
-		said = append(said, a2a.NewTextPart(item.Text))
 	}
 	if len(said) > 0 {
 		task.Artifacts = []*a2a.Artifact{{ID: responseArtifact, Name: responseArtifact, Parts: said}}
