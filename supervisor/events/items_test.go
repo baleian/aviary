@@ -1,6 +1,7 @@
 package events
 
 import (
+	"encoding/json"
 	"slices"
 	"testing"
 )
@@ -155,13 +156,13 @@ func TestRecord(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			turn := newRecord()
+			turn := NewRecord()
 			for _, event := range test.events {
-				if err := turn.add(event.kind, event.data); err != nil {
+				if _, err := turn.Add(event.kind, event.data); err != nil {
 					t.Fatalf("add %s %s: %v", event.kind, event.data, err)
 				}
 			}
-			encoded, err := turn.encode()
+			encoded, err := turn.Items()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -177,20 +178,65 @@ func TestRecord(t *testing.T) {
 }
 
 func TestRecordLeavesOutWhatItCannotRead(t *testing.T) {
-	turn := newRecord()
-	if err := turn.add(messageDelta, `{"text": "kept"}`); err != nil {
+	turn := NewRecord()
+	if _, err := turn.Add(messageDelta, `{"text": "kept"}`); err != nil {
 		t.Fatal(err)
 	}
 	for _, data := range []string{`{"text": `, `{"text": 1}`, `[]`} {
-		if err := turn.add(messageDelta, data); err == nil {
-			t.Errorf("add(%s) succeeded, want an error", data)
+		if said, err := turn.Add(messageDelta, data); err == nil || said != (Delta{}) {
+			t.Errorf("add(%s) = %+v, %v, want an error", data, said, err)
 		}
 	}
-	encoded, err := turn.encode()
+	encoded, err := turn.Items()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(encoded) != 1 || string(encoded[0]) != `{"type":"message","text":"kept"}` {
 		t.Errorf("items = %q", encoded)
+	}
+}
+
+// With each event, a record tells the text that the event adds to what the
+// agent says, and whether the text begins a message: an item of its own.
+func TestRecordTellsWhatTheAgentSays(t *testing.T) {
+	turn := NewRecord()
+	for i, step := range []struct {
+		kind, data string
+		said       Delta
+	}{
+		{messageDelta, `{"text": "Hel", "message_id": "m1"}`, Delta{"Hel", true}},
+		{messageDelta, `{"text": "lo", "message_id": "m1"}`, Delta{"lo", false}},
+		{toolCall, `{"id": "t1", "title": "ls"}`, Delta{}},
+		{messageDelta, `{"text": "Two", "message_id": "m1"}`, Delta{"Two", true}},
+		{toolUpdate, `{"id": "t1", "status": "completed"}`, Delta{}},
+		{messageDelta, `{"text": " files", "message_id": "m1"}`, Delta{" files", false}},
+		{messageDelta, `{"text": "Next", "message_id": "m2"}`, Delta{"Next", true}},
+		{thoughtDelta, `{"text": "hm"}`, Delta{}},
+		{messageDelta, `{"text": "", "message_id": "m2"}`, Delta{}},
+		{messageDelta, `{"text": "!", "message_id": "m2"}`, Delta{"!", true}},
+		{TurnCompleted, `{"stop_reason": "end_turn"}`, Delta{}},
+	} {
+		said, err := turn.Add(step.kind, step.data)
+		if err != nil || said != step.said {
+			t.Errorf("event %d, %s %s: said %+v, %v, want %+v", i, step.kind, step.data, said, err, step.said)
+		}
+	}
+	// The texts that begin a message are the items' first.
+	encoded, err := turn.Items()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var messages []string
+	for _, item := range encoded {
+		var decoded struct{ Type, Text string }
+		if err := json.Unmarshal(item, &decoded); err != nil {
+			t.Fatal(err)
+		}
+		if decoded.Type == itemMessage {
+			messages = append(messages, decoded.Text)
+		}
+	}
+	if want := []string{"Hello", "Two files", "Next", "!"}; !slices.Equal(messages, want) {
+		t.Errorf("messages = %q, want %q", messages, want)
 	}
 }
