@@ -20,7 +20,7 @@ func (a *api) agentCard(w http.ResponseWriter, r *http.Request) error {
 	if agent.DeletedAt != nil {
 		return errNotFound
 	}
-	card, err := json.Marshal(cardOf(agent, addressOf(r)))
+	card, err := json.Marshal(cardOf(agent, a.addressFor(r)))
 	if err != nil {
 		return err
 	}
@@ -32,8 +32,12 @@ func (a *api) agentCard(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// addressOf returns the address at which the request reached the API.
-func addressOf(r *http.Request) string {
+// addressFor returns the address of the API: the one that the installation
+// names, or else the one at which the request reached it.
+func (a *api) addressFor(r *http.Request) string {
+	if a.address != "" {
+		return a.address
+	}
 	scheme := "http"
 	if r.TLS != nil {
 		scheme = "https"

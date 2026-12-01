@@ -19,6 +19,7 @@ supervisor:
     admins: [platform]
     users: [team-a, team-b]
   allowedOrigins: [https://aviary.example.com]
+  url: https://api.aviary.example.com
 stateMetrics:
   enabled: false
 # Substrate installed separately from Aviary.

@@ -28,10 +28,12 @@ GET /a2a/agents/{id}/.well-known/agent-card.json
 ```
 
 Returns the agent's card. It names the agent by its name and description,
-or by its slug where it has none, and lists the address with its bindings.
-The agent has one skill, itself. The card does not say how callers
-authenticate. Every member of the agent's project may read it. A deleted
-agent has no card: returns 404.
+or by its slug where it has none, and lists the address with its bindings:
+at the installation's `supervisor.url` (see
+[Configuration](../configuration.md#supervisor)), or else at the address of
+the request. The agent has one skill, itself. The card does not say how
+callers authenticate. Every member of the agent's project may read it. A
+deleted agent has no card: returns 404.
 
 ## Operations
 

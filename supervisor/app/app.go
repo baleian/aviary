@@ -21,6 +21,7 @@ import (
 	"os/signal"
 	"slices"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -57,6 +58,7 @@ const (
 	adminGroups        = "AVIARY_ADMIN_GROUPS"
 	userGroups         = "AVIARY_USER_GROUPS"
 	allowedOrigins     = "AVIARY_ALLOWED_ORIGINS"
+	apiURL             = "AVIARY_API_URL"
 	harnesses          = "AVIARY_HARNESSES"
 	runnerImage        = "AVIARY_RUNNER_IMAGE"
 	maxQueuedTurns     = "AVIARY_MAX_QUEUED_TURNS"
@@ -331,6 +333,10 @@ func serve(ctx context.Context, database string, plugins Plugins) error {
 	if err != nil {
 		return err
 	}
+	public, err := apiAddress()
+	if err != nil {
+		return err
+	}
 	config, err := driverConfig(ctx)
 	if err != nil {
 		return err
@@ -359,22 +365,23 @@ func serve(ctx context.Context, database string, plugins Plugins) error {
 	if on.metrics, err = net.Listen("tcp", metricsAddr); err != nil {
 		return err
 	}
-	return serveOn(ctx, on, st, ev, client, config, keys, stores, callers, origins, settings.Atespace, secured, outbound.Client(config.Localhost))
+	return serveOn(ctx, on, st, ev, client, config, keys, stores, callers, origins, public, settings.Atespace, secured, outbound.Client(config.Localhost))
 }
 
 // serveOn serves on the listeners until ctx is done. keys seal the stored
 // secrets, stores read the secrets in secret stores, callers says who may use
 // the API, origins are the origins whose pages may call it from a browser,
-// and atespace holds the sandboxes. The credentials server uses TLS with
-// secured, or no TLS if it is nil. reach asks providers and MCP servers for
-// their models and tools.
-func serveOn(ctx context.Context, on ports, st store.Store, ev *events.Streams, sandboxes driver.Sandboxes, config driver.Config, keys *secret.Keys, stores *secret.Stores, callers api.Callers, origins []string, atespace string, secured *tls.Config, reach *http.Client) error {
+// address is where clients reach it, if the installation says, and atespace
+// holds the sandboxes. The credentials server uses TLS with secured, or no
+// TLS if it is nil. reach asks providers and MCP servers for their models and
+// tools.
+func serveOn(ctx context.Context, on ports, st store.Store, ev *events.Streams, sandboxes driver.Sandboxes, config driver.Config, keys *secret.Keys, stores *secret.Stores, callers api.Callers, origins []string, address, atespace string, secured *tls.Config, reach *http.Client) error {
 	m := metrics.New(slices.Sorted(maps.Keys(config.Harnesses)), stores.Kinds())
 	stores.Asked = m.SecretRead
 	st = announcing{Store: st, events: ev}
 	dr := driver.New(config, sandboxes, st, ev, m)
 	apiServer := &http.Server{
-		Handler:           crossOrigin(origins, api.New(ctx, st, ev, dr, keys, stores, callers, reach)),
+		Handler:           crossOrigin(origins, api.New(ctx, st, ev, dr, keys, stores, callers, address, reach)),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	// The egress gateway asks for secrets on a port of its own. A peer that
@@ -538,6 +545,22 @@ func browserOrigins() ([]string, error) {
 		}
 	}
 	return allowed, nil
+}
+
+// apiAddress reads the address at which clients reach the API, such as
+// https://aviary.example.com. It is optional: without it, the API names the
+// address at which each request reached it.
+func apiAddress() (string, error) {
+	address := os.Getenv(apiURL)
+	if address == "" {
+		return "", nil
+	}
+	parsed, err := url.Parse(address)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" ||
+		parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return "", fmt.Errorf("%s must be the address of the API, such as https://aviary.example.com", apiURL)
+	}
+	return strings.TrimSuffix(address, "/"), nil
 }
 
 // crossOrigin returns the API for browsers: pages of the origins may call

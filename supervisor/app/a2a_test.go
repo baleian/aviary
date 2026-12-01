@@ -161,6 +161,25 @@ func TestAgentCard(t *testing.T) {
 	}
 }
 
+// The card names the address that the installation gives the API, whatever
+// the address of the request.
+func TestAgentCardNamesTheAddressOfTheInstallation(t *testing.T) {
+	t.Parallel()
+	aviary := install(t)
+	aviary.address = "https://aviary.example.com"
+	s := aviary.supervisor()
+	agent := s.agent(s.project(), `{"harness": "opencode"}`)
+	card, err := agentcard.NewResolver(httpClient).Resolve(context.Background(), s.api+"/a2a/agents/"+agent+a2aCardPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, served := range card.SupportedInterfaces {
+		if served.URL != "https://aviary.example.com/a2a/agents/"+agent {
+			t.Errorf("the card names the address %s", served.URL)
+		}
+	}
+}
+
 // a2aCardPath is the path of an agent's card below the agent's address.
 const a2aCardPath = "/.well-known/agent-card.json"
 

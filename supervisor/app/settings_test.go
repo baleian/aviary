@@ -184,6 +184,37 @@ func TestLocalhostOfProviders(t *testing.T) {
 	}
 }
 
+// The address of the API is an HTTP or HTTPS URL, and is optional.
+func TestAPIAddress(t *testing.T) {
+	for given, want := range map[string]string{
+		"":                             "",
+		"https://aviary.example.com":   "https://aviary.example.com",
+		"https://aviary.example.com/":  "https://aviary.example.com",
+		"http://localhost:8080":        "http://localhost:8080",
+		"https://example.com/aviary":   "https://example.com/aviary",
+		"https://example.com/aviary/":  "https://example.com/aviary",
+		"https://[2001:db8::10]:8443/": "https://[2001:db8::10]:8443",
+	} {
+		t.Setenv(apiURL, given)
+		if got, err := apiAddress(); err != nil || got != want {
+			t.Errorf("%q = %q, %v; want %q", given, got, err, want)
+		}
+	}
+	for _, wrong := range []string{
+		"aviary.example.com",
+		"ftp://aviary.example.com",
+		"https://",
+		"https://user@aviary.example.com",
+		"https://aviary.example.com?a=b",
+		"https://aviary.example.com#top",
+	} {
+		t.Setenv(apiURL, wrong)
+		if got, err := apiAddress(); err == nil || !strings.Contains(err.Error(), apiURL) {
+			t.Errorf("%q = %q, %v; want an error that names the setting", wrong, got, err)
+		}
+	}
+}
+
 // allowedSecretStores reads the allowed hosts and the cache duration, and
 // serves the kinds of the given plugins.
 func TestSecretStoreSettings(t *testing.T) {

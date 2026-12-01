@@ -89,6 +89,8 @@ type installation struct {
 	// origins are the origins whose pages may call the API from a browser:
 	// none unless a test sets them.
 	origins []string
+	// address is where clients reach the API, if a test says.
+	address string
 	// endpoints serve the model providers and MCP servers that the
 	// Supervisors ask for their models and tools.
 	endpoints *endpoints
@@ -185,7 +187,7 @@ func (i *installation) supervisor() *supervisor {
 	stopped := make(chan error, 1)
 	reach := outbound.Through(i.config.Localhost, i.endpoints)
 	go func() {
-		stopped <- serveOn(ctx, on, i.records, ev, i.service, i.config, i.keys, stores, i.callers, i.origins, atespace, nil, reach)
+		stopped <- serveOn(ctx, on, i.records, ev, i.service, i.config, i.keys, stores, i.callers, i.origins, i.address, atespace, nil, reach)
 	}()
 	s.stop = sync.OnceFunc(func() {
 		stop()

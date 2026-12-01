@@ -66,6 +66,8 @@ spec:
               value: {{ .Values.supervisor.auth.users | toJson | quote }}
             - name: AVIARY_ALLOWED_ORIGINS
               value: {{ .Values.supervisor.allowedOrigins | toJson | quote }}
+            - name: AVIARY_API_URL
+              value: {{ .Values.supervisor.url | quote }}
             - name: AVIARY_SANDBOX_ATESPACE
               value: {{ .Values.substrate.atespace | quote }}
             - name: AVIARY_SANDBOX_POOL

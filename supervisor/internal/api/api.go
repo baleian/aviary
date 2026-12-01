@@ -47,8 +47,11 @@ type api struct {
 	// requests and follows no redirect.
 	resolver *credentials.Resolver
 	outbound *http.Client
-	changes  *changes
-	closing  <-chan struct{}
+	// address is where clients reach the API, or empty if the installation
+	// does not say.
+	address string
+	changes *changes
+	closing <-chan struct{}
 }
 
 type apiError struct {
@@ -80,13 +83,15 @@ var (
 var slugForm = regexp.MustCompile(`^[a-z]([-a-z0-9]{0,61}[a-z0-9])?$`)
 
 // New returns the API handler. Its event streams end when ctx is done, if
-// not before. reach asks model providers and MCP servers for their models and
-// tools, and follows no redirect.
-func New(ctx context.Context, st store.Store, ev *events.Streams, dr *driver.Driver, keys *secret.Keys, stores *secret.Stores, callers Callers, reach *http.Client) http.Handler {
+// not before. address is where clients reach the API, such as
+// https://aviary.example.com, or empty: the API then names the address at
+// which each request reached it. reach asks model providers and MCP servers
+// for their models and tools, and follows no redirect.
+func New(ctx context.Context, st store.Store, ev *events.Streams, dr *driver.Driver, keys *secret.Keys, stores *secret.Stores, callers Callers, address string, reach *http.Client) http.Handler {
 	a := &api{
 		store: st, events: ev, driver: dr, keys: keys, stores: stores, callers: callers,
 		resolver: &credentials.Resolver{Store: st, Keys: keys, Stores: stores}, outbound: reach,
-		changes: newChanges(), closing: ctx.Done(),
+		address: address, changes: newChanges(), closing: ctx.Done(),
 	}
 	go a.sendChanges(ctx)
 	mux := http.NewServeMux()

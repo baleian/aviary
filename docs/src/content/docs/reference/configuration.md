@@ -30,6 +30,7 @@ in a values file of your own: with `--values` when you
 | `supervisor.auth.admins`, `.users` | Groups of the identity provider whose members administer the installation, and groups whose members may use the API besides the administrators. Both are empty by default: with an identity provider, nobody is then an administrator, and every authenticated user may use the API. |
 | `supervisor.serviceAccountAnnotations` | Annotations of the Supervisors' service account, such as the role that IRSA gives them. The Supervisors keep the files that messages carry in the [object storage](../operate/storage.md#the-object-storage). |
 | `supervisor.allowedOrigins` | Origins whose pages may call the API from a browser, such as `https://aviary.example.com`. `*` allows every origin, and one `*` inside an origin matches any characters: `https://*.example.com` allows every host under `example.com`, at any depth. Empty by default: browsers then let only pages at the API's own address call it. |
+| `supervisor.url` | The address at which clients reach the API, such as `https://aviary.example.com`, which the agents' [A2A](./api/a2a.md) cards name. Empty by default: a card then names the address of the request for it, which is not the clients' address behind a proxy that changes the host or ends TLS. |
 
 ## State metrics
 

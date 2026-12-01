@@ -111,7 +111,7 @@ func TestTheListingOfAnEndpointThatDoesNotAnswerEnds(t *testing.T) {
 	}}}
 	ctx, stop := context.WithCancel(context.Background())
 	t.Cleanup(stop)
-	server := httptest.NewServer(New(ctx, memorystore.New(), events.New(memorylog.New()), nil, testenv.Keys(t), nil, Callers{}, reach))
+	server := httptest.NewServer(New(ctx, memorystore.New(), events.New(memorylog.New()), nil, testenv.Keys(t), nil, Callers{}, "", reach))
 	t.Cleanup(server.Close)
 	post := func(path, body string, into any) int {
 		t.Helper()
