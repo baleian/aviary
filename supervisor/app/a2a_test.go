@@ -797,10 +797,21 @@ func TestCancelledTask(t *testing.T) {
 			runner.report(started("harness-session-1"))
 			runner.report(said("Let me"))
 			// With no room for its sandbox, the second turn waits in the queue.
+			// It ends at once, and so does its stream.
 			queued := tell(t, remote, saying("", "two"))
+			waiting := receiving(t, remote.SubscribeToTask(ctx, &a2a.SubscribeToTaskRequest{ID: queued.ID}))
+			if submitted := waiting.task(); submitted.Status.State != a2a.TaskStateSubmitted {
+				t.Errorf("the stream of the queued task began with the status %+v", submitted.Status)
+			}
 			if cancelled, err := remote.CancelTask(ctx, &a2a.CancelTaskRequest{ID: queued.ID}); err != nil ||
 				cancelled.ID != queued.ID || cancelled.Status.State != a2a.TaskStateCanceled || len(cancelled.History) != 1 {
 				t.Errorf("cancel the queued task: %+v, %v", cancelled, err)
+			}
+			if last := waiting.status(); last.State != a2a.TaskStateCanceled {
+				t.Errorf("last status of the queued task's stream = %+v", last)
+			}
+			if err := waiting.over(); err != nil {
+				t.Errorf("the stream of the queued task ended with %v", err)
 			}
 
 			// The request to cancel a running task is answered once the turn
