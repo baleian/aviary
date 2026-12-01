@@ -1729,6 +1729,51 @@ func TestTaskThatWaitsOnASurface(t *testing.T) {
 	}
 }
 
+// A message whose turn comes to wait for a person is answered with the task
+// as it is then, which requires input: for an approval, or on a surface.
+func TestMessageIsAnsweredWithTheTaskThatRequiresInput(t *testing.T) {
+	t.Parallel()
+	const agents = "urn:aviary:a2ui:v1"
+	for what, asking := range map[string][]message{
+		"an approval": {asks("1", "rm -r build")},
+		"a surface": {
+			drew("mail", map[string]any{"version": "1.0", "createSurface": map[string]any{"surfaceId": "mail", "catalogId": agents}}),
+			waitsOn("mail", "1"),
+		},
+	} {
+		t.Run(what, func(t *testing.T) {
+			t.Parallel()
+			aviary := install(t)
+			s := aviary.supervisor()
+			remote := s.remote(s.agent(s.project(), `{"harness": "opencode"}`), a2a.TransportProtocolJSONRPC)
+			type answer struct {
+				result a2a.SendMessageResult
+				err    error
+			}
+			sent := make(chan answer, 1)
+			go func() {
+				result, err := remote.SendMessage(context.Background(), &a2a.SendMessageRequest{Message: showing(saying("", "write to Kim"), "1.0", agents)})
+				sent <- answer{result, err}
+			}()
+			runner := &runner{Turn: aviary.service.Turn(t), installation: aviary}
+			runner.report(started("harness-session"))
+			for _, event := range asking {
+				runner.report(event)
+			}
+			select {
+			case got := <-sent:
+				waiting, isTask := got.result.(*a2a.Task)
+				if got.err != nil || !isTask || string(waiting.ID) != runner.ID || waiting.Status.State != a2a.TaskStateInputRequired ||
+					waiting.Status.Message == nil || len(waiting.History) == 0 {
+					t.Errorf("the message was answered with %+v, %v; want the task that requires input", got.result, got.err)
+				}
+			case <-time.After(patience):
+				t.Error("the message was not answered when its task came to require input")
+			}
+		})
+	}
+}
+
 // A task with several requests that wait asks for the oldest first. The
 // answers that a member gives over A2A are the member's: the turn's events
 // name who answered an approval request and who answered on a surface, and

@@ -394,8 +394,13 @@ func (h a2aHandler) until(ctx context.Context, turn store.Turn, asks bool) (stor
 			case asks && (event.Type == events.ApprovalRequested || event.Type == events.SurfaceWaiting):
 				// The request is stored before its event is written, and
 				// may have its answer by now.
-				if asked, err := h.waiting(ctx, turn); err != nil || asked != nil {
+				asked, err := h.waiting(ctx, turn)
+				if err != nil {
 					return turn, err
+				}
+				if asked != nil {
+					// The turn may have started since it was read.
+					return h.store.Turn(ctx, turn.ID)
 				}
 			}
 		}
