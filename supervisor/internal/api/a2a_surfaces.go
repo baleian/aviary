@@ -150,16 +150,22 @@ func answerOf(turn store.Turn, task *a2a.Task, at int, surface, text string, act
 		parts = append(parts, a2a.NewTextPart(text))
 	}
 	if action != nil {
-		acted := map[string]any{"name": action.Name, "surfaceId": surface, "context": json.RawMessage("{}")}
-		if len(action.Context) > 0 {
-			acted["context"] = action.Context
-		}
-		// The parts of the action are JSON already.
-		encoded, _ := json.Marshal(map[string]any{"version": "1.0", "action": acted})
-		parts = append(parts, drawn(encoded))
+		parts = append(parts, actionPart(surface, *action))
 	}
 	answer := a2a.NewMessageForTask(a2a.MessageRoleUser, task, parts...)
 	// The same answer has the same message, however often it is read.
 	answer.ID = uuid.NewSHA1(turn.ID, []byte("answer "+strconv.Itoa(at))).String()
 	return answer
+}
+
+// actionPart returns the part that reports the action of a button on the
+// surface, as an A2UI message.
+func actionPart(surface string, action pressed) *a2a.Part {
+	acted := map[string]any{"name": action.Name, "surfaceId": surface, "context": json.RawMessage("{}")}
+	if len(action.Context) > 0 {
+		acted["context"] = action.Context
+	}
+	// The parts of the action are JSON already.
+	encoded, _ := json.Marshal(map[string]any{"version": "1.0", "action": acted})
+	return drawn(encoded)
 }

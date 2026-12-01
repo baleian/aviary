@@ -1803,3 +1803,116 @@ func TestAnswersOverA2AAreTheirSenders(t *testing.T) {
 		}
 	}
 }
+
+// A button of a surface that the agent did not wait on outlasts its turn. A
+// message that reports the button's action, and refers to the surface's
+// task, is the next message of the context, and its turn's runner gets the
+// action.
+func TestActionOnTheSurfaceOfAnEndedTask(t *testing.T) {
+	t.Parallel()
+	const agents = "urn:aviary:a2ui:v1"
+	for _, binding := range bindings {
+		t.Run(string(binding), func(t *testing.T) {
+			t.Parallel()
+			aviary := install(t)
+			s := aviary.supervisor()
+			agent := s.agent(s.project(), `{"harness": "opencode"}`)
+			remote := s.remote(agent, binding)
+			ctx := context.Background()
+			at := &a2a.SendMessageConfig{ReturnImmediately: true}
+
+			first := tell(t, remote, showing(saying("", "how do the trials do?"), "1.0", agents))
+			runner := aviary.given(string(first.ID))
+			runner.report(started("harness-session"))
+			runner.report(drew("churn", map[string]any{"version": "1.0", "createSurface": map[string]any{"surfaceId": "churn", "catalogId": agents}}))
+			runner.report(finished("end_turn", nil))
+			elsewhere := tell(t, remote, saying("", "hello"))
+			s.run(string(elsewhere.ID), "Hi.")
+
+			pressed := func(name, surface string, context any) map[string]any {
+				return map[string]any{
+					"name": name, "surfaceId": surface, "sourceComponentId": "win", "timestamp": "2026-12-01T10:00:00Z",
+					"context": context, "userMessage": "Win them back",
+				}
+			}
+			trial := map[string]any{"segment": "trial"}
+			// reporting returns a message of the context that refers to the
+			// tasks and has the parts.
+			reporting := func(tasks []a2a.TaskID, parts ...*a2a.Part) *a2a.Message {
+				message := showing(a2a.NewMessage(a2a.MessageRoleUser, parts...), "1.0", agents)
+				message.ContextID, message.ReferenceTasks = first.ContextID, tasks
+				return message
+			}
+			one := []a2a.TaskID{first.ID}
+			lone := reporting(one, acting(pressed("win_back", "churn", trial)))
+			lone.ContextID = ""
+			for what, message := range map[string]*a2a.Message{
+				"an action that refers to no task":                reporting(nil, acting(pressed("win_back", "churn", trial))),
+				"an action that refers to two tasks":              reporting([]a2a.TaskID{first.ID, elsewhere.ID}, acting(pressed("win_back", "churn", trial))),
+				"an action on a surface of another context":       reporting([]a2a.TaskID{elsewhere.ID}, acting(pressed("win_back", "churn", trial))),
+				"an action that refers to a task that is not one": reporting([]a2a.TaskID{"the-first-one"}, acting(pressed("win_back", "churn", trial))),
+				"an action without a name":                        reporting(one, acting(pressed("", "churn", trial))),
+				"an action without a surface":                     reporting(one, acting(pressed("win_back", "", trial))),
+				"an action whose context is a list":               reporting(one, acting(pressed("win_back", "churn", []any{1}))),
+				"two actions":                                     reporting(one, acting(pressed("win_back", "churn", trial)), acting(pressed("remind", "churn", trial))),
+				"an action in a message that starts a context":    lone,
+			} {
+				if _, err := remote.SendMessage(ctx, &a2a.SendMessageRequest{Message: message, Config: at}); !errors.Is(err, a2a.ErrInvalidParams) {
+					t.Errorf("%s: %v, want %v", what, err, a2a.ErrInvalidParams)
+				}
+			}
+			// A refused message starts no session.
+			var listed struct{ Sessions []struct{ ID string } }
+			if status, _ := s.request("GET", "/v1/agents/"+agent+"/sessions", "", &listed); status != http.StatusOK || len(listed.Sessions) != 2 {
+				t.Errorf("the agent has the sessions %+v, want the two that the accepted messages started", listed.Sessions)
+			}
+
+			// The action is the turn's, with the data of the surface as the
+			// message's metadata has it, and the turn's text is what the
+			// button says.
+			message := reporting(one, acting(pressed("win_back", "churn", trial)))
+			message.Metadata["a2uiRendererDataModel"] = map[string]any{"version": "1.0", "surfaces": map[string]any{"churn": map[string]any{"rows": []any{1.0, 2.0}}}}
+			second := tell(t, remote, message)
+			runner = aviary.given(string(second.ID))
+			carried := `{"turn": "` + string(first.ID) + `", "surface": "churn", "name": "win_back", "context": {"segment": "trial"}, "data": {"rows": [1, 2]}}`
+			if runner.Text != "Win them back" || !runner.Surfaces || !sameJSON(t, string(runner.Action), carried) {
+				t.Errorf("the runner got the text %q and the action %s, want %s", runner.Text, runner.Action, carried)
+			}
+			// The task tells its message with the action, and the task that
+			// the message refers to.
+			sent := second.History[0]
+			told := map[string]any{"version": "1.0", "action": map[string]any{"name": "win_back", "surfaceId": "churn", "context": trial}}
+			if len(sent.Parts) != 2 || sent.Parts[0].Text() != "Win them back" || sent.Parts[1].MediaType != "application/a2ui+json" ||
+				!reflect.DeepEqual(sent.Parts[1].Data(), told) || !slices.Equal(sent.ReferenceTasks, one) {
+				t.Errorf("the task tells its message as %+v, referring to %v", sent.Parts, sent.ReferenceTasks)
+			}
+			runner.report(started("harness-session"))
+			runner.report(finished("end_turn", nil))
+
+			// A message with text of its own keeps it. Its part says what it
+			// is as A2A 1.0 has it, and its action has no context.
+			bare := a2a.NewDataPart(map[string]any{"version": "1.0", "action": map[string]any{"name": "remind", "surfaceId": "churn"}})
+			bare.MediaType = "application/a2ui+json"
+			worded := tell(t, remote, reporting(one, a2a.NewTextPart("Only the trials."), bare))
+			if runner = aviary.given(string(worded.ID)); runner.Text != "Only the trials." || len(runner.Action) == 0 {
+				t.Errorf("the runner got the text %q and the action %s", runner.Text, runner.Action)
+			}
+			told = map[string]any{"version": "1.0", "action": map[string]any{"name": "remind", "surfaceId": "churn", "context": map[string]any{}}}
+			if sent := worded.History[0].Parts; len(sent) != 2 || !reflect.DeepEqual(sent[1].Data(), told) {
+				t.Errorf("the task tells its message as %+v, want the action %+v", sent, told)
+			}
+			runner.report(started("harness-session"))
+			runner.report(finished("end_turn", nil))
+
+			// The text of a message of an action alone, whose button says
+			// nothing, is the action's name.
+			named := tell(t, remote, reporting(one, bare))
+			if runner := aviary.given(string(named.ID)); runner.Text != "remind" {
+				t.Errorf("the runner got the text %q, want the name of the action", runner.Text)
+			}
+			if given := aviary.service.Given(); len(given) != 5 {
+				t.Errorf("runners were given %v, want the five turns that were accepted", given)
+			}
+		})
+	}
+}

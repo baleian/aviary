@@ -80,9 +80,10 @@ the task waits: to an [approval request](#approval-requests), or on a
   A message carries at most `runtime.maxAttachments` attachments, each of
   at most `runtime.maxAttachmentBytes`, and names at most 32 files
   elsewhere (see [Configuration](../configuration.md#runtime)). A message
-  with a data part is refused with `ContentTypeNotSupportedError`, and a
-  request of more than `runtime.maxMessageBytes` as one that cannot be
-  parsed.
+  may also report the action of a button on a [surface](#surfaces). A
+  message with any other data part is refused with
+  `ContentTypeNotSupportedError`, and a request of more than
+  `runtime.maxMessageBytes` as one that cannot be parsed.
 - **Surfaces.** The agent draws [surfaces](#surfaces) in the turn only if
   the message says that its sender shows them.
 - **The response.** By default, the response is the task once the turn has
@@ -157,9 +158,9 @@ the turn's session.
 - **`history`** has the message that started the turn, with the `messageId`
   that its sender gave it. Its files are `url` parts: an attachment with
   the address at which the API serves it, and a file elsewhere with its
-  own. After it come a message of the agent for each
-  [surface](#surfaces) that the agent drew, and a message of the user for
-  each answer on a surface.
+  own, and an action that it reports is an A2UI part. After it come a
+  message of the agent for each [surface](#surfaces) that the agent drew,
+  and a message of the user for each answer on a surface.
 - **`artifacts`** has the artifact `response` once the agent has said
   something: what the agent has said so far, with a text part for each of
   its messages. The parts read as one text: each part after the first
@@ -238,6 +239,14 @@ it.
   The rest is as for an [approval](#approval-requests): who may answer,
   the first answer, the response, and a message that answers nothing on
   the surface, which is not taken.
+
+- **A button outlasts its task** if the agent did not wait on the button's
+  surface. A message reports its press with a part that has the button's
+  A2UI `action` message, and names the surface's task, alone, in
+  `referenceTaskIds`: an ended task of the message's context. The message
+  is the context's next, and starts a task: its text is its own, or else
+  the action's `userMessage` or name, and the surface's data is taken from
+  `a2uiRendererDataModel` as above.
 
 ## Streams
 

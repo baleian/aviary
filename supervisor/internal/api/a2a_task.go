@@ -29,6 +29,12 @@ func taskOf(turn store.Turn, sent a2a.ContentParts, items []json.RawMessage, wai
 		if message.ID = turn.MessageID; message.ID == "" {
 			message.ID = turn.ID.String()
 		}
+		var reported acted
+		// A message with an action refers to the task of the action's
+		// surface.
+		if turn.Action != nil && json.Unmarshal(turn.Action, &reported) == nil {
+			message.ReferenceTasks = []a2a.TaskID{a2a.TaskID(reported.Turn.String())}
+		}
 		task.History = []*a2a.Message{message}
 	}
 	var said a2a.ContentParts

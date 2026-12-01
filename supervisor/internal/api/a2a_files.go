@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -34,10 +35,14 @@ func attachmentsAt(address string) string {
 	return address + "/v1/attachments/"
 }
 
-// carried is what a message that starts a task carries: its text and its
-// files.
+// carried is what a message that starts a task carries: its text, its files,
+// and the action of a button on a surface of an earlier task, if it reports
+// one.
 type carried struct {
 	text string
+	// action is the action, on the surface of the task that the message
+	// refers to. Whether that task has such a surface is not checked.
+	action *acted
 	// files are the files that the message has in it and the attachments of
 	// its session that it names, in the message's order.
 	files []file
@@ -55,13 +60,17 @@ type file struct {
 }
 
 // carriedBy returns what the message carries: its text parts as one text,
-// with a blank line between them, and its file parts. A file part has the
-// file in it, or names it by its address: an attachment of the API by the
-// address at which it is read, or a file elsewhere. It returns an A2A error
-// for a message that carries what the agents do not take.
+// with a blank line between them, its file parts, and the action that a
+// part reports with an A2UI message. A file part has the file in it, or
+// names it by its address: an attachment of the API by the address at which
+// it is read, or a file elsewhere. It returns an A2A error for a message
+// that carries what the agents do not take.
 func (h a2aHandler) carriedBy(ctx context.Context, message *a2a.Message) (carried, error) {
 	var sent carried
 	var texts []string
+	// said is what the button of the message's action says that its press
+	// means, if it says so.
+	var said string
 	attachments := attachmentsAt(addressIn(ctx))
 	for _, part := range message.Parts {
 		switch content := part.Content.(type) {
@@ -94,8 +103,28 @@ func (h a2aHandler) carriedBy(ctx context.Context, message *a2a.Message) (carrie
 			}
 			sent.links = append(sent.links, link)
 		default:
-			return carried{}, a2a.NewError(a2a.ErrUnsupportedContentType, "a message that starts a task takes text and files")
+			action, acts := acting(part)
+			if !acts {
+				return carried{}, a2a.NewError(a2a.ErrUnsupportedContentType, "a message that starts a task takes text, files and the action of a surface")
+			}
+			if sent.action != nil {
+				return carried{}, a2a.NewError(a2a.ErrInvalidParams, "a message reports at most one action")
+			}
+			acted, err := actedOn(message, action)
+			if err != nil {
+				return carried{}, err
+			}
+			sent.action = &acted
+			said, _ = action["userMessage"].(string)
 		}
+	}
+	// A message of an action alone has what the button says as its text, or
+	// else the action's name.
+	if len(texts) == 0 && sent.action != nil {
+		if said == "" {
+			said = sent.action.Name
+		}
+		texts = []string{said}
 	}
 	sent.text = strings.Join(texts, "\n\n")
 	size, most := h.driver.AttachmentLimits()
@@ -110,6 +139,9 @@ func (h a2aHandler) carriedBy(ctx context.Context, message *a2a.Message) (carrie
 		return carried{}, a2a.NewError(a2a.ErrInvalidParams, fmt.Sprintf("a message carries at most %d files", most))
 	case len(sent.links) > maxLinks:
 		return carried{}, a2a.NewError(a2a.ErrInvalidParams, fmt.Sprintf("a message names at most %d files elsewhere", maxLinks))
+	case sent.action != nil && message.ContextID == "":
+		// The message starts a session, which has no surfaces yet.
+		return carried{}, a2a.NewError(a2a.ErrInvalidParams, "a message with an action continues the context of the action's surface")
 	}
 	for _, file := range sent.files {
 		switch {
@@ -151,9 +183,40 @@ func (h a2aHandler) attach(ctx context.Context, session store.Session, files []f
 	return attachments, nil
 }
 
+// actedOn returns the action that a message reports with an A2UI message: a
+// button's action on a surface of the task that the message refers to, with
+// the surface's data as the message's metadata has it. What it names is not
+// checked.
+func actedOn(message *a2a.Message, action map[string]any) (acted, error) {
+	if len(message.ReferenceTasks) != 1 {
+		return acted{}, a2a.NewError(a2a.ErrInvalidParams, "a message with an action refers to the task of the action's surface alone, in referenceTaskIds")
+	}
+	// A task that cannot be a turn is refused as one that is not the
+	// session's.
+	turn, _ := uuid.Parse(string(message.ReferenceTasks[0]))
+	reported := acted{Turn: turn}
+	reported.Surface, _ = action["surfaceId"].(string)
+	reported.Name, _ = action["name"].(string)
+	var err error
+	if context, given := action["context"]; given {
+		if reported.Context, err = json.Marshal(context); err != nil {
+			return acted{}, err
+		}
+	}
+	model, _ := message.Metadata[a2uiData].(map[string]any)
+	surfaces, _ := model["surfaces"].(map[string]any)
+	if data, changed := surfaces[reported.Surface].(map[string]any); changed {
+		if reported.Data, err = json.Marshal(data); err != nil {
+			return acted{}, err
+		}
+	}
+	return reported, nil
+}
+
 // sentIn returns the parts of the turn's message as a task tells them: its
 // text, the attachments that it carries, each by the address at which the
-// API at the address serves it, and the files elsewhere that it names.
+// API at the address serves it, the files elsewhere that it names, and the
+// action that it reports, as an A2UI message.
 func sentIn(turn store.Turn, attachments []store.Attachment, address string) a2a.ContentParts {
 	var parts a2a.ContentParts
 	if turn.Text != "" {
@@ -168,6 +231,11 @@ func sentIn(turn store.Turn, attachments []store.Attachment, address string) a2a
 		part := a2a.NewFileURLPart(a2a.URL(link.URL), link.MediaType)
 		part.Filename = link.Name
 		parts = append(parts, part)
+	}
+	var reported acted
+	// The action is one of the Supervisor's own records.
+	if turn.Action != nil && json.Unmarshal(turn.Action, &reported) == nil {
+		parts = append(parts, actionPart(reported.Surface, pressed{Name: reported.Name, Context: reported.Context}))
 	}
 	return parts
 }
