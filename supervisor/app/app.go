@@ -68,6 +68,7 @@ const (
 	maxAttachmentBytes = "AVIARY_MAX_ATTACHMENT_BYTES"
 	maxAttachments     = "AVIARY_MAX_ATTACHMENTS"
 	maxFileBytes       = "AVIARY_MAX_FILE_BYTES"
+	maxMessageBytes    = "AVIARY_MAX_MESSAGE_BYTES"
 	maxTurn            = "AVIARY_MAX_TURN_SECONDS"
 	sandboxAtespace    = "AVIARY_SANDBOX_ATESPACE"
 	sandboxPool        = "AVIARY_SANDBOX_POOL"
@@ -681,6 +682,13 @@ func driverConfig(ctx context.Context) (driver.Config, error) {
 	}
 	if config.MaxFileBytes, err = strconv.ParseInt(written, 10, 64); err != nil || config.MaxFileBytes < 1 {
 		return config, fmt.Errorf("%s must be a positive number of bytes", maxFileBytes)
+	}
+	sent, err := env(maxMessageBytes)
+	if err != nil {
+		return config, err
+	}
+	if config.MaxMessageBytes, err = strconv.ParseInt(sent, 10, 64); err != nil || config.MaxMessageBytes < 1 {
+		return config, fmt.Errorf("%s must be a positive number of bytes", maxMessageBytes)
 	}
 	longest, err := env(maxTurn)
 	if err != nil {

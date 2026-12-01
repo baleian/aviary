@@ -178,6 +178,10 @@ runtime:
   # Maximum bytes of a file written into a session's workspace through the
   # API. The workspace is part of its sandbox's snapshots, which grow with it.
   maxFileBytes: 268435456
+  # Maximum bytes of a request that sends an agent a message over A2A. Such
+  # a message has its files in it, in base64, and a Supervisor holds the
+  # whole request in memory.
+  maxMessageBytes: 16777216
   # Harnesses that agents can use, by name. Substrate takes an image only by
   # its digest. The CPU and memory limits, both required, are the size of
   # each of the harness's sandboxes on its worker. Changes apply to new

@@ -15,3 +15,4 @@ runtime:
   maxAttachmentBytes: 1073741824
   maxAttachments: 1000009
   maxFileBytes: 4294967296
+  maxMessageBytes: 8589934592

@@ -78,6 +78,7 @@ func TestSupervisorSettings(t *testing.T) {
 		"AVIARY_MAX_ATTACHMENT_BYTES":      "67108864",
 		"AVIARY_MAX_ATTACHMENTS":           "10",
 		"AVIARY_MAX_FILE_BYTES":            "268435456",
+		"AVIARY_MAX_MESSAGE_BYTES":         "16777216",
 	} {
 		if settings[name] != value {
 			t.Errorf("Supervisor env %s = %q, want %q", name, settings[name], value)
@@ -117,6 +118,7 @@ func TestSupervisorSettings(t *testing.T) {
 		"AVIARY_MAX_ATTACHMENT_BYTES":      "29",
 		"AVIARY_MAX_ATTACHMENTS":           "0",
 		"AVIARY_MAX_FILE_BYTES":            "31",
+		"AVIARY_MAX_MESSAGE_BYTES":         "37",
 		"AVIARY_RUNNER_IMAGE":              "registry.example.com/aviary-runner@sha256:4444444444444444444444444444444444444444444444444444444444444444",
 	} {
 		if settings[name] != value {
@@ -162,6 +164,7 @@ func TestNumbersOfAMillionOrMore(t *testing.T) {
 		"AVIARY_MAX_ATTACHMENT_BYTES":      "1073741824",
 		"AVIARY_MAX_ATTACHMENTS":           "1000009",
 		"AVIARY_MAX_FILE_BYTES":            "4294967296",
+		"AVIARY_MAX_MESSAGE_BYTES":         "8589934592",
 	} {
 		if settings[name] != value {
 			t.Errorf("Supervisor env %s = %q, want %q", name, settings[name], value)

@@ -1283,3 +1283,25 @@ func TestWhoShowsSurfaces(t *testing.T) {
 		t.Error("the runner of a message over A2A was told that its sender shows surfaces")
 	}
 }
+
+// A request that is larger than a message over A2A may be is not read.
+func TestMessageThatIsTooLarge(t *testing.T) {
+	t.Parallel()
+	aviary := install(t, func(config *driver.Config) { config.MaxMessageBytes = 4096 })
+	s := aviary.supervisor()
+	agent := s.agent(s.project(), `{"harness": "opencode"}`)
+	at := &a2a.SendMessageConfig{ReturnImmediately: true}
+	for _, binding := range bindings {
+		remote := s.remote(agent, binding)
+		if _, err := remote.SendMessage(context.Background(), &a2a.SendMessageRequest{Message: saying("", strings.Repeat("a", 2048)), Config: at}); err != nil {
+			t.Errorf("%s: a message of 2048 bytes: %v", binding, err)
+		}
+		_, err := remote.SendMessage(context.Background(), &a2a.SendMessageRequest{Message: saying("", strings.Repeat("a", 8192)), Config: at})
+		if !errors.Is(err, a2a.ErrParseError) {
+			t.Errorf("%s: a message of 8192 bytes: %v, want %v", binding, err, a2a.ErrParseError)
+		}
+	}
+	if given := aviary.service.Given(); len(given) != len(bindings) {
+		t.Errorf("runners were given %v, want the messages that fit", given)
+	}
+}

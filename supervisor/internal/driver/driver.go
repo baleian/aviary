@@ -125,6 +125,9 @@ type Config struct {
 	// MaxFileBytes limits the size of a file that is written into a
 	// session's workspace.
 	MaxFileBytes int64
+	// MaxMessageBytes limits the size of a request that sends an agent a
+	// message over A2A, with the files that the message has in it.
+	MaxMessageBytes int64
 	// Sweep, CancelGrace, UnsentFor and WaitAwake default to the constants
 	// of the same name.
 	Sweep       time.Duration

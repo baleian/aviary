@@ -111,6 +111,8 @@ func install(t *testing.T, changes ...func(*driver.Config)) *installation {
 		MaxQueueWait:   2 * time.Minute,
 		MaxQueuedTurns: 500,
 		MaxFileBytes:   1 << 20,
+		// The size of a message over A2A, with its files.
+		MaxMessageBytes: 1 << 20,
 	}
 	for _, change := range changes {
 		change(&config)

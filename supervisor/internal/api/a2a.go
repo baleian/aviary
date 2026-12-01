@@ -86,7 +86,7 @@ func (a *api) forAgent(next http.Handler) http.Handler {
 		if r, err = a.admit(r, agent.ProjectID, needs{projectView}); err != nil {
 			return err
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
+		r.Body = http.MaxBytesReader(w, r.Body, a.driver.MaxMessageBytes())
 		r = r.WithContext(context.WithValue(r.Context(), agentKey{}, agent))
 		http.StripPrefix("/a2a/agents/"+r.PathValue("aid"), next).ServeHTTP(w, r)
 		return nil

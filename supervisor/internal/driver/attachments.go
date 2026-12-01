@@ -55,6 +55,12 @@ func (d *Driver) AttachmentLimits() (size int64, files int) {
 	return d.config.MaxAttachmentBytes, d.config.MaxAttachments
 }
 
+// MaxMessageBytes returns the largest size, in bytes, of a request that
+// sends an agent a message over A2A.
+func (d *Driver) MaxMessageBytes() int64 {
+	return d.config.MaxMessageBytes
+}
+
 // Attach keeps the file for a message of the session to carry, and returns
 // its record. by is the user who uploads it, or uuid.Nil if requests are not
 // authenticated, and size is the size that the uploader gave, or -1. It
