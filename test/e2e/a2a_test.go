@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -29,11 +31,28 @@ func (asAdministrator) RoundTrip(request *http.Request) (*http.Response, error) 
 	return client.Transport.RoundTrip(request)
 }
 
+// activity is the URI of the extension with which an agent tells a turn as
+// Aviary records it.
+const activity = "https://github.com/baleian/aviary/blob/main/docs/src/content/docs/reference/extensions/activity/v1.md"
+
+// asking sends requests as the administrator does, and asks for A2A
+// extensions by their URIs.
+type asking string
+
+func (extensions asking) RoundTrip(request *http.Request) (*http.Response, error) {
+	request = request.Clone(request.Context())
+	request.Header.Set("A2A-Extensions", string(extensions))
+	return asAdministrator{}.RoundTrip(request)
+}
+
 // reaching returns a client of the agent over the binding, which sends as
-// the administrator.
-func reaching(t *testing.T, served agent, binding a2a.TransportProtocol) *a2aclient.Client {
+// the administrator and asks for the extensions, if any.
+func reaching(t *testing.T, served agent, binding a2a.TransportProtocol, extensions ...string) *a2aclient.Client {
 	t.Helper()
 	authorized := &http.Client{Transport: asAdministrator{}}
+	if len(extensions) > 0 {
+		authorized.Transport = asking(strings.Join(extensions, ", "))
+	}
 	at := []*a2a.AgentInterface{a2a.NewAgentInterface(apiURL+"/a2a/agents/"+served.id, binding)}
 	reached, err := a2aclient.NewFromEndpoints(ctx, at, a2aclient.WithJSONRPCTransport(authorized), a2aclient.WithRESTTransport(authorized))
 	if err != nil {
@@ -71,7 +90,9 @@ func saidIn(task *a2a.Task) string {
 // An agent is an agent of the A2A protocol. A client of the protocol finds
 // it by its card, sends it a message and gets the task of the message's
 // turn, and the next message in the task's context continues the session:
-// its stream tells what the agent says as its task has it afterwards.
+// its stream tells what the agent says as its task has it afterwards. A
+// client that asks for the activity extension is also told what the agent
+// does, and gets the turn as the API returns it.
 func overA2A(t *testing.T) {
 	served := newAgent(t, fmt.Sprintf(`{"harness": %q}`, harnesses[0]))
 	address := apiURL + "/a2a/agents/" + served.id
@@ -145,6 +166,45 @@ func overA2A(t *testing.T) {
 	if status := request(t, "GET", "/v1/sessions/"+first.ContextID+"/turns", "", &turns); status != http.StatusOK ||
 		len(turns.Turns) != 2 || turns.Turns[0].ID != string(second.ID) || turns.Turns[1].ID != string(first.ID) {
 		t.Errorf("turns of the context's session: got %d %+v, want the two tasks", status, turns.Turns)
+	}
+
+	// The stream of a client that asks for the activity extension tells the
+	// events of the turn, and its task has the turn's record.
+	watching := reaching(t, served, a2a.TransportProtocolJSONRPC, activity)
+	acts := a2a.NewMessage(a2a.MessageRoleUser, a2a.NewTextPart("run echo done"))
+	acts.ContextID = first.ContextID
+	var acted *a2a.Task
+	var events []string
+	for update, err := range watching.SendStreamingMessage(ctx, &a2a.SendMessageRequest{Message: acts}) {
+		if err != nil {
+			t.Fatalf("stream of the message for a tool call: %v", err)
+		}
+		var metadata map[string]any
+		switch update := update.(type) {
+		case *a2a.Task:
+			acted = update
+		case *a2a.TaskStatusUpdateEvent:
+			metadata = update.Metadata
+		case *a2a.TaskArtifactUpdateEvent:
+			metadata = update.Metadata
+		}
+		if event, _ := metadata[activity].(map[string]any); event != nil {
+			events = append(events, fmt.Sprint(event["type"]))
+		}
+	}
+	if acted == nil || !slices.Contains(events, "turn.started") || !slices.Contains(events, "tool.call") || events[len(events)-1] != "turn.completed" {
+		t.Fatalf("the stream told the events %v of the task %+v, want those of a turn with a tool call", events, acted)
+	}
+	done, err := watching.GetTask(ctx, &a2a.GetTaskRequest{ID: acted.ID})
+	if err != nil {
+		t.Fatalf("read the task of the tool call: %v", err)
+	}
+	var kept map[string]any
+	if status := request(t, "GET", "/v1/turns/"+string(acted.ID), "", &kept); status != http.StatusOK || !reflect.DeepEqual(done.Metadata[activity], kept) {
+		t.Errorf("the task has the turn %+v, want the turn that the API returns: %d %+v", done.Metadata[activity], status, kept)
+	}
+	if plain, err := over.GetTask(ctx, &a2a.GetTaskRequest{ID: acted.ID}); err != nil || len(plain.Metadata) != 0 {
+		t.Errorf("the task of a client that does not ask has the metadata %+v, %v", plain, err)
 	}
 }
 
