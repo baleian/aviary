@@ -846,6 +846,15 @@ function end(turn, state, more = {}) {
   emit(turn.id, ...last(turn));
 }
 
+// stale returns a function that reports whether the data has been reset
+// since stale was called. What the mock has put off must not happen to the
+// data that a reset makes: the example sessions and turns have the same IDs
+// in it.
+function stale() {
+  const data = db;
+  return () => db !== data;
+}
+
 class Cancelled extends Error {}
 class Failed extends Error {
   constructor(reason, message, endsSession) {
@@ -955,8 +964,11 @@ function run(turn, play, { answers = {}, instant = false, asks = false } = {}) {
   };
   runs.set(turn.id, state);
 
+  // A script that is still playing when the data is reset stops at its next
+  // step.
+  const gone = stale();
   const check = () => {
-    if (state.cancelled) throw new Cancelled();
+    if (state.cancelled || gone()) throw new Cancelled();
   };
   const pause = (ms) => {
     check();
@@ -992,6 +1004,7 @@ function run(turn, play, { answers = {}, instant = false, asks = false } = {}) {
 
   // ask sends an approval request and waits for its answer.
   const ask = async (call) => {
+    check();
     const id = String(++state.asked);
     const request = { id, tool_call: call, options: OPTIONS[harness](call) };
     const asked = { request, answered: false, resolved: false };
@@ -1236,6 +1249,7 @@ function run(turn, play, { answers = {}, instant = false, asks = false } = {}) {
     // surface's data if they changed it. Its request is numbered together
     // with the approval requests.
     ask: async (id) => {
+      check();
       const asked = { id, request: String(++state.asked), answer: null };
       if (!surfacesOf.has(turn.id)) surfacesOf.set(turn.id, new Map());
       surfacesOf.get(turn.id).set(id, asked);
@@ -1258,6 +1272,7 @@ function run(turn, play, { answers = {}, instant = false, asks = false } = {}) {
       const done = await (harness === "codex"
         ? codexTool(spec)
         : opencodeTool(spec));
+      check();
       // Apply what the call did to the workspace files.
       if (done) await did(session, agent, spec);
       return done;
@@ -1334,6 +1349,8 @@ function run(turn, play, { answers = {}, instant = false, asks = false } = {}) {
       check();
       end(turn, "completed", { stop_reason: state.stop, usage: usage() });
     } catch (error) {
+      // The turn is of data that is gone, and ends nowhere.
+      if (gone()) return;
       if (error instanceof Cancelled) {
         end(
           turn,
@@ -1463,7 +1480,10 @@ function accept(session, who, words, scenario, files = [], action) {
     }),
   );
   const play = script(scenario, words, turn.action);
+  // The turn begins only in the data that took its message.
+  const gone = stale();
   const dispatch = () => {
+    if (gone()) return;
     turn.state = "running";
     // The turn has the MCP servers that its session has when it begins.
     serversOf.set(
@@ -1489,7 +1509,10 @@ function accept(session, who, words, scenario, files = [], action) {
         reject(new Cancelled());
         return;
       }
-      const timer = setTimeout(resolve, ms * (mock.speed || 0.02));
+      const timer = setTimeout(
+        () => (gone() ? reject(new Cancelled()) : resolve()),
+        ms * (mock.speed || 0.02),
+      );
       waiting.wake = () => {
         clearTimeout(timer);
         reject(new Cancelled());
@@ -1508,8 +1531,6 @@ function accept(session, who, words, scenario, files = [], action) {
       }
       emit(turn.id, "turn.queued", { position: 1 });
       await wait(2200);
-      // The data may have been reset while the turn waited.
-      if (runs.get(turn.id) !== waiting) return;
       runs.delete(turn.id);
       dispatch();
     } catch (error) {
@@ -2656,7 +2677,10 @@ route("POST", "/a2a/agents/{aid}/tasks/{tid}:cancel", ({ who }, aid, tid) => {
     end(turn, "cancelled");
   } else if (!turn.cancel_requested_at) {
     turn.cancel_requested_at = iso();
-    setTimeout(() => cancel(turn), 500 * mock.speed);
+    const gone = stale();
+    setTimeout(() => {
+      if (!gone()) cancel(turn);
+    }, 500 * mock.speed);
   }
   return [200, taskOf(turn)];
 });
