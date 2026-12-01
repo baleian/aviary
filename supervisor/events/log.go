@@ -42,8 +42,6 @@ type Log interface {
 	// If none follow, it waits up to wait for one, and returns none if
 	// nothing arrives.
 	Read(ctx context.Context, turnID uuid.UUID, after string, wait time.Duration) ([]Event, error)
-	// IsID reports whether id has the form of an event ID of this log.
-	IsID(id string) bool
 	// Expire deletes the turn's data from the log after the given duration,
 	// or at once if it is zero.
 	Expire(ctx context.Context, turnID uuid.UUID, after time.Duration) error

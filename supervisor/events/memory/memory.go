@@ -139,11 +139,6 @@ func (l *Log) Read(ctx context.Context, turnID uuid.UUID, after string, wait tim
 	}
 }
 
-func (*Log) IsID(id string) bool {
-	number, err := strconv.Atoi(id)
-	return err == nil && number > 0
-}
-
 func (l *Log) Expire(_ context.Context, turnID uuid.UUID, after time.Duration) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()

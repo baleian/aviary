@@ -100,16 +100,6 @@ func Run(t *testing.T, open func(t *testing.T) events.Log) {
 		if expected := []string{"message.delta one", "message.delta three"}; !slices.Equal(texts(recorded), expected) {
 			t.Errorf("events = %q, want %q", texts(recorded), expected)
 		}
-		for _, event := range recorded {
-			if !log.IsID(event.ID) {
-				t.Errorf("IsID(%q) = false", event.ID)
-			}
-		}
-		for _, none := range []string{"an event", "$", "*", "-", "+", "(1"} {
-			if log.IsID(none) {
-				t.Errorf("IsID(%q) = true", none)
-			}
-		}
 	})
 
 	// A Supervisor that takes a turn over reads its runner's events again,

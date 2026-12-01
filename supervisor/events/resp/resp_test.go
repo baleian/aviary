@@ -47,25 +47,6 @@ func TestLog(t *testing.T) {
 	}
 }
 
-func TestIsID(t *testing.T) {
-	t.Parallel()
-	log := open(t)
-	for id, is := range map[string]bool{
-		"0-0":             true,
-		"1763280000000-3": true,
-		"":                false,
-		"1763280000000":   false,
-		"1763280000000-":  false,
-		"-3":              false,
-		"1-2-3":           false,
-		"$":               false,
-	} {
-		if log.IsID(id) != is {
-			t.Errorf("IsID(%q) = %t", id, !is)
-		}
-	}
-}
-
 func TestOpenKeepsThePasswordToItself(t *testing.T) {
 	t.Parallel()
 	_, err := resp.Plugin{}.Open("valkey://default:secret@events:port")

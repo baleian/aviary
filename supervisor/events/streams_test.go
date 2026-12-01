@@ -124,14 +124,6 @@ func TestReceive(t *testing.T) {
 	if !slices.Equal(texts(recorded), expected) {
 		t.Errorf("events = %q, want %q", texts(recorded), expected)
 	}
-	for _, event := range recorded {
-		if !streams.IsID(event.ID) {
-			t.Errorf("IsID(%q) = false", event.ID)
-		}
-	}
-	if streams.IsID("not an ID") {
-		t.Error(`IsID("not an ID") = true`)
-	}
 	// Data that cannot be encoded as JSON is refused.
 	if err := streams.Receive(ctx, turn, 4, "message.delta", func() {}); err == nil {
 		t.Error("Receive of data that cannot be encoded as JSON succeeded")
