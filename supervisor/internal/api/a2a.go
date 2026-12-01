@@ -29,7 +29,9 @@ var (
 	}
 	// Besides text, an agent takes the answer to an approval request as
 	// data, and asks for it with data.
-	a2aModes = []string{"text/plain", "application/json"}
+	a2aOutputs = []string{"text/plain", "application/json"}
+	// It also takes files, of any type.
+	a2aInputs = []string{"text/plain", "application/json", "application/octet-stream"}
 )
 
 // How many tasks a page of a list has by default and at most, as the
@@ -52,9 +54,10 @@ func agentOf(ctx context.Context) store.Agent {
 // binding at the address and the HTTP+JSON binding below it. A session is a
 // context of the protocol, and a turn is a task.
 func (a *api) serveAgents(mux *http.ServeMux) {
-	enforcer, err := a2asrv.NewAgentCardEnforcer(&a2a.AgentCard{Capabilities: a2aCapabilities, DefaultInputModes: a2aModes})
+	// The handler checks the parts of a message itself: a file may be of
+	// any type.
+	enforcer, err := a2asrv.NewAgentCardEnforcer(&a2a.AgentCard{Capabilities: a2aCapabilities})
 	if err != nil {
-		// The media types are constants.
 		panic(err)
 	}
 	// The sanitizer logs an error that is not an A2A error, and tells the
@@ -87,7 +90,8 @@ func (a *api) forAgent(next http.Handler) http.Handler {
 			return err
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, a.driver.MaxMessageBytes())
-		r = r.WithContext(context.WithValue(r.Context(), agentKey{}, agent))
+		ctx := context.WithValue(r.Context(), agentKey{}, agent)
+		r = r.WithContext(context.WithValue(ctx, addressKey{}, a.addressFor(r)))
 		http.StripPrefix("/a2a/agents/"+r.PathValue("aid"), next).ServeHTTP(w, r)
 		return nil
 	})
@@ -123,6 +127,8 @@ func refused(err error) error {
 		return a2a.NewError(a2a.ErrServerError, "too many tasks are queued; retry later")
 	case err == errTurnEnded:
 		return a2a.NewError(a2a.ErrTaskNotCancelable, "the task has ended")
+	case errors.Is(err, store.ErrUnknownAttachment):
+		return errUnattached
 	}
 	return err
 }
@@ -192,20 +198,21 @@ func (h a2aHandler) accept(ctx context.Context, request *a2a.SendMessageRequest)
 	case message.TaskID != "":
 		return h.answer(ctx, message)
 	}
-	for _, part := range message.Parts {
-		if _, isText := part.Content.(a2a.Text); !isText {
-			return store.Turn{}, nil, a2a.NewError(a2a.ErrUnsupportedContentType, "a message that starts a task takes text only")
-		}
-	}
-	text := textOf(message)
-	if text == "" {
-		return store.Turn{}, nil, a2a.NewError(a2a.ErrInvalidParams, "message.parts must have text")
+	sent, err := h.carriedBy(ctx, message)
+	if err != nil {
+		return store.Turn{}, nil, err
 	}
 	session, err := h.sessionOf(ctx, message.ContextID)
 	if err != nil {
 		return store.Turn{}, nil, err
 	}
-	turn, err := h.driver.Accept(ctx, session.ID, callerIn(ctx).id, store.Message{ID: message.ID, Text: text})
+	attachments, err := h.attach(ctx, session, sent.files)
+	if err != nil {
+		return store.Turn{}, nil, err
+	}
+	turn, err := h.driver.Accept(ctx, session.ID, callerIn(ctx).id, store.Message{
+		ID: message.ID, Text: sent.text, Attachments: attachments, Links: sent.links,
+	})
 	if err != nil {
 		return store.Turn{}, nil, refused(err)
 	}
@@ -424,7 +431,12 @@ func (h a2aHandler) stream(ctx context.Context, turn store.Turn, history *int, y
 		yield(nil, err)
 		return
 	}
-	task := taskOf(turn, items, asked)
+	attached, err := h.store.TurnAttachments(ctx, []uuid.UUID{turn.ID})
+	if err != nil {
+		yield(nil, err)
+		return
+	}
+	task := taskOf(turn, sentIn(turn, attached[turn.ID], addressIn(ctx)), items, asked)
 	if !yield(recent(task, history), nil) || asked != nil {
 		return
 	}
@@ -583,6 +595,17 @@ func (h a2aHandler) tasks(ctx context.Context, turns []store.Turn, artifacts boo
 			return nil, err
 		}
 	}
+	ids := make([]uuid.UUID, len(turns))
+	for i, turn := range turns {
+		ids[i] = turn.ID
+	}
+	var attached map[uuid.UUID][]store.Attachment
+	if history == nil || *history > 0 {
+		var err error
+		if attached, err = h.store.TurnAttachments(ctx, ids); err != nil {
+			return nil, err
+		}
+	}
 	tasks := make([]*a2a.Task, len(turns))
 	for i, turn := range turns {
 		items := stored[turn.ID]
@@ -600,7 +623,7 @@ func (h a2aHandler) tasks(ctx context.Context, turns []store.Turn, artifacts boo
 				}
 			}
 		}
-		tasks[i] = recent(taskOf(turn, items, asked), history)
+		tasks[i] = recent(taskOf(turn, sentIn(turn, attached[turn.ID], addressIn(ctx)), items, asked), history)
 	}
 	return tasks, nil
 }

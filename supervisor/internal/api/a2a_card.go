@@ -66,8 +66,8 @@ func cardOf(agent store.Agent, api string) *a2a.AgentCard {
 			a2a.NewAgentInterface(address, a2a.TransportProtocolHTTPJSON),
 		},
 		Capabilities:       a2aCapabilities,
-		DefaultInputModes:  a2aModes,
-		DefaultOutputModes: a2aModes,
+		DefaultInputModes:  a2aInputs,
+		DefaultOutputModes: a2aOutputs,
 		Skills: []a2a.AgentSkill{
 			{ID: agent.Slug, Name: name, Description: description, Tags: []string{agent.Slug}},
 		},

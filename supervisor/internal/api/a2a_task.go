@@ -15,21 +15,19 @@ import (
 const responseArtifact = "response"
 
 // taskOf returns the turn as an A2A task in the context of its session. Its
-// history is the turn's message, and what the agent said, from the turn's
-// items, is its response artifact: a part for each of the agent's messages,
-// which read as one text. waiting is the approval request for whose answer
-// the turn waits, if it waits for one.
-func taskOf(turn store.Turn, items []json.RawMessage, waiting *asked) *a2a.Task {
+// history is the turn's message, with the parts sent, and what the agent
+// said, from the turn's items, is its response artifact: a part for each of
+// the agent's messages, which read as one text. waiting is the approval
+// request for whose answer the turn waits, if it waits for one.
+func taskOf(turn store.Turn, sent a2a.ContentParts, items []json.RawMessage, waiting *asked) *a2a.Task {
 	task := &a2a.Task{ID: a2a.TaskID(turn.ID.String()), ContextID: turn.SessionID.String()}
 	task.Status = statusOf(turn, task, waiting)
-	if turn.Text != "" {
-		id := turn.MessageID
-		if id == "" {
-			id = turn.ID.String()
+	if len(sent) > 0 {
+		message := a2a.NewMessageForTask(a2a.MessageRoleUser, task, sent...)
+		if message.ID = turn.MessageID; message.ID == "" {
+			message.ID = turn.ID.String()
 		}
-		sent := a2a.NewMessageForTask(a2a.MessageRoleUser, task, a2a.NewTextPart(turn.Text))
-		sent.ID = id
-		task.History = []*a2a.Message{sent}
+		task.History = []*a2a.Message{message}
 	}
 	var said a2a.ContentParts
 	for _, encoded := range items {

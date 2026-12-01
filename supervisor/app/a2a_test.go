@@ -3,8 +3,10 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"iter"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -215,7 +217,11 @@ func TestAgentCard(t *testing.T) {
 		card.Skills[0].Description != "Writes release notes." || len(card.Skills[0].Tags) == 0 {
 		t.Errorf("skills = %+v", card.Skills)
 	}
-	if !card.Capabilities.Streaming || card.Capabilities.PushNotifications || len(card.DefaultInputModes) == 0 || len(card.DefaultOutputModes) == 0 {
+	// It takes text, data and files of any type, and answers with text and
+	// data.
+	if !card.Capabilities.Streaming || card.Capabilities.PushNotifications ||
+		!slices.Equal(card.DefaultInputModes, []string{"text/plain", "application/json", "application/octet-stream"}) ||
+		!slices.Equal(card.DefaultOutputModes, []string{"text/plain", "application/json"}) {
 		t.Errorf("capabilities = %+v, modes in %v, out %v", card.Capabilities, card.DefaultInputModes, card.DefaultOutputModes)
 	}
 	// The agent asks for a person's approval as the Structured Input
@@ -1303,5 +1309,140 @@ func TestMessageThatIsTooLarge(t *testing.T) {
 	}
 	if given := aviary.service.Given(); len(given) != len(bindings) {
 		t.Errorf("runners were given %v, want the messages that fit", given)
+	}
+}
+
+// A message over A2A carries files: it has them in it, names attachments of
+// its context by their addresses, or names files elsewhere, which the agent
+// is given as links.
+func TestMessageWithFiles(t *testing.T) {
+	t.Parallel()
+	for _, binding := range bindings {
+		t.Run(string(binding), func(t *testing.T) {
+			t.Parallel()
+			attachments, _ := attaching(t)
+			aviary := install(t, attachments, func(config *driver.Config) { config.MaxMessageBytes = 4 << 20 })
+			s := aviary.supervisor()
+			agent := s.agent(s.project(), `{"harness": "opencode"}`)
+			remote := s.remote(agent, binding)
+			ctx := context.Background()
+			at := &a2a.SendMessageConfig{ReturnImmediately: true}
+			in := func(name, mediaType, content string) *a2a.Part {
+				part := a2a.NewRawPart([]byte(content))
+				part.Filename, part.MediaType = name, mediaType
+				return part
+			}
+			named := func(address, name, mediaType string) *a2a.Part {
+				part := a2a.NewFileURLPart(a2a.URL(address), mediaType)
+				part.Filename = name
+				return part
+			}
+			served := s.api + "/v1/attachments/"
+
+			// The files that a message has in it become attachments of its
+			// session, which the sandbox has before the turn. Its text parts
+			// are one text.
+			elsewhere := named("https://files.example.com/reports/q3.pdf?version=2", "Third quarter.pdf", "application/pdf")
+			accepted := tell(t, remote, a2a.NewMessage(a2a.MessageRoleUser, a2a.NewTextPart("look"),
+				in("notes.txt", "text/plain; charset=utf-8", "to do"), in("", "", "\x00\x01"), elsewhere, a2a.NewTextPart("closely")))
+			runner := aviary.given(string(accepted.ID))
+			if got, want := aviary.service.Home(runner.Sandbox).Files(), map[string]string{"1/notes.txt": "to do", "1/file": "\x00\x01"}; !maps.Equal(got, want) {
+				t.Errorf("files of the home when the runner has the turn = %q, want %q", got, want)
+			}
+			if told := []string{"1/notes.txt", "1/file"}; runner.Text != "look\n\nclosely" || !slices.Equal(runner.Files, told) ||
+				len(runner.Links) != 1 || runner.Links[0].URL != string(elsewhere.URL()) || runner.Links[0].Name != "Third quarter.pdf" {
+				t.Errorf("the runner is told of the text %q, the files %q and the links %+v", runner.Text, runner.Files, runner.Links)
+			}
+			// The task tells its message with the files where they are read.
+			sent := accepted.History[0].Parts
+			if len(sent) != 4 || sent[0].Text() != "look\n\nclosely" ||
+				!strings.HasPrefix(string(sent[1].URL()), served) || sent[1].Filename != "notes.txt" || sent[1].MediaType != "text/plain" ||
+				!strings.HasPrefix(string(sent[2].URL()), served) || sent[2].Filename != "file" || sent[2].MediaType != "application/octet-stream" ||
+				sent[3].URL() != elsewhere.URL() || sent[3].Filename != "Third quarter.pdf" || sent[3].MediaType != "application/pdf" {
+				t.Fatalf("the task tells its message as %+v", sent)
+			}
+			notes := strings.TrimPrefix(string(sent[1].URL()), served)
+			if status, _, content := s.download(notes); status != http.StatusOK || content != "to do" {
+				t.Errorf("the address of the message's file serves %d %q", status, content)
+			}
+			if read := task(t, remote, accepted.ID).History[0].Parts; len(read) != 4 || read[1].URL() != sent[1].URL() {
+				t.Errorf("the task that is read tells its message as %+v", read)
+			}
+			runner.report(started("harness-session"))
+			runner.report(finished("end_turn", nil))
+
+			// A message names an attachment of its context by the address at
+			// which the attachment is read, and may carry only files.
+			uploaded := s.attach(accepted.ContextID, "more.txt", "more")
+			next := a2a.NewMessage(a2a.MessageRoleUser, named(served+uploaded.ID, "", ""))
+			next.ContextID = accepted.ContextID
+			second := tell(t, remote, next)
+			runner = aviary.given(string(second.ID))
+			if told := []string{"2/more.txt"}; runner.Text != "" || !slices.Equal(runner.Files, told) || len(runner.Links) != 0 {
+				t.Errorf("the runner is told of the text %q, the files %q and the links %+v", runner.Text, runner.Files, runner.Links)
+			}
+			if sent := second.History[0].Parts; len(sent) != 1 || string(sent[0].URL()) != served+uploaded.ID || sent[0].Filename != "more.txt" {
+				t.Errorf("the task tells its message as %+v", sent)
+			}
+			runner.report(started("harness-session"))
+			runner.report(finished("end_turn", nil))
+
+			// What an agent does not take is refused, and starts nothing.
+			another := tell(t, remote, saying("", "hello"))
+			foreign := s.attach(another.ContextID, "theirs.txt", "theirs")
+			many := make([]*a2a.Part, 33)
+			for i := range many {
+				many[i] = named(fmt.Sprintf("https://files.example.com/%d.txt", i), "", "")
+			}
+			here := func(parts ...*a2a.Part) *a2a.Message {
+				message := a2a.NewMessage(a2a.MessageRoleUser, parts...)
+				message.ContextID = accepted.ContextID
+				return message
+			}
+			for what, row := range map[string]struct {
+				message *a2a.Message
+				refusal error
+			}{
+				"more files than a message carries":                {here(in("a", "", "a"), in("b", "", "b"), in("c", "", "c"), in("d", "", "d")), a2a.ErrInvalidParams},
+				"a file that is too large":                         {a2a.NewMessage(a2a.MessageRoleUser, in("large", "", strings.Repeat("a", 1<<20+1))), a2a.ErrInvalidParams},
+				"more files elsewhere than a message names":        {here(many...), a2a.ErrInvalidParams},
+				"a file at an address that is not http or https":   {here(named("ftp://files.example.com/a.txt", "", "")), a2a.ErrInvalidParams},
+				"a file of this machine":                           {here(named("file:///etc/passwd", "", "")), a2a.ErrInvalidParams},
+				"a file at an address without a host":              {here(named("https:a.txt", "", "")), a2a.ErrInvalidParams},
+				"text that is too long":                            {here(a2a.NewTextPart(strings.Repeat("a", 1<<20+1))), a2a.ErrInvalidParams},
+				"an attachment in a message that starts a context": {a2a.NewMessage(a2a.MessageRoleUser, named(served+uploaded.ID, "", "")), a2a.ErrInvalidParams},
+				"an attachment that a message carries already":     {here(named(served+uploaded.ID, "", "")), a2a.ErrInvalidParams},
+				"an attachment of another context":                 {here(named(served+foreign.ID, "", "")), a2a.ErrInvalidParams},
+				"an attachment that does not exist":                {here(named(served+"0193a8b0-0000-7000-8000-000000000001", "", "")), a2a.ErrInvalidParams},
+				"a malformed address of an attachment":             {here(named(served+"the-first-one", "", "")), a2a.ErrInvalidParams},
+				"a message without parts":                          {here(), a2a.ErrInvalidParams},
+				"data":                                             {here(a2a.NewDataPart(map[string]any{"text": "hello"})), a2a.ErrUnsupportedContentType},
+			} {
+				if _, err := remote.SendMessage(ctx, &a2a.SendMessageRequest{Message: row.message, Config: at}); !errors.Is(err, row.refusal) {
+					t.Errorf("%s: %v, want %v", what, err, row.refusal)
+				}
+			}
+			if given := aviary.service.Given(); len(given) != 3 {
+				t.Errorf("runners were given %v, want the three turns that were accepted", given)
+			}
+			var listed struct{ Sessions []struct{ ID string } }
+			if status, _ := s.request("GET", "/v1/agents/"+agent+"/sessions", "", &listed); status != http.StatusOK || len(listed.Sessions) != 2 {
+				t.Errorf("the agent has the sessions %+v, want the two that the accepted messages started", listed.Sessions)
+			}
+		})
+	}
+
+	// An installation that takes no files in messages takes those elsewhere.
+	aviary := install(t)
+	s := aviary.supervisor()
+	remote := s.remote(s.agent(s.project(), `{"harness": "opencode"}`), a2a.TransportProtocolJSONRPC)
+	at := &a2a.SendMessageConfig{ReturnImmediately: true}
+	in := a2a.NewMessage(a2a.MessageRoleUser, a2a.NewRawPart([]byte("to do")))
+	if _, err := remote.SendMessage(context.Background(), &a2a.SendMessageRequest{Message: in, Config: at}); !errors.Is(err, a2a.ErrUnsupportedContentType) {
+		t.Errorf("a file in a message to an installation that takes none: %v, want %v", err, a2a.ErrUnsupportedContentType)
+	}
+	elsewhere := a2a.NewMessage(a2a.MessageRoleUser, a2a.NewFileURLPart("https://files.example.com/a.txt", ""))
+	if _, err := remote.SendMessage(context.Background(), &a2a.SendMessageRequest{Message: elsewhere, Config: at}); err != nil {
+		t.Errorf("a file elsewhere in a message to an installation that takes no files: %v", err)
 	}
 }

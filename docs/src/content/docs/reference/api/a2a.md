@@ -63,8 +63,24 @@ Queues the message as a turn, and returns the turn's
   session of the agent is the session's next message: apart from
   administrators, only the session's creator may send it.
 - **The content.** The text of the message is its text parts, with a blank
-  line between them. A message with a part of another kind is refused with
-  `ContentTypeNotSupportedError`.
+  line between them. A message carries files as file parts, and may
+  consist of them alone:
+    - `raw` is the file itself, which becomes an
+      [attachment](./sessions.md#attachments) of the session, with the
+      part's `filename` and `mediaType`.
+    - `url` with the address at which the API serves an attachment of the
+      session, `/v1/attachments/{id}` at the address of the agent's card,
+      is that attachment, which no message carries yet.
+    - `url` with any other `http` or `https` address names a file
+      elsewhere. The agent is given the address, and fetches the file if
+      its sandbox may reach it.
+
+  A message carries at most `runtime.maxAttachments` attachments, each of
+  at most `runtime.maxAttachmentBytes`, and names at most 32 files
+  elsewhere (see [Configuration](../configuration.md#runtime)). A message
+  with a data part is refused with `ContentTypeNotSupportedError`, and a
+  request of more than `runtime.maxMessageBytes` as one that cannot be
+  parsed.
 - **Surfaces.** The sender of the message shows no
   [surfaces](../../use/surfaces.md), so the agent has nothing to draw them
   with in the turn.
@@ -138,7 +154,9 @@ the turn's session.
 | `expired` | `TASK_STATE_REJECTED`. The status message says why. |
 
 - **`history`** has the message that started the turn, with the `messageId`
-  that its sender gave it.
+  that its sender gave it. Its files are `url` parts: an attachment with
+  the address at which the API serves it, and a file elsewhere with its
+  own.
 - **`artifacts`** has the artifact `response` once the agent has said
   something: what the agent has said so far, with a text part for each of
   its messages. The parts read as one text: each part after the first
