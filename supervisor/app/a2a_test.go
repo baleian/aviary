@@ -405,12 +405,12 @@ func TestTask(t *testing.T) {
 				})
 				answered <- answer{result, err}
 			}()
-			var listed struct{ Turns []turn }
+			var listed []turn
 			eventually(t, soon, "the session has no second turn", func() bool {
-				s.request("GET", "/v1/sessions/"+accepted.ContextID+"/turns", "", &listed)
-				return len(listed.Turns) == 2
+				listed = s.turns(accepted.ContextID)
+				return len(listed) == 2
 			})
-			if second := listed.Turns[0]; second.Seq != 2 || second.Text != "and then" {
+			if second := listed[0]; second.Seq != 2 || second.Text != "and then" {
 				t.Errorf("second turn = %+v", second)
 			}
 			select {
@@ -418,7 +418,7 @@ func TestTask(t *testing.T) {
 				t.Fatalf("the message was answered with %+v before its turn ended: %v", early.task, early.err)
 			case <-time.After(50 * time.Millisecond):
 			}
-			s.run(listed.Turns[0].ID, "Done.")
+			s.run(listed[0].ID, "Done.")
 			select {
 			case late := <-answered:
 				waited, isTask := late.task.(*a2a.Task)
@@ -426,7 +426,7 @@ func TestTask(t *testing.T) {
 					t.Fatalf("the message was answered with %T: %v", late.task, late.err)
 				}
 				if waited.Status.State != a2a.TaskStateCompleted || waited.ContextID != accepted.ContextID ||
-					string(waited.ID) != listed.Turns[0].ID || len(waited.Artifacts) != 1 || waited.Artifacts[0].Parts[0].Text() != "Done." {
+					string(waited.ID) != listed[0].ID || len(waited.Artifacts) != 1 || waited.Artifacts[0].Parts[0].Text() != "Done." {
 					t.Errorf("task of the second turn = %+v, artifacts %+v", waited, waited.Artifacts)
 				}
 				if len(waited.History) != 0 {
@@ -488,9 +488,7 @@ func TestTaskOfATurnThatDidNotComplete(t *testing.T) {
 	cancelled := tell(t, remote, saying(running.ContextID, "again"))
 	runner = aviary.given(string(cancelled.ID))
 	runner.report(started("harness-session-1"))
-	if status, _ := s.request("POST", "/v1/turns/"+string(cancelled.ID)+"/cancel", "", nil); status != http.StatusAccepted {
-		t.Fatalf("cancel the running turn: status %d, want 202", status)
-	}
+	s.cancelling(string(cancelled.ID))
 	runner.cancelled()
 	runner.report(finished("cancelled", nil))
 	if state := task(t, remote, cancelled.ID).Status.State; state != a2a.TaskStateCanceled {
@@ -657,17 +655,17 @@ func TestStoppingSupervisorAnswersWaitingMessages(t *testing.T) {
 		result, err := remote.SendMessage(context.Background(), &a2a.SendMessageRequest{Message: saying(session, "hello")})
 		answered <- answer{result, err}
 	}()
-	var listed struct{ Turns []turn }
+	var listed []turn
 	eventually(t, soon, "the session has no turn", func() bool {
-		s.request("GET", "/v1/sessions/"+session+"/turns", "", &listed)
-		return len(listed.Turns) == 1
+		listed = s.turns(session)
+		return len(listed) == 1
 	})
-	aviary.given(listed.Turns[0].ID).report(started("harness-session-1"))
+	aviary.given(listed[0].ID).report(started("harness-session-1"))
 	s.stop()
 	select {
 	case got := <-answered:
 		unfinished, isTask := got.task.(*a2a.Task)
-		if got.err != nil || !isTask || unfinished.Status.State != a2a.TaskStateWorking || string(unfinished.ID) != listed.Turns[0].ID {
+		if got.err != nil || !isTask || unfinished.Status.State != a2a.TaskStateWorking || string(unfinished.ID) != listed[0].ID {
 			t.Errorf("the waiting message was answered with %+v: %v", got.task, got.err)
 		}
 	case <-time.After(patience):
@@ -1879,7 +1877,6 @@ func TestAnswersOverA2AAreTheirSenders(t *testing.T) {
 	accepted := tell(t, remote, showing(saying("", "write to Kim"), "1.0", agents))
 	runner := aviary.given(string(accepted.ID))
 	runner.report(started("harness-session"))
-	watching := s.watch(string(accepted.ID))
 	runner.report(asks("1", "rm -r build"))
 	runner.report(drew("mail", map[string]any{"version": "1.0", "createSurface": map[string]any{"surfaceId": "mail", "catalogId": agents}}))
 	runner.report(waitsOn("mail", "2"))
@@ -1904,7 +1901,7 @@ func TestAnswersOverA2AAreTheirSenders(t *testing.T) {
 	runner.report(finished("end_turn", nil))
 
 	by := map[string]any{}
-	for _, event := range watching() {
+	for _, event := range s.follow(string(accepted.ID)) {
 		var data map[string]any
 		if err := json.Unmarshal([]byte(event.Data), &data); err != nil {
 			t.Fatal(err)

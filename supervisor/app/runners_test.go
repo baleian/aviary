@@ -1,10 +1,12 @@
 package app
 
 import (
-	"net/http"
+	"context"
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/a2aproject/a2a-go/v2/a2a"
 
 	"aviary/supervisor/internal/driver"
 )
@@ -23,26 +25,28 @@ func TestCancel(t *testing.T) {
 	asked := aviary.supervisor()
 	runner.report(started("harness-session"))
 	runner.report(said("one "))
-	watching := asked.watch(accepted.ID)
 
-	cancel := func(s *supervisor) (int, turn) {
-		t.Helper()
-		var answer turn
-		status, _ := s.request("POST", "/v1/turns/"+accepted.ID+"/cancel", "", &answer)
-		return status, answer
-	}
-	status, cancelling := cancel(asked)
-	if status != http.StatusAccepted || cancelling.State != "running" || cancelling.CancelRequestedAt == nil {
-		t.Errorf("cancel running turn = %d %+v, want 202 running with cancel_requested_at", status, cancelling)
-	}
+	// The turn is asked to stop through either Supervisor, and the answers
+	// wait for it to end.
+	first := asked.cancelling(accepted.ID)
 	runner.cancelled()
-	if status, again := cancel(following); status != http.StatusAccepted || !again.CancelRequestedAt.Equal(*cancelling.CancelRequestedAt) {
-		t.Errorf("cancel again = %d %+v, want 202 with the same cancel_requested_at", status, again)
+	cancelling := asked.turn(accepted.ID)
+	if cancelling.State != "running" || cancelling.CancelRequestedAt == nil {
+		t.Errorf("turn that was asked to stop = %+v, want it running with cancel_requested_at", cancelling)
 	}
+	again := following.cancelling(accepted.ID)
+	// The second request is likely to wait for the turn too. One that comes
+	// after the turn has ended has the same answer.
+	time.Sleep(50 * time.Millisecond)
 	runner.report(finished("cancelled", nil))
+	for what, answer := range map[string]func() (turn, string, error){"the first request": first, "the request that came again": again} {
+		if stopped, _, err := answer(); err != nil || stopped.State != "cancelled" || !stopped.CancelRequestedAt.Equal(*cancelling.CancelRequestedAt) {
+			t.Errorf("%s to stop was answered with %+v, %v; want the cancelled turn, asked to stop when it first was", what, stopped, err)
+		}
+	}
 
 	expected := []string{"turn.started", "message.delta", "turn.cancelled"}
-	if events := watching(); !slices.Equal(types(events), expected) {
+	if events := asked.follow(accepted.ID); !slices.Equal(types(events), expected) {
 		t.Errorf("event types = %v, want %v", types(events), expected)
 	}
 	// The record keeps what the agent said before it was stopped.
@@ -51,8 +55,8 @@ func TestCancel(t *testing.T) {
 		len(said) != 1 || said[0]["text"] != "one " {
 		t.Errorf("cancelled turn = %+v, items %v", record, said)
 	}
-	if status, ended := cancel(asked); status != http.StatusOK || ended.State != "cancelled" {
-		t.Errorf("cancel ended turn = %d %+v, want 200 cancelled", status, ended)
+	if ended, _, err := asked.cancel(accepted.ID); err != nil || ended.State != "cancelled" {
+		t.Errorf("cancel the cancelled turn = %+v, %v; want it as it is", ended, err)
 	}
 	if next := asked.send(session, "again"); next.Seq != 2 {
 		t.Errorf("next turn seq = %d, want 2", next.Seq)
@@ -69,9 +73,8 @@ func TestCancelBeforeTheRunnerHasTheTurn(t *testing.T) {
 	s := aviary.supervisor()
 	accepted := s.send(s.session(), "hello")
 	eventually(t, soon, "turn is not running", func() bool { return s.turn(accepted.ID).State == "running" })
-	var cancelling turn
-	if status, _ := s.request("POST", "/v1/turns/"+accepted.ID+"/cancel", "", &cancelling); status != http.StatusAccepted {
-		t.Errorf("cancel before the runner has the turn: status %d, want 202", status)
+	if cancelled, _, err := s.cancel(accepted.ID); err != nil || cancelled.State != "cancelled" {
+		t.Errorf("cancel before the runner has the turn = %+v, %v; want it cancelled", cancelled, err)
 	}
 	if events := s.follow(accepted.ID); !slices.Equal(types(events), []string{"turn.cancelled"}) {
 		t.Errorf("events = %v, want only turn.cancelled", events)
@@ -95,8 +98,10 @@ func TestStop(t *testing.T) {
 	runner := aviary.given(accepted.ID)
 	runner.report(started("harness-session"))
 	runner.report(said("one "))
-	client := stopping.read(accepted.ID, "")
-	read := []event{client.next(), client.next()}
+	stream := receiving(t, stopping.over(stopping.agentWith(accepted.ID)).SubscribeToTask(context.Background(), &a2a.SubscribeToTaskRequest{ID: a2a.TaskID(accepted.ID)}))
+	if read := items(t, turnOf(t, stream.task())); len(read) != 1 || read[0]["text"] != "one " {
+		t.Errorf("the stream began with the items %v, want what the agent has said", read)
+	}
 	// Started after the dispatch, so that the stopping Supervisor follows
 	// the turn.
 	other := aviary.supervisor()
@@ -111,10 +116,10 @@ func TestStop(t *testing.T) {
 	case <-time.After(soon):
 		t.Fatal("Supervisor did not stop while a turn was running")
 	}
-	// The stopping Supervisor ends the event stream, and the client resumes
-	// it from another.
-	if more := client.rest(soon); !slices.Equal(types(read), []string{"turn.started", "message.delta"}) || len(more) != 0 {
-		t.Errorf("stream of the stopped Supervisor: read %v, then %v", read, more)
+	// The stopping Supervisor ends the stream, and the client follows the
+	// turn at another.
+	if err := stream.over(); err != nil {
+		t.Errorf("the stream of the stopped Supervisor ended with %v", err)
 	}
 	if state := other.turn(accepted.ID).State; state != "running" {
 		t.Errorf("turn state after stop = %s, want running", state)
@@ -123,9 +128,8 @@ func TestStop(t *testing.T) {
 	// The other Supervisor continues from the recorded events.
 	runner.report(said("two"))
 	runner.report(finished("end_turn", nil))
-	rest := other.read(accepted.ID, read[len(read)-1].ID).rest(patience)
-	if !slices.Equal(types(rest), []string{"message.delta", "turn.completed"}) {
-		t.Errorf("events resumed from the other Supervisor = %v", rest)
+	if all := other.follow(accepted.ID); !slices.Equal(types(all), []string{"turn.started", "message.delta", "message.delta", "turn.completed"}) {
+		t.Errorf("events of the turn that the other Supervisor took over = %v", all)
 	}
 	if said := items(t, other.turn(accepted.ID)); len(said) != 1 || said[0]["text"] != "one two" {
 		t.Errorf("turn items = %v", said)

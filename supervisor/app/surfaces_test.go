@@ -2,12 +2,15 @@ package app
 
 import (
 	"encoding/json"
+	"errors"
 	"maps"
 	"net/http"
 	"reflect"
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/a2aproject/a2a-go/v2/a2a"
 
 	"aviary/supervisor/internal/driver"
 	"aviary/supervisor/internal/sandbox"
@@ -32,13 +35,27 @@ func answeredOn(surface, request string, answer map[string]any) message {
 	return message{"surface.answered", data}
 }
 
-// answerOn answers on the surface of the turn and returns the response
-// status and body.
-func (s *supervisor) answerOn(turn, surface, body string) (int, map[string]any) {
+// replies answers on the surface that the turn's agent waits on, as the web
+// UI does: with what the person said, the action of the button that they
+// pressed, if any, and the surface's data, if they changed it. It returns
+// the turn as the agent then tells it, or the code of the API's error for
+// the refusal, with the error.
+func (s *supervisor) replies(id, surface, text string, action, data map[string]any) (turn, string, error) {
 	s.t.Helper()
-	var reply map[string]any
-	status, _ := s.request("POST", "/v1/turns/"+turn+"/surfaces/"+surface+"/answer", body, &reply)
-	return status, reply
+	message := a2a.NewMessage(a2a.MessageRoleUser)
+	if text != "" {
+		message.Parts = append(message.Parts, a2a.NewTextPart(text))
+	}
+	if action != nil {
+		pressed := maps.Clone(action)
+		pressed["surfaceId"] = surface
+		message.Parts = append(message.Parts, acting(pressed))
+	}
+	if data != nil {
+		message.Metadata = map[string]any{"a2uiRendererDataModel": map[string]any{"version": "1.0", "surfaces": map[string]any{surface: data}}}
+	}
+	message.TaskID = a2a.TaskID(id)
+	return s.tells(s.agentWith(id), message)
 }
 
 // heard waits for the Supervisor to deliver an answer on a surface, and
@@ -77,7 +94,6 @@ func TestASurfaceThatWaitsSleepsUntilItsAnswer(t *testing.T) {
 	s := aviary.supervisor()
 	turn := s.send(s.session(), "write to Kim")
 	runner := aviary.given(turn.ID)
-	watching := s.watch(turn.ID)
 	runner.report(started("harness-session"))
 	created := map[string]any{"version": "1.0", "createSurface": map[string]any{"surfaceId": "mail", "catalogId": "urn:aviary:a2ui:v1"}}
 	runner.report(drew("mail", created))
@@ -94,30 +110,18 @@ func TestASurfaceThatWaitsSleepsUntilItsAnswer(t *testing.T) {
 			record, aviary.service.State(runner.Sandbox))
 	}
 
-	for body, want := range map[string]int{
-		`{"text": ""}`: http.StatusBadRequest,
-		`{"text": "Send", "action": {"name": ""}}`:                     http.StatusBadRequest,
-		`{"text": "Send", "action": {"name": "send", "context": [1]}}`: http.StatusBadRequest,
-		`{"text": "Send", "data": "body"}`:                             http.StatusBadRequest,
-	} {
-		if status, reply := s.answerOn(turn.ID, "mail", body); status != want {
-			t.Errorf("answer %s = %d %v, want %d", body, status, reply, want)
-		}
-	}
-	if status, reply := s.answerOn(turn.ID, "chart", `{"text": "Yes"}`); status != http.StatusNotFound {
-		t.Errorf("answer on a surface that no call waited on = %d %v, want 404", status, reply)
-	}
 	const answer = `{"text": "Send", "action": {"name": "send", "context": {"to": "kim@example.com"}}, "data": {"body": "Hi"}}`
-	if status, reply := s.answerOn(turn.ID, "mail", answer); status != http.StatusAccepted || reply["surface"] != "mail" || reply["request"] != "1" {
-		t.Fatalf("answer = %d %v, want 202 for request 1", status, reply)
+	pressed := map[string]any{"name": "send", "context": map[string]any{"to": "kim@example.com"}}
+	if told, _, err := s.replies(turn.ID, "mail", "Send", pressed, map[string]any{"body": "Hi"}); err != nil || len(told.Surfaces) != 0 {
+		t.Fatalf("the answer on the surface = %+v, %v; want the turn that waits no more", told, err)
 	}
 	// The answer wakes the sandbox and reaches the runner, and the first
-	// answer stands.
+	// answer stands: the turn then waits for none.
 	if request, said := runner.heard(); request != "1" || !sameJSON(t, said, answer) {
 		t.Errorf("runner got %s for request %q", said, request)
 	}
-	if status, reply := s.answerOn(turn.ID, "mail", `{"text": "No"}`); status != http.StatusConflict || reply["code"] != "surface_answered" {
-		t.Errorf("second answer = %d %v, want 409 surface_answered", status, reply)
+	if _, _, err := s.replies(turn.ID, "mail", "No", nil, nil); !errors.Is(err, a2a.ErrUnsupportedOperation) {
+		t.Errorf("second answer: %v, want it refused", err)
 	}
 	if surfaces := s.turn(turn.ID).Surfaces; len(surfaces) != 0 {
 		t.Errorf("surfaces that wait after the answer = %v, want none", surfaces)
@@ -128,7 +132,7 @@ func TestASurfaceThatWaitsSleepsUntilItsAnswer(t *testing.T) {
 	}))
 	runner.report(finished("end_turn", nil))
 
-	events := watching()
+	events := s.follow(turn.ID)
 	expected := []string{"turn.started", "surface.update", "surface.waiting", "surface.answered", "turn.completed"}
 	if !slices.Equal(types(events), expected) {
 		t.Fatalf("event types = %v, want %v", types(events), expected)
@@ -159,12 +163,12 @@ func TestASurfaceThatWaitsIsCancelledWithItsTurn(t *testing.T) {
 	if surfaces := s.turn(turn.ID).Surfaces; len(surfaces) != 0 {
 		t.Errorf("surfaces that wait after the call was cancelled = %v, want none", surfaces)
 	}
-	if status, reply := s.answerOn(turn.ID, "mail", `{"text": "Send"}`); status != http.StatusConflict || reply["code"] != "surface_answered" {
-		t.Errorf("answer after the call was cancelled = %d %v, want 409 surface_answered", status, reply)
+	if _, code, err := s.replies(turn.ID, "mail", "Send", nil, nil); !errors.Is(err, a2a.ErrUnsupportedOperation) || code != "" {
+		t.Errorf("answer after the call was cancelled: %v with the code %q, want it refused", err, code)
 	}
 	runner.report(finished("cancelled", nil))
-	if status, reply := s.answerOn(turn.ID, "mail", `{"text": "Send"}`); status != http.StatusConflict || reply["code"] != "turn_ended" {
-		t.Errorf("answer after the turn = %d %v, want 409 turn_ended", status, reply)
+	if _, code, err := s.replies(turn.ID, "mail", "Send", nil, nil); !errors.Is(err, a2a.ErrUnsupportedOperation) || code != "turn_ended" {
+		t.Errorf("answer after the turn: %v with the code %q, want it refused as turn_ended", err, code)
 	}
 }
 
@@ -180,23 +184,33 @@ func TestAMessageCarriesTheActionOfASurface(t *testing.T) {
 
 	other := s.session()
 	elsewhere := s.send(other, "hello")
-	for _, action := range []string{
-		`{"turn": "` + first.ID + `", "surface": "churn"}`,
-		`{"turn": "` + first.ID + `", "name": "win_back"}`,
-		`{"turn": "` + first.ID + `", "surface": "churn", "name": "win_back", "context": "trial"}`,
-		`{"turn": "` + elsewhere.ID + `", "surface": "churn", "name": "win_back"}`,
-		`{"turn": "0193a8b0-0000-7000-8000-000000000001", "surface": "churn", "name": "win_back"}`,
+	// pressing sends the session a message with the action of a button on
+	// a surface of the turn.
+	pressing := func(turn string, action map[string]any) (turn, string, error) {
+		message := saidTo(session, "Win them back")
+		message.Parts = append(message.Parts, acting(action))
+		message.ReferenceTasks = []a2a.TaskID{a2a.TaskID(turn)}
+		return s.tells(s.agentOf(session), message)
+	}
+	for what, press := range map[string]struct {
+		turn   string
+		action map[string]any
+	}{
+		"without a name":         {first.ID, map[string]any{"surfaceId": "churn"}},
+		"without a surface":      {first.ID, map[string]any{"name": "win_back"}},
+		"with a context of text": {first.ID, map[string]any{"surfaceId": "churn", "name": "win_back", "context": "trial"}},
+		"of another session":     {elsewhere.ID, map[string]any{"surfaceId": "churn", "name": "win_back"}},
+		"of no turn":             {"0193a8b0-0000-7000-8000-000000000001", map[string]any{"surfaceId": "churn", "name": "win_back"}},
 	} {
-		var reply map[string]any
-		if status, _ := s.request("POST", "/v1/sessions/"+session+"/messages", `{"text": "Win them back", "action": `+action+`}`, &reply); status != http.StatusBadRequest {
-			t.Errorf("message with the action %s = %d %v, want 400", action, status, reply)
+		if told, _, err := pressing(press.turn, press.action); !errors.Is(err, a2a.ErrInvalidParams) {
+			t.Errorf("message with an action %s = %+v, %v; want it refused", what, told, err)
 		}
 	}
 
 	action := `{"turn": "` + first.ID + `", "surface": "churn", "name": "win_back", "context": {"segment": "trial"}}`
-	var accepted turn
-	if status, _ := s.request("POST", "/v1/sessions/"+session+"/messages", `{"text": "Win them back", "action": `+action+`}`, &accepted); status != http.StatusAccepted {
-		t.Fatalf("message with an action: status %d, want 202", status)
+	accepted, _, err := pressing(first.ID, map[string]any{"surfaceId": "churn", "name": "win_back", "context": map[string]any{"segment": "trial"}})
+	if err != nil {
+		t.Fatalf("message with an action: %v", err)
 	}
 	if !sameJSON(t, string(accepted.Action), action) || !sameJSON(t, string(s.turn(accepted.ID).Action), action) {
 		t.Errorf("turn with an action = %s, want %s", accepted.Action, action)

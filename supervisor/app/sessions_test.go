@@ -2,10 +2,12 @@ package app
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"testing"
 	"time"
 
+	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/google/uuid"
 
 	"aviary/supervisor/internal/driver"
@@ -51,16 +53,15 @@ func TestSessionEnds(t *testing.T) {
 		t.Errorf("end session again = %d %+v, want 200 with the same ended_at", status, again)
 	}
 
-	if status, _ := s.request("POST", path+"/messages", `{"text": "again"}`, &refusal); status != http.StatusConflict || refusal.Code != "session_ended" {
-		t.Errorf("send to an ended session = %d %s, want 409 session_ended", status, refusal.Code)
+	if code, err := s.refused(session, "again"); !errors.Is(err, a2a.ErrUnsupportedOperation) || code != "session_ended" {
+		t.Errorf("send to an ended session: %v with the code %q, want it refused as session_ended", err, code)
 	}
 	var read ended
 	if status, _ := s.request("GET", path, "", &read); status != http.StatusOK || read.EndedAt == nil {
 		t.Errorf("GET ended session = %d %+v", status, read)
 	}
-	var list struct{ Turns []turn }
-	if status, _ := s.request("GET", path+"/turns", "", &list); status != http.StatusOK || len(list.Turns) != 1 || len(list.Turns[0].Items) != 1 {
-		t.Errorf("turns of the ended session = %d %+v", status, list.Turns)
+	if turns := s.turns(session); len(turns) != 1 || len(turns[0].Items) != 1 {
+		t.Errorf("turns of the ended session = %+v", turns)
 	}
 
 	// A session without a sandbox can be ended too.
@@ -215,9 +216,8 @@ func TestSessionExpires(t *testing.T) {
 	if reason := read()["end_reason"]; reason != "expired" {
 		t.Errorf("end_reason of the expired session = %v, want expired", reason)
 	}
-	var refusal struct{ Code string }
-	if status, _ := s.request("POST", path+"/messages", `{"text": "again"}`, &refusal); status != http.StatusConflict || refusal.Code != "session_ended" {
-		t.Errorf("send to an expired session = %d %s, want 409 session_ended", status, refusal.Code)
+	if code, err := s.refused(session, "again"); !errors.Is(err, a2a.ErrUnsupportedOperation) || code != "session_ended" {
+		t.Errorf("send to an expired session: %v with the code %q, want it refused as session_ended", err, code)
 	}
 
 	// A session that a caller ends has no end_reason.

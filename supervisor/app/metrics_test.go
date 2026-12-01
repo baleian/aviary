@@ -1,7 +1,6 @@
 package app
 
 import (
-	"net/http"
 	"testing"
 	"time"
 
@@ -65,8 +64,8 @@ func TestMetrics(t *testing.T) {
 	// the Supervisor does not know.
 	runner.report(asks("1", "rm -r build"))
 	runner.report(asks("2", "git push"))
-	if status, _ := one.approve(completed.ID, "1", `{"option_id": "never"}`); status != http.StatusAccepted {
-		t.Fatalf("approve: status %d, want 202", status)
+	if _, _, err := one.choose(completed.ID, "1", "never"); err != nil {
+		t.Fatalf("the answer to the request: %v", err)
 	}
 	runner.answer()
 	runner.report(answered("1", "selected", "never"))
@@ -86,20 +85,18 @@ func TestMetrics(t *testing.T) {
 	// A repeated start is counted once.
 	runner.report(started("harness-session"))
 	expired := one.send(one.session(), "three")
-	if status, _ := one.request("POST", "/v1/sessions/"+session+"/messages", `{"text": "again"}`, nil); status != http.StatusConflict {
-		t.Fatalf("send to a busy session: status %d, want 409", status)
+	if code, err := one.refused(session, "again"); code != "session_busy" {
+		t.Fatalf("send to a busy session: %v with the code %q, want it refused as session_busy", err, code)
 	}
-	if status, _ := other.request("POST", "/v1/sessions/"+other.session()+"/messages", `{"text": "four"}`, nil); status != http.StatusTooManyRequests {
-		t.Fatalf("send to a full queue: status %d, want 429", status)
+	if code, err := other.refused(other.session(), "four"); code != "queue_full" {
+		t.Fatalf("send to a full queue: %v with the code %q, want it refused as queue_full", err, code)
 	}
 	if state := ended(other, expired.ID); state != "turn.expired" {
 		t.Fatalf("queued turn ended with %s, want turn.expired", state)
 	}
 
 	runner.report(asks("1", "rm -r build"))
-	if status, _ := other.request("POST", "/v1/turns/"+cancelled.ID+"/cancel", "", nil); status != http.StatusAccepted {
-		t.Fatalf("cancel: status %d, want 202", status)
-	}
+	other.cancelling(cancelled.ID)
 	runner.cancelled()
 	runner.report(answered("1", "cancelled", ""))
 	runner.report(finished("cancelled", nil))

@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"encoding/json"
-	"net/http"
 	"reflect"
 	"slices"
 	"strings"
@@ -47,9 +46,9 @@ func recordOf(task *a2a.Task) map[string]any {
 }
 
 // A caller that asks for the activity extension gets each event of a turn
-// with the event of the stream that tells it, as the API's stream of the
-// turn's events has them, and the turn's record with its task, as the API
-// returns it. A caller that does not ask gets neither.
+// with the event of the stream that tells it, as the Supervisor recorded
+// them, and the turn's record with its task. A caller that does not ask gets
+// neither.
 func TestActivityOverA2A(t *testing.T) {
 	t.Parallel()
 	for _, binding := range bindings {
@@ -67,7 +66,6 @@ func TestActivityOverA2A(t *testing.T) {
 				queued["seq"] != 1.0 || queued["text"] != "clean up" || !reflect.DeepEqual(queued["items"], []any{}) {
 				t.Fatalf("the task of the stream has the record %+v, want the turn that was queued", queued)
 			}
-			listening := s.watch(string(accepted.ID))
 			quiet := receiving(t, plain.SubscribeToTask(ctx, &a2a.SubscribeToTaskRequest{ID: accepted.ID}))
 			quiet.task()
 			runner := aviary.given(string(accepted.ID))
@@ -118,7 +116,7 @@ func TestActivityOverA2A(t *testing.T) {
 				}
 			}
 			var listened []event
-			for _, heard := range listening() {
+			for _, heard := range s.follow(string(accepted.ID)) {
 				if heard.Type != "turn.queued" {
 					listened = append(listened, event{Type: heard.Type, Data: heard.Data})
 				}
@@ -140,13 +138,14 @@ func TestActivityOverA2A(t *testing.T) {
 				t.Errorf("the stream says %q, and its pieces begin items as %v", text.String(), begins)
 			}
 
-			// The task has the turn as the API returns it.
-			var record map[string]any
-			if status, _ := s.request(http.MethodGet, "/v1/turns/"+string(accepted.ID), "", &record); status != http.StatusOK {
-				t.Fatalf("GET the turn: status %d", status)
-			}
-			if read := recordOf(task(t, caller, accepted.ID)); !reflect.DeepEqual(read, record) || len(record["items"].([]any)) != 5 {
-				t.Errorf("the task has the record %+v, want the turn %+v", read, record)
+			// The task has the turn as it ended, with what the agent said
+			// and did.
+			read := recordOf(task(t, caller, accepted.ID))
+			usage := map[string]any{"total_tokens": 18.0, "input_tokens": 11.0, "output_tokens": 7.0, "thought_tokens": 5.0}
+			if items, _ := read["items"].([]any); len(items) != 5 || read["id"] != string(accepted.ID) || read["session_id"] != accepted.ContextID ||
+				read["seq"] != 1.0 || read["state"] != "completed" || read["text"] != "clean up" || read["stop_reason"] != "end_turn" ||
+				read["created_at"] == nil || read["started_at"] == nil || read["ended_at"] == nil || !reflect.DeepEqual(read["usage"], usage) {
+				t.Errorf("the task has the record %+v, want the turn as it ended", read)
 			}
 
 			// A caller that does not ask for the extension gets the task's
@@ -199,7 +198,7 @@ func TestActivityOverA2A(t *testing.T) {
 }
 
 // A caller that asks for the activity extension gets, with each task, the
-// turn as the API returns it. The turn of a task that has not ended has what
+// turn as Aviary records it. The turn of a task that has not ended has what
 // its events amount to so far and the requests that wait, and a list of
 // tasks has the turns' items only with their artifacts. A caller that does
 // not ask gets no turn.
@@ -274,16 +273,14 @@ func TestTurnOfATaskOverA2A(t *testing.T) {
 				}
 			}
 
-			// The task of the turn that has ended has the turn as the API
-			// returns it.
+			// The task of the turn that has ended has the turn as it ended,
+			// without the requests that waited.
 			runner.report(answered("1", "cancelled", ""))
 			runner.report(finished("end_turn", &store.Usage{TotalTokens: 18, InputTokens: 11, OutputTokens: 7}))
-			var record map[string]any
-			if status, _ := s.request(http.MethodGet, "/v1/turns/"+string(accepted.ID), "", &record); status != http.StatusOK {
-				t.Fatalf("GET the turn: status %d", status)
-			}
-			if read := recordOf(task(t, caller, accepted.ID)); !reflect.DeepEqual(read, record) || len(types(record)) != 4 || record["usage"] == nil {
-				t.Errorf("the task has the record %+v, want the turn %+v", read, record)
+			ended := recordOf(task(t, caller, accepted.ID))
+			if _, waits := ended["approvals"]; waits || ended["surfaces"] != nil || len(types(ended)) != 4 || ended["state"] != "completed" ||
+				ended["ended_at"] == nil || ended["usage"] == nil {
+				t.Errorf("the task has the record %+v, want the turn as it ended", ended)
 			}
 			for what, read := range map[string]*a2a.Task{"read": task(t, plain, accepted.ID), "sent": tell(t, plain, saying("", "hello"))} {
 				if len(read.Metadata) != 0 {

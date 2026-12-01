@@ -373,7 +373,7 @@ func TestEventsAreReadOn(t *testing.T) {
 	if err := aviary.log.Expire(context.Background(), uuid.MustParse(accepted.ID), 0); err != nil {
 		t.Fatal(err)
 	}
-	late := s.follow(accepted.ID)
+	late := s.read(accepted.ID, "").rest(patience)
 	if len(late) != 1 || late[0].Type != "turn.completed" || !strings.Contains(late[0].Data, "end_turn") {
 		t.Errorf("events after expiry = %v, want only turn.completed", late)
 	}

@@ -18,6 +18,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/a2aproject/a2a-go/v2/a2a"
+	"github.com/a2aproject/a2a-go/v2/a2aclient"
 	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	extprocv3 "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
 	"github.com/google/uuid"
@@ -159,6 +161,9 @@ type supervisor struct {
 	stop func()
 	// token, if not empty, is sent as the bearer token of API requests.
 	token string
+	// agents are the clients of the agents over A2A, by the caller's token
+	// and the agent's ID. The copies of a Supervisor share them.
+	agents *sync.Map
 }
 
 // supervisor starts a Supervisor of the installation.
@@ -184,6 +189,7 @@ func (i *installation) supervisor() *supervisor {
 		metrics:      "http://" + on.metrics.Addr().String(),
 		gateway:      credprovider.NewCredentialProviderClient(connection),
 		processor:    extprocv3.NewExternalProcessorClient(connection),
+		agents:       &sync.Map{},
 	}
 	ctx, stop := context.WithCancel(context.Background())
 	stopped := make(chan error, 1)
@@ -228,12 +234,14 @@ type turn struct {
 	Seq               int               `json:"seq"`
 	State             string            `json:"state"`
 	Text              string            `json:"text"`
+	CreatedBy         string            `json:"created_by"`
 	StartedAt         *time.Time        `json:"started_at"`
 	StopReason        string            `json:"stop_reason"`
 	EndedAt           *time.Time        `json:"ended_at"`
 	CancelRequestedAt *time.Time        `json:"cancel_requested_at"`
 	Usage             map[string]int64  `json:"usage"`
 	Failure           map[string]string `json:"failure"`
+	Attachments       []attachment      `json:"attachments"`
 	Items             []json.RawMessage `json:"items"`
 	Approvals         []json.RawMessage `json:"approvals"`
 	Surfaces          []string          `json:"surfaces"`
@@ -326,16 +334,103 @@ func (s *supervisor) agent(project, body string) string {
 	return s.create("/v1/projects/"+project+"/agents", string(with))
 }
 
-// send sends a message to the session and returns its turn.
-func (s *supervisor) send(session, text string) turn {
+// over returns the client of the agent over A2A as the Supervisor's caller
+// at the time. It reaches the agent as the web UI does: it asks for the
+// turns as Aviary records them.
+func (s *supervisor) over(agent string) *a2aclient.Client {
 	s.t.Helper()
-	message, err := json.Marshal(map[string]string{"text": text})
+	key := s.token + " " + agent
+	if made, found := s.agents.Load(key); found {
+		return made.(*a2aclient.Client)
+	}
+	client := &http.Client{Transport: asking{activity, bearer(s.token)}}
+	served := []*a2a.AgentInterface{a2a.NewAgentInterface(s.api+"/a2a/agents/"+agent, a2a.TransportProtocolHTTPJSON)}
+	remote, err := a2aclient.NewFromEndpoints(context.Background(), served, a2aclient.WithRESTTransport(client))
 	if err != nil {
 		s.t.Fatal(err)
 	}
-	var accepted turn
-	if status, _ := s.request("POST", "/v1/sessions/"+session+"/messages", string(message), &accepted); status != http.StatusAccepted {
-		s.t.Fatalf("send %q: status %d, want 202", text, status)
+	s.t.Cleanup(func() { remote.Destroy() })
+	made, _ := s.agents.LoadOrStore(key, remote)
+	return made.(*a2aclient.Client)
+}
+
+// agentOf returns the ID of the agent of the session.
+func (s *supervisor) agentOf(session string) string {
+	s.t.Helper()
+	id, err := uuid.Parse(session)
+	if err != nil {
+		s.t.Fatalf("session %q: %v", session, err)
+	}
+	stored, err := s.records.Session(context.Background(), id)
+	if err != nil {
+		s.t.Fatalf("session %s: %v", session, err)
+	}
+	return stored.AgentID.String()
+}
+
+// agentWith returns the ID of the agent of the turn's session.
+func (s *supervisor) agentWith(turn string) string {
+	s.t.Helper()
+	id, err := uuid.Parse(turn)
+	if err != nil {
+		s.t.Fatalf("turn %q: %v", turn, err)
+	}
+	stored, err := s.records.Turn(context.Background(), id)
+	if err != nil {
+		s.t.Fatalf("turn %s: %v", turn, err)
+	}
+	return s.agentOf(stored.SessionID.String())
+}
+
+// agentCatalog is the A2UI catalog that agents draw with.
+const agentCatalog = "urn:aviary:a2ui:v1"
+
+// saidTo returns the message with the text for the session, as the web UI
+// sends one: its sender shows the surfaces that agents draw.
+func saidTo(session, text string) *a2a.Message {
+	return showing(saying(session, text), "1.0", agentCatalog)
+}
+
+// turnOf returns the turn that the task has for a caller of the activity
+// extension.
+func turnOf(t *testing.T, task *a2a.Task) turn {
+	t.Helper()
+	encoded, err := json.Marshal(recordOf(task))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var told turn
+	if err := json.Unmarshal(encoded, &told); err != nil || told.ID == "" {
+		t.Fatalf("the task %s tells the turn %s: %v", task.ID, encoded, err)
+	}
+	return told
+}
+
+// tells sends the agent a message without waiting for its task to end. It
+// returns the turn of the task, or the code of the API's error for the
+// refusal, with the error.
+func (s *supervisor) tells(agent string, message *a2a.Message) (turn, string, error) {
+	s.t.Helper()
+	answered, err := s.over(agent).SendMessage(context.Background(), &a2a.SendMessageRequest{
+		Message: message, Config: &a2a.SendMessageConfig{ReturnImmediately: true},
+	})
+	if err != nil {
+		return turn{}, codeOf(err), err
+	}
+	task, isTask := answered.(*a2a.Task)
+	if !isTask {
+		s.t.Fatalf("the agent answered the message with %T, want a task", answered)
+	}
+	return turnOf(s.t, task), "", nil
+}
+
+// send sends a message to the session, as the web UI does, and returns its
+// turn.
+func (s *supervisor) send(session, text string) turn {
+	s.t.Helper()
+	accepted, _, err := s.tells(s.agentOf(session), saidTo(session, text))
+	if err != nil {
+		s.t.Fatalf("send %q: %v", text, err)
 	}
 	return accepted
 }
@@ -343,11 +438,72 @@ func (s *supervisor) send(session, text string) turn {
 // turn returns a turn by ID.
 func (s *supervisor) turn(id string) turn {
 	s.t.Helper()
-	var record turn
-	if status, _ := s.request("GET", "/v1/turns/"+id, "", &record); status != http.StatusOK {
-		s.t.Fatalf("GET turn %s: status %d, want 200", id, status)
+	return turnOf(s.t, task(s.t, s.over(s.agentWith(id)), a2a.TaskID(id)))
+}
+
+// refused sends the session a message that its agent must refuse, and
+// returns the code of the API's error for the refusal, with the error.
+func (s *supervisor) refused(session, text string) (string, error) {
+	s.t.Helper()
+	_, code, err := s.tells(s.agentOf(session), saidTo(session, text))
+	if err == nil {
+		s.t.Fatalf("send %q: accepted, want the message refused", text)
 	}
-	return record
+	return code, err
+}
+
+// turns returns the turns of the session, newest first, with their items.
+func (s *supervisor) turns(session string) []turn {
+	s.t.Helper()
+	listed, err := s.over(s.agentOf(session)).ListTasks(context.Background(), &a2a.ListTasksRequest{ContextID: session, IncludeArtifacts: true})
+	if err != nil {
+		s.t.Fatalf("list the turns of session %s: %v", session, err)
+	}
+	turns := make([]turn, len(listed.Tasks))
+	for i, task := range listed.Tasks {
+		turns[i] = turnOf(s.t, task)
+	}
+	return turns
+}
+
+// cancelling asks the agent to stop the turn. The agent answers once the
+// turn has ended, so cancelling returns at once, with what waits for the
+// answer: the turn as it is then, or the code of the API's error for the
+// refusal, with the error.
+func (s *supervisor) cancelling(id string) func() (turn, string, error) {
+	s.t.Helper()
+	remote := s.over(s.agentWith(id))
+	type answer struct {
+		task *a2a.Task
+		err  error
+	}
+	answered := make(chan answer, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	s.t.Cleanup(cancel)
+	go func() {
+		task, err := remote.CancelTask(ctx, &a2a.CancelTaskRequest{ID: a2a.TaskID(id)})
+		answered <- answer{task, err}
+	}()
+	return func() (turn, string, error) {
+		s.t.Helper()
+		select {
+		case got := <-answered:
+			if got.err != nil {
+				return turn{}, codeOf(got.err), got.err
+			}
+			return turnOf(s.t, got.task), "", nil
+		case <-time.After(patience):
+			s.t.Fatalf("the request to stop turn %s has no answer", id)
+		}
+		return turn{}, "", nil
+	}
+}
+
+// cancel asks the agent to stop the turn, and waits for the answer, as
+// cancelling returns it.
+func (s *supervisor) cancel(id string) (turn, string, error) {
+	s.t.Helper()
+	return s.cancelling(id)()
 }
 
 // event is a server-sent event.
@@ -466,21 +622,35 @@ func (r *reader) rest(within time.Duration) []event {
 	}
 }
 
-// follow returns all events of the turn once the Supervisor ends the stream
-// at the end of the turn.
+// follow returns the events of the turn that the event log has, once the
+// turn has ended and its last event is recorded.
 func (s *supervisor) follow(turn string) []event {
 	s.t.Helper()
-	return s.read(turn, "").rest(patience)
+	var recorded []event
+	eventually(s.t, patience, "turn "+turn+" has not ended", func() bool {
+		recorded = s.recorded(turn)
+		return len(recorded) > 0 && events.IsLast(recorded[len(recorded)-1].Type)
+	})
+	return recorded
 }
 
-// watch starts streaming the events of the turn, as a client does while the
-// turn runs. Call the returned function after the turn has ended; it expects
-// the stream to end soon after.
-func (s *supervisor) watch(turn string) func() []event {
-	reader := s.read(turn, "")
-	return func() []event {
-		s.t.Helper()
-		return reader.rest(soon)
+// recorded returns the events of the turn that the event log has.
+func (s *supervisor) recorded(turn string) []event {
+	s.t.Helper()
+	var recorded []event
+	log, after := events.New(s.log), events.Start
+	for {
+		batch, err := log.Read(context.Background(), uuid.MustParse(turn), after, 0)
+		if err != nil {
+			s.t.Fatalf("read the events of turn %s: %v", turn, err)
+		}
+		if len(batch) == 0 {
+			return recorded
+		}
+		for _, next := range batch {
+			recorded = append(recorded, event{ID: next.ID, Type: next.Type, Data: next.Data})
+		}
+		after = batch[len(batch)-1].ID
 	}
 }
 

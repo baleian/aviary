@@ -3,11 +3,14 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/a2aproject/a2a-go/v2/a2a"
+	"github.com/a2aproject/a2a-go/v2/a2aext/structuredinput"
 	"github.com/google/uuid"
 
 	"aviary/supervisor/internal/api"
@@ -27,6 +30,21 @@ func (s *supervisor) waiting(turn string) []string {
 		ids = append(ids, request.ID)
 	}
 	return ids
+}
+
+// choose answers the turn's approval request with the option, as the web UI
+// does: with a structured input that names the request. It returns the turn
+// as the agent then tells it, or the code of the API's error for the
+// refusal, with the error.
+func (s *supervisor) choose(id, request, option string) (turn, string, error) {
+	s.t.Helper()
+	part, err := structuredinput.NewResponsePart(request, map[string]any{"option": option})
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	message := a2a.NewMessage(a2a.MessageRoleUser, part)
+	message.TaskID = a2a.TaskID(id)
+	return s.tells(s.agentWith(id), message)
 }
 
 // approve answers an approval request and returns the response status and
@@ -64,8 +82,8 @@ func TestATurnThatWaitsSleeps(t *testing.T) {
 			record, aviary.service.State(runner.Sandbox))
 	}
 
-	if status, reply := s.approve(turn.ID, "1", `{"option_id": "once"}`); status != http.StatusAccepted {
-		t.Fatalf("approve = %d %v, want 202", status, reply)
+	if _, _, err := s.choose(turn.ID, "1", "once"); err != nil {
+		t.Fatalf("the answer to the request: %v", err)
 	}
 	if id, option := runner.answer(); id != "1" || option != "once" {
 		t.Errorf("runner got option %q for request %q", option, id)
@@ -89,7 +107,6 @@ func TestApproval(t *testing.T) {
 	// turn.
 	asked := aviary.supervisor()
 	runner.report(started("harness-session"))
-	watching := asked.watch(accepted.ID)
 	if waiting := asked.waiting(accepted.ID); len(waiting) != 0 {
 		t.Errorf("pending approvals = %v, want none", waiting)
 	}
@@ -102,30 +119,31 @@ func TestApproval(t *testing.T) {
 
 	// The answer reaches the runner through the Supervisor that follows the
 	// turn.
-	status, reply := asked.approve(accepted.ID, "2", `{"option_id": "once"}`)
-	if status != http.StatusAccepted || reply["id"] != "2" || reply["option_id"] != "once" {
-		t.Errorf("approve = %d %v, want 202", status, reply)
+	if told, _, err := asked.choose(accepted.ID, "2", "once"); err != nil || len(told.Approvals) != 1 {
+		t.Errorf("the answer to the second request = %+v, %v; want the turn with the first still waiting", told, err)
 	}
 	if id, option := runner.answer(); id != "2" || option != "once" {
 		t.Errorf("runner got option %q for request %q", option, id)
 	}
-	// The request is no longer pending, and a second answer is refused.
+	// The request is no longer pending, and a second answer to it is not
+	// taken.
 	if waiting := following.waiting(accepted.ID); !slices.Equal(waiting, []string{"1"}) {
 		t.Errorf("pending approvals after an answer = %v, want [1]", waiting)
 	}
-	if status, reply := following.approve(accepted.ID, "2", `{"option_id": "never"}`); status != http.StatusConflict || reply["code"] != "approval_answered" {
-		t.Errorf("second answer = %d %v, want 409 approval_answered", status, reply)
+	if told, _, err := following.choose(accepted.ID, "2", "never"); err != nil || len(told.Approvals) != 1 {
+		t.Errorf("a second answer = %+v, %v; want the turn as it waited", told, err)
 	}
 	runner.report(answered("2", "selected", "once"))
 
 	// The harness cancels the other request, as when the turn is stopped.
+	// The turn then waits for no answer.
 	runner.report(answered("1", "cancelled", ""))
-	if status, reply := asked.approve(accepted.ID, "1", `{"option_id": "once"}`); status != http.StatusConflict || reply["code"] != "approval_answered" {
-		t.Errorf("answer to a cancelled request = %d %v, want 409 approval_answered", status, reply)
+	if _, code, err := asked.choose(accepted.ID, "1", "once"); !errors.Is(err, a2a.ErrUnsupportedOperation) || code != "" {
+		t.Errorf("answer to a cancelled request: %v with the code %q, want it refused", err, code)
 	}
 	runner.report(finished("end_turn", nil))
 
-	events := watching()
+	events := asked.follow(accepted.ID)
 	expected := []string{
 		"turn.started", "approval.requested", "approval.requested", "approval.resolved", "approval.resolved", "turn.completed",
 	}
@@ -265,7 +283,6 @@ func TestApprovalIsAnsweredBySomeone(t *testing.T) {
 	accepted := s.send(s.create("/v1/agents/"+agent+"/sessions", ""), "hello")
 	runner := aviary.given(accepted.ID)
 	runner.report(started("harness-session"))
-	watching := s.watch(accepted.ID)
 	runner.report(asks("1", "rm -r build"))
 	runner.report(asks("2", "git push"))
 
@@ -274,8 +291,8 @@ func TestApprovalIsAnsweredBySomeone(t *testing.T) {
 	// answered_by.
 	s.token = "token-of-carol"
 	for _, request := range []string{"1", "2"} {
-		if status, reply := s.approve(accepted.ID, request, `{"option_id": "once"}`); status != http.StatusAccepted {
-			t.Fatalf("approve = %d %v, want 202", status, reply)
+		if _, _, err := s.choose(accepted.ID, request, "once"); err != nil {
+			t.Fatalf("the answer to request %s: %v", request, err)
 		}
 		runner.answer()
 	}
@@ -284,7 +301,7 @@ func TestApprovalIsAnsweredBySomeone(t *testing.T) {
 	runner.report(finished("end_turn", nil))
 
 	var resolved []map[string]string
-	for _, event := range watching() {
+	for _, event := range s.follow(accepted.ID) {
 		if event.Type == "approval.resolved" {
 			var data map[string]string
 			if err := json.Unmarshal([]byte(event.Data), &data); err != nil {

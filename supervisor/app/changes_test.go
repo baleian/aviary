@@ -125,8 +125,8 @@ func TestSessionChangesAreStreamed(t *testing.T) {
 		waiting, _ := last["approvals"].([]any)
 		return len(waiting) == 1 && waiting[0].(map[string]any)["id"] == "1"
 	})
-	if status, reply := s.approve(first.ID, "1", `{"option_id": "once"}`); status != http.StatusAccepted {
-		t.Fatalf("approve = %d %v, want 202", status, reply)
+	if _, _, err := s.choose(first.ID, "1", "once"); err != nil {
+		t.Fatalf("the answer to the request: %v", err)
 	}
 	sent("the turn without the answered request", func(_, last map[string]any) bool {
 		return last["id"] == first.ID && last["state"] == "running" && last["approvals"] == nil
@@ -144,9 +144,7 @@ func TestSessionChangesAreStreamed(t *testing.T) {
 		return last["id"] == second.ID && last["seq"] == float64(2) && last["ended_at"] == nil
 	})
 	runner.report(started("harness-session"))
-	if status := s.answered("", "POST", "/v1/turns/"+second.ID+"/cancel", ""); status != http.StatusAccepted {
-		t.Fatalf("cancel running turn: status %d, want 202", status)
-	}
+	s.cancelling(second.ID)
 	sent("the turn that was asked to stop", func(_, last map[string]any) bool {
 		return last["id"] == second.ID && last["state"] == "running" && last["cancel_requested_at"] != nil
 	})
