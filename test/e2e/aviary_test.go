@@ -76,6 +76,7 @@ func TestAviary(t *testing.T) {
 			"an agent is deleted":                           deletes,
 			"a client watches the sessions of a project":    watches,
 			"the Supervisors report turn metrics":           supervisorMetrics,
+			"an agent answers messages over A2A":            overA2A,
 		}
 		for name, test := range tests {
 			t.Run(name, func(t *testing.T) {
@@ -120,6 +121,7 @@ func TestMoved(t *testing.T) {
 			"a client watches the sessions of a project":   watches,
 			"a sandbox reaches only the hosts that it may": egress,
 			"the API authenticates and authorizes callers": callers,
+			"an agent answers messages over A2A":           overA2A,
 		}
 		for name, test := range tests {
 			t.Run(name, func(t *testing.T) {
