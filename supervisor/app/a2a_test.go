@@ -187,6 +187,28 @@ func (u *updates) chunk() *a2a.TaskArtifactUpdateEvent {
 	return expect[*a2a.TaskArtifactUpdateEvent](u)
 }
 
+// rest returns the events that the stream sends until it ends.
+func (u *updates) rest() []a2a.Event {
+	u.t.Helper()
+	var rest []a2a.Event
+	for {
+		select {
+		case event, more := <-u.events:
+			if !more {
+				select {
+				case err := <-u.failed:
+					u.t.Fatalf("the stream failed: %v", err)
+				default:
+				}
+				return rest
+			}
+			rest = append(rest, event)
+		case <-time.After(patience):
+			u.t.Fatal("the stream did not end")
+		}
+	}
+}
+
 // over waits for the stream to end, and returns the error that ended it, if
 // one did.
 func (u *updates) over() error {

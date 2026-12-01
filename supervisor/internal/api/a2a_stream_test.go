@@ -2,10 +2,13 @@ package api
 
 import (
 	"context"
+	"encoding/json"
+	"reflect"
 	"testing"
 	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
+	"github.com/a2aproject/a2a-go/v2/a2asrv"
 	"github.com/google/uuid"
 
 	"aviary/supervisor/events"
@@ -134,5 +137,98 @@ func TestStreamWhoseReaderIsGone(t *testing.T) {
 	})
 	if sent != 1 {
 		t.Errorf("the stream sent %d events to a reader that left at the first", sent)
+	}
+}
+
+// A stream that is behind tells the turn's start as it was, although the
+// turn has ended since, and a caller of the activity extension gets each of
+// the turn's events with it, the last as the turn's record makes it.
+func TestStreamThatIsBehind(t *testing.T) {
+	t.Parallel()
+	h, turn := streaming(t)
+	asking, _ := a2asrv.NewCallContext(t.Context(), a2asrv.NewServiceParams(map[string][]string{a2a.SvcParamExtensions: {activityExtension}}))
+	sent, over := make(chan a2a.Event, 8), make(chan struct{})
+	go func() {
+		defer close(over)
+		h.stream(asking, turn, nil, func(event a2a.Event, err error) bool {
+			if err != nil {
+				t.Error(err)
+			}
+			sent <- event
+			return true
+		})
+	}()
+	next := func() a2a.Event {
+		t.Helper()
+		select {
+		case event := <-sent:
+			return event
+		case <-time.After(5 * time.Second):
+			t.Fatal("the stream is silent")
+		}
+		return nil
+	}
+	told := func(event a2a.Event) (string, any) {
+		t.Helper()
+		var metadata map[string]any
+		switch event := event.(type) {
+		case *a2a.TaskStatusUpdateEvent:
+			metadata = event.Metadata
+		case *a2a.TaskArtifactUpdateEvent:
+			metadata = event.Metadata
+		}
+		of, _ := metadata[activityExtension].(map[string]any)
+		kind, _ := of["type"].(string)
+		return kind, of["data"]
+	}
+	if task, isTask := next().(*a2a.Task); !isTask || task.Status.State != a2a.TaskStateSubmitted || task.Metadata[activityExtension] == nil {
+		t.Fatalf("the stream began with %+v, want the submitted task with its turn", task)
+	}
+
+	// The turn starts and ends before the stream reads its events.
+	ctx := t.Context()
+	if dispatched, err := h.store.DispatchTurn(ctx, turn.ID); err != nil || !dispatched {
+		t.Fatalf("dispatch the turn: %v, %v", dispatched, err)
+	}
+	if _, started, err := h.store.StartTurn(ctx, turn.ID); err != nil || !started {
+		t.Fatalf("start the turn: %v, %v", started, err)
+	}
+	ended, _, err := h.store.EndTurn(ctx, turn.ID, false, store.Failure{Reason: store.FailureHarness, Message: "the model refused"},
+		func(context.Context) ([]json.RawMessage, error) { return nil, nil })
+	if err != nil || ended.EndedAt == nil {
+		t.Fatalf("end the turn: %+v, %v", ended, err)
+	}
+	for _, event := range []struct{ kind, data string }{
+		{events.TurnStarted, `{}`},
+		{"thought.delta", `{"text": "hm"}`},
+		{"message.delta", `{"text": "No."}`},
+	} {
+		if err := h.events.Append(ctx, turn.ID, event.kind, json.RawMessage(event.data)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	working, isStatus := next().(*a2a.TaskStatusUpdateEvent)
+	if kind, _ := told(working); !isStatus || working.Status.State != a2a.TaskStateWorking || !working.Status.Timestamp.Equal(ended.StartedAt.Truncate(time.Millisecond)) || kind != events.TurnStarted {
+		t.Fatalf("the stream went on with %+v, which tells %s, want the status of the turn that ran", working, kind)
+	}
+	thought, isStatus := next().(*a2a.TaskStatusUpdateEvent)
+	if kind, data := told(thought); !isStatus || thought.Status.State != a2a.TaskStateWorking || kind != "thought.delta" ||
+		!reflect.DeepEqual(data, map[string]any{"text": "hm", "begins": true}) {
+		t.Errorf("the thought is told with %+v, as %s %+v", thought, kind, data)
+	}
+	if chunk, isChunk := next().(*a2a.TaskArtifactUpdateEvent); !isChunk || chunk.Artifact.Parts[0].Text() != "No." {
+		t.Errorf("the stream went on with %+v, want what the agent said", chunk)
+	}
+	// Nothing wrote the turn's last event: the stream makes it of the turn.
+	last, isStatus := next().(*a2a.TaskStatusUpdateEvent)
+	if kind, data := told(last); !isStatus || last.Status.State != a2a.TaskStateFailed || kind != events.TurnFailed ||
+		!reflect.DeepEqual(data, map[string]any{"reason": store.FailureHarness, "message": "the model refused"}) {
+		t.Errorf("the stream ended with %+v, which tells %s %+v", last, kind, data)
+	}
+	select {
+	case <-over:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the stream did not end")
 	}
 }

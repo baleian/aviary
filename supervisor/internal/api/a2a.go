@@ -428,8 +428,10 @@ func (h a2aHandler) until(ctx context.Context, turn store.Turn, asks bool) (stor
 // stream sends the turn's task as it is, and then what happens in the turn
 // until it has ended or waits for a person: the task's status as it changes,
 // and what the agent says as chunks of the response artifact, which a client
-// appends to what the task has. The stream ends early if the Supervisor
-// stops.
+// appends to what the task has. A caller of the activity extension also gets
+// each event of the turn: with the event of the stream that tells it, or
+// else with one that repeats the task's status. The stream ends early if the
+// Supervisor stops.
 func (h a2aHandler) stream(ctx context.Context, turn store.Turn, history *int, yield func(a2a.Event, error) bool) {
 	activity := tellsActivity(ctx)
 	record, after, err := h.events.Record(ctx, turn.ID)
@@ -497,23 +499,31 @@ func (h a2aHandler) stream(ctx context.Context, turn store.Turn, history *int, y
 		over := len(batch) == 0
 		for _, event := range batch {
 			after = event.ID
+			// told is the event of the stream that tells the turn's event,
+			// if one does, and begins whether the turn's event begins an
+			// item.
+			var told a2a.Event
+			begins := false
 			switch {
 			case events.IsLast(event.Type):
+				// The task's last status tells it.
 				over = true
+				continue
 			case event.Type == events.TurnRewound:
 				// What the agent said follows again, and replaces what the
 				// task has.
 				record, said = events.NewRecord(), false
 			case event.Type == events.TurnStarted:
-				if turn, err = h.store.Turn(ctx, turn.ID); err != nil {
+				started, err := h.store.Turn(ctx, turn.ID)
+				if err != nil {
 					yield(nil, err)
 					return
 				}
-				// The status of a turn that has ended by now is the
-				// stream's last event.
-				if turn.EndedAt == nil && !yield(statusEvent(turn, task, nil), nil) {
-					return
-				}
+				// The turn may have ended by now. Its status here is that
+				// of when it ran, and its last one ends the stream.
+				started.State, started.EndedAt = store.TurnRunning, nil
+				turn = started
+				told = statusEvent(turn, task, nil)
 			case event.Type == events.SurfaceUpdate:
 				if _, err := record.Add(event.Type, event.Data); err != nil {
 					slog.WarnContext(ctx, "skip invalid turn event", "turn", turn.ID, "event", event.ID, "error", err)
@@ -529,9 +539,7 @@ func (h a2aHandler) stream(ctx context.Context, turn store.Turn, history *int, y
 				shown := statusEvent(turn, task, nil)
 				// Each of a surface's messages is a message of its own here.
 				shown.Status.Message = surfaceOf(turn, task, "event "+event.ID, []json.RawMessage{update.Message})
-				if !yield(shown, nil) {
-					return
-				}
+				told = shown
 			case event.Type == events.ApprovalRequested || event.Type == events.SurfaceWaiting:
 				if _, err := record.Add(event.Type, event.Data); err != nil {
 					slog.WarnContext(ctx, "skip invalid turn event", "turn", turn.ID, "event", event.ID, "error", err)
@@ -545,7 +553,11 @@ func (h a2aHandler) stream(ctx context.Context, turn store.Turn, history *int, y
 					return
 				}
 				if asked != nil {
-					yield(statusEvent(turn, task, asked), nil)
+					var asks a2a.Event = statusEvent(turn, task, asked)
+					if activity {
+						asks = telling(asks, event.Type, event.Data, false)
+					}
+					yield(asks, nil)
 					return
 				}
 			default:
@@ -554,18 +566,26 @@ func (h a2aHandler) stream(ctx context.Context, turn store.Turn, history *int, y
 					// The turn's record skips the event too.
 					slog.WarnContext(ctx, "skip invalid turn event", "turn", turn.ID, "event", event.ID, "error", err)
 				}
-				if delta.Text == "" || delta.Thought {
-					continue
+				begins = delta.Begins
+				if delta.Text != "" && !delta.Thought {
+					if delta.Begins && said {
+						delta.Text = "\n\n" + delta.Text
+					}
+					chunk := a2a.NewArtifactUpdateEvent(task, responseArtifact, a2a.NewTextPart(delta.Text))
+					chunk.Artifact.Name, chunk.Append = responseArtifact, said
+					said = true
+					told = chunk
 				}
-				if delta.Begins && said {
-					delta.Text = "\n\n" + delta.Text
+			}
+			if activity {
+				if told == nil {
+					// The turn's event has none of its own in the stream.
+					told = statusEvent(turn, task, nil)
 				}
-				chunk := a2a.NewArtifactUpdateEvent(task, responseArtifact, a2a.NewTextPart(delta.Text))
-				chunk.Artifact.Name, chunk.Append = responseArtifact, said
-				said = true
-				if !yield(chunk, nil) {
-					return
-				}
+				told = telling(told, event.Type, event.Data, begins)
+			}
+			if told != nil && !yield(told, nil) {
+				return
 			}
 		}
 		if !over {
@@ -578,7 +598,12 @@ func (h a2aHandler) stream(ctx context.Context, turn store.Turn, history *int, y
 			return
 		}
 		if turn.EndedAt != nil {
-			yield(statusEvent(turn, task, nil), nil)
+			var ended a2a.Event = statusEvent(turn, task, nil)
+			if activity {
+				eventType, data := lastOf(turn)
+				ended = telling(ended, eventType, data, false)
+			}
+			yield(ended, nil)
 			return
 		}
 	}
