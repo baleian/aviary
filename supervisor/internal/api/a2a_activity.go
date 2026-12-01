@@ -31,6 +31,17 @@ func tellsActivity(ctx context.Context) bool {
 	return found && extensions.Requested(&activitySupport)
 }
 
+// turnRecord is the record of a turn: the turn with its attachments and its
+// items. Until the turn ends, Approvals holds its approval requests that
+// wait for an answer, and Surfaces the surfaces that its agent waits on.
+type turnRecord struct {
+	store.Turn
+	Attachments []store.Attachment `json:"attachments,omitempty"`
+	Items       []json.RawMessage  `json:"items"`
+	Approvals   []json.RawMessage  `json:"approvals,omitempty"`
+	Surfaces    []string           `json:"surfaces,omitempty"`
+}
+
 // recorded returns the metadata of a turn's task for a caller of the
 // activity extension: the turn's record, with the requests that wait for an
 // answer, and with its items if withItems. The items of a turn that has not

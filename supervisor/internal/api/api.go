@@ -667,24 +667,6 @@ func (a *api) endSession(w http.ResponseWriter, r *http.Request) error {
 	return a.respondSession(w, r, session)
 }
 
-// queued publishes the queue position of a turn that was just accepted, and
-// has the driver dispatch queued turns soon.
-func (a *api) queued(ctx context.Context, turn store.Turn) {
-	// The turn is accepted once stored, so failing to publish its position
-	// does not fail the request. A turn dispatched in the meantime has no
-	// position.
-	err := a.store.AnnounceQueue(ctx, func(queued []uuid.UUID) error {
-		if position := slices.Index(queued, turn.ID); position >= 0 {
-			return a.events.AppendQueued(ctx, turn.ID, position+1)
-		}
-		return nil
-	})
-	if err != nil {
-		slog.ErrorContext(ctx, "publish turn event", "turn", turn.ID, "event", events.TurnQueued, "error", err)
-	}
-	a.driver.Wake()
-}
-
 // reported returns the turn as the API reports it: a turn that has left the
 // queue is running, whether or not a Supervisor follows it yet.
 func reported(turn store.Turn) store.Turn {
@@ -692,94 +674,6 @@ func reported(turn store.Turn) store.Turn {
 		turn.State = store.TurnRunning
 	}
 	return turn
-}
-
-// turnRecord is the record of a turn: the turn with its attachments and its
-// items. Until the turn ends, Approvals holds its approval requests that
-// wait for an answer, and Surfaces the surfaces that its agent waits on.
-type turnRecord struct {
-	store.Turn
-	Attachments []store.Attachment `json:"attachments,omitempty"`
-	Items       []json.RawMessage  `json:"items"`
-	Approvals   []json.RawMessage  `json:"approvals,omitempty"`
-	Surfaces    []string           `json:"surfaces,omitempty"`
-}
-
-// said is a person's answer on a surface: the text, the action of the button
-// pressed, if any, and the surface's data if the person changed it.
-type said struct {
-	Text   string          `json:"text"`
-	Action *pressed        `json:"action,omitempty"`
-	Data   json.RawMessage `json:"data,omitempty"`
-}
-
-// pressed is a surface button's action, with its context.
-type pressed struct {
-	Name    string          `json:"name"`
-	Context json.RawMessage `json:"context,omitempty"`
-}
-
-// acted is a button's action on a surface of one of the session's ended
-// turns, carried by a message.
-type acted struct {
-	Turn    uuid.UUID       `json:"turn"`
-	Surface string          `json:"surface"`
-	Name    string          `json:"name"`
-	Context json.RawMessage `json:"context,omitempty"`
-	Data    json.RawMessage `json:"data,omitempty"`
-}
-
-// object reports whether the JSON value is an object, or absent.
-func object(value json.RawMessage) bool {
-	return len(value) == 0 || value[0] == '{'
-}
-
-// actionOf checks a message's action and returns it as the turn stores it.
-func (a *api) actionOf(ctx context.Context, sessionID uuid.UUID, action acted) (json.RawMessage, error) {
-	switch {
-	case action.Surface == "":
-		return nil, invalid("action.surface is required")
-	case action.Name == "":
-		return nil, invalid("action.name is required")
-	case !object(action.Context) || !object(action.Data):
-		return nil, invalid("action.context and action.data must be objects")
-	}
-	drew, err := a.store.Turn(ctx, action.Turn)
-	if errors.Is(err, store.ErrNotFound) || err == nil && (drew.SessionID != sessionID || drew.EndedAt == nil) {
-		return nil, invalid("action.turn must be an ended turn of the session")
-	}
-	if err != nil {
-		return nil, err
-	}
-	return json.Marshal(action)
-}
-
-// errTurnEnded means that a turn has ended, and not because it was cancelled.
-var errTurnEnded = errors.New("the turn has ended")
-
-// cancel cancels the turn, and reports whether the turn runs and was asked
-// to stop, to end later. A queued turn ends at once, and a cancelled turn
-// stays as it is. A turn that ended otherwise returns errTurnEnded.
-func (a *api) cancel(ctx context.Context, id uuid.UUID) (store.Turn, bool, error) {
-	turn, unended, err := a.store.CancelTurn(ctx, id)
-	switch {
-	case err != nil:
-		return store.Turn{}, false, err
-	case !unended && turn.State != store.TurnCancelled:
-		return store.Turn{}, false, errTurnEnded
-	case !unended:
-	case turn.State == store.TurnCancelled:
-		a.driver.Ended(ctx, turn)
-		a.driver.QueueMoved()
-	default:
-		// If the announcement fails, the Supervisor that follows the turn
-		// finds the cancellation later.
-		if err := a.events.AnnounceCancel(ctx, turn.ID); err != nil {
-			slog.ErrorContext(ctx, "announce turn cancellation", "turn", turn.ID, "error", err)
-		}
-		return turn, true, nil
-	}
-	return turn, false, nil
 }
 
 // handler is an http.Handler that writes the error it returns as an error

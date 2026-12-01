@@ -223,6 +223,36 @@ func actedOn(message *a2a.Message, action map[string]any) (acted, error) {
 	return reported, nil
 }
 
+// acted is a button's action on a surface of one of the session's ended
+// turns, carried by a message.
+type acted struct {
+	Turn    uuid.UUID       `json:"turn"`
+	Surface string          `json:"surface"`
+	Name    string          `json:"name"`
+	Context json.RawMessage `json:"context,omitempty"`
+	Data    json.RawMessage `json:"data,omitempty"`
+}
+
+// actionOf checks a message's action and returns it as the turn stores it.
+func (h a2aHandler) actionOf(ctx context.Context, sessionID uuid.UUID, action acted) (json.RawMessage, error) {
+	switch {
+	case action.Surface == "":
+		return nil, invalid("action.surface is required")
+	case action.Name == "":
+		return nil, invalid("action.name is required")
+	case !object(action.Context) || !object(action.Data):
+		return nil, invalid("action.context and action.data must be objects")
+	}
+	drew, err := h.store.Turn(ctx, action.Turn)
+	if errors.Is(err, store.ErrNotFound) || err == nil && (drew.SessionID != sessionID || drew.EndedAt == nil) {
+		return nil, invalid("action.turn must be an ended turn of the session")
+	}
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(action)
+}
+
 // sentIn returns the parts of the turn's message as a task tells them: its
 // text, the attachments that it carries, each by the address at which the
 // API at the address serves it, the files elsewhere that it names, and the

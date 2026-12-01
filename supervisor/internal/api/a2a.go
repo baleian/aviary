@@ -237,6 +237,24 @@ func (h a2aHandler) accept(ctx context.Context, request *a2a.SendMessageRequest)
 	return turn, nil, nil
 }
 
+// queued publishes the queue position of a turn that was just accepted, and
+// has the driver dispatch queued turns soon.
+func (h a2aHandler) queued(ctx context.Context, turn store.Turn) {
+	// The turn is accepted once stored, so failing to publish its position
+	// does not fail the request. A turn dispatched in the meantime has no
+	// position.
+	err := h.store.AnnounceQueue(ctx, func(queued []uuid.UUID) error {
+		if position := slices.Index(queued, turn.ID); position >= 0 {
+			return h.events.AppendQueued(ctx, turn.ID, position+1)
+		}
+		return nil
+	})
+	if err != nil {
+		slog.ErrorContext(ctx, "publish turn event", "turn", turn.ID, "event", events.TurnQueued, "error", err)
+	}
+	h.driver.Wake()
+}
+
 // answer takes the message as the answer to a request for which the turn of
 // the message's task waits, an approval request or a call that waits on a
 // surface, and returns the turn: to the request that the message names, or
@@ -909,6 +927,34 @@ func (h a2aHandler) CancelTask(ctx context.Context, request *a2a.CancelTaskReque
 		}
 	}
 	return h.task(ctx, turn, nil)
+}
+
+// errTurnEnded means that a turn has ended, and not because it was cancelled.
+var errTurnEnded = errors.New("the turn has ended")
+
+// cancel cancels the turn, and reports whether the turn runs and was asked
+// to stop, to end later. A queued turn ends at once, and a cancelled turn
+// stays as it is. A turn that ended otherwise returns errTurnEnded.
+func (h a2aHandler) cancel(ctx context.Context, id uuid.UUID) (store.Turn, bool, error) {
+	turn, unended, err := h.store.CancelTurn(ctx, id)
+	switch {
+	case err != nil:
+		return store.Turn{}, false, err
+	case !unended && turn.State != store.TurnCancelled:
+		return store.Turn{}, false, errTurnEnded
+	case !unended:
+	case turn.State == store.TurnCancelled:
+		h.driver.Ended(ctx, turn)
+		h.driver.QueueMoved()
+	default:
+		// If the announcement fails, the Supervisor that follows the turn
+		// finds the cancellation later.
+		if err := h.events.AnnounceCancel(ctx, turn.ID); err != nil {
+			slog.ErrorContext(ctx, "announce turn cancellation", "turn", turn.ID, "error", err)
+		}
+		return turn, true, nil
+	}
+	return turn, false, nil
 }
 
 // SubscribeToTask streams the task of a turn that the caller may read and

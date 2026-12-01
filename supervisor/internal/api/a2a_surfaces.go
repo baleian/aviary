@@ -81,6 +81,25 @@ func acting(part *a2a.Part) (map[string]any, bool) {
 	return action, acts
 }
 
+// said is a person's answer on a surface: the text, the action of the button
+// pressed, if any, and the surface's data if the person changed it.
+type said struct {
+	Text   string          `json:"text"`
+	Action *pressed        `json:"action,omitempty"`
+	Data   json.RawMessage `json:"data,omitempty"`
+}
+
+// pressed is a surface button's action, with its context.
+type pressed struct {
+	Name    string          `json:"name"`
+	Context json.RawMessage `json:"context,omitempty"`
+}
+
+// object reports whether the JSON value is an object, or absent.
+func object(value json.RawMessage) bool {
+	return len(value) == 0 || value[0] == '{'
+}
+
 // heard returns the answer that the message gives on the surface that the
 // call waits on, as the turn records it: the message's text, the action that
 // it reports with an A2UI message, and the surface's data as its metadata
