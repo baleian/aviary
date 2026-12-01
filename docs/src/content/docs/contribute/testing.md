@@ -33,7 +33,10 @@ when the tests pass, so it does not touch the cluster of `make cluster-up`.
 ## `make test`
 
 `make test` runs these targets in parallel. You can also run each on its
-own.
+own. The containers that the tests start are named after the checkout's
+directory, so several checkouts on one machine can run their tests at once.
+A run that is interrupted leaves its containers, which the next run in the
+same checkout replaces.
 
 | Target | Directory | What the tests run against |
 | --- | --- | --- |

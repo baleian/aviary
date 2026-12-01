@@ -118,11 +118,15 @@ SQLC_RUN := docker run --rm --user $$(id -u):$$(id -g) \
 CARGO := cargo$(if $(CRATES_IO), --config 'source.crates-io.replace-with="mirror"' --config 'source.mirror.registry="$(CRATES_IO)"')
 RENDER := helm template aviary deploy/charts/aviary --namespace aviary-system --values test/chart/required.yaml
 NGINX_IMAGE = $(DOCKER_IO)/$(shell sed -n 's/^FROM [^ ]*\/\(nginxinc[^ ]*\).*/\1/p' images/web/Dockerfile)
+# A number for this checkout. The services that its tests start are named
+# with it, so that checkouts on one machine can run their tests at the same
+# time.
+CHECKOUT := $(shell pwd -P | cksum | cut -d ' ' -f 1)
 # The web server tests act as the API behind the server.
-WEB_SERVERS = NGINX_IMAGE=$(NGINX_IMAGE) docker compose --file test/web/compose.yaml --project-name aviary-test-web
-AMONG_WEB_SERVERS := --network aviary-test-web_default --env AVIARY_TEST_WEB=1 --network-alias api.test
-SERVICES := docker compose --file test/compose.yaml --project-name aviary-test-supervisor
-IN_SERVICES := --network aviary-test-supervisor_default \
+WEB_SERVERS = NGINX_IMAGE=$(NGINX_IMAGE) docker compose --file test/web/compose.yaml --project-name aviary-test-web-$(CHECKOUT)
+AMONG_WEB_SERVERS := --network aviary-test-web-$(CHECKOUT)_default --env AVIARY_TEST_WEB=1 --network-alias api.test
+SERVICES := docker compose --file test/compose.yaml --project-name aviary-test-supervisor-$(CHECKOUT)
+IN_SERVICES := --network aviary-test-supervisor-$(CHECKOUT)_default \
 	--env AVIARY_TEST_POSTGRES_URL=postgres://postgres:test@database-postgres:5432/postgres \
 	--env AVIARY_TEST_MYSQL_URL=mysql://root:test@database-mysql:3306/ \
 	--env AVIARY_TEST_VALKEY_URL=valkey://default:test@events-valkey:6379 \
