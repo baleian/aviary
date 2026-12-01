@@ -4,7 +4,8 @@
 //!   PUT /files/{path}   writes a file
 //!
 //! They are under `.attachments` in the home, where the agent reads them, and
-//! stay there for later turns. A turn's prompt links the files of its message.
+//! stay there for later turns. A turn's prompt links the files of its message,
+//! and the files elsewhere that the message names.
 
 use std::env;
 use std::fs::{self, File};
@@ -17,6 +18,7 @@ use axum::extract::{Path as Named, Request};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use futures::TryStreamExt;
+use serde::Deserialize;
 use tokio::task;
 use tokio_util::io::{StreamReader, SyncIoBridge};
 
@@ -67,28 +69,54 @@ fn refuse(status: StatusCode, why: impl ToString) -> Response {
     (status, why.to_string() + "\n").into_response()
 }
 
+/// A file elsewhere that a message names: its address, and its name if the
+/// message gives one.
+#[derive(Deserialize)]
+pub struct Link {
+    url: String,
+    #[serde(default)]
+    name: String,
+}
+
 /// Returns a message's prompt: its text, followed by a link to each of its
-/// files in order. A message of files alone has no text block. `files` are
-/// relative to the attachments directory.
+/// files in order, and then to each of the files elsewhere that it names. A
+/// message of files alone has no text block. `files` are relative to the
+/// attachments directory.
 ///
 /// A link gives only the file's name and URI, not its type: a harness that is
 /// told the type may pass the file to its model as that kind of content, and
 /// a model that does not take it refuses this prompt and every later one.
-pub fn prompt(text: String, files: &[String]) -> io::Result<Vec<ContentBlock>> {
-    let mut blocks = Vec::with_capacity(files.len() + 1);
-    if files.is_empty() || !text.is_empty() {
+pub fn prompt(text: String, files: &[String], links: &[Link]) -> io::Result<Vec<ContentBlock>> {
+    let mut blocks = Vec::with_capacity(files.len() + links.len() + 1);
+    if (files.is_empty() && links.is_empty()) || !text.is_empty() {
         blocks.push(ContentBlock::Text(TextContent::new(text)));
     }
-    if files.is_empty() {
-        return Ok(blocks);
+    if !files.is_empty() {
+        let directory = directory().ok_or_else(|| io::Error::other("HOME is not set"))?;
+        for file in files {
+            let path = directory.join(file);
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            blocks.push(ContentBlock::ResourceLink(ResourceLink::new(
+                name,
+                address(&path),
+            )));
+        }
     }
-    let directory = directory().ok_or_else(|| io::Error::other("HOME is not set"))?;
-    for file in files {
-        let path = directory.join(file);
-        let name = path.file_name().unwrap_or_default().to_string_lossy();
+    for link in links {
+        // A file without a name is named by the end of its address.
+        let name = match link.name.as_str() {
+            "" => {
+                let path = link.url.split(['?', '#']).next().unwrap_or_default();
+                path.trim_end_matches('/')
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or_default()
+            }
+            name => name,
+        };
         blocks.push(ContentBlock::ResourceLink(ResourceLink::new(
             name,
-            address(&path),
+            link.url.as_str(),
         )));
     }
     Ok(blocks)

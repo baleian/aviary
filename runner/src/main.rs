@@ -349,6 +349,9 @@ struct Start {
     /// directory, where they were written beforehand.
     #[serde(default)]
     files: Vec<String>,
+    /// The files elsewhere that the message names, in order.
+    #[serde(default)]
+    links: Vec<files::Link>,
     /// The agent's instructions, written to the instructions file before
     /// every turn.
     #[serde(default)]
@@ -1093,7 +1096,7 @@ async fn run_harness(
                     runner.emit(FINISHED, &json!({"stop_reason": "cancelled"}));
                     continue;
                 }
-                let mut prompt = match files::prompt(start.text, &start.files) {
+                let mut prompt = match files::prompt(start.text, &start.files, &start.links) {
                     Ok(prompt) => prompt,
                     Err(error) => {
                         unready.set(Some(Failure::runner(error)));

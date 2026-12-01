@@ -70,7 +70,9 @@ The runner talks to the harness over its standard input and output with the
   that the message carries, in the message's order: the file's name, and its
   `file` URI in the home. A message with only files has no text. A link does
   not say what type the file is, and only `%`, `#` and `?` are escaped in its
-  path.
+  path. After these come the files elsewhere that the message names, each
+  as a `resource_link` with the file's address as the sender gave it, and
+  its name, or else the end of the address's path.
 - **Events.** From `session/update` notifications, the runner reports the
   agent's message and thought text, tool calls and their updates, plans, and
   a title that the harness gives the session. It advertises
