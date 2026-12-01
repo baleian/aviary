@@ -1007,7 +1007,7 @@ func (s *records) ReplaceSecretStore(ctx context.Context, secrets store.SecretSt
 	return secretStoreFrom(row), err
 }
 
-func (s *records) CreateTurn(ctx context.Context, sessionID, by uuid.UUID, text string, attachments []uuid.UUID, action json.RawMessage, maxWaiting int) (store.Turn, int, error) {
+func (s *records) CreateTurn(ctx context.Context, sessionID, by uuid.UUID, message store.Message, maxWaiting int) (store.Turn, int, error) {
 	id, err := uuid.NewV7()
 	if err != nil {
 		return store.Turn{}, 0, err
@@ -1031,12 +1031,12 @@ func (s *records) CreateTurn(ctx context.Context, sessionID, by uuid.UUID, text 
 		}
 		return store.Turn{}, 0, err
 	}
-	params := db.CreateTurnParams{ID: id, SessionID: sessionID, Text: text}
+	params := db.CreateTurnParams{ID: id, SessionID: sessionID, Text: message.Text}
 	if by != uuid.Nil {
 		params.CreatedBy = &by
 	}
-	if action != nil {
-		params.Action = storable(action)
+	if message.Action != nil {
+		params.Action = storable(message.Action)
 	}
 	row, err := queries.CreateTurn(ctx, params)
 	var failure *pgconn.PgError
@@ -1048,7 +1048,7 @@ func (s *records) CreateTurn(ctx context.Context, sessionID, by uuid.UUID, text 
 	case err != nil:
 		return store.Turn{}, 0, err
 	}
-	if err := attach(ctx, queries, sessionID, id, attachments); err != nil {
+	if err := attach(ctx, queries, sessionID, id, message.Attachments); err != nil {
 		return store.Turn{}, 0, err
 	}
 	waiting, err := queries.CountQueuedTurns(ctx)

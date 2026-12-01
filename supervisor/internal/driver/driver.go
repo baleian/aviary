@@ -207,16 +207,14 @@ func (d *Driver) Wake() {
 }
 
 // Accept queues the message as the session's next turn. by is the user who
-// sent it, or uuid.Nil if requests are not authenticated; attachments are
-// the files that it carries, and action is what a person did on a surface,
-// if the message is such an action. It returns ErrTooManyAttachments if there
-// are more than MaxAttachments attachments, and the errors of
-// store.CreateTurn.
-func (d *Driver) Accept(ctx context.Context, sessionID, by uuid.UUID, text string, attachments []uuid.UUID, action json.RawMessage) (store.Turn, error) {
-	if len(attachments) > d.config.MaxAttachments {
+// sent it, or uuid.Nil if requests are not authenticated. It returns
+// ErrTooManyAttachments if the message carries more than MaxAttachments
+// attachments, and the errors of store.CreateTurn.
+func (d *Driver) Accept(ctx context.Context, sessionID, by uuid.UUID, message store.Message) (store.Turn, error) {
+	if len(message.Attachments) > d.config.MaxAttachments {
 		return store.Turn{}, ErrTooManyAttachments
 	}
-	turn, queued, err := d.store.CreateTurn(ctx, sessionID, by, text, attachments, action, d.config.MaxQueuedTurns)
+	turn, queued, err := d.store.CreateTurn(ctx, sessionID, by, message, d.config.MaxQueuedTurns)
 	switch {
 	case err == nil:
 		d.metrics.Accepted(queued)

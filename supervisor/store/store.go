@@ -332,6 +332,16 @@ func UniqueNames(names []string) []string {
 	return unique
 }
 
+// Message is a message to a session.
+type Message struct {
+	Text string
+	// Attachments are the files that the message carries, in order.
+	Attachments []uuid.UUID
+	// Action is what a person did on a surface of an earlier turn, as JSON,
+	// if the message is such an action. It is kept with the turn as given.
+	Action json.RawMessage
+}
+
 // Turn is a message to a session and the work that the agent does in reply.
 type Turn struct {
 	ID        uuid.UUID `json:"id"`
@@ -817,17 +827,16 @@ type Store interface {
 	// such store.
 	ReplaceSecretStore(ctx context.Context, secrets SecretStore) (SecretStore, error)
 
-	// CreateTurn queues text as the session's next turn. Its message carries
-	// the attachments in their order, with repeated names made unique as
-	// UniqueNames does. It also returns how many turns are then queued,
-	// including the new one. It returns ErrNotFound if the session does not
-	// exist, ErrSessionEnded if it has ended, ErrSessionBusy if it has an
-	// unfinished turn, ErrUnknownAttachment if the session does not have one
-	// of the attachments, or one is named twice or carried by another
-	// message, and ErrQueueFull if more than maxWaiting turns would wait. A
-	// maxWaiting of 0 means no limit. The action, if any, is kept with the
-	// turn as given.
-	CreateTurn(ctx context.Context, sessionID, by uuid.UUID, text string, attachments []uuid.UUID, action json.RawMessage, maxWaiting int) (Turn, int, error)
+	// CreateTurn queues the message as the session's next turn. The repeated
+	// names of its attachments are made unique as UniqueNames does. It also
+	// returns how many turns are then queued, including the new one. It
+	// returns ErrNotFound if the session does not exist, ErrSessionEnded if
+	// it has ended, ErrSessionBusy if it has an unfinished turn,
+	// ErrUnknownAttachment if the session does not have one of the
+	// attachments, or one is named twice or carried by another message, and
+	// ErrQueueFull if more than maxWaiting turns would wait. A maxWaiting of
+	// 0 means no limit.
+	CreateTurn(ctx context.Context, sessionID, by uuid.UUID, message Message, maxWaiting int) (Turn, int, error)
 
 	// AnnounceQueue calls announce with the queued turns in the order in which
 	// they will run. Calls are serialized across Supervisors, so that queue

@@ -1309,7 +1309,7 @@ func (s *Store) queued() []*turn {
 	return queued
 }
 
-func (s *Store) CreateTurn(ctx context.Context, sessionID, by uuid.UUID, text string, attachments []uuid.UUID, action json.RawMessage, maxWaiting int) (store.Turn, int, error) {
+func (s *Store) CreateTurn(ctx context.Context, sessionID, by uuid.UUID, message store.Message, maxWaiting int) (store.Turn, int, error) {
 	id, err := uuid.NewV7()
 	if err != nil {
 		return store.Turn{}, 0, err
@@ -1328,9 +1328,9 @@ func (s *Store) CreateTurn(ctx context.Context, sessionID, by uuid.UUID, text st
 	if turns := len(session.turns); turns > 0 && session.turns[turns-1].EndedAt == nil {
 		return store.Turn{}, 0, store.ErrSessionBusy
 	}
-	carried := make([]*store.Attachment, len(attachments))
-	names := make([]string, len(attachments))
-	for i, attachment := range attachments {
+	carried := make([]*store.Attachment, len(message.Attachments))
+	names := make([]string, len(message.Attachments))
+	for i, attachment := range message.Attachments {
 		at := slices.IndexFunc(s.attachments, func(other *store.Attachment) bool {
 			return other.ID == attachment && other.SessionID == sessionID && other.TurnID == uuid.Nil
 		})
@@ -1345,8 +1345,8 @@ func (s *Store) CreateTurn(ctx context.Context, sessionID, by uuid.UUID, text st
 		return store.Turn{}, 0, store.ErrQueueFull
 	}
 	created := &turn{Turn: store.Turn{
-		ID: id, SessionID: sessionID, Seq: len(session.turns) + 1, State: store.TurnQueued, Text: text, CreatedBy: by, CreatedAt: s.now(),
-		Action: bytes.Clone(action),
+		ID: id, SessionID: sessionID, Seq: len(session.turns) + 1, State: store.TurnQueued, Text: message.Text, CreatedBy: by, CreatedAt: s.now(),
+		Action: bytes.Clone(message.Action),
 	}, attachments: carried}
 	for i, name := range store.UniqueNames(names) {
 		carried[i].TurnID, carried[i].Name = id, name

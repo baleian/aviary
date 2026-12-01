@@ -1232,7 +1232,7 @@ func (s *records) ReplaceSecretStore(ctx context.Context, secrets store.SecretSt
 	return s.SecretStore(ctx, secrets.ID)
 }
 
-func (s *records) CreateTurn(ctx context.Context, sessionID, by uuid.UUID, text string, attachments []uuid.UUID, action json.RawMessage, maxWaiting int) (store.Turn, int, error) {
+func (s *records) CreateTurn(ctx context.Context, sessionID, by uuid.UUID, message store.Message, maxWaiting int) (store.Turn, int, error) {
 	id, err := uuid.NewV7()
 	if err != nil {
 		return store.Turn{}, 0, err
@@ -1259,12 +1259,12 @@ func (s *records) CreateTurn(ctx context.Context, sessionID, by uuid.UUID, text 
 		if err != nil {
 			return err
 		}
-		params := db.CreateTurnParams{ID: key.ID(id), SessionID: key.ID(sessionID), Seq: int32(seq), Text: text}
+		params := db.CreateTurnParams{ID: key.ID(id), SessionID: key.ID(sessionID), Seq: int32(seq), Text: message.Text}
 		if by != uuid.Nil {
 			params.CreatedBy = (*key.ID)(&by)
 		}
-		if action != nil {
-			params.Action = &action
+		if message.Action != nil {
+			params.Action = &message.Action
 		}
 		err = queries.CreateTurn(ctx, params)
 		if failed(err, duplicateEntry) {
@@ -1273,7 +1273,7 @@ func (s *records) CreateTurn(ctx context.Context, sessionID, by uuid.UUID, text 
 		if err != nil {
 			return err
 		}
-		if err := attach(ctx, queries, sessionID, id, attachments); err != nil {
+		if err := attach(ctx, queries, sessionID, id, message.Attachments); err != nil {
 			return err
 		}
 		if waiting, err = queries.CountQueuedTurns(ctx); err != nil {

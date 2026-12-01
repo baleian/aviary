@@ -33,7 +33,7 @@ func Routine(t *testing.T, st store.Store) {
 	must("CreateAttachment", err)
 	unsent, err := s.CreateAttachment(ctx, store.Attachment{ID: uuid.New(), SessionID: session, Name: "unsent.txt", MediaType: "text/plain", Size: 1})
 	must("CreateAttachment", err)
-	turn, _, err := s.CreateTurn(ctx, session, uuid.Nil, "hello", []uuid.UUID{file.ID}, nil, 500)
+	turn, _, err := s.CreateTurn(ctx, session, uuid.Nil, store.Message{Text: "hello", Attachments: []uuid.UUID{file.ID}}, 500)
 	must("CreateTurn", err)
 	_, err = s.Attachment(ctx, file.ID)
 	must("Attachment", err)

@@ -81,7 +81,7 @@ func (s supervisor) sessionOf(harness string) uuid.UUID {
 // queue queues a message to the session, with no queue limit.
 func (s supervisor) queue(session uuid.UUID) store.Turn {
 	s.t.Helper()
-	turn, _, err := s.CreateTurn(ctx, session, uuid.Nil, "hello", nil, nil, 0)
+	turn, _, err := s.CreateTurn(ctx, session, uuid.Nil, store.Message{Text: "hello"}, 0)
 	if err != nil {
 		s.t.Fatal(err)
 	}
@@ -146,7 +146,7 @@ func (suite suite) testCreateTurn(t *testing.T) {
 	if first.Seq != 1 || first.State != store.TurnQueued || first.Text != "hello" {
 		t.Errorf("first turn = %+v", first)
 	}
-	if _, _, err := st.CreateTurn(ctx, session, uuid.Nil, "again", nil, nil, 0); !errors.Is(err, store.ErrSessionBusy) {
+	if _, _, err := st.CreateTurn(ctx, session, uuid.Nil, store.Message{Text: "again"}, 0); !errors.Is(err, store.ErrSessionBusy) {
 		t.Errorf("CreateTurn with an unfinished turn = %v, want ErrSessionBusy", err)
 	}
 	if _, _, err := st.CancelTurn(ctx, first.ID); err != nil {
@@ -155,7 +155,7 @@ func (suite suite) testCreateTurn(t *testing.T) {
 	if second := st.queue(session); second.Seq != 2 {
 		t.Errorf("second turn Seq = %d, want 2", second.Seq)
 	}
-	if _, _, err := st.CreateTurn(ctx, uuid.New(), uuid.Nil, "hello", nil, nil, 0); !errors.Is(err, store.ErrNotFound) {
+	if _, _, err := st.CreateTurn(ctx, uuid.New(), uuid.Nil, store.Message{Text: "hello"}, 0); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("CreateTurn on a nonexistent session = %v, want ErrNotFound", err)
 	}
 }
@@ -191,7 +191,7 @@ func (suite suite) testConcurrentCreateTurn(t *testing.T) {
 	session := st.session()
 	var accepted, busy atomic.Int32
 	atOnce(20, func(int) {
-		_, _, err := st.CreateTurn(ctx, session, uuid.Nil, "hello", nil, nil, 0)
+		_, _, err := st.CreateTurn(ctx, session, uuid.Nil, store.Message{Text: "hello"}, 0)
 		switch {
 		case err == nil:
 			accepted.Add(1)
@@ -211,7 +211,7 @@ func (suite suite) testCreateTurnQueueLimit(t *testing.T) {
 	st := suite.open(t)
 	const maxWaiting = 2
 	send := func(session uuid.UUID) (int, error) {
-		_, waiting, err := st.CreateTurn(ctx, session, uuid.Nil, "hello", nil, nil, maxWaiting)
+		_, waiting, err := st.CreateTurn(ctx, session, uuid.Nil, store.Message{Text: "hello"}, maxWaiting)
 		return waiting, err
 	}
 	for _, expected := range []int{1, 2} {
@@ -249,7 +249,7 @@ func (suite suite) testConcurrentCreateTurnQueueLimit(t *testing.T) {
 	var accepted, refused atomic.Int32
 	atOnce(12, func(i int) {
 		// Three may wait.
-		_, _, err := supervisors[i].CreateTurn(ctx, sessions[i], uuid.Nil, "hello", nil, nil, 3)
+		_, _, err := supervisors[i].CreateTurn(ctx, sessions[i], uuid.Nil, store.Message{Text: "hello"}, 3)
 		switch {
 		case err == nil:
 			accepted.Add(1)
@@ -1078,7 +1078,7 @@ func (suite suite) testCancelledContext(t *testing.T) {
 	session := st.session()
 	gone, leave := context.WithCancel(ctx)
 	leave()
-	if _, _, err := st.CreateTurn(gone, session, uuid.Nil, "hello", nil, nil, 0); err == nil {
+	if _, _, err := st.CreateTurn(gone, session, uuid.Nil, store.Message{Text: "hello"}, 0); err == nil {
 		t.Error("CreateTurn succeeded with a cancelled context")
 	}
 	if turns, err := st.Turns(ctx, session, math.MaxInt32, 10); err != nil || len(turns) != 0 {
@@ -1121,7 +1121,7 @@ func (suite suite) testTurnAction(t *testing.T) {
 	}
 	st.end(st.dispatch().TurnID, true, store.Failure{})
 	const action = `{"turn": "` + "0193a8b0-0000-7000-8000-000000000001" + `", "surface": "churn", "name": "win_back", "context": {"segment": "trial"}}`
-	turn, _, err := st.CreateTurn(ctx, session, uuid.Nil, "Win them back", nil, json.RawMessage(action), 0)
+	turn, _, err := st.CreateTurn(ctx, session, uuid.Nil, store.Message{Text: "Win them back", Action: json.RawMessage(action)}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
