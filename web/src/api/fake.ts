@@ -158,11 +158,22 @@ export async function fake(): Promise<Transport> {
         },
         cancel: () => close?.(),
       });
-      if (refused) return json(refused);
-      return new Response(events, {
-        status: 200,
-        headers: { "Content-Type": "text/event-stream" },
-      });
+      const streamed = { "Content-Type": "text/event-stream" };
+      if (refused) {
+        // The agent refuses a stream within the stream, unless the client
+        // takes JSON. The API itself, as for an agent that the caller may
+        // not see, refuses as it does any request.
+        const accepts = new Headers(init.headers).get("Accept") ?? "";
+        const within =
+          !accepts.includes("application/json") &&
+          !!(refused.body as { error?: unknown } | null)?.error;
+        return within
+          ? new Response(`data: ${JSON.stringify(refused.body)}\n\n`, {
+              headers: streamed,
+            })
+          : json(refused);
+      }
+      return new Response(events, { status: 200, headers: streamed });
     },
 
     stream(path, { token, after = "" }, handlers) {

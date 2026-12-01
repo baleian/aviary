@@ -37,6 +37,18 @@ export const SHOWN = "urn:aviary:a2ui:v1";
 
 const clients = new Map<string, Promise<Client>>();
 
+// sent sends a request of the SDK's client. A request for a stream says
+// that it takes JSON too: the agent then refuses a stream as it refuses any
+// other request, rather than within the stream, where the client passes the
+// refusal over.
+function sent(input: RequestInfo | URL, init: RequestInit = {}) {
+  const headers = new Headers(init.headers);
+  if (headers.get("Accept") === "text/event-stream") {
+    headers.set("Accept", "text/event-stream, application/json");
+  }
+  return carried(input, { ...init, headers });
+}
+
 // reach returns the client of an agent, which is an agent of the A2A
 // protocol at the API, over HTTP+JSON.
 function reach(agent: string): Promise<Client> {
@@ -44,7 +56,7 @@ function reach(agent: string): Promise<Client> {
   if (!client) {
     const factory = new ClientFactory(
       ClientFactoryOptions.createFrom(ClientFactoryOptions.default, {
-        transports: [new RestTransportFactory({ fetchImpl: carried })],
+        transports: [new RestTransportFactory({ fetchImpl: sent })],
       }),
     );
     // The card is not read from the API: behind a proxy, the address that
