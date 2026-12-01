@@ -1799,10 +1799,30 @@ func (s *Store) Approval(ctx context.Context, turnID uuid.UUID, id string) (stor
 	if kept == nil {
 		return store.Approval{}, store.ErrNotFound
 	}
+	return kept.record(), nil
+}
+
+func (a *approval) record() store.Approval {
 	return store.Approval{
-		Request: bytes.Clone(kept.request), RequestedAt: kept.requestedAt,
-		Answered: kept.answered, Resolved: kept.resolved, AnsweredBy: kept.answeredBy,
-	}, nil
+		ID: a.id, Kind: a.kind, Request: bytes.Clone(a.request), RequestedAt: a.requestedAt,
+		Answered: a.answered, Resolved: a.resolved, AnsweredBy: a.answeredBy,
+	}
+}
+
+func (s *Store) Waiting(ctx context.Context, turnID uuid.UUID) ([]store.Approval, error) {
+	if err := s.begin(ctx); err != nil {
+		return nil, err
+	}
+	defer s.mu.Unlock()
+	waiting := []store.Approval{}
+	if turn, found := s.turns[turnID]; found {
+		for _, approval := range turn.approvals {
+			if !approval.answered && !approval.resolved {
+				waiting = append(waiting, approval.record())
+			}
+		}
+	}
+	return waiting, nil
 }
 
 func (s *Store) AnswerApproval(ctx context.Context, turnID uuid.UUID, id, optionID string, by uuid.UUID) (bool, error) {

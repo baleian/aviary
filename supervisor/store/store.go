@@ -545,6 +545,9 @@ const (
 // Approval is a turn's request for a person: its harness's request for an
 // approval, or its agent's call that waits for an answer on a surface.
 type Approval struct {
+	// ID is the ID that the runner gave the request within its turn, and
+	// Kind is AskedApproval or AskedSurface.
+	ID, Kind string
 	// Request is the request as the runner reported it.
 	Request json.RawMessage
 	// RequestedAt is when the request was stored.
@@ -987,6 +990,10 @@ type Store interface {
 	// answer already, is resolved, or its turn has ended. It returns
 	// ErrNotFound if no call of the turn waited on the surface.
 	AnswerSurface(ctx context.Context, turnID uuid.UUID, surface string, answer json.RawMessage, by uuid.UUID) (string, bool, error)
+
+	// Waiting returns the turn's requests of either kind that wait for an
+	// answer, oldest first.
+	Waiting(ctx context.Context, turnID uuid.UUID) ([]Approval, error)
 
 	// WaitingApprovals returns the turn's approval requests that wait for an
 	// answer, oldest first.

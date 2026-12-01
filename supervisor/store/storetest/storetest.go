@@ -159,6 +159,7 @@ func Run(t *testing.T, create func(t *testing.T) Database) {
 		"UnfinishedTurns":                     suite.testUnfinishedTurns,
 		"NotFound":                            suite.testNotFound,
 		"Approvals":                           suite.testApprovals,
+		"Waiting":                             suite.testWaiting,
 		"WaitedForAnswers":                    suite.testWaitedForAnswers,
 		"Surfaces":                            suite.testSurfaces,
 		"TurnAction":                          suite.testTurnAction,

@@ -501,6 +501,11 @@ select request from approvals
 where turn_id = ? and kind = 'surface' and answered_at is null and resolved_at is null
 order by requested_at, id;
 
+-- name: WaitingRequests :many
+select id, kind, request, requested_at from approvals
+where turn_id = ? and answered_at is null and resolved_at is null
+order by requested_at, id;
+
 -- name: WaitedForAnswers :one
 -- The microseconds during which at least one of the turn's requests waited
 -- for an answer, until now if one waits. A request resolved without an answer

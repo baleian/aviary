@@ -67,6 +67,8 @@ func Routine(t *testing.T, st store.Store) {
 	must("AddApproval", s.AddApproval(ctx, turn.ID, "1", store.AskedApproval, []byte(`{"options": [{"id": "once", "kind": "allow_once"}]}`)))
 	_, err = s.WaitingApprovals(ctx, turn.ID)
 	must("WaitingApprovals", err)
+	_, err = s.Waiting(ctx, turn.ID)
+	must("Waiting", err)
 	_, err = s.WaitedForAnswers(ctx, turn.ID)
 	must("WaitedForAnswers", err)
 	_, err = s.AnswerApproval(ctx, turn.ID, "1", "once", uuid.Nil)

@@ -1679,12 +1679,25 @@ func (s *records) ResolveApproval(ctx context.Context, turnID uuid.UUID, id, out
 func (s *records) Approval(ctx context.Context, turnID uuid.UUID, id string) (store.Approval, error) {
 	row, err := s.queries.GetApproval(ctx, db.GetApprovalParams{TurnID: key.ID(turnID), ID: id})
 	approval := store.Approval{
-		Request: row.Request, RequestedAt: row.RequestedAt, Answered: row.AnsweredAt != nil, Resolved: row.ResolvedAt != nil,
+		ID: row.ID, Kind: row.Kind, Request: row.Request, RequestedAt: row.RequestedAt,
+		Answered: row.AnsweredAt != nil, Resolved: row.ResolvedAt != nil,
 	}
 	if row.AnsweredBy != nil {
 		approval.AnsweredBy = uuid.UUID(*row.AnsweredBy)
 	}
 	return approval, found(err)
+}
+
+func (s *records) Waiting(ctx context.Context, turnID uuid.UUID) ([]store.Approval, error) {
+	rows, err := s.queries.WaitingRequests(ctx, key.ID(turnID))
+	if err != nil {
+		return nil, err
+	}
+	waiting := make([]store.Approval, len(rows))
+	for i, row := range rows {
+		waiting[i] = store.Approval{ID: row.ID, Kind: row.Kind, Request: row.Request, RequestedAt: row.RequestedAt}
+	}
+	return waiting, nil
 }
 
 func (s *records) AnswerApproval(ctx context.Context, turnID uuid.UUID, id, optionID string, by uuid.UUID) (bool, error) {

@@ -327,3 +327,66 @@ func (suite suite) testSurfaces(t *testing.T) {
 		t.Errorf("AnswerSurface for an ended turn = %t, want false: %v", answered, err)
 	}
 }
+
+// The requests of a turn that wait for a person are listed oldest first, of
+// either kind, until they are answered or resolved.
+func (suite suite) testWaiting(t *testing.T) {
+	t.Parallel()
+	st := suite.open(t)
+	turn := st.running(st.session()).TurnID
+	waiting := func() []store.Approval {
+		t.Helper()
+		waiting, err := st.Waiting(ctx, turn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return waiting
+	}
+	named := func(requests []store.Approval) []string {
+		named := []string{}
+		for _, request := range requests {
+			named = append(named, request.Kind+" "+request.ID)
+		}
+		return named
+	}
+	if none := waiting(); len(none) != 0 {
+		t.Errorf("a turn without requests has the waiting requests %+v", none)
+	}
+	for _, request := range []struct{ id, kind, request string }{
+		{"1", store.AskedApproval, `{"id": "1"}`},
+		{"2", store.AskedSurface, `{"id": "mail", "request": "2"}`},
+		{"3", store.AskedApproval, `{"id": "3"}`},
+	} {
+		if err := st.AddApproval(ctx, turn, request.id, request.kind, []byte(request.request)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	all := waiting()
+	if want := []string{"approval 1", "surface 2", "approval 3"}; !slices.Equal(named(all), want) {
+		t.Fatalf("waiting requests = %v, want %v", named(all), want)
+	}
+	if !keeps(t, all[1].Request, `{"id": "mail", "request": "2"}`) || all[0].RequestedAt.IsZero() ||
+		all[1].RequestedAt.Before(all[0].RequestedAt) || all[2].RequestedAt.Before(all[1].RequestedAt) || all[0].Answered || all[0].Resolved {
+		t.Errorf("waiting requests = %+v", all)
+	}
+
+	// An answer, or an end without one, ends the wait.
+	if answered, err := st.AnswerApproval(ctx, turn, "1", "once", uuid.Nil); err != nil || !answered {
+		t.Fatalf("AnswerApproval = %v, %v", answered, err)
+	}
+	if _, _, _, err := st.ResolveApproval(ctx, turn, "3", "cancelled"); err != nil {
+		t.Fatal(err)
+	}
+	if left, want := named(waiting()), []string{"surface 2"}; !slices.Equal(left, want) {
+		t.Errorf("waiting requests after an answer and a cancellation = %v, want %v", left, want)
+	}
+	if _, answered, err := st.AnswerSurface(ctx, turn, "mail", []byte(`{"text": "Send it"}`), uuid.Nil); err != nil || !answered {
+		t.Fatalf("AnswerSurface = %v, %v", answered, err)
+	}
+	if left := waiting(); len(left) != 0 {
+		t.Errorf("waiting requests after the last answer = %+v", left)
+	}
+	if other, err := st.Waiting(ctx, uuid.New()); err != nil || len(other) != 0 {
+		t.Errorf("waiting requests of a turn that does not exist = %+v, %v", other, err)
+	}
+}

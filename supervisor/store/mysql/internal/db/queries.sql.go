@@ -3243,6 +3243,47 @@ func (q *Queries) WaitingApprovals(ctx context.Context, turnID key.ID) ([]json.R
 	return items, nil
 }
 
+const waitingRequests = `-- name: WaitingRequests :many
+select id, kind, request, requested_at from approvals
+where turn_id = ? and answered_at is null and resolved_at is null
+order by requested_at, id
+`
+
+type WaitingRequestsRow struct {
+	ID          string
+	Kind        string
+	Request     json.RawMessage
+	RequestedAt time.Time
+}
+
+func (q *Queries) WaitingRequests(ctx context.Context, turnID key.ID) ([]WaitingRequestsRow, error) {
+	rows, err := q.db.QueryContext(ctx, waitingRequests, turnID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []WaitingRequestsRow
+	for rows.Next() {
+		var i WaitingRequestsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Kind,
+			&i.Request,
+			&i.RequestedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const waitingSurfaces = `-- name: WaitingSurfaces :many
 select request from approvals
 where turn_id = ? and kind = 'surface' and answered_at is null and resolved_at is null
