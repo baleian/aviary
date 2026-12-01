@@ -74,7 +74,8 @@ the task waits: to an [approval request](#approval-requests), or on a
       part's `filename` and `mediaType`.
     - `url` with the address at which the API serves an attachment of the
       session, `/v1/attachments/{id}` at the address of the agent's card,
-      is that attachment, which no message carries yet.
+      is that attachment, which no message carries yet. The path alone
+      names it too, for a client that reaches the API at another address.
     - `url` with any other `http` or `https` address names a file
       elsewhere. The agent is given the address, and fetches the file if
       its sandbox may reach it.

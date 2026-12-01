@@ -63,8 +63,9 @@ type file struct {
 // with a blank line between them, its file parts, and the action that a
 // part reports with an A2UI message. A file part has the file in it, or
 // names it by its address: an attachment of the API by the address at which
-// it is read, or a file elsewhere. It returns an A2A error for a message
-// that carries what the agents do not take.
+// it is read, or by that address's path alone, or a file elsewhere. It
+// returns an A2A error for a message that carries what the agents do not
+// take.
 func (h a2aHandler) carriedBy(ctx context.Context, message *a2a.Message) (carried, error) {
 	var sent carried
 	var texts []string
@@ -85,7 +86,12 @@ func (h a2aHandler) carriedBy(ctx context.Context, message *a2a.Message) (carrie
 			}
 			sent.files = append(sent.files, file{name: name, mediaType: mediaType(part.MediaType), content: content})
 		case a2a.URL:
-			if id, ours := strings.CutPrefix(string(content), attachments); ours {
+			id, ours := strings.CutPrefix(string(content), attachments)
+			if !ours {
+				// A client behind a proxy may not know the API's address.
+				id, ours = strings.CutPrefix(string(content), attachmentsAt(""))
+			}
+			if ours {
 				attachment, err := uuid.Parse(id)
 				if err != nil {
 					return carried{}, a2a.NewError(a2a.ErrInvalidParams, "a file's url is not the address of an attachment")

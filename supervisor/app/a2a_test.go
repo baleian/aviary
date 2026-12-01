@@ -1431,16 +1431,18 @@ func TestMessageWithFiles(t *testing.T) {
 			runner.report(finished("end_turn", nil))
 
 			// A message names an attachment of its context by the address at
-			// which the attachment is read, and may carry only files.
-			uploaded := s.attach(accepted.ContextID, "more.txt", "more")
-			next := a2a.NewMessage(a2a.MessageRoleUser, named(served+uploaded.ID, "", ""))
+			// which the attachment is read, or by the address's path alone,
+			// and may carry only files.
+			uploaded, pathed := s.attach(accepted.ContextID, "more.txt", "more"), s.attach(accepted.ContextID, "last.txt", "last")
+			next := a2a.NewMessage(a2a.MessageRoleUser, named(served+uploaded.ID, "", ""), named("/v1/attachments/"+pathed.ID, "", ""))
 			next.ContextID = accepted.ContextID
 			second := tell(t, remote, next)
 			runner = aviary.given(string(second.ID))
-			if told := []string{"2/more.txt"}; runner.Text != "" || !slices.Equal(runner.Files, told) || len(runner.Links) != 0 {
+			if told := []string{"2/more.txt", "2/last.txt"}; runner.Text != "" || !slices.Equal(runner.Files, told) || len(runner.Links) != 0 {
 				t.Errorf("the runner is told of the text %q, the files %q and the links %+v", runner.Text, runner.Files, runner.Links)
 			}
-			if sent := second.History[0].Parts; len(sent) != 1 || string(sent[0].URL()) != served+uploaded.ID || sent[0].Filename != "more.txt" {
+			if sent := second.History[0].Parts; len(sent) != 2 || string(sent[0].URL()) != served+uploaded.ID || sent[0].Filename != "more.txt" ||
+				string(sent[1].URL()) != served+pathed.ID || sent[1].Filename != "last.txt" {
 				t.Errorf("the task tells its message as %+v", sent)
 			}
 			runner.report(started("harness-session"))
@@ -1475,6 +1477,8 @@ func TestMessageWithFiles(t *testing.T) {
 				"an attachment of another context":                 {here(named(served+foreign.ID, "", "")), a2a.ErrInvalidParams},
 				"an attachment that does not exist":                {here(named(served+"0193a8b0-0000-7000-8000-000000000001", "", "")), a2a.ErrInvalidParams},
 				"a malformed address of an attachment":             {here(named(served+"the-first-one", "", "")), a2a.ErrInvalidParams},
+				"a malformed path of an attachment":                {here(named("/v1/attachments/the-first-one", "", "")), a2a.ErrInvalidParams},
+				"a path that is not an attachment's":               {here(named("/v1/sessions/"+accepted.ContextID, "", "")), a2a.ErrInvalidParams},
 				"a message without parts":                          {here(), a2a.ErrInvalidParams},
 				"data":                                             {here(a2a.NewDataPart(map[string]any{"text": "hello"})), a2a.ErrUnsupportedContentType},
 			} {
