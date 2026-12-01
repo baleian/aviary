@@ -126,8 +126,6 @@ func refused(err error) error {
 	switch {
 	case errors.As(err, &failure) && failure.status == http.StatusForbidden:
 		return coded(a2a.ErrUnauthorized, failure.Message, failure.Code)
-	case errors.As(err, &failure) && failure.status == http.StatusBadRequest:
-		return coded(a2a.ErrInvalidParams, failure.Message, failure.Code)
 	case errors.Is(err, store.ErrSessionBusy):
 		return coded(a2a.ErrUnsupportedOperation, "the context has a task that has not ended", errSessionBusy.Code)
 	case errors.Is(err, store.ErrSessionEnded):
@@ -220,7 +218,7 @@ func (h a2aHandler) accept(ctx context.Context, request *a2a.SendMessageRequest)
 	var action json.RawMessage
 	if sent.action != nil {
 		if action, err = h.actionOf(ctx, session.ID, *sent.action); err != nil {
-			return store.Turn{}, nil, refused(err)
+			return store.Turn{}, nil, err
 		}
 	}
 	attachments, err := h.attach(ctx, session, sent.files)

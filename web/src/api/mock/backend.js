@@ -2607,8 +2607,7 @@ route("POST", "/a2a/agents/{aid}/message:send", ({ who, body }, aid) => {
   if (action && (drew?.session_id !== session.id || !drew.ended_at))
     declined(
       "INVALID_PARAMS",
-      "action.turn must be an ended turn of the session",
-      "invalid_request",
+      "a message with an action refers to an ended task of its context, in referenceTaskIds",
     );
   const data = action && leftOn(message, action.surfaceId);
   const words = wordsOf(message) || action?.userMessage || action?.name || "";

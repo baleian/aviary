@@ -233,19 +233,21 @@ type acted struct {
 	Data    json.RawMessage `json:"data,omitempty"`
 }
 
-// actionOf checks a message's action and returns it as the turn stores it.
+// actionOf checks the action that a message reports and returns it as the
+// turn stores it. It returns an A2A error for an action that the agents do
+// not take.
 func (h a2aHandler) actionOf(ctx context.Context, sessionID uuid.UUID, action acted) (json.RawMessage, error) {
 	switch {
 	case action.Surface == "":
-		return nil, invalid("action.surface is required")
+		return nil, a2a.NewError(a2a.ErrInvalidParams, "the action of a message names its surface, in surfaceId")
 	case action.Name == "":
-		return nil, invalid("action.name is required")
+		return nil, a2a.NewError(a2a.ErrInvalidParams, "the action of a message has a name")
 	case !object(action.Context) || !object(action.Data):
-		return nil, invalid("action.context and action.data must be objects")
+		return nil, a2a.NewError(a2a.ErrInvalidParams, "the context of an action and the data of its surface are objects")
 	}
 	drew, err := h.store.Turn(ctx, action.Turn)
 	if errors.Is(err, store.ErrNotFound) || err == nil && (drew.SessionID != sessionID || drew.EndedAt == nil) {
-		return nil, invalid("action.turn must be an ended turn of the session")
+		return nil, a2a.NewError(a2a.ErrInvalidParams, "a message with an action refers to an ended task of its context, in referenceTaskIds")
 	}
 	if err != nil {
 		return nil, err
