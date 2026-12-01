@@ -49,6 +49,7 @@ any of its sessions has an unfinished turn.
 
 Every agent is also an agent of the A2A protocol, which other agents and AI
 gateways speak. With its address, they can send it messages as you do in a
-session: see [A2A](../reference/api/a2a.md).
+session: see [A2A](../reference/api/a2a.md). The web UI shows the address
+with the agent's details, beside a conversation.
 
 For the API, see [Agents](../reference/api/agents.md).

@@ -1,4 +1,5 @@
 import { Link } from "react-router";
+import { addressOf } from "../../api/a2a.ts";
 import type { ProjectContext } from "../../api/project.ts";
 import type { Tinted } from "../../api/queries.ts";
 import type { Agent, Me, Session, Turn } from "../../api/types.ts";
@@ -134,6 +135,7 @@ export function Details({
   const servers = mcp && context.mcpServers.length > 0 && (
     <McpSummary context={context} choice={mcp} />
   );
+  const address = addressOf(agent.id);
   return (
     <aside className="pane details">
       <div className="r-top">
@@ -175,6 +177,14 @@ export function Details({
             <dt>Provider</dt>
             <dd>{provider ? provider.name : "Unknown"}</dd>
           </dl>
+          <div
+            className="idb"
+            title="A2A address"
+            style={{ marginTop: "12px" }}
+          >
+            <span>{address}</span>
+            <CopyButton text={address} what="A2A address" />
+          </div>
           {agent.description && <p className="about">{agent.description}</p>}
         </div>
         {!session && servers}

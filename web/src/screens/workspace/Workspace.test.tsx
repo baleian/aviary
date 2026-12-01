@@ -1444,7 +1444,12 @@ it("tells of the agent beside the start of a new session", async () => {
   expect(within(pane).getByRole("heading", { level: 2 }).textContent).toBe(
     "About this agent",
   );
-  expect(pane.querySelector(".idb")).toBeNull();
+  // The one address is the agent's: no session has an ID to show.
+  const boxes = [...pane.querySelectorAll(".idb")];
+  expect(boxes.map((box) => box.getAttribute("title"))).toEqual([
+    "A2A address",
+  ]);
+  expect(boxes[0].textContent).toMatch(/\/a2a\/agents\/[0-9a-f-]{36}$/);
   expect([...rows.keys()]).toEqual(["Slug", "Harness", "Model", "Provider"]);
 });
 

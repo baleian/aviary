@@ -35,6 +35,12 @@ const A2UI_TYPE = "application/a2ui+json";
 // The catalog with which the web UI shows the surfaces that agents draw.
 export const SHOWN = "urn:aviary:a2ui:v1";
 
+// addressOf returns the address at which the agent is an agent of the A2A
+// protocol, as the browser reaches the API.
+export function addressOf(agent: string): string {
+  return `${origin()}/a2a/agents/${agent}`;
+}
+
 const clients = new Map<string, Promise<Client>>();
 
 // sent sends a request of the SDK's client. A request for a stream says
@@ -68,7 +74,7 @@ function reach(agent: string): Promise<Client> {
       version: "",
       supportedInterfaces: [
         {
-          url: `${origin()}/a2a/agents/${agent}`,
+          url: addressOf(agent),
           protocolBinding: "HTTP+JSON",
           protocolVersion: "1.0",
           tenant: "",
