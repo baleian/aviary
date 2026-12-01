@@ -83,6 +83,8 @@ func TestWhoMayDoWhat(t *testing.T) {
 	session := s.create("/v1/agents/"+agent+"/sessions", "")
 	turn := s.send(session, "hello").ID
 	file := s.attach(session, "notes.txt", "to do").ID
+	ended := s.send(s.create("/v1/agents/"+agent+"/sessions", ""), "hello").ID
+	s.run(ended, "Hi.")
 	none := "00000000-0000-0000-0000-000000000000"
 
 	// p: passes, with neither 403 nor 404. f: 403 Forbidden. h: 404 Not Found.
@@ -179,6 +181,8 @@ func TestWhoMayDoWhat(t *testing.T) {
 		{"POST", "/a2a/agents/" + agent + "/message:stream?A2A-Version=1.0", `{"message": {"messageId": "m3", "parts": [{"text": "hello"}]}}`, "ppppffpffh"},
 		{"POST", "/a2a/agents/" + agent + "/message:stream?A2A-Version=1.0", `{"message": {"messageId": "m4", "contextId": "` + session + `", "parts": [{"text": "hello"}]}}`, "pffpfffffh"},
 		{"GET", "/a2a/agents/" + agent + "/tasks/" + turn + ":subscribe?A2A-Version=1.0", ``, "pphphphphh"},
+		// The task has ended, so those who may cancel it get 400.
+		{"POST", "/a2a/agents/" + agent + "/tasks/" + ended + ":cancel?A2A-Version=1.0", ``, "pphphfhphh"},
 	} {
 		for i, caller := range callers {
 			status := s.answered(caller, row.method, row.path, row.body)

@@ -776,3 +776,92 @@ func TestStoppingSupervisorEndsStreams(t *testing.T) {
 		t.Errorf("the stream ended with %v", err)
 	}
 }
+
+// A task is cancelled by cancelling its turn: a queued turn ends at once,
+// and a running one once its harness has stopped.
+func TestCancelledTask(t *testing.T) {
+	t.Parallel()
+	for _, binding := range bindings {
+		t.Run(string(binding), func(t *testing.T) {
+			t.Parallel()
+			aviary := install(t)
+			aviary.service.Room(1)
+			s := aviary.supervisor()
+			project := s.project()
+			agent, other := s.agent(project, `{"harness": "opencode"}`), s.agent(project, `{"harness": "opencode"}`)
+			remote := s.remote(agent, binding)
+			ctx := context.Background()
+
+			running := tell(t, remote, saying("", "one"))
+			runner := aviary.given(string(running.ID))
+			runner.report(started("harness-session-1"))
+			runner.report(said("Let me"))
+			// With no room for its sandbox, the second turn waits in the queue.
+			queued := tell(t, remote, saying("", "two"))
+			if cancelled, err := remote.CancelTask(ctx, &a2a.CancelTaskRequest{ID: queued.ID}); err != nil ||
+				cancelled.ID != queued.ID || cancelled.Status.State != a2a.TaskStateCanceled || len(cancelled.History) != 1 {
+				t.Errorf("cancel the queued task: %+v, %v", cancelled, err)
+			}
+
+			// The request to cancel a running task is answered once the turn
+			// has ended, and the task's streams end with it.
+			stream := receiving(t, remote.SubscribeToTask(ctx, &a2a.SubscribeToTaskRequest{ID: running.ID}))
+			stream.task()
+			type answer struct {
+				task *a2a.Task
+				err  error
+			}
+			answered := make(chan answer, 1)
+			go func() {
+				cancelled, err := remote.CancelTask(ctx, &a2a.CancelTaskRequest{ID: running.ID})
+				answered <- answer{cancelled, err}
+			}()
+			runner.cancelled()
+			select {
+			case early := <-answered:
+				t.Fatalf("the request was answered with %+v before the turn ended: %v", early.task, early.err)
+			case <-time.After(50 * time.Millisecond):
+			}
+			runner.report(finished("cancelled", nil))
+			select {
+			case late := <-answered:
+				if late.err != nil || late.task.ID != running.ID || late.task.Status.State != a2a.TaskStateCanceled ||
+					len(late.task.Artifacts) != 1 || late.task.Artifacts[0].Parts[0].Text() != "Let me" {
+					t.Errorf("cancel the running task: %+v, %v", late.task, late.err)
+				}
+			case <-time.After(patience):
+				t.Fatal("the request was not answered after the turn ended")
+			}
+			if last := stream.status(); last.State != a2a.TaskStateCanceled {
+				t.Errorf("last status of the cancelled task's stream = %+v", last)
+			}
+			if err := stream.over(); err != nil {
+				t.Errorf("the stream of the cancelled task ended with %v", err)
+			}
+
+			// A cancelled task stays cancelled, and a task that ended
+			// otherwise cannot be cancelled.
+			if again, err := remote.CancelTask(ctx, &a2a.CancelTaskRequest{ID: running.ID}); err != nil || again.Status.State != a2a.TaskStateCanceled {
+				t.Errorf("cancel the cancelled task: %+v, %v", again, err)
+			}
+			done := tell(t, remote, saying(running.ContextID, "three"))
+			s.run(string(done.ID), "Done.")
+			foreign := tell(t, s.remote(other, binding), saying("", "hello"))
+			for what, row := range map[string]struct {
+				id      a2a.TaskID
+				refusal error
+			}{
+				"a completed task":           {done.ID, a2a.ErrTaskNotCancelable},
+				"a task that does not exist": {"0193a8b0-0000-7000-8000-000000000001", a2a.ErrTaskNotFound},
+				"another agent's task":       {foreign.ID, a2a.ErrTaskNotFound},
+			} {
+				if _, err := remote.CancelTask(ctx, &a2a.CancelTaskRequest{ID: row.id}); !errors.Is(err, row.refusal) {
+					t.Errorf("cancel %s: %v, want %v", what, err, row.refusal)
+				}
+			}
+			if state := task(t, remote, done.ID).Status.State; state != a2a.TaskStateCompleted {
+				t.Errorf("the completed task is %s after the request to cancel it", state)
+			}
+		})
+	}
+}

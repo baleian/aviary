@@ -998,27 +998,41 @@ func (a *api) cancelTurn(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	turn, unended, err := a.store.CancelTurn(r.Context(), id)
-	switch {
-	case err != nil:
+	turn, stopping, err := a.cancel(r.Context(), id)
+	if err != nil {
 		return err
-	case !unended && turn.State != store.TurnCancelled:
-		return errTurnEnded
-	case !unended:
-	case turn.State == store.TurnCancelled:
-		a.driver.Ended(r.Context(), turn)
-		a.driver.QueueMoved()
-	default:
-		// If the announcement fails, the Supervisor that follows the turn
-		// finds the cancellation later.
-		if err := a.events.AnnounceCancel(r.Context(), turn.ID); err != nil {
-			slog.ErrorContext(r.Context(), "announce turn cancellation", "turn", turn.ID, "error", err)
-		}
+	}
+	if stopping {
 		respond(w, http.StatusAccepted, reported(turn))
 		return nil
 	}
 	respond(w, http.StatusOK, turn)
 	return nil
+}
+
+// cancel cancels the turn, and reports whether the turn runs and was asked
+// to stop, to end later. A queued turn ends at once, and a cancelled turn
+// stays as it is. A turn that ended otherwise returns errTurnEnded.
+func (a *api) cancel(ctx context.Context, id uuid.UUID) (store.Turn, bool, error) {
+	turn, unended, err := a.store.CancelTurn(ctx, id)
+	switch {
+	case err != nil:
+		return store.Turn{}, false, err
+	case !unended && turn.State != store.TurnCancelled:
+		return store.Turn{}, false, errTurnEnded
+	case !unended:
+	case turn.State == store.TurnCancelled:
+		a.driver.Ended(ctx, turn)
+		a.driver.QueueMoved()
+	default:
+		// If the announcement fails, the Supervisor that follows the turn
+		// finds the cancellation later.
+		if err := a.events.AnnounceCancel(ctx, turn.ID); err != nil {
+			slog.ErrorContext(ctx, "announce turn cancellation", "turn", turn.ID, "error", err)
+		}
+		return turn, true, nil
+	}
+	return turn, false, nil
 }
 
 // handler is an http.Handler that writes the error it returns as an error

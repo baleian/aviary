@@ -37,9 +37,8 @@ the agent's project may read it. A deleted agent has no card: returns 404.
 
 ## Operations
 
-The agents support the operations below. The others, such as listing and
-cancelling tasks, and push notifications, are refused with the protocol's
-errors.
+The agents support the operations below. The others, such as listing tasks
+and push notifications, are refused with the protocol's errors.
 
 | Operation | JSON-RPC method | HTTP+JSON request |
 | --- | --- | --- |
@@ -47,6 +46,7 @@ errors.
 | [Send a message for a stream](#send-a-message-for-a-stream) | `SendStreamingMessage` | `POST /a2a/agents/{id}/message:stream` |
 | [Read a task](#read-a-task) | `GetTask` | `GET /a2a/agents/{id}/tasks/{task}` |
 | [Subscribe to a task](#subscribe-to-a-task) | `SubscribeToTask` | `GET /a2a/agents/{id}/tasks/{task}:subscribe` |
+| [Cancel a task](#cancel-a-task) | `CancelTask` | `POST /a2a/agents/{id}/tasks/{task}:cancel` |
 
 ### Send a message
 
@@ -87,6 +87,18 @@ found.
 Answers with the [stream](#streams) of a task that the caller may read. A
 task that has ended has no stream: the request is refused with
 `UnsupportedOperationError`.
+
+### Cancel a task
+
+Cancels the turn of a task that the caller may read, and returns the
+[task](#tasks). Cancelling a task that another member sent needs
+`sessions.control_all`.
+
+A queued turn ends at once. A running turn is told to stop, and the
+response waits until the turn has ended: usually as cancelled, or as it
+ended in the meantime. A Supervisor that stops answers with the task as it
+is then. Cancelling a cancelled task returns it, and a task that ended in
+another way is refused with `TaskNotCancelableError`.
 
 ## Tasks
 

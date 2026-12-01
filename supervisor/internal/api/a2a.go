@@ -106,6 +106,8 @@ func refused(err error) error {
 		return a2a.NewError(a2a.ErrUnsupportedOperation, "the agent is deleted")
 	case errors.Is(err, store.ErrQueueFull):
 		return a2a.NewError(a2a.ErrServerError, "too many tasks are queued; retry later")
+	case err == errTurnEnded:
+		return a2a.NewError(a2a.ErrTaskNotCancelable, "the task has ended")
 	}
 	return err
 }
@@ -440,8 +442,31 @@ func (h a2aHandler) ListTasks(context.Context, *a2a.ListTasksRequest) (*a2a.List
 	return nil, a2a.ErrUnsupportedOperation
 }
 
-func (h a2aHandler) CancelTask(context.Context, *a2a.CancelTaskRequest) (*a2a.Task, error) {
-	return nil, a2a.ErrUnsupportedOperation
+// CancelTask cancels the turn of a task that the caller may read, and
+// returns the task: once the turn has ended, if it runs. Cancelling a
+// cancelled task returns it as it is.
+func (h a2aHandler) CancelTask(ctx context.Context, request *a2a.CancelTaskRequest) (*a2a.Task, error) {
+	turn, err := h.readable(ctx, request.ID)
+	if err != nil {
+		return nil, err
+	}
+	session, err := h.store.Session(ctx, turn.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	if err := h.mayWith(ctx, session, turn.CreatedBy, controls); err != nil {
+		return nil, refused(err)
+	}
+	turn, stopping, err := h.cancel(ctx, turn.ID)
+	if err != nil {
+		return nil, refused(err)
+	}
+	if stopping {
+		if turn, err = h.ended(ctx, turn); err != nil {
+			return nil, err
+		}
+	}
+	return h.task(ctx, turn, nil)
 }
 
 // SubscribeToTask streams the task of a turn that the caller may read and
