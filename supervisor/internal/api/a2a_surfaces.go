@@ -82,7 +82,7 @@ func acting(part *a2a.Part) (map[string]any, bool) {
 }
 
 // heard returns the answer that the message gives on the surface that the
-// call waits on, as the API takes one: the message's text, the action that
+// call waits on, as the turn records it: the message's text, the action that
 // it reports with an A2UI message, and the surface's data as its metadata
 // has it. If the message gives none, heard returns the status that asks
 // again and says why.

@@ -67,7 +67,7 @@ func (a *api) serveAgents(mux *http.ServeMux) {
 		Handler:      a2aHandler{a},
 		Interceptors: []a2asrv.CallInterceptor{a2asrv.NewErrorSanitizer(), enforcer},
 	}
-	// A silent stream gets comments, as the event streams of the API do.
+	// A silent stream gets comments, as the change streams of the API do.
 	alive := a2asrv.WithTransportKeepAlive(keepalive)
 	mux.Handle("GET /a2a/agents/{aid}/.well-known/agent-card.json", a.forAgent(handler(a.agentCard)))
 	mux.Handle("POST /a2a/agents/{aid}", a.forAgent(a2asrv.NewJSONRPCHandler(served, alive)))
@@ -110,12 +110,12 @@ var _ a2asrv.RequestHandler = a2aHandler{}
 // or that the caller may not read.
 var errNoTask = a2a.NewError(a2a.ErrTaskNotFound, "no such task")
 
-// coded returns the A2A error of the kind for a refusal that the API under
-// /v1 has an error for. The protocol's errors are fewer than the API's, so
-// the error also names the API's: by its code, in the metadata of its
-// ErrorInfo.
-func coded(kind error, message string, as *apiError) *a2a.Error {
-	return a2a.NewError(kind, message).WithErrorInfoMeta(map[string]string{"code": as.Code})
+// coded returns the A2A error of the kind for a refusal. The protocol's
+// errors are fewer than the refusals, so the error also names its refusal:
+// by a code, in the metadata of its ErrorInfo. A refusal that the API under
+// /v1 makes too has the code of the API's error.
+func coded(kind error, message, code string) *a2a.Error {
+	return a2a.NewError(kind, message).WithErrorInfoMeta(map[string]string{"code": code})
 }
 
 // refused returns the A2A error for an error that refuses a request. Any
@@ -125,19 +125,19 @@ func refused(err error) error {
 	var failure *apiError
 	switch {
 	case errors.As(err, &failure) && failure.status == http.StatusForbidden:
-		return coded(a2a.ErrUnauthorized, failure.Message, failure)
+		return coded(a2a.ErrUnauthorized, failure.Message, failure.Code)
 	case errors.As(err, &failure) && failure.status == http.StatusBadRequest:
-		return coded(a2a.ErrInvalidParams, failure.Message, failure)
+		return coded(a2a.ErrInvalidParams, failure.Message, failure.Code)
 	case errors.Is(err, store.ErrSessionBusy):
-		return coded(a2a.ErrUnsupportedOperation, "the context has a task that has not ended", errSessionBusy)
+		return coded(a2a.ErrUnsupportedOperation, "the context has a task that has not ended", errSessionBusy.Code)
 	case errors.Is(err, store.ErrSessionEnded):
-		return coded(a2a.ErrUnsupportedOperation, "the context has ended", errSessionOver)
+		return coded(a2a.ErrUnsupportedOperation, "the context has ended", errSessionOver.Code)
 	case errors.Is(err, store.ErrAgentDeleted):
-		return coded(a2a.ErrUnsupportedOperation, "the agent is deleted", errAgentGone)
+		return coded(a2a.ErrUnsupportedOperation, "the agent is deleted", errAgentGone.Code)
 	case errors.Is(err, store.ErrQueueFull):
-		return coded(a2a.ErrServerError, "too many tasks are queued; retry later", errQueueFull)
+		return coded(a2a.ErrServerError, "too many tasks are queued; retry later", "queue_full")
 	case err == errTurnEnded:
-		return coded(a2a.ErrTaskNotCancelable, "the task has ended", errTurnEnded)
+		return coded(a2a.ErrTaskNotCancelable, "the task has ended", "turn_ended")
 	case errors.Is(err, store.ErrUnknownAttachment):
 		return errUnattached
 	}
@@ -258,7 +258,7 @@ func (h a2aHandler) answer(ctx context.Context, message *a2a.Message) (store.Tur
 		return store.Turn{}, nil, refused(err)
 	}
 	if turn.EndedAt != nil {
-		return store.Turn{}, nil, coded(a2a.ErrUnsupportedOperation, "the task has ended", errTurnEnded)
+		return store.Turn{}, nil, coded(a2a.ErrUnsupportedOperation, "the task has ended", "turn_ended")
 	}
 	requests, err := h.store.Waiting(ctx, turn.ID)
 	if err != nil {
@@ -920,7 +920,7 @@ func (h a2aHandler) SubscribeToTask(ctx context.Context, request *a2a.SubscribeT
 		case err != nil:
 			yield(nil, err)
 		case turn.EndedAt != nil:
-			yield(nil, coded(a2a.ErrUnsupportedOperation, "the task has ended", errTurnEnded))
+			yield(nil, coded(a2a.ErrUnsupportedOperation, "the task has ended", "turn_ended"))
 		default:
 			h.stream(ctx, turn, nil, yield)
 		}

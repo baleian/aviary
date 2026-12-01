@@ -63,7 +63,7 @@ func TestBrowsersAreToldWhatPagesMaySend(t *testing.T) {
 		{page, http.MethodPut, "/v1/agents/a1", "authorization,content-type"},
 		{page, http.MethodPatch, "/v1/sessions/s1", "authorization,content-type"},
 		{page, http.MethodDelete, "/v1/sessions/s1", "authorization"},
-		{page, http.MethodGet, "/v1/turns/t1/events", "authorization,last-event-id"},
+		{page, http.MethodGet, "/v1/projects/p1/events", "authorization"},
 		{page, http.MethodPost, "/a2a/agents/a1/message:send", "a2a-extensions,a2a-version,authorization,content-type"},
 		{"https://team.apps.example.com", http.MethodGet, "/v1/me", "authorization"},
 	} {

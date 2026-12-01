@@ -82,7 +82,7 @@ in a values file of your own: with `--values` when you
 
 | Value | Description |
 | --- | --- |
-| `runtime.maxQueuedTurns` | Maximum number of queued turns. A turn is queued until a worker has room for its session's sandbox. Beyond the limit, new messages get 429. Default 500. 0 means no limit. |
+| `runtime.maxQueuedTurns` | Maximum number of queued turns. A turn is queued until a worker has room for its session's sandbox. Beyond the limit, new messages are refused. Default 500. 0 means no limit. |
 | `runtime.maxQueueWaitSeconds` | Seconds that a turn may stay queued before it expires. Default 120. 0 means no limit. |
 | `runtime.maxStartupSeconds` | Seconds that a turn may take to reach its harness after it leaves the queue, including waking the sandbox on its worker and pulling the harness image onto the worker. A turn that takes longer fails. Default 120. 0 means no limit. |
 | `runtime.maxTurnSeconds` | Seconds that a turn may run after it leaves the queue, not counting the time that it waits for a person's answer, during which its sandbox can sleep. A turn that runs longer fails, and what runs in its sandbox is stopped. Default 1800. Must be positive. |

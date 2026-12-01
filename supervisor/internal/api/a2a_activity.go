@@ -15,8 +15,7 @@ import (
 // of a turn beside what the protocol has a place for, such as what the agent
 // thinks, the tools that it calls and its plan. The task of a turn has the
 // turn's record in its metadata, and the events of a stream have the turn's
-// events in theirs, each under the extension's URI. The record and the
-// events are as the API has them.
+// events in theirs, each under the extension's URI.
 const activityExtension = "https://github.com/baleian/aviary/blob/main/docs/src/content/docs/reference/extensions/activity/v1.md"
 
 // activitySupport is how an agent's card declares the extension.
@@ -33,10 +32,10 @@ func tellsActivity(ctx context.Context) bool {
 }
 
 // recorded returns the metadata of a turn's task for a caller of the
-// activity extension: the turn as the API returns it, with the requests that
-// wait for an answer, and with its items if withItems. The items of a turn
-// that has not ended are what its events amount to so far. A turn that waits
-// in the queue also has position, its place there, unless it is 0.
+// activity extension: the turn's record, with the requests that wait for an
+// answer, and with its items if withItems. The items of a turn that has not
+// ended are what its events amount to so far. A turn that waits in the
+// queue also has position, its place there, unless it is 0.
 func recorded(turn store.Turn, attachments []store.Attachment, items []json.RawMessage, waiting []store.Approval, position int, withItems bool) (map[string]any, error) {
 	record := turnRecord{Turn: reported(turn), Attachments: attachments, Items: append([]json.RawMessage{}, items...)}
 	for _, request := range waiting {

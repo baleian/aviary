@@ -144,9 +144,9 @@ func (h a2aHandler) carriedBy(ctx context.Context, message *a2a.Message) (carrie
 	case len(sent.text) > maxBodyBytes:
 		return carried{}, a2a.NewError(a2a.ErrInvalidParams, fmt.Sprintf("the text of a message has at most %d bytes", maxBodyBytes))
 	case len(sent.files) > 0 && most == 0:
-		return carried{}, coded(a2a.ErrUnsupportedContentType, "the installation takes no files in messages", errNoAttachments)
+		return carried{}, coded(a2a.ErrUnsupportedContentType, "the installation takes no files in messages", errNoAttachments.Code)
 	case len(sent.files) > most:
-		return carried{}, coded(a2a.ErrInvalidParams, fmt.Sprintf("a message carries at most %d files", most), errTooManyAttachments)
+		return carried{}, coded(a2a.ErrInvalidParams, fmt.Sprintf("a message carries at most %d files", most), "too_many_attachments")
 	case len(sent.links) > maxLinks:
 		return carried{}, a2a.NewError(a2a.ErrInvalidParams, fmt.Sprintf("a message names at most %d files elsewhere", maxLinks))
 	case sent.action != nil && message.ContextID == "":
@@ -156,7 +156,7 @@ func (h a2aHandler) carriedBy(ctx context.Context, message *a2a.Message) (carrie
 	for _, file := range sent.files {
 		switch {
 		case int64(len(file.content)) > size:
-			return carried{}, coded(a2a.ErrInvalidParams, fmt.Sprintf("a file of a message has at most %d bytes", size), errAttachmentTooLarge)
+			return carried{}, coded(a2a.ErrInvalidParams, fmt.Sprintf("a file of a message has at most %d bytes", size), errAttachmentTooLarge.Code)
 		case file.attachment != uuid.Nil && message.ContextID == "":
 			// The message starts a session, which has no attachments yet.
 			return carried{}, errUnattached
@@ -168,7 +168,7 @@ func (h a2aHandler) carriedBy(ctx context.Context, message *a2a.Message) (carrie
 // errUnattached is the error for a message that names an attachment which
 // its session does not have, names one twice, or names one that another
 // message carries.
-var errUnattached = coded(a2a.ErrInvalidParams, "a file's url names an attachment that the context does not have, or that a message carries already", errUnknownAttachment)
+var errUnattached = coded(a2a.ErrInvalidParams, "a file's url names an attachment that the context does not have, or that a message carries already", "unknown_attachment")
 
 // attach keeps the files that the message has in it as attachments of the
 // session, and returns the IDs of the message's attachments in order.
@@ -179,7 +179,7 @@ func (h a2aHandler) attach(ctx context.Context, session store.Session, files []f
 			kept, err := h.driver.Attach(ctx, session.ID, callerIn(ctx).id, file.name, file.mediaType, int64(len(file.content)), bytes.NewReader(file.content))
 			switch {
 			case errors.Is(err, objects.ErrFull):
-				return nil, coded(a2a.ErrServerError, "the storage of files is full", errStorageFull)
+				return nil, coded(a2a.ErrServerError, "the storage of files is full", errStorageFull.Code)
 			case errors.Is(err, driver.ErrNoAttachments), errors.Is(err, driver.ErrAttachmentTooLarge):
 				// The limits changed since the message was read.
 				return nil, a2a.NewError(a2a.ErrInvalidParams, err.Error())

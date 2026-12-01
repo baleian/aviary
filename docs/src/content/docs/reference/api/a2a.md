@@ -3,11 +3,11 @@ title: A2A
 description: The agents as agents of the A2A protocol, with their addresses, their cards and the operations that they support.
 ---
 
-Every agent is also an agent of the
-[Agent2Agent (A2A) protocol](https://a2a-protocol.org), version 1.0, so
-that software that speaks the protocol, such as another agent or an AI
-gateway, can give it work. A session is a context of the protocol, and a
-turn is a task.
+Every agent is an agent of the
+[Agent2Agent (A2A) protocol](https://a2a-protocol.org), version 1.0, and a
+conversation with it runs over the protocol: the web UI speaks it, and so
+can any software that does, such as another agent or an AI gateway. A
+session is a context of the protocol, and a turn is a task.
 
 ## The address of an agent
 
@@ -55,9 +55,9 @@ errors.
 | [Cancel a task](#cancel-a-task) | `CancelTask` | `POST /a2a/agents/{id}/tasks/{task}:cancel` |
 
 A refused request is answered with one of the protocol's errors. Where the
-API under `/v1` has an [error](./overview.md#errors) of its own for the
-refusal, the protocol's error names that one too: its `ErrorInfo` has the
-`code` in its `metadata`. Those codes are given in brackets below.
+error alone does not say why, its `ErrorInfo` also has a `code` in its
+`metadata`: the code of the API's [error](./overview.md#errors) for the
+same refusal, where the API has one. The codes are given in brackets below.
 
 ### Send a message
 

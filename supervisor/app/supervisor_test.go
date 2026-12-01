@@ -227,7 +227,7 @@ func eventually(t *testing.T, within time.Duration, what string, holds func() bo
 
 // API client.
 
-// turn is a turn as the API returns it.
+// turn is a turn as an agent tells it to a caller of the activity extension.
 type turn struct {
 	ID                string            `json:"id"`
 	SessionID         string            `json:"session_id"`
@@ -523,32 +523,22 @@ type reader struct {
 	ended chan error
 }
 
-// open starts streaming the events at path that follow the event ID after,
-// or all of them if after is empty.
-func (s *supervisor) open(path, after string) *reader {
+// open starts streaming the events at path.
+func (s *supervisor) open(path string) *reader {
 	ctx, cancel := context.WithCancel(context.Background())
 	s.t.Cleanup(cancel)
 	r := &reader{
 		t: s.t, path: path, token: s.token,
 		events: make(chan event, 10000), opened: make(chan struct{}), ended: make(chan error, 1),
 	}
-	go func() { r.ended <- r.stream(ctx, s.api, after) }()
+	go func() { r.ended <- r.stream(ctx, s.api) }()
 	return r
 }
 
-// read starts streaming the events of the turn that follow the event ID
-// after, or all of them if after is empty.
-func (s *supervisor) read(turn, after string) *reader {
-	return s.open("/v1/turns/"+turn+"/events", after)
-}
-
-func (r *reader) stream(ctx context.Context, api, after string) error {
+func (r *reader) stream(ctx context.Context, api string) error {
 	request, err := http.NewRequestWithContext(ctx, "GET", api+r.path, nil)
 	if err != nil {
 		return err
-	}
-	if after != "" {
-		request.Header.Set("Last-Event-ID", after)
 	}
 	if r.token != "" {
 		request.Header.Set("Authorization", "Bearer "+r.token)
@@ -584,19 +574,16 @@ func (r *reader) stream(ctx context.Context, api, after string) error {
 	return lines.Err()
 }
 
-// next waits for the next event, skipping turn.queued events.
+// next waits for the next event.
 func (r *reader) next() event {
 	r.t.Helper()
-	for {
-		select {
-		case event := <-r.events:
-			if event.Type != "turn.queued" {
-				return event
-			}
-		case <-time.After(soon):
-			r.t.Fatalf("no event at %s", r.path)
-		}
+	select {
+	case event := <-r.events:
+		return event
+	case <-time.After(soon):
+		r.t.Fatalf("no event at %s", r.path)
 	}
+	return event{}
 }
 
 // rest waits up to within for the Supervisor to end the stream, and returns

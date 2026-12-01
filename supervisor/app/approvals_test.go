@@ -47,15 +47,6 @@ func (s *supervisor) choose(id, request, option string) (turn, string, error) {
 	return s.tells(s.agentWith(id), message)
 }
 
-// approve answers an approval request and returns the response status and
-// body.
-func (s *supervisor) approve(turn, request, body string) (int, map[string]string) {
-	s.t.Helper()
-	var reply map[string]string
-	status, _ := s.request("POST", "/v1/turns/"+turn+"/approvals/"+request, body, &reply)
-	return status, reply
-}
-
 // When a turn has waited for a person for the idle time, its sandbox sleeps
 // like an idle session's, and an answer wakes it. The time that the turn
 // waited does not count toward its limit.
@@ -185,49 +176,6 @@ func TestApproval(t *testing.T) {
 	if len(kept) != 2 || kept[0]["type"] != "approval" || kept[0]["id"] != "1" || kept[0]["outcome"] != "cancelled" ||
 		kept[1]["id"] != "2" || kept[1]["outcome"] != "selected" || kept[1]["option_id"] != "once" || record.Approvals != nil {
 		t.Errorf("turn items = %v, approvals = %s", kept, record.Approvals)
-	}
-}
-
-func TestApprovalRefusals(t *testing.T) {
-	t.Parallel()
-	aviary := install(t)
-	s := aviary.supervisor()
-	session := s.session()
-	accepted := s.send(session, "hello")
-	runner := aviary.given(accepted.ID)
-	runner.report(started("harness-session"))
-	runner.report(asks("1", "rm -r build"))
-
-	for name, test := range map[string]struct {
-		turn, request, body string
-		status              int
-		code                string
-	}{
-		"unknown option":  {accepted.ID, "1", `{"option_id": "always"}`, http.StatusBadRequest, "invalid_request"},
-		"no option":       {accepted.ID, "1", `{}`, http.StatusBadRequest, "invalid_request"},
-		"unknown field":   {accepted.ID, "1", `{"option_id": "once", "id": "2"}`, http.StatusBadRequest, "invalid_request"},
-		"no body":         {accepted.ID, "1", ``, http.StatusBadRequest, "invalid_request"},
-		"unknown request": {accepted.ID, "2", `{"option_id": "once"}`, http.StatusNotFound, "not_found"},
-		"unknown turn":    {"01a1e000-0000-7000-8000-000000000000", "1", `{"option_id": "once"}`, http.StatusNotFound, "not_found"},
-		"invalid turn ID": {"turn", "1", `{"option_id": "once"}`, http.StatusNotFound, "not_found"},
-	} {
-		if status, reply := s.approve(test.turn, test.request, test.body); status != test.status || reply["code"] != test.code {
-			t.Errorf("%s: got %d %v, want %d %s", name, status, reply, test.status, test.code)
-		}
-	}
-	// None of them was accepted.
-	if waiting := s.waiting(accepted.ID); !slices.Equal(waiting, []string{"1"}) {
-		t.Errorf("pending approvals = %v, want [1]", waiting)
-	}
-
-	// An ended turn takes no answers.
-	runner.lose()
-	s.follow(accepted.ID)
-	if status, reply := s.approve(accepted.ID, "1", `{"option_id": "once"}`); status != http.StatusConflict || reply["code"] != "turn_ended" {
-		t.Errorf("answer after the turn ended = %d %v, want 409 turn_ended", status, reply)
-	}
-	if waiting := s.waiting(accepted.ID); len(waiting) != 0 {
-		t.Errorf("pending approvals of an ended turn = %v, want none", waiting)
 	}
 }
 

@@ -496,10 +496,8 @@ func TestTaskOfATurnThatDidNotComplete(t *testing.T) {
 	}
 }
 
-// Messages and tasks that an agent does not take are refused with the
-// protocol's errors.
-// codeOf returns the code with which a refusal over A2A names the error of
-// the API under /v1 for it, or "" if it names none.
+// codeOf returns the code with which a refusal over A2A names its reason, or
+// "" if it names none.
 func codeOf(err error) string {
 	var refusal *a2a.Error
 	if !errors.As(err, &refusal) {
@@ -509,6 +507,8 @@ func codeOf(err error) string {
 	return named["code"]
 }
 
+// Messages and tasks that an agent does not take are refused with the
+// protocol's errors.
 func TestRefusedA2ARequests(t *testing.T) {
 	t.Parallel()
 	for _, binding := range bindings {
@@ -553,8 +553,7 @@ func TestRefusedA2ARequests(t *testing.T) {
 				"a message to a task that does not exist":    {toTask("0193a8b0-0000-7000-8000-000000000001"), a2a.ErrTaskNotFound},
 				"a message to another agent's task":          {toTask(foreign.ID), a2a.ErrTaskNotFound},
 			} {
-				// A refusal that the API under /v1 has an error for names
-				// that error's code.
+				// Some refusals also name their reason, by a code.
 				code := map[string]string{
 					"a message in a context with a running task": "session_busy",
 					"a message in a context that has ended":      "session_ended",

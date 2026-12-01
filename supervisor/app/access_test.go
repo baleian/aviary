@@ -142,12 +142,8 @@ func TestWhoMayDoWhat(t *testing.T) {
 		// Every member gets the sessions that they may read, possibly none.
 		{"GET", "/v1/agents/" + agent + "/sessions", ``, everyMember},
 		{"GET", "/v1/sessions/" + session, ``, reading},
-		{"GET", "/v1/sessions/" + session + "/turns", ``, reading},
-		{"GET", "/v1/turns/" + turn, ``, reading},
-		{"GET", "/v1/turns/" + turn + "/events", ``, reading},
-		// Besides admins, only the session's creator may send messages and
-		// turn its MCP servers on and off.
-		{"POST", "/v1/sessions/" + session + "/messages", `{}`, "pffpfffffh"},
+		// Besides admins, only the session's creator may turn its MCP servers
+		// on and off.
 		{"PUT", "/v1/sessions/" + session + "/mcp-servers/" + tools, `{"enabled": true}`, "pffpfffffh"},
 		// The same holds for uploading the files that messages carry, which
 		// those who may read the session can download.
@@ -162,9 +158,6 @@ func TestWhoMayDoWhat(t *testing.T) {
 		{"GET", "/v1/sessions/" + session + "/files/content?path=a.txt", ``, reading},
 		{"GET", "/v1/sessions/" + session + "/files/archive", ``, reading},
 		{"DELETE", "/v1/sessions/" + session + "/mcp-servers", ``, "pffpfffffh"},
-		// The request does not exist, so those who may answer get 404.
-		{"POST", "/v1/turns/" + turn + "/approvals/none", `{"option_id": "allow"}`, "hhfhfffhfh"},
-		{"POST", "/v1/turns/" + turn + "/cancel", ``, "ppfpfffpfh"},
 		{"PATCH", "/v1/sessions/" + session, `{"title": "a title"}`, "ppfpfffpfh"},
 		// The turn is still running, so those who may end the session get 409.
 		{"DELETE", "/v1/sessions/" + session, ``, "ppfpfffpfh"},

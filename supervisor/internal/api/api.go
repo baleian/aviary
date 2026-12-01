@@ -8,11 +8,11 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"math"
 	"net/http"
 	"regexp"
 	"slices"
 	"strconv"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -26,7 +26,12 @@ import (
 
 const maxBodyBytes = 1 << 20
 
-// Default and maximum page sizes of the session and turn lists.
+// keepalive is how long an event stream may stay silent before a comment is
+// sent. The comment keeps proxies from closing the connection as idle, and
+// detects clients that went away.
+const keepalive = 15 * time.Second
+
+// Default and maximum page sizes of the session lists.
 const (
 	defaultListed = 20
 	maxListed     = 100
@@ -71,10 +76,6 @@ var (
 	errSessionBusy = &apiError{status: http.StatusConflict, Code: "session_busy", Message: "the session has an unfinished turn"}
 	errSessionOver = &apiError{status: http.StatusConflict, Code: "session_ended", Message: "the session has ended"}
 	errAgentGone   = &apiError{status: http.StatusConflict, Code: "agent_deleted", Message: "the agent is deleted"}
-	errTurnEnded   = &apiError{status: http.StatusConflict, Code: "turn_ended", Message: "the turn has ended"}
-	errAnswered    = &apiError{status: http.StatusConflict, Code: "approval_answered", Message: "the approval request already has an answer"}
-	errSaid        = &apiError{status: http.StatusConflict, Code: "surface_answered", Message: "the surface already has an answer"}
-	errQueueFull   = &apiError{status: http.StatusTooManyRequests, Code: "queue_full", Message: "too many turns are queued; retry later", retryAfter: 5}
 	errInternal    = &apiError{status: http.StatusInternalServerError, Code: "internal", Message: "internal error"}
 	errNoBody      = &apiError{status: http.StatusBadRequest, Code: "invalid_request", Message: "request body is required"}
 )
@@ -141,7 +142,6 @@ func New(ctx context.Context, st store.Store, ev *events.Streams, dr *driver.Dri
 	mux.Handle("GET /v1/sessions/{sid}", a.withSession(reads, a.getSession))
 	mux.Handle("PATCH /v1/sessions/{sid}", a.withSession(retitles, a.updateSession))
 	mux.Handle("DELETE /v1/sessions/{sid}", a.withSession(ends, a.endSession))
-	mux.Handle("POST /v1/sessions/{sid}/messages", a.withSession(sends, a.createMessage))
 	mux.Handle("POST /v1/sessions/{sid}/attachments", a.withSession(sends, a.uploadAttachment))
 	mux.Handle("GET /v1/attachments/{attachment}", a.withAttachment(reads, a.downloadAttachment))
 	// The files of a session's workspace are read by those who may read the
@@ -153,12 +153,6 @@ func New(ctx context.Context, st store.Store, ev *events.Streams, dr *driver.Dri
 	mux.Handle("GET /v1/sessions/{sid}/files/archive", a.withSession(reads, a.archiveFiles))
 	mux.Handle("PUT /v1/sessions/{sid}/mcp-servers/{server}", a.withSession(sends, a.setSessionMcpServer))
 	mux.Handle("DELETE /v1/sessions/{sid}/mcp-servers", a.withSession(sends, a.resetSessionMcpServers))
-	mux.Handle("GET /v1/sessions/{sid}/turns", a.withSession(reads, a.listTurns))
-	mux.Handle("GET /v1/turns/{tid}", a.withTurn(reads, a.getTurn))
-	mux.Handle("POST /v1/turns/{tid}/cancel", a.withTurn(controls, a.cancelTurn))
-	mux.Handle("POST /v1/turns/{tid}/approvals/{rid}", a.withTurn(controls, a.answerApproval))
-	mux.Handle("POST /v1/turns/{tid}/surfaces/{sid}/answer", a.withTurn(controls, a.answerSurface))
-	mux.Handle("GET /v1/turns/{tid}/events", a.withTurn(reads, a.streamEvents))
 	a.serveAgents(mux)
 	// Health checks are not authenticated.
 	all := http.NewServeMux()
@@ -673,46 +667,6 @@ func (a *api) endSession(w http.ResponseWriter, r *http.Request) error {
 	return a.respondSession(w, r, session)
 }
 
-// createMessage queues a message as the session's next turn, and responds
-// 202 with the turn.
-func (a *api) createMessage(w http.ResponseWriter, r *http.Request) error {
-	sessionID, err := pathID(r, "sid")
-	if err != nil {
-		return err
-	}
-	var request struct {
-		Text        string      `json:"text"`
-		Attachments []uuid.UUID `json:"attachments"`
-		Action      *acted      `json:"action"`
-	}
-	if err := decode(w, r, &request); err != nil {
-		return err
-	}
-	if request.Text == "" && len(request.Attachments) == 0 {
-		return invalid("text is required, unless the message carries attachments")
-	}
-	var action json.RawMessage
-	if request.Action != nil {
-		if action, err = a.actionOf(r.Context(), sessionID, *request.Action); err != nil {
-			return err
-		}
-	}
-	// The clients of this request show surfaces.
-	message := store.Message{Text: request.Text, Attachments: request.Attachments, Action: action, Surfaces: true}
-	turn, err := a.driver.Accept(r.Context(), sessionID, callerOf(r).id, message)
-	if err != nil {
-		return err
-	}
-	carried, err := a.store.TurnAttachments(r.Context(), []uuid.UUID{turn.ID})
-	if err != nil {
-		// The turn is already accepted, so it is returned without them.
-		slog.ErrorContext(r.Context(), "read attachments of turn", "turn", turn.ID, "error", err)
-	}
-	a.queued(r.Context(), turn)
-	respond(w, http.StatusAccepted, attached(turn, carried[turn.ID]))
-	return nil
-}
-
 // queued publishes the queue position of a turn that was just accepted, and
 // has the driver dispatch queued turns soon.
 func (a *api) queued(ctx context.Context, turn store.Turn) {
@@ -731,56 +685,6 @@ func (a *api) queued(ctx context.Context, turn store.Turn) {
 	a.driver.Wake()
 }
 
-func (a *api) getTurn(w http.ResponseWriter, r *http.Request) error {
-	id, err := pathID(r, "tid")
-	if err != nil {
-		return err
-	}
-	turn, err := a.store.Turn(r.Context(), id)
-	if err != nil {
-		return err
-	}
-	records, err := a.records(r.Context(), []store.Turn{turn})
-	if err != nil {
-		return err
-	}
-	respond(w, http.StatusOK, records[0])
-	return nil
-}
-
-// listTurns lists a session's turns, newest first. The query parameter limit
-// caps their number, and before, a sequence number, lists only the turns
-// before it, for paging. Sequence numbers start at 1.
-func (a *api) listTurns(w http.ResponseWriter, r *http.Request) error {
-	sessionID, err := pathID(r, "sid")
-	if err != nil {
-		return err
-	}
-	limit, err := queryNumber(r, "limit", defaultListed, maxListed)
-	if err != nil {
-		return err
-	}
-	before, err := queryNumber(r, "before", math.MaxInt32, math.MaxInt32)
-	if err != nil {
-		return err
-	}
-	if _, err := a.store.Session(r.Context(), sessionID); err != nil {
-		return err
-	}
-	turns, err := a.store.Turns(r.Context(), sessionID, before, limit)
-	if err != nil {
-		return err
-	}
-	records, err := a.records(r.Context(), turns)
-	if err != nil {
-		return err
-	}
-	respond(w, http.StatusOK, struct {
-		Turns []turnRecord `json:"turns"`
-	}{records})
-	return nil
-}
-
 // reported returns the turn as the API reports it: a turn that has left the
 // queue is running, whether or not a Supervisor follows it yet.
 func reported(turn store.Turn) store.Turn {
@@ -790,105 +694,15 @@ func reported(turn store.Turn) store.Turn {
 	return turn
 }
 
-// turnRecord is a turn with its attachments and its items. The items are
-// stored when the turn ends; until then clients follow the turn's events.
-// Until the turn ends, Approvals holds its pending approval requests and
-// Surfaces the surfaces that wait for an answer.
+// turnRecord is the record of a turn: the turn with its attachments and its
+// items. Until the turn ends, Approvals holds its approval requests that
+// wait for an answer, and Surfaces the surfaces that its agent waits on.
 type turnRecord struct {
 	store.Turn
 	Attachments []store.Attachment `json:"attachments,omitempty"`
 	Items       []json.RawMessage  `json:"items"`
 	Approvals   []json.RawMessage  `json:"approvals,omitempty"`
 	Surfaces    []string           `json:"surfaces,omitempty"`
-}
-
-func (a *api) records(ctx context.Context, turns []store.Turn) ([]turnRecord, error) {
-	ids := make([]uuid.UUID, len(turns))
-	for i, turn := range turns {
-		ids[i] = turn.ID
-	}
-	items, err := a.store.TurnItems(ctx, ids)
-	if err != nil {
-		return nil, err
-	}
-	carried, err := a.store.TurnAttachments(ctx, ids)
-	if err != nil {
-		return nil, err
-	}
-	records := make([]turnRecord, len(turns))
-	for i, turn := range turns {
-		// Items is [], not null, for a turn without items.
-		records[i] = turnRecord{Turn: reported(turn), Attachments: carried[turn.ID], Items: append([]json.RawMessage{}, items[turn.ID]...)}
-		if turn.EndedAt == nil {
-			if records[i].Approvals, err = a.store.WaitingApprovals(ctx, turn.ID); err != nil {
-				return nil, err
-			}
-			if records[i].Surfaces, err = a.store.WaitingSurfaces(ctx, turn.ID); err != nil {
-				return nil, err
-			}
-		}
-	}
-	return records, nil
-}
-
-// answerApproval records a person's answer to an approval request, which
-// must be one of the request's options, and passes it on to the runner. The
-// approval.resolved event reports when the harness has it. The first answer
-// wins.
-func (a *api) answerApproval(w http.ResponseWriter, r *http.Request) error {
-	turnID, err := pathID(r, "tid")
-	if err != nil {
-		return err
-	}
-	var chosen struct {
-		OptionID string `json:"option_id"`
-	}
-	if err := decode(w, r, &chosen); err != nil {
-		return err
-	}
-	answer := struct {
-		ID       string `json:"id"`
-		OptionID string `json:"option_id"`
-	}{r.PathValue("rid"), chosen.OptionID}
-	asked, err := a.store.Approval(r.Context(), turnID, answer.ID)
-	if err != nil {
-		return err
-	}
-	var request struct {
-		Options []struct {
-			ID string `json:"id"`
-		} `json:"options"`
-	}
-	if err := json.Unmarshal(asked.Request, &request); err != nil {
-		return err
-	}
-	offered := slices.ContainsFunc(request.Options, func(option struct {
-		ID string `json:"id"`
-	}) bool {
-		return option.ID == answer.OptionID
-	})
-	if !offered {
-		return invalid("option_id must be the ID of one of the request's options")
-	}
-	answered, err := a.store.AnswerApproval(r.Context(), turnID, answer.ID, answer.OptionID, callerOf(r).id)
-	if err != nil {
-		return err
-	}
-	if !answered {
-		if turn, err := a.store.Turn(r.Context(), turnID); err != nil {
-			return err
-		} else if turn.EndedAt != nil {
-			return errTurnEnded
-		}
-		return errAnswered
-	}
-	// If the announcement fails, the Supervisor that follows the turn finds
-	// the answer later.
-	if err := a.events.AnnounceAnswer(r.Context(), turnID); err != nil {
-		slog.ErrorContext(r.Context(), "announce approval answer", "turn", turnID, "error", err)
-	}
-	respond(w, http.StatusAccepted, answer)
-	return nil
 }
 
 // said is a person's answer on a surface: the text, the action of the button
@@ -940,76 +754,8 @@ func (a *api) actionOf(ctx context.Context, sessionID uuid.UUID, action acted) (
 	return json.Marshal(action)
 }
 
-// answerSurface records a person's answer, by a button or in words, on a
-// surface that an agent's call waits on, and passes it on to the runner.
-// The surface.answered event reports when the agent has it. The first answer
-// wins.
-func (a *api) answerSurface(w http.ResponseWriter, r *http.Request) error {
-	turnID, err := pathID(r, "tid")
-	if err != nil {
-		return err
-	}
-	var answer said
-	if err := decode(w, r, &answer); err != nil {
-		return err
-	}
-	switch {
-	case answer.Text == "":
-		return invalid("text is required")
-	case answer.Action != nil && answer.Action.Name == "":
-		return invalid("action.name is required")
-	case answer.Action != nil && !object(answer.Action.Context) || !object(answer.Data):
-		return invalid("action.context and data must be objects")
-	}
-	given, err := json.Marshal(answer)
-	if err != nil {
-		return err
-	}
-	surface := r.PathValue("sid")
-	request, answered, err := a.store.AnswerSurface(r.Context(), turnID, surface, given, callerOf(r).id)
-	if err != nil {
-		return err
-	}
-	if !answered {
-		if turn, err := a.store.Turn(r.Context(), turnID); err != nil {
-			return err
-		} else if turn.EndedAt != nil {
-			return errTurnEnded
-		}
-		return errSaid
-	}
-	// If the announcement fails, the Supervisor that follows the turn finds
-	// the answer later.
-	if err := a.events.AnnounceAnswer(r.Context(), turnID); err != nil {
-		slog.ErrorContext(r.Context(), "announce surface answer", "turn", turnID, "error", err)
-	}
-	respond(w, http.StatusAccepted, struct {
-		Surface string `json:"surface"`
-		Request string `json:"request"`
-		said
-	}{surface, request, answer})
-	return nil
-}
-
-// cancelTurn cancels a turn. A queued turn ends at once, with 200. A running
-// turn is asked to stop and ends later, so the response is 202. Cancelling a
-// cancelled turn succeeds.
-func (a *api) cancelTurn(w http.ResponseWriter, r *http.Request) error {
-	id, err := pathID(r, "tid")
-	if err != nil {
-		return err
-	}
-	turn, stopping, err := a.cancel(r.Context(), id)
-	if err != nil {
-		return err
-	}
-	if stopping {
-		respond(w, http.StatusAccepted, reported(turn))
-		return nil
-	}
-	respond(w, http.StatusOK, turn)
-	return nil
-}
+// errTurnEnded means that a turn has ended, and not because it was cancelled.
+var errTurnEnded = errors.New("the turn has ended")
 
 // cancel cancels the turn, and reports whether the turn runs and was asked
 // to stop, to end later. A queued turn ends at once, and a cancelled turn
@@ -1056,16 +802,10 @@ func (h handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		failure = errSessionOver
 	case errors.Is(err, store.ErrAgentDeleted):
 		failure = errAgentGone
-	case errors.Is(err, store.ErrQueueFull):
-		failure = errQueueFull
 	case errors.Is(err, store.ErrMemberExists):
 		failure = errMemberExists
 	case errors.Is(err, store.ErrSlugTaken):
 		failure = errSlugTaken
-	case errors.Is(err, store.ErrUnknownAttachment):
-		failure = errUnknownAttachment
-	case errors.Is(err, driver.ErrTooManyAttachments):
-		failure = errTooManyAttachments
 	case errors.Is(err, driver.ErrAttachmentTooLarge):
 		failure = errAttachmentTooLarge
 	case errors.Is(err, driver.ErrNoAttachments):

@@ -75,18 +75,21 @@ provider=$(curl -s -X POST localhost:8080/v1/projects/$project/providers \
   -d '{"name": "a model server", "url": "https://model-server.example.com/v1", "api_key": {"value": "..."}}' | jq -r .id)
 agent=$(curl -s -X POST localhost:8080/v1/projects/$project/agents \
   -d '{"slug": "assistant", "harness": "opencode", "model": {"provider": "'$provider'", "name": "..."}}' | jq -r .id)
-session=$(curl -s -X POST localhost:8080/v1/agents/$agent/sessions | jq -r .id)
 
-turn=$(curl -s -X POST localhost:8080/v1/sessions/$session/messages \
-  -d '{"text": "Create a file named hello.txt that says hello."}' | jq -r .id)
-curl -N localhost:8080/v1/turns/$turn/events
+curl -N -X POST localhost:8080/a2a/agents/$agent/message:stream \
+  -H 'A2A-Version: 1.0' -H 'Content-Type: application/json' \
+  -d '{"message": {"messageId": "m1", "role": "ROLE_USER", "parts": [{"text": "Create a file named hello.txt that says hello."}]}}'
 ```
 
-The last command prints the turn's events as they happen, and returns when
-the turn ends. Send the session another message: the agent still knows the
+The agent is an agent of the A2A protocol, and the last command sends it a
+message over the protocol. The message starts a session, and the command
+prints the task of its turn and what the agent says as it happens, and
+returns when the turn ends. Send another message with the task's
+`contextId` as the message's `contextId`: the agent still knows the
 conversation and finds the file.
 
-[API overview](../reference/api/overview.md) lists the requests.
+[API overview](../reference/api/overview.md) lists the requests, and
+[A2A](../reference/api/a2a.md) describes the conversation.
 
 ## Stop
 

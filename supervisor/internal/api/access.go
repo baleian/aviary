@@ -206,26 +206,3 @@ func (a *api) withSession(do act, next handler) http.Handler {
 		return next(w, r)
 	})
 }
-
-// withTurn passes on the requests of callers that may do the act on the turn
-// named by the path value tid.
-func (a *api) withTurn(do act, next handler) http.Handler {
-	return handler(func(w http.ResponseWriter, r *http.Request) error {
-		id, err := pathID(r, "tid")
-		if err != nil {
-			return err
-		}
-		turn, err := a.store.Turn(r.Context(), id)
-		if err != nil {
-			return err
-		}
-		session, err := a.store.Session(r.Context(), turn.SessionID)
-		if err != nil {
-			return err
-		}
-		if err := a.mayWith(r.Context(), session, turn.CreatedBy, do); err != nil {
-			return err
-		}
-		return next(w, r)
-	})
-}

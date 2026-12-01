@@ -16,7 +16,7 @@ import (
 // returns when the stream is open.
 func (s *supervisor) changes(project string) *reader {
 	s.t.Helper()
-	r := s.open("/v1/projects/"+project+"/events", "")
+	r := s.open("/v1/projects/" + project + "/events")
 	select {
 	case <-r.opened:
 	case err := <-r.ended:
