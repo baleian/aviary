@@ -197,23 +197,24 @@ func TestRecordLeavesOutWhatItCannotRead(t *testing.T) {
 }
 
 // With each event, a record tells the text that the event adds to what the
-// agent says, and whether the text begins a message: an item of its own.
+// agent says or thinks, and whether the text begins an item of its own.
 func TestRecordTellsWhatTheAgentSays(t *testing.T) {
 	turn := NewRecord()
 	for i, step := range []struct {
 		kind, data string
 		said       Delta
 	}{
-		{messageDelta, `{"text": "Hel", "message_id": "m1"}`, Delta{"Hel", true}},
-		{messageDelta, `{"text": "lo", "message_id": "m1"}`, Delta{"lo", false}},
+		{messageDelta, `{"text": "Hel", "message_id": "m1"}`, Delta{Text: "Hel", Begins: true}},
+		{messageDelta, `{"text": "lo", "message_id": "m1"}`, Delta{Text: "lo"}},
 		{toolCall, `{"id": "t1", "title": "ls"}`, Delta{}},
-		{messageDelta, `{"text": "Two", "message_id": "m1"}`, Delta{"Two", true}},
+		{messageDelta, `{"text": "Two", "message_id": "m1"}`, Delta{Text: "Two", Begins: true}},
 		{toolUpdate, `{"id": "t1", "status": "completed"}`, Delta{}},
-		{messageDelta, `{"text": " files", "message_id": "m1"}`, Delta{" files", false}},
-		{messageDelta, `{"text": "Next", "message_id": "m2"}`, Delta{"Next", true}},
-		{thoughtDelta, `{"text": "hm"}`, Delta{}},
+		{messageDelta, `{"text": " files", "message_id": "m1"}`, Delta{Text: " files"}},
+		{messageDelta, `{"text": "Next", "message_id": "m2"}`, Delta{Text: "Next", Begins: true}},
+		{thoughtDelta, `{"text": "h"}`, Delta{Text: "h", Begins: true, Thought: true}},
+		{thoughtDelta, `{"text": "m"}`, Delta{Text: "m", Thought: true}},
 		{messageDelta, `{"text": "", "message_id": "m2"}`, Delta{}},
-		{messageDelta, `{"text": "!", "message_id": "m2"}`, Delta{"!", true}},
+		{messageDelta, `{"text": "!", "message_id": "m2"}`, Delta{Text: "!", Begins: true}},
 		{TurnCompleted, `{"stop_reason": "end_turn"}`, Delta{}},
 	} {
 		said, err := turn.Add(step.kind, step.data)

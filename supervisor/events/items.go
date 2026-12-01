@@ -127,16 +127,20 @@ type item struct {
 	asked    bool
 }
 
-// Delta is the text that an event adds to what the agent says in a turn.
+// Delta is the text that an event adds to what the agent says or thinks in
+// a turn.
 type Delta struct {
 	Text string
-	// Begins reports whether the text begins a message. Otherwise it
-	// continues the turn's last item, which is a message.
+	// Begins reports whether the text begins an item. Otherwise it continues
+	// the turn's last item.
 	Begins bool
+	// Thought reports whether the agent thinks the text, rather than says it.
+	Thought bool
 }
 
 // Add adds the next event of the turn, and returns the text that it adds to
-// what the agent says, if any. Events that do not make up items are ignored.
+// what the agent says or thinks, if any. Events that do not make up items
+// are ignored.
 func (r *Record) Add(eventType, data string) (Delta, error) {
 	var kind string
 	switch eventType {
@@ -192,11 +196,7 @@ func (r *Record) Add(eventType, data string) (Delta, error) {
 	case itemSurface:
 		return Delta{}, r.draw(eventType, fields)
 	default:
-		said, err := r.say(kind, fields)
-		if kind != itemMessage {
-			said = Delta{}
-		}
-		return said, err
+		return r.say(kind, fields)
 	}
 	return Delta{}, nil
 }
@@ -265,6 +265,7 @@ func (r *Record) say(kind string, fields map[string]json.RawMessage) (Delta, err
 		said.Begins = true
 	}
 	last.text.WriteString(said.Text)
+	said.Thought = kind == itemThought
 	return said, nil
 }
 

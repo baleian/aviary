@@ -533,7 +533,7 @@ func (h a2aHandler) stream(ctx context.Context, turn store.Turn, history *int, y
 					// The turn's record skips the event too.
 					slog.WarnContext(ctx, "skip invalid turn event", "turn", turn.ID, "event", event.ID, "error", err)
 				}
-				if delta.Text == "" {
+				if delta.Text == "" || delta.Thought {
 					continue
 				}
 				if delta.Begins && said {
