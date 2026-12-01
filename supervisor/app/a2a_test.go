@@ -564,16 +564,8 @@ func TestRefusedA2ARequests(t *testing.T) {
 					t.Errorf("%s: %v with the code %q, want %v with %q", what, err, codeOf(err), row.refusal, code)
 				}
 				// A stream of it is refused in the same way.
-				stream := receiving(t, remote.SendStreamingMessage(ctx, &a2a.SendMessageRequest{Message: row.message}))
-				select {
-				case err := <-stream.failed:
-					if !errors.Is(err, row.refusal) {
-						t.Errorf("a stream of %s: %v, want %v", what, err, row.refusal)
-					}
-				case event := <-stream.events:
-					t.Errorf("a stream of %s began with %+v, want %v", what, event, row.refusal)
-				case <-time.After(patience):
-					t.Errorf("a stream of %s is silent, want %v", what, row.refusal)
+				if err := receiving(t, remote.SendStreamingMessage(ctx, &a2a.SendMessageRequest{Message: row.message})).over(); !errors.Is(err, row.refusal) {
+					t.Errorf("a stream of %s: %v, want %v", what, err, row.refusal)
 				}
 			}
 			for what, id := range map[string]a2a.TaskID{

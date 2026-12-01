@@ -152,6 +152,19 @@ func (i *installation) told(turn uuid.UUID) []string {
 	}
 }
 
+// toldAll waits for the turn's last event, which the driver tells once it
+// has recorded how the turn ended, and returns the types of the turn's
+// events.
+func (i *installation) toldAll(turn uuid.UUID) []string {
+	i.t.Helper()
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		told := i.told(turn)
+		if (len(told) > 0 && events.IsLast(told[len(told)-1])) || time.Now().After(end) {
+			return told
+		}
+	}
+}
+
 // ended waits for the turn to end and returns it.
 func (i *installation) ended(id uuid.UUID) store.Turn {
 	i.t.Helper()
@@ -229,7 +242,7 @@ func TestATurnRunsInTheSandboxOfItsSession(t *testing.T) {
 		ended.Usage == nil || ended.Usage.TotalTokens != 7 || ended.StartedAt == nil {
 		t.Errorf("ended turn = %+v", ended)
 	}
-	if told := i.told(turn.ID); !slices.Equal(told, []string{events.TurnStarted, "message.delta", events.TurnCompleted}) {
+	if told := i.toldAll(turn.ID); !slices.Equal(told, []string{events.TurnStarted, "message.delta", events.TurnCompleted}) {
 		t.Errorf("events = %v", told)
 	}
 
@@ -322,7 +335,7 @@ func TestAReadingThatIsCutOffGoesOn(t *testing.T) {
 		t.Errorf("ended turn = %+v", ended)
 	}
 	want := []string{events.TurnStarted, "message.delta", "message.delta", events.TurnCompleted}
-	if told := i.told(turn.ID); !slices.Equal(told, want) {
+	if told := i.toldAll(turn.ID); !slices.Equal(told, want) {
 		t.Errorf("events = %v", told)
 	}
 }
@@ -380,7 +393,7 @@ func TestATurnThatRunsForTooLongIsGivenUp(t *testing.T) {
 	if i.service.State(given.Sandbox) != sandbox.Asleep || i.sandbox(session) != given.Sandbox {
 		t.Errorf("sandbox state = %s, session sandbox = %q", i.service.State(given.Sandbox), i.sandbox(session))
 	}
-	if told := i.told(turn.ID); !slices.Equal(told, []string{events.TurnStarted, events.TurnFailed}) {
+	if told := i.toldAll(turn.ID); !slices.Equal(told, []string{events.TurnStarted, events.TurnFailed}) {
 		t.Errorf("events = %v", told)
 	}
 }
@@ -472,7 +485,7 @@ func TestAnotherSupervisorTakesUpATurn(t *testing.T) {
 		t.Errorf("ended turn = %+v", ended)
 	}
 	want := []string{events.TurnStarted, "message.delta", "message.delta", events.TurnCancelled}
-	if told := i.told(turn.ID); !slices.Equal(told, want) {
+	if told := i.toldAll(turn.ID); !slices.Equal(told, want) {
 		t.Errorf("events = %v", told)
 	}
 	// The turn was given once, and the session has one sandbox.
@@ -550,7 +563,7 @@ func TestATurnWhoseEventsTheLogLosesIsRecordedAgain(t *testing.T) {
 	// A client that follows the turn is told that its events come again, and
 	// the turn has all that the agent said.
 	want := []string{events.TurnRewound, events.TurnStarted, "message.delta", "message.delta", events.TurnCompleted}
-	if told := i.told(turn.ID); !slices.Equal(told, want) {
+	if told := i.toldAll(turn.ID); !slices.Equal(told, want) {
 		t.Errorf("events = %v", told)
 	}
 	if said := i.said(turn.ID); !slices.Equal(said, []string{`{"type":"message","text":"one two"}`}) {
@@ -608,7 +621,7 @@ func TestATurnThatItsRunnerHasLostKeepsWhatTheLogHasLeftOfIt(t *testing.T) {
 		t.Errorf("ended turn = %+v, failure = %+v", ended, ended.Failure)
 	}
 	want := []string{events.TurnStarted, "message.delta", events.TurnFailed}
-	if told := i.told(turn.ID); !slices.Equal(told, want) {
+	if told := i.toldAll(turn.ID); !slices.Equal(told, want) {
 		t.Errorf("events = %v", told)
 	}
 	if said := i.said(turn.ID); !slices.Equal(said, []string{`{"type":"message","text":"one"}`}) {
@@ -741,7 +754,7 @@ func TestWhatARunnerTellsIsNotTakenAtItsWord(t *testing.T) {
 	if !failed(ended, store.FailureRunner) || ended.Failure.Message != "no" {
 		t.Errorf("ended turn = %+v, failure = %+v", ended, ended.Failure)
 	}
-	if told := i.told(turn.ID); !slices.Equal(told, []string{events.TurnStarted, "message.delta", events.TurnFailed}) {
+	if told := i.toldAll(turn.ID); !slices.Equal(told, []string{events.TurnStarted, "message.delta", events.TurnFailed}) {
 		t.Errorf("events = %v", told)
 	}
 }
@@ -1153,7 +1166,7 @@ func TestATurnThatWaitsForAPersonGoesOnWhenItIsToldSomething(t *testing.T) {
 		if !answered {
 			want[3] = events.TurnCancelled
 		}
-		if told := i.told(turn.ID); !slices.Equal(told, want) {
+		if told := i.toldAll(turn.ID); !slices.Equal(told, want) {
 			t.Errorf("events = %v", told)
 		}
 	}
@@ -1297,7 +1310,9 @@ func TestAMessageAfterRetentionEndsASessionWhoseSandboxIsGone(t *testing.T) {
 	if ended := i.ended(second.ID); !failed(ended, store.FailureSessionExpired) || ended.Failure.Message != why {
 		t.Errorf("turn after Retention = %+v, failure = %+v", ended, ended.Failure)
 	}
-	if kept := i.sessionOf(session.ID); kept.EndedAt == nil || kept.EndReason != store.EndExpired {
+	// The driver ends the session once it has ended the turn.
+	i.eventually("the session has ended", func() bool { return i.sessionOf(session.ID).EndedAt != nil })
+	if kept := i.sessionOf(session.ID); kept.EndReason != store.EndExpired {
 		t.Errorf("session = %+v, want it ended as expired", kept)
 	}
 }
