@@ -20,8 +20,12 @@ const batch = 100
 // Log is an event log in memory. Create it with New; the zero value is not
 // usable.
 type Log struct {
-	mu       sync.Mutex
-	turns    map[uuid.UUID]*turn
+	mu    sync.Mutex
+	turns map[uuid.UUID]*turn
+	// deleted counts the events of each turn whose data was deleted. The
+	// events that a turn gets afterwards are numbered on from them, so that
+	// a reader of the deleted ones gets those that follow.
+	deleted  map[uuid.UUID]int
 	followed map[uuid.UUID]lease
 	// watchers holds the callbacks of each channel.
 	watchers map[string]map[*func(uuid.UUID)]struct{}
@@ -33,6 +37,8 @@ type lease struct {
 }
 
 type turn struct {
+	// first is the number of events that the turn had before these.
+	first    int
 	events   []events.Event
 	received uint64
 	// added is closed and replaced when an event is added, to wake waiting
@@ -44,7 +50,7 @@ type turn struct {
 
 func New() *Log {
 	return &Log{
-		turns: map[uuid.UUID]*turn{}, followed: map[uuid.UUID]lease{},
+		turns: map[uuid.UUID]*turn{}, deleted: map[uuid.UUID]int{}, followed: map[uuid.UUID]lease{},
 		watchers: map[string]map[*func(uuid.UUID)]struct{}{},
 	}
 }
@@ -57,7 +63,7 @@ func (*Log) Close() {}
 func (l *Log) of(turnID uuid.UUID) *turn {
 	held, found := l.turns[turnID]
 	if !found {
-		held = &turn{added: make(chan struct{})}
+		held = &turn{first: l.deleted[turnID], added: make(chan struct{})}
 		l.turns[turnID] = held
 	}
 	return held
@@ -66,7 +72,7 @@ func (l *Log) of(turnID uuid.UUID) *turn {
 // add appends an event and wakes waiting readers. The caller must hold the
 // log's lock.
 func (t *turn) add(eventType, data string) {
-	t.events = append(t.events, events.Event{ID: strconv.Itoa(len(t.events) + 1), Type: eventType, Data: data})
+	t.events = append(t.events, events.Event{ID: strconv.Itoa(t.first + len(t.events) + 1), Type: eventType, Data: data})
 	close(t.added)
 	t.added = make(chan struct{})
 }
@@ -105,14 +111,15 @@ func (l *Log) Received(_ context.Context, turnID uuid.UUID) (uint64, error) {
 }
 
 func (l *Log) Read(ctx context.Context, turnID uuid.UUID, after string, wait time.Duration) ([]events.Event, error) {
-	// An event ID is the event's 1-based position among the turn's events.
-	read, _ := strconv.Atoi(after)
+	// An event ID is the event's 1-based position among the events that the
+	// turn has had.
+	position, _ := strconv.Atoi(after)
 	deadline := time.NewTimer(wait)
 	defer deadline.Stop()
 	for {
 		l.mu.Lock()
 		held := l.of(turnID)
-		if read < len(held.events) {
+		if read := max(position-held.first, 0); read < len(held.events) {
 			next := held.events[read:min(len(held.events), read+batch)]
 			l.mu.Unlock()
 			return append([]events.Event(nil), next...), nil
@@ -148,17 +155,25 @@ func (l *Log) Expire(_ context.Context, turnID uuid.UUID, after time.Duration) e
 		held.expiry.Stop()
 	}
 	if after <= 0 {
-		delete(l.turns, turnID)
+		l.delete(turnID, held)
 		return nil
 	}
 	held.expiry = time.AfterFunc(after, func() {
 		l.mu.Lock()
 		defer l.mu.Unlock()
 		if l.turns[turnID] == held {
-			delete(l.turns, turnID)
+			l.delete(turnID, held)
 		}
 	})
 	return nil
+}
+
+// delete deletes the turn's data, and has waiting readers look again. The
+// caller must hold l.mu.
+func (l *Log) delete(turnID uuid.UUID, held *turn) {
+	l.deleted[turnID] = held.first + len(held.events)
+	delete(l.turns, turnID)
+	close(held.added)
 }
 
 func (l *Log) Follow(_ context.Context, turnID, follower uuid.UUID, length time.Duration) (bool, error) {
