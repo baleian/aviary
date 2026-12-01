@@ -89,6 +89,61 @@ async function answered<R extends Reply>(
   return reply;
 }
 
+// carried sends a request as fetch does, for a client that speaks a protocol
+// of its own to the API, and returns the response: as the signed-in caller,
+// and again, once, with the renewed token if the API rejects the token. It
+// throws an ApiError if the API rejects the request.
+export async function carried(
+  input: RequestInfo | URL,
+  init: RequestInit = {},
+): Promise<Response> {
+  const carrier = await transport();
+  const ask = (bearer: string) => {
+    const headers = new Headers(init.headers);
+    if (bearer) headers.set("Authorization", "Bearer " + bearer);
+    return carrier.fetch(String(input), { ...init, headers });
+  };
+  const sent = token;
+  let response = await ask(sent);
+  if (response.status === 401 && (await renewed(sent))) {
+    response = await ask(token);
+  }
+  if (response.ok) return response;
+  let body: unknown = null;
+  try {
+    body = await response.json();
+  } catch {
+    // A proxy in front of the API may answer with something other than
+    // JSON.
+  }
+  throw refusal({
+    status: response.status,
+    headers: Object.fromEntries(response.headers),
+    body: plain(body),
+  });
+}
+
+// plain returns the body of a rejected request as the API's own errors have
+// it. An error of the A2A protocol names the API's error for the refusal by
+// its code, if the API has one. Otherwise its code is the protocol's reason,
+// in lower case.
+function plain(body: unknown): unknown {
+  const error = (
+    body as {
+      error?: {
+        message?: unknown;
+        details?: { reason?: unknown; metadata?: { code?: unknown } }[];
+      };
+    } | null
+  )?.error;
+  if (!error) return body;
+  const named = error.details?.find(
+    (detail) => typeof detail.reason === "string",
+  );
+  const code = named?.metadata?.code ?? String(named?.reason ?? "");
+  return { code: String(code).toLowerCase(), message: error.message };
+}
+
 async function send<T>(
   method: string,
   path: string,

@@ -37,6 +37,19 @@ interface Backend {
     onEvent: (event: ServerEvent) => void,
     onEnd: () => void,
   ): { response: Reply; close?: () => void };
+  // subscribe serves GET /a2a/agents/{id}/tasks/{task}:subscribe: the
+  // response, and close if the stream was accepted. Each event's data is an
+  // event of the task's stream, as JSON.
+  subscribe(
+    agent: string,
+    task: string,
+    options: { token: string },
+    onEvent: (event: { data: string }) => void,
+    onEnd: () => void,
+  ): { response: Reply; close?: () => void };
+  // stop serves POST /a2a/agents/{id}/tasks/{task}:cancel, which answers
+  // once the task's turn has ended.
+  stop(agent: string, task: string, options: { token: string }): Promise<Reply>;
   // download serves the GETs of attachments and workspace files, with the
   // file if the request succeeds.
   download(
@@ -82,9 +95,13 @@ async function load(): Promise<Backend> {
 // The API's event streams.
 const STREAMS = /^\/v1\/(projects|turns)\/([^/]+)\/events$/;
 
+// A task of an agent over A2A: its stream, and the request to cancel it.
+const TASK = /^\/a2a\/agents\/([^/]+)\/tasks\/([^/]+):(subscribe|cancel)$/;
+
 // fake returns a transport that hands requests to the mock backend.
 export async function fake(): Promise<Transport> {
-  const { mock, request, open, watch, download } = await backend();
+  const { mock, request, open, watch, download, subscribe, stop } =
+    await backend();
   const answering = async () => {
     if (mock.speed <= 0) return;
     const [least, most] = DELAY;
@@ -92,6 +109,62 @@ export async function fake(): Promise<Transport> {
     await new Promise((resolve) => setTimeout(resolve, ms));
   };
   return {
+    // The requests of A2A are JSON, and the stream of a task is of
+    // server-sent events.
+    async fetch(url, init) {
+      const { pathname, search } = new URL(url);
+      const token = (
+        new Headers(init.headers).get("Authorization") ?? ""
+      ).replace(/^Bearer /, "");
+      const json = (reply: Reply) =>
+        new Response(reply.body == null ? null : JSON.stringify(reply.body), {
+          status: reply.status,
+          headers: { ...reply.headers, "Content-Type": "application/json" },
+        });
+      const [, agent, task, does] = TASK.exec(pathname) ?? [];
+      if (does === "cancel") {
+        await answering();
+        return json(await stop(agent, task, { token }));
+      }
+      if (!does) {
+        await answering();
+        const body =
+          typeof init.body === "string" ? JSON.parse(init.body) : null;
+        return json(
+          request(init.method ?? "GET", pathname + search, { token, body }),
+        );
+      }
+      const encoder = new TextEncoder();
+      let close: (() => void) | undefined;
+      let refused: Reply | undefined;
+      const events = new ReadableStream<Uint8Array>({
+        start(controller) {
+          const stream = subscribe(
+            agent,
+            task,
+            { token },
+            (event) =>
+              controller.enqueue(encoder.encode(`data: ${event.data}\n\n`)),
+            () => controller.close(),
+          );
+          if (stream.response.status !== 200) refused = stream.response;
+          close = stream.close;
+          init.signal?.addEventListener("abort", () => {
+            close?.();
+            controller.error(
+              new DOMException("the stream was closed", "AbortError"),
+            );
+          });
+        },
+        cancel: () => close?.(),
+      });
+      if (refused) return json(refused);
+      return new Response(events, {
+        status: 200,
+        headers: { "Content-Type": "text/event-stream" },
+      });
+    },
+
     stream(path, { token, after = "" }, handlers) {
       let closed = false;
       // The backend may call back before it returns, which a real stream

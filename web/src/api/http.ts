@@ -8,9 +8,16 @@ export function reach(api: string) {
   address = api;
 }
 
+// origin returns the address of the API.
+export function origin(): string {
+  return address || location.origin;
+}
+
 // http sends requests to the API, at the web UI's origin unless reach set
 // another.
 export const http: Transport = {
+  fetch: (url, init) => fetch(url, init),
+
   async send(method, path, { token, body }) {
     const headers: Record<string, string> = {};
     if (token) headers["Authorization"] = "Bearer " + token;

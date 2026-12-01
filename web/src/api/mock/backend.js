@@ -7,7 +7,7 @@
 import { uuid7, copy } from "./util.js";
 import { seed, PERMISSIONS, IDLE, TOOLS } from "./seed.js";
 import { script } from "./scripts.js";
-import { assemble } from "./items.js";
+import { add as addItem, assemble } from "./items.js";
 import { bytesOf } from "./files.js";
 import * as workspace from "./workspace.js";
 
@@ -2465,6 +2465,364 @@ route("GET", "/v1/turns/{tid}/events", ({ who }, tid) => [
   200,
   withTurn(who, tid, "reads"),
 ]);
+// ---- A2A ------------------------------------------------------------------
+
+// Every agent is also an agent of the A2A protocol, at /a2a/agents/{id} over
+// HTTP+JSON. The mock answers what the web UI asks there, and always as a
+// caller of the activity extension is answered: a task has its turn in its
+// metadata, and each event of a stream has the turn's event that it tells.
+const ACTIVITY =
+  "https://github.com/baleian/aviary/blob/main/docs/src/content/docs/reference/extensions/activity/v1.md";
+const STRUCTURED_INPUT =
+  "https://github.com/a2aproject/experimental-ext-structured-input/tree/main/v1";
+const A2UI = "application/a2ui+json";
+const TASK_STATES = {
+  queued: "TASK_STATE_SUBMITTED",
+  running: "TASK_STATE_WORKING",
+  completed: "TASK_STATE_COMPLETED",
+  failed: "TASK_STATE_FAILED",
+  cancelled: "TASK_STATE_CANCELED",
+  expired: "TASK_STATE_REJECTED",
+};
+
+// The protocol's errors that the mock answers with, by their reasons: the
+// HTTP status of each, and its status in words.
+const DECLINED = {
+  INVALID_PARAMS: [400, "INVALID_ARGUMENT"],
+  CONTENT_TYPE_NOT_SUPPORTED: [400, "INVALID_ARGUMENT"],
+  UNSUPPORTED_OPERATION: [400, "FAILED_PRECONDITION"],
+  TASK_NOT_CANCELABLE: [400, "FAILED_PRECONDITION"],
+  UNAUTHORIZED: [403, "PERMISSION_DENIED"],
+  TASK_NOT_FOUND: [404, "NOT_FOUND"],
+  SERVER_ERROR: [500, "INTERNAL"],
+};
+
+// declined refuses a request with one of the protocol's errors. code is the
+// code of the API's own error for the refusal, if it has one.
+function declined(reason, message, code) {
+  const [status, name] = DECLINED[reason];
+  const refusal = new Refusal(status, "", message);
+  refusal.response.body = {
+    error: {
+      code: status,
+      status: name,
+      message,
+      details: [
+        {
+          "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+          reason,
+          domain: "a2a-protocol.org",
+          metadata: { timestamp: iso(), ...(code && { code }) },
+        },
+      ],
+    },
+  };
+  throw refusal;
+}
+
+// The API's refusals as the protocol has them, by their codes: the reason
+// of each, and its message unless it is the API's.
+const REFUSED = {
+  forbidden: ["UNAUTHORIZED"],
+  session_busy: [
+    "UNSUPPORTED_OPERATION",
+    "the context has a task that has not ended",
+  ],
+  session_ended: ["UNSUPPORTED_OPERATION", "the context has ended"],
+  queue_full: ["SERVER_ERROR", "too many tasks are queued; retry later"],
+  unknown_attachment: [
+    "INVALID_PARAMS",
+    "a file's url names an attachment that the context does not have, or that a message carries already",
+  ],
+};
+
+// overA2A does the act, and declines as the protocol does what the act
+// refuses as the API does.
+function overA2A(act) {
+  try {
+    return act();
+  } catch (error) {
+    const { code, message } =
+      error instanceof Refusal ? error.response.body : {};
+    const [reason, words = message] = REFUSED[code] ?? [];
+    if (!reason) throw error;
+    return declined(reason, words, code);
+  }
+}
+
+// served returns the agent of an A2A request, if the caller may see it.
+function served(who, aid) {
+  const agent = one(db.agents, aid);
+  inProject(who, agent.project_id, "project.view");
+  return agent;
+}
+
+// taskIn returns the agent's turn that the task ID names. A caller is not
+// told of the tasks that it may not read.
+function taskIn(who, agent, tid) {
+  const turn = db.turns.find((other) => other.id === tid);
+  const session =
+    turn && db.sessions.find((other) => other.id === turn.session_id);
+  const missing = () => declined("TASK_NOT_FOUND", "no such task");
+  if (!session || session.agent_id !== agent.id) missing();
+  try {
+    mayWith(who, session, turn.created_by, "reads");
+  } catch (error) {
+    if (!(error instanceof Refusal)) throw error;
+    missing();
+  }
+  return turn;
+}
+
+// controlled returns the agent's turn that the task ID names, if the caller
+// may stop it and answer its requests.
+function controlled(who, agent, tid) {
+  const turn = taskIn(who, agent, tid);
+  const session = db.sessions.find((other) => other.id === turn.session_id);
+  overA2A(() => mayWith(who, session, turn.created_by, "controls"));
+  return turn;
+}
+
+// taskOf returns the turn as a task: its status, and the turn itself, for the
+// activity extension. The items of a turn that has not ended are what its
+// events amount to so far.
+function taskOf(turn, withItems = true) {
+  const record = turnRecord(turn);
+  if (!turn.ended_at) record.items = assemble(eventsOf.get(turn.id) || []);
+  if (!withItems) delete record.items;
+  const waits = record.approvals?.length || record.surfaces?.length;
+  return {
+    id: turn.id,
+    contextId: turn.session_id,
+    status: {
+      state: waits ? "TASK_STATE_INPUT_REQUIRED" : TASK_STATES[turn.state],
+      timestamp: turn.ended_at ?? turn.started_at ?? turn.created_at,
+    },
+    metadata: { [ACTIVITY]: record },
+  };
+}
+
+// actedBy returns the A2UI action that a part of a message reports, if it
+// reports one.
+function actedBy(part) {
+  const marked = part.mediaType === A2UI || part.metadata?.mimeType === A2UI;
+  return marked ? part.data?.action : undefined;
+}
+
+// wordsOf returns the text of a message: its text parts, with a blank line
+// between them.
+const wordsOf = (message) =>
+  (message.parts ?? [])
+    .filter((part) => typeof part.text === "string" && part.text)
+    .map((part) => part.text)
+    .join("\n\n");
+
+// leftOn returns the data of the surface as the message's metadata has it,
+// if a person changed it.
+const leftOn = (message, surface) =>
+  message.metadata?.a2uiRendererDataModel?.surfaces?.[surface];
+
+// answer takes the message as the answer to a request for which the task's
+// turn waits, and returns the turn: to the request that the message names,
+// an approval request by the ID of a structured input or a surface by an
+// action, or else to the oldest. An answer that is not taken changes
+// nothing.
+function answer(who, agent, message) {
+  const turn = controlled(who, agent, message.taskId);
+  if (turn.ended_at)
+    declined("UNSUPPORTED_OPERATION", "the task has ended", "turn_ended");
+  const approvals = [...(approvalsOf.get(turn.id)?.values() || [])].filter(
+    (asked) => !asked.answered && !asked.resolved,
+  );
+  const surfaces = [...(surfacesOf.get(turn.id)?.values() || [])].filter(
+    (asked) => !asked.answer,
+  );
+  if (!approvals.length && !surfaces.length)
+    declined("UNSUPPORTED_OPERATION", "the task waits for no answer");
+  const parts = message.parts ?? [];
+  const words = wordsOf(message).trim();
+  const approve = (asked, chosen) => {
+    const option = asked?.request.options.find((each) => chosen(each));
+    if (!option) return;
+    Object.assign(asked, { answered: true, optionID: option.id, by: who.id });
+    asked.settle?.();
+  };
+  const say = (asked, action) => {
+    const data = leftOn(message, asked.id);
+    asked.answer = {
+      text: words || action?.userMessage || action.name,
+      ...(action && {
+        action: {
+          name: action.name,
+          ...(action.context && { context: action.context }),
+        },
+      }),
+      ...(data && { data }),
+      by: who.id,
+    };
+    asked.settle?.();
+  };
+  const input = parts.find(
+    (part) => part.metadata?.[STRUCTURED_INPUT]?.type === "structured_input",
+  );
+  const action = parts.map(actedBy).find(Boolean);
+  if (input) {
+    const id = input.metadata[STRUCTURED_INPUT].id;
+    approve(
+      id ? approvals.find((asked) => asked.request.id === id) : approvals[0],
+      (option) => option.id === input.data?.option,
+    );
+  } else if (action) {
+    const asked = surfaces.find((each) => each.id === action.surfaceId);
+    if (asked && action.name) say(asked, action);
+  } else if (approvals.length) {
+    const typed = words.toLowerCase();
+    approve(
+      approvals[0],
+      (option) =>
+        option.id.toLowerCase() === typed ||
+        option.name.toLowerCase() === typed,
+    );
+  } else if (words) {
+    say(surfaces[0]);
+  }
+  return turn;
+}
+
+route("POST", "/a2a/agents/{aid}/message:send", ({ who, body }, aid) => {
+  const agent = served(who, aid);
+  const message = body?.message;
+  if (!message?.messageId)
+    declined("INVALID_PARAMS", "message.messageId is required");
+  if (message.taskId)
+    return [200, { task: taskOf(answer(who, agent, message)) }];
+  // The web UI starts its sessions before it sends them messages.
+  const session = db.sessions.find((other) => other.id === message.contextId);
+  if (!session || session.agent_id !== agent.id)
+    declined(
+      "INVALID_PARAMS",
+      "message.contextId is not a context of the agent",
+    );
+  overA2A(() => mayWith(who, session, null, "sends"));
+  const parts = message.parts ?? [];
+  // The attachments of the session, by the addresses at which they are read.
+  const files = parts.flatMap((part) =>
+    typeof part.url === "string"
+      ? [part.url.split("/v1/attachments/")[1] ?? ""]
+      : [],
+  );
+  const most = db.config.maxAttachments;
+  if (files.length && !most)
+    declined(
+      "CONTENT_TYPE_NOT_SUPPORTED",
+      "the installation takes no files in messages",
+      "attachments_disabled",
+    );
+  if (files.length > most)
+    declined(
+      "INVALID_PARAMS",
+      `a message carries at most ${most} files`,
+      "too_many_attachments",
+    );
+  const action = parts.map(actedBy).find(Boolean);
+  const drew =
+    action &&
+    db.turns.find((turn) => turn.id === message.referenceTaskIds?.[0]);
+  if (action && (drew?.session_id !== session.id || !drew.ended_at))
+    declined(
+      "INVALID_PARAMS",
+      "action.turn must be an ended turn of the session",
+      "invalid_request",
+    );
+  const data = action && leftOn(message, action.surfaceId);
+  const words = wordsOf(message) || action?.userMessage || action?.name || "";
+  if (!words && !files.length)
+    declined("INVALID_PARAMS", "message.parts must have text or a file");
+  const turn = overA2A(() =>
+    accept(
+      session,
+      who,
+      words,
+      chosen(),
+      files,
+      action && {
+        turn: drew.id,
+        surface: action.surfaceId,
+        name: action.name,
+        ...(action.context && { context: action.context }),
+        ...(data && { data }),
+      },
+    ),
+  );
+  return [200, { task: taskOf(turn) }];
+});
+// The stream of a task that has not ended: see subscribe().
+route("GET", "/a2a/agents/{aid}/tasks/{tid}:subscribe", ({ who }, aid, tid) => {
+  const turn = taskIn(who, served(who, aid), tid);
+  if (turn.ended_at)
+    declined("UNSUPPORTED_OPERATION", "the task has ended", "turn_ended");
+  return [200, turn];
+});
+// A running turn is told to stop, and the API answers once it has: see
+// stop().
+route("POST", "/a2a/agents/{aid}/tasks/{tid}:cancel", ({ who }, aid, tid) => {
+  const turn = controlled(who, served(who, aid), tid);
+  if (turn.ended_at) {
+    if (turn.state !== "cancelled")
+      declined("TASK_NOT_CANCELABLE", "the task has ended", "turn_ended");
+  } else if (turn.state === "queued") {
+    // A queued turn ends at once.
+    cancel(turn);
+    end(turn, "cancelled");
+  } else if (!turn.cancel_requested_at) {
+    turn.cancel_requested_at = iso();
+    setTimeout(() => cancel(turn), 500 * mock.speed);
+  }
+  return [200, taskOf(turn)];
+});
+route("GET", "/a2a/agents/{aid}/tasks/{tid}", ({ who }, aid, tid) => [
+  200,
+  taskOf(taskIn(who, served(who, aid), tid)),
+]);
+route("GET", "/a2a/agents/{aid}/tasks", ({ who, query }, aid) => {
+  const agent = served(who, aid);
+  const size = Number(query.get("pageSize") || 50);
+  const before = Number(query.get("pageToken") || 2147483647);
+  if (!(size >= 1 && size <= 100))
+    declined("INVALID_PARAMS", "pageSize must be between 1 and 100");
+  if (!(before >= 1))
+    declined("INVALID_PARAMS", "pageToken is not the token of a page");
+  // A context that the caller may not read, or that is not the agent's, has
+  // no tasks.
+  const session = db.sessions.find(
+    (other) => other.id === query.get("contextId"),
+  );
+  let all = [];
+  if (session?.agent_id === agent.id) {
+    try {
+      mayWith(who, session, null, "reads");
+      all = db.turns
+        .filter((turn) => turn.session_id === session.id)
+        .sort((a, b) => b.seq - a.seq);
+    } catch (error) {
+      if (!(error instanceof Refusal)) throw error;
+    }
+  }
+  const turns = all.filter((turn) => turn.seq < before).slice(0, size);
+  const more = turns.length > 0 && turns.at(-1).seq > 1;
+  return [
+    200,
+    {
+      tasks: turns.map((turn) =>
+        taskOf(turn, query.get("includeArtifacts") === "true"),
+      ),
+      nextPageToken: more ? String(turns.at(-1).seq) : "",
+      pageSize: size,
+      totalSize: all.length,
+    },
+  ];
+});
+
 // The changes of a project are a stream too: see watch().
 route("GET", "/v1/projects/{pid}/events", ({ who }, pid) => [
   200,
@@ -2632,6 +2990,114 @@ export function open(turnID, { token = "", after = "" } = {}, onEvent, onEnd) {
     },
     close,
   };
+}
+
+// subscribe answers GET /a2a/agents/{id}/tasks/{task}:subscribe. If the
+// request is rejected, it returns the response. Otherwise it calls onEvent
+// with the task as it is, and then with each event of its turn from then on,
+// as an event of the task's stream that has the turn's event in its
+// metadata. A piece of text that begins an item says so. It calls onEnd
+// after the turn's last event, or where the turn waits for a person. The
+// returned close() ends the stream, as a client that disconnects does.
+export function subscribe(
+  agentID,
+  taskID,
+  { token = "" } = {},
+  onEvent,
+  onEnd,
+) {
+  const path = `/a2a/agents/${agentID}/tasks/${taskID}:subscribe`;
+  const response = request("GET", path, { token });
+  if (response.status !== 200) return { response };
+  const turn = db.turns.find((other) => other.id === taskID);
+  const events = () => eventsOf.get(taskID) || [];
+  // The events that the task's items are made of so far.
+  let next = events().length;
+  const first = taskOf(turn);
+  const items = first.metadata[ACTIVITY].items;
+  const waits = () => taskOf(turn).status.state === "TASK_STATE_INPUT_REQUIRED";
+  let closed = false;
+  const close = () => {
+    closed = true;
+    watchers.get(taskID)?.delete(pump);
+  };
+  const send = (update) => onEvent({ data: JSON.stringify(update) });
+  const finish = () => {
+    close();
+    onEnd();
+  };
+  function pump() {
+    if (closed) return;
+    const list = events();
+    while (next < list.length) {
+      const event = list[next++];
+      const data = JSON.parse(event.data);
+      const said = /\.delta$/.test(event.type);
+      const before = items.length;
+      addItem(items, event.type, data);
+      if (said && items.length > before) data.begins = true;
+      const status = taskOf(turn).status;
+      const about = { taskId: turn.id, contextId: turn.session_id };
+      const metadata = { [ACTIVITY]: { type: event.type, data } };
+      send(
+        event.type === "message.delta"
+          ? {
+              artifactUpdate: {
+                ...about,
+                artifact: {
+                  artifactId: "response",
+                  name: "response",
+                  parts: [{ text: data.text }],
+                },
+                append: true,
+                metadata,
+              },
+            }
+          : { statusUpdate: { ...about, status, metadata } },
+      );
+      if (closed) return;
+      const asks = ["approval.requested", "surface.waiting"];
+      if (LAST.has(event.type) || (asks.includes(event.type) && waits()))
+        return finish();
+    }
+  }
+  if (!watchers.has(taskID)) watchers.set(taskID, new Set());
+  watchers.get(taskID).add(pump);
+  queueMicrotask(() => {
+    if (closed) return;
+    send({ task: first });
+    // A task that waits has no more to tell, and neither has one that ended
+    // since the request was accepted.
+    if (turn.ended_at || waits()) return finish();
+    pump();
+  });
+  return {
+    response: {
+      status: 200,
+      headers: { "Content-Type": "text/event-stream" },
+      body: null,
+    },
+    close,
+  };
+}
+
+// stop answers POST /a2a/agents/{id}/tasks/{task}:cancel: with the task once
+// its turn has ended, as the API does for a turn that is told to stop.
+export async function stop(agentID, taskID, { token = "" } = {}) {
+  const path = `/a2a/agents/${agentID}/tasks/${taskID}`;
+  const response = request("POST", path + ":cancel", { token });
+  const turn = db.turns.find((other) => other.id === taskID);
+  if (response.status !== 200 || turn.ended_at) return response;
+  await new Promise((resolve) => {
+    const ended = () => {
+      if (!turn.ended_at) return;
+      watchers.get(taskID).delete(ended);
+      resolve();
+    };
+    if (!watchers.has(taskID)) watchers.set(taskID, new Set());
+    watchers.get(taskID).add(ended);
+  });
+  return request("GET", path, { token });
 }
 
 // How long a stream of changes stays open, in ms, or up to a quarter longer.
