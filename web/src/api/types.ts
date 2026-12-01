@@ -241,8 +241,7 @@ export interface Turn {
   started_at?: string;
   ended_at?: string;
   cancel_requested_at?: string;
-  // The turn's position in the queue while it waits. Only the turn's events
-  // report it, not its record.
+  // The turn's position in the queue while it waits there.
   position?: number;
   failure?: { reason: string; message?: string };
   // Why the harness ended the turn, if it reported a reason.
@@ -256,8 +255,8 @@ export interface Turn {
   // Set if this turn's message is what a person did on a surface of an
   // earlier turn.
   action?: Acted;
-  // What the agent said and did. The turn's record has it once the turn has
-  // ended; until then the web UI assembles it from the events.
+  // What the agent said and did: so far, if the turn has not ended. The
+  // web UI adds what the turn's events tell after it read the turn.
   items?: Item[];
 }
 

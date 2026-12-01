@@ -281,7 +281,7 @@ export function blocksOf(items: Item[], setting: Setting): Block[] {
       if (waits(item)) {
         close();
         // Keyed by the request's ID, so that it stays the same block when
-        // the turn's events arrive after its record.
+        // the turn is read again.
         out.push({
           key: "r" + (item.id ?? index),
           drawn: request(described(item), setting),

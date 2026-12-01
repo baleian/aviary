@@ -45,13 +45,12 @@ describe("http", () => {
   });
 
   it("returns the headers in lower case", async () => {
-    answers(429, '{"code": "queue_full"}', { "Retry-After": "5" });
-    const reply = await http.send("POST", "/v1/sessions/1/messages", {
+    answers(503, '{"code": "no_room"}', { "Retry-After": "5" });
+    const reply = await http.send("GET", "/v1/sessions/1/files", {
       token: "",
-      body: { text: "hello" },
     });
     expect(reply.headers["retry-after"]).toBe("5");
-    expect(reply.body).toEqual({ code: "queue_full" });
+    expect(reply.body).toEqual({ code: "no_room" });
   });
 
   it("returns no body for an answer without one", async () => {
@@ -187,10 +186,10 @@ describe("an API at another address than the web UI's", () => {
     ]);
 
     const { fetch: asked, calls, handlers } = streams(200, []);
-    http.stream("/v1/turns/t1/events", { token: "t0" }, handlers);
+    http.stream("/v1/projects/p1/events", { token: "t0" }, handlers);
     await vi.waitFor(() => expect(calls).toContain("end"));
     expect(asked).toHaveBeenCalledWith(
-      "https://api.example.com/v1/turns/t1/events",
+      "https://api.example.com/v1/projects/p1/events",
       expect.anything(),
     );
   });
@@ -222,26 +221,22 @@ function streams(status: number, chunks: string[]) {
 describe("http.stream", () => {
   it("reads the events of a stream, however they are cut into chunks", async () => {
     const { fetch, calls, handlers } = streams(200, [
-      "id: 7-0\nevent: turn.started\ndata: {}\n\nid: 7-1\nevent: mess",
-      'age.delta\ndata: {"text": "Hel',
+      "id: 7-0\nevent: session\ndata: {}\n\nid: 7-1\nevent: sess",
+      'ion\ndata: {"title": "Hel',
       'lo"}\n\n: a comment keeps the connection alive\n\n',
     ]);
-    http.stream("/v1/turns/t1/events", { token: "t0", after: "6-9" }, handlers);
+    http.stream("/v1/projects/p1/events", { token: "t0" }, handlers);
     await vi.waitFor(() => expect(calls).toContain("end"));
     expect(fetch).toHaveBeenCalledWith(
-      "/v1/turns/t1/events",
+      "/v1/projects/p1/events",
       expect.objectContaining({
-        headers: {
-          Accept: "text/event-stream",
-          Authorization: "Bearer t0",
-          "Last-Event-ID": "6-9",
-        },
+        headers: { Accept: "text/event-stream", Authorization: "Bearer t0" },
       }),
     );
     expect(calls).toEqual([
       "open",
-      { id: "7-0", type: "turn.started", data: "{}" },
-      { id: "7-1", type: "message.delta", data: '{"text": "Hello"}' },
+      { id: "7-0", type: "session", data: "{}" },
+      { id: "7-1", type: "session", data: '{"title": "Hello"}' },
       "end",
     ]);
   });

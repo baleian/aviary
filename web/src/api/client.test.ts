@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { prefs } from "../lib/prefs.ts";
+import { a2a } from "./a2a.ts";
 import {
   api,
   ApiError,
@@ -9,13 +10,15 @@ import {
   renewWith,
 } from "./client.ts";
 import { backend } from "./fake.ts";
+import { reach } from "./http.ts";
 import { transport } from "./transport.ts";
-import type { Attachment, Limits, Me, Session, Turn } from "./types.ts";
+import type { Attachment, Limits, Me, Session } from "./types.ts";
 
-// The tests run against the mock backend. A token is the name of one of its
-// accounts, and alice is an administrator.
+// The tests run against the mock backend, at an address of its own. A token
+// is the name of one of its accounts, and alice is an administrator.
 beforeAll(() => {
   prefs.set("mock.speed", "0");
+  reach("http://api.example.test");
 });
 
 // storefront signs in as Alice and returns the IDs of the Storefront project
@@ -65,9 +68,7 @@ describe("api", () => {
       `/v1/agents/${agent}/sessions?limit=100`,
     );
     const triage = sessions.find((each) => each.title.startsWith("Triage"))!;
-    const { turns } = await api.get<{ turns: Turn[] }>(
-      `/v1/sessions/${triage.id}/turns`,
-    );
+    const turns = await a2a.turns(agent, triage.id, 20);
     const [log] = turns.at(-1)!.attachments!;
     expect(log).toMatchObject({ name: "checkout-errors.log", size: 1843200 });
     const file = await api.download("/v1/attachments/" + log.id);
@@ -124,9 +125,7 @@ describe("api", () => {
     });
     const report = await upload("보고서 2026.pdf", "%PDF", "application/pdf");
 
-    const turn = await api.post<Turn>(`/v1/sessions/${id}/messages`, {
-      attachments: [report.id, notes.id, again.id],
-    });
+    const turn = await a2a.send(agent, id, "", [report.id, notes.id, again.id]);
     // Two files with the same name get distinct names in the message.
     expect(turn.attachments!.map((each) => [each.id, each.name])).toEqual([
       [report.id, "보고서 2026.pdf"],
@@ -134,7 +133,7 @@ describe("api", () => {
       [again.id, "notes (2).txt"],
     ]);
     expect(turn.text).toBe("");
-    const record = await api.get<Turn>("/v1/turns/" + turn.id);
+    const record = await a2a.turn(agent, turn.id);
     expect(record.attachments).toEqual(turn.attachments);
     // The session has its newest turn without them.
     const { last_turn } = await api.get<Session>("/v1/sessions/" + id);
@@ -153,8 +152,8 @@ describe("api", () => {
     const files = `/v1/sessions/${id}/attachments`;
     const upload = (path: string, text = "a") =>
       api.upload<Attachment>(path, new File([text], "a.txt"));
-    const send = (attachments: unknown, text = "Look") =>
-      api.post<Turn>(`/v1/sessions/${id}/messages`, { text, attachments });
+    const send = (attachments: string[], text = "Look") =>
+      a2a.send(agent, id, text, attachments);
     const mock = await backend();
     expect(await api.get<Limits>("/v1/limits")).toEqual({
       max_attachment_bytes: 64 * 1024 * 1024,
@@ -196,9 +195,9 @@ describe("api", () => {
         code: "unknown_attachment",
       });
     }
-    await expect(send(undefined, "")).rejects.toMatchObject({
+    await expect(send([], "")).rejects.toMatchObject({
       status: 400,
-      code: "invalid_request",
+      code: "invalid_params",
     });
     await send([first.id]);
     await vi.waitFor(async () =>
@@ -218,6 +217,10 @@ describe("api", () => {
     });
     await expect(upload(files + "?name=a.txt")).rejects.toMatchObject({
       status: 403,
+      code: "attachments_disabled",
+    });
+    await expect(send([second.id])).rejects.toMatchObject({
+      status: 400,
       code: "attachments_disabled",
     });
     mock.reset();

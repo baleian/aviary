@@ -22,15 +22,8 @@ interface Backend {
     path: string,
     options: { token: string; body: unknown },
   ): Reply;
-  // open serves GET /v1/turns/{id}/events, and watch serves
-  // GET /v1/projects/{id}/events. Each returns the response, and close if
+  // watch serves GET /v1/projects/{id}/events: the response, and close if
   // the stream was accepted.
-  open(
-    turn: string,
-    options: { token: string; after: string },
-    onEvent: (event: ServerEvent) => void,
-    onEnd: () => void,
-  ): { response: Reply; close?: () => void };
   watch(
     project: string,
     options: { token: string },
@@ -92,16 +85,15 @@ async function load(): Promise<Backend> {
   return backend;
 }
 
-// The API's event streams.
-const STREAMS = /^\/v1\/(projects|turns)\/([^/]+)\/events$/;
+// The stream of a project's changes.
+const CHANGES = /^\/v1\/projects\/([^/]+)\/events$/;
 
 // A task of an agent over A2A: its stream, and the request to cancel it.
 const TASK = /^\/a2a\/agents\/([^/]+)\/tasks\/([^/]+):(subscribe|cancel)$/;
 
 // fake returns a transport that hands requests to the mock backend.
 export async function fake(): Promise<Transport> {
-  const { mock, request, open, watch, download, subscribe, stop } =
-    await backend();
+  const { mock, request, watch, download, subscribe, stop } = await backend();
   const answering = async () => {
     if (mock.speed <= 0) return;
     const [least, most] = DELAY;
@@ -176,7 +168,7 @@ export async function fake(): Promise<Transport> {
       return new Response(events, { status: 200, headers: streamed });
     },
 
-    stream(path, { token, after = "" }, handlers) {
+    stream(path, { token }, handlers) {
       let closed = false;
       // The backend may call back before it returns, which a real stream
       // never does.
@@ -184,14 +176,11 @@ export async function fake(): Promise<Transport> {
         queueMicrotask(() => {
           if (!closed) call();
         });
-      const [, kind, id] = STREAMS.exec(path) ?? [];
+      const [, project] = CHANGES.exec(path) ?? [];
       const onEvent = (event: ServerEvent) =>
         later(() => handlers.onEvent({ ...event, id: event.id ?? "" }));
       const onEnd = () => later(handlers.onEnd);
-      const stream =
-        kind === "turns"
-          ? open(id, { token, after }, onEvent, onEnd)
-          : watch(id, { token }, onEvent, onEnd);
+      const stream = watch(project, { token }, onEvent, onEnd);
       if (stream.response.status !== 200) {
         const reply = lowercased(stream.response);
         later(() => handlers.onError(reply));

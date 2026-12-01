@@ -82,11 +82,10 @@ export const http: Transport = {
     return { ...reply, body: null, file };
   },
 
-  stream(path, { token, after }, handlers) {
+  stream(path, { token }, handlers) {
     const closing = new AbortController();
     const headers: Record<string, string> = { Accept: "text/event-stream" };
     if (token) headers["Authorization"] = "Bearer " + token;
-    if (after) headers["Last-Event-ID"] = after;
     follow(address + path, headers, closing.signal, handlers).catch((error) => {
       if (!closing.signal.aborted) handlers.onError(error);
     });

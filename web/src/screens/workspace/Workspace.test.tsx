@@ -13,9 +13,9 @@ import { a2a } from "../../api/a2a.ts";
 import { api, ApiError } from "../../api/client.ts";
 import { backend } from "../../api/fake.ts";
 import { transport } from "../../api/transport.ts";
-import type { Turn } from "../../api/types.ts";
+import type { Session, Turn } from "../../api/types.ts";
 import { queryClient } from "../../query.ts";
-import { fast, leave, open, titled } from "../../testing.tsx";
+import { elsewhere, fast, leave, open, titled } from "../../testing.tsx";
 
 beforeAll(fast);
 afterEach(async () => {
@@ -83,26 +83,24 @@ async function talk(title: string, slug = "reviewer") {
   const session = request("POST", `/v1/agents/${agent.id}/sessions`, {
     title,
   }) as { id: string };
+  const others = await elsewhere("alice");
   // send sends a message, and returns its turn.
-  const send = (text: string) =>
-    request("POST", `/v1/sessions/${session.id}/messages`, { text }) as {
-      id: string;
-    };
+  const send = (text: string) => others.send(agent.id, session.id, text);
   return {
     id: session.id,
     agent: agent.id,
     path: `/p/storefront/agents/${slug}/s/${session.id}`,
     request,
     send,
+    // turn reads a turn of the session, and turns its turns, newest first.
+    turn: (id: string) => others.turn(agent.id, id),
+    turns: () => others.turns(agent.id, session.id),
     // say sends a message, and waits for its turn to end.
     async say(text: string) {
       const turn = send(text);
-      await waitFor(() => {
-        const read = request("GET", "/v1/turns/" + turn.id) as {
-          ended_at?: string;
-        };
-        expect(read.ended_at).toBeTruthy();
-      });
+      await waitFor(() =>
+        expect(others.turn(agent.id, turn.id).ended_at).toBeTruthy(),
+      );
     },
   };
 }
@@ -320,8 +318,7 @@ it("shows what the agent has said and done so far in a turn that has not ended",
     expect(turns.length).toBe(3);
     return turns[2];
   });
-  // The record of a turn that has not ended has none of this: it comes
-  // with the turn's events.
+  // The turn has not ended: it comes with what the agent has said so far.
   await waitFor(() =>
     expect(newest.querySelector(".bub-a")?.textContent).toBe(
       "I will create the branch and push it.",
@@ -343,18 +340,12 @@ it("shows what the agent has said and done so far in a turn that has not ended",
   const mock = await backend();
   const request = (method: string, path: string, body: unknown = null) =>
     mock.request(method, path, { token: "alice", body }).body;
-  const waiting = (
-    request("GET", "/v1/sessions/" + id) as {
-      last_turn: {
-        id: string;
-        approvals: { id: string; options: { id: string }[] }[];
-      };
-    }
-  ).last_turn;
-  const [asked] = waiting.approvals;
-  request("POST", `/v1/turns/${waiting.id}/approvals/${asked.id}`, {
-    option_id: asked.options[0].id,
-  });
+  const { agent_id: agent, last_turn: waiting } = request(
+    "GET",
+    "/v1/sessions/" + id,
+  ) as Session;
+  const [asked] = waiting!.approvals!;
+  (await elsewhere("alice")).choose(agent, waiting!.id, asked.options[0].id);
   await waitFor(() => expect(head()).toBe("Completed"));
   expect(newest.querySelector(".chip")!.textContent).toBe("Completed");
   expect(steps().length).toBe(2);
@@ -715,12 +706,9 @@ it("sends a message with the files that were attached, which its turn then shows
   expect(box().value).toBe("");
   expect(document.querySelector(".composer .files")).toBeNull();
   // A file that the turn shows is the one that was attached.
-  const { turns } = session.request(
-    "GET",
-    `/v1/sessions/${session.id}/turns`,
-  ) as { turns: Turn[] };
+  const [newest] = session.turns();
   const kept = await api.download(
-    "/v1/attachments/" + turns[0].attachments![0].id,
+    "/v1/attachments/" + newest.attachments![0].id,
   );
   expect(await kept.text()).toBe("an error\n");
 });
@@ -1365,12 +1353,7 @@ it("tells nobody of a request that is not theirs to answer", async () => {
   const session = await talk("Not hers to answer", "backend-engineer");
   (await backend()).mock.scenario = "approval";
   const turn = session.send(WORK);
-  await waitFor(() => {
-    const read = session.request("GET", "/v1/turns/" + turn.id) as {
-      approvals?: unknown[];
-    };
-    expect(read.approvals?.length).toBe(1);
-  });
+  await waitFor(() => expect(session.turn(turn.id).approvals?.length).toBe(1));
   await new Promise((resolve) => setTimeout(resolve, 150));
   expect(screen.queryByText("is waiting for you")).toBeNull();
 });
@@ -1406,14 +1389,16 @@ it("shows the details of a session and of its agent beside the conversation", as
   expect(rows.has("Ended")).toBe(false);
   // The tokens are the sum over its turns.
   const mock = await backend();
-  const { turns } = mock.request(
-    "GET",
-    `/v1/sessions/${path.split("/").pop()}/turns`,
-    { token: "alice", body: null },
-  ).body as { turns: { usage: Record<string, number> }[] };
-  const sum = (field: string) =>
+  const id = path.split("/").pop()!;
+  const session = mock.request("GET", "/v1/sessions/" + id, {
+    token: "alice",
+    body: null,
+  }).body as Session;
+  // The conversation has read the session's newest turns.
+  const turns = (await elsewhere("alice")).turns(session.agent_id, id, 20);
+  const sum = (field: "input_tokens" | "output_tokens") =>
     turns
-      .reduce((total, turn) => total + turn.usage[field], 0)
+      .reduce((total, turn) => total + turn.usage![field], 0)
       .toLocaleString("en-US");
   expect(pane.querySelector(".tok")!.textContent).toBe(
     `${sum("input_tokens")}in${sum("output_tokens")}out`,

@@ -3,7 +3,9 @@ import { cleanup, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { expect } from "vitest";
+import { ACTIVITY } from "./api/a2a.ts";
 import { backend } from "./api/fake.ts";
+import type { Turn } from "./api/types.ts";
 import { App } from "./App.tsx";
 import { prefs } from "./lib/prefs.ts";
 import { queryClient } from "./query.ts";
@@ -43,6 +45,43 @@ export function open(path: string, account = "") {
     </QueryClientProvider>,
   );
   return userEvent.setup();
+}
+
+// elsewhere returns what a client other than the web UI does with the mock's
+// agents over A2A, as the account with the token. Each of its functions
+// takes the ID of the agent first.
+export async function elsewhere(token: string) {
+  const mock = await backend();
+  const request = (method: string, path: string, body: unknown = null) =>
+    mock.request(method, path, { token, body }).body;
+  const turnOf = (task: unknown) =>
+    (task as { metadata: Record<string, Turn> }).metadata[ACTIVITY];
+  const tell = (agent: string, message: object) => {
+    const sent = { messageId: crypto.randomUUID(), role: "ROLE_USER" };
+    const reply = request("POST", `/a2a/agents/${agent}/message:send`, {
+      message: { ...sent, ...message },
+    });
+    return turnOf((reply as { task: unknown }).task);
+  };
+  return {
+    // send sends a session a message, and returns its turn.
+    send: (agent: string, session: string, text: string) =>
+      tell(agent, { contextId: session, parts: [{ text }] }),
+    turn: (agent: string, id: string) =>
+      turnOf(request("GET", `/a2a/agents/${agent}/tasks/${id}`)),
+    // turns reads up to size of a session's turns, newest first.
+    turns(agent: string, session: string, size = 100) {
+      const listed = request(
+        "GET",
+        `/a2a/agents/${agent}/tasks?contextId=${session}&pageSize=${size}&includeArtifacts=true`,
+      );
+      return (listed as { tasks: unknown[] }).tasks.map(turnOf);
+    },
+    // choose answers the oldest approval request for which the turn waits,
+    // with one of its options.
+    choose: (agent: string, turn: string, option: string) =>
+      tell(agent, { taskId: turn, parts: [{ text: option }] }),
+  };
 }
 
 // titled waits for the document title, which is set shortly after the

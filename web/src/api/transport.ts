@@ -61,12 +61,11 @@ export interface Transport {
   // speaks a protocol of its own to the API: A2A.
   fetch(url: string, init: RequestInit): Promise<Response>;
 
-  // stream follows the server-sent events at path, resuming after the event
-  // with the ID after if it is given. It returns a function that closes the
-  // stream, after which no handler is called.
+  // stream follows the server-sent events at path. It returns a function
+  // that closes the stream, after which no handler is called.
   stream(
     path: string,
-    options: { token: string; after?: string },
+    options: { token: string },
     handlers: StreamHandlers,
   ): () => void;
 }

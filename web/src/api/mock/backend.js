@@ -2100,11 +2100,6 @@ function withSession(who, sid, act) {
   mayWith(who, session, null, act);
   return session;
 }
-function withTurn(who, tid, act) {
-  const turn = one(db.turns, tid);
-  mayWith(who, one(db.sessions, turn.session_id), turn.created_by, act);
-  return turn;
-}
 
 route("GET", "/v1/sessions/{sid}", ({ who }, sid) => [
   200,
@@ -2332,125 +2327,6 @@ route(
     return [201, { id, name, media_type, size }];
   },
 );
-route("POST", "/v1/sessions/{sid}/messages", ({ who, body }, sid) => {
-  const session = withSession(who, sid, "sends");
-  const request = decode(body, ["text", "attachments", "action"]);
-  const files = request.attachments ?? [];
-  if (!Array.isArray(files) || !files.every((id) => UUID.test(id)))
-    invalid("request body is not valid JSON for this endpoint");
-  const words = text(request.text);
-  if (!words && !files.length)
-    invalid("text is required, unless the message carries attachments");
-  if (files.length > db.config.maxAttachments)
-    refuse(
-      400,
-      "too_many_attachments",
-      "the message carries more attachments than a message may",
-    );
-  const turn = accept(session, who, words, chosen(), files, request.action);
-  return [202, files.length ? { ...turn, attachments: carried(turn) } : turn];
-});
-route("GET", "/v1/sessions/{sid}/turns", ({ who, query }, sid) => {
-  withSession(who, sid, "reads");
-  const limit = page(query, "limit", 20, 100);
-  const before = page(query, "before", 2147483647, 2147483647);
-  const turns = db.turns
-    .filter((turn) => turn.session_id === sid && turn.seq < before)
-    .sort((a, b) => b.seq - a.seq)
-    .slice(0, limit);
-  return [200, { turns: turns.map(turnRecord) }];
-});
-
-route("GET", "/v1/turns/{tid}", ({ who }, tid) => [
-  200,
-  turnRecord(withTurn(who, tid, "reads")),
-]);
-route("POST", "/v1/turns/{tid}/cancel", ({ who }, tid) => {
-  const turn = withTurn(who, tid, "controls");
-  if (turn.ended_at) {
-    if (turn.state !== "cancelled")
-      refuse(409, "turn_ended", "the turn has ended");
-    return [200, turn];
-  }
-  if (turn.state === "queued") {
-    // A queued turn ends at once.
-    cancel(turn);
-    end(turn, "cancelled");
-    return [200, turn];
-  }
-  // A running turn is told to stop, and ends when its harness has stopped.
-  if (!turn.cancel_requested_at) {
-    turn.cancel_requested_at = iso();
-    setTimeout(() => cancel(turn), 500 * mock.speed);
-  }
-  return [202, turn];
-});
-route("POST", "/v1/turns/{tid}/approvals/{rid}", ({ who, body }, tid, rid) => {
-  const turn = withTurn(who, tid, "controls");
-  const chosen = decode(body, ["option_id"]);
-  const asked = approvalsOf.get(tid)?.get(rid);
-  if (!asked) notFound();
-  if (!asked.request.options.some((option) => option.id === chosen.option_id))
-    invalid("option_id must be the ID of one of the request's options");
-  if (turn.ended_at) refuse(409, "turn_ended", "the turn has ended");
-  if (asked.answered || asked.resolved)
-    refuse(
-      409,
-      "approval_answered",
-      "the approval request already has an answer",
-    );
-  Object.assign(asked, {
-    answered: true,
-    optionID: chosen.option_id,
-    by: who.id,
-  });
-  asked.settle?.();
-  return [202, { id: rid, option_id: chosen.option_id }];
-});
-route(
-  "POST",
-  "/v1/turns/{tid}/surfaces/{sid}/answer",
-  ({ who, body }, tid, sid) => {
-    const turn = withTurn(who, tid, "controls");
-    const given = decode(body, ["text", "action", "data"]);
-    const words = text(given.text);
-    const object = (value) =>
-      value === undefined ||
-      (typeof value === "object" && value !== null && !Array.isArray(value));
-    if (
-      !words ||
-      !object(given.action) ||
-      !object(given.data) ||
-      (given.action &&
-        (typeof given.action.name !== "string" ||
-          !given.action.name ||
-          !object(given.action.context)))
-    )
-      invalid("request body is not valid JSON for this endpoint");
-    const asked = surfacesOf.get(tid)?.get(sid);
-    if (!asked) notFound();
-    if (turn.ended_at) refuse(409, "turn_ended", "the turn has ended");
-    if (asked.answer)
-      refuse(409, "surface_answered", "the surface already has an answer");
-    asked.answer = {
-      text: words,
-      ...(given.action && {
-        action: {
-          name: given.action.name,
-          ...(given.action.context && { context: given.action.context }),
-        },
-      }),
-      ...(given.data && { data: given.data }),
-      by: who.id,
-    };
-    asked.settle?.();
-    const { text: said, action, data } = asked.answer;
-    return [
-      202,
-      { surface: sid, request: asked.request, text: said, action, data },
-    ];
-  },
-);
 // The file of an attachment is a download: see download().
 route("GET", "/v1/attachments/{id}", ({ who }, id) => {
   const attachment = one(db.attachments, id);
@@ -2460,11 +2336,6 @@ route("GET", "/v1/attachments/{id}", ({ who }, id) => {
   if (session.ended_at) notFound();
   return [200, attachment];
 });
-// The events of a turn are a stream: see open().
-route("GET", "/v1/turns/{tid}/events", ({ who }, tid) => [
-  200,
-  withTurn(who, tid, "reads"),
-]);
 // ---- A2A ------------------------------------------------------------------
 
 // Every agent is also an agent of the A2A protocol, at /a2a/agents/{id} over
@@ -2929,71 +2800,6 @@ export async function download(path, { token = "" } = {}) {
       body: null,
     },
     file,
-  };
-}
-
-// open answers GET /v1/turns/{id}/events. If the request is rejected, it
-// returns the response. Otherwise it calls onEvent with each event after the
-// one named by after, as they happen, and onEnd after the turn's last event.
-// The returned close() ends the stream, as a client that disconnects does.
-export function open(turnID, { token = "", after = "" } = {}, onEvent, onEnd) {
-  const response = request("GET", `/v1/turns/${turnID}/events`, { token });
-  if (response.status !== 200) return { response };
-  const events = () => eventsOf.get(turnID) || [];
-  let next = 0;
-  if (after) {
-    const at = events().findIndex((event) => event.id === after);
-    if (!/^\d+-\d+$/.test(after))
-      return {
-        response: {
-          status: 400,
-          headers: {},
-          body: {
-            code: "invalid_request",
-            message: "Last-Event-ID is not an event ID",
-          },
-        },
-      };
-    next = at + 1;
-  }
-  let closed = false;
-  const close = () => {
-    closed = true;
-    watchers.get(turnID)?.delete(pump);
-  };
-  function pump() {
-    if (closed) return;
-    const list = events();
-    while (next < list.length) {
-      const event = list[next++];
-      onEvent({ ...event });
-      if (closed) return;
-      if (LAST.has(event.type)) {
-        close();
-        onEnd();
-        return;
-      }
-    }
-    // If an ended turn's events are gone, its last event is made from the
-    // turn's record.
-    const turn = db.turns.find((other) => other.id === turnID);
-    if (turn.ended_at) {
-      const [type, data] = last(turn);
-      onEvent({ id: "", type, data: JSON.stringify(data) });
-      close();
-      onEnd();
-    }
-  }
-  if (!watchers.has(turnID)) watchers.set(turnID, new Set());
-  watchers.get(turnID).add(pump);
-  queueMicrotask(pump);
-  return {
-    response: {
-      status: 200,
-      headers: { "Content-Type": "text/event-stream" },
-      body: null,
-    },
-    close,
   };
 }
 
