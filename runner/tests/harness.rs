@@ -367,6 +367,8 @@ impl Sitting {
                     "environment": environment,
                     "mcp_servers": message.mcp_servers,
                     "action": message.action,
+                    // The sender shows surfaces, so the harness has show.
+                    "surfaces": true,
                 }),
             )
             .await;

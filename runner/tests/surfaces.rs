@@ -34,7 +34,7 @@ async fn a_call_of_show_draws_surfaces_and_is_not_a_tool_call() {
     let home = Home::new();
     let mut command = runner(&home);
     command.env("AVIARY_MCP_TOOL_TITLE", "{server}: {tool}");
-    let runner = start(command).await;
+    let runner = start(command).await.showing();
     assert_eq!(said(&runner.run("t1", "tools").await), "show");
 
     let call = json!({"ui": "<a2ui>\nsurface(\"figures\")\nroot = Stat(\"Runs\", 3)\n</a2ui>"});
@@ -62,7 +62,7 @@ async fn a_call_of_show_draws_surfaces_and_is_not_a_tool_call() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_agent_is_told_what_is_wrong_with_what_it_draws() {
     let home = Home::new();
-    let runner = start(runner(&home)).await;
+    let runner = start(runner(&home)).await.showing();
     let nowhere = json!({"ui": "<a2ui>\nsurface(\"nowhere\", update=true)\n$/x = 1\n</a2ui>"});
     let events = runner.run("t1", &format!("show {nowhere}")).await;
     assert!(!names(&events).contains(&"surface.update"));
@@ -82,11 +82,55 @@ async fn the_agent_is_told_what_is_wrong_with_what_it_draws() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_harness_draws_only_for_a_sender_that_shows_surfaces() {
+    let home = Home::new();
+    let skills = home.path().join("harness-skills");
+    let skill = skills.join("aviary-a2ui/SKILL.md");
+    let mut command = runner(&home);
+    command.env("AVIARY_SKILLS_DIR", &skills);
+    let runner = start(command).await;
+    let run = async |id: &str, text: &str, surfaces: bool| {
+        let turn = json!({"text": text, "surfaces": surfaces});
+        assert_eq!(runner.turn_with(id, turn).await, StatusCode::NO_CONTENT);
+        runner.events(id).await
+    };
+    // The fake harness numbers tool calls per process.
+    let call = |events: &[Event]| {
+        let call = events.iter().find(|event| event.name == "tool.call");
+        call.unwrap().data["id"].clone()
+    };
+
+    // For a sender that shows none, as one that does not say that it shows
+    // them, the harness has neither the runner's MCP server nor the skill.
+    let unsaid = json!({"text": "tools ; tool a"});
+    assert_eq!(runner.turn_with("t1", unsaid).await, StatusCode::NO_CONTENT);
+    let none = runner.events("t1").await;
+    assert_eq!(said(&none), "error: no MCP server of the runner");
+    assert!(!skill.exists());
+    let still = run("t2", "tool b", false).await;
+    assert_eq!(call(&still), "call-2");
+
+    // A sender that shows them: a new harness, which has both and resumes
+    // the session.
+    let shown = run("t3", "tools ; tool c ; say , ; recall", true).await;
+    assert_eq!(call(&shown), "call-1");
+    assert_eq!(said(&shown), "show,tools ; tool a\ntool b");
+    assert!(skill.exists());
+    let drawn = run("t4", &format!("show {}", json!({"ui": DRAFT})), true).await;
+    assert!(names(&drawn).contains(&"surface.update"));
+
+    // And one that shows none again.
+    let again = run("t5", "tools", false).await;
+    assert_eq!(said(&again), "error: no MCP server of the runner");
+    assert!(!skill.exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_call_of_show_that_fails_is_reported() {
     let home = Home::new();
     let mut command = runner(&home);
     command.env("AVIARY_MCP_TOOL_TITLE", "{server}: {tool}");
-    let runner = start(command).await;
+    let runner = start(command).await.showing();
     let nowhere = json!({"ui": "<a2ui>\nsurface(\"nowhere\", update=true)\n$/x = 1\n</a2ui>"});
     let events = runner.run("t1", &format!("show {nowhere}")).await;
     // Reported once, after it fails, with its input and the error.
@@ -110,7 +154,7 @@ async fn a_call_of_show_that_fails_is_reported() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_call_that_waits_returns_the_answer_of_a_person() {
     let home = Home::new();
-    let runner = start(runner(&home)).await;
+    let runner = start(runner(&home)).await.showing();
     let call = json!({"ui": DRAFT, "waits": "mail"});
     assert_eq!(
         runner.turn("t1", &format!("show {call}")).await,
@@ -168,7 +212,7 @@ async fn a_call_that_waits_returns_the_answer_of_a_person() {
 #[tokio::test(flavor = "multi_thread")]
 async fn waits_are_numbered_with_the_approval_requests() {
     let home = Home::new();
-    let runner = start(runner(&home)).await;
+    let runner = start(runner(&home)).await.showing();
     let call = json!({"ui": DRAFT, "waits": "mail"});
     runner.turn("t1", &format!("ask ; show {call}")).await;
     let mut following = runner.follow("t1", 0).await;
@@ -187,7 +231,7 @@ async fn waits_are_numbered_with_the_approval_requests() {
 #[tokio::test(flavor = "multi_thread")]
 async fn stopping_the_turn_ends_its_wait() {
     let home = Home::new();
-    let runner = start(runner(&home)).await;
+    let runner = start(runner(&home)).await.showing();
     let call = json!({"ui": DRAFT, "waits": "mail"});
     runner.turn("t1", &format!("show {call}")).await;
     let mut following = runner.follow("t1", 0).await;
@@ -209,7 +253,7 @@ async fn stopping_the_turn_ends_its_wait() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_call_that_the_harness_cancels_ends_its_wait() {
     let home = Home::new();
-    let runner = start(runner(&home)).await;
+    let runner = start(runner(&home)).await.showing();
     let call = json!({"ui": DRAFT, "waits": "mail"});
     let events = runner.run("t1", &format!("giveup 300 {call}")).await;
     assert_eq!(said(&events), "gave up");
@@ -229,7 +273,7 @@ async fn a_call_that_the_harness_cancels_ends_its_wait() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_turn_waits_on_one_surface_at_a_time() {
     let home = Home::new();
-    let runner = start(runner(&home)).await;
+    let runner = start(runner(&home)).await.showing();
     let call = json!({"ui": DRAFT, "waits": "mail"});
     runner.turn("t1", &format!("show {call}")).await;
     let mut following = runner.follow("t1", 0).await;
@@ -260,7 +304,7 @@ async fn drawing_needs_no_approval() {
     let home = Home::new();
     let mut command = runner(&home);
     command.env("AVIARY_MCP_TOOL_TITLE", "mcp.{server}.{tool}");
-    let runner = start(command).await;
+    let runner = start(command).await.showing();
     let events = runner.run("t1", "ask-for mcp.aviary.show").await;
     assert_eq!(said(&events), "once");
     assert!(!names(&events).contains(&"approval.requested"));
