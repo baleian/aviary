@@ -531,6 +531,8 @@ func TestRefusedA2ARequests(t *testing.T) {
 				}
 			}
 			// The refused messages started nothing.
+			aviary.given(string(busy.ID))
+			aviary.given(string(foreign.ID))
 			if given := aviary.service.Given(); len(given) != 3 {
 				t.Errorf("runners were given %v, want the three turns that were accepted", given)
 			}
@@ -1299,10 +1301,13 @@ func TestMessageThatIsTooLarge(t *testing.T) {
 	at := &a2a.SendMessageConfig{ReturnImmediately: true}
 	for _, binding := range bindings {
 		remote := s.remote(agent, binding)
-		if _, err := remote.SendMessage(context.Background(), &a2a.SendMessageRequest{Message: saying("", strings.Repeat("a", 2048)), Config: at}); err != nil {
-			t.Errorf("%s: a message of 2048 bytes: %v", binding, err)
+		fits, err := remote.SendMessage(context.Background(), &a2a.SendMessageRequest{Message: saying("", strings.Repeat("a", 2048)), Config: at})
+		if accepted, isTask := fits.(*a2a.Task); err != nil || !isTask {
+			t.Fatalf("%s: a message of 2048 bytes: %+v, %v", binding, fits, err)
+		} else {
+			aviary.given(string(accepted.ID))
 		}
-		_, err := remote.SendMessage(context.Background(), &a2a.SendMessageRequest{Message: saying("", strings.Repeat("a", 8192)), Config: at})
+		_, err = remote.SendMessage(context.Background(), &a2a.SendMessageRequest{Message: saying("", strings.Repeat("a", 8192)), Config: at})
 		if !errors.Is(err, a2a.ErrParseError) {
 			t.Errorf("%s: a message of 8192 bytes: %v, want %v", binding, err, a2a.ErrParseError)
 		}
@@ -1389,6 +1394,7 @@ func TestMessageWithFiles(t *testing.T) {
 
 			// What an agent does not take is refused, and starts nothing.
 			another := tell(t, remote, saying("", "hello"))
+			aviary.given(string(another.ID))
 			foreign := s.attach(another.ContextID, "theirs.txt", "theirs")
 			many := make([]*a2a.Part, 33)
 			for i := range many {
