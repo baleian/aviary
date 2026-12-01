@@ -25,7 +25,7 @@ import (
 var (
 	a2aCapabilities = a2a.AgentCapabilities{
 		Streaming:  true,
-		Extensions: []a2a.AgentExtension{structuredinput.NewExtension(structuredinput.DefaultDraft), a2uiSupport},
+		Extensions: []a2a.AgentExtension{structuredinput.NewExtension(structuredinput.DefaultDraft), a2uiSupport, activitySupport},
 	}
 	// Besides text, an agent takes the answer to an approval request as
 	// data, and asks for it with data.
@@ -295,8 +295,17 @@ func (h a2aHandler) waiting(ctx context.Context, turn store.Turn) (*asked, error
 		return nil, nil
 	}
 	requests, err := h.store.Waiting(ctx, turn.ID)
-	if err != nil || len(requests) == 0 {
+	if err != nil {
 		return nil, err
+	}
+	return oldest(requests)
+}
+
+// oldest returns the first of the requests that wait, as a task asks for its
+// answer, or nil if none waits.
+func oldest(requests []store.Approval) (*asked, error) {
+	if len(requests) == 0 {
+		return nil, nil
 	}
 	return waitingFor(requests[0])
 }
@@ -417,11 +426,12 @@ func (h a2aHandler) until(ctx context.Context, turn store.Turn, asks bool) (stor
 }
 
 // stream sends the turn's task as it is, and then what happens in the turn
-// until it has ended or waits for the answer to an approval request: the
-// task's status as it changes, and what the agent says as chunks of the
-// response artifact, which a client appends to what the task has. The
-// stream ends early if the Supervisor stops.
+// until it has ended or waits for a person: the task's status as it changes,
+// and what the agent says as chunks of the response artifact, which a client
+// appends to what the task has. The stream ends early if the Supervisor
+// stops.
 func (h a2aHandler) stream(ctx context.Context, turn store.Turn, history *int, yield func(a2a.Event, error) bool) {
+	activity := tellsActivity(ctx)
 	record, after, err := h.events.Record(ctx, turn.ID)
 	if err != nil {
 		yield(nil, err)
@@ -442,7 +452,12 @@ func (h a2aHandler) stream(ctx context.Context, turn store.Turn, history *int, y
 		yield(nil, err)
 		return
 	}
-	asked, err := h.waiting(ctx, turn)
+	requests, err := h.store.Waiting(ctx, turn.ID)
+	if err != nil {
+		yield(nil, err)
+		return
+	}
+	asked, err := oldest(requests)
 	if err != nil {
 		yield(nil, err)
 		return
@@ -453,6 +468,12 @@ func (h a2aHandler) stream(ctx context.Context, turn store.Turn, history *int, y
 		return
 	}
 	task := taskOf(turn, sentIn(turn, attached[turn.ID], addressIn(ctx)), items, asked)
+	if activity {
+		if task.Metadata, err = recorded(turn, attached[turn.ID], items, requests, true); err != nil {
+			yield(nil, err)
+			return
+		}
+	}
 	if !yield(recent(task, history), nil) || asked != nil {
 		return
 	}
@@ -615,7 +636,10 @@ func (h a2aHandler) task(ctx context.Context, turn store.Turn, history *int) (*a
 
 // tasks returns the tasks of the turns, with their artifacts if artifacts,
 // and with the last history messages, or with all of them if history is nil.
+// For a caller of the activity extension, each task has its turn's record,
+// with the turn's items if artifacts.
 func (h a2aHandler) tasks(ctx context.Context, turns []store.Turn, artifacts bool, history *int) ([]*a2a.Task, error) {
+	activity := tellsActivity(ctx)
 	var ended []uuid.UUID
 	for _, turn := range turns {
 		if artifacts && turn.EndedAt != nil {
@@ -634,7 +658,7 @@ func (h a2aHandler) tasks(ctx context.Context, turns []store.Turn, artifacts boo
 		ids[i] = turn.ID
 	}
 	var attached map[uuid.UUID][]store.Attachment
-	if history == nil || *history > 0 {
+	if activity || history == nil || *history > 0 {
 		var err error
 		if attached, err = h.store.TurnAttachments(ctx, ids); err != nil {
 			return nil, err
@@ -643,10 +667,10 @@ func (h a2aHandler) tasks(ctx context.Context, turns []store.Turn, artifacts boo
 	tasks := make([]*a2a.Task, len(turns))
 	for i, turn := range turns {
 		items := stored[turn.ID]
-		var asked *asked
+		var requests []store.Approval
 		if turn.EndedAt == nil && turn.StartedAt != nil {
 			var err error
-			if asked, err = h.waiting(ctx, turn); err != nil {
+			if requests, err = h.store.Waiting(ctx, turn.ID); err != nil {
 				return nil, err
 			}
 			// The items of a turn are stored when it ends. Until then they
@@ -657,7 +681,16 @@ func (h a2aHandler) tasks(ctx context.Context, turns []store.Turn, artifacts boo
 				}
 			}
 		}
+		asked, err := oldest(requests)
+		if err != nil {
+			return nil, err
+		}
 		tasks[i] = recent(taskOf(turn, sentIn(turn, attached[turn.ID], addressIn(ctx)), items, asked), history)
+		if activity {
+			if tasks[i].Metadata, err = recorded(turn, attached[turn.ID], items, requests, artifacts); err != nil {
+				return nil, err
+			}
+		}
 	}
 	return tasks, nil
 }

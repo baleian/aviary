@@ -39,10 +39,26 @@ func (token bearer) RoundTrip(request *http.Request) (*http.Response, error) {
 	return httpClient.Transport.RoundTrip(request)
 }
 
-// remote returns an A2A client of the agent over the binding.
-func (s *supervisor) remote(agent string, binding a2a.TransportProtocol) *a2aclient.Client {
+// asking sends requests that ask for A2A extensions, by their URIs.
+type asking struct {
+	extensions string
+	next       http.RoundTripper
+}
+
+func (a asking) RoundTrip(request *http.Request) (*http.Response, error) {
+	request = request.Clone(request.Context())
+	request.Header.Set("A2A-Extensions", a.extensions)
+	return a.next.RoundTrip(request)
+}
+
+// remote returns an A2A client of the agent over the binding, which asks for
+// the extensions, if any.
+func (s *supervisor) remote(agent string, binding a2a.TransportProtocol, extensions ...string) *a2aclient.Client {
 	s.t.Helper()
 	client := &http.Client{Transport: bearer(s.token)}
+	if len(extensions) > 0 {
+		client.Transport = asking{strings.Join(extensions, ", "), client.Transport}
+	}
 	served := []*a2a.AgentInterface{a2a.NewAgentInterface(s.api+"/a2a/agents/"+agent, binding)}
 	remote, err := a2aclient.NewFromEndpoints(context.Background(), served,
 		a2aclient.WithJSONRPCTransport(client), a2aclient.WithRESTTransport(client))
@@ -231,6 +247,12 @@ func TestAgentCard(t *testing.T) {
 	// extension has it.
 	if draft, declared := structuredinput.DraftFromCard(card); !declared || draft != structuredinput.DefaultDraft {
 		t.Errorf("extensions = %+v, want Structured Input", card.Capabilities.Extensions)
+	}
+	// It tells what it does with the activity extension.
+	if !slices.ContainsFunc(card.Capabilities.Extensions, func(extension a2a.AgentExtension) bool {
+		return extension.URI == activity && !extension.Required
+	}) {
+		t.Errorf("extensions = %+v, want the activity extension, not required", card.Capabilities.Extensions)
 	}
 	// It draws surfaces as the A2A extension of A2UI has it, with its
 	// catalog.

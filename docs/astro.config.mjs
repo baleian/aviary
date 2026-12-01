@@ -125,6 +125,7 @@ export default defineConfig({
                 "reference/api/a2a",
               ],
             },
+            "reference/extensions/activity/v1",
             "reference/configuration",
             "reference/metrics",
           ],

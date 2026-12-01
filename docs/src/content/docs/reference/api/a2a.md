@@ -33,9 +33,11 @@ at the installation's `supervisor.url` (see
 [Configuration](../configuration.md#supervisor)), or else at the address of
 the request. The agent has one skill, itself, and its capabilities say that
 it streams, that it asks for approvals with the Structured Input extension,
-and that it draws [surfaces](#surfaces) with the A2A extension of A2UI. The
-card does not say how callers authenticate. Every member of
-the agent's project may read it. A deleted agent has no card: returns 404.
+that it draws [surfaces](#surfaces) with the A2A extension of A2UI, and
+that it tells what it does with the
+[activity extension](../extensions/activity/v1.md). The card does not say
+how callers authenticate. Every member of the agent's project may read it.
+A deleted agent has no card: returns 404.
 
 ## Operations
 
@@ -166,7 +168,8 @@ the turn's session.
   its messages. The parts read as one text: each part after the first
   begins with a blank line. A turn that did not complete keeps what the
   agent had said until then. What else the agent did is in the turn's
-  [record](./turns.md#turn-records).
+  [record](./turns.md#turn-records), which a caller of the
+  [activity extension](../extensions/activity/v1.md) gets with the task.
 
 ## Approval requests
 
