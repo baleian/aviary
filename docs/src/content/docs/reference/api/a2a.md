@@ -32,7 +32,8 @@ or by its slug where it has none, and lists the address with its bindings:
 at the installation's `supervisor.url` (see
 [Configuration](../configuration.md#supervisor)), or else at the address of
 the request. The agent has one skill, itself, and its capabilities say that
-it streams. The card does not say how callers authenticate. Every member of
+it streams and that it asks for approvals with the Structured Input
+extension. The card does not say how callers authenticate. Every member of
 the agent's project may read it. A deleted agent has no card: returns 404.
 
 ## Operations
@@ -53,7 +54,8 @@ errors.
 ### Send a message
 
 Queues the message as a turn, and returns the turn's
-[task](#tasks).
+[task](#tasks). A message with a `taskId` is the answer to the task's
+[approval request](#approval-requests) instead.
 
 - **The context.** A message without `contextId` starts a session of the
   caller, with the agent's MCP servers and without a title, and the task's
@@ -64,18 +66,17 @@ Queues the message as a turn, and returns the turn's
   line between them. A message with a part of another kind is refused with
   `ContentTypeNotSupportedError`.
 - **The response.** By default, the response is the task once the turn has
-  ended. With `configuration.returnImmediately`, it is the task as it is
-  when the message is accepted. A Supervisor that stops answers with the
-  task as it is then, and the turn goes on.
+  ended or waits for an approval. With `configuration.returnImmediately`,
+  it is the task as it is when the message is accepted. A Supervisor that
+  stops answers with the task as it is then, and the turn goes on.
 
 A message is refused with `UnsupportedOperationError` if its context has a
 task that has not ended, or has ended itself, and with a server error if
-too many turns are queued. A message with a `taskId` is refused too: a task
-takes no more messages.
+too many turns are queued.
 
 ### Send a message for a stream
 
-Queues the message as [Send a message](#send-a-message) does, with the same
+Takes the message as [Send a message](#send-a-message) does, with the same
 refusals, and answers with the [stream](#streams) of the turn's task.
 
 ### Read a task
@@ -127,7 +128,7 @@ the turn's session.
 | Turn | Task |
 | --- | --- |
 | `queued` | `TASK_STATE_SUBMITTED` |
-| `running` | `TASK_STATE_WORKING` |
+| `running` | `TASK_STATE_WORKING`, or `TASK_STATE_INPUT_REQUIRED` while the turn waits for an [approval](#approval-requests). |
 | `completed` | `TASK_STATE_COMPLETED` |
 | `failed` | `TASK_STATE_FAILED`. The status message says why. |
 | `cancelled` | `TASK_STATE_CANCELED` |
@@ -142,15 +143,48 @@ the turn's session.
   agent had said until then. What else the agent did is in the turn's
   [record](./turns.md#turn-records).
 
+## Approval requests
+
+While a turn's harness waits for a person's approval, the turn's task is
+`TASK_STATE_INPUT_REQUIRED`. Its status message asks with three parts:
+
+- text for people: what the harness is about to do, and the names of the
+  options;
+- data with `toolCall`: the tool call as the
+  [`approval.requested`](./events.md#turn-events) event has it;
+- the request as the
+  [Structured Input extension](https://github.com/a2aproject/experimental-ext-structured-input)
+  has it, which the agent's card declares: the JSON Schema of an object
+  whose `option` is the ID of one of the options. Its ID is the ID of the
+  approval request.
+
+If several requests wait, the task asks for the oldest.
+
+**The answer** is a message with the task's `taskId`: a structured input
+such as `{"option": "allow"}`, or text that is the ID or the name of an
+option, in any case. Answering a task that another member sent needs
+`sessions.control_all`.
+
+- The first answer stands. The response is that of
+  [Send a message](#send-a-message) or of its stream: the task goes on
+  until its turn has ended or waits for the next approval.
+- An answer that chooses none of the options is not taken. The response is
+  the task, which still waits: its status message says why and asks again,
+  with the extension's validation errors if the schema refuses the input.
+- A message to a task that waits for no answer is refused with
+  `UnsupportedOperationError`, and one with a `contextId` that is not the
+  task's with `InvalidParamsError`.
+
 ## Streams
 
 The stream of a task begins with the task as it is, and goes on with what
-happens in its turn until the turn has ended. Every 15 seconds, a comment
-keeps the stream from being closed as idle.
+happens in its turn until the turn has ended or waits for an
+[approval](#approval-requests). Every 15 seconds, a comment keeps the
+stream from being closed as idle.
 
 | Event | Sent when |
 | --- | --- |
-| `statusUpdate` | The turn started: `TASK_STATE_WORKING`. The turn ended: the task's last status, which is the last event of the stream. |
+| `statusUpdate` | The turn started: `TASK_STATE_WORKING`. The turn waits for an approval: `TASK_STATE_INPUT_REQUIRED`. The turn ended: the task's last status. The last two end the stream. |
 | `artifactUpdate` | The agent said something: the next chunk of the artifact `response`. |
 
 - **Chunks.** The first chunk of a task without the artifact makes it, and

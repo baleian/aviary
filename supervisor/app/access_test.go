@@ -181,6 +181,9 @@ func TestWhoMayDoWhat(t *testing.T) {
 		{"POST", "/a2a/agents/" + agent + "/message:stream?A2A-Version=1.0", `{"message": {"messageId": "m3", "parts": [{"text": "hello"}]}}`, "ppppffpffh"},
 		{"POST", "/a2a/agents/" + agent + "/message:stream?A2A-Version=1.0", `{"message": {"messageId": "m4", "contextId": "` + session + `", "parts": [{"text": "hello"}]}}`, "pffpfffffh"},
 		{"GET", "/a2a/agents/" + agent + "/tasks/" + turn + ":subscribe?A2A-Version=1.0", ``, "pphphphphh"},
+		// A message to a task answers its approval request. The task waits
+		// for no answer, so those who may answer get 400.
+		{"POST", "/a2a/agents/" + agent + "/message:send?A2A-Version=1.0", `{"message": {"messageId": "m5", "taskId": "` + turn + `", "parts": [{"text": "allow"}]}}`, "pphphfhphh"},
 		// The task has ended, so those who may cancel it get 400.
 		{"POST", "/a2a/agents/" + agent + "/tasks/" + ended + ":cancel?A2A-Version=1.0", ``, "pphphfhphh"},
 		// Every member is listed the tasks that they may read, possibly none.

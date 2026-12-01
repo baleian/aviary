@@ -51,7 +51,7 @@ func TestTaskOf(t *testing.T) {
 			turn.Failure = &store.Failure{Reason: store.FailureTimedOut}
 		}), a2a.TaskStateFailed, ended, store.FailureTimedOut},
 	} {
-		task := taskOf(row.turn, nil)
+		task := taskOf(row.turn, nil, nil)
 		if string(task.ID) != turn.ID.String() || task.ContextID != turn.SessionID.String() {
 			t.Errorf("%s: task %s in the context %s, want the turn in its session", name, task.ID, task.ContextID)
 		}
@@ -83,7 +83,7 @@ func TestTaskOf(t *testing.T) {
 		json.RawMessage(`{"type": "tool_call", "id": "t1", "title": "ls", "status": "completed"}`),
 		json.RawMessage(`{"type": "message", "text": "Two files."}`),
 	}
-	task := taskOf(turn, items)
+	task := taskOf(turn, items, nil)
 	if len(task.Artifacts) != 1 || task.Artifacts[0].ID != responseArtifact || task.Artifacts[0].Name != responseArtifact {
 		t.Fatalf("artifacts = %+v", task.Artifacts)
 	}
@@ -97,10 +97,10 @@ func TestTaskOf(t *testing.T) {
 
 	// A message that came without an ID is named after its turn, and a turn
 	// without text has no message to show.
-	if unnamed := taskOf(with(func(turn *store.Turn) { turn.MessageID = "" }), nil); unnamed.History[0].ID != turn.ID.String() {
+	if unnamed := taskOf(with(func(turn *store.Turn) { turn.MessageID = "" }), nil, nil); unnamed.History[0].ID != turn.ID.String() {
 		t.Errorf("message without an ID has the ID %q, want the turn's", unnamed.History[0].ID)
 	}
-	if silent := taskOf(with(func(turn *store.Turn) { turn.Text = "" }), nil); len(silent.History) != 0 {
+	if silent := taskOf(with(func(turn *store.Turn) { turn.Text = "" }), nil, nil); len(silent.History) != 0 {
 		t.Errorf("history of a turn without text = %+v", silent.History)
 	}
 }

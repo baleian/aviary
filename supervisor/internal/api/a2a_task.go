@@ -17,10 +17,11 @@ const responseArtifact = "response"
 // taskOf returns the turn as an A2A task in the context of its session. Its
 // history is the turn's message, and what the agent said, from the turn's
 // items, is its response artifact: a part for each of the agent's messages,
-// which read as one text.
-func taskOf(turn store.Turn, items []json.RawMessage) *a2a.Task {
+// which read as one text. waiting is the approval request for whose answer
+// the turn waits, if it waits for one.
+func taskOf(turn store.Turn, items []json.RawMessage, waiting *asked) *a2a.Task {
 	task := &a2a.Task{ID: a2a.TaskID(turn.ID.String()), ContextID: turn.SessionID.String()}
-	task.Status = statusOf(turn, task)
+	task.Status = statusOf(turn, task, waiting)
 	if turn.Text != "" {
 		id := turn.MessageID
 		if id == "" {
@@ -50,13 +51,17 @@ func taskOf(turn store.Turn, items []json.RawMessage) *a2a.Task {
 
 // statusEvent returns the event that tells a stream the task's status as its
 // turn has it.
-func statusEvent(turn store.Turn, task *a2a.Task) *a2a.TaskStatusUpdateEvent {
-	return &a2a.TaskStatusUpdateEvent{TaskID: task.ID, ContextID: task.ContextID, Status: statusOf(turn, task)}
+func statusEvent(turn store.Turn, task *a2a.Task, waiting *asked) *a2a.TaskStatusUpdateEvent {
+	return &a2a.TaskStatusUpdateEvent{TaskID: task.ID, ContextID: task.ContextID, Status: statusOf(turn, task, waiting)}
 }
 
 // statusOf returns the task's status for the state of its turn, since when
-// the turn has been in that state. A turn that did not complete says why.
-func statusOf(turn store.Turn, task *a2a.Task) a2a.TaskStatus {
+// the turn has been in that state. A turn that did not complete says why,
+// and one that waits for the answer to an approval request asks for it.
+func statusOf(turn store.Turn, task *a2a.Task, waiting *asked) a2a.TaskStatus {
+	if waiting != nil && turn.EndedAt == nil {
+		return waiting.status(turn, task)
+	}
 	at := since(turn)
 	status := a2a.TaskStatus{State: stateOf(turn), Timestamp: &at}
 	var why string

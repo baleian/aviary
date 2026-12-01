@@ -14,6 +14,7 @@ import (
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/a2aproject/a2a-go/v2/a2aclient"
 	"github.com/a2aproject/a2a-go/v2/a2aclient/agentcard"
+	"github.com/a2aproject/a2a-go/v2/a2aext/structuredinput"
 	"github.com/google/uuid"
 
 	"aviary/supervisor/internal/driver"
@@ -216,6 +217,11 @@ func TestAgentCard(t *testing.T) {
 	}
 	if !card.Capabilities.Streaming || card.Capabilities.PushNotifications || len(card.DefaultInputModes) == 0 || len(card.DefaultOutputModes) == 0 {
 		t.Errorf("capabilities = %+v, modes in %v, out %v", card.Capabilities, card.DefaultInputModes, card.DefaultOutputModes)
+	}
+	// The agent asks for a person's approval as the Structured Input
+	// extension has it.
+	if draft, declared := structuredinput.DraftFromCard(card); !declared || draft != structuredinput.DefaultDraft {
+		t.Errorf("extensions = %+v, want Structured Input", card.Capabilities.Extensions)
 	}
 	// The card that a client is served works: the client reaches the agent.
 	if _, err := a2aclient.NewFromCard(context.Background(), card); err != nil {
@@ -1025,5 +1031,238 @@ func TestListedTasks(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A turn whose harness asks a person for an approval is a task that requires
+// input. Its streams end there, and a message to the task answers the
+// request: with a structured input, or with the ID or the name of an option.
+func TestTaskThatWaitsForAnApproval(t *testing.T) {
+	t.Parallel()
+	for _, binding := range bindings {
+		t.Run(string(binding), func(t *testing.T) {
+			t.Parallel()
+			aviary := install(t)
+			s := aviary.supervisor()
+			remote := s.remote(s.agent(s.project(), `{"harness": "opencode"}`), binding)
+			ctx := context.Background()
+
+			accepted := tell(t, remote, saying("", "clean up"))
+			runner := aviary.given(string(accepted.ID))
+			runner.report(started("harness-session-1"))
+			runner.report(said("Let me clean up."))
+			stream := receiving(t, remote.SubscribeToTask(ctx, &a2a.SubscribeToTaskRequest{ID: accepted.ID}))
+			working := stream.task()
+			if working.Status.State != a2a.TaskStateWorking {
+				t.Fatalf("the stream began with the status %+v", working.Status)
+			}
+
+			// The stream ends where the task waits for a person.
+			runner.report(asks("1", "rm -r build"))
+			asked := stream.status()
+			if asked.State != a2a.TaskStateInputRequired || asked.Message == nil {
+				t.Fatalf("status of the task whose harness asks = %+v", asked)
+			}
+			if err := stream.over(); err != nil {
+				t.Errorf("the stream of the task that waits ended with %v", err)
+			}
+			waiting := task(t, remote, accepted.ID)
+			request, err := structuredinput.PendingRequest(waiting)
+			if err != nil || request == nil || request.ID != "1" {
+				t.Fatalf("the task that waits asks for %+v: %v", request, err)
+			}
+			message := waiting.Status.Message
+			if waiting.Status.Timestamp == nil || !waiting.Status.Timestamp.After(*working.Status.Timestamp) || message.ID == "" || message.ID != asked.Message.ID ||
+				message.Role != a2a.MessageRoleAgent || !slices.Contains(message.Extensions, structuredinput.URI) ||
+				!strings.Contains(message.Parts[0].Text(), "rm -r build") || !strings.Contains(message.Parts[0].Text(), "Once, Never") {
+				t.Errorf("status of the task that waits = %+v, message %+v, text %q", waiting.Status, message, message.Parts[0].Text())
+			}
+			if call, isData := message.Parts[1].Data().(map[string]any); !isData || call["toolCall"].(map[string]any)["title"] != "rm -r build" {
+				t.Errorf("the status message tells the tool call as %+v", message.Parts[1].Data())
+			}
+			if option := request.Schema.Properties["option"]; len(request.Schema.Required) != 1 || option == nil || len(option.OneOf) != 2 ||
+				*option.OneOf[0].Const != "once" || option.OneOf[0].Title != "Once" || *option.OneOf[1].Const != "never" {
+				t.Errorf("schema of the answer = %+v", request.Schema)
+			}
+			// What the agent said until then is the task's.
+			if len(waiting.Artifacts) != 1 || waiting.Artifacts[0].Parts[0].Text() != "Let me clean up." {
+				t.Errorf("artifacts of the task that waits = %+v", waiting.Artifacts)
+			}
+			// A stream of a task that waits is the task alone.
+			late := receiving(t, remote.SubscribeToTask(ctx, &a2a.SubscribeToTaskRequest{ID: accepted.ID}))
+			if current := late.task(); current.Status.State != a2a.TaskStateInputRequired {
+				t.Errorf("the stream of the task that waits began with the status %+v", current.Status)
+			}
+			if err := late.over(); err != nil {
+				t.Errorf("the stream of the task that waits ended with %v", err)
+			}
+			// The task is listed as one that requires input, since it asked.
+			for what, row := range map[string]struct {
+				request a2a.ListTasksRequest
+				listed  int
+			}{
+				"tasks that require input":            {a2a.ListTasksRequest{Status: a2a.TaskStateInputRequired}, 1},
+				"working tasks":                       {a2a.ListTasksRequest{Status: a2a.TaskStateWorking}, 0},
+				"tasks after the turn started":        {a2a.ListTasksRequest{StatusTimestampAfter: working.Status.Timestamp}, 1},
+				"tasks after the harness asked":       {a2a.ListTasksRequest{StatusTimestampAfter: waiting.Status.Timestamp}, 0},
+				"tasks, with or without their status": {a2a.ListTasksRequest{}, 1},
+			} {
+				row.request.ContextID = accepted.ContextID
+				listed, err := remote.ListTasks(ctx, &row.request)
+				if err != nil || len(listed.Tasks) != row.listed || listed.TotalSize != row.listed {
+					t.Errorf("%s: %d of %d, %v; want %d", what, len(listed.Tasks), listed.TotalSize, err, row.listed)
+				}
+				if err == nil && len(listed.Tasks) == 1 && listed.Tasks[0].Status.State != a2a.TaskStateInputRequired {
+					t.Errorf("%s: the task is listed as %s", what, listed.Tasks[0].Status.State)
+				}
+			}
+
+			// An answer that chooses none of the options is not taken, and the
+			// task asks again.
+			reply := func(data any) *a2a.Message {
+				t.Helper()
+				reply, err := structuredinput.NewResponse(waiting, request, data)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return reply
+			}
+			typed := func(text string) *a2a.Message {
+				typed := saying(accepted.ContextID, text)
+				typed.TaskID = accepted.ID
+				return typed
+			}
+			other, err := structuredinput.NewResponse(waiting, &structuredinput.Request{ID: "2"}, map[string]any{"option": "once"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for what, refused := range map[string]*a2a.Message{
+				"text that is no option":         typed("maybe"),
+				"an option that was not offered": reply(map[string]any{"option": "always"}),
+				"an input without an option":     reply(map[string]any{"choice": "once"}),
+				"an answer to another request":   other,
+			} {
+				result, err := remote.SendMessage(ctx, &a2a.SendMessageRequest{Message: refused})
+				again, isTask := result.(*a2a.Task)
+				if err != nil || !isTask || again.Status.State != a2a.TaskStateInputRequired || again.Status.Message == nil ||
+					!strings.Contains(again.Status.Message.Parts[0].Text(), "The answer was not taken") {
+					t.Errorf("%s was answered with %+v: %v", what, result, err)
+					continue
+				}
+				if pending, err := structuredinput.PendingRequest(again); err != nil || pending == nil || pending.ID != "1" {
+					t.Errorf("%s: the task asks again for %+v: %v", what, pending, err)
+				}
+			}
+			if invalid, err := remote.SendMessage(ctx, &a2a.SendMessageRequest{Message: reply(map[string]any{"choice": "once"})}); err != nil {
+				t.Error(err)
+			} else if told, err := structuredinput.ParseValidationOutput(invalid.(*a2a.Task).Status.Message); err != nil || told == nil || told.Valid {
+				t.Errorf("an input that the schema refuses is told as %+v: %v", told, err)
+			}
+			elsewhere := typed("once")
+			elsewhere.ContextID = "0193a8b0-0000-7000-8000-000000000001"
+			if _, err := remote.SendMessage(ctx, &a2a.SendMessageRequest{Message: elsewhere}); !errors.Is(err, a2a.ErrInvalidParams) {
+				t.Errorf("an answer in another context: %v, want %v", err, a2a.ErrInvalidParams)
+			}
+
+			// A structured input answers the request. The response waits
+			// until the turn has ended or asks again.
+			type answer struct {
+				task a2a.SendMessageResult
+				err  error
+			}
+			sent := make(chan answer, 1)
+			go func() {
+				result, err := remote.SendMessage(ctx, &a2a.SendMessageRequest{Message: reply(map[string]any{"option": "once"})})
+				sent <- answer{result, err}
+			}()
+			if id, option := runner.answer(); id != "1" || option != "once" {
+				t.Errorf("the harness was answered %s to the request %s, want once to 1", option, id)
+			}
+			// The request has its answer, so the task waits for none.
+			if _, err := remote.SendMessage(ctx, &a2a.SendMessageRequest{Message: typed("never")}); !errors.Is(err, a2a.ErrUnsupportedOperation) {
+				t.Errorf("a second answer: %v, want %v", err, a2a.ErrUnsupportedOperation)
+			}
+			runner.report(answered("1", "selected", "once"))
+			if state := task(t, remote, accepted.ID).Status.State; state != a2a.TaskStateWorking {
+				t.Errorf("the task whose request is answered is %s", state)
+			}
+			select {
+			case early := <-sent:
+				t.Fatalf("the answer was answered with %+v before the turn ended or asked again: %v", early.task, early.err)
+			case <-time.After(50 * time.Millisecond):
+			}
+			runner.report(asks("2", "rm -r dist"))
+			select {
+			case got := <-sent:
+				again, isTask := got.task.(*a2a.Task)
+				if got.err != nil || !isTask || again.Status.State != a2a.TaskStateInputRequired {
+					t.Fatalf("the answer was answered with %+v: %v", got.task, got.err)
+				}
+				if next, err := structuredinput.PendingRequest(again); err != nil || next == nil || next.ID != "2" {
+					t.Errorf("the task asks next for %+v: %v", next, err)
+				}
+			case <-time.After(patience):
+				t.Fatal("the answer was not answered after the harness asked again")
+			}
+
+			// The name of an option answers too, and the stream of the
+			// answer goes on with the task.
+			following := receiving(t, remote.SendStreamingMessage(ctx, &a2a.SendMessageRequest{Message: typed(" never ")}))
+			if current := following.task(); current.ID != accepted.ID || current.Status.State != a2a.TaskStateWorking || len(current.Artifacts) != 1 {
+				t.Errorf("the stream of the answer began with the task %+v", current)
+			}
+			if id, option := runner.answer(); id != "2" || option != "never" {
+				t.Errorf("the harness was answered %s to the request %s, want never to 2", option, id)
+			}
+			runner.report(answered("2", "selected", "never"))
+			runner.report(said("Kept."))
+			if next := following.chunk(); !next.Append || !slices.Equal(texts(next.Artifact.Parts), []string{"\n\nKept."}) {
+				t.Errorf("chunk = %+v, artifact %+v", next, next.Artifact)
+			}
+			runner.report(finished("end_turn", nil))
+			if done := following.status(); done.State != a2a.TaskStateCompleted {
+				t.Errorf("last status = %+v", done)
+			}
+			if err := following.over(); err != nil {
+				t.Errorf("the stream of the answer ended with %v", err)
+			}
+			// A task that has ended takes no answer.
+			if _, err := remote.SendMessage(ctx, &a2a.SendMessageRequest{Message: typed("once")}); !errors.Is(err, a2a.ErrUnsupportedOperation) {
+				t.Errorf("an answer to the task that has ended: %v, want %v", err, a2a.ErrUnsupportedOperation)
+			}
+		})
+	}
+}
+
+// A task that waits for an approval is cancelled as any other.
+func TestCancelledTaskThatWaitsForAnApproval(t *testing.T) {
+	t.Parallel()
+	aviary := install(t)
+	s := aviary.supervisor()
+	remote := s.remote(s.agent(s.project(), `{"harness": "opencode"}`), a2a.TransportProtocolJSONRPC)
+	ctx := context.Background()
+
+	accepted := tell(t, remote, saying("", "clean up"))
+	runner := aviary.given(string(accepted.ID))
+	runner.report(started("harness-session-1"))
+	runner.report(asks("1", "rm -r build"))
+	cancelled := make(chan *a2a.Task, 1)
+	go func() {
+		task, err := remote.CancelTask(ctx, &a2a.CancelTaskRequest{ID: accepted.ID})
+		if err != nil {
+			t.Error(err)
+		}
+		cancelled <- task
+	}()
+	runner.cancelled()
+	runner.report(answered("1", "cancelled", ""))
+	runner.report(finished("cancelled", nil))
+	select {
+	case task := <-cancelled:
+		if task == nil || task.Status.State != a2a.TaskStateCanceled {
+			t.Errorf("the cancelled task = %+v", task)
+		}
+	case <-time.After(patience):
+		t.Fatal("the request to cancel was not answered")
 	}
 }

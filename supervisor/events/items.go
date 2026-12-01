@@ -25,6 +25,10 @@ const (
 	surfaceAnswered   = "surface.answered"
 )
 
+// ApprovalRequested is the runner event with which a turn's harness asks a
+// person, and waits for the answer.
+const ApprovalRequested = approvalRequested
+
 // Item types.
 const (
 	itemMessage        = "message"
