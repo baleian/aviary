@@ -54,6 +54,11 @@ errors.
 | [List the tasks of a context](#list-the-tasks-of-a-context) | `ListTasks` | `GET /a2a/agents/{id}/tasks?contextId={context}` |
 | [Cancel a task](#cancel-a-task) | `CancelTask` | `POST /a2a/agents/{id}/tasks/{task}:cancel` |
 
+A refused request is answered with one of the protocol's errors. Where the
+API under `/v1` has an [error](./overview.md#errors) of its own for the
+refusal, the protocol's error names that one too: its `ErrorInfo` has the
+`code` in its `metadata`. Those codes are given in brackets below.
+
 ### Send a message
 
 Queues the message as a turn, and returns the turn's
@@ -83,8 +88,15 @@ the task waits: to an [approval request](#approval-requests), or on a
   A message carries at most `runtime.maxAttachments` attachments, each of
   at most `runtime.maxAttachmentBytes`, and names at most 32 files
   elsewhere (see [Configuration](../configuration.md#runtime)). A message
-  may also report the action of a button on a [surface](#surfaces). A
-  message with any other data part is refused with
+  beyond these limits is refused with `InvalidParamsError`
+  (`too_many_attachments`, `attachment_too_large`), as is one that names
+  an attachment which its session does not have or which a message
+  carries already (`unknown_attachment`). An installation that takes no
+  attachments refuses a message with one with
+  `ContentTypeNotSupportedError` (`attachments_disabled`).
+
+  A message may also report the action of a button on a
+  [surface](#surfaces). A message with any other data part is refused with
   `ContentTypeNotSupportedError`, and a request of more than
   `runtime.maxMessageBytes` as one that cannot be parsed.
 - **Surfaces.** The agent draws [surfaces](#surfaces) in the turn only if
@@ -95,8 +107,9 @@ the task waits: to an [approval request](#approval-requests), or on a
   stops answers with the task as it is then, and the turn goes on.
 
 A message is refused with `UnsupportedOperationError` if its context has a
-task that has not ended, or has ended itself, and with a server error if
-too many turns are queued.
+task that has not ended (`session_busy`) or has ended itself
+(`session_ended`), or if the agent is deleted (`agent_deleted`), and with a
+server error if too many turns are queued (`queue_full`).
 
 ### Send a message for a stream
 
@@ -113,7 +126,7 @@ found.
 
 Answers with the [stream](#streams) of a task that the caller may read. A
 task that has ended has no stream: the request is refused with
-`UnsupportedOperationError`.
+`UnsupportedOperationError` (`turn_ended`).
 
 ### List the tasks of a context
 
@@ -142,7 +155,7 @@ A queued turn ends at once. A running turn is told to stop, and the
 response waits until the turn has ended: usually as cancelled, or as it
 ended in the meantime. A Supervisor that stops answers with the task as it
 is then. Cancelling a cancelled task returns it, and a task that ended in
-another way is refused with `TaskNotCancelableError`.
+another way is refused with `TaskNotCancelableError` (`turn_ended`).
 
 ## Tasks
 
@@ -206,9 +219,9 @@ option, in any case. Answering a task that another member sent needs
   with the extension's validation errors if the schema refuses the input.
 - An answer that names a request which does not wait, as when someone
   else answered it first, is not taken either.
-- A message to a task that waits for no answer is refused with
-  `UnsupportedOperationError`, and one with a `contextId` that is not the
-  task's with `InvalidParamsError`.
+- A message to a task that waits for no answer, or that has ended
+  (`turn_ended`), is refused with `UnsupportedOperationError`, and one
+  with a `contextId` that is not the task's with `InvalidParamsError`.
 
 ## Surfaces
 

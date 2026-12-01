@@ -458,8 +458,8 @@ func TestTaskOfATurnThatDidNotComplete(t *testing.T) {
 	if waiting.Status.State != a2a.TaskStateSubmitted {
 		t.Errorf("task of the queued turn is %s", waiting.Status.State)
 	}
-	if _, err := remote.SendMessage(context.Background(), &a2a.SendMessageRequest{Message: saying("", "three")}); !errors.Is(err, a2a.ErrServerError) {
-		t.Errorf("send to a full queue: %v, want a server error", err)
+	if _, err := remote.SendMessage(context.Background(), &a2a.SendMessageRequest{Message: saying("", "three")}); !errors.Is(err, a2a.ErrServerError) || codeOf(err) != "queue_full" {
+		t.Errorf("send to a full queue: %v with the code %q, want a server error with queue_full", err, codeOf(err))
 	}
 	// A turn that waited too long was never worked on.
 	eventually(t, patience, "the queued turn has not expired", func() bool {
@@ -500,6 +500,17 @@ func TestTaskOfATurnThatDidNotComplete(t *testing.T) {
 
 // Messages and tasks that an agent does not take are refused with the
 // protocol's errors.
+// codeOf returns the code with which a refusal over A2A names the error of
+// the API under /v1 for it, or "" if it names none.
+func codeOf(err error) string {
+	var refusal *a2a.Error
+	if !errors.As(err, &refusal) {
+		return ""
+	}
+	named, _ := refusal.ErrorInfo().Value["metadata"].(map[string]string)
+	return named["code"]
+}
+
 func TestRefusedA2ARequests(t *testing.T) {
 	t.Parallel()
 	for _, binding := range bindings {
@@ -544,10 +555,16 @@ func TestRefusedA2ARequests(t *testing.T) {
 				"a message to a task that does not exist":    {toTask("0193a8b0-0000-7000-8000-000000000001"), a2a.ErrTaskNotFound},
 				"a message to another agent's task":          {toTask(foreign.ID), a2a.ErrTaskNotFound},
 			} {
+				// A refusal that the API under /v1 has an error for names
+				// that error's code.
+				code := map[string]string{
+					"a message in a context with a running task": "session_busy",
+					"a message in a context that has ended":      "session_ended",
+				}[what]
 				// A message that is accepted after all is answered at once.
 				at := &a2a.SendMessageConfig{ReturnImmediately: true}
-				if _, err := remote.SendMessage(ctx, &a2a.SendMessageRequest{Message: row.message, Config: at}); !errors.Is(err, row.refusal) {
-					t.Errorf("%s: %v, want %v", what, err, row.refusal)
+				if _, err := remote.SendMessage(ctx, &a2a.SendMessageRequest{Message: row.message, Config: at}); !errors.Is(err, row.refusal) || codeOf(err) != code {
+					t.Errorf("%s: %v with the code %q, want %v with %q", what, err, codeOf(err), row.refusal, code)
 				}
 				// A stream of it is refused in the same way.
 				stream := receiving(t, remote.SendStreamingMessage(ctx, &a2a.SendMessageRequest{Message: row.message}))
@@ -580,8 +597,9 @@ func TestRefusedA2ARequests(t *testing.T) {
 				"a task that does not exist": {"0193a8b0-0000-7000-8000-000000000001", a2a.ErrTaskNotFound},
 				"another agent's task":       {foreign.ID, a2a.ErrTaskNotFound},
 			} {
-				if err := receiving(t, remote.SubscribeToTask(ctx, &a2a.SubscribeToTaskRequest{ID: row.id})).over(); !errors.Is(err, row.refusal) {
-					t.Errorf("subscribe to %s: %v, want %v", what, err, row.refusal)
+				code := map[string]string{"a task that has ended": "turn_ended"}[what]
+				if err := receiving(t, remote.SubscribeToTask(ctx, &a2a.SubscribeToTaskRequest{ID: row.id})).over(); !errors.Is(err, row.refusal) || codeOf(err) != code {
+					t.Errorf("subscribe to %s: %v with the code %q, want %v with %q", what, err, codeOf(err), row.refusal, code)
 				}
 			}
 			// The refused messages started nothing.
@@ -934,8 +952,9 @@ func TestCancelledTask(t *testing.T) {
 				"a task that does not exist": {"0193a8b0-0000-7000-8000-000000000001", a2a.ErrTaskNotFound},
 				"another agent's task":       {foreign.ID, a2a.ErrTaskNotFound},
 			} {
-				if _, err := remote.CancelTask(ctx, &a2a.CancelTaskRequest{ID: row.id}); !errors.Is(err, row.refusal) {
-					t.Errorf("cancel %s: %v, want %v", what, err, row.refusal)
+				code := map[string]string{"a completed task": "turn_ended"}[what]
+				if _, err := remote.CancelTask(ctx, &a2a.CancelTaskRequest{ID: row.id}); !errors.Is(err, row.refusal) || codeOf(err) != code {
+					t.Errorf("cancel %s: %v with the code %q, want %v with %q", what, err, codeOf(err), row.refusal, code)
 				}
 			}
 			if state := task(t, remote, done.ID).Status.State; state != a2a.TaskStateCompleted {
@@ -1289,8 +1308,8 @@ func TestTaskThatWaitsForAnApproval(t *testing.T) {
 				t.Errorf("the stream of the answer ended with %v", err)
 			}
 			// A task that has ended takes no answer.
-			if _, err := remote.SendMessage(ctx, &a2a.SendMessageRequest{Message: typed("once")}); !errors.Is(err, a2a.ErrUnsupportedOperation) {
-				t.Errorf("an answer to the task that has ended: %v, want %v", err, a2a.ErrUnsupportedOperation)
+			if _, err := remote.SendMessage(ctx, &a2a.SendMessageRequest{Message: typed("once")}); !errors.Is(err, a2a.ErrUnsupportedOperation) || codeOf(err) != "turn_ended" {
+				t.Errorf("an answer to the task that has ended: %v with the code %q, want %v with turn_ended", err, codeOf(err), a2a.ErrUnsupportedOperation)
 			}
 		})
 	}
@@ -1482,8 +1501,16 @@ func TestMessageWithFiles(t *testing.T) {
 				"a message without parts":                          {here(), a2a.ErrInvalidParams},
 				"data":                                             {here(a2a.NewDataPart(map[string]any{"text": "hello"})), a2a.ErrUnsupportedContentType},
 			} {
-				if _, err := remote.SendMessage(ctx, &a2a.SendMessageRequest{Message: row.message, Config: at}); !errors.Is(err, row.refusal) {
-					t.Errorf("%s: %v, want %v", what, err, row.refusal)
+				code := map[string]string{
+					"more files than a message carries":                "too_many_attachments",
+					"a file that is too large":                         "attachment_too_large",
+					"an attachment in a message that starts a context": "unknown_attachment",
+					"an attachment that a message carries already":     "unknown_attachment",
+					"an attachment of another context":                 "unknown_attachment",
+					"an attachment that does not exist":                "unknown_attachment",
+				}[what]
+				if _, err := remote.SendMessage(ctx, &a2a.SendMessageRequest{Message: row.message, Config: at}); !errors.Is(err, row.refusal) || codeOf(err) != code {
+					t.Errorf("%s: %v with the code %q, want %v with %q", what, err, codeOf(err), row.refusal, code)
 				}
 			}
 			if given := aviary.service.Given(); len(given) != 3 {
@@ -1502,8 +1529,8 @@ func TestMessageWithFiles(t *testing.T) {
 	remote := s.remote(s.agent(s.project(), `{"harness": "opencode"}`), a2a.TransportProtocolJSONRPC)
 	at := &a2a.SendMessageConfig{ReturnImmediately: true}
 	in := a2a.NewMessage(a2a.MessageRoleUser, a2a.NewRawPart([]byte("to do")))
-	if _, err := remote.SendMessage(context.Background(), &a2a.SendMessageRequest{Message: in, Config: at}); !errors.Is(err, a2a.ErrUnsupportedContentType) {
-		t.Errorf("a file in a message to an installation that takes none: %v, want %v", err, a2a.ErrUnsupportedContentType)
+	if _, err := remote.SendMessage(context.Background(), &a2a.SendMessageRequest{Message: in, Config: at}); !errors.Is(err, a2a.ErrUnsupportedContentType) || codeOf(err) != "attachments_disabled" {
+		t.Errorf("a file in a message to an installation that takes none: %v with the code %q, want %v with attachments_disabled", err, codeOf(err), a2a.ErrUnsupportedContentType)
 	}
 	elsewhere := a2a.NewMessage(a2a.MessageRoleUser, a2a.NewFileURLPart("https://files.example.com/a.txt", ""))
 	if _, err := remote.SendMessage(context.Background(), &a2a.SendMessageRequest{Message: elsewhere, Config: at}); err != nil {
