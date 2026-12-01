@@ -87,6 +87,10 @@ type Turn struct {
 	// Action is what a person did on a surface of an earlier turn, when the
 	// message is such an action.
 	Action json.RawMessage `json:"action,omitempty"`
+	// Surfaces reports whether the sender of the message shows the surfaces
+	// that the agent draws. For a sender that shows none, the runner gives
+	// the harness nothing to draw them with.
+	Surfaces bool `json:"surfaces"`
 }
 
 // McpServer is an MCP server as a harness reaches it.

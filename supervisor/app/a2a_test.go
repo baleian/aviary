@@ -1266,3 +1266,20 @@ func TestCancelledTaskThatWaitsForAnApproval(t *testing.T) {
 		t.Fatal("the request to cancel was not answered")
 	}
 }
+
+// A turn's runner is told whether the sender of the turn's message shows the
+// surfaces that the agent draws. The clients of the API's own messages do,
+// and the sender of a message over A2A does not.
+func TestWhoShowsSurfaces(t *testing.T) {
+	t.Parallel()
+	aviary := install(t)
+	s := aviary.supervisor()
+	agent := s.agent(s.project(), `{"harness": "opencode"}`)
+	if sent := s.send(s.create("/v1/agents/"+agent+"/sessions", ""), "hello"); !aviary.given(sent.ID).Surfaces {
+		t.Error("the runner of a message to the session was told that its sender shows no surfaces")
+	}
+	accepted := tell(t, s.remote(agent, a2a.TransportProtocolJSONRPC), saying("", "hello"))
+	if aviary.given(string(accepted.ID)).Surfaces {
+		t.Error("the runner of a message over A2A was told that its sender shows surfaces")
+	}
+}

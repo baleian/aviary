@@ -153,6 +153,7 @@ type Turn struct {
 	Environment  map[string]string `json:"environment"`
 	McpServers   []McpServer       `json:"mcp_servers"`
 	Action       json.RawMessage   `json:"action"`
+	Surfaces     bool              `json:"surfaces"`
 
 	closed chan struct{}
 

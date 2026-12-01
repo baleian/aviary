@@ -5,9 +5,12 @@ description: What an agent draws in the conversation, such as charts, tables and
 
 An agent can draw a surface in the conversation where a picture or a form
 says more than text: a chart, a table, a few figures, a timeline or a form.
-It draws with `show`, a tool that the runner gives every harness, in
+It draws with `show`, a tool that the runner gives the harness, in
 [A2UI](https://a2ui.org), a format in which an agent describes an interface
-as data, and the web UI renders the surface.
+as data, and the web UI renders the surface. An agent has `show` only in a
+turn whose message came from a client that shows surfaces, as the web UI
+does. A client that sends its messages [over A2A](../reference/api/a2a.md)
+shows none, and the agent answers it in text.
 
 ![An email draft that waits for an answer](../../../assets/screens/surface.png)
 

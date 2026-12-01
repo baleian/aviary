@@ -65,6 +65,9 @@ Queues the message as a turn, and returns the turn's
 - **The content.** The text of the message is its text parts, with a blank
   line between them. A message with a part of another kind is refused with
   `ContentTypeNotSupportedError`.
+- **Surfaces.** The sender of the message shows no
+  [surfaces](../../use/surfaces.md), so the agent has nothing to draw them
+  with in the turn.
 - **The response.** By default, the response is the task once the turn has
   ended or waits for an approval. With `configuration.returnImmediately`,
   it is the task as it is when the message is accepted. A Supervisor that

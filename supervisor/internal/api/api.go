@@ -697,7 +697,8 @@ func (a *api) createMessage(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 	}
-	message := store.Message{Text: request.Text, Attachments: request.Attachments, Action: action}
+	// The clients of this request show surfaces.
+	message := store.Message{Text: request.Text, Attachments: request.Attachments, Action: action, Surfaces: true}
 	turn, err := a.driver.Accept(r.Context(), sessionID, callerOf(r).id, message)
 	if err != nil {
 		return err
