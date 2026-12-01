@@ -1669,7 +1669,9 @@ func (s *records) ResolveApproval(ctx context.Context, turnID uuid.UUID, id, out
 
 func (s *records) Approval(ctx context.Context, turnID uuid.UUID, id string) (store.Approval, error) {
 	row, err := s.queries.GetApproval(ctx, db.GetApprovalParams{TurnID: key.ID(turnID), ID: id})
-	approval := store.Approval{Request: row.Request, Answered: row.AnsweredAt != nil, Resolved: row.ResolvedAt != nil}
+	approval := store.Approval{
+		Request: row.Request, RequestedAt: row.RequestedAt, Answered: row.AnsweredAt != nil, Resolved: row.ResolvedAt != nil,
+	}
 	if row.AnsweredBy != nil {
 		approval.AnsweredBy = uuid.UUID(*row.AnsweredBy)
 	}

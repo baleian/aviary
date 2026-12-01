@@ -527,6 +527,8 @@ const (
 type Approval struct {
 	// Request is the request as the runner reported it.
 	Request json.RawMessage
+	// RequestedAt is when the request was stored.
+	RequestedAt time.Time
 	// Answered reports whether a person has answered, and Resolved whether
 	// the request no longer waits: the harness has received its answer, or
 	// the request was cancelled.

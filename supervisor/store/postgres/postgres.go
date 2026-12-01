@@ -1387,7 +1387,9 @@ func (s *records) Approval(ctx context.Context, turnID uuid.UUID, id string) (st
 	if errors.Is(err, pgx.ErrNoRows) {
 		return store.Approval{}, store.ErrNotFound
 	}
-	approval := store.Approval{Request: row.Request, Answered: row.AnsweredAt != nil, Resolved: row.ResolvedAt != nil}
+	approval := store.Approval{
+		Request: row.Request, RequestedAt: row.RequestedAt, Answered: row.AnsweredAt != nil, Resolved: row.ResolvedAt != nil,
+	}
 	if row.AnsweredBy != nil {
 		approval.AnsweredBy = *row.AnsweredBy
 	}

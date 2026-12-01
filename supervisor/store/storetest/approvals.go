@@ -155,8 +155,13 @@ func (suite suite) testApprovals(t *testing.T) {
 	if waiting := waiting(); !keepsAll(t, waiting, first, second) {
 		t.Errorf("WaitingApprovals = %s, want requests 1 and 2", waiting)
 	}
-	if asked, err := st.Approval(ctx, turn, "1"); err != nil || !keeps(t, asked.Request, first) || asked.Answered || asked.Resolved {
+	asked, err := st.Approval(ctx, turn, "1")
+	if err != nil || !keeps(t, asked.Request, first) || asked.Answered || asked.Resolved {
 		t.Errorf("waiting request = %+v: %v", asked, err)
+	}
+	// A request is as old as when it was first stored.
+	if next, err := st.Approval(ctx, turn, "2"); err != nil || asked.RequestedAt.IsZero() || next.RequestedAt.Before(asked.RequestedAt) {
+		t.Errorf("requests 1 and 2 were stored at %v and %v: %v", asked.RequestedAt, next.RequestedAt, err)
 	}
 	if _, err := st.Approval(ctx, turn, "3"); err != store.ErrNotFound {
 		t.Errorf("Approval of an unreported request = %v, want ErrNotFound", err)
