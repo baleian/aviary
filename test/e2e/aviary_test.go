@@ -92,6 +92,10 @@ func TestAviary(t *testing.T) {
 				surfaces(t, harness)
 			})
 		}
+		t.Run("an agent draws surfaces for a client of A2A", func(t *testing.T) {
+			t.Parallel()
+			surfacesOverA2A(t)
+		})
 	})
 	if !surfaced {
 		t.Fatal("not running the tests that replace the Supervisors, to keep their logs of the failed turns")
