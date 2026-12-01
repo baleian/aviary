@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"io"
+	"iter"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +14,7 @@ import (
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/a2aproject/a2a-go/v2/a2aclient"
 	"github.com/a2aproject/a2a-go/v2/a2aclient/agentcard"
+	"github.com/google/uuid"
 
 	"aviary/supervisor/internal/driver"
 )
@@ -88,6 +91,100 @@ func texts(parts a2a.ContentParts) []string {
 	return texts
 }
 
+// updates are the events of an A2A stream, read as they come.
+type updates struct {
+	t      *testing.T
+	events chan a2a.Event
+	// failed has the error that ended the stream, if one did.
+	failed chan error
+}
+
+// receiving reads the events of the stream as they come.
+func receiving(t *testing.T, stream iter.Seq2[a2a.Event, error]) *updates {
+	u := &updates{t: t, events: make(chan a2a.Event, 64), failed: make(chan error, 1)}
+	go func() {
+		defer close(u.events)
+		for event, err := range stream {
+			if err != nil {
+				u.failed <- err
+				return
+			}
+			u.events <- event
+		}
+	}()
+	return u
+}
+
+// next returns the stream's next event.
+func (u *updates) next() a2a.Event {
+	u.t.Helper()
+	select {
+	case event, more := <-u.events:
+		if !more {
+			select {
+			case err := <-u.failed:
+				u.t.Fatalf("the stream failed: %v", err)
+			default:
+				u.t.Fatal("the stream ended")
+			}
+		}
+		return event
+	case <-time.After(patience):
+		u.t.Fatal("the stream neither sent an event nor ended")
+	}
+	return nil
+}
+
+// expect returns the stream's next event, which must be of the type.
+func expect[E a2a.Event](u *updates) E {
+	u.t.Helper()
+	event := u.next()
+	expected, is := event.(E)
+	if !is {
+		u.t.Fatalf("the stream sent %T %+v, want %T", event, event, expected)
+	}
+	return expected
+}
+
+// task returns the stream's next event, which must be a task.
+func (u *updates) task() *a2a.Task {
+	u.t.Helper()
+	return expect[*a2a.Task](u)
+}
+
+// status returns the status of the stream's next event, which must be a
+// status update.
+func (u *updates) status() a2a.TaskStatus {
+	u.t.Helper()
+	return expect[*a2a.TaskStatusUpdateEvent](u).Status
+}
+
+// chunk returns the stream's next event, which must be an artifact update.
+func (u *updates) chunk() *a2a.TaskArtifactUpdateEvent {
+	u.t.Helper()
+	return expect[*a2a.TaskArtifactUpdateEvent](u)
+}
+
+// over waits for the stream to end, and returns the error that ended it, if
+// one did.
+func (u *updates) over() error {
+	u.t.Helper()
+	select {
+	case event, more := <-u.events:
+		if more {
+			u.t.Fatalf("the stream sent %T %+v, want it to end", event, event)
+		}
+		select {
+		case err := <-u.failed:
+			return err
+		default:
+		}
+	case <-time.After(patience):
+		u.t.Fatal("the stream did not end")
+	}
+	return nil
+}
+
 // An agent's card names the agent, and the address and the bindings at which
 // it is served.
 func TestAgentCard(t *testing.T) {
@@ -117,7 +214,7 @@ func TestAgentCard(t *testing.T) {
 		card.Skills[0].Description != "Writes release notes." || len(card.Skills[0].Tags) == 0 {
 		t.Errorf("skills = %+v", card.Skills)
 	}
-	if card.Capabilities.Streaming || card.Capabilities.PushNotifications || len(card.DefaultInputModes) == 0 || len(card.DefaultOutputModes) == 0 {
+	if !card.Capabilities.Streaming || card.Capabilities.PushNotifications || len(card.DefaultInputModes) == 0 || len(card.DefaultOutputModes) == 0 {
 		t.Errorf("capabilities = %+v, modes in %v, out %v", card.Capabilities, card.DefaultInputModes, card.DefaultOutputModes)
 	}
 	// The card that a client is served works: the client reaches the agent.
@@ -210,7 +307,9 @@ func TestTask(t *testing.T) {
 			runner.report(started("harness-session-1"))
 			runner.report(said("Hello "))
 			runner.report(said("there"))
-			if working := task(t, remote, accepted.ID); working.Status.State != a2a.TaskStateWorking || len(working.Artifacts) != 0 {
+			// The task of a running turn has what the agent has said so far.
+			if working := task(t, remote, accepted.ID); working.Status.State != a2a.TaskStateWorking || len(working.Artifacts) != 1 ||
+				strings.Join(texts(working.Artifacts[0].Parts), "|") != "Hello there" {
 				t.Errorf("task of the running turn is %s with the artifacts %+v", working.Status.State, working.Artifacts)
 			}
 			runner.report(finished("end_turn", nil))
@@ -384,6 +483,18 @@ func TestRefusedA2ARequests(t *testing.T) {
 				if _, err := remote.SendMessage(ctx, &a2a.SendMessageRequest{Message: row.message, Config: at}); !errors.Is(err, row.refusal) {
 					t.Errorf("%s: %v, want %v", what, err, row.refusal)
 				}
+				// A stream of it is refused in the same way.
+				stream := receiving(t, remote.SendStreamingMessage(ctx, &a2a.SendMessageRequest{Message: row.message}))
+				select {
+				case err := <-stream.failed:
+					if !errors.Is(err, row.refusal) {
+						t.Errorf("a stream of %s: %v, want %v", what, err, row.refusal)
+					}
+				case event := <-stream.events:
+					t.Errorf("a stream of %s began with %+v, want %v", what, event, row.refusal)
+				case <-time.After(patience):
+					t.Errorf("a stream of %s is silent, want %v", what, row.refusal)
+				}
 			}
 			for what, id := range map[string]a2a.TaskID{
 				"a task that does not exist": "0193a8b0-0000-7000-8000-000000000001",
@@ -394,9 +505,17 @@ func TestRefusedA2ARequests(t *testing.T) {
 					t.Errorf("get %s: %v, want %v", what, err, a2a.ErrTaskNotFound)
 				}
 			}
-			for _, err := range remote.SendStreamingMessage(ctx, &a2a.SendMessageRequest{Message: saying("", "hello")}) {
-				if !errors.Is(err, a2a.ErrUnsupportedOperation) {
-					t.Errorf("a streaming message: %v, want %v", err, a2a.ErrUnsupportedOperation)
+			// A task has a stream until it has ended.
+			for what, row := range map[string]struct {
+				id      a2a.TaskID
+				refusal error
+			}{
+				"a task that has ended":      {ended.ID, a2a.ErrUnsupportedOperation},
+				"a task that does not exist": {"0193a8b0-0000-7000-8000-000000000001", a2a.ErrTaskNotFound},
+				"another agent's task":       {foreign.ID, a2a.ErrTaskNotFound},
+			} {
+				if err := receiving(t, remote.SubscribeToTask(ctx, &a2a.SubscribeToTaskRequest{ID: row.id})).over(); !errors.Is(err, row.refusal) {
+					t.Errorf("subscribe to %s: %v, want %v", what, err, row.refusal)
 				}
 			}
 			// The refused messages started nothing.
@@ -467,5 +586,193 @@ func TestStoppingSupervisorAnswersWaitingMessages(t *testing.T) {
 		}
 	case <-time.After(patience):
 		t.Fatal("the waiting message was not answered")
+	}
+}
+
+// A message that is sent for a stream is answered with its task, and then
+// with what happens in the turn until it has ended.
+func TestTaskStream(t *testing.T) {
+	t.Parallel()
+	for _, binding := range bindings {
+		t.Run(string(binding), func(t *testing.T) {
+			t.Parallel()
+			aviary := install(t)
+			s := aviary.supervisor()
+			remote := s.remote(s.agent(s.project(), `{"harness": "opencode"}`), binding)
+
+			sent := saying("", "hello")
+			stream := receiving(t, remote.SendStreamingMessage(context.Background(), &a2a.SendMessageRequest{Message: sent}))
+			accepted := stream.task()
+			if state := accepted.Status.State; (state != a2a.TaskStateSubmitted && state != a2a.TaskStateWorking) || accepted.ContextID == "" ||
+				len(accepted.History) != 1 || accepted.History[0].ID != sent.ID || len(accepted.Artifacts) != 0 {
+				t.Errorf("the stream began with the task %+v, history %+v", accepted, accepted.History)
+			}
+			runner := aviary.given(string(accepted.ID))
+			runner.report(started("harness-session-1"))
+			if working := stream.status(); working.State != a2a.TaskStateWorking || working.Timestamp == nil {
+				t.Errorf("status of the started turn = %+v", working)
+			}
+
+			// The first chunk of what the agent says makes the response
+			// artifact, and the later ones are appended to it.
+			runner.report(said("Let me "))
+			first := stream.chunk()
+			if first.Append || first.LastChunk || first.TaskID != accepted.ID || first.ContextID != accepted.ContextID ||
+				first.Artifact.ID != "response" || first.Artifact.Name != "response" || !slices.Equal(texts(first.Artifact.Parts), []string{"Let me "}) {
+				t.Errorf("first chunk = %+v, artifact %+v", first, first.Artifact)
+			}
+			runner.report(said("look."))
+			if next := stream.chunk(); !next.Append || next.Artifact.ID != first.Artifact.ID || !slices.Equal(texts(next.Artifact.Parts), []string{"look."}) {
+				t.Errorf("second chunk = %+v, artifact %+v", next, next.Artifact)
+			}
+			// What the agent says after it did something else is another
+			// message, which begins with a blank line.
+			runner.report(message{"tool.call", map[string]string{"id": "t1", "title": "ls"}})
+			runner.report(said("Two files."))
+			if after := stream.chunk(); !after.Append || !slices.Equal(texts(after.Artifact.Parts), []string{"\n\nTwo files."}) {
+				t.Errorf("chunk of the next message = %+v, artifact %+v", after, after.Artifact)
+			}
+
+			runner.report(finished("end_turn", nil))
+			if done := stream.status(); done.State != a2a.TaskStateCompleted || done.Timestamp == nil {
+				t.Errorf("last status = %+v", done)
+			}
+			if err := stream.over(); err != nil {
+				t.Errorf("the stream of the completed turn ended with %v", err)
+			}
+			// The chunks amount to the artifact of the task.
+			if read := task(t, remote, accepted.ID); len(read.Artifacts) != 1 || read.Artifacts[0].ID != first.Artifact.ID ||
+				strings.Join(texts(read.Artifacts[0].Parts), "") != "Let me look.\n\nTwo files." {
+				t.Errorf("artifacts of the task = %+v", read.Artifacts)
+			}
+		})
+	}
+}
+
+// A subscriber to a task gets the task as it is, and then what happens in its
+// turn, as the stream of the task's message does.
+func TestSubscribedTask(t *testing.T) {
+	t.Parallel()
+	for _, binding := range bindings {
+		t.Run(string(binding), func(t *testing.T) {
+			t.Parallel()
+			aviary := install(t)
+			s := aviary.supervisor()
+			remote := s.remote(s.agent(s.project(), `{"harness": "opencode"}`), binding)
+			ctx := context.Background()
+
+			accepted := tell(t, remote, saying("", "hello"))
+			runner := aviary.given(string(accepted.ID))
+			runner.report(started("harness-session-1"))
+			runner.report(said("Let me "))
+			stream := receiving(t, remote.SubscribeToTask(ctx, &a2a.SubscribeToTaskRequest{ID: accepted.ID}))
+			if current := stream.task(); current.ID != accepted.ID || current.Status.State != a2a.TaskStateWorking || len(current.History) != 1 ||
+				len(current.Artifacts) != 1 || !slices.Equal(texts(current.Artifacts[0].Parts), []string{"Let me "}) {
+				t.Errorf("the stream began with the task %+v, artifacts %+v", current, current.Artifacts)
+			}
+			runner.report(said("look."))
+			if next := stream.chunk(); !next.Append || next.Artifact.ID != "response" || !slices.Equal(texts(next.Artifact.Parts), []string{"look."}) {
+				t.Errorf("chunk = %+v, artifact %+v", next, next.Artifact)
+			}
+
+			// Every subscriber gets what happens from then on.
+			late := receiving(t, remote.SubscribeToTask(ctx, &a2a.SubscribeToTaskRequest{ID: accepted.ID}))
+			if current := late.task(); len(current.Artifacts) != 1 || !slices.Equal(texts(current.Artifacts[0].Parts), []string{"Let me look."}) {
+				t.Errorf("the later stream began with the artifacts %+v", current.Artifacts)
+			}
+			runner.report(failed("harness_error", "the model refused the request"))
+			for _, stream := range []*updates{stream, late} {
+				if last := stream.status(); last.State != a2a.TaskStateFailed || last.Message == nil || last.Message.Parts[0].Text() != "the model refused the request" {
+					t.Errorf("last status = %+v, message %+v", last, last.Message)
+				}
+				if err := stream.over(); err != nil {
+					t.Errorf("the stream of the failed turn ended with %v", err)
+				}
+			}
+		})
+	}
+}
+
+// When the event log loses events of a turn, they follow again from the
+// first, and so does what the agent said: its first chunk replaces what the
+// task has.
+func TestStreamOfATurnWhoseEventsTheLogLost(t *testing.T) {
+	t.Parallel()
+	aviary := install(t)
+	s := aviary.supervisor()
+	remote := s.remote(s.agent(s.project(), `{"harness": "opencode"}`), a2a.TransportProtocolJSONRPC)
+
+	stream := receiving(t, remote.SendStreamingMessage(context.Background(), &a2a.SendMessageRequest{Message: saying("", "hello")}))
+	accepted := stream.task()
+	runner := aviary.given(string(accepted.ID))
+	runner.report(started("harness-session-1"))
+	runner.report(said("one "))
+	if working, first := stream.status(), stream.chunk(); working.State != a2a.TaskStateWorking || first.Append {
+		t.Errorf("the stream went on with the status %+v and the chunk %+v", working, first)
+	}
+
+	if err := aviary.log.Expire(context.Background(), uuid.MustParse(string(accepted.ID)), 0); err != nil {
+		t.Fatal(err)
+	}
+	runner.report(said("two"))
+	if again := stream.status(); again.State != a2a.TaskStateWorking {
+		t.Errorf("status of the turn whose events follow again = %+v", again)
+	}
+	if replaced := stream.chunk(); replaced.Append || !slices.Equal(texts(replaced.Artifact.Parts), []string{"one "}) {
+		t.Errorf("first chunk again = %+v, artifact %+v", replaced, replaced.Artifact)
+	}
+	if next := stream.chunk(); !next.Append || !slices.Equal(texts(next.Artifact.Parts), []string{"two"}) {
+		t.Errorf("next chunk = %+v, artifact %+v", next, next.Artifact)
+	}
+	runner.report(finished("end_turn", nil))
+	if done := stream.status(); done.State != a2a.TaskStateCompleted {
+		t.Errorf("last status = %+v", done)
+	}
+	if err := stream.over(); err != nil {
+		t.Errorf("the stream ended with %v", err)
+	}
+}
+
+// A Supervisor that stops ends its streams. The tasks go on, and a client
+// subscribes to them again at another Supervisor.
+func TestStoppingSupervisorEndsStreams(t *testing.T) {
+	t.Parallel()
+	// The other Supervisor finds the turn when it sweeps.
+	aviary := install(t, func(config *driver.Config) { config.Sweep = 100 * time.Millisecond })
+	stopping := aviary.supervisor()
+	agent := stopping.agent(stopping.project(), `{"harness": "opencode"}`)
+	ctx := context.Background()
+
+	stream := receiving(t, stopping.remote(agent, a2a.TransportProtocolHTTPJSON).SendStreamingMessage(ctx, &a2a.SendMessageRequest{Message: saying("", "hello")}))
+	accepted := stream.task()
+	runner := aviary.given(string(accepted.ID))
+	runner.report(started("harness-session-1"))
+	runner.report(said("one "))
+	if working, first := stream.status(), stream.chunk(); working.State != a2a.TaskStateWorking || first.Append {
+		t.Errorf("the stream went on with the status %+v and the chunk %+v", working, first)
+	}
+	// Started after the dispatch, so that the stopping Supervisor follows
+	// the turn.
+	other := aviary.supervisor()
+	stopping.stop()
+	if err := stream.over(); err != nil {
+		t.Errorf("the stream of the stopped Supervisor ended with %v", err)
+	}
+
+	again := receiving(t, other.remote(agent, a2a.TransportProtocolHTTPJSON).SubscribeToTask(ctx, &a2a.SubscribeToTaskRequest{ID: accepted.ID}))
+	if current := again.task(); current.Status.State != a2a.TaskStateWorking || len(current.Artifacts) != 1 ||
+		!slices.Equal(texts(current.Artifacts[0].Parts), []string{"one "}) {
+		t.Errorf("the stream of the other Supervisor began with the task %+v, artifacts %+v", current, current.Artifacts)
+	}
+	runner.report(said("two"))
+	runner.report(finished("end_turn", nil))
+	if next := again.chunk(); !next.Append || !slices.Equal(texts(next.Artifact.Parts), []string{"two"}) {
+		t.Errorf("chunk = %+v, artifact %+v", next, next.Artifact)
+	}
+	if done := again.status(); done.State != a2a.TaskStateCompleted {
+		t.Errorf("last status = %+v", done)
+	}
+	if err := again.over(); err != nil {
+		t.Errorf("the stream ended with %v", err)
 	}
 }

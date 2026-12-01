@@ -47,6 +47,12 @@ func taskOf(turn store.Turn, items []json.RawMessage) *a2a.Task {
 	return task
 }
 
+// statusEvent returns the event that tells a stream the task's status as its
+// turn has it.
+func statusEvent(turn store.Turn, task *a2a.Task) *a2a.TaskStatusUpdateEvent {
+	return &a2a.TaskStatusUpdateEvent{TaskID: task.ID, ContextID: task.ContextID, Status: statusOf(turn, task)}
+}
+
 // statusOf returns the task's status for the state of its turn, since when
 // the turn has been in that state. A turn that did not complete says why.
 func statusOf(turn store.Turn, task *a2a.Task) a2a.TaskStatus {

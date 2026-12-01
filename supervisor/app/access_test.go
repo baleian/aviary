@@ -12,7 +12,9 @@ import (
 )
 
 // answered sends a request with token and returns the response status. It
-// does not read the body, since an event stream does not end.
+// does not read the body, since an event stream does not end, and accepts
+// JSON, so that a refused stream of the A2A protocol is answered with a
+// status.
 func (s *supervisor) answered(token, method, path, body string) int {
 	s.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), patience)
@@ -21,6 +23,7 @@ func (s *supervisor) answered(token, method, path, body string) int {
 	if err != nil {
 		s.t.Fatal(err)
 	}
+	request.Header.Set("Accept", "application/json")
 	if token != "" {
 		request.Header.Set("Authorization", "Bearer "+token)
 	}
@@ -171,6 +174,11 @@ func TestWhoMayDoWhat(t *testing.T) {
 		{"POST", "/a2a/agents/" + agent + "/message:send?A2A-Version=1.0", `{"message": {"messageId": "m1", "parts": [{"text": "hello"}]}, "configuration": {"returnImmediately": true}}`, "ppppffpffh"},
 		{"POST", "/a2a/agents/" + agent + "/message:send?A2A-Version=1.0", `{"message": {"messageId": "m2", "contextId": "` + session + `", "parts": [{"text": "hello"}]}}`, "pffpfffffh"},
 		{"GET", "/a2a/agents/" + agent + "/tasks/" + turn + "?A2A-Version=1.0", ``, "pphphphphh"},
+		// The streams are open to those who may send the message or read the
+		// task.
+		{"POST", "/a2a/agents/" + agent + "/message:stream?A2A-Version=1.0", `{"message": {"messageId": "m3", "parts": [{"text": "hello"}]}}`, "ppppffpffh"},
+		{"POST", "/a2a/agents/" + agent + "/message:stream?A2A-Version=1.0", `{"message": {"messageId": "m4", "contextId": "` + session + `", "parts": [{"text": "hello"}]}}`, "pffpfffffh"},
+		{"GET", "/a2a/agents/" + agent + "/tasks/" + turn + ":subscribe?A2A-Version=1.0", ``, "pphphphphh"},
 	} {
 		for i, caller := range callers {
 			status := s.answered(caller, row.method, row.path, row.body)

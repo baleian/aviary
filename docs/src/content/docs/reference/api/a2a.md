@@ -31,20 +31,22 @@ Returns the agent's card. It names the agent by its name and description,
 or by its slug where it has none, and lists the address with its bindings:
 at the installation's `supervisor.url` (see
 [Configuration](../configuration.md#supervisor)), or else at the address of
-the request. The agent has one skill, itself. The card does not say how
-callers authenticate. Every member of the agent's project may read it. A
-deleted agent has no card: returns 404.
+the request. The agent has one skill, itself, and its capabilities say that
+it streams. The card does not say how callers authenticate. Every member of
+the agent's project may read it. A deleted agent has no card: returns 404.
 
 ## Operations
 
-The agents support the operations below. The others, such as streaming,
-listing and cancelling tasks, and push notifications, are refused with the
-protocol's errors.
+The agents support the operations below. The others, such as listing and
+cancelling tasks, and push notifications, are refused with the protocol's
+errors.
 
 | Operation | JSON-RPC method | HTTP+JSON request |
 | --- | --- | --- |
 | [Send a message](#send-a-message) | `SendMessage` | `POST /a2a/agents/{id}/message:send` |
+| [Send a message for a stream](#send-a-message-for-a-stream) | `SendStreamingMessage` | `POST /a2a/agents/{id}/message:stream` |
 | [Read a task](#read-a-task) | `GetTask` | `GET /a2a/agents/{id}/tasks/{task}` |
+| [Subscribe to a task](#subscribe-to-a-task) | `SubscribeToTask` | `GET /a2a/agents/{id}/tasks/{task}:subscribe` |
 
 ### Send a message
 
@@ -69,11 +71,22 @@ task that has not ended, or has ended itself, and with a server error if
 too many turns are queued. A message with a `taskId` is refused too: a task
 takes no more messages.
 
+### Send a message for a stream
+
+Queues the message as [Send a message](#send-a-message) does, with the same
+refusals, and answers with the [stream](#streams) of the turn's task.
+
 ### Read a task
 
 Returns the [task](#tasks) of a turn that the caller may read. A task that
 the caller may not read, or that is not the agent's, is reported as not
 found.
+
+### Subscribe to a task
+
+Answers with the [stream](#streams) of a task that the caller may read. A
+task that has ended has no stream: the request is refused with
+`UnsupportedOperationError`.
 
 ## Tasks
 
@@ -91,8 +104,31 @@ the turn's session.
 
 - **`history`** has the message that started the turn, with the `messageId`
   that its sender gave it.
-- **`artifacts`** has, once the turn has ended, the artifact `response`:
-  what the agent said, with a text part for each of its messages. The parts
-  read as one text: each part after the first begins with a blank line. A
-  turn that did not complete keeps what the agent had said until then. What
-  else the agent did is in the turn's [record](./turns.md#turn-records).
+- **`artifacts`** has the artifact `response` once the agent has said
+  something: what the agent has said so far, with a text part for each of
+  its messages. The parts read as one text: each part after the first
+  begins with a blank line. A turn that did not complete keeps what the
+  agent had said until then. What else the agent did is in the turn's
+  [record](./turns.md#turn-records).
+
+## Streams
+
+The stream of a task begins with the task as it is, and goes on with what
+happens in its turn until the turn has ended. Every 15 seconds, a comment
+keeps the stream from being closed as idle.
+
+| Event | Sent when |
+| --- | --- |
+| `statusUpdate` | The turn started: `TASK_STATE_WORKING`. The turn ended: the task's last status, which is the last event of the stream. |
+| `artifactUpdate` | The agent said something: the next chunk of the artifact `response`. |
+
+- **Chunks.** The first chunk of a task without the artifact makes it, and
+  every later chunk has `append`: its part follows the parts that the
+  artifact has, and all of them read as one text. A chunk that begins
+  another message of the agent begins with a blank line. No chunk has
+  `lastChunk`: the artifact is complete once the task has ended.
+- **What comes again.** If the event log loses events of a turn, what the
+  agent said follows again from its beginning: a chunk without `append`
+  replaces the artifact.
+- **A Supervisor that stops** ends its streams without a last status. The
+  tasks go on, and a client subscribes to them again.
