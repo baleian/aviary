@@ -90,6 +90,31 @@ it("passes the headers of an event stream on before its first event", async () =
   expect(answer?.headers.get("content-type")).toBe("text/event-stream");
 });
 
+it("breaks an event stream whose connection to the API breaks", async () => {
+  // The API begins a stream, and then its connection breaks, as when the
+  // API restarts.
+  let cut = () => {};
+  const url = await serving((request, response) => {
+    response.writeHead(200, { "Content-Type": "text/event-stream" });
+    response.write("data: {}\n\n");
+    cut = () => request.socket.destroy();
+  });
+  const answer = await fetch(url + "a2a/agents/a1/tasks/t1:subscribe");
+  const events = answer.body!.getReader();
+  expect((await events.read()).done).toBe(false);
+  cut();
+  // The reader learns of it, rather than waiting on a stream that will
+  // say no more.
+  const then = await Promise.race([
+    events.read().then(
+      (next) => (next.done ? "ended" : "went on"),
+      () => "broke",
+    ),
+    new Promise<string>((resolve) => setTimeout(() => resolve("silent"), 2000)),
+  ]);
+  expect(then).toBe("broke");
+});
+
 it("builds the licenses of the packages that it bundles in", async () => {
   const { output } = (await build({
     mode: "production",

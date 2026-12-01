@@ -113,13 +113,19 @@ function passOn(target: string): ProxyOptions {
     target,
     changeOrigin: true,
     configure(proxy) {
-      // An event stream opens when its headers arrive, which may be long
-      // before the first event, so flush them instead of waiting for the
-      // first chunk.
       proxy.on("proxyRes", (answer, _request, response) => {
+        // An event stream opens when its headers arrive, which may be long
+        // before the first event, so flush them instead of waiting for the
+        // first chunk.
         if (answer.headers["content-type"]?.startsWith("text/event-stream")) {
           setImmediate(() => response.flushHeaders());
         }
+        // The connection to the API may break in the middle of an answer,
+        // as when the API restarts during an event stream. The browser's
+        // breaks with it, rather than staying open and silent.
+        answer.on("close", () => {
+          if (!answer.complete) response.destroy();
+        });
       });
     },
   };
