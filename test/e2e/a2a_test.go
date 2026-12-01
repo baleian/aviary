@@ -29,18 +29,19 @@ func (asAdministrator) RoundTrip(request *http.Request) (*http.Response, error) 
 
 // saidIn returns the text of the task's artifacts.
 func saidIn(task *a2a.Task) string {
-	var texts []string
+	var said strings.Builder
 	for _, artifact := range task.Artifacts {
 		for _, part := range artifact.Parts {
-			texts = append(texts, part.Text())
+			said.WriteString(part.Text())
 		}
 	}
-	return strings.Join(texts, "\n")
+	return said.String()
 }
 
 // An agent is an agent of the A2A protocol. A client of the protocol finds
 // it by its card, sends it a message and gets the task of the message's
-// turn, and the next message in the task's context continues the session.
+// turn, and the next message in the task's context continues the session:
+// its stream tells what the agent says as its task has it afterwards.
 func overA2A(t *testing.T) {
 	served := newAgent(t, fmt.Sprintf(`{"harness": %q}`, harnesses[0]))
 	address := apiURL + "/a2a/agents/" + served.id
@@ -73,7 +74,7 @@ func overA2A(t *testing.T) {
 		t.Errorf("first task is %s and says %q, want it completed with the reply", first.Status.State, saidIn(first))
 	}
 
-	// The other binding, in the same context, without waiting for the answer.
+	// The other binding, in the same context, as a stream.
 	over, err := a2aclient.NewFromEndpoints(ctx, []*a2a.AgentInterface{a2a.NewAgentInterface(address, a2a.TransportProtocolHTTPJSON)}, transports...)
 	if err != nil {
 		t.Fatal(err)
@@ -81,33 +82,49 @@ func overA2A(t *testing.T) {
 	defer over.Destroy()
 	next := a2a.NewMessage(a2a.MessageRoleUser, a2a.NewTextPart("recall"))
 	next.ContextID = first.ContextID
-	result, err = over.SendMessage(ctx, &a2a.SendMessageRequest{Message: next, Config: &a2a.SendMessageConfig{ReturnImmediately: true}})
-	if err != nil {
-		t.Fatalf("send the next message: %v", err)
-	}
-	second, isTask := result.(*a2a.Task)
-	if !isTask || second.ContextID != first.ContextID || second.ID == first.ID {
-		t.Fatalf("the next message was answered with %+v, want another task in the context", result)
-	}
-	eventually(t, patience, "the second task has not ended", func() bool {
-		read, err := over.GetTask(ctx, &a2a.GetTaskRequest{ID: second.ID})
+	var second *a2a.Task
+	var told strings.Builder
+	var last a2a.TaskState
+	for update, err := range over.SendStreamingMessage(ctx, &a2a.SendMessageRequest{Message: next}) {
 		if err != nil {
-			t.Fatalf("read the second task: %v", err)
+			t.Fatalf("stream of the next message: %v", err)
 		}
-		second = read
-		return read.Status.State.Terminal()
-	})
-	if second.Status.State != a2a.TaskStateCompleted || !strings.Contains(saidIn(second), "say ready") {
-		t.Errorf("second task is %s and says %q, want the agent to recall the first message", second.Status.State, saidIn(second))
+		switch update := update.(type) {
+		case *a2a.Task:
+			second = update
+		case *a2a.TaskArtifactUpdateEvent:
+			for _, part := range update.Artifact.Parts {
+				told.WriteString(part.Text())
+			}
+		case *a2a.TaskStatusUpdateEvent:
+			last = update.Status.State
+		}
 	}
-	if len(second.History) != 1 || second.History[0].ID != next.ID {
-		t.Errorf("history of the second task = %+v, want the message %s", second.History, next.ID)
+	if second == nil || second.ContextID != first.ContextID || second.ID == first.ID {
+		t.Fatalf("the stream of the next message began with %+v, want another task in the context", second)
+	}
+	if last != a2a.TaskStateCompleted || !strings.Contains(told.String(), "say ready") {
+		t.Errorf("the stream ended with %s and told %q, want the agent to recall the first message", last, told.String())
+	}
+	read, err := over.GetTask(ctx, &a2a.GetTaskRequest{ID: second.ID})
+	if err != nil {
+		t.Fatalf("read the second task: %v", err)
+	}
+	if read.Status.State != a2a.TaskStateCompleted || saidIn(read) != told.String() {
+		t.Errorf("second task is %s and says %q, want what its stream told: %q", read.Status.State, saidIn(read), told.String())
+	}
+	if len(read.History) != 1 || read.History[0].ID != next.ID {
+		t.Errorf("history of the second task = %+v, want the message %s", read.History, next.ID)
 	}
 
 	// The tasks are the turns of one session.
-	var listed struct{ Turns []turn }
-	if status := request(t, "GET", "/v1/sessions/"+first.ContextID+"/turns", "", &listed); status != http.StatusOK ||
-		len(listed.Turns) != 2 || listed.Turns[0].ID != string(second.ID) || listed.Turns[1].ID != string(first.ID) {
-		t.Errorf("turns of the context's session: got %d %+v, want the two tasks", status, listed.Turns)
+	listed, err := remote.ListTasks(ctx, &a2a.ListTasksRequest{ContextID: first.ContextID})
+	if err != nil || len(listed.Tasks) != 2 || listed.Tasks[0].ID != second.ID || listed.Tasks[1].ID != first.ID {
+		t.Errorf("tasks of the context = %+v, %v; want the two tasks", listed, err)
+	}
+	var turns struct{ Turns []turn }
+	if status := request(t, "GET", "/v1/sessions/"+first.ContextID+"/turns", "", &turns); status != http.StatusOK ||
+		len(turns.Turns) != 2 || turns.Turns[0].ID != string(second.ID) || turns.Turns[1].ID != string(first.ID) {
+		t.Errorf("turns of the context's session: got %d %+v, want the two tasks", status, turns.Turns)
 	}
 }
