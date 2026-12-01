@@ -5,13 +5,12 @@ description: The events of a running turn, why a turn fails, and the changes to 
 
 ## Turn events
 
-`GET /v1/turns/{id}/events` streams the turn's events as server-sent
-events, and ends after the turn's last event. A client that reconnects
-sends `Last-Event-ID` and receives the events after that one. For a turn
-whose events are no longer kept, the stream has only its last event. The
-events of a turn can come again: after `turn.rewound`, they follow again
-from `turn.started`, and a client that has assembled what the turn said
-discards it.
+A turn's events say what happens in it, as it happens. The
+[stream](./a2a.md#streams) of the turn's task tells them to a client that
+asks for the [activity extension](../extensions/activity/v1.md). The events
+of a turn can come again: after `turn.rewound`, they follow again from
+`turn.started`, and a client that has assembled what the turn said discards
+it.
 
 | Event | Data |
 | --- | --- |
@@ -77,7 +76,7 @@ Changes in quick succession are sent as one event, with the session as it
 is then. A caller is sent the sessions that it may read: its own with
 `sessions.run`, and everyone's with `sessions.view_all`. What the agent says
 and does is not sent here: a client that shows a conversation follows the
-events of its turn.
+[stream](./a2a.md#streams) of its turn's task.
 
 The stream starts with the changes after it opens, and cannot be resumed
 with `Last-Event-ID`. A client opens the stream and then reads the sessions

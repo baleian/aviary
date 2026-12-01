@@ -3,12 +3,14 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"net/http"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/google/uuid"
 	"google.golang.org/grpc/codes"
 
@@ -42,7 +44,6 @@ func TestTurn(t *testing.T) {
 	session := s.session(`{"harness": "codex", "instructions": "Be brief."}`)
 
 	accepted := s.send(session, "hello")
-	watching := s.watch(accepted.ID)
 	if accepted.State != "queued" || accepted.Seq != 1 || accepted.Text != "hello" || accepted.SessionID != session {
 		t.Errorf("accepted turn = %+v", accepted)
 	}
@@ -78,13 +79,12 @@ func TestTurn(t *testing.T) {
 	runner.report(message{"session.update", map[string]string{"title": "Greeting"}})
 	runner.report(message{"harness.note", map[string]string{"text": "for the runner only"}})
 	// The session takes no message while its turn runs.
-	var refusal struct{ Code string }
-	if status, _ := s.request("POST", "/v1/sessions/"+session+"/messages", `{"text": "again"}`, &refusal); status != http.StatusConflict || refusal.Code != "session_busy" {
-		t.Errorf("send to a busy session = %d %s, want 409 session_busy", status, refusal.Code)
+	if code, err := s.refused(session, "again"); !errors.Is(err, a2a.ErrUnsupportedOperation) || code != "session_busy" {
+		t.Errorf("send to a busy session: %v with the code %q, want it refused as session_busy", err, code)
 	}
 	runner.report(finished("end_turn", &store.Usage{TotalTokens: 18, InputTokens: 11, OutputTokens: 7}))
 
-	events := watching()
+	events := s.follow(accepted.ID)
 	expected := []string{"turn.started", "message.delta", "message.delta", "tool.call", "tool.update", "session.update", "turn.completed"}
 	if !slices.Equal(types(events), expected) {
 		t.Fatalf("event types = %v, want %v", types(events), expected)
@@ -163,10 +163,8 @@ func TestATurnThatLeftTheQueueIsRunning(t *testing.T) {
 	if record := s.turn(accepted.ID); record.State != "running" || record.StartedAt != nil || record.EndedAt != nil {
 		t.Errorf("dispatched turn = %+v, want running, and neither started nor ended", record)
 	}
-	var listed struct{ Turns []turn }
-	if status, _ := s.request("GET", "/v1/sessions/"+session+"/turns", "", &listed); status != http.StatusOK ||
-		len(listed.Turns) != 1 || listed.Turns[0].State != "running" {
-		t.Errorf("turns of the session = %d %+v, want the turn as running", status, listed.Turns)
+	if listed := s.turns(session); len(listed) != 1 || listed[0].State != "running" {
+		t.Errorf("turns of the session = %+v, want the turn as running", listed)
 	}
 	var read struct {
 		LastTurn turn `json:"last_turn"`
@@ -174,11 +172,14 @@ func TestATurnThatLeftTheQueueIsRunning(t *testing.T) {
 	if status, _ := s.request("GET", "/v1/sessions/"+session, "", &read); status != http.StatusOK || read.LastTurn.State != "running" {
 		t.Errorf("newest turn of the session = %d %+v, want it as running", status, read.LastTurn)
 	}
-	// It is asked to stop like a running turn.
-	var stopping turn
-	if status, _ := s.request("POST", "/v1/turns/"+accepted.ID+"/cancel", "", &stopping); status != http.StatusAccepted ||
-		stopping.State != "running" || stopping.CancelRequestedAt == nil {
-		t.Errorf("cancel dispatched turn = %d %+v, want 202 with the turn as running and asked to stop", status, stopping)
+	// It is asked to stop like a running turn: the answer waits for the turn
+	// to end.
+	s.cancelling(accepted.ID)
+	eventually(t, soon, "the dispatched turn is not asked to stop", func() bool {
+		return s.turn(accepted.ID).CancelRequestedAt != nil
+	})
+	if stopping := s.turn(accepted.ID); stopping.State != "running" || stopping.EndedAt != nil {
+		t.Errorf("the dispatched turn that was asked to stop = %+v, want it running", stopping)
 	}
 }
 
@@ -223,9 +224,8 @@ func TestQueue(t *testing.T) {
 	}
 
 	// A queued turn is cancelled at once and never runs.
-	var cancelled turn
-	if status, _ := s.request("POST", "/v1/turns/"+second.ID+"/cancel", "", &cancelled); status != http.StatusOK || cancelled.State != "cancelled" {
-		t.Errorf("cancel queued turn = %d %+v, want 200 cancelled", status, cancelled)
+	if cancelled, _, err := s.cancel(second.ID); err != nil || cancelled.State != "cancelled" {
+		t.Errorf("cancel queued turn = %+v, %v; want it cancelled", cancelled, err)
 	}
 	if events := s.follow(second.ID); ending(events) != "turn.cancelled" || len(types(events)) != 1 || !slices.Equal(told(events), []int{1}) {
 		t.Errorf("events of the cancelled queued turn = %v", events)
@@ -323,11 +323,8 @@ func TestQueueLimits(t *testing.T) {
 	running := s.send(s.session(), "one")
 	aviary.given(running.ID)
 	waiting := s.send(s.session(), "two")
-	var refusal struct{ Code string }
-	status, header := s.request("POST", "/v1/sessions/"+s.session()+"/messages", `{"text": "three"}`, &refusal)
-	if status != http.StatusTooManyRequests || refusal.Code != "queue_full" || header.Get("Retry-After") == "" {
-		t.Errorf("send to a full queue = %d %s, Retry-After %q; want 429 queue_full with Retry-After",
-			status, refusal.Code, header.Get("Retry-After"))
+	if code, err := s.refused(s.session(), "three"); !errors.Is(err, a2a.ErrServerError) || code != "queue_full" {
+		t.Errorf("send to a full queue: %v with the code %q, want it refused as queue_full", err, code)
 	}
 
 	events := s.follow(waiting.ID)
@@ -337,8 +334,8 @@ func TestQueueLimits(t *testing.T) {
 	if record := s.turn(waiting.ID); record.State != "expired" || record.EndedAt == nil || record.StartedAt != nil {
 		t.Errorf("expired turn = %+v", record)
 	}
-	if status, _ := s.request("POST", "/v1/turns/"+waiting.ID+"/cancel", "", &refusal); status != http.StatusConflict || refusal.Code != "turn_ended" {
-		t.Errorf("cancel expired turn = %d %s, want 409 turn_ended", status, refusal.Code)
+	if _, code, err := s.cancel(waiting.ID); !errors.Is(err, a2a.ErrTaskNotCancelable) || code != "turn_ended" {
+		t.Errorf("cancel expired turn: %v with the code %q, want it refused as turn_ended", err, code)
 	}
 	if given := aviary.service.Given(); len(given) != 1 {
 		t.Errorf("runners were given %v, want only the running turn", given)

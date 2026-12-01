@@ -54,7 +54,11 @@ The runner talks to the harness over its standard input and output with the
   the image does not set `AVIARY_MCP_TOOL_TITLE`. The skill
   `aviary-a2ui` tells the agent how; the runner writes it into
   `/home/.aviary/skills`, whose path the description of `show` gives, and
-  into `AVIARY_SKILLS_DIR`.
+  into `AVIARY_SKILLS_DIR`. A harness that starts for a message whose
+  sender shows no surfaces gets neither the server nor the skill in
+  `AVIARY_SKILLS_DIR`. A harness keeps what it started with: a turn whose
+  sender shows surfaces after one whose sender showed none, or the
+  reverse, starts a new harness, which resumes the session.
 - **Turns.** For each turn, the runner sends `session/prompt` with the
   message as text. The turn ends when the prompt returns, and the harness
   stays for the next turn. When a message carries an action that a person
@@ -66,7 +70,9 @@ The runner talks to the harness over its standard input and output with the
   that the message carries, in the message's order: the file's name, and its
   `file` URI in the home. A message with only files has no text. A link does
   not say what type the file is, and only `%`, `#` and `?` are escaped in its
-  path.
+  path. After these come the files elsewhere that the message names, each
+  as a `resource_link` with the file's address as the sender gave it, and
+  its name, or else the end of the address's path.
 - **Events.** From `session/update` notifications, the runner reports the
   agent's message and thought text, tool calls and their updates, plans, and
   a title that the harness gives the session. It advertises
@@ -126,10 +132,11 @@ The runner talks to the harness over its standard input and output with the
    of the harness's own tools, and calls of `show` are reported as tool
    calls.
 9. **Where the harness reads skills**, in `AVIARY_SKILLS_DIR`, such as
-   `/home/.claude/skills`. When it starts, the runner writes the skill
-   `aviary-a2ui` there, in a directory of that name, so that the harness
-   tells its model about it. In an image that does not set it, the agent
-   reads the skill where the description of `show` says.
+   `/home/.claude/skills`. When a harness starts, the runner writes the
+   skill `aviary-a2ui` there, in a directory of that name, so that the
+   harness tells its model about it, or deletes it there for a sender that
+   shows no surfaces. In an image that does not set it, the agent reads the
+   skill where the description of `show` says.
 
 Environment variables that start with `AVIARY_` are reserved for Aviary. The
 harness also sees the ones that the runner uses, such as

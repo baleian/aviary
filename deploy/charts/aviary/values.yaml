@@ -70,6 +70,11 @@ supervisor:
   # characters, as in https://*.example.com. Pages at the API's own address
   # need none.
   allowedOrigins: []
+  # The address at which clients reach the API, such as
+  # https://aviary.example.com. The agents' A2A cards name it. If empty, a
+  # card names the address of the request for it, which is not the clients'
+  # behind a proxy that changes the host or ends TLS.
+  url: ""
 
 # The installation's state metrics, such as the number of sandboxes in each
 # state. A separate pod serves them from the database with the Supervisor
@@ -173,6 +178,10 @@ runtime:
   # Maximum bytes of a file written into a session's workspace through the
   # API. The workspace is part of its sandbox's snapshots, which grow with it.
   maxFileBytes: 268435456
+  # Maximum bytes of a request that sends an agent a message over A2A. Such
+  # a message has its files in it, in base64, and a Supervisor holds the
+  # whole request in memory.
+  maxMessageBytes: 16777216
   # Harnesses that agents can use, by name. Substrate takes an image only by
   # its digest. The CPU and memory limits, both required, are the size of
   # each of the harness's sandboxes on its worker. Changes apply to new

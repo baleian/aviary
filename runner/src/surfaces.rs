@@ -91,11 +91,8 @@ pub fn end(turn: &str) {
 /// Writes the skill into a directory named after it in `directory`, replacing
 /// what is there.
 pub fn install(directory: &Path) -> io::Result<()> {
+    remove(directory)?;
     let root = directory.join(SKILL);
-    match fs::remove_dir_all(&root) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-        _ => {}
-    }
     for (path, text) in a2ui::skill() {
         let file = root.join(path);
         if let Some(parent) = file.parent() {
@@ -108,6 +105,14 @@ pub fn install(directory: &Path) -> io::Result<()> {
         fs::write(file, text)?;
     }
     Ok(())
+}
+
+/// Deletes the skill from `directory`, if it is there.
+pub fn remove(directory: &Path) -> io::Result<()> {
+    match fs::remove_dir_all(directory.join(SKILL)) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
 }
 
 #[cfg(test)]

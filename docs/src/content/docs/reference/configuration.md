@@ -30,6 +30,7 @@ in a values file of your own: with `--values` when you
 | `supervisor.auth.admins`, `.users` | Groups of the identity provider whose members administer the installation, and groups whose members may use the API besides the administrators. Both are empty by default: with an identity provider, nobody is then an administrator, and every authenticated user may use the API. |
 | `supervisor.serviceAccountAnnotations` | Annotations of the Supervisors' service account, such as the role that IRSA gives them. The Supervisors keep the files that messages carry in the [object storage](../operate/storage.md#the-object-storage). |
 | `supervisor.allowedOrigins` | Origins whose pages may call the API from a browser, such as `https://aviary.example.com`. `*` allows every origin, and one `*` inside an origin matches any characters: `https://*.example.com` allows every host under `example.com`, at any depth. Empty by default: browsers then let only pages at the API's own address call it. |
+| `supervisor.url` | The address at which clients reach the API, such as `https://aviary.example.com`, which the agents' [A2A](./api/a2a.md) cards name. Empty by default: a card then names the address of the request for it, which is not the clients' address behind a proxy that changes the host or ends TLS. |
 
 ## State metrics
 
@@ -81,12 +82,13 @@ in a values file of your own: with `--values` when you
 
 | Value | Description |
 | --- | --- |
-| `runtime.maxQueuedTurns` | Maximum number of queued turns. A turn is queued until a worker has room for its session's sandbox. Beyond the limit, new messages get 429. Default 500. 0 means no limit. |
+| `runtime.maxQueuedTurns` | Maximum number of queued turns. A turn is queued until a worker has room for its session's sandbox. Beyond the limit, new messages are refused. Default 500. 0 means no limit. |
 | `runtime.maxQueueWaitSeconds` | Seconds that a turn may stay queued before it expires. Default 120. 0 means no limit. |
 | `runtime.maxStartupSeconds` | Seconds that a turn may take to reach its harness after it leaves the queue, including waking the sandbox on its worker and pulling the harness image onto the worker. A turn that takes longer fails. Default 120. 0 means no limit. |
 | `runtime.maxTurnSeconds` | Seconds that a turn may run after it leaves the queue, not counting the time that it waits for a person's answer, during which its sandbox can sleep. A turn that runs longer fails, and what runs in its sandbox is stopped. Default 1800. Must be positive. |
 | `runtime.maxToolOutputBytes` | Maximum bytes of a text in a tool call's input or output that turn events report. Longer text is truncated in the events; the agent gets all of it. Default 65536. 0 means no limit. A change applies to new sessions. |
 | `runtime.maxAttachmentBytes`, `.maxAttachments` | Maximum bytes of a file that a message carries, and maximum number of files in one message. Default 67108864 (64 MiB) and 10. The size must be positive; with 0 files, messages carry none and uploads are refused. A proxy in front of the API must let request bodies of that size through. |
 | `runtime.maxFileBytes` | Maximum bytes of a file written into a session's workspace through the API. Default 268435456 (256 MiB). Must be positive. The workspace is part of its sandbox's snapshots, which grow with it. A proxy in front of the API must let request bodies of that size through. |
+| `runtime.maxMessageBytes` | Maximum bytes of a request that sends an agent a message [over A2A](./api/a2a.md). Default 16777216 (16 MiB). Must be positive. A Supervisor holds the whole request in memory. A proxy in front of the API must let request bodies of that size through. |
 | `runtime.harnesses` | The harnesses that agents can use, by name, each with its image and the `resources` of its sandboxes. A name has at most 52 characters, only lowercase letters, digits and `-`, and starts with a letter or digit. Substrate takes an image only by its digest, as in `registry.example.com/aviary-harness-opencode@sha256:…`. Each harness needs CPU and memory limits, which are the size of its sandboxes on their worker. None by default. A change applies to new sessions. |
 | `runtime.runner.image` | The runner's image, by its digest, as in `registry.example.com/aviary-runner@sha256:…`. Every sandbox runs the runner from it, so the harness images do not contain it. Required when there are harnesses. A change applies to new sessions. |

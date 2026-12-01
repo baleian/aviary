@@ -17,11 +17,11 @@ written does not. While every awake sandbox runs a turn that does not wait
 for a person, or has its files read or written, the queue waits until one of
 them is idle.
 
-When the queue holds `runtime.maxQueuedTurns` turns, new messages get 429. A
-turn that stays queued longer than `runtime.maxQueueWaitSeconds` expires. A
-turn fails if it takes longer than `runtime.maxStartupSeconds` to reach its
-harness after it leaves the queue, or runs longer than
-`runtime.maxTurnSeconds`. See
+When the queue holds `runtime.maxQueuedTurns` turns, new messages are
+refused. A turn that stays queued longer than
+`runtime.maxQueueWaitSeconds` expires. A turn fails if it takes longer than
+`runtime.maxStartupSeconds` to reach its harness after it leaves the queue,
+or runs longer than `runtime.maxTurnSeconds`. See
 [Configuration](../reference/configuration.md#runtime) for these values and
 their defaults, and [Metrics](../reference/metrics.md) to watch the queue
 and the turns.

@@ -3,7 +3,7 @@
 
 // add applies the next event to the list of items, and reports whether it
 // changed them. data is the decoded data of the event.
-function add(items, type, data) {
+export function add(items, type, data) {
   switch (type) {
     case "message.delta":
     case "thought.delta": {

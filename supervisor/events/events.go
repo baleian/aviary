@@ -241,8 +241,3 @@ func (s *Streams) AppendLast(ctx context.Context, turn store.Turn) error {
 func (s *Streams) Read(ctx context.Context, turnID uuid.UUID, after string, wait time.Duration) ([]Event, error) {
 	return s.log.Read(ctx, turnID, after, wait)
 }
-
-// IsID reports whether id has the form of an event ID.
-func (s *Streams) IsID(id string) bool {
-	return s.log.IsID(id)
-}

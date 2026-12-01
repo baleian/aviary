@@ -43,6 +43,7 @@ var settings = map[string]string{
 	maxAttachmentBytes: "67108864",
 	maxAttachments:     "10",
 	maxFileBytes:       "268435456",
+	maxMessageBytes:    "16777216",
 	maxTurn:            "1800",
 }
 
@@ -78,7 +79,7 @@ func TestDriverConfig(t *testing.T) {
 		if config.Objects == nil || config.Localhost != "" {
 			t.Errorf("unexpected object storage or local host in config %+v", config)
 		}
-		if config.MaxAttachmentBytes != 64<<20 || config.MaxAttachments != 10 || config.MaxFileBytes != 256<<20 {
+		if config.MaxAttachmentBytes != 64<<20 || config.MaxAttachments != 10 || config.MaxFileBytes != 256<<20 || config.MaxMessageBytes != 16<<20 {
 			t.Errorf("unexpected limits of files in config %+v", config)
 		}
 	})
@@ -112,6 +113,7 @@ func TestDriverConfig(t *testing.T) {
 		{maxAttachmentBytes, ""}, {maxAttachmentBytes, "0"}, {maxAttachmentBytes, "64Mi"},
 		{maxAttachments, ""}, {maxAttachments, "-1"},
 		{maxFileBytes, ""}, {maxFileBytes, "0"}, {maxFileBytes, "256Mi"},
+		{maxMessageBytes, ""}, {maxMessageBytes, "0"}, {maxMessageBytes, "16Mi"},
 		{maxTurn, ""}, {maxTurn, "0"},
 		{modelsLocalhost, "host.example.com:8000"},
 	} {
@@ -179,6 +181,37 @@ func TestLocalhostOfProviders(t *testing.T) {
 	} {
 		t.Setenv(modelsLocalhost, wrong)
 		if got, err := localhostOfProviders(); err == nil || !strings.Contains(err.Error(), modelsLocalhost) {
+			t.Errorf("%q = %q, %v; want an error that names the setting", wrong, got, err)
+		}
+	}
+}
+
+// The address of the API is an HTTP or HTTPS URL, and is optional.
+func TestAPIAddress(t *testing.T) {
+	for given, want := range map[string]string{
+		"":                             "",
+		"https://aviary.example.com":   "https://aviary.example.com",
+		"https://aviary.example.com/":  "https://aviary.example.com",
+		"http://localhost:8080":        "http://localhost:8080",
+		"https://example.com/aviary":   "https://example.com/aviary",
+		"https://example.com/aviary/":  "https://example.com/aviary",
+		"https://[2001:db8::10]:8443/": "https://[2001:db8::10]:8443",
+	} {
+		t.Setenv(apiURL, given)
+		if got, err := apiAddress(); err != nil || got != want {
+			t.Errorf("%q = %q, %v; want %q", given, got, err, want)
+		}
+	}
+	for _, wrong := range []string{
+		"aviary.example.com",
+		"ftp://aviary.example.com",
+		"https://",
+		"https://user@aviary.example.com",
+		"https://aviary.example.com?a=b",
+		"https://aviary.example.com#top",
+	} {
+		t.Setenv(apiURL, wrong)
+		if got, err := apiAddress(); err == nil || !strings.Contains(err.Error(), apiURL) {
 			t.Errorf("%q = %q, %v; want an error that names the setting", wrong, got, err)
 		}
 	}

@@ -253,7 +253,7 @@ export function useCompose(
           told(key, { sent: undefined });
         }
       }
-      const turn = await sendMessage(session, message, attachments);
+      const turn = await sendMessage(agent.id, session, message, attachments);
       if (read?.sandbox === "asleep") setWoken(turn.id);
       // Keep a draft begun in another session meanwhile.
       const sent = session;

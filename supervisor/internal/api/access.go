@@ -42,9 +42,9 @@ func lacks(permission string) error {
 
 // held returns the caller's permissions in the project. A caller that is not
 // a member gets errNotFound, as if the project did not exist.
-func (a *api) held(r *http.Request, projectID uuid.UUID) ([]string, error) {
-	who := callerOf(r)
-	held, err := a.store.Permissions(r.Context(), projectID, who.id, who.Groups)
+func (a *api) held(ctx context.Context, projectID uuid.UUID) ([]string, error) {
+	who := callerIn(ctx)
+	held, err := a.store.Permissions(ctx, projectID, who.id, who.Groups)
 	if err == nil && len(held) == 0 {
 		err = errNotFound
 	}
@@ -67,7 +67,7 @@ func (a *api) admit(r *http.Request, projectID uuid.UUID, needed needs) (*http.R
 	held := permissions
 	if !callerOf(r).admin {
 		var err error
-		if held, err = a.held(r, projectID); err != nil {
+		if held, err = a.held(r.Context(), projectID); err != nil {
 			return nil, err
 		}
 		for _, permission := range needed {
@@ -83,22 +83,27 @@ func (a *api) admit(r *http.Request, projectID uuid.UUID, needed needs) (*http.R
 // project. Handlers behind inProject and ofProject use it when their response
 // depends on what else the caller may do there.
 func holds(r *http.Request, permission string) bool {
-	held, _ := r.Context().Value(heldKey{}).([]string)
+	return holdsIn(r.Context(), permission)
+}
+
+// holdsIn is holds for the request with the context.
+func holdsIn(ctx context.Context, permission string) bool {
+	held, _ := ctx.Value(heldKey{}).([]string)
 	return slices.Contains(held, permission)
 }
 
 // mayWith returns an error unless the caller may do the act on the session.
 // For controls, sender is the user who sent the turn.
-func (a *api) mayWith(r *http.Request, session store.Session, sender uuid.UUID, do act) error {
-	who := callerOf(r)
+func (a *api) mayWith(ctx context.Context, session store.Session, sender uuid.UUID, do act) error {
+	who := callerIn(ctx)
 	if who.admin {
 		return nil
 	}
-	agent, err := a.store.Agent(r.Context(), session.AgentID)
+	agent, err := a.store.Agent(ctx, session.AgentID)
 	if err != nil {
 		return err
 	}
-	held, err := a.held(r, agent.ProjectID)
+	held, err := a.held(ctx, agent.ProjectID)
 	if err != nil {
 		return err
 	}
@@ -195,30 +200,7 @@ func (a *api) withSession(do act, next handler) http.Handler {
 		if err != nil {
 			return err
 		}
-		if err := a.mayWith(r, session, uuid.Nil, do); err != nil {
-			return err
-		}
-		return next(w, r)
-	})
-}
-
-// withTurn passes on the requests of callers that may do the act on the turn
-// named by the path value tid.
-func (a *api) withTurn(do act, next handler) http.Handler {
-	return handler(func(w http.ResponseWriter, r *http.Request) error {
-		id, err := pathID(r, "tid")
-		if err != nil {
-			return err
-		}
-		turn, err := a.store.Turn(r.Context(), id)
-		if err != nil {
-			return err
-		}
-		session, err := a.store.Session(r.Context(), turn.SessionID)
-		if err != nil {
-			return err
-		}
-		if err := a.mayWith(r, session, turn.CreatedBy, do); err != nil {
+		if err := a.mayWith(r.Context(), session, uuid.Nil, do); err != nil {
 			return err
 		}
 		return next(w, r)

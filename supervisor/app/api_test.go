@@ -1,11 +1,8 @@
 package app
 
 import (
-	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
-	"slices"
 	"strings"
 	"testing"
 
@@ -28,10 +25,6 @@ func TestRefusals(t *testing.T) {
 	// model is a valid model field of an agent.
 	model := `"model": {"provider": "` + provided + `", "name": "a-model"}`
 	none := uuid.NewString()
-	long, err := json.Marshal(map[string]string{"text": strings.Repeat("a", 1<<20)})
-	if err != nil {
-		t.Fatal(err)
-	}
 	const invalid, notFound = "invalid_request", "not_found"
 	for _, test := range []struct {
 		method, path, body string
@@ -79,19 +72,6 @@ func TestRefusals(t *testing.T) {
 		{"PATCH", "/v1/sessions/" + session, `{"title": 7}`, http.StatusBadRequest, invalid},
 		{"PATCH", "/v1/sessions/" + session, `{"title": "a title", "agent_id": "` + none + `"}`, http.StatusBadRequest, invalid},
 		{"PATCH", "/v1/sessions/" + none, `{"title": "a title"}`, http.StatusNotFound, notFound},
-
-		{"POST", "/v1/sessions/" + session + "/messages", `{}`, http.StatusBadRequest, invalid},
-		{"POST", "/v1/sessions/" + session + "/messages", string(long), http.StatusBadRequest, invalid},
-		{"POST", "/v1/sessions/" + none + "/messages", `{"text": "hello"}`, http.StatusNotFound, notFound},
-
-		{"GET", "/v1/sessions/" + none + "/turns", ``, http.StatusNotFound, notFound},
-		{"GET", "/v1/sessions/" + session + "/turns?limit=0", ``, http.StatusBadRequest, invalid},
-		{"GET", "/v1/sessions/" + session + "/turns?limit=101", ``, http.StatusBadRequest, invalid},
-		{"GET", "/v1/sessions/" + session + "/turns?before=0", ``, http.StatusBadRequest, invalid},
-		{"GET", "/v1/sessions/" + session + "/turns?before=first", ``, http.StatusBadRequest, invalid},
-		{"GET", "/v1/turns/" + none, ``, http.StatusNotFound, notFound},
-		{"POST", "/v1/turns/" + none + "/cancel", ``, http.StatusNotFound, notFound},
-		{"GET", "/v1/turns/" + none + "/events", ``, http.StatusNotFound, notFound},
 	} {
 		var refusal struct{ Code, Message string }
 		status, header := s.request(test.method, test.path, test.body, &refusal)
@@ -279,105 +259,5 @@ func TestSlugs(t *testing.T) {
 		if status, code := post(test.path, test.body); status != test.status || code != test.code {
 			t.Errorf("%s: got %d %q, want %d %q", test.what, status, code, test.status, test.code)
 		}
-	}
-}
-
-// Turns are listed newest first, with pagination.
-func TestTurnsOfASession(t *testing.T) {
-	t.Parallel()
-	aviary := install(t)
-	s := aviary.supervisor()
-	session, other := s.session(), s.session()
-	for _, text := range []string{"one", "two", "three"} {
-		accepted := s.send(session, text)
-		s.run(accepted.ID, "answer to "+text)
-		s.follow(accepted.ID)
-	}
-	s.send(other, "another")
-	listed := func(session, query string) []turn {
-		t.Helper()
-		var list struct{ Turns []turn }
-		if status, _ := s.request("GET", "/v1/sessions/"+session+"/turns"+query, "", &list); status != http.StatusOK {
-			t.Fatalf("list turns: status %d, want 200", status)
-		}
-		if list.Turns == nil {
-			t.Errorf("list turns %q: turns is null, want a list", query)
-		}
-		return list.Turns
-	}
-
-	for query, expected := range map[string][]string{
-		"":                  {"three", "two", "one"},
-		"?limit=2":          {"three", "two"},
-		"?limit=2&before=3": {"two", "one"},
-		"?limit=2&before=2": {"one"},
-		"?before=1":         {},
-	} {
-		texts := []string{}
-		for _, turn := range listed(session, query) {
-			texts = append(texts, turn.Text)
-			// Listed turns include their items.
-			if said := items(t, turn); turn.State != "completed" || len(said) != 1 || said[0]["text"] != "answer to "+turn.Text {
-				t.Errorf("turn %q listed as %s with items %v", turn.Text, turn.State, said)
-			}
-		}
-		if !slices.Equal(texts, expected) {
-			t.Errorf("list turns %q = %v, want %v", query, texts, expected)
-		}
-	}
-	// A turn that has not ended has an empty list of items, not null.
-	if running := listed(other, ""); len(running) != 1 || running[0].Items == nil || len(running[0].Items) != 0 {
-		t.Errorf("turns of the other session = %+v, want one with empty items", running)
-	}
-}
-
-// A client resumes the event stream with Last-Event-ID. Once the event log
-// has expired the events, the stream still reports how the turn ended, and
-// the turn keeps its items.
-func TestEventsAreReadOn(t *testing.T) {
-	t.Parallel()
-	aviary := install(t)
-	s := aviary.supervisor()
-	accepted := s.send(s.session(), "hello")
-	runner := aviary.given(accepted.ID)
-	runner.report(started("harness-session"))
-	runner.report(said("one "))
-	runner.report(said("two "))
-
-	client := s.read(accepted.ID, "")
-	if first := client.next(); first.Type != "turn.started" || first.ID == "" {
-		t.Errorf("first event = %v, want turn.started with an ID", first)
-	}
-	second := client.next()
-	again := s.read(accepted.ID, second.ID)
-	if next := again.next(); next.Type != "message.delta" || !strings.Contains(next.Data, "two ") {
-		t.Errorf("event after %v = %v, want the second delta", second, next)
-	}
-	request, err := http.NewRequest("GET", s.api+"/v1/turns/"+accepted.ID+"/events", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	request.Header.Set("Last-Event-ID", "the last one")
-	if response, err := httpClient.Do(request); err != nil || response.StatusCode != http.StatusBadRequest {
-		t.Errorf("invalid Last-Event-ID: response %v, %v; want 400", response, err)
-	}
-
-	runner.report(finished("end_turn", nil))
-	if rest := client.rest(soon); !slices.Equal(types(rest), []string{"message.delta", "turn.completed"}) {
-		t.Errorf("remaining events = %v", rest)
-	}
-	if rest := again.rest(soon); !slices.Equal(types(rest), []string{"turn.completed"}) {
-		t.Errorf("remaining events of the resumed stream = %v", rest)
-	}
-
-	if err := aviary.log.Expire(context.Background(), uuid.MustParse(accepted.ID), 0); err != nil {
-		t.Fatal(err)
-	}
-	late := s.follow(accepted.ID)
-	if len(late) != 1 || late[0].Type != "turn.completed" || !strings.Contains(late[0].Data, "end_turn") {
-		t.Errorf("events after expiry = %v, want only turn.completed", late)
-	}
-	if said := items(t, s.turn(accepted.ID)); len(said) != 1 || said[0]["text"] != "one two " {
-		t.Errorf("items after expiry = %v", said)
 	}
 }

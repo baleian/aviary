@@ -12,7 +12,9 @@ import (
 )
 
 // answered sends a request with token and returns the response status. It
-// does not read the body, since an event stream does not end.
+// does not read the body, since an event stream does not end, and accepts
+// JSON, so that a refused stream of the A2A protocol is answered with a
+// status.
 func (s *supervisor) answered(token, method, path, body string) int {
 	s.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), patience)
@@ -21,6 +23,7 @@ func (s *supervisor) answered(token, method, path, body string) int {
 	if err != nil {
 		s.t.Fatal(err)
 	}
+	request.Header.Set("Accept", "application/json")
 	if token != "" {
 		request.Header.Set("Authorization", "Bearer "+token)
 	}
@@ -80,6 +83,8 @@ func TestWhoMayDoWhat(t *testing.T) {
 	session := s.create("/v1/agents/"+agent+"/sessions", "")
 	turn := s.send(session, "hello").ID
 	file := s.attach(session, "notes.txt", "to do").ID
+	ended := s.send(s.create("/v1/agents/"+agent+"/sessions", ""), "hello").ID
+	s.run(ended, "Hi.")
 	none := "00000000-0000-0000-0000-000000000000"
 
 	// p: passes, with neither 403 nor 404. f: 403 Forbidden. h: 404 Not Found.
@@ -137,12 +142,8 @@ func TestWhoMayDoWhat(t *testing.T) {
 		// Every member gets the sessions that they may read, possibly none.
 		{"GET", "/v1/agents/" + agent + "/sessions", ``, everyMember},
 		{"GET", "/v1/sessions/" + session, ``, reading},
-		{"GET", "/v1/sessions/" + session + "/turns", ``, reading},
-		{"GET", "/v1/turns/" + turn, ``, reading},
-		{"GET", "/v1/turns/" + turn + "/events", ``, reading},
-		// Besides admins, only the session's creator may send messages and
-		// turn its MCP servers on and off.
-		{"POST", "/v1/sessions/" + session + "/messages", `{}`, "pffpfffffh"},
+		// Besides admins, only the session's creator may turn its MCP servers
+		// on and off.
 		{"PUT", "/v1/sessions/" + session + "/mcp-servers/" + tools, `{"enabled": true}`, "pffpfffffh"},
 		// The same holds for uploading the files that messages carry, which
 		// those who may read the session can download.
@@ -157,18 +158,45 @@ func TestWhoMayDoWhat(t *testing.T) {
 		{"GET", "/v1/sessions/" + session + "/files/content?path=a.txt", ``, reading},
 		{"GET", "/v1/sessions/" + session + "/files/archive", ``, reading},
 		{"DELETE", "/v1/sessions/" + session + "/mcp-servers", ``, "pffpfffffh"},
-		// The request does not exist, so those who may answer get 404.
-		{"POST", "/v1/turns/" + turn + "/approvals/none", `{"option_id": "allow"}`, "hhfhfffhfh"},
-		{"POST", "/v1/turns/" + turn + "/cancel", ``, "ppfpfffpfh"},
 		{"PATCH", "/v1/sessions/" + session, `{"title": "a title"}`, "ppfpfffpfh"},
 		// The turn is still running, so those who may end the session get 409.
 		{"DELETE", "/v1/sessions/" + session, ``, "ppfpfffpfh"},
+		// Over A2A, every member reads the agent's card. A message starts a
+		// session of the caller, or continues the caller's own: the session
+		// is busy, so its creator gets 400. Those who may not read a turn are
+		// not told of its task.
+		{"GET", "/a2a/agents/" + agent + "/.well-known/agent-card.json", ``, everyMember},
+		{"POST", "/a2a/agents/" + agent + "/message:send?A2A-Version=1.0", `{"message": {"messageId": "m1", "parts": [{"text": "hello"}]}, "configuration": {"returnImmediately": true}}`, "ppppffpffh"},
+		{"POST", "/a2a/agents/" + agent + "/message:send?A2A-Version=1.0", `{"message": {"messageId": "m2", "contextId": "` + session + `", "parts": [{"text": "hello"}]}}`, "pffpfffffh"},
+		{"GET", "/a2a/agents/" + agent + "/tasks/" + turn + "?A2A-Version=1.0", ``, "pphphphphh"},
+		// The streams are open to those who may send the message or read the
+		// task.
+		{"POST", "/a2a/agents/" + agent + "/message:stream?A2A-Version=1.0", `{"message": {"messageId": "m3", "parts": [{"text": "hello"}]}}`, "ppppffpffh"},
+		{"POST", "/a2a/agents/" + agent + "/message:stream?A2A-Version=1.0", `{"message": {"messageId": "m4", "contextId": "` + session + `", "parts": [{"text": "hello"}]}}`, "pffpfffffh"},
+		{"GET", "/a2a/agents/" + agent + "/tasks/" + turn + ":subscribe?A2A-Version=1.0", ``, "pphphphphh"},
+		// A message to a task answers its approval request. The task waits
+		// for no answer, so those who may answer get 400.
+		{"POST", "/a2a/agents/" + agent + "/message:send?A2A-Version=1.0", `{"message": {"messageId": "m5", "taskId": "` + turn + `", "parts": [{"text": "allow"}]}}`, "pphphfhphh"},
+		// The task has ended, so those who may cancel it get 400.
+		{"POST", "/a2a/agents/" + agent + "/tasks/" + ended + ":cancel?A2A-Version=1.0", ``, "pphphfhphh"},
+		// Every member is listed the tasks that they may read, possibly none.
+		{"GET", "/a2a/agents/" + agent + "/tasks?contextId=" + session + "&A2A-Version=1.0", ``, everyMember},
 	} {
 		for i, caller := range callers {
 			status := s.answered(caller, row.method, row.path, row.body)
 			if answered := outcome(status); answered != row.may[i] {
 				t.Errorf("%s: %s %s = %d (%c), want %c", caller, row.method, row.path, status, answered, row.may[i])
 			}
+		}
+	}
+	// Over A2A, the tasks of a session are listed to those who may read it.
+	for caller, tasks := range map[string]int{"user": 1, "auditor": 1, "editor": 0, "builder": 0} {
+		var listed struct{ Tasks []struct{ ID string } }
+		as := *s
+		as.token = caller
+		if status, _ := as.request("GET", "/a2a/agents/"+agent+"/tasks?contextId="+session+"&A2A-Version=1.0", "", &listed); status != http.StatusOK ||
+			len(listed.Tasks) != tasks || (tasks == 1 && listed.Tasks[0].ID != turn) {
+			t.Errorf("%s: GET the tasks of the session = %d %+v, want %d", caller, status, listed.Tasks, tasks)
 		}
 	}
 	// Each caller tries to delete an MCP server of its own.

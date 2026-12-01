@@ -37,7 +37,8 @@ server {
         expires -1;
     }
 
-    location /v1/ {
+    # The API, and its agents as agents of the A2A protocol.
+    location ~ ^/(v1|a2a)/ {
         ${AVIARY_API_LOCATION}
         # Event streams are passed on as they come.
         proxy_buffering off;

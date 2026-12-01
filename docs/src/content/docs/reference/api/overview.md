@@ -3,8 +3,13 @@ title: API overview
 description: How the API authenticates callers and names things, and all of its requests.
 ---
 
-The Supervisors serve the API under `/v1`. In the local cluster of the
-[quick start](../../start/quick-start.md), it is at http://localhost:8080.
+The Supervisors serve the API under `/v1`: its requests manage projects,
+their connections, agents and sessions. A conversation runs over the A2A
+protocol, under `/a2a`, where each agent has an address: a client sends a
+message there, and follows, answers and cancels the message's turn. See
+[A2A](./a2a.md). In the local cluster of the
+[quick start](../../start/quick-start.md), both are at
+http://localhost:8080.
 
 ## Callers
 
@@ -79,7 +84,6 @@ returns 404.
 | `DELETE /v1/sessions/{id}` | [End a session](./sessions.md#end-a-session) |
 | `PUT /v1/sessions/{id}/mcp-servers/{server}` | [Turn an MCP server on or off](./sessions.md#turn-an-mcp-server-on-or-off) |
 | `DELETE /v1/sessions/{id}/mcp-servers` | [Reset the MCP servers of a session](./sessions.md#reset-the-mcp-servers-of-a-session) |
-| `POST /v1/sessions/{id}/messages` | [Send a message](./sessions.md#send-a-message) |
 | `POST /v1/sessions/{id}/attachments` | [Upload a file](./sessions.md#upload-a-file) |
 | `GET /v1/attachments/{id}` | [Download a file](./sessions.md#download-a-file) |
 | `GET /v1/limits` | [Read the limits](./sessions.md#read-the-limits) |
@@ -88,10 +92,4 @@ returns 404.
 | `GET /v1/sessions/{id}/files/content` | [Read a file](./sessions.md#read-a-file) |
 | `PUT /v1/sessions/{id}/files/content` | [Write a file](./sessions.md#write-a-file) |
 | `GET /v1/sessions/{id}/files/archive` | [Download a directory](./sessions.md#download-a-directory) |
-| `GET /v1/sessions/{id}/turns` | [List the turns of a session](./turns.md#list-the-turns-of-a-session) |
-| `GET /v1/turns/{id}` | [Read a turn](./turns.md#read-a-turn) |
-| `POST /v1/turns/{id}/cancel` | [Cancel a turn](./turns.md#cancel-a-turn) |
-| `POST /v1/turns/{id}/approvals/{request}` | [Answer an approval request](./turns.md#answer-an-approval-request) |
-| `POST /v1/turns/{id}/surfaces/{surface}/answer` | [Answer on a surface](./turns.md#answer-on-a-surface) |
-| `GET /v1/turns/{id}/events` | [Follow a turn](./events.md#turn-events) |
 | `GET /v1/projects/{id}/events` | [Follow the sessions of a project](./events.md#session-changes) |

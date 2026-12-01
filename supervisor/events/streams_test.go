@@ -124,14 +124,6 @@ func TestReceive(t *testing.T) {
 	if !slices.Equal(texts(recorded), expected) {
 		t.Errorf("events = %q, want %q", texts(recorded), expected)
 	}
-	for _, event := range recorded {
-		if !streams.IsID(event.ID) {
-			t.Errorf("IsID(%q) = false", event.ID)
-		}
-	}
-	if streams.IsID("not an ID") {
-		t.Error(`IsID("not an ID") = true`)
-	}
 	// Data that cannot be encoded as JSON is refused.
 	if err := streams.Receive(ctx, turn, 4, "message.delta", func() {}); err == nil {
 		t.Error("Receive of data that cannot be encoded as JSON succeeded")
@@ -187,6 +179,40 @@ func TestItems(t *testing.T) {
 
 	if items, err := streams.Items(ctx, uuid.New()); err != nil || len(items) != 0 {
 		t.Errorf("Items of a turn without events = %s, %v", items, err)
+	}
+
+	// The record of the events so far comes with the position after which the
+	// later events follow.
+	record, position, err := streams.Record(ctx, turn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	receive("message.delta", said("next"))
+	if later, err := streams.Read(ctx, turn, position, 0); err != nil || len(later) != 1 || later[0].Data != `{"text":"next"}` {
+		t.Errorf("events after the record's position = %+v, %v", later, err)
+	}
+	if recorded, err := record.Items(); err != nil || len(recorded) != 3 {
+		t.Errorf("the record has %d items, %v; want the three of the events before", len(recorded), err)
+	}
+}
+
+// The events of a turn that was rewound while they were read follow again
+// from the first, so its record has only what follows the rewinding.
+func TestRecordOfARewoundTurn(t *testing.T) {
+	t.Parallel()
+	log := memory.New()
+	streams, turn := events.New(log), uuid.New()
+	for _, event := range [][2]string{
+		{"message.delta", `{"text": "lost"}`}, {"tool.call", `{"id": "t1"}`},
+		{events.TurnRewound, `{}`}, {"message.delta", `{"text": "again"}`},
+	} {
+		if err := log.Append(ctx, turn, event[0], event[1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	items, err := streams.Items(ctx, turn)
+	if err != nil || len(items) != 1 || string(items[0]) != `{"type":"message","text":"again"}` {
+		t.Errorf("items = %s, %v; want the message that follows the rewinding", items, err)
 	}
 }
 

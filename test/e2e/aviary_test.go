@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -18,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/a2aproject/a2a-go/v2/a2a"
 	ateapi "go.ate.dev/substrate/api/ateapi/v1"
 	autoscalingv1 "k8s.io/api/autoscaling/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -76,6 +78,7 @@ func TestAviary(t *testing.T) {
 			"an agent is deleted":                           deletes,
 			"a client watches the sessions of a project":    watches,
 			"the Supervisors report turn metrics":           supervisorMetrics,
+			"an agent answers messages over A2A":            overA2A,
 		}
 		for name, test := range tests {
 			t.Run(name, func(t *testing.T) {
@@ -91,6 +94,10 @@ func TestAviary(t *testing.T) {
 				surfaces(t, harness)
 			})
 		}
+		t.Run("an agent draws surfaces for a client of A2A", func(t *testing.T) {
+			t.Parallel()
+			surfacesOverA2A(t)
+		})
 	})
 	if !surfaced {
 		t.Fatal("not running the tests that replace the Supervisors, to keep their logs of the failed turns")
@@ -120,6 +127,7 @@ func TestMoved(t *testing.T) {
 			"a client watches the sessions of a project":   watches,
 			"a sandbox reaches only the hosts that it may": egress,
 			"the API authenticates and authorizes callers": callers,
+			"an agent answers messages over A2A":           overA2A,
 		}
 		for name, test := range tests {
 			t.Run(name, func(t *testing.T) {
@@ -171,15 +179,14 @@ func installation(t *testing.T) {
 		session := newAgent(t, harness(name)).session(t)
 		deadline := time.Now().Add(5 * time.Minute)
 		for {
-			accepted := send(t, session, "say ready")
-			last := read(t, accepted.ID).end(t)
-			if last.Type == "turn.completed" {
+			last := read(t, send(t, session, "say ready")).end(t)
+			if last.State == "completed" {
 				break
 			}
 			if time.Now().After(deadline) {
-				t.Fatalf("no %s turn completed; the last one ended with %s %s", name, last.Type, last.Data)
+				t.Fatalf("no %s turn completed; the last one ended as %s %v", name, last.State, last.Failure)
 			}
-			t.Logf("%s turn ended with %s %s; retrying", name, last.Type, last.Data)
+			t.Logf("%s turn ended as %s %v; retrying", name, last.State, last.Failure)
 		}
 	}
 }
@@ -226,10 +233,8 @@ func session(t *testing.T, name string) {
 		if fourth := run(t, session, "find "+word); !strings.Contains(fourth.said(), "present") {
 			t.Errorf("model was not sent the agent's instructions: said %q", fourth.said())
 		}
-		var list struct{ Turns []turn }
-		if status := request(t, "GET", "/v1/sessions/"+session+"/turns?limit=2", "", &list); status != http.StatusOK ||
-			len(list.Turns) != 2 || list.Turns[0].Seq != 4 || list.Turns[1].Seq != 3 || list.Turns[1].said() != third.said() {
-			t.Errorf("listed turns = %+v, want turns 4 and 3", list.Turns)
+		if list := turns(t, session, 2); len(list) != 2 || list[0].Seq != 4 || list[1].Seq != 3 || list[1].said() != third.said() {
+			t.Errorf("listed turns = %+v, want turns 4 and 3", list)
 		}
 		if actorOf(t, session) == nil {
 			t.Error("session has no sandbox after four turns")
@@ -330,12 +335,19 @@ func sleeps(t *testing.T, name string) {
 	}
 }
 
+// attached returns the part of a message that names an attachment of its
+// session, as the web UI does: by the path at which the API serves it.
+func attached(id string) *a2a.Part {
+	return a2a.NewFileURLPart(a2a.URL("/v1/attachments/"+id), "")
+}
+
 // A message carries files: they are uploaded for the session, and are in its
 // sandbox's home when the message's turn starts, whatever their names and
 // sizes. The model is told of them in the message's order. They download as
 // they were uploaded.
 func attaches(t *testing.T) {
 	session := newAgent(t, harness(harnesses[0])).session(t)
+	remote := conversing(t, session, administrator)
 	// Megabytes that do not compress, and a name that needs care.
 	large := make([]byte, 8<<20)
 	if _, err := rand.Read(large); err != nil {
@@ -354,21 +366,15 @@ func attaches(t *testing.T) {
 		}
 		ids[name] = uploaded.ID
 	}
-	message, err := json.Marshal(map[string]any{
-		"text": "run sha256sum /home/.attachments/1/data.bin", "attachments": []string{ids["data.bin"], ids[report]},
-	})
+	accepted, err := tell(t, remote, shows(saying(session, "run sha256sum /home/.attachments/1/data.bin", attached(ids["data.bin"]), attached(ids[report]))))
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("message with attachments: %v", err)
 	}
-	var accepted turn
-	if status := request(t, "POST", "/v1/sessions/"+session+"/messages", string(message), &accepted); status != http.StatusAccepted {
-		t.Fatalf("message with attachments: got status %d, want 202", status)
+	summed := read(t, accepted).end(t)
+	if summed.State != "completed" {
+		t.Fatalf("turn of a message with attachments ended as %s %v, want completed", summed.State, summed.Failure)
 	}
-	if last := read(t, accepted.ID).end(t); last.Type != "turn.completed" {
-		t.Fatalf("turn of a message with attachments ended with %s %s, want turn.completed", last.Type, last.Data)
-	}
-	sum := sha256.Sum256(large)
-	if summed := record(t, accepted.ID); !strings.Contains(summed.tools(), hex.EncodeToString(sum[:])) {
+	if sum := sha256.Sum256(large); !strings.Contains(summed.tools(), hex.EncodeToString(sum[:])) {
 		t.Errorf("the file in the sandbox is not the one that was uploaded: tool calls %s", summed.tools())
 	}
 	// The files stay for the turns that follow.
@@ -386,16 +392,14 @@ func attaches(t *testing.T) {
 		}
 		again[i] = uploaded.ID
 	}
-	if message, err = json.Marshal(map[string]any{"text": "attached", "attachments": again}); err != nil {
-		t.Fatal(err)
+	if accepted, err = tell(t, remote, shows(saying(session, "attached", attached(again[0]), attached(again[1])))); err != nil {
+		t.Fatalf("second message with attachments: %v", err)
 	}
-	if status := request(t, "POST", "/v1/sessions/"+session+"/messages", string(message), &accepted); status != http.StatusAccepted {
-		t.Fatalf("second message with attachments: got status %d, want 202", status)
+	last := read(t, accepted).end(t)
+	if last.State != "completed" {
+		t.Fatalf("turn of the second message with attachments ended as %s %v, want completed", last.State, last.Failure)
 	}
-	if last := read(t, accepted.ID).end(t); last.Type != "turn.completed" {
-		t.Fatalf("turn of the second message with attachments ended with %s %s, want turn.completed", last.Type, last.Data)
-	}
-	told := record(t, accepted.ID).said()
+	told := last.said()
 	second, first := strings.Index(told, "/home/.attachments/3/second.txt"), strings.Index(told, "/home/.attachments/3/first.txt")
 	if second < 0 || first < second {
 		t.Errorf("the model was told %q, want the files of the message in its order", told)
@@ -671,9 +675,8 @@ func providers(t *testing.T) {
 	}
 
 	session := unable.session(t)
-	refused := send(t, session, "say done")
-	if last := read(t, refused.ID).end(t); last.Type != "turn.failed" || !strings.Contains(last.Data, "harness_error") {
-		t.Fatalf("turn with a wrong provider key ended with %s %s, want turn.failed with harness_error", last.Type, last.Data)
+	if refused := read(t, send(t, session, "say done")).end(t); refused.State != "failed" || refused.Failure["reason"] != "harness_error" {
+		t.Fatalf("turn with a wrong provider key ended as %s %v, want failed with harness_error", refused.State, refused.Failure)
 	}
 
 	body := fmt.Sprintf(`{"name": "mock", "url": %q, "api_key": {"value": %q}}`, mockURL, mockKey)
@@ -778,9 +781,8 @@ func secretStore(t *testing.T) {
 		fmt.Sprintf(`{"name": "mock", "url": %q, "api_key": {"store": %q, "path": %q, "key": "api_key"}}`, mockURL, kept, name+"/model"))
 	session := agentOf(t, project, elsewhere, harness(harnesses[0])).session(t)
 
-	refused := send(t, session, "say done")
-	if last := read(t, refused.ID).end(t); last.Type != "turn.failed" || !strings.Contains(last.Data, "harness_error") {
-		t.Fatalf("turn with a wrong key in the secret store ended with %s %s, want turn.failed with harness_error", last.Type, last.Data)
+	if refused := read(t, send(t, session, "say done")).end(t); refused.State != "failed" || refused.Failure["reason"] != "harness_error" {
+		t.Fatalf("turn with a wrong key in the secret store ended as %s %v, want failed with harness_error", refused.State, refused.Failure)
 	}
 
 	keep(mockKey)
@@ -797,12 +799,9 @@ func failures(t *testing.T) {
 	// session goes on.
 	fails := func(t *testing.T, session, text, reason string) turn {
 		t.Helper()
-		accepted := send(t, session, text)
-		last := read(t, accepted.ID).end(t)
-		failed := record(t, accepted.ID)
-		if last.Type != "turn.failed" || !strings.Contains(last.Data, reason) || failed.State != "failed" || failed.Failure["reason"] != reason {
-			t.Fatalf("turn ended with %s %s, state %s, failure %v; want failed with reason %s",
-				last.Type, last.Data, failed.State, failed.Failure, reason)
+		failed := read(t, send(t, session, text)).end(t)
+		if failed.State != "failed" || failed.Failure["reason"] != reason {
+			t.Fatalf("turn ended as %s with the failure %v; want failed with reason %s", failed.State, failed.Failure, reason)
 		}
 		if next := run(t, session, "say done"); !strings.Contains(next.said(), "done") {
 			t.Errorf("session did not continue after the failed turn: said %q", next.said())
@@ -822,17 +821,16 @@ func failures(t *testing.T) {
 		t.Parallel()
 		session := newAgent(t, harness(harnesses[0])).session(t)
 		accepted := send(t, session, "run sleep 60")
-		events := read(t, accepted.ID)
-		events.until(t, "called its tool", func(next event) bool { return next.Type == "tool.call" })
+		events := read(t, accepted)
+		eventually(t, patience, "the turn has not called its tool", func() bool { return record(t, accepted).tools() != "" })
 		had := actorOf(t, session)
 		if had == nil {
 			t.Fatal("session has no sandbox")
 		}
 		deleteSandbox(t, session)
-		last := events.end(t)
-		lost := record(t, accepted.ID)
-		if last.Type != "turn.failed" || lost.Failure["reason"] != "sandbox_lost" || lost.tools() == "" {
-			t.Errorf("turn ended with %s %s, record = %+v; want failed with sandbox_lost and its tool calls kept", last.Type, last.Data, lost)
+		lost := events.end(t)
+		if lost.State != "failed" || lost.Failure["reason"] != "sandbox_lost" || lost.tools() == "" {
+			t.Errorf("turn ended as %+v; want failed with sandbox_lost and its tool calls kept", lost)
 		}
 		if state := sandboxState(t, session); state != "lost" {
 			t.Errorf("session says that its sandbox is %q, want lost", state)
@@ -870,38 +868,21 @@ func loses(t *testing.T) {
 	}
 }
 
-// said reads events until the agent has said text, and returns what it said
-// so far.
-func said(t *testing.T, events *reader, text string) string {
-	t.Helper()
-	var said strings.Builder
-	events.until(t, "said "+text, func(next event) bool {
-		var data struct{ Text string }
-		if next.Type == "message.delta" && json.Unmarshal([]byte(next.Data), &data) == nil {
-			said.WriteString(data.Text)
-		}
-		return strings.Contains(said.String(), text)
-	})
-	return said.String()
-}
-
 // Cancelling a running turn stops it. The turn keeps the answer as far as it
 // got, and the session goes on.
 func cancel(t *testing.T) {
 	session := newAgent(t, harness(harnesses[0])).session(t)
 	_, slow := words(40)
 	accepted := send(t, session, slow)
-	events := read(t, accepted.ID)
-	said(t, events, "w2 ")
+	events := read(t, accepted)
+	events.said(t, "w2 ")
 
-	var cancelling turn
-	if status := request(t, "POST", "/v1/turns/"+accepted.ID+"/cancel", "", &cancelling); status != http.StatusAccepted {
-		t.Errorf("cancel running turn: got status %d, want 202", status)
+	if stopped, err := stop(t, accepted); err != nil || stopped.Status.State != a2a.TaskStateCanceled {
+		t.Errorf("cancel running turn: %+v, %v; want its task as canceled", stopped, err)
 	}
-	last := events.end(t)
-	cut := record(t, accepted.ID)
-	if last.Type != "turn.cancelled" || cut.State != "cancelled" || cut.StopReason != "cancelled" || cut.Failure != nil {
-		t.Errorf("cancelled turn ended with %s, record = %+v", last.Type, cut)
+	cut := events.end(t)
+	if cut.State != "cancelled" || cut.StopReason != "cancelled" || cut.Failure != nil {
+		t.Errorf("cancelled turn = %+v", cut)
 	}
 	if answer := cut.said(); !strings.Contains(answer, "w1 w2 ") || strings.Contains(answer, "w40") {
 		t.Errorf("cancelled turn answer = %q, want the partial answer", answer)
@@ -917,15 +898,14 @@ func ended(t *testing.T) {
 	session := newAgent(t, harness(harnesses[0])).session(t)
 	path := "/v1/sessions/" + session
 	answer, slow := words(8)
-	accepted := send(t, session, slow)
-	events := read(t, accepted.ID)
-	said(t, events, "w2 ")
+	events := read(t, send(t, session, slow))
+	events.said(t, "w2 ")
 	var refusal struct{ Code string }
 	if status := request(t, "DELETE", path, "", &refusal); status != http.StatusConflict || refusal.Code != "session_busy" {
 		t.Errorf("end session with a running turn: got %d %s, want 409 session_busy", status, refusal.Code)
 	}
-	if last := events.end(t); last.Type != "turn.completed" {
-		t.Fatalf("turn ended with %s %s, want turn.completed", last.Type, last.Data)
+	if last := events.end(t); last.State != "completed" {
+		t.Fatalf("turn ended as %s %v, want completed", last.State, last.Failure)
 	}
 	if actorOf(t, session) == nil {
 		t.Fatal("session has no sandbox")
@@ -941,12 +921,11 @@ func ended(t *testing.T) {
 	eventually(t, soon, "the ended session's sandbox still exists", func() bool {
 		return actorOf(t, session) == nil
 	})
-	if status := request(t, "POST", path+"/messages", `{"text": "say more"}`, &refusal); status != http.StatusConflict || refusal.Code != "session_ended" {
-		t.Errorf("message to an ended session: got %d %s, want 409 session_ended", status, refusal.Code)
+	if _, err := tell(t, conversing(t, session, administrator), saying(session, "say more")); !errors.Is(err, a2a.ErrUnsupportedOperation) || codeOf(err) != "session_ended" {
+		t.Errorf("message to an ended session: %v with the code %q, want it refused as session_ended", err, codeOf(err))
 	}
-	var list struct{ Turns []turn }
-	if status := request(t, "GET", path+"/turns", "", &list); status != http.StatusOK || len(list.Turns) != 1 || !whole(list.Turns[0], answer) {
-		t.Errorf("turns of the ended session: got %d %+v, want its one turn with the whole answer", status, list.Turns)
+	if list := turns(t, session, 2); len(list) != 1 || !whole(list[0], answer) {
+		t.Errorf("turns of the ended session = %+v, want its one turn with the whole answer", list)
 	}
 }
 
@@ -1009,10 +988,8 @@ func deletes(t *testing.T) {
 	eventually(t, soon, "the sandbox of the deleted agent's session still exists", func() bool {
 		return actorOf(t, session) == nil
 	})
-	var list struct{ Turns []turn }
-	if status := request(t, "GET", "/v1/sessions/"+session+"/turns", "", &list); status != http.StatusOK ||
-		len(list.Turns) != 1 || !strings.Contains(list.Turns[0].said(), "done") {
-		t.Errorf("turns of the deleted agent's session: got %d %+v, want its one turn", status, list.Turns)
+	if list := turns(t, session, 2); len(list) != 1 || !strings.Contains(list[0].said(), "done") {
+		t.Errorf("turns of the deleted agent's session = %+v, want its one turn", list)
 	}
 	var refusal struct{ Code string }
 	if status := request(t, "POST", path+"/sessions", "", &refusal); status != http.StatusConflict || refusal.Code != "agent_deleted" {
@@ -1097,18 +1074,20 @@ func callers(t *testing.T) {
 		t.Fatalf("create session as the member: got %d %+v", status, session)
 	}
 	t.Cleanup(func() { end(t, session.ID) })
-	var accepted turn
-	if status := requestAs(t, member, "POST", "/v1/sessions/"+session.ID+"/messages", `{"text": "say done"}`, &accepted); status != http.StatusAccepted {
-		t.Fatalf("send message as the member: got status %d, want 202", status)
+	asMember := conversing(t, session.ID, member)
+	accepted, err := tell(t, asMember, shows(saying(session.ID, "say done")))
+	if err != nil {
+		t.Fatalf("send message as the member: %v", err)
 	}
-	if last := read(t, accepted.ID).end(t); last.Type != "turn.completed" {
-		t.Fatalf("member's turn ended with %s %s, want turn.completed", last.Type, last.Data)
+	if last := read(t, accepted).end(t); last.State != "completed" {
+		t.Fatalf("member's turn ended as %s %v, want completed", last.State, last.Failure)
 	}
-	var sent struct {
-		CreatedBy string `json:"created_by"`
+	if sent, err := asMember.GetTask(ctx, &a2a.GetTaskRequest{ID: a2a.TaskID(accepted.ID)}); err != nil || turnIn(t, sent).CreatedBy != bob.ID {
+		t.Errorf("the task of the turn as the member %s: %+v, %v; want the turn that the member created", bob.ID, sent, err)
 	}
-	if status := requestAs(t, member, "GET", "/v1/turns/"+accepted.ID, "", &sent); status != http.StatusOK || sent.CreatedBy != bob.ID {
-		t.Errorf("get turn as the member %s: got status %d, created_by %q", bob.ID, status, sent.CreatedBy)
+	// A user is not told of the turns of another's session.
+	if read, err := conversing(t, session.ID, teammate).GetTask(ctx, &a2a.GetTaskRequest{ID: a2a.TaskID(accepted.ID)}); !errors.Is(err, a2a.ErrTaskNotFound) {
+		t.Errorf("the task of the member's turn as a teammate: %+v, %v; want no such task", read, err)
 	}
 
 	for _, try := range []struct {
@@ -1123,7 +1102,6 @@ func callers(t *testing.T) {
 		{member, "POST", "/v1/projects/" + theirs + "/agents", http.StatusForbidden},
 		{teammate, "GET", "/v1/agents/" + agent.id, http.StatusOK},
 		{teammate, "POST", "/v1/agents/" + agent.id + "/sessions", http.StatusForbidden},
-		{teammate, "GET", "/v1/turns/" + accepted.ID, http.StatusForbidden},
 	} {
 		if status := requestAs(t, try.user, try.method, try.path, "", nil); status != try.status {
 			t.Errorf("%s %s as %q: got status %d, want %d", try.method, try.path, try.user, status, try.status)
@@ -1155,8 +1133,8 @@ func outlasts(t *testing.T) {
 	session := newAgent(t, harness(harnesses[0])).session(t)
 	answer, slow := words(120)
 	accepted := send(t, session, slow)
-	events := read(t, accepted.ID)
-	said(t, events, "w2 ")
+	events := read(t, accepted)
+	events.said(t, "w2 ")
 
 	old := map[string]bool{}
 	for _, pod := range running(t, "supervisor") {
@@ -1175,13 +1153,14 @@ func outlasts(t *testing.T) {
 		}
 		return ready(t, "supervisor", 2)
 	})
-	if state := record(t, accepted.ID).State; state != "running" {
+	if state := record(t, accepted).State; state != "running" {
 		t.Fatalf("turn state after the Supervisors were replaced = %s, want running", state)
 	}
-	if last := events.end(t); last.Type != "turn.completed" {
-		t.Fatalf("turn ended with %s %s after the Supervisors were replaced, want turn.completed", last.Type, last.Data)
+	kept := events.end(t)
+	if kept.State != "completed" {
+		t.Fatalf("turn ended as %s %v after the Supervisors were replaced, want completed", kept.State, kept.Failure)
 	}
-	if kept := record(t, accepted.ID); !whole(kept, answer) {
+	if !whole(kept, answer) {
 		t.Errorf("recorded answer = %q, want every word once and in order", kept.said())
 	}
 }
@@ -1193,10 +1172,9 @@ func waits(t *testing.T) {
 	session := newAgent(t, harness(harnesses[0])).session(t)
 	const count = 40
 	answer, slow := words(count)
-	accepted := send(t, session, slow)
-	events := read(t, accepted.ID)
-	said(t, events, "w2 ")
-	saying := time.Now()
+	events := read(t, send(t, session, slow))
+	events.said(t, "w2 ")
+	began := time.Now()
 
 	scale := func(replicas int32) {
 		t.Helper()
@@ -1216,14 +1194,15 @@ func waits(t *testing.T) {
 	})
 	// The model says a word every half second, so by then it has said all
 	// of them.
-	time.Sleep(time.Until(saying.Add(count*time.Second/2 + 5*time.Second)))
+	time.Sleep(time.Until(began.Add(count*time.Second/2 + 5*time.Second)))
 	scale(2)
 	eventually(t, patience, "the Supervisors did not come back", func() bool { return ready(t, "supervisor", 2) })
 
-	if last := events.end(t); last.Type != "turn.completed" {
-		t.Fatalf("turn that ran without a Supervisor ended with %s %s, want turn.completed", last.Type, last.Data)
+	kept := events.end(t)
+	if kept.State != "completed" {
+		t.Fatalf("turn that ran without a Supervisor ended as %s %v, want completed", kept.State, kept.Failure)
 	}
-	if kept := record(t, accepted.ID); !whole(kept, answer) {
+	if !whole(kept, answer) {
 		t.Errorf("recorded answer = %q, want every word once and in order", kept.said())
 	}
 }
@@ -1321,6 +1300,7 @@ const awake = 65 * time.Second
 // surface that the agent did not wait on sends the next message.
 func surfaces(t *testing.T, name string) {
 	session := newAgent(t, harness(name)).session(t)
+	remote := conversing(t, session, administrator)
 	figures := `{"ui": "<a2ui>\nsurface(\"figures\")\nroot = Stat(\"Trials\", 42)\n</a2ui>"}`
 	drew := run(t, session, "use aviary show "+figures)
 	if said := drew.said(); !strings.Contains(said, "Shown.") {
@@ -1330,39 +1310,40 @@ func surfaces(t *testing.T, name string) {
 		t.Errorf("surfaces of the turn = %v, want figures with its message", drawn)
 	}
 
-	pressed, err := json.Marshal(map[string]any{"text": "attached", "action": map[string]any{
-		"turn": drew.ID, "surface": "figures", "name": "win_back", "context": map[string]string{"segment": "trial"},
-	}})
+	pressed := shows(saying(session, "attached", pressing("figures", "win_back", map[string]any{"segment": "trial"})))
+	pressed.ReferenceTasks = []a2a.TaskID{a2a.TaskID(drew.ID)}
+	next, err := tell(t, remote, pressed)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("message with an action: %v", err)
 	}
-	var next turn
-	if status := request(t, "POST", "/v1/sessions/"+session+"/messages", string(pressed), &next); status != http.StatusAccepted {
-		t.Fatalf("message with an action: status %d, want 202", status)
-	}
-	read(t, next.ID).end(t)
-	if said := record(t, next.ID).said(); !strings.Contains(said, "win_back") || !strings.Contains(said, `"surfaceId":"figures"`) {
+	if said := read(t, next).end(t).said(); !strings.Contains(said, "win_back") || !strings.Contains(said, `"surfaceId":"figures"`) {
 		t.Errorf("the model was told %q of the action, want win_back on figures", said)
 	}
 
 	// The agent waits on a draft, and its sandbox sleeps until the answer.
 	draft := `{"waits": "mail", "ui": "<a2ui>\nsurface(\"mail\")\n$/body = \"Hi Kim\"\nroot = Column([TextField(\"Body\", $/body), Button(Text(\"Send\"), action=Event(\"send_now\"))])\n</a2ui>"}`
 	asked := send(t, session, "use aviary show "+draft)
-	events := read(t, asked.ID)
-	events.until(t, "waited on its surface", func(next event) bool { return next.Type == "surface.waiting" })
+	events := read(t, asked)
+	events.waits(t)
 	asleep(t, session)
 	time.Sleep(awake)
 	if found := actorOf(t, session); found == nil || found.State != ateapi.ActorState_ACTOR_STATE_SUSPENDED {
 		t.Fatalf("sandbox of the session that waits = %+v, want it asleep", found)
 	}
-	answer := `{"text": "Send it now", "action": {"name": "send_now", "context": {"body": "Hi Kim"}}, "data": {"body": "Hi Kim"}}`
-	if status := request(t, "POST", "/v1/turns/"+asked.ID+"/surfaces/mail/answer", answer, nil); status != http.StatusAccepted {
-		t.Fatalf("answer: status %d, want 202", status)
+	// The answer is a message to the turn's task, with the action of the
+	// button and the surface's data.
+	answer := saying("", "Send it now", pressing("mail", "send_now", map[string]any{"body": "Hi Kim"}))
+	answer.TaskID = a2a.TaskID(asked.ID)
+	answer.Metadata = map[string]any{"a2uiRendererDataModel": map[string]any{
+		"version": "1.0", "surfaces": map[string]any{"mail": map[string]any{"body": "Hi Kim"}},
+	}}
+	if _, err := tell(t, remote, answer); err != nil {
+		t.Fatalf("answer: %v", err)
 	}
-	if last := events.end(t); last.Type != "turn.completed" {
-		t.Fatalf("the turn that waited ended with %s %s", last.Type, last.Data)
+	answered := events.end(t)
+	if answered.State != "completed" {
+		t.Fatalf("the turn that waited ended as %s %v", answered.State, answered.Failure)
 	}
-	answered := record(t, asked.ID)
 	if said := answered.said(); !strings.Contains(said, "Send it now") || !strings.Contains(said, "send_now") {
 		t.Errorf("the agent got %q as the answer", said)
 	}
@@ -1372,13 +1353,13 @@ func surfaces(t *testing.T, name string) {
 
 	// A turn that is stopped while it waits ends.
 	stopped := send(t, session, "use aviary show "+draft)
-	stopping := read(t, stopped.ID)
-	stopping.until(t, "waited on its surface", func(next event) bool { return next.Type == "surface.waiting" })
+	stopping := read(t, stopped)
+	stopping.waits(t)
 	asleep(t, session)
-	if status := request(t, "POST", "/v1/turns/"+stopped.ID+"/cancel", "", nil); status != http.StatusAccepted {
-		t.Fatalf("cancel: status %d, want 202", status)
+	if _, err := stop(t, stopped); err != nil {
+		t.Fatalf("cancel: %v", err)
 	}
-	if last := stopping.end(t); last.Type != "turn.cancelled" {
-		t.Errorf("the turn stopped while it waited ended with %s %s", last.Type, last.Data)
+	if last := stopping.end(t); last.State != "cancelled" {
+		t.Errorf("the turn stopped while it waited ended as %s %v", last.State, last.Failure)
 	}
 }

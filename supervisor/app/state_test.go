@@ -196,8 +196,8 @@ func TestStateMetricsCountTurns(t *testing.T) {
 	}
 
 	// A request that has its answer no longer waits.
-	if status, _ := s.approve(third.ID, "1", `{"option_id": "never"}`); status != http.StatusAccepted {
-		t.Fatalf("approve: status %d, want 202", status)
+	if _, _, err := s.choose(third.ID, "1", "never"); err != nil {
+		t.Fatalf("the answer to the request: %v", err)
 	}
 	if requests := sample(`aviary_approvals_waiting{harness="codex"}`); requests != 1 || sample(`aviary_approvals_waiting{harness="opencode"}`) != 0 {
 		t.Errorf("waiting approval requests of codex after an answer = %v, want 1, and none of opencode", requests)

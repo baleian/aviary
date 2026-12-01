@@ -306,13 +306,9 @@ func TestASessionIsOfItsCreator(t *testing.T) {
 	if bob.ID == alice.ID || created["created_by"] != bob.ID || read["created_by"] != bob.ID {
 		t.Errorf("session of user %s: created %v, read %v", bob.ID, created, read)
 	}
-	var sent, one map[string]any
-	if status, _ := s.request(http.MethodPost, "/v1/sessions/"+created["id"].(string)+"/messages", `{"text": "hello"}`, &sent); status != http.StatusAccepted {
-		t.Fatalf("send = %d %v, want 202", status, sent)
-	}
-	if status, _ := s.request(http.MethodGet, "/v1/turns/"+sent["id"].(string), "", &one); status != http.StatusOK ||
-		sent["created_by"] != bob.ID || one["created_by"] != bob.ID {
-		t.Errorf("turn of user %s: created %v, read %d %v", bob.ID, sent, status, one)
+	sent := s.send(created["id"].(string), "hello")
+	if one := s.turn(sent.ID); sent.CreatedBy != bob.ID || one.CreatedBy != bob.ID {
+		t.Errorf("turn of user %s: created %+v, read %+v", bob.ID, sent, one)
 	}
 
 	nobody := install(t).supervisor()
@@ -323,11 +319,7 @@ func TestASessionIsOfItsCreator(t *testing.T) {
 	if by, told := nobodys["created_by"]; told {
 		t.Errorf("session without a creator has created_by %v", by)
 	}
-	var unsigned map[string]any
-	if status, _ := nobody.request(http.MethodPost, "/v1/sessions/"+nobodys["id"].(string)+"/messages", `{"text": "hello"}`, &unsigned); status != http.StatusAccepted || unsigned["id"] == nil {
-		t.Fatalf("send = %d %v, want 202", status, unsigned)
-	}
-	if by, told := unsigned["created_by"]; told {
-		t.Errorf("turn without a sender has created_by %v", by)
+	if unsigned := nobody.send(nobodys["id"].(string), "hello"); unsigned.CreatedBy != "" {
+		t.Errorf("turn without a sender has created_by %v", unsigned.CreatedBy)
 	}
 }

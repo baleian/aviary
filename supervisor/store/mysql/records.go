@@ -1232,7 +1232,7 @@ func (s *records) ReplaceSecretStore(ctx context.Context, secrets store.SecretSt
 	return s.SecretStore(ctx, secrets.ID)
 }
 
-func (s *records) CreateTurn(ctx context.Context, sessionID, by uuid.UUID, text string, attachments []uuid.UUID, action json.RawMessage, maxWaiting int) (store.Turn, int, error) {
+func (s *records) CreateTurn(ctx context.Context, sessionID, by uuid.UUID, message store.Message, maxWaiting int) (store.Turn, int, error) {
 	id, err := uuid.NewV7()
 	if err != nil {
 		return store.Turn{}, 0, err
@@ -1259,12 +1259,24 @@ func (s *records) CreateTurn(ctx context.Context, sessionID, by uuid.UUID, text 
 		if err != nil {
 			return err
 		}
-		params := db.CreateTurnParams{ID: key.ID(id), SessionID: key.ID(sessionID), Seq: int32(seq), Text: text}
+		params := db.CreateTurnParams{
+			ID: key.ID(id), SessionID: key.ID(sessionID), Seq: int32(seq), Text: message.Text, ShowsSurfaces: message.Surfaces,
+		}
 		if by != uuid.Nil {
 			params.CreatedBy = (*key.ID)(&by)
 		}
-		if action != nil {
-			params.Action = &action
+		if message.ID != "" {
+			params.MessageID = &message.ID
+		}
+		if message.Action != nil {
+			params.Action = &message.Action
+		}
+		if len(message.Links) > 0 {
+			links, err := json.Marshal(message.Links)
+			if err != nil {
+				return err
+			}
+			params.Links = (*json.RawMessage)(&links)
 		}
 		err = queries.CreateTurn(ctx, params)
 		if failed(err, duplicateEntry) {
@@ -1273,7 +1285,7 @@ func (s *records) CreateTurn(ctx context.Context, sessionID, by uuid.UUID, text 
 		if err != nil {
 			return err
 		}
-		if err := attach(ctx, queries, sessionID, id, attachments); err != nil {
+		if err := attach(ctx, queries, sessionID, id, message.Attachments); err != nil {
 			return err
 		}
 		if waiting, err = queries.CountQueuedTurns(ctx); err != nil {
@@ -1666,11 +1678,26 @@ func (s *records) ResolveApproval(ctx context.Context, turnID uuid.UUID, id, out
 
 func (s *records) Approval(ctx context.Context, turnID uuid.UUID, id string) (store.Approval, error) {
 	row, err := s.queries.GetApproval(ctx, db.GetApprovalParams{TurnID: key.ID(turnID), ID: id})
-	approval := store.Approval{Request: row.Request, Answered: row.AnsweredAt != nil, Resolved: row.ResolvedAt != nil}
+	approval := store.Approval{
+		ID: row.ID, Kind: row.Kind, Request: row.Request, RequestedAt: row.RequestedAt,
+		Answered: row.AnsweredAt != nil, Resolved: row.ResolvedAt != nil,
+	}
 	if row.AnsweredBy != nil {
 		approval.AnsweredBy = uuid.UUID(*row.AnsweredBy)
 	}
 	return approval, found(err)
+}
+
+func (s *records) Waiting(ctx context.Context, turnID uuid.UUID) ([]store.Approval, error) {
+	rows, err := s.queries.WaitingRequests(ctx, key.ID(turnID))
+	if err != nil {
+		return nil, err
+	}
+	waiting := make([]store.Approval, len(rows))
+	for i, row := range rows {
+		waiting[i] = store.Approval{ID: row.ID, Kind: row.Kind, Request: row.Request, RequestedAt: row.RequestedAt}
+	}
+	return waiting, nil
 }
 
 func (s *records) AnswerApproval(ctx context.Context, turnID uuid.UUID, id, optionID string, by uuid.UUID) (bool, error) {
@@ -1802,9 +1829,17 @@ func turnFrom(row db.Turn) store.Turn {
 		StopReason:        row.StopReason,
 		EndedAt:           row.EndedAt,
 		CancelRequestedAt: row.CancelRequestedAt,
+		Surfaces:          row.ShowsSurfaces,
+	}
+	if row.MessageID != nil {
+		turn.MessageID = *row.MessageID
 	}
 	if row.Action != nil {
 		turn.Action = *row.Action
+	}
+	if row.Links != nil {
+		// The links are the store's own records.
+		_ = json.Unmarshal(*row.Links, &turn.Links)
 	}
 	if row.FailureReason != nil {
 		turn.Failure = &store.Failure{Reason: *row.FailureReason}

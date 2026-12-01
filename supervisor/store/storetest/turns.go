@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -81,7 +82,7 @@ func (s supervisor) sessionOf(harness string) uuid.UUID {
 // queue queues a message to the session, with no queue limit.
 func (s supervisor) queue(session uuid.UUID) store.Turn {
 	s.t.Helper()
-	turn, _, err := s.CreateTurn(ctx, session, uuid.Nil, "hello", nil, nil, 0)
+	turn, _, err := s.CreateTurn(ctx, session, uuid.Nil, store.Message{Text: "hello"}, 0)
 	if err != nil {
 		s.t.Fatal(err)
 	}
@@ -146,7 +147,7 @@ func (suite suite) testCreateTurn(t *testing.T) {
 	if first.Seq != 1 || first.State != store.TurnQueued || first.Text != "hello" {
 		t.Errorf("first turn = %+v", first)
 	}
-	if _, _, err := st.CreateTurn(ctx, session, uuid.Nil, "again", nil, nil, 0); !errors.Is(err, store.ErrSessionBusy) {
+	if _, _, err := st.CreateTurn(ctx, session, uuid.Nil, store.Message{Text: "again"}, 0); !errors.Is(err, store.ErrSessionBusy) {
 		t.Errorf("CreateTurn with an unfinished turn = %v, want ErrSessionBusy", err)
 	}
 	if _, _, err := st.CancelTurn(ctx, first.ID); err != nil {
@@ -155,7 +156,7 @@ func (suite suite) testCreateTurn(t *testing.T) {
 	if second := st.queue(session); second.Seq != 2 {
 		t.Errorf("second turn Seq = %d, want 2", second.Seq)
 	}
-	if _, _, err := st.CreateTurn(ctx, uuid.New(), uuid.Nil, "hello", nil, nil, 0); !errors.Is(err, store.ErrNotFound) {
+	if _, _, err := st.CreateTurn(ctx, uuid.New(), uuid.Nil, store.Message{Text: "hello"}, 0); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("CreateTurn on a nonexistent session = %v, want ErrNotFound", err)
 	}
 }
@@ -191,7 +192,7 @@ func (suite suite) testConcurrentCreateTurn(t *testing.T) {
 	session := st.session()
 	var accepted, busy atomic.Int32
 	atOnce(20, func(int) {
-		_, _, err := st.CreateTurn(ctx, session, uuid.Nil, "hello", nil, nil, 0)
+		_, _, err := st.CreateTurn(ctx, session, uuid.Nil, store.Message{Text: "hello"}, 0)
 		switch {
 		case err == nil:
 			accepted.Add(1)
@@ -211,7 +212,7 @@ func (suite suite) testCreateTurnQueueLimit(t *testing.T) {
 	st := suite.open(t)
 	const maxWaiting = 2
 	send := func(session uuid.UUID) (int, error) {
-		_, waiting, err := st.CreateTurn(ctx, session, uuid.Nil, "hello", nil, nil, maxWaiting)
+		_, waiting, err := st.CreateTurn(ctx, session, uuid.Nil, store.Message{Text: "hello"}, maxWaiting)
 		return waiting, err
 	}
 	for _, expected := range []int{1, 2} {
@@ -249,7 +250,7 @@ func (suite suite) testConcurrentCreateTurnQueueLimit(t *testing.T) {
 	var accepted, refused atomic.Int32
 	atOnce(12, func(i int) {
 		// Three may wait.
-		_, _, err := supervisors[i].CreateTurn(ctx, sessions[i], uuid.Nil, "hello", nil, nil, 3)
+		_, _, err := supervisors[i].CreateTurn(ctx, sessions[i], uuid.Nil, store.Message{Text: "hello"}, 3)
 		switch {
 		case err == nil:
 			accepted.Add(1)
@@ -1078,7 +1079,7 @@ func (suite suite) testCancelledContext(t *testing.T) {
 	session := st.session()
 	gone, leave := context.WithCancel(ctx)
 	leave()
-	if _, _, err := st.CreateTurn(gone, session, uuid.Nil, "hello", nil, nil, 0); err == nil {
+	if _, _, err := st.CreateTurn(gone, session, uuid.Nil, store.Message{Text: "hello"}, 0); err == nil {
 		t.Error("CreateTurn succeeded with a cancelled context")
 	}
 	if turns, err := st.Turns(ctx, session, math.MaxInt32, 10); err != nil || len(turns) != 0 {
@@ -1121,12 +1122,93 @@ func (suite suite) testTurnAction(t *testing.T) {
 	}
 	st.end(st.dispatch().TurnID, true, store.Failure{})
 	const action = `{"turn": "` + "0193a8b0-0000-7000-8000-000000000001" + `", "surface": "churn", "name": "win_back", "context": {"segment": "trial"}}`
-	turn, _, err := st.CreateTurn(ctx, session, uuid.Nil, "Win them back", nil, json.RawMessage(action), 0)
+	turn, _, err := st.CreateTurn(ctx, session, uuid.Nil, store.Message{Text: "Win them back", Action: json.RawMessage(action)}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	read, err := st.Turn(ctx, turn.ID)
 	if err != nil || !keeps(t, turn.Action, action) || !keeps(t, read.Action, action) {
 		t.Errorf("turn with an action = %s, read %s, want %s: %v", turn.Action, read.Action, action, err)
+	}
+}
+
+// A turn keeps the ID that the client gave its message, and a turn whose
+// message had none has none.
+func (suite suite) testMessageID(t *testing.T) {
+	t.Parallel()
+	st := suite.open(t)
+	session := st.session()
+	first := st.queue(session)
+	if first.MessageID != "" {
+		t.Errorf("turn of a message without an ID has the message ID %q", first.MessageID)
+	}
+	st.end(st.dispatch().TurnID, true, store.Failure{})
+	const id = "0b6a9c1e-8a53-4c7e-9a0e-5f1d2c3b4a59"
+	turn, _, err := st.CreateTurn(ctx, session, uuid.Nil, store.Message{ID: id, Text: "and then"}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read, err := st.Turn(ctx, turn.ID)
+	if err != nil || turn.MessageID != id || read.MessageID != id {
+		t.Errorf("turn of the message %s has the message ID %q, read %q: %v", id, turn.MessageID, read.MessageID, err)
+	}
+}
+
+// A turn keeps whether the sender of its message shows surfaces, for the
+// Supervisor that follows it.
+func (suite suite) testShownSurfaces(t *testing.T) {
+	t.Parallel()
+	st := suite.open(t)
+	for _, shows := range []bool{true, false} {
+		session := st.session()
+		turn, _, err := st.CreateTurn(ctx, session, uuid.Nil, store.Message{Text: "hello", Surfaces: shows}, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		read, err := st.Turn(ctx, turn.ID)
+		if err != nil || turn.Surfaces != shows || read.Surfaces != shows {
+			t.Errorf("turn of a sender that shows surfaces (%v) says %v, read %v: %v", shows, turn.Surfaces, read.Surfaces, err)
+		}
+		if _, err := st.DispatchTurn(ctx, turn.ID); err != nil {
+			t.Fatal(err)
+		}
+		if followed, err := st.FollowTurn(ctx, turn.ID); err != nil || followed.Surfaces != shows {
+			t.Errorf("followed turn of a sender that shows surfaces (%v) says %v: %v", shows, followed.Surfaces, err)
+		}
+	}
+}
+
+// A turn keeps the files elsewhere that its message names, in order, for the
+// Supervisor that follows it.
+func (suite suite) testLinks(t *testing.T) {
+	t.Parallel()
+	st := suite.open(t)
+	session := st.session()
+	if none := st.queue(session); none.Links != nil {
+		t.Errorf("turn of a message that names no files has the links %+v", none.Links)
+	}
+	st.end(st.dispatch().TurnID, true, store.Failure{})
+	// The name of a file may contain U+0000, which a database may be unable
+	// to store.
+	links := []store.Link{
+		{URL: "https://files.example.com/reports/q3.pdf?version=2", Name: "Third quarter.pdf", MediaType: "application/pdf"},
+		{URL: "https://files.example.com/a\u0000b"},
+	}
+	turn, _, err := st.CreateTurn(ctx, session, uuid.Nil, store.Message{Text: "and then", Links: links}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept := func(read []store.Link) bool {
+		return len(read) == 2 && read[0] == links[0] && strings.HasPrefix(read[1].URL, "https://files.example.com/a") && read[1].Name == ""
+	}
+	read, err := st.Turn(ctx, turn.ID)
+	if err != nil || !kept(turn.Links) || !kept(read.Links) {
+		t.Errorf("turn of a message that names files has the links %+v, read %+v: %v", turn.Links, read.Links, err)
+	}
+	if _, err := st.DispatchTurn(ctx, turn.ID); err != nil {
+		t.Fatal(err)
+	}
+	if followed, err := st.FollowTurn(ctx, turn.ID); err != nil || !kept(followed.Links) {
+		t.Errorf("followed turn has the links %+v: %v", followed.Links, err)
 	}
 }

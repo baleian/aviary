@@ -1,61 +1,24 @@
 ---
 title: Turns
-description: The requests for turns, and what a turn's record holds.
+description: What the record of a turn holds, and how a turn ends.
 ---
 
-## Turns
-
-### List the turns of a session
-
-```http
-GET /v1/sessions/{id}/turns
-```
-
-Lists the session's turns, newest first: `{"turns": [...]}`. `?limit=` sets the page size: 20 by default, at most 100. `?before=` takes a turn's `seq` and returns the turns before it; use it to read the next page. A session's first turn has `seq` 1.
-
-### Read a turn
-
-```http
-GET /v1/turns/{id}
-```
-
-Returns the turn, as [Turn records](#turn-records) describes it.
-
-### Cancel a turn
-
-```http
-POST /v1/turns/{id}/cancel
-```
-
-Cancels a turn. A queued turn ends at once: returns 200 with the turn. A running turn is told to stop, and ends when its harness has stopped: returns 202 with the turn. Cancelling a cancelled turn returns 200; a turn that ended in another way returns 409.
-
-### Answer an approval request
-
-```http
-POST /v1/turns/{id}/approvals/{request}
-```
-
-Answers one of the turn's approval requests. Body: `{"option_id": "..."}`, the `id` of one of the request's options. Returns 202 with the request's `id` and the `option_id` when the answer is on its way to the harness; 400 if the request has no such option; 404 if the turn has no such request; and 409 `approval_answered` if the request already has an answer or no longer waits, or `turn_ended`.
-
-### Answer on a surface
-
-```http
-POST /v1/turns/{id}/surfaces/{surface}/answer
-```
-
-Answers on a surface that the agent drew in the turn and is waiting on. Body: `{"text": "...", "action": {"name": "...", "context": {...}}, "data": {...}}`. `text`, which is required, is what the person said, in words or by pressing a button; `action` is the pressed button's action, as the surface gives it; `data` is the surface's data, if the person changed it. The agent gets `text` and `action`. The turn's record keeps `data`, so that the surface can be drawn as the person left it. Returns 202 with the answer, its `surface` and its `request` when it is on its way to the agent; 404 if the agent did not wait on the surface in this turn; and 409 `surface_answered` if the surface already has an answer or is no longer waited on, or `turn_ended`.
+A turn is a task of the [A2A protocol](./a2a.md): a client sends the
+message that starts it, and follows, answers and cancels it there. Aviary
+records more of a turn than a task has a place for. A client that asks for
+the [activity extension](../extensions/activity/v1.md) gets the turn's
+record with its task.
 
 ## Turn records
 
-A turn, as `GET /v1/turns/{id}` and the session's list of turns return it,
-has `attachments` if its message carries files: each with its `id`, `name`,
-`media_type` and `size`, in the message's order. Files with the same name
-get different names there: the second `report.pdf` is `report (2).pdf`.
+A turn has `attachments` if its message carries files: each with its `id`,
+`name`, `media_type` and `size`, in the message's order. Files with the
+same name get different names there: the second `report.pdf` is
+`report (2).pdf`.
 
-A turn also has `items`: what the agent said and did, in order. The items
-are assembled from the events when the turn ends, so a turn that has not
-ended has none; a client follows its events instead. The events are kept
-for an hour after the turn ends.
+A turn also has `items`: what the agent said and did, in order. They are
+assembled from the turn's [events](./events.md#turn-events), and those of a
+turn that has not ended are what its events amount to so far.
 
 | Item `type` | Fields |
 | --- | --- |

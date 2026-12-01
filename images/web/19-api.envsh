@@ -1,6 +1,6 @@
 #!/bin/sh
-# Sets what the server's configuration template does with /v1 requests: pass
-# them on to the API that AVIARY_API names, or answer 404.
+# Sets what the server's configuration template does with the requests under
+# /v1 and /a2a: pass them on to the API that AVIARY_API names, or answer 404.
 if [ -n "${AVIARY_API:-}" ]; then
     export AVIARY_API_LOCATION="proxy_pass ${AVIARY_API%/};"
 else

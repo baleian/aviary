@@ -9,12 +9,13 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
+import { a2a } from "../../api/a2a.ts";
 import { api, ApiError } from "../../api/client.ts";
 import { backend } from "../../api/fake.ts";
 import { transport } from "../../api/transport.ts";
-import type { Turn } from "../../api/types.ts";
+import type { Session, Turn } from "../../api/types.ts";
 import { queryClient } from "../../query.ts";
-import { fast, leave, open, titled } from "../../testing.tsx";
+import { elsewhere, fast, leave, open, titled } from "../../testing.tsx";
 
 beforeAll(fast);
 afterEach(async () => {
@@ -82,26 +83,24 @@ async function talk(title: string, slug = "reviewer") {
   const session = request("POST", `/v1/agents/${agent.id}/sessions`, {
     title,
   }) as { id: string };
+  const others = await elsewhere("alice");
   // send sends a message, and returns its turn.
-  const send = (text: string) =>
-    request("POST", `/v1/sessions/${session.id}/messages`, { text }) as {
-      id: string;
-    };
+  const send = (text: string) => others.send(agent.id, session.id, text);
   return {
     id: session.id,
     agent: agent.id,
     path: `/p/storefront/agents/${slug}/s/${session.id}`,
     request,
     send,
+    // turn reads a turn of the session, and turns its turns, newest first.
+    turn: (id: string) => others.turn(agent.id, id),
+    turns: () => others.turns(agent.id, session.id),
     // say sends a message, and waits for its turn to end.
     async say(text: string) {
       const turn = send(text);
-      await waitFor(() => {
-        const read = request("GET", "/v1/turns/" + turn.id) as {
-          ended_at?: string;
-        };
-        expect(read.ended_at).toBeTruthy();
-      });
+      await waitFor(() =>
+        expect(others.turn(agent.id, turn.id).ended_at).toBeTruthy(),
+      );
     },
   };
 }
@@ -118,17 +117,20 @@ async function deafen() {
   );
 }
 
-// queuedFirst makes every turn's stream report a place in the queue first,
-// as the API does for a turn that waits for nothing but its start.
-async function queuedFirst() {
-  const carrier = await transport();
-  const stream = carrier.stream.bind(carrier);
-  vi.spyOn(carrier, "stream").mockImplementation((path, options, handlers) => {
-    if (path.startsWith("/v1/turns/") && !options.after) {
-      const first = { id: "", type: "turn.queued", data: '{"position":1}' };
-      queueMicrotask(() => handlers.onEvent(first));
-    }
-    return stream(path, options, handlers);
+// queuedFirst makes every turn that is sent be told at a place in the queue,
+// as the agent tells a turn that waits for nothing but its start, and no
+// more: what becomes of the turn is then for its session to say.
+function queuedFirst() {
+  const send = a2a.send.bind(a2a);
+  const queued = new Map<string, Turn>();
+  vi.spyOn(a2a, "send").mockImplementation(async (...sent) => {
+    const turn = await send(...sent);
+    queued.set(turn.id, { ...turn, state: "queued", position: 1 });
+    return queued.get(turn.id)!;
+  });
+  vi.spyOn(a2a, "follow").mockImplementation((_agent, turn, stream) => {
+    queueMicrotask(() => stream.onTurn(queued.get(turn)!));
+    return () => {};
   });
 }
 
@@ -222,7 +224,7 @@ it("shows a member who reads only their own sessions just those", async () => {
 });
 
 it("opens a session at its newest turn", async () => {
-  const get = vi.spyOn(api, "get");
+  const read = vi.spyOn(a2a, "turn");
   const user = open(BACKEND, "alice");
   const sessions = await list();
   await user.click(
@@ -254,8 +256,7 @@ it("opens a session at its newest turn", async () => {
   const current = sessions.getByRole("link", { current: "page" });
   expect(current.textContent).toContain("Why does the checkout test flake");
   // The turns came with their list; none was read on its own.
-  const paths = get.mock.calls.map(([path]) => path);
-  expect(paths.filter((path) => path.startsWith("/v1/turns/"))).toEqual([]);
+  expect(read).not.toHaveBeenCalled();
 });
 
 it("reads the earlier turns of a long conversation when asked", async () => {
@@ -317,8 +318,7 @@ it("shows what the agent has said and done so far in a turn that has not ended",
     expect(turns.length).toBe(3);
     return turns[2];
   });
-  // The record of a turn that has not ended has none of this: it comes
-  // with the turn's events.
+  // The turn has not ended: it comes with what the agent has said so far.
   await waitFor(() =>
     expect(newest.querySelector(".bub-a")?.textContent).toBe(
       "I will create the branch and push it.",
@@ -340,18 +340,12 @@ it("shows what the agent has said and done so far in a turn that has not ended",
   const mock = await backend();
   const request = (method: string, path: string, body: unknown = null) =>
     mock.request(method, path, { token: "alice", body }).body;
-  const waiting = (
-    request("GET", "/v1/sessions/" + id) as {
-      last_turn: {
-        id: string;
-        approvals: { id: string; options: { id: string }[] }[];
-      };
-    }
-  ).last_turn;
-  const [asked] = waiting.approvals;
-  request("POST", `/v1/turns/${waiting.id}/approvals/${asked.id}`, {
-    option_id: asked.options[0].id,
-  });
+  const { agent_id: agent, last_turn: waiting } = request(
+    "GET",
+    "/v1/sessions/" + id,
+  ) as Session;
+  const [asked] = waiting!.approvals!;
+  (await elsewhere("alice")).choose(agent, waiting!.id, asked.options[0].id);
   await waitFor(() => expect(head()).toBe("Completed"));
   expect(newest.querySelector(".chip")!.textContent).toBe("Completed");
   expect(steps().length).toBe(2);
@@ -579,16 +573,14 @@ it("sends the first message of a new session, which names it", async () => {
   const user = open(REVIEWER, "alice");
   await list();
   expect(document.activeElement).toBe(box());
-  // The API holds the message until the test accepts it.
-  const post = api.post;
+  // The agent holds the message until the test accepts it.
+  const tell = a2a.send.bind(a2a);
   let accept: (() => void) | undefined;
-  vi.spyOn(api, "post").mockImplementation(async (path, body) => {
-    if (path.endsWith("/messages")) {
-      await new Promise<void>((resolve) => {
-        accept = resolve;
-      });
-    }
-    return post(path, body);
+  vi.spyOn(a2a, "send").mockImplementation(async (...sent) => {
+    await new Promise<void>((resolve) => {
+      accept = resolve;
+    });
+    return tell(...sent);
   });
   const message = "What does the cart do with an empty bundle?";
   await user.type(box(), message + "{Enter}");
@@ -714,12 +706,9 @@ it("sends a message with the files that were attached, which its turn then shows
   expect(box().value).toBe("");
   expect(document.querySelector(".composer .files")).toBeNull();
   // A file that the turn shows is the one that was attached.
-  const { turns } = session.request(
-    "GET",
-    `/v1/sessions/${session.id}/turns`,
-  ) as { turns: Turn[] };
+  const [newest] = session.turns();
   const kept = await api.download(
-    "/v1/attachments/" + turns[0].attachments![0].id,
+    "/v1/attachments/" + newest.attachments![0].id,
   );
   expect(await kept.text()).toBe("an error\n");
 });
@@ -844,15 +833,15 @@ it("keeps a message whose file could not be uploaded, and uploads only what has 
 
   // The API forgets an attachment that no message carries for long: all
   // are uploaded again.
-  const post = api.post.bind(api);
+  const send = a2a.send.bind(a2a);
   const forgotten = {
     code: "unknown_attachment",
     message: "an attachment is not one of the session",
   };
-  vi.spyOn(api, "post").mockImplementation((path, body) =>
-    path.endsWith("/messages") && upload.mock.calls.length === 3
+  vi.spyOn(a2a, "send").mockImplementation((...sent) =>
+    upload.mock.calls.length === 3
       ? Promise.reject(new ApiError(400, forgotten, {}))
-      : post(path, body),
+      : send(...sent),
   );
   await user.type(box(), "{Enter}");
   await waitFor(() => expect(gone()).toEqual([false, false]));
@@ -906,9 +895,9 @@ it("waits before it sends again when the queue is full", async () => {
   const user = open(session.path, "alice");
   await screen.findByRole("heading", { name: "Busy times" });
   const refusal = { code: "queue_full", message: "too many turns are queued" };
-  const post = vi
-    .spyOn(api, "post")
-    .mockRejectedValueOnce(new ApiError(429, refusal, { "retry-after": "1" }));
+  const send = vi
+    .spyOn(a2a, "send")
+    .mockRejectedValueOnce(new ApiError(500, refusal, { "retry-after": "1" }));
   await user.type(box(), "Now?{Enter}");
   await waitFor(() =>
     expect(said()).toBe("The queue is full. Try again in 1 s."),
@@ -916,12 +905,13 @@ it("waits before it sends again when the queue is full", async () => {
   // The message stays, and is not sent before the wait is over.
   expect(box().value).toBe("Now?");
   await user.type(box(), "{Enter}");
-  expect(post).toHaveBeenCalledTimes(1);
+  expect(send).toHaveBeenCalledTimes(1);
   await waitFor(() => expect(bar().textContent).toContain("Enter to send"), {
     timeout: 3000,
   });
-  // Without a Retry-After from the API, the wait is a few seconds.
-  post.mockRejectedValueOnce(new ApiError(429, refusal, {}));
+  // An answer that does not say when to try again, as the agent's own does
+  // not, has the wait be a few seconds.
+  send.mockRejectedValueOnce(new ApiError(500, refusal, {}));
   await user.type(box(), "{Enter}");
   await waitFor(() =>
     expect(said()).toBe("The queue is full. Try again in 5 s."),
@@ -1125,7 +1115,7 @@ it("takes the message of a turn that failed, to send it again", async () => {
 });
 
 it("says that a turn starts once its session says that it left the queue", async () => {
-  await queuedFirst();
+  queuedFirst();
   const session = await talk("Left the queue");
   const user = open(session.path, "alice");
   await screen.findByRole("heading", { name: "Left the queue" });
@@ -1139,7 +1129,7 @@ it("says that a turn starts once its session says that it left the queue", async
       expect(found).toBeTruthy();
       return found!;
     });
-    // The turn's events report its place in the queue, but not that it has
+    // The agent tells the turn's place in the queue, but not that it has
     // left the queue.
     await waitFor(() => {
       const [told] = queryClient.getQueryData<Turn[]>(["turns", session.id])!;
@@ -1159,7 +1149,7 @@ it("says that a turn starts once its session says that it left the queue", async
 });
 
 it("says that a turn waits for a sandbox that sleeps to wake", async () => {
-  await queuedFirst();
+  queuedFirst();
   const user = open(
     await pathOf("Why does the checkout test flake on CI?"),
     "alice",
@@ -1218,13 +1208,9 @@ it("answers a request for approval, and the turn goes on", async () => {
   expect(newest.textContent).toContain("Pushed. The branch");
 });
 
-it("shows the requests that the record of a turn lists before its events come", async () => {
-  // The turn's events never come.
-  const carrier = await transport();
-  const stream = carrier.stream.bind(carrier);
-  vi.spyOn(carrier, "stream").mockImplementation((path, options, handlers) =>
-    path.startsWith("/v1/turns/") ? () => {} : stream(path, options, handlers),
-  );
+it("shows what a turn that waits asks before its stream tells", async () => {
+  // The turn's stream never tells.
+  vi.spyOn(a2a, "follow").mockReturnValue(() => {});
   open(await pathOf(RETRY), "alice");
   const asking = await card();
   expect(asking.querySelector(".cmd")!.textContent).toBe(
@@ -1271,24 +1257,29 @@ it("refuses what an agent asks to do, one request after another", async () => {
 it("says so when someone else has answered a request first", async () => {
   const user = open(await pathOf(RETRY), "alice");
   const asking = await card();
-  const taken = { code: "approval_answered", message: "already answered" };
-  const post = vi
-    .spyOn(api, "post")
-    .mockRejectedValueOnce(new ApiError(409, taken, {}));
+  const taken = {
+    code: "unsupported_operation",
+    message: "the task waits for no answer",
+  };
+  const approve = vi
+    .spyOn(a2a, "approve")
+    .mockRejectedValueOnce(new ApiError(400, taken, {}));
   await user.click(within(asking).getByRole("button", { name: "Allow once" }));
   expect(
     await screen.findByText("Someone has already answered this request."),
   ).toBeTruthy();
   // The request waits for the harness to confirm the answer.
   expect(asking.querySelector(".appr-w")!.textContent).toBe("Allow once");
-  expect(post).toHaveBeenCalledTimes(1);
+  expect(approve).toHaveBeenCalledTimes(1);
 });
 
 it("offers the answers again when one could not be sent", async () => {
   const user = open(await pathOf(RETRY), "alice");
   const asking = await card();
   const refusal = { code: "forbidden", message: "you may not answer this" };
-  vi.spyOn(api, "post").mockRejectedValueOnce(new ApiError(403, refusal, {}));
+  vi.spyOn(a2a, "approve").mockRejectedValueOnce(
+    new ApiError(403, refusal, {}),
+  );
   await user.click(within(asking).getByRole("button", { name: "Reject" }));
   expect(await screen.findByText("You may not answer this.")).toBeTruthy();
   await waitFor(() => expect(asking.querySelector(".appr-a")).toBeTruthy());
@@ -1362,12 +1353,7 @@ it("tells nobody of a request that is not theirs to answer", async () => {
   const session = await talk("Not hers to answer", "backend-engineer");
   (await backend()).mock.scenario = "approval";
   const turn = session.send(WORK);
-  await waitFor(() => {
-    const read = session.request("GET", "/v1/turns/" + turn.id) as {
-      approvals?: unknown[];
-    };
-    expect(read.approvals?.length).toBe(1);
-  });
+  await waitFor(() => expect(session.turn(turn.id).approvals?.length).toBe(1));
   await new Promise((resolve) => setTimeout(resolve, 150));
   expect(screen.queryByText("is waiting for you")).toBeNull();
 });
@@ -1403,14 +1389,16 @@ it("shows the details of a session and of its agent beside the conversation", as
   expect(rows.has("Ended")).toBe(false);
   // The tokens are the sum over its turns.
   const mock = await backend();
-  const { turns } = mock.request(
-    "GET",
-    `/v1/sessions/${path.split("/").pop()}/turns`,
-    { token: "alice", body: null },
-  ).body as { turns: { usage: Record<string, number> }[] };
-  const sum = (field: string) =>
+  const id = path.split("/").pop()!;
+  const session = mock.request("GET", "/v1/sessions/" + id, {
+    token: "alice",
+    body: null,
+  }).body as Session;
+  // The conversation has read the session's newest turns.
+  const turns = (await elsewhere("alice")).turns(session.agent_id, id, 20);
+  const sum = (field: "input_tokens" | "output_tokens") =>
     turns
-      .reduce((total, turn) => total + turn.usage[field], 0)
+      .reduce((total, turn) => total + turn.usage![field], 0)
       .toLocaleString("en-US");
   expect(pane.querySelector(".tok")!.textContent).toBe(
     `${sum("input_tokens")}in${sum("output_tokens")}out`,
@@ -1456,7 +1444,12 @@ it("tells of the agent beside the start of a new session", async () => {
   expect(within(pane).getByRole("heading", { level: 2 }).textContent).toBe(
     "About this agent",
   );
-  expect(pane.querySelector(".idb")).toBeNull();
+  // The one address is the agent's: no session has an ID to show.
+  const boxes = [...pane.querySelectorAll(".idb")];
+  expect(boxes.map((box) => box.getAttribute("title"))).toEqual([
+    "A2A address",
+  ]);
+  expect(boxes[0].textContent).toMatch(/\/a2a\/agents\/[0-9a-f-]{36}$/);
   expect([...rows.keys()]).toEqual(["Slug", "Harness", "Model", "Provider"]);
 });
 
@@ -1774,37 +1767,55 @@ it("takes the title that the harness suggests, but not over a person's", async (
   const user = open(REVIEWER, "alice");
   await list();
   const { mock } = await backend();
-  // The session is titled after its first message, and then by its harness.
-  mock.scenario = "retitle";
-  await user.type(box(), "What is in the cart?{Enter}");
-  await waitFor(() => expect(heading()).toBe("A title that the harness wrote"));
-  const current = (await list()).getByRole("link", { current: "page" });
-  expect(current.textContent).toContain("A title that the harness wrote");
-  await waitFor(() => expect(bar().textContent).toContain("Enter to send"));
+  // The harness names the session a moment after its turn began, when the
+  // turn's stream is open: a stream tells what happens from its beginning
+  // on.
+  mock.speed = 0.25;
+  try {
+    // The session is titled after its first message, and then by its
+    // harness.
+    mock.scenario = "retitle";
+    await user.type(box(), "What is in the cart?{Enter}");
+    const settled = { timeout: 5000 };
+    await waitFor(
+      () => expect(heading()).toBe("A title that the harness wrote"),
+      settled,
+    );
+    const current = (await list()).getByRole("link", { current: "page" });
+    expect(current.textContent).toContain("A title that the harness wrote");
+    await waitFor(
+      () => expect(bar().textContent).toContain("Enter to send"),
+      settled,
+    );
 
-  // A title that a person wrote stays.
-  await user.click(screen.getByTitle("Rename the session"));
-  await user.keyboard("Mine{Enter}");
-  await waitFor(() => expect(heading()).toBe("Mine"));
-  mock.scenario = "retitle";
-  await user.type(box(), "And now?{Enter}");
-  await waitFor(() =>
-    expect(document.querySelectorAll(".turn .done-l").length).toBe(2),
-  );
-  expect(heading()).toBe("Mine");
-  await leave();
+    // A title that a person wrote stays.
+    await user.click(screen.getByTitle("Rename the session"));
+    await user.keyboard("Mine{Enter}");
+    await waitFor(() => expect(heading()).toBe("Mine"));
+    mock.scenario = "retitle";
+    await user.type(box(), "And now?{Enter}");
+    await waitFor(
+      () => expect(document.querySelectorAll(".turn .done-l").length).toBe(2),
+      settled,
+    );
+    expect(heading()).toBe("Mine");
+    await leave();
 
-  // So does one that the session came with.
-  const session = await talk("Named elsewhere");
-  const again = open(session.path, "alice");
-  await screen.findByRole("heading", { name: "Named elsewhere" });
-  mock.scenario = "retitle";
-  await again.type(box(), "And this one?{Enter}");
-  await waitFor(() =>
-    expect(document.querySelectorAll(".turn .done-l").length).toBe(1),
-  );
-  expect(heading()).toBe("Named elsewhere");
-});
+    // So does one that the session came with.
+    const session = await talk("Named elsewhere");
+    const again = open(session.path, "alice");
+    await screen.findByRole("heading", { name: "Named elsewhere" });
+    mock.scenario = "retitle";
+    await again.type(box(), "And this one?{Enter}");
+    await waitFor(
+      () => expect(document.querySelectorAll(".turn .done-l").length).toBe(1),
+      settled,
+    );
+    expect(heading()).toBe("Named elsewhere");
+  } finally {
+    mock.speed = 0;
+  }
+}, 20000);
 
 it("keeps the head of the conversation as its session is", async () => {
   const user = open(BACKEND, "alice");

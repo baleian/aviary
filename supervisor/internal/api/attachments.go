@@ -10,14 +10,10 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
-
-	"aviary/supervisor/store"
 )
 
 var (
 	errAttachmentTooLarge = &apiError{status: http.StatusRequestEntityTooLarge, Code: "attachment_too_large", Message: "the file is larger than an attachment may be"}
-	errTooManyAttachments = &apiError{status: http.StatusBadRequest, Code: "too_many_attachments", Message: "the message carries more attachments than a message may"}
-	errUnknownAttachment  = &apiError{status: http.StatusBadRequest, Code: "unknown_attachment", Message: "an attachment is not one of the session that no message carries yet"}
 	errNoAttachments      = &apiError{status: http.StatusForbidden, Code: "attachments_disabled", Message: "the installation takes no attachments"}
 	errStorageFull        = &apiError{status: http.StatusInsufficientStorage, Code: "storage_full", Message: "the installation has no room for the file"}
 	errLengthRequired     = &apiError{status: http.StatusLengthRequired, Code: "length_required", Message: "the request must give the length of the file"}
@@ -142,18 +138,9 @@ func (a *api) withAttachment(do act, next handler) http.Handler {
 		if err != nil {
 			return err
 		}
-		if err := a.mayWith(r, session, attachment.CreatedBy, do); err != nil {
+		if err := a.mayWith(r.Context(), session, attachment.CreatedBy, do); err != nil {
 			return err
 		}
 		return next(w, r)
 	})
-}
-
-// attached returns the turn as the response to its message, with the
-// attachments that the message carries under the names it gave them.
-func attached(turn store.Turn, attachments []store.Attachment) any {
-	return struct {
-		store.Turn
-		Attachments []store.Attachment `json:"attachments,omitempty"`
-	}{turn, attachments}
 }

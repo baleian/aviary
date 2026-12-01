@@ -1,13 +1,18 @@
 // @vitest-environment happy-dom
-import { cleanup, render } from "@testing-library/react";
+import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
+import { reach } from "../../api/http.ts";
 import type { ProjectContext } from "../../api/project.ts";
 import type { Tinted } from "../../api/queries.ts";
 import type { Agent, Me, Session, Turn } from "../../api/types.ts";
 import { Details } from "./Details.tsx";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  reach("");
+});
 
 const agent = {
   id: "a1",
@@ -142,4 +147,22 @@ it("tells of the agent: what runs it", () => {
 it("is empty while a session is read", () => {
   const { pane } = show({ empty: true });
   expect(pane.textContent).toBe("");
+});
+
+it("tells the address at which the agent is one of the A2A protocol", async () => {
+  // The address is that of the API, which may not be the web UI's.
+  reach("https://api.example.com");
+  const copied = vi
+    .spyOn(navigator.clipboard, "writeText")
+    .mockResolvedValue(undefined);
+  const address = "https://api.example.com/a2a/agents/a1";
+  for (const of of [{}, { session: session() }]) {
+    const { pane } = show(of);
+    const told = pane.querySelector('.idb[title="A2A address"]')!;
+    expect(told.textContent).toBe(address);
+    fireEvent.click(told.querySelector('[title="Copy the A2A address"]')!);
+    await waitFor(() => expect(copied).toHaveBeenLastCalledWith(address));
+    cleanup();
+  }
+  expect(copied).toHaveBeenCalledTimes(2);
 });

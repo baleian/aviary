@@ -126,4 +126,5 @@ has an unfinished turn.
 A session also ends when its agent is deleted and, if the installation is
 configured to, a set time after its last message.
 
-For the API, see [Sessions and messages](../reference/api/sessions.md).
+For the API, see [Sessions](../reference/api/sessions.md) and
+[A2A](../reference/api/a2a.md).

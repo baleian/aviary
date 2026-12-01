@@ -153,6 +153,8 @@ type Turn struct {
 	Environment  map[string]string `json:"environment"`
 	McpServers   []McpServer       `json:"mcp_servers"`
 	Action       json.RawMessage   `json:"action"`
+	Surfaces     bool              `json:"surfaces"`
+	Links        []Link            `json:"links"`
 
 	closed chan struct{}
 
@@ -182,6 +184,12 @@ type McpServer struct {
 	Transport string      `json:"transport"`
 	URL       string      `json:"url"`
 	Headers   []McpHeader `json:"headers"`
+}
+
+// Link is a file elsewhere that a turn's message names.
+type Link struct {
+	URL  string `json:"url"`
+	Name string `json:"name"`
 }
 
 // McpHeader is a header of the requests to an MCP server.

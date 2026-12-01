@@ -105,6 +105,36 @@ async fn prompt_links_the_files_of_its_message_after_its_text() {
     // before it are not linked again.
     assert_eq!(said(&runner.run("t3", "links").await), "none");
 
+    // The files elsewhere that a message names are linked after its own, by
+    // their names, or by the ends of their addresses.
+    let start = json!({
+        "text": "say with ; links",
+        "files": ["5/notes.txt"],
+        "links": [
+            {"url": "https://files.example.com/reports/q3.pdf?version=2", "name": "Third quarter.pdf"},
+            {"url": "https://files.example.com/reports/q4.pdf?download=1#page=2"},
+            {"url": "https://files.example.com/reports/"},
+        ],
+    });
+    assert_eq!(runner.turn_with("t5", start).await, StatusCode::NO_CONTENT);
+    assert_eq!(
+        said(&runner.events("t5").await),
+        [
+            format!("withnotes.txt {}", at("5/notes.txt")),
+            "Third quarter.pdf https://files.example.com/reports/q3.pdf?version=2".to_owned(),
+            "q4.pdf https://files.example.com/reports/q4.pdf?download=1#page=2".to_owned(),
+            "reports https://files.example.com/reports/".to_owned(),
+        ]
+        .join("\n")
+    );
+    // A message of such files alone has no text either.
+    let start = json!({"text": "", "links": [{"url": "https://files.example.com/a.txt"}]});
+    assert_eq!(runner.turn_with("t6", start).await, StatusCode::NO_CONTENT);
+    assert_eq!(
+        said(&runner.events("t6").await),
+        "a.txt https://files.example.com/a.txt"
+    );
+
     // A file must be below the attachments directory.
     for path in ["../workspace/notes.txt", "/etc/passwd", "3/..", ""] {
         let start = json!({"text": "links", "files": [path]});

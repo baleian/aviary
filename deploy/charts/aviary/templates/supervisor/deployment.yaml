@@ -66,6 +66,8 @@ spec:
               value: {{ .Values.supervisor.auth.users | toJson | quote }}
             - name: AVIARY_ALLOWED_ORIGINS
               value: {{ .Values.supervisor.allowedOrigins | toJson | quote }}
+            - name: AVIARY_API_URL
+              value: {{ .Values.supervisor.url | quote }}
             - name: AVIARY_SANDBOX_ATESPACE
               value: {{ .Values.substrate.atespace | quote }}
             - name: AVIARY_SANDBOX_POOL
@@ -115,6 +117,8 @@ spec:
               value: {{ .Values.runtime.maxAttachments | int64 | quote }}
             - name: AVIARY_MAX_FILE_BYTES
               value: {{ .Values.runtime.maxFileBytes | int64 | quote }}
+            - name: AVIARY_MAX_MESSAGE_BYTES
+              value: {{ .Values.runtime.maxMessageBytes | int64 | quote }}
             - name: AVIARY_MAX_STARTUP_SECONDS
               value: {{ .Values.runtime.maxStartupSeconds | int64 | quote }}
             - name: AVIARY_MAX_TURN_SECONDS

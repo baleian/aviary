@@ -246,7 +246,7 @@ func (t *turn) record() store.Turn {
 	turn := t.Turn
 	turn.StartedAt, turn.StopReason, turn.EndedAt = clone(t.StartedAt), clone(t.StopReason), clone(t.EndedAt)
 	turn.CancelRequestedAt, turn.Failure, turn.Usage = clone(t.CancelRequestedAt), clone(t.Failure), usageOf(t.Usage)
-	turn.Action = bytes.Clone(t.Action)
+	turn.Action, turn.Links = bytes.Clone(t.Action), slices.Clone(t.Links)
 	return turn
 }
 
@@ -1309,7 +1309,7 @@ func (s *Store) queued() []*turn {
 	return queued
 }
 
-func (s *Store) CreateTurn(ctx context.Context, sessionID, by uuid.UUID, text string, attachments []uuid.UUID, action json.RawMessage, maxWaiting int) (store.Turn, int, error) {
+func (s *Store) CreateTurn(ctx context.Context, sessionID, by uuid.UUID, message store.Message, maxWaiting int) (store.Turn, int, error) {
 	id, err := uuid.NewV7()
 	if err != nil {
 		return store.Turn{}, 0, err
@@ -1328,9 +1328,9 @@ func (s *Store) CreateTurn(ctx context.Context, sessionID, by uuid.UUID, text st
 	if turns := len(session.turns); turns > 0 && session.turns[turns-1].EndedAt == nil {
 		return store.Turn{}, 0, store.ErrSessionBusy
 	}
-	carried := make([]*store.Attachment, len(attachments))
-	names := make([]string, len(attachments))
-	for i, attachment := range attachments {
+	carried := make([]*store.Attachment, len(message.Attachments))
+	names := make([]string, len(message.Attachments))
+	for i, attachment := range message.Attachments {
 		at := slices.IndexFunc(s.attachments, func(other *store.Attachment) bool {
 			return other.ID == attachment && other.SessionID == sessionID && other.TurnID == uuid.Nil
 		})
@@ -1345,8 +1345,9 @@ func (s *Store) CreateTurn(ctx context.Context, sessionID, by uuid.UUID, text st
 		return store.Turn{}, 0, store.ErrQueueFull
 	}
 	created := &turn{Turn: store.Turn{
-		ID: id, SessionID: sessionID, Seq: len(session.turns) + 1, State: store.TurnQueued, Text: text, CreatedBy: by, CreatedAt: s.now(),
-		Action: bytes.Clone(action),
+		ID: id, SessionID: sessionID, Seq: len(session.turns) + 1, State: store.TurnQueued, CreatedBy: by, CreatedAt: s.now(),
+		MessageID: message.ID, Text: message.Text, Action: bytes.Clone(message.Action), Surfaces: message.Surfaces,
+		Links: slices.Clone(message.Links),
 	}, attachments: carried}
 	for i, name := range store.UniqueNames(names) {
 		carried[i].TurnID, carried[i].Name = id, name
@@ -1798,7 +1799,30 @@ func (s *Store) Approval(ctx context.Context, turnID uuid.UUID, id string) (stor
 	if kept == nil {
 		return store.Approval{}, store.ErrNotFound
 	}
-	return store.Approval{Request: bytes.Clone(kept.request), Answered: kept.answered, Resolved: kept.resolved, AnsweredBy: kept.answeredBy}, nil
+	return kept.record(), nil
+}
+
+func (a *approval) record() store.Approval {
+	return store.Approval{
+		ID: a.id, Kind: a.kind, Request: bytes.Clone(a.request), RequestedAt: a.requestedAt,
+		Answered: a.answered, Resolved: a.resolved, AnsweredBy: a.answeredBy,
+	}
+}
+
+func (s *Store) Waiting(ctx context.Context, turnID uuid.UUID) ([]store.Approval, error) {
+	if err := s.begin(ctx); err != nil {
+		return nil, err
+	}
+	defer s.mu.Unlock()
+	waiting := []store.Approval{}
+	if turn, found := s.turns[turnID]; found {
+		for _, approval := range turn.approvals {
+			if !approval.answered && !approval.resolved {
+				waiting = append(waiting, approval.record())
+			}
+		}
+	}
+	return waiting, nil
 }
 
 func (s *Store) AnswerApproval(ctx context.Context, turnID uuid.UUID, id, optionID string, by uuid.UUID) (bool, error) {

@@ -60,7 +60,9 @@ menu next to the logo. A project has these tabs:
   [workspace](./sessions.md#the-workspace): its file tree, and the files that
   you open, each in a tab. **Details** shows the session's owner, its
   sandbox and the tokens its turns used, the MCP servers it has on, and the
-  agent. Drag the divider to resize the conversation and the pane beside it.
+  agent, with the address at which
+  [other software](./agents.md#agents-for-other-software) reaches it. Drag
+  the divider to resize the conversation and the pane beside it.
 
 ## Themes
 

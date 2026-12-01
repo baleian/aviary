@@ -5,7 +5,7 @@ import { api } from "../api/client.ts";
 import { backend } from "../api/fake.ts";
 import { transport } from "../api/transport.ts";
 import type { Session } from "../api/types.ts";
-import { fast, leave, open, titled } from "../testing.tsx";
+import { elsewhere, fast, leave, open, titled } from "../testing.tsx";
 
 beforeAll(fast);
 afterEach(leave);
@@ -155,9 +155,11 @@ it("follows the sessions as they change, without being read again", async () => 
   // Once the request is answered, nothing waits for the caller.
   const turn = session.last_turn!;
   const asked = turn.approvals![0];
-  request("POST", `/v1/turns/${turn.id}/approvals/${asked.id}`, {
-    option_id: asked.options[0].id,
-  });
+  (await elsewhere("alice")).choose(
+    session.agent_id,
+    turn.id,
+    asked.options[0].id,
+  );
   await waitFor(() =>
     expect(
       screen.queryByRole("link", { name: /is waiting for you/ }),

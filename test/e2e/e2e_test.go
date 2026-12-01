@@ -25,6 +25,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/a2aproject/a2a-go/v2/a2a"
+	"github.com/a2aproject/a2a-go/v2/a2aclient"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
@@ -99,10 +101,36 @@ func eventually(t *testing.T, within time.Duration, what string, holds func() bo
 // Supervisor that has stopped since the previous request. It gives up on a
 // connection quickly, since the node port may have routed it to a Supervisor
 // that has just gone.
-var client = &http.Client{Transport: &http.Transport{
+var client = &http.Client{Transport: redialing{&http.Transport{
 	DisableKeepAlives: true,
 	DialContext:       (&net.Dialer{Timeout: 2 * time.Second}).DialContext,
-}}
+}}}
+
+// redialing sends a request again while its connection fails, since nothing
+// was sent: while the Supervisors are replaced, a node may refuse connections
+// for a moment.
+type redialing struct{ to http.RoundTripper }
+
+func (r redialing) RoundTrip(request *http.Request) (*http.Response, error) {
+	for refused := time.Now().Add(soon); ; time.Sleep(200 * time.Millisecond) {
+		response, err := r.to.RoundTrip(request)
+		var failed *net.OpError
+		if !errors.As(err, &failed) || failed.Op != "dial" || time.Now().After(refused) || request.Context().Err() != nil {
+			return response, err
+		}
+		if request.Body == nil {
+			continue
+		}
+		// The failed attempt closed the body.
+		if request.GetBody == nil {
+			return response, err
+		}
+		request = request.Clone(request.Context())
+		if request.Body, err = request.GetBody(); err != nil {
+			return nil, err
+		}
+	}
+}
 
 // The users of the cluster's identity provider, from hack/kind/keycloak.yaml.
 // The administrator is in the admin group, the member and the teammate are in
@@ -147,34 +175,37 @@ func token(user string) (string, error) {
 	return answer.AccessToken, nil
 }
 
-// call sends a request to the API with headers as alternating names and
-// values. If the installation authenticates requests and user is not empty,
-// the request carries the user's token. A failed dial is retried, since
-// nothing was sent: while the Supervisors are replaced, a node may refuse
-// connections for a moment.
+// as sends requests as the user does: with the user's token, if the
+// installation authenticates requests and the user is not empty. It asks for
+// the A2A extensions, if any, by their URIs.
+type as struct{ user, extensions string }
+
+func (a as) RoundTrip(request *http.Request) (*http.Response, error) {
+	request = request.Clone(request.Context())
+	if a.extensions != "" {
+		request.Header.Set("A2A-Extensions", a.extensions)
+	}
+	if identity && a.user != "" {
+		given, err := token(a.user)
+		if err != nil {
+			return nil, err
+		}
+		request.Header.Set("Authorization", "Bearer "+given)
+	}
+	return client.Transport.RoundTrip(request)
+}
+
+// call sends a request to the API as the user, with headers as alternating
+// names and values.
 func call(ctx context.Context, user, method, path, body string, headers ...string) (*http.Response, error) {
-	if identity && user != "" {
-		given, err := token(user)
-		if err != nil {
-			return nil, err
-		}
-		headers = slices.Concat(headers, []string{"Authorization", "Bearer " + given})
+	request, err := http.NewRequestWithContext(ctx, method, apiURL+path, strings.NewReader(body))
+	if err != nil {
+		return nil, err
 	}
-	for refused := time.Now().Add(soon); ; time.Sleep(200 * time.Millisecond) {
-		request, err := http.NewRequestWithContext(ctx, method, apiURL+path, strings.NewReader(body))
-		if err != nil {
-			return nil, err
-		}
-		for i := 0; i+1 < len(headers); i += 2 {
-			request.Header.Set(headers[i], headers[i+1])
-		}
-		response, err := client.Do(request)
-		var failed *net.OpError
-		if errors.As(err, &failed) && failed.Op == "dial" && time.Now().Before(refused) {
-			continue
-		}
-		return response, err
+	for i := 0; i+1 < len(headers); i += 2 {
+		request.Header.Set(headers[i], headers[i+1])
 	}
+	return (&http.Client{Transport: as{user: user}}).Do(request)
 }
 
 // request sends a request to the API as the administrator and returns the
@@ -335,21 +366,22 @@ func end(t *testing.T, session string) {
 	}
 	// A failed test may have left a turn running, and a session with a
 	// running turn cannot be ended.
-	var list struct{ Turns []turn }
-	request(t, "GET", path+"/turns?limit=1", "", &list)
-	for _, left := range list.Turns {
-		request(t, "POST", "/v1/turns/"+left.ID+"/cancel", "", nil)
+	for _, left := range turns(t, session, 1) {
+		stop(t, left)
 	}
 	eventually(t, patience, "session "+session+" could not be ended and its sandbox is left behind", func() bool {
 		return request(t, "DELETE", path, "", nil) == http.StatusOK
 	})
 }
 
-// turn is a turn as returned by the API.
+// turn is a turn as its agent tells it to a client that asks for the activity
+// extension.
 type turn struct {
 	ID         string            `json:"id"`
+	SessionID  string            `json:"session_id"`
 	Seq        int               `json:"seq"`
 	State      string            `json:"state"`
+	CreatedBy  string            `json:"created_by"`
 	StartedAt  *time.Time        `json:"started_at"`
 	StopReason string            `json:"stop_reason"`
 	Usage      map[string]int64  `json:"usage"`
@@ -381,130 +413,229 @@ func (r turn) tools() string {
 	return tools.String()
 }
 
-// send sends a message to the session and returns its turn.
-func send(t *testing.T, session, text string) turn {
+// activity is the URI of the extension with which an agent tells a turn as
+// Aviary records it.
+const activity = "https://github.com/baleian/aviary/blob/main/docs/src/content/docs/reference/extensions/activity/v1.md"
+
+// reaching returns a client of the agent over the binding, which sends as
+// the user and asks for the extensions, if any.
+func reaching(t *testing.T, served agent, user string, binding a2a.TransportProtocol, extensions ...string) *a2aclient.Client {
 	t.Helper()
-	message, err := json.Marshal(map[string]string{"text": text})
+	authorized := &http.Client{Transport: as{user, strings.Join(extensions, ", ")}}
+	at := []*a2a.AgentInterface{a2a.NewAgentInterface(apiURL+"/a2a/agents/"+served.id, binding)}
+	reached, err := a2aclient.NewFromEndpoints(ctx, at, a2aclient.WithJSONRPCTransport(authorized), a2aclient.WithRESTTransport(authorized))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var accepted turn
-	if status := request(t, "POST", "/v1/sessions/"+session+"/messages", string(message), &accepted); status != http.StatusAccepted {
-		t.Fatalf("send %q: got status %d, want 202", text, status)
+	t.Cleanup(func() { reached.Destroy() })
+	return reached
+}
+
+// conversing returns a client of the session's agent that sends as the user,
+// as the web UI does: over the HTTP+JSON binding, and asking for the turns as
+// Aviary records them.
+func conversing(t *testing.T, session, user string) *a2aclient.Client {
+	t.Helper()
+	var read struct {
+		AgentID string `json:"agent_id"`
+	}
+	if status := request(t, "GET", "/v1/sessions/"+session, "", &read); status != http.StatusOK {
+		t.Fatalf("GET session %s: status %d, want 200", session, status)
+	}
+	return reaching(t, agent{read.AgentID}, user, a2a.TransportProtocolHTTPJSON, activity)
+}
+
+// saying returns the message with the text and the parts for the session.
+func saying(session, text string, more ...*a2a.Part) *a2a.Message {
+	message := a2a.NewMessage(a2a.MessageRoleUser, append([]*a2a.Part{a2a.NewTextPart(text)}, more...)...)
+	message.ContextID = session
+	return message
+}
+
+// turnIn returns the turn that the task has for a client that asks for the
+// activity extension.
+func turnIn(t *testing.T, task *a2a.Task) turn {
+	t.Helper()
+	encoded, err := json.Marshal(task.Metadata[activity])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var told turn
+	if err := json.Unmarshal(encoded, &told); err != nil || told.ID != string(task.ID) {
+		t.Fatalf("the task %s tells the turn %s: %v", task.ID, encoded, err)
+	}
+	return told
+}
+
+// codeOf returns the code of the API's error that the refusal of an A2A
+// request names, if it names one.
+func codeOf(err error) string {
+	var refusal *a2a.Error
+	if !errors.As(err, &refusal) {
+		return ""
+	}
+	named, _ := refusal.ErrorInfo().Value["metadata"].(map[string]string)
+	return named["code"]
+}
+
+// tell sends the message without waiting for its turn to end, as the web UI
+// does, and returns the turn.
+func tell(t *testing.T, to *a2aclient.Client, message *a2a.Message) (turn, error) {
+	t.Helper()
+	result, err := to.SendMessage(ctx, &a2a.SendMessageRequest{Message: message, Config: &a2a.SendMessageConfig{ReturnImmediately: true}})
+	if err != nil {
+		return turn{}, err
+	}
+	task, isTask := result.(*a2a.Task)
+	if !isTask {
+		t.Fatalf("the message was answered with %+v, want a task", result)
+	}
+	return turnIn(t, task), nil
+}
+
+// send sends a message to the session, as the web UI does: its sender shows
+// the surfaces that agents draw. It returns the message's turn.
+func send(t *testing.T, session, text string) turn {
+	t.Helper()
+	accepted, err := tell(t, conversing(t, session, administrator), shows(saying(session, text)))
+	if err != nil {
+		t.Fatalf("send %q: %v", text, err)
 	}
 	return accepted
 }
 
-func record(t *testing.T, id string) turn {
+// record returns the turn as it is now.
+func record(t *testing.T, of turn) turn {
 	t.Helper()
-	var record turn
-	if status := request(t, "GET", "/v1/turns/"+id, "", &record); status != http.StatusOK {
-		t.Fatalf("get turn %s: got status %d, want 200", id, status)
+	task, err := conversing(t, of.SessionID, administrator).GetTask(ctx, &a2a.GetTaskRequest{ID: a2a.TaskID(of.ID)})
+	if err != nil {
+		t.Fatalf("read turn %s: %v", of.ID, err)
 	}
-	return record
+	return turnIn(t, task)
 }
 
-// event is a server-sent event of a turn.
-type event struct {
-	ID, Type, Data string
-}
-
-// ends reports whether an event of the type ends its turn.
-func ends(eventType string) bool {
-	switch eventType {
-	case "turn.completed", "turn.failed", "turn.cancelled", "turn.expired":
-		return true
+// turns returns the newest turns of the session, at most so many, newest
+// first and with their items.
+func turns(t *testing.T, session string, most int) []turn {
+	t.Helper()
+	listed, err := conversing(t, session, administrator).ListTasks(ctx, &a2a.ListTasksRequest{ContextID: session, PageSize: most, IncludeArtifacts: true})
+	if err != nil {
+		t.Fatalf("list the turns of session %s: %v", session, err)
 	}
-	return false
+	turns := make([]turn, len(listed.Tasks))
+	for i, task := range listed.Tasks {
+		turns[i] = turnIn(t, task)
+	}
+	return turns
 }
 
-// reader follows the events of a turn. If the stream breaks before the turn
-// ends, as it does when its Supervisor is replaced, reader resumes after the
-// last event that came.
+// stop asks the agent to stop the turn, and returns the task of the turn as
+// the agent answers with it: once the turn has ended.
+func stop(t *testing.T, of turn) (*a2a.Task, error) {
+	t.Helper()
+	stopping, cancel := context.WithTimeout(ctx, patience)
+	defer cancel()
+	return conversing(t, of.SessionID, administrator).CancelTask(stopping, &a2a.CancelTaskRequest{ID: a2a.TaskID(of.ID)})
+}
+
+// heard is what a client knows of a turn by the streams of its task: the
+// state of the task, and what the agent has said.
+type heard struct {
+	state a2a.TaskState
+	said  string
+}
+
+// reader follows a turn as a client does: by the stream of its task, which
+// begins with the task as it is and then tells what happens. A stream ends
+// with the turn, and also where the turn waits for an answer and when its
+// Supervisor goes: the reader then subscribes again.
 type reader struct {
-	turn   string
-	events chan event
+	turn  turn
+	heard chan heard
 }
 
-func read(t *testing.T, id string) *reader {
+func read(t *testing.T, sent turn) *reader {
 	t.Helper()
+	remote := conversing(t, sent.SessionID, administrator)
 	following, stop := context.WithTimeout(ctx, patience)
 	t.Cleanup(stop)
-	r := &reader{turn: id, events: make(chan event, 100000)}
+	r := &reader{turn: sent, heard: make(chan heard, 100000)}
 	go func() {
-		defer close(r.events)
-		var last string
+		defer close(r.heard)
+		id := a2a.TaskID(sent.ID)
 		for following.Err() == nil {
-			response, err := call(following, administrator, "GET", "/v1/turns/"+id+"/events", "", "Last-Event-ID", last)
-			if err == nil && response.StatusCode != http.StatusOK {
-				response.Body.Close()
-				err = fmt.Errorf("get events: status %d", response.StatusCode)
-			}
-			if err != nil {
-				time.Sleep(200 * time.Millisecond)
-				continue
-			}
-			stream := response.Body
-			var next event
-			lines := bufio.NewScanner(stream)
-			lines.Buffer(nil, 1<<20)
-			for lines.Scan() {
-				field, value, _ := strings.Cut(lines.Text(), ": ")
-				switch field {
-				case "id":
-					next.ID = value
-				case "event":
-					next.Type = value
-				case "data":
-					next.Data = value
-				case "":
-					if next.Type == "" {
-						continue
-					}
-					if next.ID != "" {
-						last = next.ID
-					}
-					r.events <- next
-					if ends(next.Type) {
-						stream.Close()
-						return
-					}
-					next = event{}
+			var now heard
+			for update, err := range remote.SubscribeToTask(following, &a2a.SubscribeToTaskRequest{ID: id}) {
+				if err != nil {
+					break
 				}
+				switch update := update.(type) {
+				case *a2a.Task:
+					now = heard{update.Status.State, saidIn(update)}
+				case *a2a.TaskStatusUpdateEvent:
+					now.state = update.Status.State
+				case *a2a.TaskArtifactUpdateEvent:
+					if !update.Append {
+						now.said = ""
+					}
+					for _, part := range update.Artifact.Parts {
+						now.said += part.Text()
+					}
+				}
+				r.heard <- now
 			}
-			stream.Close()
+			if now.state.Terminal() {
+				return
+			}
+			// A task that has ended has no stream.
+			if task, err := remote.GetTask(following, &a2a.GetTaskRequest{ID: id}); err == nil && task.Status.State.Terminal() {
+				r.heard <- heard{task.Status.State, saidIn(task)}
+				return
+			}
+			time.Sleep(time.Second)
 		}
 	}()
 	return r
 }
 
-// until reads events up to the first one for which holds reports true, and
-// returns the events read.
-func (r *reader) until(t *testing.T, what string, holds func(event) bool) []event {
+// until waits for holds to report true of what the reader has heard of the
+// turn.
+func (r *reader) until(t *testing.T, what string, holds func(heard) bool) {
 	t.Helper()
-	var events []event
+	var last heard
 	deadline := time.After(patience)
 	for {
 		select {
-		case next, open := <-r.events:
+		case next, open := <-r.heard:
 			if !open {
-				t.Fatalf("event stream of turn %s closed before the turn %s; events: %v", r.turn, what, events)
+				t.Fatalf("the reader of turn %s gave up before the turn %s; it is %q and said %q", r.turn.ID, what, last.state, last.said)
 			}
-			events = append(events, next)
-			if holds(next) {
-				return events
+			if last = next; holds(next) {
+				return
 			}
 		case <-deadline:
-			t.Fatalf("after %s, turn %s has not %s; events: %v", patience, r.turn, what, events)
+			t.Fatalf("after %s, turn %s has not %s; it is %q and said %q", patience, r.turn.ID, what, last.state, last.said)
 		}
 	}
 }
 
-// end reads up to the end of the turn and returns its last event.
-func (r *reader) end(t *testing.T) event {
+// said waits until the agent has said text.
+func (r *reader) said(t *testing.T, text string) {
 	t.Helper()
-	events := r.until(t, "ended", func(next event) bool { return ends(next.Type) })
-	return events[len(events)-1]
+	r.until(t, "said "+text, func(now heard) bool { return strings.Contains(now.said, text) })
+}
+
+// waits waits until the turn waits for an answer.
+func (r *reader) waits(t *testing.T) {
+	t.Helper()
+	r.until(t, "waited for an answer", func(now heard) bool { return now.state == a2a.TaskStateInputRequired })
+}
+
+// end waits for the turn to end, and returns it as it ended.
+func (r *reader) end(t *testing.T) turn {
+	t.Helper()
+	r.until(t, "ended", func(now heard) bool { return now.state.Terminal() })
+	return record(t, r.turn)
 }
 
 // change is a session as its project's change stream sends it.
@@ -553,10 +684,11 @@ func watch(t *testing.T, project string) <-chan change {
 func run(t *testing.T, session, text string) turn {
 	t.Helper()
 	accepted := send(t, session, text)
-	if last := read(t, accepted.ID).end(t); last.Type != "turn.completed" {
-		t.Fatalf("turn %s for %q ended with %s %s, want turn.completed", accepted.ID, text, last.Type, last.Data)
+	ended := read(t, accepted).end(t)
+	if ended.State != "completed" {
+		t.Fatalf("turn %s for %q ended as %s %v, want completed", accepted.ID, text, ended.State, ended.Failure)
 	}
-	return record(t, accepted.ID)
+	return ended
 }
 
 // The cluster.

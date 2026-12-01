@@ -332,13 +332,44 @@ func UniqueNames(names []string) []string {
 	return unique
 }
 
+// Link names a file elsewhere by its address.
+type Link struct {
+	URL string `json:"url"`
+	// Name and MediaType are the file's name and media type, if the one who
+	// named the file gave them.
+	Name      string `json:"name,omitempty"`
+	MediaType string `json:"media_type,omitempty"`
+}
+
+// Message is a message to a session.
+type Message struct {
+	// ID is the ID that the client gave the message, if it gave one. It is
+	// kept with the turn as given.
+	ID   string
+	Text string
+	// Attachments are the files that the message carries, in order.
+	Attachments []uuid.UUID
+	// Links are the files elsewhere that the message names, in order. The
+	// agent is given their addresses.
+	Links []Link
+	// Action is what a person did on a surface of an earlier turn, as JSON,
+	// if the message is such an action. It is kept with the turn as given.
+	Action json.RawMessage
+	// Surfaces reports whether the sender shows the surfaces that the agent
+	// draws in the turn.
+	Surfaces bool
+}
+
 // Turn is a message to a session and the work that the agent does in reply.
 type Turn struct {
 	ID        uuid.UUID `json:"id"`
 	SessionID uuid.UUID `json:"session_id"`
 	Seq       int       `json:"seq"`
 	State     string    `json:"state"`
-	Text      string    `json:"text"`
+	// MessageID is the ID that the client gave the message, or empty if it
+	// gave none.
+	MessageID string `json:"-"`
+	Text      string `json:"text"`
 	// CreatedBy is the user who sent the message, or uuid.Nil if the request
 	// was not authenticated.
 	CreatedBy uuid.UUID `json:"created_by,omitzero"`
@@ -355,6 +386,11 @@ type Turn struct {
 	// earlier turn: the turn, the surface, the button's action and the
 	// surface's data if the person changed it, as JSON.
 	Action json.RawMessage `json:"action,omitempty"`
+	// Surfaces reports whether the sender of the message shows the surfaces
+	// that the agent draws in the turn.
+	Surfaces bool `json:"-"`
+	// Links are the files elsewhere that the message names, in order.
+	Links []Link `json:"-"`
 }
 
 // Failure describes why a turn failed.
@@ -509,8 +545,13 @@ const (
 // Approval is a turn's request for a person: its harness's request for an
 // approval, or its agent's call that waits for an answer on a surface.
 type Approval struct {
+	// ID is the ID that the runner gave the request within its turn, and
+	// Kind is AskedApproval or AskedSurface.
+	ID, Kind string
 	// Request is the request as the runner reported it.
 	Request json.RawMessage
+	// RequestedAt is when the request was stored.
+	RequestedAt time.Time
 	// Answered reports whether a person has answered, and Resolved whether
 	// the request no longer waits: the harness has received its answer, or
 	// the request was cancelled.
@@ -817,17 +858,16 @@ type Store interface {
 	// such store.
 	ReplaceSecretStore(ctx context.Context, secrets SecretStore) (SecretStore, error)
 
-	// CreateTurn queues text as the session's next turn. Its message carries
-	// the attachments in their order, with repeated names made unique as
-	// UniqueNames does. It also returns how many turns are then queued,
-	// including the new one. It returns ErrNotFound if the session does not
-	// exist, ErrSessionEnded if it has ended, ErrSessionBusy if it has an
-	// unfinished turn, ErrUnknownAttachment if the session does not have one
-	// of the attachments, or one is named twice or carried by another
-	// message, and ErrQueueFull if more than maxWaiting turns would wait. A
-	// maxWaiting of 0 means no limit. The action, if any, is kept with the
-	// turn as given.
-	CreateTurn(ctx context.Context, sessionID, by uuid.UUID, text string, attachments []uuid.UUID, action json.RawMessage, maxWaiting int) (Turn, int, error)
+	// CreateTurn queues the message as the session's next turn. The repeated
+	// names of its attachments are made unique as UniqueNames does. It also
+	// returns how many turns are then queued, including the new one. It
+	// returns ErrNotFound if the session does not exist, ErrSessionEnded if
+	// it has ended, ErrSessionBusy if it has an unfinished turn,
+	// ErrUnknownAttachment if the session does not have one of the
+	// attachments, or one is named twice or carried by another message, and
+	// ErrQueueFull if more than maxWaiting turns would wait. A maxWaiting of
+	// 0 means no limit.
+	CreateTurn(ctx context.Context, sessionID, by uuid.UUID, message Message, maxWaiting int) (Turn, int, error)
 
 	// AnnounceQueue calls announce with the queued turns in the order in which
 	// they will run. Calls are serialized across Supervisors, so that queue
@@ -950,6 +990,10 @@ type Store interface {
 	// answer already, is resolved, or its turn has ended. It returns
 	// ErrNotFound if no call of the turn waited on the surface.
 	AnswerSurface(ctx context.Context, turnID uuid.UUID, surface string, answer json.RawMessage, by uuid.UUID) (string, bool, error)
+
+	// Waiting returns the turn's requests of either kind that wait for an
+	// answer, oldest first.
+	Waiting(ctx context.Context, turnID uuid.UUID) ([]Approval, error)
 
 	// WaitingApprovals returns the turn's approval requests that wait for an
 	// answer, oldest first.

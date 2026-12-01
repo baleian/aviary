@@ -14,7 +14,6 @@ import (
 	"log/slog"
 	"net/url"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -153,17 +152,6 @@ func (l *log) Read(ctx context.Context, turnID uuid.UUID, after string, wait tim
 		batch[i] = events.Event{ID: entry.ID, Type: entry.FieldValues["type"], Data: entry.FieldValues["data"]}
 	}
 	return batch, nil
-}
-
-// IsID reports whether id has the form of a stream entry ID.
-func (*log) IsID(id string) bool {
-	millis, sequence, found := strings.Cut(id, "-")
-	if !found {
-		return false
-	}
-	_, millisErr := strconv.ParseUint(millis, 10, 64)
-	_, sequenceErr := strconv.ParseUint(sequence, 10, 64)
-	return millisErr == nil && sequenceErr == nil
 }
 
 func (l *log) Expire(ctx context.Context, turnID uuid.UUID, after time.Duration) error {

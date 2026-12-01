@@ -9,9 +9,9 @@ import {
 } from "vite";
 import { viteStaticCopy } from "vite-plugin-static-copy";
 
-// AVIARY_API is the API that the development server proxies /v1 to, such as
-// http://localhost:8080. Without it or AVIARY_PUBLIC_API, the development
-// server runs the web UI on the mock backend in the browser.
+// AVIARY_API is the API that the development server proxies /v1 and /a2a to,
+// such as http://localhost:8080. Without it or AVIARY_PUBLIC_API, the
+// development server runs the web UI on the mock backend in the browser.
 //
 // AVIARY_PUBLIC_API is an API that the browser calls directly, at another
 // origin. It must allow the web UI's origin.
@@ -33,7 +33,9 @@ export default defineConfig(({ command, mode }) => {
     // Most licenses of the bundled packages, fonts included, must accompany
     // every copy.
     build: { license: { fileName: "licenses.md" } },
-    server: { proxy: api ? { "/v1": passOn(api) } : undefined },
+    server: {
+      proxy: api ? { "/v1": passOn(api), "/a2a": passOn(api) } : undefined,
+    },
     test: {
       // Node's built-in localStorage warns unless it is given a file.
       execArgv: ["--no-experimental-webstorage"],
@@ -111,13 +113,19 @@ function passOn(target: string): ProxyOptions {
     target,
     changeOrigin: true,
     configure(proxy) {
-      // An event stream opens when its headers arrive, which may be long
-      // before the first event, so flush them instead of waiting for the
-      // first chunk.
       proxy.on("proxyRes", (answer, _request, response) => {
+        // An event stream opens when its headers arrive, which may be long
+        // before the first event, so flush them instead of waiting for the
+        // first chunk.
         if (answer.headers["content-type"]?.startsWith("text/event-stream")) {
           setImmediate(() => response.flushHeaders());
         }
+        // The connection to the API may break in the middle of an answer,
+        // as when the API restarts during an event stream. The browser's
+        // breaks with it, rather than staying open and silent.
+        answer.on("close", () => {
+          if (!answer.complete) response.destroy();
+        });
       });
     },
   };

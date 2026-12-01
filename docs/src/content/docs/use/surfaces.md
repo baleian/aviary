@@ -5,9 +5,13 @@ description: What an agent draws in the conversation, such as charts, tables and
 
 An agent can draw a surface in the conversation where a picture or a form
 says more than text: a chart, a table, a few figures, a timeline or a form.
-It draws with `show`, a tool that the runner gives every harness, in
+It draws with `show`, a tool that the runner gives the harness, in
 [A2UI](https://a2ui.org), a format in which an agent describes an interface
-as data, and the web UI renders the surface.
+as data, and the web UI renders the surface. An agent has `show` only in a
+turn whose message came from a client that shows surfaces, as the web UI
+does. A client says in each message whether it shows them (see
+[A2A](../reference/api/a2a.md#surfaces)), and the agent answers one that
+does not in text.
 
 ![An email draft that waits for an answer](../../../assets/screens/surface.png)
 
@@ -69,12 +73,11 @@ wrote on it.
 
 ## In the API
 
-A client draws surfaces from a turn's events, `surface.update`,
-`surface.waiting`, `surface.answered` and `surface.cancelled`, and from the
-`surface` and `answer` items of a turn's record: see
-[Events](../reference/api/events.md) and
-[Turn records](../reference/api/turns.md#turn-records). It answers on a
-surface with
-[`POST /v1/turns/{id}/surfaces/{surface}/answer`](../reference/api/turns.md#answer-on-a-surface),
-and sends a button's action with a
-[message](../reference/api/sessions.md#send-a-message).
+A client gets a surface as A2UI messages, in the stream and in the history
+of a turn's task, and answers on it, or sends a button's action, with a
+message: see [Surfaces](../reference/api/a2a.md#surfaces). A client that
+asks for the activity extension can also draw surfaces from a turn's
+events, `surface.update`, `surface.waiting`, `surface.answered` and
+`surface.cancelled`, and from the `surface` and `answer` items of a turn's
+record: see [Events](../reference/api/events.md) and
+[Turn records](../reference/api/turns.md#turn-records).

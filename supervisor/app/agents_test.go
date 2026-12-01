@@ -1,12 +1,14 @@
 package app
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
 	"testing"
 	"time"
 
+	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/google/uuid"
 )
 
@@ -207,14 +209,17 @@ func TestAgentIsDeleted(t *testing.T) {
 	if session := read("/v1/sessions/" + other); session["ended_at"] != nil {
 		t.Errorf("session of another agent = %v, want it not ended", session)
 	}
-	if turns, _ := read("/v1/sessions/" + used + "/turns")["turns"].([]any); len(turns) != 1 {
-		t.Errorf("turns of a session of the deleted agent = %v, want its one turn", turns)
+	if turns := s.turns(used); len(turns) != 1 {
+		t.Errorf("turns of a session of the deleted agent = %+v, want its one turn", turns)
 	}
 	if sessions, _ := read(path + "/sessions")["sessions"].([]any); len(sessions) != 2 {
 		t.Errorf("sessions listed for the deleted agent = %v, want its two", sessions)
 	}
 
 	model := fmt.Sprintf(`"model": {"provider": %q, "name": "a-model"}`, deleted["model"].(map[string]any)["provider"])
+	if code, err := s.refused(idle, "hello"); !errors.Is(err, a2a.ErrUnsupportedOperation) || code != "session_ended" {
+		t.Errorf("send to a session of the deleted agent: %v with the code %q, want it refused as session_ended", err, code)
+	}
 	for _, test := range []struct {
 		method, path, body string
 		status             int
@@ -222,7 +227,6 @@ func TestAgentIsDeleted(t *testing.T) {
 	}{
 		{"POST", path + "/sessions", ``, http.StatusConflict, "agent_deleted"},
 		{"PUT", path, `{` + model + `}`, http.StatusConflict, "agent_deleted"},
-		{"POST", "/v1/sessions/" + idle + "/messages", `{"text": "hello"}`, http.StatusConflict, "session_ended"},
 		{"DELETE", "/v1/agents/" + uuid.NewString(), ``, http.StatusNotFound, "not_found"},
 	} {
 		var refusal struct{ Code, Message string }

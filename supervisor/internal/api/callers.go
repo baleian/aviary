@@ -37,7 +37,12 @@ type caller struct {
 type callerKey struct{}
 
 func callerOf(r *http.Request) caller {
-	who, _ := r.Context().Value(callerKey{}).(caller)
+	return callerIn(r.Context())
+}
+
+// callerIn returns the caller of the request with the context.
+func callerIn(ctx context.Context) caller {
+	who, _ := ctx.Value(callerKey{}).(caller)
 	return who
 }
 

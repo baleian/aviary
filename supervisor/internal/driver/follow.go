@@ -302,11 +302,15 @@ func (d *Driver) attempt(ctx, following context.Context, r *run, given bool) (*s
 	case err != nil:
 		return nil, err
 	}
+	var links []sandbox.Link
+	for _, link := range turn.Links {
+		links = append(links, sandbox.Link{URL: link.URL, Name: link.Name})
+	}
 	// The runner may get the turn even if the request fails.
 	r.give()
 	err = runner.Start(following, turn.ID, sandbox.Turn{
-		Text: turn.Text, Files: files, Instructions: turn.Instructions,
-		Environment: set.environment, McpServers: set.servers, Action: turn.Action,
+		Text: turn.Text, Files: files, Links: links, Instructions: turn.Instructions,
+		Environment: set.environment, McpServers: set.servers, Action: turn.Action, Surfaces: turn.Surfaces,
 	})
 	if errors.Is(err, sandbox.ErrBusy) {
 		// The runner still runs an earlier turn that the store records as

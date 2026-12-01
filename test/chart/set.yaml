@@ -19,6 +19,7 @@ supervisor:
     admins: [platform]
     users: [team-a, team-b]
   allowedOrigins: [https://aviary.example.com]
+  url: https://api.aviary.example.com
 stateMetrics:
   enabled: false
 # Substrate installed separately from Aviary.
@@ -51,6 +52,7 @@ runtime:
   maxAttachmentBytes: 29
   maxAttachments: 0
   maxFileBytes: 31
+  maxMessageBytes: 37
   harnesses:
     opencode:
       image: registry.example.com/aviary-harness-opencode@sha256:2222222222222222222222222222222222222222222222222222222222222222

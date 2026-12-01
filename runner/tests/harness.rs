@@ -106,12 +106,16 @@ struct Message<'a> {
     text: &'a str,
     /// The message's files, as paths below the home's attachments directory.
     files: &'a [String],
+    /// The files elsewhere that the message names.
+    links: &'a [Value],
     instructions: &'a str,
     mcp_servers: &'a [Value],
     /// The model of the turn, if not "mock".
     model: &'a str,
     /// What a person did on a surface, if the message reports that.
     action: Option<&'a Value>,
+    /// Set if the message's sender shows no surfaces.
+    plain: bool,
 }
 
 impl Bench {
@@ -363,10 +367,12 @@ impl Sitting {
                 json!({
                     "text": message.text,
                     "files": message.files,
+                    "links": message.links,
                     "instructions": message.instructions,
                     "environment": environment,
                     "mcp_servers": message.mcp_servers,
                     "action": message.action,
+                    "surfaces": !message.plain,
                 }),
             )
             .await;
@@ -866,9 +872,10 @@ async fn picture_does_not_end_the_session_of_a_model_that_takes_none() {
 }
 
 /// A message's files are linked in its prompt, and a harness tells its model
-/// of each, in the message's order, whatever their names and types. A file
-/// that the model does not take leaves the session usable: the turn
-/// completes, and so does the next one.
+/// of each, in the message's order, whatever their names and types, and then
+/// of the files elsewhere that the message names. A file that the model does
+/// not take leaves the session usable: the turn completes, and so does the
+/// next one.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the harness images"]
 async fn harness_tells_its_model_of_the_files_of_a_message_in_their_order() {
@@ -890,9 +897,12 @@ async fn harness_tells_its_model_of_the_files_of_a_message_in_their_order() {
             assert_eq!(written, StatusCode::NO_CONTENT, "{}: {path}", bench.image);
             files.push(path);
         }
+        let elsewhere = "https://files.example.com/drafts/spec.pdf";
+        let links = [json!({"url": elsewhere, "name": "spec.pdf"})];
         let told = Message {
             text: "attached",
             files: &files,
+            links: &links,
             ..Message::default()
         };
         let ended = session.run(told).await;
@@ -911,6 +921,12 @@ async fn harness_tells_its_model_of_the_files_of_a_message_in_their_order() {
             };
             after += at + path.len();
         }
+        // A file elsewhere is named by its address.
+        assert!(
+            said[after..].contains(elsewhere),
+            "{}: the model was not told of {elsewhere} after the message's files: {said:?}",
+            ended.image
+        );
         session
             .say("say still here")
             .await
@@ -1291,6 +1307,46 @@ async fn the_model_is_told_of_the_skill() {
             .await
             .completed()
             .says("present");
+    })
+    .await;
+}
+
+/// For a sender that shows no surfaces, the harness has neither show nor the
+/// skill that teaches agents to draw. It has both for a sender of the same
+/// session that shows them, and the agent draws nothing for the next that
+/// shows none.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the harness images"]
+async fn harness_draws_only_for_a_sender_that_shows_surfaces() {
+    fn plain(text: &str) -> Message<'_> {
+        Message {
+            text,
+            plain: true,
+            ..Message::default()
+        }
+    }
+    each(|bench| async move {
+        let session = bench.session().await;
+        let skill = "find Draw charts, tables, figures and forms in the conversation";
+        let draw = format!("use aviary show {}", json!({"ui": draft("mail")}));
+        session.run(plain(skill)).await.completed().says("absent");
+        let none = session.run(plain(&draw)).await;
+        none.completed().says("offers no tool show");
+        session.say(skill).await.completed().says("present");
+        session.say(&draw).await.completed().says("Shown.");
+        // A harness may still name to its model the tool that the session
+        // had, but the tool is gone.
+        let gone = session.run(plain(&draw)).await;
+        gone.completed();
+        assert!(
+            find(&gone.events, "surface.update").is_none()
+                && !said(&gone.events).contains("Shown."),
+            "{}: the agent drew for a sender that shows no surfaces: {:?}",
+            gone.image,
+            gone.events
+        );
+        // The harnesses of both kinds continue one session.
+        session.say("recall").await.completed().says(skill);
     })
     .await;
 }

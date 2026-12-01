@@ -1,7 +1,11 @@
 ---
-title: Sessions and messages
-description: The requests for sessions, their MCP servers, messages, the files that messages carry and the files of session workspaces.
+title: Sessions
+description: The requests for sessions, their MCP servers, the files that messages carry and the files of session workspaces.
 ---
+
+These requests manage a session. Its messages are sent, and its turns read,
+over [A2A](./a2a.md): the session is a context of its agent there, with the
+same ID.
 
 ## Sessions
 
@@ -87,21 +91,12 @@ DELETE /v1/sessions/{id}/mcp-servers
 
 Gives a session its agent's MCP servers again. Returns 200 with the session.
 
-## Messages
-
-### Send a message
-
-```http
-POST /v1/sessions/{id}/messages
-```
-
-Sends a message. Body: `{"text": "...", "attachments": ["..."], "action": {...}}`. `attachments` are the IDs of files uploaded for the session; with them, the text may be left out. When a person presses a button on a surface of an ended turn of the session, the message has `action`: `{"turn": "...", "surface": "...", "name": "...", "context": {...}, "data": {...}}`, which names the turn and the surface, gives the button's action with its context, and has the surface's data if the person changed it. The new turn keeps the action, so that the surface can be drawn as the person left it, and the runner gets it.
-
-Returns 202 with the turn, whose `created_by` is set as for a session. Returns 409 if a turn of the session has not ended or the session has ended; 429 with `Retry-After` if too many turns are queued; 400 `too_many_attachments` if the message names more files than `runtime.maxAttachments`; and 400 `unknown_attachment` if one of them is not a file of the session that no message carries yet.
-
-[Files](../../use/sessions.md#files) describes where the agent finds the files.
-
 ## Attachments
+
+A [message](./a2a.md#send-a-message) carries a file that was uploaded for
+its session by the file's address, `/v1/attachments/{id}`.
+[Files](../../use/sessions.md#files) describes where the agent finds the
+files.
 
 ### Upload a file
 

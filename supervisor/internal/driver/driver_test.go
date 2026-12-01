@@ -105,7 +105,7 @@ func (i *installation) sessionOf(id uuid.UUID) store.Session {
 // send accepts the message as the session's next turn and wakes the driver.
 func (i *installation) send(driver *Driver, session store.Session, text string) store.Turn {
 	i.t.Helper()
-	turn, err := driver.Accept(ctx, session.ID, uuid.Nil, text, nil, nil)
+	turn, err := driver.Accept(ctx, session.ID, uuid.Nil, store.Message{Text: text})
 	if err != nil {
 		i.t.Fatal(err)
 	}
@@ -1266,7 +1266,7 @@ func TestASessionThatIsNotUsedForLongerThanRetentionEnds(t *testing.T) {
 	if reason := i.sessionOf(session.ID).EndReason; reason != store.EndExpired {
 		t.Errorf("end reason of the session = %q, want expired", reason)
 	}
-	if _, err := driver.Accept(ctx, session.ID, uuid.Nil, "once more", nil, nil); !errors.Is(err, store.ErrSessionEnded) {
+	if _, err := driver.Accept(ctx, session.ID, uuid.Nil, store.Message{Text: "once more"}); !errors.Is(err, store.ErrSessionEnded) {
 		t.Errorf("Accept on an ended session = %v, want ErrSessionEnded", err)
 	}
 	if len(i.service.Made()) != 0 || len(i.service.Given()) != 2 {
@@ -1487,5 +1487,31 @@ func TestMcpServersAtTheSameHost(t *testing.T) {
 	if len(egress.Secrets) != 1 || !slices.Equal(egress.Read, []sandbox.Host{gateway, tools, tools}) ||
 		!slices.Contains(egress.Hosts, sandbox.Host{TLS: true, Name: "tools.example.com", Port: 8443}) {
 		t.Errorf("egress of the sandbox = %+v, want the provider's key, and the servers with secrets read", egress)
+	}
+}
+
+// The runner of a turn is given the files elsewhere that the turn's message
+// names, by their addresses and names.
+func TestTheRunnerIsGivenTheFilesThatAMessageNames(t *testing.T) {
+	i := install(t)
+	driver, _ := i.supervisor()
+	session := i.session(store.Agent{})
+	links := []store.Link{
+		{URL: "https://files.example.com/q3.pdf", Name: "Third quarter.pdf", MediaType: "application/pdf"},
+		{URL: "https://files.example.com/a.txt"},
+	}
+	if _, err := driver.Accept(ctx, session.ID, uuid.Nil, store.Message{Text: "read these", Links: links}); err != nil {
+		t.Fatal(err)
+	}
+	driver.Wake()
+	want := []runnertest.Link{{URL: "https://files.example.com/q3.pdf", Name: "Third quarter.pdf"}, {URL: "https://files.example.com/a.txt"}}
+	if given := i.service.Turn(t); !slices.Equal(given.Links, want) {
+		t.Errorf("the runner was given the links %+v, want %+v", given.Links, want)
+	}
+	// A message that names none gives none.
+	other := i.session(store.Agent{})
+	i.send(driver, other, "hello")
+	if given := i.service.Turn(t); given.Links != nil {
+		t.Errorf("the runner of a message that names no files was given the links %+v", given.Links)
 	}
 }

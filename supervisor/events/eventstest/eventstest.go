@@ -100,16 +100,6 @@ func Run(t *testing.T, open func(t *testing.T) events.Log) {
 		if expected := []string{"message.delta one", "message.delta three"}; !slices.Equal(texts(recorded), expected) {
 			t.Errorf("events = %q, want %q", texts(recorded), expected)
 		}
-		for _, event := range recorded {
-			if !log.IsID(event.ID) {
-				t.Errorf("IsID(%q) = false", event.ID)
-			}
-		}
-		for _, none := range []string{"an event", "$", "*", "-", "+", "(1"} {
-			if log.IsID(none) {
-				t.Errorf("IsID(%q) = true", none)
-			}
-		}
 	})
 
 	// A Supervisor that takes a turn over reads its runner's events again,
@@ -202,6 +192,52 @@ func Run(t *testing.T, open func(t *testing.T) events.Log) {
 		began = time.Now()
 		if batch, err := log.Read(short, uuid.New(), events.Start, time.Microsecond); err != nil || len(batch) != 0 || time.Since(began) > time.Second {
 			t.Errorf("Read with a 1µs wait = %v after %s, %v; want nothing at once", batch, time.Since(began), err)
+		}
+	})
+
+	t.Run("a reader keeps its place when the turn's data is deleted", func(t *testing.T) {
+		t.Parallel()
+		log, turn := open(t), uuid.New()
+		for _, word := range words(1, 3) {
+			if err := log.Append(ctx, turn, "message.delta", word); err != nil {
+				t.Fatal(err)
+			}
+		}
+		read := all(t, log, turn)
+		// The IDs of a log may follow the clock, by the millisecond.
+		time.Sleep(2 * time.Millisecond)
+		if err := log.Expire(ctx, turn, 0); err != nil {
+			t.Fatal(err)
+		}
+		again := []string{"turn.rewound {}", "message.delta " + words(1, 1)[0]}
+		for _, event := range [][2]string{{"turn.rewound", "{}"}, {"message.delta", words(1, 1)[0]}} {
+			if err := log.Append(ctx, turn, event[0], event[1]); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// A reader that has read the deleted events gets the ones that
+		// follow, as a reader that starts does.
+		for reader, after := range map[string]string{"a reader of the deleted events": read[len(read)-1].ID, "a new reader": events.Start} {
+			if batch, err := log.Read(ctx, turn, after, 0); err != nil || !slices.Equal(texts(batch), again) {
+				t.Errorf("%s read %q, %v; want %q", reader, texts(batch), err, again)
+			}
+		}
+
+		// So does a reader that waits while the data is deleted.
+		waited := all(t, log, turn)
+		go func() {
+			time.Sleep(50 * time.Millisecond)
+			if err := log.Expire(ctx, turn, 0); err != nil {
+				t.Error(err)
+			}
+			if err := log.Append(ctx, turn, "turn.rewound", "{}"); err != nil {
+				t.Error(err)
+			}
+		}()
+		began := time.Now()
+		batch, err := log.Read(ctx, turn, waited[len(waited)-1].ID, 10*time.Second)
+		if err != nil || !slices.Equal(texts(batch), again[:1]) || time.Since(began) > 5*time.Second {
+			t.Errorf("a waiting reader read %q after %s, %v; want %q promptly", texts(batch), time.Since(began), err, again[:1])
 		}
 	})
 

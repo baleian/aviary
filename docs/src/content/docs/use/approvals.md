@@ -6,13 +6,14 @@ description: What a harness asks a person, and what the answers do.
 An agent acts without asking: it reads and changes files, runs commands and
 calls MCP servers' tools on its own. Its harness may still ask a person what
 only a person can decide, such as whether to carry out a plan. The turn then
-emits `approval.requested`, and the harness waits. A client answers with
-[`POST /v1/turns/{id}/approvals/{request}`](../reference/api/turns.md#answer-an-approval-request)
-and one of the options that the harness offered. The harness continues with
-that answer, and the turn emits `approval.resolved`, which says who
-answered. While a request waits, it is listed in the turn's `approvals`,
-both in `GET /v1/turns/{id}` and in the session's list of turns, so a client
-that connects later can find it.
+emits `approval.requested`, and the harness waits: the turn's task requires
+input. A client answers with a message to the task that chooses one of the
+options that the harness offered (see
+[Approval requests](../reference/api/a2a.md#approval-requests)). The harness
+continues with that answer, and the turn emits `approval.resolved`, which
+says who answered. While a request waits, the task asks for it and the
+turn's record lists it in `approvals`, so a client that connects later can
+find it.
 
 In the web UI, the request shows in the conversation with what the agent is
 about to do and the answers that its harness offers, and the project's

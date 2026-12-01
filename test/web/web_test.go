@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -275,8 +276,8 @@ func TestTellsTheWebUIItsSettings(t *testing.T) {
 	}
 }
 
-// The server in front of the API passes /v1 requests on unchanged, and the
-// responses back.
+// The server in front of the API passes the requests under /v1 and /a2a on
+// unchanged, and the responses back.
 func TestPassesTheAPIOn(t *testing.T) {
 	behind.answers(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") == "" {
@@ -287,14 +288,14 @@ func TestPassesTheAPIOn(t *testing.T) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Retry-After", "7")
-		w.WriteHeader(http.StatusTooManyRequests)
-		io.WriteString(w, `{"code": "queue_full"}`)
+		w.WriteHeader(http.StatusServiceUnavailable)
+		io.WriteString(w, `{"code": "no_room"}`)
 	})
 	response, body := get(t, fronting+"/v1/me")
 	if response.StatusCode != http.StatusUnauthorized || body != `{"code": "unauthenticated"}` {
 		t.Errorf("/v1/me without a token = %d %s", response.StatusCode, body)
 	}
-	request, _ := http.NewRequest(http.MethodPost, fronting+"/v1/sessions/s1/messages?wait=1", strings.NewReader(`{"text": "hello"}`))
+	request, _ := http.NewRequest(http.MethodPut, fronting+"/v1/sessions/s1/files/content?path=a.txt", strings.NewReader("hello"))
 	request.Header.Set("Authorization", "Bearer a-token")
 	sent, err := browser.Do(request)
 	if err != nil {
@@ -302,14 +303,24 @@ func TestPassesTheAPIOn(t *testing.T) {
 	}
 	answer, _ := io.ReadAll(sent.Body)
 	sent.Body.Close()
-	if sent.StatusCode != http.StatusTooManyRequests || string(answer) != `{"code": "queue_full"}` || sent.Header.Get("Retry-After") != "7" || sent.Header.Get("Content-Type") != "application/json" {
-		t.Errorf("message = %d %s, Retry-After %q", sent.StatusCode, answer, sent.Header.Get("Retry-After"))
+	if sent.StatusCode != http.StatusServiceUnavailable || string(answer) != `{"code": "no_room"}` || sent.Header.Get("Retry-After") != "7" || sent.Header.Get("Content-Type") != "application/json" {
+		t.Errorf("file = %d %s, Retry-After %q", sent.StatusCode, answer, sent.Header.Get("Retry-After"))
+	}
+	request, _ = http.NewRequest(http.MethodPost, fronting+"/a2a/agents/a1/message:send", strings.NewReader(`{"message": {}}`))
+	request.Header.Set("Authorization", "Bearer a-token")
+	if sent, err = browser.Do(request); err != nil {
+		t.Fatal(err)
+	}
+	sent.Body.Close()
+	if sent.StatusCode != http.StatusServiceUnavailable {
+		t.Errorf("message over A2A = %d, want what the API answers", sent.StatusCode)
 	}
 	want := []asked{
 		{http.MethodGet, "/v1/me", "", ""},
-		{http.MethodPost, "/v1/sessions/s1/messages?wait=1", "Bearer a-token", `{"text": "hello"}`},
+		{http.MethodPut, "/v1/sessions/s1/files/content?path=a.txt", "Bearer a-token", "hello"},
+		{http.MethodPost, "/a2a/agents/a1/message:send", "Bearer a-token", `{"message": {}}`},
 	}
-	if got := behind.got(); len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+	if got := behind.got(); !slices.Equal(got, want) {
 		t.Errorf("the API was asked %+v, want %+v", got, want)
 	}
 }
@@ -375,11 +386,11 @@ func TestPassesAnUploadOnAsItComes(t *testing.T) {
 	}
 }
 
-// Only /v1 goes to the API: /healthz is the server's own, and the rest is
-// the web UI.
+// Only /v1 and /a2a go to the API: /healthz is the server's own, and the
+// rest is the web UI.
 func TestPassesOnlyTheAPIOn(t *testing.T) {
 	behind.answers(t, func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "from the API") })
-	for path, want := range map[string]int{"/healthz": http.StatusNoContent, "/v10/me": http.StatusOK, "/metrics": http.StatusOK} {
+	for path, want := range map[string]int{"/healthz": http.StatusNoContent, "/v10/me": http.StatusOK, "/a2ab/agents": http.StatusOK, "/metrics": http.StatusOK} {
 		response, body := get(t, fronting+path)
 		if response.StatusCode != want || body == "from the API" {
 			t.Errorf("%s = %d %q, want %d from the server itself", path, response.StatusCode, body, want)
@@ -390,11 +401,13 @@ func TestPassesOnlyTheAPIOn(t *testing.T) {
 	}
 }
 
-// A server without an API has no /v1.
+// A server without an API has no /v1 and no /a2a.
 func TestHasNoAPIAlone(t *testing.T) {
 	behind.answers(t, func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "from the API") })
-	if response, body := get(t, alone+"/v1/me"); response.StatusCode != http.StatusNotFound || body == page {
-		t.Errorf("/v1/me = %d %q, want 404", response.StatusCode, body)
+	for _, path := range []string{"/v1/me", "/a2a/agents/a1/tasks/t1"} {
+		if response, body := get(t, alone+path); response.StatusCode != http.StatusNotFound || body == page {
+			t.Errorf("%s = %d %q, want 404", path, response.StatusCode, body)
+		}
 	}
 	if got := behind.got(); len(got) != 0 {
 		t.Errorf("the API was asked %+v", got)
@@ -405,9 +418,9 @@ func TestHasNoAPIAlone(t *testing.T) {
 // the stream ends or a buffer is full.
 func TestPassesAnEventStreamOnAsItComes(t *testing.T) {
 	more := make(chan struct{})
-	after := make(chan string, 1)
+	version := make(chan string, 1)
 	behind.answers(t, func(w http.ResponseWriter, r *http.Request) {
-		after <- r.Header.Get("Last-Event-ID")
+		version <- r.Header.Get("A2A-Version")
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
 		w.(http.Flusher).Flush()
@@ -416,14 +429,14 @@ func TestPassesAnEventStreamOnAsItComes(t *testing.T) {
 		case <-r.Context().Done():
 			return
 		}
-		io.WriteString(w, "event: turn.started\ndata: {}\n\n")
+		io.WriteString(w, "data: {\"task\": {}}\n\n")
 		w.(http.Flusher).Flush()
 		select {
 		case <-more:
 		case <-r.Context().Done():
 			return
 		}
-		io.WriteString(w, "event: turn.completed\ndata: {}\n\n")
+		io.WriteString(w, "data: {\"statusUpdate\": {}}\n\n")
 	})
 	// within fails the test if do does not return within a few seconds.
 	within := func(what string, do func()) {
@@ -442,8 +455,8 @@ func TestPassesAnEventStreamOnAsItComes(t *testing.T) {
 	var stream *http.Response
 	// The stream is open for the browser before its first event.
 	within("the start of the stream", func() {
-		request, _ := http.NewRequest(http.MethodGet, fronting+"/v1/turns/t1/events", nil)
-		request.Header.Set("Last-Event-ID", "4")
+		request, _ := http.NewRequest(http.MethodGet, fronting+"/a2a/agents/a1/tasks/t1:subscribe", nil)
+		request.Header.Set("A2A-Version", "1.0")
 		var err error
 		if stream, err = (&http.Client{}).Do(request); err != nil {
 			t.Error(err)
@@ -456,12 +469,12 @@ func TestPassesAnEventStreamOnAsItComes(t *testing.T) {
 	if stream.StatusCode != http.StatusOK || stream.Header.Get("Content-Type") != "text/event-stream" {
 		t.Fatalf("stream = %d (%s)", stream.StatusCode, stream.Header.Get("Content-Type"))
 	}
-	// The API is told where to resume the stream.
-	if got := <-after; got != "4" {
-		t.Errorf("Last-Event-ID = %q at the API, want 4", got)
+	// The API is told which version of the protocol the client speaks.
+	if got := <-version; got != "1.0" {
+		t.Errorf("A2A-Version = %q at the API, want 1.0", got)
 	}
 	lines := bufio.NewReader(stream.Body)
-	for _, event := range []string{"turn.started", "turn.completed"} {
+	for _, event := range []string{`{"task": {}}`, `{"statusUpdate": {}}`} {
 		more <- struct{}{}
 		within("the event "+event, func() {
 			for {
@@ -470,7 +483,7 @@ func TestPassesAnEventStreamOnAsItComes(t *testing.T) {
 					t.Errorf("the stream ended before %s: %v", event, err)
 					return
 				}
-				if line == "event: "+event+"\n" {
+				if line == "data: "+event+"\n" {
 					return
 				}
 			}

@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { clip } from "../lib/format.ts";
 import { queryClient } from "../query.ts";
+import { a2a } from "./a2a.ts";
 import { api, ApiError, isLast, type TurnEvent } from "./client.ts";
 import {
   readSession,
@@ -9,7 +10,7 @@ import {
   take,
   useFeedReady,
 } from "./feed.ts";
-import { add, NOTHING } from "./items.ts";
+import { add, NOTHING, recorded, type Said } from "./items.ts";
 import type {
   Acted,
   Answer,
@@ -20,6 +21,10 @@ import type {
   Turn,
   Usage,
 } from "./types.ts";
+
+// A conversation is read and held over A2A: the session's agent is an agent
+// of the protocol, the session is a context of it, and a turn is a task.
+// The functions below that do so take the ID of the session's agent first.
 
 // How many sessions or turns a list reads at a time.
 const PAGE = 20;
@@ -76,15 +81,13 @@ export function useSession(id: string) {
 // useTurns reads a session's newest turns, oldest first: one page, and the
 // pages that olderTurns() added since. followTurn() keeps the turn that has
 // not ended up to date.
-export function useTurns(session: string) {
+export function useTurns(agent: string, session: string) {
   return useQuery({
     queryKey: turnsKey(session),
     queryFn: async () => {
-      const { turns } = await api.get<{ turns: Turn[] }>(
-        `/v1/sessions/${session}/turns?limit=${PAGE}`,
-      );
-      // A turn that has not ended keeps what its events reported, which its
-      // record lacks.
+      const turns = await a2a.turns(agent, session, PAGE);
+      // A turn that has not ended keeps what its stream told, which is
+      // newer than what it had said when the turns were read.
       const shown = queryClient.getQueryData<Turn[]>(turnsKey(session)) ?? [];
       const read = turns.reverse().map((turn) => {
         const told = shown.find((other) => other.id === turn.id);
@@ -104,13 +107,14 @@ export function useTurns(session: string) {
 }
 
 // olderTurns reads the page before the shown turns and prepends it.
-export async function olderTurns(session: string): Promise<void> {
+export async function olderTurns(
+  agent: string,
+  session: string,
+): Promise<void> {
   const key = turnsKey(session);
   const first = queryClient.getQueryData<Turn[]>(key)?.[0];
   if (!first) return;
-  const { turns } = await api.get<{ turns: Turn[] }>(
-    `/v1/sessions/${session}/turns?limit=${PAGE}&before=${first.seq}`,
-  );
+  const turns = await a2a.turns(agent, session, PAGE, first.seq);
   // The turns may have been read again meanwhile and begin elsewhere.
   queryClient.setQueryData<Turn[]>(key, (list) =>
     list?.[0]?.seq === first.seq ? [...turns.reverse(), ...list] : list,
@@ -227,16 +231,13 @@ export function uploadAttachment(
 // sendMessage sends a message to a session with the given attachment IDs, in
 // order, and adds the turn that it starts to the cached turns.
 export async function sendMessage(
+  agent: string,
   session: string,
   text: string,
   attachments: string[] = [],
   action?: Acted,
 ): Promise<Turn> {
-  const turn = await api.post<Turn>(`/v1/sessions/${session}/messages`, {
-    text,
-    ...(attachments.length > 0 && { attachments }),
-    ...(action && { action }),
-  });
+  const turn = await a2a.send(agent, session, text, attachments, action);
   // The session's update may have added the turn already.
   queryClient.setQueryData<Turn[]>(turnsKey(session), (list = []) =>
     list.some((other) => other.id === turn.id) ? list : [...list, turn],
@@ -265,71 +266,84 @@ export function saveFile(name: string, file: Blob) {
   setTimeout(() => URL.revokeObjectURL(address), 1000);
 }
 
-// stopTurn asks the API to stop a turn or take it out of the queue, and
-// caches the turn that the API returns. A running turn goes on until its
-// harness stops, which its events report.
-export async function stopTurn(session: string, id: string): Promise<void> {
-  let record: Turn;
+// stopTurn asks the agent to stop a turn, or takes the turn out of the
+// queue, and caches the turn as it ended. The agent answers only once a
+// running turn has ended, so the cached turn says at once that it was asked
+// to stop.
+export async function stopTurn(
+  agent: string,
+  session: string,
+  id: string,
+): Promise<void> {
+  const change = (next: (turn: Turn) => Turn) =>
+    queryClient.setQueryData<Turn[]>(turnsKey(session), (list) =>
+      list?.map((turn) =>
+        turn.id === id && !turn.ended_at ? next(turn) : turn,
+      ),
+    );
+  const asked = new Date().toISOString();
+  change((turn) => ({
+    ...turn,
+    cancel_requested_at: turn.cancel_requested_at ?? asked,
+  }));
   try {
-    record = await api.post<Turn>(`/v1/turns/${id}/cancel`);
+    const record = await a2a.cancel(agent, id);
+    change(() => record);
   } catch (error) {
     // The turn ended by itself meanwhile.
-    if (error instanceof ApiError && error.code === "turn_ended") return;
+    if (error instanceof ApiError && error.code === "turn_ended") {
+      return readEnded(agent, session, id);
+    }
+    // The turn was not asked to stop after all.
+    change((turn) =>
+      turn.cancel_requested_at === asked
+        ? { ...turn, cancel_requested_at: undefined }
+        : turn,
+    );
     throw error;
   }
-  queryClient.setQueryData<Turn[]>(turnsKey(session), (list) =>
-    list?.map((turn) =>
-      turn.id === id && !turn.ended_at
-        ? {
-            ...record,
-            // The response lacks what the cached turn has beyond its record.
-            attachments: turn.attachments,
-            items: turn.items,
-            position: turn.position,
-          }
-        : turn,
-    ),
-  );
 }
 
 // answerRequest answers a turn's approval request with one of its options.
 // The turn's events report when the harness has the answer. It reports
-// whether the answer was accepted: a request takes one answer, and someone
-// else may have given it.
+// whether the turn still waited for an answer: a request takes one, and
+// someone else may have given it.
 export async function answerRequest(
+  agent: string,
   turn: string,
   request: string,
   option: string,
 ): Promise<boolean> {
-  try {
-    await api.post(`/v1/turns/${turn}/approvals/${request}`, {
-      option_id: option,
-    });
-    return true;
-  } catch (error) {
-    if (error instanceof ApiError && error.code === "approval_answered") {
-      return false;
-    }
-    throw error;
-  }
+  return answered(turn, a2a.approve(agent, turn, request, option));
 }
 
 // answerSurface answers a surface that the turn's agent waits on. The turn's
-// events report when the agent has the answer. It reports whether the
-// answer was accepted: someone else may have answered first.
+// events report when the agent has the answer. It reports whether the turn
+// still waited for an answer: someone else may have answered first.
 export async function answerSurface(
+  agent: string,
   turn: string,
   surface: string,
   answer: Answer,
 ): Promise<boolean> {
+  return answered(turn, a2a.answer(agent, turn, surface, answer));
+}
+
+// answered reports whether the turn took the answer that was sent, and has
+// the turn followed again from where it is then: its stream ended where it
+// waited for the answer.
+async function answered(turn: string, sent: Promise<Turn>): Promise<boolean> {
   try {
-    await api.post(`/v1/turns/${turn}/surfaces/${surface}/answer`, answer);
+    await sent;
     return true;
   } catch (error) {
-    if (error instanceof ApiError && error.code === "surface_answered") {
+    // The turn waits for no answer any more.
+    if (error instanceof ApiError && error.code === "unsupported_operation") {
       return false;
     }
     throw error;
+  } finally {
+    followers.get(turn)?.();
   }
 }
 
@@ -344,9 +358,13 @@ export function rereadSession(session: string): Promise<unknown> {
 
 // joinTurn reads a turn that the session got after its turns were read, and
 // appends it.
-export async function joinTurn(session: string, id: string): Promise<void> {
+export async function joinTurn(
+  agent: string,
+  session: string,
+  id: string,
+): Promise<void> {
   const key = turnsKey(session);
-  const turn = await api.get<Turn>("/v1/turns/" + id);
+  const turn = await a2a.turn(agent, id);
   const list = queryClient.getQueryData<Turn[]>(key);
   if (!list || list.some((other) => other.id === turn.id)) return;
   // If the turn is not the next one, others are missing too.
@@ -356,52 +374,139 @@ export async function joinTurn(session: string, id: string): Promise<void> {
   queryClient.setQueryData<Turn[]>(key, [...list, turn]);
 }
 
-// followTurn follows the events of a turn that has not ended. It updates the
-// cached turn with its status and what the agent has said and done so far,
-// and replaces it with the turn's record once the turn ends. onTitle is
-// called with a title that the harness suggests for the session. It returns
-// a function that stops following.
+// The turns that are followed, by their IDs, each with what looks at the
+// turn again.
+const followers = new Map<string, () => void>();
+
+// Delays before a turn whose stream broke is followed again, in ms: longer
+// each time, up to the last.
+const RETRY = [1000, 2000, 5000, 15000];
+
+// waiting returns the requests of a turn that wait for a person, as what the
+// turn has said and done so far has them.
+function waiting(said: Said) {
+  const approvals = said.items.filter(
+    (item) => item.type === "approval" && !item.outcome,
+  );
+  const surfaces = said.items.flatMap((item) =>
+    item.type === "surface" && item.waiting ? [item.id] : [],
+  );
+  return { approvals: approvals as ApprovalRequest[], surfaces };
+}
+
+// followTurn follows a turn that has not ended. It keeps the cached turn as
+// the turn's stream tells it: the turn as it is when the stream begins,
+// with what the agent has said and done so far, and what its events add
+// from then on. Once the turn ends, it replaces the cached turn with the
+// turn's record. onTitle is called with a title that the harness suggests
+// for the session. It returns a function that stops following.
+//
+// A stream ends where its turn waits for a person. The turn is followed
+// again when it is looked at again: after an answer that was sent from here,
+// and when its session has news of it. A stream that breaks, or that ends
+// with a turn that neither has ended nor waits, begins again after a delay.
+// If the agent refuses the stream, followTurn gives up with onError.
 export function followTurn(
+  agent: string,
   session: string,
   id: string,
-  onError: (error: ApiError) => void,
+  onError: (error: unknown) => void,
   onTitle?: (title: unknown) => void,
 ): () => void {
+  const key = turnsKey(session);
   const change = (next: (turn: Turn) => Turn) =>
-    queryClient.setQueryData<Turn[]>(turnsKey(session), (list) =>
+    queryClient.setQueryData<Turn[]>(key, (list) =>
       list?.map((turn) => (turn.id === id ? next(turn) : turn)),
     );
-  // The events start from the turn's first, so the items are assembled
-  // from nothing.
+  const ended = () =>
+    !!queryClient.getQueryData<Turn[]>(key)?.find((turn) => turn.id === id)
+      ?.ended_at;
   let said = NOTHING;
-  return api.events(id, {
-    onEvent: (event) => {
-      if (event.type === "session.update") onTitle?.(event.data.title);
-      const before = said;
-      said = add(said, event.type, event.data);
-      const now = new Date().toISOString();
-      change((turn) => {
-        // An ended turn's record has more than its events.
-        if (turn.ended_at) return turn;
-        if (said === before) return advance(turn, event, now);
-        const waiting = said.items.filter(
-          (item) => item.type === "approval" && !item.outcome,
+  let close = () => {};
+  // Whether a stream of the turn is open, and whether the turn was looked
+  // at again since it opened.
+  let open = false;
+  let stale = false;
+  // Whether the stream last told that the turn waits for a person.
+  let waits = false;
+  let broken = 0;
+  let retry: ReturnType<typeof setTimeout> | undefined;
+  const later = () => {
+    retry = setTimeout(start, RETRY[Math.min(broken++, RETRY.length - 1)]);
+  };
+
+  function start() {
+    clearTimeout(retry);
+    open = true;
+    stale = false;
+    close = a2a.follow(agent, id, {
+      onTurn: (told) => {
+        broken = 0;
+        said = recorded(told);
+        waits = !!(told.approvals?.length || told.surfaces?.length);
+        change((turn) =>
+          // An ended turn's record has more than its stream tells.
+          turn.ended_at
+            ? turn
+            : {
+                ...told,
+                items: said.items,
+                // The agent may not have been asked to stop yet.
+                cancel_requested_at:
+                  told.cancel_requested_at ?? turn.cancel_requested_at,
+              },
         );
-        const asking = said.items.flatMap((item) =>
-          item.type === "surface" && item.waiting ? [item.id] : [],
-        );
-        return {
-          // An agent that says or does something has received the message.
-          ...advance(turn, { type: "turn.started", data: {} }, now),
-          items: said.items,
-          approvals: waiting as ApprovalRequest[],
-          surfaces: asking,
-        };
-      });
-      if (isLast(event.type)) readEnded(session, id).catch(onError);
-    },
-    onError,
-  });
+      },
+      onEvent: (event) => {
+        broken = 0;
+        if (event.type === "session.update") onTitle?.(event.data.title);
+        const before = said;
+        said = add(said, event.type, event.data);
+        waits = ["approval.requested", "surface.waiting"].includes(event.type);
+        const now = new Date().toISOString();
+        change((turn) => {
+          if (turn.ended_at) return turn;
+          if (said === before) return advance(turn, event, now);
+          return {
+            // An agent that says or does something has received the message.
+            ...advance(turn, { type: "turn.started", data: {} }, now),
+            ...waiting(said),
+            items: said.items,
+          };
+        });
+        if (isLast(event.type)) readEnded(agent, session, id).catch(onError);
+      },
+      onEnd: () => {
+        open = false;
+        if (ended()) return;
+        if (stale) start();
+        else if (!waits) later();
+      },
+      onError: (error) => {
+        open = false;
+        if (!(error instanceof ApiError) || error.status >= 500) {
+          later();
+        } else if (error.code === "turn_ended") {
+          // The turn ended before its stream could tell.
+          readEnded(agent, session, id).catch(onError);
+        } else {
+          onError(error);
+        }
+      },
+    });
+  }
+
+  const again = () => {
+    if (open) stale = true;
+    else start();
+  };
+  followers.set(id, again);
+  start();
+  return () => {
+    clearTimeout(retry);
+    close();
+    if (followers.get(id) === again) followers.delete(id);
+  };
 }
 
 // The reads of ended turns' records in progress.
@@ -409,11 +514,11 @@ const ending = new Map<string, Promise<void>>();
 
 // readEnded replaces a cached turn that has ended with its record. Calls for
 // the same turn share one read.
-function readEnded(session: string, id: string): Promise<void> {
+function readEnded(agent: string, session: string, id: string): Promise<void> {
   let reading = ending.get(id);
   if (!reading) {
-    reading = api
-      .get<Turn>("/v1/turns/" + id)
+    reading = a2a
+      .turn(agent, id)
       .then((record) => {
         queryClient.setQueryData<Turn[]>(turnsKey(session), (list) =>
           list?.map((turn) => (turn.id === id ? record : turn)),
@@ -428,14 +533,19 @@ function readEnded(session: string, id: string): Promise<void> {
 // noteTurn applies a session's newest turn, as the project's stream reports
 // it. A turn's events do not report when it leaves the queue, or that
 // someone else asked it to stop; its session does. A turn only moves
-// forward: what its events reported stays.
-export function noteTurn(session: string, last: Turn): Promise<void> {
+// forward: what its events reported stays. A turn that is followed is looked
+// at again: it may have gone on from where its stream ended.
+export function noteTurn(
+  agent: string,
+  session: string,
+  last: Turn,
+): Promise<void> {
   const key = turnsKey(session);
   const list = queryClient.getQueryData<Turn[]>(key);
   const shown = list?.find((turn) => turn.id === last.id);
   if (!shown || shown.ended_at) return Promise.resolve();
   // The turn has ended before its events report it.
-  if (last.ended_at) return readEnded(session, last.id);
+  if (last.ended_at) return readEnded(agent, session, last.id);
   queryClient.setQueryData<Turn[]>(key, (turns) =>
     turns?.map((turn) =>
       turn.id !== last.id || turn.ended_at
@@ -449,6 +559,7 @@ export function noteTurn(session: string, last: Turn): Promise<void> {
           },
     ),
   );
+  followers.get(last.id)?.();
   return Promise.resolve();
 }
 

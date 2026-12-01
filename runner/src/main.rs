@@ -28,20 +28,23 @@
 //! turn, which waits until a person answers it or the turn is cancelled or
 //! ends.
 //!
-//! Every harness also gets the runner's own MCP server, `aviary`, whose tool
+//! A harness also gets the runner's own MCP server, `aviary`, whose tool
 //! `show` draws surfaces in the conversation: the runner checks each call's
 //! A2UI messages and reports them as turn events. If the image says how the
 //! harness titles tool calls, a call of show needs no approval and is
 //! reported as a tool call only when it fails. A call may wait on one of the
 //! surfaces until a person answers there; the wait is a request of the turn,
 //! numbered with its approval requests, and the answer is the call's result.
+//! A harness that starts for a message whose sender shows no surfaces gets
+//! neither the server nor the skill that teaches to draw.
 //!
 //! The harness is started for the first turn and kept for later turns. A turn
 //! gets a new harness if the last one exited or failed, or if the turn has a
-//! different environment, instructions or set of MCP servers. The runner
-//! stores the harness session ID in the home, which outlives the sandbox's
-//! processes, so a new harness, or a new runner in a sandbox that kept only
-//! its files, resumes the same session.
+//! different environment, instructions or set of MCP servers, or if its
+//! sender shows surfaces and the last turn's did not, or the reverse. The
+//! runner stores the harness session ID in the home, which outlives the
+//! sandbox's processes, so a new harness, or a new runner in a sandbox that
+//! kept only its files, resumes the same session.
 //!
 //! A harness reaches its MCP servers at their URLs, with each server's
 //! headers. A server whose transport the harness does not support is left
@@ -158,13 +161,10 @@ async fn serve() -> Result<(), Box<dyn Error>> {
     let workspace = home.join("workspace");
     fs::create_dir_all(&workspace)?;
     env::set_current_dir(&workspace)?;
-    // Install the drawing skill at the path that show's description gives,
-    // and where the harness reads skills if the image says.
+    // Install the drawing skill at the path that show's description gives.
+    // Where the harness reads skills, each harness gets it when it starts.
     let skills = home.join(".aviary/skills");
     surfaces::install(&skills)?;
-    if let Ok(directory) = env::var(SKILLS_DIR) {
-        surfaces::install(Path::new(&directory))?;
-    }
     let address = env::var(ADDRESS).unwrap_or_else(|_| LISTENS.to_owned());
     let listener = TcpListener::bind(&address).await?;
     // Whoever starts the runner on port 0 reads the address from this line.
@@ -349,6 +349,9 @@ struct Start {
     /// directory, where they were written beforehand.
     #[serde(default)]
     files: Vec<String>,
+    /// The files elsewhere that the message names, in order.
+    #[serde(default)]
+    links: Vec<files::Link>,
     /// The agent's instructions, written to the instructions file before
     /// every turn.
     #[serde(default)]
@@ -366,6 +369,11 @@ struct Start {
     /// reports that: a button's action.
     #[serde(default)]
     action: Option<surfaces::Acted>,
+    /// Whether the sender of the message shows the surfaces that the agent
+    /// draws, which it does not unless the request says so. A harness draws
+    /// them or not as it started.
+    #[serde(default)]
+    surfaces: bool,
 }
 
 /// An MCP server of a turn.
@@ -850,8 +858,9 @@ async fn run_turns(runner: &Arc<Runner>, mut orders: mpsc::UnboundedReceiver<Ord
 
 /// Starts a harness and runs turns on it, beginning with `first`, until the
 /// harness exits or a turn fails. A turn whose environment, instructions or
-/// MCP servers differ from those of `first` is returned instead of run, since
-/// a harness may read them only when it starts.
+/// MCP servers differ from those of `first`, or whose sender shows surfaces
+/// where the sender of `first` shows none, or the reverse, is returned
+/// instead of run, since a harness may read them only when it starts.
 async fn run_harness(
     runner: &Arc<Runner>,
     first: Order,
@@ -863,6 +872,18 @@ async fn run_harness(
         *session = remembered()?;
     }
     instruct(&first.start.instructions)?;
+    // The harness draws surfaces only for a sender that shows them: it gets
+    // the skill where it reads skills, if the image says where, and the
+    // runner's MCP server, or neither.
+    let surfaces = first.start.surfaces;
+    if let Ok(directory) = env::var(SKILLS_DIR) {
+        let directory = Path::new(&directory);
+        if surfaces {
+            surfaces::install(directory).map_err(Failure::runner)?;
+        } else {
+            surfaces::remove(directory).map_err(Failure::runner)?;
+        }
+    }
     // Spawned here rather than by AcpAgent, to notice a harness that exits
     // between turns.
     let command = variable(HARNESS_COMMAND)?;
@@ -981,7 +1002,10 @@ async fn run_harness(
             let (supported, unsupported): (Vec<&Mcp>, Vec<&Mcp>) = mcp_servers
                 .iter()
                 .partition(|server| supports(takes, server));
-            let mut servers = vec![runner.mcp.clone()];
+            let mut servers = Vec::new();
+            if surfaces {
+                servers.push(runner.mcp.clone());
+            }
             servers.extend(supported.into_iter().map(given));
             for server in &unsupported {
                 eprintln!(
@@ -1044,6 +1068,7 @@ async fn run_harness(
                 if start.environment != environment
                     || start.instructions != instructions
                     || start.mcp_servers != mcp_servers
+                    || start.surfaces != surfaces
                 {
                     left = Some(Order { start, told });
                     return Ok(());
@@ -1071,7 +1096,7 @@ async fn run_harness(
                     runner.emit(FINISHED, &json!({"stop_reason": "cancelled"}));
                     continue;
                 }
-                let mut prompt = match files::prompt(start.text, &start.files) {
+                let mut prompt = match files::prompt(start.text, &start.files, &start.links) {
                     Ok(prompt) => prompt,
                     Err(error) => {
                         unready.set(Some(Failure::runner(error)));

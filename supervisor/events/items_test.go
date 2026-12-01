@@ -1,6 +1,7 @@
 package events
 
 import (
+	"encoding/json"
 	"slices"
 	"testing"
 )
@@ -155,13 +156,13 @@ func TestRecord(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			turn := newRecord()
+			turn := NewRecord()
 			for _, event := range test.events {
-				if err := turn.add(event.kind, event.data); err != nil {
+				if _, err := turn.Add(event.kind, event.data); err != nil {
 					t.Fatalf("add %s %s: %v", event.kind, event.data, err)
 				}
 			}
-			encoded, err := turn.encode()
+			encoded, err := turn.Items()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -177,20 +178,89 @@ func TestRecord(t *testing.T) {
 }
 
 func TestRecordLeavesOutWhatItCannotRead(t *testing.T) {
-	turn := newRecord()
-	if err := turn.add(messageDelta, `{"text": "kept"}`); err != nil {
+	turn := NewRecord()
+	if _, err := turn.Add(messageDelta, `{"text": "kept"}`); err != nil {
 		t.Fatal(err)
 	}
 	for _, data := range []string{`{"text": `, `{"text": 1}`, `[]`} {
-		if err := turn.add(messageDelta, data); err == nil {
-			t.Errorf("add(%s) succeeded, want an error", data)
+		if said, err := turn.Add(messageDelta, data); err == nil || said != (Delta{}) {
+			t.Errorf("add(%s) = %+v, %v, want an error", data, said, err)
 		}
 	}
-	encoded, err := turn.encode()
+	encoded, err := turn.Items()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(encoded) != 1 || string(encoded[0]) != `{"type":"message","text":"kept"}` {
 		t.Errorf("items = %q", encoded)
+	}
+}
+
+// With each event, a record tells the text that the event adds to what the
+// agent says or thinks, and whether the text begins an item of its own.
+func TestRecordTellsWhatTheAgentSays(t *testing.T) {
+	turn := NewRecord()
+	for i, step := range []struct {
+		kind, data string
+		said       Delta
+	}{
+		{messageDelta, `{"text": "Hel", "message_id": "m1"}`, Delta{Text: "Hel", Begins: true}},
+		{messageDelta, `{"text": "lo", "message_id": "m1"}`, Delta{Text: "lo"}},
+		{toolCall, `{"id": "t1", "title": "ls"}`, Delta{}},
+		{messageDelta, `{"text": "Two", "message_id": "m1"}`, Delta{Text: "Two", Begins: true}},
+		{toolUpdate, `{"id": "t1", "status": "completed"}`, Delta{}},
+		{messageDelta, `{"text": " files", "message_id": "m1"}`, Delta{Text: " files"}},
+		{messageDelta, `{"text": "Next", "message_id": "m2"}`, Delta{Text: "Next", Begins: true}},
+		{thoughtDelta, `{"text": "h"}`, Delta{Text: "h", Begins: true, Thought: true}},
+		{thoughtDelta, `{"text": "m"}`, Delta{Text: "m", Thought: true}},
+		{messageDelta, `{"text": "", "message_id": "m2"}`, Delta{}},
+		{messageDelta, `{"text": "!", "message_id": "m2"}`, Delta{Text: "!", Begins: true}},
+		{TurnCompleted, `{"stop_reason": "end_turn"}`, Delta{}},
+	} {
+		said, err := turn.Add(step.kind, step.data)
+		if err != nil || said != step.said {
+			t.Errorf("event %d, %s %s: said %+v, %v, want %+v", i, step.kind, step.data, said, err, step.said)
+		}
+	}
+	// The texts that begin a message are the items' first.
+	encoded, err := turn.Items()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var messages []string
+	for _, item := range encoded {
+		var decoded struct{ Type, Text string }
+		if err := json.Unmarshal(item, &decoded); err != nil {
+			t.Fatal(err)
+		}
+		if decoded.Type == itemMessage {
+			messages = append(messages, decoded.Text)
+		}
+	}
+	if want := []string{"Hello", "Two files", "Next", "!"}; !slices.Equal(messages, want) {
+		t.Errorf("messages = %q, want %q", messages, want)
+	}
+}
+
+// A record has the place in the queue that the turn's events told last.
+func TestRecordTellsThePlaceInTheQueue(t *testing.T) {
+	record := NewRecord()
+	if position := record.Position(); position != 0 {
+		t.Errorf("a turn that no event placed is at %d, want 0", position)
+	}
+	for _, data := range []string{`{"position": 3}`, `{"position": 1}`} {
+		if _, err := record.Add(TurnQueued, data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if position := record.Position(); position != 1 {
+		t.Errorf("the turn is at %d, want 1 as its last event told", position)
+	}
+	// An event that cannot be read leaves the turn where it was.
+	if _, err := record.Add(TurnQueued, `{"position": "next"}`); err == nil || record.Position() != 1 {
+		t.Errorf("an event with a place that is no number: %v, and the turn is at %d", err, record.Position())
+	}
+	if items, err := record.Items(); err != nil || len(items) != 0 {
+		t.Errorf("the turn's place made the items %s: %v", items, err)
 	}
 }

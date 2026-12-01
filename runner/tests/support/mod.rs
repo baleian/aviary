@@ -81,12 +81,28 @@ pub struct Session {
     /// The runner's base URL.
     pub url: String,
     client: reqwest::Client,
+    /// Whether the turns that `turn` starts say that their sender shows
+    /// surfaces.
+    surfaces: bool,
 }
 
 impl Session {
     pub fn at(url: String) -> Self {
         let client = reqwest::Client::new();
-        Self { url, client }
+        Self {
+            url,
+            client,
+            surfaces: false,
+        }
+    }
+}
+
+impl Running {
+    /// Returns the runner with turns whose sender shows surfaces, so that
+    /// their harness has show.
+    pub fn showing(mut self) -> Self {
+        self.session.surfaces = true;
+        self
     }
 }
 
@@ -119,7 +135,8 @@ pub struct Event {
 impl Session {
     /// Starts a turn with only a message.
     pub async fn turn(&self, id: &str, text: &str) -> StatusCode {
-        self.turn_with(id, json!({"text": text})).await
+        let start = json!({"text": text, "surfaces": self.surfaces});
+        self.turn_with(id, start).await
     }
 
     /// Starts a turn with the given request body.

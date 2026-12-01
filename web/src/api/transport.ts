@@ -56,12 +56,16 @@ export interface Transport {
     options: { token: string; first?: number },
   ): Promise<Reply & { file?: Blob }>;
 
-  // stream follows the server-sent events at path, resuming after the event
-  // with the ID after if it is given. It returns a function that closes the
-  // stream, after which no handler is called.
+  // fetch sends a request as the browser's fetch does, and returns the
+  // response whatever its status. It carries the requests of a client that
+  // speaks a protocol of its own to the API: A2A.
+  fetch(url: string, init: RequestInit): Promise<Response>;
+
+  // stream follows the server-sent events at path. It returns a function
+  // that closes the stream, after which no handler is called.
   stream(
     path: string,
-    options: { token: string; after?: string },
+    options: { token: string },
     handlers: StreamHandlers,
   ): () => void;
 }

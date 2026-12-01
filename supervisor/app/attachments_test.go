@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -12,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/a2aproject/a2a-go/v2/a2a"
 
 	"aviary/supervisor/internal/driver"
 	"aviary/supervisor/internal/objects/objectstest"
@@ -114,31 +117,20 @@ func kept(server *objectstest.Server) []string {
 	return server.Keys("aviary", "attachments/")
 }
 
-// carrying sends the message with the attachments, and returns the status
-// and the decoded response.
-func (s *supervisor) carrying(session, text string, attachments ...string) (int, map[string]any) {
+// carrying sends the session a message with the attachments, as the web UI
+// does: each by the path at which the API serves it. It returns the turn, or
+// the code of the API's error for the refusal, with the error.
+func (s *supervisor) carrying(session, text string, attachments ...string) (turn, string, error) {
 	s.t.Helper()
-	body, err := json.Marshal(map[string]any{"text": text, "attachments": attachments})
-	if err != nil {
-		s.t.Fatal(err)
+	message := a2a.NewMessage(a2a.MessageRoleUser)
+	message.ContextID = session
+	if text != "" {
+		message.Parts = append(message.Parts, a2a.NewTextPart(text))
 	}
-	var answer map[string]any
-	status, _ := s.request("POST", "/v1/sessions/"+session+"/messages", string(body), &answer)
-	return status, answer
-}
-
-// carried returns the attachments of a turn as the API returned them.
-func carried(t *testing.T, turn map[string]any) []attachment {
-	t.Helper()
-	encoded, err := json.Marshal(turn["attachments"])
-	if err != nil {
-		t.Fatal(err)
+	for _, id := range attachments {
+		message.Parts = append(message.Parts, a2a.NewFileURLPart(a2a.URL("/v1/attachments/"+id), ""))
 	}
-	var attachments []attachment
-	if err := json.Unmarshal(encoded, &attachments); err != nil {
-		t.Fatalf("attachments of the turn %s: %v", encoded, err)
-	}
-	return attachments
+	return s.tells(s.agentOf(session), message)
 }
 
 // A file is uploaded for a session and kept in the object storage. A
@@ -171,29 +163,23 @@ func TestAttachmentsAreUploadedAndCarriedByAMessage(t *testing.T) {
 		t.Errorf("upload of an unknown size = %d %+v, want 411 length_required", status, refused)
 	}
 
-	status, accepted := s.carrying(session, "Summarize the report.", notes.ID, pdf.ID)
-	if status != http.StatusAccepted {
-		t.Fatalf("message with attachments = %d %v, want 202", status, accepted)
+	accepted, _, err := s.carrying(session, "Summarize the report.", notes.ID, pdf.ID)
+	if err != nil {
+		t.Fatalf("message with attachments: %v", err)
 	}
 	want := []attachment{notes, pdf}
-	for what, turn := range map[string]func() map[string]any{
-		"the answer to the message": func() map[string]any { return accepted },
-		"the turn": func() map[string]any {
-			var read map[string]any
-			if status, _ := s.request("GET", "/v1/turns/"+accepted["id"].(string), "", &read); status != http.StatusOK {
-				t.Fatalf("GET turn: status %d", status)
+	for what, turn := range map[string]func() turn{
+		"the answer to the message": func() turn { return accepted },
+		"the turn":                  func() turn { return s.turn(accepted.ID) },
+		"the turns of the session": func() turn {
+			turns := s.turns(session)
+			if len(turns) != 1 {
+				t.Fatalf("the session has %d turns, want one", len(turns))
 			}
-			return read
-		},
-		"the turns of the session": func() map[string]any {
-			var list struct{ Turns []map[string]any }
-			if status, _ := s.request("GET", "/v1/sessions/"+session+"/turns", "", &list); status != http.StatusOK || len(list.Turns) != 1 {
-				t.Fatalf("GET turns: status %d, %d turns", status, len(list.Turns))
-			}
-			return list.Turns[0]
+			return turns[0]
 		},
 	} {
-		if got := carried(t, turn()); fmt.Sprint(got) != fmt.Sprint(want) {
+		if got := turn().Attachments; fmt.Sprint(got) != fmt.Sprint(want) {
 			t.Errorf("attachments of %s = %+v, want %+v", what, got, want)
 		}
 	}
@@ -220,7 +206,7 @@ func TestAttachmentsAreUploadedAndCarriedByAMessage(t *testing.T) {
 	}
 
 	// A file is kept only until its session ends.
-	aviary.given(accepted["id"].(string)).report(finished("end_turn", nil))
+	aviary.given(accepted.ID).report(finished("end_turn", nil))
 	if status, _ := s.request("DELETE", "/v1/sessions/"+session, "", nil); status != http.StatusOK {
 		t.Fatalf("end session: status %d, want 200", status)
 	}
@@ -314,15 +300,14 @@ func TestAttachmentLimits(t *testing.T) {
 	for i := range 4 {
 		files = append(files, s.attach(session, fmt.Sprintf("%d.txt", i), "a").ID)
 	}
-	if status, answer := s.carrying(session, "look", files...); status != http.StatusBadRequest || answer["code"] != "too_many_attachments" {
-		t.Errorf("message with four attachments = %d %v, want 400 too_many_attachments", status, answer)
+	if _, code, err := s.carrying(session, "look", files...); !errors.Is(err, a2a.ErrInvalidParams) || code != "too_many_attachments" {
+		t.Errorf("message with four attachments: %v with the code %q, want it refused as too_many_attachments", err, code)
 	}
-	if status, answer := s.carrying(session, ""); status != http.StatusBadRequest || answer["code"] != "invalid_request" {
-		t.Errorf("message without text and attachments = %d %v, want 400 invalid_request", status, answer)
+	if _, _, err := s.carrying(session, ""); !errors.Is(err, a2a.ErrInvalidParams) {
+		t.Errorf("message without text and attachments: %v, want it refused", err)
 	}
-	status, accepted := s.carrying(session, "", files[:3]...)
-	if status != http.StatusAccepted || len(carried(t, accepted)) != 3 || accepted["text"] != "" {
-		t.Errorf("message of three attachments and no text = %d %v, want 202", status, accepted)
+	if accepted, _, err := s.carrying(session, "", files[:3]...); err != nil || len(accepted.Attachments) != 3 || accepted.Text != "" {
+		t.Errorf("message of three attachments and no text = %+v, %v; want it accepted", accepted, err)
 	}
 
 	// An installation that takes no attachments says so.
@@ -339,8 +324,8 @@ func TestAttachmentLimits(t *testing.T) {
 	if status, _, refused := plain.upload(other, "a.txt", "text/plain", strings.NewReader("a")); status != http.StatusForbidden || refused.Code != "attachments_disabled" {
 		t.Errorf("upload to an installation without attachments = %d %+v, want 403 attachments_disabled", status, refused)
 	}
-	if status, answer := plain.carrying(other, "look", files[0]); status != http.StatusBadRequest || answer["code"] != "too_many_attachments" {
-		t.Errorf("message with an attachment to an installation without attachments = %d %v, want 400 too_many_attachments", status, answer)
+	if _, code, err := plain.carrying(other, "look", files[0]); !errors.Is(err, a2a.ErrUnsupportedContentType) || code != "attachments_disabled" {
+		t.Errorf("message with an attachment to an installation without attachments: %v with the code %q, want it refused as attachments_disabled", err, code)
 	}
 }
 
@@ -353,11 +338,11 @@ func TestMessageRefusesAttachmentsThatAreNotItsOwn(t *testing.T) {
 	s := aviary.supervisor()
 	session, other := s.session(), s.session()
 	mine, sent, foreign := s.attach(session, "mine.txt", "a"), s.attach(session, "sent.txt", "b"), s.attach(other, "foreign.txt", "c")
-	status, first := s.carrying(session, "one", sent.ID)
-	if status != http.StatusAccepted {
-		t.Fatalf("message with an attachment = %d %v", status, first)
+	first, _, err := s.carrying(session, "one", sent.ID)
+	if err != nil {
+		t.Fatalf("message with an attachment: %v", err)
 	}
-	aviary.given(first["id"].(string)).report(finished("end_turn", nil))
+	aviary.given(first.ID).report(finished("end_turn", nil))
 
 	for what, named := range map[string][]string{
 		"an unknown attachment":                      {mine.ID, "00000000-0000-0000-0000-000000000000"},
@@ -365,24 +350,23 @@ func TestMessageRefusesAttachmentsThatAreNotItsOwn(t *testing.T) {
 		"an attachment that another message carries": {mine.ID, sent.ID},
 		"an attachment twice":                        {mine.ID, mine.ID},
 	} {
-		if status, answer := s.carrying(session, "two", named...); status != http.StatusBadRequest || answer["code"] != "unknown_attachment" {
-			t.Errorf("message with %s = %d %v, want 400 unknown_attachment", what, status, answer)
+		if _, code, err := s.carrying(session, "two", named...); !errors.Is(err, a2a.ErrInvalidParams) || code != "unknown_attachment" {
+			t.Errorf("message with %s: %v with the code %q, want it refused as unknown_attachment", what, err, code)
 		}
 	}
-	if status, answer := s.request("POST", "/v1/sessions/"+session+"/messages", `{"text": "two", "attachments": ["not-an-id"]}`, nil); status != http.StatusBadRequest {
-		t.Errorf("message with an attachment that is no ID = %d %v, want 400", status, answer)
+	if _, _, err := s.carrying(session, "two", "not-an-id"); !errors.Is(err, a2a.ErrInvalidParams) {
+		t.Errorf("message with an attachment that is no ID: %v, want it refused", err)
 	}
-	var list struct{ Turns []map[string]any }
-	if status, _ := s.request("GET", "/v1/sessions/"+session+"/turns", "", &list); status != http.StatusOK || len(list.Turns) != 1 {
-		t.Errorf("the session has %d turns after refused messages (status %d), want its one turn", len(list.Turns), status)
+	if turns := s.turns(session); len(turns) != 1 {
+		t.Errorf("the session has %d turns after refused messages, want its one turn", len(turns))
 	}
 	// Two files with the same name get different names in the message.
 	again := s.attach(session, "mine.txt", "d")
-	status, second := s.carrying(session, "two", mine.ID, again.ID)
-	if status != http.StatusAccepted {
-		t.Fatalf("message after refused ones = %d %v, want 202", status, second)
+	second, _, err := s.carrying(session, "two", mine.ID, again.ID)
+	if err != nil {
+		t.Fatalf("message after refused ones: %v", err)
 	}
-	if got := carried(t, second); len(got) != 2 || got[0].Name != "mine.txt" || got[1].Name != "mine (2).txt" {
+	if got := second.Attachments; len(got) != 2 || got[0].Name != "mine.txt" || got[1].Name != "mine (2).txt" {
 		t.Errorf("attachments of one name in a message = %+v, want the second renamed", got)
 	}
 }
@@ -400,9 +384,9 @@ func TestAttachmentsAreDeletedWhenUnsentOrLeft(t *testing.T) {
 	s := aviary.supervisor()
 	session := s.session()
 	sent, unsent := s.attach(session, "sent.txt", "a"), s.attach(session, "unsent.txt", "b")
-	status, accepted := s.carrying(session, "look", sent.ID)
-	if status != http.StatusAccepted {
-		t.Fatalf("message with an attachment = %d %v", status, accepted)
+	accepted, _, err := s.carrying(session, "look", sent.ID)
+	if err != nil {
+		t.Fatalf("message with an attachment: %v", err)
 	}
 	key := func(of attachment) string { return "attachments/" + session + "/" + of.ID }
 	eventually(t, patience, "the unsent attachment is still in the object storage", func() bool {
@@ -412,8 +396,8 @@ func TestAttachmentsAreDeletedWhenUnsentOrLeft(t *testing.T) {
 	if status, _, _ := s.download(unsent.ID); status != http.StatusNotFound {
 		t.Errorf("download of a deleted attachment: status %d, want 404", status)
 	}
-	if status, answer := s.carrying(session, "again", unsent.ID); status != http.StatusConflict && (status != http.StatusBadRequest || answer["code"] != "unknown_attachment") {
-		t.Errorf("message with a deleted attachment = %d %v, want it refused", status, answer)
+	if _, code, err := s.carrying(session, "again", unsent.ID); err == nil || (code != "session_busy" && code != "unknown_attachment") {
+		t.Errorf("message with a deleted attachment: %v with the code %q, want it refused", err, code)
 	}
 	// The file that a message carries stays for as long as the session.
 	time.Sleep(500 * time.Millisecond)
@@ -421,7 +405,7 @@ func TestAttachmentsAreDeletedWhenUnsentOrLeft(t *testing.T) {
 		t.Errorf("download of a carried attachment after a while = %d %q, want 200", status, body)
 	}
 
-	aviary.given(accepted["id"].(string)).report(finished("end_turn", nil))
+	aviary.given(accepted.ID).report(finished("end_turn", nil))
 	if status, _ := s.request("DELETE", "/v1/sessions/"+session, "", nil); status != http.StatusOK {
 		t.Fatalf("end session: status %d, want 200", status)
 	}
@@ -429,9 +413,8 @@ func TestAttachmentsAreDeletedWhenUnsentOrLeft(t *testing.T) {
 		return len(objects.Keys("aviary", "attachments/"+session)) == 0
 	})
 	// The turn still names what its message carried.
-	var read map[string]any
-	if status, _ := s.request("GET", "/v1/turns/"+accepted["id"].(string), "", &read); status != http.StatusOK || len(carried(t, read)) != 1 {
-		t.Errorf("turn of the ended session = %d %v, want it with its attachment", status, read)
+	if read := s.turn(accepted.ID); len(read.Attachments) != 1 {
+		t.Errorf("turn of the ended session = %+v, want it with its attachment", read)
 	}
 }
 
@@ -460,11 +443,11 @@ func TestTheFilesOfAMessageAreInTheSandboxBeforeItsTurn(t *testing.T) {
 	s := aviary.supervisor()
 	session := s.session()
 	notes, again := s.attach(session, "notes.txt", "to do"), s.attach(session, "notes.txt", "done")
-	status, first := s.carrying(session, "look", notes.ID, again.ID)
-	if status != http.StatusAccepted {
-		t.Fatalf("message with attachments = %d %v", status, first)
+	first, _, err := s.carrying(session, "look", notes.ID, again.ID)
+	if err != nil {
+		t.Fatalf("message with attachments: %v", err)
 	}
-	runner := aviary.given(first["id"].(string))
+	runner := aviary.given(first.ID)
 	home := aviary.service.Home(runner.Sandbox)
 	want := map[string]string{"1/notes.txt": "to do", "1/notes (2).txt": "done"}
 	if got := home.Files(); !maps.Equal(got, want) {
@@ -488,11 +471,11 @@ func TestTheFilesOfAMessageAreInTheSandboxBeforeItsTurn(t *testing.T) {
 	// The order of the message is neither that of the uploads nor that of
 	// the names.
 	summary, report := s.attach(session, "a summary.txt", "in short"), s.attach(session, "notes.txt", "a report")
-	status, third := s.carrying(session, "", report.ID, summary.ID)
-	if status != http.StatusAccepted {
-		t.Fatalf("message of attachments = %d %v", status, third)
+	third, _, err := s.carrying(session, "", report.ID, summary.ID)
+	if err != nil {
+		t.Fatalf("message of attachments: %v", err)
 	}
-	runner = aviary.given(third["id"].(string))
+	runner = aviary.given(third.ID)
 	want["3/notes.txt"], want["3/a summary.txt"] = "a report", "in short"
 	if got := home.Files(); !maps.Equal(got, want) {
 		t.Errorf("files of the home after the third message = %q, want %q", got, want)
@@ -514,11 +497,11 @@ func TestATurnFailsIfItsFilesDoNotFitIntoTheSandbox(t *testing.T) {
 	runner.report(finished("end_turn", nil))
 	aviary.service.Home(runner.Sandbox).Fill()
 
-	status, accepted := s.carrying(session, "look", s.attach(session, "large.bin", "a").ID)
-	if status != http.StatusAccepted {
-		t.Fatalf("message with an attachment = %d %v", status, accepted)
+	accepted, _, err := s.carrying(session, "look", s.attach(session, "large.bin", "a").ID)
+	if err != nil {
+		t.Fatalf("message with an attachment: %v", err)
 	}
-	id := accepted["id"].(string)
+	id := accepted.ID
 	eventually(t, patience, "the turn whose file does not fit has not ended", func() bool {
 		return s.turn(id).EndedAt != nil
 	})

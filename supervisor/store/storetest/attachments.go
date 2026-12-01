@@ -107,12 +107,12 @@ func (suite suite) testTurnAttachments(t *testing.T) {
 	session := st.session()
 	capture, report, again := st.attachment(session, "image.png"), st.attachment(session, "report.pdf"), st.attachment(session, "image.png")
 	kept := st.attachment(session, "kept.txt")
-	turn, _, err := st.CreateTurn(ctx, session, uuid.Nil, "look", []uuid.UUID{again.ID, report.ID, capture.ID}, nil, 0)
+	turn, _, err := st.CreateTurn(ctx, session, uuid.Nil, store.Message{Text: "look", Attachments: []uuid.UUID{again.ID, report.ID, capture.ID}}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	st.end(turn.ID, true, store.Failure{})
-	plain, _, err := st.CreateTurn(ctx, session, uuid.Nil, "and now", nil, nil, 0)
+	plain, _, err := st.CreateTurn(ctx, session, uuid.Nil, store.Message{Text: "and now"}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,7 +152,7 @@ func (suite suite) testUnknownAttachments(t *testing.T) {
 	st := suite.open(t)
 	session, other := st.session(), st.session()
 	mine, sent, foreign := st.attachment(session, "mine.txt"), st.attachment(session, "sent.txt"), st.attachment(other, "foreign.txt")
-	first, _, err := st.CreateTurn(ctx, session, uuid.Nil, "one", []uuid.UUID{sent.ID}, nil, 0)
+	first, _, err := st.CreateTurn(ctx, session, uuid.Nil, store.Message{Text: "one", Attachments: []uuid.UUID{sent.ID}}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +164,7 @@ func (suite suite) testUnknownAttachments(t *testing.T) {
 		"an attachment that another message carries": {sent.ID, mine.ID},
 		"an attachment that is named twice":          {mine.ID, mine.ID},
 	} {
-		if _, _, err := st.CreateTurn(ctx, session, uuid.Nil, "two", attachments, nil, 0); !errors.Is(err, store.ErrUnknownAttachment) {
+		if _, _, err := st.CreateTurn(ctx, session, uuid.Nil, store.Message{Text: "two", Attachments: attachments}, 0); !errors.Is(err, store.ErrUnknownAttachment) {
 			t.Errorf("CreateTurn with %s: %v, want ErrUnknownAttachment", what, err)
 		}
 	}
@@ -176,7 +176,7 @@ func (suite suite) testUnknownAttachments(t *testing.T) {
 			t.Errorf("attachment of a refused message = %+v, %v; want it of no turn", read, err)
 		}
 	}
-	second, _, err := st.CreateTurn(ctx, session, uuid.Nil, "two", []uuid.UUID{mine.ID}, nil, 0)
+	second, _, err := st.CreateTurn(ctx, session, uuid.Nil, store.Message{Text: "two", Attachments: []uuid.UUID{mine.ID}}, 0)
 	if err != nil {
 		t.Fatalf("CreateTurn after refused messages: %v", err)
 	}
@@ -186,7 +186,7 @@ func (suite suite) testUnknownAttachments(t *testing.T) {
 	}
 	// A message that is refused for another reason carries nothing either.
 	late := st.attachment(session, "late.txt")
-	if _, _, err := st.CreateTurn(ctx, session, uuid.Nil, "three", []uuid.UUID{late.ID}, nil, 0); !errors.Is(err, store.ErrSessionBusy) {
+	if _, _, err := st.CreateTurn(ctx, session, uuid.Nil, store.Message{Text: "three", Attachments: []uuid.UUID{late.ID}}, 0); !errors.Is(err, store.ErrSessionBusy) {
 		t.Fatalf("CreateTurn of a busy session: %v, want ErrSessionBusy", err)
 	}
 	if read, err := st.Attachment(ctx, late.ID); err != nil || read.TurnID != uuid.Nil {
@@ -201,7 +201,7 @@ func (suite suite) testUnsentAttachments(t *testing.T) {
 	st := suite.open(t)
 	session := st.session()
 	old, sent, newer := st.attachment(session, "old.txt"), st.attachment(session, "sent.txt"), st.attachment(session, "newer.txt")
-	if _, _, err := st.CreateTurn(ctx, session, uuid.Nil, "look", []uuid.UUID{sent.ID}, nil, 0); err != nil {
+	if _, _, err := st.CreateTurn(ctx, session, uuid.Nil, store.Message{Text: "look", Attachments: []uuid.UUID{sent.ID}}, 0); err != nil {
 		t.Fatal(err)
 	}
 	mine := func(before time.Time, limit int) []uuid.UUID {
