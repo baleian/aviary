@@ -233,7 +233,12 @@ async fn stopping_the_turn_ends_its_wait() {
     let home = Home::new();
     let runner = start(runner(&home)).await.showing();
     let call = json!({"ui": DRAFT, "waits": "mail"});
-    runner.turn("t1", &format!("show {call}")).await;
+    // A harness goes on after a call that failed, and may learn only then
+    // that its turn is stopped: the call's result and the cancellation reach
+    // it by different ways.
+    runner
+        .turn("t1", &format!("show {call} ; sleep 5000"))
+        .await;
     let mut following = runner.follow("t1", 0).await;
     following.until("surface.waiting").await;
     assert_eq!(runner.cancel("t1").await, StatusCode::NO_CONTENT);
