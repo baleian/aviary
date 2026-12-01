@@ -1263,6 +1263,9 @@ func (s *records) CreateTurn(ctx context.Context, sessionID, by uuid.UUID, messa
 		if by != uuid.Nil {
 			params.CreatedBy = (*key.ID)(&by)
 		}
+		if message.ID != "" {
+			params.MessageID = &message.ID
+		}
 		if message.Action != nil {
 			params.Action = &message.Action
 		}
@@ -1802,6 +1805,9 @@ func turnFrom(row db.Turn) store.Turn {
 		StopReason:        row.StopReason,
 		EndedAt:           row.EndedAt,
 		CancelRequestedAt: row.CancelRequestedAt,
+	}
+	if row.MessageID != nil {
+		turn.MessageID = *row.MessageID
 	}
 	if row.Action != nil {
 		turn.Action = *row.Action

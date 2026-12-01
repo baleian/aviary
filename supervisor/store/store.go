@@ -334,6 +334,9 @@ func UniqueNames(names []string) []string {
 
 // Message is a message to a session.
 type Message struct {
+	// ID is the ID that the client gave the message, if it gave one. It is
+	// kept with the turn as given.
+	ID   string
 	Text string
 	// Attachments are the files that the message carries, in order.
 	Attachments []uuid.UUID
@@ -348,7 +351,10 @@ type Turn struct {
 	SessionID uuid.UUID `json:"session_id"`
 	Seq       int       `json:"seq"`
 	State     string    `json:"state"`
-	Text      string    `json:"text"`
+	// MessageID is the ID that the client gave the message, or empty if it
+	// gave none.
+	MessageID string `json:"-"`
+	Text      string `json:"text"`
 	// CreatedBy is the user who sent the message, or uuid.Nil if the request
 	// was not authenticated.
 	CreatedBy uuid.UUID `json:"created_by,omitzero"`

@@ -1345,8 +1345,8 @@ func (s *Store) CreateTurn(ctx context.Context, sessionID, by uuid.UUID, message
 		return store.Turn{}, 0, store.ErrQueueFull
 	}
 	created := &turn{Turn: store.Turn{
-		ID: id, SessionID: sessionID, Seq: len(session.turns) + 1, State: store.TurnQueued, Text: message.Text, CreatedBy: by, CreatedAt: s.now(),
-		Action: bytes.Clone(message.Action),
+		ID: id, SessionID: sessionID, Seq: len(session.turns) + 1, State: store.TurnQueued, CreatedBy: by, CreatedAt: s.now(),
+		MessageID: message.ID, Text: message.Text, Action: bytes.Clone(message.Action),
 	}, attachments: carried}
 	for i, name := range store.UniqueNames(names) {
 		carried[i].TurnID, carried[i].Name = id, name

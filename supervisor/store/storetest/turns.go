@@ -1130,3 +1130,25 @@ func (suite suite) testTurnAction(t *testing.T) {
 		t.Errorf("turn with an action = %s, read %s, want %s: %v", turn.Action, read.Action, action, err)
 	}
 }
+
+// A turn keeps the ID that the client gave its message, and a turn whose
+// message had none has none.
+func (suite suite) testMessageID(t *testing.T) {
+	t.Parallel()
+	st := suite.open(t)
+	session := st.session()
+	first := st.queue(session)
+	if first.MessageID != "" {
+		t.Errorf("turn of a message without an ID has the message ID %q", first.MessageID)
+	}
+	st.end(st.dispatch().TurnID, true, store.Failure{})
+	const id = "0b6a9c1e-8a53-4c7e-9a0e-5f1d2c3b4a59"
+	turn, _, err := st.CreateTurn(ctx, session, uuid.Nil, store.Message{ID: id, Text: "and then"}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read, err := st.Turn(ctx, turn.ID)
+	if err != nil || turn.MessageID != id || read.MessageID != id {
+		t.Errorf("turn of the message %s has the message ID %q, read %q: %v", id, turn.MessageID, read.MessageID, err)
+	}
+}

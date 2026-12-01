@@ -147,6 +147,7 @@ type Turn struct {
 	CachedReadTokens  *int64
 	CachedWriteTokens *int64
 	Action            *json.RawMessage
+	MessageID         *string
 }
 
 type User struct {
