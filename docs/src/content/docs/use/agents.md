@@ -45,4 +45,10 @@ member's sessions, deleting an agent also needs the
 `sessions.control_all` permission, and an agent cannot be deleted while
 any of its sessions has an unfinished turn.
 
+## Agents for other software
+
+Every agent is also an agent of the A2A protocol, which other agents and AI
+gateways speak. With its address, they can send it messages as you do in a
+session: see [A2A](../reference/api/a2a.md).
+
 For the API, see [Agents](../reference/api/agents.md).

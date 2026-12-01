@@ -154,6 +154,7 @@ func New(ctx context.Context, st store.Store, ev *events.Streams, dr *driver.Dri
 	mux.Handle("POST /v1/turns/{tid}/approvals/{rid}", a.withTurn(controls, a.answerApproval))
 	mux.Handle("POST /v1/turns/{tid}/surfaces/{sid}/answer", a.withTurn(controls, a.answerSurface))
 	mux.Handle("GET /v1/turns/{tid}/events", a.withTurn(reads, a.streamEvents))
+	a.serveAgents(mux)
 	// Health checks are not authenticated.
 	all := http.NewServeMux()
 	all.HandleFunc("GET /healthz", func(http.ResponseWriter, *http.Request) {})
@@ -701,21 +702,27 @@ func (a *api) createMessage(w http.ResponseWriter, r *http.Request) error {
 		// The turn is already accepted, so it is returned without them.
 		slog.ErrorContext(r.Context(), "read attachments of turn", "turn", turn.ID, "error", err)
 	}
+	a.queued(r.Context(), turn)
+	respond(w, http.StatusAccepted, attached(turn, carried[turn.ID]))
+	return nil
+}
+
+// queued publishes the queue position of a turn that was just accepted, and
+// has the driver dispatch queued turns soon.
+func (a *api) queued(ctx context.Context, turn store.Turn) {
 	// The turn is accepted once stored, so failing to publish its position
 	// does not fail the request. A turn dispatched in the meantime has no
 	// position.
-	err = a.store.AnnounceQueue(r.Context(), func(queued []uuid.UUID) error {
+	err := a.store.AnnounceQueue(ctx, func(queued []uuid.UUID) error {
 		if position := slices.Index(queued, turn.ID); position >= 0 {
-			return a.events.AppendQueued(r.Context(), turn.ID, position+1)
+			return a.events.AppendQueued(ctx, turn.ID, position+1)
 		}
 		return nil
 	})
 	if err != nil {
-		slog.ErrorContext(r.Context(), "publish turn event", "turn", turn.ID, "event", events.TurnQueued, "error", err)
+		slog.ErrorContext(ctx, "publish turn event", "turn", turn.ID, "event", events.TurnQueued, "error", err)
 	}
 	a.driver.Wake()
-	respond(w, http.StatusAccepted, attached(turn, carried[turn.ID]))
-	return nil
 }
 
 func (a *api) getTurn(w http.ResponseWriter, r *http.Request) error {

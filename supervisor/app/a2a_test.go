@@ -1,0 +1,452 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/a2aproject/a2a-go/v2/a2a"
+	"github.com/a2aproject/a2a-go/v2/a2aclient"
+	"github.com/a2aproject/a2a-go/v2/a2aclient/agentcard"
+
+	"aviary/supervisor/internal/driver"
+)
+
+// bindings are the protocol bindings at which the agents are served.
+var bindings = []a2a.TransportProtocol{a2a.TransportProtocolJSONRPC, a2a.TransportProtocolHTTPJSON}
+
+// bearer sends requests with a bearer token, if it has one.
+type bearer string
+
+func (token bearer) RoundTrip(request *http.Request) (*http.Response, error) {
+	if token != "" {
+		request = request.Clone(request.Context())
+		request.Header.Set("Authorization", "Bearer "+string(token))
+	}
+	return httpClient.Transport.RoundTrip(request)
+}
+
+// remote returns an A2A client of the agent over the binding.
+func (s *supervisor) remote(agent string, binding a2a.TransportProtocol) *a2aclient.Client {
+	s.t.Helper()
+	client := &http.Client{Transport: bearer(s.token)}
+	served := []*a2a.AgentInterface{a2a.NewAgentInterface(s.api+"/a2a/agents/"+agent, binding)}
+	remote, err := a2aclient.NewFromEndpoints(context.Background(), served,
+		a2aclient.WithJSONRPCTransport(client), a2aclient.WithRESTTransport(client))
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	s.t.Cleanup(func() { remote.Destroy() })
+	return remote
+}
+
+// saying returns a message with the text in the context, or in a new one if
+// contextID is empty.
+func saying(contextID, text string) *a2a.Message {
+	message := a2a.NewMessage(a2a.MessageRoleUser, a2a.NewTextPart(text))
+	message.ContextID = contextID
+	return message
+}
+
+// tell sends the agent the message without waiting for its task to end, and
+// returns the task.
+func tell(t *testing.T, remote *a2aclient.Client, message *a2a.Message) *a2a.Task {
+	t.Helper()
+	result, err := remote.SendMessage(context.Background(), &a2a.SendMessageRequest{
+		Message: message, Config: &a2a.SendMessageConfig{ReturnImmediately: true},
+	})
+	if err != nil {
+		t.Fatalf("send %q: %v", message.Parts[0].Text(), err)
+	}
+	task, isTask := result.(*a2a.Task)
+	if !isTask {
+		t.Fatalf("send %q returned %T, want a task", message.Parts[0].Text(), result)
+	}
+	return task
+}
+
+// task reads a task.
+func task(t *testing.T, remote *a2aclient.Client, id a2a.TaskID) *a2a.Task {
+	t.Helper()
+	read, err := remote.GetTask(context.Background(), &a2a.GetTaskRequest{ID: id})
+	if err != nil {
+		t.Fatalf("get task %s: %v", id, err)
+	}
+	return read
+}
+
+// texts returns the texts of the parts.
+func texts(parts a2a.ContentParts) []string {
+	texts := []string{}
+	for _, part := range parts {
+		texts = append(texts, part.Text())
+	}
+	return texts
+}
+
+// An agent's card names the agent, and the address and the bindings at which
+// it is served.
+func TestAgentCard(t *testing.T) {
+	t.Parallel()
+	s := install(t).supervisor()
+	project := s.project()
+	agent := s.agent(project, `{"slug": "release-notes", "name": "Release notes", "description": "Writes release notes.", "harness": "opencode"}`)
+	address := s.api + "/a2a/agents/" + agent
+	cards := agentcard.NewResolver(httpClient)
+
+	card, err := cards.Resolve(context.Background(), address+a2aCardPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if card.Name != "Release notes" || card.Description != "Writes release notes." || card.Version == "" {
+		t.Errorf("card = %+v", card)
+	}
+	if len(card.SupportedInterfaces) != len(bindings) {
+		t.Fatalf("card has the interfaces %+v, want one for each of %v", card.SupportedInterfaces, bindings)
+	}
+	for i, served := range card.SupportedInterfaces {
+		if served.URL != address || served.ProtocolBinding != bindings[i] || served.ProtocolVersion != a2a.Version {
+			t.Errorf("interface %d = %+v, want %s at %s", i, served, bindings[i], address)
+		}
+	}
+	if len(card.Skills) != 1 || card.Skills[0].ID != "release-notes" || card.Skills[0].Name != "Release notes" ||
+		card.Skills[0].Description != "Writes release notes." || len(card.Skills[0].Tags) == 0 {
+		t.Errorf("skills = %+v", card.Skills)
+	}
+	if card.Capabilities.Streaming || card.Capabilities.PushNotifications || len(card.DefaultInputModes) == 0 || len(card.DefaultOutputModes) == 0 {
+		t.Errorf("capabilities = %+v, modes in %v, out %v", card.Capabilities, card.DefaultInputModes, card.DefaultOutputModes)
+	}
+	// The card that a client is served works: the client reaches the agent.
+	if _, err := a2aclient.NewFromCard(context.Background(), card); err != nil {
+		t.Errorf("client from the card: %v", err)
+	}
+
+	// A client that has the card is not sent it again.
+	get := func(tag string) *http.Response {
+		request, err := http.NewRequest("GET", address+a2aCardPath, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tag != "" {
+			request.Header.Set("If-None-Match", tag)
+		}
+		response, err := httpClient.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+		return response
+	}
+	tag := get("").Header.Get("ETag")
+	if again := get(tag); tag == "" || again.StatusCode != http.StatusNotModified {
+		t.Errorf("GET the card with its ETag %q: status %d, want 304", tag, again.StatusCode)
+	}
+
+	// An agent without a name or a description is described by its slug.
+	plain, err := cards.Resolve(context.Background(), s.api+"/a2a/agents/"+s.agent(project, `{"slug": "plain", "harness": "opencode"}`)+a2aCardPath)
+	if err != nil || plain.Name != "plain" || plain.Description != "plain" {
+		t.Errorf("card of an agent without a name = %+v: %v", plain, err)
+	}
+
+	// A deleted agent has no card.
+	if status, _ := s.request("DELETE", "/v1/agents/"+agent, "", nil); status != http.StatusOK {
+		t.Fatalf("DELETE agent: status %d, want 200", status)
+	}
+	if gone := get(""); gone.StatusCode != http.StatusNotFound {
+		t.Errorf("GET the card of a deleted agent: status %d, want 404", gone.StatusCode)
+	}
+}
+
+// a2aCardPath is the path of an agent's card below the agent's address.
+const a2aCardPath = "/.well-known/agent-card.json"
+
+// A message to an agent runs as a turn of a session: the turn is the task,
+// and the session its context.
+func TestTask(t *testing.T) {
+	t.Parallel()
+	for _, binding := range bindings {
+		t.Run(string(binding), func(t *testing.T) {
+			t.Parallel()
+			aviary := install(t)
+			s := aviary.supervisor()
+			remote := s.remote(s.agent(s.project(), `{"harness": "opencode"}`), binding)
+
+			first := saying("", "hello")
+			accepted := tell(t, remote, first)
+			if state := accepted.Status.State; state != a2a.TaskStateSubmitted && state != a2a.TaskStateWorking {
+				t.Errorf("accepted task is %s, want it submitted or working", state)
+			}
+			if accepted.ContextID == "" || len(accepted.History) != 1 || accepted.History[0].ID != first.ID ||
+				accepted.History[0].Role != a2a.MessageRoleUser || accepted.History[0].Parts[0].Text() != "hello" {
+				t.Errorf("accepted task = %+v, history %+v", accepted, accepted.History)
+			}
+			runner := aviary.given(string(accepted.ID))
+			if runner.Text != "hello" {
+				t.Errorf("the runner was given %q, want hello", runner.Text)
+			}
+			runner.report(started("harness-session-1"))
+			runner.report(said("Hello "))
+			runner.report(said("there"))
+			if working := task(t, remote, accepted.ID); working.Status.State != a2a.TaskStateWorking || len(working.Artifacts) != 0 {
+				t.Errorf("task of the running turn is %s with the artifacts %+v", working.Status.State, working.Artifacts)
+			}
+			runner.report(finished("end_turn", nil))
+
+			done := task(t, remote, accepted.ID)
+			if done.Status.State != a2a.TaskStateCompleted || done.Status.Timestamp == nil || done.ContextID != accepted.ContextID {
+				t.Errorf("task of the completed turn = %+v", done)
+			}
+			if len(done.Artifacts) != 1 || done.Artifacts[0].ID == "" || strings.Join(texts(done.Artifacts[0].Parts), "|") != "Hello there" {
+				t.Errorf("artifacts = %+v", done.Artifacts)
+			}
+			if len(done.History) != 1 || done.History[0].ID != first.ID {
+				t.Errorf("history = %+v", done.History)
+			}
+
+			// The next message in the context is the session's next turn. By
+			// default, it is answered once the turn has ended.
+			type answer struct {
+				task a2a.SendMessageResult
+				err  error
+			}
+			answered := make(chan answer, 1)
+			none := 0
+			go func() {
+				result, err := remote.SendMessage(context.Background(), &a2a.SendMessageRequest{
+					Message: saying(accepted.ContextID, "and then"), Config: &a2a.SendMessageConfig{HistoryLength: &none},
+				})
+				answered <- answer{result, err}
+			}()
+			var listed struct{ Turns []turn }
+			eventually(t, soon, "the session has no second turn", func() bool {
+				s.request("GET", "/v1/sessions/"+accepted.ContextID+"/turns", "", &listed)
+				return len(listed.Turns) == 2
+			})
+			if second := listed.Turns[0]; second.Seq != 2 || second.Text != "and then" {
+				t.Errorf("second turn = %+v", second)
+			}
+			select {
+			case early := <-answered:
+				t.Fatalf("the message was answered with %+v before its turn ended: %v", early.task, early.err)
+			case <-time.After(50 * time.Millisecond):
+			}
+			s.run(listed.Turns[0].ID, "Done.")
+			select {
+			case late := <-answered:
+				waited, isTask := late.task.(*a2a.Task)
+				if late.err != nil || !isTask {
+					t.Fatalf("the message was answered with %T: %v", late.task, late.err)
+				}
+				if waited.Status.State != a2a.TaskStateCompleted || waited.ContextID != accepted.ContextID ||
+					string(waited.ID) != listed.Turns[0].ID || len(waited.Artifacts) != 1 || waited.Artifacts[0].Parts[0].Text() != "Done." {
+					t.Errorf("task of the second turn = %+v, artifacts %+v", waited, waited.Artifacts)
+				}
+				if len(waited.History) != 0 {
+					t.Errorf("task asked for without history has the history %+v", waited.History)
+				}
+			case <-time.After(patience):
+				t.Fatal("the message was not answered after its turn ended")
+			}
+		})
+	}
+}
+
+// A turn that did not complete is a task that says so.
+func TestTaskOfATurnThatDidNotComplete(t *testing.T) {
+	t.Parallel()
+	aviary := install(t, func(config *driver.Config) {
+		config.MaxQueuedTurns = 1
+		config.MaxQueueWait = time.Second
+	})
+	aviary.service.Room(1)
+	s := aviary.supervisor()
+	remote := s.remote(s.agent(s.project(), `{"harness": "opencode"}`), a2a.TransportProtocolJSONRPC)
+
+	running := tell(t, remote, saying("", "one"))
+	runner := aviary.given(string(running.ID))
+	// With no room for its sandbox, the second turn waits in the queue, and
+	// the queue takes no third.
+	waiting := tell(t, remote, saying("", "two"))
+	if waiting.Status.State != a2a.TaskStateSubmitted {
+		t.Errorf("task of the queued turn is %s", waiting.Status.State)
+	}
+	if _, err := remote.SendMessage(context.Background(), &a2a.SendMessageRequest{Message: saying("", "three")}); !errors.Is(err, a2a.ErrServerError) {
+		t.Errorf("send to a full queue: %v, want a server error", err)
+	}
+	// A turn that waited too long was never worked on.
+	eventually(t, patience, "the queued turn has not expired", func() bool {
+		return task(t, remote, waiting.ID).Status.State == a2a.TaskStateRejected
+	})
+	if expired := task(t, remote, waiting.ID); expired.Status.Message == nil || expired.Status.Message.Parts[0].Text() == "" {
+		t.Errorf("status of the expired turn's task = %+v", expired.Status)
+	}
+
+	runner.report(started("harness-session-1"))
+	runner.report(said("Let me"))
+	runner.report(failed("harness_error", "the model refused the request"))
+	failed := task(t, remote, running.ID)
+	if failed.Status.State != a2a.TaskStateFailed || failed.Status.Message == nil ||
+		failed.Status.Message.Role != a2a.MessageRoleAgent || failed.Status.Message.Parts[0].Text() != "the model refused the request" {
+		t.Errorf("status of the failed turn's task = %+v, message %+v", failed.Status, failed.Status.Message)
+	}
+	if again := task(t, remote, running.ID); again.Status.Message.ID == "" || again.Status.Message.ID != failed.Status.Message.ID {
+		t.Errorf("status message has the ID %q, then %q", failed.Status.Message.ID, again.Status.Message.ID)
+	}
+	// What the agent said until then is kept.
+	if len(failed.Artifacts) != 1 || failed.Artifacts[0].Parts[0].Text() != "Let me" {
+		t.Errorf("artifacts of the failed turn's task = %+v", failed.Artifacts)
+	}
+
+	cancelled := tell(t, remote, saying(running.ContextID, "again"))
+	runner = aviary.given(string(cancelled.ID))
+	runner.report(started("harness-session-1"))
+	if status, _ := s.request("POST", "/v1/turns/"+string(cancelled.ID)+"/cancel", "", nil); status != http.StatusAccepted {
+		t.Fatalf("cancel the running turn: status %d, want 202", status)
+	}
+	runner.cancelled()
+	runner.report(finished("cancelled", nil))
+	if state := task(t, remote, cancelled.ID).Status.State; state != a2a.TaskStateCanceled {
+		t.Errorf("task of the cancelled turn is %s", state)
+	}
+}
+
+// Messages and tasks that an agent does not take are refused with the
+// protocol's errors.
+func TestRefusedA2ARequests(t *testing.T) {
+	t.Parallel()
+	for _, binding := range bindings {
+		t.Run(string(binding), func(t *testing.T) {
+			t.Parallel()
+			aviary := install(t)
+			s := aviary.supervisor()
+			project := s.project()
+			agent, other := s.agent(project, `{"harness": "opencode"}`), s.agent(project, `{"harness": "opencode"}`)
+			remote, another := s.remote(agent, binding), s.remote(other, binding)
+			ctx := context.Background()
+
+			busy := tell(t, remote, saying("", "hello"))
+			foreign := tell(t, another, saying("", "hello"))
+			ended := tell(t, remote, saying("", "hello"))
+			s.run(string(ended.ID), "Hi.")
+			if status, _ := s.request("DELETE", "/v1/sessions/"+ended.ContextID, "", nil); status != http.StatusOK {
+				t.Fatalf("DELETE session: status %d, want 200", status)
+			}
+
+			unnamed, data := saying("", "hello"), saying("", "hello")
+			unnamed.ID = ""
+			data.Parts = a2a.ContentParts{a2a.NewDataPart(map[string]any{"text": "hello"})}
+			toTask := func(id a2a.TaskID) *a2a.Message {
+				message := saying("", "more")
+				message.TaskID = id
+				return message
+			}
+			for what, row := range map[string]struct {
+				message *a2a.Message
+				refusal error
+			}{
+				"a message in a context that does not exist": {saying("0193a8b0-0000-7000-8000-000000000001", "hello"), a2a.ErrInvalidParams},
+				"a message in a malformed context":           {saying("the-first-one", "hello"), a2a.ErrInvalidParams},
+				"a message in another agent's context":       {saying(foreign.ContextID, "hello"), a2a.ErrInvalidParams},
+				"a message in a context with a running task": {saying(busy.ContextID, "hello"), a2a.ErrUnsupportedOperation},
+				"a message in a context that has ended":      {saying(ended.ContextID, "hello"), a2a.ErrUnsupportedOperation},
+				"a message without an ID":                    {unnamed, a2a.ErrInvalidParams},
+				"a message without text":                     {saying("", ""), a2a.ErrInvalidParams},
+				"a message with data":                        {data, a2a.ErrUnsupportedContentType},
+				"a message to a task":                        {toTask(busy.ID), a2a.ErrUnsupportedOperation},
+				"a message to a task that does not exist":    {toTask("0193a8b0-0000-7000-8000-000000000001"), a2a.ErrTaskNotFound},
+				"a message to another agent's task":          {toTask(foreign.ID), a2a.ErrTaskNotFound},
+			} {
+				// A message that is accepted after all is answered at once.
+				at := &a2a.SendMessageConfig{ReturnImmediately: true}
+				if _, err := remote.SendMessage(ctx, &a2a.SendMessageRequest{Message: row.message, Config: at}); !errors.Is(err, row.refusal) {
+					t.Errorf("%s: %v, want %v", what, err, row.refusal)
+				}
+			}
+			for what, id := range map[string]a2a.TaskID{
+				"a task that does not exist": "0193a8b0-0000-7000-8000-000000000001",
+				"a malformed task ID":        "the-first-one",
+				"another agent's task":       foreign.ID,
+			} {
+				if _, err := remote.GetTask(ctx, &a2a.GetTaskRequest{ID: id}); !errors.Is(err, a2a.ErrTaskNotFound) {
+					t.Errorf("get %s: %v, want %v", what, err, a2a.ErrTaskNotFound)
+				}
+			}
+			for _, err := range remote.SendStreamingMessage(ctx, &a2a.SendMessageRequest{Message: saying("", "hello")}) {
+				if !errors.Is(err, a2a.ErrUnsupportedOperation) {
+					t.Errorf("a streaming message: %v, want %v", err, a2a.ErrUnsupportedOperation)
+				}
+			}
+			// The refused messages started nothing.
+			if given := aviary.service.Given(); len(given) != 3 {
+				t.Errorf("runners were given %v, want the three turns that were accepted", given)
+			}
+		})
+	}
+}
+
+// A request says which version of the protocol it speaks.
+func TestA2AVersion(t *testing.T) {
+	t.Parallel()
+	s := install(t).supervisor()
+	path := "/a2a/agents/" + s.agent(s.project(), `{"harness": "opencode"}`) + "/message:send"
+	const message = `{"message": {"messageId": "m1", "role": "ROLE_USER", "parts": [{"text": "hello"}]}, "configuration": {"returnImmediately": true}}`
+	for version, want := range map[string]int{"": http.StatusBadRequest, "0.3": http.StatusBadRequest, "1.0": http.StatusOK} {
+		request, err := http.NewRequest("POST", s.api+path, strings.NewReader(message))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if version != "" {
+			request.Header.Set("A2A-Version", version)
+		}
+		response, err := httpClient.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(response.Body)
+		response.Body.Close()
+		if response.StatusCode != want || (want != http.StatusOK && !strings.Contains(string(body), "VERSION_NOT_SUPPORTED")) {
+			t.Errorf("a message of version %q: status %d %s, want %d", version, response.StatusCode, body, want)
+		}
+	}
+}
+
+// A Supervisor that stops answers the messages that wait for their tasks to
+// end with the tasks as they are.
+func TestStoppingSupervisorAnswersWaitingMessages(t *testing.T) {
+	t.Parallel()
+	aviary := install(t)
+	s := aviary.supervisor()
+	agent := s.agent(s.project(), `{"harness": "opencode"}`)
+	session := s.create("/v1/agents/"+agent+"/sessions", "")
+	remote := s.remote(agent, a2a.TransportProtocolHTTPJSON)
+
+	type answer struct {
+		task a2a.SendMessageResult
+		err  error
+	}
+	answered := make(chan answer, 1)
+	go func() {
+		result, err := remote.SendMessage(context.Background(), &a2a.SendMessageRequest{Message: saying(session, "hello")})
+		answered <- answer{result, err}
+	}()
+	var listed struct{ Turns []turn }
+	eventually(t, soon, "the session has no turn", func() bool {
+		s.request("GET", "/v1/sessions/"+session+"/turns", "", &listed)
+		return len(listed.Turns) == 1
+	})
+	aviary.given(listed.Turns[0].ID).report(started("harness-session-1"))
+	s.stop()
+	select {
+	case got := <-answered:
+		unfinished, isTask := got.task.(*a2a.Task)
+		if got.err != nil || !isTask || unfinished.Status.State != a2a.TaskStateWorking || string(unfinished.ID) != listed.Turns[0].ID {
+			t.Errorf("the waiting message was answered with %+v: %v", got.task, got.err)
+		}
+	case <-time.After(patience):
+		t.Fatal("the waiting message was not answered")
+	}
+}

@@ -142,7 +142,7 @@ func (a *api) withAttachment(do act, next handler) http.Handler {
 		if err != nil {
 			return err
 		}
-		if err := a.mayWith(r, session, attachment.CreatedBy, do); err != nil {
+		if err := a.mayWith(r.Context(), session, attachment.CreatedBy, do); err != nil {
 			return err
 		}
 		return next(w, r)

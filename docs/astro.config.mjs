@@ -122,6 +122,7 @@ export default defineConfig({
                 "reference/api/sessions",
                 "reference/api/turns",
                 "reference/api/events",
+                "reference/api/a2a",
               ],
             },
             "reference/configuration",

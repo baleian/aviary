@@ -163,6 +163,14 @@ func TestWhoMayDoWhat(t *testing.T) {
 		{"PATCH", "/v1/sessions/" + session, `{"title": "a title"}`, "ppfpfffpfh"},
 		// The turn is still running, so those who may end the session get 409.
 		{"DELETE", "/v1/sessions/" + session, ``, "ppfpfffpfh"},
+		// Over A2A, every member reads the agent's card. A message starts a
+		// session of the caller, or continues the caller's own: the session
+		// is busy, so its creator gets 400. Those who may not read a turn are
+		// not told of its task.
+		{"GET", "/a2a/agents/" + agent + "/.well-known/agent-card.json", ``, everyMember},
+		{"POST", "/a2a/agents/" + agent + "/message:send?A2A-Version=1.0", `{"message": {"messageId": "m1", "parts": [{"text": "hello"}]}, "configuration": {"returnImmediately": true}}`, "ppppffpffh"},
+		{"POST", "/a2a/agents/" + agent + "/message:send?A2A-Version=1.0", `{"message": {"messageId": "m2", "contextId": "` + session + `", "parts": [{"text": "hello"}]}}`, "pffpfffffh"},
+		{"GET", "/a2a/agents/" + agent + "/tasks/" + turn + "?A2A-Version=1.0", ``, "pphphphphh"},
 	} {
 		for i, caller := range callers {
 			status := s.answered(caller, row.method, row.path, row.body)

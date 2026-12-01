@@ -5,6 +5,8 @@ description: How the API authenticates callers and names things, and all of its 
 
 The Supervisors serve the API under `/v1`. In the local cluster of the
 [quick start](../../start/quick-start.md), it is at http://localhost:8080.
+They also serve each agent over the A2A protocol, under `/a2a`: see
+[A2A](./a2a.md).
 
 ## Callers
 
