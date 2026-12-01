@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -275,8 +276,8 @@ func TestTellsTheWebUIItsSettings(t *testing.T) {
 	}
 }
 
-// The server in front of the API passes /v1 requests on unchanged, and the
-// responses back.
+// The server in front of the API passes the requests under /v1 and /a2a on
+// unchanged, and the responses back.
 func TestPassesTheAPIOn(t *testing.T) {
 	behind.answers(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") == "" {
@@ -305,11 +306,21 @@ func TestPassesTheAPIOn(t *testing.T) {
 	if sent.StatusCode != http.StatusTooManyRequests || string(answer) != `{"code": "queue_full"}` || sent.Header.Get("Retry-After") != "7" || sent.Header.Get("Content-Type") != "application/json" {
 		t.Errorf("message = %d %s, Retry-After %q", sent.StatusCode, answer, sent.Header.Get("Retry-After"))
 	}
+	request, _ = http.NewRequest(http.MethodPost, fronting+"/a2a/agents/a1/message:send", strings.NewReader(`{"message": {}}`))
+	request.Header.Set("Authorization", "Bearer a-token")
+	if sent, err = browser.Do(request); err != nil {
+		t.Fatal(err)
+	}
+	sent.Body.Close()
+	if sent.StatusCode != http.StatusTooManyRequests {
+		t.Errorf("message over A2A = %d, want what the API answers", sent.StatusCode)
+	}
 	want := []asked{
 		{http.MethodGet, "/v1/me", "", ""},
 		{http.MethodPost, "/v1/sessions/s1/messages?wait=1", "Bearer a-token", `{"text": "hello"}`},
+		{http.MethodPost, "/a2a/agents/a1/message:send", "Bearer a-token", `{"message": {}}`},
 	}
-	if got := behind.got(); len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+	if got := behind.got(); !slices.Equal(got, want) {
 		t.Errorf("the API was asked %+v, want %+v", got, want)
 	}
 }
@@ -375,11 +386,11 @@ func TestPassesAnUploadOnAsItComes(t *testing.T) {
 	}
 }
 
-// Only /v1 goes to the API: /healthz is the server's own, and the rest is
-// the web UI.
+// Only /v1 and /a2a go to the API: /healthz is the server's own, and the
+// rest is the web UI.
 func TestPassesOnlyTheAPIOn(t *testing.T) {
 	behind.answers(t, func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "from the API") })
-	for path, want := range map[string]int{"/healthz": http.StatusNoContent, "/v10/me": http.StatusOK, "/metrics": http.StatusOK} {
+	for path, want := range map[string]int{"/healthz": http.StatusNoContent, "/v10/me": http.StatusOK, "/a2ab/agents": http.StatusOK, "/metrics": http.StatusOK} {
 		response, body := get(t, fronting+path)
 		if response.StatusCode != want || body == "from the API" {
 			t.Errorf("%s = %d %q, want %d from the server itself", path, response.StatusCode, body, want)
@@ -390,11 +401,13 @@ func TestPassesOnlyTheAPIOn(t *testing.T) {
 	}
 }
 
-// A server without an API has no /v1.
+// A server without an API has no /v1 and no /a2a.
 func TestHasNoAPIAlone(t *testing.T) {
 	behind.answers(t, func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "from the API") })
-	if response, body := get(t, alone+"/v1/me"); response.StatusCode != http.StatusNotFound || body == page {
-		t.Errorf("/v1/me = %d %q, want 404", response.StatusCode, body)
+	for _, path := range []string{"/v1/me", "/a2a/agents/a1/tasks/t1"} {
+		if response, body := get(t, alone+path); response.StatusCode != http.StatusNotFound || body == page {
+			t.Errorf("%s = %d %q, want 404", path, response.StatusCode, body)
+		}
 	}
 	if got := behind.got(); len(got) != 0 {
 		t.Errorf("the API was asked %+v", got)

@@ -12,7 +12,7 @@ variables:
 
 | Variable | Description |
 | --- | --- |
-| `AVIARY_API` | The API to which the server passes requests under `/v1`, such as `http://aviary-supervisor.aviary-system`. Empty by default: the server then serves only the web UI. |
+| `AVIARY_API` | The API to which the server passes requests under `/v1` and `/a2a`, such as `http://aviary-supervisor.aviary-system`. Empty by default: the server then serves only the web UI. |
 | `AVIARY_PUBLIC_API` | The address at which the browser calls the API, if it is not the web UI's address, such as `https://api.example.com`. Empty by default. |
 | `AVIARY_OIDC_ISSUER`, `AVIARY_OIDC_CLIENT_ID` | The OpenID Connect issuer and client with which the web UI signs callers in. Empty by default, for an API without an identity provider: nobody signs in. |
 | `AVIARY_OIDC_SCOPES` | The scopes that the web UI requests from the issuer, separated by spaces. Default `openid profile email`. |
@@ -21,10 +21,10 @@ variables:
 The browser can reach the API in three ways:
 
 - **Through the web server.** Set `AVIARY_API` and expose the web server:
-  the API is under `/v1` at the web UI's address. `make web` installs the
+  the API is under `/v1` and `/a2a` at the web UI's address. `make web` installs the
   web UI this way in the local cluster, from `hack/kind/web.yaml`.
 - **Through a proxy in front of both.** Leave `AVIARY_API` empty, and have a
-  proxy or an ingress route `/v1/` to the Supervisor and every other path to
+  proxy or an ingress route `/v1/` and `/a2a/` to the Supervisor and every other path to
   the web server, at one address. The proxy must meet the requirements in
   [Exposing the API](./installation.md#exposing-the-api).
 - **At two addresses.** Set `AVIARY_PUBLIC_API` to the API's address, and
