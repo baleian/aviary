@@ -93,8 +93,12 @@ func (h a2aHandler) carriedBy(ctx context.Context, message *a2a.Message) (carrie
 			}
 			if ours {
 				attachment, err := uuid.Parse(id)
-				if err != nil {
+				switch {
+				case err != nil:
 					return carried{}, a2a.NewError(a2a.ErrInvalidParams, "a file's url is not the address of an attachment")
+				case attachment == uuid.Nil:
+					// The nil ID marks a file that a message has in it.
+					return carried{}, errUnattached
 				}
 				sent.files = append(sent.files, file{attachment: attachment})
 				continue

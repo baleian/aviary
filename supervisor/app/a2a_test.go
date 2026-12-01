@@ -1495,6 +1495,7 @@ func TestMessageWithFiles(t *testing.T) {
 				"an attachment that a message carries already":     {here(named(served+uploaded.ID, "", "")), a2a.ErrInvalidParams},
 				"an attachment of another context":                 {here(named(served+foreign.ID, "", "")), a2a.ErrInvalidParams},
 				"an attachment that does not exist":                {here(named(served+"0193a8b0-0000-7000-8000-000000000001", "", "")), a2a.ErrInvalidParams},
+				"an attachment with the nil ID":                    {here(named(served+uuid.Nil.String(), "", "")), a2a.ErrInvalidParams},
 				"a malformed address of an attachment":             {here(named(served+"the-first-one", "", "")), a2a.ErrInvalidParams},
 				"a malformed path of an attachment":                {here(named("/v1/attachments/the-first-one", "", "")), a2a.ErrInvalidParams},
 				"a path that is not an attachment's":               {here(named("/v1/sessions/"+accepted.ContextID, "", "")), a2a.ErrInvalidParams},
@@ -1508,6 +1509,7 @@ func TestMessageWithFiles(t *testing.T) {
 					"an attachment that a message carries already":     "unknown_attachment",
 					"an attachment of another context":                 "unknown_attachment",
 					"an attachment that does not exist":                "unknown_attachment",
+					"an attachment with the nil ID":                    "unknown_attachment",
 				}[what]
 				if _, err := remote.SendMessage(ctx, &a2a.SendMessageRequest{Message: row.message, Config: at}); !errors.Is(err, row.refusal) || codeOf(err) != code {
 					t.Errorf("%s: %v with the code %q, want %v with %q", what, err, codeOf(err), row.refusal, code)
