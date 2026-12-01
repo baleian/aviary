@@ -241,3 +241,26 @@ func TestRecordTellsWhatTheAgentSays(t *testing.T) {
 		t.Errorf("messages = %q, want %q", messages, want)
 	}
 }
+
+// A record has the place in the queue that the turn's events told last.
+func TestRecordTellsThePlaceInTheQueue(t *testing.T) {
+	record := NewRecord()
+	if position := record.Position(); position != 0 {
+		t.Errorf("a turn that no event placed is at %d, want 0", position)
+	}
+	for _, data := range []string{`{"position": 3}`, `{"position": 1}`} {
+		if _, err := record.Add(TurnQueued, data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if position := record.Position(); position != 1 {
+		t.Errorf("the turn is at %d, want 1 as its last event told", position)
+	}
+	// An event that cannot be read leaves the turn where it was.
+	if _, err := record.Add(TurnQueued, `{"position": "next"}`); err == nil || record.Position() != 1 {
+		t.Errorf("an event with a place that is no number: %v, and the turn is at %d", err, record.Position())
+	}
+	if items, err := record.Items(); err != nil || len(items) != 0 {
+		t.Errorf("the turn's place made the items %s: %v", items, err)
+	}
+}

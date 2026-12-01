@@ -293,3 +293,58 @@ func TestTurnOfATaskOverA2A(t *testing.T) {
 		})
 	}
 }
+
+// A caller that asks for the activity extension is told the place of a turn
+// that waits in the queue with the turn's record, which the API reports with
+// the turn's events alone: by the task, by a list, and by a stream that
+// begins while the turn waits.
+func TestPlaceInTheQueueOverA2A(t *testing.T) {
+	t.Parallel()
+	for _, binding := range bindings {
+		t.Run(string(binding), func(t *testing.T) {
+			t.Parallel()
+			aviary := install(t)
+			aviary.service.Room(1)
+			s := aviary.supervisor()
+			remote := s.remote(s.agent(s.project(), `{"harness": "opencode"}`), binding, activity)
+			ctx := context.Background()
+
+			running := tell(t, remote, saying("", "one"))
+			runner := aviary.given(string(running.ID))
+			// With no room for its sandbox, the second turn waits in the
+			// queue, and the third behind it.
+			next, last := tell(t, remote, saying("", "two")), tell(t, remote, saying("", "three"))
+			for id, want := range map[a2a.TaskID]any{running.ID: nil, next.ID: 1.0, last.ID: 2.0} {
+				if record := recordOf(task(t, remote, id)); record["position"] != want {
+					t.Errorf("the task has the turn %+v, want the position %v", record, want)
+				}
+			}
+			if record := recordOf(last); record["state"] != "queued" || record["position"] != 2.0 {
+				t.Errorf("the task of the accepted message has the turn %+v, want it queued at 2", record)
+			}
+			listed, err := remote.ListTasks(ctx, &a2a.ListTasksRequest{ContextID: last.ContextID})
+			if err != nil || len(listed.Tasks) != 1 || recordOf(listed.Tasks[0])["position"] != 2.0 {
+				t.Errorf("the list has %+v, want the turn at 2: %v", listed, err)
+			}
+			stream := receiving(t, remote.SubscribeToTask(ctx, &a2a.SubscribeToTaskRequest{ID: last.ID}))
+			if record := recordOf(stream.task()); record["position"] != 2.0 {
+				t.Errorf("the stream begins with the turn %+v, want it at 2", record)
+			}
+
+			// The queue moves once the first turn has ended.
+			runner.report(started("harness-session"))
+			runner.report(finished("end_turn", nil))
+			if moved := toldBy(t, stream.next()); moved.Type != "turn.queued" || moved.Data != `{"position":1}` {
+				t.Errorf("the stream told %+v, want the turn's new place", moved)
+			}
+			aviary.given(string(next.ID))
+			eventually(t, patience, "the turn that left the queue still has a place there", func() bool {
+				record := recordOf(task(t, remote, next.ID))
+				return record["state"] == "running" && record["position"] == nil
+			})
+			if record := recordOf(task(t, remote, last.ID)); record["position"] != 1.0 {
+				t.Errorf("the task has the turn %+v, want the position 1", record)
+			}
+		})
+	}
+}

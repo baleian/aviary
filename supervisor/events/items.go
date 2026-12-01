@@ -86,8 +86,9 @@ func (s *Streams) Record(ctx context.Context, turnID uuid.UUID) (*Record, string
 	}
 }
 
-// Record assembles the items of a turn from its events, in the order in
-// which each item began. An item is a JSON object with a type:
+// Record is what the events of a turn amount to: the turn's place in the
+// queue, and its items in the order in which each item began. An item is a
+// JSON object with a type:
 //
 //   - message and thought hold the text of consecutive deltas.
 //   - tool_call holds the fields of the tool.call event, as updated by
@@ -103,7 +104,10 @@ func (s *Streams) Record(ctx context.Context, turnID uuid.UUID) (*Record, string
 //   - answer holds a person's answer on a surface: surface, text, the
 //     button's action if any, and by.
 type Record struct {
-	items []*item
+	// position is the place in the queue that the turn's last TurnQueued
+	// event told, or 0 if none told one.
+	position int
+	items    []*item
 	// tools, approvals and surfaces index their items by ID.
 	tools     map[string]*item
 	approvals map[string]*item
@@ -138,12 +142,27 @@ type Delta struct {
 	Thought bool
 }
 
+// Position returns the place in the queue that the events told last, which
+// is the turn's place while it waits there, or 0 if they told none.
+func (r *Record) Position() int {
+	return r.position
+}
+
 // Add adds the next event of the turn, and returns the text that it adds to
-// what the agent says or thinks, if any. Events that do not make up items
-// are ignored.
+// what the agent says or thinks, if any. Events that tell neither the turn's
+// place in the queue nor an item are ignored.
 func (r *Record) Add(eventType, data string) (Delta, error) {
 	var kind string
 	switch eventType {
+	case TurnQueued:
+		var queued struct {
+			Position int `json:"position"`
+		}
+		if err := json.Unmarshal([]byte(data), &queued); err != nil {
+			return Delta{}, err
+		}
+		r.position = queued.Position
+		return Delta{}, nil
 	case messageDelta:
 		kind = itemMessage
 	case thoughtDelta:

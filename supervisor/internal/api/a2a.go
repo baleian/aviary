@@ -512,7 +512,7 @@ func (h a2aHandler) stream(ctx context.Context, turn store.Turn, history *int, y
 	}
 	task := taskOf(turn, sentIn(turn, attached[turn.ID], addressIn(ctx)), items, asked)
 	if activity {
-		if task.Metadata, err = recorded(turn, attached[turn.ID], items, requests, true); err != nil {
+		if task.Metadata, err = recorded(turn, attached[turn.ID], items, requests, record.Position(), true); err != nil {
 			yield(nil, err)
 			return
 		}
@@ -753,7 +753,17 @@ func (h a2aHandler) tasks(ctx context.Context, turns []store.Turn, artifacts boo
 		}
 		tasks[i] = recent(taskOf(turn, sentIn(turn, attached[turn.ID], addressIn(ctx)), items, asked), history)
 		if activity {
-			if tasks[i].Metadata, err = recorded(turn, attached[turn.ID], items, requests, artifacts); err != nil {
+			position := 0
+			if turn.State == store.TurnQueued {
+				// The record of a turn does not have its place in the
+				// queue, which its events tell.
+				told, _, err := h.events.Record(ctx, turn.ID)
+				if err != nil {
+					return nil, err
+				}
+				position = told.Position()
+			}
+			if tasks[i].Metadata, err = recorded(turn, attached[turn.ID], items, requests, position, artifacts); err != nil {
 				return nil, err
 			}
 		}

@@ -35,8 +35,9 @@ func tellsActivity(ctx context.Context) bool {
 // recorded returns the metadata of a turn's task for a caller of the
 // activity extension: the turn as the API returns it, with the requests that
 // wait for an answer, and with its items if withItems. The items of a turn
-// that has not ended are what its events amount to so far.
-func recorded(turn store.Turn, attachments []store.Attachment, items []json.RawMessage, waiting []store.Approval, withItems bool) (map[string]any, error) {
+// that has not ended are what its events amount to so far. A turn that waits
+// in the queue also has position, its place there, unless it is 0.
+func recorded(turn store.Turn, attachments []store.Attachment, items []json.RawMessage, waiting []store.Approval, position int, withItems bool) (map[string]any, error) {
 	record := turnRecord{Turn: reported(turn), Attachments: attachments, Items: append([]json.RawMessage{}, items...)}
 	for _, request := range waiting {
 		if request.Kind == store.AskedSurface {
@@ -56,6 +57,9 @@ func recorded(turn store.Turn, attachments []store.Attachment, items []json.RawM
 	}
 	if !withItems {
 		delete(plain, "items")
+	}
+	if turn.State == store.TurnQueued && position > 0 {
+		plain["position"] = float64(position)
 	}
 	return map[string]any{activityExtension: plain}, nil
 }
