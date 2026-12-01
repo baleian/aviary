@@ -906,9 +906,7 @@ it("waits before it sends again when the queue is full", async () => {
   expect(box().value).toBe("Now?");
   await user.type(box(), "{Enter}");
   expect(send).toHaveBeenCalledTimes(1);
-  await waitFor(() => expect(bar().textContent).toContain("Enter to send"), {
-    timeout: 3000,
-  });
+  await waitFor(() => expect(bar().textContent).toContain("Enter to send"));
   // An answer that does not say when to try again, as the agent's own does
   // not, has the wait be a few seconds.
   send.mockRejectedValueOnce(new ApiError(500, refusal, {}));
@@ -1776,17 +1774,12 @@ it("takes the title that the harness suggests, but not over a person's", async (
     // harness.
     mock.scenario = "retitle";
     await user.type(box(), "What is in the cart?{Enter}");
-    const settled = { timeout: 5000 };
-    await waitFor(
-      () => expect(heading()).toBe("A title that the harness wrote"),
-      settled,
+    await waitFor(() =>
+      expect(heading()).toBe("A title that the harness wrote"),
     );
     const current = (await list()).getByRole("link", { current: "page" });
     expect(current.textContent).toContain("A title that the harness wrote");
-    await waitFor(
-      () => expect(bar().textContent).toContain("Enter to send"),
-      settled,
-    );
+    await waitFor(() => expect(bar().textContent).toContain("Enter to send"));
 
     // A title that a person wrote stays.
     await user.click(screen.getByTitle("Rename the session"));
@@ -1794,9 +1787,8 @@ it("takes the title that the harness suggests, but not over a person's", async (
     await waitFor(() => expect(heading()).toBe("Mine"));
     mock.scenario = "retitle";
     await user.type(box(), "And now?{Enter}");
-    await waitFor(
-      () => expect(document.querySelectorAll(".turn .done-l").length).toBe(2),
-      settled,
+    await waitFor(() =>
+      expect(document.querySelectorAll(".turn .done-l").length).toBe(2),
     );
     expect(heading()).toBe("Mine");
     await leave();
@@ -1807,15 +1799,14 @@ it("takes the title that the harness suggests, but not over a person's", async (
     await screen.findByRole("heading", { name: "Named elsewhere" });
     mock.scenario = "retitle";
     await again.type(box(), "And this one?{Enter}");
-    await waitFor(
-      () => expect(document.querySelectorAll(".turn .done-l").length).toBe(1),
-      settled,
+    await waitFor(() =>
+      expect(document.querySelectorAll(".turn .done-l").length).toBe(1),
     );
     expect(heading()).toBe("Named elsewhere");
   } finally {
     mock.speed = 0;
   }
-}, 20000);
+});
 
 it("keeps the head of the conversation as its session is", async () => {
   const user = open(BACKEND, "alice");

@@ -631,7 +631,7 @@ it("follows what the agent does in the workspace", async () => {
     "Write the request down and run the tests.{Enter}",
   );
   // The tree shows what the turn left, without a refresh.
-  await waitFor(() => expect(row("NOTES.md")).toBeTruthy(), { timeout: 5000 });
+  await waitFor(() => expect(row("NOTES.md")).toBeTruthy());
   await user.click(row("coverage"));
   await waitFor(() => expect(row("coverage-summary.json")).toBeTruthy());
 });

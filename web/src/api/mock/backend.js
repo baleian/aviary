@@ -1373,7 +1373,10 @@ function lull() {
       used.get(session.id) ?? 0,
       ...turns.map((turn) => Date.parse(turn.ended_at)),
     );
-    if (Date.now() - last >= IDLE * mock.speed) session.sandbox = "asleep";
+    // At speed 0 a sandbox is idle as long as at the usual pace. With no
+    // wait at all, it would sleep at the next call, whenever that is.
+    if (Date.now() - last >= IDLE * (mock.speed || 1))
+      session.sandbox = "asleep";
   }
   changed();
 }
@@ -1505,6 +1508,8 @@ function accept(session, who, words, scenario, files = [], action) {
       }
       emit(turn.id, "turn.queued", { position: 1 });
       await wait(2200);
+      // The data may have been reset while the turn waited.
+      if (runs.get(turn.id) !== waiting) return;
       runs.delete(turn.id);
       dispatch();
     } catch (error) {

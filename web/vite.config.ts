@@ -39,6 +39,10 @@ export default defineConfig(({ command, mode }) => {
     test: {
       // Node's built-in localStorage warns unless it is given a file.
       execArgv: ["--no-experimental-webstorage"],
+      setupFiles: ["src/vitest.setup.ts"],
+      // Longer than the waits that the setup file allows, so that a wait
+      // that fails says what it waited for.
+      testTimeout: 30_000,
     },
   };
 });
