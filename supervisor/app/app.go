@@ -573,7 +573,7 @@ func crossOrigin(origins []string, api http.Handler) http.Handler {
 	return cors.New(cors.Options{
 		AllowedOrigins: origins,
 		AllowedMethods: []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete},
-		AllowedHeaders: []string{"Authorization", "Content-Type", "Last-Event-ID"},
+		AllowedHeaders: []string{"Authorization", "Content-Type", "Last-Event-ID", "A2A-Version"},
 		// A page may read when to retry a refused request.
 		ExposedHeaders: []string{"Retry-After"},
 		// Seconds for which a browser caches a preflight response.
