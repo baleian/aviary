@@ -44,7 +44,7 @@ type api struct {
 
 // asked is a request that the API got.
 type asked struct {
-	method, path, authorization, body string
+	method, host, path, authorization, body string
 }
 
 func (a *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -56,7 +56,7 @@ func (a *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	body, _ := io.ReadAll(r.Body)
 	a.mu.Lock()
-	a.asked = append(a.asked, asked{r.Method, r.URL.RequestURI(), r.Header.Get("Authorization"), string(body)})
+	a.asked = append(a.asked, asked{r.Method, r.Host, r.URL.RequestURI(), r.Header.Get("Authorization"), string(body)})
 	answer := a.answer
 	a.mu.Unlock()
 	if answer == nil {
@@ -277,7 +277,7 @@ func TestTellsTheWebUIItsSettings(t *testing.T) {
 }
 
 // The server in front of the API passes the requests under /v1 and /a2a on
-// unchanged, and the responses back.
+// unchanged, with the host that they named, and the responses back.
 func TestPassesTheAPIOn(t *testing.T) {
 	behind.answers(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") == "" {
@@ -315,10 +315,11 @@ func TestPassesTheAPIOn(t *testing.T) {
 	if sent.StatusCode != http.StatusServiceUnavailable {
 		t.Errorf("message over A2A = %d, want what the API answers", sent.StatusCode)
 	}
+	host := strings.TrimPrefix(fronting, "http://")
 	want := []asked{
-		{http.MethodGet, "/v1/me", "", ""},
-		{http.MethodPut, "/v1/sessions/s1/files/content?path=a.txt", "Bearer a-token", "hello"},
-		{http.MethodPost, "/a2a/agents/a1/message:send", "Bearer a-token", `{"message": {}}`},
+		{http.MethodGet, host, "/v1/me", "", ""},
+		{http.MethodPut, host, "/v1/sessions/s1/files/content?path=a.txt", "Bearer a-token", "hello"},
+		{http.MethodPost, host, "/a2a/agents/a1/message:send", "Bearer a-token", `{"message": {}}`},
 	}
 	if got := behind.got(); !slices.Equal(got, want) {
 		t.Errorf("the API was asked %+v, want %+v", got, want)

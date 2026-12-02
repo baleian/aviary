@@ -40,6 +40,9 @@ server {
     # The API, and its agents as agents of the A2A protocol.
     location ~ ^/(v1|a2a)/ {
         ${AVIARY_API_LOCATION}
+        # The API is told the host that the request named, which the
+        # agents' cards name in turn.
+        proxy_set_header Host $http_host;
         # Event streams are passed on as they come.
         proxy_buffering off;
         # So are uploads, of any size: the API limits the size of a file.

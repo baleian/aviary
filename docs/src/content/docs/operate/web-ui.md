@@ -21,7 +21,10 @@ variables:
 The browser can reach the API in three ways:
 
 - **Through the web server.** Set `AVIARY_API` and expose the web server:
-  the API is under `/v1` and `/a2a` at the web UI's address. `make web` installs the
+  the API is under `/v1` and `/a2a` at the web UI's address. The server
+  tells the API the host that each request named, so an agent's
+  [card](../reference/api/a2a.md#read-the-card-of-an-agent) names the web
+  UI's address unless `supervisor.url` is set. `make web` installs the
   web UI this way in the local cluster, from `hack/kind/web.yaml`.
 - **Through a proxy in front of both.** Leave `AVIARY_API` empty, and have a
   proxy or an ingress route `/v1/` and `/a2a/` to the Supervisor and every other path to
