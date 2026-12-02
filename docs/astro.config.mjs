@@ -33,7 +33,7 @@ export default defineConfig({
     starlight({
       title: "Aviary",
       description:
-        "Aviary runs AI agent harnesses on Kubernetes, each session in its own sandbox.",
+        "Aviary runs AI agent harnesses on Kubernetes as A2A agents, with a sandbox for every conversation.",
       logo: {
         light: "./src/assets/wordmark.svg",
         dark: "./src/assets/wordmark-dark.svg",
