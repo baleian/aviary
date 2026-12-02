@@ -42,10 +42,10 @@ the membership belongs to that user, not to the username: if the provider
 later gives the username to someone else, the member is still the original
 user, and the other person is not a member.
 
-In the web UI, **Access** lists the project's members with what each may
+In the web UI, **Members** lists the project's members with what each may
 do, and an administrator adds a person or a group there.
 
-![The members of a project](../../../assets/screens/access.png)
+![The members of a project](../../../assets/screens/members.png)
 
 ## Sessions of other members
 
@@ -58,7 +58,7 @@ changing their titles and ending them needs `sessions.control_all`.
 ## Roles
 
 There are exactly five roles. An administrator can change a role's
-permissions under **Access** in the web UI, or with
+permissions in **Roles** under **Administration** in the web UI, or with
 `PUT /v1/roles/{name}`, and the change applies to everyone with the role
 from then on. The defaults are:
 

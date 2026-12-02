@@ -39,7 +39,13 @@ menu next to the logo. A project has these tabs:
   [Model providers](./model-providers.md),
   [MCP servers](./mcp-servers.md) and
   [Secret stores](./secret-stores.md).
-- **Access.** The project's [members](./projects.md) and their roles.
+- **Members.** The project's [members](./projects.md#members) and what
+  each may do.
+
+Administrators also find **Administration** at the bottom of that menu,
+with what applies to every project:
+
+- **Roles.** What each [role](./projects.md#roles) allows.
 
 ## Working with an agent
 

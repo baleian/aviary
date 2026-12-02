@@ -1,7 +1,7 @@
 import { useQueries } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { api, ApiError } from "./client.ts";
-import { type Tinted, useMe, useProjects } from "./queries.ts";
+import { rolesQuery, type Tinted, useMe, useProjects } from "./queries.ts";
 import type {
   Agent,
   McpServer,
@@ -46,7 +46,6 @@ export const keys = {
   mcpServers: (project: string) => ["mcp-servers", project],
   stores: (project: string) => ["stores", project],
   members: (project: string) => ["members", project],
-  roles: ["roles"],
 };
 
 // permissionsIn works out the caller's permissions in a project from its
@@ -152,12 +151,7 @@ export function useProjectContext(slug: string): Found {
           (await api.get<{ members: Member[] }>(base + "/members")).members,
         enabled: !!project,
       },
-      {
-        queryKey: keys.roles,
-        queryFn: async () =>
-          (await api.get<{ roles: Role[] }>("/v1/roles")).roles,
-        enabled: !!project,
-      },
+      { ...rolesQuery, enabled: !!project },
     ],
   });
 

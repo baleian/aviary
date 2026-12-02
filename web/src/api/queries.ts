@@ -1,7 +1,7 @@
-import { useQuery } from "@tanstack/react-query";
+import { queryOptions, useQuery } from "@tanstack/react-query";
 import { useCaller } from "../session/auth.ts";
 import { api } from "./client.ts";
-import type { Me, Project } from "./types.ts";
+import type { Me, Project, Role } from "./types.ts";
 
 // A record with tint, which picks its color: its index in the list that it
 // came in, so that neighbors differ.
@@ -28,4 +28,15 @@ export function useProjects() {
       return projects.map((project, tint) => ({ ...project, tint }));
     },
   });
+}
+
+// rolesQuery reads what each role allows, which is the same in every
+// project.
+export const rolesQuery = queryOptions({
+  queryKey: ["roles"],
+  queryFn: async () => (await api.get<{ roles: Role[] }>("/v1/roles")).roles,
+});
+
+export function useRoles() {
+  return useQuery(rolesQuery);
 }

@@ -198,7 +198,7 @@ it("shows only the caller's own sessions, and what their role allows", async () 
   }
   expect(screen.queryByRole("button", { name: /New agent/ })).toBeNull();
   expect(screen.getByRole("link", { name: "See all" })).toBeTruthy();
-  expect(screen.getByRole("link", { name: "See access" })).toBeTruthy();
+  expect(screen.getByRole("link", { name: "See members" })).toBeTruthy();
 });
 
 it("sums up the connections and the members", async () => {
@@ -234,8 +234,8 @@ it("sums up the connections and the members", async () => {
   );
   expect(members.querySelectorAll(".stack .av").length).toBe(5);
   expect(
-    screen.getByRole("link", { name: "Manage access" }).getAttribute("href"),
-  ).toBe("/p/storefront/access");
+    screen.getByRole("link", { name: "Manage members" }).getAttribute("href"),
+  ).toBe("/p/storefront/members");
 });
 
 it("says of a provider without a key that it has none", async () => {

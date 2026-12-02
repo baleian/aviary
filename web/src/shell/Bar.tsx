@@ -6,7 +6,7 @@ import { label } from "../lib/format.ts";
 import { NewProject } from "../screens/NewProject.tsx";
 import { signOut } from "../session/auth.ts";
 import { setTheme, type Theme, useTheme } from "../theme.ts";
-import { AdminBadge, Avatar, ProjectTile } from "../ui/Avatar.tsx";
+import { AdminBadge, AdminTile, Avatar, ProjectTile } from "../ui/Avatar.tsx";
 import { Icon, Use } from "../ui/Icon.tsx";
 import type { IconName } from "../ui/icons.ts";
 import { Menu, MenuItem } from "../ui/Menu.tsx";
@@ -86,13 +86,15 @@ function Account({ me }: { me: Me }) {
   );
 }
 
-// Bar is the top bar of every signed-in screen: the project switcher, the
-// project's tabs, and the caller's menu.
+// Bar is the top bar of every signed-in screen: the switcher between the
+// projects and the administration, the tabs of the one in view, and the
+// caller's menu.
 export function Bar({ me }: { me: Me }) {
   const { dark } = useTheme();
   const projects = useProjects().data ?? [];
   const slug = useMatch("/p/:project/*")?.params.project;
   const project = projects.find((other) => other.slug === slug);
+  const admin = !!useMatch("/admin/*") && me.admin;
   const [creating, setCreating] = useState(false);
   return (
     <header className="nav">
@@ -108,7 +110,7 @@ export function Bar({ me }: { me: Me }) {
         className="sw"
         button={(props) => (
           <button
-            className={project ? "sw-b" : "sw-b none"}
+            className={project || admin ? "sw-b" : "sw-b none"}
             type="button"
             {...props}
           >
@@ -116,6 +118,11 @@ export function Bar({ me }: { me: Me }) {
               <>
                 <ProjectTile project={project} />
                 <span>{label(project)}</span>
+              </>
+            ) : admin ? (
+              <>
+                <AdminTile />
+                <span>Administration</span>
               </>
             ) : (
               <span>Choose a project</span>
@@ -142,16 +149,25 @@ export function Bar({ me }: { me: Me }) {
         <hr />
         <MenuItem glyph="grid" text="All projects" to="/projects" />
         {me.admin && (
-          <MenuItem
-            className="new"
-            lead={
-              <span className="box">
-                <Icon name="plus" />
-              </span>
-            }
-            text="New project"
-            onClick={() => setCreating(true)}
-          />
+          <>
+            <MenuItem
+              className="new"
+              lead={
+                <span className="box">
+                  <Icon name="plus" />
+                </span>
+              }
+              text="New project"
+              onClick={() => setCreating(true)}
+            />
+            <hr />
+            <MenuItem
+              lead={<AdminTile />}
+              text="Administration"
+              on={admin}
+              to="/admin"
+            />
+          </>
         )}
       </Menu>
       {project && (
@@ -193,10 +209,20 @@ export function Bar({ me }: { me: Me }) {
           </NavLink>
           <span className="navt-sep" />
           <NavLink
-            to={`/p/${project.slug}/access`}
+            to={`/p/${project.slug}/members`}
             className={({ isActive }) => (isActive ? "on" : undefined)}
           >
-            Access
+            Members
+          </NavLink>
+        </nav>
+      )}
+      {admin && (
+        <nav className="navt" aria-label="Administration">
+          <NavLink
+            to="/admin/roles"
+            className={({ isActive }) => (isActive ? "on" : undefined)}
+          >
+            Roles
           </NavLink>
         </nav>
       )}

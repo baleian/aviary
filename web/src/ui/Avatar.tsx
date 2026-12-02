@@ -66,6 +66,15 @@ export function RoleBadge({ role }: { role: string }) {
   );
 }
 
+// AdminTile stands for the administration where a project shows its tile.
+export function AdminTile() {
+  return (
+    <span className="pt admin" aria-hidden="true">
+      <Icon name="shield" />
+    </span>
+  );
+}
+
 export function AdminBadge({ text = "Admin" }: { text?: string }) {
   return (
     <span className="adm">

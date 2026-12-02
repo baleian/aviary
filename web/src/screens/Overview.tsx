@@ -558,8 +558,8 @@ export function Overview() {
               <RoleBadge key={role} role={role} />
             ))}
           </div>
-          <Link className="btn sec sm" to={`${base}/access`}>
-            {me.admin ? "Manage access" : "See access"}
+          <Link className="btn sec sm" to={`${base}/members`}>
+            {me.admin ? "Manage members" : "See members"}
           </Link>
         </div>
       </div>

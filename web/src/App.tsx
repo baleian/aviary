@@ -2,16 +2,18 @@ import { lazy, Suspense } from "react";
 import { Navigate, Route, Routes } from "react-router";
 import { useProjects } from "./api/queries.ts";
 import { prefs } from "./lib/prefs.ts";
-import { Access } from "./screens/access/Access.tsx";
 import { Account } from "./screens/Account.tsx";
+import { Roles } from "./screens/admin/Roles.tsx";
 import { Agents } from "./screens/agents/Agents.tsx";
 import { McpServerPage } from "./screens/connections/McpServer.tsx";
 import { McpServers } from "./screens/connections/McpServers.tsx";
 import { Providers } from "./screens/connections/Providers.tsx";
 import { Stores } from "./screens/connections/Stores.tsx";
+import { Members } from "./screens/members/Members.tsx";
 import { Overview } from "./screens/Overview.tsx";
 import { Projects } from "./screens/Projects.tsx";
 import { SignIn } from "./screens/SignIn.tsx";
+import { AdminFrame } from "./shell/AdminFrame.tsx";
 import { ProjectFrame } from "./shell/ProjectFrame.tsx";
 import { NotFound, Signed, Wait } from "./shell/Signed.tsx";
 import { Toasts } from "./ui/Toasts.tsx";
@@ -57,8 +59,12 @@ export function App() {
             <Route path="mcp-servers" element={<McpServers />} />
             <Route path="mcp-servers/:server" element={<McpServerPage />} />
             <Route path="secret-stores" element={<Stores />} />
-            <Route path="access" element={<Access />} />
+            <Route path="members" element={<Members />} />
             <Route path="*" element={<NotFound />} />
+          </Route>
+          <Route path="/admin" element={<AdminFrame />}>
+            <Route index element={<Navigate to="roles" replace />} />
+            <Route path="roles" element={<Roles />} />
           </Route>
           <Route path="/me" element={<Account />} />
           <Route path="*" element={<NotFound />} />

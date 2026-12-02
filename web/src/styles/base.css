@@ -927,6 +927,13 @@ textarea.inp {
   background: var(--av4);
   color: var(--av4-ink);
 }
+.pt.admin {
+  background: var(--badge);
+}
+.pt.admin,
+.pt.admin .i {
+  color: var(--canary);
+}
 .pt.lg {
   width: 44px;
   height: 44px;

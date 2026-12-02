@@ -1,7 +1,6 @@
 // @vitest-environment happy-dom
 import { screen, within } from "@testing-library/react";
-import { afterEach, beforeAll, expect, it, vi } from "vitest";
-import { api } from "../../api/client.ts";
+import { afterEach, beforeAll, expect, it } from "vitest";
 import { backend } from "../../api/fake.ts";
 import { fast, leave, open, titled } from "../../testing.tsx";
 
@@ -18,7 +17,7 @@ const cells = (line: HTMLElement) =>
   [...line.querySelectorAll("td")].map((cell) => cell.textContent);
 
 it("shows who is in the project and what each may do", async () => {
-  open("/p/storefront/access", "alice");
+  open("/p/storefront/members", "alice");
   const carol = await row("Carol Park");
   expect(cells(carol)[0]).toContain("Carol Parkcarol@example.com");
   expect(cells(carol).slice(1, 4)).toEqual([
@@ -48,23 +47,23 @@ it("shows who is in the project and what each may do", async () => {
     "project.viewsessions.runsessions.view_all",
   ]);
   expect(screen.getByText("You are an administrator")).toBeTruthy();
-  await titled("Access · Storefront · Aviary");
-  expect(screen.getByRole("link", { name: "Access" }).className).toBe("on");
+  await titled("Members · Storefront · Aviary");
+  expect(screen.getByRole("link", { name: "Members" }).className).toBe("on");
 });
 
 it("finds a member by name, group or role", async () => {
-  const user = open("/p/storefront/access", "alice");
+  const user = open("/p/storefront/members", "alice");
   await row("Carol Park");
   const find = screen.getByRole("textbox", { name: "Find a member" });
   await user.type(find, "TEAM");
-  expect(screen.getAllByRole("row").length).toBe(2 + 6);
+  expect(screen.getAllByRole("row").length).toBe(2);
   expect(screen.queryByText("Carol Park")).toBeNull();
   expect(screen.getByText("team-a")).toBeTruthy();
   // The search ignores case, in what is typed and in what it matches.
   await user.clear(find);
   await user.type(find, "PARK");
   expect(screen.getByText("Carol Park")).toBeTruthy();
-  expect(screen.getAllByRole("row").length).toBe(2 + 6);
+  expect(screen.getAllByRole("row").length).toBe(2);
   await user.clear(find);
   await user.type(find, "editor");
   expect(screen.getByText("dana@example.com")).toBeTruthy();
@@ -75,7 +74,7 @@ it("finds a member by name, group or role", async () => {
 });
 
 it("adds a person with a role, and a group with permissions of its own", async () => {
-  const user = open("/p/storefront/access", "alice");
+  const user = open("/p/storefront/members", "alice");
   await user.click(await screen.findByRole("button", { name: /Add member/ }));
   let form = within(screen.getByRole("dialog", { name: "Add a member" }));
   const add = form.getByRole("button", { name: "Add member" });
@@ -128,7 +127,7 @@ it("adds a person with a role, and a group with permissions of its own", async (
 });
 
 it("changes the role of a member, or gives them permissions of their own", async () => {
-  const user = open("/p/storefront/access", "alice");
+  const user = open("/p/storefront/members", "alice");
   const bob = await row("Bob Lee");
   await user.click(within(bob).getByRole("button", { name: /user/ }));
   const menu = within(screen.getByRole("menu"));
@@ -164,7 +163,7 @@ it("changes the role of a member, or gives them permissions of their own", async
 });
 
 it("removes a member, once it is confirmed", async () => {
-  const user = open("/p/storefront/access", "alice");
+  const user = open("/p/storefront/members", "alice");
   const group = await row("team-a");
   await user.click(within(group).getByRole("button", { name: "More" }));
   await user.click(
@@ -188,52 +187,8 @@ it("removes a member, once it is confirmed", async () => {
   expect(screen.getByText("Carol Park")).toBeTruthy();
 });
 
-it("changes what the roles allow, all together", async () => {
-  const user = open("/p/storefront/access", "alice");
-  await row("Carol Park");
-  const box = (name: string) =>
-    screen.getByRole("checkbox", { name }) as HTMLInputElement;
-  const save = screen.getByRole("button", { name: "Save changes" });
-  const discard = screen.getByRole("button", { name: "Discard" });
-  expect((save as HTMLButtonElement).disabled).toBe(true);
-  expect(box("viewer: See the project").disabled).toBe(true);
-
-  await user.click(box("viewer: Run sessions"));
-  expect(screen.getByText("1 unsaved change")).toBeTruthy();
-  expect(box("viewer: Run sessions").closest("td")!.className).toBe("chg");
-  await user.click(discard);
-  expect(box("viewer: Run sessions").checked).toBe(false);
-  expect(screen.queryByText(/unsaved/)).toBeNull();
-
-  // Controlling every session includes seeing every session, which counts as
-  // a change too.
-  await user.click(box("editor: Control every session"));
-  expect(box("editor: See every session").checked).toBe(true);
-  expect(box("editor: See every session").disabled).toBe(true);
-  await user.click(box("viewer: Run sessions"));
-  expect(screen.getByText("3 unsaved changes")).toBeTruthy();
-  const put = vi.spyOn(api, "put");
-  await user.click(save);
-  expect(await screen.findByText("Roles saved")).toBeTruthy();
-  // Only the roles that changed are sent.
-  expect(put.mock.calls.map(([path]) => path)).toEqual([
-    "/v1/roles/editor",
-    "/v1/roles/viewer",
-  ]);
-  put.mockRestore();
-  expect(screen.queryByText(/unsaved/)).toBeNull();
-  expect(box("viewer: Run sessions").checked).toBe(true);
-  expect(box("viewer: Run sessions").closest("td")!.className).toBe("");
-  // The roles' members may now do what the roles allow.
-  expect(cells(await row("team-a"))[3]).toBe("See the project · run sessions");
-  // An editor who also controls every session may do everything.
-  expect(cells(await row("dana@example.com"))[3]).toBe(
-    "Everything in this project",
-  );
-});
-
 it("shows a member their own access, and lets them change nothing", async () => {
-  open("/p/storefront/access", "bob");
+  open("/p/storefront/members", "bob");
   await row("Carol Park");
   const yours = document.querySelector(".yours")!;
   expect(yours.textContent).toBe(
@@ -243,20 +198,13 @@ it("shows a member their own access, and lets them change nothing", async () => 
   expect(screen.queryByRole("button", { name: /Add member/ })).toBeNull();
   expect(screen.queryByRole("button", { name: "More" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Change the role" })).toBeNull();
-  expect(screen.queryByRole("checkbox")).toBeNull();
-  expect(screen.queryByRole("button", { name: "Save changes" })).toBeNull();
   expect(
     screen.getByText("Only administrators can change members."),
   ).toBeTruthy();
-  expect(
-    screen.getByText("Only administrators can change roles."),
-  ).toBeTruthy();
-  // What a role allows shows as marks.
-  expect(document.querySelectorAll(".mx .yes").length).toBeGreaterThan(6);
 });
 
 it("marks the group through which the caller is in the project", async () => {
-  open("/p/data-platform/access", "carol");
+  open("/p/data-platform/members", "carol");
   expect((await row("team-a")).textContent).toContain("includes you");
   expect(document.querySelector(".yours")!.textContent).toContain(
     "See the project · run sessions",
@@ -265,7 +213,7 @@ it("marks the group through which the caller is in the project", async () => {
 
 it("says that members and roles do not apply without sign-in", async () => {
   (await backend()).setIdentityProvider(false);
-  open("/p/playground/access");
+  open("/p/playground/members");
   expect(
     await screen.findByText(
       "Without sign-in, everyone is. Members and roles do not apply.",
