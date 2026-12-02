@@ -227,8 +227,8 @@ option, in any case. Answering a task that another member sent needs
 
 An agent draws [surfaces](../../use/surfaces.md) for a client that shows
 them, as the
-[A2A extension of A2UI 1.0](https://a2ui.org/a2a-extension/a2ui/v1.0) has
-it.
+[A2A extension of A2UI 1.0](https://github.com/a2ui-project/a2ui/blob/main/specification/v1_0/extensions/a2a/docs/a2ui_extension_specification.md)
+has it.
 
 - **A message says that its sender shows them** with the extension's
   `a2uiRendererCapabilities` in its `metadata`: the catalogs that the
