@@ -13,7 +13,7 @@ GCR_IO ?= gcr.io
 GHCR_IO ?= ghcr.io
 QUAY_IO ?= quay.io
 REGISTRY_K8S_IO ?= registry.k8s.io
-export DOCKER_IO GCR_IO
+export DOCKER_IO GCR_IO GHCR_IO
 # The Agent Substrate repository, or a mirror that serves its tag archives
 # at the same paths.
 SUBSTRATE_REPO ?= https://github.com/agent-substrate/substrate
@@ -28,6 +28,20 @@ KIND_CONFIG ?= hack/kind/cluster.yaml
 # that a new cluster continues with the last one's data. When empty, the data
 # is deleted with the cluster.
 DATA ?=
+# The e2e runs in a cluster of its own. When make is run with an e2e target,
+# every target in that run works on that cluster, which binds no host port,
+# keeps no data and has a kubeconfig of its own: kind locks the kubeconfig
+# that it writes, and the user's kubeconfig stays untouched.
+E2E_CLUSTER ?= aviary-e2e
+E2E_OUT := .out/e2e/$(E2E_CLUSTER)
+E2E_KUBECONFIG := $(CURDIR)/$(E2E_OUT)/host.kubeconfig
+E2E := $(filter e2e e2e-up e2e-run e2e-down,$(MAKECMDGOALS))
+ifneq ($(E2E),)
+CLUSTER := $(E2E_CLUSTER)
+KIND_CONFIG := hack/kind/e2e-cluster.yaml
+override DATA :=
+export KUBECONFIG := $(E2E_KUBECONFIG)
+endif
 KEPT := $(abspath $(patsubst ~/%,$(HOME)/%,$(DATA)))
 NODE_IMAGE := $(DOCKER_IO)/kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
 # The Agent Substrate release that the chart installs and the substrate-keys
@@ -61,7 +75,10 @@ HOST_ARCH := $(patsubst x86_64,amd64,$(patsubst aarch64,arm64,$(shell uname -m))
 # Image builds take the registry mirrors and, if set in the environment, the
 # package mirrors: GOPROXY, NPM_CONFIG_REGISTRY, CRATES_IO for crates.io and
 # DEB_DEBIAN_ORG for http://deb.debian.org.
-BUILD := docker build $(addprefix --build-arg ,DOCKER_IO GCR_IO GOPROXY NPM_CONFIG_REGISTRY CRATES_IO DEB_DEBIAN_ORG)
+BUILD := docker build $(addprefix --build-arg ,DOCKER_IO GCR_IO GHCR_IO GOPROXY NPM_CONFIG_REGISTRY CRATES_IO DEB_DEBIAN_ORG)
+# With CRATES_IO, Cargo takes crates.io packages from that registry. It runs
+# in runner/, whose rust-toolchain.toml names the toolchain.
+CARGO := cd runner && cargo$(if $(CRATES_IO), --config 'source.crates-io.replace-with="mirror"' --config 'source.mirror.registry="$(CRATES_IO)"')
 
 KUBECTL := kubectl --context kind-$(CLUSTER)
 HELM := helm --kube-context kind-$(CLUSTER)
@@ -96,7 +113,7 @@ IN_SERVICES := --network aviary-test-supervisor-$(CHECKOUT)_default \
 	--env AVIARY_TEST_VALKEY_URL=valkey://default:test@events-valkey:6379 \
 	--env AVIARY_TEST_REDIS_URL=redis://default:test@events-redis:6379
 
-.PHONY: sqlc lint test test-supervisor test-cli test-mock-llm test-chart cli chart cluster-up cluster-down build images deploy gvisor headlamp grafana
+.PHONY: sqlc lint test test-supervisor test-cli test-mock-llm test-chart test-runner test-harness cli chart cluster-up cluster-down build images deploy gvisor headlamp grafana e2e e2e-up e2e-run e2e-down
 
 # Generates the Go code of the SQL queries. Run it after changing a query or
 # a migration.
@@ -110,12 +127,26 @@ lint:
 		[ -z "$$files" ] || { echo "gofmt would change these files:"; echo "$$files"; exit 1; }
 	$(call GO) vet $(GO_PACKAGES)
 	$(SQLC) diff
+	cd runner && cargo fmt --check
+	$(CARGO) clippy --locked --all-targets -- --deny warnings
 
-# Runs the tests that need no cluster, in parallel. TESTS narrows a single
-# target, for example
+# Runs the tests that need no cluster, except test-harness, in parallel.
+# TESTS narrows a single target, for example
 # make test-supervisor TESTS='-run TestTurns ./supervisor/internal/store'
+# make test-runner TESTS=cancel
 test:
-	$(MAKE) --jobs $(if $(filter output-sync,$(.FEATURES)),--output-sync=target) test-supervisor test-cli test-mock-llm test-chart
+	$(MAKE) --jobs $(if $(filter output-sync,$(.FEATURES)),--output-sync=target) test-supervisor test-cli test-mock-llm test-chart test-runner
+
+test-runner:
+	$(CARGO) test --locked $(TESTS)
+
+# Tests the harness images in containers, without a cluster, against the mock
+# model server. Only a few run at a time, since each harness needs a lot of
+# memory. HARNESSES narrows the harnesses, for example
+# make test-harness HARNESSES=codex
+test-harness: build
+	AVIARY_HARNESS_IMAGES="$(HARNESS_IMAGES)" AVIARY_RUNNER_IMAGE=$(RUNNER_IMAGE) AVIARY_MODEL_IMAGE=$(MOCK_LLM_IMAGE) \
+		$(CARGO) test --locked --test harness -- --ignored --test-threads 3 $(TESTS)
 
 test-supervisor: TESTS ?= ./supervisor/...
 test-supervisor:
@@ -232,7 +263,7 @@ build: $(SUBSTRATE_OUT)/source/go.mod
 	$(BUILD) --file images/supervisor/Dockerfile --tag $(SUPERVISOR_IMAGE) .
 	$(BUILD) --file images/substrate-keys/Dockerfile --tag $(SUBSTRATE_KEYS_IMAGE) $(SUBSTRATE_OUT)/source
 	$(BUILD) --file images/mock-llm/Dockerfile --tag $(MOCK_LLM_IMAGE) .
-	$(BUILD) --file images/runner/Dockerfile --tag $(RUNNER_IMAGE) .
+	$(BUILD) --file images/runner/Dockerfile --tag $(RUNNER_IMAGE) runner
 	$(BUILD) --tag $(HARNESS_BASE_IMAGE) images/harness-base
 	for harness in $(HARNESSES); do \
 		$(BUILD) --tag aviary-harness-$$harness:dev images/harness-$$harness || exit 1; \
@@ -243,7 +274,7 @@ build: $(SUBSTRATE_OUT)/source/go.mod
 # pulls them by digest as localhost:5001. HARNESS_VALUES names them for the
 # chart.
 images: build
-	kind load docker-image --name $(CLUSTER) $(SUPERVISOR_IMAGE) $(SUBSTRATE_KEYS_IMAGE)
+	kind load docker-image --name $(CLUSTER) $(SUPERVISOR_IMAGE) $(SUBSTRATE_KEYS_IMAGE) $(MOCK_LLM_IMAGE)
 	kind load docker-image --name $(CLUSTER) --nodes $(CLUSTER)-control-plane $(HARNESS_IMAGES) $(RUNNER_IMAGE)
 	mkdir -p .out
 	registry=$$($(KUBECTL) --namespace registry get service registry --output jsonpath='{.spec.clusterIP}'):5000 && \
@@ -351,3 +382,55 @@ grafana:
 		$(KUBECTL) --namespace monitoring rollout status deployment/$$app --timeout 300s || exit 1; \
 	done
 	@echo "Grafana is at http://localhost:3000"
+
+# The harnesses that the e2e tests. The first also runs the tests that do not
+# depend on a harness.
+E2E_HARNESSES ?= $(HARNESSES)
+
+# Runs the e2e in a new cluster of its own. The cluster is deleted if the
+# tests pass. After a failure it is kept, with its logs and kubeconfig in
+# .out/e2e/<cluster>:
+# KUBECONFIG=.out/e2e/aviary-e2e/host.kubeconfig kubectl get pods --all-namespaces
+# make e2e-run runs the tests again, and make e2e-down deletes the cluster.
+e2e: e2e-up
+	$(MAKE) e2e-run
+	$(MAKE) e2e-down
+
+# Installs Aviary in a new cluster for the e2e, with the mock model server.
+e2e-up: $(CHART_SUBSTRATE)
+	mkdir -p $(E2E_OUT)
+	$(MAKE) cluster-down cluster-up images CLUSTER=$(CLUSTER) KIND_CONFIG=$(KIND_CONFIG) DATA=
+	$(KUBECTL) apply --filename test/e2e/mock-llm.yaml
+	$(KUBECTL) create namespace aviary-system --dry-run=client --output yaml | $(KUBECTL) apply -f -
+	$(KUBECTL) apply --filename hack/kind/api.yaml
+	$(HELM) upgrade --install aviary $(CHART) --namespace aviary-system \
+		--values test/e2e/values.yaml --values $(HARNESS_VALUES) --wait --timeout 10m
+	$(MAKE) gvisor CLUSTER=$(CLUSTER) DATA=
+	$(KUBECTL) --namespace aviary-e2e rollout status deployment/mock-llm --timeout 120s
+
+# The tests run on the kind network and reach the API at the node port that
+# hack/kind/api.yaml opens, as a client would.
+e2e-run:
+	mkdir -p $(E2E_OUT)
+	kind get kubeconfig --internal --name $(CLUSTER) > $(E2E_OUT)/kubeconfig
+	$(call GO,--network kind --env AVIARY_E2E_KUBECONFIG=/src/$(E2E_OUT)/kubeconfig \
+		--env AVIARY_E2E_API=http://$(CLUSTER)-control-plane:30080 \
+		--env AVIARY_E2E_HARNESSES="$(E2E_HARNESSES)") test -count=1 -timeout 30m -v ./test/e2e/... $(TESTS); \
+		status=$$?; [ $$status = 0 ] || { \
+			for part in supervisor state-metrics; do \
+				$(KUBECTL) --namespace aviary-system logs --selector app.kubernetes.io/component=$$part \
+					--all-containers --prefix --tail -1 > $(E2E_OUT)/$$part.log 2>&1; \
+			done; \
+			for part in ate-api-server atenet-router atenet-egress; do \
+				$(KUBECTL) --namespace ate-system logs deployment/$$part --all-containers --prefix --tail -1 \
+					> $(E2E_OUT)/$$part.log 2>&1; \
+			done; \
+			$(KUBECTL) --namespace ate-system logs daemonset/atelet --all-containers --prefix --tail -1 > $(E2E_OUT)/atelet.log 2>&1; \
+			$(KUBECTL) --namespace aviary-runtime logs --selector ate.dev/worker-pool --prefix --tail -1 > $(E2E_OUT)/workers.log 2>&1; \
+			$(KUBECTL) get pods,workerpools.ate.dev --all-namespaces --output wide > $(E2E_OUT)/pods.txt 2>&1; \
+			$(KUBECTL) get events --all-namespaces --sort-by .lastTimestamp > $(E2E_OUT)/events.txt 2>&1; \
+			echo "e2e failed: the cluster $(CLUSTER) is kept, and its logs are in $(E2E_OUT)"; \
+		}; exit $$status
+
+e2e-down: cluster-down
+	rm -f $(E2E_KUBECONFIG) $(E2E_OUT)/kubeconfig
