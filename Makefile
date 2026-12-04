@@ -78,7 +78,7 @@ HOST_ARCH := $(patsubst x86_64,amd64,$(patsubst aarch64,arm64,$(shell uname -m))
 BUILD := docker build $(addprefix --build-arg ,DOCKER_IO GCR_IO GHCR_IO GOPROXY NPM_CONFIG_REGISTRY CRATES_IO DEB_DEBIAN_ORG)
 # With CRATES_IO, Cargo takes crates.io packages from that registry. It runs
 # in runner/, whose rust-toolchain.toml names the toolchain.
-CARGO := cd runner && cargo$(if $(CRATES_IO), --config 'source.crates-io.replace-with="mirror"' --config 'source.mirror.registry="$(CRATES_IO)"')
+CARGO := cargo$(if $(CRATES_IO), --config 'source.crates-io.replace-with="mirror"' --config 'source.mirror.registry="$(CRATES_IO)"')
 
 KUBECTL := kubectl --context kind-$(CLUSTER)
 HELM := helm --kube-context kind-$(CLUSTER)
@@ -128,7 +128,7 @@ lint: docs/node_modules/.package-lock.json
 	$(call GO) vet $(GO_PACKAGES)
 	$(SQLC) diff
 	cd runner && cargo fmt --check
-	$(CARGO) clippy --locked --all-targets -- --deny warnings
+	cd runner && $(CARGO) clippy --locked --all-targets -- --deny warnings
 	cd docs && npm run lint
 
 # Runs the tests that need no cluster, except test-harness, in parallel.
@@ -139,14 +139,14 @@ test:
 	$(MAKE) --jobs $(if $(filter output-sync,$(.FEATURES)),--output-sync=target) test-supervisor test-cli test-mock-llm test-chart test-runner test-docs
 
 test-runner:
-	$(CARGO) test --locked $(TESTS)
+	cd runner && $(CARGO) test --locked $(TESTS)
 
 # Tests the harness images in containers, without a cluster, against the mock
 # model server. Only a few run at a time, since each harness needs a lot of
 # memory. HARNESSES narrows the harnesses, for example
 # make test-harness HARNESSES=codex
 test-harness: build
-	AVIARY_HARNESS_IMAGES="$(HARNESS_IMAGES)" AVIARY_RUNNER_IMAGE=$(RUNNER_IMAGE) AVIARY_MODEL_IMAGE=$(MOCK_LLM_IMAGE) \
+	cd runner && AVIARY_HARNESS_IMAGES="$(HARNESS_IMAGES)" AVIARY_RUNNER_IMAGE=$(RUNNER_IMAGE) AVIARY_MODEL_IMAGE=$(MOCK_LLM_IMAGE) \
 		$(CARGO) test --locked --test harness -- --ignored --test-threads 3 $(TESTS)
 
 test-supervisor: TESTS ?= ./supervisor/...
