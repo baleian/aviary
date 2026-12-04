@@ -1,4 +1,0 @@
-# Values that the chart requires. Every render in the tests starts from them.
-substrate:
-  database:
-    secret: substrate-database
