@@ -204,6 +204,8 @@ type DispatchedTurn struct {
 	// Cancelling is how long ago cancellation was requested, or zero if it
 	// was not.
 	Cancelling time.Duration
+	// Waiting reports whether the turn waits for a person's answer.
+	Waiting bool
 }
 
 func (s *Store) DispatchedTurns(ctx context.Context) ([]DispatchedTurn, error) {
@@ -213,7 +215,7 @@ func (s *Store) DispatchedTurns(ctx context.Context) ([]DispatchedTurn, error) {
 	}
 	turns := make([]DispatchedTurn, len(rows))
 	for i, row := range rows {
-		turns[i] = DispatchedTurn{ID: row.ID, Cancelling: seconds(row.Cancelling)}
+		turns[i] = DispatchedTurn{ID: row.ID, Cancelling: seconds(row.Cancelling), Waiting: row.Waiting}
 	}
 	return turns, nil
 }

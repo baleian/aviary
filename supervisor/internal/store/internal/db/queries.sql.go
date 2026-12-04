@@ -387,13 +387,15 @@ func (q *Queries) DispatchTurn(ctx context.Context, id uuid.UUID) (int64, error)
 }
 
 const dispatchedTurns = `-- name: DispatchedTurns :many
-select id, coalesce(extract(epoch from now() - cancel_requested_at), 0)::float8 as cancelling
+select id, coalesce(extract(epoch from now() - cancel_requested_at), 0)::float8 as cancelling,
+       (waiting_since is not null)::boolean as waiting
 from turns where ended_at is null and state in ('dispatching', 'running')
 `
 
 type DispatchedTurnsRow struct {
 	ID         uuid.UUID
 	Cancelling float64
+	Waiting    bool
 }
 
 func (q *Queries) DispatchedTurns(ctx context.Context) ([]DispatchedTurnsRow, error) {
@@ -405,7 +407,7 @@ func (q *Queries) DispatchedTurns(ctx context.Context) ([]DispatchedTurnsRow, er
 	var items []DispatchedTurnsRow
 	for rows.Next() {
 		var i DispatchedTurnsRow
-		if err := rows.Scan(&i.ID, &i.Cancelling); err != nil {
+		if err := rows.Scan(&i.ID, &i.Cancelling, &i.Waiting); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

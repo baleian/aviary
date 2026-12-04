@@ -228,7 +228,8 @@ update turns set state = 'dispatching', dispatched_at = now()
 where id = @id and state = 'queued';
 
 -- name: DispatchedTurns :many
-select id, coalesce(extract(epoch from now() - cancel_requested_at), 0)::float8 as cancelling
+select id, coalesce(extract(epoch from now() - cancel_requested_at), 0)::float8 as cancelling,
+       (waiting_since is not null)::boolean as waiting
 from turns where ended_at is null and state in ('dispatching', 'running');
 
 -- name: ListUnfinishedTurns :many
