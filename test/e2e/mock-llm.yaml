@@ -1,0 +1,91 @@
+# The mock model server, which the tests register as the provider of their
+# agents.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: aviary-e2e
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mock-llm
+  namespace: aviary-e2e
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: mock-llm
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: mock-llm
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: mock-llm
+          image: aviary-mock-llm:dev
+          env:
+            # The API key that the tests give their providers.
+            - name: MOCK_LLM_API_KEY
+              value: mock-llm-key
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mock-llm
+  namespace: aviary-e2e
+spec:
+  selector:
+    app.kubernetes.io/name: mock-llm
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+---
+# The mock model server as the tests' MCP server, at a host of its own: the
+# egress gateway puts a provider's key into every request to the provider's
+# host.
+apiVersion: v1
+kind: Service
+metadata:
+  name: mock-mcp
+  namespace: aviary-e2e
+spec:
+  selector:
+    app.kubernetes.io/name: mock-llm
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+---
+# A port where nothing listens. Connections to it reach the mock model
+# server's pod and are refused there, whatever the cluster's network does
+# with a port that no Service has.
+apiVersion: v1
+kind: Service
+metadata:
+  name: mock-closed
+  namespace: aviary-e2e
+spec:
+  selector:
+    app.kubernetes.io/name: mock-llm
+  ports:
+    - name: https
+      port: 443
+      targetPort: 9

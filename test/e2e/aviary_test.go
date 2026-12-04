@@ -1,0 +1,381 @@
+package e2e
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/a2aproject/a2a-go/v2/a2a"
+
+	v1 "aviary/api/v1"
+)
+
+// TestAviary runs the tests on the installation that `make e2e-up` makes.
+// The tests under "turns" run in parallel, each with its own sessions.
+func TestAviary(t *testing.T) {
+	if !t.Run("the installation runs turns", installation) {
+		t.Fatal("the installation runs no turns; not running the other tests")
+	}
+	t.Run("turns", func(t *testing.T) {
+		for _, harness := range harnesses {
+			for name, test := range map[string]func(*testing.T, string){
+				"%s session continues":               continues,
+				"idle %s session sleeps and recalls": sleeps,
+				"%s agent uses MCP servers":          mcpServers,
+			} {
+				t.Run(fmt.Sprintf(name, harness), func(t *testing.T) {
+					t.Parallel()
+					test(t, harness)
+				})
+			}
+		}
+		for name, test := range map[string]func(*testing.T){
+			"a sandbox reaches only the hosts that it may": egress,
+			"a turn is cancelled":                          cancel,
+			"a failed turn says why":                       failure,
+			"a session is ended":                           ended,
+			"an agent is deleted":                          deleted,
+			"an agent answers over both bindings of A2A":   bindings,
+			"a client follows a turn again":                resubscribes,
+			"the Supervisors report metrics":               reported,
+			"the CLI talks to an agent":                    commandLine,
+		} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				test(t)
+			})
+		}
+	})
+}
+
+// unique returns prefix with a random suffix.
+func unique(prefix string) string {
+	return prefix + "-" + strings.ToLower(rand.Text())[:8]
+}
+
+// In a new cluster, the first sandbox of a harness may take longer to start
+// than a turn waits for it, so the first turns are retried until one of each
+// harness completes.
+func installation(t *testing.T) {
+	if count := len(pods(t, system, "app.kubernetes.io/name=aviary,app.kubernetes.io/component=supervisor")); count != 2 {
+		t.Fatalf("the installation runs %d Supervisors, want 2; run `make e2e` to install Aviary", count)
+	}
+	for _, harness := range harnesses {
+		c := talk(t, agentOf(t, harness))
+		for deadline := time.Now().Add(5 * time.Minute); ; {
+			last := c.end(c.send("say ready").ID)
+			if last.State == "completed" {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("no %s turn completed; the last one ended as %s %v", harness, last.State, last.Failure)
+			}
+			t.Logf("a %s turn ended as %s %v; retrying", harness, last.State, last.Failure)
+		}
+	}
+}
+
+// A session keeps its conversation and its files across turns in its own
+// sandbox, and the agent gets its instructions in every turn.
+func continues(t *testing.T, harness string) {
+	word, content, file := unique("plum"), unique("content"), unique("note")+".txt"
+	agent := agentOf(t, harness, func(a *v1.Agent) { a.Instructions = "The word of the day is " + word + "." })
+	c := talk(t, agent)
+	write := fmt.Sprintf("run printf %s > %s", content, file)
+	first := c.run(write)
+	// A harness reports the usage of one model response or of all of them,
+	// and every mock-llm response reports the same usage.
+	answers := first.Usage["total_tokens"] / 18
+	if answers < 1 || first.Usage["input_tokens"] != 11*answers || first.Usage["output_tokens"] != 7*answers {
+		t.Errorf("first turn usage = %v, want 11 input and 7 output tokens per model response", first.Usage)
+	}
+	if second := c.run("recall"); !strings.Contains(second.said(), write) {
+		t.Errorf("the second turn did not recall the first: said %q", second.said())
+	}
+	if third := c.run("run cat " + file); !strings.Contains(third.said(), content) || !strings.Contains(third.tools(), content) {
+		t.Errorf("the third turn did not read the file of the first: said %q, tool calls %s", third.said(), third.tools())
+	}
+	if fourth := c.run("find " + word); !strings.Contains(fourth.said(), "present") {
+		t.Errorf("the model was not sent the agent's instructions: said %q", fourth.said())
+	}
+	// The session is listed with its newest turn.
+	var listed v1.Sessions
+	if status := request(t, "GET", "/v1/agents/"+agent+"/sessions", "", &listed); status != http.StatusOK || len(listed.Sessions) != 1 ||
+		listed.Sessions[0].ID != c.session || listed.Sessions[0].LastTurn == nil || listed.Sessions[0].LastTurn.State != "completed" {
+		t.Errorf("sessions of the agent: status %d, %+v", status, listed.Sessions)
+	}
+}
+
+// A session whose sandbox has slept recalls its conversation when it wakes,
+// from the snapshot of its sandbox.
+func sleeps(t *testing.T, harness string) {
+	c := talk(t, agentOf(t, harness))
+	said := "say " + unique("before")
+	c.run(said)
+	eventually(t, 2*time.Minute, "the idle session's sandbox did not sleep", func() bool {
+		return sessionOf(t, c.session).Sandbox == "asleep"
+	})
+	if recalled := c.run("recall"); !strings.Contains(recalled.said(), said) {
+		t.Errorf("the session did not recall its turn before it slept: said %q", recalled.said())
+	}
+	if state := sessionOf(t, c.session).Sandbox; state != "awake" {
+		t.Errorf("sandbox after a turn = %q, want awake", state)
+	}
+}
+
+// An agent uses the tools of an MCP server over HTTP, whose requests carry
+// the server's headers, and of one over stdio, which the harness runs in the
+// sandbox. The sandbox holds neither the provider's key nor the values of
+// the headers: the egress gateway puts them into the requests.
+func mcpServers(t *testing.T, harness string) {
+	probe, word := unique("probe"), unique("word")
+	key := "Bearer " + mockKey
+	web := create(t, "/v1/mcp-servers", v1.McpServer{
+		Name: "web", Transport: v1.TransportHTTP, URL: "http://" + mcpHost + "/mcp",
+		Headers: []v1.Header{{Name: "authorization", Value: key}, {Name: "x-probe", Value: probe}},
+	})
+	local := create(t, "/v1/mcp-servers", v1.McpServer{
+		Name: "local", Transport: v1.TransportStdio, Command: "uvx",
+		Args: []string{"--no-index", "--with", probeURL, "python", "-m", "aviary_probe.mcp"},
+		Env:  map[string]string{"PROBE_WORD": word},
+	})
+	c := talk(t, agentOf(t, harness, func(a *v1.Agent) { a.McpServers = []string{web, local} }))
+	if heard := c.run(`use web headers {"names": ["x-probe"]}`); !strings.Contains(heard.said(), "x-probe: "+probe) {
+		t.Errorf("the server over HTTP did not get the header: said %q", heard.said())
+	}
+	if heard := c.run(`use local variables {"names": ["PROBE_WORD"]}`); !strings.Contains(heard.said(), "PROBE_WORD: "+word) {
+		t.Errorf("the server over stdio did not get its environment: said %q", heard.said())
+	}
+	environment := c.run("run env")
+	seen := environment.said() + environment.tools()
+	if !strings.Contains(seen, "AVIARY_LLM_BASE_URL="+mockURL) || strings.Contains(seen, mockKey) || strings.Contains(seen, probe) {
+		t.Errorf("the sandbox's environment = %s, want the provider's URL and neither its key nor a header's value", seen)
+	}
+}
+
+// fetch is the instruction that has the agent get a URL in its sandbox and
+// print the response's status, or that it failed.
+const fetch = `run node -e "fetch(process.argv[1]).then(r => console.log('status', r.status), () => console.log('failed'))" `
+
+// A sandbox reaches only the hosts that it may: the installation's, and its
+// turn's provider and MCP servers. The egress gateway logs each request with
+// the turn, session and agent that it is for.
+func egress(t *testing.T) {
+	agent := agentOf(t, harnesses[0])
+	c := talk(t, agent)
+	allowed := c.run(fetch + "http://" + mockHost + "/healthz")
+	if !strings.Contains(allowed.said(), "status 200") {
+		t.Errorf("fetch of an allowed host: said %q, want status 200", allowed.said())
+	}
+	refused := c.run(fetch + "http://example.com/")
+	if said := refused.said(); !strings.Contains(said, "failed") && !strings.Contains(said, "status 403") {
+		t.Errorf("fetch of a host that is not allowed: said %q, want it failed or refused", said)
+	}
+	var logged map[string]any
+	eventually(t, soon, "the egress gateway did not log the request to "+mockHost, func() bool {
+		for _, line := range egressLog(t) {
+			if line["turn"] == allowed.ID && line["authority"] == mockHost && line["path"] == "/healthz" {
+				logged = line
+				return true
+			}
+		}
+		return false
+	})
+	if logged["session"] != c.session || logged["agent"] != agent {
+		t.Errorf("the log of the request = %v, want the session %s and the agent %s", logged, c.session, agent)
+	}
+}
+
+// A turn that is cancelled stops, and the session takes its next message.
+func cancel(t *testing.T) {
+	c := talk(t, agentOf(t, harnesses[0]))
+	task := c.send("drawl " + strings.Repeat("word ", 200))
+	eventually(t, patience, "the turn did not begin to say something", func() bool {
+		read, err := c.remote.GetTask(ctx, &a2a.GetTaskRequest{ID: task.ID})
+		return err == nil && len(read.Artifacts) > 0
+	})
+	cancelled, err := c.remote.CancelTask(ctx, &a2a.CancelTaskRequest{ID: task.ID})
+	if err != nil || cancelled.Status.State != a2a.TaskStateCanceled {
+		t.Fatalf("cancel: %v, %v", cancelled, err)
+	}
+	if next := c.run("say next"); !strings.Contains(next.said(), "next") {
+		t.Errorf("the turn after the cancelled one said %q", next.said())
+	}
+}
+
+// A turn whose model refuses fails with the harness's error, and the session
+// takes its next message.
+func failure(t *testing.T) {
+	c := talk(t, agentOf(t, harnesses[0]))
+	failed := c.end(c.send("fail the model is out of order").ID)
+	if failed.State != "failed" || failed.Failure["reason"] != "harness_error" {
+		t.Errorf("the turn ended as %s %v, want failed with harness_error", failed.State, failed.Failure)
+	}
+	c.run("say again")
+
+	// So does a turn whose provider's key the model does not take.
+	unknown := "a-key-that-the-model-does-not-know"
+	wrong := create(t, "/v1/providers", v1.Provider{Name: "wrong", URL: mockURL, APIKey: &unknown})
+	refused := talk(t, agentOf(t, harnesses[0], func(a *v1.Agent) { a.Provider = wrong }))
+	if ended := refused.end(refused.send("say done").ID); ended.State != "failed" || ended.Failure["reason"] != "harness_error" {
+		t.Errorf("the turn of a provider with a wrong key ended as %s %v, want failed with harness_error", ended.State, ended.Failure)
+	}
+}
+
+// An ended session has no sandbox, and takes no message.
+func ended(t *testing.T) {
+	c := talk(t, agentOf(t, harnesses[0]))
+	c.run("say hello")
+	var session v1.Session
+	if status := request(t, "DELETE", "/v1/sessions/"+c.session, "", &session); status != http.StatusOK || session.EndedAt == nil || session.Sandbox != "" {
+		t.Fatalf("end the session: status %d, %+v", status, session)
+	}
+	message := a2a.NewMessage(a2a.MessageRoleUser, a2a.NewTextPart("say hello"))
+	message.ContextID = c.session
+	if _, err := c.remote.SendMessage(ctx, &a2a.SendMessageRequest{Message: message}); codeOf(err) != "session_ended" {
+		t.Errorf("a message to an ended session: %v", err)
+	}
+}
+
+// Deleting an agent ends its sessions and deletes their sandboxes.
+func deleted(t *testing.T) {
+	agent := agentOf(t, harnesses[0])
+	c := talk(t, agent)
+	c.run("say hello")
+	if status := request(t, "DELETE", "/v1/agents/"+agent, "", nil); status != http.StatusNoContent {
+		t.Fatalf("delete the agent: status %d", status)
+	}
+	if session := sessionOf(t, c.session); session.EndedAt == nil || session.EndReason != "agent_deleted" || session.Sandbox != "" {
+		t.Errorf("the session of the deleted agent = %+v", session)
+	}
+}
+
+// An agent answers over JSON-RPC and HTTP+JSON, and streams its turn.
+func bindings(t *testing.T) {
+	agent := agentOf(t, harnesses[0])
+	for _, binding := range []a2a.TransportProtocol{a2a.TransportProtocolJSONRPC, a2a.TransportProtocolHTTPJSON} {
+		client := remote(t, agent, binding)
+		var said strings.Builder
+		var last a2a.TaskState
+		var session string
+		for event, err := range client.SendStreamingMessage(ctx, &a2a.SendMessageRequest{Message: a2a.NewMessage(a2a.MessageRoleUser, a2a.NewTextPart("say over "+string(binding)))}) {
+			if err != nil {
+				t.Fatalf("%s: %v", binding, err)
+			}
+			switch event := event.(type) {
+			case *a2a.Task:
+				session = event.ContextID
+			case *a2a.TaskArtifactUpdateEvent:
+				for _, part := range event.Artifact.Parts {
+					said.WriteString(part.Text())
+				}
+			case *a2a.TaskStatusUpdateEvent:
+				last = event.Status.State
+			}
+		}
+		request(t, "DELETE", "/v1/sessions/"+session, "", nil)
+		if last != a2a.TaskStateCompleted || !strings.Contains(said.String(), "over "+string(binding)) {
+			t.Errorf("%s: the stream ended as %s and said %q", binding, last, said.String())
+		}
+	}
+}
+
+// A client that follows a turn again gets what the agent has said, and what
+// follows.
+func resubscribes(t *testing.T) {
+	c := talk(t, agentOf(t, harnesses[0]))
+	words := strings.Repeat("word ", 20)
+	task := c.send("drawl " + words)
+	eventually(t, patience, "the turn did not begin to say something", func() bool {
+		read, err := c.remote.GetTask(ctx, &a2a.GetTaskRequest{ID: task.ID})
+		return err == nil && len(read.Artifacts) > 0
+	})
+	var said strings.Builder
+	var last a2a.TaskState
+	for event, err := range c.remote.SubscribeToTask(ctx, &a2a.SubscribeToTaskRequest{ID: task.ID}) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch event := event.(type) {
+		case *a2a.Task:
+			for _, artifact := range event.Artifacts {
+				for _, part := range artifact.Parts {
+					said.WriteString(part.Text())
+				}
+			}
+		case *a2a.TaskArtifactUpdateEvent:
+			for _, part := range event.Artifact.Parts {
+				said.WriteString(part.Text())
+			}
+		case *a2a.TaskStatusUpdateEvent:
+			last = event.Status.State
+		}
+	}
+	if last != a2a.TaskStateCompleted || strings.Join(strings.Fields(said.String()), " ") != strings.TrimSpace(words) {
+		t.Errorf("following the turn again: ended as %s, said %q", last, said.String())
+	}
+}
+
+// The Supervisors count the turns that end, and the state metrics count the
+// sandboxes.
+func reported(t *testing.T) {
+	before := total(metrics(t, "supervisor"), `aviary_turns_ended_total{harness="`+harnesses[0]+`",reason="",state="completed"}`)
+	c := talk(t, agentOf(t, harnesses[0]))
+	c.run("say counted")
+	eventually(t, soon, "the Supervisors did not count the turn", func() bool {
+		return total(metrics(t, "supervisor"), `aviary_turns_ended_total{harness="`+harnesses[0]+`",reason="",state="completed"}`) > before
+	})
+	if state := metrics(t, "state-metrics"); !strings.Contains(state, `aviary_sandboxes{state="awake"}`) {
+		t.Errorf("state metrics = %s", state)
+	}
+}
+
+// The CLI registers an agent and talks to it.
+func commandLine(t *testing.T) {
+	command := filepath.Join(t.TempDir(), "aviary")
+	build := exec.Command("go", "build", "-o", command, "aviary/cli")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build the CLI: %v: %s", err, out)
+	}
+	aviary := func(args ...string) string {
+		t.Helper()
+		run := exec.CommandContext(context.WithoutCancel(ctx), command, append([]string{"--server", apiURL}, args...)...)
+		run.Env = append(os.Environ(), "AVIARY_SERVER=")
+		out, err := run.Output()
+		if err != nil {
+			var stderr []byte
+			if failed, ok := err.(*exec.ExitError); ok {
+				stderr = failed.Stderr
+			}
+			t.Fatalf("aviary %s: %v: %s", strings.Join(args, " "), err, stderr)
+		}
+		return string(out)
+	}
+	key := filepath.Join(t.TempDir(), "key")
+	if err := os.WriteFile(key, []byte(mockKey+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	name := unique("cli")
+	aviary("providers", "create", "--name", name, "--url", mockURL, "--api-key-file", key)
+	agent := strings.TrimSpace(aviary("agents", "create", "--name", name, "--harness", harnesses[0], "--provider", name, "--model", "mock", "-o", "yaml"))
+	if !strings.Contains(agent, "name: "+name) {
+		t.Fatalf("created agent = %s", agent)
+	}
+	if said := aviary("chat", name, "-m", "say hello from the CLI"); strings.TrimSpace(said) != "hello from the CLI" {
+		t.Errorf("chat said %q", said)
+	}
+	listed := aviary("sessions", "list", name, "-o", "json")
+	var sessions v1.Sessions
+	if err := json.Unmarshal([]byte(listed), &sessions); err != nil || len(sessions.Sessions) != 1 {
+		t.Fatalf("sessions of the agent = %s, %v", listed, err)
+	}
+	aviary("sessions", "delete", sessions.Sessions[0].ID)
+}

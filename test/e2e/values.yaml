@@ -1,0 +1,40 @@
+# Values for the e2e: replicated components, small sandboxes, and the mock
+# model server as the only host that sandboxes reach besides their turn's
+# provider and MCP servers. make e2e-up adds the harness and runner images.
+supervisor:
+  replicas: 2
+sandbox:
+  # Small, so that the parallel tests' sessions fit on the workers.
+  resources:
+    limits: {cpu: "1", memory: 1Gi}
+  # Short, so that the tests see sessions sleep without a long wait.
+  idleSeconds: 30
+egress:
+  allowedHosts:
+    - http://mock-llm.aviary-e2e.svc.cluster.local
+  # A provider at localhost reaches the mock model server, as a local model
+  # would on an installation that names its own machine.
+  localhost: mock-llm.aviary-e2e.svc.cluster.local
+workers:
+  replicas: 2
+  resources:
+    limits: {cpu: "8", memory: 12Gi}
+database:
+  postgres:
+    volume: {size: 1Gi}
+objectStorage:
+  store:
+    # Two gateways share the store's volume, and either serves any request.
+    replicas: 2
+    volume: {size: 10Gi}
+substrate:
+  atelet:
+    localhostRegistry: registry.registry.svc.cluster.local:5000
+  snapshots:
+    # Short, so that a sandbox that sleeps for a while in a test wakes from
+    # the object storage.
+    uploadDelay: 5s
+    detachDelay: 30s
+  # Where make e2e-up copies the gVisor releases.
+  gvisor:
+    location: s3://aviary/gvisor
