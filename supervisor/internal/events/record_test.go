@@ -1,0 +1,262 @@
+package events
+
+import (
+	"encoding/json"
+	"slices"
+	"testing"
+)
+
+func TestRecord(t *testing.T) {
+	type event struct{ kind, data string }
+	tests := []struct {
+		name   string
+		events []event
+		items  []string
+	}{
+		{
+			name: "message deltas are merged",
+			events: []event{
+				{messageDelta, `{"text": "Hel", "message_id": "m1"}`},
+				{messageDelta, `{"text": "lo", "message_id": "m1"}`},
+			},
+			items: []string{`{"type":"message","text":"Hello"}`},
+		},
+		{
+			name: "new message ID starts a new item",
+			events: []event{
+				{messageDelta, `{"text": "one", "message_id": "m1"}`},
+				{messageDelta, `{"text": "two", "message_id": "m2"}`},
+			},
+			items: []string{`{"type":"message","text":"one"}`, `{"type":"message","text":"two"}`},
+		},
+		{
+			name: "thoughts are separate from messages",
+			events: []event{
+				{thoughtDelta, `{"text": "hm"}`},
+				{messageDelta, `{"text": "yes"}`},
+				{thoughtDelta, `{"text": "hm"}`},
+			},
+			items: []string{
+				`{"type":"thought","text":"hm"}`, `{"type":"message","text":"yes"}`, `{"type":"thought","text":"hm"}`,
+			},
+		},
+		{
+			name: "message continued after a tool call is a new item",
+			events: []event{
+				{messageDelta, `{"text": "before", "message_id": "m1"}`},
+				{toolCall, `{"id": "t1", "title": "ls"}`},
+				{messageDelta, `{"text": "after", "message_id": "m1"}`},
+			},
+			items: []string{
+				`{"type":"message","text":"before"}`,
+				`{"id":"t1","title":"ls","type":"tool_call"}`,
+				`{"type":"message","text":"after"}`,
+			},
+		},
+		{
+			name: "approval resolution is merged into its request",
+			events: []event{
+				{toolCall, `{"id": "t1", "title": "rm -r build", "status": "pending"}`},
+				{approvalRequested, `{"id": "1", "tool_call": {"id": "t1"}, "options": [{"id": "once", "kind": "allow_once", "name": "Once"}]}`},
+				{approvalRequested, `{"id": "2", "tool_call": {"id": "t2"}, "options": []}`},
+				{approvalResolved, `{"id": "2", "outcome": "cancelled"}`},
+				{approvalResolved, `{"id": "1", "outcome": "selected", "option_id": "once"}`},
+				{messageDelta, `{"text": "done"}`},
+			},
+			items: []string{
+				`{"id":"t1","status":"pending","title":"rm -r build","type":"tool_call"}`,
+				`{"id":"1","option_id":"once","options":[{"id":"once","kind":"allow_once","name":"Once"}],"outcome":"selected","tool_call":{"id":"t1"},"type":"approval"}`,
+				`{"id":"2","options":[],"outcome":"cancelled","tool_call":{"id":"t2"},"type":"approval"}`,
+				`{"type":"message","text":"done"}`,
+			},
+		},
+		{
+			name: "unresolved approval request",
+			events: []event{
+				{approvalRequested, `{"id": "1", "tool_call": {"id": "t1"}, "options": []}`},
+			},
+			items: []string{`{"id":"1","options":[],"tool_call":{"id":"t1"},"type":"approval"}`},
+		},
+		{
+			name: "tool update is merged into its call",
+			events: []event{
+				{toolCall, `{"id": "t1", "title": "ls", "status": "pending"}`},
+				{toolCall, `{"id": "t2", "title": "pwd", "status": "pending"}`},
+				{messageDelta, `{"text": "done"}`},
+				{toolUpdate, `{"id": "t1", "status": "completed", "output": "a.txt"}`},
+			},
+			items: []string{
+				`{"id":"t1","output":"a.txt","status":"completed","title":"ls","type":"tool_call"}`,
+				`{"id":"t2","status":"pending","title":"pwd","type":"tool_call"}`,
+				`{"type":"message","text":"done"}`,
+			},
+		},
+		{
+			name:   "tool update without a call starts one",
+			events: []event{{toolUpdate, `{"id": "t1", "status": "failed"}`}},
+			items:  []string{`{"id":"t1","status":"failed","type":"tool_call"}`},
+		},
+		{
+			name: "plan keeps its first position and last entries",
+			events: []event{
+				{planUpdate, `{"entries": [{"content": "a", "status": "pending"}]}`},
+				{messageDelta, `{"text": "working"}`},
+				{planUpdate, `{"entries": [{"content": "a", "status": "completed"}]}`},
+			},
+			items: []string{
+				`{"entries":[{"content":"a","status":"completed"}],"type":"plan"}`,
+				`{"type":"message","text":"working"}`,
+			},
+		},
+		{
+			name: "unsupported MCP servers are an item",
+			events: []event{
+				{mcpUnsupported, `{"servers": [{"id": "m1", "name": "docs", "transport": "sse"}]}`},
+				{messageDelta, `{"text": "hello"}`},
+			},
+			items: []string{
+				`{"servers":[{"id":"m1","name":"docs","transport":"sse"}],"type":"mcp_unsupported"}`,
+				`{"type":"message","text":"hello"}`,
+			},
+		},
+		{
+			name: "other events are ignored",
+			events: []event{
+				{TurnMessage, `{"text": "hello"}`},
+				{ApprovalAnswered, `{"id": "1", "option_id": "once"}`},
+				{TurnStarted, `{}`},
+				{messageDelta, `{"text": ""}`},
+				{messageDelta, `{"message_id": "m1"}`},
+				{"an.event.of.a.newer.runner", `{"text": "hello"}`},
+				{TurnCompleted, `{"stop_reason": "end_turn"}`},
+			},
+			items: []string{},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			turn := NewRecord()
+			for _, event := range test.events {
+				if _, err := turn.Add(event.kind, event.data); err != nil {
+					t.Fatalf("add %s %s: %v", event.kind, event.data, err)
+				}
+			}
+			encoded, err := turn.Items()
+			if err != nil {
+				t.Fatal(err)
+			}
+			items := []string{}
+			for _, item := range encoded {
+				items = append(items, string(item))
+			}
+			if !slices.Equal(items, test.items) {
+				t.Errorf("items =\n%q\nwant\n%q", items, test.items)
+			}
+		})
+	}
+}
+
+func TestRecordLeavesOutWhatItCannotRead(t *testing.T) {
+	turn := NewRecord()
+	if _, err := turn.Add(messageDelta, `{"text": "kept"}`); err != nil {
+		t.Fatal(err)
+	}
+	for _, data := range []string{`{"text": `, `{"text": 1}`, `[]`} {
+		if said, err := turn.Add(messageDelta, data); err == nil || said != (Delta{}) {
+			t.Errorf("add(%s) = %+v, %v, want an error", data, said, err)
+		}
+	}
+	encoded, err := turn.Items()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(encoded) != 1 || string(encoded[0]) != `{"type":"message","text":"kept"}` {
+		t.Errorf("items = %q", encoded)
+	}
+}
+
+// With each event, a record tells the text that the event adds to what the
+// agent says or thinks, and whether the text begins an item of its own.
+func TestRecordTellsWhatTheAgentSays(t *testing.T) {
+	turn := NewRecord()
+	for i, step := range []struct {
+		kind, data string
+		said       Delta
+	}{
+		{messageDelta, `{"text": "Hel", "message_id": "m1"}`, Delta{Text: "Hel", Begins: true}},
+		{messageDelta, `{"text": "lo", "message_id": "m1"}`, Delta{Text: "lo"}},
+		{toolCall, `{"id": "t1", "title": "ls"}`, Delta{}},
+		{messageDelta, `{"text": "Two", "message_id": "m1"}`, Delta{Text: "Two", Begins: true}},
+		{toolUpdate, `{"id": "t1", "status": "completed"}`, Delta{}},
+		{messageDelta, `{"text": " files", "message_id": "m1"}`, Delta{Text: " files"}},
+		{messageDelta, `{"text": "Next", "message_id": "m2"}`, Delta{Text: "Next", Begins: true}},
+		{thoughtDelta, `{"text": "h"}`, Delta{Text: "h", Begins: true, Thought: true}},
+		{thoughtDelta, `{"text": "m"}`, Delta{Text: "m", Thought: true}},
+		{messageDelta, `{"text": "", "message_id": "m2"}`, Delta{}},
+		{messageDelta, `{"text": "!", "message_id": "m2"}`, Delta{Text: "!", Begins: true}},
+		{TurnCompleted, `{"stop_reason": "end_turn"}`, Delta{}},
+	} {
+		said, err := turn.Add(step.kind, step.data)
+		if err != nil || said != step.said {
+			t.Errorf("event %d, %s %s: said %+v, %v, want %+v", i, step.kind, step.data, said, err, step.said)
+		}
+	}
+	// The texts that begin a message are the items' first.
+	encoded, err := turn.Items()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var messages []string
+	for _, item := range encoded {
+		var decoded struct{ Type, Text string }
+		if err := json.Unmarshal(item, &decoded); err != nil {
+			t.Fatal(err)
+		}
+		if decoded.Type == itemMessage {
+			messages = append(messages, decoded.Text)
+		}
+	}
+	if want := []string{"Hello", "Two files", "Next", "!"}; !slices.Equal(messages, want) {
+		t.Errorf("messages = %q, want %q", messages, want)
+	}
+}
+
+// A record has the approval requests of the turn's harness: what each asks,
+// the first answer that a person gave, and whether it still waits.
+func TestRecordTellsWhatTheHarnessAsks(t *testing.T) {
+	record := NewRecord()
+	if asked := record.Asked(); len(asked) != 0 {
+		t.Errorf("a turn without requests asks %+v", asked)
+	}
+	first := `{"id": "1", "tool_call": {"id": "t1"}, "options": [{"id": "once", "kind": "allow_once"}]}`
+	for _, event := range []struct{ kind, data string }{
+		// An answer to a request that the events have not told is dropped.
+		{ApprovalAnswered, `{"id": "1", "option_id": "early"}`},
+		{approvalRequested, first},
+		{approvalRequested, `{"id": "2", "tool_call": {"id": "t2"}, "options": []}`},
+		{ApprovalAnswered, `{"id": "1", "option_id": "once"}`},
+		{ApprovalAnswered, `{"id": "1", "option_id": "never"}`},
+		{approvalResolved, `{"id": "2", "outcome": "cancelled"}`},
+	} {
+		if _, err := record.Add(event.kind, event.data); err != nil {
+			t.Fatalf("add %s %s: %v", event.kind, event.data, err)
+		}
+	}
+	asked := record.Asked()
+	if len(asked) != 2 {
+		t.Fatalf("asked = %+v, want the two requests", asked)
+	}
+	if got := asked[0]; got.ID != "1" || string(got.Request) != first || got.Answer != "once" || got.Resolved {
+		t.Errorf("the first request = %+v, want it answered with the first answer, and not resolved", got)
+	}
+	if got := asked[1]; got.ID != "2" || got.Answer != "" || !got.Resolved {
+		t.Errorf("the second request = %+v, want it resolved without an answer", got)
+	}
+	if _, err := record.Add(ApprovalAnswered, `{"id": 1}`); err == nil {
+		t.Error("an answer that cannot be read was added")
+	}
+	// The answers are not items of the turn.
+	if items, err := record.Items(); err != nil || len(items) != 2 {
+		t.Errorf("items = %s, %v, want the two requests", items, err)
+	}
+}
