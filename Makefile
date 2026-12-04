@@ -49,6 +49,7 @@ SQLC_IMAGE := $(DOCKER_IO)/sqlc/sqlc:1.31.1@sha256:70f53171d27b2424e935886997545
 
 SUPERVISOR_IMAGE := aviary-supervisor:dev
 SUBSTRATE_KEYS_IMAGE := aviary-substrate-keys:dev
+MOCK_LLM_IMAGE := aviary-mock-llm:dev
 RUNNER_IMAGE := aviary-runner:dev
 HARNESS_BASE_IMAGE := aviary-harness-base:dev
 # The harnesses whose images make builds, as aviary-harness-<name>:dev.
@@ -92,7 +93,7 @@ IN_SERVICES := --network aviary-test-supervisor-$(CHECKOUT)_default \
 	--env AVIARY_TEST_VALKEY_URL=valkey://default:test@events-valkey:6379 \
 	--env AVIARY_TEST_REDIS_URL=redis://default:test@events-redis:6379
 
-.PHONY: sqlc lint test test-supervisor test-chart chart cluster-up cluster-down build images deploy gvisor headlamp
+.PHONY: sqlc lint test test-supervisor test-mock-llm test-chart chart cluster-up cluster-down build images deploy gvisor headlamp
 
 # Generates the Go code of the SQL queries. Run it after changing a query or
 # a migration.
@@ -111,13 +112,17 @@ lint:
 # target, for example
 # make test-supervisor TESTS='-run TestTurns ./supervisor/internal/store'
 test:
-	$(MAKE) --jobs $(if $(filter output-sync,$(.FEATURES)),--output-sync=target) test-supervisor test-chart
+	$(MAKE) --jobs $(if $(filter output-sync,$(.FEATURES)),--output-sync=target) test-supervisor test-mock-llm test-chart
 
 test-supervisor: TESTS ?= ./supervisor/...
 test-supervisor:
 	$(SERVICES) up --detach --wait --force-recreate
 	$(call GO,$(IN_SERVICES)) $(GO_TEST) $(TESTS); \
 		status=$$?; $(SERVICES) down --volumes; exit $$status
+
+test-mock-llm: TESTS ?= ./test/mock-llm/...
+test-mock-llm:
+	$(call GO) $(GO_TEST) $(TESTS)
 
 # Lints and renders the chart with the default values and with each values
 # file in test/chart, checks the output, and checks that invalid values are
@@ -213,6 +218,7 @@ cluster-down:
 build: $(SUBSTRATE_OUT)/source/go.mod
 	$(BUILD) --file images/supervisor/Dockerfile --tag $(SUPERVISOR_IMAGE) .
 	$(BUILD) --file images/substrate-keys/Dockerfile --tag $(SUBSTRATE_KEYS_IMAGE) $(SUBSTRATE_OUT)/source
+	$(BUILD) --file images/mock-llm/Dockerfile --tag $(MOCK_LLM_IMAGE) .
 	$(BUILD) --file images/runner/Dockerfile --tag $(RUNNER_IMAGE) .
 	$(BUILD) --tag $(HARNESS_BASE_IMAGE) images/harness-base
 	for harness in $(HARNESSES); do \
