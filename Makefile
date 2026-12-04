@@ -15,7 +15,7 @@ GO_IMAGE := $(DOCKER_IO)/library/golang:1.27.4-trixie@sha256:b54b2639de8c1bfe538
 SQLC_IMAGE := $(DOCKER_IO)/sqlc/sqlc:1.31.1@sha256:70f53171d27b2424e9358869975455a6e955a5aa8e58a998a270a6e34e525537
 
 # The directories of the Go module that hold packages.
-GO_DIRS := supervisor
+GO_DIRS := api supervisor
 GO_PACKAGES := $(addprefix ./,$(addsuffix /...,$(GO_DIRS)))
 # Runs Go in a container, so the host needs no Go toolchain. The argument is
 # extra docker options. The aviary-go volume caches modules and builds, and

@@ -1,0 +1,178 @@
+// Package v1 defines the requests and responses of the Supervisor's API
+// under /v1, as JSON. A resource has one type for both: a request that
+// creates or replaces a resource ignores the fields that only the Supervisor
+// sets, such as the ID and the times.
+//
+// The API keys of model providers and the values of headers are only ever
+// sent to the Supervisor. Its responses name the headers without their
+// values, and say whether a provider has a key.
+package v1
+
+import "time"
+
+// Error is the body of a response that refuses a request.
+type Error struct {
+	// Code names the refusal for programs, such as "not_found".
+	Code string `json:"code"`
+	// Message describes it for people.
+	Message string `json:"message"`
+}
+
+func (e *Error) Error() string { return e.Message }
+
+// Harness is a harness that agents can use.
+type Harness struct {
+	Name string `json:"name"`
+}
+
+// Harnesses is the response that lists the harnesses.
+type Harnesses struct {
+	Harnesses []Harness `json:"harnesses"`
+}
+
+// Header is a header of the requests to a model provider or an MCP server.
+type Header struct {
+	// Name is the header's name, which is kept in lowercase.
+	Name string `json:"name"`
+	// Value is the header's value, in requests only. A request that replaces
+	// a resource may leave it empty to keep the value that the header has,
+	// while the resource's URL stays the same.
+	Value string `json:"value,omitempty"`
+}
+
+// Provider is a model provider: a model endpoint and what the requests to it
+// carry. Sandboxes never get its key or the values of its headers: the
+// egress gateway puts them into the requests to the provider.
+type Provider struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	// URL is the base URL of the model endpoint.
+	URL string `json:"url"`
+	// Headers are the headers that every request to the endpoint carries
+	// besides its key.
+	Headers []Header `json:"headers,omitempty"`
+	// APIKey is the endpoint's key, in requests only. Every request to the
+	// endpoint carries it as a bearer token. A request that replaces a
+	// provider may leave it out to keep the key that the provider has,
+	// while the URL stays the same, or give "" for no key.
+	APIKey *string `json:"api_key,omitempty"`
+	// HasAPIKey reports whether the provider has a key.
+	HasAPIKey bool      `json:"has_api_key"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// Providers is the response that lists the providers.
+type Providers struct {
+	Providers []Provider `json:"providers"`
+}
+
+// Transports of MCP servers.
+const (
+	// TransportHTTP is a server at a URL, over Streamable HTTP.
+	TransportHTTP = "http"
+	// TransportStdio is a command that the harness runs in the sandbox.
+	TransportStdio = "stdio"
+)
+
+// McpServer is an MCP server, whose tools agents can use.
+type McpServer struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	// Transport is TransportHTTP or TransportStdio.
+	Transport string `json:"transport"`
+	// URL and Headers are those of a server over TransportHTTP. Every
+	// request to the server carries the headers, which the egress gateway
+	// puts into it: sandboxes never get their values.
+	URL     string   `json:"url,omitempty"`
+	Headers []Header `json:"headers,omitempty"`
+	// Command, Args and Env are the command of a server over
+	// TransportStdio, its arguments and its environment variables. They
+	// reach the sandbox as they are.
+	Command   string            `json:"command,omitempty"`
+	Args      []string          `json:"args,omitempty"`
+	Env       map[string]string `json:"env,omitempty"`
+	CreatedAt time.Time         `json:"created_at"`
+	UpdatedAt time.Time         `json:"updated_at"`
+}
+
+// McpServers is the response that lists the MCP servers.
+type McpServers struct {
+	McpServers []McpServer `json:"mcp_servers"`
+}
+
+// Agent is an agent: a harness with a model, instructions and tools. Clients
+// talk to it over the A2A protocol at /a2a/agents/{id}.
+type Agent struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	// Harness is the name of one of the installation's harnesses. It does
+	// not change.
+	Harness string `json:"harness"`
+	// Instructions, if not empty, are given to the agent before every turn.
+	Instructions string `json:"instructions,omitempty"`
+	// Provider is the ID of the provider of the agent's model, and Model
+	// the provider's name for the model.
+	Provider string `json:"provider"`
+	Model    string `json:"model"`
+	// McpServers are the IDs of the MCP servers that the agent uses.
+	McpServers []string  `json:"mcp_servers,omitempty"`
+	CreatedAt  time.Time `json:"created_at"`
+	UpdatedAt  time.Time `json:"updated_at"`
+}
+
+// Agents is the response that lists the agents.
+type Agents struct {
+	Agents []Agent `json:"agents"`
+}
+
+// Session is a conversation with an agent, which runs in a sandbox of its
+// own. It is the context of the A2A protocol with the same ID, and begins
+// with the first message that is sent to the agent without a context.
+type Session struct {
+	ID      string `json:"id"`
+	AgentID string `json:"agent_id"`
+	// Title is the title that the harness gave the conversation, if it gave
+	// one.
+	Title     string     `json:"title,omitempty"`
+	CreatedAt time.Time  `json:"created_at"`
+	EndedAt   *time.Time `json:"ended_at,omitempty"`
+	// EndReason is "expired" for a session that ended because it was not
+	// used for longer than the installation keeps sandboxes, and
+	// "agent_deleted" for one whose agent was deleted.
+	EndReason string `json:"end_reason,omitempty"`
+	// Sandbox is the state of the session's sandbox: "awake", "asleep" or
+	// "lost". It is empty if the session has none.
+	Sandbox string `json:"sandbox,omitempty"`
+	// LastTurn is the session's newest turn.
+	LastTurn *Turn `json:"last_turn,omitempty"`
+}
+
+// Sessions is the response that lists sessions, newest first.
+type Sessions struct {
+	Sessions []Session `json:"sessions"`
+}
+
+// Turn states.
+const (
+	TurnQueued    = "queued"
+	TurnRunning   = "running"
+	TurnCompleted = "completed"
+	TurnFailed    = "failed"
+	TurnCancelled = "cancelled"
+	TurnExpired   = "expired"
+)
+
+// Turn is how a message to a session, and the work that the agent does in
+// reply, runs. It is the task of the A2A protocol with the same ID.
+type Turn struct {
+	ID string `json:"id"`
+	// State is one of the turn states.
+	State string `json:"state"`
+	// Waiting reports whether the turn waits for a person's answer to an
+	// approval request of its harness.
+	Waiting   bool       `json:"waiting,omitempty"`
+	CreatedAt time.Time  `json:"created_at"`
+	EndedAt   *time.Time `json:"ended_at,omitempty"`
+}

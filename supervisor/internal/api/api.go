@@ -1,0 +1,217 @@
+// Package api serves the Supervisor's HTTP API: the registry of model
+// providers, MCP servers and agents under /v1, and each agent as an agent of
+// the Agent2Agent (A2A) protocol under /a2a. It authenticates no one: an
+// installation puts in front of it what decides who may call it.
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"mime"
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/google/uuid"
+
+	v1 "aviary/api/v1"
+	"aviary/supervisor/internal/driver"
+	"aviary/supervisor/internal/events"
+	"aviary/supervisor/internal/store"
+)
+
+const maxBodyBytes = 1 << 20
+
+// keepalive is how long an event stream may stay silent before a comment is
+// sent. The comment keeps proxies from closing the connection as idle, and
+// detects clients that went away.
+const keepalive = 15 * time.Second
+
+// Default and maximum page sizes of the session lists.
+const (
+	defaultListed = 20
+	maxListed     = 100
+)
+
+type api struct {
+	store  *store.Store
+	events *events.Streams
+	driver *driver.Driver
+	// address is where clients reach the API, or empty if the installation
+	// does not say.
+	address string
+	closing <-chan struct{}
+}
+
+// apiError is an error that refuses a request with the status and the body.
+type apiError struct {
+	body   v1.Error
+	status int
+}
+
+func (e *apiError) Error() string { return e.body.Message }
+
+func refusal(status int, code, message string) *apiError {
+	return &apiError{body: v1.Error{Code: code, Message: message}, status: status}
+}
+
+var (
+	errNotFound    = refusal(http.StatusNotFound, "not_found", "no such resource")
+	errSessionBusy = refusal(http.StatusConflict, "session_busy", "the session has an unfinished turn")
+	errSessionOver = refusal(http.StatusConflict, "session_ended", "the session has ended")
+	errAgentGone   = refusal(http.StatusConflict, "agent_deleted", "the agent is deleted")
+	errInUse       = refusal(http.StatusConflict, "provider_in_use", "an agent uses the provider")
+	errInternal    = refusal(http.StatusInternalServerError, "internal", "internal error")
+	errNoBody      = refusal(http.StatusBadRequest, "invalid_request", "request body is required")
+	errNotJSON     = refusal(http.StatusUnsupportedMediaType, "unsupported_media_type", "the request body must be application/json")
+)
+
+// New returns the API handler. Its event streams end when ctx is done, if
+// not before. address is where clients reach the API, such as
+// https://aviary.example.com, or empty: the API then names the address at
+// which each request reached it.
+func New(ctx context.Context, st *store.Store, ev *events.Streams, dr *driver.Driver, address string) http.Handler {
+	a := &api{store: st, events: ev, driver: dr, address: address, closing: ctx.Done()}
+	mux := http.NewServeMux()
+	mux.Handle("GET /healthz", handler(func(w http.ResponseWriter, _ *http.Request) error {
+		w.WriteHeader(http.StatusNoContent)
+		return nil
+	}))
+	mux.Handle("GET /v1/harnesses", handler(a.listHarnesses))
+	mux.Handle("POST /v1/providers", handler(a.createProvider))
+	mux.Handle("GET /v1/providers", handler(a.listProviders))
+	mux.Handle("GET /v1/providers/{provider}", handler(a.getProvider))
+	mux.Handle("PUT /v1/providers/{provider}", handler(a.replaceProvider))
+	mux.Handle("DELETE /v1/providers/{provider}", handler(a.deleteProvider))
+	mux.Handle("POST /v1/mcp-servers", handler(a.createMcpServer))
+	mux.Handle("GET /v1/mcp-servers", handler(a.listMcpServers))
+	mux.Handle("GET /v1/mcp-servers/{server}", handler(a.getMcpServer))
+	mux.Handle("PUT /v1/mcp-servers/{server}", handler(a.replaceMcpServer))
+	mux.Handle("DELETE /v1/mcp-servers/{server}", handler(a.deleteMcpServer))
+	mux.Handle("POST /v1/agents", handler(a.createAgent))
+	mux.Handle("GET /v1/agents", handler(a.listAgents))
+	mux.Handle("GET /v1/agents/{agent}", handler(a.getAgent))
+	mux.Handle("PUT /v1/agents/{agent}", handler(a.replaceAgent))
+	mux.Handle("DELETE /v1/agents/{agent}", handler(a.deleteAgent))
+	mux.Handle("GET /v1/agents/{agent}/sessions", handler(a.listSessions))
+	mux.Handle("GET /v1/sessions/{session}", handler(a.getSession))
+	mux.Handle("DELETE /v1/sessions/{session}", handler(a.endSession))
+	a.serveAgents(mux)
+	return mux
+}
+
+func (a *api) listHarnesses(w http.ResponseWriter, _ *http.Request) error {
+	listed := v1.Harnesses{Harnesses: []v1.Harness{}}
+	for _, name := range a.driver.Harnesses() {
+		listed.Harnesses = append(listed.Harnesses, v1.Harness{Name: name})
+	}
+	respond(w, http.StatusOK, listed)
+	return nil
+}
+
+// handler adapts a function that returns an error, which becomes the
+// response that refuses the request.
+type handler func(w http.ResponseWriter, r *http.Request) error
+
+func (h handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	err := h(w, r)
+	if err == nil {
+		return
+	}
+	var failure *apiError
+	var large *http.MaxBytesError
+	switch {
+	case errors.As(err, &failure):
+	case errors.As(err, &large):
+		failure = refusal(http.StatusRequestEntityTooLarge, "too_large", "the request body is too large")
+	case errors.Is(err, store.ErrNotFound):
+		failure = errNotFound
+	case errors.Is(err, store.ErrSessionBusy):
+		failure = errSessionBusy
+	case errors.Is(err, store.ErrSessionEnded):
+		failure = errSessionOver
+	case errors.Is(err, store.ErrAgentDeleted):
+		failure = errAgentGone
+	case errors.Is(err, store.ErrInUse):
+		failure = errInUse
+	default:
+		slog.ErrorContext(r.Context(), "request failed", "method", r.Method, "path", r.URL.Path, "error", err)
+		failure = errInternal
+	}
+	respond(w, failure.status, failure.body)
+}
+
+// pathID returns the named path value as a UUID. A malformed ID is reported
+// as not found.
+func pathID(r *http.Request, name string) (uuid.UUID, error) {
+	id, err := uuid.Parse(r.PathValue(name))
+	if err != nil {
+		return uuid.Nil, errNotFound
+	}
+	return id, nil
+}
+
+// queryNumber returns the named query parameter, which must be a number from
+// 1 to most, or absent if it is not set.
+func queryNumber(r *http.Request, name string, absent, most int) (int, error) {
+	value := r.URL.Query().Get(name)
+	if value == "" {
+		return absent, nil
+	}
+	number, err := strconv.Atoi(value)
+	if err != nil || number < 1 || number > most {
+		return 0, invalid(name + " must be a number from 1 to " + strconv.Itoa(most))
+	}
+	return number, nil
+}
+
+// queryID returns the named query parameter as a UUID, or absent if it is
+// not set.
+func queryID(r *http.Request, name string, absent uuid.UUID) (uuid.UUID, error) {
+	value := r.URL.Query().Get(name)
+	if value == "" {
+		return absent, nil
+	}
+	id, err := uuid.Parse(value)
+	if err != nil {
+		return uuid.Nil, invalid(name + " must be an ID")
+	}
+	return id, nil
+}
+
+func invalid(message string) error {
+	return refusal(http.StatusBadRequest, "invalid_request", message)
+}
+
+// decode reads the request's body, which must be JSON and say so. A page in
+// a browser cannot send such a request to another site without that site's
+// leave, which the API gives to none.
+func decode(w http.ResponseWriter, r *http.Request, into any) error {
+	if media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || media != "application/json" {
+		return errNotJSON
+	}
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+	decoder.DisallowUnknownFields()
+	var large *http.MaxBytesError
+	switch err := decoder.Decode(into); {
+	case errors.Is(err, io.EOF):
+		return errNoBody
+	case errors.As(err, &large):
+		return err
+	case err != nil:
+		return invalid("request body is not valid JSON for this endpoint")
+	}
+	return nil
+}
+
+func respond(w http.ResponseWriter, status int, body any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	// The status is already sent, so a failed write can only be logged.
+	if err := json.NewEncoder(w).Encode(body); err != nil {
+		slog.Error("write response", "error", err)
+	}
+}

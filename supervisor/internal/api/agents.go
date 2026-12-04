@@ -1,0 +1,173 @@
+package api
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+
+	"github.com/google/uuid"
+
+	v1 "aviary/api/v1"
+	"aviary/supervisor/internal/store"
+)
+
+var (
+	errNoProvider  = invalid("provider must be the ID of a model provider")
+	errNoMcpServer = invalid("mcp_servers must be IDs of MCP servers")
+	// errAgentBusy refuses to delete an agent while one of its sessions has a
+	// turn that has not ended.
+	errAgentBusy = refusal(http.StatusConflict, "session_busy", "a session of the agent has an unfinished turn")
+)
+
+func agentShown(agent store.Agent) v1.Agent {
+	shown := v1.Agent{
+		ID: agent.ID.String(), Name: agent.Name, Description: agent.Description, Harness: agent.Harness,
+		Instructions: agent.Instructions, Provider: agent.Provider.String(), Model: agent.Model,
+		CreatedAt: agent.CreatedAt, UpdatedAt: agent.UpdatedAt,
+	}
+	for _, server := range agent.McpServers {
+		shown.McpServers = append(shown.McpServers, server.String())
+	}
+	return shown
+}
+
+// readAgent decodes and validates a request to create an agent, or to
+// replace the agent had, whose harness does not change.
+func (a *api) readAgent(w http.ResponseWriter, r *http.Request, had *store.Agent) (store.Agent, error) {
+	var request v1.Agent
+	if err := decode(w, r, &request); err != nil {
+		return store.Agent{}, err
+	}
+	read := store.Agent{
+		Name: request.Name, Description: request.Description, Harness: request.Harness,
+		Instructions: request.Instructions, Model: request.Model,
+	}
+	switch {
+	case strings.TrimSpace(request.Name) == "":
+		return store.Agent{}, invalid("name is required")
+	case had != nil && request.Harness != "" && request.Harness != had.Harness:
+		return store.Agent{}, invalid("harness cannot change: create another agent")
+	case had != nil:
+		read.ID, read.Harness = had.ID, had.Harness
+	case !a.driver.HasHarness(request.Harness):
+		return store.Agent{}, invalid(fmt.Sprintf("harness must be one of %s", strings.Join(a.driver.Harnesses(), ", ")))
+	}
+	if strings.TrimSpace(request.Model) == "" {
+		return store.Agent{}, invalid("model is required")
+	}
+	var err error
+	if read.Provider, err = providerID(request.Provider); err != nil {
+		return store.Agent{}, err
+	}
+	for _, given := range request.McpServers {
+		id, err := uuid.Parse(given)
+		if err != nil {
+			return store.Agent{}, errNoMcpServer
+		}
+		if slices.Contains(read.McpServers, id) {
+			return store.Agent{}, invalid("mcp_servers must not name a server twice")
+		}
+		read.McpServers = append(read.McpServers, id)
+	}
+	return read, nil
+}
+
+// registered returns the error for a request that names a provider or an MCP
+// server that does not exist.
+func registered(err error) error {
+	switch {
+	case errors.Is(err, store.ErrNoProvider):
+		return errNoProvider
+	case errors.Is(err, store.ErrNoMcpServer):
+		return errNoMcpServer
+	}
+	return err
+}
+
+func (a *api) createAgent(w http.ResponseWriter, r *http.Request) error {
+	read, err := a.readAgent(w, r, nil)
+	if err != nil {
+		return err
+	}
+	created, err := a.store.CreateAgent(r.Context(), read)
+	if err != nil {
+		return registered(err)
+	}
+	respond(w, http.StatusCreated, agentShown(created))
+	return nil
+}
+
+func (a *api) listAgents(w http.ResponseWriter, r *http.Request) error {
+	agents, err := a.store.Agents(r.Context())
+	if err != nil {
+		return err
+	}
+	listed := v1.Agents{Agents: []v1.Agent{}}
+	for _, agent := range agents {
+		listed.Agents = append(listed.Agents, agentShown(agent))
+	}
+	respond(w, http.StatusOK, listed)
+	return nil
+}
+
+// agent returns the agent that the path names. A deleted agent is not found.
+func (a *api) agent(r *http.Request) (store.Agent, error) {
+	id, err := pathID(r, "agent")
+	if err != nil {
+		return store.Agent{}, err
+	}
+	agent, err := a.store.Agent(r.Context(), id)
+	if err == nil && agent.DeletedAt != nil {
+		return store.Agent{}, errNotFound
+	}
+	return agent, err
+}
+
+func (a *api) getAgent(w http.ResponseWriter, r *http.Request) error {
+	agent, err := a.agent(r)
+	if err != nil {
+		return err
+	}
+	respond(w, http.StatusOK, agentShown(agent))
+	return nil
+}
+
+func (a *api) replaceAgent(w http.ResponseWriter, r *http.Request) error {
+	had, err := a.agent(r)
+	if err != nil {
+		return err
+	}
+	read, err := a.readAgent(w, r, &had)
+	if err != nil {
+		return err
+	}
+	replaced, err := a.store.ReplaceAgent(r.Context(), read)
+	if errors.Is(err, store.ErrAgentDeleted) {
+		return errNotFound
+	}
+	if err != nil {
+		return registered(err)
+	}
+	respond(w, http.StatusOK, agentShown(replaced))
+	return nil
+}
+
+// deleteAgent deletes the agent, which ends its sessions and deletes their
+// sandboxes.
+func (a *api) deleteAgent(w http.ResponseWriter, r *http.Request) error {
+	agent, err := a.agent(r)
+	if err != nil {
+		return err
+	}
+	_, err = a.driver.DeleteAgent(r.Context(), agent.ID)
+	if errors.Is(err, store.ErrSessionBusy) {
+		return errAgentBusy
+	}
+	if err != nil {
+		return err
+	}
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}

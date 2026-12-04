@@ -23,8 +23,12 @@ const (
 )
 
 // ApprovalRequested reports that the turn's harness asks a person, and waits
-// for the answer.
-const ApprovalRequested = approvalRequested
+// for the answer. ApprovalResolved reports that the request no longer waits:
+// the harness has its answer, or the request was cancelled.
+const (
+	ApprovalRequested = approvalRequested
+	ApprovalResolved  = approvalResolved
+)
 
 // Item types.
 const (
