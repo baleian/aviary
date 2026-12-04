@@ -93,7 +93,7 @@ IN_SERVICES := --network aviary-test-supervisor-$(CHECKOUT)_default \
 	--env AVIARY_TEST_VALKEY_URL=valkey://default:test@events-valkey:6379 \
 	--env AVIARY_TEST_REDIS_URL=redis://default:test@events-redis:6379
 
-.PHONY: sqlc lint test test-supervisor test-mock-llm test-chart chart cluster-up cluster-down build images deploy gvisor headlamp
+.PHONY: sqlc lint test test-supervisor test-mock-llm test-chart chart cluster-up cluster-down build images deploy gvisor headlamp grafana
 
 # Generates the Go code of the SQL queries. Run it after changing a query or
 # a migration.
@@ -315,3 +315,26 @@ headlamp:
 	$(KUBECTL) apply -f hack/kind/headlamp.yaml
 	$(KUBECTL) --namespace headlamp rollout status deployment/headlamp --timeout 300s
 	@echo "Headlamp is at http://localhost:4466"
+
+# Installs Prometheus for the metrics of Aviary and Agent Substrate, Loki and
+# Alloy for the logs of the pods in aviary-system, ate-system and
+# aviary-runtime, and Grafana with the dashboards in deploy/grafana at
+# http://localhost:3000. Each reads its configuration only when it starts, so
+# Grafana is restarted, and the others, whose data lasts only as long as their
+# pods, are restarted when their ConfigMap changes.
+grafana:
+	$(KUBECTL) create namespace monitoring --dry-run=client --output yaml | $(KUBECTL) apply -f -
+	$(KUBECTL) create configmap grafana-dashboards --namespace monitoring \
+		--from-file deploy/grafana/aviary.json --from-file deploy/grafana/substrate.json --dry-run=client --output yaml | \
+		$(KUBECTL) apply --server-side -f -
+	$(KUBECTL) apply -f hack/kind/prometheus.yaml -f hack/kind/loki.yaml -f hack/kind/alloy.yaml -f hack/kind/grafana.yaml
+	for app in prometheus loki alloy; do \
+		version=$$($(KUBECTL) --namespace monitoring get configmap $$app --output jsonpath='{.metadata.resourceVersion}') && \
+		$(KUBECTL) --namespace monitoring patch deployment $$app --type merge \
+			--patch '{"spec": {"template": {"metadata": {"annotations": {"aviary.io/config-version": "'$$version'"}}}}}' || exit 1; \
+	done
+	$(KUBECTL) --namespace monitoring rollout restart deployment/grafana
+	for app in prometheus loki alloy grafana; do \
+		$(KUBECTL) --namespace monitoring rollout status deployment/$$app --timeout 300s || exit 1; \
+	done
+	@echo "Grafana is at http://localhost:3000"
