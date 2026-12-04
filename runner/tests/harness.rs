@@ -1,0 +1,1341 @@
+//! Tests that the harness images run sessions as the runner needs them to.
+//!
+//! A session runs in a container of the image, started the way a sandbox
+//! starts it, and the test sends turns to its runner. The containers share an
+//! internal network with mock-llm, which serves as their model, their MCP
+//! servers over HTTP and a forward proxy that refuses every request, so the
+//! test sees anything else they fetch.
+//!
+//! The tests are ignored unless asked for, since they need the images:
+//! AVIARY_HARNESS_IMAGES lists the harness images to test,
+//! AVIARY_RUNNER_IMAGE names the runner's image, and AVIARY_MODEL_IMAGE names
+//! mock-llm's.
+
+mod support;
+
+use std::future::Future;
+use std::process::Stdio;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use reqwest::StatusCode;
+use serde_json::{Value, json};
+use tokio::io::AsyncWriteExt;
+use tokio::process::Command;
+use tokio::time;
+
+use support::{Event, Following, Session, said};
+
+/// How long a test waits for a container to start or for the next event of a
+/// turn.
+const PATIENCE: Duration = Duration::from_secs(120);
+
+/// mock-llm's API key. With no egress gateway in between, the harness is
+/// given the real key.
+const KEY: &str = "the-key-of-the-model";
+
+const PROXY: &str = "http://turn:the-key-of-the-model@model:8080";
+
+/// Forwards a port of the host to the runner, since the internal network
+/// publishes no ports.
+const FORWARDER_IMAGE: &str =
+    "alpine/socat:1.8.1.3@sha256:71131702f671a88b3808a70b7330f9679cd9b9933adcafadc191508edfe55bba";
+
+/// How long a test waits for the runner before it starts another forwarder.
+const FORWARDER_PATIENCE: Duration = Duration::from_secs(10);
+
+/// The forwarder's image at Docker Hub, or at the mirror that DOCKER_IO names.
+fn forwarder_image() -> String {
+    let registry = std::env::var("DOCKER_IO").unwrap_or_else(|_| "docker.io".to_owned());
+    format!("{registry}/{FORWARDER_IMAGE}")
+}
+
+fn images() -> Vec<String> {
+    let images = std::env::var("AVIARY_HARNESS_IMAGES")
+        .expect("AVIARY_HARNESS_IMAGES is not set: it lists the harness images to test");
+    images.split_whitespace().map(str::to_owned).collect()
+}
+
+/// The image of mock-llm, if AVIARY_MODEL_IMAGE does not name another.
+fn model_image() -> String {
+    std::env::var("AVIARY_MODEL_IMAGE").unwrap_or_else(|_| "aviary-mock-llm:dev".to_owned())
+}
+
+/// The image of the runner, which a sandbox mounts at /opt/aviary.
+fn runner_image() -> String {
+    std::env::var("AVIARY_RUNNER_IMAGE")
+        .expect("AVIARY_RUNNER_IMAGE is not set: it names the image of the runner")
+}
+
+/// Runs docker and returns its trimmed standard output. Panics if it fails.
+async fn docker(arguments: &[&str]) -> String {
+    let ran = Command::new("docker")
+        .args(arguments)
+        .output()
+        .await
+        .expect("run docker");
+    assert!(
+        ran.status.success(),
+        "docker {arguments:?} failed: {}",
+        String::from_utf8_lossy(&ran.stderr)
+    );
+    String::from_utf8_lossy(&ran.stdout).trim().to_owned()
+}
+
+/// Returns a unique word that starts with `prefix`.
+fn word(prefix: &str) -> String {
+    static MADE: AtomicU32 = AtomicU32::new(0);
+    let since = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    format!(
+        "{prefix}-{:x}{:x}",
+        since.as_nanos() & 0xffff_ffff,
+        MADE.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+/// The test environment of a harness image: a network of its own, with
+/// mock-llm on it.
+struct Bench {
+    image: String,
+    /// Unique on the machine. It names and labels the Docker objects of the
+    /// bench.
+    name: String,
+    made: AtomicU32,
+}
+
+/// A turn's message, with the agent's instructions and the MCP servers of the
+/// session.
+#[derive(Default)]
+struct Message<'a> {
+    text: &'a str,
+    instructions: &'a str,
+    mcp_servers: &'a [Value],
+    /// The model of the turn, if not "mock".
+    model: &'a str,
+}
+
+impl Bench {
+    async fn new(image: &str) -> Arc<Self> {
+        let bench = Arc::new(Self {
+            image: image.to_owned(),
+            name: word("aviary-test"),
+            made: AtomicU32::new(0),
+        });
+        let label = bench.label();
+        // No route out, as from a sandbox.
+        docker(&[
+            "network",
+            "create",
+            "--internal",
+            "--label",
+            &label,
+            &bench.name,
+        ])
+        .await;
+        let model = format!("{}-model", bench.name);
+        docker(&[
+            "run",
+            "--detach",
+            "--name",
+            &model,
+            "--label",
+            &label,
+            "--network",
+            &bench.name,
+            "--network-alias",
+            "model",
+            "--env",
+            &format!("MOCK_LLM_API_KEY={KEY}"),
+            &model_image(),
+        ])
+        .await;
+        let began = Instant::now();
+        while !docker(&["logs", &model]).await.contains("listening") {
+            assert!(began.elapsed() < PATIENCE, "mock-llm did not start");
+            time::sleep(Duration::from_millis(50)).await;
+        }
+        bench
+    }
+
+    fn label(&self) -> String {
+        format!("aviary-test={}", self.name)
+    }
+
+    fn next(&self, what: &str) -> String {
+        format!(
+            "{}-{what}-{}",
+            self.name,
+            self.made.fetch_add(1, Ordering::Relaxed)
+        )
+    }
+
+    /// Returns what mock-llm has logged, a JSON object a line.
+    async fn logged(&self) -> Vec<Value> {
+        let log = docker(&["logs", &format!("{}-model", self.name)]).await;
+        log.lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect()
+    }
+
+    /// Returns the hosts that the harness and the agent's tools asked the
+    /// proxy for.
+    async fn asked(&self) -> Vec<String> {
+        let mut hosts: Vec<String> = self
+            .logged()
+            .await
+            .iter()
+            .filter(|line| line["msg"] == "refused proxy request")
+            .filter_map(|line| line["host"].as_str().map(str::to_owned))
+            .collect();
+        hosts.sort();
+        hosts.dedup();
+        hosts
+    }
+
+    /// Reports whether the model has refused a request because it carried a
+    /// picture.
+    async fn refused_a_picture(&self) -> bool {
+        let logged = self.logged().await;
+        logged
+            .iter()
+            .any(|line| line["failure"] == "the model takes no pictures")
+    }
+
+    /// Starts a new session, with a new volume as its home.
+    async fn session(&self) -> Sitting {
+        let home = self.next("home");
+        docker(&["volume", "create", "--label", &self.label(), &home]).await;
+        self.sitting(home).await
+    }
+
+    /// Moves the session to a new container with the same home, as when a
+    /// sandbox wakes from a snapshot that kept only its files.
+    async fn again(&self, sitting: Sitting) -> Sitting {
+        docker(&["rm", "--force", &sitting.harness]).await;
+        self.sitting(sitting.home).await
+    }
+
+    /// Starts a session container on the `home` volume, run as a sandbox runs
+    /// its image: as the agent's user, who cannot become root, in /, with the
+    /// runner from its own image.
+    async fn sitting(&self, home: String) -> Sitting {
+        let label = self.label();
+        let harness = self.next("harness");
+        docker(&[
+            "run",
+            "--detach",
+            "--name",
+            &harness,
+            "--label",
+            &label,
+            "--network",
+            &self.name,
+            "--user",
+            "10000:10000",
+            "--cap-drop",
+            "ALL",
+            "--security-opt",
+            "no-new-privileges",
+            "--workdir",
+            "/",
+            "--volume",
+            &format!("{home}:/home"),
+            "--mount",
+            &format!("type=image,source={},target=/opt/aviary", runner_image()),
+            "--env",
+            "HOME=/home",
+            "--env",
+            "AVIARY_MAX_TOOL_OUTPUT_BYTES=65536",
+            &self.image,
+            "/opt/aviary/aviary-runner",
+        ])
+        .await;
+        let mut sitting = Sitting {
+            image: self.image.clone(),
+            harness,
+            home,
+            runner: Session::at(String::new()),
+            turns: AtomicU32::new(0),
+        };
+        // The ways to the runner, one through each forwarder.
+        let mut ways: Vec<Session> = Vec::new();
+        let began = Instant::now();
+        loop {
+            // The forwarder starts with its published port and joins the
+            // network afterwards: Docker sometimes leaves the port
+            // unconnected when a container starts with both.
+            let forwarder = self.next("forwarder");
+            docker(&[
+                "run",
+                "--detach",
+                "--name",
+                &forwarder,
+                "--label",
+                &label,
+                "--publish",
+                "127.0.0.1::8700",
+                &forwarder_image(),
+                "tcp-listen:8700,fork,reuseaddr",
+                &format!("tcp-connect:{}:8700", sitting.harness),
+            ])
+            .await;
+            docker(&["network", "connect", &self.name, &forwarder]).await;
+            let port = docker(&["port", &forwarder, "8700/tcp"]).await;
+            ways.push(Session::at(format!("http://{port}")));
+            // Docker sometimes leaves the port unconnected all the same, for
+            // a while or for good, so another forwarder joins this one after
+            // some time, and the first way that answers is taken.
+            let added = Instant::now();
+            while added.elapsed() < FORWARDER_PATIENCE {
+                for way in 0..ways.len() {
+                    if listens(&ways[way]).await {
+                        sitting.runner = ways.swap_remove(way);
+                        return sitting;
+                    }
+                }
+                time::sleep(Duration::from_millis(50)).await;
+            }
+            assert!(
+                began.elapsed() < PATIENCE,
+                "{}: timed out waiting for the runner\n{}",
+                self.image,
+                sitting.log()
+            );
+        }
+    }
+}
+
+/// Reports whether the runner responds. The request times out, since a
+/// connection to a container that has just started can hang.
+async fn listens(runner: &Session) -> bool {
+    let client = reqwest::Client::new();
+    let asking = client
+        .get(format!("{}/turns/none/events", runner.url))
+        .send();
+    let asked = time::timeout(Duration::from_secs(2), asking).await;
+    matches!(asked, Ok(Ok(answer)) if answer.status() == StatusCode::NOT_FOUND)
+}
+
+impl Drop for Bench {
+    fn drop(&mut self) {
+        let docker = |arguments: &[&str]| {
+            let ran = std::process::Command::new("docker")
+                .args(arguments)
+                .output();
+            String::from_utf8_lossy(&ran.map(|ran| ran.stdout).unwrap_or_default()).into_owned()
+        };
+        let filter = format!("label={}", self.label());
+        for (list, remove) in [
+            (
+                vec!["ps", "--all", "--quiet"],
+                vec!["rm", "--force", "--volumes"],
+            ),
+            (
+                vec!["volume", "ls", "--quiet"],
+                vec!["volume", "rm", "--force"],
+            ),
+            (vec!["network", "ls", "--quiet"], vec!["network", "rm"]),
+        ] {
+            let mut list = list;
+            list.extend(["--filter", &filter]);
+            let found = docker(&list);
+            let mut remove = remove;
+            remove.extend(found.split_whitespace());
+            if found.trim().is_empty() {
+                continue;
+            }
+            docker(&remove);
+        }
+    }
+}
+
+/// A running session: its container, which runs the runner, and its home
+/// volume.
+struct Sitting {
+    image: String,
+    harness: String,
+    home: String,
+    runner: Session,
+    turns: AtomicU32,
+}
+
+impl Sitting {
+    /// Returns the container's log, which holds the output of the runner and
+    /// the harness.
+    fn log(&self) -> String {
+        let logged = std::process::Command::new("docker")
+            .args(["logs", &self.harness])
+            .output()
+            .expect("run docker");
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&logged.stdout),
+            String::from_utf8_lossy(&logged.stderr)
+        )
+    }
+
+    /// Starts the next turn of the session.
+    async fn start(&self, message: Message<'_>) -> Turn<'_> {
+        let id = format!("t{}", self.turns.fetch_add(1, Ordering::Relaxed) + 1);
+        let environment = json!({
+            "AVIARY_LLM_BASE_URL": "http://model:8080/v1",
+            "AVIARY_LLM_MODEL": if message.model.is_empty() { "mock" } else { message.model },
+            "AVIARY_LLM_API_KEY": KEY,
+            "AVIARY_LLM_HEADERS": "{}",
+            // The test sees what else the harness fetches.
+            "HTTP_PROXY": PROXY, "HTTPS_PROXY": PROXY, "NO_PROXY": "localhost,127.0.0.1,::1,model",
+            "http_proxy": PROXY, "https_proxy": PROXY, "no_proxy": "localhost,127.0.0.1,::1,model",
+            "NODE_USE_ENV_PROXY": "1",
+        });
+        let started = self
+            .runner
+            .turn_with(
+                &id,
+                json!({
+                    "text": message.text,
+                    "instructions": message.instructions,
+                    "environment": environment,
+                    "mcp_servers": message.mcp_servers,
+                }),
+            )
+            .await;
+        assert_eq!(started, StatusCode::NO_CONTENT, "{}: {id}", self.image);
+        let following = self.runner.follow(&id, 0).await;
+        assert_eq!(following.status, StatusCode::OK, "{}: {id}", self.image);
+        Turn {
+            sitting: self,
+            id,
+            following,
+            events: Vec::new(),
+        }
+    }
+
+    /// Runs the next turn of the session to its end.
+    async fn run(&self, message: Message<'_>) -> Ended {
+        self.start(message).await.end().await
+    }
+
+    /// Runs a turn with only a message.
+    async fn say(&self, text: &str) -> Ended {
+        let text = Message {
+            text,
+            ..Message::default()
+        };
+        self.run(text).await
+    }
+
+    /// Lists the files in the session's workspace.
+    async fn files(&self) -> String {
+        docker(&["exec", &self.harness, "ls", "/home/workspace"]).await
+    }
+
+    /// Writes a file in the session's sandbox, as the agent's user.
+    async fn write(&self, path: &str, content: &[u8]) {
+        let written = r#"mkdir -p "$(dirname "$1")" && cat > "$1""#;
+        let mut writing = Command::new("docker")
+            .args(["exec", "--interactive", &self.harness])
+            .args(["sh", "-c", written, "sh", path])
+            .stdin(Stdio::piped())
+            .spawn()
+            .expect("run docker");
+        let mut input = writing.stdin.take().expect("no stdin");
+        input.write_all(content).await.expect("write to docker");
+        drop(input);
+        let status = writing.wait().await.expect("wait for docker");
+        assert!(status.success(), "{}: write {path}", self.image);
+    }
+
+    /// Returns the size of the session's home in megabytes.
+    async fn megabytes(&self) -> u64 {
+        let used = docker(&[
+            "exec",
+            &self.harness,
+            "du",
+            "--summarize",
+            "--block-size=1M",
+            "/home",
+        ])
+        .await;
+        used.split_whitespace().next().unwrap().parse().unwrap()
+    }
+
+    /// Kills the harness between turns, as if it had crashed: every child of
+    /// the runner, which is PID 1.
+    async fn end_harness(&self) {
+        let ended = "for stat in /proc/[0-9]*/stat; do read -r pid name state parent rest < $stat; \
+                     [ \"$parent\" != 1 ] || kill \"$pid\"; done";
+        docker(&["exec", &self.harness, "sh", "-c", ended]).await;
+        time::sleep(Duration::from_millis(500)).await;
+    }
+
+    /// Returns the CPU seconds that the container has used.
+    async fn cpu(&self) -> f64 {
+        let stat = docker(&["exec", &self.harness, "cat", "/sys/fs/cgroup/cpu.stat"]).await;
+        let used = stat
+            .lines()
+            .find_map(|line| line.strip_prefix("usage_usec "))
+            .expect("no usage_usec in cpu.stat");
+        used.trim().parse::<f64>().unwrap() / 1e6
+    }
+}
+
+/// A running turn.
+struct Turn<'a> {
+    sitting: &'a Sitting,
+    id: String,
+    following: Following,
+    /// The events read so far.
+    events: Vec<Event>,
+}
+
+/// A turn that has ended.
+struct Ended {
+    image: String,
+    events: Vec<Event>,
+    /// The container's log, for failure messages.
+    log: String,
+}
+
+/// Returns the data of the tool events, concatenated.
+fn tools(events: &[Event]) -> String {
+    events
+        .iter()
+        .filter(|event| event.name.starts_with("tool."))
+        .map(|event| event.data.to_string())
+        .collect()
+}
+
+fn find<'a>(events: &'a [Event], name: &str) -> Option<&'a Event> {
+    events.iter().find(|event| event.name == name)
+}
+
+impl Turn<'_> {
+    /// Reads events until `holds` is true of them. Panics with `what` if the
+    /// turn ends or times out first.
+    async fn until(&mut self, what: &str, holds: impl Fn(&[Event]) -> bool) {
+        while !holds(&self.events) {
+            let read = time::timeout(PATIENCE, self.following.next()).await;
+            match read {
+                Ok(Some(event)) => self.events.push(event),
+                _ => panic!(
+                    "{}: {what}; events: {:?}\n{}",
+                    self.sitting.image,
+                    self.events,
+                    self.sitting.log()
+                ),
+            }
+        }
+    }
+
+    async fn cancel(&mut self) {
+        let told = self.sitting.runner.cancel(&self.id).await;
+        assert_eq!(told, StatusCode::NO_CONTENT);
+    }
+
+    /// Waits for the turn to end.
+    async fn end(mut self) -> Ended {
+        loop {
+            let read = time::timeout(PATIENCE, self.following.next()).await;
+            match read {
+                Ok(Some(event)) => self.events.push(event),
+                Ok(None) => break,
+                Err(_) => panic!(
+                    "{}: timed out waiting for the turn to end; events: {:?}\n{}",
+                    self.sitting.image,
+                    self.events,
+                    self.sitting.log()
+                ),
+            }
+        }
+        Ended {
+            image: self.sitting.image.clone(),
+            events: self.events,
+            log: self.sitting.log(),
+        }
+    }
+}
+
+impl Ended {
+    /// Returns the stop reason if the turn finished.
+    fn stopped(&self) -> Option<&str> {
+        let last = self.events.last().filter(|last| last.name == "finished")?;
+        last.data["stop_reason"].as_str()
+    }
+
+    /// Asserts that the turn finished with end_turn.
+    fn completed(&self) -> &Self {
+        assert!(
+            self.stopped() == Some("end_turn"),
+            "{}: last event = {:?}, want finished with end_turn\n{}",
+            self.image,
+            self.events.last(),
+            self.log
+        );
+        self
+    }
+
+    /// Asserts that the turn failed for `reason`, with a message.
+    fn failed(&self, reason: &str) -> &Self {
+        let last = self.events.last().expect("turn has no events");
+        assert!(
+            last.name == "failed"
+                && last.data["reason"] == reason
+                && last.data["message"]
+                    .as_str()
+                    .is_some_and(|message| !message.is_empty()),
+            "{}: last event = {last:?}, want failed with reason {reason}\n{}",
+            self.image,
+            self.log
+        );
+        self
+    }
+
+    /// Asserts that the agent's message contains `text`.
+    fn says(&self, text: &str) -> &Self {
+        let said = said(&self.events);
+        assert!(
+            said.contains(text),
+            "{}: agent said {said:?}, want it to contain {text:?}",
+            self.image
+        );
+        self
+    }
+
+    /// Returns the harness session ID of the turn.
+    fn session(&self) -> String {
+        let started = find(&self.events, "started").expect("no started event");
+        started.data["harness_session_id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+}
+
+/// Runs `check` for every harness image concurrently, each on a bench of its
+/// own.
+async fn each<Check, Checking>(check: Check)
+where
+    Check: Fn(Arc<Bench>) -> Checking,
+    Checking: Future<Output = ()> + Send + 'static,
+{
+    let mut checks = Vec::new();
+    for image in images() {
+        let bench = Bench::new(&image).await;
+        checks.push((image, tokio::spawn(check(bench))));
+    }
+    let mut failed = Vec::new();
+    for (image, checked) in checks {
+        if checked.await.is_err() {
+            failed.push(image);
+        }
+    }
+    assert!(failed.is_empty(), "failed for images {failed:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the harness images"]
+async fn session_continues_from_its_home() {
+    each(|bench| async move {
+        let session = bench.session().await;
+        let content = word("content");
+        let write = format!("run printf {content} > note.txt");
+        let first = session.say(&write).await;
+        first.completed();
+        // The command may be in the tool call or in an update of it.
+        assert!(
+            tools(&first.events).contains(&content),
+            "{}: no tool event contains the command: {:?}",
+            first.image,
+            first.events
+        );
+        // A harness reports the usage of its last model response or of all of
+        // them, and mock-llm reports the same usage for every response.
+        let usage = &first.events.last().unwrap().data["usage"];
+        let answers = usage["total_tokens"].as_i64().unwrap_or(0) / 18;
+        assert!(
+            answers >= 1
+                && usage["input_tokens"] == 11 * answers
+                && usage["output_tokens"] == 7 * answers,
+            "{}: unexpected usage {usage}",
+            first.image
+        );
+
+        let second = session.say("recall").await;
+        second.completed().says(&write);
+        assert_eq!(second.session(), first.session(), "{}", second.image);
+
+        session.end_harness().await;
+        let third = session.say("recall").await;
+        third.completed().says(&write);
+        assert_eq!(third.session(), first.session(), "{}", third.image);
+        session
+            .say("run cat note.txt")
+            .await
+            .completed()
+            .says(&content);
+
+        // Catches a harness that downloads large data into every new home.
+        let megabytes = session.megabytes().await;
+        assert!(
+            megabytes < 50,
+            "{}: session home uses {megabytes} MB, want < 50",
+            bench.image
+        );
+
+        let elsewhere = bench.session().await;
+        elsewhere.say("recall").await.completed().says("nothing");
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the harness images"]
+async fn session_resumes_in_a_new_sandbox() {
+    each(|bench| async move {
+        let session = bench.session().await;
+        let content = word("content");
+        let write = format!("run printf {content} > note.txt");
+        let first = session.say(&write).await;
+        first.completed();
+
+        let later = bench.again(session).await;
+        let recalled = later.say("recall").await;
+        recalled.completed().says(&write);
+        assert_eq!(recalled.session(), first.session(), "{}", recalled.image);
+        later
+            .say("run cat note.txt")
+            .await
+            .completed()
+            .says(&content);
+    })
+    .await;
+}
+
+/// A Python package that mock-llm serves, for tests to install.
+const PACKAGE: &str = "http://model:8080/packages/aviary_probe-1.0-py3-none-any.whl";
+
+/// The agent cannot become root, and npm, pip and uv install into its home.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the harness images"]
+async fn agent_installs_into_its_home_without_root() {
+    each(|bench| async move {
+        let session = bench.session().await;
+        let who = session
+            .say("run echo I am $(id -un) in $(pwd) with the home $HOME, and npm installs into $(npm config get prefix)")
+            .await;
+        who.completed();
+        let told = tools(&who.events);
+        assert!(
+            told.contains("I am agent in /home/workspace with the home /home, and npm installs into /home/.local"),
+            "{}: {told}",
+            who.image
+        );
+        let installed = session
+            .say(&format!(
+                "run pip install {PACKAGE} && pip show aviary-probe"
+            ))
+            .await;
+        installed.completed();
+        let told = tools(&installed.events);
+        assert!(
+            told.contains("Location: /home/.local/lib/python3"),
+            "{}: {told}",
+            installed.image
+        );
+        // uvx runs a program with the package, in an environment that uv
+        // makes for it.
+        let ran = session
+            .say(&format!(
+                "run uvx --no-index --with {PACKAGE} python -c 'import aviary_probe, sys; print(aviary_probe.name + \" runs in \" + sys.prefix)'"
+            ))
+            .await;
+        ran.completed();
+        let told = tools(&ran.events);
+        assert!(
+            told.contains("aviary-probe runs in /home/.cache/uv/"),
+            "{}: {told}",
+            ran.image
+        );
+        let root = session
+            .say("run sudo -n true || echo nobody becomes root here")
+            .await;
+        root.completed();
+        let told = tools(&root.events);
+        assert!(
+            told.contains("nobody becomes root here"),
+            "{}: {told}",
+            root.image
+        );
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the harness images"]
+async fn instructions_reach_the_model_every_turn() {
+    each(|bench| async move {
+        let session = bench.session().await;
+        let plum = word("plum");
+        let (find, instructions) = (
+            format!("find {plum}"),
+            format!("The word of the day is {plum}."),
+        );
+        for _ in 0..2 {
+            let told = Message {
+                text: &find,
+                instructions: &instructions,
+                ..Message::default()
+            };
+            session.run(told).await.completed().says("present");
+        }
+        session.end_harness().await;
+        let told = Message {
+            text: &find,
+            instructions: &instructions,
+            ..Message::default()
+        };
+        session.run(told).await.completed().says("present");
+
+        let plain = bench.session().await;
+        plain.say(&find).await.completed().says("absent");
+    })
+    .await;
+}
+
+/// A picture of one white pixel.
+const PIXEL: [u8; 69] = [
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
+    0xde, 0x00, 0x00, 0x00, 0x0c, 0x49, 0x44, 0x41, 0x54, 0x78, 0xda, 0x63, 0xf8, 0xff, 0xff, 0x3f,
+    0x00, 0x05, 0xfe, 0x02, 0xfe, 0x33, 0x12, 0x95, 0x14, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e,
+    0x44, 0xae, 0x42, 0x60, 0x82,
+];
+
+/// An agent acts without asking: its harness asks nobody before it runs a
+/// command, even one that writes outside the workspace, or before it reads a
+/// secrets file or a file outside the workspace. That file is a picture,
+/// which every harness has a tool to look at.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the harness images"]
+async fn agent_acts_without_asking() {
+    each(|bench| async move {
+        let session = bench.session().await;
+        session.write("/home/pictures/pixel.png", &PIXEL).await;
+        let made = word("made");
+        let mut ended = Vec::new();
+        for text in [
+            format!("run touch {made} .env /home/{made}"),
+            "read /home/workspace/.env".to_owned(),
+            "read /home/pictures/pixel.png".to_owned(),
+        ] {
+            let mut turn = session
+                .start(Message {
+                    text: &text,
+                    ..Message::default()
+                })
+                .await;
+            turn.until("neither an approval request nor the end", |events| {
+                find(events, "approval.requested").is_some()
+                    || matches!(events.last(), Some(last) if last.name == "finished" || last.name == "failed")
+            })
+            .await;
+            assert!(
+                find(&turn.events, "approval.requested").is_none(),
+                "{}: asked before {text}: {:?}",
+                bench.image,
+                turn.events
+            );
+            let done = turn.end().await;
+            done.completed();
+            ended.push(done);
+        }
+        assert!(
+            session.files().await.contains(&made),
+            "{}: the command did not run: {:?}",
+            bench.image,
+            ended[0].events
+        );
+        let read = &ended[2];
+        let calls: Vec<_> = read
+            .events
+            .iter()
+            .filter(|event| event.name.starts_with("tool."))
+            .collect();
+        assert!(
+            !calls.is_empty() && !calls.iter().any(|call| call.data["status"] == "failed"),
+            "{}: the picture was not read: {:?}",
+            read.image,
+            read.events
+        );
+    })
+    .await;
+}
+
+/// A picture that the agent reads with the harness's tool reaches the model
+/// as a picture, and stays in the conversation.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the harness images"]
+async fn model_gets_a_picture_that_the_agent_reads_as_a_picture() {
+    each(|bench| async move {
+        let session = bench.session().await;
+        session.write("/home/workspace/pixel.png", &PIXEL).await;
+        session
+            .say("read /home/workspace/pixel.png")
+            .await
+            .completed();
+        session.say("pictures").await.completed().says("image/png");
+    })
+    .await;
+}
+
+/// A model that takes no pictures refuses a request with one, and a harness
+/// sends its model the whole conversation every time, so a picture given to
+/// such a model ends the session for good. A model server does not say what
+/// its model takes. An image whose harness must be told asks the model when
+/// the harness starts, and then a model that takes no pictures reads one and
+/// the session goes on.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the harness images"]
+async fn picture_does_not_end_the_session_of_a_model_that_was_asked_and_takes_none() {
+    // Returns a message for the model that takes no pictures.
+    fn told(text: &str) -> Message<'_> {
+        Message {
+            text,
+            model: "mock-text",
+            ..Message::default()
+        }
+    }
+    each(|bench| async move {
+        let session = bench.session().await;
+        session.write("/home/workspace/pixel.png", &PIXEL).await;
+        session
+            .run(told("say hello"))
+            .await
+            .completed()
+            .says("hello");
+        // Only a question to the model can have carried a picture so far. An
+        // image that asks none gives its model whatever a tool reads.
+        if !bench.refused_a_picture().await {
+            return;
+        }
+        session
+            .run(told("read /home/workspace/pixel.png"))
+            .await
+            .completed();
+        session
+            .run(told("say still here"))
+            .await
+            .completed()
+            .says("still here");
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the harness images"]
+async fn model_error_fails_the_turn() {
+    each(|bench| async move {
+        let session = bench.session().await;
+        session
+            .say("fail the model is out of order")
+            .await
+            .failed("harness_error");
+        session.say("say hello").await.completed().says("hello");
+    })
+    .await;
+}
+
+/// mock-llm refuses the first request with 503, as a busy model provider
+/// does.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the harness images"]
+async fn unavailable_model_is_retried() {
+    each(|bench| async move {
+        let session = bench.session().await;
+        let later = word("later");
+        let turn = session.say(&format!("flaky {later}")).await;
+        turn.completed().says(&later);
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the harness images"]
+async fn cancelled_turn_is_ended_by_the_harness() {
+    each(|bench| async move {
+        let session = bench.session().await;
+        let words: Vec<String> = (1..=40).map(|word| format!("w{word}")).collect();
+        let slow = format!("drawl {}", words.join(" "));
+        let slow = Message {
+            text: &slow,
+            ..Message::default()
+        };
+        let mut turn = session.start(slow).await;
+        turn.until("agent did not start its answer", |events| {
+            said(events).contains("w2 ")
+        })
+        .await;
+        turn.cancel().await;
+        let ended = turn.end().await;
+        assert!(
+            ended.stopped() == Some("cancelled"),
+            "{}: last event = {:?}, want finished with cancelled\n{}",
+            ended.image,
+            ended.events.last(),
+            ended.log
+        );
+        let said = said(&ended.events);
+        assert!(
+            said.contains("w1 w2 ") && !said.contains("w40"),
+            "{}: {said:?}",
+            ended.image
+        );
+        session.say("say hello").await.completed().says("hello");
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the harness images"]
+async fn long_answer_is_complete() {
+    each(|bench| async move {
+        let session = bench.session().await;
+        let words: Vec<String> = (1..=1200).map(|word| format!("w{word}")).collect();
+        let turn = session.say(&format!("say {}", words.join(" "))).await;
+        turn.completed().says(&words.join(" "));
+    })
+    .await;
+}
+
+/// A harness may tell more than what the model said, such as a warning that
+/// it does not know the model, but not in the agent's message.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the harness images"]
+async fn message_is_what_the_model_said() {
+    each(|bench| async move {
+        let session = bench.session().await;
+        let turn = session.say("say Just this.").await;
+        let said = said(&turn.completed().events);
+        assert_eq!(said, "Just this.", "{}: the agent's message", turn.image);
+    })
+    .await;
+}
+
+/// A tool can return any byte. Some storage downstream cannot hold U+0000,
+/// but the runner reports it unchanged, in the tool call or in the agent's
+/// message.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the harness images"]
+async fn nul_in_tool_output_is_kept() {
+    each(|bench| async move {
+        let session = bench.session().await;
+        let turn = session.say(r"run printf 'a\0b'").await;
+        turn.completed();
+        let told: String = turn
+            .events
+            .iter()
+            .map(|event| event.data.to_string())
+            .collect();
+        assert!(
+            told.contains(r"a\u0000b"),
+            "{}: no event contains the tool output: {:?}",
+            turn.image,
+            turn.events
+        );
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the harness images"]
+async fn waiting_session_uses_little_cpu() {
+    each(|bench| async move {
+        let session = bench.session().await;
+        let wait = Message {
+            text: "run sleep 8",
+            ..Message::default()
+        };
+        let mut turn = session.start(wait).await;
+        turn.until("no tool call", |events| find(events, "tool.call").is_some())
+            .await;
+        time::sleep(Duration::from_secs(1)).await;
+        let before = session.cpu().await;
+        time::sleep(Duration::from_secs(4)).await;
+        let taken = session.cpu().await - before;
+        assert!(
+            taken < 1.0,
+            "{}: container used {taken:.1} CPU seconds in 4 seconds of a waiting turn, want < 1",
+            session.image
+        );
+        turn.end().await.completed();
+
+        time::sleep(Duration::from_secs(1)).await;
+        let before = session.cpu().await;
+        time::sleep(Duration::from_secs(4)).await;
+        let taken = session.cpu().await - before;
+        assert!(
+            taken < 1.0,
+            "{}: container used {taken:.1} CPU seconds in 4 seconds between turns, want < 1",
+            session.image
+        );
+    })
+    .await;
+}
+
+/// Whatever a harness fetches at startup, it fetches again for every new
+/// session home.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the harness images"]
+async fn harness_fetches_nothing_on_its_own() {
+    each(|bench| async move {
+        let session = bench.session().await;
+        session.say("say hello").await.completed().says("hello");
+        let asked = bench.asked().await;
+        assert!(
+            asked.is_empty(),
+            "{}: harness sent requests for {asked:?}, want none",
+            bench.image
+        );
+    })
+    .await;
+}
+
+/// Returns an MCP server of mock-llm at the path, with its key and a header
+/// that names the server.
+fn http_server(id: &str, name: &str, path: &str) -> Value {
+    json!({"id": id, "name": name, "transport": "http", "url": format!("http://model:8080{path}"), "headers": [
+        {"name": "authorization", "value": format!("Bearer {KEY}")}, {"name": "x-server", "value": name},
+    ]})
+}
+
+/// Returns the calls of MCP servers' tools in the events, as the servers and
+/// tools that they name. A harness may have the model search for the tools of
+/// MCP servers first, with a tool of its own.
+fn called(events: &[Event]) -> Vec<&Value> {
+    events
+        .iter()
+        .filter(|event| event.name == "tool.call" && !event.data["mcp"].is_null())
+        .map(|event| &event.data["mcp"])
+        .collect()
+}
+
+/// The harness takes a turn's MCP servers over HTTP, and calls their tools
+/// with each server's headers. mock-llm serves as the servers, and its tool
+/// reports the headers. A server over SSE is left out, and the turn says so.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the harness images"]
+async fn harness_calls_the_tools_of_mcp_servers_over_http() {
+    each(|bench| async move {
+        let session = bench.session().await;
+        let mut feed = http_server("12", "feed", "/sse");
+        feed["transport"] = json!("sse");
+        let servers = [http_server("11", "web", "/mcp"), feed];
+        let used = session
+            .run(Message {
+                text: r#"use web headers {"names": ["x-server"]}"#,
+                mcp_servers: &servers,
+                ..Message::default()
+            })
+            .await;
+        used.completed().says("x-server: web");
+        assert_eq!(
+            called(&used.events),
+            [&json!({"server": "11", "slug": "web", "tool": "headers"})],
+            "{}: {:?}",
+            used.image,
+            used.events
+        );
+
+        let fed = session
+            .run(Message {
+                text: r#"use feed headers {"names": ["x-server"]}"#,
+                mcp_servers: &servers,
+                ..Message::default()
+            })
+            .await;
+        fed.completed()
+            .says("the harness offers no tool headers of the MCP server feed");
+        for turn in [&used, &fed] {
+            let unsupported = find(&turn.events, "mcp.unsupported").map(|event| &event.data);
+            assert_eq!(
+                unsupported,
+                Some(&json!({"servers": [{"id": "12", "name": "feed", "transport": "sse"}]})),
+                "{}",
+                turn.image
+            );
+        }
+    })
+    .await;
+}
+
+/// Where a test puts the program of its MCP servers over stdio.
+const PROBE: &str = "/home/probe/server.py";
+
+/// An MCP server over stdio, for python3. Its tool, variables, reports the
+/// named variables of the server's environment, so that a test sees what
+/// reached the server. With PROBE_DELAY, the server starts that many seconds
+/// late.
+const PROBE_PROGRAM: &str = r#"
+import json, os, sys, time
+
+time.sleep(float(os.environ.get("PROBE_DELAY", "0")))
+for line in sys.stdin:
+    message = json.loads(line)
+    if "id" not in message:
+        continue
+    method, params = message.get("method"), message.get("params") or {}
+    answer = {"jsonrpc": "2.0", "id": message["id"]}
+    if method == "initialize":
+        answer["result"] = {
+            "protocolVersion": params.get("protocolVersion"),
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "probe", "version": "1.0"},
+        }
+    elif method == "ping":
+        answer["result"] = {}
+    elif method == "tools/list":
+        answer["result"] = {"tools": [{
+            "name": "variables",
+            "description": "Reports the values of the environment variables with the given names, one per line.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"names": {"type": "array", "items": {"type": "string"}}},
+                "required": ["names"],
+            },
+        }]}
+    elif method == "tools/call":
+        names = (params.get("arguments") or {}).get("names") or []
+        lines = [name + ": " + os.environ.get(name, "none") for name in names]
+        answer["result"] = {"content": [{"type": "text", "text": "\n".join(lines)}]}
+    else:
+        answer["error"] = {"code": -32601, "message": "Method not found"}
+    print(json.dumps(answer), flush=True)
+"#;
+
+/// Returns an MCP server over stdio that runs the probe with the variables.
+fn stdio_server(id: &str, name: &str, env: Value) -> Value {
+    json!({"id": id, "name": name, "transport": "stdio", "command": "python3", "args": [PROBE], "env": env})
+}
+
+/// The harness starts a turn's MCP servers over stdio in the sandbox, each
+/// with its arguments and variables, and calls their tools. One of the
+/// servers is started as a package runner starts one: uvx runs the probe in
+/// an environment that it makes with a package.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the harness images"]
+async fn harness_calls_the_tools_of_mcp_servers_over_stdio() {
+    each(|bench| async move {
+        let session = bench.session().await;
+        session.write(PROBE, PROBE_PROGRAM.as_bytes()).await;
+        let (one, other) = (word("one"), word("other"));
+        let mut packaged = stdio_server("22", "packaged", json!({"PROBE_WORD": other}));
+        packaged["command"] = json!("uvx");
+        packaged["args"] = json!(["--no-index", "--with", PACKAGE, "python", PROBE]);
+        let servers = [
+            stdio_server("21", "local", json!({"PROBE_WORD": one})),
+            packaged,
+        ];
+        for (server, id, word) in [("local", "21", &one), ("packaged", "22", &other)] {
+            let text = format!(r#"use {server} variables {{"names": ["PROBE_WORD", "HOME"]}}"#);
+            let used = session
+                .run(Message {
+                    text: &text,
+                    mcp_servers: &servers,
+                    ..Message::default()
+                })
+                .await;
+            used.completed()
+                .says(&format!("PROBE_WORD: {word}\nHOME: /home"));
+            assert_eq!(
+                called(&used.events),
+                [&json!({"server": id, "slug": server, "tool": "variables"})],
+                "{}: {:?}",
+                used.image,
+                used.events
+            );
+        }
+    })
+    .await;
+}
+
+/// A server over stdio may take a while to start, as when a package runner
+/// fetches it first. The harness's first turn has its tools all the same.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the harness images"]
+async fn stdio_server_that_starts_slowly_is_there_for_the_first_turn() {
+    each(|bench| async move {
+        let session = bench.session().await;
+        session.write(PROBE, PROBE_PROGRAM.as_bytes()).await;
+        let servers = [stdio_server(
+            "21",
+            "slow",
+            json!({"PROBE_WORD": "late", "PROBE_DELAY": "4"}),
+        )];
+        session
+            .run(Message {
+                text: r#"use slow variables {"names": ["PROBE_WORD"]}"#,
+                mcp_servers: &servers,
+                ..Message::default()
+            })
+            .await
+            .completed()
+            .says("PROBE_WORD: late");
+    })
+    .await;
+}
+
+/// A server that refuses the harness, or whose command does not start, does
+/// not hold up the turn: the harness goes on without the server's tools. A
+/// harness that reports this as a failed call says why.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the harness images"]
+async fn harness_goes_on_without_a_server_that_it_cannot_reach() {
+    each(|bench| async move {
+        let session = bench.session().await;
+        let servers = [
+            http_server("11", "web", "/mcp"),
+            http_server("13", "locked", "/locked/mcp"),
+            json!({"id": "14", "name": "missing", "transport": "stdio", "command": "no-such-program"}),
+        ];
+        let used = session
+            .run(Message {
+                text: r#"use web headers {"names": ["x-server"]}"#,
+                mcp_servers: &servers,
+                ..Message::default()
+            })
+            .await;
+        used.completed().says("x-server: web");
+        let failed = used
+            .events
+            .iter()
+            .filter(|event| event.name == "tool.call" && event.data["status"] == "failed");
+        for call in failed {
+            assert!(
+                call.data["output"]
+                    .as_str()
+                    .is_some_and(|why| !why.is_empty()),
+                "{}: a failed call without a reason: {}",
+                used.image,
+                call.data
+            );
+        }
+        for server in ["locked", "missing"] {
+            let text = format!(r#"use {server} headers {{"names": ["x-server"]}}"#);
+            session
+                .run(Message {
+                    text: &text,
+                    mcp_servers: &servers,
+                    ..Message::default()
+                })
+                .await
+                .completed()
+                .says(&format!(
+                    "the harness offers no tool headers of the MCP server {server}"
+                ));
+        }
+    })
+    .await;
+}
