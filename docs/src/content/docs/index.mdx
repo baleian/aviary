@@ -1,0 +1,80 @@
+---
+title: Aviary
+description: Aviary runs AI agent harnesses on Kubernetes as A2A agents, each conversation in a sandbox of its own.
+template: splash
+hero:
+  tagline: Turn AI agent harnesses, such as OpenCode, Codex and Claude Code, into agents that people and other software can call over A2A. Each conversation runs in a sandbox of its own on Kubernetes, and sleeps while it is idle.
+  image:
+    file: ../../assets/logo.svg
+  actions:
+    - text: Quick start
+      link: /start/quick-start/
+      icon: right-arrow
+    - text: What is Aviary
+      link: /start/overview/
+      variant: minimal
+---
+
+import { Card, CardGrid, LinkCard } from "@astrojs/starlight/components";
+
+## Find your way
+
+<CardGrid>
+  <LinkCard
+    title="Use Aviary"
+    description="Register your model providers and MCP servers, describe your agents, and talk to them."
+    href="/use/agents/"
+  />
+  <LinkCard
+    title="Build with agents"
+    description="Call an agent from your own software, from another agent or through an AI gateway, over A2A."
+    href="/reference/api/a2a/"
+  />
+  <LinkCard
+    title="Operate Aviary"
+    description="Install Aviary on a cluster, connect it to your infrastructure, and decide what its sandboxes run and reach."
+    href="/operate/installation/"
+  />
+  <LinkCard
+    title="Build on the core"
+    description="Add what your users need, such as sign-in, teams and conversation history, around Aviary's API."
+    href="/operate/building-on-the-core/"
+  />
+  <LinkCard
+    title="Reference"
+    description="The API, the CLI, the Helm chart's values and the metrics."
+    href="/reference/api/overview/"
+  />
+</CardGrid>
+
+## What it does
+
+<CardGrid>
+  <Card title="Every agent speaks A2A" icon="link">
+    Registering an agent gives it an address and an Agent Card. Anything that
+    speaks A2A can talk to it: your own clients, other agents and AI
+    gateways.
+  </Card>
+  <Card title="A sandbox for every conversation" icon="window">
+    A conversation's harness runs in gVisor, in a sandbox that no other
+    conversation shares. Its home directory keeps the conversation and its
+    files.
+  </Card>
+  <Card title="Asleep when idle" icon="moon">
+    An idle sandbox is put to sleep: a snapshot holds it, so it uses no CPU
+    or memory. The next message wakes it where it left off.
+  </Card>
+  <Card title="No keys in sandboxes" icon="padlock">
+    No sandbox holds the keys of the model providers and MCP servers that it
+    uses: each is added to a request on its way out.
+  </Card>
+  <Card title="Controlled egress" icon="random">
+    An agent reaches only the hosts that the installation and its turn allow,
+    and every connection that leaves a sandbox is logged with the turn,
+    session and agent that it is for.
+  </Card>
+  <Card title="A person in the loop" icon="approve-check-circle">
+    An agent acts without asking. When its harness asks a person anyway, the
+    turn waits for the answer while its sandbox sleeps.
+  </Card>
+</CardGrid>

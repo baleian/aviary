@@ -1,0 +1,51 @@
+---
+title: Sessions
+description: The requests that list, read and end the sessions of agents.
+---
+
+A session is a conversation with an agent, which runs in a sandbox of its
+own. It begins with the first message that a client sends the agent without
+a context over [A2A](./a2a.md), and its ID is that context's.
+
+| Request | Does |
+| --- | --- |
+| `GET /v1/agents/{agent}/sessions` | Lists the agent's sessions, newest first: `{"sessions": […]}`. |
+| `GET /v1/sessions/{session}` | Returns the session. |
+| `DELETE /v1/sessions/{session}` | Ends the session, deletes its sandbox, and returns it. `409 session_busy` while its turn has not ended. Ending a session that has ended deletes its sandbox if that failed before. |
+
+The list takes the query parameters `limit`, from 1 to 100, 20 by default,
+and `before`, the ID of a session: the page lists the sessions older than
+that one. To read the next page, pass the ID of the last session of this
+one.
+
+```json
+{
+  "id": "0193a8b0-4f1c-7b22-8e6d-91a3c5f7e2b4",
+  "agent_id": "0193a8b0-3e4f-7051-8c6d-7e8f9a0b1c2d",
+  "title": "Review the release notes",
+  "created_at": "2026-12-01T09:00:01Z",
+  "sandbox": "asleep",
+  "last_turn": {
+    "id": "0193a8b0-5d2e-7c41-9f3a-2b6c8e1d4a70",
+    "state": "completed",
+    "created_at": "2026-12-01T09:00:01Z",
+    "ended_at": "2026-12-01T09:00:12Z"
+  }
+}
+```
+
+| Field | |
+| --- | --- |
+| `title` | The title that the harness gave the conversation, if it gave one. |
+| `ended_at` | When the session ended, if it has. |
+| `end_reason` | `expired` for a session that ended because it took no message for `sandbox.retentionSeconds`, and `agent_deleted` for one whose agent was deleted. Empty for a session that a client ended. |
+| `sandbox` | The state of the session's sandbox: `awake`, `asleep`, or `lost`, for a sandbox that is gone while the session goes on: its next turn gets a new one. Empty while the session has none. |
+| `last_turn` | The session's newest turn. |
+
+A turn is the task of the same ID over A2A, which has what is said in it:
+
+| Field | |
+| --- | --- |
+| `state` | `queued`, `running`, `completed`, `failed`, `cancelled`, or `expired`, for a turn that waited in the queue for too long. |
+| `waiting` | Whether the turn waits for a person's answer to a request of its harness. |
+| `created_at`, `ended_at` | When the message came, and when the turn ended. |

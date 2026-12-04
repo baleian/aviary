@@ -1,0 +1,189 @@
+---
+title: A2A
+description: The agents as agents of the A2A protocol, with their addresses, their cards and the operations that they support.
+---
+
+Every agent is an agent of the
+[Agent2Agent (A2A) protocol](https://a2a-protocol.org), version 1.0, and a
+conversation with it runs over the protocol: the `aviary` command speaks it,
+and so can any software that does, such as another agent or an AI gateway.
+A session is a context of the protocol, and a turn is a task.
+
+## The address of an agent
+
+An agent's address is `/a2a/agents/{agent}` on the API. The agent is served
+there over two of the protocol's bindings: JSON-RPC at the address itself,
+and HTTP+JSON below it. A request with a body must say that it is JSON, with
+the media type `application/json` or `application/a2a+json`, and has at
+most `limits.maxMessageBytes`.
+
+### The card
+
+```http
+GET /a2a/agents/{agent}/.well-known/agent-card.json
+```
+
+Returns the agent's card. It names the agent by its name and description,
+and lists the address with its bindings: at the installation's
+`supervisor.url`, or else at the address of the request. The agent has one
+skill, itself, whose ID is the agent's. Its capabilities say that it
+streams, that it asks for approvals with the Structured Input extension,
+and that it tells what it does with the
+[activity extension](../extensions/activity/v1.md). A deleted agent has no
+card.
+
+## Operations
+
+| Operation | JSON-RPC method | HTTP+JSON request |
+| --- | --- | --- |
+| [Send a message](#send-a-message) | `SendMessage` | `POST /a2a/agents/{agent}/message:send` |
+| [Send a message for a stream](#send-a-message-for-a-stream) | `SendStreamingMessage` | `POST /a2a/agents/{agent}/message:stream` |
+| [Read a task](#read-a-task) | `GetTask` | `GET /a2a/agents/{agent}/tasks/{task}` |
+| [Subscribe to a task](#subscribe-to-a-task) | `SubscribeToTask` | `GET /a2a/agents/{agent}/tasks/{task}:subscribe` |
+| [List the tasks of a context](#list-the-tasks-of-a-context) | `ListTasks` | `GET /a2a/agents/{agent}/tasks?contextId={context}` |
+| [Cancel a task](#cancel-a-task) | `CancelTask` | `POST /a2a/agents/{agent}/tasks/{task}:cancel` |
+
+The operations of push notifications and of the extended card are refused.
+
+### Send a message
+
+Queues the message as a turn, and returns the turn's [task](#tasks). A
+message with a `taskId` is instead the answer to an
+[approval request](#approvals) of that task.
+
+- **The context.** A message without `contextId` begins a session of the
+  agent, and the task's `contextId` is the session's ID. A message with the
+  `contextId` of a session of the agent is the session's next message.
+- **The content.** The message's text is its text parts, with a blank line
+  between them. A message with a part of another kind is refused with
+  `ContentTypeNotSupportedError`, and one without text with
+  `InvalidParamsError`.
+- **The response.** By default, the response is the task once the turn has
+  ended or waits for a person. With `configuration.returnImmediately`, it
+  is the task as it is when the message is accepted. A Supervisor that stops
+  answers with the task as it is then, and the turn goes on.
+
+### Send a message for a stream
+
+Takes the message as [Send a message](#send-a-message) does, and answers
+with the [stream](#streams) of the turn's task.
+
+### Read a task
+
+Returns the [task](#tasks) of a turn of the agent.
+
+### Subscribe to a task
+
+Answers with the [stream](#streams) of a task that has not ended. A task
+that has ended has no stream (`turn_ended`).
+
+### List the tasks of a context
+
+Returns the [tasks](#tasks) of a context, newest first, a page at a time:
+`tasks`, `totalSize` with the number of tasks on all the pages, `pageSize`,
+and `nextPageToken`, which is empty on the last page.
+
+- **The context.** `contextId` is required: the tasks of every context are
+  not listed. A context that is not the agent's has no tasks.
+- **The page.** `pageSize` is 50 by default and at most 100, and
+  `pageToken` is the `nextPageToken` of the page before.
+- **The filters.** `status` lists only the tasks in that state, and
+  `statusTimestampAfter` only those whose status is later than that time.
+- **The tasks.** They have their artifacts only with `includeArtifacts`.
+
+### Cancel a task
+
+Cancels the turn of a task, and returns the [task](#tasks). A queued turn
+ends at once. A running turn is told to stop, and the response waits until
+the turn has ended: usually as cancelled, or as it ended in the meantime.
+Cancelling a cancelled task returns it, and a task that ended in another way
+is refused with `TaskNotCancelableError` (`turn_ended`).
+
+## Tasks
+
+A task is a turn: its `id` is the turn's ID, and its `contextId` the ID of
+the turn's session.
+
+| Turn | Task |
+| --- | --- |
+| `queued` | `TASK_STATE_SUBMITTED` |
+| `running` | `TASK_STATE_WORKING`, or `TASK_STATE_INPUT_REQUIRED` while the turn waits for an [approval](#approvals). |
+| `completed` | `TASK_STATE_COMPLETED` |
+| `failed` | `TASK_STATE_FAILED`. The status message says why. |
+| `cancelled` | `TASK_STATE_CANCELED` |
+| `expired` | `TASK_STATE_REJECTED`. The status message says why. |
+
+- **`artifacts`** has the artifact `response` once the agent has said
+  something: what the agent has said so far, with a text part for each of
+  its messages. The parts read as one text: each part after the first
+  begins with a blank line. What else the agent did is in the turn's record,
+  which a caller of the [activity extension](../extensions/activity/v1.md)
+  gets with the task.
+- **`history`** is empty: the message is not kept for clients.
+
+What is said in a turn is kept `events.retentionSeconds` after the turn
+ends, an hour by default. After that, the task has its status, and no
+artifacts.
+
+## Streams
+
+A stream begins with the task as it is, and then tells what happens in the
+turn until it has ended or waits for a person:
+
+- a `statusUpdate` when the task's status changes;
+- an `artifactUpdate` with each piece of what the agent says, which a
+  client appends to the `response` artifact that it has. The first piece of
+  a new message of the agent begins with a blank line.
+
+A stream ends after the task's last status: its end, or the status that
+asks for an [approval](#approvals). A client that loses a stream reads the
+task again, or subscribes to it again. A caller of the
+[activity extension](../extensions/activity/v1.md) gets every event of the
+turn in the stream's events.
+
+## Approvals
+
+While a turn's harness waits for a person's approval, the turn's task is
+`TASK_STATE_INPUT_REQUIRED`. Its status message asks with three parts:
+
+- text for people: what the harness is about to do, and the names of the
+  options;
+- data with `toolCall`: the tool call that the harness asks about;
+- the request as the
+  [Structured Input extension](https://github.com/a2aproject/experimental-ext-structured-input)
+  has it, which the agent's card declares: the JSON Schema of an object
+  whose `option` is the ID of one of the options. Its ID is the ID of the
+  approval request.
+
+If several requests wait, the task asks for the oldest. A structured input
+that names a request by its ID answers that one; an answer that names none
+is for the oldest.
+
+**The answer** is a message with the task's `taskId`: a structured input
+such as `{"option": "allow"}`, or text that is the ID or the name of an
+option, in any case.
+
+- The first answer stands. The response is that of
+  [Send a message](#send-a-message) or of its stream: the task goes on
+  until its turn has ended or waits again.
+- An answer that chooses none of the options is not taken. The response is
+  the task, which still waits: its status message says why, and asks again.
+- A message to a task that waits for no answer, or that has ended
+  (`turn_ended`), is refused with `UnsupportedOperationError`, and one
+  with a `contextId` that is not the task's with `InvalidParamsError`.
+
+## Errors
+
+A refused request is answered with one of the protocol's errors. Where the
+error alone does not say why, its `ErrorInfo` has a `code` in its
+`metadata`, as the API's [errors](./overview.md#errors) have:
+
+| Code | Error | Means |
+| --- | --- | --- |
+| `session_busy` | `UnsupportedOperationError` | The context has a task that has not ended. |
+| `session_ended` | `UnsupportedOperationError` | The context has ended. |
+| `agent_deleted` | `UnsupportedOperationError` | The agent is deleted. |
+| `queue_full` | Server error | Too many turns are queued: retry later. |
+| `turn_ended` | `UnsupportedOperationError`, `TaskNotCancelableError` | The task has ended. |
+
+A task that does not exist, or is not the agent's, is not found.

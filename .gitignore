@@ -4,3 +4,6 @@
 /deploy/charts/aviary/crds/
 /deploy/charts/aviary/files/substrate-setup.sql
 /deploy/charts/aviary/templates/substrate/upstream.yaml
+/docs/.astro/
+/docs/dist/
+/docs/node_modules/

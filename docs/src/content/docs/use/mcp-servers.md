@@ -1,0 +1,67 @@
+---
+title: MCP servers
+description: Give agents tools from MCP servers, at a URL or as a command that runs in the sandbox.
+---
+
+An agent uses the tools of the
+[MCP servers](https://modelcontextprotocol.io) that it names. A server is
+one of two kinds:
+
+- **At a URL**, over Streamable HTTP. Every request to it carries the
+  server's headers, which the egress gateway puts in: the sandbox never
+  holds their values.
+- **A command** that the harness runs in the sandbox, over stdio, such as
+  `npx -y @modelcontextprotocol/server-filesystem` or `uvx mcp-server-time`.
+  The images have `npx` and `uvx`.
+
+Servers over SSE are not supported.
+
+## A server at a URL
+
+```bash
+aviary mcp create --name search --url https://mcp.example.com/mcp --header-file authorization=./token
+```
+
+`--header-file NAME=FILE` reads a header's value from the file, such as
+`Bearer …` for `authorization`. A server has at most 20 headers. The server
+keeps the values of its headers while its URL stays the same, as a
+[model provider](./model-providers.md#change-a-provider) does.
+
+## A command
+
+```bash
+aviary mcp create --name time --command uvx --arg mcp-server-time --env TZ=Europe/Berlin
+```
+
+The command runs as the agent, in the sandbox, for as long as the harness
+runs. Its arguments and environment reach the sandbox as they are, so keep
+secrets out of them. Harnesses pass a server the variables of its `env`, and
+differ in what else they pass: Codex passes only a few, such as `HOME` and
+`PATH`.
+
+A command that downloads its package, as `npx` and `uvx` do, needs the
+installation to [allow](../operate/egress.md#allowed-hosts) the package
+registry's host. A harness waits about 30 seconds for a server to start;
+one that takes longer is left out until the harness starts again.
+
+## Give an agent the server
+
+```bash
+aviary agents update helper --mcp search --mcp time
+```
+
+`--mcp` replaces all the agent's servers. The agent uses them from its next
+turn. The harness names a server's tools after the server's name, in
+lowercase letters, digits and hyphens; two servers of an agent whose names
+come out the same are numbered.
+
+## Delete a server
+
+```bash
+aviary mcp delete search
+```
+
+The agents that use a deleted server go on without it.
+
+[Registry](../reference/api/registry.md#mcp-servers) describes the server's
+fields and rules.

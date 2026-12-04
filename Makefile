@@ -113,7 +113,7 @@ IN_SERVICES := --network aviary-test-supervisor-$(CHECKOUT)_default \
 	--env AVIARY_TEST_VALKEY_URL=valkey://default:test@events-valkey:6379 \
 	--env AVIARY_TEST_REDIS_URL=redis://default:test@events-redis:6379
 
-.PHONY: sqlc lint test test-supervisor test-cli test-mock-llm test-chart test-runner test-harness cli chart cluster-up cluster-down build images deploy gvisor headlamp grafana e2e e2e-up e2e-run e2e-down
+.PHONY: sqlc lint test test-supervisor test-cli test-mock-llm test-chart test-runner test-harness test-docs docs docs-dev cli chart cluster-up cluster-down build images deploy gvisor headlamp grafana e2e e2e-up e2e-run e2e-down
 
 # Generates the Go code of the SQL queries. Run it after changing a query or
 # a migration.
@@ -122,20 +122,21 @@ sqlc:
 
 # Checks formatting, runs the linters, and checks that the generated code is
 # up to date.
-lint:
+lint: docs/node_modules/.package-lock.json
 	@files=$$($(call IN_GO) gofmt -l $(GO_DIRS)) || exit 1; \
 		[ -z "$$files" ] || { echo "gofmt would change these files:"; echo "$$files"; exit 1; }
 	$(call GO) vet $(GO_PACKAGES)
 	$(SQLC) diff
 	cd runner && cargo fmt --check
 	$(CARGO) clippy --locked --all-targets -- --deny warnings
+	cd docs && npm run lint
 
 # Runs the tests that need no cluster, except test-harness, in parallel.
 # TESTS narrows a single target, for example
 # make test-supervisor TESTS='-run TestTurns ./supervisor/internal/store'
 # make test-runner TESTS=cancel
 test:
-	$(MAKE) --jobs $(if $(filter output-sync,$(.FEATURES)),--output-sync=target) test-supervisor test-cli test-mock-llm test-chart test-runner
+	$(MAKE) --jobs $(if $(filter output-sync,$(.FEATURES)),--output-sync=target) test-supervisor test-cli test-mock-llm test-chart test-runner test-docs
 
 test-runner:
 	$(CARGO) test --locked $(TESTS)
@@ -156,6 +157,13 @@ test-supervisor:
 
 test-cli: TESTS ?= ./cli/...
 test-cli:
+	$(call GO) $(GO_TEST) $(TESTS)
+
+# Builds the documentation, which checks the links between its pages, and
+# checks that the reference names exactly the Supervisor's requests and
+# metrics.
+test-docs: TESTS ?= ./test/docs/...
+test-docs: docs
 	$(call GO) $(GO_TEST) $(TESTS)
 
 test-mock-llm: TESTS ?= ./test/mock-llm/...
@@ -218,6 +226,21 @@ $(CHART)/files/substrate-setup.sql: $(SUBSTRATE_OUT)/source/go.mod
 cli:
 	$(call GO,--env CGO_ENABLED=0 --env GOOS=$(HOST_OS) --env GOARCH=$(HOST_ARCH)) build -trimpath -o .out/aviary ./cli
 	@echo "Built .out/aviary"
+
+# Installs the documentation's packages at the versions in
+# docs/package-lock.json.
+docs/node_modules/.package-lock.json: docs/package-lock.json
+	cd docs && npm ci
+
+# Builds the documentation into docs/dist as a static site. The build fails
+# on a link between pages that leads nowhere.
+docs: docs/node_modules/.package-lock.json
+	cd docs && ASTRO_TELEMETRY_DISABLED=1 npm run build
+
+# Serves the documentation from docs/ at http://localhost:4321, reloading a
+# page when its file is saved.
+docs-dev: docs/node_modules/.package-lock.json
+	cd docs && ASTRO_TELEMETRY_DISABLED=1 npm run dev
 
 # Packages the chart, with Substrate, as .out/aviary-<version>.tgz.
 chart: $(CHART_SUBSTRATE)

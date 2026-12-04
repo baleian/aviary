@@ -1,0 +1,108 @@
+---
+title: Configuration
+description: The values of the Helm chart.
+---
+
+The chart's values are in `deploy/charts/aviary/values.yaml`, with comments.
+The chart refuses a key that it does not know. Every value of a number of
+seconds or bytes is a whole number.
+
+## Supervisor
+
+| Value | Default | |
+| --- | --- | --- |
+| `supervisor.image` | `aviary-supervisor:dev` | The Supervisor's image. |
+| `supervisor.replicas` | `1` | The number of Supervisors. Any serves any request; two or more keep turns going while one is replaced. |
+| `supervisor.podAnnotations` | `{}` | Annotations of the Supervisors' pods. |
+| `supervisor.resources` | 100m CPU and 128Mi requested, 1Gi limit | The resources of a Supervisor's container, and of the container that migrates the database before it starts. |
+| `supervisor.url` | `""` | The address at which clients reach the API, such as `https://aviary.example.com`, which the agents' cards name. Empty: a card names the address of the request for it. |
+| `stateMetrics.enabled` | `true` | Whether a pod serves the installation's [state metrics](./metrics.md#state). |
+| `stateMetrics.podAnnotations`, `stateMetrics.resources` | | Its annotations and resources. |
+
+## Harnesses and sandboxes
+
+| Value | Default | |
+| --- | --- | --- |
+| `harnesses` | `{}` | The harnesses that agents can use, by name, each with its `image` by digest, such as `registry.example.com/aviary-harness-opencode@sha256:…`, and optionally `resources`, which replace `sandbox.resources` for its sandboxes. Changes apply to new sessions. |
+| `runner.image` | `""` | The runner's image, by digest. Every sandbox runs the runner from it. Required with harnesses. |
+| `sandbox.resources` | `limits: {cpu: "2", memory: 2Gi}` | The size of a sandbox on its worker, by its CPU and memory limits, both required. |
+| `sandbox.idleSeconds` | `300` | Seconds without a running turn after which a session is put to sleep. A turn that has waited this long for a person's answer sleeps too. `0`: a session sleeps only when another needs its room. |
+| `sandbox.retentionSeconds` | `0` | Seconds after its last message after which a session ends, and its sandbox is deleted. `0`: sessions end only when they are ended. |
+
+## Egress
+
+| Value | Default | |
+| --- | --- | --- |
+| `egress.allowedHosts` | `["https://*", "http://*"]` | The hosts that every sandbox may reach besides its agent's model provider and MCP servers, as URLs whose paths are ignored. See [Allowed hosts](../operate/egress.md#allowed-hosts). |
+| `egress.localhost` | `""` | A host name that sandboxes reach in place of `localhost` or a loopback address in the URL of a model provider or an MCP server. Empty: such URLs are refused. |
+
+## Workers
+
+| Value | Default | |
+| --- | --- | --- |
+| `workers.replicas` | `2` | The number of workers that hold the awake sandboxes, in `aviary-runtime`. |
+| `workers.image` | Substrate's `ateworker-gvisor` of the release | The workers' image. |
+| `workers.resources` | `limits: {cpu: "8", memory: 16Gi}` | A worker's resources, in which its sandboxes fit by their limits. |
+
+## Limits
+
+| Value | Default | |
+| --- | --- | --- |
+| `limits.maxQueuedTurns` | `500` | The turns that wait in the queue at most. Beyond it, messages are refused. `0`: no limit. |
+| `limits.maxQueueWaitSeconds` | `120` | Seconds a turn may wait in the queue before it expires. `0`: no limit. |
+| `limits.maxStartupSeconds` | `120` | Seconds a turn may take, after it leaves the queue, to reach its harness. `0`: no limit. |
+| `limits.maxTurnSeconds` | `1800` | Seconds a turn may run after it leaves the queue, not counting the time it waits for a person. Must be positive. |
+| `limits.maxToolOutputBytes` | `65536` | Bytes of a text in a tool call's input or output that the turn's events report. `0`: no limit. |
+| `limits.maxMessageBytes` | `1048576` | Bytes of a request that sends an agent a message. |
+
+## Database
+
+| Value | Default | |
+| --- | --- | --- |
+| `database.external.secret` | `""` | A Secret with the connection strings of Substrate's owner and read-write users and of Aviary's user, under the keys `substrateOwner`, `substrateReadWrite` and `aviary`, in both `ate-system` and the release namespace. |
+| `database.external.substrateOwner`, `substrateReadWrite`, `aviary` | `""` | The connection strings, of which the chart makes its Secrets when `secret` is empty. All three, or none. |
+| `database.postgres.image` | `postgres:18.7` by digest | The chart's PostgreSQL, when `database.external` names none. |
+| `database.postgres.resources` | `{}` | Its resources. |
+| `database.postgres.volume.size`, `storageClass` | `10Gi`, the default class | Its volume. |
+
+See [Your own database](../operate/installation.md#your-own-database).
+
+## Event log
+
+| Value | Default | |
+| --- | --- | --- |
+| `events.retentionSeconds` | `3600` | Seconds that the event log keeps what was said in a turn after the turn ends. |
+| `events.external.secret` | `""` | A Secret in the release namespace with the URL of a Valkey or Redis under the key `uri`. |
+| `events.external.uri` | `""` | The URL, such as `valkeys://user:password@host:6379`, of which the chart makes its Secret when `secret` is empty. |
+| `events.valkey.image`, `resources` | `valkey/valkey:9.1.3` by digest | The chart's Valkey, when `events.external` names none. |
+
+## Object storage
+
+| Value | Default | |
+| --- | --- | --- |
+| `objectStorage.location` | `""` | The S3 location of the snapshots, such as `s3://bucket/` or `s3://bucket/prefix/`. Empty: the chart's store. |
+| `objectStorage.region` | `us-east-1` | Its region. |
+| `objectStorage.endpoint` | `""` | The endpoint of a store other than Amazon S3, such as `http://s3.example.com:9000`. |
+| `objectStorage.pathStyle` | `false` | Whether to address buckets in the path, as many stores other than Amazon S3 need. |
+| `objectStorage.secret` | `""` | A Secret in `ate-system` with an access key under `accessKeyId` and `secretAccessKey`. |
+| `objectStorage.accessKeyId`, `secretAccessKey` | `""` | The access key, of which the chart makes its Secret when `secret` is empty. Without either, Substrate uses its service accounts' identity. |
+| `objectStorage.store.image`, `replicas`, `resources` | versitygw, `1`, `{}` | The chart's store: an S3 gateway that keeps each object as a file on its volume. |
+| `objectStorage.store.volume.size`, `storageClass` | `30Gi`, the default class | The store's volume. |
+| `objectStorage.store.volume.accessMode` | `ReadWriteOnce` | `ReadWriteOnce`: the store's replicas run on the node that mounts the volume. `ReadWriteMany`: on any node. |
+| `objectStorage.store.volume.existingClaim` | `""` | A claim in the release namespace to use instead of the one that the chart makes. |
+
+## Agent Substrate
+
+| Value | Default | |
+| --- | --- | --- |
+| `substrate.atespace` | `aviary` | The atespace that holds the sandboxes and their templates. |
+| `substrate.images.registry`, `tag`, `digests` | `ghcr.io/agent-substrate/substrate`, `v1.0.1`, the release's | The release's images, each by its digest, which stays the same in a mirror. |
+| `substrate.kubernetesIssuer` | `https://kubernetes.default.svc.cluster.local` | The issuer of the cluster's service account tokens, against which Substrate's API checks the Supervisors'. On EKS, the cluster's OpenID Connect issuer. |
+| `substrate.snapshots.uploadDelay` | `5m` | How long after it is taken a snapshot is uploaded to the object storage. At most `detachDelay`. |
+| `substrate.snapshots.detachDelay` | `30m` | How long after it is taken a snapshot leaves its node. |
+| `substrate.gvisor.location` | `gs://gvisor` | Where atelet downloads the gVisor releases: see [Mirrors](../operate/mirrors.md#the-releases-of-gvisor). |
+| `substrate.serviceAccountAnnotations` | `{}` | Annotations of the service accounts of Substrate's API server and atelet, which move the snapshots: for example, an IRSA role. |
+| `substrate.atelet.imageCredentialProvider.binDir`, `config` | `""` | The nodes' kubelet image credential provider, with which atelet pulls sandbox images from a registry that needs credentials. |
+| `substrate.atelet.localhostRegistry` | `""` | For a local cluster: the registry that serves the images that sandboxes name at `localhost`. |
+| `substrate.telemetry` | Metrics to scrape, no traces | The OpenTelemetry environment of Substrate's components. |
+| `substrate.keys.image` | `aviary-substrate-keys:dev` | The image of the Job that creates Substrate's signing keys and certificate authorities that do not exist yet. |
