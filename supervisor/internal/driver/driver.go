@@ -421,7 +421,7 @@ func (d *Driver) makeRoom(ctx context.Context) bool {
 	}
 	switch err := d.suspend(ctx, idle[0].SessionID, idle[0].Sandbox); {
 	case err == nil:
-		slog.InfoContext(ctx, "idle sandbox put to sleep to make room", "session", idle[0].SessionID, "sandbox", idle[0].Sandbox, "idle", idle[0].Idle)
+		slog.InfoContext(ctx, "idle sandbox put to sleep to make room", "session", idle[0].SessionID, "sandbox", idle[0].Sandbox, "idle", idle[0].Idle.String())
 		return true
 	case !errors.Is(err, sandbox.ErrNotFound):
 		slog.ErrorContext(ctx, "put idle sandbox to sleep to make room", "session", idle[0].SessionID, "sandbox", idle[0].Sandbox, "error", err)

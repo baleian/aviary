@@ -232,7 +232,7 @@ func (d *Driver) lull(ctx context.Context) {
 		}
 		switch err := d.suspend(ctx, each.SessionID, each.Sandbox); {
 		case err == nil:
-			slog.InfoContext(ctx, "idle sandbox put to sleep", "session", each.SessionID, "sandbox", each.Sandbox, "idle", each.Idle)
+			slog.InfoContext(ctx, "idle sandbox put to sleep", "session", each.SessionID, "sandbox", each.Sandbox, "idle", each.Idle.String())
 		case !errors.Is(err, sandbox.ErrNotFound):
 			slog.ErrorContext(ctx, "put idle sandbox to sleep", "session", each.SessionID, "sandbox", each.Sandbox, "error", err)
 		}
