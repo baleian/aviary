@@ -1,0 +1,239 @@
+//! The runner of a session. It runs in the session's sandbox, takes turns
+//! over HTTP one at a time, drives the harness over the Agent Client Protocol
+//! (ACP), and records what the agent does as the numbered events of each turn.
+//!
+//!   PUT  /turns/{turn}                       starts a turn
+//!   GET  /turns/{turn}/events                streams the turn's events
+//!   POST /turns/{turn}/cancel                cancels the turn
+//!   PUT  /turns/{turn}/approvals/{request}   answers an approval request
+//!   GET  /healthz                            answers once the runner serves
+//!
+//! A turn's prompt is its message's text.
+//!
+//! Every request is idempotent, so a caller can retry one whose outcome it
+//! does not know. Requests from the runner's own sandbox are refused, so that
+//! the agent cannot start or cancel turns, or answer its own approval
+//! requests.
+//!
+//! A permission request from the harness becomes an approval request of the
+//! turn, which waits until a person answers it or the turn is cancelled or
+//! ends.
+//!
+//! The harness is started for the first turn and kept for later turns. A turn
+//! gets a new harness if the last one exited or failed, or if the turn has a
+//! different environment, instructions or set of MCP servers. The runner
+//! stores the harness session ID in the home, which outlives the sandbox's
+//! processes, so a new harness, or a new runner in a sandbox that kept only
+//! its files, resumes the same session.
+//!
+//! A harness reaches its MCP servers by itself: those over HTTP at their
+//! URLs, with each server's headers, and those over stdio by starting their
+//! commands. A server whose transport the harness does not support is left
+//! out, and every turn of that harness names it in an `mcp.unsupported`
+//! event. Calls of a server's tools name the server and the tool in `mcp`, if
+//! the image says how the harness titles them.
+
+use std::convert::Infallible;
+use std::env;
+use std::error::Error;
+use std::fs;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use axum::extract::connect_info::Connected;
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Path as Named, Request, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::middleware;
+use axum::response::sse::{self, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post, put};
+use axum::serve::IncomingStream;
+use axum::{Json, Router};
+use futures::Stream;
+use serde::Deserialize;
+use tokio::net::TcpListener;
+use tokio::signal::unix::{SignalKind, signal};
+
+use crate::turn::{Next, Runner, Start, Told};
+
+mod event;
+mod harness;
+mod mcp;
+mod turn;
+
+const ADDRESS: &str = "AVIARY_RUNNER_ADDRESS";
+
+/// The listen address if `AVIARY_RUNNER_ADDRESS` is not set.
+const LISTENS: &str = "0.0.0.0:8700";
+
+fn main() -> Result<(), Box<dyn Error>> {
+    // Not the current-thread runtime: on it, waiting for the harness process
+    // busy-polls and keeps a CPU busy for as long as the harness runs.
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()?;
+    runtime.block_on(serve())
+}
+
+/// Serves the HTTP API and runs turns until the process is killed.
+async fn serve() -> Result<(), Box<dyn Error>> {
+    // The harness works in the home's workspace, which a new session does
+    // not have yet.
+    let workspace = PathBuf::from(env::var("HOME")?).join("workspace");
+    fs::create_dir_all(&workspace)?;
+    env::set_current_dir(&workspace)?;
+    let address = env::var(ADDRESS).unwrap_or_else(|_| LISTENS.to_owned());
+    let listener = TcpListener::bind(&address).await?;
+    // Whoever starts the runner on port 0 reads the address from this line.
+    let listens = listener.local_addr()?;
+    println!("listening on {listens}");
+    // SIGTERM means that the sandbox's worker is going away. The runner keeps
+    // serving so that the sandbox, with the session in it, can still be
+    // suspended before the worker goes.
+    let mut ended = signal(SignalKind::terminate())?;
+    tokio::spawn(async move {
+        while ended.recv().await.is_some() {
+            eprintln!("SIGTERM received; serving until the sandbox is suspended or deleted");
+        }
+    });
+    let (runner, orders) = Runner::new();
+    let mut routes = Router::new()
+        // No limit here: the Supervisor limits a message before it passes
+        // the message on, and the same text is longer as JSON.
+        .route(
+            "/turns/{turn}",
+            put(start).layer(DefaultBodyLimit::disable()),
+        )
+        .route("/turns/{turn}/events", get(events))
+        .route("/turns/{turn}/cancel", post(cancel))
+        .route("/turns/{turn}/approvals/{request}", put(answer))
+        .route("/healthz", get(healthy))
+        .with_state(runner.clone());
+    // On a loopback address, as in the tests, every caller is local.
+    if !listens.ip().is_loopback() {
+        routes = routes.layer(middleware::from_fn(from_elsewhere));
+    }
+    let served = routes.into_make_service_with_connect_info::<Ours>();
+    tokio::spawn(async move { axum::serve(listener, served).await });
+    harness::run_turns(&runner, orders).await;
+    Ok(())
+}
+
+/// Answers once the runner serves. It is the sandbox's wake-up probe.
+async fn healthy() -> &'static str {
+    "ok\n"
+}
+
+/// Whether a connection comes from the runner's own sandbox, that is, from a
+/// loopback address or from the sandbox's own address.
+#[derive(Clone, Copy)]
+struct Ours(bool);
+
+impl Connected<IncomingStream<'_, TcpListener>> for Ours {
+    fn connect_info(stream: IncomingStream<'_, TcpListener>) -> Self {
+        let remote = stream.remote_addr().ip().to_canonical();
+        Ours(match stream.io().local_addr() {
+            Ok(local) => remote.is_loopback() || local.ip().to_canonical() == remote,
+            // Fail closed.
+            Err(_) => true,
+        })
+    }
+}
+
+/// Refuses requests from the runner's own sandbox.
+async fn from_elsewhere(
+    ConnectInfo(Ours(ours)): ConnectInfo<Ours>,
+    request: Request,
+    next: middleware::Next,
+) -> Response {
+    if ours {
+        return (
+            StatusCode::FORBIDDEN,
+            "requests from the runner's own sandbox are forbidden\n",
+        )
+            .into_response();
+    }
+    next.run(request).await
+}
+
+/// Starts the turn, or does nothing if it is the current turn already. A
+/// turn that comes while another still runs is refused with 409.
+async fn start(
+    State(runner): State<Arc<Runner>>,
+    Named(id): Named<String>,
+    Json(start): Json<Start>,
+) -> StatusCode {
+    if runner.start(id, start) {
+        StatusCode::NO_CONTENT
+    } else {
+        StatusCode::CONFLICT
+    }
+}
+
+/// Streams the turn's events as server-sent events, with the event number as
+/// the ID. A client that reconnects with Last-Event-ID gets the events after
+/// that number. The stream ends when the turn does.
+async fn events(
+    State(runner): State<Arc<Runner>>,
+    Named(id): Named<String>,
+    headers: HeaderMap,
+) -> Result<Sse<impl Stream<Item = Result<sse::Event, Infallible>>>, StatusCode> {
+    let after = headers
+        .get(header::HeaderName::from_static("last-event-id"))
+        .and_then(|after| after.to_str().ok())
+        .and_then(|after| after.parse::<usize>().ok())
+        .unwrap_or(0);
+    let changed = runner.follow(&id).ok_or(StatusCode::NOT_FOUND)?;
+    let events = futures::stream::unfold((changed, after), move |(mut changed, after)| {
+        let runner = runner.clone();
+        let id = id.clone();
+        async move {
+            loop {
+                // Marks the current value as seen before reading, so that no
+                // change is missed.
+                changed.borrow_and_update();
+                match runner.next(&id, after) {
+                    Next::Event(event) => {
+                        let sent = sse::Event::default()
+                            .id((after + 1).to_string())
+                            .event(event.name)
+                            .data(event.data);
+                        return Some((Ok(sent), (changed, after + 1)));
+                    }
+                    Next::Over => return None,
+                    Next::Later => changed.changed().await.ok()?,
+                }
+            }
+        }
+    });
+    Ok(Sse::new(events).keep_alive(KeepAlive::default()))
+}
+
+async fn cancel(State(runner): State<Arc<Runner>>, Named(id): Named<String>) -> StatusCode {
+    told(&runner, &id, Told::Stop)
+}
+
+/// The request body that answers an approval request.
+#[derive(Deserialize)]
+struct Answer {
+    option_id: String,
+}
+
+async fn answer(
+    State(runner): State<Arc<Runner>>,
+    Named((id, request)): Named<(String, String)>,
+    Json(answer): Json<Answer>,
+) -> StatusCode {
+    let option_id = answer.option_id;
+    told(&runner, &id, Told::Answer { request, option_id })
+}
+
+/// Sends `told` to turn `id`, or returns 404 if it is not the current turn.
+fn told(runner: &Runner, id: &str, told: Told) -> StatusCode {
+    if runner.tell(id, told) {
+        StatusCode::NO_CONTENT
+    } else {
+        StatusCode::NOT_FOUND
+    }
+}
