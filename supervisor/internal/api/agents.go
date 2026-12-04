@@ -51,6 +51,8 @@ func (a *api) readAgent(w http.ResponseWriter, r *http.Request, had *store.Agent
 		return store.Agent{}, invalid("harness cannot change: create another agent")
 	case had != nil:
 		read.ID, read.Harness = had.ID, had.Harness
+	case len(a.driver.Harnesses()) == 0:
+		return store.Agent{}, invalid("the installation has no harness for agents: its chart values name none")
 	case !a.driver.HasHarness(request.Harness):
 		return store.Agent{}, invalid(fmt.Sprintf("harness must be one of %s", strings.Join(a.driver.Harnesses(), ", ")))
 	}
