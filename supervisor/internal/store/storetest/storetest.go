@@ -1,0 +1,97 @@
+// Package storetest gives each test a database of its own on the PostgreSQL
+// server that `make test-supervisor` starts.
+package storetest
+
+import (
+	"context"
+	"crypto/rand"
+	"log/slog"
+	"net/url"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"aviary/supervisor/internal/store"
+)
+
+func init() {
+	// Info logs of migrations would bury test failures.
+	slog.SetLogLoggerLevel(slog.LevelWarn)
+}
+
+// Server returns the URL of the test database server.
+func Server(t testing.TB) string {
+	t.Helper()
+	const variable = "AVIARY_TEST_POSTGRES_URL"
+	address := os.Getenv(variable)
+	if address == "" {
+		// Fail rather than skip, since a skipped test looks like a pass.
+		t.Fatalf("%s is not set: run the tests with `make test-supervisor`", variable)
+	}
+	return address
+}
+
+// Empty creates a database for the test and returns its URL. The database is
+// dropped when the test ends.
+func Empty(t testing.TB) string {
+	t.Helper()
+	server := Server(t)
+	address, err := url.Parse(server)
+	if err != nil {
+		t.Fatalf("parse database server URL: %v", err)
+	}
+	name := "test_" + strings.ToLower(rand.Text())
+	Exec(t, server, "create database "+name)
+	t.Cleanup(func() { Exec(t, server, "drop database "+name+" with (force)") })
+	address.Path = "/" + name
+	return address.String()
+}
+
+// New is like Empty, with the schema of this build.
+func New(t testing.TB) string {
+	t.Helper()
+	database := Empty(t)
+	if err := store.Migrate(context.Background(), database); err != nil {
+		t.Fatal(err)
+	}
+	return database
+}
+
+// Open opens a Store on the database. Each call stands for one more
+// Supervisor.
+func Open(t testing.TB, database string) *store.Store {
+	t.Helper()
+	st, err := store.Open(context.Background(), database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	return st
+}
+
+// Exec runs a statement on the database, to arrange what a Store cannot,
+// such as the passing of time or the schema of another release.
+func Exec(t testing.TB, database, statement string, arguments ...any) {
+	t.Helper()
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, database)
+	if err != nil {
+		t.Fatalf("connect to PostgreSQL: %v", err)
+	}
+	defer conn.Close(ctx)
+	if _, err := conn.Exec(ctx, statement, arguments...); err != nil {
+		t.Fatalf("%s: %v", statement, err)
+	}
+}
+
+// Age moves the times of the turns into the past.
+func Age(t testing.TB, database string, by time.Duration, turns ...uuid.UUID) {
+	t.Helper()
+	Exec(t, database, `update turns set created_at = created_at - $2::interval, dispatched_at = dispatched_at - $2::interval,
+		started_at = started_at - $2::interval, cancel_requested_at = cancel_requested_at - $2::interval,
+		ended_at = ended_at - $2::interval, waiting_since = waiting_since - $2::interval where id = any($1)`, turns, by)
+}

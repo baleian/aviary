@@ -1,0 +1,346 @@
+-- name: CreateProvider :one
+insert into providers (id, name, url, headers, api_key)
+values (@id, @name, @url, sqlc.narg(headers), sqlc.narg(api_key))
+returning *;
+
+-- name: GetProvider :one
+select * from providers where id = @id;
+
+-- name: ListProviders :many
+select * from providers order by created_at, id;
+
+-- name: ReplaceProvider :one
+update providers set name = @name, url = @url, headers = sqlc.narg(headers), api_key = sqlc.narg(api_key),
+       updated_at = now()
+where id = @id
+returning *;
+
+-- name: DeleteProvider :execrows
+delete from providers where id = @id;
+
+-- name: CreateMcpServer :one
+insert into mcp_servers (id, name, transport, url, headers, command, args, env)
+values (@id, @name, @transport, sqlc.narg(url), sqlc.narg(headers), sqlc.narg(command), sqlc.narg(args),
+        sqlc.narg(env))
+returning *;
+
+-- name: GetMcpServer :one
+select * from mcp_servers where id = @id;
+
+-- name: ListMcpServers :many
+select * from mcp_servers order by created_at, id;
+
+-- name: ReplaceMcpServer :one
+update mcp_servers set name = @name, transport = @transport, url = sqlc.narg(url), headers = sqlc.narg(headers),
+       command = sqlc.narg(command), args = sqlc.narg(args), env = sqlc.narg(env), updated_at = now()
+where id = @id
+returning *;
+
+-- name: DeleteMcpServer :execrows
+delete from mcp_servers where id = @id;
+
+-- name: CreateAgent :one
+insert into agents (id, name, description, harness, instructions, provider_id, model)
+values (@id, @name, @description, @harness, @instructions, @provider_id::uuid, @model)
+returning *;
+
+-- name: GetAgent :one
+select * from agents where id = @id;
+
+-- name: ListAgents :many
+select * from agents where deleted_at is null order by created_at, id;
+
+-- name: ReplaceAgent :one
+-- Returns no row if the agent does not exist or is deleted.
+update agents set name = @name, description = @description, instructions = @instructions,
+       provider_id = @provider_id::uuid, model = @model, updated_at = now()
+where id = @id and deleted_at is null
+returning *;
+
+-- name: LockAgent :one
+-- Locks the agent until the transaction ends, so that it gets no session
+-- meanwhile.
+select * from agents where id = @id for update;
+
+-- name: LockAgentSessions :many
+-- Locks the agent's sessions that have not ended until the transaction ends,
+-- so that none of them accepts a message meanwhile.
+select id from sessions where agent_id = @agent_id and ended_at is null for update;
+
+-- name: IsAgentBusy :one
+-- Reports whether a session of the agent has an unfinished turn.
+select exists (select 1 from turns join sessions on sessions.id = turns.session_id
+               where sessions.agent_id = @agent_id and turns.ended_at is null);
+
+-- name: EndAgentSessions :many
+update sessions set ended_at = now(), end_reason = 'agent_deleted'
+where agent_id = @agent_id and ended_at is null
+returning *;
+
+-- name: DeleteAgent :one
+update agents set deleted_at = now(), provider_id = null where id = @id returning *;
+
+-- name: ListAgentMcpServers :many
+-- Returns the MCP servers of the agents, in the order of the servers.
+select agent_mcp_servers.agent_id, agent_mcp_servers.mcp_server_id
+from agent_mcp_servers join mcp_servers on mcp_servers.id = agent_mcp_servers.mcp_server_id
+where agent_mcp_servers.agent_id = any(@agent_ids::uuid[])
+order by mcp_servers.created_at, mcp_servers.id;
+
+-- name: ClearAgentMcpServers :exec
+delete from agent_mcp_servers where agent_id = @agent_id;
+
+-- name: AddAgentMcpServer :exec
+insert into agent_mcp_servers (agent_id, mcp_server_id) values (@agent_id, @mcp_server_id);
+
+-- name: CreateSession :one
+-- Returns no row if the agent does not exist or is deleted. It takes the key
+-- share lock that the insert takes anyway, but before reading the agent, so
+-- that an agent being deleted is read as deleted.
+insert into sessions (id, agent_id)
+select @id::uuid, agents.id from agents
+where agents.id = @agent_id and agents.deleted_at is null
+for key share
+returning *;
+
+-- name: GetSession :one
+select * from sessions where id = @id;
+
+-- name: SetSessionTitle :exec
+update sessions set title = @title where id = @id;
+
+-- name: SetSandbox :execrows
+-- Changes the session's sandbox only if it is still @was. An empty string
+-- means none. A sandbox that is set is recorded asleep, since sandboxes are
+-- created asleep.
+update sessions
+set sandbox = nullif(sqlc.arg(sandbox)::text, ''),
+    sandbox_state = case when sqlc.arg(sandbox)::text <> '' then 'asleep' end
+where id = @id and coalesce(sandbox, '') = sqlc.arg(was)::text;
+
+-- name: SetSandboxState :exec
+-- Changes the state only while the session has the sandbox.
+update sessions set sandbox_state = sqlc.arg(state)::text
+where id = @id and sandbox = sqlc.arg(sandbox)::text;
+
+-- name: ListSessionsWithSandbox :many
+select * from sessions where sandbox is not null;
+
+-- name: CountSandboxes :many
+-- Counts the sandboxes of the sessions that have not ended, by state.
+select sandbox_state as state, count(*) as sandboxes from sessions
+where sandbox is not null and ended_at is null
+group by sandbox_state;
+
+-- name: HoldSession :one
+-- Keeps the session from being ended until the transaction ends. It takes
+-- only the key share lock that adding the turn takes anyway: a stronger lock
+-- would block updates of the session, which could deadlock.
+select id from sessions where id = @id for key share;
+
+-- name: LockSession :one
+-- Locks the session until the transaction ends, so that no message is
+-- accepted and no other transaction ends it meanwhile.
+select * from sessions where id = @id for update;
+
+-- name: EndSession :one
+-- Ends the session unless it has an unfinished turn. An empty reason is
+-- stored as null.
+update sessions set ended_at = now(), end_reason = nullif(sqlc.arg(reason)::text, '')
+where sessions.id = @id
+  and not exists (select 1 from turns where turns.session_id = sessions.id and turns.ended_at is null)
+returning *;
+
+-- name: ListSessions :many
+-- Lists the agent's sessions with IDs below @before, newest first: IDs
+-- increase with creation time.
+select * from sessions where agent_id = @agent_id and id < @before order by id desc limit @count;
+
+-- name: LockQueue :exec
+-- Waits for the advisory lock of this schema's queue and holds it until the
+-- transaction ends. Other schemas of the database have queues of their own.
+select pg_advisory_xact_lock(hashtextextended('aviary:queue:' || current_schema(), 0));
+
+-- name: CreateTurn :one
+-- Returns no row if the session does not exist or has ended.
+insert into turns (id, session_id, seq, state)
+select @id::uuid, sessions.id,
+       (select coalesce(max(seq), 0) + 1 from turns where session_id = sessions.id),
+       'queued'
+from sessions where sessions.id = @session_id and sessions.ended_at is null
+returning *;
+
+-- name: GetTurn :one
+select * from turns where id = @id;
+
+-- name: ListTurns :many
+select * from turns where session_id = @session_id and seq < @before order by seq desc limit @count;
+
+-- name: ListLastTurns :many
+-- Lists the newest turn of each of the sessions that has one. The unique key
+-- on (session_id, seq) serves the order.
+select last.*
+from unnest(@session_ids::uuid[]) as listed(session_id)
+cross join lateral (select * from turns where turns.session_id = listed.session_id
+                    order by turns.seq desc limit 1) as last;
+
+-- name: GetTurnHarness :one
+select agents.harness
+from turns
+join sessions on sessions.id = turns.session_id
+join agents on agents.id = sessions.agent_id
+where turns.id = @id;
+
+-- name: CountQueuedTurns :one
+select count(*) from turns where state = 'queued';
+
+-- name: NextTurns :many
+-- Lists the oldest queued turns, with their sessions' sandboxes.
+select turns.id as turn_id, turns.session_id, agents.harness, coalesce(sessions.sandbox, '') as sandbox,
+       coalesce(sessions.sandbox_state, '') as sandbox_state,
+       extract(epoch from now() - turns.created_at)::float8 as waited
+from turns
+join sessions on sessions.id = turns.session_id
+join agents on agents.id = sessions.agent_id
+where turns.state = 'queued'
+order by turns.created_at, turns.id
+limit @max;
+
+-- name: IdleSandboxes :many
+-- Lists the sessions whose sandboxes are recorded awake and idle, as
+-- Store.IdleSandboxes describes, the longest idle first; idle is in seconds.
+-- A session's unfinished turn is its last.
+select sessions.id, coalesce(sessions.sandbox, '') as sandbox,
+       extract(epoch from now() - coalesce(last.ended_at, last.waiting_since, sessions.created_at))::float8 as idle
+from sessions
+left join lateral (select turns.id, turns.ended_at, turns.waiting_since, turns.cancel_requested_at from turns
+                   where turns.session_id = sessions.id order by turns.seq desc limit 1) as last on true
+where sessions.sandbox is not null and sessions.sandbox_state = 'awake'
+  and (last.id is null or last.ended_at is not null
+       or (last.waiting_since is not null and last.cancel_requested_at is null))
+order by idle desc, sessions.id
+limit @max;
+
+-- name: DispatchTurn :execrows
+-- Dispatches the turn if it is still queued: it may have been cancelled since
+-- it was read.
+update turns set state = 'dispatching', dispatched_at = now()
+where id = @id and state = 'queued';
+
+-- name: DispatchedTurns :many
+select id, coalesce(extract(epoch from now() - cancel_requested_at), 0)::float8 as cancelling
+from turns where ended_at is null and state in ('dispatching', 'running');
+
+-- name: ListUnfinishedTurns :many
+-- Lists the turns that have not ended. age is the seconds since the turn left
+-- the queue or, for a queued turn, since its message.
+select agents.harness, turns.state, (turns.started_at is not null)::boolean as started,
+       (turns.waiting_since is not null)::boolean as waiting,
+       extract(epoch from now() - coalesce(turns.dispatched_at, turns.created_at))::float8 as age
+from turns
+join sessions on sessions.id = turns.session_id
+join agents on agents.id = sessions.agent_id
+where turns.ended_at is null;
+
+-- name: FollowTurn :execrows
+update turns set state = 'running' where id = @id and state in ('dispatching', 'running');
+
+-- name: FollowedTurn :one
+select sqlc.embed(turns), agents.id as agent_id, agents.harness, agents.instructions, agents.model,
+       sessions.sandbox, sessions.sandbox_state,
+       extract(epoch from now() - coalesce(turns.dispatched_at, turns.created_at))::float8 as dispatched
+from turns
+join sessions on sessions.id = turns.session_id
+join agents on agents.id = sessions.agent_id
+where turns.id = @id;
+
+-- name: RunningTurn :one
+-- Returns the session's running turn and its agent. The index of the
+-- unfinished turns serves it.
+select turns.id as turn_id, sessions.agent_id
+from turns
+join sessions on sessions.id = turns.session_id
+where turns.session_id = @session_id and turns.ended_at is null and turns.state = 'running';
+
+-- name: LastDispatchedTurn :one
+-- Returns the session's dispatched turn with the highest number, and its
+-- agent; the unique key on (session_id, seq) serves the order.
+select turns.id as turn_id, sessions.agent_id
+from turns
+join sessions on sessions.id = turns.session_id
+where turns.session_id = @session_id and turns.dispatched_at is not null
+order by turns.seq desc
+limit 1;
+
+-- name: StartTurn :one
+-- Records that the harness is ready for the message, and returns the seconds
+-- since dispatch. It returns no row if the turn had already started.
+update turns set started_at = now()
+where id = @turn_id and started_at is null
+returning coalesce(extract(epoch from now() - dispatched_at), 0)::float8 as startup;
+
+-- name: SetFinished :exec
+update turns set stop_reason = @stop_reason::text, total_tokens = @total_tokens, input_tokens = @input_tokens,
+       output_tokens = @output_tokens, thought_tokens = @thought_tokens,
+       cached_read_tokens = @cached_read_tokens, cached_write_tokens = @cached_write_tokens
+where id = @id;
+
+-- name: BeginWaiting :exec
+-- Records that the turn waits for a person from now, unless it already
+-- waits or has ended.
+update turns set waiting_since = now()
+where id = @id and waiting_since is null and ended_at is null;
+
+-- name: EndWaiting :one
+-- Records that the turn no longer waits, and returns the seconds that it
+-- waited this time. It returns no row if the turn did not wait.
+with waiting as (
+    select id, waiting_since from turns where turns.id = @id and waiting_since is not null for update
+)
+update turns set waiting_since = null,
+       waited = turns.waited + extract(epoch from now() - waiting.waiting_since)::float8
+from waiting
+where turns.id = waiting.id
+returning extract(epoch from now() - waiting.waiting_since)::float8 as lasted;
+
+-- name: Waited :one
+-- Returns the seconds that the turn has waited for people, including the
+-- wait that goes on.
+select (waited + coalesce(extract(epoch from now() - waiting_since), 0))::float8 as waited
+from turns where id = @id;
+
+-- name: CancelTurn :one
+-- Ends a queued turn at once, and only requests cancellation of a dispatched
+-- one.
+update turns set
+       state = case when state = 'queued' then 'cancelled' else state end,
+       ended_at = case when state = 'queued' then now() end,
+       cancel_requested_at = coalesce(cancel_requested_at, now())
+where id = @id and ended_at is null
+returning *;
+
+-- name: ExpireTurns :many
+update turns set state = 'expired', ended_at = now()
+where state = 'queued' and created_at < now() - make_interval(secs => @seconds::float8)
+returning *;
+
+-- name: EndTurn :one
+-- Ends the turn as cancelled, completed or failed, as Store.EndTurn
+-- describes. A wait that goes on ends with the turn.
+with ending as (
+    select case
+               when cancel_requested_at is not null
+                    and not (@succeeded::boolean and coalesce(stop_reason, 'cancelled') <> 'cancelled') then 'cancelled'
+               when @succeeded::boolean and stop_reason is not null then 'completed'
+               else 'failed'
+           end as state
+    from turns where id = @id and ended_at is null
+)
+update turns set ended_at = now(), state = ending.state,
+       failure_reason = case when ending.state = 'failed' then @reason::text end,
+       failure_message = case when ending.state = 'failed' then nullif(@message::text, '') end,
+       waited = turns.waited + coalesce(extract(epoch from now() - turns.waiting_since), 0)::float8,
+       waiting_since = null
+from ending
+where turns.id = @id and turns.ended_at is null
+returning turns.*;
