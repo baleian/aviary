@@ -312,14 +312,34 @@ type Origin struct {
 	AgentID   uuid.UUID
 }
 
-// RunningTurn returns the turn that runs in the session, or ErrNotFound if
-// no turn runs in it.
-func (s *Store) RunningTurn(ctx context.Context, sessionID uuid.UUID) (Origin, error) {
-	row, err := s.queries.RunningTurn(ctx, sessionID)
+// RunningProvider returns the turn that runs in the session, and the provider
+// of the model of the turn's agent. It returns ErrNotFound if no turn runs in
+// the session.
+func (s *Store) RunningProvider(ctx context.Context, sessionID uuid.UUID) (Origin, Provider, error) {
+	row, err := s.queries.RunningProvider(ctx, sessionID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return Origin{}, ErrNotFound
+		return Origin{}, Provider{}, ErrNotFound
 	}
-	return Origin{TurnID: row.TurnID, SessionID: sessionID, AgentID: row.AgentID}, err
+	if err != nil {
+		return Origin{}, Provider{}, err
+	}
+	provider, err := providerFrom(row.Provider)
+	return Origin{TurnID: row.TurnID, SessionID: sessionID, AgentID: row.AgentID}, provider, err
+}
+
+// RunningMcpServer returns the turn that runs in the session, and the MCP
+// server with the ID. It returns ErrNotFound if no turn runs in the session,
+// or if the turn's agent does not use the server.
+func (s *Store) RunningMcpServer(ctx context.Context, sessionID, serverID uuid.UUID) (Origin, McpServer, error) {
+	row, err := s.queries.RunningMcpServer(ctx, db.RunningMcpServerParams{SessionID: sessionID, ServerID: serverID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Origin{}, McpServer{}, ErrNotFound
+	}
+	if err != nil {
+		return Origin{}, McpServer{}, err
+	}
+	server, err := mcpServerFrom(row.McpServer)
+	return Origin{TurnID: row.TurnID, SessionID: sessionID, AgentID: row.AgentID}, server, err
 }
 
 // LastDispatchedTurn returns the session's dispatched turn with the highest

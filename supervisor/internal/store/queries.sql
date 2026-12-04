@@ -254,13 +254,26 @@ join sessions on sessions.id = turns.session_id
 join agents on agents.id = sessions.agent_id
 where turns.id = @id;
 
--- name: RunningTurn :one
--- Returns the session's running turn and its agent. The index of the
--- unfinished turns serves it.
-select turns.id as turn_id, sessions.agent_id
+-- name: RunningProvider :one
+-- Returns the session's running turn, its agent and the provider of the
+-- agent's model. The index of the unfinished turns serves it.
+select turns.id as turn_id, sessions.agent_id, sqlc.embed(providers)
 from turns
 join sessions on sessions.id = turns.session_id
+join agents on agents.id = sessions.agent_id
+join providers on providers.id = agents.provider_id
 where turns.session_id = @session_id and turns.ended_at is null and turns.state = 'running';
+
+-- name: RunningMcpServer :one
+-- Returns the session's running turn, its agent and the MCP server, if the
+-- agent uses the server.
+select turns.id as turn_id, sessions.agent_id, sqlc.embed(mcp_servers)
+from turns
+join sessions on sessions.id = turns.session_id
+join agent_mcp_servers on agent_mcp_servers.agent_id = sessions.agent_id
+join mcp_servers on mcp_servers.id = agent_mcp_servers.mcp_server_id
+where turns.session_id = @session_id and turns.ended_at is null and turns.state = 'running'
+  and mcp_servers.id = @server_id;
 
 -- name: LastDispatchedTurn :one
 -- Returns the session's dispatched turn with the highest number, and its

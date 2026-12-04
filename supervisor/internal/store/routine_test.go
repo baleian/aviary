@@ -1,6 +1,7 @@
 package store_test
 
 import (
+	"errors"
 	"math"
 	"testing"
 	"time"
@@ -34,8 +35,11 @@ func routine(t *testing.T, st supervisor) {
 	must("SetSandboxState", st.SetSandboxState(ctx, session.ID, "sandbox-1", store.SandboxAwake))
 	_, _, err = st.StartTurn(ctx, turn.ID)
 	must("StartTurn", err)
-	_, err = st.RunningTurn(ctx, session.ID)
-	must("RunningTurn", err)
+	_, _, err = st.RunningProvider(ctx, session.ID)
+	must("RunningProvider", err)
+	if _, _, err = st.RunningMcpServer(ctx, session.ID, uuid.New()); !errors.Is(err, store.ErrNotFound) {
+		must("RunningMcpServer", err)
+	}
 	_, err = st.LastDispatchedTurn(ctx, session.ID)
 	must("LastDispatchedTurn", err)
 	must("BeginWaiting", st.BeginWaiting(ctx, turn.ID))

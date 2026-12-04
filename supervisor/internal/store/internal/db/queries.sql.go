@@ -1506,24 +1506,80 @@ func (q *Queries) ReplaceProvider(ctx context.Context, arg ReplaceProviderParams
 	return i, err
 }
 
-const runningTurn = `-- name: RunningTurn :one
-select turns.id as turn_id, sessions.agent_id
+const runningMcpServer = `-- name: RunningMcpServer :one
+select turns.id as turn_id, sessions.agent_id, mcp_servers.id, mcp_servers.name, mcp_servers.transport, mcp_servers.url, mcp_servers.headers, mcp_servers.command, mcp_servers.args, mcp_servers.env, mcp_servers.created_at, mcp_servers.updated_at
 from turns
 join sessions on sessions.id = turns.session_id
+join agent_mcp_servers on agent_mcp_servers.agent_id = sessions.agent_id
+join mcp_servers on mcp_servers.id = agent_mcp_servers.mcp_server_id
+where turns.session_id = $1 and turns.ended_at is null and turns.state = 'running'
+  and mcp_servers.id = $2
+`
+
+type RunningMcpServerParams struct {
+	SessionID uuid.UUID
+	ServerID  uuid.UUID
+}
+
+type RunningMcpServerRow struct {
+	TurnID    uuid.UUID
+	AgentID   uuid.UUID
+	McpServer McpServer
+}
+
+// Returns the session's running turn, its agent and the MCP server, if the
+// agent uses the server.
+func (q *Queries) RunningMcpServer(ctx context.Context, arg RunningMcpServerParams) (RunningMcpServerRow, error) {
+	row := q.db.QueryRow(ctx, runningMcpServer, arg.SessionID, arg.ServerID)
+	var i RunningMcpServerRow
+	err := row.Scan(
+		&i.TurnID,
+		&i.AgentID,
+		&i.McpServer.ID,
+		&i.McpServer.Name,
+		&i.McpServer.Transport,
+		&i.McpServer.Url,
+		&i.McpServer.Headers,
+		&i.McpServer.Command,
+		&i.McpServer.Args,
+		&i.McpServer.Env,
+		&i.McpServer.CreatedAt,
+		&i.McpServer.UpdatedAt,
+	)
+	return i, err
+}
+
+const runningProvider = `-- name: RunningProvider :one
+select turns.id as turn_id, sessions.agent_id, providers.id, providers.name, providers.url, providers.headers, providers.api_key, providers.created_at, providers.updated_at
+from turns
+join sessions on sessions.id = turns.session_id
+join agents on agents.id = sessions.agent_id
+join providers on providers.id = agents.provider_id
 where turns.session_id = $1 and turns.ended_at is null and turns.state = 'running'
 `
 
-type RunningTurnRow struct {
-	TurnID  uuid.UUID
-	AgentID uuid.UUID
+type RunningProviderRow struct {
+	TurnID   uuid.UUID
+	AgentID  uuid.UUID
+	Provider Provider
 }
 
-// Returns the session's running turn and its agent. The index of the
-// unfinished turns serves it.
-func (q *Queries) RunningTurn(ctx context.Context, sessionID uuid.UUID) (RunningTurnRow, error) {
-	row := q.db.QueryRow(ctx, runningTurn, sessionID)
-	var i RunningTurnRow
-	err := row.Scan(&i.TurnID, &i.AgentID)
+// Returns the session's running turn, its agent and the provider of the
+// agent's model. The index of the unfinished turns serves it.
+func (q *Queries) RunningProvider(ctx context.Context, sessionID uuid.UUID) (RunningProviderRow, error) {
+	row := q.db.QueryRow(ctx, runningProvider, sessionID)
+	var i RunningProviderRow
+	err := row.Scan(
+		&i.TurnID,
+		&i.AgentID,
+		&i.Provider.ID,
+		&i.Provider.Name,
+		&i.Provider.Url,
+		&i.Provider.Headers,
+		&i.Provider.ApiKey,
+		&i.Provider.CreatedAt,
+		&i.Provider.UpdatedAt,
+	)
 	return i, err
 }
 

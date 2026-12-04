@@ -515,24 +515,43 @@ func TestUnfinishedTurns(t *testing.T) {
 }
 
 // The gateway asks whose requests a sandbox sends: those of the turn that
-// runs in its session, or of the last one that left the queue.
+// runs in its session, or of the last one that left the queue. It is given
+// the provider and the MCP servers of the running turn's agent only.
 func TestOrigins(t *testing.T) {
 	t.Parallel()
 	st := open(t)
-	agent := st.agentOf("opencode")
+	provider := st.provider()
+	var servers []uuid.UUID
+	for _, name := range []string{"used", "unused"} {
+		server, err := st.CreateMcpServer(ctx, store.McpServer{Name: name, Transport: store.TransportHTTP, URL: "https://" + name + ".example.com"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		servers = append(servers, server.ID)
+	}
+	agent, err := st.CreateAgent(ctx, store.Agent{
+		Name: "an agent", Harness: "opencode", Provider: provider.ID, Model: "a-model", McpServers: servers[:1],
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	session, first, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.RunningTurn(ctx, session.ID); !errors.Is(err, store.ErrNotFound) {
-		t.Errorf("RunningTurn while the turn is queued: %v, want ErrNotFound", err)
+	running := func() error {
+		_, _, err := st.RunningProvider(ctx, session.ID)
+		return err
+	}
+	if err := running(); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("RunningProvider while the turn is queued: %v, want ErrNotFound", err)
 	}
 	if _, err := st.LastDispatchedTurn(ctx, session.ID); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("LastDispatchedTurn while the turn is queued: %v, want ErrNotFound", err)
 	}
 	st.dispatch()
-	if _, err := st.RunningTurn(ctx, session.ID); !errors.Is(err, store.ErrNotFound) {
-		t.Errorf("RunningTurn before the turn is followed: %v, want ErrNotFound", err)
+	if err := running(); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("RunningProvider before the turn is followed: %v, want ErrNotFound", err)
 	}
 	want := store.Origin{TurnID: first.ID, SessionID: session.ID, AgentID: agent.ID}
 	if last, err := st.LastDispatchedTurn(ctx, session.ID); err != nil || last != want {
@@ -541,12 +560,21 @@ func TestOrigins(t *testing.T) {
 	if _, err := st.FollowTurn(ctx, first.ID); err != nil {
 		t.Fatal(err)
 	}
-	if running, err := st.RunningTurn(ctx, session.ID); err != nil || running != want {
-		t.Errorf("RunningTurn = %+v, %v, want %+v", running, err, want)
+	if origin, of, err := st.RunningProvider(ctx, session.ID); err != nil || origin != want || of.ID != provider.ID || of.URL != provider.URL {
+		t.Errorf("RunningProvider = %+v, %+v, %v, want %+v and the agent's provider", origin, of, err, want)
+	}
+	if origin, server, err := st.RunningMcpServer(ctx, session.ID, servers[0]); err != nil || origin != want || server.ID != servers[0] {
+		t.Errorf("RunningMcpServer = %+v, %+v, %v, want %+v and the agent's server", origin, server, err, want)
+	}
+	if _, _, err := st.RunningMcpServer(ctx, session.ID, servers[1]); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("RunningMcpServer of a server that the agent does not use: %v, want ErrNotFound", err)
 	}
 	st.end(first.ID, true, store.Failure{})
-	if _, err := st.RunningTurn(ctx, session.ID); !errors.Is(err, store.ErrNotFound) {
-		t.Errorf("RunningTurn after the turn ended: %v, want ErrNotFound", err)
+	if err := running(); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("RunningProvider after the turn ended: %v, want ErrNotFound", err)
+	}
+	if _, _, err := st.RunningMcpServer(ctx, session.ID, servers[0]); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("RunningMcpServer after the turn ended: %v, want ErrNotFound", err)
 	}
 	// A queued turn is not yet the session's last dispatched one.
 	st.queue(session.ID)
