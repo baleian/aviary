@@ -1,0 +1,508 @@
+// Package app runs the Supervisor. It reads its settings from the
+// environment, connects to the database, the event log and Agent Substrate,
+// and serves the API, the egress gateway and Prometheus.
+package app
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
+	"net"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"os"
+	"os/signal"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	extprocv3 "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
+	credprovider "go.ate.dev/substrate/api/credprovider/v1"
+	"google.golang.org/grpc"
+	grpccredentials "google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/keepalive"
+	"k8s.io/apimachinery/pkg/util/validation"
+
+	"aviary/supervisor/internal/api"
+	"aviary/supervisor/internal/driver"
+	"aviary/supervisor/internal/events"
+	"aviary/supervisor/internal/events/resp"
+	"aviary/supervisor/internal/gateway"
+	"aviary/supervisor/internal/metrics"
+	"aviary/supervisor/internal/sandbox"
+	"aviary/supervisor/internal/store"
+)
+
+// The settings in the environment.
+const (
+	databaseURL        = "AVIARY_DATABASE_URL"
+	eventsURL          = "AVIARY_EVENTS_URL"
+	eventsRetention    = "AVIARY_EVENTS_RETENTION_SECONDS"
+	apiURL             = "AVIARY_API_URL"
+	harnesses          = "AVIARY_HARNESSES"
+	runnerImage        = "AVIARY_RUNNER_IMAGE"
+	maxQueuedTurns     = "AVIARY_MAX_QUEUED_TURNS"
+	maxQueueWait       = "AVIARY_MAX_QUEUE_WAIT_SECONDS"
+	maxStartup         = "AVIARY_MAX_STARTUP_SECONDS"
+	maxTurn            = "AVIARY_MAX_TURN_SECONDS"
+	maxToolOutput      = "AVIARY_MAX_TOOL_OUTPUT_BYTES"
+	maxMessageBytes    = "AVIARY_MAX_MESSAGE_BYTES"
+	sandboxAtespace    = "AVIARY_SANDBOX_ATESPACE"
+	sandboxPool        = "AVIARY_SANDBOX_POOL"
+	sandboxHosts       = "AVIARY_SANDBOX_HOSTS"
+	sandboxLocalhost   = "AVIARY_SANDBOX_LOCALHOST"
+	sandboxIdle        = "AVIARY_SANDBOX_IDLE_SECONDS"
+	sandboxRetention   = "AVIARY_SANDBOX_RETENTION_SECONDS"
+	substrateAPI       = "AVIARY_SUBSTRATE_API"
+	substrateAuthority = "AVIARY_SUBSTRATE_AUTHORITY"
+	substrateToken     = "AVIARY_SUBSTRATE_TOKEN_FILE"
+	substrateCA        = "AVIARY_SUBSTRATE_CA_FILE"
+	substrateRouter    = "AVIARY_SUBSTRATE_ROUTER"
+	routerName         = "AVIARY_SUBSTRATE_ROUTER_NAME"
+	substrateIdentity  = "AVIARY_SUBSTRATE_IDENTITY_FILE"
+	egressGateway      = "AVIARY_SUBSTRATE_EGRESS_GATEWAY"
+	gatewayCert        = "AVIARY_GATEWAY_CERT_FILE"
+	gatewayClients     = "AVIARY_GATEWAY_CLIENT_CA_FILE"
+)
+
+const (
+	apiAddr     = ":8080"
+	gatewayAddr = ":50051"
+	metricsAddr = ":9092"
+	// shutdownTimeout is how long in-flight HTTP requests get to finish.
+	shutdownTimeout = 10 * time.Second
+	// keepaliveInterval is the interval and the timeout of the gateway
+	// server's keepalive pings.
+	keepaliveInterval = 30 * time.Second
+)
+
+// handover is how long a stopping Supervisor keeps serving, since the
+// cluster may still send it new requests. It is a variable for tests.
+var handover = 5 * time.Second
+
+type ports struct {
+	api, gateway, metrics net.Listener
+}
+
+// Main runs the Supervisor with the command-line arguments until SIGINT or
+// SIGTERM, and exits with status 1 if it fails.
+func Main() {
+	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	if err := Run(ctx, os.Args[1:]); err != nil {
+		slog.Error("supervisor stopped", "error", err)
+		stop()
+		os.Exit(1)
+	}
+}
+
+// Run serves until ctx is done. With the arguments "migrate [<version>]", it
+// instead migrates the database schema up to the latest version, or to the
+// given version, up or down. Serving does not migrate: an installation runs
+// "migrate" before it starts the Supervisors. With the argument
+// "state-metrics", it instead serves the state metrics of the installation
+// until ctx is done.
+func Run(ctx context.Context, args []string) error {
+	database, err := env(databaseURL)
+	if err != nil {
+		return err
+	}
+	switch {
+	case len(args) == 0:
+		return serve(ctx, database)
+	case len(args) == 1 && args[0] == "migrate":
+		return store.Migrate(ctx, database)
+	case len(args) == 2 && args[0] == "migrate":
+		version, err := strconv.ParseInt(args[1], 10, 64)
+		if err != nil {
+			return fmt.Errorf("invalid schema version %q", args[1])
+		}
+		return store.MigrateTo(ctx, database, version)
+	case len(args) == 1 && args[0] == "state-metrics":
+		return serveState(ctx, database)
+	}
+	return errors.New("usage: aviary-supervisor [migrate [<version>] | state-metrics]")
+}
+
+// serveState serves the state metrics, which need the database and the names
+// of the harnesses.
+func serveState(ctx context.Context, database string) error {
+	configured, err := harnessSettings()
+	if err != nil {
+		return err
+	}
+	st, err := store.Open(ctx, database)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	on, err := net.Listen("tcp", metricsAddr)
+	if err != nil {
+		return err
+	}
+	return serveStateOn(ctx, on, st, slices.Sorted(maps.Keys(configured)))
+}
+
+// serveStateOn serves the state metrics on the listener until ctx is done.
+func serveStateOn(ctx context.Context, on net.Listener, st *store.Store, harnesses []string) error {
+	mux := http.NewServeMux()
+	mux.Handle("GET /metrics", metrics.NewState(st, harnesses).Handler())
+	server := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	failed := make(chan error, 1)
+	go func() { failed <- server.Serve(on) }()
+	slog.Info("listening", "metrics", on.Addr().String())
+
+	select {
+	case err := <-failed:
+		return err
+	case <-ctx.Done():
+	}
+	slog.Info("stopping")
+	stopping, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	defer cancel()
+	return server.Shutdown(stopping)
+}
+
+func serve(ctx context.Context, database string) error {
+	st, err := store.Open(ctx, database)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	ev, err := eventStreams()
+	if err != nil {
+		return err
+	}
+	defer ev.Close()
+	address, err := apiAddress()
+	if err != nil {
+		return err
+	}
+	config, err := driverConfig()
+	if err != nil {
+		return err
+	}
+	settings, err := sandboxSettings(config.Harnesses)
+	if err != nil {
+		return err
+	}
+	client, err := sandbox.New(settings)
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+	secured, err := gatewayTLS()
+	if err != nil {
+		return err
+	}
+
+	var on ports
+	if on.api, err = net.Listen("tcp", apiAddr); err != nil {
+		return err
+	}
+	if on.gateway, err = net.Listen("tcp", gatewayAddr); err != nil {
+		return err
+	}
+	if on.metrics, err = net.Listen("tcp", metricsAddr); err != nil {
+		return err
+	}
+	return serveOn(ctx, on, st, ev, client, config, address, settings.Atespace, secured)
+}
+
+// serveOn serves on the listeners until ctx is done. address is where
+// clients reach the API, if the installation says, and atespace holds the
+// sandboxes. The gateway server uses TLS with secured, or no TLS if it is
+// nil.
+func serveOn(ctx context.Context, on ports, st *store.Store, ev *events.Streams, sandboxes driver.Sandboxes, config driver.Config,
+	address, atespace string, secured *tls.Config) error {
+	m := metrics.New(slices.Sorted(maps.Keys(config.Harnesses)))
+	dr := driver.New(config, sandboxes, st, ev, m)
+	apiServer := &http.Server{Handler: api.New(ctx, st, ev, dr, address), ReadHeaderTimeout: 10 * time.Second}
+	// The egress gateway asks on a port of its own. A peer that disappears
+	// does not close its connections, so the server sends keepalive pings
+	// and permits the gateway's.
+	options := []grpc.ServerOption{
+		grpc.KeepaliveParams(keepalive.ServerParameters{Time: keepaliveInterval, Timeout: keepaliveInterval}),
+		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{
+			MinTime:             keepaliveInterval / 2,
+			PermitWithoutStream: true,
+		}),
+	}
+	if secured != nil {
+		options = append(options, grpc.Creds(grpccredentials.NewTLS(secured)))
+	}
+	gatewayServer := grpc.NewServer(options...)
+	answers := gateway.New(st, atespace, config.Localhost)
+	credprovider.RegisterCredentialProviderServer(gatewayServer, answers)
+	extprocv3.RegisterExternalProcessorServer(gatewayServer, answers)
+	// Metrics have a port of their own, so that they are not exposed with the
+	// API. They are served until serveOn returns.
+	metricsMux := http.NewServeMux()
+	metricsMux.Handle("GET /metrics", m.Handler())
+	metricsServer := &http.Server{Handler: metricsMux, ReadHeaderTimeout: 10 * time.Second}
+	defer metricsServer.Close()
+	failed := make(chan error, 3)
+	go func() { failed <- apiServer.Serve(on.api) }()
+	go func() { failed <- gatewayServer.Serve(on.gateway) }()
+	go func() { failed <- metricsServer.Serve(on.metrics) }()
+	go dr.Run(ctx)
+	slog.Info("listening", "api", on.api.Addr().String(), "gateway", on.gateway.Addr().String(),
+		"metrics", on.metrics.Addr().String())
+
+	select {
+	case err := <-failed:
+		return err
+	case <-ctx.Done():
+	}
+	// The driver stops with ctx, and the other Supervisors take over its
+	// turns. The API keeps serving for the handover, then drains.
+	slog.Info("stopping")
+	time.Sleep(handover)
+	stopping, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	defer cancel()
+	err := apiServer.Shutdown(stopping)
+	gatewayServer.GracefulStop()
+	return err
+}
+
+// eventStreams connects to the event log, which keeps the events of a turn
+// for an hour after the turn ends, unless AVIARY_EVENTS_RETENTION_SECONDS
+// says otherwise.
+func eventStreams() (*events.Streams, error) {
+	address, err := env(eventsURL)
+	if err != nil {
+		return nil, err
+	}
+	kept := events.Kept
+	if os.Getenv(eventsRetention) != "" {
+		if kept, err = duration(eventsRetention, 1, "a positive number of seconds"); err != nil {
+			return nil, err
+		}
+	}
+	log, err := resp.Open(address)
+	if err != nil {
+		return nil, err
+	}
+	return events.New(log, kept), nil
+}
+
+// apiAddress reads the address at which clients reach the API, such as
+// https://aviary.example.com. It is optional: without it, the API names the
+// address at which each request reached it.
+func apiAddress() (string, error) {
+	address := os.Getenv(apiURL)
+	if address == "" {
+		return "", nil
+	}
+	parsed, err := url.Parse(address)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" ||
+		parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return "", fmt.Errorf("%s must be the address of the API, such as https://aviary.example.com", apiURL)
+	}
+	return strings.TrimSuffix(address, "/"), nil
+}
+
+// harnessSettings reads the harnesses, a JSON object such as {"opencode":
+// {"image": "registry.example.com/harness-opencode@sha256:...", "resources":
+// {"limits": {"cpu": "2", "memory": "4Gi"}}}}.
+func harnessSettings() (map[string]sandbox.Harness, error) {
+	encoded, err := env(harnesses)
+	if err != nil {
+		return nil, err
+	}
+	var configured map[string]sandbox.Harness
+	if err := json.Unmarshal([]byte(encoded), &configured); err != nil {
+		return nil, fmt.Errorf("%s: %w", harnesses, err)
+	}
+	for name, harness := range configured {
+		if harness.Image == "" {
+			return nil, fmt.Errorf("%s: harness %s has no image", harnesses, name)
+		}
+	}
+	return configured, nil
+}
+
+// sandboxSettings reads the settings of the sandboxes and of the Substrate
+// that runs them.
+func sandboxSettings(harnesses map[string]sandbox.Harness) (sandbox.Settings, error) {
+	settings := sandbox.Settings{Harnesses: harnesses}
+	var err error
+	for name, value := range map[string]*string{
+		sandboxAtespace: &settings.Atespace, runnerImage: &settings.Runner,
+		substrateAPI: &settings.API, substrateAuthority: &settings.Authority, substrateToken: &settings.TokenFile, substrateCA: &settings.CAFile,
+		substrateRouter: &settings.Router, routerName: &settings.RouterName, substrateIdentity: &settings.IdentityFile,
+	} {
+		if *value, err = env(name); err != nil {
+			return settings, err
+		}
+	}
+	pool, err := env(sandboxPool)
+	if err != nil {
+		return settings, err
+	}
+	if err := json.Unmarshal([]byte(pool), &settings.Pool); err != nil {
+		return settings, fmt.Errorf("%s must be a JSON object of labels: %w", sandboxPool, err)
+	}
+	output, err := number(maxToolOutput, 0, "a number of bytes, or 0 for no limit")
+	settings.MaxToolOutputBytes = int(output)
+	return settings, err
+}
+
+// sandboxHostsOf reads the hosts that every sandbox may reach, a JSON list
+// of URLs such as ["https://*", "https://*.example.com:8443"], whose paths
+// are ignored.
+func sandboxHostsOf() ([]sandbox.Host, error) {
+	encoded, err := env(sandboxHosts)
+	if err != nil {
+		return nil, err
+	}
+	var addresses []string
+	if err := json.Unmarshal([]byte(encoded), &addresses); err != nil {
+		return nil, fmt.Errorf("%s: %w", sandboxHosts, err)
+	}
+	hosts := make([]sandbox.Host, 0, len(addresses))
+	for _, address := range addresses {
+		host, err := sandbox.HostOf(address)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", sandboxHosts, err)
+		}
+		hosts = append(hosts, host)
+	}
+	return hosts, nil
+}
+
+// localhostOf reads the host name that sandboxes reach in place of the local
+// host in the URLs of model providers and MCP servers. It is optional:
+// without it, sandboxes do not reach the local host, and the API refuses
+// such URLs.
+func localhostOf() (string, error) {
+	host := os.Getenv(sandboxLocalhost)
+	if host == "" {
+		return "", nil
+	}
+	if _, err := netip.ParseAddr(host); err == nil || host == "localhost" || len(validation.IsDNS1123Subdomain(host)) > 0 {
+		return "", fmt.Errorf("%s must be a host name other than localhost, without a port", sandboxLocalhost)
+	}
+	return host, nil
+}
+
+// gatewayTLS returns the TLS configuration of the server that the egress
+// gateway asks: its certificate, which the gateway trusts, and only the
+// gateway as its client. The files are renewed, so they are read for each
+// connection.
+func gatewayTLS() (*tls.Config, error) {
+	files := map[string]string{}
+	for _, name := range []string{gatewayCert, gatewayClients, egressGateway} {
+		value, err := env(name)
+		if err != nil {
+			return nil, err
+		}
+		files[name] = value
+	}
+	identity := files[egressGateway]
+	return &tls.Config{
+		MinVersion: tls.VersionTLS12,
+		GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
+			certificate, err := tls.LoadX509KeyPair(files[gatewayCert], files[gatewayCert])
+			if err != nil {
+				return nil, err
+			}
+			encoded, err := os.ReadFile(files[gatewayClients])
+			if err != nil {
+				return nil, err
+			}
+			clients := x509.NewCertPool()
+			if !clients.AppendCertsFromPEM(encoded) {
+				return nil, fmt.Errorf("%s has no certificate", files[gatewayClients])
+			}
+			return &tls.Config{
+				MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{certificate},
+				ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: clients,
+				VerifyPeerCertificate: func(_ [][]byte, chains [][]*x509.Certificate) error {
+					for _, chain := range chains {
+						for _, uri := range chain[0].URIs {
+							if uri.String() == identity {
+								return nil
+							}
+						}
+					}
+					return fmt.Errorf("the client is not %s", identity)
+				},
+			}, nil
+		},
+	}, nil
+}
+
+func driverConfig() (driver.Config, error) {
+	var config driver.Config
+	var err error
+	if config.Harnesses, err = harnessSettings(); err != nil {
+		return config, err
+	}
+	if config.Hosts, err = sandboxHostsOf(); err != nil {
+		return config, err
+	}
+	if config.Localhost, err = localhostOf(); err != nil {
+		return config, err
+	}
+	for _, setting := range []struct {
+		name  string
+		into  *time.Duration
+		least int64
+		what  string
+	}{
+		{sandboxIdle, &config.Idle, 0, "a number of seconds, or 0 to keep idle sandboxes awake until another sandbox needs their room"},
+		{sandboxRetention, &config.Retention, 0, "a number of seconds, or 0 to keep sandboxes until their session ends"},
+		{maxQueueWait, &config.MaxQueueWait, 0, "a number of seconds, or 0 for no limit"},
+		{maxStartup, &config.MaxStartup, 0, "a number of seconds, or 0 for no limit"},
+		{maxTurn, &config.MaxTurn, 1, "a positive number of seconds"},
+	} {
+		if *setting.into, err = duration(setting.name, setting.least, setting.what); err != nil {
+			return config, err
+		}
+	}
+	queued, err := number(maxQueuedTurns, 0, "a number, or 0 for no limit")
+	if err != nil {
+		return config, err
+	}
+	config.MaxQueuedTurns = int(queued)
+	config.MaxMessageBytes, err = number(maxMessageBytes, 1, "a positive number of bytes")
+	return config, err
+}
+
+// number reads a whole number of at least least from the environment
+// variable. what describes the number that it must be.
+func number(name string, least int64, what string) (int64, error) {
+	value, err := env(name)
+	if err != nil {
+		return 0, err
+	}
+	n, err := strconv.ParseInt(value, 10, 64)
+	if err != nil || n < least {
+		return 0, fmt.Errorf("%s must be %s", name, what)
+	}
+	return n, nil
+}
+
+// duration reads a number of seconds, as number does.
+func duration(name string, least int64, what string) (time.Duration, error) {
+	seconds, err := number(name, least, what)
+	return time.Duration(seconds) * time.Second, err
+}
+
+func env(name string) (string, error) {
+	value := os.Getenv(name)
+	if value == "" {
+		return "", fmt.Errorf("%s is not set", name)
+	}
+	return value, nil
+}

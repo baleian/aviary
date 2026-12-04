@@ -1,0 +1,384 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/a2aproject/a2a-go/v2/a2a"
+	"github.com/google/uuid"
+)
+
+// activity is the URI of Aviary's activity extension.
+const activity = "https://github.com/baleian/aviary/blob/main/docs/src/content/docs/reference/extensions/activity/v1.md"
+
+// A message without a context begins a session, whose sandbox runs the turn
+// of each message. A message waits for its task to end unless it asks not
+// to.
+func TestTalkingToAnAgent(t *testing.T) {
+	t.Parallel()
+	for _, binding := range bindings {
+		t.Run(string(binding), func(t *testing.T) {
+			t.Parallel()
+			s := install(t).supervisor()
+			agent := s.agent(`"instructions": "Be brief."`)
+			remote := s.remote(agent, binding)
+
+			sent := tell(t, remote, saying("", "hello"))
+			if sent.Status.State != a2a.TaskStateSubmitted || sent.ContextID == "" {
+				t.Errorf("task of the first message = %+v", sent)
+			}
+			given := s.service.Turn(t)
+			if given.ID != string(sent.ID) || given.Text != "hello" || given.Instructions != "Be brief." {
+				t.Errorf("runner given turn %s %q with instructions %q", given.ID, given.Text, given.Instructions)
+			}
+			given.Tell("started", started)
+			given.Tell("message.delta", map[string]string{"text": "Hi", "message_id": "m1"})
+			given.Tell("message.delta", map[string]string{"text": " there", "message_id": "m1"})
+			given.Tell("message.delta", map[string]string{"text": "Bye", "message_id": "m2"})
+			given.Tell("finished", finished)
+			eventually(t, "the task completes", func() bool {
+				return task(t, remote, sent.ID).Status.State == a2a.TaskStateCompleted
+			})
+			if done := task(t, remote, sent.ID); said(done) != "Hi there\n\nBye" || len(done.History) != 0 {
+				t.Errorf("completed task says %q, with history %v", said(done), done.History)
+			}
+
+			// The next message to the context waits for its task to end.
+			answered := make(chan a2a.SendMessageResult, 1)
+			failed := make(chan error, 1)
+			go func() {
+				result, err := remote.SendMessage(context.Background(), &a2a.SendMessageRequest{Message: saying(sent.ContextID, "again")})
+				if err != nil {
+					failed <- err
+					return
+				}
+				answered <- result
+			}()
+			next := s.service.Turn(t)
+			if next.Text != "again" || next.Sandbox != given.Sandbox {
+				t.Errorf("the next turn %q runs in %s, want %s", next.Text, next.Sandbox, given.Sandbox)
+			}
+			next.Tell("started", started)
+			next.Tell("message.delta", map[string]string{"text": "Again?"})
+			next.Tell("finished", finished)
+			select {
+			case result := <-answered:
+				done, isTask := result.(*a2a.Task)
+				if !isTask || done.Status.State != a2a.TaskStateCompleted || said(done) != "Again?" || done.ContextID != sent.ContextID {
+					t.Errorf("answer = %+v", result)
+				}
+			case err := <-failed:
+				t.Fatalf("send the next message: %v", err)
+			}
+		})
+	}
+}
+
+// A stream tells the task, its status as it changes and what the agent says
+// as chunks of the response. A caller of the activity extension also gets
+// every event of the turn.
+func TestStreamingATurn(t *testing.T) {
+	t.Parallel()
+	for _, binding := range bindings {
+		for _, told := range []bool{false, true} {
+			name := string(binding)
+			if told {
+				name += " with activity"
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				s := install(t).supervisor()
+				var extensions []string
+				if told {
+					extensions = append(extensions, activity)
+				}
+				remote := s.remote(s.agent(), binding, extensions...)
+				stream := receiving(t, remote.SendStreamingMessage(context.Background(), &a2a.SendMessageRequest{Message: saying("", "hello")}))
+				first := expect[*a2a.Task](stream)
+				if first.Status.State != a2a.TaskStateSubmitted {
+					t.Errorf("first task = %+v", first)
+				}
+				given := s.service.TurnWith(t, string(first.ID))
+				given.Tell("started", started)
+				given.Tell("thought.delta", map[string]string{"text": "Let me see."})
+				given.Tell("tool.call", map[string]string{"id": "t1", "title": "ls", "kind": "execute", "status": "pending"})
+				given.Tell("message.delta", map[string]string{"text": "Done"})
+				given.Tell("finished", finished)
+
+				var kinds []string
+				var metadata []string
+				for {
+					event := stream.next()
+					switch event := event.(type) {
+					case *a2a.TaskStatusUpdateEvent:
+						kinds = append(kinds, "status "+string(event.Status.State))
+						metadata = append(metadata, toldIn(t, event.Metadata))
+					case *a2a.TaskArtifactUpdateEvent:
+						kinds = append(kinds, "chunk "+event.Artifact.Parts[0].Text())
+						metadata = append(metadata, toldIn(t, event.Metadata))
+					default:
+						t.Fatalf("the stream sent %T", event)
+					}
+					if strings.HasSuffix(kinds[len(kinds)-1], string(a2a.TaskStateCompleted)) {
+						break
+					}
+				}
+				stream.ended()
+				want := []string{"status TASK_STATE_WORKING", "chunk Done", "status TASK_STATE_COMPLETED"}
+				wantMetadata := []string{"", "", ""}
+				if told {
+					working := "status TASK_STATE_WORKING"
+					want = []string{working, working, working, "chunk Done", "status TASK_STATE_COMPLETED"}
+					wantMetadata = []string{"turn.started", "thought.delta", "tool.call", "message.delta", "turn.completed"}
+				}
+				if !slices.Equal(kinds, want) || !slices.Equal(metadata, wantMetadata) {
+					t.Errorf("stream = %q with events %q, want %q with %q", kinds, metadata, want, wantMetadata)
+				}
+			})
+		}
+	}
+}
+
+// toldIn returns the type of the turn's event that the metadata of a stream's
+// event tells for the activity extension, or "" if it tells none.
+func toldIn(t *testing.T, metadata map[string]any) string {
+	t.Helper()
+	told, _ := metadata[activity].(map[string]any)
+	eventType, _ := told["type"].(string)
+	return eventType
+}
+
+// A client that subscribes to a task again gets the task as it is, with what
+// the agent has said, and then what follows.
+func TestSubscribingToATask(t *testing.T) {
+	t.Parallel()
+	s := install(t).supervisor()
+	remote := s.remote(s.agent(), a2a.TransportProtocolHTTPJSON)
+	sent := tell(t, remote, saying("", "hello"))
+	given := s.service.TurnWith(t, string(sent.ID))
+	given.Tell("started", started)
+	given.Tell("message.delta", map[string]string{"text": "One"})
+	eventually(t, "the agent says something", func() bool { return said(task(t, remote, sent.ID)) == "One" })
+
+	stream := receiving(t, remote.SubscribeToTask(context.Background(), &a2a.SubscribeToTaskRequest{ID: sent.ID}))
+	if first := expect[*a2a.Task](stream); first.Status.State != a2a.TaskStateWorking || said(first) != "One" {
+		t.Errorf("first task = %+v, says %q", first, said(first))
+	}
+	given.Tell("message.delta", map[string]string{"text": "Two", "message_id": "m2"})
+	if chunk := expect[*a2a.TaskArtifactUpdateEvent](stream); !chunk.Append || chunk.Artifact.Parts[0].Text() != "\n\nTwo" {
+		t.Errorf("chunk = %+v", chunk)
+	}
+	given.Tell("finished", finished)
+	if last := expect[*a2a.TaskStatusUpdateEvent](stream); last.Status.State != a2a.TaskStateCompleted {
+		t.Errorf("last status = %+v", last.Status)
+	}
+	stream.ended()
+
+	for _, err := range remote.SubscribeToTask(context.Background(), &a2a.SubscribeToTaskRequest{ID: sent.ID}) {
+		if codeOf(err) != "turn_ended" {
+			t.Errorf("subscribe to an ended task: %v", err)
+		}
+		break
+	}
+}
+
+func TestCancellingATask(t *testing.T) {
+	t.Parallel()
+	s := install(t).supervisor()
+	remote := s.remote(s.agent(), a2a.TransportProtocolJSONRPC)
+	sent := tell(t, remote, saying("", "hello"))
+	given := s.service.TurnWith(t, string(sent.ID))
+	given.Tell("started", started)
+
+	cancelled := make(chan *a2a.Task, 1)
+	failed := make(chan error, 1)
+	go func() {
+		task, err := remote.CancelTask(context.Background(), &a2a.CancelTaskRequest{ID: sent.ID})
+		if err != nil {
+			failed <- err
+			return
+		}
+		cancelled <- task
+	}()
+	// The task is cancelled once the harness has stopped.
+	given.Stopped(t)
+	given.Tell("finished", map[string]string{"stop_reason": "cancelled"})
+	select {
+	case task := <-cancelled:
+		if task.Status.State != a2a.TaskStateCanceled {
+			t.Errorf("cancelled task = %+v", task)
+		}
+	case err := <-failed:
+		t.Fatalf("cancel: %v", err)
+	}
+
+	// A task that ended otherwise is not cancelled.
+	next := tell(t, remote, saying(sent.ContextID, "again"))
+	again := s.service.TurnWith(t, string(next.ID))
+	again.Tell("started", started)
+	again.Tell("finished", finished)
+	eventually(t, "the task completes", func() bool { return task(t, remote, next.ID).Status.State == a2a.TaskStateCompleted })
+	if _, err := remote.CancelTask(context.Background(), &a2a.CancelTaskRequest{ID: next.ID}); !errors.Is(err, a2a.ErrTaskNotCancelable) {
+		t.Errorf("cancel a completed task: %v", err)
+	}
+}
+
+func TestListingTasks(t *testing.T) {
+	t.Parallel()
+	s := install(t).supervisor()
+	agent := s.agent()
+	remote := s.remote(agent, a2a.TransportProtocolHTTPJSON)
+	var ids []a2a.TaskID
+	contextID := ""
+	for _, text := range []string{"one", "two", "three"} {
+		sent := tell(t, remote, saying(contextID, text))
+		contextID = sent.ContextID
+		given := s.service.TurnWith(t, string(sent.ID))
+		given.Tell("started", started)
+		given.Tell("message.delta", map[string]string{"text": "re: " + text})
+		given.Tell("finished", finished)
+		eventually(t, "the task completes", func() bool { return task(t, remote, sent.ID).Status.State == a2a.TaskStateCompleted })
+		ids = append(ids, sent.ID)
+	}
+
+	page, err := remote.ListTasks(context.Background(), &a2a.ListTasksRequest{ContextID: contextID, PageSize: 2, IncludeArtifacts: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Tasks) != 2 || page.Tasks[0].ID != ids[2] || page.Tasks[1].ID != ids[1] || page.TotalSize != 3 ||
+		page.NextPageToken == "" || said(page.Tasks[0]) != "re: three" {
+		t.Fatalf("first page = %+v", page)
+	}
+	rest, err := remote.ListTasks(context.Background(), &a2a.ListTasksRequest{ContextID: contextID, PageSize: 2, PageToken: page.NextPageToken})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rest.Tasks) != 1 || rest.Tasks[0].ID != ids[0] || rest.NextPageToken != "" || len(rest.Tasks[0].Artifacts) != 0 {
+		t.Errorf("second page = %+v", rest)
+	}
+
+	// The tasks of another agent's context are not listed.
+	other := s.remote(s.agent(), a2a.TransportProtocolHTTPJSON)
+	if listed, err := other.ListTasks(context.Background(), &a2a.ListTasksRequest{ContextID: contextID}); err != nil || len(listed.Tasks) != 0 {
+		t.Errorf("tasks of another agent's context = %+v, %v", listed, err)
+	}
+	if _, err := other.GetTask(context.Background(), &a2a.GetTaskRequest{ID: ids[0]}); !errors.Is(err, a2a.ErrTaskNotFound) {
+		t.Errorf("get the task of another agent: %v", err)
+	}
+}
+
+// Messages that an agent does not take are refused with the protocol's
+// errors.
+func TestRefusedMessages(t *testing.T) {
+	t.Parallel()
+	s := install(t).supervisor()
+	agent := s.agent()
+	remote := s.remote(agent, a2a.TransportProtocolJSONRPC)
+	send := func(message *a2a.Message) error {
+		_, err := remote.SendMessage(context.Background(), &a2a.SendMessageRequest{
+			Message: message, Config: &a2a.SendMessageConfig{ReturnImmediately: true},
+		})
+		return err
+	}
+
+	file := a2a.NewMessage(a2a.MessageRoleUser, a2a.NewFileURLPart("https://example.com/a.txt", "text/plain"))
+	if err := send(file); !errors.Is(err, a2a.ErrUnsupportedContentType) {
+		t.Errorf("send a file: %v", err)
+	}
+	if err := send(saying("", "")); !errors.Is(err, a2a.ErrInvalidParams) {
+		t.Errorf("send no text: %v", err)
+	}
+	other := tell(t, s.remote(s.agent(), a2a.TransportProtocolJSONRPC), saying("", "hello"))
+	for _, contextID := range []string{other.ContextID, uuid.NewString(), "not an ID"} {
+		if err := send(saying(contextID, "hello")); !errors.Is(err, a2a.ErrInvalidParams) {
+			t.Errorf("send to context %s: %v", contextID, err)
+		}
+	}
+
+	sent := tell(t, remote, saying("", "hello"))
+	if err := send(saying(sent.ContextID, "too soon")); codeOf(err) != "session_busy" {
+		t.Errorf("send while a task runs: %v", err)
+	}
+	given := s.service.TurnWith(t, string(sent.ID))
+	given.Tell("started", started)
+	given.Tell("finished", finished)
+	eventually(t, "the task completes", func() bool { return task(t, remote, sent.ID).Status.State == a2a.TaskStateCompleted })
+	if status := s.request("DELETE", "/v1/sessions/"+sent.ContextID, "", nil); status != http.StatusOK {
+		t.Fatalf("end the session: status %d", status)
+	}
+	if err := send(saying(sent.ContextID, "hello?")); codeOf(err) != "session_ended" {
+		t.Errorf("send to an ended session: %v", err)
+	}
+
+	if status := s.request("DELETE", "/v1/agents/"+agent, "", nil); status != http.StatusNoContent {
+		t.Fatalf("delete the agent: status %d", status)
+	}
+	if err := send(saying("", "hello")); codeOf(err) != "agent_deleted" {
+		t.Errorf("send to a deleted agent: %v", err)
+	}
+}
+
+func TestTheCardOfAnAgent(t *testing.T) {
+	t.Parallel()
+	s := install(t).supervisor()
+	agent := s.agent(`"name": "Reviewer", "description": "Reviews changes"`)
+	path := "/a2a/agents/" + agent + "/.well-known/agent-card.json"
+	var card a2a.AgentCard
+	if status := s.request("GET", path, "", &card); status != http.StatusOK {
+		t.Fatalf("status %d", status)
+	}
+	address := s.api + "/a2a/agents/" + agent
+	if card.Name != "Reviewer" || card.Description != "Reviews changes" || len(card.Skills) != 1 || card.Skills[0].ID != agent ||
+		len(card.SupportedInterfaces) != 2 || card.SupportedInterfaces[0].URL != address || !card.Capabilities.Streaming {
+		encoded, _ := json.Marshal(card)
+		t.Errorf("card = %s", encoded)
+	}
+
+	request, err := http.NewRequest("GET", s.api+path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := httpClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	request.Header.Set("If-None-Match", response.Header.Get("ETag"))
+	if response, err = httpClient.Do(request); err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusNotModified {
+		t.Errorf("status of a request with the card's ETag = %d", response.StatusCode)
+	}
+
+	s.request("DELETE", "/v1/agents/"+agent, "", nil)
+	s.refused(http.StatusNotFound, "GET", path, "")
+	s.refused(http.StatusNotFound, "GET", "/a2a/agents/"+uuid.NewString()+"/.well-known/agent-card.json", "")
+}
+
+// A request to an agent must be JSON and say so, as under /v1.
+func TestAgentRequestsMustBeJSON(t *testing.T) {
+	t.Parallel()
+	s := install(t).supervisor()
+	body := `{"jsonrpc": "2.0", "id": 1, "method": "SendMessage", "params": {"message": {"messageId": "m1", "role": "ROLE_USER",
+		"parts": [{"text": "hello"}]}}}`
+	request, err := http.NewRequest("POST", s.api+"/a2a/agents/"+s.agent(), strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "text/plain")
+	response, err := httpClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusUnsupportedMediaType {
+		t.Errorf("status %d", response.StatusCode)
+	}
+}
