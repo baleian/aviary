@@ -35,6 +35,10 @@ const PATIENCE: Duration = Duration::from_secs(120);
 /// given the real key.
 const KEY: &str = "the-key-of-the-model";
 
+/// The value of the provider's header X-Probe, which every model request
+/// carries.
+const PROVIDER_PROBE: &str = "a-header-of-the-provider";
+
 const PROXY: &str = "http://turn:the-key-of-the-model@model:8080";
 
 /// Forwards a port of the host to the runner, since the internal network
@@ -384,7 +388,7 @@ impl Sitting {
             "AVIARY_LLM_BASE_URL": "http://model:8080/v1",
             "AVIARY_LLM_MODEL": if message.model.is_empty() { "mock" } else { message.model },
             "AVIARY_LLM_API_KEY": KEY,
-            "AVIARY_LLM_HEADERS": "{}",
+            "AVIARY_LLM_HEADERS": json!({"x-probe": PROVIDER_PROBE}).to_string(),
             // The test sees what else the harness fetches.
             "HTTP_PROXY": PROXY, "HTTPS_PROXY": PROXY, "NO_PROXY": "localhost,127.0.0.1,::1,model",
             "http_proxy": PROXY, "https_proxy": PROXY, "no_proxy": "localhost,127.0.0.1,::1,model",
@@ -1085,18 +1089,36 @@ async fn waiting_session_uses_little_cpu() {
     .await;
 }
 
-/// Whatever a harness fetches at startup, it fetches again for every new
-/// session home.
+/// A harness fetches nothing on its own: whatever it fetches at startup, it
+/// fetches again for every new session home. It asks only the agent's model,
+/// with the provider's headers: the provider may not serve a model of the
+/// harness's own choosing, such as one that titles the session after its
+/// first turn.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the harness images"]
 async fn harness_fetches_nothing_on_its_own() {
     each(|bench| async move {
         let session = bench.session().await;
         session.say("say hello").await.completed().says("hello");
+        // What a harness asks after a turn has ended reaches the model by then.
+        time::sleep(Duration::from_secs(3)).await;
         let asked = bench.asked().await;
         assert!(
             asked.is_empty(),
             "{}: harness sent requests for {asked:?}, want none",
+            bench.image
+        );
+        let models: Vec<String> = bench
+            .logged()
+            .await
+            .iter()
+            .filter(|line| line["msg"] == "answered")
+            .map(|line| format!("{} with X-Probe {}", line["model"], line["probe"]))
+            .collect();
+        let want = format!("\"mock\" with X-Probe \"{PROVIDER_PROBE}\"");
+        assert!(
+            !models.is_empty() && models.iter().all(|asked| *asked == want),
+            "{}: harness asked for {models:?}, want only {want}",
             bench.image
         );
     })

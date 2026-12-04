@@ -42,7 +42,9 @@
 // of the instruction.
 //
 // Model requests must carry the API key given in MOCK_LLM_API_KEY. Every
-// response reports the same token usage, 11 input and 7 output tokens.
+// response reports the same token usage, 11 input and 7 output tokens. Each
+// answer is logged with the request's model and its X-Probe header, so that a
+// test can see what a harness asked for.
 // GET /v1/models lists one model, "mock". As the model "mock-text", it
 // refuses a request that carries a picture, as a text-only model does.
 //
@@ -787,7 +789,8 @@ func (m *mock) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	}
 	c.tools, c.shell = tools, findShell(tools)
 	next := m.next(c)
-	slog.Info("answered", "api", "chat completions", "said", len(c.said), "call", next.called(), "text", next.text, "failure", next.failure)
+	slog.Info("answered", "api", "chat completions", "model", request.Model, "probe", r.Header.Get("X-Probe"),
+		"said", len(c.said), "call", next.called(), "text", next.text, "failure", next.failure)
 	if next.status != 0 {
 		refuse(w, next.status, next.failure)
 		return
@@ -875,7 +878,8 @@ func (m *mock) responses(w http.ResponseWriter, r *http.Request) {
 	}
 	c.tools, c.shell = request.Tools, findShell(request.Tools)
 	next := m.next(c)
-	slog.Info("answered", "api", "responses", "said", len(c.said), "call", next.called(), "text", next.text, "failure", next.failure)
+	slog.Info("answered", "api", "responses", "model", request.Model, "probe", r.Header.Get("X-Probe"),
+		"said", len(c.said), "call", next.called(), "text", next.text, "failure", next.failure)
 	if next.status != 0 {
 		refuse(w, next.status, next.failure)
 		return
@@ -1027,7 +1031,8 @@ func (m *mock) messages(w http.ResponseWriter, r *http.Request) {
 	}
 	c.tools, c.shell = tools, findShell(tools)
 	next := m.next(c)
-	slog.Info("answered", "api", "messages", "said", len(c.said), "call", next.called(), "text", next.text, "failure", next.failure)
+	slog.Info("answered", "api", "messages", "model", request.Model, "probe", r.Header.Get("X-Probe"),
+		"said", len(c.said), "call", next.called(), "text", next.text, "failure", next.failure)
 	if next.status != 0 {
 		refuse(w, next.status, next.failure)
 		return

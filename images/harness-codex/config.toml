@@ -1,25 +1,20 @@
-# The default provider, for requests that name none, such as the session title
-# that the ACP adapter asks a model of its own choosing for after the first
-# turn. It points nowhere, so such requests fail. codex-acp-aviary gives
-# sessions the aviary provider.
-model_provider = "nobody"
+# Every thread uses the provider aviary, whose definition here points nowhere,
+# with a key that is never set. The ACP adapter gives the threads of sessions
+# the real one, from codex-acp-aviary, and other threads none: the thread in
+# which it titles a session after the first turn, with a model of its own
+# choosing, fails.
+model_provider = "aviary"
 
 # How long the first model request of a session waits for MCP servers that
 # are still starting, before it goes without their tools. 0 waits for each
 # server until it has started or failed.
 mcp_optional_startup_grace_ms = 0
 
-[model_providers.nobody]
-name = "Nobody"
-base_url = "http://127.0.0.1:9/v1"
-wire_api = "responses"
-request_max_retries = 0
-stream_max_retries = 0
-
 [model_providers.aviary]
 name = "Aviary"
+base_url = "http://127.0.0.1:9/v1"
 wire_api = "responses"
-env_key = "AVIARY_LLM_API_KEY"
+env_key = "AVIARY_NO_KEY"
 
 # With plugins on, Codex downloads its plugin catalog into every new session
 # home when it starts.

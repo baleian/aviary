@@ -64,10 +64,13 @@ The runner talks to the harness over its standard input and output with the
 3. **The harness's record of the conversation, in the home.** A harness that
    starts again, in the same sandbox or after it wakes, continues its
    session from there, with `session/resume`.
-4. **The model from the environment.** The image configures the harness to
-   read `AVIARY_LLM_BASE_URL`, `AVIARY_LLM_MODEL` and `AVIARY_LLM_API_KEY`, to
-   send the key as a bearer token, `Authorization: Bearer …`, and to send the
-   headers of `AVIARY_LLM_HEADERS` with every model request.
+4. **The model from the environment, and no other.** The image configures
+   the harness to read `AVIARY_LLM_BASE_URL`, `AVIARY_LLM_MODEL` and
+   `AVIARY_LLM_API_KEY`, to send the key as a bearer token,
+   `Authorization: Bearer …`, and to send the headers of `AVIARY_LLM_HEADERS`
+   with every model request. The harness asks the provider for no other
+   model, which it may not serve: work of the harness's own, such as a
+   session's title, uses the agent's model or is not done.
 5. **The instructions file**, in `AVIARY_INSTRUCTIONS_FILE`: the file from
    which the harness reads instructions for every session, such as
    `AGENTS.md`. Before the runner starts the harness, and before every turn,
