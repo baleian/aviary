@@ -25,6 +25,7 @@ import (
 	"time"
 
 	extprocv3 "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
+	"github.com/jackc/pgx/v5"
 	credprovider "go.ate.dev/substrate/api/credprovider/v1"
 	"google.golang.org/grpc"
 	grpccredentials "google.golang.org/grpc/credentials"
@@ -120,17 +121,47 @@ func Run(ctx context.Context, args []string) error {
 	case len(args) == 0:
 		return serve(ctx, database)
 	case len(args) == 1 && args[0] == "migrate":
+		if err := reachable(ctx, database); err != nil {
+			return err
+		}
 		return store.Migrate(ctx, database)
 	case len(args) == 2 && args[0] == "migrate":
 		version, err := strconv.ParseInt(args[1], 10, 64)
 		if err != nil {
 			return fmt.Errorf("invalid schema version %q", args[1])
 		}
+		if err := reachable(ctx, database); err != nil {
+			return err
+		}
 		return store.MigrateTo(ctx, database, version)
 	case len(args) == 1 && args[0] == "state-metrics":
 		return serveState(ctx, database)
 	}
 	return errors.New("usage: aviary-supervisor [migrate [<version>] | state-metrics]")
+}
+
+// databasePatience is how long a migration waits for the database to accept
+// connections: an installation may start its database with the Supervisors.
+// It is a variable for tests.
+var databasePatience = 5 * time.Minute
+
+// reachable waits until the database at address accepts connections, or
+// until databasePatience has passed.
+func reachable(ctx context.Context, address string) error {
+	ctx, cancel := context.WithTimeout(ctx, databasePatience)
+	defer cancel()
+	for {
+		connection, err := pgx.Connect(ctx, address)
+		if err == nil {
+			return connection.Close(ctx)
+		}
+		slog.InfoContext(ctx, "waiting for the database", "error", err)
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("connect to database: %w", err)
+		case <-time.After(2 * time.Second):
+		}
+	}
 }
 
 // serveState serves the state metrics, which need the database and the names
@@ -334,11 +365,15 @@ func harnessSettings() (map[string]sandbox.Harness, error) {
 // sandboxSettings reads the settings of the sandboxes and of the Substrate
 // that runs them.
 func sandboxSettings(harnesses map[string]sandbox.Harness) (sandbox.Settings, error) {
-	settings := sandbox.Settings{Harnesses: harnesses}
+	// An installation without harnesses needs no runner.
+	settings := sandbox.Settings{Harnesses: harnesses, Runner: os.Getenv(runnerImage)}
+	if len(harnesses) > 0 && settings.Runner == "" {
+		return settings, fmt.Errorf("%s is not set", runnerImage)
+	}
 	var err error
 	for name, value := range map[string]*string{
-		sandboxAtespace: &settings.Atespace, runnerImage: &settings.Runner,
-		substrateAPI: &settings.API, substrateAuthority: &settings.Authority, substrateToken: &settings.TokenFile, substrateCA: &settings.CAFile,
+		sandboxAtespace: &settings.Atespace,
+		substrateAPI:    &settings.API, substrateAuthority: &settings.Authority, substrateToken: &settings.TokenFile, substrateCA: &settings.CAFile,
 		substrateRouter: &settings.Router, routerName: &settings.RouterName, substrateIdentity: &settings.IdentityFile,
 	} {
 		if *value, err = env(name); err != nil {

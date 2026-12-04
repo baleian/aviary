@@ -118,4 +118,14 @@ func TestRunMigrates(t *testing.T) {
 	if err := Run(ctx, nil); err == nil || !strings.Contains(err.Error(), databaseURL) {
 		t.Errorf("without a database: %v", err)
 	}
+
+	// A migration waits a while for a database that does not take
+	// connections yet.
+	patience := databasePatience
+	t.Cleanup(func() { databasePatience = patience })
+	databasePatience = 100 * time.Millisecond
+	t.Setenv(databaseURL, "postgres://aviary@127.0.0.1:1/aviary?connect_timeout=1")
+	if err := Run(ctx, []string{"migrate"}); err == nil || !strings.Contains(err.Error(), "connect to database") {
+		t.Errorf("migrate an unreachable database: %v", err)
+	}
 }

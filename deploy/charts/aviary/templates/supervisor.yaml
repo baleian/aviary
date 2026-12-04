@@ -1,0 +1,217 @@
+{{- $harnesses := include "aviary.harnesses" . }}
+# The Supervisors' identity at Agent Substrate. It has no permissions in the
+# cluster.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: aviary-supervisor
+  labels:
+    {{- include "aviary.labels" (list $ "supervisor") | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: aviary-supervisor
+  labels:
+    {{- include "aviary.labels" (list $ "supervisor") | nindent 4 }}
+spec:
+  replicas: {{ .Values.supervisor.replicas }}
+  selector:
+    matchLabels:
+      {{- include "aviary.labels" (list $ "supervisor") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "aviary.labels" (list $ "supervisor") | nindent 8 }}
+      {{- with .Values.supervisor.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      serviceAccountName: aviary-supervisor
+      automountServiceAccountToken: false
+      securityContext:
+        {{- include "aviary.podSecurity" . | nindent 8 }}
+      initContainers:
+        {{- include "aviary.migrate" . | nindent 8 }}
+      containers:
+        - name: supervisor
+          image: {{ .Values.supervisor.image }}
+          env:
+            {{- include "aviary.databaseEnv" . | nindent 12 }}
+            - name: AVIARY_EVENTS_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "aviary.eventsSecret" . }}
+                  key: uri
+            - name: AVIARY_EVENTS_RETENTION_SECONDS
+              value: {{ .Values.events.retentionSeconds | int64 | quote }}
+            - name: AVIARY_API_URL
+              value: {{ .Values.supervisor.url | quote }}
+            - name: AVIARY_HARNESSES
+              value: {{ $harnesses | quote }}
+            - name: AVIARY_RUNNER_IMAGE
+              value: {{ .Values.runner.image | quote }}
+            - name: AVIARY_SANDBOX_ATESPACE
+              value: {{ .Values.substrate.atespace | quote }}
+            - name: AVIARY_SANDBOX_POOL
+              value: {{ include "aviary.pool" . | quote }}
+            - name: AVIARY_SANDBOX_IDLE_SECONDS
+              value: {{ .Values.sandbox.idleSeconds | int64 | quote }}
+            - name: AVIARY_SANDBOX_RETENTION_SECONDS
+              value: {{ .Values.sandbox.retentionSeconds | int64 | quote }}
+            - name: AVIARY_SANDBOX_HOSTS
+              value: {{ .Values.egress.allowedHosts | toJson | quote }}
+            - name: AVIARY_SANDBOX_LOCALHOST
+              value: {{ .Values.egress.localhost | quote }}
+            - name: AVIARY_MAX_QUEUED_TURNS
+              value: {{ .Values.limits.maxQueuedTurns | int64 | quote }}
+            - name: AVIARY_MAX_QUEUE_WAIT_SECONDS
+              value: {{ .Values.limits.maxQueueWaitSeconds | int64 | quote }}
+            - name: AVIARY_MAX_STARTUP_SECONDS
+              value: {{ .Values.limits.maxStartupSeconds | int64 | quote }}
+            - name: AVIARY_MAX_TURN_SECONDS
+              value: {{ .Values.limits.maxTurnSeconds | int64 | quote }}
+            - name: AVIARY_MAX_TOOL_OUTPUT_BYTES
+              value: {{ .Values.limits.maxToolOutputBytes | int64 | quote }}
+            - name: AVIARY_MAX_MESSAGE_BYTES
+              value: {{ .Values.limits.maxMessageBytes | int64 | quote }}
+            - name: AVIARY_SUBSTRATE_API
+              value: api.ate-system.svc.cluster.local:443
+            - name: AVIARY_SUBSTRATE_AUTHORITY
+              value: api.ate-system.svc
+            - name: AVIARY_SUBSTRATE_TOKEN_FILE
+              value: /var/run/substrate/token/token
+            - name: AVIARY_SUBSTRATE_CA_FILE
+              value: /var/run/substrate/servicedns/trust-bundle.pem
+            - name: AVIARY_SUBSTRATE_ROUTER
+              value: https://atenet-router.ate-system.svc.cluster.local:443
+            - name: AVIARY_SUBSTRATE_ROUTER_NAME
+              value: atenet-router.ate-system.svc
+            - name: AVIARY_SUBSTRATE_IDENTITY_FILE
+              value: /var/run/substrate/podidentity/credential-bundle.pem
+            - name: AVIARY_SUBSTRATE_EGRESS_GATEWAY
+              value: spiffe://cluster.local/ns/ate-system/sa/atenet-egress
+            - name: AVIARY_GATEWAY_CERT_FILE
+              value: /var/run/substrate/servicedns/credential-bundle.pem
+            - name: AVIARY_GATEWAY_CLIENT_CA_FILE
+              value: /var/run/substrate/podidentity/trust-bundle.pem
+          ports:
+            - name: http
+              containerPort: 8080
+            - name: gateway
+              containerPort: 50051
+            - name: metrics
+              containerPort: 9092
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          resources:
+            {{- toYaml .Values.supervisor.resources | nindent 12 }}
+          securityContext:
+            {{- include "aviary.containerSecurity" . | nindent 12 }}
+          volumeMounts:
+            - name: substrate-token
+              mountPath: /var/run/substrate/token
+              readOnly: true
+            - name: servicedns
+              mountPath: /var/run/substrate/servicedns
+              readOnly: true
+            - name: podidentity
+              mountPath: /var/run/substrate/podidentity
+              readOnly: true
+      volumes:
+        # The token for Substrate's API. The kubelet renews it.
+        - name: substrate-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: api.ate-system.svc
+                  expirationSeconds: 3600
+                  path: token
+        # The certificate for the Supervisors' Service, which the egress
+        # gateway checks, and the authorities that sign the certificates of
+        # Substrate's API and router. The kubelet renews them.
+        - name: servicedns
+          projected:
+            sources:
+              - podCertificate:
+                  signerName: servicedns.podcert.ate.dev/identity
+                  keyType: ECDSAP256
+                  credentialBundlePath: credential-bundle.pem
+              - clusterTrustBundle:
+                  signerName: servicedns.podcert.ate.dev/identity
+                  labelSelector:
+                    matchLabels:
+                      podcert.ate.dev/canarying: live
+                  path: trust-bundle.pem
+        # The certificate of the Supervisor's pod identity, which the router
+        # checks, and the authorities that sign the egress gateway's.
+        - name: podidentity
+          projected:
+            sources:
+              - podCertificate:
+                  signerName: podidentity.podcert.ate.dev/identity
+                  keyType: ECDSAP256
+                  credentialBundlePath: credential-bundle.pem
+              - clusterTrustBundle:
+                  signerName: podidentity.podcert.ate.dev/identity
+                  labelSelector:
+                    matchLabels:
+                      podcert.ate.dev/canarying: live
+                  path: trust-bundle.pem
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: aviary-supervisor
+  labels:
+    {{- include "aviary.labels" (list $ "supervisor") | nindent 4 }}
+spec:
+  selector:
+    {{- include "aviary.labels" (list $ "supervisor") | nindent 4 }}
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+    # For Substrate's egress gateway, which asks for the keys and headers of
+    # sandbox requests and whom they are for. The Supervisors' certificate is
+    # issued for this Service.
+    - name: gateway
+      port: 50051
+      targetPort: gateway
+---
+# Only Substrate's egress gateway reaches the gateway port; the Supervisors
+# check its certificate as well. The API and metrics ports take any caller:
+# the API authenticates no one, so what reaches it is the installation's to
+# decide.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: aviary-supervisor
+  labels:
+    {{- include "aviary.labels" (list $ "supervisor") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "aviary.labels" (list $ "supervisor") | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - ports:
+        - {protocol: TCP, port: 8080}
+        - {protocol: TCP, port: 9092}
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ate-system
+          podSelector:
+            matchLabels:
+              app: atenet-egress
+      ports:
+        - {protocol: TCP, port: 50051}

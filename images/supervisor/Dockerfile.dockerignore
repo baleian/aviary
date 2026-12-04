@@ -1,0 +1,6 @@
+# The build reads only the Go module's files of the Supervisor.
+*
+!go.mod
+!go.sum
+!api/
+!supervisor/

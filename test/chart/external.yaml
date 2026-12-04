@@ -1,0 +1,11 @@
+# An installation with a database, an event log and object storage of its
+# own, whose credentials are in Secrets that it made.
+database:
+  external:
+    secret: database
+events:
+  external:
+    secret: events
+objectStorage:
+  location: s3://bucket/
+  secret: object-storage

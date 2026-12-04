@@ -1,0 +1,187 @@
+{{- if not .Values.database.external.secret }}
+{{- $connections := include "aviary.connections" . | fromYaml }}
+# The connection strings of the database: Aviary's for the Supervisors, and
+# Substrate's for its API server.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: aviary-database
+  labels:
+    {{- include "aviary.labels" (list $ "database") | nindent 4 }}
+stringData:
+  aviary: {{ $connections.aviary | quote }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: aviary-database
+  namespace: ate-system
+  labels:
+    {{- include "aviary.labels" (list $ "database") | nindent 4 }}
+stringData:
+  substrateOwner: {{ $connections.substrateOwner | quote }}
+  substrateReadWrite: {{ $connections.substrateReadWrite | quote }}
+{{- end }}
+{{- if include "aviary.postgres" . }}
+{{- $setup := .Files.Get "files/substrate-setup.sql" }}
+{{- if not $setup }}
+{{- fail "files/substrate-setup.sql is missing: build the chart with make chart" }}
+{{- end }}
+{{- $passwords := include "aviary.postgresPasswords" . | fromYaml }}
+---
+# The chart's PostgreSQL, when database.external names none. Its users'
+# passwords are fixed: only the Supervisors and Substrate's API server reach
+# it, as the network policy below admits.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: aviary-postgres
+  labels:
+    {{- include "aviary.labels" (list $ "postgres") | nindent 4 }}
+stringData:
+  {{- toYaml $passwords | nindent 2 }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: aviary-postgres-setup
+  labels:
+    {{- include "aviary.labels" (list $ "postgres") | nindent 4 }}
+data:
+  # Runs when the server starts with an empty data directory, before it
+  # takes connections: Substrate and Aviary each get their users and a
+  # schema of their own.
+  setup.sh: |
+    run() {
+      psql --no-psqlrc --set=ON_ERROR_STOP=1 --single-transaction \
+        --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" "$@"
+    }
+    run --set=substrate_schema=substrate \
+      --set=substrate_owner_role=substrate_owner --set=substrate_owner_user=substrate_owner_user \
+      --set=substrate_owner_password="$SUBSTRATE_OWNER_PASSWORD" \
+      --set=substrate_readwrite_role=substrate_readwrite --set=substrate_readwrite_user=substrate_readwrite_user \
+      --set=substrate_readwrite_password="$SUBSTRATE_READWRITE_PASSWORD" \
+      --file=/setup/substrate-setup.sql
+    run --set=aviary_user=aviary --set=aviary_password="$AVIARY_PASSWORD" \
+      --file=/setup/aviary-setup.sql
+  substrate-setup.sql: |
+    {{- $setup | nindent 4 }}
+  aviary-setup.sql: |
+    {{- .Files.Get "files/aviary-setup.sql" | nindent 4 }}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: aviary-postgres
+  labels:
+    {{- include "aviary.labels" (list $ "postgres") | nindent 4 }}
+spec:
+  serviceName: aviary-postgres
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "aviary.labels" (list $ "postgres") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "aviary.labels" (list $ "postgres") | nindent 8 }}
+      annotations:
+        checksum/setup: {{ print $setup (.Files.Get "files/aviary-setup.sql") | sha256sum }}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: postgres
+          image: {{ .Values.database.postgres.image }}
+          env:
+            - name: POSTGRES_DB
+              value: aviary
+            - name: POSTGRES_USER
+              value: postgres
+            {{- range $variable, $key := dict "POSTGRES_PASSWORD" "admin" "SUBSTRATE_OWNER_PASSWORD" "substrateOwner" "SUBSTRATE_READWRITE_PASSWORD" "substrateReadWrite" "AVIARY_PASSWORD" "aviary" }}
+            - name: {{ $variable }}
+              valueFrom:
+                secretKeyRef:
+                  name: aviary-postgres
+                  key: {{ $key }}
+            {{- end }}
+          ports:
+            - name: postgres
+              containerPort: 5432
+          # While it is set up, the server listens only on its Unix socket.
+          readinessProbe:
+            tcpSocket:
+              port: postgres
+          {{- with .Values.database.postgres.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql
+            - name: setup
+              mountPath: /docker-entrypoint-initdb.d/setup.sh
+              subPath: setup.sh
+              readOnly: true
+            - name: setup
+              mountPath: /setup
+              readOnly: true
+      volumes:
+        - name: setup
+          configMap:
+            name: aviary-postgres-setup
+            items:
+              - {key: setup.sh, path: setup.sh}
+              - {key: substrate-setup.sql, path: substrate-setup.sql}
+              - {key: aviary-setup.sql, path: aviary-setup.sql}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- with .Values.database.postgres.volume.storageClass }}
+        storageClassName: {{ . | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.database.postgres.volume.size | quote }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: aviary-postgres
+  labels:
+    {{- include "aviary.labels" (list $ "postgres") | nindent 4 }}
+spec:
+  selector:
+    {{- include "aviary.labels" (list $ "postgres") | nindent 4 }}
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: postgres
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: aviary-postgres
+  labels:
+    {{- include "aviary.labels" (list $ "postgres") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "aviary.labels" (list $ "postgres") | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - {key: app.kubernetes.io/name, operator: In, values: [aviary]}
+              - {key: app.kubernetes.io/component, operator: In, values: [supervisor, state-metrics]}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ate-system
+          podSelector:
+            matchLabels:
+              app: ate-api-server
+      ports:
+        - {protocol: TCP, port: 5432}
+{{- end }}

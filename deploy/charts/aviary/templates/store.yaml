@@ -1,0 +1,175 @@
+{{- if not .Values.objectStorage.location }}
+{{- $volume := .Values.objectStorage.store.volume }}
+{{- if not (has $volume.accessMode (list "ReadWriteOnce" "ReadWriteMany")) }}
+{{- fail (printf "objectStorage.store.volume.accessMode: %q is neither ReadWriteOnce nor ReadWriteMany" $volume.accessMode) }}
+{{- end }}
+# The object storage when objectStorage.location is empty: an S3 gateway that
+# keeps the object <key> of the bucket aviary as the file buckets/aviary/<key>
+# on its volume, and each object's metadata in files of its own. The gateways
+# keep nothing else, so any of them serves any request.
+{{- if not $volume.existingClaim }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: aviary-store
+  labels:
+    {{- include "aviary.labels" (list $ "store") | nindent 4 }}
+  annotations:
+    # Uninstalling the chart keeps the snapshots, as it keeps the database
+    # with the sessions that they belong to.
+    helm.sh/resource-policy: keep
+spec:
+  accessModes: [{{ $volume.accessMode | quote }}]
+  {{- with $volume.storageClass }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ $volume.size | quote }}
+---
+{{- end }}
+{{- range list .Release.Namespace "ate-system" | uniq }}
+# Only Substrate's API server and atelet reach the store, as the network
+# policy below admits, so its key does not need to be secret.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: aviary-store
+  namespace: {{ . }}
+  labels:
+    {{- include "aviary.labels" (list $ "store") | nindent 4 }}
+stringData:
+  accessKeyId: aviary
+  secretAccessKey: aviary-store
+---
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: aviary-store
+  labels:
+    {{- include "aviary.labels" (list $ "store") | nindent 4 }}
+spec:
+  replicas: {{ .Values.objectStorage.store.replicas }}
+  selector:
+    matchLabels:
+      {{- include "aviary.labels" (list $ "store") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "aviary.labels" (list $ "store") | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      {{- if eq $volume.accessMode "ReadWriteOnce" }}
+      # One node mounts the volume, so the gateways run on that node together.
+      affinity:
+        podAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  {{- include "aviary.labels" (list $ "store") | nindent 18 }}
+      {{- end }}
+      securityContext:
+        {{- include "aviary.podSecurity" . | nindent 8 }}
+        runAsUser: 65532
+        runAsGroup: 65532
+        # The group that a disk volume is given to, so that the gateway can
+        # write it.
+        fsGroup: 65532
+        fsGroupChangePolicy: OnRootMismatch
+      containers:
+        - name: versitygw
+          image: {{ .Values.objectStorage.store.image }}
+          env:
+            - name: ROOT_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: aviary-store
+                  key: accessKeyId
+            - name: ROOT_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: aviary-store
+                  key: secretAccessKey
+            - name: VGW_BACKEND
+              value: posix
+            - name: VGW_BACKEND_ARG
+              value: /store/buckets
+            # Metadata in files, not in extended attributes, which not every
+            # volume supports.
+            - name: VGW_META_SIDECAR
+              value: /store/meta
+            - name: VGW_HEALTH
+              value: /health
+          ports:
+            - name: s3
+              containerPort: 7070
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: s3
+          {{- with .Values.objectStorage.store.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          securityContext:
+            {{- include "aviary.containerSecurity" . | nindent 12 }}
+          volumeMounts:
+            - name: store
+              mountPath: /store/buckets
+              subPath: buckets
+            - name: store
+              mountPath: /store/meta
+              subPath: meta
+            # Each directory under buckets is a bucket: the kubelet creates
+            # the subPath of this mount, and with it the bucket aviary, before
+            # the gateway starts.
+            - name: store
+              mountPath: /store/bucket
+              subPath: buckets/aviary
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: store
+          persistentVolumeClaim:
+            claimName: {{ $volume.existingClaim | default "aviary-store" }}
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: aviary-store
+  labels:
+    {{- include "aviary.labels" (list $ "store") | nindent 4 }}
+spec:
+  selector:
+    {{- include "aviary.labels" (list $ "store") | nindent 4 }}
+  ports:
+    - name: s3
+      port: 7070
+      targetPort: s3
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: aviary-store
+  labels:
+    {{- include "aviary.labels" (list $ "store") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "aviary.labels" (list $ "store") | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ate-system
+          podSelector:
+            matchExpressions:
+              - {key: app, operator: In, values: [ate-api-server, atelet]}
+      ports:
+        - {protocol: TCP, port: 7070}
+{{- end }}

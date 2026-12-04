@@ -1,0 +1,50 @@
+{{- if .Values.stateMetrics.enabled }}
+# Serves the installation's state metrics, which it reads from the database
+# at every scrape. It is one pod, replaced before its successor starts: two
+# would report every count twice.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: aviary-state-metrics
+  labels:
+    {{- include "aviary.labels" (list $ "state-metrics") | nindent 4 }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "aviary.labels" (list $ "state-metrics") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "aviary.labels" (list $ "state-metrics") | nindent 8 }}
+      {{- with .Values.stateMetrics.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        {{- include "aviary.podSecurity" . | nindent 8 }}
+      initContainers:
+        {{- include "aviary.migrate" . | nindent 8 }}
+      containers:
+        - name: state-metrics
+          image: {{ .Values.supervisor.image }}
+          args: ["state-metrics"]
+          env:
+            {{- include "aviary.databaseEnv" . | nindent 12 }}
+            - name: AVIARY_HARNESSES
+              value: {{ include "aviary.harnesses" . | quote }}
+          ports:
+            - name: metrics
+              containerPort: 9092
+          readinessProbe:
+            tcpSocket:
+              port: metrics
+          resources:
+            {{- toYaml .Values.stateMetrics.resources | nindent 12 }}
+          securityContext:
+            {{- include "aviary.containerSecurity" . | nindent 12 }}
+{{- end }}

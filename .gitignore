@@ -1,2 +1,6 @@
 /.env
 /.out/
+# Generated from the Agent Substrate release by make.
+/deploy/charts/aviary/crds/
+/deploy/charts/aviary/files/substrate-setup.sql
+/deploy/charts/aviary/templates/substrate/upstream.yaml
