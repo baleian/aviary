@@ -476,7 +476,7 @@ func TestPackage(t *testing.T) {
 	for _, file := range archive.File {
 		names = append(names, file.Name)
 	}
-	if !slices.Equal(names, []string{"aviary_probe/__init__.py", "aviary_probe-1.0.dist-info/METADATA",
+	if !slices.Equal(names, []string{"aviary_probe/__init__.py", "aviary_probe/mcp.py", "aviary_probe-1.0.dist-info/METADATA",
 		"aviary_probe-1.0.dist-info/WHEEL", "aviary_probe-1.0.dist-info/RECORD"}) {
 		t.Errorf("wheel files = %v", names)
 	}
