@@ -55,6 +55,9 @@ HARNESS_BASE_IMAGE := aviary-harness-base:dev
 # The harnesses whose images make builds, as aviary-harness-<name>:dev.
 HARNESSES ?= opencode codex claude-code
 HARNESS_IMAGES := $(addprefix aviary-harness-,$(addsuffix :dev,$(HARNESSES)))
+# The system and architecture of this machine, for which make cli builds.
+HOST_OS := $(shell uname -s | tr '[:upper:]' '[:lower:]')
+HOST_ARCH := $(patsubst x86_64,amd64,$(patsubst aarch64,arm64,$(shell uname -m)))
 # Image builds take the registry mirrors and, if set in the environment, the
 # package mirrors: GOPROXY, NPM_CONFIG_REGISTRY, CRATES_IO for crates.io and
 # DEB_DEBIAN_ORG for http://deb.debian.org.
@@ -71,7 +74,7 @@ NODE_MIRRORS := $(filter-out docker.io=docker.io gcr.io=gcr.io ghcr.io=ghcr.io q
 	docker.io=$(DOCKER_IO) gcr.io=$(GCR_IO) ghcr.io=$(GHCR_IO) quay.io=$(QUAY_IO) registry.k8s.io=$(REGISTRY_K8S_IO))
 
 # The directories of the Go module that hold packages.
-GO_DIRS := api supervisor test
+GO_DIRS := api cli supervisor test
 GO_PACKAGES := $(addprefix ./,$(addsuffix /...,$(GO_DIRS)))
 # Runs Go in a container, so the host needs no Go toolchain. The argument is
 # extra docker options. The aviary-go volume caches modules and builds, and
@@ -93,7 +96,7 @@ IN_SERVICES := --network aviary-test-supervisor-$(CHECKOUT)_default \
 	--env AVIARY_TEST_VALKEY_URL=valkey://default:test@events-valkey:6379 \
 	--env AVIARY_TEST_REDIS_URL=redis://default:test@events-redis:6379
 
-.PHONY: sqlc lint test test-supervisor test-mock-llm test-chart chart cluster-up cluster-down build images deploy gvisor headlamp grafana
+.PHONY: sqlc lint test test-supervisor test-cli test-mock-llm test-chart cli chart cluster-up cluster-down build images deploy gvisor headlamp grafana
 
 # Generates the Go code of the SQL queries. Run it after changing a query or
 # a migration.
@@ -112,13 +115,17 @@ lint:
 # target, for example
 # make test-supervisor TESTS='-run TestTurns ./supervisor/internal/store'
 test:
-	$(MAKE) --jobs $(if $(filter output-sync,$(.FEATURES)),--output-sync=target) test-supervisor test-mock-llm test-chart
+	$(MAKE) --jobs $(if $(filter output-sync,$(.FEATURES)),--output-sync=target) test-supervisor test-cli test-mock-llm test-chart
 
 test-supervisor: TESTS ?= ./supervisor/...
 test-supervisor:
 	$(SERVICES) up --detach --wait --force-recreate
 	$(call GO,$(IN_SERVICES)) $(GO_TEST) $(TESTS); \
 		status=$$?; $(SERVICES) down --volumes; exit $$status
+
+test-cli: TESTS ?= ./cli/...
+test-cli:
+	$(call GO) $(GO_TEST) $(TESTS)
 
 test-mock-llm: TESTS ?= ./test/mock-llm/...
 test-mock-llm:
@@ -174,6 +181,12 @@ $(CHART)/templates/substrate/upstream.yaml: $(SUBSTRATE_OUT)/source/go.mod deplo
 # PostgreSQL runs it, and an installation runs it on its own database.
 $(CHART)/files/substrate-setup.sql: $(SUBSTRATE_OUT)/source/go.mod
 	cp $(SUBSTRATE_OUT)/source/pkg/postgressetup/setup.sql $@
+
+# Builds the aviary command for this machine as .out/aviary. Copied onto the
+# PATH as kubectl-aviary, it is also kubectl aviary.
+cli:
+	$(call GO,--env CGO_ENABLED=0 --env GOOS=$(HOST_OS) --env GOARCH=$(HOST_ARCH)) build -trimpath -o .out/aviary ./cli
+	@echo "Built .out/aviary"
 
 # Packages the chart, with Substrate, as .out/aviary-<version>.tgz.
 chart: $(CHART_SUBSTRATE)

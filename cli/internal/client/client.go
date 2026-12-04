@@ -1,0 +1,225 @@
+// Package client calls the Aviary API under /v1, and finds what a reference
+// names among the API's resources.
+package client
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+
+	v1 "aviary/api/v1"
+)
+
+// Client calls the API at an address.
+type Client struct {
+	address string
+	http    *http.Client
+}
+
+// New returns a client of the API at address, such as http://127.0.0.1:8080.
+func New(address string, client *http.Client) *Client {
+	return &Client{address: strings.TrimSuffix(address, "/"), http: client}
+}
+
+// Address returns the API's address.
+func (c *Client) Address() string {
+	return c.address
+}
+
+// Error is a response of the API that refuses a request: its status, and
+// the code and the message of its body.
+type Error struct {
+	Status        int
+	Code, Message string
+}
+
+func (e *Error) Error() string {
+	if e.Message == "" {
+		return http.StatusText(e.Status)
+	}
+	return e.Message
+}
+
+// NotFound reports whether err is a refusal for a resource that does not
+// exist.
+func NotFound(err error) bool {
+	var refusal *Error
+	return errors.As(err, &refusal) && refusal.Status == http.StatusNotFound
+}
+
+// do sends a request with body as JSON, if it is not nil, and decodes the
+// response's body into into, if it is not nil.
+func (c *Client) do(ctx context.Context, method, path string, body, into any) error {
+	var sent io.Reader
+	if body != nil {
+		encoded, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		sent = bytes.NewReader(encoded)
+	}
+	request, err := http.NewRequestWithContext(ctx, method, c.address+path, sent)
+	if err != nil {
+		return err
+	}
+	if body != nil {
+		request.Header.Set("Content-Type", "application/json")
+	}
+	response, err := c.http.Do(request)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	answer, err := io.ReadAll(io.LimitReader(response.Body, 16<<20))
+	if err != nil {
+		return err
+	}
+	if response.StatusCode >= 300 {
+		var body v1.Error
+		// A response that is not the API's has only its status.
+		_ = json.Unmarshal(answer, &body)
+		return &Error{Status: response.StatusCode, Code: body.Code, Message: body.Message}
+	}
+	if into == nil || response.StatusCode == http.StatusNoContent {
+		return nil
+	}
+	return json.Unmarshal(answer, into)
+}
+
+func (c *Client) Harnesses(ctx context.Context) ([]v1.Harness, error) {
+	var listed v1.Harnesses
+	return listed.Harnesses, c.do(ctx, http.MethodGet, "/v1/harnesses", nil, &listed)
+}
+
+func (c *Client) Providers(ctx context.Context) ([]v1.Provider, error) {
+	var listed v1.Providers
+	return listed.Providers, c.do(ctx, http.MethodGet, "/v1/providers", nil, &listed)
+}
+
+func (c *Client) Provider(ctx context.Context, id string) (v1.Provider, error) {
+	var provider v1.Provider
+	return provider, c.do(ctx, http.MethodGet, "/v1/providers/"+url.PathEscape(id), nil, &provider)
+}
+
+func (c *Client) CreateProvider(ctx context.Context, provider v1.Provider) (v1.Provider, error) {
+	var created v1.Provider
+	return created, c.do(ctx, http.MethodPost, "/v1/providers", provider, &created)
+}
+
+func (c *Client) ReplaceProvider(ctx context.Context, id string, provider v1.Provider) (v1.Provider, error) {
+	var replaced v1.Provider
+	return replaced, c.do(ctx, http.MethodPut, "/v1/providers/"+url.PathEscape(id), provider, &replaced)
+}
+
+func (c *Client) DeleteProvider(ctx context.Context, id string) error {
+	return c.do(ctx, http.MethodDelete, "/v1/providers/"+url.PathEscape(id), nil, nil)
+}
+
+func (c *Client) McpServers(ctx context.Context) ([]v1.McpServer, error) {
+	var listed v1.McpServers
+	return listed.McpServers, c.do(ctx, http.MethodGet, "/v1/mcp-servers", nil, &listed)
+}
+
+func (c *Client) McpServer(ctx context.Context, id string) (v1.McpServer, error) {
+	var server v1.McpServer
+	return server, c.do(ctx, http.MethodGet, "/v1/mcp-servers/"+url.PathEscape(id), nil, &server)
+}
+
+func (c *Client) CreateMcpServer(ctx context.Context, server v1.McpServer) (v1.McpServer, error) {
+	var created v1.McpServer
+	return created, c.do(ctx, http.MethodPost, "/v1/mcp-servers", server, &created)
+}
+
+func (c *Client) ReplaceMcpServer(ctx context.Context, id string, server v1.McpServer) (v1.McpServer, error) {
+	var replaced v1.McpServer
+	return replaced, c.do(ctx, http.MethodPut, "/v1/mcp-servers/"+url.PathEscape(id), server, &replaced)
+}
+
+func (c *Client) DeleteMcpServer(ctx context.Context, id string) error {
+	return c.do(ctx, http.MethodDelete, "/v1/mcp-servers/"+url.PathEscape(id), nil, nil)
+}
+
+func (c *Client) Agents(ctx context.Context) ([]v1.Agent, error) {
+	var listed v1.Agents
+	return listed.Agents, c.do(ctx, http.MethodGet, "/v1/agents", nil, &listed)
+}
+
+func (c *Client) Agent(ctx context.Context, id string) (v1.Agent, error) {
+	var agent v1.Agent
+	return agent, c.do(ctx, http.MethodGet, "/v1/agents/"+url.PathEscape(id), nil, &agent)
+}
+
+func (c *Client) CreateAgent(ctx context.Context, agent v1.Agent) (v1.Agent, error) {
+	var created v1.Agent
+	return created, c.do(ctx, http.MethodPost, "/v1/agents", agent, &created)
+}
+
+func (c *Client) ReplaceAgent(ctx context.Context, id string, agent v1.Agent) (v1.Agent, error) {
+	var replaced v1.Agent
+	return replaced, c.do(ctx, http.MethodPut, "/v1/agents/"+url.PathEscape(id), agent, &replaced)
+}
+
+func (c *Client) DeleteAgent(ctx context.Context, id string) error {
+	return c.do(ctx, http.MethodDelete, "/v1/agents/"+url.PathEscape(id), nil, nil)
+}
+
+// Sessions returns up to limit sessions of the agent, newest first, with IDs
+// below before if it is not empty.
+func (c *Client) Sessions(ctx context.Context, agentID, before string, limit int) ([]v1.Session, error) {
+	query := url.Values{}
+	if before != "" {
+		query.Set("before", before)
+	}
+	if limit > 0 {
+		query.Set("limit", strconv.Itoa(limit))
+	}
+	path := "/v1/agents/" + url.PathEscape(agentID) + "/sessions"
+	if len(query) > 0 {
+		path += "?" + query.Encode()
+	}
+	var listed v1.Sessions
+	return listed.Sessions, c.do(ctx, http.MethodGet, path, nil, &listed)
+}
+
+func (c *Client) Session(ctx context.Context, id string) (v1.Session, error) {
+	var session v1.Session
+	return session, c.do(ctx, http.MethodGet, "/v1/sessions/"+url.PathEscape(id), nil, &session)
+}
+
+// EndSession ends the session and returns it.
+func (c *Client) EndSession(ctx context.Context, id string) (v1.Session, error) {
+	var session v1.Session
+	return session, c.do(ctx, http.MethodDelete, "/v1/sessions/"+url.PathEscape(id), nil, &session)
+}
+
+// Find returns the ID of the one item that ref names: by its ID, by the
+// beginning of its ID, or by its name. kind names the items in errors.
+func Find[T any](items []T, ref, kind string, id, name func(T) string) (string, error) {
+	var prefixed, named []string
+	for _, item := range items {
+		switch {
+		case id(item) == ref:
+			return ref, nil
+		case strings.HasPrefix(id(item), ref):
+			prefixed = append(prefixed, id(item))
+		case name(item) == ref:
+			named = append(named, id(item))
+		}
+	}
+	switch {
+	case len(prefixed) == 1 && len(named) == 0:
+		return prefixed[0], nil
+	case len(named) == 1 && len(prefixed) == 0:
+		return named[0], nil
+	case len(prefixed)+len(named) == 0:
+		return "", fmt.Errorf("no %s is %q", kind, ref)
+	}
+	return "", fmt.Errorf("%q names more than one %s: %s; give more of the ID", ref, kind, strings.Join(append(prefixed, named...), ", "))
+}

@@ -1,0 +1,121 @@
+package cmd
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	v1 "aviary/api/v1"
+)
+
+// registry is a fake API that keeps what it is sent.
+type registry struct {
+	mu   sync.Mutex
+	sent map[string]json.RawMessage
+}
+
+func (r *registry) ServeHTTP(w http.ResponseWriter, request *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	switch request.Method + " " + request.URL.Path {
+	case "GET /v1/providers":
+		json.NewEncoder(w).Encode(v1.Providers{Providers: []v1.Provider{
+			{ID: "01a2-1111", Name: "models", URL: "https://models.example.com/v1", HasAPIKey: true},
+		}})
+	case "GET /v1/mcp-servers":
+		json.NewEncoder(w).Encode(v1.McpServers{McpServers: []v1.McpServer{
+			{ID: "01a2-2222", Name: "files", Transport: "stdio", Command: "npx"},
+			{ID: "01a2-3333", Name: "search", Transport: "http", URL: "https://mcp.example.com/mcp"},
+		}})
+	case "POST /v1/providers", "POST /v1/agents", "POST /v1/mcp-servers":
+		body, _ := io.ReadAll(request.Body)
+		r.mu.Lock()
+		r.sent[request.URL.Path] = body
+		r.mu.Unlock()
+		w.WriteHeader(http.StatusCreated)
+		w.Write(body)
+	default:
+		w.WriteHeader(http.StatusNotFound)
+		w.Write([]byte(`{"code": "not_found", "message": "no such resource"}`))
+	}
+}
+
+// body returns what the API was last sent at the path.
+func (r *registry) body(path string) json.RawMessage {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.sent[path]
+}
+
+// run runs the command with the arguments against the API, and returns its
+// output.
+func run(t *testing.T, api string, args ...string) (string, error) {
+	t.Helper()
+	command := root()
+	var out bytes.Buffer
+	command.SetOut(&out)
+	command.SetErr(&out)
+	command.SetArgs(append([]string{"--server", api}, args...))
+	err := command.Execute()
+	return out.String(), err
+}
+
+func TestRegistering(t *testing.T) {
+	fake := &registry{sent: map[string]json.RawMessage{}}
+	server := httptest.NewServer(fake)
+	defer server.Close()
+	directory := t.TempDir()
+	key, token := filepath.Join(directory, "key"), filepath.Join(directory, "token")
+	os.WriteFile(key, []byte("sk-a-key\n"), 0o600)
+	os.WriteFile(token, []byte("Bearer secret\n"), 0o600)
+
+	if _, err := run(t, server.URL, "providers", "create", "--name", "models", "--url", "https://models.example.com/v1",
+		"--api-key-file", key, "--header-file", "X-Tenant="+token); err != nil {
+		t.Fatal(err)
+	}
+	var provider v1.Provider
+	json.Unmarshal(fake.body("/v1/providers"), &provider)
+	if provider.APIKey == nil || *provider.APIKey != "sk-a-key" || len(provider.Headers) != 1 ||
+		provider.Headers[0] != (v1.Header{Name: "x-tenant", Value: "Bearer secret"}) {
+		t.Errorf("provider sent = %s", fake.body("/v1/providers"))
+	}
+
+	// The provider and the MCP servers are named by their names or the
+	// beginnings of their IDs.
+	out, err := run(t, server.URL, "agents", "create", "--name", "a", "--harness", "opencode", "--provider", "models",
+		"--model", "a-model", "--mcp", "files", "--mcp", "01a2-33", "-o", "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var agent v1.Agent
+	json.Unmarshal(fake.body("/v1/agents"), &agent)
+	if agent.Provider != "01a2-1111" || strings.Join(agent.McpServers, ",") != "01a2-2222,01a2-3333" || !strings.Contains(out, `"model": "a-model"`) {
+		t.Errorf("agent sent = %s, output %s", fake.body("/v1/agents"), out)
+	}
+
+	file := filepath.Join(directory, "server.yaml")
+	os.WriteFile(file, []byte("name: time\ntransport: stdio\ncommand: uvx\nargs: [mcp-server-time]\n"), 0o600)
+	if _, err := run(t, server.URL, "mcp", "create", "-f", file); err != nil {
+		t.Fatal(err)
+	}
+	if sent := string(fake.body("/v1/mcp-servers")); !strings.Contains(sent, `"args":["mcp-server-time"]`) {
+		t.Errorf("server sent = %s", sent)
+	}
+	os.WriteFile(file, []byte("name: time\nport: 1\n"), 0o600)
+	if _, err := run(t, server.URL, "mcp", "create", "-f", file); err == nil {
+		t.Error("a file with a field that a server does not have was taken")
+	}
+
+	if _, err := run(t, server.URL, "agents", "create", "--provider", "nobody"); err == nil || !strings.Contains(err.Error(), `no model provider is "nobody"`) {
+		t.Errorf("an agent of a provider that does not exist: %v", err)
+	}
+	if _, err := run(t, server.URL, "providers", "list", "-o", "xml"); err == nil {
+		t.Error("an output format that does not exist was taken")
+	}
+}
