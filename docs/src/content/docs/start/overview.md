@@ -25,12 +25,13 @@ messages.
 - **A bounded pool and a queue.** The installation sets the number and size
   of the workers that hold awake sandboxes. A turn that finds no room waits
   in order, and idle sessions sleep to make room for it.
-- **No keys in sandboxes.** The keys of model providers and the header
-  values of MCP servers never reach a sandbox: the egress gateway puts them
-  into the requests on their way out.
+- **No keys in sandboxes.** The keys of model providers, the header values
+  of MCP servers and the users' tokens never reach a sandbox: the egress
+  gateway puts them into the requests on their way out.
 - **Controlled and traceable egress.** A sandbox reaches only the hosts
   that the installation and its turn allow, and the gateway logs every
-  connection and request with the turn, session and agent that it is for.
+  connection and request with the turn, session, agent, space and user that
+  it is for.
 - **A person in the loop.** Harnesses run without asking. When one asks a
   person anyway, the turn waits for the answer, and its sandbox sleeps
   meanwhile.

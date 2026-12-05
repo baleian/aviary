@@ -57,17 +57,26 @@ behind this, and follows a message from a client to the sandbox and back.
   left off. A small pool of workers serves many conversations, and a turn
   that finds no room waits in order.
 - **No keys in sandboxes.** No sandbox holds the keys of the model
-  providers and MCP servers that it uses: each is added to a request on its
-  way out.
+  providers and MCP servers that it uses, nor your users' tokens: each is
+  added to a request on its way out. Keys can be stored encrypted, or kept in
+  a Vault of their space.
 - **Controlled egress.** An agent reaches only the hosts that the
   installation and its turn allow, and every connection that leaves a
-  sandbox is logged with the turn, session and agent that it is for.
+  sandbox is logged with the turn, session, agent, space and user that it is
+  for.
 - **A person in the loop.** An agent acts without asking. When its harness
   asks a person anyway, the turn waits for the answer while its sandbox
   sleeps.
-- **A core to build on.** Aviary has no users, projects or conversation
-  history of its own: an application adds them around its API, with a
-  database of its own. See
+- **Spaces and sign-in.** Agents, providers and MCP servers live in
+  [spaces](docs/src/content/docs/operate/spaces.md) that the installation
+  declares as Kubernetes resources. Where callers
+  [sign in](docs/src/content/docs/operate/sign-in.md) with the tokens of
+  your identity provider, their claims make them administrators, or editors
+  and members of spaces, each session is its owner's, and agents call other
+  agents as the person who started the chain.
+- **A core to build on.** Aviary keeps no users or conversation history of
+  its own: an application adds them around its API, with a database of its
+  own. See
   [Building on the core](docs/src/content/docs/operate/building-on-the-core.md).
 
 ## Quick start
