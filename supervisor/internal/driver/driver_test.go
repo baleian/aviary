@@ -747,7 +747,7 @@ func TestARunnerStopsATurnThatWasLeftBehind(t *testing.T) {
 	given.Tell("finished", finished)
 	i.ended(first.ID)
 
-	if err := i.service.Runner(given.Sandbox).Start(ctx, uuid.New(), sandbox.Turn{Text: "left behind"}); err != nil {
+	if err := i.service.Runner(given.Sandbox).Start(ctx, uuid.New(), sandbox.Turn{Prompt: []json.RawMessage{json.RawMessage(`{"type": "text", "text": "left behind"}`)}}); err != nil {
 		t.Fatal(err)
 	}
 	behind := i.service.Turn(t)
@@ -1611,24 +1611,41 @@ func TestATurnWithoutItsMessageFails(t *testing.T) {
 	}
 }
 
-// The harness is given the text parts of a message, with a blank line
-// between them.
-func TestTheTextOfAMessage(t *testing.T) {
-	for _, each := range []struct {
-		message string
-		text    string
-		kept    bool
-	}{
-		{`{"parts": [{"text": "hello"}, {"text": ""}, {"text": "agent"}]}`, "hello\n\nagent", true},
-		{`{"parts": []}`, "", true},
-		{`not JSON`, "", false},
-	} {
-		if text, kept := textOf(json.RawMessage(each.message)); text != each.text || kept != each.kept {
-			t.Errorf("textOf(%s) = %q, %t, want %q, %t", each.message, text, kept, each.text, each.kept)
-		}
+// The harness is given a content block for each part of a message, in order:
+// texts as they are, a file's bytes as a picture, a sound or a resource by
+// its media type, a file's URL as a link, and data as its JSON.
+func TestThePromptOfAMessage(t *testing.T) {
+	message := json.RawMessage(`{"messageId": "m-1", "role": "ROLE_USER", "parts": [
+		{"text": "look at these"},
+		{"text": ""},
+		{"raw": "iVBORw0KGgo=", "filename": "a.png", "mediaType": "image/png"},
+		{"raw": "SUQz", "mediaType": "audio/mpeg"},
+		{"raw": "JVBERi0=", "filename": "the report.pdf", "mediaType": "application/pdf"},
+		{"raw": "AAE="},
+		{"url": "https://files.example.com/notes/b.txt", "mediaType": "text/plain"},
+		{"data": {"answer": 42}}
+	]}`)
+	prompt, kept := promptOf(message)
+	want := []string{
+		`{"text":"look at these","type":"text"}`,
+		`{"data":"iVBORw0KGgo=","mimeType":"image/png","type":"image"}`,
+		`{"data":"SUQz","mimeType":"audio/mpeg","type":"audio"}`,
+		`{"resource":{"blob":"JVBERi0=","mimeType":"application/pdf","uri":"file:///the%20report.pdf"},"type":"resource"}`,
+		`{"resource":{"blob":"AAE=","uri":"file:///part-6"},"type":"resource"}`,
+		`{"mimeType":"text/plain","name":"b.txt","type":"resource_link","uri":"https://files.example.com/notes/b.txt"}`,
+		`{"text":"{\"answer\": 42}","type":"text"}`,
 	}
-	if _, kept := textOf(nil); kept {
-		t.Error("textOf(nil) is kept")
+	var got []string
+	for _, block := range prompt {
+		got = append(got, string(block))
+	}
+	if !kept || !slices.Equal(got, want) {
+		t.Errorf("promptOf = %t\n%s\nwant\n%s", kept, strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	for _, missing := range []json.RawMessage{nil, json.RawMessage("not JSON")} {
+		if _, kept := promptOf(missing); kept {
+			t.Errorf("promptOf(%q) is kept", missing)
+		}
 	}
 }
 

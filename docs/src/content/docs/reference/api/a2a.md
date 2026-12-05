@@ -58,10 +58,12 @@ message with a `taskId` is instead the answer to an
   `TASK_STATE_SUBMITTED`. Where callers [sign in](../../operate/sign-in.md#sessions), the
   session's owner and administrators send it, and each turn runs as its
   sender.
-- **The content.** The message's text is its text parts, with a blank line
-  between them. A message with a part of another kind is refused with
-  `ContentTypeNotSupportedError`, and one without text with
-  `InvalidParamsError`.
+- **The content.** The message's parts reach the agent's harness in order,
+  as ACP content: a text as text; a file's bytes, `raw`, as an image or a
+  sound by its media type, and else as a resource; a file's `url` as a
+  resource link; and `data` as text of its JSON. Whether the harness takes
+  each kind is up to it. A message without content, no parts or only empty
+  texts, is refused with `InvalidParamsError`.
 - **The response.** By default, the response is the task once the turn has
   ended or waits for a person. With `configuration.returnImmediately`, it
   is the task as it is when the message is accepted. A Supervisor that stops

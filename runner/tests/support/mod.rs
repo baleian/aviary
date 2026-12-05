@@ -90,6 +90,11 @@ impl Session {
     }
 }
 
+/// Returns a prompt of one text block, as a turn's start request has it.
+pub fn prompt(text: &str) -> Value {
+    json!([{"type": "text", "text": text}])
+}
+
 /// Starts the runner and waits until it listens.
 pub async fn start(mut command: Command) -> Running {
     let mut child = command.spawn().unwrap();
@@ -119,7 +124,7 @@ pub struct Event {
 impl Session {
     /// Starts a turn with only a message.
     pub async fn turn(&self, id: &str, text: &str) -> StatusCode {
-        self.turn_with(id, json!({"text": text})).await
+        self.turn_with(id, json!({"prompt": prompt(text)})).await
     }
 
     /// Starts a turn with the given request body.

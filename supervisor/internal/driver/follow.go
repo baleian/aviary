@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
+	"path"
 	"strings"
 	"sync"
 	"time"
@@ -255,11 +257,11 @@ func (d *Driver) attempt(ctx, following context.Context, r *run, given bool) (*s
 		r.lose()
 		return nil, nil
 	}
-	var text string
+	var prompt []json.RawMessage
 	var set setup
 	if !given {
 		var kept bool
-		if text, kept = textOf(turn.Message); !kept {
+		if prompt, kept = promptOf(turn.Message); !kept {
 			r.giveUp(store.Failure{Reason: store.FailureMessageLost, Message: "the turn's message is not kept: send it again"})
 			return nil, nil
 		}
@@ -353,7 +355,7 @@ func (d *Driver) attempt(ctx, following context.Context, r *run, given bool) (*s
 	// The runner may get the turn even if the request fails.
 	r.give()
 	err = runner.Start(following, turn.ID, sandbox.Turn{
-		Text: text, Instructions: turn.Instructions, Environment: set.environment, McpServers: set.servers,
+		Prompt: prompt, Instructions: turn.Instructions, Environment: set.environment, McpServers: set.servers,
 	})
 	if errors.Is(err, sandbox.ErrBusy) {
 		// The runner still runs an earlier turn that the store records as
@@ -367,25 +369,65 @@ func (d *Driver) attempt(ctx, following context.Context, r *run, given bool) (*s
 	return runner, nil
 }
 
-// textOf returns what the harness is given of the message as the client sent
-// it, A2A's JSON: its text parts, with a blank line between them. It reports
-// false if there is no message.
-func textOf(message json.RawMessage) (string, bool) {
+// promptOf returns what the harness is given of the message as the client
+// sent it, A2A's JSON: an ACP content block for each part, in order. A text
+// is a text block; a file's bytes are an image or an audio block by their
+// media type, and else a resource with the bytes; a file's URL is a resource
+// link; and data is a text block of its JSON. It reports false if there is no
+// message.
+func promptOf(message json.RawMessage) ([]json.RawMessage, bool) {
 	var sent struct {
 		Parts []struct {
-			Text string `json:"text"`
+			Text      *string         `json:"text"`
+			Raw       *string         `json:"raw"`
+			URL       *string         `json:"url"`
+			Data      json.RawMessage `json:"data"`
+			Filename  string          `json:"filename"`
+			MediaType string          `json:"mediaType"`
 		} `json:"parts"`
 	}
 	if message == nil || json.Unmarshal(message, &sent) != nil {
-		return "", false
+		return nil, false
 	}
-	var texts []string
-	for _, part := range sent.Parts {
-		if part.Text != "" {
-			texts = append(texts, part.Text)
+	var prompt []json.RawMessage
+	for i, part := range sent.Parts {
+		var block map[string]any
+		switch {
+		case part.Text != nil && *part.Text != "":
+			block = map[string]any{"type": "text", "text": *part.Text}
+		case part.Raw != nil && strings.HasPrefix(part.MediaType, "image/"):
+			block = map[string]any{"type": "image", "data": *part.Raw, "mimeType": part.MediaType}
+		case part.Raw != nil && strings.HasPrefix(part.MediaType, "audio/"):
+			block = map[string]any{"type": "audio", "data": *part.Raw, "mimeType": part.MediaType}
+		case part.Raw != nil:
+			name := part.Filename
+			if name == "" {
+				name = fmt.Sprintf("part-%d", i+1)
+			}
+			resource := map[string]any{"uri": "file:///" + url.PathEscape(name), "blob": *part.Raw}
+			if part.MediaType != "" {
+				resource["mimeType"] = part.MediaType
+			}
+			block = map[string]any{"type": "resource", "resource": resource}
+		case part.URL != nil:
+			name := part.Filename
+			if name == "" {
+				name = path.Base(*part.URL)
+			}
+			block = map[string]any{"type": "resource_link", "uri": *part.URL, "name": name}
+			if part.MediaType != "" {
+				block["mimeType"] = part.MediaType
+			}
+		case part.Data != nil:
+			block = map[string]any{"type": "text", "text": string(part.Data)}
+		default:
+			continue
 		}
+		// The block is made of plain values.
+		encoded, _ := json.Marshal(block)
+		prompt = append(prompt, encoded)
 	}
-	return strings.Join(texts, "\n\n"), true
+	return prompt, true
 }
 
 // expired reports whether the session's previous turn is stale. A missing

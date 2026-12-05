@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -59,7 +60,7 @@ func TestARunnerIsGivenATurn(t *testing.T) {
 	first := uuid.New()
 	remote, local := uuid.New(), uuid.New()
 	start := Turn{
-		Text:         "hello",
+		Prompt:       []json.RawMessage{json.RawMessage(`{"type": "text", "text": "hello"}`)},
 		Instructions: "be kind",
 		Environment:  map[string]string{"AVIARY_LLM_MODEL": "a-model"},
 		McpServers: []McpServer{
@@ -88,11 +89,11 @@ func TestARunnerIsGivenATurn(t *testing.T) {
 	}
 	// The runner runs one turn at a time.
 	second := uuid.New()
-	if err := runner.Start(ctx, second, Turn{Text: "and then"}); !errors.Is(err, ErrBusy) {
+	if err := runner.Start(ctx, second, Turn{Prompt: said("and then")}); !errors.Is(err, ErrBusy) {
 		t.Fatalf("Start during another turn = %v, want ErrBusy", err)
 	}
 	turn.Tell("finished", map[string]string{"stop_reason": "end_turn"})
-	if err := runner.Start(ctx, second, Turn{Text: "and then"}); err != nil {
+	if err := runner.Start(ctx, second, Turn{Prompt: said("and then")}); err != nil {
 		t.Fatal(err)
 	}
 	if next := s.Turn(t); next.ID != second.String() || next.Text != "and then" {
@@ -104,7 +105,7 @@ func TestTheEventsOfATurnAreReadInTheirOrderUntilItEnds(t *testing.T) {
 	ctx := context.Background()
 	s, runner := running(t)
 	id := uuid.New()
-	if err := runner.Start(ctx, id, Turn{Text: "hello"}); err != nil {
+	if err := runner.Start(ctx, id, Turn{Prompt: said("hello")}); err != nil {
 		t.Fatal(err)
 	}
 	turn := s.Turn(t)
@@ -153,7 +154,7 @@ func TestAReadingThatWasCutOffIsReadOnFromWhereItWas(t *testing.T) {
 	ctx := context.Background()
 	s, runner := running(t)
 	id := uuid.New()
-	if err := runner.Start(ctx, id, Turn{Text: "hello"}); err != nil {
+	if err := runner.Start(ctx, id, Turn{Prompt: said("hello")}); err != nil {
 		t.Fatal(err)
 	}
 	turn := s.Turn(t)
@@ -185,7 +186,7 @@ func TestWhatATurnIsToldReachesItsRunner(t *testing.T) {
 	ctx := context.Background()
 	s, runner := running(t)
 	id := uuid.New()
-	if err := runner.Start(ctx, id, Turn{Text: "hello"}); err != nil {
+	if err := runner.Start(ctx, id, Turn{Prompt: said("hello")}); err != nil {
 		t.Fatal(err)
 	}
 	turn := s.Turn(t)
@@ -293,4 +294,10 @@ func TestARunnerThatSaysNothingIsGivenUp(t *testing.T) {
 	if !errors.Is(err, context.Canceled) || errors.Is(err, errSilent) {
 		t.Errorf("Events after cancel = %v, want context.Canceled", err)
 	}
+}
+
+// said returns a prompt of one text block with the text.
+func said(text string) []json.RawMessage {
+	block, _ := json.Marshal(map[string]string{"type": "text", "text": text})
+	return []json.RawMessage{block}
 }

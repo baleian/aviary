@@ -155,7 +155,7 @@ func TestSupervisorSettings(t *testing.T) {
 			"AVIARY_MAX_STARTUP_SECONDS":       "120",
 			"AVIARY_MAX_TURN_SECONDS":          "1800",
 			"AVIARY_MAX_TOOL_OUTPUT_BYTES":     "65536",
-			"AVIARY_MAX_MESSAGE_BYTES":         "1048576",
+			"AVIARY_MAX_MESSAGE_BYTES":         "16777216",
 			"AVIARY_SUBSTRATE_EGRESS_GATEWAY":  "spiffe://cluster.local/ns/ate-system/sa/atenet-egress",
 		}},
 		{values: "set", want: map[string]string{

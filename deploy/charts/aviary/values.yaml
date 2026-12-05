@@ -169,8 +169,9 @@ limits:
   # Bytes of a text in a tool call's input or output that the turn's events
   # report at most. The agent itself gets all of it. 0 means no limit.
   maxToolOutputBytes: 65536
-  # Bytes of a request that sends an agent a message, at most.
-  maxMessageBytes: 1048576
+  # Bytes of a request that sends an agent a message, at most, with the bytes
+  # of the files and pictures in it. The database keeps each message.
+  maxMessageBytes: 16777216
   # Agents that a chain of agents calling each other over A2A may hold below
   # the session that a client opened. A session at this depth may not open
   # another. 0 lets no agent open a session.

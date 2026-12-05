@@ -245,21 +245,15 @@ func (h a2aHandler) accept(ctx context.Context, request *a2a.SendMessageRequest)
 	return turn, nil, nil
 }
 
-// takes returns an A2A error for a message that an agent does not take: its
-// parts must be text, and not all empty.
+// takes returns an A2A error for a message without content: no parts, or
+// only empty texts. The parts go to the agent's harness as they are.
 func takes(message *a2a.Message) error {
-	said := false
 	for _, part := range message.Parts {
-		text, isText := part.Content.(a2a.Text)
-		if !isText {
-			return a2a.NewError(a2a.ErrUnsupportedContentType, "the agent takes only text")
+		if text, isText := part.Content.(a2a.Text); !isText || text != "" {
+			return nil
 		}
-		said = said || text != ""
 	}
-	if !said {
-		return a2a.NewError(a2a.ErrInvalidParams, "message has no text")
-	}
-	return nil
+	return a2a.NewError(a2a.ErrInvalidParams, "message has no content")
 }
 
 // answer takes the message as the answer to an approval request for which

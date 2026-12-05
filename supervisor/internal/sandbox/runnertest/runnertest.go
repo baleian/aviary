@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -113,10 +114,13 @@ type Turn struct {
 	Sandbox string `json:"-"`
 	ID      string `json:"-"`
 	// The request that started the turn.
-	Text         string            `json:"text"`
+	Prompt       []json.RawMessage `json:"prompt"`
 	Instructions string            `json:"instructions"`
-	Environment  map[string]string `json:"environment"`
-	McpServers   []McpServer       `json:"mcp_servers"`
+	// Text is the text of the prompt's text blocks, with a blank line
+	// between them.
+	Text        string            `json:"-"`
+	Environment map[string]string `json:"environment"`
+	McpServers  []McpServer       `json:"mcp_servers"`
 
 	closed chan struct{}
 
@@ -204,10 +208,18 @@ func (rn *Runner) start(w http.ResponseWriter, r *http.Request) {
 		closed:  rn.runners.closed,
 		changed: make(chan struct{}),
 	}
-	if json.NewDecoder(r.Body).Decode(turn) != nil {
+	if json.NewDecoder(r.Body).Decode(turn) != nil || len(turn.Prompt) == 0 {
 		w.WriteHeader(http.StatusUnprocessableEntity)
 		return
 	}
+	var texts []string
+	for _, block := range turn.Prompt {
+		var text struct{ Type, Text string }
+		if json.Unmarshal(block, &text) == nil && text.Type == "text" {
+			texts = append(texts, text.Text)
+		}
+	}
+	turn.Text = strings.Join(texts, "\n\n")
 	rn.mu.Lock()
 	defer rn.mu.Unlock()
 	switch {

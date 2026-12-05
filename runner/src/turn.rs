@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
+use agent_client_protocol::v1::schema::ContentBlock;
 use futures::channel::mpsc;
 use serde::Deserialize;
 use serde_json::Value;
@@ -18,8 +19,8 @@ pub const FAILED: &str = "failed";
 /// are ignored: whoever sends the turn may be newer than the runner.
 #[derive(Deserialize)]
 pub struct Start {
-    /// The user's message.
-    pub text: String,
+    /// The user's message: what the harness is given, in order.
+    pub prompt: Vec<ContentBlock>,
     /// The agent's instructions, written to the instructions file before
     /// every turn.
     #[serde(default)]

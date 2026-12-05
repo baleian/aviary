@@ -20,7 +20,6 @@ use agent_client_protocol::v1::schema::{
     InitializeRequest, NewSessionRequest, NoticeCapabilities, PromptRequest, PromptResponse,
     RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
     ResumeSessionRequest, SelectedPermissionOutcome, SessionId, SessionNotification, SessionUpdate,
-    TextContent,
 };
 use agent_client_protocol::{AcpAgent, Agent, ByteStreams, Client, Responder, V1};
 use futures::channel::mpsc;
@@ -300,7 +299,7 @@ async fn run_harness(
                 let turn = run_turn(
                     &harness,
                     &session_id,
-                    start.text,
+                    start.prompt,
                     &mut told,
                     &mut asking,
                     &report,
@@ -329,12 +328,11 @@ type Asking = (
 async fn run_turn(
     harness: &ConnectionTo<Agent>,
     session: &SessionId,
-    text: String,
+    prompt: Vec<ContentBlock>,
     told: &mut mpsc::UnboundedReceiver<Told>,
     asking: &mut mpsc::UnboundedReceiver<Asking>,
     report: &Report,
 ) -> Result<PromptResponse, agent_client_protocol::Error> {
-    let prompt = vec![ContentBlock::Text(TextContent::new(text))];
     let prompt = harness
         .send_request(PromptRequest::new(session.clone(), prompt))
         .block_task()

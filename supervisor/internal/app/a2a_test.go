@@ -79,6 +79,29 @@ func TestTalkingToAnAgent(t *testing.T) {
 	}
 }
 
+// The parts of a message reach the harness as they are, in order: texts,
+// files' bytes and files' URLs.
+func TestAMessageReachesTheHarnessAsItIs(t *testing.T) {
+	t.Parallel()
+	s := install(t).supervisor()
+	remote := s.remote(s.agent(), a2a.TransportProtocolHTTPJSON)
+	picture := a2a.NewRawPart([]byte("a picture"))
+	picture.Filename, picture.MediaType = "a.png", "image/png"
+	message := a2a.NewMessage(a2a.MessageRoleUser, a2a.NewTextPart("look at these"), picture,
+		a2a.NewFileURLPart("https://files.example.com/b.pdf", "application/pdf"))
+	sent := tell(t, remote, message)
+	given := s.service.TurnWith(t, string(sent.ID))
+	var blocks []string
+	for _, block := range given.Prompt {
+		var kind struct{ Type, MimeType string }
+		_ = json.Unmarshal(block, &kind)
+		blocks = append(blocks, kind.Type+":"+kind.MimeType)
+	}
+	if !slices.Equal(blocks, []string{"text:", "image:image/png", "resource_link:application/pdf"}) || given.Text != "look at these" {
+		t.Errorf("the harness was given %s", given.Prompt)
+	}
+}
+
 // What is said in a turn is in its task after the event log forgets the
 // turn: the store has the turn's record once the turn has ended.
 func TestAnEndedTaskIsReadFromTheStore(t *testing.T) {
@@ -319,12 +342,8 @@ func TestRefusedMessages(t *testing.T) {
 		return err
 	}
 
-	file := a2a.NewMessage(a2a.MessageRoleUser, a2a.NewFileURLPart("https://example.com/a.txt", "text/plain"))
-	if err := send(file); !errors.Is(err, a2a.ErrUnsupportedContentType) {
-		t.Errorf("send a file: %v", err)
-	}
 	if err := send(saying("", "")); !errors.Is(err, a2a.ErrInvalidParams) {
-		t.Errorf("send no text: %v", err)
+		t.Errorf("send no content: %v", err)
 	}
 	other := tell(t, s.remote(s.agent(), a2a.TransportProtocolJSONRPC), saying("", "hello"))
 	for _, contextID := range []string{other.ContextID, uuid.NewString(), "not an ID"} {

@@ -115,6 +115,8 @@ struct Bench {
 #[derive(Default)]
 struct Message<'a> {
     text: &'a str,
+    /// The turn's prompt, if it is not one text block with text.
+    prompt: Option<Value>,
     instructions: &'a str,
     mcp_servers: &'a [Value],
     /// The model of the turn, if not "mock".
@@ -399,7 +401,7 @@ impl Sitting {
             .turn_with(
                 &id,
                 json!({
-                    "text": message.text,
+                    "prompt": message.prompt.unwrap_or_else(|| json!([{"type": "text", "text": message.text}])),
                     "instructions": message.instructions,
                     "environment": environment,
                     "mcp_servers": message.mcp_servers,
@@ -818,6 +820,10 @@ const PIXEL: [u8; 69] = [
     0x44, 0xae, 0x42, 0x60, 0x82,
 ];
 
+/// PIXEL in base64, as a message carries it.
+const PIXEL_BASE64: &str =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mP4//8/AAX+Av4zEpUUAAAAAElFTkSuQmCC";
+
 /// An agent acts without asking: its harness asks nobody before it runs a
 /// command, even one that writes outside the workspace, or before it reads a
 /// secrets file or a file outside the workspace. That file is a picture,
@@ -890,6 +896,30 @@ async fn model_gets_a_picture_that_the_agent_reads_as_a_picture() {
             .say("read /home/workspace/pixel.png")
             .await
             .completed();
+        session.say("pictures").await.completed().says("image/png");
+    })
+    .await;
+}
+
+/// A picture in a message, as base64, reaches the model as a picture, and
+/// stays in the conversation.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the harness images"]
+async fn model_gets_a_picture_in_a_message() {
+    each(|bench| async move {
+        let session = bench.session().await;
+        let prompt = json!([
+            {"type": "text", "text": "pictures"},
+            {"type": "image", "data": PIXEL_BASE64, "mimeType": "image/png"},
+        ]);
+        session
+            .run(Message {
+                prompt: Some(prompt),
+                ..Message::default()
+            })
+            .await
+            .completed()
+            .says("image/png");
         session.say("pictures").await.completed().says("image/png");
     })
     .await;

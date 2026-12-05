@@ -8,7 +8,8 @@
 //!   PUT  /turns/{turn}/approvals/{request}   answers an approval request
 //!   GET  /healthz                            answers once the runner serves
 //!
-//! A turn's prompt is its message's text.
+//! A turn's prompt is the content blocks of its message, which the harness is
+//! given as they are.
 //!
 //! Every request is idempotent, so a caller can retry one whose outcome it
 //! does not know. Requests from the runner's own sandbox are refused, so that
