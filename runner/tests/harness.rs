@@ -1032,6 +1032,103 @@ async fn cancelled_turn_is_ended_by_the_harness() {
     .await;
 }
 
+/// The steps that the agent finishes in a chain turn. In each, the model
+/// thinks, says a note and runs a command.
+const STEPS: usize = 2;
+
+/// Returns the instruction of a chain turn that takes STEPS steps and then
+/// does as `then` says.
+fn chain(then: &str) -> String {
+    format!("chain {STEPS} {then}")
+}
+
+/// Asserts that the turn's events tell each finished step of a chain turn:
+/// the thought, the note and the command's output.
+fn tells_the_steps(ended: &Ended) {
+    let thought: String = ended
+        .events
+        .iter()
+        .filter(|event| event.name == "thought.delta")
+        .filter_map(|event| event.data["text"].as_str())
+        .collect();
+    let (said, tools) = (said(&ended.events), tools(&ended.events));
+    for step in 1..=STEPS {
+        assert!(
+            thought.contains(&format!("thought-{step}"))
+                && said.contains(&format!("note-{step}"))
+                && tools.contains(&format!("step-{step}-done")),
+            "{}: step {step} is not in the events: {:?}",
+            ended.image,
+            ended.events
+        );
+    }
+}
+
+/// Asserts that the harness sends the model the finished steps of the
+/// session's last chain turn, and nothing of a step that did not happen.
+async fn keeps_the_steps(session: &Sitting) {
+    let words: Vec<String> = (1..=STEPS)
+        .flat_map(|step| {
+            [
+                format!("thought-{step}"),
+                format!("note-{step}"),
+                format!("step-{step}-done"),
+            ]
+        })
+        .collect();
+    let find = format!("find {} thought-{}", words.join(" "), STEPS + 1);
+    let found = vec!["present"; words.len()].join("\n") + "\nabsent";
+    session.say(&find).await.completed().says(&found);
+}
+
+/// What the turn's events tell of the steps that the agent finished before a
+/// cancellation is what the harness keeps of them.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the harness images"]
+async fn cancelled_turn_keeps_its_finished_steps() {
+    each(|bench| async move {
+        let session = bench.session().await;
+        let words: Vec<String> = (1..=40).map(|word| format!("w{word}")).collect();
+        let slow = chain(&format!("drawl {}", words.join(" ")));
+        let slow = Message {
+            text: &slow,
+            ..Message::default()
+        };
+        let mut turn = session.start(slow).await;
+        turn.until("agent did not start its answer", |events| {
+            said(events).contains("w2 ")
+        })
+        .await;
+        turn.cancel().await;
+        let ended = turn.end().await;
+        assert!(
+            ended.stopped() == Some("cancelled"),
+            "{}: last event = {:?}, want finished with cancelled\n{}",
+            ended.image,
+            ended.events.last(),
+            ended.log
+        );
+        tells_the_steps(&ended);
+        keeps_the_steps(&session).await;
+    })
+    .await;
+}
+
+/// What the turn's events tell of the steps that the agent finished before
+/// the model failed is what the harness keeps of them.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the harness images"]
+async fn failed_turn_keeps_its_finished_steps() {
+    each(|bench| async move {
+        let session = bench.session().await;
+        let ended = session.say(&chain("fail the model is out of order")).await;
+        ended.failed("harness_error");
+        tells_the_steps(&ended);
+        keeps_the_steps(&session).await;
+    })
+    .await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the harness images"]
 async fn long_answer_is_complete() {

@@ -38,11 +38,12 @@ func (s sent) parameters(command string) map[string]any {
 	return map[string]any{"properties": map[string]any{command: map[string]any{}}}
 }
 
-// reply is the model's answer: text, a tool call with a command, or a
-// refusal.
+// reply is the model's answer: a thought, text, a tool call with a command,
+// or a refusal.
 type reply struct {
 	status  int
 	refusal string
+	thought string
 	text    string
 	tool    string
 	command string
@@ -154,6 +155,7 @@ func chat(t *testing.T, url string, conversation sent) reply {
 	answer := reply{status: status, refusal: refusal}
 	var arguments string
 	for _, chunk := range stream {
+		answer.thought += str(at(chunk, "choices", 0, "delta", "reasoning_content"))
 		answer.text += str(at(chunk, "choices", 0, "delta", "content"))
 		call := at(chunk, "choices", 0, "delta", "tool_calls", 0, "function")
 		answer.tool += str(at(call, "name"))
@@ -193,6 +195,8 @@ func respond(t *testing.T, url string, conversation sent) reply {
 	answer := reply{status: status, refusal: refusal}
 	for _, event := range stream {
 		switch event["type"] {
+		case "response.reasoning_summary_text.delta":
+			answer.thought += str(event["delta"])
 		case "response.output_text.delta":
 			answer.text += str(event["delta"])
 		case "response.function_call_arguments.done":
@@ -242,6 +246,7 @@ func message(t *testing.T, url string, conversation sent) reply {
 		case "content_block_start":
 			answer.tool += str(at(event, "content_block", "name"))
 		case "content_block_delta":
+			answer.thought += str(at(event, "delta", "thinking"))
 			answer.text += str(at(event, "delta", "text"))
 			arguments += str(at(event, "delta", "partial_json"))
 		case "message_delta":
@@ -263,8 +268,9 @@ func TestScript(t *testing.T) {
 			for _, test := range []struct {
 				name string
 				sent sent
-				// The expected text, or the command of the tool call.
-				text, command string
+				// The expected thought and text, and the command of the
+				// tool call.
+				thought, text, command string
 			}{
 				{name: "say", sent: sent{said: []string{"say hello there"}}, text: "hello there"},
 				{name: "no instruction", sent: sent{said: []string{"hello"}}, text: "mock"},
@@ -296,9 +302,28 @@ func TestScript(t *testing.T) {
 					name: "find text that was not sent",
 					sent: sent{system: "The word of the day is plum.", said: []string{"say cherry", "find cherry"}}, text: "absent",
 				},
+				{
+					name: "find several words",
+					sent: sent{system: "The words are plum and fig.", said: []string{"find plum cherry fig"}}, text: "present\nabsent\npresent",
+				},
+				{
+					name: "chain", sent: sent{said: []string{"chain 2 say done"}},
+					thought: "thought-1", text: "note-1", command: "echo step-$((1))-done",
+				},
+				{
+					name: "next step of a chain", sent: sent{said: []string{"chain 2 say done"}, toolOutput: "Output:\nstep-1-done\n"},
+					thought: "thought-2", text: "note-2", command: "echo step-$((2))-done",
+				},
+				{name: "end of a chain", sent: sent{said: []string{"chain 2 say done"}, toolOutput: "step-2-done"}, text: "done"},
+				{name: "chain that ends with a tool call", sent: sent{said: []string{"chain 1 run ls"}, toolOutput: "step-1-done"}, command: "ls"},
+				{name: "output of the tool call after a chain", sent: sent{said: []string{"chain 1 run ls"}, toolOutput: ". .."}, text: ". .."},
+				{
+					name: "chain without a tool", sent: sent{said: []string{"chain 1 say done"}, noTool: true},
+					text: "mock: a chain needs a number of steps and a tool that runs a command",
+				},
 			} {
 				answer := ask(t, model.URL, test.sent)
-				if answer.status != http.StatusOK || answer.text != test.text || answer.command != test.command ||
+				if answer.status != http.StatusOK || answer.thought != test.thought || answer.text != test.text || answer.command != test.command ||
 					(test.command != "") != (answer.tool != "") || len(answer.others) != 0 {
 					t.Errorf("%s: got %+v", test.name, answer)
 				}
@@ -325,6 +350,62 @@ func TestScript(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// find looks in the whole conversation that a harness sends, in the shape of
+// each API: in what the model thought, said and called, and in the tools'
+// outputs.
+func TestFindInTheConversation(t *testing.T) {
+	t.Parallel()
+	model := httptest.NewServer(newMock(apiKey))
+	defer model.Close()
+	find := "find thought-1 note-1 step-1-done cherry"
+	for api, request := range map[string]struct {
+		path string
+		body map[string]any
+	}{
+		"chat completions": {"/v1/chat/completions", map[string]any{"model": "mock", "stream": true, "messages": []any{
+			map[string]any{"role": "user", "content": "chain 1 say done"},
+			map[string]any{"role": "assistant", "content": "note-1", "reasoning_content": "thought-1", "tool_calls": []any{map[string]any{
+				"id": "call_1", "type": "function", "function": map[string]any{"name": "bash", "arguments": `{"command":"echo step-$((1))-done"}`},
+			}}},
+			map[string]any{"role": "tool", "tool_call_id": "call_1", "content": "step-1-done"},
+			map[string]any{"role": "assistant", "content": "done"},
+			map[string]any{"role": "user", "content": find},
+		}}},
+		"responses": {"/v1/responses", map[string]any{"model": "mock", "stream": true, "input": []any{
+			map[string]any{"type": "message", "role": "user", "content": []any{map[string]any{"type": "input_text", "text": "chain 1 say done"}}},
+			map[string]any{"type": "reasoning", "summary": []any{map[string]any{"type": "summary_text", "text": "thought-1"}}},
+			map[string]any{"type": "message", "role": "assistant", "content": []any{map[string]any{"type": "output_text", "text": "note-1"}}},
+			map[string]any{"type": "function_call", "call_id": "call_1", "name": "shell", "arguments": `{"cmd":"echo step-$((1))-done"}`},
+			map[string]any{"type": "function_call_output", "call_id": "call_1", "output": "step-1-done"},
+			map[string]any{"type": "message", "role": "assistant", "content": []any{map[string]any{"type": "output_text", "text": "done"}}},
+			map[string]any{"type": "message", "role": "user", "content": []any{map[string]any{"type": "input_text", "text": find}}},
+		}}},
+		"messages": {"/v1/messages", map[string]any{"model": "mock", "stream": true, "messages": []any{
+			map[string]any{"role": "user", "content": "chain 1 say done"},
+			map[string]any{"role": "assistant", "content": []any{
+				map[string]any{"type": "thinking", "thinking": "thought-1", "signature": "bW9jaw=="},
+				map[string]any{"type": "text", "text": "note-1"},
+				map[string]any{"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": map[string]any{"command": "echo step-$((1))-done"}},
+			}},
+			map[string]any{"role": "user", "content": []any{map[string]any{"type": "tool_result", "tool_use_id": "toolu_1", "content": "step-1-done"}}},
+			map[string]any{"role": "assistant", "content": "done"},
+			map[string]any{"role": "user", "content": find},
+		}}},
+	} {
+		status, stream, refusal := events(t, model.URL+request.path, apiKey, request.body)
+		var said string
+		for _, event := range stream {
+			said += str(at(event, "choices", 0, "delta", "content")) + str(at(event, "delta", "text"))
+			if event["type"] == "response.output_text.delta" {
+				said += str(event["delta"])
+			}
+		}
+		if status != http.StatusOK || said != "present\npresent\npresent\nabsent" {
+			t.Errorf("%s: find answered %d %q %q", api, status, said, refusal)
+		}
 	}
 }
 
