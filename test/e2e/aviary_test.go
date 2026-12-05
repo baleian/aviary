@@ -126,7 +126,8 @@ func continues(t *testing.T, harness string) {
 }
 
 // A session whose sandbox has slept recalls its conversation when it wakes,
-// from the snapshot of its sandbox.
+// from the snapshot of its sandbox. Its sandbox may sleep again as soon as the
+// turn has ended, to make room for the turns of the other tests.
 func sleeps(t *testing.T, harness string) {
 	c := talk(t, agentOf(t, harness))
 	said := "say " + unique("before")
@@ -136,9 +137,6 @@ func sleeps(t *testing.T, harness string) {
 	})
 	if recalled := c.run("recall"); !strings.Contains(recalled.said(), said) {
 		t.Errorf("the session did not recall its turn before it slept: said %q", recalled.said())
-	}
-	if state := sessionOf(t, c.session).Sandbox; state != "awake" {
-		t.Errorf("sandbox after a turn = %q, want awake", state)
 	}
 }
 
