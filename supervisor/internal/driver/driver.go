@@ -50,12 +50,12 @@ type Sandboxes interface {
 	Create(ctx context.Context, request sandbox.Request) error
 	SetEgress(ctx context.Context, name string, egress sandbox.Egress) error
 	Sandbox(ctx context.Context, name string) (sandbox.Sandbox, error)
-	Sandboxes(ctx context.Context) ([]sandbox.Sandbox, error)
+	Sandboxes(ctx context.Context, atespaces []string) ([]sandbox.Sandbox, error)
 	Resume(ctx context.Context, name string) error
 	Suspend(ctx context.Context, name string, durable bool) error
 	Revert(ctx context.Context, name string) error
 	Delete(ctx context.Context, name, uid string) error
-	Draining(ctx context.Context) ([]string, error)
+	Draining(ctx context.Context, atespaces []string) ([]string, error)
 	Runner(name string) *sandbox.Runner
 }
 
@@ -374,7 +374,7 @@ func (d *Driver) dispatch(ctx context.Context) {
 func (d *Driver) place(ctx context.Context, turn store.QueuedTurn) bool {
 	id := turn.Sandbox
 	if id == "" {
-		created, err := d.create(ctx, turn.SessionID, turn.Harness, sandbox.Egress{})
+		created, err := d.create(ctx, turn.SessionID, turn.Atespace, turn.Harness, sandbox.Egress{})
 		if err != nil {
 			slog.WarnContext(ctx, "create sandbox", "session", turn.SessionID, "error", err)
 			return true

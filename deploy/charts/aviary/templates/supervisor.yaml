@@ -1,6 +1,7 @@
 {{- $harnesses := include "aviary.harnesses" . }}
-# The Supervisors' identity at Agent Substrate. It has no permissions in the
-# cluster.
+# The Supervisors' identity at Agent Substrate, and in the cluster, where it
+# may only read the Space resources of the release's namespace and report
+# their status.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -8,6 +9,35 @@ metadata:
   labels:
     {{- include "aviary.labels" (list $ "supervisor") | nindent 4 }}
 automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: aviary-supervisor
+  labels:
+    {{- include "aviary.labels" (list $ "supervisor") | nindent 4 }}
+rules:
+  - apiGroups: [aviary.io]
+    resources: [spaces]
+    verbs: [get, list, watch]
+  - apiGroups: [aviary.io]
+    resources: [spaces/status]
+    verbs: [get, patch, update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: aviary-supervisor
+  labels:
+    {{- include "aviary.labels" (list $ "supervisor") | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: aviary-supervisor
+subjects:
+  - kind: ServiceAccount
+    name: aviary-supervisor
+    namespace: {{ .Release.Namespace }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -30,7 +60,8 @@ spec:
       {{- end }}
     spec:
       serviceAccountName: aviary-supervisor
-      automountServiceAccountToken: false
+      # The token for the cluster's API, to read the Space resources.
+      automountServiceAccountToken: true
       securityContext:
         {{- include "aviary.podSecurity" . | nindent 8 }}
       initContainers:
@@ -77,6 +108,11 @@ spec:
               value: {{ .Values.limits.maxToolOutputBytes | int64 | quote }}
             - name: AVIARY_MAX_MESSAGE_BYTES
               value: {{ .Values.limits.maxMessageBytes | int64 | quote }}
+            # The namespace of the Space resources.
+            - name: AVIARY_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
             - name: AVIARY_MAX_AGENT_DEPTH
               value: {{ .Values.limits.maxAgentDepth | int64 | quote }}
             # Where sandboxes reach the API to call agents over A2A: the

@@ -883,7 +883,7 @@ type earlier struct {
 	listed []sandbox.Sandbox
 }
 
-func (e earlier) Sandboxes(context.Context) ([]sandbox.Sandbox, error) {
+func (e earlier) Sandboxes(context.Context, []string) ([]sandbox.Sandbox, error) {
 	return e.listed, nil
 }
 
@@ -933,7 +933,7 @@ func TestASessionRecordsWhetherItsSandboxIsAsleep(t *testing.T) {
 
 	// Another Supervisor puts the sandbox to sleep after this one has listed
 	// the sandboxes. What the session records since then is kept.
-	listed, err := i.service.Sandboxes(ctx)
+	listed, err := i.service.Sandboxes(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

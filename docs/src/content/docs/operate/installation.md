@@ -38,7 +38,7 @@ them all.
 
 | Part | What it is |
 | --- | --- |
-| The Supervisors | The API and what runs the turns, `supervisor.replicas` of them. Before a Supervisor starts, a container of its pod migrates the database's schema. |
+| The Supervisors | The API and what runs the turns, `supervisor.replicas` of them. Before a Supervisor starts, a container of its pod migrates the database's schema. They follow the [Space](./spaces.md) resources of the release's namespace, which they may only read and report the status of. |
 | The state metrics | One pod that serves the installation's state metrics from the database. |
 | PostgreSQL | One database for Substrate and Aviary, unless `database.external` names yours. |
 | Valkey | The event log, unless `events.external` names yours. |

@@ -65,6 +65,8 @@ type installation struct {
 	// tokens checks the tokens of sandboxes, if a test lets sandboxes call
 	// the API.
 	tokens *auth.Sandboxes
+	// declared holds the Space resources, if a test declares spaces.
+	declared *declared
 }
 
 // install returns an installation without Supervisors, with the harnesses
@@ -134,7 +136,7 @@ func (i *installation) supervisor() *supervisor {
 	stopped := make(chan error, 1)
 	ev := events.New(i.log, time.Hour)
 	go func() {
-		stopped <- serveOn(ctx, on, i.store, ev, i.service, i.config, i.address, atespace, nil, i.tokens)
+		stopped <- serveOn(ctx, on, i.store, ev, i.service, i.config, i.address, atespace, nil, i.tokens, i.declared)
 	}()
 	s.stop = sync.OnceFunc(func() {
 		stop()

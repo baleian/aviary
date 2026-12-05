@@ -70,6 +70,9 @@ func install(t *testing.T) *installation {
 		t.Fatal(err)
 	}
 	in.session = session.ID
+	if _, err := st.SetSandbox(ctx, session.ID, "", "session-"+session.ID.String()); err != nil {
+		t.Fatal(err)
+	}
 	return in
 }
 

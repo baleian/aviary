@@ -14,6 +14,9 @@ import (
 	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	v1 "aviary/api/v1"
 )
@@ -48,6 +51,7 @@ func TestAviary(t *testing.T) {
 			"the Supervisors report metrics":               reported,
 			"the CLI talks to an agent":                    commandLine,
 			"an agent calls an agent, and only over A2A":   agentsCall,
+			"a Space makes and deletes a space":            spacesFollowDeclarations,
 		} {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
@@ -419,4 +423,63 @@ func commandLine(t *testing.T) {
 		t.Fatalf("sessions of the agent = %s, %v", listed, err)
 	}
 	aviary("sessions", "delete", sessions.Sessions[0].ID)
+}
+
+// space is the resource of the Space resources.
+var space = schema.GroupVersionResource{Group: "aviary.io", Version: "v1alpha1", Resource: "spaces"}
+
+// A Space makes a space, whose agents' sessions run, sleep and wake in its
+// atespace. Deleting the Space deletes its agents and ends their sessions.
+func spacesFollowDeclarations(t *testing.T) {
+	ctx := context.Background()
+	name := unique("team")
+	declared := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "aviary.io/v1alpha1", "kind": "Space",
+		"metadata": map[string]any{"name": name}, "spec": map[string]any{},
+	}}
+	spaces := resources.Resource(space).Namespace(system)
+	if _, err := spaces.Create(ctx, declared, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = spaces.Delete(context.Background(), name, metav1.DeleteOptions{}) })
+	eventually(t, time.Minute, "the Space did not become ready", func() bool {
+		read, err := spaces.Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			return false
+		}
+		atespace, _, _ := unstructured.NestedString(read.Object, "status", "atespace")
+		return strings.HasPrefix(atespace, name+"-")
+	})
+
+	key := mockKey
+	model := create(t, "/v1/providers", v1.Provider{Space: name, Name: "mock", URL: mockURL, APIKey: &key})
+	agent := agentOf(t, harnesses[0], func(agent *v1.Agent) { agent.Space, agent.Provider = name, model })
+	c := talk(t, agent)
+	said := "say " + unique("before")
+	if answered := c.run(said); !strings.Contains(answered.said(), strings.TrimPrefix(said, "say ")) {
+		t.Fatalf("the agent of the space said %q", answered.said())
+	}
+	eventually(t, 2*time.Minute, "the idle session's sandbox did not sleep", func() bool {
+		return sessionOf(t, c.session).Sandbox == "asleep"
+	})
+	if recalled := c.run("recall"); !strings.Contains(recalled.said(), said) {
+		t.Errorf("the session of the space did not recall its turn before it slept: said %q", recalled.said())
+	}
+
+	if err := spaces.Delete(ctx, name, metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, time.Minute, "the agent of the deleted space is not deleted", func() bool {
+		return request(t, "GET", "/v1/agents/"+agent, "", nil) == http.StatusNotFound
+	})
+	if session := sessionOf(t, c.session); session.EndedAt == nil {
+		t.Errorf("the session of the deleted space = %+v, want it ended", session)
+	}
+	var listed v1.Spaces
+	request(t, "GET", "/v1/spaces", "", &listed)
+	for _, listed := range listed.Spaces {
+		if listed.Name == name {
+			t.Errorf("the deleted space is still listed")
+		}
+	}
 }

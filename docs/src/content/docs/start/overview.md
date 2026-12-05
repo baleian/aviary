@@ -49,8 +49,9 @@ conversations:
   agents in sandboxes may call only other agents. Put something that
   authenticates callers in front of it before you open it beyond the
   cluster.
-- **No users, teams or projects.** Every agent, provider and MCP server
-  belongs to the installation.
+- **No users or teams.** Agents, providers and MCP servers belong to
+  [spaces](../operate/spaces.md), which the installation declares, and
+  whoever reaches the API reaches every space.
 - **No conversation history.** What is said in a turn is kept for an hour
   after the turn ends, for clients that follow it. The harness keeps the
   conversation in the sandbox, for the agent; Aviary has no API that reads

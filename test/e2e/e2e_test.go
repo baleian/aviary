@@ -25,6 +25,7 @@ import (
 	"github.com/a2aproject/a2a-go/v2/a2aclient"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/clientcmd"
 
@@ -45,6 +46,8 @@ const (
 var (
 	ctx     = context.Background()
 	cluster *kubernetes.Clientset
+	// resources reaches the cluster's resources of any kind, such as Spaces.
+	resources dynamic.Interface
 	// apiURL is the Aviary API at a node port of the cluster.
 	apiURL = os.Getenv("AVIARY_E2E_API")
 	// harnesses are the names of the harnesses to test. Tests that do not
@@ -63,6 +66,9 @@ func TestMain(m *testing.M) {
 		// The parallel tests ask the API server often.
 		config.QPS, config.Burst = 100, 200
 		cluster, err = kubernetes.NewForConfig(config)
+	}
+	if err == nil {
+		resources, err = dynamic.NewForConfig(config)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)

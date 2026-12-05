@@ -31,6 +31,8 @@ import (
 	grpccredentials "google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/keepalive"
 	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/rest"
 
 	"aviary/supervisor/internal/api"
 	"aviary/supervisor/internal/auth"
@@ -40,6 +42,7 @@ import (
 	"aviary/supervisor/internal/gateway"
 	"aviary/supervisor/internal/metrics"
 	"aviary/supervisor/internal/sandbox"
+	"aviary/supervisor/internal/spaces"
 	"aviary/supervisor/internal/store"
 )
 
@@ -74,6 +77,7 @@ const (
 	substrateIdentity  = "AVIARY_SUBSTRATE_IDENTITY_FILE"
 	egressGateway      = "AVIARY_SUBSTRATE_EGRESS_GATEWAY"
 	actorIssuer        = "AVIARY_SUBSTRATE_ACTOR_ISSUER"
+	namespace          = "AVIARY_NAMESPACE"
 	actorKeys          = "AVIARY_SUBSTRATE_ACTOR_KEYS"
 	gatewayCert        = "AVIARY_GATEWAY_CERT_FILE"
 	gatewayClients     = "AVIARY_GATEWAY_CLIENT_CA_FILE"
@@ -93,6 +97,10 @@ const (
 // handover is how long a stopping Supervisor keeps serving, since the
 // cluster may still send it new requests. It is a variable for tests.
 var handover = 5 * time.Second
+
+// spacesEvery is how often the Supervisor looks at every space again, and
+// deletes what is left of deleted spaces. It is a variable for tests.
+var spacesEvery = 10 * time.Second
 
 type ports struct {
 	api, gateway, metrics net.Listener
@@ -244,6 +252,10 @@ func serve(ctx context.Context, database string) error {
 	if err != nil {
 		return err
 	}
+	declared, err := declaredSpaces()
+	if err != nil {
+		return err
+	}
 
 	var on ports
 	if on.api, err = net.Listen("tcp", apiAddr); err != nil {
@@ -255,16 +267,50 @@ func serve(ctx context.Context, database string) error {
 	if on.metrics, err = net.Listen("tcp", metricsAddr); err != nil {
 		return err
 	}
-	return serveOn(ctx, on, st, ev, client, config, address, settings.Atespace, secured, tokens)
+	return serveOn(ctx, on, st, ev, client, config, address, settings.Atespace, secured, tokens, declared)
+}
+
+// declared is where the Supervisor reads the Space resources that declare
+// the spaces: in a namespace, through a client of the cluster's API.
+type declared struct {
+	client    dynamic.Interface
+	namespace string
+}
+
+// declaredSpaces returns where the Supervisor reads the Space resources: in
+// its namespace, with its service account. A Supervisor that is told no
+// namespace has only the default space.
+func declaredSpaces() (*declared, error) {
+	in := os.Getenv(namespace)
+	if in == "" {
+		return nil, nil
+	}
+	config, err := rest.InClusterConfig()
+	if err != nil {
+		return nil, fmt.Errorf("the cluster's API, to read Space resources: %w", err)
+	}
+	client, err := dynamic.NewForConfig(config)
+	if err != nil {
+		return nil, err
+	}
+	return &declared{client: client, namespace: in}, nil
+}
+
+// sandboxes are the sandboxes of the sessions, and the atespaces of the
+// spaces.
+type sandboxes interface {
+	driver.Sandboxes
+	spaces.Atespaces
 }
 
 // serveOn serves on the listeners until ctx is done. address is where
 // clients reach the API, if the installation says, and atespace holds the
-// sandboxes. The gateway server uses TLS with secured, or no TLS if it is
-// nil. tokens checks the tokens with which sandboxes call the API, or is nil
-// if they do not.
-func serveOn(ctx context.Context, on ports, st *store.Store, ev *events.Streams, sandboxes driver.Sandboxes, config driver.Config,
-	address, atespace string, secured *tls.Config, tokens *auth.Sandboxes) error {
+// sandboxes of the default space. The gateway server uses TLS with secured,
+// or no TLS if it is nil. tokens checks the tokens with which sandboxes call
+// the API, or is nil if they do not. The Supervisor follows the Space
+// resources where spaces says, or has only the default space if it is nil.
+func serveOn(ctx context.Context, on ports, st *store.Store, ev *events.Streams, sandboxes sandboxes, config driver.Config,
+	address, atespace string, secured *tls.Config, tokens *auth.Sandboxes, declared *declared) error {
 	m := metrics.New(slices.Sorted(maps.Keys(config.Harnesses)))
 	dr := driver.New(config, sandboxes, st, ev, m)
 	apiServer := &http.Server{Handler: api.New(ctx, st, ev, dr, address, tokens, atespace), ReadHeaderTimeout: 10 * time.Second}
@@ -296,6 +342,9 @@ func serveOn(ctx context.Context, on ports, st *store.Store, ev *events.Streams,
 	go func() { failed <- gatewayServer.Serve(on.gateway) }()
 	go func() { failed <- metricsServer.Serve(on.metrics) }()
 	go dr.Run(ctx)
+	if declared != nil {
+		go spaces.New(st, sandboxes, dr, declared.client, declared.namespace, atespace, spacesEvery).Run(ctx)
+	}
 	slog.Info("listening", "api", on.api.Addr().String(), "gateway", on.gateway.Addr().String(),
 		"metrics", on.metrics.Addr().String())
 

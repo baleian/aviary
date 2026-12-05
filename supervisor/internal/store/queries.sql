@@ -206,11 +206,12 @@ select count(*) from turns where state = 'queued';
 -- name: NextTurns :many
 -- Lists the oldest queued turns, with their sessions' sandboxes.
 select turns.id as turn_id, turns.session_id, agents.harness, coalesce(sessions.sandbox, '') as sandbox,
-       coalesce(sessions.sandbox_state, '') as sandbox_state,
+       coalesce(sessions.sandbox_state, '') as sandbox_state, coalesce(spaces.atespace, '')::text as atespace,
        extract(epoch from now() - turns.created_at)::float8 as waited
 from turns
 join sessions on sessions.id = turns.session_id
 join agents on agents.id = sessions.agent_id
+join spaces on spaces.id = agents.space_id
 where turns.state = 'queued'
 order by turns.created_at, turns.id
 limit @max;
@@ -257,11 +258,12 @@ update turns set state = 'running' where id = @id and state in ('dispatching', '
 
 -- name: FollowedTurn :one
 select sqlc.embed(turns), agents.id as agent_id, agents.harness, agents.instructions, agents.model,
-       sessions.sandbox, sessions.sandbox_state,
+       sessions.sandbox, sessions.sandbox_state, coalesce(spaces.atespace, '')::text as atespace,
        extract(epoch from now() - coalesce(turns.dispatched_at, turns.created_at))::float8 as dispatched
 from turns
 join sessions on sessions.id = turns.session_id
 join agents on agents.id = sessions.agent_id
+join spaces on spaces.id = agents.space_id
 where turns.id = @id;
 
 -- name: RunningTurn :one
@@ -273,7 +275,7 @@ where session_id = @session_id and ended_at is null and state = 'running';
 -- name: RunningProvider :one
 -- Returns the session's running turn, its agent and the provider of the
 -- agent's model. The index of the unfinished turns serves it.
-select turns.id as turn_id, sessions.agent_id, sqlc.embed(providers)
+select turns.id as turn_id, sessions.agent_id, coalesce(sessions.sandbox, '')::text as sandbox, sqlc.embed(providers)
 from turns
 join sessions on sessions.id = turns.session_id
 join agents on agents.id = sessions.agent_id
@@ -283,7 +285,7 @@ where turns.session_id = @session_id and turns.ended_at is null and turns.state 
 -- name: RunningMcpServer :one
 -- Returns the session's running turn, its agent and the MCP server, if the
 -- agent uses the server.
-select turns.id as turn_id, sessions.agent_id, sqlc.embed(mcp_servers)
+select turns.id as turn_id, sessions.agent_id, coalesce(sessions.sandbox, '')::text as sandbox, sqlc.embed(mcp_servers)
 from turns
 join sessions on sessions.id = turns.session_id
 join agent_mcp_servers on agent_mcp_servers.agent_id = sessions.agent_id
@@ -294,7 +296,7 @@ where turns.session_id = @session_id and turns.ended_at is null and turns.state 
 -- name: LastDispatchedTurn :one
 -- Returns the session's dispatched turn with the highest number, and its
 -- agent; the unique key on (session_id, seq) serves the order.
-select turns.id as turn_id, sessions.agent_id
+select turns.id as turn_id, sessions.agent_id, coalesce(sessions.sandbox, '')::text as sandbox
 from turns
 join sessions on sessions.id = turns.session_id
 where turns.session_id = @session_id and turns.dispatched_at is not null
@@ -382,3 +384,31 @@ select * from spaces where id = @id;
 
 -- name: GetSpaceNamed :one
 select * from spaces where name = @name and deleted_at is null;
+
+-- name: CreateSpace :one
+insert into spaces (id, name, atespace) values (@id, @name, @atespace) returning *;
+
+-- name: DeleteSpace :exec
+update spaces set deleted_at = now() where id = @id and deleted_at is null;
+
+-- name: DeletedSpaces :many
+-- Lists the deleted spaces in which something may be left.
+select * from spaces where deleted_at is not null and emptied_at is null order by deleted_at;
+
+-- name: EmptySpace :exec
+update spaces set emptied_at = now() where id = @id;
+
+-- name: SpaceAtespaces :many
+-- Lists the atespaces in which a space may have sandboxes.
+select atespace::text from spaces where atespace is not null and emptied_at is null order by atespace;
+
+-- name: UnfinishedTurnsOfSpace :many
+select turns.id from turns
+join sessions on sessions.id = turns.session_id
+join agents on agents.id = sessions.agent_id
+where agents.space_id = @space_id and turns.ended_at is null;
+
+-- name: CountSandboxesOfSpace :one
+select count(*) from sessions
+join agents on agents.id = sessions.agent_id
+where agents.space_id = @space_id and sessions.sandbox is not null;

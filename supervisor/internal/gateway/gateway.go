@@ -150,31 +150,44 @@ func (s *Service) at(address, named string) bool {
 // actorDomain is the trust domain of actors' SPIFFE IDs.
 const actorDomain = "substrate-actor.local"
 
-// session returns the session whose sandbox has the actor's SPIFFE ID,
-// spiffe://substrate-actor.local/<kind>/<atespace>/session-<ID>. The kind is
-// worker-for-actor for the certificate of the actor's tunnel, and actor
-// otherwise.
-func (s *Service) session(actor string) (uuid.UUID, bool) {
+// sandboxOf returns the sandbox that has the actor's SPIFFE ID,
+// spiffe://substrate-actor.local/<kind>/<atespace>/session-<ID>, as its ID
+// and its session. The kind is worker-for-actor for the certificate of the
+// actor's tunnel, and actor otherwise. The ID has the actor's atespace: the
+// actor is the session's sandbox only if the session records that ID.
+func (s *Service) sandboxOf(actor string) (string, uuid.UUID, bool) {
 	at, err := url.Parse(actor)
 	if err != nil || at.Scheme != "spiffe" || at.Host != actorDomain {
-		return uuid.Nil, false
+		return "", uuid.Nil, false
 	}
 	for _, kind := range []string{"worker-for-actor", "actor"} {
-		if name, found := strings.CutPrefix(at.Path, "/"+kind+"/"+s.atespace+"/session-"); found {
-			session, err := uuid.Parse(name)
-			return session, err == nil
+		rest, found := strings.CutPrefix(at.Path, "/"+kind+"/")
+		if !found {
+			continue
 		}
+		atespace, name, named := strings.Cut(rest, "/")
+		session, isSession := sandbox.SessionOf(name)
+		if !named || !isSession {
+			return "", uuid.Nil, false
+		}
+		if atespace == s.atespace {
+			atespace = ""
+		}
+		return sandbox.ID(atespace, session), session, true
 	}
-	return uuid.Nil, false
+	return "", uuid.Nil, false
 }
+
+// errNotTheSandbox refuses an actor that is not the sandbox of its session.
+var errNotTheSandbox = status.Error(codes.PermissionDenied, "the actor is not the sandbox of a session")
 
 // FetchSecret returns the value that the URI names, for the actor's sandbox.
 // It logs every value that it gives, with the turn that the request comes
 // from.
 func (s *Service) FetchSecret(ctx context.Context, request *credprovider.FetchSecretRequest) (*credprovider.FetchSecretResponse, error) {
-	sessionID, known := s.session(request.GetActorSpiffeId())
+	id, sessionID, known := s.sandboxOf(request.GetActorSpiffeId())
 	if !known {
-		return nil, status.Error(codes.PermissionDenied, "the actor is not the sandbox of a session")
+		return nil, errNotTheSandbox
 	}
 	what, err := parse(request.GetUri())
 	if err != nil {
@@ -186,6 +199,8 @@ func (s *Service) FetchSecret(ctx context.Context, request *credprovider.FetchSe
 		return nil, status.Error(codes.PermissionDenied, "no turn runs in the session")
 	case err != nil:
 		return nil, failed(ctx, "look up the running turn of a session", err)
+	case origin.Sandbox != id:
+		return nil, errNotTheSandbox
 	case what.id != provider.ID:
 		return nil, status.Error(codes.PermissionDenied, "the model provider is not that of the turn's agent")
 	case !s.at(provider.URL, what.endpoint):
@@ -211,13 +226,15 @@ func (s *Service) FetchSecret(ctx context.Context, request *credprovider.FetchSe
 // agent must use the server, and the server's URL must be at the host. Its
 // errors are gRPC statuses: PermissionDenied and NotFound refuse the request,
 // and Unavailable means that it may succeed later.
-func (s *Service) mcpHeaders(ctx context.Context, sessionID, serverID uuid.UUID, to sandbox.Host) ([]store.Header, error) {
+func (s *Service) mcpHeaders(ctx context.Context, id string, sessionID, serverID uuid.UUID, to sandbox.Host) ([]store.Header, error) {
 	origin, server, err := s.store.RunningMcpServer(ctx, sessionID, serverID)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		return nil, status.Error(codes.PermissionDenied, "no turn whose agent uses the MCP server runs in the session")
 	case err != nil:
 		return nil, failed(ctx, "look up an MCP server of the running turn of a session", err)
+	case origin.Sandbox != id:
+		return nil, errNotTheSandbox
 	case server.Transport != store.TransportHTTP || !s.at(server.URL, endpoint(to)):
 		return nil, status.Error(codes.PermissionDenied, "the request is for another endpoint than the MCP server's")
 	}

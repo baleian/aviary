@@ -32,6 +32,9 @@ var (
 	// an MCP server that does not exist.
 	ErrNoProvider  = errors.New("no such provider")
 	ErrNoMcpServer = errors.New("no such MCP server")
+	// ErrSpaceExists means that a space that is not deleted has the name, or
+	// that a space has had the atespace.
+	ErrSpaceExists = errors.New("space exists")
 )
 
 // Turn states. A queued turn waits to run, a dispatching turn waits for a
@@ -85,6 +88,8 @@ type Space struct {
 	// the default space, whose sandboxes are in the installation's atespace.
 	Atespace  string
 	CreatedAt time.Time
+	// DeletedAt is set if the space is deleted.
+	DeletedAt *time.Time
 }
 
 // DefaultSpace is the ID of the default space.

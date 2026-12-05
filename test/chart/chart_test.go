@@ -462,3 +462,38 @@ func TestSubstrate(t *testing.T) {
 		t.Error("the chart makes the object storage's Secret although the values name one")
 	}
 }
+
+// The chart declares the Space resource, whose definition outlives the
+// release, and lets the Supervisors read the Spaces of their namespace and
+// report their status, and nothing else in the cluster.
+func TestSpaces(t *testing.T) {
+	objects := chart(t, "default")
+	definition := find(objects, "CustomResourceDefinition", "spaces.aviary.io")
+	if definition == nil || at(definition, "metadata", "annotations", "helm.sh/resource-policy") != "keep" ||
+		at(definition, "spec", "scope") != "Namespaced" {
+		t.Fatalf("the definition of Space = %v, want a namespaced one that the release keeps", definition)
+	}
+	role := find(objects, "Role", "aviary-supervisor", "aviary-system")
+	want := []any{
+		map[string]any{"apiGroups": []any{"aviary.io"}, "resources": []any{"spaces"}, "verbs": []any{"get", "list", "watch"}},
+		map[string]any{"apiGroups": []any{"aviary.io"}, "resources": []any{"spaces/status"}, "verbs": []any{"get", "patch", "update"}},
+	}
+	if !reflect.DeepEqual(at(role, "rules"), want) {
+		t.Errorf("the Supervisors' rules = %v, want %v", at(role, "rules"), want)
+	}
+	if bound := find(objects, "RoleBinding", "aviary-supervisor", "aviary-system"); at(bound, "roleRef", "name") != "aviary-supervisor" {
+		t.Errorf("the Supervisors' role binding = %v", bound)
+	}
+	if roles := find(objects, "ClusterRoleBinding", "aviary-supervisor"); roles != nil {
+		t.Errorf("the Supervisors have a cluster role: %v", roles)
+	}
+	supervisor := find(objects, "Deployment", "aviary-supervisor", "aviary-system")
+	if at(supervisor, "spec", "template", "spec", "automountServiceAccountToken") != true {
+		t.Error("the Supervisors have no token for the cluster's API")
+	}
+	for _, variable := range at(container(supervisor, "supervisor"), "env").([]any) {
+		if at(variable, "name") == "AVIARY_NAMESPACE" && at(variable, "valueFrom", "fieldRef", "fieldPath") != "metadata.namespace" {
+			t.Errorf("AVIARY_NAMESPACE = %v, want the pod's namespace", variable)
+		}
+	}
+}

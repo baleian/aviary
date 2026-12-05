@@ -46,24 +46,28 @@ func TestURIs(t *testing.T) {
 	}
 }
 
-func TestSessionOfAnActor(t *testing.T) {
+// The sandbox of an actor has the actor's atespace in its ID, unless that is
+// the installation's.
+func TestSandboxOfAnActor(t *testing.T) {
 	s := New(nil, "aviary", "")
 	id := uuid.New()
 	for _, kind := range []string{"actor", "worker-for-actor"} {
-		if got, known := s.session("spiffe://substrate-actor.local/" + kind + "/aviary/session-" + id.String()); !known || got != id {
-			t.Errorf("session of the sandbox = %s, %t; want %s", got, known, id)
+		if got, session, known := s.sandboxOf("spiffe://substrate-actor.local/" + kind + "/aviary/session-" + id.String()); !known || got != "session-"+id.String() || session != id {
+			t.Errorf("sandbox of the actor = %s, %s, %t; want session-%s", got, session, known, id)
 		}
 	}
+	if got, session, known := s.sandboxOf("spiffe://substrate-actor.local/actor/team-a-k3f9x2/session-" + id.String()); !known || got != "team-a-k3f9x2/session-"+id.String() || session != id {
+		t.Errorf("sandbox of an actor in a space's atespace = %s, %s, %t", got, session, known)
+	}
 	for _, wrong := range []string{
-		"spiffe://substrate-actor.local/actor/other/session-" + id.String(),
 		"spiffe://cluster.local/actor/aviary/session-" + id.String(),
 		"spiffe://substrate-actor.local/actor/aviary/" + id.String(),
 		"spiffe://substrate-actor.local/actor/aviary/session-x",
 		"https://substrate-actor.local/actor/aviary/session-" + id.String(),
 		"",
 	} {
-		if got, known := s.session(wrong); known {
-			t.Errorf("session of %q = %s, want none", wrong, got)
+		if got, _, known := s.sandboxOf(wrong); known {
+			t.Errorf("sandbox of %q = %s, want none", wrong, got)
 		}
 	}
 }

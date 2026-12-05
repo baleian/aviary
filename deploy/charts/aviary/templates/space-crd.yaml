@@ -1,0 +1,66 @@
+# Space declares a space of agents, model providers and MCP servers, in the
+# release's namespace. The Supervisors give each space an atespace of its own
+# and report it in the status. Deleting a Space deletes its space and all
+# that is in it. The CRD outlives the release, so that uninstalling the chart
+# does not delete the spaces.
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: spaces.aviary.io
+  annotations:
+    helm.sh/resource-policy: keep
+  labels:
+    {{- include "aviary.labels" (list $ "supervisor") | nindent 4 }}
+spec:
+  group: aviary.io
+  scope: Namespaced
+  names:
+    kind: Space
+    listKind: SpaceList
+    plural: spaces
+    singular: space
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      subresources:
+        status: {}
+      additionalPrinterColumns:
+        - name: Atespace
+          type: string
+          jsonPath: .status.atespace
+        - name: Ready
+          type: string
+          jsonPath: .status.conditions[?(@.type=="Ready")].status
+        - name: Age
+          type: date
+          jsonPath: .metadata.creationTimestamp
+      schema:
+        openAPIV3Schema:
+          type: object
+          x-kubernetes-validations:
+            - rule: self.metadata.name.size() <= 56 && self.metadata.name.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')
+              message: the name of a space is a DNS label of at most 56 characters
+          properties:
+            spec:
+              type: object
+            status:
+              type: object
+              properties:
+                atespace:
+                  type: string
+                  description: The atespace of the space's sandboxes.
+                conditions:
+                  type: array
+                  x-kubernetes-list-type: map
+                  x-kubernetes-list-map-keys: [type]
+                  items:
+                    type: object
+                    required: [type, status, lastTransitionTime, reason, message]
+                    properties:
+                      type: {type: string}
+                      status: {type: string, enum: ["True", "False", "Unknown"]}
+                      observedGeneration: {type: integer, format: int64, minimum: 0}
+                      lastTransitionTime: {type: string, format: date-time}
+                      reason: {type: string}
+                      message: {type: string}

@@ -163,6 +163,9 @@ type QueuedTurn struct {
 	Harness           string
 	// Sandbox and SandboxState are empty if the session has no sandbox.
 	Sandbox, SandboxState string
+	// Atespace holds the sandboxes of the agent's space, or is empty for the
+	// installation's atespace.
+	Atespace string
 	// Waited is how long the turn has been queued.
 	Waited time.Duration
 }
@@ -177,7 +180,7 @@ func (s *Store) NextTurns(ctx context.Context, limit int) ([]QueuedTurn, error) 
 	for i, row := range rows {
 		turns[i] = QueuedTurn{
 			TurnID: row.TurnID, SessionID: row.SessionID, Harness: row.Harness,
-			Sandbox: row.Sandbox, SandboxState: row.SandboxState, Waited: seconds(row.Waited),
+			Sandbox: row.Sandbox, SandboxState: row.SandboxState, Atespace: row.Atespace, Waited: seconds(row.Waited),
 		}
 	}
 	return turns, nil
@@ -270,6 +273,9 @@ type FollowedTurn struct {
 	// Sandbox and SandboxState are empty if the session has no sandbox.
 	Sandbox      string
 	SandboxState string
+	// Atespace holds the sandboxes of the agent's space, or is empty for the
+	// installation's atespace.
+	Atespace string
 	// Dispatched is how long ago the turn was dispatched.
 	Dispatched time.Duration
 }
@@ -301,7 +307,7 @@ func (s *Store) FollowTurn(ctx context.Context, turnID uuid.UUID) (FollowedTurn,
 	}
 	followed := FollowedTurn{
 		Turn: turn, AgentID: row.AgentID, Harness: row.Harness, Instructions: row.Instructions, Model: row.Model,
-		Dispatched: seconds(row.Dispatched),
+		Atespace: row.Atespace, Dispatched: seconds(row.Dispatched),
 	}
 	if row.Sandbox != nil {
 		followed.Sandbox = *row.Sandbox
@@ -313,11 +319,12 @@ func (s *Store) FollowTurn(ctx context.Context, turnID uuid.UUID) (FollowedTurn,
 }
 
 // Origin identifies the source of a request from a sandbox: a turn of the
-// sandbox's session, and the session's agent.
+// sandbox's session, and the session's agent and sandbox.
 type Origin struct {
 	TurnID    uuid.UUID
 	SessionID uuid.UUID
 	AgentID   uuid.UUID
+	Sandbox   string
 }
 
 // RunningTurn returns the ID of the turn that runs in the session. It returns
@@ -342,7 +349,7 @@ func (s *Store) RunningProvider(ctx context.Context, sessionID uuid.UUID) (Origi
 		return Origin{}, Provider{}, err
 	}
 	provider, err := providerFrom(row.Provider)
-	return Origin{TurnID: row.TurnID, SessionID: sessionID, AgentID: row.AgentID}, provider, err
+	return Origin{TurnID: row.TurnID, SessionID: sessionID, AgentID: row.AgentID, Sandbox: row.Sandbox}, provider, err
 }
 
 // RunningMcpServer returns the turn that runs in the session, and the MCP
@@ -357,7 +364,7 @@ func (s *Store) RunningMcpServer(ctx context.Context, sessionID, serverID uuid.U
 		return Origin{}, McpServer{}, err
 	}
 	server, err := mcpServerFrom(row.McpServer)
-	return Origin{TurnID: row.TurnID, SessionID: sessionID, AgentID: row.AgentID}, server, err
+	return Origin{TurnID: row.TurnID, SessionID: sessionID, AgentID: row.AgentID, Sandbox: row.Sandbox}, server, err
 }
 
 // LastDispatchedTurn returns the session's dispatched turn with the highest
@@ -368,7 +375,7 @@ func (s *Store) LastDispatchedTurn(ctx context.Context, sessionID uuid.UUID) (Or
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Origin{}, ErrNotFound
 	}
-	return Origin{TurnID: row.TurnID, SessionID: sessionID, AgentID: row.AgentID}, err
+	return Origin{TurnID: row.TurnID, SessionID: sessionID, AgentID: row.AgentID, Sandbox: row.Sandbox}, err
 }
 
 // StartTurn records that the turn's harness is ready for the message, and

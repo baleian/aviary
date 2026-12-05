@@ -18,7 +18,8 @@ installation's values name them:
 
 ## Spaces
 
-`GET /v1/spaces` lists the spaces, in the order of their names:
+The installation declares its [spaces](../../operate/spaces.md) with Space
+resources. `GET /v1/spaces` lists them, in the order of their names:
 
 ```json
 {"spaces": [{"name": "default", "created_at": "2026-12-01T09:00:00Z"}]}

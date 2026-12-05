@@ -377,7 +377,7 @@ func TestSandboxStates(t *testing.T) {
 		ateapi.ActorState_ACTOR_STATE_DELETING:   Lost,
 	} {
 		actor := &ateapi.Actor{Metadata: &ateapi.ResourceMetadata{Name: "session-a"}, Status: &ateapi.ActorStatus{State: state}}
-		if got := seen(actor).State; got != want {
+		if got := (&Client{}).seen(actor).State; got != want {
 			t.Errorf("an actor %v is %s, want %s", state, got, want)
 		}
 	}
@@ -423,7 +423,7 @@ func TestResume(t *testing.T) {
 func TestSandboxesAndDelete(t *testing.T) {
 	c, api := served(t)
 	ctx := context.Background()
-	if all, err := c.Sandboxes(ctx); err != nil || len(all) != 0 {
+	if all, err := c.Sandboxes(ctx, nil); err != nil || len(all) != 0 {
 		t.Errorf("Sandboxes before the atespace exists = %v, %v; want none", all, err)
 	}
 	sessions := []uuid.UUID{uuid.New(), uuid.New(), uuid.New()}
@@ -433,7 +433,7 @@ func TestSandboxesAndDelete(t *testing.T) {
 		}
 	}
 	api.actors["another-actor"] = &ateapi.Actor{Metadata: &ateapi.ResourceMetadata{Atespace: "aviary", Name: "another-actor"}}
-	all, err := c.Sandboxes(ctx)
+	all, err := c.Sandboxes(ctx, nil)
 	if err != nil || len(all) != len(sessions) {
 		t.Fatalf("Sandboxes = %v, %v; want the %d of the sessions", all, err, len(sessions))
 	}
@@ -467,14 +467,18 @@ func TestDeleteWhileBusy(t *testing.T) {
 	}
 }
 
-// Draining returns the sandboxes of the atespace on workers that go away.
+// Draining returns the sandboxes of the installation's atespace and of the
+// spaces' on workers that go away, by their IDs.
 func TestDraining(t *testing.T) {
 	c, api := served(t)
-	api.workers["worker-a"] = []*ateapi.ObjectRef{{Atespace: "aviary", Name: "session-a"}, {Atespace: "other", Name: "session-b"}, {Atespace: "aviary", Name: "another-actor"}}
-	api.workers["worker-b"] = []*ateapi.ObjectRef{{Atespace: "aviary", Name: "session-c"}}
+	api.workers["worker-a"] = []*ateapi.ObjectRef{
+		{Atespace: "aviary", Name: "session-a"}, {Atespace: "team-a", Name: "session-b"},
+		{Atespace: "other", Name: "session-c"}, {Atespace: "aviary", Name: "another-actor"},
+	}
+	api.workers["worker-b"] = []*ateapi.ObjectRef{{Atespace: "aviary", Name: "session-d"}}
 	api.draining["worker-a"] = true
-	if names, err := c.Draining(context.Background()); err != nil || len(names) != 1 || names[0] != "session-a" {
-		t.Errorf("Draining = %v, %v; want session-a", names, err)
+	if names, err := c.Draining(context.Background(), []string{"team-a"}); err != nil || !slices.Equal(names, []string{"session-a", "team-a/session-b"}) {
+		t.Errorf("Draining = %v, %v; want session-a and team-a/session-b", names, err)
 	}
 }
 

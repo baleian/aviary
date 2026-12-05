@@ -402,7 +402,7 @@ func (d *Driver) awaken(ctx context.Context, r *run, id string) {
 // provide creates the session's sandbox, which may reach what egress
 // allows, and returns its name.
 func (d *Driver) provide(ctx context.Context, r *run, egress sandbox.Egress) (string, error) {
-	name, err := d.create(ctx, r.turn.SessionID, r.turn.Harness, egress)
+	name, err := d.create(ctx, r.turn.SessionID, r.turn.Atespace, r.turn.Harness, egress)
 	if err != nil {
 		return "", err
 	}
@@ -410,19 +410,20 @@ func (d *Driver) provide(ctx context.Context, r *run, egress sandbox.Egress) (st
 	return name, nil
 }
 
-// create creates the session's sandbox for the harness, which may reach what
-// egress allows, records it as the session's, and returns its name.
-func (d *Driver) create(ctx context.Context, sessionID uuid.UUID, harness string, egress sandbox.Egress) (string, error) {
+// create creates the session's sandbox for the harness in the atespace,
+// which may reach what egress allows, records it as the session's, and
+// returns its ID.
+func (d *Driver) create(ctx context.Context, sessionID uuid.UUID, atespace, harness string, egress sandbox.Egress) (string, error) {
 	if !d.HasHarness(harness) {
 		return "", fmt.Errorf("harness %s is not configured", harness)
 	}
-	err := d.sandboxes.Create(ctx, sandbox.Request{Session: sessionID, Harness: harness, Egress: egress})
+	err := d.sandboxes.Create(ctx, sandbox.Request{Session: sessionID, Atespace: atespace, Harness: harness, Egress: egress})
 	if err != nil {
 		return "", err
 	}
-	// The name derives from the session, so Supervisors that create the
+	// The ID derives from the session, so Supervisors that create the
 	// sandbox at the same time create the same one.
-	name := sandbox.Name(sessionID)
+	name := sandbox.ID(atespace, sessionID)
 	if _, err := d.store.SetSandbox(ctx, sessionID, "", name); err != nil {
 		return "", err
 	}

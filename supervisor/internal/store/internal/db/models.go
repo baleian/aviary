@@ -74,6 +74,7 @@ type Space struct {
 	Atespace  *string
 	CreatedAt time.Time
 	DeletedAt *time.Time
+	EmptiedAt *time.Time
 }
 
 type Turn struct {

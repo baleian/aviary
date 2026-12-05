@@ -32,12 +32,11 @@ and Agent Substrate's token. See
 
 ## Users, teams and projects
 
-Aviary's agents, model providers and MCP servers belong to the installation,
-and are named by IDs. An application keeps its own records of who owns them,
-by those IDs:
+Aviary's agents, model providers and MCP servers belong to
+[spaces](./spaces.md), and are named by IDs. An application maps its teams
+or projects onto spaces, and keeps its own records by those IDs:
 
-- a table of its projects or teams, and of which agents, providers and MCP
-  servers each has, by their Aviary IDs;
+- a table of its projects or teams, and of the space of each;
 - its own names for them, such as a name that is unique in a project, since
   Aviary's names are free text that need not be unique;
 - which user began each session, since Aviary's sessions belong to their

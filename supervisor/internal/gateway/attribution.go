@@ -66,11 +66,11 @@ func (s *Service) Process(stream extprocv3.ExternalProcessor_ProcessServer) erro
 		if request.GetRequestHeaders() == nil {
 			return status.Error(codes.InvalidArgument, "only the headers of a request are processed")
 		}
-		sessionID, known := s.session(attribute(request, actorAttribute))
+		id, sessionID, known := s.sandboxOf(attribute(request, actorAttribute))
 		if !known {
-			return status.Error(codes.PermissionDenied, "the actor is not the sandbox of a session")
+			return errNotTheSandbox
 		}
-		metadata, err := s.origin(stream.Context(), sessionID)
+		metadata, err := s.origin(stream.Context(), id, sessionID)
 		if err != nil {
 			return err
 		}
@@ -79,7 +79,7 @@ func (s *Service) Process(stream extprocv3.ExternalProcessor_ProcessServer) erro
 			DynamicMetadata: metadata,
 		}
 		if named := header(request, ServerHeader); named != "" {
-			if err := s.mcp(stream.Context(), request, sessionID, named, answer); err != nil {
+			if err := s.mcp(stream.Context(), request, id, sessionID, named, answer); err != nil {
 				return err
 			}
 		}
@@ -95,7 +95,7 @@ func (s *Service) Process(stream extprocv3.ExternalProcessor_ProcessServer) erro
 // mcp answers a request that names an MCP server: it replaces the name with
 // the server's headers, or refuses the request with the reason. A request on
 // a leg that does not read requests is left as it is.
-func (s *Service) mcp(ctx context.Context, request *extprocv3.ProcessingRequest, sessionID uuid.UUID, named string, answer *extprocv3.ProcessingResponse) error {
+func (s *Service) mcp(ctx context.Context, request *extprocv3.ProcessingRequest, id string, sessionID uuid.UUID, named string, answer *extprocv3.ProcessingResponse) error {
 	to, read, err := destination(request)
 	if !read {
 		return err
@@ -105,7 +105,7 @@ func (s *Service) mcp(ctx context.Context, request *extprocv3.ProcessingRequest,
 		refuse(ctx, answer, typev3.StatusCode_Forbidden, sessionID, named, ServerHeader+" does not name an MCP server")
 		return nil
 	}
-	headers, err := s.mcpHeaders(ctx, sessionID, serverID, to)
+	headers, err := s.mcpHeaders(ctx, id, sessionID, serverID, to)
 	switch status.Code(err) {
 	case codes.OK:
 	case codes.PermissionDenied, codes.NotFound:
@@ -181,16 +181,21 @@ func destination(request *extprocv3.ProcessingRequest) (to sandbox.Host, read bo
 }
 
 // origin returns the dynamic metadata for the requests of the session's
-// sandbox.
-func (s *Service) origin(ctx context.Context, sessionID uuid.UUID) (*structpb.Struct, error) {
+// sandbox, which has the ID.
+func (s *Service) origin(ctx context.Context, id string, sessionID uuid.UUID) (*structpb.Struct, error) {
 	fields := map[string]any{"session": sessionID.String()}
 	origin, err := s.store.LastDispatchedTurn(ctx, sessionID)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		// A sandbox connects out only once its runner has a turn, so this
 		// happens only if the session's records are gone.
+		if session, err := s.store.Session(ctx, sessionID); err != nil || session.Sandbox != id {
+			return nil, errNotTheSandbox
+		}
 	case err != nil:
 		return nil, failed(ctx, "look up the last turn of a session", err)
+	case origin.Sandbox != id:
+		return nil, errNotTheSandbox
 	default:
 		fields["turn"] = origin.TurnID.String()
 		fields["agent"] = origin.AgentID.String()
