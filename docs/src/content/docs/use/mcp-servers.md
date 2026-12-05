@@ -30,8 +30,8 @@ in plain text. A server has at most 20 headers. Its values are kept as a
 are: secrets encrypted, and kept while the URL stays the same.
 `--header-ref NAME=KEY` names a value in the space's
 [secret store](../operate/spaces.md#a-spaces-secret-store).
-`--user-token` has the server's requests carry the token of the session's
-owner, as a [provider's](./model-providers.md#a-provider-of-the-users-token)
+`--user-token` has the server's requests carry the token of the turn's
+sender, as a [provider's](./model-providers.md#a-provider-of-the-users-token)
 can, in place of an `authorization` header of its own.
 
 ## A command

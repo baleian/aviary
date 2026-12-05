@@ -63,7 +63,7 @@ directory, so several checkouts on one machine can run their tests at once.
 the values in `test/e2e/values.yaml`, runs the tests, and deletes the
 cluster if they pass. The tests run twice: without sign-in, and after
 `make keycloak` with the users of its realm, for which the tests check the
-roles and the sessions' owners. Each run skips the tests that do not fit the
+roles, the sessions' owners and the turns' senders. Each run skips the tests that do not fit the
 installation. After a failure, it keeps the cluster, with the logs
 of the Supervisors and of Substrate in `.out/e2e/<cluster>`:
 

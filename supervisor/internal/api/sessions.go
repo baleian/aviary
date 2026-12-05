@@ -82,7 +82,7 @@ func (a *api) listSessions(w http.ResponseWriter, r *http.Request) error {
 	if a.everything(r.Context()) {
 		sessions, err = a.store.Sessions(r.Context(), agent.ID, before, limit)
 	} else {
-		sessions, err = a.store.OwnedSessions(r.Context(), agent.ID, ownerOf(r.Context()), before, limit)
+		sessions, err = a.store.OwnedSessions(r.Context(), agent.ID, personOf(r.Context()), before, limit)
 	}
 	if err != nil {
 		return err
@@ -114,7 +114,7 @@ func (a *api) session(r *http.Request) (store.Session, error) {
 	if err := a.mayIn(r.Context(), agent.Space, memberRole); err != nil {
 		return store.Session{}, err
 	}
-	if read, _ := a.sessionAccess(r.Context(), session); !read {
+	if !a.mayUseSession(r.Context(), session) {
 		return store.Session{}, errNotFound
 	}
 	return session, nil

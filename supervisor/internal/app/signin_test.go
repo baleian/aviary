@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"net/http"
@@ -90,10 +91,14 @@ func (s *supervisor) requestAs(token, method, path, body string, into any) (int,
 	return response.StatusCode, response.Header
 }
 
-// remoteAs returns an A2A client of the agent that sends the token.
-func (s *supervisor) remoteAs(agent, token string) *a2aclient.Client {
+// remoteAs returns an A2A client of the agent that sends the token, and asks
+// for the extensions, if any.
+func (s *supervisor) remoteAs(agent, token string, extensions ...string) *a2aclient.Client {
 	s.t.Helper()
 	client := &http.Client{Transport: bearing{token, httpClient.Transport}}
+	if len(extensions) > 0 {
+		client.Transport = asking{strings.Join(extensions, ", "), client.Transport}
+	}
 	served := []*a2a.AgentInterface{a2a.NewAgentInterface(s.api+"/a2a/agents/"+agent, a2a.TransportProtocolHTTPJSON)}
 	remote, err := a2aclient.NewFromEndpoints(context.Background(), served, a2aclient.WithRESTTransport(client))
 	if err != nil {
@@ -196,8 +201,8 @@ func (s *supervisor) sendAs(token, agent string, message *a2a.Message) (*a2a.Tas
 // Where callers sign in, a caller's role in a space decides what it may do
 // there: an editor registers the space's agents, model providers and MCP
 // servers, and talks to its agents, a member talks to them, and others do
-// not see the space. A session is its owner's: an administrator reads every
-// session, and sends only to one without an owner.
+// not see the space. A session is its owner's: an administrator also reads
+// every session and sends to it, and the turn is the administrator's.
 func TestRolesInSpaces(t *testing.T) {
 	t.Parallel()
 	i, client := declaring(t)
@@ -349,14 +354,16 @@ func TestRolesInSpaces(t *testing.T) {
 	if _, err := s.sendAs(other.token, agent.ID, saying(mine.ContextID, "and me")); !errors.Is(err, a2a.ErrInvalidParams) {
 		t.Errorf("%s sends to the context of %s: %v, want invalid params", other.name, member.name, err)
 	}
-	if _, err := s.sendAs(admin.token, agent.ID, saying(mine.ContextID, "and me")); codeOf(err) != "forbidden" {
-		t.Errorf("the administrator sends to the context of %s: %v, want forbidden", member.name, err)
-	}
 	if _, err := s.remoteAs(agent.ID, other.token).GetTask(context.Background(), &a2a.GetTaskRequest{ID: mine.ID}); !errors.Is(err, a2a.ErrTaskNotFound) {
 		t.Errorf("%s reads the task of %s: %v, want task not found", other.name, member.name, err)
 	}
-	if _, err := s.remoteAs(agent.ID, admin.token).CancelTask(context.Background(), &a2a.CancelTaskRequest{ID: mine.ID}); codeOf(err) != "forbidden" {
-		t.Errorf("the administrator cancels the task of %s: %v, want forbidden", member.name, err)
+	joined, err := s.sendAs(admin.token, agent.ID, saying(mine.ContextID, "and me"))
+	if err != nil {
+		t.Fatalf("the administrator sends to the context of %s: %v", member.name, err)
+	}
+	answered(joined)
+	if turn, err := s.store.Turn(context.Background(), uuid.MustParse(string(joined.ID))); err != nil || turn.Sender != (store.Person{Issuer: issuer.URL, Subject: admin.name}) {
+		t.Errorf("the sender of the administrator's turn in the session of %s = %+v, %v, want the administrator", member.name, turn.Sender, err)
 	}
 	again, err := s.sendAs(member.token, agent.ID, saying(mine.ContextID, "again"))
 	if err != nil {
@@ -366,7 +373,7 @@ func TestRolesInSpaces(t *testing.T) {
 
 	// A session without an owner, opened before callers signed in, is the
 	// administrators'.
-	ownerless, _, _, err := s.store.CreateSession(context.Background(), uuid.MustParse(agent.ID), uuid.New(), 0, nil, store.Owner{})
+	ownerless, _, _, err := s.store.CreateSession(context.Background(), uuid.MustParse(agent.ID), uuid.New(), 0, nil, store.Person{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -392,9 +399,80 @@ func TestRolesInSpaces(t *testing.T) {
 	}
 }
 
+// Where callers sign in, a turn is its sender's, as its task's record tells.
+// Whoever may use the session answers what the turn asks, and cancels it.
+func TestTurnsOfTheirSenders(t *testing.T) {
+	t.Parallel()
+	i, issuer := signingIn(t)
+	i.defaultSpace = auth.Roles{Members: []auth.Rule{{Claim: "groups", Values: []string{"team-a"}}}}
+	s := i.supervisor()
+	admin := issuer.TokenWith(t, map[string]any{"sub": "ada", "groups": []string{"aviary-admins"}})
+	owner := issuer.TokenWith(t, map[string]any{"sub": "mia", "groups": []string{"team-a"}})
+	var provider v1.Provider
+	var agent v1.Agent
+	s.requestAs(admin, "POST", "/v1/providers", `{"name": "models", "url": "https://models.example.com/v1"}`, &provider)
+	s.requestAs(admin, "POST", "/v1/agents", `{"name": "an agent", "harness": "opencode", "model": "a-model", "provider": "`+provider.ID+`"}`, &agent)
+	administering, owning := s.remoteAs(agent.ID, admin, activity), s.remoteAs(agent.ID, owner)
+	first := tell(t, owning, saying("", "hello"))
+	given := s.service.TurnWith(t, string(first.ID))
+	given.Tell("started", started)
+	given.Tell("finished", finished)
+	eventually(t, "the task completes", func() bool { return task(t, owning, first.ID).Status.State == a2a.TaskStateCompleted })
+
+	// The administrator's turn in mia's session asks, and mia answers.
+	sent := tell(t, administering, saying(first.ContextID, "clean up"))
+	given = s.service.TurnWith(t, string(sent.ID))
+	given.Tell("started", started)
+	given.Tell("approval.requested", asks)
+	var asked *a2a.Task
+	eventually(t, "the task requires input", func() bool {
+		asked = task(t, administering, sent.ID)
+		return asked.Status.State == a2a.TaskStateInputRequired
+	})
+	record, _ := asked.Metadata[activity].(map[string]any)
+	if sender, _ := record["sender"].(map[string]any); sender["issuer"] != issuer.URL || sender["subject"] != "ada" {
+		t.Errorf("the record of the administrator's turn names %v as its sender, want ada", record["sender"])
+	}
+	ended := sending(t, owning, answering(t, asked, "1", "once"))
+	if request, option := given.Answered(t); request != "1" || option != "once" {
+		t.Errorf("the harness was given option %q for request %q", option, request)
+	}
+	given.Tell("approval.resolved", map[string]string{"id": "1", "outcome": "selected", "option_id": "once"})
+	given.Tell("finished", finished)
+	if done := ended(); done.Status.State != a2a.TaskStateCompleted {
+		t.Errorf("the administrator's task after the answer = %+v", done.Status)
+	}
+
+	for _, test := range []struct {
+		what              string
+		sender, canceller string
+	}{
+		{"mia cancels the administrator's turn", admin, owner},
+		{"the administrator cancels mia's turn", owner, admin},
+	} {
+		sent := tell(t, s.remoteAs(agent.ID, test.sender), saying(first.ContextID, "wait"))
+		given := s.service.TurnWith(t, string(sent.ID))
+		given.Tell("started", started)
+		cancelling := s.remoteAs(agent.ID, test.canceller)
+		cancelled := make(chan error, 1)
+		go func() {
+			read, err := cancelling.CancelTask(context.Background(), &a2a.CancelTaskRequest{ID: sent.ID})
+			if err == nil && read.Status.State != a2a.TaskStateCanceled {
+				err = fmt.Errorf("the task is %s", read.Status.State)
+			}
+			cancelled <- err
+		}()
+		given.Stopped(t)
+		given.Tell("finished", map[string]string{"stop_reason": "cancelled"})
+		if err := <-cancelled; err != nil {
+			t.Errorf("%s: %v", test.what, err)
+		}
+	}
+}
+
 // Where callers sign in, a provider or an MCP server at a host that the
-// installation names can take the token of the session's owner in place of a
-// key. The egress gateway gives it the token of the owner's latest message,
+// installation names can take the token of the turn's sender in place of a
+// key. The egress gateway gives it the token of the sender's latest message,
 // while the token lasts.
 func TestUserTokens(t *testing.T) {
 	t.Parallel()
@@ -429,17 +507,17 @@ func TestUserTokens(t *testing.T) {
 	s.requestAs(admin, "POST", "/v1/agents", `{"name": "an agent", "harness": "opencode", "model": "a-model", "provider": "`+provider.ID+
 		`", "mcp_servers": ["`+server.ID+`"]}`, &agent)
 
-	// The token of each owner's latest message goes to the endpoints of its
-	// sessions, until it expires.
-	begin := func(token string) string {
+	// The endpoints of each turn get the token of the latest message of the
+	// turn's sender, until it expires.
+	begin := func(token, contextID string) (*a2a.Task, *runnertest.Turn) {
 		t.Helper()
-		sent := tell(t, s.remoteAs(agent.ID, token), saying("", "hello"))
+		sent := tell(t, s.remoteAs(agent.ID, token), saying(contextID, "hello"))
 		given := s.service.TurnWith(t, string(sent.ID))
 		given.Tell("started", started)
 		if mcp := given.McpServers; len(mcp) != 1 || !slices.Contains(mcp[0].Headers, runnertest.McpHeader{Name: "authorization", Value: gateway.Placeholder}) {
 			t.Errorf("the MCP server given to the runner = %+v, want a placeholder for authorization", mcp)
 		}
-		return "spiffe://substrate-actor.local/actor/" + atespace + "/" + given.Sandbox
+		return sent, given
 	}
 	fetch := func(actor string) (string, error) {
 		t.Helper()
@@ -448,17 +526,23 @@ func TestUserTokens(t *testing.T) {
 		})
 		return string(answer.GetOpaqueBytes()), err
 	}
-	if value, err := fetch(begin(admin)); err != nil || value != admin {
-		t.Errorf("the key of the provider = %q, %v, want the owner's token", value, err)
+	sent, given := begin(admin, "")
+	actor := "spiffe://substrate-actor.local/actor/" + atespace + "/" + given.Sandbox
+	if value, err := fetch(actor); err != nil || value != admin {
+		t.Errorf("the key of the provider = %q, %v, want the token of the turn's sender", value, err)
 	}
+	given.Tell("finished", finished)
+	remote := s.remoteAs(agent.ID, admin)
+	eventually(t, "the task completes", func() bool { return task(t, remote, sent.ID).Status.State == a2a.TaskStateCompleted })
+	// Another administrator's turn in the session gets the other's token.
 	brief := issuer.TokenWith(t, map[string]any{"sub": "bo", "groups": []string{"aviary-admins"}, "exp": time.Now().Add(2 * time.Second).Unix()})
-	actor := begin(brief)
+	begin(brief, sent.ContextID)
 	if value, err := fetch(actor); err != nil || value != brief {
-		t.Errorf("the key of the provider = %q, %v, want the token of its session's owner", value, err)
+		t.Errorf("the key of the provider in a turn that another sent = %q, %v, want the other's token", value, err)
 	}
 	time.Sleep(3 * time.Second)
 	if _, err := fetch(actor); status.Code(err) != codes.PermissionDenied {
-		t.Errorf("the key of the provider after the owner's token expired: %v, want PermissionDenied", err)
+		t.Errorf("the key of the provider after the sender's token expired: %v, want PermissionDenied", err)
 	}
 }
 

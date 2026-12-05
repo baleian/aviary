@@ -41,16 +41,16 @@ type installation struct {
 	turn         uuid.UUID
 	// keys seal the provider's key and the servers' authorization headers.
 	keys *secret.Keys
-	// tokens holds the tokens of the sessions' owners.
+	// tokens holds the tokens of the turns' senders.
 	tokens tokens
 }
 
-// tokens holds the sealed tokens of the sessions' owners, as the event log
+// tokens holds the sealed tokens of the turns' senders, as the event log
 // does.
-type tokens map[store.Owner][]byte
+type tokens map[store.Person][]byte
 
-func (t tokens) Token(_ context.Context, owner store.Owner) ([]byte, bool, error) {
-	token, found := t[owner]
+func (t tokens) Token(_ context.Context, person store.Person) ([]byte, bool, error) {
+	token, found := t[person]
 	return token, found, nil
 }
 
@@ -87,7 +87,7 @@ func install(t *testing.T) *installation {
 	if err != nil {
 		t.Fatal(err)
 	}
-	session, _, _, err := st.CreateSession(ctx, in.agent.ID, in.turn, 0, nil, store.Owner{Issuer: "https://idp.example.com", Subject: "alice"})
+	session, _, _, err := st.CreateSession(ctx, in.agent.ID, in.turn, 0, nil, store.Person{Issuer: "https://idp.example.com", Subject: "alice"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,6 +107,17 @@ func (in *installation) run() {
 	if _, err := in.store.FollowTurn(ctx, in.turn); err != nil {
 		in.t.Fatal(err)
 	}
+}
+
+// next runs another turn of the session, which the person sent, once the
+// session's turn has ended.
+func (in *installation) next(sender store.Person) {
+	in.t.Helper()
+	in.turn = uuid.New()
+	if _, _, err := in.store.CreateTurn(ctx, in.turn, in.session, sender, 0); err != nil {
+		in.t.Fatal(err)
+	}
+	in.run()
 }
 
 // actor returns the SPIFFE ID of the session's sandbox.
@@ -308,6 +319,11 @@ func TestOriginOfAConnection(t *testing.T) {
 	if answer, err = in.process(connect); err != nil || origin(answer)["turn"] != in.turn.String() {
 		t.Errorf("origin after the turn ended = %v, %v, want the turn", origin(answer), err)
 	}
+	// Each turn is its sender's.
+	in.next(store.Person{Issuer: "https://idp.example.com", Subject: "bob"})
+	if answer, err = in.process(connect); err != nil || origin(answer)["user"] != "bob" || origin(answer)["turn"] != in.turn.String() {
+		t.Errorf("origin of a turn that bob sent = %v, %v, want bob", origin(answer), err)
+	}
 
 	stranger := connect
 	stranger.actor = "spiffe://substrate-actor.local/actor/other/session-" + in.session.String()
@@ -406,13 +422,14 @@ func TestHeadersOfAnMcpServer(t *testing.T) {
 	}
 }
 
-// An endpoint of a user's token gets the token of the session's owner, while
-// it has not expired, in place of a key of its own.
+// An endpoint of a user's token gets the token of the turn's sender, while it
+// has not expired, in place of a key of its own.
 func TestUserTokens(t *testing.T) {
 	t.Parallel()
 	in := install(t)
 	in.run()
-	owner := store.Owner{Issuer: "https://idp.example.com", Subject: "alice"}
+	alice := store.Person{Issuer: "https://idp.example.com", Subject: "alice"}
+	bob := store.Person{Issuer: alice.Issuer, Subject: "bob"}
 	moved := in.provider
 	moved.APIKey, moved.Auth = store.Credential{}, store.AuthUserToken
 	if _, err := in.store.ReplaceProvider(ctx, moved); err != nil {
@@ -422,7 +439,7 @@ func TestUserTokens(t *testing.T) {
 	if _, err := in.fetch(key); status.Code(err) != codes.PermissionDenied {
 		t.Errorf("a user's token that is not kept: %v, want PermissionDenied", err)
 	}
-	in.tokens[owner] = secrettest.Sealed(t, in.keys, "alices-token", owner.TokenPlace()).Sealed
+	in.tokens[alice] = secrettest.Sealed(t, in.keys, "alices-token", alice.TokenPlace()).Sealed
 	if value, err := in.fetch(key); err != nil || value != "alices-token" {
 		t.Errorf("the user's token = %q, %v", value, err)
 	}
@@ -447,9 +464,19 @@ func TestUserTokens(t *testing.T) {
 		t.Errorf("the headers of the MCP server = %v, want the user's token and x-org", set)
 	}
 
-	// A token opens only for its owner.
-	in.tokens[owner] = secrettest.Sealed(t, in.keys, "bobs-token", store.Owner{Issuer: owner.Issuer, Subject: "bob"}.TokenPlace()).Sealed
+	// A token opens only for the person for whom it was sealed.
+	in.tokens[alice] = secrettest.Sealed(t, in.keys, "bobs-token", bob.TokenPlace()).Sealed
 	if _, err := in.fetch(key); status.Code(err) != codes.Unavailable {
-		t.Errorf("a token that was sealed for another owner: %v, want Unavailable", err)
+		t.Errorf("a token that was sealed for another person: %v, want Unavailable", err)
+	}
+
+	// bob's turn in alice's session gets bob's token.
+	if _, _, err := in.store.EndTurn(ctx, in.turn, true, store.Failure{}); err != nil {
+		t.Fatal(err)
+	}
+	in.tokens[bob] = secrettest.Sealed(t, in.keys, "bobs-token", bob.TokenPlace()).Sealed
+	in.next(bob)
+	if value, err := in.fetch(key); err != nil || value != "bobs-token" {
+		t.Errorf("the user's token in a turn that bob sent = %q, %v, want bob's", value, err)
 	}
 }

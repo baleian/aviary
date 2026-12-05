@@ -61,7 +61,7 @@ The API takes secrets only if the installation has an encryption key. See
 ## A provider of the user's token
 
 Where callers [sign in](../operate/sign-in.md#users-tokens), a provider can
-take the token of the session's owner in place of a key, such as an AI
+take the token of the turn's sender in place of a key, such as an AI
 gateway that checks your users' tokens:
 
 ```bash

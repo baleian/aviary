@@ -72,8 +72,8 @@ behind this, and follows a message from a client to the sandbox and back.
   declares as Kubernetes resources. Where callers
   [sign in](docs/src/content/docs/operate/sign-in.md) with the tokens of
   your identity provider, their claims make them administrators, or editors
-  and members of spaces, each session is its owner's, and agents call other
-  agents as the person who started the chain.
+  and members of spaces, each session is its owner's, and each turn runs,
+  and its agent calls other agents, as the person who sent it.
 - **A core to build on.** Aviary keeps no users or conversation history of
   its own: an application adds them around its API, with a database of its
   own. See

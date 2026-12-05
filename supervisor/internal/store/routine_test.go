@@ -23,7 +23,7 @@ func routine(t *testing.T, st supervisor) {
 			t.Fatalf("%s: %v", what, err)
 		}
 	}
-	session, turn, _, err := st.CreateSession(ctx, st.agentOf("opencode").ID, uuid.New(), 500, nil, store.Owner{})
+	session, turn, _, err := st.CreateSession(ctx, st.agentOf("opencode").ID, uuid.New(), 500, nil, store.Person{})
 	must("CreateSession", err)
 	_, err = st.ExpireTurns(ctx, time.Hour)
 	must("ExpireTurns", err)
@@ -70,7 +70,7 @@ func routine(t *testing.T, st supervisor) {
 	st.end(turn.ID, true, store.Failure{})
 	_, err = st.TurnHarness(ctx, turn.ID)
 	must("TurnHarness", err)
-	next, _, err := st.CreateTurn(ctx, uuid.New(), session.ID, 500)
+	next, _, err := st.CreateTurn(ctx, uuid.New(), session.ID, store.Person{}, 500)
 	must("CreateTurn", err)
 	_, _, err = st.CancelTurn(ctx, next.ID)
 	must("CancelTurn", err)

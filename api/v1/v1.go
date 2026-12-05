@@ -111,8 +111,8 @@ type Provider struct {
 	// endpoint carries it as a bearer token.
 	APIKey *Credential `json:"api_key,omitempty"`
 	// Auth is AuthUserToken for a provider whose requests carry the token of
-	// the session's owner as a bearer token, in place of a key. It is empty
-	// for one that has a key or none.
+	// the turn's sender as a bearer token, in place of a key. It is empty for
+	// one that has a key or none.
 	Auth      string    `json:"auth,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
@@ -124,7 +124,7 @@ type Providers struct {
 }
 
 // AuthUserToken authorizes the requests to an endpoint with the token of the
-// session's owner, where callers sign in.
+// turn's sender, where callers sign in.
 const AuthUserToken = "user_token"
 
 // Transports of MCP servers.
@@ -150,7 +150,7 @@ type McpServer struct {
 	URL     string   `json:"url,omitempty"`
 	Headers []Header `json:"headers,omitempty"`
 	// Auth is AuthUserToken for a server over TransportHTTP whose requests
-	// carry the token of the session's owner as a bearer token.
+	// carry the token of the turn's sender as a bearer token.
 	Auth string `json:"auth,omitempty"`
 	// Command, Args and Env are the command of a server over
 	// TransportStdio, its arguments and its environment variables. They

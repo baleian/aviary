@@ -25,22 +25,22 @@ var (
 )
 
 // sandboxSession returns the session of the sandbox that sent the request,
-// by the token that Substrate signed for the sandbox, if a turn runs in the
-// session.
-func (a *api) sandboxSession(r *http.Request) (store.Session, error) {
+// by the token that Substrate signed for the sandbox, and the turn that runs
+// in the session. It refuses the request if no turn runs.
+func (a *api) sandboxSession(r *http.Request) (store.Session, store.Turn, error) {
 	if a.callers.Sandboxes == nil {
-		return store.Session{}, errNoSandboxToken
+		return store.Session{}, store.Turn{}, errNoSandboxToken
 	}
 	token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	atespace, name, err := a.callers.Sandboxes.Sandbox(r.Context(), token)
 	if err != nil {
 		slog.WarnContext(r.Context(), "request from a sandbox refused", "path", r.URL.Path, "error", err)
-		return store.Session{}, errNoSandboxToken
+		return store.Session{}, store.Turn{}, errNoSandboxToken
 	}
 	id, isSession := sandbox.SessionOf(name)
 	if !isSession {
 		slog.WarnContext(r.Context(), "request from a sandbox refused", "path", r.URL.Path, "sandbox", atespace+"/"+name)
-		return store.Session{}, errNoSandboxToken
+		return store.Session{}, store.Turn{}, errNoSandboxToken
 	}
 	if atespace == a.callers.Atespace {
 		atespace = ""
@@ -48,15 +48,21 @@ func (a *api) sandboxSession(r *http.Request) (store.Session, error) {
 	session, err := a.store.Session(r.Context(), id)
 	if errors.Is(err, store.ErrNotFound) || (err == nil && session.Sandbox != sandbox.ID(atespace, id)) {
 		slog.WarnContext(r.Context(), "request from a sandbox refused", "path", r.URL.Path, "sandbox", atespace+"/"+name)
-		return store.Session{}, errNoSandboxToken
+		return store.Session{}, store.Turn{}, errNoSandboxToken
 	}
 	if err != nil {
-		return store.Session{}, err
+		return store.Session{}, store.Turn{}, err
 	}
-	if _, err := a.store.RunningTurn(r.Context(), id); errors.Is(err, store.ErrNotFound) {
-		return store.Session{}, errNoRunningTurn
-	} else if err != nil {
-		return store.Session{}, err
+	running, err := a.store.RunningTurn(r.Context(), id)
+	if errors.Is(err, store.ErrNotFound) {
+		return store.Session{}, store.Turn{}, errNoRunningTurn
 	}
-	return session, nil
+	if err != nil {
+		return store.Session{}, store.Turn{}, err
+	}
+	turn, err := a.store.Turn(r.Context(), running)
+	if errors.Is(err, store.ErrNotFound) {
+		return store.Session{}, store.Turn{}, errNoRunningTurn
+	}
+	return session, turn, err
 }

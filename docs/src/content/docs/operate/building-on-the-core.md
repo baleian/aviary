@@ -70,9 +70,9 @@ has everything said so far, and follows it with `SubscribeToTask`.
 ## Who sent what out
 
 The egress gateway's log names the turn, session and agent of every
-connection and request that leaves a sandbox, and the session's owner where
-callers sign in. Otherwise the application's records of who began each
-session name the user. See [The log](./egress.md#the-log).
+connection and request that leaves a sandbox, and the turn's sender where
+callers sign in. Otherwise the application's records of who sent each
+message name the user. See [The log](./egress.md#the-log).
 
 ## Metrics
 

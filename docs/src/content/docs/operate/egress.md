@@ -82,8 +82,8 @@ The session that an agent opens names the session from which the agent
 called, and the first session of the chain, which a client opened. A chain
 holds at most `limits.maxAgentDepth` agents below that first session.
 
-Where callers [sign in](./sign-in.md#clients), an agent calls as the owner of
-its session, with the owner's roles.
+Where callers [sign in](./sign-in.md#clients), an agent calls as the sender
+of its turn, with the sender's roles.
 
 The gateway reads plain HTTP, and HTTPS only to the hosts whose requests get
 keys or headers. If the API is also open outside the cluster over HTTPS, a
@@ -110,7 +110,7 @@ connection or sent the request:
   one that ran;
 - `session` and `agent`: the turn's session and agent;
 - `space`: the name of the agent's [space](./spaces.md);
-- `user` and `issuer`: the session's owner, where callers
+- `user` and `issuer`: the turn's sender, where callers
   [sign in](./sign-in.md#sessions): its subject, and its identity provider.
 
 The gateway asks only about traffic that the sandbox's policy allows. A

@@ -104,4 +104,6 @@ type Turn struct {
 	ThoughtTokens     *int64
 	CachedReadTokens  *int64
 	CachedWriteTokens *int64
+	SenderIssuer      *string
+	SenderSubject     *string
 }

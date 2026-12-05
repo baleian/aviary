@@ -130,11 +130,11 @@ func TestSignIn(t *testing.T) {
 		}
 	}
 
-	// carol's session is hers. The administrator reads it, and does not
-	// send to it.
+	// carol's session is hers. The administrator reads it, and sends to it
+	// as the administrator.
 	c := talkAs(t, carol, agent)
 	said := "say " + unique("hers")
-	c.run(said)
+	hers := c.run(said)
 	sessionsOf := func(token, agent string) []string {
 		var listed v1.Sessions
 		if status := requestAs(t, token, "GET", "/v1/agents/"+agent+"/sessions", "", &listed); status != http.StatusOK {
@@ -167,10 +167,11 @@ func TestSignIn(t *testing.T) {
 	if read := turnOf(t, listed.Tasks[0]); !strings.Contains(read.said(), strings.TrimPrefix(said, "say ")) {
 		t.Errorf("the administrator reads carol's turn as saying %q", read.said())
 	}
-	message := a2a.NewMessage(a2a.MessageRoleUser, a2a.NewTextPart("say mine"))
-	message.ContextID = c.session
-	if _, err := administering.SendMessage(ctx, &a2a.SendMessageRequest{Message: message}); codeOf(err) != "forbidden" {
-		t.Errorf("the administrator sends to carol's session: %v, want forbidden", err)
+	administrator := meOf(t, alice).Subject
+	joined := &conversation{t: t, agent: agent, remote: administering, session: c.session}
+	mine := joined.run("say " + unique("mine"))
+	if mine.SessionID != c.session || mine.Sender.Issuer != issuer || mine.Sender.Subject != administrator {
+		t.Errorf("the administrator's turn in carol's session = %+v, want one that the administrator sent", mine)
 	}
 
 	// carol's agent calls another agent as carol: the session that it opens
@@ -187,7 +188,7 @@ func TestSignIn(t *testing.T) {
 	}
 
 	// A provider and an MCP server of the user's token get the token of
-	// the session's owner.
+	// the turn's sender.
 	tokened := createAs(t, bob, "/v1/providers", v1.Provider{Name: "mock of the user's token", URL: mockURL, Auth: v1.AuthUserToken})
 	web := createAs(t, bob, "/v1/mcp-servers", v1.McpServer{
 		Name: "web", Transport: v1.TransportHTTP, URL: "http://" + mcpHost + "/mcp", Auth: v1.AuthUserToken,
@@ -203,20 +204,26 @@ func TestSignIn(t *testing.T) {
 	if heard := asked.run(`use web headers {"names": ["authorization"]}`); !strings.Contains(heard.said(), "authorization: Bearer "+carol) {
 		t.Errorf("the MCP server of the user's token was not sent carol's token: said %q", heard.said())
 	}
+	interjecting := &conversation{t: t, agent: helper, remote: remoteAs(t, alice, helper, a2a.TransportProtocolHTTPJSON), session: asked.session}
+	if whose := interjecting.run("whose"); !strings.Contains(whose.said(), "the token of "+administrator) {
+		t.Errorf("the model of the user's token in the administrator's turn said %q, want the token of the administrator, %s", whose.said(), administrator)
+	}
 
-	// The egress gateway's log names carol as the user of her session's
-	// requests.
-	eventually(t, soon, "the egress log has no request of carol's session", func() bool {
-		for _, line := range egressLog(t) {
-			if line["session"] == c.session && line["authority"] == mockHost {
-				if line["user"] != subject || line["issuer"] != issuer {
-					t.Fatalf("the log of a request of carol's session = %v, want the user %s of %s", line, subject, issuer)
+	// The egress gateway's log names the sender of each turn as the user of
+	// its requests.
+	for _, test := range []struct{ turn, user string }{{hers.ID, subject}, {mine.ID, administrator}} {
+		eventually(t, soon, "the egress log has no request of the turn "+test.turn, func() bool {
+			for _, line := range egressLog(t) {
+				if line["turn"] == test.turn && line["authority"] == mockHost {
+					if line["user"] != test.user || line["issuer"] != issuer {
+						t.Fatalf("the log of a request of the turn %s = %v, want the user %s of %s", test.turn, line, test.user, issuer)
+					}
+					return true
 				}
-				return true
 			}
-		}
-		return false
-	})
+			return false
+		})
+	}
 
 	// The sessions from before callers signed in have no owner: only the
 	// administrator sees them.

@@ -183,8 +183,8 @@ const (
 	// AuthFixed authorizes them with the key and headers that are
 	// registered.
 	AuthFixed = "fixed"
-	// AuthUserToken authorizes them with the token of the session's owner,
-	// as a bearer token.
+	// AuthUserToken authorizes them with the token of the turn's sender, as
+	// a bearer token.
 	AuthUserToken = "user_token"
 )
 
@@ -244,33 +244,34 @@ type Session struct {
 	Depth        int
 	// Owner is the person or service that opened the session where callers
 	// sign in. It is zero for a session opened where they do not.
-	Owner Owner
+	Owner Person
 }
 
-// Owner is a person or a service with a token of one of the installation's
-// identity providers: its issuer, and its subject there.
-type Owner struct {
+// Person is a person or a service with a token of one of the installation's
+// identity providers: its issuer, and its subject there. It owns sessions,
+// and sends their turns.
+type Person struct {
 	Issuer, Subject string
 }
 
-// IsZero reports whether the owner is no one.
-func (o Owner) IsZero() bool {
-	return o.Subject == ""
+// IsZero reports whether the person is no one.
+func (p Person) IsZero() bool {
+	return p.Subject == ""
 }
 
-// TokenPlace is where the owner's token is kept: a token that was sealed for
-// it opens only there.
-func (o Owner) TokenPlace() string {
-	return "tokens/" + o.Issuer + "\n" + o.Subject
+// TokenPlace is where the person's token is kept: a token that was sealed
+// for it opens only there.
+func (p Person) TokenPlace() string {
+	return "tokens/" + p.Issuer + "\n" + p.Subject
 }
 
-// nullable returns the owner's issuer and subject as the columns hold them:
-// null for no one.
-func (o Owner) nullable() (*string, *string) {
-	if o.IsZero() {
+// nullable returns the person's issuer and subject as the columns hold
+// them: null for no one.
+func (p Person) nullable() (*string, *string) {
+	if p.IsZero() {
 		return nil, nil
 	}
-	return &o.Issuer, &o.Subject
+	return &p.Issuer, &p.Subject
 }
 
 // RootID returns the first session of the session's chain: the session
@@ -301,6 +302,9 @@ type Turn struct {
 	StopReason *string
 	Failure    *Failure
 	Usage      *Usage
+	// Sender is the person or service that sent the turn's message, where
+	// callers sign in.
+	Sender Person
 }
 
 // Failure describes why a turn failed.

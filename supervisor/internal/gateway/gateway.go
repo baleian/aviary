@@ -140,16 +140,16 @@ type Sources struct {
 	// Keys open the sealed values, or are nil if the installation has no
 	// encryption key.
 	Keys *secret.Keys
-	// Tokens tells the tokens of the sessions' owners.
+	// Tokens tells the tokens of the turns' senders.
 	Tokens Tokens
 	// Stores reads the values in the spaces' secret stores.
 	Stores *vault.Stores
 }
 
-// Tokens tells the sealed tokens of the sessions' owners, which the endpoints
-// of store.AuthUserToken get. It is implemented by *events.Streams.
+// Tokens tells the sealed tokens of the turns' senders, which the endpoints of
+// store.AuthUserToken get. It is implemented by *events.Streams.
 type Tokens interface {
-	Token(ctx context.Context, owner store.Owner) ([]byte, bool, error)
+	Token(ctx context.Context, person store.Person) ([]byte, bool, error)
 }
 
 // New returns the service for the sandboxes of the atespace. localhost, if
@@ -158,23 +158,23 @@ func New(st *store.Store, atespace, localhost string, sources Sources) *Service 
 	return &Service{store: st, atespace: atespace, localhost: localhost, Sources: sources}
 }
 
-// userToken returns the token of the session's owner, for an endpoint that
+// userToken returns the token of the turn's sender, for an endpoint that
 // takes it. Its errors are gRPC statuses: PermissionDenied refuses the
 // request, and Unavailable means that it may succeed later.
 func (s *Service) userToken(ctx context.Context, origin store.Origin) (string, error) {
-	if origin.Owner.IsZero() || s.Tokens == nil || s.Keys == nil {
-		return "", status.Error(codes.PermissionDenied, "the session has no owner whose token the request may carry")
+	if origin.Sender.IsZero() || s.Tokens == nil || s.Keys == nil {
+		return "", status.Error(codes.PermissionDenied, "the turn has no sender whose token the request may carry")
 	}
-	sealed, found, err := s.Tokens.Token(ctx, origin.Owner)
+	sealed, found, err := s.Tokens.Token(ctx, origin.Sender)
 	switch {
 	case err != nil:
-		return "", failed(ctx, "read the token of a session's owner", err)
+		return "", failed(ctx, "read the token of a turn's sender", err)
 	case !found:
-		return "", status.Error(codes.PermissionDenied, "the token of the session's owner has expired: the owner's next message brings a new one")
+		return "", status.Error(codes.PermissionDenied, "the token of the turn's sender has expired: the sender's next message brings a new one")
 	}
-	token, err := s.Keys.Open(sealed, origin.Owner.TokenPlace())
+	token, err := s.Keys.Open(sealed, origin.Sender.TokenPlace())
 	if err != nil {
-		return "", failed(ctx, "open the token of a session's owner", err)
+		return "", failed(ctx, "open the token of a turn's sender", err)
 	}
 	return token, nil
 }
@@ -328,12 +328,11 @@ func (s *Service) mcpHeaders(ctx context.Context, id string, sessionID, serverID
 	return opened, nil
 }
 
-// logger returns a logger that names the turn, and the session's owner if
-// it has one.
+// logger returns a logger that names the turn, and its sender if it has one.
 func logger(origin store.Origin) *slog.Logger {
 	log := slog.With("turn", origin.TurnID, "session", origin.SessionID, "agent", origin.AgentID, "space", origin.Space)
-	if !origin.Owner.IsZero() {
-		log = log.With("user", origin.Owner.Subject, "issuer", origin.Owner.Issuer)
+	if !origin.Sender.IsZero() {
+		log = log.With("user", origin.Sender.Subject, "issuer", origin.Sender.Issuer)
 	}
 	return log
 }

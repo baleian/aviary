@@ -52,7 +52,7 @@ func (v *values) flags(command *cobra.Command, key bool) {
 		command.Flags().StringVar(&v.keyRef, "api-key-ref", "", "the key in the space's secret store whose value is the endpoint's key")
 	}
 	command.Flags().StringArrayVar(&v.refs, "header-ref", nil, "a header of every request to the endpoint, as NAME=KEY with its value under KEY in the space's secret store; repeatable")
-	command.Flags().BoolVar(&v.userToken, "user-token", false, "authorize the requests with the token of the session's owner, where callers sign in")
+	command.Flags().BoolVar(&v.userToken, "user-token", false, "authorize the requests with the token of the turn's sender, where callers sign in")
 	command.Flags().StringArrayVar(&v.plain, "header", nil, "a header of every request to the endpoint, as NAME=VALUE in plain text; repeatable")
 	command.Flags().StringArrayVar(&v.secrets, "header-file", nil, "a header of every request to the endpoint, as NAME=FILE with a secret value in the file; repeatable")
 }
@@ -119,7 +119,7 @@ func (v *values) keyOf() (*v1.Credential, error) {
 }
 
 // auth returns the auth of an endpoint whose requests carry the token of the
-// session's owner, if the flag says so, or else their key and headers.
+// turn's sender, if the flag says so, or else their key and headers.
 func (v *values) auth() string {
 	if v.userToken {
 		return v1.AuthUserToken
@@ -260,8 +260,8 @@ sandboxes' requests. The key, and the values of --header-file, are secrets
 read from files, which the installation stores encrypted and never shows.
 The values of --header are in plain text, and shown. With -f, the key can be
 in plain text too. With --user-token, the requests carry the token of the
-session's owner in place of a key, where callers sign in and the
-installation sends the users' tokens to the URL's host.`,
+turn's sender in place of a key, where callers sign in and the installation
+sends the users' tokens to the URL's host.`,
 			Args: cobra.NoArgs,
 		}
 		if replace {
@@ -403,7 +403,7 @@ func mcpCommand(o *options) *cobra.Command {
 			Long: `Register an MCP server: one at a URL, over Streamable HTTP, whose headers the
 egress gateway puts into the sandboxes' requests, with the values of
 --header-file as secrets that the installation stores encrypted and never
-shows, and with --user-token the token of the session's owner; or a command
+shows, and with --user-token the token of the turn's sender; or a command
 that the harness runs in the sandbox over stdio, such as
 npx -y @modelcontextprotocol/server-filesystem. A command's environment
 reaches the sandbox as it is: keep secrets out of it.`,

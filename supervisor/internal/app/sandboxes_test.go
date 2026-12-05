@@ -18,6 +18,7 @@ import (
 	"aviary/supervisor/internal/driver"
 	"aviary/supervisor/internal/gateway"
 	"aviary/supervisor/internal/sandbox"
+	"aviary/supervisor/internal/sandbox/runnertest"
 )
 
 // sandboxURL is where the sandboxes of the tests reach the API.
@@ -158,11 +159,11 @@ func TestSandboxesCallOnlyAgents(t *testing.T) {
 	}
 }
 
-// Where callers sign in, an agent calls agents as the owner of its session,
-// with the owner's roles, while the owner's latest token lasts: also agents of
-// other spaces in which the owner has a role. A session that it opens is the
-// owner's.
-func TestAgentsCallAsTheirOwners(t *testing.T) {
+// Where callers sign in, an agent calls agents as the sender of its turn,
+// with the sender's roles, while the sender's latest token lasts: also agents
+// of other spaces in which the sender has a role. A session that it opens is
+// the sender's.
+func TestAgentsCallAsTheirSenders(t *testing.T) {
 	t.Parallel()
 	actors := authtest.New(t)
 	i, client := declaring(t)
@@ -186,17 +187,18 @@ func TestAgentsCallAsTheirOwners(t *testing.T) {
 	s.requestAs(admin, "POST", "/v1/agents", `{"name": "a caller", "harness": "opencode", "model": "a-model", "provider": "`+provider.ID+`"}`, &caller)
 	s.requestAs(admin, "POST", "/v1/providers", `{"space": "team-b", "name": "models", "url": "https://models.example.com/v1"}`, &elsewhere)
 	s.requestAs(admin, "POST", "/v1/agents", `{"space": "team-b", "name": "a callee", "harness": "opencode", "model": "a-model", "provider": "`+elsewhere.ID+`"}`, &callee)
-	// begin begins a session of the caller with the token, and returns its
-	// task and the token of its sandbox.
-	begin := func(token string) (*a2a.Task, string) {
+	// begin sends the caller a message with the token, in the context or in
+	// a new one, and returns its task, its turn, and the token of its
+	// sandbox.
+	begin := func(token, contextID string) (*a2a.Task, *runnertest.Turn, string) {
 		t.Helper()
-		sent := tell(t, s.remoteAs(caller.ID, token), saying("", "hello"))
+		sent := tell(t, s.remoteAs(caller.ID, token), saying(contextID, "hello"))
 		given := s.service.TurnWith(t, string(sent.ID))
 		given.Tell("started", started)
-		return sent, actors.Token(t, "actor/"+atespace+"/"+given.Sandbox, sandboxURL)
+		return sent, given, actors.Token(t, "actor/"+atespace+"/"+given.Sandbox, sandboxURL)
 	}
 
-	sent, actor := begin(both)
+	sent, given, actor := begin(both, "")
 	opened := tell(t, s.sandboxRemote(callee.ID, actor), saying("", "hello from an agent of ali"))
 	var session v1.Session
 	if status, _ := s.requestAs(both, "GET", "/v1/sessions/"+opened.ContextID, "", &session); status != http.StatusOK || session.ParentSession != sent.ContextID {
@@ -209,18 +211,28 @@ func TestAgentsCallAsTheirOwners(t *testing.T) {
 		t.Errorf("an agent's request under /v1 where callers sign in: %s, want forbidden", code)
 	}
 
+	// The administrator's turn in ali's session calls as the administrator.
+	given.Tell("finished", finished)
+	remote := s.remoteAs(caller.ID, both)
+	eventually(t, "ali's task completes", func() bool { return task(t, remote, sent.ID).Status.State == a2a.TaskStateCompleted })
+	_, _, actor = begin(admin, sent.ContextID)
+	opened = tell(t, s.sandboxRemote(callee.ID, actor), saying("", "hello from the administrator's turn"))
+	if status, _ := s.requestAs(both, "GET", "/v1/sessions/"+opened.ContextID, "", nil); status != http.StatusNotFound {
+		t.Errorf("ali reads the session that the agent opened in the administrator's turn: status %d, want 404", status)
+	}
+
 	// cal has no role in team-b, and neither has cal's agent.
-	_, actor = begin(one)
+	_, _, actor = begin(one, "")
 	if code := s.sandboxRequest(http.StatusNotFound, actor, "GET", "/a2a/agents/"+callee.ID+"/.well-known/agent-card.json"); code != "not_found" {
 		t.Errorf("the agent of cal gets the card of an agent of team-b: %s, want not_found", code)
 	}
 
-	// Once the owner's token expires, the agent calls no one.
+	// Once the sender's token expires, the agent calls no one.
 	brief := as("bri", map[string]any{"groups": []string{"team-a", "team-b"}, "exp": time.Now().Add(2 * time.Second).Unix()})
-	_, actor = begin(brief)
+	_, _, actor = begin(brief, "")
 	time.Sleep(3 * time.Second)
 	if code := s.sandboxRequest(http.StatusForbidden, actor, "GET", "/a2a/agents/"+callee.ID+"/.well-known/agent-card.json"); code != "forbidden" {
-		t.Errorf("the agent of an owner whose token expired: %s, want forbidden", code)
+		t.Errorf("the agent of a sender whose token expired: %s, want forbidden", code)
 	}
 }
 

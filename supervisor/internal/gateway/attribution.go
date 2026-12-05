@@ -52,7 +52,7 @@ const SandboxHeader = "x-aviary-sandbox"
 // Process answers each request's headers with the request's origin as
 // dynamic metadata: the session of the sandbox, and the turn that runs in it
 // or, between turns, the last turn that ran, with its agent, the agent's
-// space and the session's owner. A request that names an MCP server gets the
+// space and the turn's sender. A request that names an MCP server gets the
 // server's headers, and every request that the gateway reads gets
 // SandboxHeader. An error refuses the request.
 func (s *Service) Process(stream extprocv3.ExternalProcessor_ProcessServer) error {
@@ -201,8 +201,8 @@ func (s *Service) origin(ctx context.Context, id string, sessionID uuid.UUID) (*
 		fields["turn"] = origin.TurnID.String()
 		fields["agent"] = origin.AgentID.String()
 		fields["space"] = origin.Space
-		if !origin.Owner.IsZero() {
-			fields["user"], fields["issuer"] = origin.Owner.Subject, origin.Owner.Issuer
+		if !origin.Sender.IsZero() {
+			fields["user"], fields["issuer"] = origin.Sender.Subject, origin.Sender.Issuer
 		}
 	}
 	values, err := structpb.NewStruct(fields)

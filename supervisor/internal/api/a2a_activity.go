@@ -36,9 +36,12 @@ func tellsActivity(ctx context.Context) bool {
 // turn ends, Approvals holds its approval requests that wait for an answer,
 // of which the task's status asks for the oldest.
 type turnRecord struct {
-	ID         string            `json:"id"`
-	SessionID  string            `json:"session_id"`
-	Seq        int               `json:"seq"`
+	ID        string `json:"id"`
+	SessionID string `json:"session_id"`
+	Seq       int    `json:"seq"`
+	// Sender is the person or service that sent the turn's message, where
+	// callers sign in.
+	Sender     *sender           `json:"sender,omitempty"`
 	State      string            `json:"state"`
 	CreatedAt  time.Time         `json:"created_at"`
 	StartedAt  *time.Time        `json:"started_at,omitempty"`
@@ -50,6 +53,12 @@ type turnRecord struct {
 	Approvals  []json.RawMessage `json:"approvals,omitempty"`
 }
 
+// sender is the sender of a turn, as a record shows it.
+type sender struct {
+	Issuer  string `json:"issuer"`
+	Subject string `json:"subject"`
+}
+
 // recorded returns the metadata of a turn's task for a caller of the
 // activity extension: the turn's record, with its items if withItems.
 func recorded(turn store.Turn, items []json.RawMessage, record *events.Record, withItems bool) (map[string]any, error) {
@@ -57,6 +66,9 @@ func recorded(turn store.Turn, items []json.RawMessage, record *events.Record, w
 		ID: turn.ID.String(), SessionID: turn.SessionID.String(), Seq: turn.Seq, State: turnShown(turn).State,
 		CreatedAt: turn.CreatedAt, StartedAt: turn.StartedAt, EndedAt: turn.EndedAt,
 		StopReason: turn.StopReason, Failure: turn.Failure, Usage: turn.Usage,
+	}
+	if !turn.Sender.IsZero() {
+		shown.Sender = &sender{Issuer: turn.Sender.Issuer, Subject: turn.Sender.Subject}
 	}
 	if withItems {
 		shown.Items = items

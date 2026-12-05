@@ -14,7 +14,8 @@ a context over [A2A](./a2a.md), and its ID is that context's.
 | `DELETE /v1/sessions/{session}` | Ends the session, deletes its sandbox, and returns it. `409 session_busy` while its turn has not ended. Ending a session that has ended deletes its sandbox if that failed before. |
 
 Where callers sign in, a session is its owner's, whose token sent its first
-message: see [Sessions](../../operate/sign-in.md#sessions).
+message, and each turn runs as its sender: see
+[Sessions](../../operate/sign-in.md#sessions).
 
 The list takes the query parameters `limit`, from 1 to 100, 20 by default,
 and `before`, the ID of a session: the page lists the sessions older than

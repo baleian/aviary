@@ -110,27 +110,19 @@ func (a *api) spacesWith(ctx context.Context, need role) (func(uuid.UUID) bool, 
 	return func(id uuid.UUID) bool { return with[id] }, nil
 }
 
-// ownerOf returns the caller as the owner of the sessions that it opens:
-// no one where callers do not sign in.
-func ownerOf(ctx context.Context) store.Owner {
+// personOf returns the caller as the person who owns the sessions that it
+// opens and sends their turns: no one where callers do not sign in.
+func personOf(ctx context.Context) store.Person {
 	if person := callerOf(ctx).person; person != nil {
-		return store.Owner{Issuer: person.Issuer, Subject: person.Subject}
+		return store.Person{Issuer: person.Issuer, Subject: person.Subject}
 	}
-	return store.Owner{}
+	return store.Person{}
 }
 
-// sessionAccess returns whether the caller may read a session of an agent
-// that it sees, and send to it. Where callers sign in, a session's owner may
-// do both, and an administrator may read every session and send to one
-// without an owner.
-func (a *api) sessionAccess(ctx context.Context, session store.Session) (read, send bool) {
-	switch {
-	case !a.signingIn():
-		return true, true
-	case !session.Owner.IsZero() && session.Owner == ownerOf(ctx):
-		return true, true
-	case callerOf(ctx).admin:
-		return true, session.Owner.IsZero()
-	}
-	return false, false
+// mayUseSession reports whether the caller may read a session of an agent
+// that it sees, send to it, and answer and cancel its turns: anyone where
+// callers do not sign in, and otherwise the session's owner and
+// administrators. Each turn runs as its sender.
+func (a *api) mayUseSession(ctx context.Context, session store.Session) bool {
+	return !a.signingIn() || callerOf(ctx).admin || (!session.Owner.IsZero() && session.Owner == personOf(ctx))
 }

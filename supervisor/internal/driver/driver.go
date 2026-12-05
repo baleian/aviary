@@ -185,12 +185,12 @@ func (d *Driver) MaxAgentDepth() int {
 }
 
 // Accept queues the message as the next turn of the session, or as the first
-// turn of a new session of the agent if sessionID is uuid.Nil. parent is the
-// session whose agent opens the new session, or nil if a client opens it,
-// and owner owns the new session. The text is kept in the event log, not in
-// the store. Accept returns the
+// turn of a new session of the agent if sessionID is uuid.Nil, which the
+// sender sent. parent is the session whose agent opens the new session, or
+// nil if a client opens it, and the sender owns a new session. The text is
+// kept in the event log, not in the store. Accept returns the
 // errors of store.CreateSession and store.CreateTurn.
-func (d *Driver) Accept(ctx context.Context, agentID, sessionID uuid.UUID, text string, parent *store.Session, owner store.Owner) (store.Turn, error) {
+func (d *Driver) Accept(ctx context.Context, agentID, sessionID uuid.UUID, text string, parent *store.Session, sender store.Person) (store.Turn, error) {
 	id, err := uuid.NewV7()
 	if err != nil {
 		return store.Turn{}, err
@@ -198,9 +198,9 @@ func (d *Driver) Accept(ctx context.Context, agentID, sessionID uuid.UUID, text 
 	var turn store.Turn
 	var queued int
 	if sessionID == uuid.Nil {
-		_, turn, queued, err = d.store.CreateSession(ctx, agentID, id, d.config.MaxQueuedTurns, parent, owner)
+		_, turn, queued, err = d.store.CreateSession(ctx, agentID, id, d.config.MaxQueuedTurns, parent, sender)
 	} else {
-		turn, queued, err = d.store.CreateTurn(ctx, id, sessionID, d.config.MaxQueuedTurns)
+		turn, queued, err = d.store.CreateTurn(ctx, id, sessionID, sender, d.config.MaxQueuedTurns)
 	}
 	switch {
 	case errors.Is(err, store.ErrQueueFull):

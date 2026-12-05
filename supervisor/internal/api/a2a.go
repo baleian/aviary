@@ -117,10 +117,6 @@ var errNoTask = a2a.NewError(a2a.ErrTaskNotFound, "no such task")
 // errTaskEnded refuses what only a task that has not ended takes.
 var errTaskEnded = coded(a2a.ErrUnsupportedOperation, "the task has ended", "turn_ended")
 
-// errNotOwner refuses to send to a context, or to a task in it, a caller who
-// may only read it: an administrator, in the context of another.
-var errNotOwner = coded(a2a.ErrUnauthorized, "only the owner of the context sends to it", errForbidden.body.Code)
-
 // coded returns the A2A error of the kind for a refusal. The protocol's
 // errors are fewer than the refusals, so the error also names its refusal:
 // by a code, in the metadata of its ErrorInfo. A refusal that the API under
@@ -194,18 +190,17 @@ func (h a2aHandler) SendStreamingMessage(ctx context.Context, request *a2a.SendM
 // again. Any other message is queued as the next turn of its context's
 // session, or as the first of a new session if it names no context.
 func (h a2aHandler) accept(ctx context.Context, request *a2a.SendMessageRequest) (store.Turn, *a2a.TaskStatus, error) {
-	// The token of a person's latest message is kept, sealed: the egress
-	// gateway puts it into the requests of the person's sessions to the
-	// endpoints that take it, and the person's agents call agents as the
-	// person while it lasts.
+	// The token of a person's latest message is kept, sealed: while it
+	// lasts, the egress gateway puts it into the requests of the turns that
+	// the person sends to the endpoints that take it, and the agents call
+	// agents as the person in those turns.
 	if who := callerOf(ctx); who.person != nil && who.session == nil && h.secrets.Keys != nil {
-		person := who.person
-		owner := ownerOf(ctx)
-		sealed, err := h.secrets.Keys.Seal(person.Token, owner.TokenPlace())
+		sender := personOf(ctx)
+		sealed, err := h.secrets.Keys.Seal(who.person.Token, sender.TokenPlace())
 		if err != nil {
 			return store.Turn{}, nil, err
 		}
-		if err := h.events.KeepToken(ctx, owner, sealed, person.Expiry); err != nil {
+		if err := h.events.KeepToken(ctx, sender, sealed, who.person.Expiry); err != nil {
 			return store.Turn{}, nil, err
 		}
 	}
@@ -225,7 +220,7 @@ func (h a2aHandler) accept(ctx context.Context, request *a2a.SendMessageRequest)
 	session := uuid.Nil
 	var parent *store.Session
 	if message.ContextID != "" {
-		found, err := h.sessionIn(ctx, message.ContextID, true)
+		found, err := h.sessionIn(ctx, message.ContextID)
 		if err != nil {
 			return store.Turn{}, nil, err
 		}
@@ -240,7 +235,7 @@ func (h a2aHandler) accept(ctx context.Context, request *a2a.SendMessageRequest)
 		}
 		parent = &calling
 	}
-	turn, err := h.driver.Accept(ctx, agentOf(ctx).ID, session, text, parent, ownerOf(ctx))
+	turn, err := h.driver.Accept(ctx, agentOf(ctx).ID, session, text, parent, personOf(ctx))
 	if err != nil {
 		return store.Turn{}, nil, refused(err)
 	}
@@ -272,7 +267,7 @@ func textOf(message *a2a.Message) (string, error) {
 // the message does not answer the request, answer also returns the status
 // that asks again.
 func (h a2aHandler) answer(ctx context.Context, message *a2a.Message) (store.Turn, *a2a.TaskStatus, error) {
-	turn, err := h.turnOf(ctx, message.TaskID, true)
+	turn, err := h.turnOf(ctx, message.TaskID)
 	switch {
 	case err != nil:
 		return store.Turn{}, nil, err
@@ -326,9 +321,8 @@ func addressed(turn store.Turn, record *events.Record, message *a2a.Message) (*a
 }
 
 // sessionIn returns the session that the context ID names, if it names a
-// session of the agent that the caller may read, or nil. If send is set,
-// the caller must also be one who may send to the session.
-func (h a2aHandler) sessionIn(ctx context.Context, contextID string, send bool) (*store.Session, error) {
+// session of the agent that the caller may use, or nil.
+func (h a2aHandler) sessionIn(ctx context.Context, contextID string) (*store.Session, error) {
 	id, err := uuid.Parse(contextID)
 	if err != nil {
 		return nil, nil
@@ -339,20 +333,15 @@ func (h a2aHandler) sessionIn(ctx context.Context, contextID string, send bool) 
 		return nil, nil
 	case err != nil:
 		return nil, err
-	}
-	switch read, sends := h.sessionAccess(ctx, session); {
-	case !read:
+	case !h.mayUseSession(ctx, session):
 		return nil, nil
-	case send && !sends:
-		return nil, errNotOwner
 	}
 	return &session, nil
 }
 
 // turnOf returns the turn of the task, if it is a turn of the agent in a
-// session that the caller may read. If send is set, the caller must also be
-// one who may send to the session.
-func (h a2aHandler) turnOf(ctx context.Context, task a2a.TaskID, send bool) (store.Turn, error) {
+// session that the caller may use.
+func (h a2aHandler) turnOf(ctx context.Context, task a2a.TaskID) (store.Turn, error) {
 	id, err := uuid.Parse(string(task))
 	if err != nil {
 		return store.Turn{}, errNoTask
@@ -364,7 +353,7 @@ func (h a2aHandler) turnOf(ctx context.Context, task a2a.TaskID, send bool) (sto
 	if err != nil {
 		return store.Turn{}, err
 	}
-	session, err := h.sessionIn(ctx, turn.SessionID.String(), send)
+	session, err := h.sessionIn(ctx, turn.SessionID.String())
 	switch {
 	case err != nil:
 		return store.Turn{}, err
@@ -633,7 +622,7 @@ func requestOf(event events.Event) string {
 
 // GetTask returns the task of a turn of the agent.
 func (h a2aHandler) GetTask(ctx context.Context, request *a2a.GetTaskRequest) (*a2a.Task, error) {
-	turn, err := h.turnOf(ctx, request.ID, false)
+	turn, err := h.turnOf(ctx, request.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -660,7 +649,7 @@ func (h a2aHandler) ListTasks(ctx context.Context, request *a2a.ListTasksRequest
 		}
 	}
 	listed := &a2a.ListTasksResponse{Tasks: []*a2a.Task{}, PageSize: size}
-	session, err := h.sessionIn(ctx, request.ContextID, false)
+	session, err := h.sessionIn(ctx, request.ContextID)
 	if err != nil || session == nil {
 		return listed, err
 	}
@@ -739,7 +728,7 @@ read:
 // CancelTask cancels the turn of a task, and returns the task: once the turn
 // has ended, if it runs. Cancelling a cancelled task returns it as it is.
 func (h a2aHandler) CancelTask(ctx context.Context, request *a2a.CancelTaskRequest) (*a2a.Task, error) {
-	turn, err := h.turnOf(ctx, request.ID, true)
+	turn, err := h.turnOf(ctx, request.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -761,7 +750,7 @@ func (h a2aHandler) CancelTask(ctx context.Context, request *a2a.CancelTaskReque
 // happens in the turn until it has.
 func (h a2aHandler) SubscribeToTask(ctx context.Context, request *a2a.SubscribeToTaskRequest) iter.Seq2[a2a.Event, error] {
 	return func(yield func(a2a.Event, error) bool) {
-		turn, err := h.turnOf(ctx, request.ID, false)
+		turn, err := h.turnOf(ctx, request.ID)
 		switch {
 		case err != nil:
 			yield(nil, err)

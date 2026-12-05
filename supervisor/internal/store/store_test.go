@@ -69,7 +69,7 @@ func (s supervisor) agentOf(harness string) store.Agent {
 // turn, which is queued.
 func (s supervisor) begin(harness string) (uuid.UUID, store.Turn) {
 	s.t.Helper()
-	session, turn, _, err := s.CreateSession(ctx, s.agentOf(harness).ID, uuid.New(), 0, nil, store.Owner{})
+	session, turn, _, err := s.CreateSession(ctx, s.agentOf(harness).ID, uuid.New(), 0, nil, store.Person{})
 	if err != nil {
 		s.t.Fatal(err)
 	}
@@ -90,7 +90,7 @@ func (s supervisor) session() uuid.UUID {
 // queue queues the session's next turn.
 func (s supervisor) queue(session uuid.UUID) store.Turn {
 	s.t.Helper()
-	turn, _, err := s.CreateTurn(ctx, uuid.New(), session, 0)
+	turn, _, err := s.CreateTurn(ctx, uuid.New(), session, store.Person{}, 0)
 	if err != nil {
 		s.t.Fatal(err)
 	}

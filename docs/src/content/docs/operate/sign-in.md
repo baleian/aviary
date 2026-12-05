@@ -93,20 +93,30 @@ may make is refused with `403 forbidden`.
 | Agents: reading and listing | The space's editors and members. |
 | Agents: registering, changing and deleting | The space's editors. |
 | An agent's card, and a message that begins a session | The space's editors and members. |
-| A session: reading it, its tasks, and following them | The session's owner, and administrators. |
-| A session: sending to it, answering for it, cancelling its tasks, and ending it | The session's owner. Administrators end any session, and send to one without an owner. |
+| A session: reading it and its tasks, following them, sending to it, answering for it, cancelling its tasks, and ending it | The session's owner, and administrators. |
 
 ### Sessions
 
 A session belongs to whoever opened it: the person or service whose token
 sent its first message, by the token's issuer and subject. Others do not see
-it, but administrators, who read every session and end any. Only the owner
-sends to a session: an administrator who sends to another's is refused with
-the A2A error `forbidden`. A session that was opened before callers signed
-in has no owner, and only administrators see it and send to it.
+it, but administrators, who read, send to and end every session. A session
+that was opened before callers signed in has no owner, and only
+administrators see it.
 
 `GET /v1/agents/{agent}/sessions` lists the caller's own sessions, and every
 session to an administrator.
+
+Each turn runs as its sender, also in another's session: its requests to
+the endpoints that take [users' tokens](#users-tokens) carry the sender's
+token, the egress gateway's [log](#logs) names the sender, and its agent
+[calls agents](#clients) as the sender. The
+[activity extension](../reference/extensions/activity/v1.md) names each
+turn's sender. All who may send to a session answer the approval requests of
+its turns and cancel them, whoever sent them.
+
+All who send to a session share its sandbox: its files, and what the harness
+remembers of the conversation, also what an earlier turn fetched with its
+sender's token. The agent is not told who sent each message.
 
 ### Who calls
 
@@ -116,9 +126,9 @@ that does not match as you meant.
 
 ## Users' tokens
 
-A model provider or an MCP server can take the token of the session's owner
-in place of a key of its own, such as an AI gateway that knows your users:
-its requests carry the owner's token as `Authorization: Bearer`. Register it
+A model provider or an MCP server can take the token of the turn's sender in
+place of a key of its own, such as an AI gateway that knows your users: its
+requests carry the sender's token as `Authorization: Bearer`. Register it
 with `"auth": "user_token"`, or `--user-token`. Only a provider or server at
 a host that `auth.userTokenHosts` names can be registered so, and only where
 callers sign in:
@@ -131,8 +141,8 @@ auth:
 
 The egress gateway puts the token into the requests, as it puts keys in: the
 sandbox never holds it, so the agent cannot read it or send it elsewhere.
-The token is the one that the owner's latest message to any of the owner's
-sessions carried. The Supervisors keep it in the event log until it expires,
+The token is the one that the sender's latest message to any session
+carried. The Supervisors keep it in the event log until it expires,
 sealed with the installation's
 [encryption key](./installation.md#encryption-keys), and never in the
 database. An installation without an encryption key keeps none: its
@@ -140,7 +150,7 @@ providers and servers cannot take the users' tokens, and its agents call no
 agents.
 
 A turn that outlasts the token fails: the provider is not sent an expired
-token. The owner's next message brings a new one. Where tokens are short,
+token. The sender's next message brings a new one. Where tokens are short,
 the identity provider's token lifetime bounds a turn.
 
 ## Clients
@@ -159,14 +169,14 @@ names each issuer in `securitySchemes`, as an OpenID Connect scheme by its
 discovery document, and asks for one of them in `securityRequirements`.
 Reading the card takes a token too.
 
-**Agents** in sandboxes call agents as the owner of their session, with the
-owner's roles: also agents of other spaces in which the owner has a role,
-and none that the owner does not see. A session that an agent opens is the
-owner's, and its endpoints get the owner's token. The Supervisors check the
-owner's latest token for each call: once it expires, the agent's calls are
-refused with `403 forbidden` until the owner's next message. An agent of a
-session without an owner calls no one, and an agent calls nothing but
-agents.
+**Agents** in sandboxes call agents as the sender of their turn, with the
+sender's roles: also agents of other spaces in which the sender has a role,
+and none that the sender does not see. A session that an agent opens is the
+sender's, and so are its turns. The Supervisors check the sender's latest
+token for each call: once it expires, the agent's calls are refused with
+`403 forbidden` until the sender's next message. An agent of a turn without
+a sender, sent before callers signed in, calls no one, and an agent calls
+nothing but agents.
 
 `GET /healthz` and the metrics port take no token.
 
@@ -178,6 +188,6 @@ caller's `user` and `issuer`, its subject and identity provider, and for an
 agent its `session` and the `root` session of its chain. A token that the API refuses is logged with the
 reason, without the token.
 
-The egress gateway's log names the owner of the session from which each
+The egress gateway's log names the sender of the turn from which each
 connection and request comes, as `user` and `issuer`: see
 [The log](./egress.md#the-log).

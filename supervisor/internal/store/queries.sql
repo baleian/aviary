@@ -181,10 +181,10 @@ select pg_advisory_xact_lock(hashtextextended('aviary:queue:' || current_schema(
 
 -- name: CreateTurn :one
 -- Returns no row if the session does not exist or has ended.
-insert into turns (id, session_id, seq, state)
+insert into turns (id, session_id, seq, state, sender_issuer, sender_subject)
 select @id::uuid, sessions.id,
        (select coalesce(max(seq), 0) + 1 from turns where session_id = sessions.id),
-       'queued'
+       'queued', sqlc.narg(sender_issuer)::text, sqlc.narg(sender_subject)::text
 from sessions where sessions.id = @session_id and sessions.ended_at is null
 returning *;
 
@@ -283,10 +283,10 @@ where session_id = @session_id and ended_at is null and state = 'running';
 
 -- name: RunningProvider :one
 -- Returns the session's running turn, its agent and the agent's space, the
--- session's owner, and the provider of the agent's model. The index of the
+-- turn's sender, and the provider of the agent's model. The index of the
 -- unfinished turns serves it.
 select turns.id as turn_id, sessions.agent_id, coalesce(sessions.sandbox, '')::text as sandbox, spaces.name as space,
-       coalesce(sessions.owner_issuer, '')::text as owner_issuer, coalesce(sessions.owner_subject, '')::text as owner_subject,
+       coalesce(turns.sender_issuer, '')::text as sender_issuer, coalesce(turns.sender_subject, '')::text as sender_subject,
        sqlc.embed(providers)
 from turns
 join sessions on sessions.id = turns.session_id
@@ -297,9 +297,9 @@ where turns.session_id = @session_id and turns.ended_at is null and turns.state 
 
 -- name: RunningMcpServer :one
 -- Returns the session's running turn, its agent and the agent's space, the
--- session's owner, and the MCP server, if the agent uses the server.
+-- turn's sender, and the MCP server, if the agent uses the server.
 select turns.id as turn_id, sessions.agent_id, coalesce(sessions.sandbox, '')::text as sandbox, spaces.name as space,
-       coalesce(sessions.owner_issuer, '')::text as owner_issuer, coalesce(sessions.owner_subject, '')::text as owner_subject,
+       coalesce(turns.sender_issuer, '')::text as sender_issuer, coalesce(turns.sender_subject, '')::text as sender_subject,
        sqlc.embed(mcp_servers)
 from turns
 join sessions on sessions.id = turns.session_id
@@ -312,10 +312,10 @@ where turns.session_id = @session_id and turns.ended_at is null and turns.state 
 
 -- name: LastDispatchedTurn :one
 -- Returns the session's dispatched turn with the highest number, its agent
--- and the agent's space, and the session's owner; the unique key on
+-- and the agent's space, and the turn's sender; the unique key on
 -- (session_id, seq) serves the order.
 select turns.id as turn_id, sessions.agent_id, coalesce(sessions.sandbox, '')::text as sandbox, spaces.name as space,
-       coalesce(sessions.owner_issuer, '')::text as owner_issuer, coalesce(sessions.owner_subject, '')::text as owner_subject
+       coalesce(turns.sender_issuer, '')::text as sender_issuer, coalesce(turns.sender_subject, '')::text as sender_subject
 from turns
 join sessions on sessions.id = turns.session_id
 join agents on agents.id = sessions.agent_id

@@ -32,7 +32,7 @@ type Callers struct {
 	DefaultSpace auth.Roles
 	Spaces       Spaces
 	// UserTokenHosts are the hosts of the endpoints that may get the tokens
-	// of the sessions' owners, which the egress gateway puts into their
+	// of the turns' senders, which the egress gateway puts into their
 	// requests.
 	UserTokenHosts []sandbox.Host
 }
@@ -88,12 +88,12 @@ var (
 	errNoToken = refusal(http.StatusUnauthorized, "unauthenticated",
 		"the request needs a bearer token of one of the installation's identity providers")
 	errForbidden = refusal(http.StatusForbidden, "forbidden", "the caller may not do this")
-	// errNoOneToActFor refuses an agent whose session has no owner, for whom
-	// it would call, where callers sign in.
-	errNoOneToActFor = refusal(http.StatusForbidden, "forbidden", "the agent works for no one: its session has no owner")
-	// errOwnerTokenGone refuses an agent for whose owner the Supervisors keep
-	// no token that is still valid.
-	errOwnerTokenGone = refusal(http.StatusForbidden, "forbidden",
+	// errNoOneToActFor refuses an agent whose turn has no sender, for whom it
+	// would call, where callers sign in.
+	errNoOneToActFor = refusal(http.StatusForbidden, "forbidden", "the agent works for no one: its turn has no sender")
+	// errSenderTokenGone refuses an agent for whose turn's sender the
+	// Supervisors keep no token that is still valid.
+	errSenderTokenGone = refusal(http.StatusForbidden, "forbidden",
 		"the token of the person for whom the agent works has expired: their next message brings a new one")
 )
 
@@ -155,9 +155,9 @@ func (r *recorder) Flush() {
 
 // identify finds out who sends each request. A sandbox's request is an
 // agent's, which may call agents over A2A and nothing else, and where
-// callers sign in does so as the owner of its session. Any other request
-// needs a token of one of the issuers there, and its handler checks what the
-// caller may do.
+// callers sign in does so as the sender of the turn that runs in its
+// session. Any other request needs a token of one of the issuers there, and
+// its handler checks what the caller may do.
 func (a *api) identify(next http.Handler) http.Handler {
 	return handler(func(w http.ResponseWriter, r *http.Request) error {
 		who := callerOf(r.Context())
@@ -166,7 +166,7 @@ func (a *api) identify(next http.Handler) http.Handler {
 			return nil
 		}
 		if r.Header.Get(gateway.SandboxHeader) != "" {
-			session, err := a.sandboxSession(r)
+			session, running, err := a.sandboxSession(r)
 			if err != nil {
 				return err
 			}
@@ -175,7 +175,7 @@ func (a *api) identify(next http.Handler) http.Handler {
 				return errOnlyA2A
 			}
 			if a.callers.People != nil {
-				person, err := a.onBehalfOf(r.Context(), session)
+				person, err := a.onBehalfOf(r.Context(), running)
 				if err != nil {
 					return err
 				}
@@ -207,31 +207,32 @@ func (a *api) identify(next http.Handler) http.Handler {
 }
 
 // onBehalfOf returns the person or service for whom an agent works: the
-// owner of its session, which is the owner of the first session of its
-// chain, by the owner's latest token while it lasts. The agent has the
-// owner's roles.
-func (a *api) onBehalfOf(ctx context.Context, session store.Session) (auth.Caller, error) {
-	if session.Owner.IsZero() {
+// sender of the turn that runs in its session, by the sender's latest token
+// while it lasts. The agent has the sender's roles, and the turns that it
+// sends have the same sender.
+func (a *api) onBehalfOf(ctx context.Context, turn store.Turn) (auth.Caller, error) {
+	sender := turn.Sender
+	switch {
+	case sender.IsZero():
 		return auth.Caller{}, errNoOneToActFor
+	case a.secrets.Keys == nil:
+		return auth.Caller{}, errSenderTokenGone
 	}
-	if a.secrets.Keys == nil {
-		return auth.Caller{}, errOwnerTokenGone
-	}
-	sealed, found, err := a.events.Token(ctx, session.Owner)
+	sealed, found, err := a.events.Token(ctx, sender)
 	switch {
 	case err != nil:
 		return auth.Caller{}, err
 	case !found:
-		return auth.Caller{}, errOwnerTokenGone
+		return auth.Caller{}, errSenderTokenGone
 	}
-	token, err := a.secrets.Keys.Open(sealed, session.Owner.TokenPlace())
+	token, err := a.secrets.Keys.Open(sealed, sender.TokenPlace())
 	if err != nil {
 		return auth.Caller{}, err
 	}
 	person, err := a.callers.People.Caller(ctx, token)
-	if err != nil || person.Issuer != session.Owner.Issuer || person.Subject != session.Owner.Subject {
-		slog.InfoContext(ctx, "the token of an agent's owner refused", "session", session.ID, "error", err)
-		return auth.Caller{}, errOwnerTokenGone
+	if err != nil || person.Issuer != sender.Issuer || person.Subject != sender.Subject {
+		slog.InfoContext(ctx, "the token of the sender of an agent's turn refused", "turn", turn.ID, "error", err)
+		return auth.Caller{}, errSenderTokenGone
 	}
 	return person, nil
 }

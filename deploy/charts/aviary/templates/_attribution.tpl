@@ -1,7 +1,7 @@
 {{/*
 Additions to the egress gateway's configuration, so that each line of its
 access log says whom a sandbox's traffic is for: the turn, session, agent and
-space, and the session's owner, its user and the user's issuer.
+space, and the turn's sender, its user and the user's issuer.
 The gateway asks the Supervisors when a sandbox opens a connection, and again
 for each request that it reads. A connection or request that they do not
 answer for fails. The answer for a request that names an MCP server in
