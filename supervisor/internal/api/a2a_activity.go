@@ -56,22 +56,25 @@ type turnRecord struct {
 	Approvals  []json.RawMessage `json:"approvals,omitempty"`
 }
 
-// sender is the sender of a turn, as a record shows it.
+// sender is the sender of a turn, as a record shows it, with the name that
+// went with the turn's message while the record has the message.
 type sender struct {
 	Issuer  string `json:"issuer"`
 	Subject string `json:"subject"`
+	Name    string `json:"name,omitempty"`
 }
 
 // recorded returns the metadata of a turn's task for a caller of the
-// activity extension: the turn's record, with its items if withItems.
-func recorded(turn store.Turn, items []json.RawMessage, record *events.Record, withItems bool) (map[string]any, error) {
+// activity extension: the turn's record, with its items if withItems, and
+// with the sender's name, if it has one.
+func recorded(turn store.Turn, name string, items []json.RawMessage, record *events.Record, withItems bool) (map[string]any, error) {
 	shown := turnRecord{
 		ID: turn.ID.String(), SessionID: turn.SessionID.String(), Seq: turn.Seq, State: turnShown(turn).State,
 		CreatedAt: turn.CreatedAt, StartedAt: turn.StartedAt, EndedAt: turn.EndedAt,
 		StopReason: turn.StopReason, Failure: turn.Failure, Usage: turn.Usage, Incomplete: turn.RecordIncomplete,
 	}
 	if !turn.Sender.IsZero() {
-		shown.Sender = &sender{Issuer: turn.Sender.Issuer, Subject: turn.Sender.Subject}
+		shown.Sender = &sender{Issuer: turn.Sender.Issuer, Subject: turn.Sender.Subject, Name: name}
 	}
 	if withItems {
 		shown.Items = items

@@ -169,6 +169,7 @@ func TestSignIn(t *testing.T) {
 	}
 	administrator := meOf(t, alice).Subject
 	joined := &conversation{t: t, agent: agent, remote: administering, session: c.session}
+	following := followSession(t, carol, c.session)
 	saidByAlice := "say " + unique("mine")
 	sentByAlice, sentByCarol := joined.send(saidByAlice), c.send("say "+unique("again"))
 	mine, again := joined.end(sentByAlice.ID), c.end(sentByCarol.ID)
@@ -177,6 +178,20 @@ func TestSignIn(t *testing.T) {
 	}
 	if again.State != "completed" || again.Sender.Subject != meOf(t, carol).Subject || again.StartedAt == nil || mine.EndedAt == nil || !again.StartedAt.After(*mine.EndedAt) {
 		t.Errorf("carol's turn sent with the administrator's = %+v, want one of carol that began after the administrator's (%+v) ended", again, mine)
+	}
+	// carol is told of both turns as they are queued, with their senders.
+	for _, want := range []struct {
+		task       a2a.TaskID
+		user, name string
+	}{{sentByAlice.ID, administrator, "alice"}, {sentByCarol.ID, meOf(t, carol).Subject, "carol"}} {
+		select {
+		case event := <-following:
+			if event.Task != string(want.task) || event.Sender == nil || event.Sender.Subject != want.user || event.Sender.Name != want.name {
+				t.Errorf("carol is told %+v, want the task %s of %s", event, want.task, want.name)
+			}
+		case <-time.After(soon):
+			t.Fatalf("carol is not told of the task %s", want.task)
+		}
 	}
 	// carol reads what the administrator said, and the answer, in the task's
 	// history.

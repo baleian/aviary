@@ -23,10 +23,16 @@ func TestPeople(t *testing.T) {
 		t.Fatal(err)
 	}
 	caller, err := people.Caller(ctx, open.TokenWith(t, map[string]any{
-		"sub": "alice", "groups": []string{"team-a", "aviary-admins"}, "realm_access": map[string]any{"roles": []string{"lead"}},
+		"sub": "alice", "preferred_username": "Alice", "groups": []string{"team-a", "aviary-admins"},
+		"realm_access": map[string]any{"roles": []string{"lead"}},
 	}))
 	if err != nil || caller.Subject != "alice" || caller.Issuer != open.URL {
 		t.Fatalf("Caller = %+v, %v, want alice of the first issuer", caller, err)
+	}
+	for claim, want := range map[string]string{"preferred_username": "Alice", "realm_access.roles": "lead", "nothing": ""} {
+		if name := caller.Name(claim); name != want {
+			t.Errorf("the name in %s = %q, want %q", claim, name, want)
+		}
 	}
 	for _, rules := range [][]auth.Rule{
 		{{Claim: "groups", Values: []string{"aviary-admins"}}},

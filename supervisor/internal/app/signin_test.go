@@ -373,7 +373,7 @@ func TestRolesInSpaces(t *testing.T) {
 
 	// A session without an owner, opened before callers signed in, is the
 	// administrators'.
-	ownerless, first, _, err := s.store.CreateSession(context.Background(), uuid.MustParse(agent.ID), uuid.New(), nil, 0, nil, store.Person{})
+	ownerless, first, _, err := s.store.CreateSession(context.Background(), uuid.MustParse(agent.ID), uuid.New(), nil, 0, nil, store.Person{}, "")
 	if err != nil {
 		t.Fatal(err)
 	}

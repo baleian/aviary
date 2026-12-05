@@ -223,6 +223,24 @@ type Session struct {
 	LastTurn *Turn `json:"last_turn,omitempty"`
 }
 
+// SessionEvent is an event of a session, as GET
+// /v1/sessions/{session}/events tells it: that a turn of the session was
+// queued.
+type SessionEvent struct {
+	// Task is the ID of the turn's task.
+	Task string `json:"task"`
+	// Sender is who sent the turn's message, where callers sign in.
+	Sender *Sender `json:"sender,omitempty"`
+}
+
+// Sender is the person or service that sent a turn's message: the issuer of
+// its token, its subject there, and its name if the token has one.
+type Sender struct {
+	Issuer  string `json:"issuer"`
+	Subject string `json:"subject"`
+	Name    string `json:"name,omitempty"`
+}
+
 // Sessions is the response that lists sessions, newest first.
 type Sessions struct {
 	Sessions []Session `json:"sessions"`

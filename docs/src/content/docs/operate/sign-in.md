@@ -111,8 +111,12 @@ the endpoints that take [users' tokens](#users-tokens) carry the sender's
 token, the egress gateway's [log](#logs) names the sender, and its agent
 [calls agents](#clients) as the sender. The
 [activity extension](../reference/extensions/activity/v1.md) names each
-turn's sender. All who may send to a session answer the approval requests of
-its turns and cancel them, whoever sent them.
+turn's sender. Aviary keeps each sender's name as the claim that
+`auth.nameClaim` names, `preferred_username` by default, has it in their
+latest message, and shows it with all their turns. A session's
+[events](../reference/api/sessions.md#events) tell each turn and its sender
+as it is queued. All who may send to a session answer the approval requests
+of its turns and cancel them, whoever sent them.
 
 All who send to a session share its sandbox: its files, and what the harness
 remembers of the conversation, also what an earlier turn fetched with its

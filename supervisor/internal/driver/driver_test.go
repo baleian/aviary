@@ -97,7 +97,7 @@ func (i *installation) session(agent store.Agent) *store.Session {
 func (i *installation) idle() *store.Session {
 	i.t.Helper()
 	session := i.session(store.Agent{})
-	begun, turn, _, err := i.store.CreateSession(ctx, session.AgentID, uuid.New(), nil, 0, nil, store.Person{})
+	begun, turn, _, err := i.store.CreateSession(ctx, session.AgentID, uuid.New(), nil, 0, nil, store.Person{}, "")
 	if err != nil {
 		i.t.Fatal(err)
 	}
@@ -126,7 +126,7 @@ func sent(text string) json.RawMessage {
 // of a session that has not begun.
 func (i *installation) send(driver *Driver, session *store.Session, text string) store.Turn {
 	i.t.Helper()
-	turn, err := driver.Accept(ctx, session.AgentID, session.ID, sent(text), nil, store.Person{})
+	turn, err := driver.Accept(ctx, session.AgentID, session.ID, sent(text), nil, store.Person{}, "")
 	if err != nil {
 		i.t.Fatal(err)
 	}
@@ -1325,7 +1325,7 @@ func TestASessionThatIsNotUsedForLongerThanRetentionEnds(t *testing.T) {
 	if reason := i.sessionOf(session.ID).EndReason; reason != store.EndExpired {
 		t.Errorf("end reason of the session = %q, want expired", reason)
 	}
-	if _, err := driver.Accept(ctx, session.AgentID, session.ID, sent("once more"), nil, store.Person{}); !errors.Is(err, store.ErrSessionEnded) {
+	if _, err := driver.Accept(ctx, session.AgentID, session.ID, sent("once more"), nil, store.Person{}, ""); !errors.Is(err, store.ErrSessionEnded) {
 		t.Errorf("Accept on an ended session = %v, want ErrSessionEnded", err)
 	}
 	if len(i.service.Made()) != 0 || len(i.service.Given()) != 2 {

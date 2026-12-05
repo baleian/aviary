@@ -33,6 +33,11 @@ auth:
   #   - claim: groups
   #     values: [aviary-admins]
   admins: []
+  # The claim of a token that holds its caller's name, named as the claim
+  # of a rule. Each sender's name is kept as their latest message's token
+  # has it, and shown with their turns, so that others in a session see who
+  # sent them.
+  nameClaim: preferred_username
   # The hosts of the model providers and MCP servers that may take the token
   # of a turn's sender in place of a key of their own, as URLs whose paths
   # are ignored, as egress.allowedHosts has them. The egress gateway puts the

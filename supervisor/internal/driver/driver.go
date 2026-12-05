@@ -187,10 +187,12 @@ func (d *Driver) MaxAgentDepth() int {
 
 // Accept queues the message, A2A's JSON as the client sent it, as the next
 // turn of the session, or as the first turn of a new session of the agent if
-// sessionID is uuid.Nil, which the sender sent. parent is the session whose agent opens the new session, or
-// nil if a client opens it, and the sender owns a new session. Accept returns
-// the errors of store.CreateSession and store.CreateTurn.
-func (d *Driver) Accept(ctx context.Context, agentID, sessionID uuid.UUID, message json.RawMessage, parent *store.Session, sender store.Person) (store.Turn, error) {
+// sessionID is uuid.Nil, which the sender sent, and tells the session's
+// stream of the turn. name is the sender's name, or empty. parent is the
+// session whose agent opens the new session, or nil if a client opens it, and
+// the sender owns a new session. Accept returns the errors of
+// store.CreateSession and store.CreateTurn.
+func (d *Driver) Accept(ctx context.Context, agentID, sessionID uuid.UUID, message json.RawMessage, parent *store.Session, sender store.Person, name string) (store.Turn, error) {
 	id, err := uuid.NewV7()
 	if err != nil {
 		return store.Turn{}, err
@@ -198,9 +200,9 @@ func (d *Driver) Accept(ctx context.Context, agentID, sessionID uuid.UUID, messa
 	var turn store.Turn
 	var queued int
 	if sessionID == uuid.Nil {
-		_, turn, queued, err = d.store.CreateSession(ctx, agentID, id, message, d.config.MaxQueuedTurns, parent, sender)
+		_, turn, queued, err = d.store.CreateSession(ctx, agentID, id, message, d.config.MaxQueuedTurns, parent, sender, name)
 	} else {
-		turn, queued, err = d.store.CreateTurn(ctx, id, sessionID, message, sender, d.config.MaxQueuedTurns)
+		turn, queued, err = d.store.CreateTurn(ctx, id, sessionID, message, sender, name, d.config.MaxQueuedTurns)
 	}
 	if errors.Is(err, store.ErrQueueFull) {
 		d.metrics.Refused(metrics.QueueFull)
@@ -209,6 +211,14 @@ func (d *Driver) Accept(ctx context.Context, agentID, sessionID uuid.UUID, messa
 		return store.Turn{}, err
 	}
 	d.metrics.Accepted(queued)
+	told := events.SessionTold{Turn: id, SenderName: name}
+	if !sender.IsZero() {
+		told.Sender = &sender
+	}
+	// The turn runs without it: a client that follows the session misses it.
+	if err := d.events.TellSession(ctx, turn.SessionID, told); err != nil {
+		slog.ErrorContext(ctx, "tell the session of a turn", "session", turn.SessionID, "turn", id, "error", err)
+	}
 	d.Wake()
 	return turn, nil
 }

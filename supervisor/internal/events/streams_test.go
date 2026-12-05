@@ -71,6 +71,38 @@ func itemsOf(t *testing.T, streams *events.Streams, turn uuid.UUID) ([]json.RawM
 	return record.Items()
 }
 
+// A session's stream tells the turns that are queued in the session, after a
+// position, and a reader after its last event waits for the next.
+func TestSessionStream(t *testing.T) {
+	t.Parallel()
+	streams, session := events.New(memory.New(), time.Hour), uuid.New()
+	ada := store.Person{Issuer: "https://idp.example.com", Subject: "ada"}
+	first := events.SessionTold{Turn: uuid.New(), Sender: &ada, SenderName: "Ada"}
+	if err := streams.TellSession(ctx, session, first); err != nil {
+		t.Fatal(err)
+	}
+	read, err := streams.ReadSession(ctx, session, events.Start, 0)
+	if err != nil || len(read) != 1 || read[0].Type != events.SessionTurn {
+		t.Fatalf("ReadSession = %+v, %v, want the turn", read, err)
+	}
+	var told events.SessionTold
+	if err := json.Unmarshal([]byte(read[0].Data), &told); err != nil || told.Turn != first.Turn || told.Sender == nil ||
+		*told.Sender != ada || told.SenderName != "Ada" {
+		t.Errorf("the event tells %+v, %v, want %+v", told, err, first)
+	}
+	second := uuid.New()
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		if err := streams.TellSession(context.Background(), session, events.SessionTold{Turn: second}); err != nil {
+			t.Error(err)
+		}
+	}()
+	next, err := streams.ReadSession(ctx, session, read[0].ID, 5*time.Second)
+	if err != nil || len(next) != 1 || !strings.Contains(next[0].Data, second.String()) {
+		t.Errorf("ReadSession after the first = %+v, %v, want the second turn", next, err)
+	}
+}
+
 // A rewound turn has only the TurnRewound event, and accepts its runner's
 // messages from the first again.
 func TestRewind(t *testing.T) {

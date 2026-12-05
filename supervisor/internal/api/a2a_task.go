@@ -33,8 +33,21 @@ func (h a2aHandler) task(ctx context.Context, turn store.Turn, artifacts bool, h
 	if err != nil {
 		return nil, err
 	}
-	task, err := taskOf(ctx, turn, items, record, message, artifacts)
+	name, err := h.senderName(ctx, turn)
+	if err != nil {
+		return nil, err
+	}
+	task, err := taskOf(ctx, turn, name, items, record, message, artifacts)
 	return trimmed(task, history), err
+}
+
+// senderName returns the name of the turn's sender for a caller of the
+// activity extension, whose record of the turn names the sender, or empty.
+func (h a2aHandler) senderName(ctx context.Context, turn store.Turn) (string, error) {
+	if turn.Sender.IsZero() || !tellsActivity(ctx) {
+		return "", nil
+	}
+	return h.store.Name(ctx, turn.Sender)
 }
 
 // messageOf returns the message that began the turn, as the client sent it,
@@ -76,14 +89,15 @@ func itemsOf(ctx context.Context, st *store.Store, turn store.Turn, record *even
 }
 
 // taskOf returns the turn as an A2A task in the context of its session, with
-// the turn's message, as the client sent it, and the turn's items, and its
+// the name of its sender, the turn's message, as the client sent it, and the
+// turn's items, and its
 // approval requests that wait as the record of its events has them. The
 // task's history is the message, and then a message for each of the agent's
 // messages. What the agent said is also the task's response artifact, if
 // artifacts: a part for each of the agent's messages, which read as one
 // text. For a caller of the activity extension, the task has the turn's
 // record in its metadata.
-func taskOf(ctx context.Context, turn store.Turn, items []json.RawMessage, record *events.Record, message json.RawMessage, artifacts bool) (*a2a.Task, error) {
+func taskOf(ctx context.Context, turn store.Turn, name string, items []json.RawMessage, record *events.Record, message json.RawMessage, artifacts bool) (*a2a.Task, error) {
 	task := &a2a.Task{ID: a2a.TaskID(turn.ID.String()), ContextID: turn.SessionID.String()}
 	var waiting *asked
 	if requests := waitingIn(record); turn.EndedAt == nil && len(requests) > 0 {
@@ -114,7 +128,7 @@ func taskOf(ctx context.Context, turn store.Turn, items []json.RawMessage, recor
 	}
 	if tellsActivity(ctx) {
 		var err error
-		if task.Metadata, err = recorded(turn, items, record, artifacts); err != nil {
+		if task.Metadata, err = recorded(turn, name, items, record, artifacts); err != nil {
 			return nil, err
 		}
 	}

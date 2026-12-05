@@ -235,7 +235,7 @@ func (h a2aHandler) accept(ctx context.Context, request *a2a.SendMessageRequest)
 	if err != nil {
 		return store.Turn{}, nil, err
 	}
-	turn, err := h.driver.Accept(ctx, agentOf(ctx).ID, session, encoded, parent, personOf(ctx))
+	turn, err := h.driver.Accept(ctx, agentOf(ctx).ID, session, encoded, parent, personOf(ctx), h.nameOf(ctx))
 	if err != nil {
 		return store.Turn{}, nil, refused(err)
 	}
@@ -369,11 +369,11 @@ func (h a2aHandler) turnOf(ctx context.Context, task a2a.TaskID) (store.Turn, er
 
 // untilStopping returns a context that is done when ctx is, or when the
 // Supervisor stops.
-func (h a2aHandler) untilStopping(ctx context.Context) (context.Context, context.CancelFunc) {
+func (a *api) untilStopping(ctx context.Context) (context.Context, context.CancelFunc) {
 	waiting, cancel := context.WithCancel(ctx)
 	go func() {
 		select {
-		case <-h.closing:
+		case <-a.closing:
 			cancel()
 		case <-waiting.Done():
 		}
@@ -487,7 +487,12 @@ func (h a2aHandler) stream(ctx context.Context, turn store.Turn, historyLength *
 		yield(nil, err)
 		return
 	}
-	task, err := taskOf(ctx, turn, items, record, message, true)
+	name, err := h.senderName(ctx, turn)
+	if err != nil {
+		yield(nil, err)
+		return
+	}
+	task, err := taskOf(ctx, turn, name, items, record, message, true)
 	if err != nil {
 		yield(nil, err)
 		return

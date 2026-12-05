@@ -51,7 +51,8 @@ Aviary is a core to build on. It knows its callers only by their tokens:
 - **Roles by claims.** Where callers sign in, the claims of their tokens
   make them administrators, or editors and members of
   [spaces](../operate/spaces.md), which the installation declares. Aviary
-  keeps no users or teams of its own. Without sign-in, the API serves
+  keeps no accounts or teams of its own, only the name of each person who
+  sends a message. Without sign-in, the API serves
   whoever reaches it, except that agents in sandboxes may call only other
   agents.
 

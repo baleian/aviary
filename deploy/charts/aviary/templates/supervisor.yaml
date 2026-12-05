@@ -88,6 +88,8 @@ spec:
               value: {{ .Values.auth.issuers | toJson | quote }}
             - name: AVIARY_AUTH_ADMINS
               value: {{ .Values.auth.admins | toJson | quote }}
+            - name: AVIARY_AUTH_NAME_CLAIM
+              value: {{ .Values.auth.nameClaim | quote }}
             - name: AVIARY_AUTH_USER_TOKEN_HOSTS
               value: {{ .Values.auth.userTokenHosts | toJson | quote }}
             - name: AVIARY_DEFAULT_SPACE

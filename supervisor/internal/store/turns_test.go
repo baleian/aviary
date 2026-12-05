@@ -23,7 +23,7 @@ func TestCreateTurn(t *testing.T) {
 	id := uuid.New()
 	bob := store.Person{Issuer: "https://idp.example.com", Subject: "bob"}
 	// The session's first turn has not ended.
-	second, queued, err := st.CreateTurn(ctx, id, session, nil, bob, 0)
+	second, queued, err := st.CreateTurn(ctx, id, session, nil, bob, "", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -33,7 +33,7 @@ func TestCreateTurn(t *testing.T) {
 	if kept := st.turn(id); kept.ID != id || kept.SessionID != session || kept.Sender != bob {
 		t.Errorf("Turn = %+v", kept)
 	}
-	if _, _, err := st.CreateTurn(ctx, uuid.New(), uuid.New(), nil, store.Person{}, 0); !errors.Is(err, store.ErrNotFound) {
+	if _, _, err := st.CreateTurn(ctx, uuid.New(), uuid.New(), nil, store.Person{}, "", 0); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("CreateTurn in no session: %v, want ErrNotFound", err)
 	}
 	if _, err := st.Turn(ctx, uuid.New()); !errors.Is(err, store.ErrNotFound) {
@@ -50,7 +50,7 @@ func TestConcurrentCreateTurn(t *testing.T) {
 	supervisors := st.supervisors(8)
 	numbers := make([]int, len(supervisors))
 	atOnce(len(supervisors), func(i int) {
-		turn, _, err := supervisors[i].CreateTurn(ctx, uuid.New(), session, nil, store.Person{}, 0)
+		turn, _, err := supervisors[i].CreateTurn(ctx, uuid.New(), session, nil, store.Person{}, "", 0)
 		if err != nil {
 			t.Error(err)
 		}
@@ -116,7 +116,7 @@ func TestQueueLimit(t *testing.T) {
 	supervisors := st.supervisors(len(sessions))
 	var accepted atomic.Int32
 	atOnce(len(sessions), func(i int) {
-		switch _, queued, err := supervisors[i].CreateTurn(ctx, uuid.New(), sessions[i], nil, store.Person{}, limit); {
+		switch _, queued, err := supervisors[i].CreateTurn(ctx, uuid.New(), sessions[i], nil, store.Person{}, "", limit); {
 		case err == nil:
 			accepted.Add(1)
 			if queued < 1 || queued > limit {
@@ -131,10 +131,10 @@ func TestQueueLimit(t *testing.T) {
 	}
 	// A turn that leaves the queue makes room for another.
 	st.dispatch()
-	if _, _, err := st.CreateTurn(ctx, uuid.New(), st.session(), nil, store.Person{}, limit); err != nil {
+	if _, _, err := st.CreateTurn(ctx, uuid.New(), st.session(), nil, store.Person{}, "", limit); err != nil {
 		t.Errorf("CreateTurn after a turn left the queue: %v", err)
 	}
-	if _, _, err := st.CreateTurn(ctx, uuid.New(), st.session(), nil, store.Person{}, limit); !errors.Is(err, store.ErrQueueFull) {
+	if _, _, err := st.CreateTurn(ctx, uuid.New(), st.session(), nil, store.Person{}, "", limit); !errors.Is(err, store.ErrQueueFull) {
 		t.Errorf("CreateTurn into a full queue: %v, want ErrQueueFull", err)
 	}
 }
@@ -209,7 +209,7 @@ func TestFollowTurn(t *testing.T) {
 		t.Fatal(err)
 	}
 	message := json.RawMessage(`{"messageId": "m-1", "parts": [{"text": "hello,\nagent"}], "role": "ROLE_USER"}`)
-	session, turn, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), message, 0, nil, store.Person{})
+	session, turn, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), message, 0, nil, store.Person{}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -310,6 +310,30 @@ func TestRecordTurn(t *testing.T) {
 	}
 	if unrecorded, err := st.UnrecordedTurns(ctx, time.Now().Add(time.Minute), 10); err != nil || len(unrecorded) != 0 {
 		t.Errorf("UnrecordedTurns after both were written = %+v, %v", unrecorded, err)
+	}
+}
+
+// The store keeps each sender's name as the sender's latest message gives
+// it.
+func TestPeopleNames(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	ada := store.Person{Issuer: "https://idp.example.com", Subject: "ada"}
+	if name, err := st.Name(ctx, ada); err != nil || name != "" {
+		t.Errorf("Name of someone unknown = %q, %v", name, err)
+	}
+	session := st.session()
+	for _, each := range []struct{ given, kept string }{{"Ada", "Ada"}, {"", "Ada"}, {"Ada L.", "Ada L."}} {
+		turn, _, err := st.CreateTurn(ctx, uuid.New(), session, nil, ada, each.given, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := st.CancelTurn(ctx, turn.ID); err != nil {
+			t.Fatal(err)
+		}
+		if name, err := st.Name(ctx, ada); err != nil || name != each.kept {
+			t.Errorf("Name after a message named %q = %q, %v, want %q", each.given, name, err, each.kept)
+		}
 	}
 }
 
@@ -679,7 +703,7 @@ func TestOrigins(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	session, first, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, 0, nil, store.Person{})
+	session, first, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, 0, nil, store.Person{}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -740,7 +764,7 @@ func TestCancelledContext(t *testing.T) {
 	session := st.session()
 	done, cancel := context.WithCancel(ctx)
 	cancel()
-	if _, _, err := st.CreateTurn(done, uuid.New(), session, nil, store.Person{}, 0); err == nil {
+	if _, _, err := st.CreateTurn(done, uuid.New(), session, nil, store.Person{}, "", 0); err == nil {
 		t.Error("CreateTurn with a done context succeeded")
 	}
 	if turns, err := st.Turns(ctx, session, 100, 10); err != nil || len(turns) != 1 {

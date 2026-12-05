@@ -8,7 +8,8 @@ description: Where Aviary keeps its records, what is said in turns, and the snap
 PostgreSQL keeps the agents, model providers and MCP servers, the sessions,
 and their turns: each turn's message, how it ran (its state, its times, why
 it failed, and the token usage that its harness reported), and, once it has
-ended, what the agent said and did in it.
+ended, what the agent said and did in it. Where callers sign in, it also
+keeps the name of each person who sends a message.
 Substrate keeps its records in the same database, in a schema of its own.
 See [Installation](./installation.md#your-own-database).
 

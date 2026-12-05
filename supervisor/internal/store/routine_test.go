@@ -25,11 +25,11 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 			t.Fatalf("%s: %v", what, err)
 		}
 	}
-	_, first, _, err := st.CreateSession(ctx, st.agentOf("opencode").ID, uuid.New(), nil, 500, nil, store.Person{})
+	_, first, _, err := st.CreateSession(ctx, st.agentOf("opencode").ID, uuid.New(), nil, 500, nil, store.Person{}, "")
 	must("CreateSession", err)
 	_, _, err = st.CancelTurn(ctx, first.ID)
 	must("CancelTurn", err)
-	turn, _, err := st.CreateTurn(ctx, uuid.New(), session, nil, store.Person{}, 500)
+	turn, _, err := st.CreateTurn(ctx, uuid.New(), session, nil, store.Person{}, "", 500)
 	must("CreateTurn", err)
 	_, err = st.ExpireTurns(ctx, time.Hour)
 	must("ExpireTurns", err)
@@ -41,8 +41,10 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 	must("SetSandboxState", st.SetSandboxState(ctx, session, "sandbox-1", store.SandboxAwake))
 	_, _, err = st.StartTurn(ctx, turn.ID)
 	must("StartTurn", err)
-	// A message while the turn runs waits behind it.
-	behind, _, err := st.CreateTurn(ctx, uuid.New(), session, nil, store.Person{}, 500)
+	// A message while the turn runs waits behind it, from someone who signed
+	// in.
+	ada := store.Person{Issuer: "https://idp.example.com", Subject: "ada"}
+	behind, _, err := st.CreateTurn(ctx, uuid.New(), session, nil, ada, "Ada", 500)
 	must("CreateTurn", err)
 	_, err = st.NextTurns(ctx, 10)
 	must("NextTurns", err)
@@ -87,6 +89,8 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 	must("RecordTurn", err)
 	_, err = st.TurnItems(ctx, turn.ID)
 	must("TurnItems", err)
+	_, err = st.Name(ctx, ada)
+	must("Name", err)
 	_, err = st.TurnHarness(ctx, turn.ID)
 	must("TurnHarness", err)
 	_, _, err = st.CancelTurn(ctx, behind.ID)

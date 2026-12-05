@@ -11,6 +11,7 @@ a context over [A2A](./a2a.md), and its ID is that context's.
 | --- | --- |
 | `GET /v1/agents/{agent}/sessions` | Lists the agent's sessions, newest first: `{"sessions": […]}`. Where callers sign in, the caller's own, and every session to an administrator. |
 | `GET /v1/sessions/{session}` | Returns the session. |
+| `GET /v1/sessions/{session}/events` | Streams the session's [events](#events) as server-sent events, as its turns are queued. |
 | `DELETE /v1/sessions/{session}` | Ends the session, deletes its sandbox, and returns it. `409 session_busy` while a turn of it has not ended. Ending a session that has ended deletes its sandbox if that failed before. |
 
 Where callers sign in, a session is its owner's, whose token sent its first
@@ -54,3 +55,27 @@ A turn is the task of the same ID over A2A, which has what is said in it:
 | `state` | `queued`, `running`, `completed`, `failed`, `cancelled`, or `expired`, for a turn that waited in the queue for too long. |
 | `waiting` | Whether the turn waits for a person's answer to a request of its harness. |
 | `created_at`, `ended_at` | When the message came, and when the turn ended. |
+
+## Events
+
+`GET /v1/sessions/{session}/events` tells, as server-sent events, each turn
+of the session as it is queued: those that others send too. A client
+follows a turn that it did not send with A2A's `SubscribeToTask`, whose task
+has the turn's message in its `history`.
+
+```http
+id: 1733400000000-0
+event: task
+data: {"task": "0193a8b0-5d2e-7c41-9f3a-2b6c8e1d4a70", "sender": {"issuer": "https://idp.example.com/realms/company", "subject": "5d6b1f0e-8c3a-4e7b-9a21-0f4c6d8e2b13", "name": "ada"}}
+```
+
+| Field | |
+| --- | --- |
+| `task` | The ID of the turn's task. |
+| `sender` | Where callers [sign in](../../operate/sign-in.md#sessions), who sent the turn's message: the `issuer` of its token, its `subject` there, and its `name`, from the claim that `auth.nameClaim` names, if the token has one. |
+
+A new client gets the events that come after it connects. One that comes
+back with the `Last-Event-ID` of the last event that it got gets those that
+followed, while the session has had a turn within `events.retentionSeconds`.
+The stream sends a comment when it has been silent for a while, and ends
+when the Supervisor stops: connect again.

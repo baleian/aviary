@@ -20,6 +20,9 @@ import (
 
 // Events that the Supervisor writes. All other events come from the runner.
 const (
+	// SessionTurn tells a session's stream that a turn of the session was
+	// queued, and who sent it.
+	SessionTurn = "session.turn"
 	// TurnStarted reports that the turn's harness is ready for the message.
 	TurnStarted = "turn.started"
 	// TurnRewound reports that the turn's events follow again from the
@@ -70,6 +73,31 @@ func (s *Streams) Append(ctx context.Context, turnID uuid.UUID, eventType string
 		return err
 	}
 	return s.log.Append(ctx, turnID, eventType, string(encoded))
+}
+
+// SessionTold is the data of a SessionTurn event: the turn, and who sent it
+// where callers sign in.
+type SessionTold struct {
+	Turn       uuid.UUID     `json:"turn"`
+	Sender     *store.Person `json:"sender,omitempty"`
+	SenderName string        `json:"sender_name,omitempty"`
+}
+
+// TellSession tells the session's stream that the turn was queued. The log
+// keeps the stream for as long after its last event as it keeps a turn's
+// events after the turn's record is in the store.
+func (s *Streams) TellSession(ctx context.Context, sessionID uuid.UUID, told SessionTold) error {
+	if err := s.Append(ctx, sessionID, SessionTurn, told); err != nil {
+		return err
+	}
+	return s.log.Expire(ctx, sessionID, s.kept)
+}
+
+// ReadSession returns the events of the session's stream after the position
+// after, which is Start or an event ID, oldest first, waiting up to wait for
+// one if none follow.
+func (s *Streams) ReadSession(ctx context.Context, sessionID uuid.UUID, after string, wait time.Duration) ([]Event, error) {
+	return s.log.Read(ctx, sessionID, after, wait)
 }
 
 // Receive records message seq of the turn's runner and, if eventType is not

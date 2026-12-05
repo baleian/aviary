@@ -200,6 +200,14 @@ insert into turn_messages (turn_id, message) values (@turn_id, @message);
 -- name: GetTurn :one
 select * from turns where id = @id;
 
+-- name: NamePerson :exec
+-- Keeps the person's name, writing nothing if it is the one kept.
+insert into people (issuer, subject, name) values (@issuer, @subject, @name)
+on conflict (issuer, subject) do update set name = excluded.name where people.name <> excluded.name;
+
+-- name: GetPersonName :one
+select name from people where issuer = @issuer and subject = @subject;
+
 -- name: GetTurnMessage :one
 select message from turn_messages where turn_id = @turn_id;
 

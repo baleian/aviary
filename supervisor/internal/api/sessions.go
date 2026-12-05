@@ -1,11 +1,15 @@
 package api
 
 import (
+	"encoding/json"
+	"fmt"
+	"log/slog"
 	"net/http"
 
 	"github.com/google/uuid"
 
 	v1 "aviary/api/v1"
+	"aviary/supervisor/internal/events"
 	"aviary/supervisor/internal/store"
 )
 
@@ -151,4 +155,67 @@ func (a *api) endSession(w http.ResponseWriter, r *http.Request) error {
 	}
 	respond(w, http.StatusOK, shown[0])
 	return nil
+}
+
+// sessionEvents streams the session's events, as server-sent events: a task
+// event as each turn of the session is queued, with its sender where callers
+// sign in. A client that reconnects with Last-Event-ID gets the events after
+// that one, and a new client only those that come after it. The stream ends
+// when the client leaves or the Supervisor stops.
+func (a *api) sessionEvents(w http.ResponseWriter, r *http.Request) error {
+	session, err := a.session(r)
+	if err != nil {
+		return err
+	}
+	ctx, stop := a.untilStopping(r.Context())
+	defer stop()
+	after := r.Header.Get("Last-Event-ID")
+	for after == "" {
+		// The events that the log holds already, which a new client skips.
+		held, err := a.events.ReadSession(ctx, session.ID, after, 0)
+		if err != nil {
+			return err
+		}
+		if len(held) == 0 {
+			break
+		}
+		after = held[len(held)-1].ID
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	flusher, _ := w.(http.Flusher)
+	for {
+		if flusher != nil {
+			flusher.Flush()
+		}
+		batch, err := a.events.ReadSession(ctx, session.ID, after, keepalive)
+		switch {
+		case ctx.Err() != nil:
+			return nil
+		case err != nil:
+			// The response has begun: the client sees the stream end.
+			slog.ErrorContext(ctx, "read the events of a session", "session", session.ID, "error", err)
+			return nil
+		case len(batch) == 0:
+			fmt.Fprint(w, ": keep-alive\n\n")
+			continue
+		}
+		for _, event := range batch {
+			after = event.ID
+			var told events.SessionTold
+			if event.Type != events.SessionTurn || json.Unmarshal([]byte(event.Data), &told) != nil {
+				continue
+			}
+			shown := v1.SessionEvent{Task: told.Turn.String()}
+			if told.Sender != nil {
+				shown.Sender = &v1.Sender{Issuer: told.Sender.Issuer, Subject: told.Sender.Subject, Name: told.SenderName}
+			}
+			data, err := json.Marshal(shown)
+			if err != nil {
+				return nil
+			}
+			fmt.Fprintf(w, "id: %s\nevent: task\ndata: %s\n\n", event.ID, data)
+		}
+	}
 }

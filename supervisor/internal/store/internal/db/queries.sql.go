@@ -938,6 +938,22 @@ func (q *Queries) GetMcpServer(ctx context.Context, id uuid.UUID) (McpServer, er
 	return i, err
 }
 
+const getPersonName = `-- name: GetPersonName :one
+select name from people where issuer = $1 and subject = $2
+`
+
+type GetPersonNameParams struct {
+	Issuer  string
+	Subject string
+}
+
+func (q *Queries) GetPersonName(ctx context.Context, arg GetPersonNameParams) (string, error) {
+	row := q.db.QueryRow(ctx, getPersonName, arg.Issuer, arg.Subject)
+	var name string
+	err := row.Scan(&name)
+	return name, err
+}
+
 const getProvider = `-- name: GetProvider :one
 select id, name, url, headers, api_key, created_at, updated_at, space_id, api_key_sealed, auth, api_key_ref from providers where id = $1
 `
@@ -1826,6 +1842,23 @@ select pg_advisory_xact_lock(hashtextextended('aviary:session:' || ($1::uuid)::t
 // numbered one after another.
 func (q *Queries) LockSessionTurns(ctx context.Context, sessionID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, lockSessionTurns, sessionID)
+	return err
+}
+
+const namePerson = `-- name: NamePerson :exec
+insert into people (issuer, subject, name) values ($1, $2, $3)
+on conflict (issuer, subject) do update set name = excluded.name where people.name <> excluded.name
+`
+
+type NamePersonParams struct {
+	Issuer  string
+	Subject string
+	Name    string
+}
+
+// Keeps the person's name, writing nothing if it is the one kept.
+func (q *Queries) NamePerson(ctx context.Context, arg NamePersonParams) error {
+	_, err := q.db.Exec(ctx, namePerson, arg.Issuer, arg.Subject, arg.Name)
 	return err
 }
 
