@@ -61,13 +61,14 @@ what its flags give.
 | `--api-key-file FILE` | The key, read from the file, as a secret. |
 | `--header NAME=VALUE` | A header, with its value in plain text. Repeatable. |
 | `--header-file NAME=FILE` | A header, with its value read from the file, as a secret. Repeatable. |
+| `--api-key-ref KEY`, `--header-ref NAME=KEY` | The key, or a header, with its value under the key in the space's secret store. `--header-ref` is repeatable. |
 | `--user-token` | The requests carry the token of the session's owner in place of a key. |
 
 | Flags of `mcp create` and `update` | |
 | --- | --- |
 | `--name` | The server's name. |
 | `--url` | The URL of a server over Streamable HTTP. |
-| `--header NAME=VALUE`, `--header-file NAME=FILE` | A header of a server at a URL, with its value in plain text, or read from the file as a secret. Repeatable. |
+| `--header NAME=VALUE`, `--header-file NAME=FILE`, `--header-ref NAME=KEY` | A header of a server at a URL, with its value in plain text, read from the file as a secret, or under the key in the space's secret store. Repeatable. |
 | `--user-token` | The requests of a server at a URL carry the token of the session's owner. |
 | `--command`, `--arg`, `--env NAME=VALUE` | The command of a server over stdio, its arguments and its environment. `--arg` and `--env` are repeatable, and replace all of them. |
 

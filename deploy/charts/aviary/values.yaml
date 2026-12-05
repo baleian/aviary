@@ -45,8 +45,9 @@ auth:
 # The space default, which every installation has. Where callers sign in,
 # its editors register its agents, model providers and MCP servers, and talk
 # to its agents, and its members talk to its agents: callers whose tokens
-# match one of the rules, as auth.admins has them. Other spaces are declared
-# by Space resources, which name their own. For example:
+# match one of the rules, as auth.admins has them. Its secretProvider, if
+# set, is its secret store, as a Space declares one. Other spaces are
+# declared by Space resources, which name their own. For example:
 #   default:
 #     editors:
 #       - claim: groups
@@ -54,6 +55,12 @@ auth:
 #     members:
 #       - claim: groups
 #         values: [engineering]
+#     secretProvider:
+#       vault:
+#         address: https://vault.example.com
+#         path: platform/aviary
+#         token:
+#           secretRef: {name: vault-token, key: token}
 spaces:
   default:
     editors: []

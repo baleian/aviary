@@ -1,6 +1,6 @@
 ---
 title: Spaces
-description: How an installation declares the spaces of its agents with Space resources, who uses each, and what deleting one deletes.
+description: How an installation declares the spaces of its agents with Space resources, who uses each, its secret store, and what deleting one deletes.
 ---
 
 A space holds agents, model providers and MCP servers, and the sessions of
@@ -66,6 +66,50 @@ spec:
 A change applies to the next request. The editors and members of the space
 `default` are in the chart's values `spaces.default`. Where callers do not
 sign in, the roles do nothing.
+
+## A space's secret store
+
+A space can keep the keys and header values of its model providers and MCP
+servers in a secret store of its own: a Vault or OpenBao server, whose KV
+version 2 secrets engine holds them as the keys of one secret. The Space
+names the secret, and the token with which the Supervisors read it, from a
+key of a Secret in the release's namespace:
+
+```yaml
+spec:
+  secretProvider:
+    vault:
+      address: https://vault.example.com
+      mount: secret
+      path: team-a/aviary
+      token:
+        secretRef: {name: team-a-vault, key: token}
+```
+
+`mount` is `secret` if it is left out, and the token can be in plain text,
+as `token: {value: …}`. The space's providers and servers then name a value
+by its key, as `{"secret": {"key": "openai"}}`
+([Values](../reference/api/registry.md#values)), and the egress gateway puts
+the value into their requests. The Supervisors read the secret when a value
+is needed, and keep what they read for 30 seconds: a value that changes in
+the store is used within that time. A value that cannot be read fails the
+request.
+
+The Space reports in its condition `SecretProviderReady` whether the
+Supervisors read the store, with the reason if they cannot. The chart's
+values `spaces.default.secretProvider` declare the store of the space
+`default`.
+
+:::caution
+An editor of the space can send any value of the secret to any endpoint, by
+naming its key in a provider at that endpoint. Give each space a token of
+its own, which reads only the space's secret: a token that reads more lets
+whoever changes the Space read more, by changing the path.
+:::
+
+The Supervisors read the Secrets of their namespace for the tokens: their
+role cannot be narrowed to some Secrets, since Kubernetes names them only
+one by one.
 
 ## What is in a space
 

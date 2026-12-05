@@ -28,7 +28,8 @@ func (s *Store) CreateProvider(ctx context.Context, provider Provider) (Provider
 	}
 	row, err := s.queries.CreateProvider(ctx, db.CreateProviderParams{
 		ID: id, SpaceID: spaceOr(provider.Space), Name: provider.Name, Url: provider.URL, Headers: headers,
-		ApiKey: optional(provider.APIKey.Plain), ApiKeySealed: provider.APIKey.Sealed, Auth: authOr(provider.Auth),
+		ApiKey: optional(provider.APIKey.Plain), ApiKeySealed: provider.APIKey.Sealed, ApiKeyRef: optional(provider.APIKey.Ref),
+		Auth: authOr(provider.Auth),
 	})
 	if err != nil {
 		return Provider{}, err
@@ -72,7 +73,8 @@ func (s *Store) ReplaceProvider(ctx context.Context, provider Provider) (Provide
 	}
 	row, err := s.queries.ReplaceProvider(ctx, db.ReplaceProviderParams{
 		ID: provider.ID, Name: provider.Name, Url: provider.URL, Headers: headers,
-		ApiKey: optional(provider.APIKey.Plain), ApiKeySealed: provider.APIKey.Sealed, Auth: authOr(provider.Auth),
+		ApiKey: optional(provider.APIKey.Plain), ApiKeySealed: provider.APIKey.Sealed, ApiKeyRef: optional(provider.APIKey.Ref),
+		Auth: authOr(provider.Auth),
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Provider{}, ErrNotFound
@@ -111,6 +113,9 @@ func providerFrom(row db.Provider) (Provider, error) {
 		provider.APIKey.Plain = *row.ApiKey
 	}
 	provider.APIKey.Sealed = row.ApiKeySealed
+	if row.ApiKeyRef != nil {
+		provider.APIKey.Ref = *row.ApiKeyRef
+	}
 	return provider, nil
 }
 

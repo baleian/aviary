@@ -67,7 +67,11 @@ func (a *api) readServer(w http.ResponseWriter, r *http.Request, had *store.McpS
 		}
 		keeps := had.Transport == store.TransportHTTP && had.URL == request.URL
 		var err error
-		if read.Headers, err = a.headersOf(request.Headers, maxServerHeaders, true, had.Headers, keeps, read.HeaderPlace); err != nil {
+		name, err := a.spaceName(r.Context(), read.Space)
+		if err != nil {
+			return store.McpServer{}, err
+		}
+		if read.Headers, err = a.headersOf(r.Context(), request.Headers, maxServerHeaders, true, had.Headers, keeps, read.HeaderPlace, name); err != nil {
 			return store.McpServer{}, err
 		}
 		read.URL = request.URL

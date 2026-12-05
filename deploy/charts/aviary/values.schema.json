@@ -45,7 +45,36 @@
           "additionalProperties": false,
           "properties": {
             "editors": {"$ref": "#/$defs/rules"},
-            "members": {"$ref": "#/$defs/rules"}
+            "members": {"$ref": "#/$defs/rules"},
+            "secretProvider": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "vault": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["address", "path", "token"],
+                  "properties": {
+                    "address": {"type": "string", "pattern": "^https?://"},
+                    "mount": {"type": "string"},
+                    "path": {"type": "string", "minLength": 1},
+                    "token": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "secretRef": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": ["name", "key"],
+                          "properties": {"name": {"type": "string", "minLength": 1}, "key": {"type": "string", "minLength": 1}}
+                        },
+                        "value": {"type": "string", "minLength": 1}
+                      }
+                    }
+                  }
+                }
+              }
+            }
           }
         }
       }

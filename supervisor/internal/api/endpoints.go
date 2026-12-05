@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"net/netip"
 	"net/url"
@@ -31,14 +32,16 @@ var reservedHeaders = []string{
 // gateway names a header in a URI, which cannot have escaped characters.
 var headerName = regexp.MustCompile(`^[a-z0-9._~-]+$`)
 
-// headersOf validates the headers of a request, and returns them as they are
-// stored: with lowercase names, and values trimmed of spaces, in plain text
-// or sealed for their places, which place names. most limits their number,
-// and authorization allows an authorization header, for an endpoint that
-// takes no key of its own. A secret that the request gives as stored keeps
-// the value that the header has in had, the endpoint's current headers, if
+// headersOf validates the headers of a request for an endpoint in the space,
+// and returns them as they are stored: with lowercase names, and values
+// trimmed of spaces, in plain text, sealed for their places, which place
+// names, or named in the space's secret store. most limits their number, and
+// authorization allows an authorization header, for an endpoint that takes
+// no key of its own. A secret that the request gives as stored keeps the
+// value that the header has in had, the endpoint's current headers, if
 // keeps.
-func (a *api) headersOf(given []v1.Header, most int, authorization bool, had []store.Header, keeps bool, place func(name string) string) ([]store.Header, error) {
+func (a *api) headersOf(ctx context.Context, given []v1.Header, most int, authorization bool, had []store.Header, keeps bool,
+	place func(name string) string, space string) ([]store.Header, error) {
 	if len(given) > most {
 		return nil, invalid(fmt.Sprintf("headers must be at most %d", most))
 	}
@@ -62,7 +65,7 @@ func (a *api) headersOf(given []v1.Header, most int, authorization bool, had []s
 		if found := slices.IndexFunc(had, func(other store.Header) bool { return other.Name == name }); found >= 0 {
 			kept = had[found].Credential
 		}
-		value, length, err := a.credentialOf(header.Credential, at, place(name), kept, keeps)
+		value, length, err := a.credentialOf(ctx, header.Credential, at, place(name), space, kept, keeps)
 		if err != nil {
 			return nil, err
 		}
@@ -75,14 +78,28 @@ func (a *api) headersOf(given []v1.Header, most int, authorization bool, had []s
 	return headers, nil
 }
 
-// credentialOf validates a value of a request, at its place in the request,
-// and returns it as it is stored, with the length of the value: in plain
-// text, or sealed for the place where it is kept. A secret that the request
-// gives as stored keeps had, the value that is stored, if keeps.
-func (a *api) credentialOf(given v1.Credential, at, place string, had store.Credential, keeps bool) (store.Credential, int, error) {
+// credentialOf validates a value of a request for an endpoint in the space,
+// at its place in the request, and returns it as it is stored, with the
+// length of the value: in plain text, sealed for the place where it is kept,
+// or named by its key in the space's secret store, which must have it. A
+// secret that the request gives as stored keeps had, the value that is
+// stored, if keeps.
+func (a *api) credentialOf(ctx context.Context, given v1.Credential, at, place, space string, had store.Credential, keeps bool) (store.Credential, int, error) {
 	switch {
 	case given.Value != "" && given.Secret != nil:
 		return store.Credential{}, 0, invalid(at + " must have either value or secret")
+	case given.Secret != nil && given.Secret.Key != "":
+		if given.Secret.Value != "" || given.Secret.Stored {
+			return store.Credential{}, 0, invalid(at + ".secret must have one of value, stored and key")
+		}
+		if !a.secrets.Stores.Has(space) {
+			return store.Credential{}, 0, invalid(at + ".secret.key names a key of the space's secret store, and the space " + space + " declares none")
+		}
+		value, err := a.secrets.Stores.Value(ctx, space, given.Secret.Key)
+		if err != nil {
+			return store.Credential{}, 0, invalid(at + ".secret.key cannot be read from the space's secret store: " + err.Error())
+		}
+		return store.Credential{Ref: given.Secret.Key}, len(value), nil
 	case given.Secret == nil:
 		value := strings.Trim(given.Value, " \t")
 		switch {
@@ -109,10 +126,10 @@ func (a *api) credentialOf(given v1.Credential, at, place string, had store.Cred
 		return store.Credential{}, 0, invalid(at + ".secret.value is required")
 	case !httpguts.ValidHeaderFieldValue(value):
 		return store.Credential{}, 0, invalid(at + ".secret.value must be the value of an HTTP header")
-	case a.keys == nil:
+	case a.secrets.Keys == nil:
 		return store.Credential{}, 0, invalid(at + ".secret cannot be stored: the installation has no encryption key, so give the value in plain text")
 	}
-	sealed, err := a.keys.Seal(value, place)
+	sealed, err := a.secrets.Keys.Seal(value, place)
 	if err != nil {
 		return store.Credential{}, 0, err
 	}
@@ -120,9 +137,12 @@ func (a *api) credentialOf(given v1.Credential, at, place string, had store.Cred
 }
 
 // credentialShown returns a value as a response shows it: a secret as
-// stored, and a value in plain text as it is.
+// stored, a key of the secret store and a value in plain text as they are.
 func credentialShown(value store.Credential) v1.Credential {
-	if len(value.Sealed) > 0 {
+	switch {
+	case value.Ref != "":
+		return v1.Credential{Secret: &v1.Secret{Key: value.Ref}}
+	case len(value.Sealed) > 0:
 		return v1.Credential{Secret: &v1.Secret{Stored: true}}
 	}
 	return v1.Credential{Value: value.Plain}
@@ -145,7 +165,7 @@ func (a *api) userTokens(address string) error {
 	switch {
 	case !a.signingIn():
 		return invalid("auth cannot be user_token: callers do not sign in")
-	case a.keys == nil:
+	case a.secrets.Keys == nil:
 		return invalid("auth cannot be user_token: the installation has no encryption key, with which the users' tokens are kept")
 	}
 	reached, err := sandbox.Reached(address, a.driver.Localhost())

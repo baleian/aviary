@@ -28,6 +28,8 @@ such as `Bearer …` for `authorization`, and `--header NAME=VALUE` gives one
 in plain text. A server has at most 20 headers. Its values are kept as a
 [model provider's](./model-providers.md#keys-and-headers-stay-out-of-sandboxes)
 are: secrets encrypted, and kept while the URL stays the same.
+`--header-ref NAME=KEY` names a value in the space's
+[secret store](../operate/spaces.md#a-spaces-secret-store).
 `--user-token` has the server's requests carry the token of the session's
 owner, as a [provider's](./model-providers.md#a-provider-of-the-users-token)
 can, in place of an `authorization` header of its own.

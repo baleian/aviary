@@ -14,6 +14,8 @@ See [Installation](./installation.md#your-own-database).
 The keys of model providers and the header values of providers and MCP
 servers are stored as they are given, in plain text, or encrypted if they
 are given as secrets: see [Encryption keys](./installation.md#encryption-keys).
+A value in a [space's secret store](./spaces.md#a-spaces-secret-store) is
+stored by its key only.
 Restrict who can read the database and its backups.
 
 ## The event log

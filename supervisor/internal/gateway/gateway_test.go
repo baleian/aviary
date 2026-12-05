@@ -49,7 +49,7 @@ func TestURIs(t *testing.T) {
 // The sandbox of an actor has the actor's atespace in its ID, unless that is
 // the installation's.
 func TestSandboxOfAnActor(t *testing.T) {
-	s := New(nil, "aviary", "", nil, nil)
+	s := New(nil, "aviary", "", Sources{})
 	id := uuid.New()
 	for _, kind := range []string{"actor", "worker-for-actor"} {
 		if got, session, known := s.sandboxOf("spiffe://substrate-actor.local/" + kind + "/aviary/session-" + id.String()); !known || got != "session-"+id.String() || session != id {
@@ -75,7 +75,7 @@ func TestSandboxOfAnActor(t *testing.T) {
 // A value's URI names the endpoint of its provider as the
 // sandboxes reach it: its scheme, host and port.
 func TestEndpointOfAURL(t *testing.T) {
-	s := New(nil, "aviary", "host.example.com", nil, nil)
+	s := New(nil, "aviary", "host.example.com", Sources{})
 	for address, named := range map[string]string{
 		"https://api.example.com/v1":       "https:api.example.com:443",
 		"https://API.example.com:443/v2/":  "https:api.example.com:443",
@@ -101,7 +101,7 @@ func TestEndpointOfAURL(t *testing.T) {
 		}
 	}
 	// Without a host in its place, sandboxes do not reach the local host.
-	if New(nil, "aviary", "", nil, nil).at("http://localhost:11434/v1", "http:localhost:11434") {
+	if New(nil, "aviary", "", Sources{}).at("http://localhost:11434/v1", "http:localhost:11434") {
 		t.Error("at a local host = true without a host in its place")
 	}
 }

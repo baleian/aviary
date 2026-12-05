@@ -2,13 +2,16 @@ package app
 
 import (
 	"context"
+	"encoding/base64"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/google/uuid"
+	vaultapi "github.com/hashicorp/vault/api"
 	credprovider "go.ate.dev/substrate/api/credprovider/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -36,7 +39,7 @@ func declaring(t *testing.T) (*installation, *dynamicfake.FakeDynamicClient) {
 	// A deleted space's turns are cancelled, and stopped after the grace.
 	i := install(t, func(config *driver.Config) { config.CancelGrace = 200 * time.Millisecond })
 	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
-		map[schema.GroupVersionResource]string{spaces.Resource: "SpaceList"})
+		map[schema.GroupVersionResource]string{spaces.Resource: "SpaceList", {Version: "v1", Resource: "secrets"}: "SecretList"})
 	i.declared = &declared{client: client, namespace: "aviary-system"}
 	return i, client
 }
@@ -154,4 +157,115 @@ func TestSpacesFollowTheirDeclarations(t *testing.T) {
 		again := atespaceOf(t, client, "team-a")
 		return again != "" && again != atespace
 	})
+}
+
+// openbao returns the address of the OpenBao of the tests, whose root token
+// is "test", with the values put into the secret at path.
+func openbao(t *testing.T, path string, values map[string]any) string {
+	t.Helper()
+	address := os.Getenv("AVIARY_TEST_OPENBAO_URL")
+	if address == "" {
+		t.Skip("AVIARY_TEST_OPENBAO_URL is not set: run the tests with `make test-supervisor`")
+	}
+	config := vaultapi.DefaultConfig()
+	config.Address = address
+	client, err := vaultapi.NewClient(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.SetToken("test")
+	if _, err := client.KVv2("secret").Put(context.Background(), path, values); err != nil {
+		t.Fatal(err)
+	}
+	return address
+}
+
+// condition returns the status of the Space's condition of the type, and
+// its message.
+func condition(t *testing.T, client *dynamicfake.FakeDynamicClient, name, kind string) (string, string) {
+	t.Helper()
+	read, err := client.Resource(spaces.Resource).Namespace("aviary-system").Get(context.Background(), name, metav1.GetOptions{})
+	if err != nil {
+		return "", ""
+	}
+	conditions, _, _ := unstructured.NestedSlice(read.Object, "status", "conditions")
+	for _, each := range conditions {
+		if fields, _ := each.(map[string]any); fields["type"] == kind {
+			status, _ := fields["status"].(string)
+			message, _ := fields["message"].(string)
+			return status, message
+		}
+	}
+	return "", ""
+}
+
+// A Space's secret store, with its token in a Secret, gives the values of its
+// space by their keys: the API takes a key of the store that has a value, and
+// the egress gateway puts the value into the requests. The Space reports
+// whether the Supervisors read the store.
+func TestSecretStoresOfSpaces(t *testing.T) {
+	t.Parallel()
+	i, client := declaring(t)
+	path := "team-" + uuid.NewString()
+	address := openbao(t, path, map[string]any{"openai": "sk-from-the-store"})
+	s := i.supervisor()
+	token := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1", "kind": "Secret", "metadata": map[string]any{"name": "store-token", "namespace": "aviary-system"},
+		"data": map[string]any{"token": base64.StdEncoding.EncodeToString([]byte("test"))},
+	}}
+	if _, err := client.Resource(schema.GroupVersionResource{Version: "v1", Resource: "secrets"}).Namespace("aviary-system").
+		Create(context.Background(), token, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	store := func(token map[string]any) map[string]any {
+		return map[string]any{"secretProvider": map[string]any{"vault": map[string]any{"address": address, "path": path, "token": token}}}
+	}
+	declare(t, client, "team-a", store(map[string]any{"secretRef": map[string]any{"name": "store-token", "key": "token"}}))
+	declare(t, client, "team-b", store(map[string]any{"value": "a-wrong-token"}))
+	eventually(t, "team-a reads its store", func() bool {
+		status, _ := condition(t, client, "team-a", "SecretProviderReady")
+		return status == "True"
+	})
+	eventually(t, "team-b reports that it cannot read its store", func() bool {
+		status, message := condition(t, client, "team-b", "SecretProviderReady")
+		return status == "False" && message != ""
+	})
+
+	for _, body := range []string{
+		`{"space": "team-a", "name": "models", "url": "https://models.example.com/v1", "api_key": {"secret": {"key": "none"}}}`,
+		`{"space": "team-b", "name": "models", "url": "https://models.example.com/v1", "api_key": {"secret": {"key": "openai"}}}`,
+		`{"name": "models", "url": "https://models.example.com/v1", "api_key": {"secret": {"key": "openai"}}}`,
+		`{"space": "team-a", "name": "models", "url": "https://models.example.com/v1", "api_key": {"secret": {"key": "openai", "value": "sk"}}}`,
+	} {
+		if code := s.refused(http.StatusBadRequest, "POST", "/v1/providers", body); code != "invalid_request" {
+			t.Errorf("%s: %s, want invalid_request", body, code)
+		}
+	}
+	var listed v1.Spaces
+	s.request("GET", "/v1/spaces", "", &listed)
+	for _, space := range listed.Spaces {
+		if want := space.Name != "default"; space.SecretStore != want {
+			t.Errorf("the space %s has a secret store: %t, want %t", space.Name, space.SecretStore, want)
+		}
+	}
+	provider := s.create("/v1/providers", `{"space": "team-a", "name": "models", "url": "https://models.example.com/v1",
+		"api_key": {"secret": {"key": "openai"}}}`)
+	var shown v1.Provider
+	if s.request("GET", "/v1/providers/"+provider, "", &shown); shown.APIKey == nil || shown.APIKey.Secret == nil || shown.APIKey.Secret.Key != "openai" {
+		t.Errorf("the provider = %+v, want its key named in the store", shown)
+	}
+	agent := s.create("/v1/agents", `{"space": "team-a", "name": "an agent", "harness": "opencode", "model": "a-model", "provider": "`+provider+`"}`)
+	sent := tell(t, s.remote(agent, a2a.TransportProtocolHTTPJSON), saying("", "hello"))
+	given := s.service.TurnWith(t, string(sent.ID))
+	given.Tell("started", started)
+	host, err := sandbox.HostOf("https://models.example.com/v1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer, err := s.gateway.FetchSecret(context.Background(), &credprovider.FetchSecretRequest{
+		Uri: gateway.ProviderKey(uuid.MustParse(provider), host), ActorSpiffeId: "spiffe://substrate-actor.local/actor/" + given.Sandbox,
+	})
+	if err != nil || string(answer.GetOpaqueBytes()) != "sk-from-the-store" {
+		t.Errorf("FetchSecret = %q, %v, want the value in the store", answer.GetOpaqueBytes(), err)
+	}
 }

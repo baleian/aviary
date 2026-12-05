@@ -125,6 +125,21 @@ func TestRegistering(t *testing.T) {
 		t.Error("a file with a field that a server does not have was taken")
 	}
 
+	if _, err := run(t, server.URL, "providers", "create", "--name", "stored", "--url", "https://models.example.com/v1",
+		"--api-key-ref", "openai", "--header-ref", "X-Team=team"); err != nil {
+		t.Fatal(err)
+	}
+	var stored v1.Provider
+	json.Unmarshal(fake.body("/v1/providers"), &stored)
+	if !reflect.DeepEqual(stored.APIKey, &v1.Credential{Secret: &v1.Secret{Key: "openai"}}) ||
+		!reflect.DeepEqual(stored.Headers, []v1.Header{{Name: "x-team", Credential: v1.Credential{Secret: &v1.Secret{Key: "team"}}}}) {
+		t.Errorf("provider sent = %s, want the key and x-team named in the secret store", fake.body("/v1/providers"))
+	}
+	if _, err := run(t, server.URL, "providers", "create", "--name", "stored", "--url", "https://models.example.com/v1",
+		"--api-key-ref", "openai", "--api-key-file", key); err == nil {
+		t.Error("a key given both from a file and in the secret store was taken")
+	}
+
 	if _, err := run(t, server.URL, "providers", "create", "--name", "gateway", "--url", "https://gateway.example.com/v1", "--user-token"); err != nil {
 		t.Fatal(err)
 	}

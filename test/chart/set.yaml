@@ -20,6 +20,12 @@ spaces:
     members:
       - claim: realm_access.roles
         values: [engineer, lead]
+    secretProvider:
+      vault:
+        address: https://vault.example.com
+        path: platform/aviary
+        token:
+          secretRef: {name: vault-token, key: token}
 stateMetrics:
   enabled: false
 harnesses:

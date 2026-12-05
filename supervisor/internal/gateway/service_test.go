@@ -58,7 +58,10 @@ func install(t *testing.T) *installation {
 	t.Helper()
 	st := storetest.Open(t, storetest.New(t))
 	keys, held := secrettest.Keys(t), tokens{}
-	in := &installation{Service: New(st, "aviary", "host.example.com", keys, held), t: t, store: st, turn: uuid.New(), keys: keys, tokens: held}
+	in := &installation{
+		Service: New(st, "aviary", "host.example.com", Sources{Keys: keys, Tokens: held}),
+		t:       t, store: st, turn: uuid.New(), keys: keys, tokens: held,
+	}
 	provider := store.Provider{
 		ID: uuid.New(), Name: "Example", URL: "https://api.example.com/v1",
 		Headers: []store.Header{{Name: "x-team", Credential: store.Credential{Plain: "birds"}}},

@@ -1,5 +1,6 @@
 # Space declares a space of agents, model providers and MCP servers, in the
-# release's namespace, and who may use it where callers sign in. The
+# release's namespace, who may use it where callers sign in, and its secret
+# store. The
 # Supervisors give each space an atespace of its own and report it in the
 # status. Deleting a Space deletes its space and all that is in it. The CRD
 # outlives the release, so that uninstalling the chart does not delete the
@@ -33,6 +34,9 @@ spec:
         - name: Ready
           type: string
           jsonPath: .status.conditions[?(@.type=="Ready")].status
+        - name: Secrets
+          type: string
+          jsonPath: .status.conditions[?(@.type=="SecretProviderReady")].status
         - name: Age
           type: date
           jsonPath: .metadata.creationTimestamp
@@ -62,6 +66,37 @@ spec:
                         type: array
                         minItems: 1
                         items: {type: string}
+                secretProvider:
+                  description: >-
+                    The space's secret store, from which the Supervisors read the values that
+                    the space's model providers and MCP servers name by their keys.
+                  type: object
+                  properties:
+                    vault:
+                      description: >-
+                        A Vault or OpenBao server, whose KV version 2 secrets engine at mount,
+                        "secret" if it is empty, holds the values as the keys of the secret at
+                        path. The Supervisors read it with the token, from a key of a Secret in
+                        the release's namespace or in plain text.
+                      type: object
+                      required: [address, path, token]
+                      properties:
+                        address: {type: string, pattern: '^https?://'}
+                        mount: {type: string}
+                        path: {type: string, minLength: 1}
+                        token:
+                          type: object
+                          x-kubernetes-validations:
+                            - rule: has(self.secretRef) != has(self.value)
+                              message: a token has either secretRef or value
+                          properties:
+                            secretRef:
+                              type: object
+                              required: [name, key]
+                              properties:
+                                name: {type: string, minLength: 1}
+                                key: {type: string, minLength: 1}
+                            value: {type: string, minLength: 1}
                 members:
                   description: >-
                     Where callers sign in, who talks to the space's agents, as the rules of

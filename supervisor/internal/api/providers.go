@@ -57,14 +57,18 @@ func (a *api) readProvider(w http.ResponseWriter, r *http.Request, had *store.Pr
 	if read.Space, err = a.spaceOf(r.Context(), request.Space, read.Space); err != nil {
 		return store.Provider{}, err
 	}
-	if read.Headers, err = a.headersOf(request.Headers, maxProviderHeaders, false, had.Headers, keeps, read.HeaderPlace); err != nil {
+	space, err := a.spaceName(r.Context(), read.Space)
+	if err != nil {
+		return store.Provider{}, err
+	}
+	if read.Headers, err = a.headersOf(r.Context(), request.Headers, maxProviderHeaders, false, had.Headers, keeps, read.HeaderPlace, space); err != nil {
 		return store.Provider{}, err
 	}
 	switch request.Auth {
 	case "":
 		read.Auth = store.AuthFixed
 		if request.APIKey != nil {
-			if read.APIKey, _, err = a.credentialOf(*request.APIKey, "api_key", read.KeyPlace(), had.APIKey, keeps); err != nil {
+			if read.APIKey, _, err = a.credentialOf(r.Context(), *request.APIKey, "api_key", read.KeyPlace(), space, had.APIKey, keeps); err != nil {
 				return store.Provider{}, err
 			}
 		}

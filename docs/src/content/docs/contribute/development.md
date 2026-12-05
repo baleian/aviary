@@ -47,6 +47,7 @@ You can add more to the cluster:
 | --- | --- |
 | `make grafana` | [Prometheus](https://prometheus.io), which scrapes the metrics of Aviary and Agent Substrate; [Loki](https://grafana.com/oss/loki/) and [Alloy](https://grafana.com/oss/alloy/), which collect their logs; and [Grafana](https://grafana.com) with the dashboards in `deploy/grafana`, at http://localhost:3000. |
 | `make headlamp` | [Headlamp](https://headlamp.dev), a web UI for the cluster's resources, logs and events, at http://localhost:4466. |
+| `make openbao` | [OpenBao](https://openbao.org) in dev mode, a secret store for the spaces, at `http://openbao.openbao.svc.cluster.local:8200` in the cluster, with its root token in the Secret `openbao-root` of the namespace `openbao`. |
 | `make keycloak` | [Keycloak](https://www.keycloak.org), with a realm of test users, at http://keycloak.localhost:8081, and has the callers of the installed Aviary [sign in](../operate/sign-in.md) with its tokens. |
 
 ### Sign-in with the local Keycloak

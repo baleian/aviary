@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -56,6 +57,7 @@ func TestAviary(t *testing.T) {
 			"the CLI talks to an agent":                    commandLine,
 			"an agent calls an agent, and only over A2A":   agentsCall,
 			"a Space makes and deletes a space":            spacesFollowDeclarations,
+			"a space's secret store gives values by key":   secretStore,
 		} {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
@@ -485,5 +487,68 @@ func spacesFollowDeclarations(t *testing.T) {
 		if listed.Name == name {
 			t.Errorf("the deleted space is still listed")
 		}
+	}
+}
+
+// A Space's secret store, OpenBao with its token in a Secret, gives the
+// values of its space by their keys: a header of an MCP server that names
+// one carries its value.
+func secretStore(t *testing.T) {
+	name, value := unique("vault"), unique("region")
+	root, err := cluster.CoreV1().Secrets("openbao").Get(ctx, "openbao-root", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := string(root.Data["token"])
+	put := cluster.CoreV1().RESTClient().Post().Namespace("openbao").Resource("services").Name("openbao:8200").
+		SubResource("proxy").Suffix("v1/secret/data/e2e/"+name).SetHeader("X-Vault-Token", token).
+		Body([]byte(`{"data": {"region": "` + value + `"}}`))
+	if err := put.Do(ctx).Error(); err != nil {
+		t.Fatalf("put the value into OpenBao: %v", err)
+	}
+	secrets := cluster.CoreV1().Secrets(system)
+	if _, err := secrets.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name}, StringData: map[string]string{"token": token}}, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = secrets.Delete(context.Background(), name, metav1.DeleteOptions{}) })
+	spaces := resources.Resource(space).Namespace(system)
+	declared := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "aviary.io/v1alpha1", "kind": "Space", "metadata": map[string]any{"name": name},
+		"spec": map[string]any{"secretProvider": map[string]any{"vault": map[string]any{
+			"address": "http://openbao.openbao.svc.cluster.local:8200", "path": "e2e/" + name,
+			"token": map[string]any{"secretRef": map[string]any{"name": name, "key": "token"}},
+		}}},
+	}}
+	if _, err := spaces.Create(ctx, declared, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = spaces.Delete(context.Background(), name, metav1.DeleteOptions{}) })
+	eventually(t, time.Minute, "the Space did not read its secret store", func() bool {
+		read, err := spaces.Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		conditions, _, _ := unstructured.NestedSlice(read.Object, "status", "conditions")
+		ready := map[string]bool{}
+		for _, condition := range conditions {
+			if fields, _ := condition.(map[string]any); fields["status"] == "True" {
+				ready[fmt.Sprint(fields["type"])] = true
+			}
+		}
+		return ready["Ready"] && ready["SecretProviderReady"]
+	})
+
+	web := create(t, "/v1/mcp-servers", v1.McpServer{
+		Space: name, Name: "web", Transport: v1.TransportHTTP, URL: "http://" + mcpHost + "/mcp",
+		Headers: []v1.Header{
+			{Name: "authorization", Credential: *secret("Bearer " + mockKey)},
+			{Name: "x-region", Credential: v1.Credential{Secret: &v1.Secret{Key: "region"}}},
+		},
+	})
+	model := create(t, "/v1/providers", v1.Provider{Space: name, Name: "mock", URL: mockURL, APIKey: secret(mockKey)})
+	agent := create(t, "/v1/agents", v1.Agent{Space: name, Name: "e2e vault", Harness: harnesses[0], Provider: model, Model: "mock", McpServers: []string{web}})
+	c := talk(t, agent)
+	if heard := c.run(`use web headers {"names": ["x-region"]}`); !strings.Contains(heard.said(), "x-region: "+value) {
+		t.Errorf("the MCP server was not sent the value in the secret store: said %q", heard.said())
 	}
 }

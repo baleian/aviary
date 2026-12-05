@@ -55,6 +55,7 @@ type Provider struct {
 	SpaceID      uuid.UUID
 	ApiKeySealed []byte
 	Auth         string
+	ApiKeyRef    *string
 }
 
 type Session struct {

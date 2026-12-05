@@ -163,10 +163,11 @@ func TestSupervisorSettings(t *testing.T) {
 			"AVIARY_API_URL":                  "https://api.aviary.example.com",
 			"AVIARY_AUTH_ISSUERS":             `[{"audiences":["aviary"],"url":"https://idp.example.com/realms/company"},{"url":"https://other.example.com"}]`,
 			"AVIARY_AUTH_ADMINS":              `[{"claim":"groups","values":["aviary-admins"]}]`,
-			"AVIARY_DEFAULT_SPACE":            `{"editors":[],"members":[{"claim":"realm_access.roles","values":["engineer","lead"]}]}`,
-			"AVIARY_ENCRYPTION_KEYS":          "/var/run/aviary/encryption",
-			"AVIARY_AUTH_USER_TOKEN_HOSTS":    `["https://ai-gateway.example.com"]`,
-			"AVIARY_ENCRYPTION_KEY":           "k2",
+			"AVIARY_DEFAULT_SPACE": `{"editors":[],"members":[{"claim":"realm_access.roles","values":["engineer","lead"]}],` +
+				`"secretProvider":{"vault":{"address":"https://vault.example.com","path":"platform/aviary","token":{"secretRef":{"key":"token","name":"vault-token"}}}}}`,
+			"AVIARY_ENCRYPTION_KEYS":       "/var/run/aviary/encryption",
+			"AVIARY_AUTH_USER_TOKEN_HOSTS": `["https://ai-gateway.example.com"]`,
+			"AVIARY_ENCRYPTION_KEY":        "k2",
 			// A harness without resources has the sandboxes', and one with
 			// some has the rest of the sandboxes'.
 			"AVIARY_HARNESSES": `{"codex":{"image":"registry.example.com/aviary-harness-codex@sha256:3333333333333333333333333333333333333333333333333333333333333333",` +
@@ -492,17 +493,25 @@ func TestSpaces(t *testing.T) {
 		at(definition, "spec", "scope") != "Namespaced" {
 		t.Fatalf("the definition of Space = %v, want a namespaced one that the release keeps", definition)
 	}
-	// The roles are in the schema, which keeps them from being pruned.
+	// The roles and the secret store are in the schema, which keeps them from
+	// being pruned.
 	spec := at(definition, "spec", "versions", 0, "schema", "openAPIV3Schema", "properties", "spec", "properties")
 	for _, roles := range []string{"editors", "members"} {
 		if at(spec, roles, "items", "properties", "claim") == nil || at(spec, roles, "items", "properties", "values") == nil {
 			t.Errorf("the spec of a Space has no %s: %v", roles, spec)
 		}
 	}
+	vault := at(spec, "secretProvider", "properties", "vault", "properties")
+	for _, field := range []string{"address", "mount", "path", "token"} {
+		if at(vault, field) == nil {
+			t.Errorf("the secret store of a Space has no %s: %v", field, vault)
+		}
+	}
 	role := find(objects, "Role", "aviary-supervisor", "aviary-system")
 	want := []any{
 		map[string]any{"apiGroups": []any{"aviary.io"}, "resources": []any{"spaces"}, "verbs": []any{"get", "list", "watch"}},
 		map[string]any{"apiGroups": []any{"aviary.io"}, "resources": []any{"spaces/status"}, "verbs": []any{"get", "patch", "update"}},
+		map[string]any{"apiGroups": []any{""}, "resources": []any{"secrets"}, "verbs": []any{"get"}},
 	}
 	if !reflect.DeepEqual(at(role, "rules"), want) {
 		t.Errorf("the Supervisors' rules = %v, want %v", at(role, "rules"), want)

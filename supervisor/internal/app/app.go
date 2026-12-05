@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,6 +31,9 @@ import (
 	"google.golang.org/grpc"
 	grpccredentials "google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/keepalive"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
@@ -45,6 +49,7 @@ import (
 	"aviary/supervisor/internal/secret"
 	"aviary/supervisor/internal/spaces"
 	"aviary/supervisor/internal/store"
+	"aviary/supervisor/internal/vault"
 )
 
 // The settings in the environment.
@@ -108,6 +113,10 @@ var handover = 5 * time.Second
 // spacesEvery is how often the Supervisor looks at every space again, and
 // deletes what is left of deleted spaces. It is a variable for tests.
 var spacesEvery = 10 * time.Second
+
+// secretStoreKeep is how long the Supervisor keeps what it read from a
+// space's secret store: a value that changes there is used within it.
+const secretStoreKeep = 30 * time.Second
 
 type ports struct {
 	api, gateway, metrics net.Listener
@@ -263,7 +272,7 @@ func serve(ctx context.Context, database string) error {
 	if err != nil {
 		return err
 	}
-	people, admins, roles, err := signIn()
+	people, admins, space, err := signIn()
 	if err != nil {
 		return err
 	}
@@ -290,10 +299,10 @@ func serve(ctx context.Context, database string) error {
 		return err
 	}
 	callers := api.Callers{
-		Sandboxes: tokens, Atespace: settings.Atespace, People: people, Admins: admins, DefaultSpace: roles,
+		Sandboxes: tokens, Atespace: settings.Atespace, People: people, Admins: admins, DefaultSpace: space.Roles,
 		UserTokenHosts: tokenHosts,
 	}
-	return serveOn(ctx, on, st, ev, client, config, address, secured, callers, declared, keys)
+	return serveOn(ctx, on, st, ev, client, config, address, secured, callers, declared, keys, space)
 }
 
 // encryption reads the keys that seal the secrets that the API takes: the
@@ -312,31 +321,54 @@ func encryption() (*secret.Keys, error) {
 
 // signIn reads how callers sign in: the identity providers whose tokens the
 // API takes, as a JSON array such as [{"url": "https://idp.example.com",
-// "audiences": ["aviary"]}], the rules that match the installation's
-// administrators, such as [{"claim": "groups", "values": ["aviary-admins"]}],
-// and those of the roles in the default space, such as {"editors": [...],
-// "members": [...]}. Without identity providers, callers do not sign in.
-func signIn() (*auth.People, []auth.Rule, auth.Roles, error) {
+// "audiences": ["aviary"]}], and the rules that match the installation's
+// administrators, such as [{"claim": "groups", "values": ["aviary-admins"]}].
+// It also reads what the chart's values declare for the default space, as a
+// Space declares it for another, such as {"editors": [...], "members": [...],
+// "secretProvider": {...}}. Without identity providers, callers do not sign
+// in.
+func signIn() (*auth.People, []auth.Rule, spaces.Spec, error) {
 	var issuers []auth.Issuer
 	var admins []auth.Rule
-	var roles auth.Roles
-	for name, into := range map[string]any{authIssuers: &issuers, authAdmins: &admins, defaultSpace: &roles} {
+	var space spaces.Spec
+	for name, into := range map[string]any{authIssuers: &issuers, authAdmins: &admins, defaultSpace: &space} {
 		if value := os.Getenv(name); value != "" {
 			decoder := json.NewDecoder(strings.NewReader(value))
 			decoder.DisallowUnknownFields()
 			if err := decoder.Decode(into); err != nil {
-				return nil, nil, auth.Roles{}, fmt.Errorf("%s is not valid: %w", name, err)
+				return nil, nil, spaces.Spec{}, fmt.Errorf("%s is not valid: %w", name, err)
 			}
 		}
 	}
 	if len(issuers) == 0 {
-		return nil, nil, auth.Roles{}, nil
+		return nil, nil, space, nil
 	}
 	people, err := auth.NewPeople(issuers)
 	if err != nil {
-		return nil, nil, auth.Roles{}, fmt.Errorf("%s: %w", authIssuers, err)
+		return nil, nil, spaces.Spec{}, fmt.Errorf("%s: %w", authIssuers, err)
 	}
-	return people, admins, roles, nil
+	return people, admins, space, nil
+}
+
+// kubeSecrets reads the Secrets of a namespace through the cluster's API,
+// for the tokens of the spaces' secret stores.
+type kubeSecrets struct {
+	client    dynamic.Interface
+	namespace string
+}
+
+func (k kubeSecrets) Secret(ctx context.Context, name, key string) (string, error) {
+	read, err := k.client.Resource(schema.GroupVersionResource{Version: "v1", Resource: "secrets"}).Namespace(k.namespace).
+		Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		return "", fmt.Errorf("read the Secret %s: %w", name, err)
+	}
+	encoded, found, _ := unstructured.NestedString(read.Object, "data", key)
+	if !found {
+		return "", fmt.Errorf("the Secret %s has no key %s", name, key)
+	}
+	value, err := base64.StdEncoding.DecodeString(encoded)
+	return string(value), err
 }
 
 // declared is where the Supervisor reads the Space resources that declare
@@ -378,18 +410,33 @@ type sandboxes interface {
 // who calls it, and its atespace holds the sandboxes of the default space.
 // The Supervisor follows the Space resources where declared says, or has
 // only the default space if it is nil. keys seal and open secrets, or are
-// nil if the installation has no encryption key.
+// nil if the installation has no encryption key, and the default space has
+// the secret store of its spec, if it declares one.
 func serveOn(ctx context.Context, on ports, st *store.Store, ev *events.Streams, sandboxes sandboxes, config driver.Config,
-	address string, secured *tls.Config, callers api.Callers, declared *declared, keys *secret.Keys) error {
+	address string, secured *tls.Config, callers api.Callers, declared *declared, keys *secret.Keys, defaultSpace spaces.Spec) error {
 	atespace := callers.Atespace
 	m := metrics.New(slices.Sorted(maps.Keys(config.Harnesses)))
 	dr := driver.New(config, sandboxes, st, ev, m)
 	var reconciler *spaces.Reconciler
+	var readable vault.Secrets
 	if declared != nil {
-		reconciler = spaces.New(st, sandboxes, dr, declared.client, declared.namespace, atespace, spacesEvery)
+		readable = kubeSecrets{client: declared.client, namespace: declared.namespace}
+	}
+	reader := vault.NewReader(readable, secretStoreKeep)
+	if declared != nil {
+		reconciler = spaces.New(st, sandboxes, dr, declared.client, declared.namespace, atespace, spacesEvery, reader)
 		callers.Spaces = reconciler
 	}
-	apiServer := &http.Server{Handler: api.New(ctx, st, ev, dr, address, callers, keys), ReadHeaderTimeout: 10 * time.Second}
+	stores := vault.NewStores(reader, func(space string) (vault.Store, bool) {
+		switch {
+		case space == spaces.DefaultName:
+			return defaultSpace.Store()
+		case reconciler != nil:
+			return reconciler.Store(space)
+		}
+		return vault.Store{}, false
+	})
+	apiServer := &http.Server{Handler: api.New(ctx, st, ev, dr, address, callers, api.Secrets{Keys: keys, Stores: stores}), ReadHeaderTimeout: 10 * time.Second}
 	// The egress gateway asks on a port of its own. A peer that disappears
 	// does not close its connections, so the server sends keepalive pings
 	// and permits the gateway's.
@@ -404,7 +451,7 @@ func serveOn(ctx context.Context, on ports, st *store.Store, ev *events.Streams,
 		options = append(options, grpc.Creds(grpccredentials.NewTLS(secured)))
 	}
 	gatewayServer := grpc.NewServer(options...)
-	answers := gateway.New(st, atespace, config.Localhost, keys, ev)
+	answers := gateway.New(st, atespace, config.Localhost, gateway.Sources{Keys: keys, Tokens: ev, Stores: stores})
 	credprovider.RegisterCredentialProviderServer(gatewayServer, answers)
 	extprocv3.RegisterExternalProcessorServer(gatewayServer, answers)
 	// Metrics have a port of their own, so that they are not exposed with the

@@ -23,6 +23,10 @@ rules:
   - apiGroups: [aviary.io]
     resources: [spaces/status]
     verbs: [get, patch, update]
+  # The tokens of the spaces' secret stores, which the Spaces name.
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [get]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

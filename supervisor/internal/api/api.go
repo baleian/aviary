@@ -25,6 +25,7 @@ import (
 	"aviary/supervisor/internal/events"
 	"aviary/supervisor/internal/secret"
 	"aviary/supervisor/internal/store"
+	"aviary/supervisor/internal/vault"
 )
 
 const maxBodyBytes = 1 << 20
@@ -48,10 +49,18 @@ type api struct {
 	// does not say.
 	address string
 	callers Callers
-	// keys seal the secrets that requests give, or are nil if the
-	// installation has no encryption key.
-	keys    *secret.Keys
+	secrets Secrets
 	closing <-chan struct{}
+}
+
+// Secrets are what the API keeps the secrets that requests give with.
+type Secrets struct {
+	// Keys seal the values of secrets, or are nil if the installation has no
+	// encryption key.
+	Keys *secret.Keys
+	// Stores reads the values in the spaces' secret stores, which secrets
+	// name by their keys.
+	Stores *vault.Stores
 }
 
 // apiError is an error that refuses a request with the status and the body.
@@ -81,10 +90,9 @@ var (
 // not before. address is where clients reach the API, such as
 // https://aviary.example.com, or empty: the API then names the address at
 // which each request reached it. callers says how the API knows who calls
-// it, and keys seal the secrets that requests give, or are nil if the
-// installation has no encryption key.
-func New(ctx context.Context, st *store.Store, ev *events.Streams, dr *driver.Driver, address string, callers Callers, keys *secret.Keys) http.Handler {
-	a := &api{store: st, events: ev, driver: dr, address: address, callers: callers, keys: keys, closing: ctx.Done()}
+// it, and secrets what it keeps secrets with.
+func New(ctx context.Context, st *store.Store, ev *events.Streams, dr *driver.Driver, address string, callers Callers, secrets Secrets) http.Handler {
+	a := &api{store: st, events: ev, driver: dr, address: address, callers: callers, secrets: secrets, closing: ctx.Done()}
 	mux := http.NewServeMux()
 	mux.Handle("GET /healthz", handler(func(w http.ResponseWriter, _ *http.Request) error {
 		w.WriteHeader(http.StatusNoContent)

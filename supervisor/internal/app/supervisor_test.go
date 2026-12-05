@@ -30,8 +30,10 @@ import (
 	"aviary/supervisor/internal/sandbox/sandboxtest"
 	"aviary/supervisor/internal/secret"
 	"aviary/supervisor/internal/secret/secrettest"
+	"aviary/supervisor/internal/spaces"
 	"aviary/supervisor/internal/store"
 	"aviary/supervisor/internal/store/storetest"
+	"aviary/supervisor/internal/vault"
 )
 
 // The tests of this package run whole Supervisors through serveOn, with a
@@ -81,6 +83,9 @@ type installation struct {
 	keys *secret.Keys
 	// userTokenHosts are the hosts that may get the users' tokens.
 	userTokenHosts []sandbox.Host
+	// defaultStore is the secret store of the default space, if a test
+	// gives it one.
+	defaultStore *vault.Store
 }
 
 // install returns an installation without Supervisors, with the harnesses
@@ -154,7 +159,11 @@ func (i *installation) supervisor() *supervisor {
 			Sandboxes: i.tokens, Atespace: atespace, People: i.people, Admins: i.admins, DefaultSpace: i.defaultSpace,
 			UserTokenHosts: i.userTokenHosts,
 		}
-		stopped <- serveOn(ctx, on, i.store, ev, i.service, i.config, i.address, nil, callers, i.declared, i.keys)
+		space := spaces.Spec{Roles: i.defaultSpace}
+		if i.defaultStore != nil {
+			space.SecretProvider = &spaces.SecretProvider{Vault: i.defaultStore}
+		}
+		stopped <- serveOn(ctx, on, i.store, ev, i.service, i.config, i.address, nil, callers, i.declared, i.keys, space)
 	}()
 	s.stop = sync.OnceFunc(func() {
 		stop()

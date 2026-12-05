@@ -26,7 +26,9 @@ func (a *api) listSpaces(w http.ResponseWriter, r *http.Request) error {
 		if role == noRole && !a.everything(r.Context()) {
 			continue
 		}
-		listed.Spaces = append(listed.Spaces, v1.Space{Name: space.Name, CreatedAt: space.CreatedAt, Role: role.String()})
+		listed.Spaces = append(listed.Spaces, v1.Space{
+			Name: space.Name, CreatedAt: space.CreatedAt, Role: role.String(), SecretStore: a.secrets.Stores.Has(space.Name),
+		})
 	}
 	respond(w, http.StatusOK, listed)
 	return nil

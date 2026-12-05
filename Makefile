@@ -111,9 +111,10 @@ SERVICES := docker compose --file test/compose.yaml --project-name aviary-test-s
 IN_SERVICES := --network aviary-test-supervisor-$(CHECKOUT)_default \
 	--env AVIARY_TEST_POSTGRES_URL=postgres://postgres:test@database:5432/postgres \
 	--env AVIARY_TEST_VALKEY_URL=valkey://default:test@events-valkey:6379 \
-	--env AVIARY_TEST_REDIS_URL=redis://default:test@events-redis:6379
+	--env AVIARY_TEST_REDIS_URL=redis://default:test@events-redis:6379 \
+	--env AVIARY_TEST_OPENBAO_URL=http://secrets-openbao:8200
 
-.PHONY: sqlc lint test test-supervisor test-cli test-mock-llm test-chart test-runner test-harness test-docs docs docs-dev cli chart cluster-up cluster-down build images deploy gvisor keycloak headlamp grafana e2e e2e-up e2e-run e2e-down
+.PHONY: sqlc lint test test-supervisor test-cli test-mock-llm test-chart test-runner test-harness test-docs docs docs-dev cli chart cluster-up cluster-down build images deploy gvisor keycloak openbao headlamp grafana e2e e2e-up e2e-run e2e-down
 
 # Generates the Go code of the SQL queries. Run it after changing a query or
 # a migration.
@@ -397,6 +398,18 @@ keycloak: $(CHART_SUBSTRATE)
 		--values hack/kind/keycloak-values.yaml --wait --timeout 10m
 	@echo "Keycloak is at http://keycloak.localhost:8081"
 
+# Installs OpenBao in dev mode, a secret store for the spaces, at
+# http://openbao.openbao.svc.cluster.local:8200 in the cluster. It keeps its
+# data in memory, and its root token is in the Secret openbao-root of the
+# namespace openbao.
+openbao:
+	$(KUBECTL) create namespace openbao --dry-run=client --output yaml | $(KUBECTL) apply -f -
+	$(KUBECTL) --namespace openbao get secret openbao-root > /dev/null 2>&1 || \
+		$(KUBECTL) --namespace openbao create secret generic openbao-root --from-literal=token="$$(openssl rand -hex 24)"
+	$(KUBECTL) apply -f hack/kind/openbao.yaml
+	$(KUBECTL) --namespace openbao rollout status deployment/openbao --timeout 180s
+	@echo "OpenBao is at http://openbao.openbao.svc.cluster.local:8200 in the cluster"
+
 # Installs Headlamp, a web UI for the cluster's resources, logs and events,
 # at http://localhost:4466.
 headlamp:
@@ -444,11 +457,13 @@ e2e: e2e-up
 	$(MAKE) e2e-run
 	$(MAKE) e2e-down
 
-# Installs Aviary in a new cluster for the e2e, with the mock model server.
+# Installs Aviary in a new cluster for the e2e, with the mock model server
+# and OpenBao.
 e2e-up: $(CHART_SUBSTRATE)
 	mkdir -p $(E2E_OUT)
 	$(MAKE) cluster-down cluster-up images CLUSTER=$(CLUSTER) KIND_CONFIG=$(KIND_CONFIG) DATA=
 	$(KUBECTL) apply --filename test/e2e/mock-llm.yaml
+	$(MAKE) openbao CLUSTER=$(CLUSTER)
 	$(KUBECTL) create namespace aviary-system --dry-run=client --output yaml | $(KUBECTL) apply -f -
 	$(ENCRYPTION)
 	$(KUBECTL) apply --filename hack/kind/api.yaml

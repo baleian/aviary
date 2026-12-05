@@ -197,9 +197,9 @@ func (h a2aHandler) accept(ctx context.Context, request *a2a.SendMessageRequest)
 	// The egress gateway puts the token of a person's latest message into
 	// the requests of the person's sessions to the endpoints that take it.
 	// The token is kept sealed.
-	if person := callerOf(ctx).person; person != nil && len(h.callers.UserTokenHosts) > 0 && h.keys != nil {
+	if person := callerOf(ctx).person; person != nil && len(h.callers.UserTokenHosts) > 0 && h.secrets.Keys != nil {
 		owner := ownerOf(ctx)
-		sealed, err := h.keys.Seal(person.Token, owner.TokenPlace())
+		sealed, err := h.secrets.Keys.Seal(person.Token, owner.TokenPlace())
 		if err != nil {
 			return store.Turn{}, nil, err
 		}

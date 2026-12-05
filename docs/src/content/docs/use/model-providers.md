@@ -50,6 +50,10 @@ A key or a header's value is in plain text or a secret:
 - **Plain text** is stored as it is, and the API shows it to those who may
   read the provider: keep it for what is not secret, such as a tenant. Over
   the API, or with `-f`, a key can be in plain text too.
+- **A key of the space's secret store**, where the space
+  [declares one](../operate/spaces.md#a-spaces-secret-store), names the value
+  in place of giving it: `--api-key-ref openai`, or
+  `--header-ref NAME=KEY` for a header.
 
 The API takes secrets only if the installation has an encryption key. See
 [Values](../reference/api/registry.md#values).

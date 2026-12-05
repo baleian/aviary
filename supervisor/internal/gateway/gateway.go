@@ -35,6 +35,7 @@ import (
 	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/secret"
 	"aviary/supervisor/internal/store"
+	"aviary/supervisor/internal/vault"
 )
 
 // Class names the Supervisor as a credential provider of the egress gateway.
@@ -130,11 +131,19 @@ type Service struct {
 	// localhost, if not empty, is the host that sandboxes reach in place of
 	// a local host.
 	localhost string
-	// keys open the sealed values, or are nil if the installation has no
+	Sources
+}
+
+// Sources are where the values that the gateway puts into requests come
+// from, besides those in plain text.
+type Sources struct {
+	// Keys open the sealed values, or are nil if the installation has no
 	// encryption key.
-	keys *secret.Keys
-	// tokens tells the tokens of the sessions' owners.
-	tokens Tokens
+	Keys *secret.Keys
+	// Tokens tells the tokens of the sessions' owners.
+	Tokens Tokens
+	// Stores reads the values in the spaces' secret stores.
+	Stores *vault.Stores
 }
 
 // Tokens tells the sealed tokens of the sessions' owners, which the endpoints
@@ -144,44 +153,44 @@ type Tokens interface {
 }
 
 // New returns the service for the sandboxes of the atespace. localhost, if
-// not empty, is the host that sandboxes reach in place of a local host, keys
-// open the sealed values, if the installation has encryption keys, and
-// tokens tells the tokens of the sessions' owners.
-func New(st *store.Store, atespace, localhost string, keys *secret.Keys, tokens Tokens) *Service {
-	return &Service{store: st, atespace: atespace, localhost: localhost, keys: keys, tokens: tokens}
+// not empty, is the host that sandboxes reach in place of a local host.
+func New(st *store.Store, atespace, localhost string, sources Sources) *Service {
+	return &Service{store: st, atespace: atespace, localhost: localhost, Sources: sources}
 }
 
 // userToken returns the token of the session's owner, for an endpoint that
 // takes it. Its errors are gRPC statuses: PermissionDenied refuses the
 // request, and Unavailable means that it may succeed later.
 func (s *Service) userToken(ctx context.Context, origin store.Origin) (string, error) {
-	if origin.Owner.IsZero() || s.tokens == nil || s.keys == nil {
+	if origin.Owner.IsZero() || s.Tokens == nil || s.Keys == nil {
 		return "", status.Error(codes.PermissionDenied, "the session has no owner whose token the request may carry")
 	}
-	sealed, found, err := s.tokens.Token(ctx, origin.Owner)
+	sealed, found, err := s.Tokens.Token(ctx, origin.Owner)
 	switch {
 	case err != nil:
 		return "", failed(ctx, "read the token of a session's owner", err)
 	case !found:
 		return "", status.Error(codes.PermissionDenied, "the token of the session's owner has expired: the owner's next message brings a new one")
 	}
-	token, err := s.keys.Open(sealed, origin.Owner.TokenPlace())
+	token, err := s.Keys.Open(sealed, origin.Owner.TokenPlace())
 	if err != nil {
 		return "", failed(ctx, "open the token of a session's owner", err)
 	}
 	return token, nil
 }
 
-// open returns the value in plain text: as it is, or opened for the place
-// where it was sealed.
-func (s *Service) open(value store.Credential, place string) (string, error) {
+// open returns the value in plain text: as it is, opened for the place where
+// it was sealed, or read from the secret store of the space.
+func (s *Service) open(ctx context.Context, value store.Credential, place, space string) (string, error) {
 	switch {
+	case value.Ref != "":
+		return s.Stores.Value(ctx, space, value.Ref)
 	case len(value.Sealed) == 0:
 		return value.Plain, nil
-	case s.keys == nil:
+	case s.Keys == nil:
 		return "", errors.New("a value is sealed, and the installation has no encryption key")
 	}
-	return s.keys.Open(value.Sealed, place)
+	return s.Keys.Open(value.Sealed, place)
 }
 
 // at reports whether sandboxes reach the URL at the endpoint.
@@ -272,7 +281,7 @@ func (s *Service) FetchSecret(ctx context.Context, request *credprovider.FetchSe
 	} else if given.IsZero() {
 		return nil, status.Error(codes.NotFound, "the model provider has no API key")
 	}
-	value, err := s.open(given, place)
+	value, err := s.open(ctx, given, place, origin.Space)
 	if err != nil {
 		return nil, failed(ctx, "open a value of a model provider", err)
 	}
@@ -301,7 +310,7 @@ func (s *Service) mcpHeaders(ctx context.Context, id string, sessionID, serverID
 	log := logger(origin)
 	opened := make([]store.Header, 0, len(server.Headers)+1)
 	for _, header := range server.Headers {
-		value, err := s.open(header.Credential, server.HeaderPlace(header.Name))
+		value, err := s.open(ctx, header.Credential, server.HeaderPlace(header.Name), origin.Space)
 		if err != nil {
 			return nil, failed(ctx, "open a value of an MCP server", err)
 		}

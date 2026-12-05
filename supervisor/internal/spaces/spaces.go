@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -27,6 +28,7 @@ import (
 	"aviary/supervisor/internal/auth"
 	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/store"
+	"aviary/supervisor/internal/vault"
 )
 
 // Resource is the resource that declares a space.
@@ -71,18 +73,22 @@ type Reconciler struct {
 	// every is how often every space is looked at again, and what is left of
 	// deleted spaces deleted.
 	every time.Duration
+	// stores reads the secret stores that the Spaces declare, to report
+	// whether they can be read.
+	stores *vault.Reader
 }
 
 // New returns the reconciler of the Spaces in the namespace. installation is
-// the installation's atespace.
-func New(st *store.Store, atespaces Atespaces, agents Agents, client dynamic.Interface, namespace, installation string, every time.Duration) *Reconciler {
+// the installation's atespace, and stores reads the secret stores that the
+// Spaces declare.
+func New(st *store.Store, atespaces Atespaces, agents Agents, client dynamic.Interface, namespace, installation string, every time.Duration, stores *vault.Reader) *Reconciler {
 	factory := dynamicinformer.NewFilteredDynamicSharedInformerFactory(client, 0, namespace, nil)
 	r := &Reconciler{
 		store: st, atespaces: atespaces, agents: agents,
 		declared:  client.Resource(Resource).Namespace(namespace),
 		informer:  factory.ForResource(Resource).Informer(),
 		queue:     workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[string]()),
-		namespace: namespace, installation: installation, every: every,
+		namespace: namespace, installation: installation, every: every, stores: stores,
 	}
 	_, _ = r.informer.AddEventHandler(cache.ResourceEventHandlerFuncs{
 		AddFunc:    r.enqueue,
@@ -167,27 +173,74 @@ func (r *Reconciler) work(ctx context.Context) {
 	}
 }
 
-// Roles returns the rules of the roles in the named space, as its Space
-// declares them in spec.editors and spec.members. A space without a Space
-// has none. Each request reads them anew, so that a change applies within
-// seconds.
-func (r *Reconciler) Roles(name string) auth.Roles {
+// Spec is what a Space declares, and the chart's values for the space
+// default.
+type Spec struct {
+	auth.Roles
+	SecretProvider *SecretProvider `json:"secretProvider,omitempty"`
+}
+
+// SecretProvider is the secret store of a space.
+type SecretProvider struct {
+	Vault *vault.Store `json:"vault,omitempty"`
+}
+
+// Store returns the space's secret store, if it declares one.
+func (s Spec) Store() (vault.Store, bool) {
+	if s.SecretProvider == nil || s.SecretProvider.Vault == nil {
+		return vault.Store{}, false
+	}
+	return *s.SecretProvider.Vault, true
+}
+
+// specOf returns what the Space declares.
+func specOf(declared *unstructured.Unstructured) (Spec, error) {
+	fields, _, _ := unstructured.NestedMap(declared.Object, "spec")
+	encoded, err := json.Marshal(fields)
+	if err != nil {
+		return Spec{}, err
+	}
+	var spec Spec
+	return spec, json.Unmarshal(encoded, &spec)
+}
+
+// storeOf returns the secret store that the Space declares, if it declares
+// one.
+func storeOf(declared *unstructured.Unstructured) (vault.Store, bool) {
+	spec, err := specOf(declared)
+	if err != nil {
+		return vault.Store{}, false
+	}
+	return spec.Store()
+}
+
+// declaredSpec returns what the Space of the named space declares. A space
+// without a Space declares nothing. Each request reads it anew, so that a
+// change applies within seconds.
+func (r *Reconciler) declaredSpec(name string) Spec {
 	object, exists, err := r.informer.GetStore().GetByKey(r.namespace + "/" + name)
 	declared, _ := object.(*unstructured.Unstructured)
 	if err != nil || !exists || declared == nil {
-		return auth.Roles{}
+		return Spec{}
 	}
-	spec, _, _ := unstructured.NestedMap(declared.Object, "spec")
-	encoded, err := json.Marshal(spec)
+	spec, err := specOf(declared)
 	if err != nil {
-		return auth.Roles{}
+		slog.Warn("read the spec of a space", "space", name, "error", err)
+		return Spec{}
 	}
-	var roles auth.Roles
-	if err := json.Unmarshal(encoded, &roles); err != nil {
-		slog.Warn("read the roles of a space", "space", name, "error", err)
-		return auth.Roles{}
-	}
-	return roles
+	return spec
+}
+
+// Roles returns the rules of the roles in the named space, as its Space
+// declares them in spec.editors and spec.members.
+func (r *Reconciler) Roles(name string) auth.Roles {
+	return r.declaredSpec(name).Roles
+}
+
+// Store returns the secret store of the named space, as its Space declares
+// it in spec.secretProvider.
+func (r *Reconciler) Store(name string) (vault.Store, bool) {
+	return r.declaredSpec(name).Store()
 }
 
 // reconcile makes the named space match its Space: there while the Space is
@@ -352,45 +405,63 @@ type status struct {
 	Conditions []metav1.Condition `json:"conditions"`
 }
 
-// ready records on the Space that its space is ready, in the atespace.
+// ready records on the Space that its space is ready, in the atespace, and
+// whether the Supervisors read the secret store that it declares, if it
+// declares one.
 func (r *Reconciler) ready(ctx context.Context, declared *unstructured.Unstructured, atespace string) error {
-	return r.report(ctx, declared, atespace, metav1.ConditionTrue, "Ready", "")
+	conditions := []metav1.Condition{{Type: "Ready", Status: metav1.ConditionTrue, Reason: "Ready"}}
+	if store, found := storeOf(declared); found && declared.GetName() != DefaultName {
+		read := metav1.Condition{Type: "SecretProviderReady", Status: metav1.ConditionTrue, Reason: "Read"}
+		if _, err := r.stores.Values(ctx, store); err != nil {
+			read.Status, read.Reason, read.Message = metav1.ConditionFalse, "Failed", err.Error()
+		}
+		conditions = append(conditions, read)
+	}
+	return r.report(ctx, declared, atespace, conditions...)
 }
 
 // failed records on the Space why its space is not ready, and returns the
 // error.
 func (r *Reconciler) failed(ctx context.Context, declared *unstructured.Unstructured, err error) error {
 	atespace, _, _ := unstructured.NestedString(declared.Object, "status", "atespace")
-	if reported := r.report(ctx, declared, atespace, metav1.ConditionFalse, "Failed", err.Error()); reported != nil {
+	failure := metav1.Condition{Type: "Ready", Status: metav1.ConditionFalse, Reason: "Failed", Message: err.Error()}
+	if reported := r.report(ctx, declared, atespace, failure); reported != nil {
 		slog.WarnContext(ctx, "report the status of a space", "space", declared.GetName(), "error", reported)
 	}
 	return err
 }
 
-// report patches the Space's status, unless it already says the same.
-func (r *Reconciler) report(ctx context.Context, declared *unstructured.Unstructured, atespace string, ready metav1.ConditionStatus, reason, message string) error {
+// report patches the Space's status to the atespace and the conditions,
+// unless it already says the same.
+func (r *Reconciler) report(ctx context.Context, declared *unstructured.Unstructured, atespace string, conditions ...metav1.Condition) error {
 	var current status
 	if raw, found, _ := unstructured.NestedMap(declared.Object, "status"); found {
 		if encoded, err := json.Marshal(raw); err == nil {
 			_ = json.Unmarshal(encoded, &current)
 		}
 	}
-	condition := metav1.Condition{
-		Type: "Ready", Status: ready, Reason: reason, Message: message,
-		ObservedGeneration: declared.GetGeneration(), LastTransitionTime: metav1.Now(),
-	}
-	for _, had := range current.Conditions {
-		if had.Type != "Ready" {
+	same := current.Atespace == atespace && len(current.Conditions) == len(conditions)
+	for i := range conditions {
+		condition := &conditions[i]
+		condition.ObservedGeneration, condition.LastTransitionTime = declared.GetGeneration(), metav1.Now()
+		had := slices.IndexFunc(current.Conditions, func(had metav1.Condition) bool { return had.Type == condition.Type })
+		if had < 0 {
+			same = false
 			continue
 		}
-		if had.Status == ready && had.Reason == reason && had.Message == message && had.ObservedGeneration == condition.ObservedGeneration && current.Atespace == atespace {
-			return nil
+		before := current.Conditions[had]
+		if before.Status == condition.Status {
+			condition.LastTransitionTime = before.LastTransitionTime
 		}
-		if had.Status == ready {
-			condition.LastTransitionTime = had.LastTransitionTime
+		if before.Status != condition.Status || before.Reason != condition.Reason || before.Message != condition.Message ||
+			before.ObservedGeneration != condition.ObservedGeneration {
+			same = false
 		}
 	}
-	patch, err := json.Marshal(map[string]any{"status": status{Atespace: atespace, Conditions: []metav1.Condition{condition}}})
+	if same {
+		return nil
+	}
+	patch, err := json.Marshal(map[string]any{"status": status{Atespace: atespace, Conditions: conditions}})
 	if err != nil {
 		return err
 	}

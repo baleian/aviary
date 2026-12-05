@@ -22,6 +22,8 @@ The installation declares its [spaces](../../operate/spaces.md) with Space
 resources. `GET /v1/spaces` lists them, in the order of their names: where
 callers [sign in](../../operate/sign-in.md#roles), those in which the caller
 has a `role`, `editor` or `member`, and every space for an administrator.
+`secret_store` is set for a space that declares a
+[secret store](../../operate/spaces.md#a-spaces-secret-store).
 
 ```json
 {"spaces": [{"name": "default", "created_at": "2026-12-01T09:00:00Z", "role": "member"}]}
@@ -80,6 +82,7 @@ A key or a header's value is in plain text, or a secret:
 | `{"value": "…"}` | As it is. | As it is. |
 | `{"secret": {"value": "…"}}` | Encrypted with the installation's [key](../../operate/installation.md#encryption-keys). The API refuses it if the installation has none. | As `{"secret": {"stored": true}}`. |
 | `{"secret": {"stored": true}}` | The secret that is stored, unchanged. Only while the URL stays the same: when the URL changes, the secret's value must be given again, so that it goes to no other endpoint. | |
+| `{"secret": {"key": "…"}}` | The name of a key in the [secret store](../../operate/spaces.md#a-spaces-secret-store) of the resource's space, which the egress gateway reads when it needs the value. The space must declare a store that has the key. | As it is. |
 
 A header has its form beside its name, as in
 `{"name": "x-tenant", "value": "acme"}`. Either way, the egress gateway puts

@@ -56,6 +56,9 @@ type Space struct {
 	// Role is the caller's role in the space where callers sign in: "editor"
 	// or "member", or empty for an administrator without one.
 	Role string `json:"role,omitempty"`
+	// SecretStore reports whether the space declares a secret store, whose
+	// keys the values of its model providers and MCP servers can name.
+	SecretStore bool `json:"secret_store,omitempty"`
 }
 
 // Spaces is the response that lists the spaces, in the order of their names.
@@ -81,10 +84,12 @@ type Credential struct {
 // Secret is a value that responses do not show. A request gives it in Value,
 // and the installation stores it encrypted. A response has Stored in its
 // place, which a request that replaces the resource gives back to keep the
-// value, while the resource's URL stays the same.
+// value, while the resource's URL stays the same. Or Key names the value by
+// its key in the secret store of the resource's space, which responses show.
 type Secret struct {
 	Value  string `json:"value,omitempty"`
 	Stored bool   `json:"stored,omitempty"`
+	Key    string `json:"key,omitempty"`
 }
 
 // Provider is a model provider: a model endpoint and what the requests to it

@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -36,18 +37,21 @@ func harnessesCommand(o *options) *cobra.Command {
 }
 
 // values are the flags that give an endpoint's key and headers: headers in
-// plain text as NAME=VALUE, and the key and headers whose values are secrets
-// from files, which the installation stores encrypted.
+// plain text as NAME=VALUE, the key and headers whose values are secrets from
+// files, which the installation stores encrypted, and those whose values are
+// in the space's secret store, by their keys.
 type values struct {
-	key            string
-	plain, secrets []string
-	userToken      bool
+	key, keyRef          string
+	plain, secrets, refs []string
+	userToken            bool
 }
 
 func (v *values) flags(command *cobra.Command, key bool) {
 	if key {
 		command.Flags().StringVar(&v.key, "api-key-file", "", "file with the endpoint's key, a secret, or - for the standard input")
+		command.Flags().StringVar(&v.keyRef, "api-key-ref", "", "the key in the space's secret store whose value is the endpoint's key")
 	}
+	command.Flags().StringArrayVar(&v.refs, "header-ref", nil, "a header of every request to the endpoint, as NAME=KEY with its value under KEY in the space's secret store; repeatable")
 	command.Flags().BoolVar(&v.userToken, "user-token", false, "authorize the requests with the token of the session's owner, where callers sign in")
 	command.Flags().StringArrayVar(&v.plain, "header", nil, "a header of every request to the endpoint, as NAME=VALUE in plain text; repeatable")
 	command.Flags().StringArrayVar(&v.secrets, "header-file", nil, "a header of every request to the endpoint, as NAME=FILE with a secret value in the file; repeatable")
@@ -75,6 +79,13 @@ func (v *values) apply(headers []v1.Header) ([]v1.Header, error) {
 		secret := &v1.Secret{Value: strings.TrimSpace(string(value))}
 		given = append(given, v1.Header{Name: strings.ToLower(name), Credential: v1.Credential{Secret: secret}})
 	}
+	for _, flag := range v.refs {
+		name, key, found := strings.Cut(flag, "=")
+		if !found || name == "" || key == "" {
+			return nil, fmt.Errorf("--header-ref %q is not NAME=KEY", flag)
+		}
+		given = append(given, v1.Header{Name: strings.ToLower(name), Credential: v1.Credential{Secret: &v1.Secret{Key: key}}})
+	}
 	for _, header := range given {
 		replaced := false
 		for i := range headers {
@@ -89,10 +100,15 @@ func (v *values) apply(headers []v1.Header) ([]v1.Header, error) {
 	return headers, nil
 }
 
-// keyOf returns the key from the flag's file, as a secret, or nil if the
-// flag is not set.
+// keyOf returns the key from the flag's file, as a secret, or named in the
+// space's secret store, or nil if neither flag is set.
 func (v *values) keyOf() (*v1.Credential, error) {
-	if v.key == "" {
+	switch {
+	case v.key != "" && v.keyRef != "":
+		return nil, errors.New("--api-key-file and --api-key-ref give the key both")
+	case v.keyRef != "":
+		return &v1.Credential{Secret: &v1.Secret{Key: v.keyRef}}, nil
+	case v.key == "":
 		return nil, nil
 	}
 	value, err := readFile(v.key)
@@ -111,12 +127,14 @@ func (v *values) auth() string {
 	return ""
 }
 
-// kindOf names how a value is kept, as a table shows it: a secret, in plain
-// text, or none.
+// kindOf names how a value is kept, as a table shows it: a secret, by its key
+// in the secret store, in plain text, or none.
 func kindOf(value *v1.Credential) string {
 	switch {
 	case value == nil:
 		return "-"
+	case value.Secret != nil && value.Secret.Key != "":
+		return "store:" + value.Secret.Key
 	case value.Secret != nil:
 		return "secret"
 	}
@@ -656,9 +674,13 @@ for an administrator.`,
 				}
 				var rows [][]string
 				for _, space := range spaces {
-					rows = append(rows, []string{space.Name, orNone(space.Role), space.CreatedAt.Local().Format(time.DateTime)})
+					store := "-"
+					if space.SecretStore {
+						store = "yes"
+					}
+					rows = append(rows, []string{space.Name, orNone(space.Role), store, space.CreatedAt.Local().Format(time.DateTime)})
 				}
-				return o.show(command.OutOrStdout(), v1.Spaces{Spaces: spaces}, []string{"NAME", "ROLE", "CREATED"}, rows)
+				return o.show(command.OutOrStdout(), v1.Spaces{Spaces: spaces}, []string{"NAME", "ROLE", "SECRET STORE", "CREATED"}, rows)
 			})
 		},
 	})

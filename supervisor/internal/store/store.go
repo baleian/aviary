@@ -140,16 +140,18 @@ type Header struct {
 }
 
 // Credential is a value that the egress gateway puts into requests to an
-// endpoint: in plain text, or sealed with one of the installation's keys,
-// which only the Supervisors open.
+// endpoint: in plain text, sealed with one of the installation's keys, which
+// only the Supervisors open, or named by its key in the secret store of the
+// endpoint's space.
 type Credential struct {
 	Plain  string `json:"value,omitempty"`
 	Sealed []byte `json:"sealed,omitempty"`
+	Ref    string `json:"ref,omitempty"`
 }
 
 // IsZero reports whether there is no value.
 func (c Credential) IsZero() bool {
-	return c.Plain == "" && len(c.Sealed) == 0
+	return c.Plain == "" && len(c.Sealed) == 0 && c.Ref == ""
 }
 
 // McpServer is an MCP server, whose tools agents can use.
