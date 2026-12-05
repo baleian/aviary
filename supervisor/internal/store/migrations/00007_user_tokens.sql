@@ -3,7 +3,7 @@ set local lock_timeout = '5s';
 
 -- How the requests to a model provider or an MCP server are authorized:
 -- 'fixed', with the key and headers that are registered, or 'user_token',
--- with the token of the session's owner in place of a key of its own.
+-- with the token of the turn's sender in place of a key of its own.
 alter table providers
     add column auth text not null default 'fixed',
     add constraint providers_auth check (auth in ('fixed', 'user_token')),
