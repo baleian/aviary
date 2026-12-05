@@ -194,10 +194,12 @@ func (h a2aHandler) SendStreamingMessage(ctx context.Context, request *a2a.SendM
 // again. Any other message is queued as the next turn of its context's
 // session, or as the first of a new session if it names no context.
 func (h a2aHandler) accept(ctx context.Context, request *a2a.SendMessageRequest) (store.Turn, *a2a.TaskStatus, error) {
-	// The egress gateway puts the token of a person's latest message into
-	// the requests of the person's sessions to the endpoints that take it.
-	// The token is kept sealed.
-	if person := callerOf(ctx).person; person != nil && len(h.callers.UserTokenHosts) > 0 && h.secrets.Keys != nil {
+	// The token of a person's latest message is kept, sealed: the egress
+	// gateway puts it into the requests of the person's sessions to the
+	// endpoints that take it, and the person's agents call agents as the
+	// person while it lasts.
+	if who := callerOf(ctx); who.person != nil && who.session == nil && h.secrets.Keys != nil {
+		person := who.person
 		owner := ownerOf(ctx)
 		sealed, err := h.secrets.Keys.Seal(person.Token, owner.TokenPlace())
 		if err != nil {

@@ -82,8 +82,8 @@ The session that an agent opens names the session from which the agent
 called, and the first session of the chain, which a client opened. A chain
 holds at most `limits.maxAgentDepth` agents below that first session.
 
-Where callers [sign in](./sign-in.md), the API refuses agents' requests
-with `403 forbidden`.
+Where callers [sign in](./sign-in.md#clients), an agent calls as the owner of
+its session, with the owner's roles.
 
 The gateway reads plain HTTP, and HTTPS only to the hosts whose requests get
 keys or headers. If the API is also open outside the cluster over HTTPS, a

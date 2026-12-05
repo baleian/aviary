@@ -88,10 +88,13 @@ var (
 	errNoToken = refusal(http.StatusUnauthorized, "unauthenticated",
 		"the request needs a bearer token of one of the installation's identity providers")
 	errForbidden = refusal(http.StatusForbidden, "forbidden", "the caller may not do this")
-	// errAgentsSignedIn refuses the agents of an installation where callers
-	// sign in, since an agent cannot yet act for the person whose session it
-	// works in.
-	errAgentsSignedIn = refusal(http.StatusForbidden, "forbidden", "agents do not call agents where callers sign in")
+	// errNoOneToActFor refuses an agent whose session has no owner, for whom
+	// it would call, where callers sign in.
+	errNoOneToActFor = refusal(http.StatusForbidden, "forbidden", "the agent works for no one: its session has no owner")
+	// errOwnerTokenGone refuses an agent for whose owner the Supervisors keep
+	// no token that is still valid.
+	errOwnerTokenGone = refusal(http.StatusForbidden, "forbidden",
+		"the token of the person for whom the agent works has expired: their next message brings a new one")
 )
 
 // logged logs every request but the checks of the Supervisor's health, with
@@ -114,7 +117,7 @@ func (a *api) logged(next http.Handler) http.Handler {
 			attributes = append(attributes, "user", who.person.Subject, "issuer", who.person.Issuer)
 		}
 		if who.session != nil {
-			attributes = append(attributes, "session", who.session.ID)
+			attributes = append(attributes, "session", who.session.ID, "root", who.session.RootID())
 		}
 		slog.InfoContext(r.Context(), "request", attributes...)
 	})
@@ -151,9 +154,10 @@ func (r *recorder) Flush() {
 }
 
 // identify finds out who sends each request. A sandbox's request is an
-// agent's, which may call agents over A2A and nothing else. Where callers
-// sign in, any other request needs a token of one of the issuers, and its
-// handler checks what the caller may do.
+// agent's, which may call agents over A2A and nothing else, and where
+// callers sign in does so as the owner of its session. Any other request
+// needs a token of one of the issuers there, and its handler checks what the
+// caller may do.
 func (a *api) identify(next http.Handler) http.Handler {
 	return handler(func(w http.ResponseWriter, r *http.Request) error {
 		who := callerOf(r.Context())
@@ -167,11 +171,15 @@ func (a *api) identify(next http.Handler) http.Handler {
 				return err
 			}
 			who.session = &session
-			switch {
-			case !strings.HasPrefix(r.URL.Path, "/a2a/"):
+			if !strings.HasPrefix(r.URL.Path, "/a2a/") {
 				return errOnlyA2A
-			case a.callers.People != nil:
-				return errAgentsSignedIn
+			}
+			if a.callers.People != nil {
+				person, err := a.onBehalfOf(r.Context(), session)
+				if err != nil {
+					return err
+				}
+				who.person, who.admin = &person, person.Matches(a.callers.Admins)
 			}
 			next.ServeHTTP(w, r)
 			return nil
@@ -196,6 +204,36 @@ func (a *api) identify(next http.Handler) http.Handler {
 		next.ServeHTTP(w, r)
 		return nil
 	})
+}
+
+// onBehalfOf returns the person or service for whom an agent works: the
+// owner of its session, which is the owner of the first session of its
+// chain, by the owner's latest token while it lasts. The agent has the
+// owner's roles.
+func (a *api) onBehalfOf(ctx context.Context, session store.Session) (auth.Caller, error) {
+	if session.Owner.IsZero() {
+		return auth.Caller{}, errNoOneToActFor
+	}
+	if a.secrets.Keys == nil {
+		return auth.Caller{}, errOwnerTokenGone
+	}
+	sealed, found, err := a.events.Token(ctx, session.Owner)
+	switch {
+	case err != nil:
+		return auth.Caller{}, err
+	case !found:
+		return auth.Caller{}, errOwnerTokenGone
+	}
+	token, err := a.secrets.Keys.Open(sealed, session.Owner.TokenPlace())
+	if err != nil {
+		return auth.Caller{}, err
+	}
+	person, err := a.callers.People.Caller(ctx, token)
+	if err != nil || person.Issuer != session.Owner.Issuer || person.Subject != session.Owner.Subject {
+		slog.InfoContext(ctx, "the token of an agent's owner refused", "session", session.ID, "error", err)
+		return auth.Caller{}, errOwnerTokenGone
+	}
+	return person, nil
 }
 
 // me answers who calls, and the caller's roles in the spaces.

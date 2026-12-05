@@ -135,9 +135,9 @@ The token is the one that the owner's latest message to any of the owner's
 sessions carried. The Supervisors keep it in the event log until it expires,
 sealed with the installation's
 [encryption key](./installation.md#encryption-keys), and never in the
-database. An installation without an encryption key, or with an empty
-`auth.userTokenHosts`, keeps none, and its providers and servers cannot take
-the users' tokens.
+database. An installation without an encryption key keeps none: its
+providers and servers cannot take the users' tokens, and its agents call no
+agents.
 
 A turn that outlasts the token fails: the provider is not sent an expired
 token. The owner's next message brings a new one. Where tokens are short,
@@ -159,8 +159,14 @@ names each issuer in `securitySchemes`, as an OpenID Connect scheme by its
 discovery document, and asks for one of them in `securityRequirements`.
 Reading the card takes a token too.
 
-**Agents** in sandboxes do not call agents where callers sign in: the API
-refuses their requests with `403 forbidden`.
+**Agents** in sandboxes call agents as the owner of their session, with the
+owner's roles: also agents of other spaces in which the owner has a role,
+and none that the owner does not see. A session that an agent opens is the
+owner's, and its endpoints get the owner's token. The Supervisors check the
+owner's latest token for each call: once it expires, the agent's calls are
+refused with `403 forbidden` until the owner's next message. An agent of a
+session without an owner calls no one, and an agent calls nothing but
+agents.
 
 `GET /healthz` and the metrics port take no token.
 
@@ -168,8 +174,8 @@ refuses their requests with `403 forbidden`.
 
 The Supervisors log each request, but `GET /healthz`, once it is answered:
 its method, path, status and duration, the kind of its caller, and the
-caller's `user` and `issuer`, its subject and identity provider, or the
-`session` of an agent. A token that the API refuses is logged with the
+caller's `user` and `issuer`, its subject and identity provider, and for an
+agent its `session` and the `root` session of its chain. A token that the API refuses is logged with the
 reason, without the token.
 
 The egress gateway's log names the owner of the session from which each

@@ -173,6 +173,19 @@ func TestSignIn(t *testing.T) {
 		t.Errorf("the administrator sends to carol's session: %v, want forbidden", err)
 	}
 
+	// carol's agent calls another agent as carol: the session that it opens
+	// is carol's.
+	callee := createAs(t, bob, "/v1/agents", v1.Agent{Name: "signed-in callee", Harness: harnesses[0], Provider: provider, Model: "mock"})
+	if said := c.run(call + callee).said(); !strings.Contains(said, "status 200") || !strings.Contains(said, "pong") {
+		t.Errorf("carol's agent calls another agent: said %q, want status 200 and the other agent's answer", said)
+	}
+	if listed := sessionsOf(carol, callee); len(listed) != 1 {
+		t.Errorf("the sessions of the agent that carol's agent called, as carol lists them = %v, want one", listed)
+	}
+	if listed := sessionsOf(bob, callee); len(listed) != 0 {
+		t.Errorf("the sessions of the agent that carol's agent called, as bob lists them = %v, want none", listed)
+	}
+
 	// A provider and an MCP server of the user's token get the token of
 	// the session's owner.
 	tokened := createAs(t, bob, "/v1/providers", v1.Provider{Name: "mock of the user's token", URL: mockURL, Auth: v1.AuthUserToken})
