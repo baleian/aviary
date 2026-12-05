@@ -35,7 +35,7 @@ func TestProviders(t *testing.T) {
 	if bare.APIKey != "" || bare.Headers != nil {
 		t.Errorf("a provider without a key or headers = %+v", bare)
 	}
-	listed, err := st.Providers(ctx)
+	listed, err := st.Providers(ctx, uuid.Nil)
 	if err != nil || len(listed) != 2 || listed[0].ID != created.ID || listed[1].ID != bare.ID {
 		t.Errorf("Providers = %+v, %v, want the two in creation order", listed, err)
 	}
@@ -99,7 +99,7 @@ func TestMcpServers(t *testing.T) {
 	if kept, err := st.McpServer(ctx, local.ID); err != nil || !reflect.DeepEqual(kept, local) || kept.URL != "" {
 		t.Errorf("McpServer = %+v, %v, want %+v", kept, err, local)
 	}
-	if listed, err := st.McpServers(ctx); err != nil || len(listed) != 2 || listed[0].ID != remote.ID {
+	if listed, err := st.McpServers(ctx, uuid.Nil); err != nil || len(listed) != 2 || listed[0].ID != remote.ID {
 		t.Errorf("McpServers = %+v, %v, want the two in creation order", listed, err)
 	}
 

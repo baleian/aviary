@@ -25,7 +25,8 @@ func (s *Store) CreateProvider(ctx context.Context, provider Provider) (Provider
 		return Provider{}, err
 	}
 	row, err := s.queries.CreateProvider(ctx, db.CreateProviderParams{
-		ID: id, Name: provider.Name, Url: provider.URL, Headers: headers, ApiKey: optional(provider.APIKey),
+		ID: id, SpaceID: spaceOr(provider.Space), Name: provider.Name, Url: provider.URL, Headers: headers,
+		ApiKey: optional(provider.APIKey),
 	})
 	if err != nil {
 		return Provider{}, err
@@ -44,9 +45,10 @@ func (s *Store) Provider(ctx context.Context, id uuid.UUID) (Provider, error) {
 	return providerFrom(row)
 }
 
-// Providers returns the providers in creation order.
-func (s *Store) Providers(ctx context.Context) ([]Provider, error) {
-	rows, err := s.queries.ListProviders(ctx)
+// Providers returns the providers of the space, or of every space if space
+// is uuid.Nil, in creation order.
+func (s *Store) Providers(ctx context.Context, space uuid.UUID) ([]Provider, error) {
+	rows, err := s.queries.ListProviders(ctx, optionalID(space))
 	if err != nil {
 		return nil, err
 	}
@@ -99,7 +101,8 @@ func providerFrom(row db.Provider) (Provider, error) {
 		return Provider{}, err
 	}
 	provider := Provider{
-		ID: row.ID, Name: row.Name, URL: row.Url, Headers: headers, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
+		ID: row.ID, Space: row.SpaceID, Name: row.Name, URL: row.Url, Headers: headers,
+		CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
 	}
 	if row.ApiKey != nil {
 		provider.APIKey = *row.ApiKey

@@ -76,11 +76,26 @@ const (
 	TransportStdio = "stdio"
 )
 
+// Space holds agents, model providers and MCP servers. The sessions of its
+// agents have their sandboxes in its atespace.
+type Space struct {
+	ID   uuid.UUID
+	Name string
+	// Atespace holds the sandboxes of the space's sessions. It is empty for
+	// the default space, whose sandboxes are in the installation's atespace.
+	Atespace  string
+	CreatedAt time.Time
+}
+
+// DefaultSpace is the ID of the default space.
+var DefaultSpace = uuid.MustParse("00000000-0000-0000-0000-000000000001")
+
 // Provider is a model provider: a model endpoint and what the requests to it
 // carry.
 type Provider struct {
-	ID   uuid.UUID
-	Name string
+	ID    uuid.UUID
+	Space uuid.UUID
+	Name  string
 	// URL is the base URL of the model endpoint.
 	URL string
 	// Headers are the headers that every request to the endpoint carries
@@ -102,8 +117,9 @@ type Header struct {
 
 // McpServer is an MCP server, whose tools agents can use.
 type McpServer struct {
-	ID   uuid.UUID
-	Name string
+	ID    uuid.UUID
+	Space uuid.UUID
+	Name  string
 	// Transport is TransportHTTP or TransportStdio.
 	Transport string
 	// URL and Headers are those of a server over TransportHTTP. Every
@@ -122,6 +138,7 @@ type McpServer struct {
 
 type Agent struct {
 	ID          uuid.UUID
+	Space       uuid.UUID
 	Name        string
 	Description string
 	Harness     string

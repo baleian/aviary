@@ -88,6 +88,7 @@ func New(ctx context.Context, st *store.Store, ev *events.Streams, dr *driver.Dr
 		return nil
 	}))
 	mux.Handle("GET /v1/harnesses", handler(a.listHarnesses))
+	mux.Handle("GET /v1/spaces", handler(a.listSpaces))
 	mux.Handle("POST /v1/providers", handler(a.createProvider))
 	mux.Handle("GET /v1/providers", handler(a.listProviders))
 	mux.Handle("GET /v1/providers/{provider}", handler(a.getProvider))

@@ -1,13 +1,16 @@
 -- name: CreateProvider :one
-insert into providers (id, name, url, headers, api_key)
-values (@id, @name, @url, sqlc.narg(headers), sqlc.narg(api_key))
+insert into providers (id, space_id, name, url, headers, api_key)
+values (@id, @space_id, @name, @url, sqlc.narg(headers), sqlc.narg(api_key))
 returning *;
 
 -- name: GetProvider :one
 select * from providers where id = @id;
 
 -- name: ListProviders :many
-select * from providers order by created_at, id;
+-- Lists the providers of the space, or of every space if it is null.
+select * from providers
+where sqlc.narg(space_id)::uuid is null or space_id = sqlc.narg(space_id)
+order by created_at, id;
 
 -- name: ReplaceProvider :one
 update providers set name = @name, url = @url, headers = sqlc.narg(headers), api_key = sqlc.narg(api_key),
@@ -19,8 +22,8 @@ returning *;
 delete from providers where id = @id;
 
 -- name: CreateMcpServer :one
-insert into mcp_servers (id, name, transport, url, headers, command, args, env)
-values (@id, @name, @transport, sqlc.narg(url), sqlc.narg(headers), sqlc.narg(command), sqlc.narg(args),
+insert into mcp_servers (id, space_id, name, transport, url, headers, command, args, env)
+values (@id, @space_id, @name, @transport, sqlc.narg(url), sqlc.narg(headers), sqlc.narg(command), sqlc.narg(args),
         sqlc.narg(env))
 returning *;
 
@@ -28,7 +31,10 @@ returning *;
 select * from mcp_servers where id = @id;
 
 -- name: ListMcpServers :many
-select * from mcp_servers order by created_at, id;
+-- Lists the MCP servers of the space, or of every space if it is null.
+select * from mcp_servers
+where sqlc.narg(space_id)::uuid is null or space_id = sqlc.narg(space_id)
+order by created_at, id;
 
 -- name: ReplaceMcpServer :one
 update mcp_servers set name = @name, transport = @transport, url = sqlc.narg(url), headers = sqlc.narg(headers),
@@ -40,15 +46,18 @@ returning *;
 delete from mcp_servers where id = @id;
 
 -- name: CreateAgent :one
-insert into agents (id, name, description, harness, instructions, provider_id, model)
-values (@id, @name, @description, @harness, @instructions, @provider_id::uuid, @model)
+insert into agents (id, space_id, name, description, harness, instructions, provider_id, model)
+values (@id, @space_id, @name, @description, @harness, @instructions, @provider_id::uuid, @model)
 returning *;
 
 -- name: GetAgent :one
 select * from agents where id = @id;
 
 -- name: ListAgents :many
-select * from agents where deleted_at is null order by created_at, id;
+-- Lists the agents of the space, or of every space if it is null.
+select * from agents
+where deleted_at is null and (sqlc.narg(space_id)::uuid is null or space_id = sqlc.narg(space_id))
+order by created_at, id;
 
 -- name: ReplaceAgent :one
 -- Returns no row if the agent does not exist or is deleted.
@@ -364,3 +373,12 @@ update turns set ended_at = now(), state = ending.state,
 from ending
 where turns.id = @id and turns.ended_at is null
 returning turns.*;
+
+-- name: ListSpaces :many
+select * from spaces where deleted_at is null order by name;
+
+-- name: GetSpace :one
+select * from spaces where id = @id;
+
+-- name: GetSpaceNamed :one
+select * from spaces where name = @name and deleted_at is null;

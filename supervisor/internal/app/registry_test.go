@@ -23,6 +23,46 @@ func TestHarnessesAreThoseOfTheInstallation(t *testing.T) {
 	}
 }
 
+// What is registered is in a space: the one that the request names, or the
+// default space. A list can ask for the resources of one space. A resource
+// keeps its space.
+func TestRegisteredResourcesAreInSpaces(t *testing.T) {
+	t.Parallel()
+	s := install(t).supervisor()
+	var spaces v1.Spaces
+	if status := s.request("GET", "/v1/spaces", "", &spaces); status != http.StatusOK || len(spaces.Spaces) != 1 || spaces.Spaces[0].Name != "default" {
+		t.Fatalf("GET /v1/spaces: status %d, %+v, want the default space", status, spaces)
+	}
+	var created v1.Provider
+	if status := s.request("POST", "/v1/providers", `{"name": "models", "url": "https://models.example.com/v1"}`, &created); status != http.StatusCreated || created.Space != "default" {
+		t.Fatalf("a provider that names no space: status %d, %+v, want it in the default space", status, created)
+	}
+	server := s.create("/v1/mcp-servers", `{"space": "default", "name": "docs", "transport": "http", "url": "https://docs.example.com/mcp"}`)
+	agent := s.create("/v1/agents", `{"space": "default", "name": "an agent", "harness": "opencode", "model": "a-model", "provider": "`+created.ID+`", "mcp_servers": ["`+server+`"]}`)
+	var read v1.Agent
+	if s.request("GET", "/v1/agents/"+agent, "", &read); read.Space != "default" {
+		t.Errorf("agent = %+v, want it in the default space", read)
+	}
+
+	var listed v1.Providers
+	if status := s.request("GET", "/v1/providers?space=default", "", &listed); status != http.StatusOK || len(listed.Providers) != 1 || listed.Providers[0].Space != "default" {
+		t.Errorf("the providers of the default space: status %d, %+v", status, listed)
+	}
+	for _, refused := range []struct{ method, path, body string }{
+		{"POST", "/v1/providers", `{"space": "nowhere", "name": "models", "url": "https://models.example.com/v1"}`},
+		{"GET", "/v1/agents?space=nowhere", ""},
+		{"PUT", "/v1/providers/" + created.ID, `{"space": "elsewhere", "name": "models", "url": "https://models.example.com/v1"}`},
+	} {
+		if code := s.refused(http.StatusBadRequest, refused.method, refused.path, refused.body); code != "invalid_request" {
+			t.Errorf("%s %s: %s, want invalid_request", refused.method, refused.path, code)
+		}
+	}
+	var replaced v1.Provider
+	if s.request("PUT", "/v1/providers/"+created.ID, `{"name": "renamed", "url": "https://models.example.com/v1"}`, &replaced); replaced.Space != "default" || replaced.Name != "renamed" {
+		t.Errorf("a provider replaced without its space = %+v, want it in the default space", replaced)
+	}
+}
+
 // A provider's key and the values of its headers are written, never read.
 func TestProvidersKeepTheirSecretsToThemselves(t *testing.T) {
 	t.Parallel()

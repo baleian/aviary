@@ -16,9 +16,11 @@ const maxServerHeaders = 20
 // envName matches the names of environment variables.
 var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
-func serverShown(server store.McpServer) v1.McpServer {
+// serverShown returns the MCP server as a response shows it, in the space
+// with the name.
+func serverShown(server store.McpServer, space string) v1.McpServer {
 	return v1.McpServer{
-		ID: server.ID.String(), Name: server.Name, Transport: server.Transport, URL: server.URL,
+		ID: server.ID.String(), Space: space, Name: server.Name, Transport: server.Transport, URL: server.URL,
 		Headers: headersShown(server.Headers), Command: server.Command, Args: server.Args, Env: server.Env,
 		CreatedAt: server.CreatedAt, UpdatedAt: server.UpdatedAt,
 	}
@@ -37,10 +39,15 @@ func (a *api) readServer(w http.ResponseWriter, r *http.Request, had *store.McpS
 	}
 	read := store.McpServer{Name: request.Name, Transport: request.Transport}
 	if had != nil {
-		read.ID = had.ID
+		read.ID, read.Space = had.ID, had.Space
 	} else {
 		had = &store.McpServer{}
 	}
+	space, err := a.spaceOf(r.Context(), request.Space, read.Space)
+	if err != nil {
+		return store.McpServer{}, err
+	}
+	read.Space = space
 	switch request.Transport {
 	case v1.TransportHTTP:
 		if request.Command != "" || len(request.Args) > 0 || len(request.Env) > 0 {
@@ -103,18 +110,30 @@ func (a *api) createMcpServer(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	respond(w, http.StatusCreated, serverShown(created))
+	space, err := a.spaceName(r.Context(), created.Space)
+	if err != nil {
+		return err
+	}
+	respond(w, http.StatusCreated, serverShown(created, space))
 	return nil
 }
 
 func (a *api) listMcpServers(w http.ResponseWriter, r *http.Request) error {
-	servers, err := a.store.McpServers(r.Context())
+	space, err := a.listedSpace(r)
+	if err != nil {
+		return err
+	}
+	servers, err := a.store.McpServers(r.Context(), space)
+	if err != nil {
+		return err
+	}
+	names, err := a.spaceNames(r.Context())
 	if err != nil {
 		return err
 	}
 	listed := v1.McpServers{McpServers: []v1.McpServer{}}
 	for _, server := range servers {
-		listed.McpServers = append(listed.McpServers, serverShown(server))
+		listed.McpServers = append(listed.McpServers, serverShown(server, names[server.Space]))
 	}
 	respond(w, http.StatusOK, listed)
 	return nil
@@ -133,7 +152,11 @@ func (a *api) getMcpServer(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	respond(w, http.StatusOK, serverShown(server))
+	space, err := a.spaceName(r.Context(), server.Space)
+	if err != nil {
+		return err
+	}
+	respond(w, http.StatusOK, serverShown(server, space))
 	return nil
 }
 
@@ -150,7 +173,11 @@ func (a *api) replaceMcpServer(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	respond(w, http.StatusOK, serverShown(replaced))
+	space, err := a.spaceName(r.Context(), replaced.Space)
+	if err != nil {
+		return err
+	}
+	respond(w, http.StatusOK, serverShown(replaced, space))
 	return nil
 }
 

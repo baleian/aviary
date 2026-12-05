@@ -22,6 +22,13 @@ Commands take an agent, a model provider or an MCP server by its ID, by the
 beginning of its ID, or by its name, as long as these name only one. A
 session is taken by its ID.
 
+## Spaces
+
+`--space`, or `AVIARY_SPACE`, names the space that commands work in: they
+create in it, list only what is in it, and find names in it. Without
+either, they create in the space `default`, and list and find in every
+space.
+
 ## Output
 
 `--output` (`-o`) is `table`, the default, `json` or `yaml`. JSON and YAML
@@ -32,6 +39,7 @@ show the API's fields.
 | Command | Does |
 | --- | --- |
 | `aviary harnesses list` | Lists the harnesses that agents can use. |
+| `aviary spaces list` | Lists the spaces. |
 | `aviary providers list`, `get`, `create`, `update`, `delete` | Registers [model providers](../use/model-providers.md). |
 | `aviary mcp list`, `get`, `create`, `update`, `delete` | Registers [MCP servers](../use/mcp-servers.md). |
 | `aviary agents list`, `get`, `create`, `update`, `delete` | Registers [agents](../use/agents.md). |

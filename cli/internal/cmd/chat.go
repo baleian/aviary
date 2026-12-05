@@ -44,7 +44,7 @@ to the standard output.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, args []string) error {
 			return o.run(command, func(ctx context.Context, api *client.Client) error {
-				agent, err := findAgent(ctx, api, args[0])
+				agent, err := findAgent(ctx, api, o.spaceName(), args[0])
 				if err != nil {
 					return err
 				}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -86,9 +87,10 @@ func (s *secrets) keyOf() (*string, error) {
 	return &key, nil
 }
 
-// findProvider returns the ID of the provider that ref names.
-func findProvider(ctx context.Context, api *client.Client, ref string) (string, error) {
-	providers, err := api.Providers(ctx)
+// findProvider returns the ID of the provider that ref names in the space,
+// or in any space if space is empty.
+func findProvider(ctx context.Context, api *client.Client, space, ref string) (string, error) {
+	providers, err := api.Providers(ctx, space)
 	if err != nil {
 		return "", err
 	}
@@ -96,9 +98,10 @@ func findProvider(ctx context.Context, api *client.Client, ref string) (string, 
 		func(p v1.Provider) string { return p.ID }, func(p v1.Provider) string { return p.Name })
 }
 
-// findServer returns the ID of the MCP server that ref names.
-func findServer(ctx context.Context, api *client.Client, ref string) (string, error) {
-	servers, err := api.McpServers(ctx)
+// findServer returns the ID of the MCP server that ref names, as
+// findProvider does.
+func findServer(ctx context.Context, api *client.Client, space, ref string) (string, error) {
+	servers, err := api.McpServers(ctx, space)
 	if err != nil {
 		return "", err
 	}
@@ -106,9 +109,10 @@ func findServer(ctx context.Context, api *client.Client, ref string) (string, er
 		func(s v1.McpServer) string { return s.ID }, func(s v1.McpServer) string { return s.Name })
 }
 
-// findAgent returns the ID of the agent that ref names.
-func findAgent(ctx context.Context, api *client.Client, ref string) (string, error) {
-	agents, err := api.Agents(ctx)
+// findAgent returns the ID of the agent that ref names, as findProvider
+// does.
+func findAgent(ctx context.Context, api *client.Client, space, ref string) (string, error) {
+	agents, err := api.Agents(ctx, space)
 	if err != nil {
 		return "", err
 	}
@@ -133,9 +137,9 @@ func providersCommand(o *options) *cobra.Command {
 			if p.HasAPIKey {
 				key = "yes"
 			}
-			rows = append(rows, []string{p.ID, p.Name, p.URL, key, headerNames(p.Headers)})
+			rows = append(rows, []string{p.ID, p.Space, p.Name, p.URL, key, headerNames(p.Headers)})
 		}
-		return o.show(command.OutOrStdout(), value, []string{"ID", "NAME", "URL", "KEY", "HEADERS"}, rows)
+		return o.show(command.OutOrStdout(), value, []string{"ID", "SPACE", "NAME", "URL", "KEY", "HEADERS"}, rows)
 	}
 	command.AddCommand(&cobra.Command{
 		Use:   "list",
@@ -143,7 +147,7 @@ func providersCommand(o *options) *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
 			return o.run(command, func(ctx context.Context, api *client.Client) error {
-				providers, err := api.Providers(ctx)
+				providers, err := api.Providers(ctx, o.spaceName())
 				if err != nil {
 					return err
 				}
@@ -156,7 +160,7 @@ func providersCommand(o *options) *cobra.Command {
 		Args:  cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, args []string) error {
 			return o.run(command, func(ctx context.Context, api *client.Client) error {
-				id, err := findProvider(ctx, api, args[0])
+				id, err := findProvider(ctx, api, o.spaceName(), args[0])
 				if err != nil {
 					return err
 				}
@@ -173,7 +177,7 @@ func providersCommand(o *options) *cobra.Command {
 		Args:  cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, args []string) error {
 			return o.run(command, func(ctx context.Context, api *client.Client) error {
-				id, err := findProvider(ctx, api, args[0])
+				id, err := findProvider(ctx, api, o.spaceName(), args[0])
 				if err != nil {
 					return err
 				}
@@ -209,7 +213,7 @@ and the header values while the URL stays the same.`
 				var id string
 				if replace {
 					var err error
-					if id, err = findProvider(ctx, api, args[0]); err != nil {
+					if id, err = findProvider(ctx, api, o.spaceName(), args[0]); err != nil {
 						return err
 					}
 					if file == "" {
@@ -241,6 +245,9 @@ and the header values while the URL stays the same.`
 				if replace {
 					provider, err = api.ReplaceProvider(ctx, id, provider)
 				} else {
+					if provider.Space == "" {
+						provider.Space = o.spaceName()
+					}
 					provider, err = api.CreateProvider(ctx, provider)
 				}
 				if err != nil {
@@ -267,9 +274,9 @@ func mcpCommand(o *options) *cobra.Command {
 			if s.Transport == v1.TransportStdio {
 				target = strings.Join(append([]string{s.Command}, s.Args...), " ")
 			}
-			rows = append(rows, []string{s.ID, s.Name, s.Transport, target, headerNames(s.Headers)})
+			rows = append(rows, []string{s.ID, s.Space, s.Name, s.Transport, target, headerNames(s.Headers)})
 		}
-		return o.show(command.OutOrStdout(), value, []string{"ID", "NAME", "TRANSPORT", "TARGET", "HEADERS"}, rows)
+		return o.show(command.OutOrStdout(), value, []string{"ID", "SPACE", "NAME", "TRANSPORT", "TARGET", "HEADERS"}, rows)
 	}
 	command.AddCommand(&cobra.Command{
 		Use:   "list",
@@ -277,7 +284,7 @@ func mcpCommand(o *options) *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
 			return o.run(command, func(ctx context.Context, api *client.Client) error {
-				servers, err := api.McpServers(ctx)
+				servers, err := api.McpServers(ctx, o.spaceName())
 				if err != nil {
 					return err
 				}
@@ -290,7 +297,7 @@ func mcpCommand(o *options) *cobra.Command {
 		Args:  cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, args []string) error {
 			return o.run(command, func(ctx context.Context, api *client.Client) error {
-				id, err := findServer(ctx, api, args[0])
+				id, err := findServer(ctx, api, o.spaceName(), args[0])
 				if err != nil {
 					return err
 				}
@@ -307,7 +314,7 @@ func mcpCommand(o *options) *cobra.Command {
 		Args:  cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, args []string) error {
 			return o.run(command, func(ctx context.Context, api *client.Client) error {
-				id, err := findServer(ctx, api, args[0])
+				id, err := findServer(ctx, api, o.spaceName(), args[0])
 				if err != nil {
 					return err
 				}
@@ -347,7 +354,7 @@ arguments and all the environment.`
 				var id string
 				if replace {
 					var err error
-					if id, err = findServer(ctx, api, args[0]); err != nil {
+					if id, err = findServer(ctx, api, o.spaceName(), args[0]); err != nil {
 						return err
 					}
 					if file == "" {
@@ -391,6 +398,9 @@ arguments and all the environment.`
 				if replace {
 					server, err = api.ReplaceMcpServer(ctx, id, server)
 				} else {
+					if server.Space == "" {
+						server.Space = o.spaceName()
+					}
 					server, err = api.CreateMcpServer(ctx, server)
 				}
 				if err != nil {
@@ -416,9 +426,9 @@ func agentsCommand(o *options) *cobra.Command {
 	show := func(command *cobra.Command, value any, agents ...v1.Agent) error {
 		var rows [][]string
 		for _, a := range agents {
-			rows = append(rows, []string{a.ID, a.Name, a.Harness, a.Model, a.Provider, orNone(strings.Join(a.McpServers, ","))})
+			rows = append(rows, []string{a.ID, a.Space, a.Name, a.Harness, a.Model, a.Provider, orNone(strings.Join(a.McpServers, ","))})
 		}
-		return o.show(command.OutOrStdout(), value, []string{"ID", "NAME", "HARNESS", "MODEL", "PROVIDER", "MCP SERVERS"}, rows)
+		return o.show(command.OutOrStdout(), value, []string{"ID", "SPACE", "NAME", "HARNESS", "MODEL", "PROVIDER", "MCP SERVERS"}, rows)
 	}
 	command.AddCommand(&cobra.Command{
 		Use:   "list",
@@ -426,7 +436,7 @@ func agentsCommand(o *options) *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
 			return o.run(command, func(ctx context.Context, api *client.Client) error {
-				agents, err := api.Agents(ctx)
+				agents, err := api.Agents(ctx, o.spaceName())
 				if err != nil {
 					return err
 				}
@@ -439,7 +449,7 @@ func agentsCommand(o *options) *cobra.Command {
 		Args:  cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, args []string) error {
 			return o.run(command, func(ctx context.Context, api *client.Client) error {
-				id, err := findAgent(ctx, api, args[0])
+				id, err := findAgent(ctx, api, o.spaceName(), args[0])
 				if err != nil {
 					return err
 				}
@@ -456,7 +466,7 @@ func agentsCommand(o *options) *cobra.Command {
 		Args:  cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, args []string) error {
 			return o.run(command, func(ctx context.Context, api *client.Client) error {
-				id, err := findAgent(ctx, api, args[0])
+				id, err := findAgent(ctx, api, o.spaceName(), args[0])
 				if err != nil {
 					return err
 				}
@@ -491,7 +501,7 @@ changes stays. --mcp replaces all of the agent's MCP servers.`
 				var id string
 				if replace {
 					var err error
-					if id, err = findAgent(ctx, api, args[0]); err != nil {
+					if id, err = findAgent(ctx, api, o.spaceName(), args[0]); err != nil {
 						return err
 					}
 					if file == "" {
@@ -536,18 +546,21 @@ changes stays. --mcp replaces all of the agent's MCP servers.`
 				// the beginnings or the names.
 				var err error
 				if agent.Provider != "" {
-					if agent.Provider, err = findProvider(ctx, api, agent.Provider); err != nil {
+					if agent.Provider, err = findProvider(ctx, api, o.spaceName(), agent.Provider); err != nil {
 						return err
 					}
 				}
 				for i, server := range agent.McpServers {
-					if agent.McpServers[i], err = findServer(ctx, api, server); err != nil {
+					if agent.McpServers[i], err = findServer(ctx, api, o.spaceName(), server); err != nil {
 						return err
 					}
 				}
 				if replace {
 					agent, err = api.ReplaceAgent(ctx, id, agent)
 				} else {
+					if agent.Space == "" {
+						agent.Space = o.spaceName()
+					}
 					agent, err = api.CreateAgent(ctx, agent)
 				}
 				if err != nil {
@@ -569,5 +582,28 @@ changes stays. --mcp replaces all of the agent's MCP servers.`
 		edit.MarkFlagsMutuallyExclusive("instructions", "instructions-file")
 		command.AddCommand(edit)
 	}
+	return command
+}
+
+func spacesCommand(o *options) *cobra.Command {
+	command := &cobra.Command{Use: "spaces", Short: "List the spaces that the installation declares"}
+	command.AddCommand(&cobra.Command{
+		Use:   "list",
+		Short: "List the spaces",
+		Args:  cobra.NoArgs,
+		RunE: func(command *cobra.Command, _ []string) error {
+			return o.run(command, func(ctx context.Context, api *client.Client) error {
+				spaces, err := api.Spaces(ctx)
+				if err != nil {
+					return err
+				}
+				var rows [][]string
+				for _, space := range spaces {
+					rows = append(rows, []string{space.Name, space.CreatedAt.Local().Format(time.DateTime)})
+				}
+				return o.show(command.OutOrStdout(), v1.Spaces{Spaces: spaces}, []string{"NAME", "CREATED"}, rows)
+			})
+		},
+	})
 	return command
 }

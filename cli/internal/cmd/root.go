@@ -29,6 +29,16 @@ type options struct {
 	server  string
 	cluster client.Cluster
 	output  string
+	space   string
+}
+
+// spaceName returns the space that the command works in, or empty for the
+// default space when it creates, and for every space when it lists.
+func (o *options) spaceName() string {
+	if o.space != "" {
+		return o.space
+	}
+	return os.Getenv("AVIARY_SPACE")
 }
 
 func root() *cobra.Command {
@@ -45,7 +55,12 @@ kubectl port-forward does. Installed as kubectl-aviary on the PATH, it is
 also kubectl aviary.
 
 Commands that take an agent, a provider or an MCP server take its ID, the
-beginning of its ID, or its name, as long as these name one.`,
+beginning of its ID, or its name, as long as these name one.
+
+What is registered is in a space. With --space or $AVIARY_SPACE, commands
+create in that space, list only what is in it, and find names in it.
+Without either, they create in the default space and list from every
+space.`,
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		PersistentPreRunE: func(*cobra.Command, []string) error {
@@ -62,8 +77,10 @@ beginning of its ID, or its name, as long as these name one.`,
 	flags.StringVar(&o.cluster.Context, "context", "", "kubeconfig context of the cluster")
 	flags.StringVarP(&o.cluster.Namespace, "namespace", "n", "aviary-system", "namespace of the Aviary installation in the cluster")
 	flags.StringVarP(&o.output, "output", "o", "table", "output format: table, json or yaml")
+	flags.StringVar(&o.space, "space", "", "the space to create in and to list (default $AVIARY_SPACE)")
 	command.AddCommand(
-		harnessesCommand(o), providersCommand(o), mcpCommand(o), agentsCommand(o), sessionsCommand(o), chatCommand(o),
+		harnessesCommand(o), spacesCommand(o), providersCommand(o), mcpCommand(o), agentsCommand(o), sessionsCommand(o),
+		chatCommand(o),
 	)
 	return command
 }

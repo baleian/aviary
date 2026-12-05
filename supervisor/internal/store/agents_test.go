@@ -46,7 +46,7 @@ func TestAgents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if listed, err := st.Agents(ctx); err != nil || len(listed) != 2 || listed[0].ID != created.ID || listed[1].ID != twin.ID ||
+	if listed, err := st.Agents(ctx, uuid.Nil); err != nil || len(listed) != 2 || listed[0].ID != created.ID || listed[1].ID != twin.ID ||
 		!slices.Equal(listed[0].McpServers, servers) || listed[1].McpServers != nil {
 		t.Errorf("Agents = %+v, %v, want the two in creation order with their servers", listed, err)
 	}
@@ -59,7 +59,7 @@ func TestAgents(t *testing.T) {
 	}); !errors.Is(err, store.ErrNoMcpServer) {
 		t.Errorf("CreateAgent with an unknown MCP server: %v, want ErrNoMcpServer", err)
 	}
-	if listed, err := st.Agents(ctx); err != nil || len(listed) != 2 {
+	if listed, err := st.Agents(ctx, uuid.Nil); err != nil || len(listed) != 2 {
 		t.Errorf("Agents after refused creations = %d agents, %v, want 2", len(listed), err)
 	}
 	if _, err := st.Agent(ctx, uuid.New()); !errors.Is(err, store.ErrNotFound) {
@@ -151,7 +151,7 @@ func TestDeleteAgent(t *testing.T) {
 	if kept, err := st.Session(ctx, already.ID); err != nil || kept.EndReason != "" {
 		t.Errorf("the session that a caller ended = %+v, %v, want no end reason", kept, err)
 	}
-	if listed, err := st.Agents(ctx); err != nil || len(listed) != 0 {
+	if listed, err := st.Agents(ctx, uuid.Nil); err != nil || len(listed) != 0 {
 		t.Errorf("Agents = %+v, %v, want none", listed, err)
 	}
 	if kept, err := st.Agent(ctx, agent.ID); err != nil || kept.DeletedAt == nil {

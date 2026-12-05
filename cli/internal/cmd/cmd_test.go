@@ -15,15 +15,26 @@ import (
 	v1 "aviary/api/v1"
 )
 
-// registry is a fake API that keeps what it is sent.
+// registry is a fake API that keeps what it is sent, and the queries of the
+// lists that it is asked for.
 type registry struct {
-	mu   sync.Mutex
-	sent map[string]json.RawMessage
+	mu    sync.Mutex
+	sent  map[string]json.RawMessage
+	asked map[string]string
 }
 
 func (r *registry) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
+	if request.Method == http.MethodGet {
+		r.mu.Lock()
+		if r.asked != nil {
+			r.asked[request.URL.Path] = request.URL.RawQuery
+		}
+		r.mu.Unlock()
+	}
 	switch request.Method + " " + request.URL.Path {
+	case "GET /v1/spaces":
+		json.NewEncoder(w).Encode(v1.Spaces{Spaces: []v1.Space{{Name: "default"}, {Name: "team-a"}}})
 	case "GET /v1/providers":
 		json.NewEncoder(w).Encode(v1.Providers{Providers: []v1.Provider{
 			{ID: "01a2-1111", Name: "models", URL: "https://models.example.com/v1", HasAPIKey: true},
@@ -117,5 +128,46 @@ func TestRegistering(t *testing.T) {
 	}
 	if _, err := run(t, server.URL, "providers", "list", "-o", "xml"); err == nil {
 		t.Error("an output format that does not exist was taken")
+	}
+}
+
+// --space or $AVIARY_SPACE names the space that commands list and create in.
+// Without either, they list from every space and create in the default one.
+func TestTheSpace(t *testing.T) {
+	fake := &registry{sent: map[string]json.RawMessage{}, asked: map[string]string{}}
+	server := httptest.NewServer(fake)
+	defer server.Close()
+	t.Setenv("AVIARY_SPACE", "")
+	query := func() string {
+		fake.mu.Lock()
+		defer fake.mu.Unlock()
+		return fake.asked["/v1/providers"]
+	}
+	created := func() string {
+		var provider v1.Provider
+		json.Unmarshal(fake.body("/v1/providers"), &provider)
+		return provider.Space
+	}
+	create := []string{"providers", "create", "--name", "models", "--url", "https://models.example.com/v1"}
+
+	if _, err := run(t, server.URL, "providers", "list"); err != nil || query() != "" {
+		t.Errorf("a list without a space asked for %q, %v, want every space", query(), err)
+	}
+	if _, err := run(t, server.URL, create...); err != nil || created() != "" {
+		t.Errorf("a provider created without a space named %q, %v, want none", created(), err)
+	}
+	if _, err := run(t, server.URL, "--space", "team-a", "providers", "list"); err != nil || query() != "space=team-a" {
+		t.Errorf("a list with --space asked for %q, %v", query(), err)
+	}
+	if _, err := run(t, server.URL, append([]string{"--space", "team-a"}, create...)...); err != nil || created() != "team-a" {
+		t.Errorf("a provider created with --space named %q, %v", created(), err)
+	}
+	t.Setenv("AVIARY_SPACE", "team-b")
+	if _, err := run(t, server.URL, "providers", "list"); err != nil || query() != "space=team-b" {
+		t.Errorf("a list with $AVIARY_SPACE asked for %q, %v", query(), err)
+	}
+	out, err := run(t, server.URL, "spaces", "list")
+	if err != nil || !strings.Contains(out, "team-a") {
+		t.Errorf("spaces list: %q, %v", out, err)
 	}
 }

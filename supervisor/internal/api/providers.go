@@ -15,9 +15,11 @@ import (
 // most 16 headers into a request, one of which is the key.
 const maxProviderHeaders = 15
 
-func providerShown(provider store.Provider) v1.Provider {
+// providerShown returns the provider as a response shows it, in the space
+// with the name.
+func providerShown(provider store.Provider, space string) v1.Provider {
 	return v1.Provider{
-		ID: provider.ID.String(), Name: provider.Name, URL: provider.URL, Headers: headersShown(provider.Headers),
+		ID: provider.ID.String(), Space: space, Name: provider.Name, URL: provider.URL, Headers: headersShown(provider.Headers),
 		HasAPIKey: provider.APIKey != "", CreatedAt: provider.CreatedAt, UpdatedAt: provider.UpdatedAt,
 	}
 }
@@ -40,11 +42,14 @@ func (a *api) readProvider(w http.ResponseWriter, r *http.Request, had *store.Pr
 	read := store.Provider{Name: request.Name, URL: request.URL}
 	keeps := had != nil && had.URL == request.URL
 	if had != nil {
-		read.ID = had.ID
+		read.ID, read.Space = had.ID, had.Space
 	} else {
 		had = &store.Provider{}
 	}
 	var err error
+	if read.Space, err = a.spaceOf(r.Context(), request.Space, read.Space); err != nil {
+		return store.Provider{}, err
+	}
 	if read.Headers, err = headersOf(request.Headers, maxProviderHeaders, false, had.Headers, keeps); err != nil {
 		return store.Provider{}, err
 	}
@@ -71,18 +76,30 @@ func (a *api) createProvider(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	respond(w, http.StatusCreated, providerShown(created))
+	space, err := a.spaceName(r.Context(), created.Space)
+	if err != nil {
+		return err
+	}
+	respond(w, http.StatusCreated, providerShown(created, space))
 	return nil
 }
 
 func (a *api) listProviders(w http.ResponseWriter, r *http.Request) error {
-	providers, err := a.store.Providers(r.Context())
+	space, err := a.listedSpace(r)
+	if err != nil {
+		return err
+	}
+	providers, err := a.store.Providers(r.Context(), space)
+	if err != nil {
+		return err
+	}
+	names, err := a.spaceNames(r.Context())
 	if err != nil {
 		return err
 	}
 	listed := v1.Providers{Providers: []v1.Provider{}}
 	for _, provider := range providers {
-		listed.Providers = append(listed.Providers, providerShown(provider))
+		listed.Providers = append(listed.Providers, providerShown(provider, names[provider.Space]))
 	}
 	respond(w, http.StatusOK, listed)
 	return nil
@@ -101,7 +118,11 @@ func (a *api) getProvider(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	respond(w, http.StatusOK, providerShown(provider))
+	space, err := a.spaceName(r.Context(), provider.Space)
+	if err != nil {
+		return err
+	}
+	respond(w, http.StatusOK, providerShown(provider, space))
 	return nil
 }
 
@@ -118,7 +139,11 @@ func (a *api) replaceProvider(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	respond(w, http.StatusOK, providerShown(replaced))
+	space, err := a.spaceName(r.Context(), replaced.Space)
+	if err != nil {
+		return err
+	}
+	respond(w, http.StatusOK, providerShown(replaced, space))
 	return nil
 }
 

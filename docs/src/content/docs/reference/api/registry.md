@@ -1,11 +1,11 @@
 ---
 title: Registry
-description: The requests that register model providers, MCP servers and agents, and list the harnesses.
+description: The requests that register model providers, MCP servers and agents, and list the harnesses and the spaces.
 ---
 
-The registry belongs to the installation: every model provider, MCP server
-and agent is the installation's, named by its ID. The requests and
-responses are the Go types of the package `aviary/api/v1`.
+Every model provider, MCP server and agent is in a space, and is named by
+its ID. The requests and responses are the Go types of the package
+`aviary/api/v1`.
 
 ## Harnesses
 
@@ -15,6 +15,21 @@ installation's values name them:
 ```json
 {"harnesses": [{"name": "codex"}, {"name": "opencode"}]}
 ```
+
+## Spaces
+
+`GET /v1/spaces` lists the spaces, in the order of their names:
+
+```json
+{"spaces": [{"name": "default", "created_at": "2026-12-01T09:00:00Z"}]}
+```
+
+A request that registers a provider, an MCP server or an agent may name its
+`space`, and without one registers it in the space `default`. A resource
+keeps its space: a request that replaces it may leave `space` out, and
+cannot change it. An agent's provider and MCP servers are in the agent's
+space. The lists take `?space=` for the resources of one space, and list
+those of every space without it.
 
 ## Model providers
 
@@ -29,6 +44,7 @@ installation's values name them:
 ```json
 {
   "id": "0193a8b0-1c2d-7e3f-8a4b-5c6d7e8f9a0b",
+  "space": "default",
   "name": "models",
   "url": "https://api.openai.com/v1",
   "headers": [{"name": "openai-organization"}],
@@ -65,6 +81,7 @@ endpoint. `"api_key": ""` removes the key.
 ```json
 {
   "id": "0193a8b0-2d3e-7f40-9b5c-6d7e8f9a0b1c",
+  "space": "default",
   "name": "search",
   "transport": "http",
   "url": "https://mcp.example.com/mcp",
@@ -94,6 +111,7 @@ endpoint. `"api_key": ""` removes the key.
 ```json
 {
   "id": "0193a8b0-3e4f-7051-8c6d-7e8f9a0b1c2d",
+  "space": "default",
   "name": "reviewer",
   "description": "Reviews changes",
   "harness": "codex",

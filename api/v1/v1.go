@@ -30,6 +30,18 @@ type Harnesses struct {
 	Harnesses []Harness `json:"harnesses"`
 }
 
+// Space holds agents, model providers and MCP servers, and the sessions of
+// its agents. The installation declares its spaces.
+type Space struct {
+	Name      string    `json:"name"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// Spaces is the response that lists the spaces, in the order of their names.
+type Spaces struct {
+	Spaces []Space `json:"spaces"`
+}
+
 // Header is a header of the requests to a model provider or an MCP server.
 type Header struct {
 	// Name is the header's name, which is kept in lowercase.
@@ -44,8 +56,12 @@ type Header struct {
 // carry. Sandboxes never get its key or the values of its headers: the
 // egress gateway puts them into the requests to the provider.
 type Provider struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	ID string `json:"id"`
+	// Space is the name of the space that the provider is in. A request that
+	// creates the provider names it. One that replaces the provider may leave
+	// it out, and cannot change it.
+	Space string `json:"space"`
+	Name  string `json:"name"`
 	// URL is the base URL of the model endpoint.
 	URL string `json:"url"`
 	// Headers are the headers that every request to the endpoint carries
@@ -77,8 +93,11 @@ const (
 
 // McpServer is an MCP server, whose tools agents can use.
 type McpServer struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	ID string `json:"id"`
+	// Space is the name of the space that the server is in, as for a
+	// provider.
+	Space string `json:"space"`
+	Name  string `json:"name"`
 	// Transport is TransportHTTP or TransportStdio.
 	Transport string `json:"transport"`
 	// URL and Headers are those of a server over TransportHTTP. Every
@@ -104,7 +123,10 @@ type McpServers struct {
 // Agent is an agent: a harness with a model, instructions and tools. Clients
 // talk to it over the A2A protocol at /a2a/agents/{id}.
 type Agent struct {
-	ID          string `json:"id"`
+	ID string `json:"id"`
+	// Space is the name of the space that the agent is in, as for a
+	// provider. The agent's provider and MCP servers are in it too.
+	Space       string `json:"space"`
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
 	// Harness is the name of one of the installation's harnesses. It does

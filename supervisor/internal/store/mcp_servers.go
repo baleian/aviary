@@ -21,8 +21,8 @@ func (s *Store) CreateMcpServer(ctx context.Context, server McpServer) (McpServe
 		return McpServer{}, err
 	}
 	row, err := s.queries.CreateMcpServer(ctx, db.CreateMcpServerParams{
-		ID: id, Name: server.Name, Transport: server.Transport, Url: columns.url, Headers: columns.headers,
-		Command: columns.command, Args: columns.args, Env: columns.env,
+		ID: id, SpaceID: spaceOr(server.Space), Name: server.Name, Transport: server.Transport, Url: columns.url,
+		Headers: columns.headers, Command: columns.command, Args: columns.args, Env: columns.env,
 	})
 	if err != nil {
 		return McpServer{}, err
@@ -42,8 +42,10 @@ func (s *Store) McpServer(ctx context.Context, id uuid.UUID) (McpServer, error) 
 }
 
 // McpServers returns the MCP servers in creation order.
-func (s *Store) McpServers(ctx context.Context) ([]McpServer, error) {
-	rows, err := s.queries.ListMcpServers(ctx)
+// McpServers returns the MCP servers of the space, or of every space if space
+// is uuid.Nil, in creation order.
+func (s *Store) McpServers(ctx context.Context, space uuid.UUID) ([]McpServer, error) {
+	rows, err := s.queries.ListMcpServers(ctx, optionalID(space))
 	if err != nil {
 		return nil, err
 	}
@@ -120,7 +122,8 @@ func columnsOf(server McpServer) (mcpServerColumns, error) {
 
 func mcpServerFrom(row db.McpServer) (McpServer, error) {
 	server := McpServer{
-		ID: row.ID, Name: row.Name, Transport: row.Transport, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
+		ID: row.ID, Space: row.SpaceID, Name: row.Name, Transport: row.Transport,
+		CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
 	}
 	if row.Url != nil {
 		server.URL = *row.Url

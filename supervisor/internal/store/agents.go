@@ -29,7 +29,7 @@ func (s *Store) CreateAgent(ctx context.Context, agent Agent) (Agent, error) {
 	defer tx.Rollback(ctx)
 	queries := s.queries.WithTx(tx)
 	row, err := queries.CreateAgent(ctx, db.CreateAgentParams{
-		ID: id, Name: agent.Name, Description: agent.Description, Harness: agent.Harness,
+		ID: id, SpaceID: spaceOr(agent.Space), Name: agent.Name, Description: agent.Description, Harness: agent.Harness,
 		Instructions: agent.Instructions, ProviderID: agent.Provider, Model: agent.Model,
 	})
 	if err != nil {
@@ -61,8 +61,8 @@ func (s *Store) Agent(ctx context.Context, id uuid.UUID) (Agent, error) {
 }
 
 // Agents returns the agents that are not deleted, in creation order.
-func (s *Store) Agents(ctx context.Context) ([]Agent, error) {
-	rows, err := s.queries.ListAgents(ctx)
+func (s *Store) Agents(ctx context.Context, space uuid.UUID) ([]Agent, error) {
+	rows, err := s.queries.ListAgents(ctx, optionalID(space))
 	if err != nil {
 		return nil, err
 	}
@@ -216,7 +216,7 @@ func agentServers(ctx context.Context, queries *db.Queries, agentIDs ...uuid.UUI
 
 func agentFrom(row db.Agent) Agent {
 	agent := Agent{
-		ID: row.ID, Name: row.Name, Description: row.Description, Harness: row.Harness,
+		ID: row.ID, Space: row.SpaceID, Name: row.Name, Description: row.Description, Harness: row.Harness,
 		Instructions: row.Instructions, Model: row.Model,
 		CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt, DeletedAt: row.DeletedAt,
 	}
