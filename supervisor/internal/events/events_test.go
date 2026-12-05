@@ -67,7 +67,7 @@ func TestLast(t *testing.T) {
 			}
 		})
 	}
-	if IsLast(TurnStarted) || IsLast(TurnMessage) || IsLast(messageDelta) {
+	if IsLast(TurnStarted) || IsLast(messageDelta) {
 		t.Error("IsLast = true for an event before the end of a turn")
 	}
 }

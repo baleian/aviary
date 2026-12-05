@@ -1,6 +1,7 @@
 package store_test
 
 import (
+	"encoding/json"
 	"errors"
 	"math"
 	"strconv"
@@ -24,11 +25,11 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 			t.Fatalf("%s: %v", what, err)
 		}
 	}
-	_, first, _, err := st.CreateSession(ctx, st.agentOf("opencode").ID, uuid.New(), 500, nil, store.Person{})
+	_, first, _, err := st.CreateSession(ctx, st.agentOf("opencode").ID, uuid.New(), nil, 500, nil, store.Person{})
 	must("CreateSession", err)
 	_, _, err = st.CancelTurn(ctx, first.ID)
 	must("CancelTurn", err)
-	turn, _, err := st.CreateTurn(ctx, uuid.New(), session, store.Person{}, 500)
+	turn, _, err := st.CreateTurn(ctx, uuid.New(), session, nil, store.Person{}, 500)
 	must("CreateTurn", err)
 	_, err = st.ExpireTurns(ctx, time.Hour)
 	must("ExpireTurns", err)
@@ -41,7 +42,7 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 	_, _, err = st.StartTurn(ctx, turn.ID)
 	must("StartTurn", err)
 	// A message while the turn runs waits behind it.
-	behind, _, err := st.CreateTurn(ctx, uuid.New(), session, store.Person{}, 500)
+	behind, _, err := st.CreateTurn(ctx, uuid.New(), session, nil, store.Person{}, 500)
 	must("CreateTurn", err)
 	_, err = st.NextTurns(ctx, 10)
 	must("NextTurns", err)
@@ -80,6 +81,12 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 	must("SetSessionTitle", st.SetSessionTitle(ctx, session, "A title"))
 	must("SetFinished", st.SetFinished(ctx, turn.ID, "end_turn", nil))
 	st.end(turn.ID, true, store.Failure{})
+	_, err = st.UnrecordedTurns(ctx, time.Now(), 10)
+	must("UnrecordedTurns", err)
+	_, err = st.RecordTurn(ctx, turn.ID, []json.RawMessage{json.RawMessage(`{"type": "message", "text": "Hi!"}`)}, false)
+	must("RecordTurn", err)
+	_, err = st.TurnItems(ctx, turn.ID)
+	must("TurnItems", err)
 	_, err = st.TurnHarness(ctx, turn.ID)
 	must("TurnHarness", err)
 	_, _, err = st.CancelTurn(ctx, behind.ID)

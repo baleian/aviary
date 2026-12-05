@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -258,18 +259,11 @@ func (d *Driver) attempt(ctx, following context.Context, r *run, given bool) (*s
 	var set setup
 	if !given {
 		var kept bool
-		var err error
-		text, kept, err = d.events.Message(following, turn.ID)
-		switch {
-		case err != nil:
-			return nil, fmt.Errorf("read the turn's message: %w", err)
-		case !kept && time.Since(r.dispatched) < d.config.Sweep:
-			// The message is kept just after the turn is queued.
-			return nil, errors.New("the turn's message is not kept yet")
-		case !kept:
-			r.giveUp(store.Failure{Reason: store.FailureMessageLost, Message: "the turn's message is no longer kept: send it again"})
+		if text, kept = textOf(turn.Message); !kept {
+			r.giveUp(store.Failure{Reason: store.FailureMessageLost, Message: "the turn's message is not kept: send it again"})
 			return nil, nil
 		}
+		var err error
 		if set, err = d.setUp(following, turn); err != nil {
 			return nil, err
 		}
@@ -371,6 +365,27 @@ func (d *Driver) attempt(ctx, following context.Context, r *run, given bool) (*s
 		return nil, fmt.Errorf("start turn: %w", err)
 	}
 	return runner, nil
+}
+
+// textOf returns what the harness is given of the message as the client sent
+// it, A2A's JSON: its text parts, with a blank line between them. It reports
+// false if there is no message.
+func textOf(message json.RawMessage) (string, bool) {
+	var sent struct {
+		Parts []struct {
+			Text string `json:"text"`
+		} `json:"parts"`
+	}
+	if message == nil || json.Unmarshal(message, &sent) != nil {
+		return "", false
+	}
+	var texts []string
+	for _, part := range sent.Parts {
+		if part.Text != "" {
+			texts = append(texts, part.Text)
+		}
+	}
+	return strings.Join(texts, "\n\n"), true
 }
 
 // expired reports whether the session's previous turn is stale. A missing

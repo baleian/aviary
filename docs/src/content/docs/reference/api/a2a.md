@@ -123,11 +123,7 @@ the turn's session.
   begins with a blank line. What else the agent did is in the turn's record,
   which a caller of the [activity extension](../extensions/activity/v1.md)
   gets with the task.
-- **`history`** is empty: the message is not kept for clients.
-
-What is said in a turn is kept `events.retentionSeconds` after the turn
-ends, an hour by default. After that, the task has its status, and no
-artifacts.
+- **`history`** is empty.
 
 ## Streams
 

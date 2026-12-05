@@ -1,6 +1,6 @@
 ---
 title: Building on the core
-description: How an application adds users, teams, conversation history and sign-in around Aviary's API.
+description: How an application adds users, teams and sign-in around Aviary's API, and reads its conversations.
 ---
 
 Aviary is the core of an agent platform: it runs agents and lets clients
@@ -52,17 +52,16 @@ The application lists a team's sessions from its own records, or from
 
 ## Conversation history
 
-Aviary keeps what is said in a turn for an hour after the turn ends. The
-agent remembers its session, but no API reads the conversation back. An
-application that shows past conversations records them as they happen:
+Aviary keeps what is said in each turn with its session. An application
+shows a session's conversation from the tasks of its context:
 
-1. Send messages with `SendStreamingMessage`, or follow a running turn with
-   `SubscribeToTask`, and ask for the
-   [activity extension](../reference/extensions/activity/v1.md).
-2. Record each event that the stream sends: what the agent says, its tool
-   calls, thoughts and plan, under the task's ID and the context's ID.
-3. When the stream ends, read the task with `GetTask`: its metadata has the
-   turn's record, with all its items, and how it ended.
+1. List them with `ListTasks`, the newest first, a page at a time, with
+   `includeArtifacts`, and ask for the
+   [activity extension](../reference/extensions/activity/v1.md): each task
+   has what the agent said, and its record has the turn's items: thoughts,
+   tool calls and plans.
+2. Follow a running turn with `SubscribeToTask`, or send with
+   `SendStreamingMessage`, and show its events as they come.
 
 A client that loses its stream reads the task again with `GetTask`, which
 has everything said so far, and follows it with `SubscribeToTask`.

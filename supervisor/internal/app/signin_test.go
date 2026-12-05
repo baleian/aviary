@@ -373,11 +373,14 @@ func TestRolesInSpaces(t *testing.T) {
 
 	// A session without an owner, opened before callers signed in, is the
 	// administrators'.
-	ownerless, _, _, err := s.store.CreateSession(context.Background(), uuid.MustParse(agent.ID), uuid.New(), 0, nil, store.Person{})
+	ownerless, first, _, err := s.store.CreateSession(context.Background(), uuid.MustParse(agent.ID), uuid.New(), nil, 0, nil, store.Person{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "the turn without a message ends", func() bool {
+	if _, _, err := s.store.CancelTurn(context.Background(), first.ID); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the first turn of the session without an owner ends", func() bool {
 		last, err := s.store.LastTurns(context.Background(), []uuid.UUID{ownerless.ID})
 		return err == nil && last[ownerless.ID].EndedAt != nil
 	})

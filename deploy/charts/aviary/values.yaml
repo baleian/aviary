@@ -203,11 +203,11 @@ database:
       # Empty: the cluster's default storage class.
       storageClass: ""
 
-# The event log, Valkey or Redis, which carries what is said in running turns
+# The event log, Valkey or Redis, which carries the events of running turns
 # between the Supervisors.
 events:
-  # Seconds that the log keeps what was said in a turn after the turn ends,
-  # for clients that read the turn's task.
+  # Seconds that the log keeps the events of a turn after the turn's record is
+  # in the database, for clients that follow the turn.
   retentionSeconds: 3600
   # An existing Valkey or Redis. Empty: the chart's Valkey below.
   external:

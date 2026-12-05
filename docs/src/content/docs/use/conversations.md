@@ -69,9 +69,6 @@ cannot be recovered. An ended session takes no message.
 
 ## What is kept of a turn
 
-What is said in a turn, the answer and the tools that the agent called, is
-kept for an hour after the turn ends, for clients that follow or read it.
-After that, the turn shows only how it ran. Aviary keeps no history of
-conversations: the agent remembers its session, and an application that
-shows conversations records them as they stream. See
-[Building on the core](../operate/building-on-the-core.md).
+What is said in a turn, the answer, what the agent thought and the tools
+that it called, is kept with the session: the turn's task has it after the
+turn ends. See [Building on the core](../operate/building-on-the-core.md).

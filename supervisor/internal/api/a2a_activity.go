@@ -41,14 +41,17 @@ type turnRecord struct {
 	Seq       int    `json:"seq"`
 	// Sender is the person or service that sent the turn's message, where
 	// callers sign in.
-	Sender     *sender           `json:"sender,omitempty"`
-	State      string            `json:"state"`
-	CreatedAt  time.Time         `json:"created_at"`
-	StartedAt  *time.Time        `json:"started_at,omitempty"`
-	EndedAt    *time.Time        `json:"ended_at,omitempty"`
-	StopReason *string           `json:"stop_reason,omitempty"`
-	Failure    *store.Failure    `json:"failure,omitempty"`
-	Usage      *store.Usage      `json:"usage,omitempty"`
+	Sender     *sender        `json:"sender,omitempty"`
+	State      string         `json:"state"`
+	CreatedAt  time.Time      `json:"created_at"`
+	StartedAt  *time.Time     `json:"started_at,omitempty"`
+	EndedAt    *time.Time     `json:"ended_at,omitempty"`
+	StopReason *string        `json:"stop_reason,omitempty"`
+	Failure    *store.Failure `json:"failure,omitempty"`
+	Usage      *store.Usage   `json:"usage,omitempty"`
+	// Incomplete reports that the event log lost the turn's events before
+	// the store had its record, so that its items are missing.
+	Incomplete bool              `json:"incomplete,omitempty"`
 	Items      []json.RawMessage `json:"items,omitempty"`
 	Approvals  []json.RawMessage `json:"approvals,omitempty"`
 }
@@ -65,7 +68,7 @@ func recorded(turn store.Turn, items []json.RawMessage, record *events.Record, w
 	shown := turnRecord{
 		ID: turn.ID.String(), SessionID: turn.SessionID.String(), Seq: turn.Seq, State: turnShown(turn).State,
 		CreatedAt: turn.CreatedAt, StartedAt: turn.StartedAt, EndedAt: turn.EndedAt,
-		StopReason: turn.StopReason, Failure: turn.Failure, Usage: turn.Usage,
+		StopReason: turn.StopReason, Failure: turn.Failure, Usage: turn.Usage, Incomplete: turn.RecordIncomplete,
 	}
 	if !turn.Sender.IsZero() {
 		shown.Sender = &sender{Issuer: turn.Sender.Issuer, Subject: turn.Sender.Subject}

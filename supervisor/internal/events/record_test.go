@@ -122,7 +122,6 @@ func TestRecord(t *testing.T) {
 		{
 			name: "other events are ignored",
 			events: []event{
-				{TurnMessage, `{"text": "hello"}`},
 				{ApprovalAnswered, `{"id": "1", "option_id": "once"}`},
 				{TurnStarted, `{}`},
 				{messageDelta, `{"text": ""}`},

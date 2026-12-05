@@ -106,4 +106,6 @@ type Turn struct {
 	CachedWriteTokens *int64
 	SenderIssuer      *string
 	SenderSubject     *string
+	RecordedAt        *time.Time
+	RecordIncomplete  bool
 }

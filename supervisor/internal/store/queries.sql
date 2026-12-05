@@ -194,8 +194,32 @@ select @id::uuid, sessions.id,
 from sessions where sessions.id = @session_id and sessions.ended_at is null
 returning *;
 
+-- name: CreateTurnMessage :exec
+insert into turn_messages (turn_id, message) values (@turn_id, @message);
+
 -- name: GetTurn :one
 select * from turns where id = @id;
+
+-- name: RecordTurn :execrows
+-- Records that the items of the ended turn are written, unless they are.
+update turns set recorded_at = now(), record_incomplete = @incomplete
+where id = @id and ended_at is not null and recorded_at is null;
+
+-- name: CreateTurnItems :exec
+insert into turn_items (turn_id, seq, item)
+select @turn_id::uuid, item.seq::integer, item.value
+from unnest(@items::jsonb[]) with ordinality as item(value, seq);
+
+-- name: ListTurnItems :many
+select item from turn_items where turn_id = @turn_id order by seq;
+
+-- name: ListUnrecordedTurns :many
+-- Lists the turns that ended before @before and whose items are yet to be
+-- written, the earliest ended first, with whether their harness had the
+-- message.
+select id, (started_at is not null)::boolean as started from turns
+where ended_at is not null and recorded_at is null and ended_at < @before::timestamptz
+order by ended_at limit @max;
 
 -- name: ListTurns :many
 select * from turns where session_id = @session_id and seq < @before order by seq desc limit @count;
@@ -283,11 +307,13 @@ update turns set state = 'running' where id = @id and state in ('dispatching', '
 -- name: FollowedTurn :one
 select sqlc.embed(turns), agents.id as agent_id, agents.harness, agents.instructions, agents.model,
        sessions.sandbox, sessions.sandbox_state, coalesce(spaces.atespace, '')::text as atespace,
-       extract(epoch from now() - coalesce(turns.dispatched_at, turns.created_at))::float8 as dispatched
+       extract(epoch from now() - coalesce(turns.dispatched_at, turns.created_at))::float8 as dispatched,
+       turn_messages.message
 from turns
 join sessions on sessions.id = turns.session_id
 join agents on agents.id = sessions.agent_id
 join spaces on spaces.id = agents.space_id
+left join turn_messages on turn_messages.turn_id = turns.id
 where turns.id = @id;
 
 -- name: RunningTurn :one

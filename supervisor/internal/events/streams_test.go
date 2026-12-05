@@ -262,8 +262,15 @@ func TestAppendLast(t *testing.T) {
 	if recorded := texts(all(t, streams, waited.ID)); !slices.Equal(recorded, []string{`turn.expired {}`}) {
 		t.Errorf("events of a turn that never ran = %q", recorded)
 	}
-	// The turn's data expires after a grace period for its readers.
+	// The turn's data is kept until the store has the turn's record, and
+	// then for a grace period for its readers.
+	if _, expiring := log.kept[ran.ID]; expiring {
+		t.Error("the data of a turn whose record the store does not have expires")
+	}
 	for _, turn := range []uuid.UUID{ran.ID, waited.ID} {
+		if err := streams.Retire(ctx, turn); err != nil {
+			t.Fatal(err)
+		}
 		if kept := log.kept[turn]; kept <= 0 || kept > time.Hour {
 			t.Errorf("Expire after %s, want a positive duration of at most an hour", kept)
 		}
@@ -311,35 +318,6 @@ func TestAnnounce(t *testing.T) {
 	}
 	heard(asked.AnnounceCancel, cancelled, answered)
 	heard(func(ctx context.Context, turn uuid.UUID) error { return asked.Answer(ctx, turn, "1", "once") }, answered, cancelled)
-}
-
-// A turn's message is kept as its first event until the turn's events are
-// deleted.
-func TestMessage(t *testing.T) {
-	t.Parallel()
-	streams, turn := events.New(memory.New(), time.Hour), uuid.New()
-	if _, kept, err := streams.Message(ctx, turn); err != nil || kept {
-		t.Errorf("Message of a turn that has none: kept = %t, %v", kept, err)
-	}
-	if err := streams.KeepMessage(ctx, turn, "Hello,\nworld"); err != nil {
-		t.Fatal(err)
-	}
-	if err := streams.Receive(ctx, turn, 1, "message.delta", said("Hi")); err != nil {
-		t.Fatal(err)
-	}
-	if text, kept, err := streams.Message(ctx, turn); err != nil || !kept || text != "Hello,\nworld" {
-		t.Errorf("Message = %q, %t, %v", text, kept, err)
-	}
-	// The message is not one of the turn's items.
-	if said, err := itemsOf(t, streams, turn); err != nil || len(said) != 1 {
-		t.Errorf("items = %s, %v, want only what the agent said", said, err)
-	}
-	if err := streams.Forget(ctx, turn); err != nil {
-		t.Fatal(err)
-	}
-	if _, kept, err := streams.Message(ctx, turn); err != nil || kept {
-		t.Errorf("Message of a forgotten turn: kept = %t, %v", kept, err)
-	}
 }
 
 // An answer to an approval request is kept in the turn's events, where the

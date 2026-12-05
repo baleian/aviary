@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
@@ -211,8 +210,7 @@ func (h a2aHandler) accept(ctx context.Context, request *a2a.SendMessageRequest)
 	case message.TaskID != "":
 		return h.answer(ctx, message)
 	}
-	text, err := textOf(message)
-	if err != nil {
+	if err := takes(message); err != nil {
 		return store.Turn{}, nil, err
 	}
 	session := uuid.Nil
@@ -233,30 +231,35 @@ func (h a2aHandler) accept(ctx context.Context, request *a2a.SendMessageRequest)
 		}
 		parent = &calling
 	}
-	turn, err := h.driver.Accept(ctx, agentOf(ctx).ID, session, text, parent, personOf(ctx))
+	// The message's task and context are its turn's and session's.
+	sent := *message
+	sent.TaskID, sent.ContextID = "", ""
+	encoded, err := json.Marshal(&sent)
+	if err != nil {
+		return store.Turn{}, nil, err
+	}
+	turn, err := h.driver.Accept(ctx, agentOf(ctx).ID, session, encoded, parent, personOf(ctx))
 	if err != nil {
 		return store.Turn{}, nil, refused(err)
 	}
 	return turn, nil, nil
 }
 
-// textOf returns the text of a message to an agent: its parts, which must be
-// text, with a blank line between them.
-func textOf(message *a2a.Message) (string, error) {
-	var texts []string
+// takes returns an A2A error for a message that an agent does not take: its
+// parts must be text, and not all empty.
+func takes(message *a2a.Message) error {
+	said := false
 	for _, part := range message.Parts {
 		text, isText := part.Content.(a2a.Text)
 		if !isText {
-			return "", a2a.NewError(a2a.ErrUnsupportedContentType, "the agent takes only text")
+			return a2a.NewError(a2a.ErrUnsupportedContentType, "the agent takes only text")
 		}
-		if text != "" {
-			texts = append(texts, string(text))
-		}
+		said = said || text != ""
 	}
-	if len(texts) == 0 {
-		return "", a2a.NewError(a2a.ErrInvalidParams, "message has no text")
+	if !said {
+		return a2a.NewError(a2a.ErrInvalidParams, "message has no text")
 	}
-	return strings.Join(texts, "\n\n"), nil
+	return nil
 }
 
 // answer takes the message as the answer to an approval request for which
@@ -470,7 +473,12 @@ func (h a2aHandler) stream(ctx context.Context, turn store.Turn, yield func(a2a.
 		yield(nil, err)
 		return
 	}
-	task, err := taskOf(ctx, turn, record, true)
+	items, err := itemsOf(ctx, h.store, turn, record)
+	if err != nil {
+		yield(nil, err)
+		return
+	}
+	task, err := taskOf(ctx, turn, items, record, true)
 	if err != nil {
 		yield(nil, err)
 		return
@@ -509,8 +517,6 @@ func (h a2aHandler) stream(ctx context.Context, turn store.Turn, yield func(a2a.
 			case events.IsLast(event.Type):
 				// The task's last status tells it.
 				over = true
-				continue
-			case event.Type == events.TurnMessage:
 				continue
 			case event.Type == events.ApprovalAnswered:
 				add(ctx, record, turn.ID, event)

@@ -22,19 +22,30 @@ func (h a2aHandler) task(ctx context.Context, turn store.Turn, artifacts bool) (
 	if err != nil {
 		return nil, err
 	}
-	return taskOf(ctx, turn, record, artifacts)
+	items, err := itemsOf(ctx, h.store, turn, record)
+	if err != nil {
+		return nil, err
+	}
+	return taskOf(ctx, turn, items, record, artifacts)
 }
 
-// taskOf returns the turn as an A2A task in the context of its session, as
-// the turn's record has it so far. What the agent said is the task's
-// response artifact, if artifacts: a part for each of the agent's messages,
-// which read as one text. The task has no history: the turn's message is
-// not kept for clients. For a caller of the activity extension, the task
-// has the turn's record in its metadata.
-//
-// The event log forgets a turn a while after it ends, and a turn that it
-// forgot has its status only.
-func taskOf(ctx context.Context, turn store.Turn, record *events.Record, artifacts bool) (*a2a.Task, error) {
+// itemsOf returns the items of the turn: from the store once the turn's
+// record is written there, and else as the turn's events in the log have
+// them so far.
+func itemsOf(ctx context.Context, st *store.Store, turn store.Turn, record *events.Record) ([]json.RawMessage, error) {
+	if turn.RecordedAt != nil {
+		return st.TurnItems(ctx, turn.ID)
+	}
+	return record.Items()
+}
+
+// taskOf returns the turn as an A2A task in the context of its session, with
+// the turn's items, and its approval requests that wait as the record of its
+// events has them. What the agent said is the task's response artifact, if
+// artifacts: a part for each of the agent's messages, which read as one
+// text. For a caller of the activity extension, the task has the turn's
+// record in its metadata.
+func taskOf(ctx context.Context, turn store.Turn, items []json.RawMessage, record *events.Record, artifacts bool) (*a2a.Task, error) {
 	task := &a2a.Task{ID: a2a.TaskID(turn.ID.String()), ContextID: turn.SessionID.String()}
 	var waiting *asked
 	if requests := waitingIn(record); turn.EndedAt == nil && len(requests) > 0 {
@@ -44,10 +55,6 @@ func taskOf(ctx context.Context, turn store.Turn, record *events.Record, artifac
 		}
 	}
 	task.Status = statusOf(turn, task, waiting)
-	items, err := record.Items()
-	if err != nil {
-		return nil, err
-	}
 	if artifacts {
 		var said a2a.ContentParts
 		for _, encoded := range items {
@@ -67,6 +74,7 @@ func taskOf(ctx context.Context, turn store.Turn, record *events.Record, artifac
 		}
 	}
 	if tellsActivity(ctx) {
+		var err error
 		if task.Metadata, err = recorded(turn, items, record, artifacts); err != nil {
 			return nil, err
 		}

@@ -89,7 +89,7 @@ See [Your own database](../operate/installation.md#your-own-database).
 
 | Value | Default | |
 | --- | --- | --- |
-| `events.retentionSeconds` | `3600` | Seconds that the event log keeps what was said in a turn after the turn ends. |
+| `events.retentionSeconds` | `3600` | Seconds that the event log keeps the events of a turn after the turn's record is in the database. |
 | `events.external.secret` | `""` | A Secret in the release namespace with the URL of a Valkey or Redis under the key `uri`. |
 | `events.external.uri` | `""` | The URL, such as `valkeys://user:password@host:6379`, of which the chart makes its Secret when `secret` is empty. |
 | `events.valkey.image`, `resources` | `valkey/valkey:9.1.3` by digest | The chart's Valkey, when `events.external` names none. |

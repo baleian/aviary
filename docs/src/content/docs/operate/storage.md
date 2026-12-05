@@ -6,8 +6,9 @@ description: Where Aviary keeps its records, what is said in turns, and the snap
 ## The database
 
 PostgreSQL keeps the agents, model providers and MCP servers, the sessions,
-and how each turn ran: its state, its times, why it failed, and the token
-usage that its harness reported. It keeps nothing that is said in a turn.
+and their turns: each turn's message, how it ran (its state, its times, why
+it failed, and the token usage that its harness reported), and, once it has
+ended, what the agent said and did in it.
 Substrate keeps its records in the same database, in a schema of its own.
 See [Installation](./installation.md#your-own-database).
 
@@ -20,16 +21,16 @@ Restrict who can read the database and its backups.
 
 ## The event log
 
-Valkey or Redis carries what is said in the turns that run: the message,
-what the agent says and does, and the requests for permission and their
-answers. Any Supervisor appends to a turn's events and streams them to
-clients. A turn's events are deleted `events.retentionSeconds` after it ends,
-an hour by default; until then, clients read the turn's answer and activity.
+Valkey or Redis carries the events of the turns that run: what the agent
+says and does, and the requests for permission and their answers. Any
+Supervisor appends to a turn's events and streams them to clients. When a
+turn ends, its record goes to the database, and its events are deleted
+`events.retentionSeconds` later, an hour by default.
 
 The event log needs no persistence and no replicas. If it loses its data,
-the turns that run take their events from their runners again, and a queued
-turn whose message is lost fails with the reason `message_lost`: the client
-sends the message again.
+the turns that run take their events from their runners again. A turn whose
+events it lost after the turn ended, before the record reached the database,
+is recorded as incomplete.
 
 ## Snapshots
 

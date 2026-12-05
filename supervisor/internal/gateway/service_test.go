@@ -87,7 +87,7 @@ func install(t *testing.T) *installation {
 	if err != nil {
 		t.Fatal(err)
 	}
-	session, _, _, err := st.CreateSession(ctx, in.agent.ID, in.turn, 0, nil, store.Person{Issuer: "https://idp.example.com", Subject: "alice"})
+	session, _, _, err := st.CreateSession(ctx, in.agent.ID, in.turn, nil, 0, nil, store.Person{Issuer: "https://idp.example.com", Subject: "alice"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +114,7 @@ func (in *installation) run() {
 func (in *installation) next(sender store.Person) {
 	in.t.Helper()
 	in.turn = uuid.New()
-	if _, _, err := in.store.CreateTurn(ctx, in.turn, in.session, sender, 0); err != nil {
+	if _, _, err := in.store.CreateTurn(ctx, in.turn, in.session, nil, sender, 0); err != nil {
 		in.t.Fatal(err)
 	}
 	in.run()

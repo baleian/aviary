@@ -2,8 +2,10 @@ package store_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -21,7 +23,7 @@ func TestCreateTurn(t *testing.T) {
 	id := uuid.New()
 	bob := store.Person{Issuer: "https://idp.example.com", Subject: "bob"}
 	// The session's first turn has not ended.
-	second, queued, err := st.CreateTurn(ctx, id, session, bob, 0)
+	second, queued, err := st.CreateTurn(ctx, id, session, nil, bob, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,7 +33,7 @@ func TestCreateTurn(t *testing.T) {
 	if kept := st.turn(id); kept.ID != id || kept.SessionID != session || kept.Sender != bob {
 		t.Errorf("Turn = %+v", kept)
 	}
-	if _, _, err := st.CreateTurn(ctx, uuid.New(), uuid.New(), store.Person{}, 0); !errors.Is(err, store.ErrNotFound) {
+	if _, _, err := st.CreateTurn(ctx, uuid.New(), uuid.New(), nil, store.Person{}, 0); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("CreateTurn in no session: %v, want ErrNotFound", err)
 	}
 	if _, err := st.Turn(ctx, uuid.New()); !errors.Is(err, store.ErrNotFound) {
@@ -48,7 +50,7 @@ func TestConcurrentCreateTurn(t *testing.T) {
 	supervisors := st.supervisors(8)
 	numbers := make([]int, len(supervisors))
 	atOnce(len(supervisors), func(i int) {
-		turn, _, err := supervisors[i].CreateTurn(ctx, uuid.New(), session, store.Person{}, 0)
+		turn, _, err := supervisors[i].CreateTurn(ctx, uuid.New(), session, nil, store.Person{}, 0)
 		if err != nil {
 			t.Error(err)
 		}
@@ -114,7 +116,7 @@ func TestQueueLimit(t *testing.T) {
 	supervisors := st.supervisors(len(sessions))
 	var accepted atomic.Int32
 	atOnce(len(sessions), func(i int) {
-		switch _, queued, err := supervisors[i].CreateTurn(ctx, uuid.New(), sessions[i], store.Person{}, limit); {
+		switch _, queued, err := supervisors[i].CreateTurn(ctx, uuid.New(), sessions[i], nil, store.Person{}, limit); {
 		case err == nil:
 			accepted.Add(1)
 			if queued < 1 || queued > limit {
@@ -129,10 +131,10 @@ func TestQueueLimit(t *testing.T) {
 	}
 	// A turn that leaves the queue makes room for another.
 	st.dispatch()
-	if _, _, err := st.CreateTurn(ctx, uuid.New(), st.session(), store.Person{}, limit); err != nil {
+	if _, _, err := st.CreateTurn(ctx, uuid.New(), st.session(), nil, store.Person{}, limit); err != nil {
 		t.Errorf("CreateTurn after a turn left the queue: %v", err)
 	}
-	if _, _, err := st.CreateTurn(ctx, uuid.New(), st.session(), store.Person{}, limit); !errors.Is(err, store.ErrQueueFull) {
+	if _, _, err := st.CreateTurn(ctx, uuid.New(), st.session(), nil, store.Person{}, limit); !errors.Is(err, store.ErrQueueFull) {
 		t.Errorf("CreateTurn into a full queue: %v, want ErrQueueFull", err)
 	}
 }
@@ -206,7 +208,8 @@ func TestFollowTurn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	session, turn, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), 0, nil, store.Person{})
+	message := json.RawMessage(`{"messageId": "m-1", "parts": [{"text": "hello,\nagent"}], "role": "ROLE_USER"}`)
+	session, turn, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), message, 0, nil, store.Person{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -224,6 +227,13 @@ func TestFollowTurn(t *testing.T) {
 		followed.Sandbox != "one" || followed.SandboxState != store.SandboxAwake || followed.Dispatched < 0 {
 		t.Errorf("followed = %+v", followed)
 	}
+	var kept struct {
+		MessageID string `json:"messageId"`
+		Parts     []struct{ Text string }
+	}
+	if err := json.Unmarshal(followed.Message, &kept); err != nil || kept.MessageID != "m-1" || len(kept.Parts) != 1 || kept.Parts[0].Text != "hello,\nagent" {
+		t.Errorf("the message of the followed turn = %s, %v", followed.Message, err)
+	}
 	// Another Supervisor that takes the turn over follows it too.
 	if again, err := st.another().FollowTurn(ctx, turn.ID); err != nil || again.State != store.TurnRunning {
 		t.Errorf("second FollowTurn = %+v, %v", again, err)
@@ -234,6 +244,72 @@ func TestFollowTurn(t *testing.T) {
 	}
 	if _, err := st.FollowTurn(ctx, uuid.New()); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("FollowTurn of none: %v, want ErrNotFound", err)
+	}
+}
+
+// A turn whose message the store does not have is followed without it.
+func TestFollowTurnWithoutItsMessage(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	session, turn := st.begin("opencode")
+	storetest.Exec(t, st.database, "delete from turn_messages where turn_id = $1", turn.ID)
+	st.sandbox(session, "one", store.SandboxAwake)
+	st.dispatch()
+	if followed, err := st.FollowTurn(ctx, turn.ID); err != nil || followed.Message != nil {
+		t.Errorf("followed = %+v, %v, want no message", followed, err)
+	}
+}
+
+// The record of an ended turn is written once, with its items in order. The
+// ended turns whose records are not written are listed, the earliest ended
+// first.
+func TestRecordTurn(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	session, turn := st.begin("opencode")
+	st.dispatch()
+	if _, err := st.FollowTurn(ctx, turn.ID); err != nil {
+		t.Fatal(err)
+	}
+	items := []json.RawMessage{
+		json.RawMessage(`{"type": "thought", "text": "Greet back."}`),
+		json.RawMessage(`{"type": "message", "text": "Hi!"}`),
+	}
+	if recorded, err := st.RecordTurn(ctx, turn.ID, items, false); err != nil || recorded {
+		t.Errorf("RecordTurn of a running turn = %t, %v, want nothing written", recorded, err)
+	}
+	st.end(turn.ID, true, store.Failure{})
+	other := st.running(session)
+	st.end(other.ID, false, store.Failure{Reason: store.FailureHarness})
+	unrecorded, err := st.UnrecordedTurns(ctx, time.Now().Add(time.Minute), 10)
+	if err != nil || len(unrecorded) != 2 || unrecorded[0] != (store.UnrecordedTurn{ID: turn.ID, Started: false}) || unrecorded[1].ID != other.ID {
+		t.Errorf("UnrecordedTurns = %+v, %v, want both turns, the earliest ended first", unrecorded, err)
+	}
+	if none, err := st.UnrecordedTurns(ctx, time.Now().Add(-time.Minute), 10); err != nil || len(none) != 0 {
+		t.Errorf("UnrecordedTurns that ended a minute ago = %+v, %v, want none", none, err)
+	}
+
+	if recorded, err := st.RecordTurn(ctx, turn.ID, items, false); err != nil || !recorded {
+		t.Fatalf("RecordTurn = %t, %v", recorded, err)
+	}
+	if again, err := st.another().RecordTurn(ctx, turn.ID, items[:1], true); err != nil || again {
+		t.Errorf("RecordTurn of a recorded turn = %t, %v, want nothing written", again, err)
+	}
+	written, err := st.TurnItems(ctx, turn.ID)
+	if err != nil || len(written) != 2 || !strings.Contains(string(written[0]), "Greet back.") || !strings.Contains(string(written[1]), "Hi!") {
+		t.Errorf("TurnItems = %s, %v", written, err)
+	}
+	if read := st.turn(turn.ID); read.RecordedAt == nil || read.RecordIncomplete {
+		t.Errorf("the recorded turn = %+v", read)
+	}
+	if recorded, err := st.RecordTurn(ctx, other.ID, nil, true); err != nil || !recorded {
+		t.Fatalf("RecordTurn without items = %t, %v", recorded, err)
+	}
+	if read := st.turn(other.ID); read.RecordedAt == nil || !read.RecordIncomplete {
+		t.Errorf("the turn recorded as incomplete = %+v", read)
+	}
+	if unrecorded, err := st.UnrecordedTurns(ctx, time.Now().Add(time.Minute), 10); err != nil || len(unrecorded) != 0 {
+		t.Errorf("UnrecordedTurns after both were written = %+v, %v", unrecorded, err)
 	}
 }
 
@@ -603,7 +679,7 @@ func TestOrigins(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	session, first, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), 0, nil, store.Person{})
+	session, first, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, 0, nil, store.Person{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -664,7 +740,7 @@ func TestCancelledContext(t *testing.T) {
 	session := st.session()
 	done, cancel := context.WithCancel(ctx)
 	cancel()
-	if _, _, err := st.CreateTurn(done, uuid.New(), session, store.Person{}, 0); err == nil {
+	if _, _, err := st.CreateTurn(done, uuid.New(), session, nil, store.Person{}, 0); err == nil {
 		t.Error("CreateTurn with a done context succeeded")
 	}
 	if turns, err := st.Turns(ctx, session, 100, 10); err != nil || len(turns) != 1 {

@@ -79,6 +79,39 @@ func TestTalkingToAnAgent(t *testing.T) {
 	}
 }
 
+// What is said in a turn is in its task after the event log forgets the
+// turn: the store has the turn's record once the turn has ended.
+func TestAnEndedTaskIsReadFromTheStore(t *testing.T) {
+	t.Parallel()
+	s := install(t).supervisor()
+	remote := s.remote(s.agent(), a2a.TransportProtocolHTTPJSON, activity)
+	sent := tell(t, remote, saying("", "hello"))
+	given := s.service.TurnWith(t, string(sent.ID))
+	given.Tell("started", started)
+	given.Tell("tool.call", map[string]string{"id": "t1", "title": "ls", "kind": "execute", "status": "pending"})
+	given.Tell("message.delta", map[string]string{"text": "Hi there"})
+	given.Tell("finished", finished)
+	id := uuid.MustParse(string(sent.ID))
+	eventually(t, "the turn's record is written", func() bool {
+		turn, err := s.store.Turn(context.Background(), id)
+		return err == nil && turn.RecordedAt != nil
+	})
+	if err := s.log.Expire(context.Background(), id, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	read := task(t, remote, sent.ID)
+	record, _ := read.Metadata[activity].(map[string]any)
+	items, _ := record["items"].([]any)
+	if read.Status.State != a2a.TaskStateCompleted || said(read) != "Hi there" || len(items) != 2 {
+		t.Errorf("the task after the event log forgot the turn = %+v, says %q, with items %v", read.Status, said(read), items)
+	}
+	listed, err := remote.ListTasks(context.Background(), &a2a.ListTasksRequest{ContextID: sent.ContextID, IncludeArtifacts: true})
+	if err != nil || len(listed.Tasks) != 1 || said(listed.Tasks[0]) != "Hi there" {
+		t.Errorf("the listed tasks = %+v, %v", listed, err)
+	}
+}
+
 // A stream tells the task, its status as it changes and what the agent says
 // as chunks of the response. A caller of the activity extension also gets
 // every event of the turn.
