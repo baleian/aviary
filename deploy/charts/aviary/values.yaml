@@ -13,6 +13,27 @@ supervisor:
   # a proxy that changes the host or ends TLS.
   url: ""
 
+# How the people and services that call the API sign in. Without issuers,
+# callers do not sign in, and anyone who reaches the API may do everything.
+auth:
+  # The identity providers whose tokens the API takes as bearer tokens. url
+  # is the issuer's, which its tokens name and under which it publishes its
+  # discovery document. audiences, if set, are those of which a token must
+  # name one. Without them, the API takes a token that the issuer gave for
+  # any application. caBundle, if set, holds the certificates in PEM that
+  # sign the issuer's, in place of the public authorities. For example:
+  #   - url: https://idp.example.com/realms/company
+  #     audiences: [aviary]
+  issuers: []
+  # The installation's administrators, who may do everything: callers whose
+  # tokens have one of the values in the claim of one of these rules. A claim
+  # is named as in the token, or by its dotted path if it is nested, such as
+  # realm_access.roles. Other callers may only ask the API who they are. For
+  # example:
+  #   - claim: groups
+  #     values: [aviary-admins]
+  admins: []
+
 # The installation's state metrics, such as the number of sandboxes in each
 # state. A pod of its own serves them from the database, since each
 # Supervisor reports only its own work.

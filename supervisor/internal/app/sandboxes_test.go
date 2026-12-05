@@ -157,6 +157,28 @@ func TestSandboxesCallOnlyAgents(t *testing.T) {
 	}
 }
 
+// Where callers sign in, agents do not call agents yet: an agent cannot act
+// for the person whose session it works in.
+func TestSandboxesWhereCallersSignIn(t *testing.T) {
+	t.Parallel()
+	issuer := authtest.New(t)
+	i, people := signingIn(t)
+	i.config.SandboxAPI, i.config.MaxAgentDepth = sandboxURL, 1
+	i.tokens = auth.NewSandboxes(issuer.URL, issuer.Keys, sandboxURL, issuer.Client())
+	s := i.supervisor()
+	admin := people.TokenWith(t, map[string]any{"sub": "alice", "groups": []string{"aviary-admins"}})
+	var provider, agent v1.Agent
+	s.requestAs(admin, "POST", "/v1/providers", `{"name": "models", "url": "https://models.example.com/v1"}`, &provider)
+	s.requestAs(admin, "POST", "/v1/agents", `{"name": "an agent", "harness": "opencode", "model": "a-model", "provider": "`+provider.ID+`"}`, &agent)
+	sent := tell(t, s.remoteAs(agent.ID, admin), saying("", "hello"))
+	given := s.service.TurnWith(t, string(sent.ID))
+	given.Tell("started", started)
+	token := issuer.Token(t, "actor/"+atespace+"/"+given.Sandbox, sandboxURL)
+	if code := s.sandboxRequest(http.StatusForbidden, token, "GET", "/a2a/agents/"+agent.ID+"/.well-known/agent-card.json"); code != "forbidden" {
+		t.Errorf("an agent's request where callers sign in: %s, want forbidden", code)
+	}
+}
+
 // Sandboxes of an installation that does not let them call the API are
 // refused.
 func TestSandboxesThatDoNotCallTheAPI(t *testing.T) {

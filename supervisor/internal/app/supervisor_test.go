@@ -21,6 +21,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 
+	"aviary/supervisor/internal/api"
 	"aviary/supervisor/internal/auth"
 	"aviary/supervisor/internal/driver"
 	"aviary/supervisor/internal/events"
@@ -67,6 +68,10 @@ type installation struct {
 	tokens *auth.Sandboxes
 	// declared holds the Space resources, if a test declares spaces.
 	declared *declared
+	// people checks the tokens of people, if a test has callers sign in, and
+	// admins match the administrators.
+	people *auth.People
+	admins []auth.Rule
 }
 
 // install returns an installation without Supervisors, with the harnesses
@@ -136,7 +141,8 @@ func (i *installation) supervisor() *supervisor {
 	stopped := make(chan error, 1)
 	ev := events.New(i.log, time.Hour)
 	go func() {
-		stopped <- serveOn(ctx, on, i.store, ev, i.service, i.config, i.address, atespace, nil, i.tokens, i.declared)
+		callers := api.Callers{Sandboxes: i.tokens, Atespace: atespace, People: i.people, Admins: i.admins}
+		stopped <- serveOn(ctx, on, i.store, ev, i.service, i.config, i.address, nil, callers, i.declared)
 	}()
 	s.stop = sync.OnceFunc(func() {
 		stop()

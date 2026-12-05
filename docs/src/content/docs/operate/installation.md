@@ -151,13 +151,13 @@ public registries, see [Mirrors](./mirrors.md).
 ## Reaching the API
 
 The chart exposes the API as the Service `aviary-supervisor` on port 80, and
-adds no Ingress. **The API authenticates no one**: whoever reaches it can
-register, change and delete agents, and talk to them. Inside the cluster,
-reach it through `kubectl port-forward`, as the `aviary` command does.
-Before you open it to others, put something in front of it that
-authenticates them, such as an API gateway or an authenticating proxy, and
-set `supervisor.url` to the address at which clients reach it, which the
-agents' cards name. See
+adds no Ingress. **Without [sign-in](./sign-in.md), the API authenticates
+no one**: whoever reaches it can register, change and delete agents, and
+talk to them. Inside the cluster, reach it through `kubectl port-forward`,
+as the `aviary` command does. Before you open it to others, have callers
+sign in, or put something in front of it that authenticates them, such as
+an API gateway or an authenticating proxy, and set `supervisor.url` to the
+address at which clients reach it, which the agents' cards name. See
 [Building on the core](./building-on-the-core.md#authentication).
 
 Sandboxes reach the API through the egress gateway when the allowed hosts

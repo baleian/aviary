@@ -26,10 +26,24 @@ func Execute() int {
 
 // options are the flags that every command takes.
 type options struct {
-	server  string
-	cluster client.Cluster
-	output  string
-	space   string
+	server    string
+	tokenFile string
+	cluster   client.Cluster
+	output    string
+	space     string
+}
+
+// transport returns what sends the requests to the API: with the token in
+// the token file, if there is one.
+func (o *options) transport() http.RoundTripper {
+	file := o.tokenFile
+	if file == "" {
+		file = os.Getenv("AVIARY_TOKEN_FILE")
+	}
+	if file == "" {
+		return http.DefaultTransport
+	}
+	return client.Bearer{File: file, Next: http.DefaultTransport}
 }
 
 // spaceName returns the space that the command works in, or empty for the
@@ -54,6 +68,11 @@ a local port to the Supervisors of the cluster that the kubeconfig names, as
 kubectl port-forward does. Installed as kubectl-aviary on the PATH, it is
 also kubectl aviary.
 
+Where callers sign in, it sends the token in the file at --token-file or
+$AVIARY_TOKEN_FILE: a token of one of the installation's identity providers.
+It reads the file for each request, so that a token renewed in the file is
+sent from then on.
+
 Commands that take an agent, a provider or an MCP server take its ID, the
 beginning of its ID, or its name, as long as these name one.
 
@@ -73,6 +92,7 @@ space.`,
 	}
 	flags := command.PersistentFlags()
 	flags.StringVar(&o.server, "server", "", "address of the Aviary API, such as https://aviary.example.com (default $AVIARY_SERVER)")
+	flags.StringVar(&o.tokenFile, "token-file", "", "file of the token to send, where callers sign in (default $AVIARY_TOKEN_FILE)")
 	flags.StringVar(&o.cluster.Kubeconfig, "kubeconfig", "", "kubeconfig file of the cluster, when there is no server")
 	flags.StringVar(&o.cluster.Context, "context", "", "kubeconfig context of the cluster")
 	flags.StringVarP(&o.cluster.Namespace, "namespace", "n", "aviary-system", "namespace of the Aviary installation in the cluster")
@@ -80,7 +100,7 @@ space.`,
 	flags.StringVar(&o.space, "space", "", "the space to create in and to list (default $AVIARY_SPACE)")
 	command.AddCommand(
 		harnessesCommand(o), spacesCommand(o), providersCommand(o), mcpCommand(o), agentsCommand(o), sessionsCommand(o),
-		chatCommand(o),
+		chatCommand(o), whoamiCommand(o),
 	)
 	return command
 }
@@ -98,7 +118,28 @@ func (o *options) connect(ctx context.Context) (*client.Client, func(), error) {
 			return nil, nil, err
 		}
 	}
-	return client.New(address, http.DefaultClient), stop, nil
+	return client.New(address, &http.Client{Transport: o.transport()}), stop, nil
+}
+
+func whoamiCommand(o *options) *cobra.Command {
+	return &cobra.Command{
+		Use:   "whoami",
+		Short: "Show who the API takes you for",
+		Long: `Show who the API takes you for: a person or a service with a token of
+an identity provider, by its issuer and subject, or anyone where callers do
+not sign in. ADMIN tells whether you may do everything.`,
+		Args: cobra.NoArgs,
+		RunE: func(command *cobra.Command, _ []string) error {
+			return o.run(command, func(ctx context.Context, api *client.Client) error {
+				me, err := api.Me(ctx)
+				if err != nil {
+					return err
+				}
+				row := []string{me.Kind, orNone(me.Issuer), orNone(me.Subject), fmt.Sprint(me.Admin)}
+				return o.show(command.OutOrStdout(), me, []string{"KIND", "ISSUER", "SUBJECT", "ADMIN"}, [][]string{row})
+			})
+		},
+	}
 }
 
 // run runs do with a client of the API.

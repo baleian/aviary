@@ -138,6 +138,8 @@ func TestSupervisorSettings(t *testing.T) {
 			"AVIARY_EVENTS_URL":                "secret aviary-events uri",
 			"AVIARY_EVENTS_RETENTION_SECONDS":  "3600",
 			"AVIARY_API_URL":                   "",
+			"AVIARY_AUTH_ISSUERS":              "[]",
+			"AVIARY_AUTH_ADMINS":               "[]",
 			"AVIARY_HARNESSES":                 "{}",
 			"AVIARY_RUNNER_IMAGE":              "",
 			"AVIARY_SANDBOX_ATESPACE":          "aviary",
@@ -157,6 +159,8 @@ func TestSupervisorSettings(t *testing.T) {
 		{values: "set", want: map[string]string{
 			"AVIARY_EVENTS_RETENTION_SECONDS": "600",
 			"AVIARY_API_URL":                  "https://api.aviary.example.com",
+			"AVIARY_AUTH_ISSUERS":             `[{"audiences":["aviary"],"url":"https://idp.example.com/realms/company"},{"url":"https://other.example.com"}]`,
+			"AVIARY_AUTH_ADMINS":              `[{"claim":"groups","values":["aviary-admins"]}]`,
 			// A harness without resources has the sandboxes', and one with
 			// some has the rest of the sandboxes'.
 			"AVIARY_HARNESSES": `{"codex":{"image":"registry.example.com/aviary-harness-codex@sha256:3333333333333333333333333333333333333333333333333333333333333333",` +

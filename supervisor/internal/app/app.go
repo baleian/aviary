@@ -78,6 +78,8 @@ const (
 	egressGateway      = "AVIARY_SUBSTRATE_EGRESS_GATEWAY"
 	actorIssuer        = "AVIARY_SUBSTRATE_ACTOR_ISSUER"
 	namespace          = "AVIARY_NAMESPACE"
+	authIssuers        = "AVIARY_AUTH_ISSUERS"
+	authAdmins         = "AVIARY_AUTH_ADMINS"
 	actorKeys          = "AVIARY_SUBSTRATE_ACTOR_KEYS"
 	gatewayCert        = "AVIARY_GATEWAY_CERT_FILE"
 	gatewayClients     = "AVIARY_GATEWAY_CLIENT_CA_FILE"
@@ -256,6 +258,10 @@ func serve(ctx context.Context, database string) error {
 	if err != nil {
 		return err
 	}
+	people, admins, err := signIn()
+	if err != nil {
+		return err
+	}
 
 	var on ports
 	if on.api, err = net.Listen("tcp", apiAddr); err != nil {
@@ -267,7 +273,35 @@ func serve(ctx context.Context, database string) error {
 	if on.metrics, err = net.Listen("tcp", metricsAddr); err != nil {
 		return err
 	}
-	return serveOn(ctx, on, st, ev, client, config, address, settings.Atespace, secured, tokens, declared)
+	callers := api.Callers{Sandboxes: tokens, Atespace: settings.Atespace, People: people, Admins: admins}
+	return serveOn(ctx, on, st, ev, client, config, address, secured, callers, declared)
+}
+
+// signIn reads how callers sign in: the identity providers whose tokens the
+// API takes, as a JSON array such as [{"url": "https://idp.example.com",
+// "audiences": ["aviary"]}], and the rules that match the installation's
+// administrators, such as [{"claim": "groups", "values": ["aviary-admins"]}].
+// Without identity providers, callers do not sign in.
+func signIn() (*auth.People, []auth.Rule, error) {
+	var issuers []auth.Issuer
+	var admins []auth.Rule
+	for name, into := range map[string]any{authIssuers: &issuers, authAdmins: &admins} {
+		if value := os.Getenv(name); value != "" {
+			decoder := json.NewDecoder(strings.NewReader(value))
+			decoder.DisallowUnknownFields()
+			if err := decoder.Decode(into); err != nil {
+				return nil, nil, fmt.Errorf("%s is not valid: %w", name, err)
+			}
+		}
+	}
+	if len(issuers) == 0 {
+		return nil, nil, nil
+	}
+	people, err := auth.NewPeople(issuers)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%s: %w", authIssuers, err)
+	}
+	return people, admins, nil
 }
 
 // declared is where the Supervisor reads the Space resources that declare
@@ -304,16 +338,17 @@ type sandboxes interface {
 }
 
 // serveOn serves on the listeners until ctx is done. address is where
-// clients reach the API, if the installation says, and atespace holds the
-// sandboxes of the default space. The gateway server uses TLS with secured,
-// or no TLS if it is nil. tokens checks the tokens with which sandboxes call
-// the API, or is nil if they do not. The Supervisor follows the Space
-// resources where spaces says, or has only the default space if it is nil.
+// clients reach the API, if the installation says. The gateway server uses
+// TLS with secured, or no TLS if it is nil. callers says how the API knows
+// who calls it, and its atespace holds the sandboxes of the default space.
+// The Supervisor follows the Space resources where declared says, or has
+// only the default space if it is nil.
 func serveOn(ctx context.Context, on ports, st *store.Store, ev *events.Streams, sandboxes sandboxes, config driver.Config,
-	address, atespace string, secured *tls.Config, tokens *auth.Sandboxes, declared *declared) error {
+	address string, secured *tls.Config, callers api.Callers, declared *declared) error {
+	atespace := callers.Atespace
 	m := metrics.New(slices.Sorted(maps.Keys(config.Harnesses)))
 	dr := driver.New(config, sandboxes, st, ev, m)
-	apiServer := &http.Server{Handler: api.New(ctx, st, ev, dr, address, tokens, atespace), ReadHeaderTimeout: 10 * time.Second}
+	apiServer := &http.Server{Handler: api.New(ctx, st, ev, dr, address, callers), ReadHeaderTimeout: 10 * time.Second}
 	// The egress gateway asks on a port of its own. A peer that disappears
 	// does not close its connections, so the server sends keepalive pings
 	// and permits the gateway's.

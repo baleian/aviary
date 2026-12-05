@@ -171,3 +171,41 @@ func TestTheSpace(t *testing.T) {
 		t.Errorf("spaces list: %q, %v", out, err)
 	}
 }
+
+// With --token-file or $AVIARY_TOKEN_FILE, each request carries the token in
+// the file, read anew for each.
+func TestSigningIn(t *testing.T) {
+	var mu sync.Mutex
+	var sent []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		mu.Lock()
+		sent = append(sent, request.Header.Get("Authorization"))
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(v1.Me{Kind: "person", Issuer: "https://idp.example.com", Subject: "alice", Admin: true})
+	}))
+	defer server.Close()
+	last := func() string {
+		mu.Lock()
+		defer mu.Unlock()
+		return sent[len(sent)-1]
+	}
+	t.Setenv("AVIARY_TOKEN_FILE", "")
+	file := filepath.Join(t.TempDir(), "token")
+
+	if out, err := run(t, server.URL, "whoami"); err != nil || last() != "" || !strings.Contains(out, "alice") {
+		t.Errorf("whoami without a token file: %q, %v, sent %q", out, err, last())
+	}
+	os.WriteFile(file, []byte("first\n"), 0o600)
+	if _, err := run(t, server.URL, "--token-file", file, "whoami"); err != nil || last() != "Bearer first" {
+		t.Errorf("whoami with --token-file: %v, sent %q", err, last())
+	}
+	os.WriteFile(file, []byte("second"), 0o600)
+	t.Setenv("AVIARY_TOKEN_FILE", file)
+	if _, err := run(t, server.URL, "whoami", "-o", "json"); err != nil || last() != "Bearer second" {
+		t.Errorf("whoami with $AVIARY_TOKEN_FILE: %v, sent %q", err, last())
+	}
+	if _, err := run(t, server.URL, "--token-file", file+".missing", "whoami"); err == nil {
+		t.Error("a token file that does not exist was taken")
+	}
+}

@@ -19,6 +19,13 @@ seconds or bytes is a whole number.
 | `stateMetrics.enabled` | `true` | Whether a pod serves the installation's [state metrics](./metrics.md#state). |
 | `stateMetrics.podAnnotations`, `stateMetrics.resources` | | Its annotations and resources. |
 
+## Sign-in
+
+| Value | Default | |
+| --- | --- | --- |
+| `auth.issuers` | `[]` | The identity providers whose tokens the API takes, each with its issuer's `url`, and optionally `audiences`, of which a token must name one, and `caBundle`, the certificates in PEM that sign the issuer's. Empty: callers do not sign in, and anyone who reaches the API may do everything. See [Sign-in](../operate/sign-in.md). |
+| `auth.admins` | `[]` | The installation's administrators, who may do everything: rules of a `claim` and its `values`, which match a caller whose token has one of the values in the claim. |
+
 ## Harnesses and sandboxes
 
 | Value | Default | |

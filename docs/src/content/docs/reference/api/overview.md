@@ -15,10 +15,12 @@ The Supervisors serve the API on port 8080, which the chart's Service
 
 ## Conventions
 
-- **No authentication.** The API serves whoever reaches it, except that an
-  agent in a sandbox may call only agents, over A2A. See
-  [Building on the core](../../operate/building-on-the-core.md#authentication)
-  and [Agents that call agents](../../operate/egress.md#agents-that-call-agents).
+- **Sign-in.** Where callers [sign in](../../operate/sign-in.md), a request
+  carries a token of one of the installation's identity providers in
+  `Authorization: Bearer`, and only the installation's administrators may do
+  more than ask who they are. Otherwise the API serves whoever reaches it.
+  Either way, an agent in a sandbox may call only agents, over A2A: see
+  [Agents that call agents](../../operate/egress.md#agents-that-call-agents).
 - **JSON.** A request with a body must say that it is JSON, with
   `Content-Type: application/json`, which a page in a browser cannot send to
   another site without its leave; the API refuses others with
@@ -35,6 +37,20 @@ The Supervisors serve the API on port 8080, which the chart's Service
   values of headers are only ever sent to the API: a response says whether a
   provider has a key, and names its headers without their values.
 
+## Who calls
+
+`GET /v1/me` answers who the API takes the caller for:
+
+```json
+{"kind": "person", "issuer": "https://idp.example.com/realms/company", "subject": "f3b1c2d4", "admin": true}
+```
+
+| Field | |
+| --- | --- |
+| `kind` | `person` for a caller with a token of one of the identity providers, a person or a service. `anyone` where callers do not sign in. |
+| `issuer`, `subject` | The caller's identity provider, and its ID there. |
+| `admin` | Whether the caller may do everything: an administrator, or anyone where callers do not sign in. |
+
 ## Errors
 
 A request that the API refuses gets an error status and a body with a `code`
@@ -47,8 +63,8 @@ for programs and a `message` for people:
 | Status | Code | Means |
 | --- | --- | --- |
 | 400 | `invalid_request` | The request is not as the API takes it. The message says why. |
-| 401 | `unauthenticated` | A request from a sandbox has no valid token from the egress gateway. |
-| 403 | `forbidden` | A request from a sandbox is not for an agent, or no turn runs in its session. |
+| 401 | `unauthenticated` | Where callers sign in, the request has no token that the API takes. The response's `WWW-Authenticate` asks for a bearer token. A request from a sandbox has no valid token from the egress gateway. |
+| 403 | `forbidden` | The caller may not do this: only an administrator may, or the request is from a sandbox and is not for an agent, or no turn runs in its session. |
 | 404 | `not_found` | No such resource. |
 | 409 | `session_busy` | A turn of the session, or of a session of the agent, has not ended. |
 | 409 | `session_ended` | The session has ended. |

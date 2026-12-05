@@ -15,6 +15,37 @@
         "url": {"type": "string", "pattern": "^(https?://[^/?#]+(/[^?#]*)?)?$"}
       }
     },
+    "auth": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "issuers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["url"],
+            "properties": {
+              "url": {"type": "string", "pattern": "^https?://[^/?#]+(/[^?#]*)?$"},
+              "audiences": {"type": "array", "items": {"type": "string", "minLength": 1}},
+              "caBundle": {"type": "string"}
+            }
+          }
+        },
+        "admins": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["claim", "values"],
+            "properties": {
+              "claim": {"type": "string", "minLength": 1},
+              "values": {"type": "array", "minItems": 1, "items": {"type": "string"}}
+            }
+          }
+        }
+      }
+    },
     "stateMetrics": {
       "type": "object",
       "additionalProperties": false,

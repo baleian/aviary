@@ -80,6 +80,10 @@ spec:
               value: {{ .Values.events.retentionSeconds | int64 | quote }}
             - name: AVIARY_API_URL
               value: {{ .Values.supervisor.url | quote }}
+            - name: AVIARY_AUTH_ISSUERS
+              value: {{ .Values.auth.issuers | toJson | quote }}
+            - name: AVIARY_AUTH_ADMINS
+              value: {{ .Values.auth.admins | toJson | quote }}
             - name: AVIARY_HARNESSES
               value: {{ $harnesses | quote }}
             - name: AVIARY_RUNNER_IMAGE

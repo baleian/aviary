@@ -16,6 +16,10 @@ Supervisor of the cluster that the kubeconfig names, as
 `kubectl port-forward` does: `--kubeconfig`, `--context` and `--namespace`
 (`-n`, `aviary-system` by default) say where.
 
+Where callers [sign in](../operate/sign-in.md), the command sends the token
+in the file at `--token-file`, or at `AVIARY_TOKEN_FILE`. It reads the file
+for each request, so that a tool that renews the token can rewrite it.
+
 ## Naming things
 
 Commands take an agent, a model provider or an MCP server by its ID, by the
@@ -45,6 +49,7 @@ show the API's fields.
 | `aviary agents list`, `get`, `create`, `update`, `delete` | Registers [agents](../use/agents.md). |
 | `aviary sessions list <agent>`, `get <session>`, `delete <session>` | Lists an agent's sessions, newest first, shows one, or ends one. `list` takes `--limit` and `--before`. |
 | `aviary chat <agent>` | Talks to an agent: see [Conversations](../use/conversations.md). |
+| `aviary whoami` | Shows who the API takes you for, and whether you are an administrator. |
 
 `create` and `update` take a file of the resource's fields, in YAML or JSON,
 with `-f`, or `-` for the standard input. Without `-f`, `update` changes only

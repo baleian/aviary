@@ -48,7 +48,7 @@ to the standard output.`,
 				if err != nil {
 					return err
 				}
-				transport := extending{extensions: chat.Activity, next: http.DefaultTransport}
+				transport := extending{extensions: chat.Activity, next: o.transport()}
 				served := []*a2a.AgentInterface{a2a.NewAgentInterface(api.Address()+"/a2a/agents/"+agent, a2a.TransportProtocolHTTPJSON)}
 				remote, err := a2aclient.NewFromEndpoints(ctx, served, a2aclient.WithRESTTransport(&http.Client{Transport: transport}))
 				if err != nil {

@@ -78,6 +78,7 @@ export default defineConfig({
           label: "Operate",
           items: [
             "operate/installation",
+            "operate/sign-in",
             "operate/spaces",
             "operate/egress",
             "operate/storage",

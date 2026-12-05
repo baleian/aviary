@@ -30,6 +30,21 @@ type Harnesses struct {
 	Harnesses []Harness `json:"harnesses"`
 }
 
+// Me is who calls the API, as GET /v1/me tells it.
+type Me struct {
+	// Kind is "person" for a person or a service with a token of one of the
+	// installation's identity providers, and "anyone" where callers do not
+	// sign in.
+	Kind string `json:"kind"`
+	// Issuer and Subject name a caller with a token: its identity provider,
+	// and the caller's ID there.
+	Issuer  string `json:"issuer,omitempty"`
+	Subject string `json:"subject,omitempty"`
+	// Admin reports whether the caller may do everything: an administrator
+	// of the installation, or anyone where callers do not sign in.
+	Admin bool `json:"admin"`
+}
+
 // Space holds agents, model providers and MCP servers, and the sessions of
 // its agents. The installation declares its spaces.
 type Space struct {

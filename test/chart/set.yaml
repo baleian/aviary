@@ -2,6 +2,14 @@
 supervisor:
   replicas: 3
   url: https://api.aviary.example.com
+auth:
+  issuers:
+    - url: https://idp.example.com/realms/company
+      audiences: [aviary]
+    - url: https://other.example.com
+  admins:
+    - claim: groups
+      values: [aviary-admins]
 stateMetrics:
   enabled: false
 harnesses:

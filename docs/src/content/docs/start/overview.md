@@ -34,6 +34,9 @@ messages.
 - **A person in the loop.** Harnesses run without asking. When one asks a
   person anyway, the turn waits for the answer, and its sandbox sleeps
   meanwhile.
+- **Sign-in with your identity provider.** Callers can
+  [sign in](../operate/sign-in.md) with the OpenID Connect tokens of your
+  identity providers.
 - **Metrics.** The Supervisors report turns, queues, latencies, tokens and
   sandboxes to Prometheus.
 
@@ -42,16 +45,16 @@ sandbox and back.
 
 ## What it leaves to you
 
-Aviary is a core to build on. It has no notion of users, and keeps no
-conversations:
+Aviary is a core to build on. It knows its callers only by their tokens,
+and keeps no conversations:
 
-- **No authentication.** The API serves whoever reaches it, except that
-  agents in sandboxes may call only other agents. Put something that
-  authenticates callers in front of it before you open it beyond the
-  cluster.
-- **No users or teams.** Agents, providers and MCP servers belong to
-  [spaces](../operate/spaces.md), which the installation declares, and
-  whoever reaches the API reaches every space.
+- **Administrators only.** Where callers sign in, the installation's
+  administrators may do everything, and other callers nothing. Without
+  sign-in, the API serves whoever reaches it, except that agents in
+  sandboxes may call only other agents.
+- **No teams of its own.** Agents, providers and MCP servers belong to
+  [spaces](../operate/spaces.md), which the installation declares, and an
+  administrator reaches every space.
 - **No conversation history.** What is said in a turn is kept for an hour
   after the turn ends, for clients that follow it. The harness keeps the
   conversation in the sandbox, for the agent; Aviary has no API that reads

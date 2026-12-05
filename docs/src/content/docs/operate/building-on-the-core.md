@@ -10,9 +10,13 @@ API behind it. This page describes the usual parts.
 
 ## Authentication
 
-The API authenticates no one. Run it where only the application reaches it,
-and put the application, or something that authenticates callers, in front
-of anything that people reach:
+Callers can [sign in](./sign-in.md) to the API with the tokens of your
+identity providers. An application's backend then calls it with a token of
+its own, as a service.
+
+Without sign-in, the API authenticates no one. Run it where only the
+application reaches it, and put the application, or something that
+authenticates callers, in front of anything that people reach:
 
 - **The application calls the API itself**, from its backend, with the
   Supervisors' Service inside the cluster. People sign in to the application,
