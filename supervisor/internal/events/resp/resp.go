@@ -195,6 +195,26 @@ func (l *log) Watch(ctx context.Context, channel string, announced func(id uuid.
 	}
 }
 
+func (l *log) Keep(ctx context.Context, name, value string, until time.Time) error {
+	if !until.After(time.Now()) {
+		return l.client.Do(ctx, l.client.B().Del().Key(keptKey(name)).Build()).Error()
+	}
+	return l.client.Do(ctx, l.client.B().Set().Key(keptKey(name)).Value(value).PxatMillisecondsTimestamp(until.UnixMilli()).Build()).Error()
+}
+
+func (l *log) Kept(ctx context.Context, name string) (string, bool, error) {
+	value, err := l.client.Do(ctx, l.client.B().Get().Key(keptKey(name)).Build()).ToString()
+	if valkey.IsValkeyNil(err) {
+		return "", false, nil
+	}
+	return value, err == nil, err
+}
+
+// keptKey returns the key of a value that Keep keeps.
+func keptKey(name string) string {
+	return "kept:" + name
+}
+
 // key returns the key of the turn's stream.
 func key(turnID uuid.UUID) string {
 	return "turn:" + turnID.String()

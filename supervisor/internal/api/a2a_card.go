@@ -5,11 +5,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
 
+	"aviary/supervisor/internal/auth"
 	"aviary/supervisor/internal/store"
 )
 
@@ -20,7 +23,11 @@ func (a *api) agentCard(w http.ResponseWriter, r *http.Request) error {
 	if agent.DeletedAt != nil {
 		return errNotFound
 	}
-	card, err := json.Marshal(cardOf(agent, a.addressFor(r)))
+	var issuers []auth.Issuer
+	if a.callers.People != nil {
+		issuers = a.callers.People.Issuers()
+	}
+	card, err := json.Marshal(cardOf(agent, a.addressFor(r), issuers))
 	if err != nil {
 		return err
 	}
@@ -46,13 +53,26 @@ func (a *api) addressFor(r *http.Request) string {
 }
 
 // cardOf returns the agent's A2A card, for an API at the address api. The
-// agent has one skill, itself.
-func cardOf(agent store.Agent, api string) *a2a.AgentCard {
+// agent has one skill, itself. Where callers sign in, the card names the
+// issuers, of which a caller needs a token of one.
+func cardOf(agent store.Agent, api string, issuers []auth.Issuer) *a2a.AgentCard {
 	description := agent.Description
 	if description == "" {
 		description = agent.Name
 	}
 	address := api + "/a2a/agents/" + agent.ID.String()
+	var schemes a2a.NamedSecuritySchemes
+	var requirements a2a.SecurityRequirementsOptions
+	for i, issuer := range issuers {
+		if schemes == nil {
+			schemes = a2a.NamedSecuritySchemes{}
+		}
+		name := a2a.SecuritySchemeName(fmt.Sprintf("issuer-%d", i+1))
+		schemes[name] = a2a.OpenIDConnectSecurityScheme{
+			OpenIDConnectURL: strings.TrimSuffix(issuer.URL, "/") + "/.well-known/openid-configuration",
+		}
+		requirements = append(requirements, a2a.SecurityRequirements{name: a2a.SecuritySchemeScopes{}})
+	}
 	return &a2a.AgentCard{
 		Name:        agent.Name,
 		Description: description,
@@ -67,5 +87,7 @@ func cardOf(agent store.Agent, api string) *a2a.AgentCard {
 		Skills: []a2a.AgentSkill{
 			{ID: agent.ID.String(), Name: agent.Name, Description: description, Tags: []string{}},
 		},
+		SecuritySchemes:      schemes,
+		SecurityRequirements: requirements,
 	}
 }

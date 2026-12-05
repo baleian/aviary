@@ -9,9 +9,13 @@ a context over [A2A](./a2a.md), and its ID is that context's.
 
 | Request | Does |
 | --- | --- |
-| `GET /v1/agents/{agent}/sessions` | Lists the agent's sessions, newest first: `{"sessions": […]}`. |
+| `GET /v1/agents/{agent}/sessions` | Lists the agent's sessions, newest first: `{"sessions": […]}`. Where callers sign in, the caller's own, and every session to an administrator. |
 | `GET /v1/sessions/{session}` | Returns the session. |
-| `DELETE /v1/sessions/{session}` | Ends the session, deletes its sandbox, and returns it. `409 session_busy` while its turn has not ended. Ending a session that has ended deletes its sandbox if that failed before. |
+| `DELETE /v1/sessions/{session}` | Ends the session, deletes its sandbox, and returns it. `409 session_busy` while a turn of it has not ended. Ending a session that has ended deletes its sandbox if that failed before. |
+
+Where callers sign in, a session is its owner's, whose token sent its first
+message, and each turn runs as its sender: see
+[Sessions](../../operate/sign-in.md#sessions).
 
 The list takes the query parameters `limit`, from 1 to 100, 20 by default,
 and `before`, the ID of a session: the page lists the sessions older than
@@ -38,8 +42,9 @@ one.
 | --- | --- |
 | `title` | The title that the harness gave the conversation, if it gave one. |
 | `ended_at` | When the session ended, if it has. |
-| `end_reason` | `expired` for a session that ended because it took no message for `sandbox.retentionSeconds`, and `agent_deleted` for one whose agent was deleted. Empty for a session that a client ended. |
+| `end_reason` | `expired` for a session that ended because it took no message for `sandbox.retentionSeconds`, and `agent_deleted` for one whose agent was deleted, as the agents of a deleted space are. Empty for a session that a client ended. |
 | `sandbox` | The state of the session's sandbox: `awake`, `asleep`, or `lost`, for a sandbox that is gone while the session goes on: its next turn gets a new one. Empty while the session has none. |
+| `parent_session`, `root_session` | For a session that an agent opened over A2A: the session from which the agent called, and the first session of the chain, which a client opened. |
 | `last_turn` | The session's newest turn. |
 
 A turn is the task of the same ID over A2A, which has what is said in it:

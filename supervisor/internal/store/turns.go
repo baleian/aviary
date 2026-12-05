@@ -11,23 +11,23 @@ import (
 	"aviary/supervisor/internal/store/internal/db"
 )
 
-// The unique indexes that keep a session to one unfinished turn and its turns
-// numbered apart, as the schema names them. Of the messages that reach a
-// session at the same time, all but one violate either.
-const (
-	turnsUnfinished = "turns_unfinished_per_session"
-	turnsNumbered   = "turns_session_id_seq_key"
-)
-
 // CreateSession creates a session of the agent with its first turn, queued
-// under turnID, and also returns how many turns are then queued. It returns
-// ErrNotFound if the agent does not exist, ErrAgentDeleted if it is deleted,
-// and ErrQueueFull as CreateTurn does. A session that is not created leaves
-// nothing behind.
-func (s *Store) CreateSession(ctx context.Context, agentID, turnID uuid.UUID, maxQueued int) (Session, Turn, int, error) {
+// under turnID, and also returns how many turns are then queued. parent is
+// the session from which an agent opens the session, or nil if a client
+// opens it, and owner owns it and sends its first turn. It returns
+// ErrNotFound if the agent does not exist,
+// ErrAgentDeleted if it is deleted, and ErrQueueFull as CreateTurn does. A
+// session that is not created leaves nothing behind.
+func (s *Store) CreateSession(ctx context.Context, agentID, turnID uuid.UUID, maxQueued int, parent *Session, owner Person) (Session, Turn, int, error) {
 	id, err := uuid.NewV7()
 	if err != nil {
 		return Session{}, Turn{}, 0, err
+	}
+	params := db.CreateSessionParams{ID: id, AgentID: agentID}
+	params.OwnerIssuer, params.OwnerSubject = owner.nullable()
+	if parent != nil {
+		root := parent.RootID()
+		params.ParentID, params.RootID, params.Depth = &parent.ID, &root, int32(parent.Depth+1)
 	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -38,7 +38,7 @@ func (s *Store) CreateSession(ctx context.Context, agentID, turnID uuid.UUID, ma
 	if err := limiting(ctx, queries, maxQueued); err != nil {
 		return Session{}, Turn{}, 0, err
 	}
-	row, err := queries.CreateSession(ctx, db.CreateSessionParams{ID: id, AgentID: agentID})
+	row, err := queries.CreateSession(ctx, params)
 	if errors.Is(err, pgx.ErrNoRows) {
 		if _, err := s.Agent(ctx, agentID); err != nil {
 			return Session{}, Turn{}, 0, err
@@ -48,20 +48,20 @@ func (s *Store) CreateSession(ctx context.Context, agentID, turnID uuid.UUID, ma
 	if err != nil {
 		return Session{}, Turn{}, 0, err
 	}
-	turn, queued, err := queue(ctx, queries, turnID, id, maxQueued)
+	turn, queued, err := queue(ctx, queries, turnID, id, owner, maxQueued)
 	if err != nil {
 		return Session{}, Turn{}, 0, err
 	}
 	return sessionFrom(row), turn, queued, tx.Commit(ctx)
 }
 
-// CreateTurn queues a turn under id as the session's next, and also returns
-// how many turns are then queued, including the new one. It returns
-// ErrNotFound if the session does not exist, ErrSessionEnded if it has
-// ended, ErrSessionBusy if it has an unfinished turn, and ErrQueueFull if
-// more than maxQueued turns would be queued. A maxQueued of 0 means no
-// limit.
-func (s *Store) CreateTurn(ctx context.Context, id, sessionID uuid.UUID, maxQueued int) (Turn, int, error) {
+// CreateTurn queues a turn under id as the session's next, which the sender
+// sent, and also returns how many turns are then queued, including the new
+// one. The turn leaves the queue only after the session's turns before it
+// have ended. It returns ErrNotFound if the session does not exist,
+// ErrSessionEnded if it has ended, and ErrQueueFull if more than maxQueued
+// turns would be queued. A maxQueued of 0 means no limit.
+func (s *Store) CreateTurn(ctx context.Context, id, sessionID uuid.UUID, sender Person, maxQueued int) (Turn, int, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return Turn{}, 0, err
@@ -77,7 +77,10 @@ func (s *Store) CreateTurn(ctx context.Context, id, sessionID uuid.UUID, maxQueu
 		}
 		return Turn{}, 0, err
 	}
-	turn, queued, err := queue(ctx, queries, id, sessionID, maxQueued)
+	if err := queries.LockSessionTurns(ctx, sessionID); err != nil {
+		return Turn{}, 0, err
+	}
+	turn, queued, err := queue(ctx, queries, id, sessionID, sender, maxQueued)
 	if err != nil {
 		return Turn{}, 0, err
 	}
@@ -95,13 +98,13 @@ func limiting(ctx context.Context, queries *db.Queries, maxQueued int) error {
 
 // queue adds the turn to the session in the transaction of queries, and
 // returns it with the number of queued turns.
-func queue(ctx context.Context, queries *db.Queries, id, sessionID uuid.UUID, maxQueued int) (Turn, int, error) {
-	row, err := queries.CreateTurn(ctx, db.CreateTurnParams{ID: id, SessionID: sessionID})
+func queue(ctx context.Context, queries *db.Queries, id, sessionID uuid.UUID, sender Person, maxQueued int) (Turn, int, error) {
+	params := db.CreateTurnParams{ID: id, SessionID: sessionID}
+	params.SenderIssuer, params.SenderSubject = sender.nullable()
+	row, err := queries.CreateTurn(ctx, params)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return Turn{}, 0, ErrSessionEnded
-	case violates(err, turnsUnfinished), violates(err, turnsNumbered):
-		return Turn{}, 0, ErrSessionBusy
 	case err != nil:
 		return Turn{}, 0, err
 	}
@@ -157,11 +160,16 @@ type QueuedTurn struct {
 	Harness           string
 	// Sandbox and SandboxState are empty if the session has no sandbox.
 	Sandbox, SandboxState string
-	// Waited is how long the turn has been queued.
+	// Atespace holds the sandboxes of the agent's space, or is empty for the
+	// installation's atespace.
+	Atespace string
+	// Waited is how long the turn has waited in the queue: since its message,
+	// or since the turns before it in its session ended.
 	Waited time.Duration
 }
 
-// NextTurns returns up to limit queued turns, oldest first.
+// NextTurns returns up to limit queued turns that are next in their
+// sessions, the longest waiting first.
 func (s *Store) NextTurns(ctx context.Context, limit int) ([]QueuedTurn, error) {
 	rows, err := s.queries.NextTurns(ctx, int32(limit))
 	if err != nil {
@@ -171,7 +179,7 @@ func (s *Store) NextTurns(ctx context.Context, limit int) ([]QueuedTurn, error) 
 	for i, row := range rows {
 		turns[i] = QueuedTurn{
 			TurnID: row.TurnID, SessionID: row.SessionID, Harness: row.Harness,
-			Sandbox: row.Sandbox, SandboxState: row.SandboxState, Waited: seconds(row.Waited),
+			Sandbox: row.Sandbox, SandboxState: row.SandboxState, Atespace: row.Atespace, Waited: seconds(row.Waited),
 		}
 	}
 	return turns, nil
@@ -184,7 +192,8 @@ func (s *Store) DispatchTurn(ctx context.Context, turnID uuid.UUID) (bool, error
 	return dispatched == 1, err
 }
 
-// ExpireTurns ends the turns that have been queued for longer than wait as
+// ExpireTurns ends the turns that are next in their sessions and have waited
+// in the queue for longer than wait, as QueuedTurn.Waited counts it, as
 // expired, and returns them.
 func (s *Store) ExpireTurns(ctx context.Context, wait time.Duration) ([]Turn, error) {
 	rows, err := s.queries.ExpireTurns(ctx, wait.Seconds())
@@ -264,6 +273,9 @@ type FollowedTurn struct {
 	// Sandbox and SandboxState are empty if the session has no sandbox.
 	Sandbox      string
 	SandboxState string
+	// Atespace holds the sandboxes of the agent's space, or is empty for the
+	// installation's atespace.
+	Atespace string
 	// Dispatched is how long ago the turn was dispatched.
 	Dispatched time.Duration
 }
@@ -295,7 +307,7 @@ func (s *Store) FollowTurn(ctx context.Context, turnID uuid.UUID) (FollowedTurn,
 	}
 	followed := FollowedTurn{
 		Turn: turn, AgentID: row.AgentID, Harness: row.Harness, Instructions: row.Instructions, Model: row.Model,
-		Dispatched: seconds(row.Dispatched),
+		Atespace: row.Atespace, Dispatched: seconds(row.Dispatched),
 	}
 	if row.Sandbox != nil {
 		followed.Sandbox = *row.Sandbox
@@ -307,11 +319,26 @@ func (s *Store) FollowTurn(ctx context.Context, turnID uuid.UUID) (FollowedTurn,
 }
 
 // Origin identifies the source of a request from a sandbox: a turn of the
-// sandbox's session, and the session's agent.
+// sandbox's session, and the session's agent, the agent's space and the
+// session's sandbox.
 type Origin struct {
 	TurnID    uuid.UUID
 	SessionID uuid.UUID
 	AgentID   uuid.UUID
+	Space     string
+	Sandbox   string
+	// Sender is the turn's sender, if it has one.
+	Sender Person
+}
+
+// RunningTurn returns the ID of the turn that runs in the session. It returns
+// ErrNotFound if no turn runs in the session.
+func (s *Store) RunningTurn(ctx context.Context, sessionID uuid.UUID) (uuid.UUID, error) {
+	id, err := s.queries.RunningTurn(ctx, sessionID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return uuid.Nil, ErrNotFound
+	}
+	return id, err
 }
 
 // RunningProvider returns the turn that runs in the session, and the provider
@@ -326,7 +353,10 @@ func (s *Store) RunningProvider(ctx context.Context, sessionID uuid.UUID) (Origi
 		return Origin{}, Provider{}, err
 	}
 	provider, err := providerFrom(row.Provider)
-	return Origin{TurnID: row.TurnID, SessionID: sessionID, AgentID: row.AgentID}, provider, err
+	return Origin{
+		TurnID: row.TurnID, SessionID: sessionID, AgentID: row.AgentID, Space: row.Space, Sandbox: row.Sandbox,
+		Sender: Person{Issuer: row.SenderIssuer, Subject: row.SenderSubject},
+	}, provider, err
 }
 
 // RunningMcpServer returns the turn that runs in the session, and the MCP
@@ -341,7 +371,10 @@ func (s *Store) RunningMcpServer(ctx context.Context, sessionID, serverID uuid.U
 		return Origin{}, McpServer{}, err
 	}
 	server, err := mcpServerFrom(row.McpServer)
-	return Origin{TurnID: row.TurnID, SessionID: sessionID, AgentID: row.AgentID}, server, err
+	return Origin{
+		TurnID: row.TurnID, SessionID: sessionID, AgentID: row.AgentID, Space: row.Space, Sandbox: row.Sandbox,
+		Sender: Person{Issuer: row.SenderIssuer, Subject: row.SenderSubject},
+	}, server, err
 }
 
 // LastDispatchedTurn returns the session's dispatched turn with the highest
@@ -352,7 +385,10 @@ func (s *Store) LastDispatchedTurn(ctx context.Context, sessionID uuid.UUID) (Or
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Origin{}, ErrNotFound
 	}
-	return Origin{TurnID: row.TurnID, SessionID: sessionID, AgentID: row.AgentID}, err
+	return Origin{
+		TurnID: row.TurnID, SessionID: sessionID, AgentID: row.AgentID, Space: row.Space, Sandbox: row.Sandbox,
+		Sender: Person{Issuer: row.SenderIssuer, Subject: row.SenderSubject},
+	}, err
 }
 
 // StartTurn records that the turn's harness is ready for the message, and
@@ -452,6 +488,9 @@ func turnFrom(row db.Turn) Turn {
 		if row.FailureMessage != nil {
 			turn.Failure.Message = *row.FailureMessage
 		}
+	}
+	if row.SenderIssuer != nil && row.SenderSubject != nil {
+		turn.Sender = Person{Issuer: *row.SenderIssuer, Subject: *row.SenderSubject}
 	}
 	if row.TotalTokens != nil && row.InputTokens != nil && row.OutputTokens != nil {
 		turn.Usage = &Usage{

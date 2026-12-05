@@ -46,7 +46,7 @@ func TestAgents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if listed, err := st.Agents(ctx); err != nil || len(listed) != 2 || listed[0].ID != created.ID || listed[1].ID != twin.ID ||
+	if listed, err := st.Agents(ctx, uuid.Nil); err != nil || len(listed) != 2 || listed[0].ID != created.ID || listed[1].ID != twin.ID ||
 		!slices.Equal(listed[0].McpServers, servers) || listed[1].McpServers != nil {
 		t.Errorf("Agents = %+v, %v, want the two in creation order with their servers", listed, err)
 	}
@@ -59,7 +59,7 @@ func TestAgents(t *testing.T) {
 	}); !errors.Is(err, store.ErrNoMcpServer) {
 		t.Errorf("CreateAgent with an unknown MCP server: %v, want ErrNoMcpServer", err)
 	}
-	if listed, err := st.Agents(ctx); err != nil || len(listed) != 2 {
+	if listed, err := st.Agents(ctx, uuid.Nil); err != nil || len(listed) != 2 {
 		t.Errorf("Agents after refused creations = %d agents, %v, want 2", len(listed), err)
 	}
 	if _, err := st.Agent(ctx, uuid.New()); !errors.Is(err, store.ErrNotFound) {
@@ -119,7 +119,7 @@ func TestDeleteAgent(t *testing.T) {
 	t.Parallel()
 	st := open(t)
 	agent := st.agentOf("opencode")
-	session, turn, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), 0)
+	session, turn, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), 0, nil, store.Person{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,13 +151,13 @@ func TestDeleteAgent(t *testing.T) {
 	if kept, err := st.Session(ctx, already.ID); err != nil || kept.EndReason != "" {
 		t.Errorf("the session that a caller ended = %+v, %v, want no end reason", kept, err)
 	}
-	if listed, err := st.Agents(ctx); err != nil || len(listed) != 0 {
+	if listed, err := st.Agents(ctx, uuid.Nil); err != nil || len(listed) != 0 {
 		t.Errorf("Agents = %+v, %v, want none", listed, err)
 	}
 	if kept, err := st.Agent(ctx, agent.ID); err != nil || kept.DeletedAt == nil {
 		t.Errorf("Agent of a deleted agent = %+v, %v", kept, err)
 	}
-	if _, _, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), 0); !errors.Is(err, store.ErrAgentDeleted) {
+	if _, _, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), 0, nil, store.Person{}); !errors.Is(err, store.ErrAgentDeleted) {
 		t.Errorf("CreateSession of a deleted agent: %v, want ErrAgentDeleted", err)
 	}
 
@@ -173,7 +173,7 @@ func TestDeleteAgent(t *testing.T) {
 // sessionOf returns a new session of the agent without an unfinished turn.
 func (s supervisor) sessionOf(agent uuid.UUID) uuid.UUID {
 	s.t.Helper()
-	session, turn, _, err := s.CreateSession(ctx, agent, uuid.New(), 0)
+	session, turn, _, err := s.CreateSession(ctx, agent, uuid.New(), 0, nil, store.Person{})
 	if err != nil {
 		s.t.Fatal(err)
 	}
@@ -204,9 +204,9 @@ func TestConcurrentDeleteAgent(t *testing.T) {
 					err = nil
 				}
 			case 1:
-				_, _, _, err = supervisors[i].CreateSession(ctx, agent.ID, uuid.New(), 0)
+				_, _, _, err = supervisors[i].CreateSession(ctx, agent.ID, uuid.New(), 0, nil, store.Person{})
 			case 2:
-				_, _, err = supervisors[i].CreateTurn(ctx, uuid.New(), open, 0)
+				_, _, err = supervisors[i].CreateTurn(ctx, uuid.New(), open, store.Person{}, 0)
 			}
 			switch {
 			case err == nil && i > 0:

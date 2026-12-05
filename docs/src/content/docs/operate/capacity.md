@@ -18,15 +18,16 @@ on another worker.
 
 ## Turns
 
-A turn is queued until a worker has room for its session's sandbox. Turns
-get that room in the order they were sent. When no worker has room, the
+A turn is queued until a worker has room for its session's sandbox, and
+until the turns before it in its session have ended: a session runs one turn
+at a time. Turns get that room in the order they were sent. When no worker has room, the
 session that has been idle longest is put to sleep to make room; a session
 whose turn waits for a person is idle too.
 
 | Value | Bounds |
 | --- | --- |
 | `limits.maxQueuedTurns` | The turns that wait in the queue. Beyond it, messages are refused, and the client is told to retry later. |
-| `limits.maxQueueWaitSeconds` | How long a turn may wait in the queue before it expires. |
+| `limits.maxQueueWaitSeconds` | How long a turn may wait in the queue before it expires, from its message or from when the turns before it in its session ended. |
 | `limits.maxStartupSeconds` | How long a turn may take, after it leaves the queue, to reach its harness: waking the sandbox and pulling the harness image onto the worker included. |
 | `limits.maxTurnSeconds` | How long a turn may run after it leaves the queue, not counting the time it waits for a person. |
 | `limits.maxMessageBytes` | The size of a request that sends an agent a message. |

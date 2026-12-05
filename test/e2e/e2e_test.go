@@ -1,7 +1,8 @@
 // Package e2e tests that Aviary's parts work together as the chart installs
 // them in a cluster. `make e2e` makes a kind cluster, installs Aviary with the
-// values in this directory and the mock model server, runs the tests, and
-// deletes the cluster if they pass.
+// values in this directory and the mock model server, and runs the tests:
+// those of an installation without sign-in, and after `make keycloak` those
+// of one where callers sign in. It deletes the cluster if they pass.
 //
 // The model endpoint is mock-llm, which follows a script: each message to a
 // session is an instruction. See test/mock-llm/main.go.
@@ -25,6 +26,7 @@ import (
 	"github.com/a2aproject/a2a-go/v2/a2aclient"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/clientcmd"
 
@@ -45,11 +47,18 @@ const (
 var (
 	ctx     = context.Background()
 	cluster *kubernetes.Clientset
+	// resources reaches the cluster's resources of any kind, such as Spaces.
+	resources dynamic.Interface
 	// apiURL is the Aviary API at a node port of the cluster.
 	apiURL = os.Getenv("AVIARY_E2E_API")
 	// harnesses are the names of the harnesses to test. Tests that do not
 	// depend on the harness use the first.
 	harnesses = strings.Fields(os.Getenv("AVIARY_E2E_HARNESSES"))
+	// keycloakURL is the Keycloak of make keycloak at a node port of the
+	// cluster.
+	keycloakURL = os.Getenv("AVIARY_E2E_KEYCLOAK")
+	// signingIn is set where callers sign in.
+	signingIn bool
 )
 
 func TestMain(m *testing.M) {
@@ -64,11 +73,28 @@ func TestMain(m *testing.M) {
 		config.QPS, config.Burst = 100, 200
 		cluster, err = kubernetes.NewForConfig(config)
 	}
+	if err == nil {
+		resources, err = dynamic.NewForConfig(config)
+	}
+	if err == nil {
+		signingIn, err = asksForTokens()
+	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 	os.Exit(m.Run())
+}
+
+// asksForTokens reports whether the API refuses a request without a token,
+// as it does where callers sign in.
+func asksForTokens() (bool, error) {
+	response, err := http.Get(apiURL + "/v1/me")
+	if err != nil {
+		return false, err
+	}
+	response.Body.Close()
+	return response.StatusCode == http.StatusUnauthorized, nil
 }
 
 // eventually waits for holds to report true, and fails the test with what if
@@ -88,12 +114,21 @@ func eventually(t *testing.T, within time.Duration, what string, holds func() bo
 // not nil, the response body is decoded into it.
 func request(t *testing.T, method, path, body string, into any) int {
 	t.Helper()
+	return requestAs(t, "", method, path, body, into)
+}
+
+// requestAs sends a request to the API with the token, as request does.
+func requestAs(t *testing.T, token, method, path, body string, into any) int {
+	t.Helper()
 	sent, err := http.NewRequestWithContext(ctx, method, apiURL+path, strings.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if body != "" {
 		sent.Header.Set("Content-Type", "application/json")
+	}
+	if token != "" {
+		sent.Header.Set("Authorization", "Bearer "+token)
 	}
 	response, err := http.DefaultClient.Do(sent)
 	if err != nil {
@@ -115,12 +150,18 @@ func request(t *testing.T, method, path, body string, into any) int {
 // create creates a resource and returns its ID.
 func create(t *testing.T, path string, resource any) string {
 	t.Helper()
+	return createAs(t, "", path, resource)
+}
+
+// createAs creates a resource with the token, as create does.
+func createAs(t *testing.T, token, path string, resource any) string {
+	t.Helper()
 	body, err := json.Marshal(resource)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var created struct{ ID string }
-	if status := request(t, "POST", path, string(body), &created); status != http.StatusCreated {
+	if status := requestAs(t, token, "POST", path, string(body), &created); status != http.StatusCreated {
 		t.Fatalf("POST %s %s: status %d, want 201", path, body, status)
 	}
 	return created.ID
@@ -139,11 +180,17 @@ const (
 	probeURL = "http://" + mockHost + "/packages/aviary_probe-1.0-py3-none-any.whl"
 )
 
-// provider registers the mock model server as a provider with the key, and
-// returns its ID.
+// provider registers the mock model server as a provider with the key, as a
+// secret, and returns its ID.
 func provider(t *testing.T, key string) string {
 	t.Helper()
-	return create(t, "/v1/providers", v1.Provider{Name: "mock", URL: mockURL, APIKey: &key})
+	return create(t, "/v1/providers", v1.Provider{Name: "mock", URL: mockURL, APIKey: secret(key)})
+}
+
+// secret returns the value as a secret, which the installation stores
+// encrypted.
+func secret(value string) *v1.Credential {
+	return &v1.Credential{Secret: &v1.Secret{Value: value}}
 }
 
 // agentOf registers an agent of the harness, with a model of a new provider
@@ -163,12 +210,18 @@ func agentOf(t *testing.T, harness string, more ...func(*v1.Agent)) string {
 // Aviary records it.
 const activity = "https://github.com/baleian/aviary/blob/main/docs/src/content/docs/reference/extensions/activity/v1.md"
 
-// extending sends requests that ask for the activity extension.
-type extending struct{}
+// extending sends requests that ask for the activity extension, with the
+// token if there is one.
+type extending struct {
+	token string
+}
 
-func (extending) RoundTrip(request *http.Request) (*http.Response, error) {
+func (e extending) RoundTrip(request *http.Request) (*http.Response, error) {
 	request = request.Clone(request.Context())
 	request.Header.Set("A2A-Extensions", activity)
+	if e.token != "" {
+		request.Header.Set("Authorization", "Bearer "+e.token)
+	}
 	return http.DefaultTransport.RoundTrip(request)
 }
 
@@ -176,7 +229,14 @@ func (extending) RoundTrip(request *http.Request) (*http.Response, error) {
 // activity extension.
 func remote(t *testing.T, agent string, binding a2a.TransportProtocol) *a2aclient.Client {
 	t.Helper()
-	client := &http.Client{Transport: extending{}}
+	return remoteAs(t, "", agent, binding)
+}
+
+// remoteAs returns a client of the agent as remote does, which sends the
+// token.
+func remoteAs(t *testing.T, token, agent string, binding a2a.TransportProtocol) *a2aclient.Client {
+	t.Helper()
+	client := &http.Client{Transport: extending{token}}
 	served := []*a2a.AgentInterface{a2a.NewAgentInterface(apiURL+"/a2a/agents/"+agent, binding)}
 	made, err := a2aclient.NewFromEndpoints(ctx, served, a2aclient.WithJSONRPCTransport(client), a2aclient.WithRESTTransport(client))
 	if err != nil {
@@ -189,14 +249,17 @@ func remote(t *testing.T, agent string, binding a2a.TransportProtocol) *a2aclien
 // turn is a turn as its agent tells it to a client of the activity
 // extension.
 type turn struct {
-	ID         string            `json:"id"`
-	SessionID  string            `json:"session_id"`
-	Seq        int               `json:"seq"`
-	State      string            `json:"state"`
-	StopReason string            `json:"stop_reason"`
-	Failure    map[string]string `json:"failure"`
-	Usage      map[string]int64  `json:"usage"`
-	Items      []json.RawMessage `json:"items"`
+	ID         string                           `json:"id"`
+	SessionID  string                           `json:"session_id"`
+	Seq        int                              `json:"seq"`
+	Sender     struct{ Issuer, Subject string } `json:"sender"`
+	State      string                           `json:"state"`
+	StartedAt  *time.Time                       `json:"started_at"`
+	EndedAt    *time.Time                       `json:"ended_at"`
+	StopReason string                           `json:"stop_reason"`
+	Failure    map[string]string                `json:"failure"`
+	Usage      map[string]int64                 `json:"usage"`
+	Items      []json.RawMessage                `json:"items"`
 }
 
 // said returns what the agent said in the turn.
@@ -252,10 +315,16 @@ type conversation struct {
 // talk returns a conversation with the agent over the HTTP+JSON binding. The
 // session ends when the test does, which deletes its sandbox.
 func talk(t *testing.T, agent string) *conversation {
-	c := &conversation{t: t, agent: agent, remote: remote(t, agent, a2a.TransportProtocolHTTPJSON)}
+	return talkAs(t, "", agent)
+}
+
+// talkAs returns a conversation with the agent as talk does, of the caller
+// with the token.
+func talkAs(t *testing.T, token, agent string) *conversation {
+	c := &conversation{t: t, agent: agent, remote: remoteAs(t, token, agent, a2a.TransportProtocolHTTPJSON)}
 	t.Cleanup(func() {
 		if c.session != "" {
-			request(t, "DELETE", "/v1/sessions/"+c.session, "", nil)
+			requestAs(t, token, "DELETE", "/v1/sessions/"+c.session, "", nil)
 		}
 	})
 	return c

@@ -17,6 +17,9 @@ func sessionShown(session store.Session, last *store.Turn) v1.Session {
 		CreatedAt: session.CreatedAt, EndedAt: session.EndedAt, EndReason: session.EndReason,
 		Sandbox: session.SandboxState,
 	}
+	if session.Parent != uuid.Nil {
+		shown.ParentSession, shown.RootSession = session.Parent.String(), session.Root.String()
+	}
 	if last != nil {
 		turn := turnShown(*last)
 		shown.LastTurn = &turn
@@ -60,9 +63,10 @@ func (a *api) sessionsShown(r *http.Request, sessions ...store.Session) ([]v1.Se
 }
 
 // listSessions lists the agent's sessions, newest first, a page at a time:
-// limit sessions with IDs below before.
+// limit sessions with IDs below before. Where callers sign in, it lists the
+// caller's own, and every session to an administrator.
 func (a *api) listSessions(w http.ResponseWriter, r *http.Request) error {
-	agent, err := a.agent(r)
+	agent, err := a.agent(r, memberRole)
 	if err != nil {
 		return err
 	}
@@ -74,7 +78,12 @@ func (a *api) listSessions(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	sessions, err := a.store.Sessions(r.Context(), agent.ID, before, limit)
+	var sessions []store.Session
+	if a.everything(r.Context()) {
+		sessions, err = a.store.Sessions(r.Context(), agent.ID, before, limit)
+	} else {
+		sessions, err = a.store.OwnedSessions(r.Context(), agent.ID, personOf(r.Context()), before, limit)
+	}
 	if err != nil {
 		return err
 	}
@@ -86,12 +95,33 @@ func (a *api) listSessions(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-func (a *api) getSession(w http.ResponseWriter, r *http.Request) error {
+// session returns the session that the path names, if the caller may read
+// it: where callers sign in, its owner, who must be a member or an editor of
+// its agent's space, or an administrator.
+func (a *api) session(r *http.Request) (store.Session, error) {
 	id, err := pathID(r, "session")
 	if err != nil {
-		return err
+		return store.Session{}, err
 	}
 	session, err := a.store.Session(r.Context(), id)
+	if err != nil {
+		return store.Session{}, err
+	}
+	agent, err := a.store.Agent(r.Context(), session.AgentID)
+	if err != nil {
+		return store.Session{}, err
+	}
+	if err := a.mayIn(r.Context(), agent.Space, memberRole); err != nil {
+		return store.Session{}, err
+	}
+	if !a.mayUseSession(r.Context(), session) {
+		return store.Session{}, errNotFound
+	}
+	return session, nil
+}
+
+func (a *api) getSession(w http.ResponseWriter, r *http.Request) error {
+	session, err := a.session(r)
 	if err != nil {
 		return err
 	}
@@ -107,11 +137,11 @@ func (a *api) getSession(w http.ResponseWriter, r *http.Request) error {
 // session. Ending a session that has ended deletes its sandbox if that
 // failed before.
 func (a *api) endSession(w http.ResponseWriter, r *http.Request) error {
-	id, err := pathID(r, "session")
+	session, err := a.session(r)
 	if err != nil {
 		return err
 	}
-	session, err := a.driver.EndSession(r.Context(), id)
+	session, err = a.driver.EndSession(r.Context(), session.ID)
 	if err != nil {
 		return err
 	}

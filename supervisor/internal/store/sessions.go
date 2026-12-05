@@ -33,6 +33,22 @@ func (s *Store) Sessions(ctx context.Context, agentID, before uuid.UUID, limit i
 	return sessions, nil
 }
 
+// OwnedSessions returns up to limit sessions of the agent that the owner
+// owns, with IDs below before, newest first.
+func (s *Store) OwnedSessions(ctx context.Context, agentID uuid.UUID, owner Person, before uuid.UUID, limit int) ([]Session, error) {
+	params := db.ListOwnedSessionsParams{AgentID: agentID, Before: before, Count: int32(limit)}
+	params.OwnerIssuer, params.OwnerSubject = owner.nullable()
+	rows, err := s.queries.ListOwnedSessions(ctx, params)
+	if err != nil {
+		return nil, err
+	}
+	sessions := make([]Session, len(rows))
+	for i, row := range rows {
+		sessions[i] = sessionFrom(row)
+	}
+	return sessions, nil
+}
+
 // SetSessionTitle replaces the session's title. It does nothing if there is
 // no such session.
 func (s *Store) SetSessionTitle(ctx context.Context, id uuid.UUID, title string) error {
@@ -121,19 +137,19 @@ func (s *Store) SandboxCounts(ctx context.Context) (map[string]int, error) {
 }
 
 // IdleSandbox is the awake sandbox of a session that has no unfinished turn,
-// or whose unfinished turn waits for a person and is not asked to stop.
+// or whose running turn waits for a person and is not asked to stop.
 type IdleSandbox struct {
 	SessionID uuid.UUID
 	Sandbox   string
-	// Idle is how long ago the session's last turn ended, or its unfinished
+	// Idle is how long ago the session's last turn ended, or its running
 	// turn began to wait for a person.
 	Idle time.Duration
 }
 
 // IdleSandboxes returns up to limit sessions whose sandboxes are recorded
 // awake and that have no unfinished turn, the longest idle first. A session
-// whose unfinished turn waits for a person is idle too, since the turn began
-// to wait, unless the turn is asked to stop.
+// whose running turn waits for a person is idle too, since the turn began to
+// wait, unless the turn is asked to stop: also with turns queued behind it.
 func (s *Store) IdleSandboxes(ctx context.Context, limit int) ([]IdleSandbox, error) {
 	rows, err := s.queries.IdleSandboxes(ctx, int32(limit))
 	if err != nil {
@@ -158,6 +174,16 @@ func sessionFrom(row db.Session) Session {
 	}
 	if row.SandboxState != nil {
 		session.SandboxState = *row.SandboxState
+	}
+	if row.ParentID != nil {
+		session.Parent = *row.ParentID
+	}
+	if row.RootID != nil {
+		session.Root = *row.RootID
+	}
+	session.Depth = int(row.Depth)
+	if row.OwnerIssuer != nil && row.OwnerSubject != nil {
+		session.Owner = Person{Issuer: *row.OwnerIssuer, Subject: *row.OwnerSubject}
 	}
 	return session
 }

@@ -53,7 +53,9 @@ func (d *Driver) setUp(ctx context.Context, turn store.FollowedTurn) (setup, err
 	}
 	set := setup{egress: sandbox.Egress{Hosts: slices.Clone(d.config.Hosts)}}
 	headers := map[string]string{}
-	if provider.APIKey != "" {
+	// The gateway puts the provider's key, or the token of the turn's sender,
+	// into the requests' authorization header.
+	if !provider.APIKey.IsZero() || provider.Auth == store.AuthUserToken {
 		set.egress.Secrets = append(set.egress.Secrets, sandbox.Secret{
 			Host: host, Header: "authorization", Prefix: "Bearer ", URI: gateway.ProviderKey(provider.ID, host),
 		})
@@ -67,6 +69,15 @@ func (d *Driver) setUp(ctx context.Context, turn store.FollowedTurn) (setup, err
 	if len(set.egress.Secrets) == 0 {
 		set.egress.Hosts = append(set.egress.Hosts, host)
 	}
+	if d.config.SandboxAPI != "" {
+		api, err := sandbox.HostOf(d.config.SandboxAPI)
+		if err != nil {
+			return setup{}, fmt.Errorf("the URL at which sandboxes reach the API: %w", err)
+		}
+		set.egress.Secrets = append(set.egress.Secrets, sandbox.Secret{
+			Host: api, Header: "authorization", Prefix: "Bearer ", Audience: d.config.SandboxAPI,
+		})
+	}
 	encoded, err := json.Marshal(headers)
 	if err != nil {
 		return setup{}, err
@@ -78,6 +89,12 @@ func (d *Driver) setUp(ctx context.Context, turn store.FollowedTurn) (setup, err
 		// place.
 		"AVIARY_LLM_API_KEY": gateway.Placeholder,
 		"AVIARY_LLM_HEADERS": string(encoded),
+	}
+	if d.config.SandboxAPI != "" {
+		// The agents at this address take the placeholder as a bearer token,
+		// which the egress gateway replaces with the sandbox's token.
+		set.environment["AVIARY_A2A_URL"] = strings.TrimSuffix(d.config.SandboxAPI, "/") + "/a2a/agents"
+		set.environment["AVIARY_A2A_TOKEN"] = gateway.Placeholder
 	}
 	var servers []store.McpServer
 	for _, id := range agent.McpServers {
@@ -109,13 +126,21 @@ func (d *Driver) setUp(ctx context.Context, turn store.FollowedTurn) (setup, err
 			continue
 		}
 		given.URL = address
-		if len(server.Headers) == 0 {
+		names := make([]string, 0, len(server.Headers)+1)
+		for _, header := range server.Headers {
+			names = append(names, header.Name)
+		}
+		if server.Auth == store.AuthUserToken {
+			names = append(names, "authorization")
+		}
+		if len(names) == 0 {
 			set.egress.Hosts = append(set.egress.Hosts, host)
 		} else {
-			// The gateway reads the requests to a server with headers.
+			// The gateway reads the requests to a server with headers, and
+			// puts their values in.
 			set.egress.Read = append(set.egress.Read, host)
-			for _, header := range server.Headers {
-				given.Headers = append(given.Headers, sandbox.McpHeader{Name: header.Name, Value: gateway.Placeholder})
+			for _, name := range names {
+				given.Headers = append(given.Headers, sandbox.McpHeader{Name: name, Value: gateway.Placeholder})
 			}
 			given.Headers = append(given.Headers, sandbox.McpHeader{Name: gateway.ServerHeader, Value: server.ID.String()})
 		}

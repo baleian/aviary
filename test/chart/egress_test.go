@@ -58,7 +58,7 @@ func TestEgressGatewayAttributesConnectionsAndRequests(t *testing.T) {
 	if err := yaml.Unmarshal([]byte(at(find(objects, "ConfigMap", "atenet-egress"), "data", "envoy.yaml").(string)), &envoy); err != nil {
 		t.Fatal(err)
 	}
-	attributes := []string{"turn", "session", "agent"}
+	attributes := []string{"turn", "session", "agent", "space", "user", "issuer"}
 	asked := func(processor any) {
 		t.Helper()
 		if at(processor, "grpc_service", "envoy_grpc", "cluster_name") != "aviary_supervisor" || at(processor, "failure_mode_allow") != false ||

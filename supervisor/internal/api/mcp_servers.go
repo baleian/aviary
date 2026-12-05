@@ -4,7 +4,10 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
+
+	"github.com/google/uuid"
 
 	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/store"
@@ -16,17 +19,20 @@ const maxServerHeaders = 20
 // envName matches the names of environment variables.
 var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
-func serverShown(server store.McpServer) v1.McpServer {
+// serverShown returns the MCP server as a response shows it, in the space
+// with the name.
+func serverShown(server store.McpServer, space string) v1.McpServer {
 	return v1.McpServer{
-		ID: server.ID.String(), Name: server.Name, Transport: server.Transport, URL: server.URL,
-		Headers: headersShown(server.Headers), Command: server.Command, Args: server.Args, Env: server.Env,
-		CreatedAt: server.CreatedAt, UpdatedAt: server.UpdatedAt,
+		ID: server.ID.String(), Space: space, Name: server.Name, Transport: server.Transport, URL: server.URL,
+		Headers: headersShown(server.Headers), Auth: authShown(server.Auth), Command: server.Command, Args: server.Args,
+		Env: server.Env, CreatedAt: server.CreatedAt, UpdatedAt: server.UpdatedAt,
 	}
 }
 
 // readServer decodes and validates a request to create an MCP server, or to
-// replace the server had. A server over HTTP keeps the values of its headers
-// while its URL stays the same, so that they go to no other endpoint.
+// replace the server had. A server over HTTP keeps the stored secrets of its
+// headers only while its URL stays the same, so that they go to no other
+// endpoint.
 func (a *api) readServer(w http.ResponseWriter, r *http.Request, had *store.McpServer) (store.McpServer, error) {
 	var request v1.McpServer
 	if err := decode(w, r, &request); err != nil {
@@ -37,10 +43,20 @@ func (a *api) readServer(w http.ResponseWriter, r *http.Request, had *store.McpS
 	}
 	read := store.McpServer{Name: request.Name, Transport: request.Transport}
 	if had != nil {
-		read.ID = had.ID
+		read.ID, read.Space = had.ID, had.Space
 	} else {
-		had = &store.McpServer{}
+		// The places of the server's sealed values name its ID.
+		id, err := uuid.NewV7()
+		if err != nil {
+			return store.McpServer{}, err
+		}
+		read.ID, had = id, &store.McpServer{}
 	}
+	space, err := a.spaceOf(r.Context(), request.Space, read.Space)
+	if err != nil {
+		return store.McpServer{}, err
+	}
+	read.Space = space
 	switch request.Transport {
 	case v1.TransportHTTP:
 		if request.Command != "" || len(request.Args) > 0 || len(request.Env) > 0 {
@@ -51,14 +67,33 @@ func (a *api) readServer(w http.ResponseWriter, r *http.Request, had *store.McpS
 		}
 		keeps := had.Transport == store.TransportHTTP && had.URL == request.URL
 		var err error
-		if read.Headers, err = headersOf(request.Headers, maxServerHeaders, true, had.Headers, keeps); err != nil {
+		name, err := a.spaceName(r.Context(), read.Space)
+		if err != nil {
+			return store.McpServer{}, err
+		}
+		if read.Headers, err = a.headersOf(r.Context(), request.Headers, maxServerHeaders, true, had.Headers, keeps, read.HeaderPlace, name); err != nil {
 			return store.McpServer{}, err
 		}
 		read.URL = request.URL
-	case v1.TransportStdio:
-		if request.URL != "" || len(request.Headers) > 0 {
-			return store.McpServer{}, invalid("url and headers are for a server over http")
+		switch request.Auth {
+		case "":
+			read.Auth = store.AuthFixed
+		case v1.AuthUserToken:
+			if slices.ContainsFunc(read.Headers, func(header store.Header) bool { return header.Name == "authorization" }) {
+				return store.McpServer{}, invalid("headers must not have authorization: the requests carry the user's token")
+			}
+			if err := a.userTokens(request.URL); err != nil {
+				return store.McpServer{}, err
+			}
+			read.Auth = store.AuthUserToken
+		default:
+			return store.McpServer{}, invalid("auth must be user_token, or left out")
 		}
+	case v1.TransportStdio:
+		if request.URL != "" || len(request.Headers) > 0 || request.Auth != "" {
+			return store.McpServer{}, invalid("url, headers and auth are for a server over http")
+		}
+		read.Auth = store.AuthFixed
 		if err := command(request.Command, request.Args, request.Env); err != nil {
 			return store.McpServer{}, err
 		}
@@ -103,29 +138,55 @@ func (a *api) createMcpServer(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	respond(w, http.StatusCreated, serverShown(created))
+	space, err := a.spaceName(r.Context(), created.Space)
+	if err != nil {
+		return err
+	}
+	respond(w, http.StatusCreated, serverShown(created, space))
 	return nil
 }
 
+// listMcpServers lists the MCP servers of the spaces in which the caller is
+// an editor.
 func (a *api) listMcpServers(w http.ResponseWriter, r *http.Request) error {
-	servers, err := a.store.McpServers(r.Context())
+	space, err := a.listedSpace(r, editorRole)
+	if err != nil {
+		return err
+	}
+	servers, err := a.store.McpServers(r.Context(), space)
+	if err != nil {
+		return err
+	}
+	names, err := a.spaceNames(r.Context())
+	if err != nil {
+		return err
+	}
+	editing, err := a.spacesWith(r.Context(), editorRole)
 	if err != nil {
 		return err
 	}
 	listed := v1.McpServers{McpServers: []v1.McpServer{}}
 	for _, server := range servers {
-		listed.McpServers = append(listed.McpServers, serverShown(server))
+		if editing(server.Space) {
+			listed.McpServers = append(listed.McpServers, serverShown(server, names[server.Space]))
+		}
 	}
 	respond(w, http.StatusOK, listed)
 	return nil
 }
 
+// mcpServer returns the MCP server that the path names, if the caller is
+// an editor of its space.
 func (a *api) mcpServer(r *http.Request) (store.McpServer, error) {
 	id, err := pathID(r, "server")
 	if err != nil {
 		return store.McpServer{}, err
 	}
-	return a.store.McpServer(r.Context(), id)
+	server, err := a.store.McpServer(r.Context(), id)
+	if err != nil {
+		return store.McpServer{}, err
+	}
+	return server, a.mayIn(r.Context(), server.Space, editorRole)
 }
 
 func (a *api) getMcpServer(w http.ResponseWriter, r *http.Request) error {
@@ -133,7 +194,11 @@ func (a *api) getMcpServer(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	respond(w, http.StatusOK, serverShown(server))
+	space, err := a.spaceName(r.Context(), server.Space)
+	if err != nil {
+		return err
+	}
+	respond(w, http.StatusOK, serverShown(server, space))
 	return nil
 }
 
@@ -150,18 +215,22 @@ func (a *api) replaceMcpServer(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	respond(w, http.StatusOK, serverShown(replaced))
+	space, err := a.spaceName(r.Context(), replaced.Space)
+	if err != nil {
+		return err
+	}
+	respond(w, http.StatusOK, serverShown(replaced, space))
 	return nil
 }
 
 // deleteMcpServer deletes the MCP server. The agents that use it go on
 // without it.
 func (a *api) deleteMcpServer(w http.ResponseWriter, r *http.Request) error {
-	id, err := pathID(r, "server")
+	server, err := a.mcpServer(r)
 	if err != nil {
 		return err
 	}
-	if err := a.store.DeleteMcpServer(r.Context(), id); err != nil {
+	if err := a.store.DeleteMcpServer(r.Context(), server.ID); err != nil {
 		return err
 	}
 	w.WriteHeader(http.StatusNoContent)

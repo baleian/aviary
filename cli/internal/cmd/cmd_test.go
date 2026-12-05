@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -15,18 +16,29 @@ import (
 	v1 "aviary/api/v1"
 )
 
-// registry is a fake API that keeps what it is sent.
+// registry is a fake API that keeps what it is sent, and the queries of the
+// lists that it is asked for.
 type registry struct {
-	mu   sync.Mutex
-	sent map[string]json.RawMessage
+	mu    sync.Mutex
+	sent  map[string]json.RawMessage
+	asked map[string]string
 }
 
 func (r *registry) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
+	if request.Method == http.MethodGet {
+		r.mu.Lock()
+		if r.asked != nil {
+			r.asked[request.URL.Path] = request.URL.RawQuery
+		}
+		r.mu.Unlock()
+	}
 	switch request.Method + " " + request.URL.Path {
+	case "GET /v1/spaces":
+		json.NewEncoder(w).Encode(v1.Spaces{Spaces: []v1.Space{{Name: "default"}, {Name: "team-a"}}})
 	case "GET /v1/providers":
 		json.NewEncoder(w).Encode(v1.Providers{Providers: []v1.Provider{
-			{ID: "01a2-1111", Name: "models", URL: "https://models.example.com/v1", HasAPIKey: true},
+			{ID: "01a2-1111", Name: "models", URL: "https://models.example.com/v1", APIKey: &v1.Credential{Secret: &v1.Secret{Stored: true}}},
 		}})
 	case "GET /v1/mcp-servers":
 		json.NewEncoder(w).Encode(v1.McpServers{McpServers: []v1.McpServer{
@@ -76,14 +88,15 @@ func TestRegistering(t *testing.T) {
 	os.WriteFile(token, []byte("Bearer secret\n"), 0o600)
 
 	if _, err := run(t, server.URL, "providers", "create", "--name", "models", "--url", "https://models.example.com/v1",
-		"--api-key-file", key, "--header-file", "X-Tenant="+token); err != nil {
+		"--api-key-file", key, "--header-file", "X-Token="+token, "--header", "X-Tenant=acme"); err != nil {
 		t.Fatal(err)
 	}
 	var provider v1.Provider
 	json.Unmarshal(fake.body("/v1/providers"), &provider)
-	if provider.APIKey == nil || *provider.APIKey != "sk-a-key" || len(provider.Headers) != 1 ||
-		provider.Headers[0] != (v1.Header{Name: "x-tenant", Value: "Bearer secret"}) {
-		t.Errorf("provider sent = %s", fake.body("/v1/providers"))
+	if !reflect.DeepEqual(provider.APIKey, &v1.Credential{Secret: &v1.Secret{Value: "sk-a-key"}}) || !reflect.DeepEqual(provider.Headers, []v1.Header{
+		{Name: "x-tenant", Credential: v1.Credential{Value: "acme"}}, {Name: "x-token", Credential: v1.Credential{Secret: &v1.Secret{Value: "Bearer secret"}}},
+	}) {
+		t.Errorf("provider sent = %s, want the key and x-token as secrets and x-tenant in plain text", fake.body("/v1/providers"))
 	}
 
 	// The provider and the MCP servers are named by their names or the
@@ -112,10 +125,115 @@ func TestRegistering(t *testing.T) {
 		t.Error("a file with a field that a server does not have was taken")
 	}
 
+	if _, err := run(t, server.URL, "providers", "create", "--name", "stored", "--url", "https://models.example.com/v1",
+		"--api-key-ref", "openai", "--header-ref", "X-Team=team"); err != nil {
+		t.Fatal(err)
+	}
+	var stored v1.Provider
+	json.Unmarshal(fake.body("/v1/providers"), &stored)
+	if !reflect.DeepEqual(stored.APIKey, &v1.Credential{Secret: &v1.Secret{Key: "openai"}}) ||
+		!reflect.DeepEqual(stored.Headers, []v1.Header{{Name: "x-team", Credential: v1.Credential{Secret: &v1.Secret{Key: "team"}}}}) {
+		t.Errorf("provider sent = %s, want the key and x-team named in the secret store", fake.body("/v1/providers"))
+	}
+	if _, err := run(t, server.URL, "providers", "create", "--name", "stored", "--url", "https://models.example.com/v1",
+		"--api-key-ref", "openai", "--api-key-file", key); err == nil {
+		t.Error("a key given both from a file and in the secret store was taken")
+	}
+
+	if _, err := run(t, server.URL, "providers", "create", "--name", "gateway", "--url", "https://gateway.example.com/v1", "--user-token"); err != nil {
+		t.Fatal(err)
+	}
+	var gateway v1.Provider
+	json.Unmarshal(fake.body("/v1/providers"), &gateway)
+	if gateway.Auth != v1.AuthUserToken || gateway.APIKey != nil {
+		t.Errorf("provider sent = %s, want one of the user's token", fake.body("/v1/providers"))
+	}
+
 	if _, err := run(t, server.URL, "agents", "create", "--provider", "nobody"); err == nil || !strings.Contains(err.Error(), `no model provider is "nobody"`) {
 		t.Errorf("an agent of a provider that does not exist: %v", err)
 	}
 	if _, err := run(t, server.URL, "providers", "list", "-o", "xml"); err == nil {
 		t.Error("an output format that does not exist was taken")
+	}
+}
+
+// --space or $AVIARY_SPACE names the space that commands list and create in.
+// Without either, they list from every space and create in the default one.
+func TestTheSpace(t *testing.T) {
+	fake := &registry{sent: map[string]json.RawMessage{}, asked: map[string]string{}}
+	server := httptest.NewServer(fake)
+	defer server.Close()
+	t.Setenv("AVIARY_SPACE", "")
+	query := func() string {
+		fake.mu.Lock()
+		defer fake.mu.Unlock()
+		return fake.asked["/v1/providers"]
+	}
+	created := func() string {
+		var provider v1.Provider
+		json.Unmarshal(fake.body("/v1/providers"), &provider)
+		return provider.Space
+	}
+	create := []string{"providers", "create", "--name", "models", "--url", "https://models.example.com/v1"}
+
+	if _, err := run(t, server.URL, "providers", "list"); err != nil || query() != "" {
+		t.Errorf("a list without a space asked for %q, %v, want every space", query(), err)
+	}
+	if _, err := run(t, server.URL, create...); err != nil || created() != "" {
+		t.Errorf("a provider created without a space named %q, %v, want none", created(), err)
+	}
+	if _, err := run(t, server.URL, "--space", "team-a", "providers", "list"); err != nil || query() != "space=team-a" {
+		t.Errorf("a list with --space asked for %q, %v", query(), err)
+	}
+	if _, err := run(t, server.URL, append([]string{"--space", "team-a"}, create...)...); err != nil || created() != "team-a" {
+		t.Errorf("a provider created with --space named %q, %v", created(), err)
+	}
+	t.Setenv("AVIARY_SPACE", "team-b")
+	if _, err := run(t, server.URL, "providers", "list"); err != nil || query() != "space=team-b" {
+		t.Errorf("a list with $AVIARY_SPACE asked for %q, %v", query(), err)
+	}
+	out, err := run(t, server.URL, "spaces", "list")
+	if err != nil || !strings.Contains(out, "team-a") {
+		t.Errorf("spaces list: %q, %v", out, err)
+	}
+}
+
+// With --token-file or $AVIARY_TOKEN_FILE, each request carries the token in
+// the file, read anew for each.
+func TestSigningIn(t *testing.T) {
+	var mu sync.Mutex
+	var sent []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		mu.Lock()
+		sent = append(sent, request.Header.Get("Authorization"))
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(v1.Me{
+			Kind: "person", Issuer: "https://idp.example.com", Subject: "alice", Roles: map[string]string{"team-b": "member", "team-a": "editor"},
+		})
+	}))
+	defer server.Close()
+	last := func() string {
+		mu.Lock()
+		defer mu.Unlock()
+		return sent[len(sent)-1]
+	}
+	t.Setenv("AVIARY_TOKEN_FILE", "")
+	file := filepath.Join(t.TempDir(), "token")
+
+	if out, err := run(t, server.URL, "whoami"); err != nil || last() != "" || !strings.Contains(out, "alice") || !strings.Contains(out, "team-a=editor,team-b=member") {
+		t.Errorf("whoami without a token file: %q, %v, sent %q", out, err, last())
+	}
+	os.WriteFile(file, []byte("first\n"), 0o600)
+	if _, err := run(t, server.URL, "--token-file", file, "whoami"); err != nil || last() != "Bearer first" {
+		t.Errorf("whoami with --token-file: %v, sent %q", err, last())
+	}
+	os.WriteFile(file, []byte("second"), 0o600)
+	t.Setenv("AVIARY_TOKEN_FILE", file)
+	if _, err := run(t, server.URL, "whoami", "-o", "json"); err != nil || last() != "Bearer second" {
+		t.Errorf("whoami with $AVIARY_TOKEN_FILE: %v, sent %q", err, last())
+	}
+	if _, err := run(t, server.URL, "--token-file", file+".missing", "whoami"); err == nil {
+		t.Error("a token file that does not exist was taken")
 	}
 }

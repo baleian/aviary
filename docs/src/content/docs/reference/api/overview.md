@@ -15,8 +15,14 @@ The Supervisors serve the API on port 8080, which the chart's Service
 
 ## Conventions
 
-- **No authentication.** The API serves whoever reaches it. See
-  [Building on the core](../../operate/building-on-the-core.md#authentication).
+- **Sign-in.** Where callers [sign in](../../operate/sign-in.md), a request
+  carries a token of one of the installation's identity providers in
+  `Authorization: Bearer`, and the caller's
+  [roles](../../operate/sign-in.md#roles) decide what it may do. What is in
+  a space in which the caller has no role is not found for it. Otherwise the
+  API serves whoever reaches it. Either way, an agent in a sandbox may call
+  only agents, over A2A: see
+  [Agents that call agents](../../operate/egress.md#agents-that-call-agents).
 - **JSON.** A request with a body must say that it is JSON, with
   `Content-Type: application/json`, which a page in a browser cannot send to
   another site without its leave; the API refuses others with
@@ -29,9 +35,31 @@ The Supervisors serve the API on port 8080, which the chart's Service
 - **Times** are RFC 3339 strings in UTC.
 - **Unknown fields** in a request's body are refused. A response may gain
   fields.
-- **Secrets are written, never read.** The key of a model provider and the
-  values of headers are only ever sent to the API: a response says whether a
-  provider has a key, and names its headers without their values.
+- **Secrets are never read back.** The key of a model provider and the
+  values of headers are in plain text, which responses show, or
+  [secrets](./registry.md#values), which the installation stores encrypted
+  and responses show only as stored.
+
+## Who calls
+
+`GET /v1/me` answers who the API takes the caller for:
+
+```json
+{
+  "kind": "person",
+  "issuer": "https://idp.example.com/realms/company",
+  "subject": "f3b1c2d4",
+  "admin": false,
+  "roles": {"default": "member", "team-a": "editor"}
+}
+```
+
+| Field | |
+| --- | --- |
+| `kind` | `person` for a caller with a token of one of the identity providers, a person or a service. `anyone` where callers do not sign in. |
+| `issuer`, `subject` | The caller's identity provider, and its ID there. |
+| `admin` | Whether the caller may do everything: an administrator, or anyone where callers do not sign in. |
+| `roles` | The caller's roles, `editor` or `member`, by the names of the spaces in which it has one. |
 
 ## Errors
 
@@ -45,7 +73,9 @@ for programs and a `message` for people:
 | Status | Code | Means |
 | --- | --- | --- |
 | 400 | `invalid_request` | The request is not as the API takes it. The message says why. |
-| 404 | `not_found` | No such resource. |
+| 401 | `unauthenticated` | Where callers sign in, the request has no token that the API takes. The response's `WWW-Authenticate` asks for a bearer token. A request from a sandbox has no valid token from the egress gateway. |
+| 403 | `forbidden` | The caller may not do this: only an editor of the space may, or the request is from a sandbox and is not for an agent, no turn runs in its session, or the token of the person for whom the agent works has expired. |
+| 404 | `not_found` | No such resource, or none that the caller sees. |
 | 409 | `session_busy` | A turn of the session, or of a session of the agent, has not ended. |
 | 409 | `session_ended` | The session has ended. |
 | 409 | `agent_deleted` | The agent is deleted. |

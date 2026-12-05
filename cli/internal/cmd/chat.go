@@ -44,11 +44,11 @@ to the standard output.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, args []string) error {
 			return o.run(command, func(ctx context.Context, api *client.Client) error {
-				agent, err := findAgent(ctx, api, args[0])
+				agent, err := findAgent(ctx, api, o.spaceName(), args[0])
 				if err != nil {
 					return err
 				}
-				transport := extending{extensions: chat.Activity, next: http.DefaultTransport}
+				transport := extending{extensions: chat.Activity, next: o.transport()}
 				served := []*a2a.AgentInterface{a2a.NewAgentInterface(api.Address()+"/a2a/agents/"+agent, a2a.TransportProtocolHTTPJSON)}
 				remote, err := a2aclient.NewFromEndpoints(ctx, served, a2aclient.WithRESTTransport(&http.Client{Transport: transport}))
 				if err != nil {

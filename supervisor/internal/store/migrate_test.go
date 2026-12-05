@@ -170,7 +170,7 @@ func TestSchemaOfItsOwn(t *testing.T) {
 		t.Fatal(err)
 	}
 	st := supervisor{Store: storetest.Open(t, own), t: t, database: database}
-	if _, _, err := st.CreateTurn(ctx, uuid.New(), st.session(), 1); err != nil {
+	if _, _, err := st.CreateTurn(ctx, uuid.New(), st.session(), store.Person{}, 1); err != nil {
 		t.Fatal(err)
 	}
 	holding := rows(t, database, `select distinct schemaname from pg_tables

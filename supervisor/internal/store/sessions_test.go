@@ -18,7 +18,7 @@ func TestCreateSession(t *testing.T) {
 	st := open(t)
 	agent := st.agentOf("opencode")
 	id := uuid.New()
-	session, turn, queued, err := st.CreateSession(ctx, agent.ID, id, 0)
+	session, turn, queued, err := st.CreateSession(ctx, agent.ID, id, 0, nil, store.Person{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -28,15 +28,88 @@ func TestCreateSession(t *testing.T) {
 	if turn.ID != id || turn.SessionID != session.ID || turn.Seq != 1 || turn.State != store.TurnQueued || queued != 1 {
 		t.Errorf("turn = %+v, queued = %d, want the first turn of the session, queued", turn, queued)
 	}
-	if _, _, _, err := st.CreateSession(ctx, uuid.New(), uuid.New(), 0); !errors.Is(err, store.ErrNotFound) {
+	if _, _, _, err := st.CreateSession(ctx, uuid.New(), uuid.New(), 0, nil, store.Person{}); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("CreateSession of no agent: %v, want ErrNotFound", err)
 	}
 	// With one turn queued and room for one, a second session is refused.
-	if _, _, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), 1); !errors.Is(err, store.ErrQueueFull) {
+	if _, _, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), 1, nil, store.Person{}); !errors.Is(err, store.ErrQueueFull) {
 		t.Errorf("CreateSession beyond the queue limit: %v, want ErrQueueFull", err)
 	}
 	if listed, err := st.Sessions(ctx, agent.ID, uuid.Max, 10); err != nil || len(listed) != 1 {
 		t.Errorf("Sessions = %+v, %v, want only the session that was created", listed, err)
+	}
+}
+
+// A session that an agent opens names the session from which the agent
+// called and the first session of the chain, one deeper.
+func TestSessionChains(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	agent := st.agentOf("opencode")
+	first, _, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), 0, nil, store.Person{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Parent != uuid.Nil || first.Root != uuid.Nil || first.Depth != 0 || first.RootID() != first.ID {
+		t.Errorf("a client's session = %+v, want no chain", first)
+	}
+	second, _, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), 0, &first, store.Person{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	third, _, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), 0, &second, store.Person{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	read, err := st.Session(ctx, third.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, got := range []store.Session{third, read} {
+		if got.Parent != second.ID || got.Root != first.ID || got.Depth != 2 || got.RootID() != first.ID {
+			t.Errorf("the third session = %+v, want the second as its parent, the first as its root, at depth 2", got)
+		}
+	}
+	if second.Parent != first.ID || second.Root != first.ID || second.Depth != 1 {
+		t.Errorf("the second session = %+v, want the first as its parent and root, at depth 1", second)
+	}
+}
+
+// A session keeps its owner, and an owner's sessions of an agent are listed
+// apart from the others'.
+func TestOwnedSessions(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	agent := st.agentOf("opencode")
+	alice := store.Person{Issuer: "https://idp.example.com", Subject: "alice"}
+	// The same subject of another issuer is someone else.
+	elsewhere := store.Person{Issuer: "https://other.example.com", Subject: "alice"}
+	var hers []uuid.UUID
+	for _, owner := range []store.Person{alice, elsewhere, alice, {}} {
+		session, first, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), 0, nil, owner)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if read, err := st.Session(ctx, session.ID); err != nil || read.Owner != owner || session.Owner != owner {
+			t.Errorf("the session of %+v = %+v, read as %+v, %v", owner, session, read, err)
+		}
+		// The owner sent the session's first turn.
+		if first.Sender != owner {
+			t.Errorf("the sender of the first turn of the session of %+v = %+v", owner, first.Sender)
+		}
+		if owner == alice {
+			hers = append(hers, session.ID)
+		}
+	}
+	owned, err := st.OwnedSessions(ctx, agent.ID, alice, uuid.Max, 10)
+	if err != nil || len(owned) != 2 || owned[0].ID != hers[1] || owned[1].ID != hers[0] {
+		t.Errorf("OwnedSessions = %+v, %v, want the two of alice, newest first", owned, err)
+	}
+	if older, err := st.OwnedSessions(ctx, agent.ID, alice, hers[1], 10); err != nil || len(older) != 1 || older[0].ID != hers[0] {
+		t.Errorf("OwnedSessions before the newest = %+v, %v, want the first", older, err)
+	}
+	if all, err := st.Sessions(ctx, agent.ID, uuid.Max, 10); err != nil || len(all) != 4 {
+		t.Errorf("Sessions = %+v, %v, want all four", all, err)
 	}
 }
 
@@ -87,7 +160,7 @@ func TestEndSession(t *testing.T) {
 	if err != nil || !again.EndedAt.Equal(*ended.EndedAt) || again.EndReason != store.EndExpired {
 		t.Errorf("second EndSession = %+v, %v, want the session unchanged", again, err)
 	}
-	if _, _, err := st.CreateTurn(ctx, uuid.New(), session, 0); !errors.Is(err, store.ErrSessionEnded) {
+	if _, _, err := st.CreateTurn(ctx, uuid.New(), session, store.Person{}, 0); !errors.Is(err, store.ErrSessionEnded) {
 		t.Errorf("CreateTurn in an ended session: %v, want ErrSessionEnded", err)
 	}
 	if _, err := st.EndSession(ctx, uuid.New(), ""); !errors.Is(err, store.ErrNotFound) {
@@ -109,7 +182,7 @@ func TestConcurrentEndSessionAndCreateTurn(t *testing.T) {
 			if i == 0 {
 				_, ended = supervisors[i].EndSession(ctx, session, "")
 			} else {
-				_, _, accepted = supervisors[i].CreateTurn(ctx, uuid.New(), session, 0)
+				_, _, accepted = supervisors[i].CreateTurn(ctx, uuid.New(), session, store.Person{}, 0)
 			}
 		})
 		switch {
@@ -174,14 +247,15 @@ func TestSandboxes(t *testing.T) {
 func TestIdleSandboxes(t *testing.T) {
 	t.Parallel()
 	st := open(t)
-	// A turn that waits for a person, and one that waits but is asked to
-	// stop.
+	// A turn that waits for a person, with another queued behind it, and one
+	// that waits but is asked to stop.
 	waits := st.session()
 	st.sandbox(waits, "waits", store.SandboxAwake)
 	waiting := st.running(waits)
 	if err := st.BeginWaiting(ctx, waiting.ID); err != nil {
 		t.Fatal(err)
 	}
+	st.queue(waits)
 	stopping := st.session()
 	st.sandbox(stopping, "stopping", store.SandboxAwake)
 	stopped := st.running(stopping)
@@ -203,6 +277,11 @@ func TestIdleSandboxes(t *testing.T) {
 	busy := st.session()
 	st.sandbox(busy, "busy", store.SandboxAwake)
 	st.running(busy)
+	// A session whose next turn has yet to leave the queue.
+	between := st.session()
+	st.sandbox(between, "between", store.SandboxAwake)
+	st.end(st.running(between).ID, true, store.Failure{})
+	st.queue(between)
 	asleep := st.session()
 	st.sandbox(asleep, "asleep", store.SandboxAsleep)
 

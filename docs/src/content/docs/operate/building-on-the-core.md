@@ -10,9 +10,13 @@ API behind it. This page describes the usual parts.
 
 ## Authentication
 
-The API authenticates no one. Run it where only the application reaches it,
-and put the application, or something that authenticates callers, in front
-of anything that people reach:
+Callers can [sign in](./sign-in.md) to the API with the tokens of your
+identity providers. An application's backend then calls it with a token of
+its own, as a service.
+
+Without sign-in, the API authenticates no one. Run it where only the
+application reaches it, and put the application, or something that
+authenticates callers, in front of anything that people reach:
 
 - **The application calls the API itself**, from its backend, with the
   Supervisors' Service inside the cluster. People sign in to the application,
@@ -25,23 +29,23 @@ of anything that people reach:
 Either way, set `supervisor.url` to the address at which the clients reach
 the agents, which their Agent Cards name.
 
-Sandboxes reach whatever the [allowed hosts](./egress.md#allowed-hosts) let
-them reach, which by default includes the API inside the cluster. If agents
-must not call it, leave its Service's host out of the allowed hosts.
+Agents call other agents over A2A from their sandboxes, as their sessions,
+and nothing else: the API tells their requests by the egress gateway's mark
+and Agent Substrate's token. See
+[Agents that call agents](./egress.md#agents-that-call-agents).
 
 ## Users, teams and projects
 
-Aviary's agents, model providers and MCP servers belong to the installation,
-and are named by IDs. An application keeps its own records of who owns them,
-by those IDs:
+Aviary's agents, model providers and MCP servers belong to
+[spaces](./spaces.md), and are named by IDs. An application maps its teams
+or projects onto spaces, and keeps its own records by those IDs:
 
-- a table of its projects or teams, and of which agents, providers and MCP
-  servers each has, by their Aviary IDs;
+- a table of its projects or teams, and of the space of each;
 - its own names for them, such as a name that is unique in a project, since
   Aviary's names are free text that need not be unique;
-- which user began each session, since Aviary's sessions belong to their
-  agent only: the session's ID is the A2A context of its first message's
-  task.
+- which user began each session, unless callers sign in to Aviary, whose
+  sessions then belong to their owners: the session's ID is the A2A context
+  of its first message's task.
 
 The application lists a team's sessions from its own records, or from
 `GET /v1/agents/{agent}/sessions` for each of the team's agents.
@@ -66,9 +70,9 @@ has everything said so far, and follows it with `SubscribeToTask`.
 ## Who sent what out
 
 The egress gateway's log names the turn, session and agent of every
-connection and request that leaves a sandbox. With the application's records
-of who began each session, it names the user too. See
-[The log](./egress.md#the-log).
+connection and request that leaves a sandbox, and the turn's sender where
+callers sign in. Otherwise the application's records of who sent each
+message name the user. See [The log](./egress.md#the-log).
 
 ## Metrics
 

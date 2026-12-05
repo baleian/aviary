@@ -18,22 +18,20 @@ func TestCreateTurn(t *testing.T) {
 	t.Parallel()
 	st := open(t)
 	session, first := st.begin("opencode")
-	if _, _, err := st.CreateTurn(ctx, uuid.New(), session, 0); !errors.Is(err, store.ErrSessionBusy) {
-		t.Errorf("CreateTurn while a turn is unfinished: %v, want ErrSessionBusy", err)
-	}
-	st.end(st.dispatch().TurnID, true, store.Failure{})
 	id := uuid.New()
-	second, queued, err := st.CreateTurn(ctx, id, session, 0)
+	bob := store.Person{Issuer: "https://idp.example.com", Subject: "bob"}
+	// The session's first turn has not ended.
+	second, queued, err := st.CreateTurn(ctx, id, session, bob, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if second.ID != id || second.Seq != first.Seq+1 || second.State != store.TurnQueued || second.EndedAt != nil || queued != 1 {
+	if second.ID != id || second.Seq != first.Seq+1 || second.State != store.TurnQueued || second.EndedAt != nil || second.Sender != bob || queued != 2 {
 		t.Errorf("second turn = %+v, queued = %d", second, queued)
 	}
-	if kept := st.turn(id); kept.ID != id || kept.SessionID != session {
+	if kept := st.turn(id); kept.ID != id || kept.SessionID != session || kept.Sender != bob {
 		t.Errorf("Turn = %+v", kept)
 	}
-	if _, _, err := st.CreateTurn(ctx, uuid.New(), uuid.New(), 0); !errors.Is(err, store.ErrNotFound) {
+	if _, _, err := st.CreateTurn(ctx, uuid.New(), uuid.New(), store.Person{}, 0); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("CreateTurn in no session: %v, want ErrNotFound", err)
 	}
 	if _, err := st.Turn(ctx, uuid.New()); !errors.Is(err, store.ErrNotFound) {
@@ -41,23 +39,66 @@ func TestCreateTurn(t *testing.T) {
 	}
 }
 
-// Of the messages that reach a session at the same time, one is accepted.
+// The messages that reach a session at the same time are all accepted, and
+// numbered one after another.
 func TestConcurrentCreateTurn(t *testing.T) {
 	t.Parallel()
 	st := open(t)
 	session := st.session()
 	supervisors := st.supervisors(8)
-	var accepted atomic.Int32
+	numbers := make([]int, len(supervisors))
 	atOnce(len(supervisors), func(i int) {
-		switch _, _, err := supervisors[i].CreateTurn(ctx, uuid.New(), session, 0); {
-		case err == nil:
-			accepted.Add(1)
-		case !errors.Is(err, store.ErrSessionBusy):
+		turn, _, err := supervisors[i].CreateTurn(ctx, uuid.New(), session, store.Person{}, 0)
+		if err != nil {
 			t.Error(err)
 		}
+		numbers[i] = turn.Seq
 	})
-	if accepted.Load() != 1 {
-		t.Errorf("%d of 8 concurrent messages were accepted, want 1", accepted.Load())
+	slices.Sort(numbers)
+	if want := []int{2, 3, 4, 5, 6, 7, 8, 9}; !slices.Equal(numbers, want) {
+		t.Errorf("the numbers of the concurrent turns = %v, want %v", numbers, want)
+	}
+}
+
+// A session runs one turn at a time: a turn leaves the queue once the turns
+// before it in its session have ended, in their order.
+func TestTurnsOfASessionTakeTurns(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	session, first := st.begin("opencode")
+	second, third := st.queue(session), st.queue(session)
+	next := func() []uuid.UUID {
+		t.Helper()
+		queued, err := st.NextTurns(ctx, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ids []uuid.UUID
+		for _, turn := range queued {
+			ids = append(ids, turn.TurnID)
+		}
+		return ids
+	}
+	if ids := next(); !slices.Equal(ids, []uuid.UUID{first.ID}) {
+		t.Errorf("NextTurns = %v, want only the first turn %s", ids, first.ID)
+	}
+	st.dispatch()
+	if ids := next(); len(ids) != 0 {
+		t.Errorf("NextTurns while the first turn runs = %v, want none", ids)
+	}
+	if _, err := st.DispatchTurn(ctx, third.ID); err == nil {
+		t.Error("DispatchTurn dispatched a second turn of a session")
+	}
+	// A turn that is cancelled in the queue holds up none.
+	if _, _, err := st.CancelTurn(ctx, second.ID); err != nil {
+		t.Fatal(err)
+	}
+	if ids := next(); len(ids) != 0 {
+		t.Errorf("NextTurns while the first turn runs = %v, want none", ids)
+	}
+	st.end(first.ID, true, store.Failure{})
+	if ids := next(); !slices.Equal(ids, []uuid.UUID{third.ID}) {
+		t.Errorf("NextTurns after the first turn ended = %v, want the third turn %s", ids, third.ID)
 	}
 }
 
@@ -73,7 +114,7 @@ func TestQueueLimit(t *testing.T) {
 	supervisors := st.supervisors(len(sessions))
 	var accepted atomic.Int32
 	atOnce(len(sessions), func(i int) {
-		switch _, queued, err := supervisors[i].CreateTurn(ctx, uuid.New(), sessions[i], limit); {
+		switch _, queued, err := supervisors[i].CreateTurn(ctx, uuid.New(), sessions[i], store.Person{}, limit); {
 		case err == nil:
 			accepted.Add(1)
 			if queued < 1 || queued > limit {
@@ -88,10 +129,10 @@ func TestQueueLimit(t *testing.T) {
 	}
 	// A turn that leaves the queue makes room for another.
 	st.dispatch()
-	if _, _, err := st.CreateTurn(ctx, uuid.New(), st.session(), limit); err != nil {
+	if _, _, err := st.CreateTurn(ctx, uuid.New(), st.session(), store.Person{}, limit); err != nil {
 		t.Errorf("CreateTurn after a turn left the queue: %v", err)
 	}
-	if _, _, err := st.CreateTurn(ctx, uuid.New(), st.session(), limit); !errors.Is(err, store.ErrQueueFull) {
+	if _, _, err := st.CreateTurn(ctx, uuid.New(), st.session(), store.Person{}, limit); !errors.Is(err, store.ErrQueueFull) {
 		t.Errorf("CreateTurn into a full queue: %v, want ErrQueueFull", err)
 	}
 }
@@ -165,7 +206,7 @@ func TestFollowTurn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	session, turn, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), 0)
+	session, turn, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), 0, nil, store.Person{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -294,6 +335,33 @@ func TestExpireTurns(t *testing.T) {
 	}
 	if kept := st.turn(dispatched.ID); kept.State != store.TurnDispatching {
 		t.Errorf("the dispatched turn = %+v, want dispatching", kept)
+	}
+
+	// A turn behind another of its session waits from the other's end.
+	session, ahead := st.begin("opencode")
+	behind := st.queue(session)
+	if taken, err := st.DispatchTurn(ctx, ahead.ID); err != nil || !taken {
+		t.Fatalf("DispatchTurn = %t, %v", taken, err)
+	}
+	storetest.Age(t, st.database, time.Hour, behind.ID)
+	expire := func() []store.Turn {
+		t.Helper()
+		expired, err := st.ExpireTurns(ctx, time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return expired
+	}
+	if expired := expire(); len(expired) != 0 {
+		t.Errorf("ExpireTurns while the turn ahead runs = %+v, want none", expired)
+	}
+	st.end(ahead.ID, true, store.Failure{})
+	if expired := expire(); len(expired) != 0 {
+		t.Errorf("ExpireTurns as the turn ahead has just ended = %+v, want none", expired)
+	}
+	storetest.Age(t, st.database, time.Hour, ahead.ID)
+	if expired := expire(); len(expired) != 1 || expired[0].ID != behind.ID {
+		t.Errorf("ExpireTurns an hour after the turn ahead ended = %+v, want the turn behind it", expired)
 	}
 }
 
@@ -535,12 +603,15 @@ func TestOrigins(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	session, first, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), 0)
+	session, first, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), 0, nil, store.Person{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	running := func() error {
 		_, _, err := st.RunningProvider(ctx, session.ID)
+		if _, other := st.RunningTurn(ctx, session.ID); !errors.Is(other, err) {
+			t.Errorf("RunningTurn: %v, but RunningProvider: %v", other, err)
+		}
 		return err
 	}
 	if err := running(); !errors.Is(err, store.ErrNotFound) {
@@ -553,12 +624,15 @@ func TestOrigins(t *testing.T) {
 	if err := running(); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("RunningProvider before the turn is followed: %v, want ErrNotFound", err)
 	}
-	want := store.Origin{TurnID: first.ID, SessionID: session.ID, AgentID: agent.ID}
+	want := store.Origin{TurnID: first.ID, SessionID: session.ID, AgentID: agent.ID, Space: "default"}
 	if last, err := st.LastDispatchedTurn(ctx, session.ID); err != nil || last != want {
 		t.Errorf("LastDispatchedTurn = %+v, %v, want %+v", last, err, want)
 	}
 	if _, err := st.FollowTurn(ctx, first.ID); err != nil {
 		t.Fatal(err)
+	}
+	if running, err := st.RunningTurn(ctx, session.ID); err != nil || running != first.ID {
+		t.Errorf("RunningTurn = %s, %v, want %s", running, err, first.ID)
 	}
 	if origin, of, err := st.RunningProvider(ctx, session.ID); err != nil || origin != want || of.ID != provider.ID || of.URL != provider.URL {
 		t.Errorf("RunningProvider = %+v, %+v, %v, want %+v and the agent's provider", origin, of, err, want)
@@ -590,7 +664,7 @@ func TestCancelledContext(t *testing.T) {
 	session := st.session()
 	done, cancel := context.WithCancel(ctx)
 	cancel()
-	if _, _, err := st.CreateTurn(done, uuid.New(), session, 0); err == nil {
+	if _, _, err := st.CreateTurn(done, uuid.New(), session, store.Person{}, 0); err == nil {
 		t.Error("CreateTurn with a done context succeeded")
 	}
 	if turns, err := st.Turns(ctx, session, 100, 10); err != nil || len(turns) != 1 {

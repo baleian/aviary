@@ -111,9 +111,10 @@ SERVICES := docker compose --file test/compose.yaml --project-name aviary-test-s
 IN_SERVICES := --network aviary-test-supervisor-$(CHECKOUT)_default \
 	--env AVIARY_TEST_POSTGRES_URL=postgres://postgres:test@database:5432/postgres \
 	--env AVIARY_TEST_VALKEY_URL=valkey://default:test@events-valkey:6379 \
-	--env AVIARY_TEST_REDIS_URL=redis://default:test@events-redis:6379
+	--env AVIARY_TEST_REDIS_URL=redis://default:test@events-redis:6379 \
+	--env AVIARY_TEST_OPENBAO_URL=http://secrets-openbao:8200
 
-.PHONY: sqlc lint test test-supervisor test-cli test-mock-llm test-chart test-runner test-harness test-docs docs docs-dev cli chart cluster-up cluster-down build images deploy gvisor headlamp grafana e2e e2e-up e2e-run e2e-down
+.PHONY: sqlc lint test test-supervisor test-cli test-mock-llm test-chart test-runner test-harness test-docs docs docs-dev cli chart cluster-up cluster-down build images deploy gvisor keycloak openbao headlamp grafana e2e e2e-up e2e-run e2e-down
 
 # Generates the Go code of the SQL queries. Run it after changing a query or
 # a migration.
@@ -189,6 +190,8 @@ test-chart: $(CHART_SUBSTRATE)
 	! $(RENDER) --set objectStorage.location=gs://bucket/ > /dev/null 2>&1
 	! $(RENDER) --set substrate.gvisor.location=https://mirror.example.com/gvisor > /dev/null 2>&1
 	! $(RENDER) --set supervisor.unknown=1 > /dev/null 2>&1
+	! $(RENDER) --set 'auth.issuers[0].url=idp.example.com' > /dev/null 2>&1
+	! $(RENDER) --set encryption.secret=keys > /dev/null 2>&1
 	$(call GO,--env AVIARY_TEST_RENDERED=/src/.out/chart) $(GO_TEST) $(TESTS)
 
 $(SUBSTRATE_SOURCE):
@@ -316,6 +319,13 @@ images: build
 	done
 	mv $(HARNESS_VALUES).new $(HARNESS_VALUES)
 
+# Makes the Secret aviary-encryption, whose key k1 encrypts the secrets that
+# the API takes, unless the cluster has it. With DATA, the key is kept there,
+# with the database whose secrets it encrypts.
+ENCRYPTION_KEY = $(if $(KEPT),{ [ -s '$(KEPT)/encryption.key' ] || openssl rand -base64 32 > '$(KEPT)/encryption.key'; } && cat '$(KEPT)/encryption.key',openssl rand -base64 32)
+ENCRYPTION = $(KUBECTL) --namespace aviary-system get secret aviary-encryption > /dev/null 2>&1 || \
+	$(KUBECTL) --namespace aviary-system create secret generic aviary-encryption --from-literal=k1="$$($(ENCRYPTION_KEY))"
+
 # Installs Aviary with Agent Substrate, after make images, and runs make
 # gvisor. The image ID annotation restarts the pods that run the Supervisor
 # image when the image changes. The Service host.aviary-system has the
@@ -325,6 +335,7 @@ images: build
 # make deploy VALUES=my-values.yaml
 deploy: $(CHART_SUBSTRATE)
 	$(KUBECTL) create namespace aviary-system --dry-run=client --output yaml | $(KUBECTL) apply -f -
+	$(ENCRYPTION)
 	host=$$(docker run --rm --add-host host:host-gateway --entrypoint getent $(NODE_IMAGE) ahostsv4 host | head -n 1 | cut -d ' ' -f 1) && \
 	[ -n "$$host" ] && \
 	printf 'apiVersion: v1\nkind: Service\nmetadata: {name: host, namespace: aviary-system}\nspec: {clusterIP: None}\n---\napiVersion: discovery.k8s.io/v1\nkind: EndpointSlice\nmetadata:\n  name: host\n  namespace: aviary-system\n  labels: {kubernetes.io/service-name: host}\naddressType: IPv4\nendpoints:\n  - addresses: ["%s"]\n' "$$host" | \
@@ -376,6 +387,29 @@ gvisor:
 		docker exec $$node rm /tmp/gvisor.tar.zstd || exit 1; \
 	done
 
+# Installs Keycloak, with the realm of hack/kind/keycloak.yaml, at
+# http://keycloak.localhost:8081, and has the callers of the installed Aviary
+# sign in with its tokens, as hack/kind/keycloak-values.yaml says. make
+# deploy installs Aviary without sign-in again: run make keycloak after it.
+keycloak: $(CHART_SUBSTRATE)
+	$(KUBECTL) apply -f hack/kind/keycloak.yaml
+	$(KUBECTL) --namespace localhost rollout status deployment/keycloak --timeout 300s
+	$(HELM) upgrade aviary $(CHART) --namespace aviary-system --reuse-values \
+		--values hack/kind/keycloak-values.yaml --wait --timeout 10m
+	@echo "Keycloak is at http://keycloak.localhost:8081"
+
+# Installs OpenBao in dev mode, a secret store for the spaces, at
+# http://openbao.openbao.svc.cluster.local:8200 in the cluster. It keeps its
+# data in memory, and its root token is in the Secret openbao-root of the
+# namespace openbao.
+openbao:
+	$(KUBECTL) create namespace openbao --dry-run=client --output yaml | $(KUBECTL) apply -f -
+	$(KUBECTL) --namespace openbao get secret openbao-root > /dev/null 2>&1 || \
+		$(KUBECTL) --namespace openbao create secret generic openbao-root --from-literal=token="$$(openssl rand -hex 24)"
+	$(KUBECTL) apply -f hack/kind/openbao.yaml
+	$(KUBECTL) --namespace openbao rollout status deployment/openbao --timeout 180s
+	@echo "OpenBao is at http://openbao.openbao.svc.cluster.local:8200 in the cluster"
+
 # Installs Headlamp, a web UI for the cluster's resources, logs and events,
 # at http://localhost:4466.
 headlamp:
@@ -410,21 +444,28 @@ grafana:
 # depend on a harness.
 E2E_HARNESSES ?= $(HARNESSES)
 
-# Runs the e2e in a new cluster of its own. The cluster is deleted if the
-# tests pass. After a failure it is kept, with its logs and kubeconfig in
+# Runs the e2e in a new cluster of its own: once without sign-in, and again
+# after make keycloak has callers sign in. Each run tests what fits the
+# installation, and skips the rest. The cluster is deleted if the tests pass.
+# After a failure it is kept, with its logs and kubeconfig in
 # .out/e2e/<cluster>:
 # KUBECONFIG=.out/e2e/aviary-e2e/host.kubeconfig kubectl get pods --all-namespaces
 # make e2e-run runs the tests again, and make e2e-down deletes the cluster.
 e2e: e2e-up
 	$(MAKE) e2e-run
+	$(MAKE) keycloak CLUSTER=$(CLUSTER)
+	$(MAKE) e2e-run
 	$(MAKE) e2e-down
 
-# Installs Aviary in a new cluster for the e2e, with the mock model server.
+# Installs Aviary in a new cluster for the e2e, with the mock model server
+# and OpenBao.
 e2e-up: $(CHART_SUBSTRATE)
 	mkdir -p $(E2E_OUT)
 	$(MAKE) cluster-down cluster-up images CLUSTER=$(CLUSTER) KIND_CONFIG=$(KIND_CONFIG) DATA=
 	$(KUBECTL) apply --filename test/e2e/mock-llm.yaml
+	$(MAKE) openbao CLUSTER=$(CLUSTER)
 	$(KUBECTL) create namespace aviary-system --dry-run=client --output yaml | $(KUBECTL) apply -f -
+	$(ENCRYPTION)
 	$(KUBECTL) apply --filename hack/kind/api.yaml
 	$(HELM) upgrade --install aviary $(CHART) --namespace aviary-system \
 		--values test/e2e/values.yaml --values $(HARNESS_VALUES) --wait --timeout 10m
@@ -432,12 +473,13 @@ e2e-up: $(CHART_SUBSTRATE)
 	$(KUBECTL) --namespace aviary-e2e rollout status deployment/mock-llm --timeout 120s
 
 # The tests run on the kind network and reach the API at the node port that
-# hack/kind/api.yaml opens, as a client would.
+# hack/kind/api.yaml opens, as a client would, and Keycloak at its own.
 e2e-run:
 	mkdir -p $(E2E_OUT)
 	kind get kubeconfig --internal --name $(CLUSTER) > $(E2E_OUT)/kubeconfig
 	$(call GO,--network kind --env AVIARY_E2E_KUBECONFIG=/src/$(E2E_OUT)/kubeconfig \
 		--env AVIARY_E2E_API=http://$(CLUSTER)-control-plane:30080 \
+		--env AVIARY_E2E_KEYCLOAK=http://$(CLUSTER)-control-plane:30081 \
 		--env AVIARY_E2E_HARNESSES="$(E2E_HARNESSES)") test -count=1 -timeout 30m -v ./test/e2e/... $(TESTS); \
 		status=$$?; [ $$status = 0 ] || { \
 			for part in supervisor state-metrics; do \

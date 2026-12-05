@@ -1,0 +1,564 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/a2aproject/a2a-go/v2/a2a"
+	"github.com/a2aproject/a2a-go/v2/a2aclient"
+	"github.com/google/uuid"
+	credprovider "go.ate.dev/substrate/api/credprovider/v1"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	v1 "aviary/api/v1"
+	"aviary/supervisor/internal/auth"
+	"aviary/supervisor/internal/auth/authtest"
+	"aviary/supervisor/internal/gateway"
+	"aviary/supervisor/internal/sandbox"
+	"aviary/supervisor/internal/sandbox/runnertest"
+	"aviary/supervisor/internal/store"
+)
+
+// signingIn returns an installation where callers sign in, as signInTo has
+// them.
+func signingIn(t *testing.T) (*installation, *authtest.Issuer) {
+	t.Helper()
+	i := install(t)
+	return i, signInTo(t, i)
+}
+
+// signInTo has the callers of the installation sign in with tokens of the
+// issuer that it returns, of whom those in the group aviary-admins
+// administer it.
+func signInTo(t *testing.T, i *installation) *authtest.Issuer {
+	t.Helper()
+	issuer := authtest.New(t)
+	people, err := auth.NewPeople([]auth.Issuer{{URL: issuer.URL, CABundle: issuer.CA()}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	i.people, i.admins = people, []auth.Rule{{Claim: "groups", Values: []string{"aviary-admins"}}}
+	return issuer
+}
+
+// bearing sends requests with a bearer token.
+type bearing struct {
+	token string
+	next  http.RoundTripper
+}
+
+func (b bearing) RoundTrip(request *http.Request) (*http.Response, error) {
+	request = request.Clone(request.Context())
+	request.Header.Set("Authorization", "Bearer "+b.token)
+	return b.next.RoundTrip(request)
+}
+
+// requestAs sends an API request with the token, as request does, and also
+// returns the response's headers.
+func (s *supervisor) requestAs(token, method, path, body string, into any) (int, http.Header) {
+	s.t.Helper()
+	request, err := http.NewRequest(method, s.api+path, strings.NewReader(body))
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	if body != "" {
+		request.Header.Set("Content-Type", "application/json")
+	}
+	response, err := (&http.Client{Transport: bearing{token, httpClient.Transport}}).Do(request)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	defer response.Body.Close()
+	answer, err := io.ReadAll(response.Body)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	if into != nil {
+		if err := json.Unmarshal(answer, into); err != nil {
+			s.t.Fatalf("%s %s: decode response %d %s: %v", method, path, response.StatusCode, answer, err)
+		}
+	}
+	return response.StatusCode, response.Header
+}
+
+// remoteAs returns an A2A client of the agent that sends the token, and asks
+// for the extensions, if any.
+func (s *supervisor) remoteAs(agent, token string, extensions ...string) *a2aclient.Client {
+	s.t.Helper()
+	client := &http.Client{Transport: bearing{token, httpClient.Transport}}
+	if len(extensions) > 0 {
+		client.Transport = asking{strings.Join(extensions, ", "), client.Transport}
+	}
+	served := []*a2a.AgentInterface{a2a.NewAgentInterface(s.api+"/a2a/agents/"+agent, a2a.TransportProtocolHTTPJSON)}
+	remote, err := a2aclient.NewFromEndpoints(context.Background(), served, a2aclient.WithRESTTransport(client))
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	s.t.Cleanup(func() { remote.Destroy() })
+	return remote
+}
+
+// Where callers sign in, a request needs a token of one of the issuers. An
+// administrator may do everything. The agents' cards name the issuers.
+func TestCallersSignIn(t *testing.T) {
+	t.Parallel()
+	i, issuer := signingIn(t)
+	s := i.supervisor()
+	alice := issuer.TokenWith(t, map[string]any{"sub": "alice", "groups": []string{"aviary-admins"}})
+	bob := issuer.TokenWith(t, map[string]any{"sub": "bob", "groups": []string{"team-a"}})
+
+	status, headers := s.requestAs("", "GET", "/v1/agents", "", nil)
+	if status != http.StatusUnauthorized || !strings.HasPrefix(headers.Get("WWW-Authenticate"), "Bearer") {
+		t.Errorf("a request without a token: status %d, WWW-Authenticate %q", status, headers.Get("WWW-Authenticate"))
+	}
+	if status, _ := s.requestAs(authtest.New(t).TokenWith(t, map[string]any{"sub": "eve"}), "GET", "/v1/agents", "", nil); status != http.StatusUnauthorized {
+		t.Errorf("a request with a token of another issuer: status %d, want 401", status)
+	}
+	if status, _ := s.requestAs("", "GET", "/healthz", "", nil); status != http.StatusNoContent {
+		t.Errorf("GET /healthz without a token: status %d, want 204", status)
+	}
+
+	var me v1.Me
+	if s.requestAs(alice, "GET", "/v1/me", "", &me); me.Kind != "person" || me.Subject != "alice" || me.Issuer != issuer.URL || !me.Admin {
+		t.Errorf("alice is %+v, want an administrator", me)
+	}
+	if s.requestAs(bob, "GET", "/v1/me", "", &me); me.Subject != "bob" || me.Admin || me.Roles != nil {
+		t.Errorf("bob is %+v, want no administrator, without roles", me)
+	}
+
+	var provider v1.Provider
+	if status, _ := s.requestAs(alice, "POST", "/v1/providers", `{"name": "models", "url": "https://models.example.com/v1", "api_key": {"secret": {"value": "sk-a-key"}}}`, &provider); status != http.StatusCreated {
+		t.Fatalf("alice registers a provider: status %d", status)
+	}
+	var agent v1.Agent
+	if status, _ := s.requestAs(alice, "POST", "/v1/agents", `{"name": "an agent", "harness": "opencode", "model": "a-model", "provider": "`+provider.ID+`"}`, &agent); status != http.StatusCreated {
+		t.Fatalf("alice registers an agent: status %d", status)
+	}
+	var card a2a.AgentCard
+	if s.requestAs(alice, "GET", "/a2a/agents/"+agent.ID+"/.well-known/agent-card.json", "", &card); len(card.SecuritySchemes) != 1 || len(card.SecurityRequirements) != 1 {
+		t.Errorf("the card's security = %+v, %+v, want the issuer", card.SecuritySchemes, card.SecurityRequirements)
+	}
+	for _, scheme := range card.SecuritySchemes {
+		if connect, ok := scheme.(a2a.OpenIDConnectSecurityScheme); !ok || connect.OpenIDConnectURL != issuer.URL+"/.well-known/openid-configuration" {
+			t.Errorf("the card's scheme = %+v, want the issuer's discovery document", scheme)
+		}
+	}
+	if status, _ := s.requestAs("", "GET", "/a2a/agents/"+agent.ID+"/.well-known/agent-card.json", "", nil); status != http.StatusUnauthorized {
+		t.Errorf("the card without a token: status %d, want 401", status)
+	}
+	if status, _ := s.requestAs(bob, "GET", "/a2a/agents/"+agent.ID+"/.well-known/agent-card.json", "", nil); status != http.StatusNotFound {
+		t.Errorf("the card for bob, who has no role in its space: status %d, want 404", status)
+	}
+	sent := tell(t, s.remoteAs(agent.ID, alice), saying("", "hello"))
+	if sent.ContextID == "" {
+		t.Errorf("alice's message = %+v, want a task of a new session", sent)
+	}
+}
+
+// Where callers do not sign in, anyone may do everything.
+func TestAnyoneWithoutSigningIn(t *testing.T) {
+	t.Parallel()
+	s := install(t).supervisor()
+	var me v1.Me
+	if status := s.request("GET", "/v1/me", "", &me); status != http.StatusOK || me.Kind != "anyone" || !me.Admin || me.Subject != "" {
+		t.Errorf("GET /v1/me: status %d, %+v, want anyone who may do everything", status, me)
+	}
+}
+
+// refusedAs sends the request with the token, and returns the status and the
+// code of the refusal.
+func (s *supervisor) refusedAs(token, method, path, body string) (int, string) {
+	s.t.Helper()
+	var refusal v1.Error
+	status, _ := s.requestAs(token, method, path, body, &refusal)
+	return status, refusal.Code
+}
+
+// sendAs sends the message to the agent with the token, without waiting for
+// its task to end.
+func (s *supervisor) sendAs(token, agent string, message *a2a.Message) (*a2a.Task, error) {
+	s.t.Helper()
+	result, err := s.remoteAs(agent, token).SendMessage(context.Background(), &a2a.SendMessageRequest{
+		Message: message, Config: &a2a.SendMessageConfig{ReturnImmediately: true},
+	})
+	if err != nil {
+		return nil, err
+	}
+	task, _ := result.(*a2a.Task)
+	return task, nil
+}
+
+// Where callers sign in, a caller's role in a space decides what it may do
+// there: an editor registers the space's agents, model providers and MCP
+// servers, and talks to its agents, a member talks to them, and others do
+// not see the space. A session is its owner's: an administrator also reads
+// every session and sends to it, and the turn is the administrator's.
+func TestRolesInSpaces(t *testing.T) {
+	t.Parallel()
+	i, client := declaring(t)
+	issuer := signInTo(t, i)
+	i.defaultSpace = auth.Roles{Members: []auth.Rule{{Claim: "groups", Values: []string{"team-a"}}}}
+	s := i.supervisor()
+	declare(t, client, "team-a", map[string]any{
+		"editors": []any{map[string]any{"claim": "groups", "values": []any{"team-a-leads"}}},
+		"members": []any{map[string]any{"claim": "groups", "values": []any{"team-a"}}},
+	})
+	eventually(t, "team-a is ready", func() bool { return atespaceOf(t, client, "team-a") != "" })
+	type caller struct{ name, token string }
+	as := func(name string, groups ...string) caller {
+		return caller{name, issuer.TokenWith(t, map[string]any{"sub": name, "groups": groups})}
+	}
+	admin, lead, member, other, stranger := as("ada", "aviary-admins"), as("lee", "team-a-leads"), as("mia", "team-a"), as("max", "team-a"), as("sam")
+
+	for _, test := range []struct {
+		caller
+		want map[string]string
+	}{
+		{admin, map[string]string{"default": "", "team-a": ""}},
+		{lead, map[string]string{"team-a": "editor"}},
+		{member, map[string]string{"default": "member", "team-a": "member"}},
+		{stranger, map[string]string{}},
+	} {
+		var listed v1.Spaces
+		s.requestAs(test.token, "GET", "/v1/spaces", "", &listed)
+		seen := map[string]string{}
+		for _, space := range listed.Spaces {
+			seen[space.Name] = space.Role
+		}
+		if !maps.Equal(seen, test.want) {
+			t.Errorf("the spaces that %s sees = %v, want %v", test.name, seen, test.want)
+		}
+	}
+	var me v1.Me
+	if s.requestAs(member.token, "GET", "/v1/me", "", &me); !maps.Equal(me.Roles, map[string]string{"default": "member", "team-a": "member"}) {
+		t.Errorf("the roles of %s = %v", member.name, me.Roles)
+	}
+
+	// Only editors register, and see what is registered but agents.
+	registering := `{"space": "team-a", "name": "models", "url": "https://models.example.com/v1"}`
+	var provider v1.Provider
+	if status, _ := s.requestAs(lead.token, "POST", "/v1/providers", registering, &provider); status != http.StatusCreated {
+		t.Fatalf("%s registers a provider: status %d", lead.name, status)
+	}
+	for _, test := range []struct {
+		caller
+		body   string
+		status int
+		code   string
+	}{
+		{member, registering, http.StatusForbidden, "forbidden"},
+		{stranger, registering, http.StatusBadRequest, "invalid_request"},
+		{lead, `{"name": "models", "url": "https://models.example.com/v1"}`, http.StatusBadRequest, "invalid_request"},
+	} {
+		if status, code := s.refusedAs(test.token, "POST", "/v1/providers", test.body); status != test.status || code != test.code {
+			t.Errorf("%s registers %s: %d %s, want %d %s", test.name, test.body, status, code, test.status, test.code)
+		}
+	}
+	var agent v1.Agent
+	if status, _ := s.requestAs(lead.token, "POST", "/v1/agents",
+		`{"space": "team-a", "name": "an agent", "harness": "opencode", "model": "a-model", "provider": "`+provider.ID+`"}`, &agent); status != http.StatusCreated {
+		t.Fatalf("%s registers an agent: status %d", lead.name, status)
+	}
+	for _, test := range []struct {
+		caller
+		method, path string
+		status       int
+	}{
+		{lead, "GET", "/v1/providers/" + provider.ID, http.StatusOK},
+		{admin, "GET", "/v1/providers/" + provider.ID, http.StatusOK},
+		{member, "GET", "/v1/providers/" + provider.ID, http.StatusForbidden},
+		{stranger, "GET", "/v1/providers/" + provider.ID, http.StatusNotFound},
+		{member, "DELETE", "/v1/providers/" + provider.ID, http.StatusForbidden},
+		{member, "GET", "/v1/providers?space=team-a", http.StatusForbidden},
+		{stranger, "GET", "/v1/providers?space=team-a", http.StatusBadRequest},
+		{member, "GET", "/v1/agents/" + agent.ID, http.StatusOK},
+		{stranger, "GET", "/v1/agents/" + agent.ID, http.StatusNotFound},
+		{member, "DELETE", "/v1/agents/" + agent.ID, http.StatusForbidden},
+		{stranger, "DELETE", "/v1/agents/" + agent.ID, http.StatusNotFound},
+		{member, "GET", "/a2a/agents/" + agent.ID + "/.well-known/agent-card.json", http.StatusOK},
+		{stranger, "GET", "/a2a/agents/" + agent.ID + "/.well-known/agent-card.json", http.StatusNotFound},
+	} {
+		if status, _ := s.requestAs(test.token, test.method, test.path, "", nil); status != test.status {
+			t.Errorf("%s: %s %s: status %d, want %d", test.name, test.method, test.path, status, test.status)
+		}
+	}
+	for _, test := range []struct {
+		caller
+		providers, agents int
+	}{
+		{admin, 1, 1}, {lead, 1, 1}, {member, 0, 1}, {stranger, 0, 0},
+	} {
+		var providers v1.Providers
+		var agents v1.Agents
+		s.requestAs(test.token, "GET", "/v1/providers", "", &providers)
+		s.requestAs(test.token, "GET", "/v1/agents", "", &agents)
+		if len(providers.Providers) != test.providers || len(agents.Agents) != test.agents {
+			t.Errorf("%s lists %d providers and %d agents, want %d and %d",
+				test.name, len(providers.Providers), len(agents.Agents), test.providers, test.agents)
+		}
+	}
+
+	// Each member's session is its own.
+	answered := func(sent *a2a.Task) {
+		t.Helper()
+		given := s.service.TurnWith(t, string(sent.ID))
+		given.Tell("started", started)
+		given.Tell("finished", finished)
+		eventually(t, "the task completes", func() bool {
+			read, err := s.remoteAs(agent.ID, admin.token).GetTask(context.Background(), &a2a.GetTaskRequest{ID: sent.ID})
+			return err == nil && read.Status.State == a2a.TaskStateCompleted
+		})
+	}
+	mine := tell(t, s.remoteAs(agent.ID, member.token), saying("", "hello"))
+	answered(mine)
+	theirs := tell(t, s.remoteAs(agent.ID, other.token), saying("", "hi"))
+	answered(theirs)
+	for _, test := range []struct {
+		caller
+		want []string
+	}{
+		{member, []string{mine.ContextID}}, {other, []string{theirs.ContextID}}, {lead, nil},
+		{admin, []string{theirs.ContextID, mine.ContextID}},
+	} {
+		var listed v1.Sessions
+		s.requestAs(test.token, "GET", "/v1/agents/"+agent.ID+"/sessions", "", &listed)
+		var ids []string
+		for _, session := range listed.Sessions {
+			ids = append(ids, session.ID)
+		}
+		if !slices.Equal(ids, test.want) {
+			t.Errorf("the sessions that %s lists = %v, want %v", test.name, ids, test.want)
+		}
+	}
+	for _, test := range []struct {
+		caller
+		status int
+	}{
+		{member, http.StatusOK}, {admin, http.StatusOK}, {other, http.StatusNotFound}, {lead, http.StatusNotFound},
+		{stranger, http.StatusNotFound},
+	} {
+		if status, _ := s.requestAs(test.token, "GET", "/v1/sessions/"+mine.ContextID, "", nil); status != test.status {
+			t.Errorf("%s reads the session of %s: status %d, want %d", test.name, member.name, status, test.status)
+		}
+	}
+	if _, err := s.sendAs(other.token, agent.ID, saying(mine.ContextID, "and me")); !errors.Is(err, a2a.ErrInvalidParams) {
+		t.Errorf("%s sends to the context of %s: %v, want invalid params", other.name, member.name, err)
+	}
+	if _, err := s.remoteAs(agent.ID, other.token).GetTask(context.Background(), &a2a.GetTaskRequest{ID: mine.ID}); !errors.Is(err, a2a.ErrTaskNotFound) {
+		t.Errorf("%s reads the task of %s: %v, want task not found", other.name, member.name, err)
+	}
+	joined, err := s.sendAs(admin.token, agent.ID, saying(mine.ContextID, "and me"))
+	if err != nil {
+		t.Fatalf("the administrator sends to the context of %s: %v", member.name, err)
+	}
+	answered(joined)
+	if turn, err := s.store.Turn(context.Background(), uuid.MustParse(string(joined.ID))); err != nil || turn.Sender != (store.Person{Issuer: issuer.URL, Subject: admin.name}) {
+		t.Errorf("the sender of the administrator's turn in the session of %s = %+v, %v, want the administrator", member.name, turn.Sender, err)
+	}
+	again, err := s.sendAs(member.token, agent.ID, saying(mine.ContextID, "again"))
+	if err != nil {
+		t.Fatalf("%s continues the session: %v", member.name, err)
+	}
+	answered(again)
+
+	// A session without an owner, opened before callers signed in, is the
+	// administrators'.
+	ownerless, _, _, err := s.store.CreateSession(context.Background(), uuid.MustParse(agent.ID), uuid.New(), 0, nil, store.Person{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the turn without a message ends", func() bool {
+		last, err := s.store.LastTurns(context.Background(), []uuid.UUID{ownerless.ID})
+		return err == nil && last[ownerless.ID].EndedAt != nil
+	})
+	if status, _ := s.requestAs(member.token, "GET", "/v1/sessions/"+ownerless.ID.String(), "", nil); status != http.StatusNotFound {
+		t.Errorf("%s reads a session without an owner: status %d, want 404", member.name, status)
+	}
+	if _, err := s.sendAs(admin.token, agent.ID, saying(ownerless.ID.String(), "anyone there?")); err != nil {
+		t.Errorf("the administrator sends to a session without an owner: %v", err)
+	}
+
+	if status, _ := s.requestAs(other.token, "DELETE", "/v1/sessions/"+theirs.ContextID, "", nil); status != http.StatusOK {
+		t.Errorf("%s ends its session: status %d", other.name, status)
+	}
+	if status, _ := s.requestAs(other.token, "DELETE", "/v1/sessions/"+mine.ContextID, "", nil); status != http.StatusNotFound {
+		t.Errorf("%s ends the session of %s: status %d, want 404", other.name, member.name, status)
+	}
+	if status, _ := s.requestAs(admin.token, "DELETE", "/v1/sessions/"+mine.ContextID, "", nil); status != http.StatusOK {
+		t.Errorf("the administrator ends the session of %s: status %d", member.name, status)
+	}
+}
+
+// Where callers sign in, a turn is its sender's, as its task's record tells.
+// Whoever may use the session answers what the turn asks, and cancels it.
+func TestTurnsOfTheirSenders(t *testing.T) {
+	t.Parallel()
+	i, issuer := signingIn(t)
+	i.defaultSpace = auth.Roles{Members: []auth.Rule{{Claim: "groups", Values: []string{"team-a"}}}}
+	s := i.supervisor()
+	admin := issuer.TokenWith(t, map[string]any{"sub": "ada", "groups": []string{"aviary-admins"}})
+	owner := issuer.TokenWith(t, map[string]any{"sub": "mia", "groups": []string{"team-a"}})
+	var provider v1.Provider
+	var agent v1.Agent
+	s.requestAs(admin, "POST", "/v1/providers", `{"name": "models", "url": "https://models.example.com/v1"}`, &provider)
+	s.requestAs(admin, "POST", "/v1/agents", `{"name": "an agent", "harness": "opencode", "model": "a-model", "provider": "`+provider.ID+`"}`, &agent)
+	administering, owning := s.remoteAs(agent.ID, admin, activity), s.remoteAs(agent.ID, owner)
+	first := tell(t, owning, saying("", "hello"))
+	given := s.service.TurnWith(t, string(first.ID))
+	given.Tell("started", started)
+	given.Tell("finished", finished)
+	eventually(t, "the task completes", func() bool { return task(t, owning, first.ID).Status.State == a2a.TaskStateCompleted })
+
+	// The administrator's turn in mia's session asks, and mia answers.
+	sent := tell(t, administering, saying(first.ContextID, "clean up"))
+	given = s.service.TurnWith(t, string(sent.ID))
+	given.Tell("started", started)
+	given.Tell("approval.requested", asks)
+	var asked *a2a.Task
+	eventually(t, "the task requires input", func() bool {
+		asked = task(t, administering, sent.ID)
+		return asked.Status.State == a2a.TaskStateInputRequired
+	})
+	record, _ := asked.Metadata[activity].(map[string]any)
+	if sender, _ := record["sender"].(map[string]any); sender["issuer"] != issuer.URL || sender["subject"] != "ada" {
+		t.Errorf("the record of the administrator's turn names %v as its sender, want ada", record["sender"])
+	}
+	ended := sending(t, owning, answering(t, asked, "1", "once"))
+	if request, option := given.Answered(t); request != "1" || option != "once" {
+		t.Errorf("the harness was given option %q for request %q", option, request)
+	}
+	given.Tell("approval.resolved", map[string]string{"id": "1", "outcome": "selected", "option_id": "once"})
+	given.Tell("finished", finished)
+	if done := ended(); done.Status.State != a2a.TaskStateCompleted {
+		t.Errorf("the administrator's task after the answer = %+v", done.Status)
+	}
+
+	for _, test := range []struct {
+		what              string
+		sender, canceller string
+	}{
+		{"mia cancels the administrator's turn", admin, owner},
+		{"the administrator cancels mia's turn", owner, admin},
+	} {
+		sent := tell(t, s.remoteAs(agent.ID, test.sender), saying(first.ContextID, "wait"))
+		given := s.service.TurnWith(t, string(sent.ID))
+		given.Tell("started", started)
+		cancelling := s.remoteAs(agent.ID, test.canceller)
+		cancelled := make(chan error, 1)
+		go func() {
+			read, err := cancelling.CancelTask(context.Background(), &a2a.CancelTaskRequest{ID: sent.ID})
+			if err == nil && read.Status.State != a2a.TaskStateCanceled {
+				err = fmt.Errorf("the task is %s", read.Status.State)
+			}
+			cancelled <- err
+		}()
+		given.Stopped(t)
+		given.Tell("finished", map[string]string{"stop_reason": "cancelled"})
+		if err := <-cancelled; err != nil {
+			t.Errorf("%s: %v", test.what, err)
+		}
+	}
+}
+
+// Where callers sign in, a provider or an MCP server at a host that the
+// installation names can take the token of the turn's sender in place of a
+// key. The egress gateway gives it the token of the sender's latest message,
+// while the token lasts.
+func TestUserTokens(t *testing.T) {
+	t.Parallel()
+	i, issuer := signingIn(t)
+	gatewayHost := sandbox.Host{TLS: true, Name: "gateway.example.com", Port: 443}
+	i.userTokenHosts = []sandbox.Host{gatewayHost}
+	s := i.supervisor()
+	admin := issuer.TokenWith(t, map[string]any{"sub": "ada", "groups": []string{"aviary-admins"}})
+	for _, refused := range []struct{ path, body string }{
+		{"/v1/providers", `{"name": "models", "url": "https://elsewhere.example.com/v1", "auth": "user_token"}`},
+		{"/v1/providers", `{"name": "models", "url": "https://gateway.example.com/v1", "auth": "user_token", "api_key": {"value": "sk"}}`},
+		{"/v1/providers", `{"name": "models", "url": "https://gateway.example.com/v1", "auth": "fixed"}`},
+		{"/v1/mcp-servers", `{"name": "tools", "transport": "stdio", "command": "uvx", "auth": "user_token"}`},
+		{"/v1/mcp-servers", `{"name": "tools", "transport": "http", "url": "https://gateway.example.com/mcp", "auth": "user_token",
+			"headers": [{"name": "authorization", "value": "Bearer a"}]}`},
+		{"/v1/mcp-servers", `{"name": "tools", "transport": "http", "url": "https://elsewhere.example.com/mcp", "auth": "user_token"}`},
+	} {
+		if status, code := s.refusedAs(admin, "POST", refused.path, refused.body); status != http.StatusBadRequest || code != "invalid_request" {
+			t.Errorf("POST %s %s: %d %s, want 400 invalid_request", refused.path, refused.body, status, code)
+		}
+	}
+	var provider v1.Provider
+	if status, _ := s.requestAs(admin, "POST", "/v1/providers", `{"name": "models", "url": "https://gateway.example.com/v1", "auth": "user_token"}`, &provider); status != http.StatusCreated || provider.Auth != v1.AuthUserToken {
+		t.Fatalf("a provider of the user's token: status %d, %+v", status, provider)
+	}
+	var server v1.McpServer
+	if status, _ := s.requestAs(admin, "POST", "/v1/mcp-servers", `{"name": "tools", "transport": "http", "url": "https://gateway.example.com/mcp",
+		"auth": "user_token", "headers": [{"name": "x-region", "value": "eu"}]}`, &server); status != http.StatusCreated || server.Auth != v1.AuthUserToken {
+		t.Fatalf("an MCP server of the user's token: status %d, %+v", status, server)
+	}
+	var agent v1.Agent
+	s.requestAs(admin, "POST", "/v1/agents", `{"name": "an agent", "harness": "opencode", "model": "a-model", "provider": "`+provider.ID+
+		`", "mcp_servers": ["`+server.ID+`"]}`, &agent)
+
+	// The endpoints of each turn get the token of the latest message of the
+	// turn's sender, until it expires.
+	begin := func(token, contextID string) (*a2a.Task, *runnertest.Turn) {
+		t.Helper()
+		sent := tell(t, s.remoteAs(agent.ID, token), saying(contextID, "hello"))
+		given := s.service.TurnWith(t, string(sent.ID))
+		given.Tell("started", started)
+		if mcp := given.McpServers; len(mcp) != 1 || !slices.Contains(mcp[0].Headers, runnertest.McpHeader{Name: "authorization", Value: gateway.Placeholder}) {
+			t.Errorf("the MCP server given to the runner = %+v, want a placeholder for authorization", mcp)
+		}
+		return sent, given
+	}
+	fetch := func(actor string) (string, error) {
+		t.Helper()
+		answer, err := s.gateway.FetchSecret(context.Background(), &credprovider.FetchSecretRequest{
+			Uri: gateway.ProviderKey(uuid.MustParse(provider.ID), gatewayHost), ActorSpiffeId: actor,
+		})
+		return string(answer.GetOpaqueBytes()), err
+	}
+	sent, given := begin(admin, "")
+	actor := "spiffe://substrate-actor.local/actor/" + atespace + "/" + given.Sandbox
+	if value, err := fetch(actor); err != nil || value != admin {
+		t.Errorf("the key of the provider = %q, %v, want the token of the turn's sender", value, err)
+	}
+	given.Tell("finished", finished)
+	remote := s.remoteAs(agent.ID, admin)
+	eventually(t, "the task completes", func() bool { return task(t, remote, sent.ID).Status.State == a2a.TaskStateCompleted })
+	// Another administrator's turn in the session gets the other's token.
+	brief := issuer.TokenWith(t, map[string]any{"sub": "bo", "groups": []string{"aviary-admins"}, "exp": time.Now().Add(2 * time.Second).Unix()})
+	begin(brief, sent.ContextID)
+	if value, err := fetch(actor); err != nil || value != brief {
+		t.Errorf("the key of the provider in a turn that another sent = %q, %v, want the other's token", value, err)
+	}
+	time.Sleep(3 * time.Second)
+	if _, err := fetch(actor); status.Code(err) != codes.PermissionDenied {
+		t.Errorf("the key of the provider after the sender's token expired: %v, want PermissionDenied", err)
+	}
+}
+
+// Where callers do not sign in, or the installation has no encryption key
+// to keep the users' tokens sealed with, nothing takes a user's token.
+func TestUserTokensNeedSignInAndAKey(t *testing.T) {
+	t.Parallel()
+	hosts := []sandbox.Host{{TLS: true, Name: "gateway.example.com", Port: 443}}
+	body := `{"name": "models", "url": "https://gateway.example.com/v1", "auth": "user_token"}`
+	unsigned := install(t)
+	unsigned.userTokenHosts = hosts
+	unsigned.supervisor().refused(http.StatusBadRequest, "POST", "/v1/providers", body)
+	keyless, issuer := signingIn(t)
+	keyless.keys, keyless.userTokenHosts = nil, hosts
+	admin := issuer.TokenWith(t, map[string]any{"sub": "ada", "groups": []string{"aviary-admins"}})
+	if status, code := keyless.supervisor().refusedAs(admin, "POST", "/v1/providers", body); status != http.StatusBadRequest || code != "invalid_request" {
+		t.Errorf("a provider of the user's token without an encryption key: %d %s, want 400 invalid_request", status, code)
+	}
+}

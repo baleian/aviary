@@ -15,6 +15,78 @@
         "url": {"type": "string", "pattern": "^(https?://[^/?#]+(/[^?#]*)?)?$"}
       }
     },
+    "auth": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "issuers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["url"],
+            "properties": {
+              "url": {"type": "string", "pattern": "^https?://[^/?#]+(/[^?#]*)?$"},
+              "audiences": {"type": "array", "items": {"type": "string", "minLength": 1}},
+              "caBundle": {"type": "string"}
+            }
+          }
+        },
+        "admins": {"$ref": "#/$defs/rules"},
+        "userTokenHosts": {"type": "array", "items": {"type": "string", "pattern": "^https?://"}}
+      }
+    },
+    "spaces": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "default": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "editors": {"$ref": "#/$defs/rules"},
+            "members": {"$ref": "#/$defs/rules"},
+            "secretProvider": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "vault": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["address", "path", "token"],
+                  "properties": {
+                    "address": {"type": "string", "pattern": "^https?://"},
+                    "mount": {"type": "string"},
+                    "path": {"type": "string", "minLength": 1},
+                    "token": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "secretRef": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": ["name", "key"],
+                          "properties": {"name": {"type": "string", "minLength": 1}, "key": {"type": "string", "minLength": 1}}
+                        },
+                        "value": {"type": "string", "minLength": 1}
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "encryption": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "secret": {"type": "string"},
+        "key": {"type": "string", "pattern": "^[-._a-zA-Z0-9]*$"}
+      }
+    },
     "stateMetrics": {
       "type": "object",
       "additionalProperties": false,
@@ -79,7 +151,8 @@
         "maxStartupSeconds": {"type": "integer", "minimum": 0},
         "maxTurnSeconds": {"type": "integer", "minimum": 1},
         "maxToolOutputBytes": {"type": "integer", "minimum": 0},
-        "maxMessageBytes": {"type": "integer", "minimum": 1}
+        "maxMessageBytes": {"type": "integer", "minimum": 1},
+        "maxAgentDepth": {"type": "integer", "minimum": 0}
       }
     },
     "database": {
@@ -230,6 +303,18 @@
     "strings": {
       "type": "object",
       "additionalProperties": {"type": "string"}
+    },
+    "rules": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["claim", "values"],
+        "properties": {
+          "claim": {"type": "string", "minLength": 1},
+          "values": {"type": "array", "minItems": 1, "items": {"type": "string"}}
+        }
+      }
     },
     "resources": {
       "description": "The resources of a container, as Kubernetes has them.",

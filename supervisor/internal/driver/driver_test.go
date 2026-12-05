@@ -96,7 +96,7 @@ func (i *installation) session(agent store.Agent) *store.Session {
 func (i *installation) idle() *store.Session {
 	i.t.Helper()
 	session := i.session(store.Agent{})
-	begun, turn, _, err := i.store.CreateSession(ctx, session.AgentID, uuid.New(), 0)
+	begun, turn, _, err := i.store.CreateSession(ctx, session.AgentID, uuid.New(), 0, nil, store.Person{})
 	if err != nil {
 		i.t.Fatal(err)
 	}
@@ -119,7 +119,7 @@ func (i *installation) sessionOf(id uuid.UUID) store.Session {
 // of a session that has not begun.
 func (i *installation) send(driver *Driver, session *store.Session, text string) store.Turn {
 	i.t.Helper()
-	turn, err := driver.Accept(ctx, session.AgentID, session.ID, text)
+	turn, err := driver.Accept(ctx, session.AgentID, session.ID, text, nil, store.Person{})
 	if err != nil {
 		i.t.Fatal(err)
 	}
@@ -274,6 +274,41 @@ func TestATurnRunsInTheSandboxOfItsSession(t *testing.T) {
 	i.send(driver, plain, "hello")
 	if other := i.service.Turn(t); other.Sandbox == given.Sandbox {
 		t.Errorf("other session's turn = %+v", other)
+	}
+}
+
+// A session runs one turn at a time: the messages that come while a turn
+// runs wait in the queue, and leave it one by one, in the order in which they
+// came, once the turn before each has ended.
+func TestTheTurnsOfASessionRunOneAfterAnother(t *testing.T) {
+	i := install(t)
+	driver, _ := i.supervisor()
+	session := i.session(store.Agent{})
+	first := i.send(driver, session, "one")
+	given := i.service.Turn(t)
+	given.Tell("started", started)
+	waiting := []store.Turn{i.send(driver, session, "two"), i.send(driver, session, "three")}
+	for n, text := range []string{"two", "three"} {
+		// The messages woke the dispatcher, which left them in the queue.
+		time.Sleep(100 * time.Millisecond)
+		for _, turn := range waiting[n:] {
+			if kept := i.turn(turn.ID); kept.State != store.TurnQueued {
+				t.Errorf("a turn while the turn before it runs = %+v, want queued", kept)
+			}
+		}
+		given.Tell("finished", finished)
+		next := i.service.Turn(t)
+		if next.ID != waiting[n].ID.String() || next.Text != text || next.Sandbox != given.Sandbox {
+			t.Errorf("the turn given once the one before it ended = %+v, want %s", next, waiting[n].ID)
+		}
+		given = next
+		given.Tell("started", started)
+	}
+	given.Tell("finished", finished)
+	for _, turn := range append([]store.Turn{first}, waiting...) {
+		if ended := i.ended(turn.ID); ended.State != store.TurnCompleted {
+			t.Errorf("turn %s = %+v, want completed", turn.ID, ended)
+		}
 	}
 }
 
@@ -883,7 +918,7 @@ type earlier struct {
 	listed []sandbox.Sandbox
 }
 
-func (e earlier) Sandboxes(context.Context) ([]sandbox.Sandbox, error) {
+func (e earlier) Sandboxes(context.Context, []string) ([]sandbox.Sandbox, error) {
 	return e.listed, nil
 }
 
@@ -933,7 +968,7 @@ func TestASessionRecordsWhetherItsSandboxIsAsleep(t *testing.T) {
 
 	// Another Supervisor puts the sandbox to sleep after this one has listed
 	// the sandboxes. What the session records since then is kept.
-	listed, err := i.service.Sandboxes(ctx)
+	listed, err := i.service.Sandboxes(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1284,7 +1319,7 @@ func TestASessionThatIsNotUsedForLongerThanRetentionEnds(t *testing.T) {
 	if reason := i.sessionOf(session.ID).EndReason; reason != store.EndExpired {
 		t.Errorf("end reason of the session = %q, want expired", reason)
 	}
-	if _, err := driver.Accept(ctx, session.AgentID, session.ID, "once more"); !errors.Is(err, store.ErrSessionEnded) {
+	if _, err := driver.Accept(ctx, session.AgentID, session.ID, "once more", nil, store.Person{}); !errors.Is(err, store.ErrSessionEnded) {
 		t.Errorf("Accept on an ended session = %v, want ErrSessionEnded", err)
 	}
 	if len(i.service.Made()) != 0 || len(i.service.Given()) != 2 {
@@ -1459,12 +1494,14 @@ func TestTheMcpServersOfATurn(t *testing.T) {
 	i := install(t)
 	driver, _ := i.supervisor()
 	provider, err := i.store.CreateProvider(ctx, store.Provider{
-		Name: "gateway", URL: "https://gateway.example.com/v1", APIKey: "sk-1", Headers: []store.Header{{Name: "x-team", Value: "birds"}},
+		Name: "gateway", URL: "https://gateway.example.com/v1", APIKey: store.Credential{Plain: "sk-1"}, Headers: []store.Header{{Name: "x-team", Credential: store.Credential{Plain: "birds"}}},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	header := func(name string) store.Header { return store.Header{Name: name, Value: "a value"} }
+	header := func(name string) store.Header {
+		return store.Header{Name: name, Credential: store.Credential{Plain: "a value"}}
+	}
 	var servers []uuid.UUID
 	for _, server := range []store.McpServer{
 		{Name: "Token", Transport: store.TransportHTTP, URL: "https://gateway.example.com/mcp", Headers: []store.Header{header("authorization")}},
@@ -1587,7 +1624,7 @@ func TestAMessageThatCannotBeKeptIsRefused(t *testing.T) {
 	i.ended(first.ID)
 
 	failing := New(i.config, i.service, i.store, events.New(unkept{i.log}, time.Hour), metrics.New(nil))
-	if _, err := failing.Accept(ctx, session.AgentID, session.ID, "are you there"); err == nil {
+	if _, err := failing.Accept(ctx, session.AgentID, session.ID, "are you there", nil, store.Person{}); err == nil {
 		t.Fatal("Accept succeeded although the message was not kept")
 	}
 	turns, err := i.store.Turns(ctx, session.ID, 100, 10)

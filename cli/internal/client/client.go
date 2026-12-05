@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 
@@ -31,6 +32,29 @@ func New(address string, client *http.Client) *Client {
 // Address returns the API's address.
 func (c *Client) Address() string {
 	return c.address
+}
+
+// Bearer sends each request with the token in File. It reads the file for
+// each request, so that a token renewed in the file is sent from then on.
+type Bearer struct {
+	File string
+	Next http.RoundTripper
+}
+
+func (b Bearer) RoundTrip(request *http.Request) (*http.Response, error) {
+	token, err := os.ReadFile(b.File)
+	if err == nil && strings.TrimSpace(string(token)) == "" {
+		err = errors.New("the file is empty")
+	}
+	if err != nil {
+		if request.Body != nil {
+			request.Body.Close()
+		}
+		return nil, fmt.Errorf("read the token: %w", err)
+	}
+	request = request.Clone(request.Context())
+	request.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(token)))
+	return b.Next.RoundTrip(request)
 }
 
 // Error is a response of the API that refuses a request: its status, and
@@ -93,14 +117,35 @@ func (c *Client) do(ctx context.Context, method, path string, body, into any) er
 	return json.Unmarshal(answer, into)
 }
 
+// Me returns who the API takes the caller for.
+func (c *Client) Me(ctx context.Context) (v1.Me, error) {
+	var me v1.Me
+	return me, c.do(ctx, http.MethodGet, "/v1/me", nil, &me)
+}
+
+func (c *Client) Spaces(ctx context.Context) ([]v1.Space, error) {
+	var listed v1.Spaces
+	return listed.Spaces, c.do(ctx, http.MethodGet, "/v1/spaces", nil, &listed)
+}
+
+// ofSpace returns the path of a list, which asks for the space if it is not
+// empty.
+func ofSpace(path, space string) string {
+	if space == "" {
+		return path
+	}
+	return path + "?space=" + url.QueryEscape(space)
+}
+
 func (c *Client) Harnesses(ctx context.Context) ([]v1.Harness, error) {
 	var listed v1.Harnesses
 	return listed.Harnesses, c.do(ctx, http.MethodGet, "/v1/harnesses", nil, &listed)
 }
 
-func (c *Client) Providers(ctx context.Context) ([]v1.Provider, error) {
+// Providers lists those of the space, or of every space if space is empty.
+func (c *Client) Providers(ctx context.Context, space string) ([]v1.Provider, error) {
 	var listed v1.Providers
-	return listed.Providers, c.do(ctx, http.MethodGet, "/v1/providers", nil, &listed)
+	return listed.Providers, c.do(ctx, http.MethodGet, ofSpace("/v1/providers", space), nil, &listed)
 }
 
 func (c *Client) Provider(ctx context.Context, id string) (v1.Provider, error) {
@@ -122,9 +167,10 @@ func (c *Client) DeleteProvider(ctx context.Context, id string) error {
 	return c.do(ctx, http.MethodDelete, "/v1/providers/"+url.PathEscape(id), nil, nil)
 }
 
-func (c *Client) McpServers(ctx context.Context) ([]v1.McpServer, error) {
+// McpServers lists those of the space, or of every space if space is empty.
+func (c *Client) McpServers(ctx context.Context, space string) ([]v1.McpServer, error) {
 	var listed v1.McpServers
-	return listed.McpServers, c.do(ctx, http.MethodGet, "/v1/mcp-servers", nil, &listed)
+	return listed.McpServers, c.do(ctx, http.MethodGet, ofSpace("/v1/mcp-servers", space), nil, &listed)
 }
 
 func (c *Client) McpServer(ctx context.Context, id string) (v1.McpServer, error) {
@@ -146,9 +192,10 @@ func (c *Client) DeleteMcpServer(ctx context.Context, id string) error {
 	return c.do(ctx, http.MethodDelete, "/v1/mcp-servers/"+url.PathEscape(id), nil, nil)
 }
 
-func (c *Client) Agents(ctx context.Context) ([]v1.Agent, error) {
+// Agents lists those of the space, or of every space if space is empty.
+func (c *Client) Agents(ctx context.Context, space string) ([]v1.Agent, error) {
 	var listed v1.Agents
-	return listed.Agents, c.do(ctx, http.MethodGet, "/v1/agents", nil, &listed)
+	return listed.Agents, c.do(ctx, http.MethodGet, ofSpace("/v1/agents", space), nil, &listed)
 }
 
 func (c *Client) Agent(ctx context.Context, id string) (v1.Agent, error) {

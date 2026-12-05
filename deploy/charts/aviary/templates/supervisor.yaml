@@ -1,6 +1,7 @@
 {{- $harnesses := include "aviary.harnesses" . }}
-# The Supervisors' identity at Agent Substrate. It has no permissions in the
-# cluster.
+# The Supervisors' identity at Agent Substrate, and in the cluster, where it
+# may only read the Space resources of the release's namespace and report
+# their status.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -8,6 +9,39 @@ metadata:
   labels:
     {{- include "aviary.labels" (list $ "supervisor") | nindent 4 }}
 automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: aviary-supervisor
+  labels:
+    {{- include "aviary.labels" (list $ "supervisor") | nindent 4 }}
+rules:
+  - apiGroups: [aviary.io]
+    resources: [spaces]
+    verbs: [get, list, watch]
+  - apiGroups: [aviary.io]
+    resources: [spaces/status]
+    verbs: [get, patch, update]
+  # The tokens of the spaces' secret stores, which the Spaces name.
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: aviary-supervisor
+  labels:
+    {{- include "aviary.labels" (list $ "supervisor") | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: aviary-supervisor
+subjects:
+  - kind: ServiceAccount
+    name: aviary-supervisor
+    namespace: {{ .Release.Namespace }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -30,7 +64,8 @@ spec:
       {{- end }}
     spec:
       serviceAccountName: aviary-supervisor
-      automountServiceAccountToken: false
+      # The token for the cluster's API, to read the Space resources.
+      automountServiceAccountToken: true
       securityContext:
         {{- include "aviary.podSecurity" . | nindent 8 }}
       initContainers:
@@ -49,6 +84,22 @@ spec:
               value: {{ .Values.events.retentionSeconds | int64 | quote }}
             - name: AVIARY_API_URL
               value: {{ .Values.supervisor.url | quote }}
+            - name: AVIARY_AUTH_ISSUERS
+              value: {{ .Values.auth.issuers | toJson | quote }}
+            - name: AVIARY_AUTH_ADMINS
+              value: {{ .Values.auth.admins | toJson | quote }}
+            - name: AVIARY_AUTH_USER_TOKEN_HOSTS
+              value: {{ .Values.auth.userTokenHosts | toJson | quote }}
+            - name: AVIARY_DEFAULT_SPACE
+              value: {{ .Values.spaces.default | toJson | quote }}
+            {{- with .Values.encryption }}
+            {{- if .secret }}
+            - name: AVIARY_ENCRYPTION_KEYS
+              value: /var/run/aviary/encryption
+            - name: AVIARY_ENCRYPTION_KEY
+              value: {{ required "encryption.key must name the entry of encryption.secret that encrypts new secrets" .key | quote }}
+            {{- end }}
+            {{- end }}
             - name: AVIARY_HARNESSES
               value: {{ $harnesses | quote }}
             - name: AVIARY_RUNNER_IMAGE
@@ -77,6 +128,18 @@ spec:
               value: {{ .Values.limits.maxToolOutputBytes | int64 | quote }}
             - name: AVIARY_MAX_MESSAGE_BYTES
               value: {{ .Values.limits.maxMessageBytes | int64 | quote }}
+            # The namespace of the Space resources.
+            - name: AVIARY_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: AVIARY_MAX_AGENT_DEPTH
+              value: {{ .Values.limits.maxAgentDepth | int64 | quote }}
+            # Where sandboxes reach the API to call agents over A2A: the
+            # egress gateway puts a token that Substrate's issuer signs for
+            # the sandbox into their requests to it.
+            - name: AVIARY_SANDBOX_API_URL
+              value: http://aviary-supervisor.{{ .Release.Namespace }}.svc.cluster.local
             - name: AVIARY_SUBSTRATE_API
               value: api.ate-system.svc.cluster.local:443
             - name: AVIARY_SUBSTRATE_AUTHORITY
@@ -93,6 +156,12 @@ spec:
               value: /var/run/substrate/podidentity/credential-bundle.pem
             - name: AVIARY_SUBSTRATE_EGRESS_GATEWAY
               value: spiffe://cluster.local/ns/ate-system/sa/atenet-egress
+            # The issuer of sandboxes' tokens, as substrate/config.yaml sets
+            # it, and its keys.
+            - name: AVIARY_SUBSTRATE_ACTOR_ISSUER
+              value: https://idp.ate-system.svc
+            - name: AVIARY_SUBSTRATE_ACTOR_KEYS
+              value: https://idp.ate-system.svc/openid/v1/jwks
             - name: AVIARY_GATEWAY_CERT_FILE
               value: /var/run/substrate/servicedns/credential-bundle.pem
             - name: AVIARY_GATEWAY_CLIENT_CA_FILE
@@ -126,6 +195,11 @@ spec:
             - name: podidentity
               mountPath: /var/run/substrate/podidentity
               readOnly: true
+            {{- if .Values.encryption.secret }}
+            - name: encryption
+              mountPath: /var/run/aviary/encryption
+              readOnly: true
+            {{- end }}
       volumes:
         # The token for Substrate's API. The kubelet renews it.
         - name: substrate-token
@@ -166,6 +240,13 @@ spec:
                     matchLabels:
                       podcert.ate.dev/canarying: live
                   path: trust-bundle.pem
+        {{- if .Values.encryption.secret }}
+        # The encryption keys, which the kubelet updates when the Secret
+        # changes.
+        - name: encryption
+          secret:
+            secretName: {{ .Values.encryption.secret }}
+        {{- end }}
 ---
 apiVersion: v1
 kind: Service

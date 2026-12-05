@@ -21,13 +21,19 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 
+	"aviary/supervisor/internal/api"
+	"aviary/supervisor/internal/auth"
 	"aviary/supervisor/internal/driver"
 	"aviary/supervisor/internal/events"
 	memorylog "aviary/supervisor/internal/events/memory"
 	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/sandbox/sandboxtest"
+	"aviary/supervisor/internal/secret"
+	"aviary/supervisor/internal/secret/secrettest"
+	"aviary/supervisor/internal/spaces"
 	"aviary/supervisor/internal/store"
 	"aviary/supervisor/internal/store/storetest"
+	"aviary/supervisor/internal/vault"
 )
 
 // The tests of this package run whole Supervisors through serveOn, with a
@@ -61,6 +67,25 @@ type installation struct {
 	config   driver.Config
 	// address is where clients reach the API, if a test says.
 	address string
+	// tokens checks the tokens of sandboxes, if a test lets sandboxes call
+	// the API.
+	tokens *auth.Sandboxes
+	// declared holds the Space resources, if a test declares spaces.
+	declared *declared
+	// people checks the tokens of people, if a test has callers sign in,
+	// admins match the administrators, and defaultSpace has the roles of the
+	// default space.
+	people       *auth.People
+	admins       []auth.Rule
+	defaultSpace auth.Roles
+	// keys seal the secrets that the API takes, unless a test takes them
+	// away.
+	keys *secret.Keys
+	// userTokenHosts are the hosts that may get the users' tokens.
+	userTokenHosts []sandbox.Host
+	// defaultStore is the secret store of the default space, if a test
+	// gives it one.
+	defaultStore *vault.Store
 }
 
 // install returns an installation without Supervisors, with the harnesses
@@ -86,7 +111,7 @@ func install(t *testing.T, changes ...func(*driver.Config)) *installation {
 	}
 	return &installation{
 		t: t, database: database, store: storetest.Open(t, database), log: memorylog.New(),
-		service: sandboxtest.New(t), config: config,
+		service: sandboxtest.New(t), config: config, keys: secrettest.Keys(t),
 	}
 }
 
@@ -130,7 +155,15 @@ func (i *installation) supervisor() *supervisor {
 	stopped := make(chan error, 1)
 	ev := events.New(i.log, time.Hour)
 	go func() {
-		stopped <- serveOn(ctx, on, i.store, ev, i.service, i.config, i.address, atespace, nil)
+		callers := api.Callers{
+			Sandboxes: i.tokens, Atespace: atespace, People: i.people, Admins: i.admins, DefaultSpace: i.defaultSpace,
+			UserTokenHosts: i.userTokenHosts,
+		}
+		space := spaces.Spec{Roles: i.defaultSpace}
+		if i.defaultStore != nil {
+			space.SecretProvider = &spaces.SecretProvider{Vault: i.defaultStore}
+		}
+		stopped <- serveOn(ctx, on, i.store, ev, i.service, i.config, i.address, nil, callers, i.declared, i.keys, space)
 	}()
 	s.stop = sync.OnceFunc(func() {
 		stop()
@@ -218,7 +251,7 @@ func (s *supervisor) create(path, body string) string {
 // provider creates a provider with a key and returns its ID.
 func (s *supervisor) provider() string {
 	s.t.Helper()
-	return s.create("/v1/providers", `{"name": "models", "url": "https://models.example.com/v1", "api_key": "sk-a-key"}`)
+	return s.create("/v1/providers", `{"name": "models", "url": "https://models.example.com/v1", "api_key": {"secret": {"value": "sk-a-key"}}}`)
 }
 
 // agent creates an OpenCode agent with a-model of a new provider, and returns

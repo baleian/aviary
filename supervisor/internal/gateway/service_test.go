@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"io"
+	"maps"
 	"slices"
 	"testing"
 
@@ -17,6 +18,8 @@ import (
 	"google.golang.org/protobuf/types/known/structpb"
 
 	"aviary/supervisor/internal/sandbox"
+	"aviary/supervisor/internal/secret"
+	"aviary/supervisor/internal/secret/secrettest"
 	"aviary/supervisor/internal/store"
 	"aviary/supervisor/internal/store/storetest"
 )
@@ -36,26 +39,45 @@ type installation struct {
 	agent        store.Agent
 	session      uuid.UUID
 	turn         uuid.UUID
+	// keys seal the provider's key and the servers' authorization headers.
+	keys *secret.Keys
+	// tokens holds the tokens of the turns' senders.
+	tokens tokens
+}
+
+// tokens holds the sealed tokens of the turns' senders, as the event log
+// does.
+type tokens map[store.Person][]byte
+
+func (t tokens) Token(_ context.Context, person store.Person) ([]byte, bool, error) {
+	token, found := t[person]
+	return token, found, nil
 }
 
 func install(t *testing.T) *installation {
 	t.Helper()
 	st := storetest.Open(t, storetest.New(t))
-	in := &installation{Service: New(st, "aviary", "host.example.com"), t: t, store: st, turn: uuid.New()}
+	keys, held := secrettest.Keys(t), tokens{}
+	in := &installation{
+		Service: New(st, "aviary", "host.example.com", Sources{Keys: keys, Tokens: held}),
+		t:       t, store: st, turn: uuid.New(), keys: keys, tokens: held,
+	}
+	provider := store.Provider{
+		ID: uuid.New(), Name: "Example", URL: "https://api.example.com/v1",
+		Headers: []store.Header{{Name: "x-team", Credential: store.Credential{Plain: "birds"}}},
+	}
+	provider.APIKey = secrettest.Sealed(t, keys, "sk-1", provider.KeyPlace())
 	var err error
-	in.provider, err = st.CreateProvider(ctx, store.Provider{
-		Name: "Example", URL: "https://api.example.com/v1", APIKey: "sk-1",
-		Headers: []store.Header{{Name: "x-team", Value: "birds"}},
-	})
-	if err != nil {
+	if in.provider, err = st.CreateProvider(ctx, provider); err != nil {
 		t.Fatal(err)
 	}
 	for name, server := range map[string]*store.McpServer{"used": &in.used, "unused": &in.unused} {
-		*server, err = st.CreateMcpServer(ctx, store.McpServer{
-			Name: name, Transport: store.TransportHTTP, URL: "https://mcp.example.com/" + name,
-			Headers: []store.Header{{Name: "authorization", Value: "Bearer " + name}, {Name: "x-org", Value: "aviary"}},
-		})
-		if err != nil {
+		made := store.McpServer{ID: uuid.New(), Name: name, Transport: store.TransportHTTP, URL: "https://mcp.example.com/" + name}
+		made.Headers = []store.Header{
+			{Name: "authorization", Credential: secrettest.Sealed(t, keys, "Bearer "+name, made.HeaderPlace("authorization"))},
+			{Name: "x-org", Credential: store.Credential{Plain: "aviary"}},
+		}
+		if *server, err = st.CreateMcpServer(ctx, made); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -65,11 +87,14 @@ func install(t *testing.T) *installation {
 	if err != nil {
 		t.Fatal(err)
 	}
-	session, _, _, err := st.CreateSession(ctx, in.agent.ID, in.turn, 0)
+	session, _, _, err := st.CreateSession(ctx, in.agent.ID, in.turn, 0, nil, store.Person{Issuer: "https://idp.example.com", Subject: "alice"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	in.session = session.ID
+	if _, err := st.SetSandbox(ctx, session.ID, "", "session-"+session.ID.String()); err != nil {
+		t.Fatal(err)
+	}
 	return in
 }
 
@@ -82,6 +107,17 @@ func (in *installation) run() {
 	if _, err := in.store.FollowTurn(ctx, in.turn); err != nil {
 		in.t.Fatal(err)
 	}
+}
+
+// next runs another turn of the session, which the person sent, once the
+// session's turn has ended.
+func (in *installation) next(sender store.Person) {
+	in.t.Helper()
+	in.turn = uuid.New()
+	if _, _, err := in.store.CreateTurn(ctx, in.turn, in.session, sender, 0); err != nil {
+		in.t.Fatal(err)
+	}
+	in.run()
 }
 
 // actor returns the SPIFFE ID of the session's sandbox.
@@ -114,7 +150,7 @@ func TestFetchSecret(t *testing.T) {
 		t.Errorf("the header = %q, %v", value, err)
 	}
 
-	other, err := in.store.CreateProvider(ctx, store.Provider{Name: "Other", URL: "https://api.example.com/v1", APIKey: "sk-2"})
+	other, err := in.store.CreateProvider(ctx, store.Provider{Name: "Other", URL: "https://api.example.com/v1", APIKey: store.Credential{Plain: "sk-2"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,7 +183,7 @@ func TestFetchSecret(t *testing.T) {
 
 	// A provider that moved gives its key only to requests to its new URL.
 	moved := in.provider
-	moved.URL, moved.APIKey, moved.Headers = "https://new.example.com/v1", "", nil
+	moved.URL, moved.APIKey, moved.Headers = "https://new.example.com/v1", store.Credential{}, nil
 	if _, err := in.store.ReplaceProvider(ctx, moved); err != nil {
 		t.Fatal(err)
 	}
@@ -156,6 +192,16 @@ func TestFetchSecret(t *testing.T) {
 	}
 	if _, err := in.fetch(ProviderKey(in.provider.ID, sandbox.Host{TLS: true, Name: "new.example.com", Port: 443})); status.Code(err) != codes.NotFound {
 		t.Errorf("the key of a provider without one: %v, want NotFound", err)
+	}
+
+	// A sealed value opens only for the place where it was sealed.
+	misplaced := moved
+	misplaced.APIKey = secrettest.Sealed(t, in.keys, "sk-1", other.KeyPlace())
+	if _, err := in.store.ReplaceProvider(ctx, misplaced); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := in.fetch(ProviderKey(in.provider.ID, sandbox.Host{TLS: true, Name: "new.example.com", Port: 443})); status.Code(err) != codes.Unavailable {
+		t.Errorf("a key that was sealed for another provider: %v, want Unavailable", err)
 	}
 
 	// Nothing is given once the turn has ended.
@@ -256,8 +302,11 @@ func TestOriginOfAConnection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]string{"session": in.session.String(), "turn": in.turn.String(), "agent": in.agent.ID.String()}
-	if got := origin(answer); len(got) != 3 || got["session"] != want["session"] || got["turn"] != want["turn"] || got["agent"] != want["agent"] {
+	want := map[string]string{
+		"session": in.session.String(), "turn": in.turn.String(), "agent": in.agent.ID.String(), "space": "default",
+		"user": "alice", "issuer": "https://idp.example.com",
+	}
+	if got := origin(answer); !maps.Equal(got, want) {
 		t.Errorf("origin = %v, want %v", got, want)
 	}
 	if answer.GetRequestHeaders().GetResponse() != nil {
@@ -270,11 +319,42 @@ func TestOriginOfAConnection(t *testing.T) {
 	if answer, err = in.process(connect); err != nil || origin(answer)["turn"] != in.turn.String() {
 		t.Errorf("origin after the turn ended = %v, %v, want the turn", origin(answer), err)
 	}
+	// Each turn is its sender's.
+	in.next(store.Person{Issuer: "https://idp.example.com", Subject: "bob"})
+	if answer, err = in.process(connect); err != nil || origin(answer)["user"] != "bob" || origin(answer)["turn"] != in.turn.String() {
+		t.Errorf("origin of a turn that bob sent = %v, %v, want bob", origin(answer), err)
+	}
 
 	stranger := connect
 	stranger.actor = "spiffe://substrate-actor.local/actor/other/session-" + in.session.String()
 	if _, err := in.process(stranger); status.Code(err) != codes.PermissionDenied {
 		t.Errorf("a connection of another atespace's actor: %v, want PermissionDenied", err)
+	}
+}
+
+// Every request that the gateway reads is marked as a sandbox's, over any
+// value that the sandbox sent. A leg that reads no requests is not changed.
+func TestRequestsFromSandboxesAreMarked(t *testing.T) {
+	t.Parallel()
+	in := install(t)
+	in.run()
+	for _, chain := range []string{cleartextChain, mitmChain} {
+		answer, err := in.process(request{
+			actor: in.actor(), chain: chain, host: "aviary-supervisor.aviary.svc.cluster.local", port: "80",
+			headers: map[string]string{SandboxHeader: "forged"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		set := answer.GetRequestHeaders().GetResponse().GetHeaderMutation().GetSetHeaders()
+		if len(set) != 1 || set[0].GetHeader().GetKey() != SandboxHeader || string(set[0].GetHeader().GetRawValue()) != "1" ||
+			set[0].GetAppendAction() != corev3.HeaderValueOption_OVERWRITE_IF_EXISTS_OR_ADD {
+			t.Errorf("%s: headers set = %v, want only the mark, over the sandbox's", chain, set)
+		}
+	}
+	answer, err := in.process(request{actor: in.actor(), chain: "egress_connect", host: "api.example.com", port: "443"})
+	if err != nil || answer.GetRequestHeaders().GetResponse() != nil {
+		t.Errorf("a connection = %v, %v, want it unchanged", answer, err)
 	}
 }
 
@@ -314,9 +394,9 @@ func TestHeadersOfAnMcpServer(t *testing.T) {
 			t.Errorf("the header %s is not set over what the sandbox sent", header.GetHeader().GetKey())
 		}
 	}
-	if len(set) != 2 || set["authorization"] != "Bearer used" || set["x-org"] != "aviary" ||
+	if len(set) != 3 || set["authorization"] != "Bearer used" || set["x-org"] != "aviary" || set[SandboxHeader] != "1" ||
 		!slices.Equal(mutation.GetRemoveHeaders(), []string{ServerHeader}) {
-		t.Errorf("mutation = %v, want the server's two headers and its name removed", mutation)
+		t.Errorf("mutation = %v, want the server's two headers, the sandbox's mark and the server's name removed", mutation)
 	}
 	if origin(answer)["turn"] != in.turn.String() {
 		t.Errorf("origin = %v, want the turn", origin(answer))
@@ -339,5 +419,64 @@ func TestHeadersOfAnMcpServer(t *testing.T) {
 	passing.chain = "egress_connect"
 	if answer, err := in.process(passing); err != nil || answer.GetImmediateResponse() != nil || answer.GetRequestHeaders().GetResponse() != nil {
 		t.Errorf("on a leg that reads no requests: %v, %v, want the request unchanged", answer, err)
+	}
+}
+
+// An endpoint of a user's token gets the token of the turn's sender, while it
+// has not expired, in place of a key of its own.
+func TestUserTokens(t *testing.T) {
+	t.Parallel()
+	in := install(t)
+	in.run()
+	alice := store.Person{Issuer: "https://idp.example.com", Subject: "alice"}
+	bob := store.Person{Issuer: alice.Issuer, Subject: "bob"}
+	moved := in.provider
+	moved.APIKey, moved.Auth = store.Credential{}, store.AuthUserToken
+	if _, err := in.store.ReplaceProvider(ctx, moved); err != nil {
+		t.Fatal(err)
+	}
+	key := ProviderKey(in.provider.ID, sandbox.Host{TLS: true, Name: "api.example.com", Port: 443})
+	if _, err := in.fetch(key); status.Code(err) != codes.PermissionDenied {
+		t.Errorf("a user's token that is not kept: %v, want PermissionDenied", err)
+	}
+	in.tokens[alice] = secrettest.Sealed(t, in.keys, "alices-token", alice.TokenPlace()).Sealed
+	if value, err := in.fetch(key); err != nil || value != "alices-token" {
+		t.Errorf("the user's token = %q, %v", value, err)
+	}
+
+	server := in.used
+	server.Auth, server.Headers = store.AuthUserToken, server.Headers[1:]
+	if _, err := in.store.ReplaceMcpServer(ctx, server); err != nil {
+		t.Fatal(err)
+	}
+	answer, err := in.process(request{
+		actor: in.actor(), chain: mitmChain, host: "mcp.example.com", port: "443",
+		headers: map[string]string{ServerHeader: server.ID.String(), "authorization": Placeholder},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	set := map[string]string{}
+	for _, header := range answer.GetRequestHeaders().GetResponse().GetHeaderMutation().GetSetHeaders() {
+		set[header.GetHeader().GetKey()] = string(header.GetHeader().GetRawValue())
+	}
+	if set["authorization"] != "Bearer alices-token" || set["x-org"] != "aviary" {
+		t.Errorf("the headers of the MCP server = %v, want the user's token and x-org", set)
+	}
+
+	// A token opens only for the person for whom it was sealed.
+	in.tokens[alice] = secrettest.Sealed(t, in.keys, "bobs-token", bob.TokenPlace()).Sealed
+	if _, err := in.fetch(key); status.Code(err) != codes.Unavailable {
+		t.Errorf("a token that was sealed for another person: %v, want Unavailable", err)
+	}
+
+	// bob's turn in alice's session gets bob's token.
+	if _, _, err := in.store.EndTurn(ctx, in.turn, true, store.Failure{}); err != nil {
+		t.Fatal(err)
+	}
+	in.tokens[bob] = secrettest.Sealed(t, in.keys, "bobs-token", bob.TokenPlace()).Sealed
+	in.next(bob)
+	if value, err := in.fetch(key); err != nil || value != "bobs-token" {
+		t.Errorf("the user's token in a turn that bob sent = %q, %v, want bob's", value, err)
 	}
 }

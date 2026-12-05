@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -21,9 +22,11 @@ var (
 	errAgentBusy = refusal(http.StatusConflict, "session_busy", "a session of the agent has an unfinished turn")
 )
 
-func agentShown(agent store.Agent) v1.Agent {
+// agentShown returns the agent as a response shows it, in the space with the
+// name.
+func agentShown(agent store.Agent, space string) v1.Agent {
 	shown := v1.Agent{
-		ID: agent.ID.String(), Name: agent.Name, Description: agent.Description, Harness: agent.Harness,
+		ID: agent.ID.String(), Space: space, Name: agent.Name, Description: agent.Description, Harness: agent.Harness,
 		Instructions: agent.Instructions, Provider: agent.Provider.String(), Model: agent.Model,
 		CreatedAt: agent.CreatedAt, UpdatedAt: agent.UpdatedAt,
 	}
@@ -50,7 +53,7 @@ func (a *api) readAgent(w http.ResponseWriter, r *http.Request, had *store.Agent
 	case had != nil && request.Harness != "" && request.Harness != had.Harness:
 		return store.Agent{}, invalid("harness cannot change: create another agent")
 	case had != nil:
-		read.ID, read.Harness = had.ID, had.Harness
+		read.ID, read.Harness, read.Space = had.ID, had.Harness, had.Space
 	case len(a.driver.Harnesses()) == 0:
 		return store.Agent{}, invalid("the installation has no harness for agents: its chart values name none")
 	case !a.driver.HasHarness(request.Harness):
@@ -60,6 +63,9 @@ func (a *api) readAgent(w http.ResponseWriter, r *http.Request, had *store.Agent
 		return store.Agent{}, invalid("model is required")
 	}
 	var err error
+	if read.Space, err = a.spaceOf(r.Context(), request.Space, read.Space); err != nil {
+		return store.Agent{}, err
+	}
 	if read.Provider, err = providerID(request.Provider); err != nil {
 		return store.Agent{}, err
 	}
@@ -93,56 +99,116 @@ func (a *api) createAgent(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	if err := a.inSpace(r.Context(), read); err != nil {
+		return err
+	}
 	created, err := a.store.CreateAgent(r.Context(), read)
 	if err != nil {
 		return registered(err)
 	}
-	respond(w, http.StatusCreated, agentShown(created))
+	space, err := a.spaceName(r.Context(), created.Space)
+	if err != nil {
+		return err
+	}
+	respond(w, http.StatusCreated, agentShown(created, space))
 	return nil
 }
 
+// inSpace checks that the agent's provider and MCP servers are in the
+// agent's space.
+func (a *api) inSpace(ctx context.Context, agent store.Agent) error {
+	provider, err := a.store.Provider(ctx, agent.Provider)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return errNoProvider
+	case err != nil:
+		return err
+	case provider.Space != agent.Space:
+		return invalid("provider must be in the agent's space")
+	}
+	for _, id := range agent.McpServers {
+		server, err := a.store.McpServer(ctx, id)
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			return errNoMcpServer
+		case err != nil:
+			return err
+		case server.Space != agent.Space:
+			return invalid("mcp_servers must be in the agent's space")
+		}
+	}
+	return nil
+}
+
+// listAgents lists the agents of the spaces in which the caller is a member
+// or an editor.
 func (a *api) listAgents(w http.ResponseWriter, r *http.Request) error {
-	agents, err := a.store.Agents(r.Context())
+	space, err := a.listedSpace(r, memberRole)
+	if err != nil {
+		return err
+	}
+	agents, err := a.store.Agents(r.Context(), space)
+	if err != nil {
+		return err
+	}
+	names, err := a.spaceNames(r.Context())
+	if err != nil {
+		return err
+	}
+	seen, err := a.spacesWith(r.Context(), memberRole)
 	if err != nil {
 		return err
 	}
 	listed := v1.Agents{Agents: []v1.Agent{}}
 	for _, agent := range agents {
-		listed.Agents = append(listed.Agents, agentShown(agent))
+		if seen(agent.Space) {
+			listed.Agents = append(listed.Agents, agentShown(agent, names[agent.Space]))
+		}
 	}
 	respond(w, http.StatusOK, listed)
 	return nil
 }
 
-// agent returns the agent that the path names. A deleted agent is not found.
-func (a *api) agent(r *http.Request) (store.Agent, error) {
+// agent returns the agent that the path names, if the caller has the role in
+// its space. A deleted agent is not found.
+func (a *api) agent(r *http.Request, need role) (store.Agent, error) {
 	id, err := pathID(r, "agent")
 	if err != nil {
 		return store.Agent{}, err
 	}
 	agent, err := a.store.Agent(r.Context(), id)
-	if err == nil && agent.DeletedAt != nil {
+	if err != nil {
+		return store.Agent{}, err
+	}
+	if agent.DeletedAt != nil {
 		return store.Agent{}, errNotFound
 	}
-	return agent, err
+	return agent, a.mayIn(r.Context(), agent.Space, need)
 }
 
 func (a *api) getAgent(w http.ResponseWriter, r *http.Request) error {
-	agent, err := a.agent(r)
+	agent, err := a.agent(r, memberRole)
 	if err != nil {
 		return err
 	}
-	respond(w, http.StatusOK, agentShown(agent))
+	space, err := a.spaceName(r.Context(), agent.Space)
+	if err != nil {
+		return err
+	}
+	respond(w, http.StatusOK, agentShown(agent, space))
 	return nil
 }
 
 func (a *api) replaceAgent(w http.ResponseWriter, r *http.Request) error {
-	had, err := a.agent(r)
+	had, err := a.agent(r, editorRole)
 	if err != nil {
 		return err
 	}
 	read, err := a.readAgent(w, r, &had)
 	if err != nil {
+		return err
+	}
+	if err := a.inSpace(r.Context(), read); err != nil {
 		return err
 	}
 	replaced, err := a.store.ReplaceAgent(r.Context(), read)
@@ -152,14 +218,18 @@ func (a *api) replaceAgent(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return registered(err)
 	}
-	respond(w, http.StatusOK, agentShown(replaced))
+	space, err := a.spaceName(r.Context(), replaced.Space)
+	if err != nil {
+		return err
+	}
+	respond(w, http.StatusOK, agentShown(replaced, space))
 	return nil
 }
 
 // deleteAgent deletes the agent, which ends its sessions and deletes their
 // sandboxes.
 func (a *api) deleteAgent(w http.ResponseWriter, r *http.Request) error {
-	agent, err := a.agent(r)
+	agent, err := a.agent(r, editorRole)
 	if err != nil {
 		return err
 	}

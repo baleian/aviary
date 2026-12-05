@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,16 +31,25 @@ import (
 	"google.golang.org/grpc"
 	grpccredentials "google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/keepalive"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/rest"
 
 	"aviary/supervisor/internal/api"
+	"aviary/supervisor/internal/auth"
 	"aviary/supervisor/internal/driver"
 	"aviary/supervisor/internal/events"
 	"aviary/supervisor/internal/events/resp"
 	"aviary/supervisor/internal/gateway"
 	"aviary/supervisor/internal/metrics"
 	"aviary/supervisor/internal/sandbox"
+	"aviary/supervisor/internal/secret"
+	"aviary/supervisor/internal/spaces"
 	"aviary/supervisor/internal/store"
+	"aviary/supervisor/internal/vault"
 )
 
 // The settings in the environment.
@@ -56,12 +66,14 @@ const (
 	maxTurn            = "AVIARY_MAX_TURN_SECONDS"
 	maxToolOutput      = "AVIARY_MAX_TOOL_OUTPUT_BYTES"
 	maxMessageBytes    = "AVIARY_MAX_MESSAGE_BYTES"
+	maxAgentDepth      = "AVIARY_MAX_AGENT_DEPTH"
 	sandboxAtespace    = "AVIARY_SANDBOX_ATESPACE"
 	sandboxPool        = "AVIARY_SANDBOX_POOL"
 	sandboxHosts       = "AVIARY_SANDBOX_HOSTS"
 	sandboxLocalhost   = "AVIARY_SANDBOX_LOCALHOST"
 	sandboxIdle        = "AVIARY_SANDBOX_IDLE_SECONDS"
 	sandboxRetention   = "AVIARY_SANDBOX_RETENTION_SECONDS"
+	sandboxAPI         = "AVIARY_SANDBOX_API_URL"
 	substrateAPI       = "AVIARY_SUBSTRATE_API"
 	substrateAuthority = "AVIARY_SUBSTRATE_AUTHORITY"
 	substrateToken     = "AVIARY_SUBSTRATE_TOKEN_FILE"
@@ -70,6 +82,15 @@ const (
 	routerName         = "AVIARY_SUBSTRATE_ROUTER_NAME"
 	substrateIdentity  = "AVIARY_SUBSTRATE_IDENTITY_FILE"
 	egressGateway      = "AVIARY_SUBSTRATE_EGRESS_GATEWAY"
+	actorIssuer        = "AVIARY_SUBSTRATE_ACTOR_ISSUER"
+	namespace          = "AVIARY_NAMESPACE"
+	authIssuers        = "AVIARY_AUTH_ISSUERS"
+	authAdmins         = "AVIARY_AUTH_ADMINS"
+	defaultSpace       = "AVIARY_DEFAULT_SPACE"
+	userTokenHosts     = "AVIARY_AUTH_USER_TOKEN_HOSTS"
+	encryptionKeys     = "AVIARY_ENCRYPTION_KEYS"
+	encryptionKey      = "AVIARY_ENCRYPTION_KEY"
+	actorKeys          = "AVIARY_SUBSTRATE_ACTOR_KEYS"
 	gatewayCert        = "AVIARY_GATEWAY_CERT_FILE"
 	gatewayClients     = "AVIARY_GATEWAY_CLIENT_CA_FILE"
 )
@@ -88,6 +109,14 @@ const (
 // handover is how long a stopping Supervisor keeps serving, since the
 // cluster may still send it new requests. It is a variable for tests.
 var handover = 5 * time.Second
+
+// spacesEvery is how often the Supervisor looks at every space again, and
+// deletes what is left of deleted spaces. It is a variable for tests.
+var spacesEvery = 10 * time.Second
+
+// secretStoreKeep is how long the Supervisor keeps what it read from a
+// space's secret store: a value that changes there is used within it.
+const secretStoreKeep = 30 * time.Second
 
 type ports struct {
 	api, gateway, metrics net.Listener
@@ -235,6 +264,29 @@ func serve(ctx context.Context, database string) error {
 	if err != nil {
 		return err
 	}
+	tokens, err := sandboxTokens(config.SandboxAPI)
+	if err != nil {
+		return err
+	}
+	declared, err := declaredSpaces()
+	if err != nil {
+		return err
+	}
+	people, admins, space, err := signIn()
+	if err != nil {
+		return err
+	}
+	keys, err := encryption()
+	if err != nil {
+		return err
+	}
+	// The hosts of the endpoints that may get the users' tokens.
+	var tokenHosts []sandbox.Host
+	if encoded := os.Getenv(userTokenHosts); encoded != "" {
+		if tokenHosts, err = hostsOf(userTokenHosts, encoded); err != nil {
+			return err
+		}
+	}
 
 	var on ports
 	if on.api, err = net.Listen("tcp", apiAddr); err != nil {
@@ -246,18 +298,145 @@ func serve(ctx context.Context, database string) error {
 	if on.metrics, err = net.Listen("tcp", metricsAddr); err != nil {
 		return err
 	}
-	return serveOn(ctx, on, st, ev, client, config, address, settings.Atespace, secured)
+	callers := api.Callers{
+		Sandboxes: tokens, Atespace: settings.Atespace, People: people, Admins: admins, DefaultSpace: space.Roles,
+		UserTokenHosts: tokenHosts,
+	}
+	return serveOn(ctx, on, st, ev, client, config, address, secured, callers, declared, keys, space)
+}
+
+// encryption reads the keys that seal the secrets that the API takes: the
+// directory of the keys, and the name of the one that seals new secrets.
+// Without them, the API takes no secrets, and there are no keys.
+func encryption() (*secret.Keys, error) {
+	dir, current := os.Getenv(encryptionKeys), os.Getenv(encryptionKey)
+	switch {
+	case dir == "" && current == "":
+		return nil, nil
+	case dir == "" || current == "":
+		return nil, fmt.Errorf("%s and %s are set together", encryptionKeys, encryptionKey)
+	}
+	return secret.Load(dir, current)
+}
+
+// signIn reads how callers sign in: the identity providers whose tokens the
+// API takes, as a JSON array such as [{"url": "https://idp.example.com",
+// "audiences": ["aviary"]}], and the rules that match the installation's
+// administrators, such as [{"claim": "groups", "values": ["aviary-admins"]}].
+// It also reads what the chart's values declare for the default space, as a
+// Space declares it for another, such as {"editors": [...], "members": [...],
+// "secretProvider": {...}}. Without identity providers, callers do not sign
+// in.
+func signIn() (*auth.People, []auth.Rule, spaces.Spec, error) {
+	var issuers []auth.Issuer
+	var admins []auth.Rule
+	var space spaces.Spec
+	for name, into := range map[string]any{authIssuers: &issuers, authAdmins: &admins, defaultSpace: &space} {
+		if value := os.Getenv(name); value != "" {
+			decoder := json.NewDecoder(strings.NewReader(value))
+			decoder.DisallowUnknownFields()
+			if err := decoder.Decode(into); err != nil {
+				return nil, nil, spaces.Spec{}, fmt.Errorf("%s is not valid: %w", name, err)
+			}
+		}
+	}
+	if len(issuers) == 0 {
+		return nil, nil, space, nil
+	}
+	people, err := auth.NewPeople(issuers)
+	if err != nil {
+		return nil, nil, spaces.Spec{}, fmt.Errorf("%s: %w", authIssuers, err)
+	}
+	return people, admins, space, nil
+}
+
+// kubeSecrets reads the Secrets of a namespace through the cluster's API,
+// for the tokens of the spaces' secret stores.
+type kubeSecrets struct {
+	client    dynamic.Interface
+	namespace string
+}
+
+func (k kubeSecrets) Secret(ctx context.Context, name, key string) (string, error) {
+	read, err := k.client.Resource(schema.GroupVersionResource{Version: "v1", Resource: "secrets"}).Namespace(k.namespace).
+		Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		return "", fmt.Errorf("read the Secret %s: %w", name, err)
+	}
+	encoded, found, _ := unstructured.NestedString(read.Object, "data", key)
+	if !found {
+		return "", fmt.Errorf("the Secret %s has no key %s", name, key)
+	}
+	value, err := base64.StdEncoding.DecodeString(encoded)
+	return string(value), err
+}
+
+// declared is where the Supervisor reads the Space resources that declare
+// the spaces: in a namespace, through a client of the cluster's API.
+type declared struct {
+	client    dynamic.Interface
+	namespace string
+}
+
+// declaredSpaces returns where the Supervisor reads the Space resources: in
+// its namespace, with its service account. A Supervisor that is told no
+// namespace has only the default space.
+func declaredSpaces() (*declared, error) {
+	in := os.Getenv(namespace)
+	if in == "" {
+		return nil, nil
+	}
+	config, err := rest.InClusterConfig()
+	if err != nil {
+		return nil, fmt.Errorf("the cluster's API, to read Space resources: %w", err)
+	}
+	client, err := dynamic.NewForConfig(config)
+	if err != nil {
+		return nil, err
+	}
+	return &declared{client: client, namespace: in}, nil
+}
+
+// sandboxes are the sandboxes of the sessions, and the atespaces of the
+// spaces.
+type sandboxes interface {
+	driver.Sandboxes
+	spaces.Atespaces
 }
 
 // serveOn serves on the listeners until ctx is done. address is where
-// clients reach the API, if the installation says, and atespace holds the
-// sandboxes. The gateway server uses TLS with secured, or no TLS if it is
-// nil.
-func serveOn(ctx context.Context, on ports, st *store.Store, ev *events.Streams, sandboxes driver.Sandboxes, config driver.Config,
-	address, atespace string, secured *tls.Config) error {
+// clients reach the API, if the installation says. The gateway server uses
+// TLS with secured, or no TLS if it is nil. callers says how the API knows
+// who calls it, and its atespace holds the sandboxes of the default space.
+// The Supervisor follows the Space resources where declared says, or has
+// only the default space if it is nil. keys seal and open secrets, or are
+// nil if the installation has no encryption key, and the default space has
+// the secret store of its spec, if it declares one.
+func serveOn(ctx context.Context, on ports, st *store.Store, ev *events.Streams, sandboxes sandboxes, config driver.Config,
+	address string, secured *tls.Config, callers api.Callers, declared *declared, keys *secret.Keys, defaultSpace spaces.Spec) error {
+	atespace := callers.Atespace
 	m := metrics.New(slices.Sorted(maps.Keys(config.Harnesses)))
 	dr := driver.New(config, sandboxes, st, ev, m)
-	apiServer := &http.Server{Handler: api.New(ctx, st, ev, dr, address), ReadHeaderTimeout: 10 * time.Second}
+	var reconciler *spaces.Reconciler
+	var readable vault.Secrets
+	if declared != nil {
+		readable = kubeSecrets{client: declared.client, namespace: declared.namespace}
+	}
+	reader := vault.NewReader(readable, secretStoreKeep)
+	if declared != nil {
+		reconciler = spaces.New(st, sandboxes, dr, declared.client, declared.namespace, atespace, spacesEvery, reader)
+		callers.Spaces = reconciler
+	}
+	stores := vault.NewStores(reader, func(space string) (vault.Store, bool) {
+		switch {
+		case space == spaces.DefaultName:
+			return defaultSpace.Store()
+		case reconciler != nil:
+			return reconciler.Store(space)
+		}
+		return vault.Store{}, false
+	})
+	apiServer := &http.Server{Handler: api.New(ctx, st, ev, dr, address, callers, api.Secrets{Keys: keys, Stores: stores}), ReadHeaderTimeout: 10 * time.Second}
 	// The egress gateway asks on a port of its own. A peer that disappears
 	// does not close its connections, so the server sends keepalive pings
 	// and permits the gateway's.
@@ -272,7 +451,7 @@ func serveOn(ctx context.Context, on ports, st *store.Store, ev *events.Streams,
 		options = append(options, grpc.Creds(grpccredentials.NewTLS(secured)))
 	}
 	gatewayServer := grpc.NewServer(options...)
-	answers := gateway.New(st, atespace, config.Localhost)
+	answers := gateway.New(st, atespace, config.Localhost, gateway.Sources{Keys: keys, Tokens: ev, Stores: stores})
 	credprovider.RegisterCredentialProviderServer(gatewayServer, answers)
 	extprocv3.RegisterExternalProcessorServer(gatewayServer, answers)
 	// Metrics have a port of their own, so that they are not exposed with the
@@ -286,6 +465,9 @@ func serveOn(ctx context.Context, on ports, st *store.Store, ev *events.Streams,
 	go func() { failed <- gatewayServer.Serve(on.gateway) }()
 	go func() { failed <- metricsServer.Serve(on.metrics) }()
 	go dr.Run(ctx)
+	if reconciler != nil {
+		go reconciler.Run(ctx)
+	}
 	slog.Info("listening", "api", on.api.Addr().String(), "gateway", on.gateway.Addr().String(),
 		"metrics", on.metrics.Addr().String())
 
@@ -400,15 +582,22 @@ func sandboxHostsOf() ([]sandbox.Host, error) {
 	if err != nil {
 		return nil, err
 	}
+	return hostsOf(sandboxHosts, encoded)
+}
+
+// hostsOf reads the hosts of the setting with the name: a JSON list of URLs
+// such as ["https://*", "https://*.example.com:8443"], whose paths are
+// ignored.
+func hostsOf(name, encoded string) ([]sandbox.Host, error) {
 	var addresses []string
 	if err := json.Unmarshal([]byte(encoded), &addresses); err != nil {
-		return nil, fmt.Errorf("%s: %w", sandboxHosts, err)
+		return nil, fmt.Errorf("%s: %w", name, err)
 	}
 	hosts := make([]sandbox.Host, 0, len(addresses))
 	for _, address := range addresses {
 		host, err := sandbox.HostOf(address)
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", sandboxHosts, err)
+			return nil, fmt.Errorf("%s: %w", name, err)
 		}
 		hosts = append(hosts, host)
 	}
@@ -510,8 +699,65 @@ func driverConfig() (driver.Config, error) {
 		return config, err
 	}
 	config.MaxQueuedTurns = int(queued)
-	config.MaxMessageBytes, err = number(maxMessageBytes, 1, "a positive number of bytes")
+	if config.MaxMessageBytes, err = number(maxMessageBytes, 1, "a positive number of bytes"); err != nil {
+		return config, err
+	}
+	depth, err := number(maxAgentDepth, 0, "a number of agents, or 0 to let no agent open a session")
+	if err != nil {
+		return config, err
+	}
+	config.MaxAgentDepth = int(depth)
+	config.SandboxAPI, err = sandboxAPIOf()
 	return config, err
+}
+
+// sandboxAPIOf reads the URL at which sandboxes reach the API, which is
+// empty if they do not call it.
+func sandboxAPIOf() (string, error) {
+	address := os.Getenv(sandboxAPI)
+	if address == "" {
+		return "", nil
+	}
+	parsed, err := url.Parse(address)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" ||
+		parsed.User != nil || strings.Trim(parsed.Path, "/") != "" || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return "", fmt.Errorf("%s must be the URL of the API's Service, such as http://aviary-supervisor.aviary-system.svc.cluster.local", sandboxAPI)
+	}
+	if _, err := sandbox.HostOf(address); err != nil {
+		return "", fmt.Errorf("%s: %w", sandboxAPI, err)
+	}
+	return strings.TrimSuffix(address, "/"), nil
+}
+
+// sandboxTokens returns the checker of the tokens that Substrate signs for
+// sandboxes with the URL of the API as their audience, or nil if sandboxes
+// do not call the API. The keys come from Substrate's issuer, whose
+// certificate the authorities of Substrate's API sign.
+func sandboxTokens(audience string) (*auth.Sandboxes, error) {
+	if audience == "" {
+		return nil, nil
+	}
+	settings := map[string]string{}
+	for _, name := range []string{actorIssuer, actorKeys, substrateCA} {
+		value, err := env(name)
+		if err != nil {
+			return nil, err
+		}
+		settings[name] = value
+	}
+	encoded, err := os.ReadFile(settings[substrateCA])
+	if err != nil {
+		return nil, err
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(encoded) {
+		return nil, fmt.Errorf("%s has no certificate", settings[substrateCA])
+	}
+	client := &http.Client{
+		Timeout:   10 * time.Second,
+		Transport: &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots}},
+	}
+	return auth.NewSandboxes(settings[actorIssuer], settings[actorKeys], audience, client), nil
 }
 
 // number reads a whole number of at least least from the environment

@@ -7,6 +7,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -37,6 +40,8 @@ type Service struct {
 	room int
 	// keeps makes the snapshots keep the processes.
 	keeps bool
+	// atespaces are the atespaces of spaces that exist.
+	atespaces map[string]bool
 }
 
 type made struct {
@@ -55,7 +60,7 @@ type made struct {
 
 // New returns a Service without sandboxes.
 func New(t testing.TB) *Service {
-	s := &Service{Runners: runnertest.New(t), sandboxes: map[string]*made{}, draining: map[string]bool{}}
+	s := &Service{Runners: runnertest.New(t), sandboxes: map[string]*made{}, draining: map[string]bool{}, atespaces: map[string]bool{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/{sandbox}/", func(w http.ResponseWriter, r *http.Request) {
 		name := r.PathValue("sandbox")
@@ -69,7 +74,11 @@ func New(t testing.TB) *Service {
 			http.Error(w, "sandbox is not running", http.StatusServiceUnavailable)
 			return
 		}
-		http.StripPrefix("/"+name, runner).ServeHTTP(w, r)
+		// The ID of a sandbox in a space's atespace has a slash, which the
+		// path carries escaped.
+		inner := r.Clone(r.Context())
+		inner.URL.Path, inner.URL.RawPath = strings.TrimPrefix(r.URL.Path, "/"+name), ""
+		runner.ServeHTTP(w, inner)
 	})
 	s.server = httptest.NewServer(mux)
 	t.Cleanup(s.server.Close)
@@ -79,7 +88,10 @@ func New(t testing.TB) *Service {
 func (s *Service) Create(_ context.Context, request sandbox.Request) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	name := sandbox.Name(request.Session)
+	if request.Atespace != "" && !s.atespaces[request.Atespace] {
+		return fmt.Errorf("create sandbox in atespace %s, which does not exist", request.Atespace)
+	}
+	name := sandbox.ID(request.Atespace, request.Session)
 	// A sandbox that exists keeps its egress.
 	if s.sandboxes[name] != nil {
 		return nil
@@ -109,14 +121,47 @@ func (s *Service) Sandbox(_ context.Context, name string) (sandbox.Sandbox, erro
 	return s.seen(name, m), nil
 }
 
-func (s *Service) Sandboxes(context.Context) ([]sandbox.Sandbox, error) {
+// Sandboxes returns the sandboxes in the installation's atespace and in the
+// given ones.
+func (s *Service) Sandboxes(_ context.Context, atespaces []string) ([]sandbox.Sandbox, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	all := []sandbox.Sandbox{}
 	for name, m := range s.sandboxes {
-		all = append(all, s.seen(name, m))
+		if m.request.Atespace == "" || slices.Contains(atespaces, m.request.Atespace) {
+			all = append(all, s.seen(name, m))
+		}
 	}
 	return all, nil
+}
+
+// CreateAtespace creates the atespace of a space unless it exists.
+func (s *Service) CreateAtespace(_ context.Context, atespace string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.atespaces[atespace] = true
+	return nil
+}
+
+// DeleteAtespace deletes the atespace of a space, which must hold no
+// sandboxes.
+func (s *Service) DeleteAtespace(_ context.Context, atespace string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for name, m := range s.sandboxes {
+		if m.request.Atespace == atespace {
+			return fmt.Errorf("atespace %s holds %s: %w", atespace, name, sandbox.ErrNotEmpty)
+		}
+	}
+	delete(s.atespaces, atespace)
+	return nil
+}
+
+// Atespace reports whether the atespace of a space exists.
+func (s *Service) Atespace(atespace string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.atespaces[atespace]
 }
 
 func (s *Service) seen(name string, m *made) sandbox.Sandbox {
@@ -231,7 +276,7 @@ func (s *Service) Delete(_ context.Context, name, uid string) error {
 }
 
 // Draining returns the sandboxes that Drain marked, while they run.
-func (s *Service) Draining(context.Context) ([]string, error) {
+func (s *Service) Draining(context.Context, []string) ([]string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var names []string
@@ -245,7 +290,7 @@ func (s *Service) Draining(context.Context) ([]string, error) {
 
 // Runner returns a client of the sandbox's runner.
 func (s *Service) Runner(name string) *sandbox.Runner {
-	return sandbox.RunnerAt(s.server.URL + "/" + name)
+	return sandbox.RunnerAt(s.server.URL + "/" + url.PathEscape(name))
 }
 
 func (s *Service) change(name string, change func(*made)) error {

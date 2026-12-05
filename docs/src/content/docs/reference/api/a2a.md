@@ -53,7 +53,11 @@ message with a `taskId` is instead the answer to an
 
 - **The context.** A message without `contextId` begins a session of the
   agent, and the task's `contextId` is the session's ID. A message with the
-  `contextId` of a session of the agent is the session's next message.
+  `contextId` of a session of the agent is the session's next message: if
+  a turn of the session has not ended, the new task waits for it as
+  `TASK_STATE_SUBMITTED`. Where callers [sign in](../../operate/sign-in.md#sessions), the
+  session's owner and administrators send it, and each turn runs as its
+  sender.
 - **The content.** The message's text is its text parts, with a blank line
   between them. A message with a part of another kind is refused with
   `ContentTypeNotSupportedError`, and one without text with
@@ -180,10 +184,12 @@ error alone does not say why, its `ErrorInfo` has a `code` in its
 
 | Code | Error | Means |
 | --- | --- | --- |
-| `session_busy` | `UnsupportedOperationError` | The context has a task that has not ended. |
 | `session_ended` | `UnsupportedOperationError` | The context has ended. |
 | `agent_deleted` | `UnsupportedOperationError` | The agent is deleted. |
 | `queue_full` | Server error | Too many turns are queued: retry later. |
 | `turn_ended` | `UnsupportedOperationError`, `TaskNotCancelableError` | The task has ended. |
+| `chain_too_deep` | `UnsupportedOperationError` | The agent that sends the message is in a session as deep in a chain of agents as `limits.maxAgentDepth` allows. |
 
-A task that does not exist, or is not the agent's, is not found.
+A task that does not exist, is not the agent's, or is in a session that the
+caller may not read, is not found. Neither is such a context: a message to
+it is refused with `InvalidParamsError`.

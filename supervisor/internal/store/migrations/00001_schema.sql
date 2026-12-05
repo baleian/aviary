@@ -1,6 +1,7 @@
 -- +goose Up
 -- Model providers: model endpoints, and what the requests to them carry. The
--- values of the headers and the API key are stored as they are.
+-- values of the headers and the API key are stored in plain text here, or
+-- sealed (00006).
 create table providers (
     id uuid primary key,
     name text not null,

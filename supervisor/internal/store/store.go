@@ -32,6 +32,9 @@ var (
 	// an MCP server that does not exist.
 	ErrNoProvider  = errors.New("no such provider")
 	ErrNoMcpServer = errors.New("no such MCP server")
+	// ErrSpaceExists means that a space that is not deleted has the name, or
+	// that a space has had the atespace.
+	ErrSpaceExists = errors.New("space exists")
 )
 
 // Turn states. A queued turn waits to run, a dispatching turn waits for a
@@ -76,34 +79,86 @@ const (
 	TransportStdio = "stdio"
 )
 
+// Space holds agents, model providers and MCP servers. The sessions of its
+// agents have their sandboxes in its atespace.
+type Space struct {
+	ID   uuid.UUID
+	Name string
+	// Atespace holds the sandboxes of the space's sessions. It is empty for
+	// the default space, whose sandboxes are in the installation's atespace.
+	Atespace  string
+	CreatedAt time.Time
+	// DeletedAt is set if the space is deleted.
+	DeletedAt *time.Time
+}
+
+// DefaultSpace is the ID of the default space.
+var DefaultSpace = uuid.MustParse("00000000-0000-0000-0000-000000000001")
+
 // Provider is a model provider: a model endpoint and what the requests to it
 // carry.
 type Provider struct {
-	ID   uuid.UUID
-	Name string
+	ID    uuid.UUID
+	Space uuid.UUID
+	Name  string
 	// URL is the base URL of the model endpoint.
 	URL string
 	// Headers are the headers that every request to the endpoint carries
 	// besides its key.
 	Headers []Header
-	// APIKey is empty if the endpoint takes no key.
-	APIKey    string
+	// APIKey is zero if the endpoint takes no key.
+	APIKey Credential
+	// Auth is AuthFixed or AuthUserToken. A provider of AuthUserToken has no
+	// key.
+	Auth      string
 	CreatedAt time.Time
 	// UpdatedAt is when the provider was last replaced.
 	UpdatedAt time.Time
 }
 
+// KeyPlace is where the provider's key is kept: a key that was sealed for it
+// opens only there.
+func (p Provider) KeyPlace() string {
+	return "providers/" + p.ID.String() + "/api_key"
+}
+
+// HeaderPlace is where the value of the provider's header is kept.
+func (p Provider) HeaderPlace(name string) string {
+	return "providers/" + p.ID.String() + "/headers/" + name
+}
+
+// HeaderPlace is where the value of the server's header is kept.
+func (s McpServer) HeaderPlace(name string) string {
+	return "mcp_servers/" + s.ID.String() + "/headers/" + name
+}
+
 // Header is a header of the requests to an endpoint.
 type Header struct {
 	// Name is the header's name, in lowercase.
-	Name  string `json:"name"`
-	Value string `json:"value"`
+	Name string `json:"name"`
+	Credential
+}
+
+// Credential is a value that the egress gateway puts into requests to an
+// endpoint: in plain text, sealed with one of the installation's keys, which
+// only the Supervisors open, or named by its key in the secret store of the
+// endpoint's space.
+type Credential struct {
+	Plain  string `json:"value,omitempty"`
+	Sealed []byte `json:"sealed,omitempty"`
+	Ref    string `json:"ref,omitempty"`
+}
+
+// IsZero reports whether there is no value.
+func (c Credential) IsZero() bool {
+	return c.Plain == "" && len(c.Sealed) == 0 && c.Ref == ""
 }
 
 // McpServer is an MCP server, whose tools agents can use.
 type McpServer struct {
-	ID   uuid.UUID
-	Name string
+	ID    uuid.UUID
+	Space uuid.UUID
+	Name  string
 	// Transport is TransportHTTP or TransportStdio.
 	Transport string
 	// URL and Headers are those of a server over TransportHTTP. Every
@@ -112,16 +167,38 @@ type McpServer struct {
 	Headers []Header
 	// Command, Args and Env are the command of a server over
 	// TransportStdio, its arguments and its environment variables.
-	Command   string
-	Args      []string
-	Env       map[string]string
+	Command string
+	Args    []string
+	Env     map[string]string
+	// Auth is AuthFixed or AuthUserToken, which only a server over
+	// TransportHTTP has.
+	Auth      string
 	CreatedAt time.Time
 	// UpdatedAt is when the server was last replaced.
 	UpdatedAt time.Time
 }
 
+// How the requests to a model provider or an MCP server are authorized.
+const (
+	// AuthFixed authorizes them with the key and headers that are
+	// registered.
+	AuthFixed = "fixed"
+	// AuthUserToken authorizes them with the token of the turn's sender, as
+	// a bearer token.
+	AuthUserToken = "user_token"
+)
+
+// authOr returns the auth, or AuthFixed if it is empty.
+func authOr(auth string) string {
+	if auth == "" {
+		return AuthFixed
+	}
+	return auth
+}
+
 type Agent struct {
 	ID          uuid.UUID
+	Space       uuid.UUID
 	Name        string
 	Description string
 	Harness     string
@@ -159,6 +236,51 @@ type Session struct {
 	// SandboxState is one of the sandbox states. It is empty if the session
 	// has no sandbox.
 	SandboxState string
+	// Parent is the session from which an agent opened this one over A2A,
+	// and Root the first session of that chain. Both are uuid.Nil for a
+	// session that a client opened. Depth counts the agents above the
+	// session: 0 for a session that a client opened.
+	Parent, Root uuid.UUID
+	Depth        int
+	// Owner is the person or service that opened the session where callers
+	// sign in. It is zero for a session opened where they do not.
+	Owner Person
+}
+
+// Person is a person or a service with a token of one of the installation's
+// identity providers: its issuer, and its subject there. It owns sessions,
+// and sends their turns.
+type Person struct {
+	Issuer, Subject string
+}
+
+// IsZero reports whether the person is no one.
+func (p Person) IsZero() bool {
+	return p.Subject == ""
+}
+
+// TokenPlace is where the person's token is kept: a token that was sealed
+// for it opens only there.
+func (p Person) TokenPlace() string {
+	return "tokens/" + p.Issuer + "\n" + p.Subject
+}
+
+// nullable returns the person's issuer and subject as the columns hold
+// them: null for no one.
+func (p Person) nullable() (*string, *string) {
+	if p.IsZero() {
+		return nil, nil
+	}
+	return &p.Issuer, &p.Subject
+}
+
+// RootID returns the first session of the session's chain: the session
+// itself if a client opened it.
+func (s Session) RootID() uuid.UUID {
+	if s.Root == uuid.Nil {
+		return s.ID
+	}
+	return s.Root
 }
 
 // Turn is how a message to a session, and the work that the agent does in
@@ -180,6 +302,9 @@ type Turn struct {
 	StopReason *string
 	Failure    *Failure
 	Usage      *Usage
+	// Sender is the person or service that sent the turn's message, where
+	// callers sign in.
+	Sender Person
 }
 
 // Failure describes why a turn failed.

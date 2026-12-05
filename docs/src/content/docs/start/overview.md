@@ -25,15 +25,19 @@ messages.
 - **A bounded pool and a queue.** The installation sets the number and size
   of the workers that hold awake sandboxes. A turn that finds no room waits
   in order, and idle sessions sleep to make room for it.
-- **No keys in sandboxes.** The keys of model providers and the header
-  values of MCP servers never reach a sandbox: the egress gateway puts them
-  into the requests on their way out.
+- **No keys in sandboxes.** The keys of model providers, the header values
+  of MCP servers and the users' tokens never reach a sandbox: the egress
+  gateway puts them into the requests on their way out.
 - **Controlled and traceable egress.** A sandbox reaches only the hosts
   that the installation and its turn allow, and the gateway logs every
-  connection and request with the turn, session and agent that it is for.
+  connection and request with the turn, session, agent, space and user that
+  it is for.
 - **A person in the loop.** Harnesses run without asking. When one asks a
   person anyway, the turn waits for the answer, and its sandbox sleeps
   meanwhile.
+- **Sign-in with your identity provider.** Callers can
+  [sign in](../operate/sign-in.md) with the OpenID Connect tokens of your
+  identity providers.
 - **Metrics.** The Supervisors report turns, queues, latencies, tokens and
   sandboxes to Prometheus.
 
@@ -42,14 +46,15 @@ sandbox and back.
 
 ## What it leaves to you
 
-Aviary is a core to build on. It has no notion of users, and keeps no
-conversations:
+Aviary is a core to build on. It knows its callers only by their tokens,
+and keeps no conversations:
 
-- **No authentication.** The API serves whoever reaches it. Put something
-  that authenticates callers in front of it before you open it beyond the
-  cluster.
-- **No users, teams or projects.** Every agent, provider and MCP server
-  belongs to the installation.
+- **Roles by claims.** Where callers sign in, the claims of their tokens
+  make them administrators, or editors and members of
+  [spaces](../operate/spaces.md), which the installation declares. Aviary
+  keeps no users or teams of its own. Without sign-in, the API serves
+  whoever reaches it, except that agents in sandboxes may call only other
+  agents.
 - **No conversation history.** What is said in a turn is kept for an hour
   after the turn ends, for clients that follow it. The harness keeps the
   conversation in the sandbox, for the agent; Aviary has no API that reads
@@ -76,8 +81,10 @@ Aviary is at an early stage and has only run on a local cluster.
 
 ## Limitations
 
-- **Secrets in plain text.** The keys of model providers and the header
-  values of MCP servers are stored in the database as they are given.
+- **Secrets in the database, or a store per space.** The keys of model
+  providers and the header values are kept in Aviary's database, encrypted
+  if they are given as secrets, or in a space's Vault or OpenBao. Other
+  secret stores are not supported.
 - **No inspection of what an agent sends.** The egress gateway reads only
   the requests to the model provider and to MCP servers with headers; other
   HTTPS passes through unread.

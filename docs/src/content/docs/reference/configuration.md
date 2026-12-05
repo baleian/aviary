@@ -19,6 +19,23 @@ seconds or bytes is a whole number.
 | `stateMetrics.enabled` | `true` | Whether a pod serves the installation's [state metrics](./metrics.md#state). |
 | `stateMetrics.podAnnotations`, `stateMetrics.resources` | | Its annotations and resources. |
 
+## Sign-in
+
+| Value | Default | |
+| --- | --- | --- |
+| `auth.issuers` | `[]` | The identity providers whose tokens the API takes, each with its issuer's `url`, and optionally `audiences`, of which a token must name one, and `caBundle`, the certificates in PEM that sign the issuer's. Empty: callers do not sign in, and anyone who reaches the API may do everything. See [Sign-in](../operate/sign-in.md). |
+| `auth.admins` | `[]` | The installation's administrators, who may do everything: rules of a `claim` and its `values`, which match a caller whose token has one of the values in the claim. |
+| `auth.userTokenHosts` | `[]` | The hosts of the model providers and MCP servers that may take the token of a turn's sender, as URLs whose paths are ignored, as `egress.allowedHosts` has them. See [Users' tokens](../operate/sign-in.md#users-tokens). |
+| `spaces.default.editors`, `spaces.default.members` | `[]` | The editors and members of the space `default`, as rules like those of `auth.admins`. The [Space](../operate/spaces.md#who-uses-a-space) of another space names its own. |
+| `spaces.default.secretProvider` | | The [secret store](../operate/spaces.md#a-spaces-secret-store) of the space `default`, as a Space declares one. |
+
+## Encryption
+
+| Value | Default | |
+| --- | --- | --- |
+| `encryption.secret` | `""` | A Secret in the release's namespace whose entries are the [encryption keys](../operate/installation.md#encryption-keys), each 32 random bytes in base64. Empty: the API takes no secrets, and values in plain text only. |
+| `encryption.key` | `""` | The entry that encrypts new secrets. Required with `encryption.secret`. |
+
 ## Harnesses and sandboxes
 
 | Value | Default | |
@@ -54,6 +71,7 @@ seconds or bytes is a whole number.
 | `limits.maxTurnSeconds` | `1800` | Seconds a turn may run after it leaves the queue, not counting the time it waits for a person. Must be positive. |
 | `limits.maxToolOutputBytes` | `65536` | Bytes of a text in a tool call's input or output that the turn's events report. `0`: no limit. |
 | `limits.maxMessageBytes` | `1048576` | Bytes of a request that sends an agent a message. |
+| `limits.maxAgentDepth` | `3` | Agents that a chain of agents calling each other over A2A may hold below the session that a client opened. `0`: no agent opens a session. |
 
 ## Database
 

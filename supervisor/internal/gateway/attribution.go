@@ -44,11 +44,17 @@ const (
 // the host name on which the gateway decided a request, and dials it.
 const decided = "dev.ate.egress"
 
+// SandboxHeader is set on every request from a sandbox that the gateway reads,
+// whatever its host, and replaces any value that the sandbox sent. The API
+// tells the requests of agents from those of other callers by it.
+const SandboxHeader = "x-aviary-sandbox"
+
 // Process answers each request's headers with the request's origin as
 // dynamic metadata: the session of the sandbox, and the turn that runs in it
-// or, between turns, the last turn that ran, with its agent. A request that
-// names an MCP server gets the server's headers, and others continue
-// unchanged. An error refuses the request.
+// or, between turns, the last turn that ran, with its agent, the agent's
+// space and the turn's sender. A request that names an MCP server gets the
+// server's headers, and every request that the gateway reads gets
+// SandboxHeader. An error refuses the request.
 func (s *Service) Process(stream extprocv3.ExternalProcessor_ProcessServer) error {
 	for {
 		request, err := stream.Recv()
@@ -61,11 +67,11 @@ func (s *Service) Process(stream extprocv3.ExternalProcessor_ProcessServer) erro
 		if request.GetRequestHeaders() == nil {
 			return status.Error(codes.InvalidArgument, "only the headers of a request are processed")
 		}
-		sessionID, known := s.session(attribute(request, actorAttribute))
+		id, sessionID, known := s.sandboxOf(attribute(request, actorAttribute))
 		if !known {
-			return status.Error(codes.PermissionDenied, "the actor is not the sandbox of a session")
+			return errNotTheSandbox
 		}
-		metadata, err := s.origin(stream.Context(), sessionID)
+		metadata, err := s.origin(stream.Context(), id, sessionID)
 		if err != nil {
 			return err
 		}
@@ -74,9 +80,12 @@ func (s *Service) Process(stream extprocv3.ExternalProcessor_ProcessServer) erro
 			DynamicMetadata: metadata,
 		}
 		if named := header(request, ServerHeader); named != "" {
-			if err := s.mcp(stream.Context(), request, sessionID, named, answer); err != nil {
+			if err := s.mcp(stream.Context(), request, id, sessionID, named, answer); err != nil {
 				return err
 			}
+		}
+		if chain := attribute(request, chainAttribute); chain == mitmChain || chain == cleartextChain {
+			mark(answer)
 		}
 		if err := stream.Send(answer); err != nil {
 			return err
@@ -87,7 +96,7 @@ func (s *Service) Process(stream extprocv3.ExternalProcessor_ProcessServer) erro
 // mcp answers a request that names an MCP server: it replaces the name with
 // the server's headers, or refuses the request with the reason. A request on
 // a leg that does not read requests is left as it is.
-func (s *Service) mcp(ctx context.Context, request *extprocv3.ProcessingRequest, sessionID uuid.UUID, named string, answer *extprocv3.ProcessingResponse) error {
+func (s *Service) mcp(ctx context.Context, request *extprocv3.ProcessingRequest, id string, sessionID uuid.UUID, named string, answer *extprocv3.ProcessingResponse) error {
 	to, read, err := destination(request)
 	if !read {
 		return err
@@ -97,7 +106,7 @@ func (s *Service) mcp(ctx context.Context, request *extprocv3.ProcessingRequest,
 		refuse(ctx, answer, typev3.StatusCode_Forbidden, sessionID, named, ServerHeader+" does not name an MCP server")
 		return nil
 	}
-	headers, err := s.mcpHeaders(ctx, sessionID, serverID, to)
+	headers, err := s.mcpHeaders(ctx, id, sessionID, serverID, to)
 	switch status.Code(err) {
 	case codes.OK:
 	case codes.PermissionDenied, codes.NotFound:
@@ -112,7 +121,7 @@ func (s *Service) mcp(ctx context.Context, request *extprocv3.ProcessingRequest,
 	set := make([]*corev3.HeaderValueOption, 0, len(headers))
 	for _, header := range headers {
 		set = append(set, &corev3.HeaderValueOption{
-			Header:       &corev3.HeaderValue{Key: header.Name, RawValue: []byte(header.Value)},
+			Header:       &corev3.HeaderValue{Key: header.Name, RawValue: []byte(header.Plain)},
 			AppendAction: corev3.HeaderValueOption_OVERWRITE_IF_EXISTS_OR_ADD,
 		})
 	}
@@ -120,6 +129,25 @@ func (s *Service) mcp(ctx context.Context, request *extprocv3.ProcessingRequest,
 		Response: &extprocv3.CommonResponse{HeaderMutation: &extprocv3.HeaderMutation{SetHeaders: set, RemoveHeaders: []string{ServerHeader}}},
 	}}
 	return nil
+}
+
+// mark sets SandboxHeader on the request, unless the answer refuses it.
+func mark(answer *extprocv3.ProcessingResponse) {
+	headers, continues := answer.Response.(*extprocv3.ProcessingResponse_RequestHeaders)
+	if !continues {
+		return
+	}
+	if headers.RequestHeaders.Response == nil {
+		headers.RequestHeaders.Response = &extprocv3.CommonResponse{}
+	}
+	common := headers.RequestHeaders.Response
+	if common.HeaderMutation == nil {
+		common.HeaderMutation = &extprocv3.HeaderMutation{}
+	}
+	common.HeaderMutation.SetHeaders = append(common.HeaderMutation.SetHeaders, &corev3.HeaderValueOption{
+		Header:       &corev3.HeaderValue{Key: SandboxHeader, RawValue: []byte("1")},
+		AppendAction: corev3.HeaderValueOption_OVERWRITE_IF_EXISTS_OR_ADD,
+	})
 }
 
 // refuse makes the answer refuse the request with the HTTP status and the
@@ -154,19 +182,28 @@ func destination(request *extprocv3.ProcessingRequest) (to sandbox.Host, read bo
 }
 
 // origin returns the dynamic metadata for the requests of the session's
-// sandbox.
-func (s *Service) origin(ctx context.Context, sessionID uuid.UUID) (*structpb.Struct, error) {
+// sandbox, which has the ID.
+func (s *Service) origin(ctx context.Context, id string, sessionID uuid.UUID) (*structpb.Struct, error) {
 	fields := map[string]any{"session": sessionID.String()}
 	origin, err := s.store.LastDispatchedTurn(ctx, sessionID)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		// A sandbox connects out only once its runner has a turn, so this
 		// happens only if the session's records are gone.
+		if session, err := s.store.Session(ctx, sessionID); err != nil || session.Sandbox != id {
+			return nil, errNotTheSandbox
+		}
 	case err != nil:
 		return nil, failed(ctx, "look up the last turn of a session", err)
+	case origin.Sandbox != id:
+		return nil, errNotTheSandbox
 	default:
 		fields["turn"] = origin.TurnID.String()
 		fields["agent"] = origin.AgentID.String()
+		fields["space"] = origin.Space
+		if !origin.Sender.IsZero() {
+			fields["user"], fields["issuer"] = origin.Sender.Subject, origin.Sender.Issuer
+		}
 	}
 	values, err := structpb.NewStruct(fields)
 	if err != nil {

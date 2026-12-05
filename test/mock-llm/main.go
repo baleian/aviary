@@ -288,6 +288,9 @@ func (m *mock) next(c conversation) answer {
 type conversation struct {
 	// model is the requested model.
 	model string
+	// caller is the subject of the request's user token, or "" for a request
+	// with the key.
+	caller string
 	// said holds the user messages, oldest first.
 	said []string
 	// attached holds what followed the last instruction in its message.
@@ -427,6 +430,10 @@ func (c conversation) next() answer {
 		return answer{text: "none"}
 	case word == "pictures":
 		return answer{text: strings.Join(c.pictures, "\n")}
+	case word == "whose" && c.caller == "":
+		return answer{text: "the key"}
+	case word == "whose":
+		return answer{text: "the token of " + c.caller}
 	}
 	var before []string
 	for _, message := range c.said[:len(c.said)-1] {
@@ -527,7 +534,7 @@ func (c conversation) describe(rest string) answer {
 func instruction(message string) (word, rest string, found bool) {
 	word, rest, _ = strings.Cut(strings.TrimSpace(message), " ")
 	switch word {
-	case "say", "drawl", "run", "read", "use", "describe", "attached", "pictures", "recall", "find", "fail", "flaky":
+	case "say", "drawl", "run", "read", "use", "describe", "attached", "pictures", "recall", "find", "fail", "flaky", "whose":
 		return word, strings.TrimSpace(rest), true
 	}
 	return "", "", false
@@ -735,16 +742,53 @@ func refuse(w http.ResponseWriter, status int, message string) {
 	})
 }
 
-// withKey passes on only the requests that carry apiKey as a bearer token.
+// withKey passes on only the requests that carry apiKey as a bearer token,
+// or a user's token: a JWT with a subject, which the model can tell. It does
+// not check the token's signature.
 func withKey(apiKey string, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer "+apiKey {
+		bearer := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if subject := subjectOf(bearer); subject != "" {
+			slog.Info("request with a user's token", "path", r.URL.Path, "subject", subject)
+			next(w, r.WithContext(context.WithValue(r.Context(), callerKey{}, subject)))
+			return
+		}
+		if bearer != apiKey {
 			slog.Info("unauthorized request", "path", r.URL.Path)
 			refuse(w, http.StatusUnauthorized, "missing or invalid API key")
 			return
 		}
 		next(w, r)
 	}
+}
+
+// callerKey is the context key of the subject of a request's user token.
+type callerKey struct{}
+
+// callerOf returns the subject of the request's user token, or "" for a
+// request with the key.
+func callerOf(r *http.Request) string {
+	subject, _ := r.Context().Value(callerKey{}).(string)
+	return subject
+}
+
+// subjectOf returns the subject of a JWT, or "" if the token is not one.
+func subjectOf(token string) string {
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		return ""
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return ""
+	}
+	var claims struct {
+		Subject string `json:"sub"`
+	}
+	if json.Unmarshal(payload, &claims) != nil {
+		return ""
+	}
+	return claims.Subject
 }
 
 // chatCompletions serves the Chat Completions API, which OpenCode uses.
@@ -768,7 +812,7 @@ func (m *mock) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		refuse(w, http.StatusBadRequest, "mock-llm only streams; set stream to true")
 		return
 	}
-	c := conversation{model: request.Model}
+	c := conversation{model: request.Model, caller: callerOf(r)}
 	for i, message := range request.Messages {
 		c.pictures = append(c.pictures, pictures(message.Content)...)
 		switch message.Role {
@@ -861,7 +905,7 @@ func (m *mock) responses(w http.ResponseWriter, r *http.Request) {
 		Content json.RawMessage `json:"content"`
 		Output  json.RawMessage `json:"output"`
 	}
-	c := conversation{model: request.Model, sent: []string{request.Instructions}, pictures: pictures(request.Input)}
+	c := conversation{model: request.Model, caller: callerOf(r), sent: []string{request.Instructions}, pictures: pictures(request.Input)}
 	if json.Unmarshal(request.Input, &items) != nil {
 		c.said = []string{text(request.Input)}
 	}
@@ -975,7 +1019,7 @@ func (m *mock) messages(w http.ResponseWriter, r *http.Request) {
 		refuse(w, http.StatusBadRequest, "mock-llm only streams; set stream to true")
 		return
 	}
-	c := conversation{model: request.Model, sent: []string{text(request.System)}}
+	c := conversation{model: request.Model, caller: callerOf(r), sent: []string{text(request.System)}}
 	// The names of the tools that the model called, by call ID.
 	called := map[string]string{}
 	for i, message := range request.Messages {

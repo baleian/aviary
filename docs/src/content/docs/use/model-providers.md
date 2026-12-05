@@ -11,25 +11,27 @@ provider.
 ## Register a provider
 
 ```bash
-aviary providers create --name models --url https://api.openai.com/v1 --api-key-file ./openai.key
+aviary providers create --name models --url https://api.openai.com/v1 --api-key-file ./openai.key \
+  --header openai-organization=org-acme
 ```
 
 - `--url` is the endpoint's base URL, to which a harness adds the path of
   its API, such as `/chat/completions`. It begins with `https://` or
   `http://`, and has no user name, query or fragment.
 - `--api-key-file` reads the key from a file, or from the standard input
-  with `-`. Every request to the endpoint carries it as
+  with `-`, as a secret. Every request to the endpoint carries it as
   `Authorization: Bearer <key>`. A provider without a key, such as a local
   model server, has none.
-- `--header-file NAME=FILE` adds a header to every request, with the value
-  in the file, such as a tenant or a gateway's routing header. A provider has
-  at most 15 headers.
+- `--header NAME=VALUE` adds a header to every request, in plain text, such
+  as a tenant or a gateway's routing header, and `--header-file NAME=FILE` one
+  whose value is a secret, in the file. A provider has at most 15 headers.
 
 The same, over the API:
 
 ```bash
 curl -X POST http://localhost:8080/v1/providers -H 'Content-Type: application/json' \
-  -d '{"name": "models", "url": "https://api.openai.com/v1", "api_key": "sk-…"}'
+  -d '{"name": "models", "url": "https://api.openai.com/v1", "api_key": {"secret": {"value": "sk-…"}},
+       "headers": [{"name": "openai-organization", "value": "org-acme"}]}'
 ```
 
 ## Keys and headers stay out of sandboxes
@@ -37,13 +39,37 @@ curl -X POST http://localhost:8080/v1/providers -H 'Content-Type: application/js
 A sandbox never holds a provider's key or the values of its headers. The
 harness is given the provider's URL and placeholders in their places, and
 the [egress gateway](../operate/egress.md) puts the real values into each
-request to the provider's host. The API never returns them either: it shows
-whether a provider has a key, and the names of its headers.
+request to the provider's host.
 
-:::caution
-The keys and header values are stored in the database as they are given.
-Restrict who can read the database and its backups.
-:::
+A key or a header's value is in plain text or a secret:
+
+- **A secret** is stored encrypted with the installation's
+  [key](../operate/installation.md#encryption-keys), and the API shows only
+  that it is stored. The `aviary` command sends the values of
+  `--api-key-file` and `--header-file` as secrets.
+- **Plain text** is stored as it is, and the API shows it to those who may
+  read the provider: keep it for what is not secret, such as a tenant. Over
+  the API, or with `-f`, a key can be in plain text too.
+- **A key of the space's secret store**, where the space
+  [declares one](../operate/spaces.md#a-spaces-secret-store), names the value
+  in place of giving it: `--api-key-ref openai`, or
+  `--header-ref NAME=KEY` for a header.
+
+The API takes secrets only if the installation has an encryption key. See
+[Values](../reference/api/registry.md#values).
+
+## A provider of the user's token
+
+Where callers [sign in](../operate/sign-in.md#users-tokens), a provider can
+take the token of the turn's sender in place of a key, such as an AI
+gateway that checks your users' tokens:
+
+```bash
+aviary providers create --name gateway --url https://ai-gateway.example.com/v1 --user-token
+```
+
+The installation names the hosts of such providers in
+`auth.userTokenHosts`.
 
 ## Change a provider
 
@@ -51,10 +77,9 @@ Restrict who can read the database and its backups.
 aviary providers update models --url https://gateway.example.com/v1
 ```
 
-A provider keeps its key and the values of its headers while its URL stays
-the same. When the URL changes, give them again, so that they go to no
-other endpoint: the API refuses the change otherwise. Agents use the change
-from their next turn.
+A provider keeps its secrets while its URL stays the same. When the URL
+changes, give them again, so that they go to no other endpoint: the API
+refuses the change otherwise. Agents use the change from their next turn.
 
 ## A model on the local machine
 

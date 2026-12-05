@@ -13,6 +13,71 @@ supervisor:
   # a proxy that changes the host or ends TLS.
   url: ""
 
+# How the people and services that call the API sign in. Without issuers,
+# callers do not sign in, and anyone who reaches the API may do everything.
+auth:
+  # The identity providers whose tokens the API takes as bearer tokens. url
+  # is the issuer's, which its tokens name and under which it publishes its
+  # discovery document. audiences, if set, are those of which a token must
+  # name one. Without them, the API takes a token that the issuer gave for
+  # any application. caBundle, if set, holds the certificates in PEM that
+  # sign the issuer's, in place of the public authorities. For example:
+  #   - url: https://idp.example.com/realms/company
+  #     audiences: [aviary]
+  issuers: []
+  # The installation's administrators, who may do everything: callers whose
+  # tokens have one of the values in the claim of one of these rules. A claim
+  # is named as in the token, or by its dotted path if it is nested, such as
+  # realm_access.roles. Other callers may do what their roles in spaces let
+  # them: see spaces below. For example:
+  #   - claim: groups
+  #     values: [aviary-admins]
+  admins: []
+  # The hosts of the model providers and MCP servers that may take the token
+  # of a turn's sender in place of a key of their own, as URLs whose paths
+  # are ignored, as egress.allowedHosts has them. The egress gateway puts the
+  # token of the sender's latest message into their requests, and the API
+  # refuses such a provider or server at any other host. Empty: none takes
+  # the users' tokens. For example:
+  #   - https://ai-gateway.example.com
+  userTokenHosts: []
+
+# The space default, which every installation has. Where callers sign in,
+# its editors register its agents, model providers and MCP servers, and talk
+# to its agents, and its members talk to its agents: callers whose tokens
+# match one of the rules, as auth.admins has them. Its secretProvider, if
+# set, is its secret store, as a Space declares one. Other spaces are
+# declared by Space resources, which name their own. For example:
+#   default:
+#     editors:
+#       - claim: groups
+#         values: [platform]
+#     members:
+#       - claim: groups
+#         values: [engineering]
+#     secretProvider:
+#       vault:
+#         address: https://vault.example.com
+#         path: platform/aviary
+#         token:
+#           secretRef: {name: vault-token, key: token}
+spaces:
+  default:
+    editors: []
+    members: []
+
+# The keys with which the Supervisors encrypt the secrets that the API takes,
+# such as a model provider's key given as a secret, before they store them.
+encryption:
+  # A Secret in the release's namespace, each of whose entries is a key of
+  # 32 random bytes in base64, as `openssl rand -base64 32` makes one. Empty:
+  # the API takes no secrets, and values in plain text only.
+  secret: ""
+  # The entry that encrypts new secrets. To change keys, add an entry and
+  # name it here. Keep the entries before it: the secrets that they
+  # encrypted open only with them.
+  key: ""
+
 # The installation's state metrics, such as the number of sandboxes in each
 # state. A pod of its own serves them from the database, since each
 # Supervisor reports only its own work.
@@ -106,6 +171,10 @@ limits:
   maxToolOutputBytes: 65536
   # Bytes of a request that sends an agent a message, at most.
   maxMessageBytes: 1048576
+  # Agents that a chain of agents calling each other over A2A may hold below
+  # the session that a client opened. A session at this depth may not open
+  # another. 0 lets no agent open a session.
+  maxAgentDepth: 3
 
 # One PostgreSQL database for Agent Substrate and Aviary, each with a schema
 # of its own: substrate and aviary. It keeps the registered agents, providers

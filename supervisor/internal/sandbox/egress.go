@@ -37,13 +37,36 @@ type Host struct {
 	Port int
 }
 
+// Matches reports whether the host is h, or one that h matches if it is a
+// pattern: "*" matches any host name, and "*.example.com" a host name of one
+// more label than example.com.
+func (h Host) Matches(host Host) bool {
+	if h.TLS != host.TLS || h.Port != host.Port {
+		return false
+	}
+	switch {
+	case h.Name == "*":
+		return true
+	case strings.HasPrefix(h.Name, "*."):
+		label, rest, found := strings.Cut(host.Name, ".")
+		return found && label != "" && rest == h.Name[len("*."):]
+	}
+	return h.Name == host.Name
+}
+
 // Secret goes into a header of the requests to its host: the gateway replaces
-// the header's value with Prefix followed by the secret that URI names. A
-// request without the header is sent unchanged.
+// the header's value with Prefix followed by the secret that URI names, or,
+// if Audience is set, by a JWT that Substrate signs for the sandbox with that
+// audience. A request without the header is sent unchanged.
 type Secret struct {
 	Host
 	Header, Prefix, URI string
+	Audience            string
 }
+
+// tokenSeconds is how long a sandbox's token lasts. The gateway reuses a
+// token until a third of its time is left.
+const tokenSeconds = 900
 
 // HostOf returns the host of an http or https URL, with the scheme's default
 // port unless the URL has one. The host name may be "*", or have "*" as its
@@ -161,7 +184,13 @@ func (e Egress) rules() ([]*ateapi.EgressRule, error) {
 				return nil, fmt.Errorf("two secrets for the header %s of %s", header, secret.Name)
 			}
 		}
-		secrets[at] = append(secrets[at], &ateapi.CredentialHeader{Header: header, Prefix: secret.Prefix, CredentialUri: secret.URI})
+		credential := &ateapi.CredentialHeader{Header: header, Prefix: secret.Prefix, CredentialUri: secret.URI}
+		if secret.Audience != "" {
+			credential = &ateapi.CredentialHeader{Header: header, Prefix: secret.Prefix, ActorJwt: &ateapi.ActorJwtSource{
+				Audiences: []string{secret.Audience}, ExpirationSeconds: tokenSeconds,
+			}}
+		}
+		secrets[at] = append(secrets[at], credential)
 	}
 	keys := make([]key, 0, len(kinds))
 	for at := range kinds {

@@ -43,7 +43,7 @@ update turns set
        ended_at = case when state = 'queued' then now() end,
        cancel_requested_at = coalesce(cancel_requested_at, now())
 where id = $1 and ended_at is null
-returning id, session_id, seq, state, created_at, dispatched_at, started_at, cancel_requested_at, ended_at, waiting_since, waited, stop_reason, failure_reason, failure_message, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens
+returning id, session_id, seq, state, created_at, dispatched_at, started_at, cancel_requested_at, ended_at, waiting_since, waited, stop_reason, failure_reason, failure_message, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens, sender_issuer, sender_subject
 `
 
 // Ends a queued turn at once, and only requests cancellation of a dispatched
@@ -72,6 +72,8 @@ func (q *Queries) CancelTurn(ctx context.Context, id uuid.UUID) (Turn, error) {
 		&i.ThoughtTokens,
 		&i.CachedReadTokens,
 		&i.CachedWriteTokens,
+		&i.SenderIssuer,
+		&i.SenderSubject,
 	)
 	return i, err
 }
@@ -128,14 +130,28 @@ func (q *Queries) CountSandboxes(ctx context.Context) ([]CountSandboxesRow, erro
 	return items, nil
 }
 
+const countSandboxesOfSpace = `-- name: CountSandboxesOfSpace :one
+select count(*) from sessions
+join agents on agents.id = sessions.agent_id
+where agents.space_id = $1 and sessions.sandbox is not null
+`
+
+func (q *Queries) CountSandboxesOfSpace(ctx context.Context, spaceID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countSandboxesOfSpace, spaceID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const createAgent = `-- name: CreateAgent :one
-insert into agents (id, name, description, harness, instructions, provider_id, model)
-values ($1, $2, $3, $4, $5, $6::uuid, $7)
-returning id, name, description, harness, instructions, provider_id, model, created_at, updated_at, deleted_at
+insert into agents (id, space_id, name, description, harness, instructions, provider_id, model)
+values ($1, $2, $3, $4, $5, $6, $7::uuid, $8)
+returning id, name, description, harness, instructions, provider_id, model, created_at, updated_at, deleted_at, space_id
 `
 
 type CreateAgentParams struct {
 	ID           uuid.UUID
+	SpaceID      uuid.UUID
 	Name         string
 	Description  string
 	Harness      string
@@ -147,6 +163,7 @@ type CreateAgentParams struct {
 func (q *Queries) CreateAgent(ctx context.Context, arg CreateAgentParams) (Agent, error) {
 	row := q.db.QueryRow(ctx, createAgent,
 		arg.ID,
+		arg.SpaceID,
 		arg.Name,
 		arg.Description,
 		arg.Harness,
@@ -166,19 +183,21 @@ func (q *Queries) CreateAgent(ctx context.Context, arg CreateAgentParams) (Agent
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,
+		&i.SpaceID,
 	)
 	return i, err
 }
 
 const createMcpServer = `-- name: CreateMcpServer :one
-insert into mcp_servers (id, name, transport, url, headers, command, args, env)
-values ($1, $2, $3, $4, $5, $6, $7,
-        $8)
-returning id, name, transport, url, headers, command, args, env, created_at, updated_at
+insert into mcp_servers (id, space_id, name, transport, url, headers, command, args, env, auth)
+values ($1, $2, $3, $4, $5, $6, $7, $8,
+        $9, $10)
+returning id, name, transport, url, headers, command, args, env, created_at, updated_at, space_id, auth
 `
 
 type CreateMcpServerParams struct {
 	ID        uuid.UUID
+	SpaceID   uuid.UUID
 	Name      string
 	Transport string
 	Url       *string
@@ -186,11 +205,13 @@ type CreateMcpServerParams struct {
 	Command   *string
 	Args      []byte
 	Env       []byte
+	Auth      string
 }
 
 func (q *Queries) CreateMcpServer(ctx context.Context, arg CreateMcpServerParams) (McpServer, error) {
 	row := q.db.QueryRow(ctx, createMcpServer,
 		arg.ID,
+		arg.SpaceID,
 		arg.Name,
 		arg.Transport,
 		arg.Url,
@@ -198,6 +219,7 @@ func (q *Queries) CreateMcpServer(ctx context.Context, arg CreateMcpServerParams
 		arg.Command,
 		arg.Args,
 		arg.Env,
+		arg.Auth,
 	)
 	var i McpServer
 	err := row.Scan(
@@ -211,31 +233,41 @@ func (q *Queries) CreateMcpServer(ctx context.Context, arg CreateMcpServerParams
 		&i.Env,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.SpaceID,
+		&i.Auth,
 	)
 	return i, err
 }
 
 const createProvider = `-- name: CreateProvider :one
-insert into providers (id, name, url, headers, api_key)
-values ($1, $2, $3, $4, $5)
-returning id, name, url, headers, api_key, created_at, updated_at
+insert into providers (id, space_id, name, url, headers, api_key, api_key_sealed, api_key_ref, auth)
+values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+returning id, name, url, headers, api_key, created_at, updated_at, space_id, api_key_sealed, auth, api_key_ref
 `
 
 type CreateProviderParams struct {
-	ID      uuid.UUID
-	Name    string
-	Url     string
-	Headers []byte
-	ApiKey  *string
+	ID           uuid.UUID
+	SpaceID      uuid.UUID
+	Name         string
+	Url          string
+	Headers      []byte
+	ApiKey       *string
+	ApiKeySealed []byte
+	ApiKeyRef    *string
+	Auth         string
 }
 
 func (q *Queries) CreateProvider(ctx context.Context, arg CreateProviderParams) (Provider, error) {
 	row := q.db.QueryRow(ctx, createProvider,
 		arg.ID,
+		arg.SpaceID,
 		arg.Name,
 		arg.Url,
 		arg.Headers,
 		arg.ApiKey,
+		arg.ApiKeySealed,
+		arg.ApiKeyRef,
+		arg.Auth,
 	)
 	var i Provider
 	err := row.Scan(
@@ -246,28 +278,47 @@ func (q *Queries) CreateProvider(ctx context.Context, arg CreateProviderParams) 
 		&i.ApiKey,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.SpaceID,
+		&i.ApiKeySealed,
+		&i.Auth,
+		&i.ApiKeyRef,
 	)
 	return i, err
 }
 
 const createSession = `-- name: CreateSession :one
-insert into sessions (id, agent_id)
-select $1::uuid, agents.id from agents
-where agents.id = $2 and agents.deleted_at is null
+insert into sessions (id, agent_id, parent_id, root_id, depth, owner_issuer, owner_subject)
+select $1::uuid, agents.id, $2::uuid, $3::uuid, $4::integer,
+       $5::text, $6::text
+from agents
+where agents.id = $7 and agents.deleted_at is null
 for key share
-returning id, agent_id, title, sandbox, sandbox_state, created_at, ended_at, end_reason
+returning id, agent_id, title, sandbox, sandbox_state, created_at, ended_at, end_reason, parent_id, root_id, depth, owner_issuer, owner_subject
 `
 
 type CreateSessionParams struct {
-	ID      uuid.UUID
-	AgentID uuid.UUID
+	ID           uuid.UUID
+	ParentID     *uuid.UUID
+	RootID       *uuid.UUID
+	Depth        int32
+	OwnerIssuer  *string
+	OwnerSubject *string
+	AgentID      uuid.UUID
 }
 
 // Returns no row if the agent does not exist or is deleted. It takes the key
 // share lock that the insert takes anyway, but before reading the agent, so
 // that an agent being deleted is read as deleted.
 func (q *Queries) CreateSession(ctx context.Context, arg CreateSessionParams) (Session, error) {
-	row := q.db.QueryRow(ctx, createSession, arg.ID, arg.AgentID)
+	row := q.db.QueryRow(ctx, createSession,
+		arg.ID,
+		arg.ParentID,
+		arg.RootID,
+		arg.Depth,
+		arg.OwnerIssuer,
+		arg.OwnerSubject,
+		arg.AgentID,
+	)
 	var i Session
 	err := row.Scan(
 		&i.ID,
@@ -278,27 +329,63 @@ func (q *Queries) CreateSession(ctx context.Context, arg CreateSessionParams) (S
 		&i.CreatedAt,
 		&i.EndedAt,
 		&i.EndReason,
+		&i.ParentID,
+		&i.RootID,
+		&i.Depth,
+		&i.OwnerIssuer,
+		&i.OwnerSubject,
+	)
+	return i, err
+}
+
+const createSpace = `-- name: CreateSpace :one
+insert into spaces (id, name, atespace) values ($1, $2, $3) returning id, name, atespace, created_at, deleted_at, emptied_at
+`
+
+type CreateSpaceParams struct {
+	ID       uuid.UUID
+	Name     string
+	Atespace *string
+}
+
+func (q *Queries) CreateSpace(ctx context.Context, arg CreateSpaceParams) (Space, error) {
+	row := q.db.QueryRow(ctx, createSpace, arg.ID, arg.Name, arg.Atespace)
+	var i Space
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Atespace,
+		&i.CreatedAt,
+		&i.DeletedAt,
+		&i.EmptiedAt,
 	)
 	return i, err
 }
 
 const createTurn = `-- name: CreateTurn :one
-insert into turns (id, session_id, seq, state)
+insert into turns (id, session_id, seq, state, sender_issuer, sender_subject)
 select $1::uuid, sessions.id,
        (select coalesce(max(seq), 0) + 1 from turns where session_id = sessions.id),
-       'queued'
-from sessions where sessions.id = $2 and sessions.ended_at is null
-returning id, session_id, seq, state, created_at, dispatched_at, started_at, cancel_requested_at, ended_at, waiting_since, waited, stop_reason, failure_reason, failure_message, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens
+       'queued', $2::text, $3::text
+from sessions where sessions.id = $4 and sessions.ended_at is null
+returning id, session_id, seq, state, created_at, dispatched_at, started_at, cancel_requested_at, ended_at, waiting_since, waited, stop_reason, failure_reason, failure_message, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens, sender_issuer, sender_subject
 `
 
 type CreateTurnParams struct {
-	ID        uuid.UUID
-	SessionID uuid.UUID
+	ID            uuid.UUID
+	SenderIssuer  *string
+	SenderSubject *string
+	SessionID     uuid.UUID
 }
 
 // Returns no row if the session does not exist or has ended.
 func (q *Queries) CreateTurn(ctx context.Context, arg CreateTurnParams) (Turn, error) {
-	row := q.db.QueryRow(ctx, createTurn, arg.ID, arg.SessionID)
+	row := q.db.QueryRow(ctx, createTurn,
+		arg.ID,
+		arg.SenderIssuer,
+		arg.SenderSubject,
+		arg.SessionID,
+	)
 	var i Turn
 	err := row.Scan(
 		&i.ID,
@@ -321,12 +408,14 @@ func (q *Queries) CreateTurn(ctx context.Context, arg CreateTurnParams) (Turn, e
 		&i.ThoughtTokens,
 		&i.CachedReadTokens,
 		&i.CachedWriteTokens,
+		&i.SenderIssuer,
+		&i.SenderSubject,
 	)
 	return i, err
 }
 
 const deleteAgent = `-- name: DeleteAgent :one
-update agents set deleted_at = now(), provider_id = null where id = $1 returning id, name, description, harness, instructions, provider_id, model, created_at, updated_at, deleted_at
+update agents set deleted_at = now(), provider_id = null where id = $1 returning id, name, description, harness, instructions, provider_id, model, created_at, updated_at, deleted_at, space_id
 `
 
 func (q *Queries) DeleteAgent(ctx context.Context, id uuid.UUID) (Agent, error) {
@@ -343,6 +432,7 @@ func (q *Queries) DeleteAgent(ctx context.Context, id uuid.UUID) (Agent, error) 
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,
+		&i.SpaceID,
 	)
 	return i, err
 }
@@ -369,6 +459,47 @@ func (q *Queries) DeleteProvider(ctx context.Context, id uuid.UUID) (int64, erro
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const deleteSpace = `-- name: DeleteSpace :exec
+update spaces set deleted_at = now() where id = $1 and deleted_at is null
+`
+
+func (q *Queries) DeleteSpace(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deleteSpace, id)
+	return err
+}
+
+const deletedSpaces = `-- name: DeletedSpaces :many
+select id, name, atespace, created_at, deleted_at, emptied_at from spaces where deleted_at is not null and emptied_at is null order by deleted_at
+`
+
+// Lists the deleted spaces in which something may be left.
+func (q *Queries) DeletedSpaces(ctx context.Context) ([]Space, error) {
+	rows, err := q.db.Query(ctx, deletedSpaces)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Space
+	for rows.Next() {
+		var i Space
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.Atespace,
+			&i.CreatedAt,
+			&i.DeletedAt,
+			&i.EmptiedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const dispatchTurn = `-- name: DispatchTurn :execrows
@@ -418,10 +549,19 @@ func (q *Queries) DispatchedTurns(ctx context.Context) ([]DispatchedTurnsRow, er
 	return items, nil
 }
 
+const emptySpace = `-- name: EmptySpace :exec
+update spaces set emptied_at = now() where id = $1
+`
+
+func (q *Queries) EmptySpace(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, emptySpace, id)
+	return err
+}
+
 const endAgentSessions = `-- name: EndAgentSessions :many
 update sessions set ended_at = now(), end_reason = 'agent_deleted'
 where agent_id = $1 and ended_at is null
-returning id, agent_id, title, sandbox, sandbox_state, created_at, ended_at, end_reason
+returning id, agent_id, title, sandbox, sandbox_state, created_at, ended_at, end_reason, parent_id, root_id, depth, owner_issuer, owner_subject
 `
 
 func (q *Queries) EndAgentSessions(ctx context.Context, agentID uuid.UUID) ([]Session, error) {
@@ -442,6 +582,11 @@ func (q *Queries) EndAgentSessions(ctx context.Context, agentID uuid.UUID) ([]Se
 			&i.CreatedAt,
 			&i.EndedAt,
 			&i.EndReason,
+			&i.ParentID,
+			&i.RootID,
+			&i.Depth,
+			&i.OwnerIssuer,
+			&i.OwnerSubject,
 		); err != nil {
 			return nil, err
 		}
@@ -457,7 +602,7 @@ const endSession = `-- name: EndSession :one
 update sessions set ended_at = now(), end_reason = nullif($1::text, '')
 where sessions.id = $2
   and not exists (select 1 from turns where turns.session_id = sessions.id and turns.ended_at is null)
-returning id, agent_id, title, sandbox, sandbox_state, created_at, ended_at, end_reason
+returning id, agent_id, title, sandbox, sandbox_state, created_at, ended_at, end_reason, parent_id, root_id, depth, owner_issuer, owner_subject
 `
 
 type EndSessionParams struct {
@@ -479,6 +624,11 @@ func (q *Queries) EndSession(ctx context.Context, arg EndSessionParams) (Session
 		&i.CreatedAt,
 		&i.EndedAt,
 		&i.EndReason,
+		&i.ParentID,
+		&i.RootID,
+		&i.Depth,
+		&i.OwnerIssuer,
+		&i.OwnerSubject,
 	)
 	return i, err
 }
@@ -500,7 +650,7 @@ update turns set ended_at = now(), state = ending.state,
        waiting_since = null
 from ending
 where turns.id = $3 and turns.ended_at is null
-returning turns.id, turns.session_id, turns.seq, turns.state, turns.created_at, turns.dispatched_at, turns.started_at, turns.cancel_requested_at, turns.ended_at, turns.waiting_since, turns.waited, turns.stop_reason, turns.failure_reason, turns.failure_message, turns.total_tokens, turns.input_tokens, turns.output_tokens, turns.thought_tokens, turns.cached_read_tokens, turns.cached_write_tokens
+returning turns.id, turns.session_id, turns.seq, turns.state, turns.created_at, turns.dispatched_at, turns.started_at, turns.cancel_requested_at, turns.ended_at, turns.waiting_since, turns.waited, turns.stop_reason, turns.failure_reason, turns.failure_message, turns.total_tokens, turns.input_tokens, turns.output_tokens, turns.thought_tokens, turns.cached_read_tokens, turns.cached_write_tokens, turns.sender_issuer, turns.sender_subject
 `
 
 type EndTurnParams struct {
@@ -541,6 +691,8 @@ func (q *Queries) EndTurn(ctx context.Context, arg EndTurnParams) (Turn, error) 
 		&i.ThoughtTokens,
 		&i.CachedReadTokens,
 		&i.CachedWriteTokens,
+		&i.SenderIssuer,
+		&i.SenderSubject,
 	)
 	return i, err
 }
@@ -567,10 +719,17 @@ func (q *Queries) EndWaiting(ctx context.Context, id uuid.UUID) (float64, error)
 
 const expireTurns = `-- name: ExpireTurns :many
 update turns set state = 'expired', ended_at = now()
-where state = 'queued' and created_at < now() - make_interval(secs => $1::float8)
-returning id, session_id, seq, state, created_at, dispatched_at, started_at, cancel_requested_at, ended_at, waiting_since, waited, stop_reason, failure_reason, failure_message, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens
+where state = 'queued'
+  and not exists (select 1 from turns ahead
+                  where ahead.session_id = turns.session_id and ahead.ended_at is null and ahead.seq < turns.seq)
+  and greatest(created_at, (select max(earlier.ended_at) from turns earlier
+                            where earlier.session_id = turns.session_id and earlier.seq < turns.seq))
+      < now() - make_interval(secs => $1::float8)
+returning id, session_id, seq, state, created_at, dispatched_at, started_at, cancel_requested_at, ended_at, waiting_since, waited, stop_reason, failure_reason, failure_message, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens, sender_issuer, sender_subject
 `
 
+// Expires the queued turns that are next in their sessions and have waited
+// longer than the seconds, as NextTurns counts the wait.
 func (q *Queries) ExpireTurns(ctx context.Context, seconds float64) ([]Turn, error) {
 	rows, err := q.db.Query(ctx, expireTurns, seconds)
 	if err != nil {
@@ -601,6 +760,8 @@ func (q *Queries) ExpireTurns(ctx context.Context, seconds float64) ([]Turn, err
 			&i.ThoughtTokens,
 			&i.CachedReadTokens,
 			&i.CachedWriteTokens,
+			&i.SenderIssuer,
+			&i.SenderSubject,
 		); err != nil {
 			return nil, err
 		}
@@ -625,12 +786,13 @@ func (q *Queries) FollowTurn(ctx context.Context, id uuid.UUID) (int64, error) {
 }
 
 const followedTurn = `-- name: FollowedTurn :one
-select turns.id, turns.session_id, turns.seq, turns.state, turns.created_at, turns.dispatched_at, turns.started_at, turns.cancel_requested_at, turns.ended_at, turns.waiting_since, turns.waited, turns.stop_reason, turns.failure_reason, turns.failure_message, turns.total_tokens, turns.input_tokens, turns.output_tokens, turns.thought_tokens, turns.cached_read_tokens, turns.cached_write_tokens, agents.id as agent_id, agents.harness, agents.instructions, agents.model,
-       sessions.sandbox, sessions.sandbox_state,
+select turns.id, turns.session_id, turns.seq, turns.state, turns.created_at, turns.dispatched_at, turns.started_at, turns.cancel_requested_at, turns.ended_at, turns.waiting_since, turns.waited, turns.stop_reason, turns.failure_reason, turns.failure_message, turns.total_tokens, turns.input_tokens, turns.output_tokens, turns.thought_tokens, turns.cached_read_tokens, turns.cached_write_tokens, turns.sender_issuer, turns.sender_subject, agents.id as agent_id, agents.harness, agents.instructions, agents.model,
+       sessions.sandbox, sessions.sandbox_state, coalesce(spaces.atespace, '')::text as atespace,
        extract(epoch from now() - coalesce(turns.dispatched_at, turns.created_at))::float8 as dispatched
 from turns
 join sessions on sessions.id = turns.session_id
 join agents on agents.id = sessions.agent_id
+join spaces on spaces.id = agents.space_id
 where turns.id = $1
 `
 
@@ -642,6 +804,7 @@ type FollowedTurnRow struct {
 	Model        string
 	Sandbox      *string
 	SandboxState *string
+	Atespace     string
 	Dispatched   float64
 }
 
@@ -669,19 +832,22 @@ func (q *Queries) FollowedTurn(ctx context.Context, id uuid.UUID) (FollowedTurnR
 		&i.Turn.ThoughtTokens,
 		&i.Turn.CachedReadTokens,
 		&i.Turn.CachedWriteTokens,
+		&i.Turn.SenderIssuer,
+		&i.Turn.SenderSubject,
 		&i.AgentID,
 		&i.Harness,
 		&i.Instructions,
 		&i.Model,
 		&i.Sandbox,
 		&i.SandboxState,
+		&i.Atespace,
 		&i.Dispatched,
 	)
 	return i, err
 }
 
 const getAgent = `-- name: GetAgent :one
-select id, name, description, harness, instructions, provider_id, model, created_at, updated_at, deleted_at from agents where id = $1
+select id, name, description, harness, instructions, provider_id, model, created_at, updated_at, deleted_at, space_id from agents where id = $1
 `
 
 func (q *Queries) GetAgent(ctx context.Context, id uuid.UUID) (Agent, error) {
@@ -698,12 +864,13 @@ func (q *Queries) GetAgent(ctx context.Context, id uuid.UUID) (Agent, error) {
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,
+		&i.SpaceID,
 	)
 	return i, err
 }
 
 const getMcpServer = `-- name: GetMcpServer :one
-select id, name, transport, url, headers, command, args, env, created_at, updated_at from mcp_servers where id = $1
+select id, name, transport, url, headers, command, args, env, created_at, updated_at, space_id, auth from mcp_servers where id = $1
 `
 
 func (q *Queries) GetMcpServer(ctx context.Context, id uuid.UUID) (McpServer, error) {
@@ -720,12 +887,14 @@ func (q *Queries) GetMcpServer(ctx context.Context, id uuid.UUID) (McpServer, er
 		&i.Env,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.SpaceID,
+		&i.Auth,
 	)
 	return i, err
 }
 
 const getProvider = `-- name: GetProvider :one
-select id, name, url, headers, api_key, created_at, updated_at from providers where id = $1
+select id, name, url, headers, api_key, created_at, updated_at, space_id, api_key_sealed, auth, api_key_ref from providers where id = $1
 `
 
 func (q *Queries) GetProvider(ctx context.Context, id uuid.UUID) (Provider, error) {
@@ -739,12 +908,16 @@ func (q *Queries) GetProvider(ctx context.Context, id uuid.UUID) (Provider, erro
 		&i.ApiKey,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.SpaceID,
+		&i.ApiKeySealed,
+		&i.Auth,
+		&i.ApiKeyRef,
 	)
 	return i, err
 }
 
 const getSession = `-- name: GetSession :one
-select id, agent_id, title, sandbox, sandbox_state, created_at, ended_at, end_reason from sessions where id = $1
+select id, agent_id, title, sandbox, sandbox_state, created_at, ended_at, end_reason, parent_id, root_id, depth, owner_issuer, owner_subject from sessions where id = $1
 `
 
 func (q *Queries) GetSession(ctx context.Context, id uuid.UUID) (Session, error) {
@@ -759,12 +932,53 @@ func (q *Queries) GetSession(ctx context.Context, id uuid.UUID) (Session, error)
 		&i.CreatedAt,
 		&i.EndedAt,
 		&i.EndReason,
+		&i.ParentID,
+		&i.RootID,
+		&i.Depth,
+		&i.OwnerIssuer,
+		&i.OwnerSubject,
+	)
+	return i, err
+}
+
+const getSpace = `-- name: GetSpace :one
+select id, name, atespace, created_at, deleted_at, emptied_at from spaces where id = $1
+`
+
+func (q *Queries) GetSpace(ctx context.Context, id uuid.UUID) (Space, error) {
+	row := q.db.QueryRow(ctx, getSpace, id)
+	var i Space
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Atespace,
+		&i.CreatedAt,
+		&i.DeletedAt,
+		&i.EmptiedAt,
+	)
+	return i, err
+}
+
+const getSpaceNamed = `-- name: GetSpaceNamed :one
+select id, name, atespace, created_at, deleted_at, emptied_at from spaces where name = $1 and deleted_at is null
+`
+
+func (q *Queries) GetSpaceNamed(ctx context.Context, name string) (Space, error) {
+	row := q.db.QueryRow(ctx, getSpaceNamed, name)
+	var i Space
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Atespace,
+		&i.CreatedAt,
+		&i.DeletedAt,
+		&i.EmptiedAt,
 	)
 	return i, err
 }
 
 const getTurn = `-- name: GetTurn :one
-select id, session_id, seq, state, created_at, dispatched_at, started_at, cancel_requested_at, ended_at, waiting_since, waited, stop_reason, failure_reason, failure_message, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from turns where id = $1
+select id, session_id, seq, state, created_at, dispatched_at, started_at, cancel_requested_at, ended_at, waiting_since, waited, stop_reason, failure_reason, failure_message, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens, sender_issuer, sender_subject from turns where id = $1
 `
 
 func (q *Queries) GetTurn(ctx context.Context, id uuid.UUID) (Turn, error) {
@@ -791,6 +1005,8 @@ func (q *Queries) GetTurn(ctx context.Context, id uuid.UUID) (Turn, error) {
 		&i.ThoughtTokens,
 		&i.CachedReadTokens,
 		&i.CachedWriteTokens,
+		&i.SenderIssuer,
+		&i.SenderSubject,
 	)
 	return i, err
 }
@@ -826,13 +1042,15 @@ func (q *Queries) HoldSession(ctx context.Context, id uuid.UUID) (uuid.UUID, err
 
 const idleSandboxes = `-- name: IdleSandboxes :many
 select sessions.id, coalesce(sessions.sandbox, '') as sandbox,
-       extract(epoch from now() - coalesce(last.ended_at, last.waiting_since, sessions.created_at))::float8 as idle
+       extract(epoch from now() - coalesce(oldest.waiting_since, last.ended_at, sessions.created_at))::float8 as idle
 from sessions
-left join lateral (select turns.id, turns.ended_at, turns.waiting_since, turns.cancel_requested_at from turns
+left join lateral (select turns.id, turns.waiting_since, turns.cancel_requested_at from turns
+                   where turns.session_id = sessions.id and turns.ended_at is null
+                   order by turns.seq limit 1) as oldest on true
+left join lateral (select turns.ended_at from turns
                    where turns.session_id = sessions.id order by turns.seq desc limit 1) as last on true
 where sessions.sandbox is not null and sessions.sandbox_state = 'awake'
-  and (last.id is null or last.ended_at is not null
-       or (last.waiting_since is not null and last.cancel_requested_at is null))
+  and (oldest.id is null or (oldest.waiting_since is not null and oldest.cancel_requested_at is null))
 order by idle desc, sessions.id
 limit $1
 `
@@ -845,7 +1063,7 @@ type IdleSandboxesRow struct {
 
 // Lists the sessions whose sandboxes are recorded awake and idle, as
 // Store.IdleSandboxes describes, the longest idle first; idle is in seconds.
-// A session's unfinished turn is its last.
+// A session's oldest unfinished turn is the one that runs, if any does.
 func (q *Queries) IdleSandboxes(ctx context.Context, max int32) ([]IdleSandboxesRow, error) {
 	rows, err := q.db.Query(ctx, idleSandboxes, max)
 	if err != nil {
@@ -880,25 +1098,40 @@ func (q *Queries) IsAgentBusy(ctx context.Context, agentID uuid.UUID) (bool, err
 }
 
 const lastDispatchedTurn = `-- name: LastDispatchedTurn :one
-select turns.id as turn_id, sessions.agent_id
+select turns.id as turn_id, sessions.agent_id, coalesce(sessions.sandbox, '')::text as sandbox, spaces.name as space,
+       coalesce(turns.sender_issuer, '')::text as sender_issuer, coalesce(turns.sender_subject, '')::text as sender_subject
 from turns
 join sessions on sessions.id = turns.session_id
+join agents on agents.id = sessions.agent_id
+join spaces on spaces.id = agents.space_id
 where turns.session_id = $1 and turns.dispatched_at is not null
 order by turns.seq desc
 limit 1
 `
 
 type LastDispatchedTurnRow struct {
-	TurnID  uuid.UUID
-	AgentID uuid.UUID
+	TurnID        uuid.UUID
+	AgentID       uuid.UUID
+	Sandbox       string
+	Space         string
+	SenderIssuer  string
+	SenderSubject string
 }
 
-// Returns the session's dispatched turn with the highest number, and its
-// agent; the unique key on (session_id, seq) serves the order.
+// Returns the session's dispatched turn with the highest number, its agent
+// and the agent's space, and the turn's sender; the unique key on
+// (session_id, seq) serves the order.
 func (q *Queries) LastDispatchedTurn(ctx context.Context, sessionID uuid.UUID) (LastDispatchedTurnRow, error) {
 	row := q.db.QueryRow(ctx, lastDispatchedTurn, sessionID)
 	var i LastDispatchedTurnRow
-	err := row.Scan(&i.TurnID, &i.AgentID)
+	err := row.Scan(
+		&i.TurnID,
+		&i.AgentID,
+		&i.Sandbox,
+		&i.Space,
+		&i.SenderIssuer,
+		&i.SenderSubject,
+	)
 	return i, err
 }
 
@@ -931,11 +1164,14 @@ func (q *Queries) ListAgentMcpServers(ctx context.Context, agentIds []uuid.UUID)
 }
 
 const listAgents = `-- name: ListAgents :many
-select id, name, description, harness, instructions, provider_id, model, created_at, updated_at, deleted_at from agents where deleted_at is null order by created_at, id
+select id, name, description, harness, instructions, provider_id, model, created_at, updated_at, deleted_at, space_id from agents
+where deleted_at is null and ($1::uuid is null or space_id = $1)
+order by created_at, id
 `
 
-func (q *Queries) ListAgents(ctx context.Context) ([]Agent, error) {
-	rows, err := q.db.Query(ctx, listAgents)
+// Lists the agents of the space, or of every space if it is null.
+func (q *Queries) ListAgents(ctx context.Context, spaceID *uuid.UUID) ([]Agent, error) {
+	rows, err := q.db.Query(ctx, listAgents, spaceID)
 	if err != nil {
 		return nil, err
 	}
@@ -954,6 +1190,7 @@ func (q *Queries) ListAgents(ctx context.Context) ([]Agent, error) {
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.DeletedAt,
+			&i.SpaceID,
 		); err != nil {
 			return nil, err
 		}
@@ -966,9 +1203,9 @@ func (q *Queries) ListAgents(ctx context.Context) ([]Agent, error) {
 }
 
 const listLastTurns = `-- name: ListLastTurns :many
-select last.id, last.session_id, last.seq, last.state, last.created_at, last.dispatched_at, last.started_at, last.cancel_requested_at, last.ended_at, last.waiting_since, last.waited, last.stop_reason, last.failure_reason, last.failure_message, last.total_tokens, last.input_tokens, last.output_tokens, last.thought_tokens, last.cached_read_tokens, last.cached_write_tokens
+select last.id, last.session_id, last.seq, last.state, last.created_at, last.dispatched_at, last.started_at, last.cancel_requested_at, last.ended_at, last.waiting_since, last.waited, last.stop_reason, last.failure_reason, last.failure_message, last.total_tokens, last.input_tokens, last.output_tokens, last.thought_tokens, last.cached_read_tokens, last.cached_write_tokens, last.sender_issuer, last.sender_subject
 from unnest($1::uuid[]) as listed(session_id)
-cross join lateral (select id, session_id, seq, state, created_at, dispatched_at, started_at, cancel_requested_at, ended_at, waiting_since, waited, stop_reason, failure_reason, failure_message, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from turns where turns.session_id = listed.session_id
+cross join lateral (select id, session_id, seq, state, created_at, dispatched_at, started_at, cancel_requested_at, ended_at, waiting_since, waited, stop_reason, failure_reason, failure_message, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens, sender_issuer, sender_subject from turns where turns.session_id = listed.session_id
                     order by turns.seq desc limit 1) as last
 `
 
@@ -1004,6 +1241,8 @@ func (q *Queries) ListLastTurns(ctx context.Context, sessionIds []uuid.UUID) ([]
 			&i.ThoughtTokens,
 			&i.CachedReadTokens,
 			&i.CachedWriteTokens,
+			&i.SenderIssuer,
+			&i.SenderSubject,
 		); err != nil {
 			return nil, err
 		}
@@ -1016,11 +1255,14 @@ func (q *Queries) ListLastTurns(ctx context.Context, sessionIds []uuid.UUID) ([]
 }
 
 const listMcpServers = `-- name: ListMcpServers :many
-select id, name, transport, url, headers, command, args, env, created_at, updated_at from mcp_servers order by created_at, id
+select id, name, transport, url, headers, command, args, env, created_at, updated_at, space_id, auth from mcp_servers
+where $1::uuid is null or space_id = $1
+order by created_at, id
 `
 
-func (q *Queries) ListMcpServers(ctx context.Context) ([]McpServer, error) {
-	rows, err := q.db.Query(ctx, listMcpServers)
+// Lists the MCP servers of the space, or of every space if it is null.
+func (q *Queries) ListMcpServers(ctx context.Context, spaceID *uuid.UUID) ([]McpServer, error) {
+	rows, err := q.db.Query(ctx, listMcpServers, spaceID)
 	if err != nil {
 		return nil, err
 	}
@@ -1039,6 +1281,64 @@ func (q *Queries) ListMcpServers(ctx context.Context) ([]McpServer, error) {
 			&i.Env,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.SpaceID,
+			&i.Auth,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listOwnedSessions = `-- name: ListOwnedSessions :many
+select id, agent_id, title, sandbox, sandbox_state, created_at, ended_at, end_reason, parent_id, root_id, depth, owner_issuer, owner_subject from sessions
+where agent_id = $1 and owner_subject = $2 and owner_issuer = $3 and id < $4
+order by id desc limit $5
+`
+
+type ListOwnedSessionsParams struct {
+	AgentID      uuid.UUID
+	OwnerSubject *string
+	OwnerIssuer  *string
+	Before       uuid.UUID
+	Count        int32
+}
+
+// Lists the agent's sessions of the owner with IDs below @before, newest
+// first.
+func (q *Queries) ListOwnedSessions(ctx context.Context, arg ListOwnedSessionsParams) ([]Session, error) {
+	rows, err := q.db.Query(ctx, listOwnedSessions,
+		arg.AgentID,
+		arg.OwnerSubject,
+		arg.OwnerIssuer,
+		arg.Before,
+		arg.Count,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Session
+	for rows.Next() {
+		var i Session
+		if err := rows.Scan(
+			&i.ID,
+			&i.AgentID,
+			&i.Title,
+			&i.Sandbox,
+			&i.SandboxState,
+			&i.CreatedAt,
+			&i.EndedAt,
+			&i.EndReason,
+			&i.ParentID,
+			&i.RootID,
+			&i.Depth,
+			&i.OwnerIssuer,
+			&i.OwnerSubject,
 		); err != nil {
 			return nil, err
 		}
@@ -1051,11 +1351,14 @@ func (q *Queries) ListMcpServers(ctx context.Context) ([]McpServer, error) {
 }
 
 const listProviders = `-- name: ListProviders :many
-select id, name, url, headers, api_key, created_at, updated_at from providers order by created_at, id
+select id, name, url, headers, api_key, created_at, updated_at, space_id, api_key_sealed, auth, api_key_ref from providers
+where $1::uuid is null or space_id = $1
+order by created_at, id
 `
 
-func (q *Queries) ListProviders(ctx context.Context) ([]Provider, error) {
-	rows, err := q.db.Query(ctx, listProviders)
+// Lists the providers of the space, or of every space if it is null.
+func (q *Queries) ListProviders(ctx context.Context, spaceID *uuid.UUID) ([]Provider, error) {
+	rows, err := q.db.Query(ctx, listProviders, spaceID)
 	if err != nil {
 		return nil, err
 	}
@@ -1071,6 +1374,10 @@ func (q *Queries) ListProviders(ctx context.Context) ([]Provider, error) {
 			&i.ApiKey,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.SpaceID,
+			&i.ApiKeySealed,
+			&i.Auth,
+			&i.ApiKeyRef,
 		); err != nil {
 			return nil, err
 		}
@@ -1083,7 +1390,7 @@ func (q *Queries) ListProviders(ctx context.Context) ([]Provider, error) {
 }
 
 const listSessions = `-- name: ListSessions :many
-select id, agent_id, title, sandbox, sandbox_state, created_at, ended_at, end_reason from sessions where agent_id = $1 and id < $2 order by id desc limit $3
+select id, agent_id, title, sandbox, sandbox_state, created_at, ended_at, end_reason, parent_id, root_id, depth, owner_issuer, owner_subject from sessions where agent_id = $1 and id < $2 order by id desc limit $3
 `
 
 type ListSessionsParams struct {
@@ -1112,6 +1419,11 @@ func (q *Queries) ListSessions(ctx context.Context, arg ListSessionsParams) ([]S
 			&i.CreatedAt,
 			&i.EndedAt,
 			&i.EndReason,
+			&i.ParentID,
+			&i.RootID,
+			&i.Depth,
+			&i.OwnerIssuer,
+			&i.OwnerSubject,
 		); err != nil {
 			return nil, err
 		}
@@ -1124,7 +1436,7 @@ func (q *Queries) ListSessions(ctx context.Context, arg ListSessionsParams) ([]S
 }
 
 const listSessionsWithSandbox = `-- name: ListSessionsWithSandbox :many
-select id, agent_id, title, sandbox, sandbox_state, created_at, ended_at, end_reason from sessions where sandbox is not null
+select id, agent_id, title, sandbox, sandbox_state, created_at, ended_at, end_reason, parent_id, root_id, depth, owner_issuer, owner_subject from sessions where sandbox is not null
 `
 
 func (q *Queries) ListSessionsWithSandbox(ctx context.Context) ([]Session, error) {
@@ -1145,6 +1457,42 @@ func (q *Queries) ListSessionsWithSandbox(ctx context.Context) ([]Session, error
 			&i.CreatedAt,
 			&i.EndedAt,
 			&i.EndReason,
+			&i.ParentID,
+			&i.RootID,
+			&i.Depth,
+			&i.OwnerIssuer,
+			&i.OwnerSubject,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSpaces = `-- name: ListSpaces :many
+select id, name, atespace, created_at, deleted_at, emptied_at from spaces where deleted_at is null order by name
+`
+
+func (q *Queries) ListSpaces(ctx context.Context) ([]Space, error) {
+	rows, err := q.db.Query(ctx, listSpaces)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Space
+	for rows.Next() {
+		var i Space
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.Atespace,
+			&i.CreatedAt,
+			&i.DeletedAt,
+			&i.EmptiedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -1157,7 +1505,7 @@ func (q *Queries) ListSessionsWithSandbox(ctx context.Context) ([]Session, error
 }
 
 const listTurns = `-- name: ListTurns :many
-select id, session_id, seq, state, created_at, dispatched_at, started_at, cancel_requested_at, ended_at, waiting_since, waited, stop_reason, failure_reason, failure_message, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from turns where session_id = $1 and seq < $2 order by seq desc limit $3
+select id, session_id, seq, state, created_at, dispatched_at, started_at, cancel_requested_at, ended_at, waiting_since, waited, stop_reason, failure_reason, failure_message, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens, sender_issuer, sender_subject from turns where session_id = $1 and seq < $2 order by seq desc limit $3
 `
 
 type ListTurnsParams struct {
@@ -1196,6 +1544,8 @@ func (q *Queries) ListTurns(ctx context.Context, arg ListTurnsParams) ([]Turn, e
 			&i.ThoughtTokens,
 			&i.CachedReadTokens,
 			&i.CachedWriteTokens,
+			&i.SenderIssuer,
+			&i.SenderSubject,
 		); err != nil {
 			return nil, err
 		}
@@ -1254,7 +1604,7 @@ func (q *Queries) ListUnfinishedTurns(ctx context.Context) ([]ListUnfinishedTurn
 }
 
 const lockAgent = `-- name: LockAgent :one
-select id, name, description, harness, instructions, provider_id, model, created_at, updated_at, deleted_at from agents where id = $1 for update
+select id, name, description, harness, instructions, provider_id, model, created_at, updated_at, deleted_at, space_id from agents where id = $1 for update
 `
 
 // Locks the agent until the transaction ends, so that it gets no session
@@ -1273,6 +1623,7 @@ func (q *Queries) LockAgent(ctx context.Context, id uuid.UUID) (Agent, error) {
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,
+		&i.SpaceID,
 	)
 	return i, err
 }
@@ -1315,7 +1666,7 @@ func (q *Queries) LockQueue(ctx context.Context) error {
 }
 
 const lockSession = `-- name: LockSession :one
-select id, agent_id, title, sandbox, sandbox_state, created_at, ended_at, end_reason from sessions where id = $1 for update
+select id, agent_id, title, sandbox, sandbox_state, created_at, ended_at, end_reason, parent_id, root_id, depth, owner_issuer, owner_subject from sessions where id = $1 for update
 `
 
 // Locks the session until the transaction ends, so that no message is
@@ -1332,19 +1683,41 @@ func (q *Queries) LockSession(ctx context.Context, id uuid.UUID) (Session, error
 		&i.CreatedAt,
 		&i.EndedAt,
 		&i.EndReason,
+		&i.ParentID,
+		&i.RootID,
+		&i.Depth,
+		&i.OwnerIssuer,
+		&i.OwnerSubject,
 	)
 	return i, err
 }
 
+const lockSessionTurns = `-- name: LockSessionTurns :exec
+select pg_advisory_xact_lock(hashtextextended('aviary:session:' || ($1::uuid)::text, 0))
+`
+
+// Waits for the advisory lock of the session's turns and holds it until the
+// transaction ends, so that the messages that reach a session at once are
+// numbered one after another.
+func (q *Queries) LockSessionTurns(ctx context.Context, sessionID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, lockSessionTurns, sessionID)
+	return err
+}
+
 const nextTurns = `-- name: NextTurns :many
 select turns.id as turn_id, turns.session_id, agents.harness, coalesce(sessions.sandbox, '') as sandbox,
-       coalesce(sessions.sandbox_state, '') as sandbox_state,
-       extract(epoch from now() - turns.created_at)::float8 as waited
+       coalesce(sessions.sandbox_state, '') as sandbox_state, coalesce(spaces.atespace, '')::text as atespace,
+       extract(epoch from now() - next.since)::float8 as waited
 from turns
+cross join lateral (select greatest(turns.created_at, max(earlier.ended_at)) as since from turns earlier
+                    where earlier.session_id = turns.session_id and earlier.seq < turns.seq) as next
 join sessions on sessions.id = turns.session_id
 join agents on agents.id = sessions.agent_id
+join spaces on spaces.id = agents.space_id
 where turns.state = 'queued'
-order by turns.created_at, turns.id
+  and not exists (select 1 from turns ahead
+                  where ahead.session_id = turns.session_id and ahead.ended_at is null and ahead.seq < turns.seq)
+order by next.since, turns.id
 limit $1
 `
 
@@ -1354,10 +1727,14 @@ type NextTurnsRow struct {
 	Harness      string
 	Sandbox      string
 	SandboxState string
+	Atespace     string
 	Waited       float64
 }
 
-// Lists the oldest queued turns, with their sessions' sandboxes.
+// Lists the queued turns that are next in their sessions, with their
+// sessions' sandboxes, the longest waiting first. A turn waits from its
+// message, or from when the turns before it in its session ended; waited is
+// in seconds.
 func (q *Queries) NextTurns(ctx context.Context, max int32) ([]NextTurnsRow, error) {
 	rows, err := q.db.Query(ctx, nextTurns, max)
 	if err != nil {
@@ -1373,6 +1750,7 @@ func (q *Queries) NextTurns(ctx context.Context, max int32) ([]NextTurnsRow, err
 			&i.Harness,
 			&i.Sandbox,
 			&i.SandboxState,
+			&i.Atespace,
 			&i.Waited,
 		); err != nil {
 			return nil, err
@@ -1389,7 +1767,7 @@ const replaceAgent = `-- name: ReplaceAgent :one
 update agents set name = $1, description = $2, instructions = $3,
        provider_id = $4::uuid, model = $5, updated_at = now()
 where id = $6 and deleted_at is null
-returning id, name, description, harness, instructions, provider_id, model, created_at, updated_at, deleted_at
+returning id, name, description, harness, instructions, provider_id, model, created_at, updated_at, deleted_at, space_id
 `
 
 type ReplaceAgentParams struct {
@@ -1423,15 +1801,16 @@ func (q *Queries) ReplaceAgent(ctx context.Context, arg ReplaceAgentParams) (Age
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,
+		&i.SpaceID,
 	)
 	return i, err
 }
 
 const replaceMcpServer = `-- name: ReplaceMcpServer :one
 update mcp_servers set name = $1, transport = $2, url = $3, headers = $4,
-       command = $5, args = $6, env = $7, updated_at = now()
-where id = $8
-returning id, name, transport, url, headers, command, args, env, created_at, updated_at
+       command = $5, args = $6, env = $7, auth = $8, updated_at = now()
+where id = $9
+returning id, name, transport, url, headers, command, args, env, created_at, updated_at, space_id, auth
 `
 
 type ReplaceMcpServerParams struct {
@@ -1442,6 +1821,7 @@ type ReplaceMcpServerParams struct {
 	Command   *string
 	Args      []byte
 	Env       []byte
+	Auth      string
 	ID        uuid.UUID
 }
 
@@ -1454,6 +1834,7 @@ func (q *Queries) ReplaceMcpServer(ctx context.Context, arg ReplaceMcpServerPara
 		arg.Command,
 		arg.Args,
 		arg.Env,
+		arg.Auth,
 		arg.ID,
 	)
 	var i McpServer
@@ -1468,23 +1849,28 @@ func (q *Queries) ReplaceMcpServer(ctx context.Context, arg ReplaceMcpServerPara
 		&i.Env,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.SpaceID,
+		&i.Auth,
 	)
 	return i, err
 }
 
 const replaceProvider = `-- name: ReplaceProvider :one
 update providers set name = $1, url = $2, headers = $3, api_key = $4,
-       updated_at = now()
-where id = $5
-returning id, name, url, headers, api_key, created_at, updated_at
+       api_key_sealed = $5, api_key_ref = $6, auth = $7, updated_at = now()
+where id = $8
+returning id, name, url, headers, api_key, created_at, updated_at, space_id, api_key_sealed, auth, api_key_ref
 `
 
 type ReplaceProviderParams struct {
-	Name    string
-	Url     string
-	Headers []byte
-	ApiKey  *string
-	ID      uuid.UUID
+	Name         string
+	Url          string
+	Headers      []byte
+	ApiKey       *string
+	ApiKeySealed []byte
+	ApiKeyRef    *string
+	Auth         string
+	ID           uuid.UUID
 }
 
 func (q *Queries) ReplaceProvider(ctx context.Context, arg ReplaceProviderParams) (Provider, error) {
@@ -1493,6 +1879,9 @@ func (q *Queries) ReplaceProvider(ctx context.Context, arg ReplaceProviderParams
 		arg.Url,
 		arg.Headers,
 		arg.ApiKey,
+		arg.ApiKeySealed,
+		arg.ApiKeyRef,
+		arg.Auth,
 		arg.ID,
 	)
 	var i Provider
@@ -1504,14 +1893,22 @@ func (q *Queries) ReplaceProvider(ctx context.Context, arg ReplaceProviderParams
 		&i.ApiKey,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.SpaceID,
+		&i.ApiKeySealed,
+		&i.Auth,
+		&i.ApiKeyRef,
 	)
 	return i, err
 }
 
 const runningMcpServer = `-- name: RunningMcpServer :one
-select turns.id as turn_id, sessions.agent_id, mcp_servers.id, mcp_servers.name, mcp_servers.transport, mcp_servers.url, mcp_servers.headers, mcp_servers.command, mcp_servers.args, mcp_servers.env, mcp_servers.created_at, mcp_servers.updated_at
+select turns.id as turn_id, sessions.agent_id, coalesce(sessions.sandbox, '')::text as sandbox, spaces.name as space,
+       coalesce(turns.sender_issuer, '')::text as sender_issuer, coalesce(turns.sender_subject, '')::text as sender_subject,
+       mcp_servers.id, mcp_servers.name, mcp_servers.transport, mcp_servers.url, mcp_servers.headers, mcp_servers.command, mcp_servers.args, mcp_servers.env, mcp_servers.created_at, mcp_servers.updated_at, mcp_servers.space_id, mcp_servers.auth
 from turns
 join sessions on sessions.id = turns.session_id
+join agents on agents.id = sessions.agent_id
+join spaces on spaces.id = agents.space_id
 join agent_mcp_servers on agent_mcp_servers.agent_id = sessions.agent_id
 join mcp_servers on mcp_servers.id = agent_mcp_servers.mcp_server_id
 where turns.session_id = $1 and turns.ended_at is null and turns.state = 'running'
@@ -1524,19 +1921,27 @@ type RunningMcpServerParams struct {
 }
 
 type RunningMcpServerRow struct {
-	TurnID    uuid.UUID
-	AgentID   uuid.UUID
-	McpServer McpServer
+	TurnID        uuid.UUID
+	AgentID       uuid.UUID
+	Sandbox       string
+	Space         string
+	SenderIssuer  string
+	SenderSubject string
+	McpServer     McpServer
 }
 
-// Returns the session's running turn, its agent and the MCP server, if the
-// agent uses the server.
+// Returns the session's running turn, its agent and the agent's space, the
+// turn's sender, and the MCP server, if the agent uses the server.
 func (q *Queries) RunningMcpServer(ctx context.Context, arg RunningMcpServerParams) (RunningMcpServerRow, error) {
 	row := q.db.QueryRow(ctx, runningMcpServer, arg.SessionID, arg.ServerID)
 	var i RunningMcpServerRow
 	err := row.Scan(
 		&i.TurnID,
 		&i.AgentID,
+		&i.Sandbox,
+		&i.Space,
+		&i.SenderIssuer,
+		&i.SenderSubject,
 		&i.McpServer.ID,
 		&i.McpServer.Name,
 		&i.McpServer.Transport,
@@ -1547,33 +1952,47 @@ func (q *Queries) RunningMcpServer(ctx context.Context, arg RunningMcpServerPara
 		&i.McpServer.Env,
 		&i.McpServer.CreatedAt,
 		&i.McpServer.UpdatedAt,
+		&i.McpServer.SpaceID,
+		&i.McpServer.Auth,
 	)
 	return i, err
 }
 
 const runningProvider = `-- name: RunningProvider :one
-select turns.id as turn_id, sessions.agent_id, providers.id, providers.name, providers.url, providers.headers, providers.api_key, providers.created_at, providers.updated_at
+select turns.id as turn_id, sessions.agent_id, coalesce(sessions.sandbox, '')::text as sandbox, spaces.name as space,
+       coalesce(turns.sender_issuer, '')::text as sender_issuer, coalesce(turns.sender_subject, '')::text as sender_subject,
+       providers.id, providers.name, providers.url, providers.headers, providers.api_key, providers.created_at, providers.updated_at, providers.space_id, providers.api_key_sealed, providers.auth, providers.api_key_ref
 from turns
 join sessions on sessions.id = turns.session_id
 join agents on agents.id = sessions.agent_id
+join spaces on spaces.id = agents.space_id
 join providers on providers.id = agents.provider_id
 where turns.session_id = $1 and turns.ended_at is null and turns.state = 'running'
 `
 
 type RunningProviderRow struct {
-	TurnID   uuid.UUID
-	AgentID  uuid.UUID
-	Provider Provider
+	TurnID        uuid.UUID
+	AgentID       uuid.UUID
+	Sandbox       string
+	Space         string
+	SenderIssuer  string
+	SenderSubject string
+	Provider      Provider
 }
 
-// Returns the session's running turn, its agent and the provider of the
-// agent's model. The index of the unfinished turns serves it.
+// Returns the session's running turn, its agent and the agent's space, the
+// turn's sender, and the provider of the agent's model. An index of the
+// turns that have not ended serves it.
 func (q *Queries) RunningProvider(ctx context.Context, sessionID uuid.UUID) (RunningProviderRow, error) {
 	row := q.db.QueryRow(ctx, runningProvider, sessionID)
 	var i RunningProviderRow
 	err := row.Scan(
 		&i.TurnID,
 		&i.AgentID,
+		&i.Sandbox,
+		&i.Space,
+		&i.SenderIssuer,
+		&i.SenderSubject,
 		&i.Provider.ID,
 		&i.Provider.Name,
 		&i.Provider.Url,
@@ -1581,8 +2000,26 @@ func (q *Queries) RunningProvider(ctx context.Context, sessionID uuid.UUID) (Run
 		&i.Provider.ApiKey,
 		&i.Provider.CreatedAt,
 		&i.Provider.UpdatedAt,
+		&i.Provider.SpaceID,
+		&i.Provider.ApiKeySealed,
+		&i.Provider.Auth,
+		&i.Provider.ApiKeyRef,
 	)
 	return i, err
+}
+
+const runningTurn = `-- name: RunningTurn :one
+select id from turns
+where session_id = $1 and ended_at is null and state = 'running'
+`
+
+// Returns the session's running turn. An index of the turns that have not
+// ended serves it.
+func (q *Queries) RunningTurn(ctx context.Context, sessionID uuid.UUID) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, runningTurn, sessionID)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
 }
 
 const setFinished = `-- name: SetFinished :exec
@@ -1672,6 +2109,31 @@ func (q *Queries) SetSessionTitle(ctx context.Context, arg SetSessionTitleParams
 	return err
 }
 
+const spaceAtespaces = `-- name: SpaceAtespaces :many
+select atespace::text from spaces where atespace is not null and emptied_at is null order by atespace
+`
+
+// Lists the atespaces in which a space may have sandboxes.
+func (q *Queries) SpaceAtespaces(ctx context.Context) ([]string, error) {
+	rows, err := q.db.Query(ctx, spaceAtespaces)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var atespace string
+		if err := rows.Scan(&atespace); err != nil {
+			return nil, err
+		}
+		items = append(items, atespace)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const startTurn = `-- name: StartTurn :one
 update turns set started_at = now()
 where id = $1 and started_at is null
@@ -1685,6 +2147,33 @@ func (q *Queries) StartTurn(ctx context.Context, turnID uuid.UUID) (float64, err
 	var startup float64
 	err := row.Scan(&startup)
 	return startup, err
+}
+
+const unfinishedTurnsOfSpace = `-- name: UnfinishedTurnsOfSpace :many
+select turns.id from turns
+join sessions on sessions.id = turns.session_id
+join agents on agents.id = sessions.agent_id
+where agents.space_id = $1 and turns.ended_at is null
+`
+
+func (q *Queries) UnfinishedTurnsOfSpace(ctx context.Context, spaceID uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, unfinishedTurnsOfSpace, spaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const waited = `-- name: Waited :one

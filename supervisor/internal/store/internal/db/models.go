@@ -21,6 +21,7 @@ type Agent struct {
 	CreatedAt    time.Time
 	UpdatedAt    time.Time
 	DeletedAt    *time.Time
+	SpaceID      uuid.UUID
 }
 
 type AgentMcpServer struct {
@@ -39,16 +40,22 @@ type McpServer struct {
 	Env       []byte
 	CreatedAt time.Time
 	UpdatedAt time.Time
+	SpaceID   uuid.UUID
+	Auth      string
 }
 
 type Provider struct {
-	ID        uuid.UUID
-	Name      string
-	Url       string
-	Headers   []byte
-	ApiKey    *string
-	CreatedAt time.Time
-	UpdatedAt time.Time
+	ID           uuid.UUID
+	Name         string
+	Url          string
+	Headers      []byte
+	ApiKey       *string
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
+	SpaceID      uuid.UUID
+	ApiKeySealed []byte
+	Auth         string
+	ApiKeyRef    *string
 }
 
 type Session struct {
@@ -60,6 +67,20 @@ type Session struct {
 	CreatedAt    time.Time
 	EndedAt      *time.Time
 	EndReason    *string
+	ParentID     *uuid.UUID
+	RootID       *uuid.UUID
+	Depth        int32
+	OwnerIssuer  *string
+	OwnerSubject *string
+}
+
+type Space struct {
+	ID        uuid.UUID
+	Name      string
+	Atespace  *string
+	CreatedAt time.Time
+	DeletedAt *time.Time
+	EmptiedAt *time.Time
 }
 
 type Turn struct {
@@ -83,4 +104,6 @@ type Turn struct {
 	ThoughtTokens     *int64
 	CachedReadTokens  *int64
 	CachedWriteTokens *int64
+	SenderIssuer      *string
+	SenderSubject     *string
 }

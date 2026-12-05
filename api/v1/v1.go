@@ -30,34 +30,90 @@ type Harnesses struct {
 	Harnesses []Harness `json:"harnesses"`
 }
 
+// Me is who calls the API, as GET /v1/me tells it.
+type Me struct {
+	// Kind is "person" for a person or a service with a token of one of the
+	// installation's identity providers, and "anyone" where callers do not
+	// sign in.
+	Kind string `json:"kind"`
+	// Issuer and Subject name a caller with a token: its identity provider,
+	// and the caller's ID there.
+	Issuer  string `json:"issuer,omitempty"`
+	Subject string `json:"subject,omitempty"`
+	// Admin reports whether the caller may do everything: an administrator
+	// of the installation, or anyone where callers do not sign in.
+	Admin bool `json:"admin"`
+	// Roles are the caller's roles in spaces, by the spaces' names: "editor"
+	// or "member". A space in which the caller has none is not named.
+	Roles map[string]string `json:"roles,omitempty"`
+}
+
+// Space holds agents, model providers and MCP servers, and the sessions of
+// its agents. The installation declares its spaces.
+type Space struct {
+	Name      string    `json:"name"`
+	CreatedAt time.Time `json:"created_at"`
+	// Role is the caller's role in the space where callers sign in: "editor"
+	// or "member", or empty for an administrator without one.
+	Role string `json:"role,omitempty"`
+	// SecretStore reports whether the space declares a secret store, whose
+	// keys the values of its model providers and MCP servers can name.
+	SecretStore bool `json:"secret_store,omitempty"`
+}
+
+// Spaces is the response that lists the spaces, in the order of their names.
+type Spaces struct {
+	Spaces []Space `json:"spaces"`
+}
+
 // Header is a header of the requests to a model provider or an MCP server.
 type Header struct {
 	// Name is the header's name, which is kept in lowercase.
 	Name string `json:"name"`
-	// Value is the header's value, in requests only. A request that replaces
-	// a resource may leave it empty to keep the value that the header has,
-	// while the resource's URL stays the same.
-	Value string `json:"value,omitempty"`
+	Credential
+}
+
+// Credential is a value that the egress gateway puts into the requests to
+// an endpoint, such as a header's: in plain text in Value, which responses
+// show, or in Secret, which they do not. Sandboxes get neither.
+type Credential struct {
+	Value  string  `json:"value,omitempty"`
+	Secret *Secret `json:"secret,omitempty"`
+}
+
+// Secret is a value that responses do not show. A request gives it in Value,
+// and the installation stores it encrypted. A response has Stored in its
+// place, which a request that replaces the resource gives back to keep the
+// value, while the resource's URL stays the same. Or Key names the value by
+// its key in the secret store of the resource's space, which responses show.
+type Secret struct {
+	Value  string `json:"value,omitempty"`
+	Stored bool   `json:"stored,omitempty"`
+	Key    string `json:"key,omitempty"`
 }
 
 // Provider is a model provider: a model endpoint and what the requests to it
 // carry. Sandboxes never get its key or the values of its headers: the
 // egress gateway puts them into the requests to the provider.
 type Provider struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	ID string `json:"id"`
+	// Space is the name of the space that the provider is in. A request that
+	// creates the provider names it. One that replaces the provider may leave
+	// it out, and cannot change it.
+	Space string `json:"space"`
+	Name  string `json:"name"`
 	// URL is the base URL of the model endpoint.
 	URL string `json:"url"`
 	// Headers are the headers that every request to the endpoint carries
 	// besides its key.
 	Headers []Header `json:"headers,omitempty"`
-	// APIKey is the endpoint's key, in requests only. Every request to the
-	// endpoint carries it as a bearer token. A request that replaces a
-	// provider may leave it out to keep the key that the provider has,
-	// while the URL stays the same, or give "" for no key.
-	APIKey *string `json:"api_key,omitempty"`
-	// HasAPIKey reports whether the provider has a key.
-	HasAPIKey bool      `json:"has_api_key"`
+	// APIKey is the endpoint's key, if it takes one. Every request to the
+	// endpoint carries it as a bearer token.
+	APIKey *Credential `json:"api_key,omitempty"`
+	// Auth is AuthUserToken for a provider whose requests carry the token of
+	// the turn's sender as a bearer token, in place of a key. It is empty for
+	// one that has a key or none.
+	Auth      string    `json:"auth,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
@@ -66,6 +122,10 @@ type Provider struct {
 type Providers struct {
 	Providers []Provider `json:"providers"`
 }
+
+// AuthUserToken authorizes the requests to an endpoint with the token of the
+// turn's sender, where callers sign in.
+const AuthUserToken = "user_token"
 
 // Transports of MCP servers.
 const (
@@ -77,15 +137,21 @@ const (
 
 // McpServer is an MCP server, whose tools agents can use.
 type McpServer struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	ID string `json:"id"`
+	// Space is the name of the space that the server is in, as for a
+	// provider.
+	Space string `json:"space"`
+	Name  string `json:"name"`
 	// Transport is TransportHTTP or TransportStdio.
 	Transport string `json:"transport"`
 	// URL and Headers are those of a server over TransportHTTP. Every
 	// request to the server carries the headers, which the egress gateway
-	// puts into it: sandboxes never get their values.
+	// puts into it.
 	URL     string   `json:"url,omitempty"`
 	Headers []Header `json:"headers,omitempty"`
+	// Auth is AuthUserToken for a server over TransportHTTP whose requests
+	// carry the token of the turn's sender as a bearer token.
+	Auth string `json:"auth,omitempty"`
 	// Command, Args and Env are the command of a server over
 	// TransportStdio, its arguments and its environment variables. They
 	// reach the sandbox as they are.
@@ -104,7 +170,10 @@ type McpServers struct {
 // Agent is an agent: a harness with a model, instructions and tools. Clients
 // talk to it over the A2A protocol at /a2a/agents/{id}.
 type Agent struct {
-	ID          string `json:"id"`
+	ID string `json:"id"`
+	// Space is the name of the space that the agent is in, as for a
+	// provider. The agent's provider and MCP servers are in it too.
+	Space       string `json:"space"`
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
 	// Harness is the name of one of the installation's harnesses. It does
@@ -145,6 +214,11 @@ type Session struct {
 	// Sandbox is the state of the session's sandbox: "awake", "asleep" or
 	// "lost". It is empty if the session has none.
 	Sandbox string `json:"sandbox,omitempty"`
+	// ParentSession is the session whose agent opened this one over A2A,
+	// and RootSession the first session of that chain, which a client
+	// opened. Both are empty for a session that a client opened.
+	ParentSession string `json:"parent_session,omitempty"`
+	RootSession   string `json:"root_session,omitempty"`
 	// LastTurn is the session's newest turn.
 	LastTurn *Turn `json:"last_turn,omitempty"`
 }

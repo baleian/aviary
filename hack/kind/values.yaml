@@ -1,11 +1,15 @@
 # Values for the local cluster. make images writes the digests of the harness
 # and runner images into a values file of its own. egress.localhost is the
 # name that make deploy gives this machine, so that a model provider at
-# localhost reaches a model server on it. make gvisor copies the gVisor
-# releases into the chart's store at substrate.gvisor.location, under their
-# names at storage.googleapis.com.
+# localhost reaches a model server on it, and make deploy makes the Secret of
+# the encryption key. make gvisor copies the gVisor releases into the chart's
+# store at substrate.gvisor.location, under their names at
+# storage.googleapis.com.
 egress:
   localhost: host.aviary-system.svc.cluster.local
+encryption:
+  secret: aviary-encryption
+  key: k1
 sandbox:
   resources:
     limits: {cpu: "2", memory: 2Gi}

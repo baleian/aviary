@@ -1,17 +1,20 @@
 -- name: CreateProvider :one
-insert into providers (id, name, url, headers, api_key)
-values (@id, @name, @url, sqlc.narg(headers), sqlc.narg(api_key))
+insert into providers (id, space_id, name, url, headers, api_key, api_key_sealed, api_key_ref, auth)
+values (@id, @space_id, @name, @url, sqlc.narg(headers), sqlc.narg(api_key), sqlc.narg(api_key_sealed), sqlc.narg(api_key_ref), @auth)
 returning *;
 
 -- name: GetProvider :one
 select * from providers where id = @id;
 
 -- name: ListProviders :many
-select * from providers order by created_at, id;
+-- Lists the providers of the space, or of every space if it is null.
+select * from providers
+where sqlc.narg(space_id)::uuid is null or space_id = sqlc.narg(space_id)
+order by created_at, id;
 
 -- name: ReplaceProvider :one
 update providers set name = @name, url = @url, headers = sqlc.narg(headers), api_key = sqlc.narg(api_key),
-       updated_at = now()
+       api_key_sealed = sqlc.narg(api_key_sealed), api_key_ref = sqlc.narg(api_key_ref), auth = @auth, updated_at = now()
 where id = @id
 returning *;
 
@@ -19,20 +22,23 @@ returning *;
 delete from providers where id = @id;
 
 -- name: CreateMcpServer :one
-insert into mcp_servers (id, name, transport, url, headers, command, args, env)
-values (@id, @name, @transport, sqlc.narg(url), sqlc.narg(headers), sqlc.narg(command), sqlc.narg(args),
-        sqlc.narg(env))
+insert into mcp_servers (id, space_id, name, transport, url, headers, command, args, env, auth)
+values (@id, @space_id, @name, @transport, sqlc.narg(url), sqlc.narg(headers), sqlc.narg(command), sqlc.narg(args),
+        sqlc.narg(env), @auth)
 returning *;
 
 -- name: GetMcpServer :one
 select * from mcp_servers where id = @id;
 
 -- name: ListMcpServers :many
-select * from mcp_servers order by created_at, id;
+-- Lists the MCP servers of the space, or of every space if it is null.
+select * from mcp_servers
+where sqlc.narg(space_id)::uuid is null or space_id = sqlc.narg(space_id)
+order by created_at, id;
 
 -- name: ReplaceMcpServer :one
 update mcp_servers set name = @name, transport = @transport, url = sqlc.narg(url), headers = sqlc.narg(headers),
-       command = sqlc.narg(command), args = sqlc.narg(args), env = sqlc.narg(env), updated_at = now()
+       command = sqlc.narg(command), args = sqlc.narg(args), env = sqlc.narg(env), auth = @auth, updated_at = now()
 where id = @id
 returning *;
 
@@ -40,15 +46,18 @@ returning *;
 delete from mcp_servers where id = @id;
 
 -- name: CreateAgent :one
-insert into agents (id, name, description, harness, instructions, provider_id, model)
-values (@id, @name, @description, @harness, @instructions, @provider_id::uuid, @model)
+insert into agents (id, space_id, name, description, harness, instructions, provider_id, model)
+values (@id, @space_id, @name, @description, @harness, @instructions, @provider_id::uuid, @model)
 returning *;
 
 -- name: GetAgent :one
 select * from agents where id = @id;
 
 -- name: ListAgents :many
-select * from agents where deleted_at is null order by created_at, id;
+-- Lists the agents of the space, or of every space if it is null.
+select * from agents
+where deleted_at is null and (sqlc.narg(space_id)::uuid is null or space_id = sqlc.narg(space_id))
+order by created_at, id;
 
 -- name: ReplaceAgent :one
 -- Returns no row if the agent does not exist or is deleted.
@@ -97,8 +106,10 @@ insert into agent_mcp_servers (agent_id, mcp_server_id) values (@agent_id, @mcp_
 -- Returns no row if the agent does not exist or is deleted. It takes the key
 -- share lock that the insert takes anyway, but before reading the agent, so
 -- that an agent being deleted is read as deleted.
-insert into sessions (id, agent_id)
-select @id::uuid, agents.id from agents
+insert into sessions (id, agent_id, parent_id, root_id, depth, owner_issuer, owner_subject)
+select @id::uuid, agents.id, sqlc.narg(parent_id)::uuid, sqlc.narg(root_id)::uuid, @depth::integer,
+       sqlc.narg(owner_issuer)::text, sqlc.narg(owner_subject)::text
+from agents
 where agents.id = @agent_id and agents.deleted_at is null
 for key share
 returning *;
@@ -156,6 +167,19 @@ returning *;
 -- increase with creation time.
 select * from sessions where agent_id = @agent_id and id < @before order by id desc limit @count;
 
+-- name: ListOwnedSessions :many
+-- Lists the agent's sessions of the owner with IDs below @before, newest
+-- first.
+select * from sessions
+where agent_id = @agent_id and owner_subject = @owner_subject and owner_issuer = @owner_issuer and id < @before
+order by id desc limit @count;
+
+-- name: LockSessionTurns :exec
+-- Waits for the advisory lock of the session's turns and holds it until the
+-- transaction ends, so that the messages that reach a session at once are
+-- numbered one after another.
+select pg_advisory_xact_lock(hashtextextended('aviary:session:' || (@session_id::uuid)::text, 0));
+
 -- name: LockQueue :exec
 -- Waits for the advisory lock of this schema's queue and holds it until the
 -- transaction ends. Other schemas of the database have queues of their own.
@@ -163,10 +187,10 @@ select pg_advisory_xact_lock(hashtextextended('aviary:queue:' || current_schema(
 
 -- name: CreateTurn :one
 -- Returns no row if the session does not exist or has ended.
-insert into turns (id, session_id, seq, state)
+insert into turns (id, session_id, seq, state, sender_issuer, sender_subject)
 select @id::uuid, sessions.id,
        (select coalesce(max(seq), 0) + 1 from turns where session_id = sessions.id),
-       'queued'
+       'queued', sqlc.narg(sender_issuer)::text, sqlc.narg(sender_subject)::text
 from sessions where sessions.id = @session_id and sessions.ended_at is null
 returning *;
 
@@ -195,29 +219,39 @@ where turns.id = @id;
 select count(*) from turns where state = 'queued';
 
 -- name: NextTurns :many
--- Lists the oldest queued turns, with their sessions' sandboxes.
+-- Lists the queued turns that are next in their sessions, with their
+-- sessions' sandboxes, the longest waiting first. A turn waits from its
+-- message, or from when the turns before it in its session ended; waited is
+-- in seconds.
 select turns.id as turn_id, turns.session_id, agents.harness, coalesce(sessions.sandbox, '') as sandbox,
-       coalesce(sessions.sandbox_state, '') as sandbox_state,
-       extract(epoch from now() - turns.created_at)::float8 as waited
+       coalesce(sessions.sandbox_state, '') as sandbox_state, coalesce(spaces.atespace, '')::text as atespace,
+       extract(epoch from now() - next.since)::float8 as waited
 from turns
+cross join lateral (select greatest(turns.created_at, max(earlier.ended_at)) as since from turns earlier
+                    where earlier.session_id = turns.session_id and earlier.seq < turns.seq) as next
 join sessions on sessions.id = turns.session_id
 join agents on agents.id = sessions.agent_id
+join spaces on spaces.id = agents.space_id
 where turns.state = 'queued'
-order by turns.created_at, turns.id
+  and not exists (select 1 from turns ahead
+                  where ahead.session_id = turns.session_id and ahead.ended_at is null and ahead.seq < turns.seq)
+order by next.since, turns.id
 limit @max;
 
 -- name: IdleSandboxes :many
 -- Lists the sessions whose sandboxes are recorded awake and idle, as
 -- Store.IdleSandboxes describes, the longest idle first; idle is in seconds.
--- A session's unfinished turn is its last.
+-- A session's oldest unfinished turn is the one that runs, if any does.
 select sessions.id, coalesce(sessions.sandbox, '') as sandbox,
-       extract(epoch from now() - coalesce(last.ended_at, last.waiting_since, sessions.created_at))::float8 as idle
+       extract(epoch from now() - coalesce(oldest.waiting_since, last.ended_at, sessions.created_at))::float8 as idle
 from sessions
-left join lateral (select turns.id, turns.ended_at, turns.waiting_since, turns.cancel_requested_at from turns
+left join lateral (select turns.id, turns.waiting_since, turns.cancel_requested_at from turns
+                   where turns.session_id = sessions.id and turns.ended_at is null
+                   order by turns.seq limit 1) as oldest on true
+left join lateral (select turns.ended_at from turns
                    where turns.session_id = sessions.id order by turns.seq desc limit 1) as last on true
 where sessions.sandbox is not null and sessions.sandbox_state = 'awake'
-  and (last.id is null or last.ended_at is not null
-       or (last.waiting_since is not null and last.cancel_requested_at is null))
+  and (oldest.id is null or (oldest.waiting_since is not null and oldest.cancel_requested_at is null))
 order by idle desc, sessions.id
 limit @max;
 
@@ -248,40 +282,59 @@ update turns set state = 'running' where id = @id and state in ('dispatching', '
 
 -- name: FollowedTurn :one
 select sqlc.embed(turns), agents.id as agent_id, agents.harness, agents.instructions, agents.model,
-       sessions.sandbox, sessions.sandbox_state,
+       sessions.sandbox, sessions.sandbox_state, coalesce(spaces.atespace, '')::text as atespace,
        extract(epoch from now() - coalesce(turns.dispatched_at, turns.created_at))::float8 as dispatched
 from turns
 join sessions on sessions.id = turns.session_id
 join agents on agents.id = sessions.agent_id
+join spaces on spaces.id = agents.space_id
 where turns.id = @id;
 
+-- name: RunningTurn :one
+-- Returns the session's running turn. An index of the turns that have not
+-- ended serves it.
+select id from turns
+where session_id = @session_id and ended_at is null and state = 'running';
+
 -- name: RunningProvider :one
--- Returns the session's running turn, its agent and the provider of the
--- agent's model. The index of the unfinished turns serves it.
-select turns.id as turn_id, sessions.agent_id, sqlc.embed(providers)
+-- Returns the session's running turn, its agent and the agent's space, the
+-- turn's sender, and the provider of the agent's model. An index of the
+-- turns that have not ended serves it.
+select turns.id as turn_id, sessions.agent_id, coalesce(sessions.sandbox, '')::text as sandbox, spaces.name as space,
+       coalesce(turns.sender_issuer, '')::text as sender_issuer, coalesce(turns.sender_subject, '')::text as sender_subject,
+       sqlc.embed(providers)
 from turns
 join sessions on sessions.id = turns.session_id
 join agents on agents.id = sessions.agent_id
+join spaces on spaces.id = agents.space_id
 join providers on providers.id = agents.provider_id
 where turns.session_id = @session_id and turns.ended_at is null and turns.state = 'running';
 
 -- name: RunningMcpServer :one
--- Returns the session's running turn, its agent and the MCP server, if the
--- agent uses the server.
-select turns.id as turn_id, sessions.agent_id, sqlc.embed(mcp_servers)
+-- Returns the session's running turn, its agent and the agent's space, the
+-- turn's sender, and the MCP server, if the agent uses the server.
+select turns.id as turn_id, sessions.agent_id, coalesce(sessions.sandbox, '')::text as sandbox, spaces.name as space,
+       coalesce(turns.sender_issuer, '')::text as sender_issuer, coalesce(turns.sender_subject, '')::text as sender_subject,
+       sqlc.embed(mcp_servers)
 from turns
 join sessions on sessions.id = turns.session_id
+join agents on agents.id = sessions.agent_id
+join spaces on spaces.id = agents.space_id
 join agent_mcp_servers on agent_mcp_servers.agent_id = sessions.agent_id
 join mcp_servers on mcp_servers.id = agent_mcp_servers.mcp_server_id
 where turns.session_id = @session_id and turns.ended_at is null and turns.state = 'running'
   and mcp_servers.id = @server_id;
 
 -- name: LastDispatchedTurn :one
--- Returns the session's dispatched turn with the highest number, and its
--- agent; the unique key on (session_id, seq) serves the order.
-select turns.id as turn_id, sessions.agent_id
+-- Returns the session's dispatched turn with the highest number, its agent
+-- and the agent's space, and the turn's sender; the unique key on
+-- (session_id, seq) serves the order.
+select turns.id as turn_id, sessions.agent_id, coalesce(sessions.sandbox, '')::text as sandbox, spaces.name as space,
+       coalesce(turns.sender_issuer, '')::text as sender_issuer, coalesce(turns.sender_subject, '')::text as sender_subject
 from turns
 join sessions on sessions.id = turns.session_id
+join agents on agents.id = sessions.agent_id
+join spaces on spaces.id = agents.space_id
 where turns.session_id = @session_id and turns.dispatched_at is not null
 order by turns.seq desc
 limit 1;
@@ -334,8 +387,15 @@ where id = @id and ended_at is null
 returning *;
 
 -- name: ExpireTurns :many
+-- Expires the queued turns that are next in their sessions and have waited
+-- longer than the seconds, as NextTurns counts the wait.
 update turns set state = 'expired', ended_at = now()
-where state = 'queued' and created_at < now() - make_interval(secs => @seconds::float8)
+where state = 'queued'
+  and not exists (select 1 from turns ahead
+                  where ahead.session_id = turns.session_id and ahead.ended_at is null and ahead.seq < turns.seq)
+  and greatest(created_at, (select max(earlier.ended_at) from turns earlier
+                            where earlier.session_id = turns.session_id and earlier.seq < turns.seq))
+      < now() - make_interval(secs => @seconds::float8)
 returning *;
 
 -- name: EndTurn :one
@@ -358,3 +418,40 @@ update turns set ended_at = now(), state = ending.state,
 from ending
 where turns.id = @id and turns.ended_at is null
 returning turns.*;
+
+-- name: ListSpaces :many
+select * from spaces where deleted_at is null order by name;
+
+-- name: GetSpace :one
+select * from spaces where id = @id;
+
+-- name: GetSpaceNamed :one
+select * from spaces where name = @name and deleted_at is null;
+
+-- name: CreateSpace :one
+insert into spaces (id, name, atespace) values (@id, @name, @atespace) returning *;
+
+-- name: DeleteSpace :exec
+update spaces set deleted_at = now() where id = @id and deleted_at is null;
+
+-- name: DeletedSpaces :many
+-- Lists the deleted spaces in which something may be left.
+select * from spaces where deleted_at is not null and emptied_at is null order by deleted_at;
+
+-- name: EmptySpace :exec
+update spaces set emptied_at = now() where id = @id;
+
+-- name: SpaceAtespaces :many
+-- Lists the atespaces in which a space may have sandboxes.
+select atespace::text from spaces where atespace is not null and emptied_at is null order by atespace;
+
+-- name: UnfinishedTurnsOfSpace :many
+select turns.id from turns
+join sessions on sessions.id = turns.session_id
+join agents on agents.id = sessions.agent_id
+where agents.space_id = @space_id and turns.ended_at is null;
+
+-- name: CountSandboxesOfSpace :one
+select count(*) from sessions
+join agents on agents.id = sessions.agent_id
+where agents.space_id = @space_id and sessions.sandbox is not null;

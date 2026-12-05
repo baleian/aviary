@@ -30,7 +30,7 @@ http://localhost:3000.
 ## The egress log
 
 Substrate's egress gateway logs every connection and request that leaves a
-sandbox, with the turn, session and agent that it is for: see
+sandbox, with the turn, session, agent, space and user that it is for: see
 [The log](./egress.md#the-log). The Aviary dashboard shows these lines in a
 table. It reads them from a Loki data source whose lines carry the `app`
 label of their pod and the name of their `container`, as Alloy labels them

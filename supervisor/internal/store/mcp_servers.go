@@ -11,8 +11,10 @@ import (
 	"aviary/supervisor/internal/store/internal/db"
 )
 
+// CreateMcpServer creates the server, with its ID if it has one, as
+// CreateProvider does.
 func (s *Store) CreateMcpServer(ctx context.Context, server McpServer) (McpServer, error) {
-	id, err := uuid.NewV7()
+	id, err := idOf(server.ID)
 	if err != nil {
 		return McpServer{}, err
 	}
@@ -21,8 +23,8 @@ func (s *Store) CreateMcpServer(ctx context.Context, server McpServer) (McpServe
 		return McpServer{}, err
 	}
 	row, err := s.queries.CreateMcpServer(ctx, db.CreateMcpServerParams{
-		ID: id, Name: server.Name, Transport: server.Transport, Url: columns.url, Headers: columns.headers,
-		Command: columns.command, Args: columns.args, Env: columns.env,
+		ID: id, SpaceID: spaceOr(server.Space), Name: server.Name, Transport: server.Transport, Url: columns.url,
+		Headers: columns.headers, Command: columns.command, Args: columns.args, Env: columns.env, Auth: authOr(server.Auth),
 	})
 	if err != nil {
 		return McpServer{}, err
@@ -42,8 +44,10 @@ func (s *Store) McpServer(ctx context.Context, id uuid.UUID) (McpServer, error) 
 }
 
 // McpServers returns the MCP servers in creation order.
-func (s *Store) McpServers(ctx context.Context) ([]McpServer, error) {
-	rows, err := s.queries.ListMcpServers(ctx)
+// McpServers returns the MCP servers of the space, or of every space if space
+// is uuid.Nil, in creation order.
+func (s *Store) McpServers(ctx context.Context, space uuid.UUID) ([]McpServer, error) {
+	rows, err := s.queries.ListMcpServers(ctx, optionalID(space))
 	if err != nil {
 		return nil, err
 	}
@@ -65,7 +69,7 @@ func (s *Store) ReplaceMcpServer(ctx context.Context, server McpServer) (McpServ
 	}
 	row, err := s.queries.ReplaceMcpServer(ctx, db.ReplaceMcpServerParams{
 		ID: server.ID, Name: server.Name, Transport: server.Transport, Url: columns.url, Headers: columns.headers,
-		Command: columns.command, Args: columns.args, Env: columns.env,
+		Command: columns.command, Args: columns.args, Env: columns.env, Auth: authOr(server.Auth),
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return McpServer{}, ErrNotFound
@@ -120,7 +124,8 @@ func columnsOf(server McpServer) (mcpServerColumns, error) {
 
 func mcpServerFrom(row db.McpServer) (McpServer, error) {
 	server := McpServer{
-		ID: row.ID, Name: row.Name, Transport: row.Transport, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
+		ID: row.ID, Space: row.SpaceID, Name: row.Name, Transport: row.Transport, Auth: row.Auth,
+		CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
 	}
 	if row.Url != nil {
 		server.URL = *row.Url

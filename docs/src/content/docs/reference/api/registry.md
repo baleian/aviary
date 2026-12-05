@@ -1,11 +1,11 @@
 ---
 title: Registry
-description: The requests that register model providers, MCP servers and agents, and list the harnesses.
+description: The requests that register model providers, MCP servers and agents, and list the harnesses and the spaces.
 ---
 
-The registry belongs to the installation: every model provider, MCP server
-and agent is the installation's, named by its ID. The requests and
-responses are the Go types of the package `aviary/api/v1`.
+Every model provider, MCP server and agent is in a space, and is named by
+its ID. The requests and responses are the Go types of the package
+`aviary/api/v1`.
 
 ## Harnesses
 
@@ -15,6 +15,28 @@ installation's values name them:
 ```json
 {"harnesses": [{"name": "codex"}, {"name": "opencode"}]}
 ```
+
+## Spaces
+
+The installation declares its [spaces](../../operate/spaces.md) with Space
+resources. `GET /v1/spaces` lists them, in the order of their names: where
+callers [sign in](../../operate/sign-in.md#roles), those in which the caller
+has a `role`, `editor` or `member`, and every space for an administrator.
+`secret_store` is set for a space that declares a
+[secret store](../../operate/spaces.md#a-spaces-secret-store).
+
+```json
+{"spaces": [{"name": "default", "created_at": "2026-12-01T09:00:00Z", "role": "member"}]}
+```
+
+A request that registers a provider, an MCP server or an agent may name its
+`space`, and without one registers it in the space `default`. A resource
+keeps its space: a request that replaces it may leave `space` out, and
+cannot change it. An agent's provider and MCP servers are in the agent's
+space. The lists take `?space=` for the resources of one space, and list
+those of every space without it. Where callers sign in, a list has what the
+caller may see: the providers and MCP servers of the spaces in which it is
+an editor, and the agents of those in which it has a role.
 
 ## Model providers
 
@@ -29,10 +51,11 @@ installation's values name them:
 ```json
 {
   "id": "0193a8b0-1c2d-7e3f-8a4b-5c6d7e8f9a0b",
+  "space": "default",
   "name": "models",
   "url": "https://api.openai.com/v1",
-  "headers": [{"name": "openai-organization"}],
-  "has_api_key": true,
+  "headers": [{"name": "openai-organization", "value": "org-acme"}],
+  "api_key": {"secret": {"stored": true}},
   "created_at": "2026-12-01T09:00:00Z",
   "updated_at": "2026-12-01T09:00:00Z"
 }
@@ -42,15 +65,28 @@ installation's values name them:
 | --- | --- |
 | `name` | Required. Free text. |
 | `url` | Required. The base URL of the model endpoint: `https://` or `http://`, without a user name, query or fragment, at a host name rather than an IP address. A URL at `localhost` or a loopback address is taken only if the installation names its place in `egress.localhost`. |
-| `headers` | Headers that every request to the endpoint carries besides the key, as `{"name": …, "value": …}`, at most 15. A name has only lowercase letters, digits, `-`, `.`, `_` and `~`, and is not `authorization`, a header that says where a request goes or how it is carried, or one that begins with `x-aviary-`, `x-envoy-` or `mcp-`. Names and values have at most 8192 bytes together. Responses name the headers without their values. |
-| `api_key` | In requests only: the key, which every request to the endpoint carries as `Authorization: Bearer <key>`. |
-| `has_api_key` | In responses only: whether the provider has a key. |
+| `headers` | Headers that every request to the endpoint carries besides the key, at most 15, each a `name` with a [value](#values). A name has only lowercase letters, digits, `-`, `.`, `_` and `~`, and is not `authorization`, a header that says where a request goes or how it is carried, or one that begins with `x-aviary-`, `x-envoy-` or `mcp-`. Names and values have at most 8192 bytes together. |
+| `api_key` | The key, if the endpoint takes one, as a [value](#values). Every request to the endpoint carries it as `Authorization: Bearer <key>`. |
+| `auth` | `user_token` for a provider whose requests carry the token of the turn's sender as `Authorization: Bearer`, in place of a key, where callers [sign in](../../operate/sign-in.md#users-tokens), the installation has an encryption key, and `auth.userTokenHosts` names the URL's host. Left out for a key, or none. |
 
-`PUT` replaces the provider, and keeps two things that a request leaves
-out, while the URL stays the same: the key, if the request has no `api_key`,
-and the value of a header whose `value` is empty. When the URL changes, a
-request that leaves them out is refused, so that they go to no other
-endpoint. `"api_key": ""` removes the key.
+`PUT` replaces the provider: a header or a key that the request leaves out
+is gone. What a response shows can be sent back as it is, and keeps the
+stored secrets, while the URL stays the same.
+
+### Values
+
+A key or a header's value is in plain text, or a secret:
+
+| Form | Stored | Shown |
+| --- | --- | --- |
+| `{"value": "…"}` | As it is. | As it is. |
+| `{"secret": {"value": "…"}}` | Encrypted with the installation's [key](../../operate/installation.md#encryption-keys). The API refuses it if the installation has none. | As `{"secret": {"stored": true}}`. |
+| `{"secret": {"stored": true}}` | The secret that is stored, unchanged. Only while the URL stays the same: when the URL changes, the secret's value must be given again, so that it goes to no other endpoint. | |
+| `{"secret": {"key": "…"}}` | The name of a key in the [secret store](../../operate/spaces.md#a-spaces-secret-store) of the resource's space, which the egress gateway reads when it needs the value. The space must declare a store that has the key. | As it is. |
+
+A header has its form beside its name, as in
+`{"name": "x-tenant", "value": "acme"}`. Either way, the egress gateway puts
+the value into the requests, and sandboxes never get it.
 
 ## MCP servers
 
@@ -65,10 +101,11 @@ endpoint. `"api_key": ""` removes the key.
 ```json
 {
   "id": "0193a8b0-2d3e-7f40-9b5c-6d7e8f9a0b1c",
+  "space": "default",
   "name": "search",
   "transport": "http",
   "url": "https://mcp.example.com/mcp",
-  "headers": [{"name": "authorization"}],
+  "headers": [{"name": "authorization", "secret": {"stored": true}}],
   "created_at": "2026-12-01T09:00:00Z",
   "updated_at": "2026-12-01T09:00:00Z"
 }
@@ -78,7 +115,7 @@ endpoint. `"api_key": ""` removes the key.
 | --- | --- |
 | `name` | Required. Free text, from which the harness names the server's tools. |
 | `transport` | Required. `http` for a server at a URL, over Streamable HTTP, or `stdio` for a command that the harness runs in the sandbox. |
-| `url`, `headers` | With `http` only. As a provider's, with at most 20 headers, which may include `authorization`. `PUT` keeps the values of headers as a provider's does. |
+| `url`, `headers`, `auth` | With `http` only. As a provider's, with at most 20 headers, which may include `authorization` unless `auth` is `user_token`, and with [values](#values) of the same forms. |
 | `command`, `args`, `env` | With `stdio` only. The command, required, its arguments, and its environment variables, as an object of names and values. They reach the sandbox as they are. Names have letters, digits and `_`, and do not begin with a digit; no text has a NUL character. |
 
 ## Agents
@@ -94,6 +131,7 @@ endpoint. `"api_key": ""` removes the key.
 ```json
 {
   "id": "0193a8b0-3e4f-7051-8c6d-7e8f9a0b1c2d",
+  "space": "default",
   "name": "reviewer",
   "description": "Reviews changes",
   "harness": "codex",

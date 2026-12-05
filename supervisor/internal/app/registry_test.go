@@ -1,9 +1,12 @@
 package app
 
 import (
+	"bytes"
+	"encoding/json"
 	"net/http"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -23,66 +26,144 @@ func TestHarnessesAreThoseOfTheInstallation(t *testing.T) {
 	}
 }
 
-// A provider's key and the values of its headers are written, never read.
-func TestProvidersKeepTheirSecretsToThemselves(t *testing.T) {
+// What is registered is in a space: the one that the request names, or the
+// default space. A list can ask for the resources of one space. A resource
+// keeps its space.
+func TestRegisteredResourcesAreInSpaces(t *testing.T) {
 	t.Parallel()
 	s := install(t).supervisor()
-	id := s.create("/v1/providers", `{"name": "models", "url": "https://models.example.com/v1",
-		"headers": [{"name": "X-Tenant", "value": "acme"}], "api_key": "sk-a-key"}`)
-
-	var read v1.Provider
-	if status := s.request("GET", "/v1/providers/"+id, "", &read); status != http.StatusOK {
-		t.Fatalf("status %d", status)
+	var spaces v1.Spaces
+	if status := s.request("GET", "/v1/spaces", "", &spaces); status != http.StatusOK || len(spaces.Spaces) != 1 || spaces.Spaces[0].Name != "default" {
+		t.Fatalf("GET /v1/spaces: status %d, %+v, want the default space", status, spaces)
 	}
-	if read.Name != "models" || read.URL != "https://models.example.com/v1" || !read.HasAPIKey || read.APIKey != nil ||
-		!reflect.DeepEqual(read.Headers, []v1.Header{{Name: "x-tenant"}}) {
-		t.Errorf("provider = %+v", read)
+	var created v1.Provider
+	if status := s.request("POST", "/v1/providers", `{"name": "models", "url": "https://models.example.com/v1"}`, &created); status != http.StatusCreated || created.Space != "default" {
+		t.Fatalf("a provider that names no space: status %d, %+v, want it in the default space", status, created)
 	}
-	stored, err := s.store.Provider(t.Context(), uuid.MustParse(id))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if stored.APIKey != "sk-a-key" || stored.Headers[0].Value != "acme" {
-		t.Errorf("stored provider = %+v", stored)
+	server := s.create("/v1/mcp-servers", `{"space": "default", "name": "docs", "transport": "http", "url": "https://docs.example.com/mcp"}`)
+	agent := s.create("/v1/agents", `{"space": "default", "name": "an agent", "harness": "opencode", "model": "a-model", "provider": "`+created.ID+`", "mcp_servers": ["`+server+`"]}`)
+	var read v1.Agent
+	if s.request("GET", "/v1/agents/"+agent, "", &read); read.Space != "default" {
+		t.Errorf("agent = %+v, want it in the default space", read)
 	}
 
 	var listed v1.Providers
-	s.request("GET", "/v1/providers", "", &listed)
-	if len(listed.Providers) != 1 || listed.Providers[0].ID != id || listed.Providers[0].APIKey != nil {
-		t.Errorf("providers = %+v", listed.Providers)
+	if status := s.request("GET", "/v1/providers?space=default", "", &listed); status != http.StatusOK || len(listed.Providers) != 1 || listed.Providers[0].Space != "default" {
+		t.Errorf("the providers of the default space: status %d, %+v", status, listed)
+	}
+	for _, refused := range []struct{ method, path, body string }{
+		{"POST", "/v1/providers", `{"space": "nowhere", "name": "models", "url": "https://models.example.com/v1"}`},
+		{"GET", "/v1/agents?space=nowhere", ""},
+		{"PUT", "/v1/providers/" + created.ID, `{"space": "elsewhere", "name": "models", "url": "https://models.example.com/v1"}`},
+	} {
+		if code := s.refused(http.StatusBadRequest, refused.method, refused.path, refused.body); code != "invalid_request" {
+			t.Errorf("%s %s: %s, want invalid_request", refused.method, refused.path, code)
+		}
+	}
+	var replaced v1.Provider
+	if s.request("PUT", "/v1/providers/"+created.ID, `{"name": "renamed", "url": "https://models.example.com/v1"}`, &replaced); replaced.Space != "default" || replaced.Name != "renamed" {
+		t.Errorf("a provider replaced without its space = %+v, want it in the default space", replaced)
 	}
 }
 
-// A provider that is replaced keeps its key and the values of its headers
-// while its URL stays the same, so that they go to no other endpoint.
+// A provider's secrets are stored sealed, and responses show only that they
+// are stored. Its values in plain text are stored and shown as they are.
+func TestProvidersKeepTheirSecretsToThemselves(t *testing.T) {
+	t.Parallel()
+	i := install(t)
+	s := i.supervisor()
+	id := s.create("/v1/providers", `{"name": "models", "url": "https://models.example.com/v1",
+		"headers": [{"name": "X-Tenant", "value": "acme"}, {"name": "x-token", "secret": {"value": "t0k3n"}}],
+		"api_key": {"secret": {"value": "sk-a-key"}}}`)
+
+	var raw json.RawMessage
+	if status := s.request("GET", "/v1/providers/"+id, "", &raw); status != http.StatusOK {
+		t.Fatalf("status %d", status)
+	}
+	var read v1.Provider
+	if err := json.Unmarshal(raw, &read); err != nil {
+		t.Fatal(err)
+	}
+	stored := &v1.Secret{Stored: true}
+	if read.Name != "models" || !reflect.DeepEqual(read.APIKey, &v1.Credential{Secret: stored}) || !reflect.DeepEqual(read.Headers, []v1.Header{
+		{Name: "x-tenant", Credential: v1.Credential{Value: "acme"}}, {Name: "x-token", Credential: v1.Credential{Secret: stored}},
+	}) {
+		t.Errorf("provider = %s", raw)
+	}
+	if strings.Contains(string(raw), "sk-a-key") || strings.Contains(string(raw), "t0k3n") {
+		t.Errorf("the provider shows its secrets: %s", raw)
+	}
+	kept, err := s.store.Provider(t.Context(), uuid.MustParse(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kept.APIKey.Plain != "" || strings.Contains(string(kept.APIKey.Sealed), "sk-a-key") {
+		t.Errorf("the stored key = %+v, want it sealed", kept.APIKey)
+	}
+	if key, err := i.keys.Open(kept.APIKey.Sealed, kept.KeyPlace()); err != nil || key != "sk-a-key" {
+		t.Errorf("the stored key opens as %q, %v", key, err)
+	}
+	if token, err := i.keys.Open(kept.Headers[1].Sealed, kept.HeaderPlace("x-token")); err != nil || token != "t0k3n" {
+		t.Errorf("the stored header opens as %q, %v", token, err)
+	}
+
+	var plain v1.Provider
+	s.request("GET", "/v1/providers/"+s.create("/v1/providers", `{"name": "local", "url": "https://local.example.com/v1",
+		"api_key": {"value": "sk-plain"}}`), "", &plain)
+	if !reflect.DeepEqual(plain.APIKey, &v1.Credential{Value: "sk-plain"}) {
+		t.Errorf("a key in plain text = %+v, want it shown", plain.APIKey)
+	}
+}
+
+// A provider that is replaced keeps its stored secrets while its URL stays
+// the same, so that they go to no other endpoint. What a response shows can
+// be sent back as it is.
 func TestReplacedProvidersKeepTheirSecretsAtTheSameURL(t *testing.T) {
 	t.Parallel()
 	s := install(t).supervisor()
 	id := s.create("/v1/providers", `{"name": "models", "url": "https://models.example.com/v1",
-		"headers": [{"name": "x-tenant", "value": "acme"}], "api_key": "sk-a-key"}`)
+		"headers": [{"name": "x-tenant", "secret": {"value": "acme"}}], "api_key": {"secret": {"value": "sk-a-key"}}}`)
 	path := "/v1/providers/" + id
-
-	if status := s.request("PUT", path, `{"name": "renamed", "url": "https://models.example.com/v1",
-		"headers": [{"name": "x-tenant"}]}`, nil); status != http.StatusOK {
-		t.Fatalf("replace with the same URL: status %d", status)
-	}
-	stored, err := s.store.Provider(t.Context(), uuid.MustParse(id))
+	before, err := s.store.Provider(t.Context(), uuid.MustParse(id))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if stored.Name != "renamed" || stored.APIKey != "sk-a-key" || stored.Headers[0].Value != "acme" {
-		t.Errorf("stored provider = %+v", stored)
+
+	var read v1.Provider
+	s.request("GET", path, "", &read)
+	read.Name = "renamed"
+	if status := s.request("PUT", path, encode(t, read), nil); status != http.StatusOK {
+		t.Fatalf("replace with what was read: status %d", status)
+	}
+	after, err := s.store.Provider(t.Context(), uuid.MustParse(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Name != "renamed" || !bytes.Equal(after.APIKey.Sealed, before.APIKey.Sealed) || !bytes.Equal(after.Headers[0].Sealed, before.Headers[0].Sealed) {
+		t.Errorf("stored provider = %+v, want its secrets kept", after)
 	}
 
 	elsewhere := `"name": "models", "url": "https://elsewhere.example.com/v1"`
-	s.refused(http.StatusBadRequest, "PUT", path, `{`+elsewhere+`, "headers": [{"name": "x-tenant", "value": "acme"}]}`)
-	s.refused(http.StatusBadRequest, "PUT", path, `{`+elsewhere+`, "headers": [{"name": "x-tenant"}], "api_key": "sk-b"}`)
-	if status := s.request("PUT", path, `{`+elsewhere+`, "api_key": ""}`, nil); status != http.StatusOK {
+	s.refused(http.StatusBadRequest, "PUT", path, `{`+elsewhere+`, "api_key": {"secret": {"stored": true}}}`)
+	s.refused(http.StatusBadRequest, "PUT", path, `{`+elsewhere+`, "headers": [{"name": "x-tenant", "secret": {"stored": true}}]}`)
+	if status := s.request("PUT", path, `{`+elsewhere+`}`, nil); status != http.StatusOK {
 		t.Fatalf("replace without the key: status %d", status)
 	}
-	if stored, _ = s.store.Provider(t.Context(), uuid.MustParse(id)); stored.APIKey != "" || len(stored.Headers) != 0 {
-		t.Errorf("stored provider = %+v", stored)
+	if after, _ = s.store.Provider(t.Context(), uuid.MustParse(id)); !after.APIKey.IsZero() || len(after.Headers) != 0 {
+		t.Errorf("stored provider = %+v, want no key and no headers", after)
 	}
+}
+
+// An installation without an encryption key takes no secrets, and values in
+// plain text.
+func TestSecretsNeedAnEncryptionKey(t *testing.T) {
+	t.Parallel()
+	i := install(t)
+	i.keys = nil
+	s := i.supervisor()
+	s.refused(http.StatusBadRequest, "POST", "/v1/providers", `{"name": "models", "url": "https://models.example.com/v1",
+		"api_key": {"secret": {"value": "sk-a-key"}}}`)
+	s.create("/v1/providers", `{"name": "models", "url": "https://models.example.com/v1", "api_key": {"value": "sk-a-key"}}`)
 }
 
 func TestInvalidProvidersAreRefused(t *testing.T) {
@@ -103,7 +184,13 @@ func TestInvalidProvidersAreRefused(t *testing.T) {
 		`{"name": "models", "url": "https://models.example.com", "headers": [{"name": "x-a b", "value": "1"}]}`,
 		`{"name": "models", "url": "https://models.example.com", "headers": [{"name": "x-a"}]}`,
 		`{"name": "models", "url": "https://models.example.com", "headers": [{"name": "x-a", "value": "1"}, {"name": "X-A", "value": "2"}]}`,
-		`{"name": "models", "url": "https://models.example.com", "api_key": "line\nbreak"}`,
+		`{"name": "models", "url": "https://models.example.com", "api_key": {"value": "line\nbreak"}}`,
+		`{"name": "models", "url": "https://models.example.com", "api_key": {"secret": {"value": "line\nbreak"}}}`,
+		`{"name": "models", "url": "https://models.example.com", "api_key": "sk-a-key"}`,
+		`{"name": "models", "url": "https://models.example.com", "api_key": {}}`,
+		`{"name": "models", "url": "https://models.example.com", "api_key": {"value": "a", "secret": {"value": "b"}}}`,
+		`{"name": "models", "url": "https://models.example.com", "api_key": {"secret": {}}}`,
+		`{"name": "models", "url": "https://models.example.com", "api_key": {"secret": {"stored": true}}}`,
 		`{"name": "models", "url": "https://models.example.com", "unknown": true}`,
 		`not JSON`,
 	} {
@@ -113,7 +200,7 @@ func TestInvalidProvidersAreRefused(t *testing.T) {
 	}
 	var headers []v1.Header
 	for range 16 {
-		headers = append(headers, v1.Header{Name: "x-" + uuid.NewString(), Value: "1"})
+		headers = append(headers, v1.Header{Name: "x-" + uuid.NewString(), Credential: v1.Credential{Value: "1"}})
 	}
 	s.refused(http.StatusBadRequest, "POST", "/v1/providers", encode(t, map[string]any{
 		"name": "models", "url": "https://models.example.com", "headers": headers,
@@ -166,7 +253,7 @@ func TestMcpServers(t *testing.T) {
 	t.Parallel()
 	s := install(t).supervisor()
 	web := s.create("/v1/mcp-servers", `{"name": "Web search", "transport": "http", "url": "https://mcp.example.com/mcp",
-		"headers": [{"name": "authorization", "value": "Bearer secret"}]}`)
+		"headers": [{"name": "authorization", "secret": {"value": "Bearer secret"}}, {"name": "x-region", "value": "eu"}]}`)
 	files := s.create("/v1/mcp-servers", `{"name": "files", "transport": "stdio", "command": "npx",
 		"args": ["-y", "@modelcontextprotocol/server-filesystem", "/home"], "env": {"LOG_LEVEL": "debug"}}`)
 
@@ -176,24 +263,26 @@ func TestMcpServers(t *testing.T) {
 		t.Fatalf("servers = %+v", listed.McpServers)
 	}
 	shown, stdio := listed.McpServers[0], listed.McpServers[1]
-	if shown.ID != web || shown.Transport != "http" || !reflect.DeepEqual(shown.Headers, []v1.Header{{Name: "authorization"}}) {
+	if shown.ID != web || shown.Transport != "http" || !reflect.DeepEqual(shown.Headers, []v1.Header{
+		{Name: "authorization", Credential: v1.Credential{Secret: &v1.Secret{Stored: true}}}, {Name: "x-region", Credential: v1.Credential{Value: "eu"}},
+	}) {
 		t.Errorf("http server = %+v", shown)
 	}
 	if stdio.ID != files || stdio.Command != "npx" || len(stdio.Args) != 3 || stdio.Env["LOG_LEVEL"] != "debug" {
 		t.Errorf("stdio server = %+v", stdio)
 	}
 
-	// The value of a header is kept while the URL stays the same.
+	// A stored secret is kept while the URL stays the same.
 	if status := s.request("PUT", "/v1/mcp-servers/"+web, `{"name": "search", "transport": "http",
-		"url": "https://mcp.example.com/mcp", "headers": [{"name": "authorization"}]}`, nil); status != http.StatusOK {
+		"url": "https://mcp.example.com/mcp", "headers": [{"name": "authorization", "secret": {"stored": true}}]}`, nil); status != http.StatusOK {
 		t.Fatalf("replace: status %d", status)
 	}
 	stored, err := s.store.McpServer(t.Context(), uuid.MustParse(web))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if stored.Name != "search" || stored.Headers[0].Value != "Bearer secret" {
-		t.Errorf("stored server = %+v", stored)
+	if value, err := s.keys.Open(stored.Headers[0].Sealed, stored.HeaderPlace("authorization")); stored.Name != "search" || err != nil || value != "Bearer secret" {
+		t.Errorf("stored server = %+v, whose header opens as %q, %v", stored, value, err)
 	}
 
 	for _, body := range []string{

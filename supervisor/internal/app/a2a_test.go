@@ -301,13 +301,18 @@ func TestRefusedMessages(t *testing.T) {
 	}
 
 	sent := tell(t, remote, saying("", "hello"))
-	if err := send(saying(sent.ContextID, "too soon")); codeOf(err) != "session_busy" {
-		t.Errorf("send while a task runs: %v", err)
-	}
 	given := s.service.TurnWith(t, string(sent.ID))
 	given.Tell("started", started)
+	// A message while a task runs waits for it.
+	behind := tell(t, remote, saying(sent.ContextID, "and then"))
+	if behind.Status.State != a2a.TaskStateSubmitted {
+		t.Errorf("the task of a message while another runs = %+v, want submitted", behind.Status)
+	}
 	given.Tell("finished", finished)
-	eventually(t, "the task completes", func() bool { return task(t, remote, sent.ID).Status.State == a2a.TaskStateCompleted })
+	given = s.service.TurnWith(t, string(behind.ID))
+	given.Tell("started", started)
+	given.Tell("finished", finished)
+	eventually(t, "the task completes", func() bool { return task(t, remote, behind.ID).Status.State == a2a.TaskStateCompleted })
 	if status := s.request("DELETE", "/v1/sessions/"+sent.ContextID, "", nil); status != http.StatusOK {
 		t.Fatalf("end the session: status %d", status)
 	}

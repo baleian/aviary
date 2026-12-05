@@ -5,7 +5,6 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
-	"golang.org/x/net/http/httpguts"
 
 	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/store"
@@ -15,17 +14,23 @@ import (
 // most 16 headers into a request, one of which is the key.
 const maxProviderHeaders = 15
 
-func providerShown(provider store.Provider) v1.Provider {
-	return v1.Provider{
-		ID: provider.ID.String(), Name: provider.Name, URL: provider.URL, Headers: headersShown(provider.Headers),
-		HasAPIKey: provider.APIKey != "", CreatedAt: provider.CreatedAt, UpdatedAt: provider.UpdatedAt,
+// providerShown returns the provider as a response shows it, in the space
+// with the name.
+func providerShown(provider store.Provider, space string) v1.Provider {
+	shown := v1.Provider{
+		ID: provider.ID.String(), Space: space, Name: provider.Name, URL: provider.URL, Headers: headersShown(provider.Headers),
+		Auth: authShown(provider.Auth), CreatedAt: provider.CreatedAt, UpdatedAt: provider.UpdatedAt,
 	}
+	if !provider.APIKey.IsZero() {
+		key := credentialShown(provider.APIKey)
+		shown.APIKey = &key
+	}
+	return shown
 }
 
 // readProvider decodes and validates a request to create a provider, or to
-// replace the provider had. The provider keeps its key and the values of its
-// headers while its URL stays the same, so that they go to no other
-// endpoint.
+// replace the provider had. The provider keeps its stored secrets only while
+// its URL stays the same, so that they go to no other endpoint.
 func (a *api) readProvider(w http.ResponseWriter, r *http.Request, had *store.Provider) (store.Provider, error) {
 	var request v1.Provider
 	if err := decode(w, r, &request); err != nil {
@@ -39,25 +44,44 @@ func (a *api) readProvider(w http.ResponseWriter, r *http.Request, had *store.Pr
 	}
 	read := store.Provider{Name: request.Name, URL: request.URL}
 	keeps := had != nil && had.URL == request.URL
+	var err error
 	if had != nil {
-		read.ID = had.ID
+		read.ID, read.Space = had.ID, had.Space
 	} else {
+		// The places of the provider's sealed values name its ID.
+		if read.ID, err = uuid.NewV7(); err != nil {
+			return store.Provider{}, err
+		}
 		had = &store.Provider{}
 	}
-	var err error
-	if read.Headers, err = headersOf(request.Headers, maxProviderHeaders, false, had.Headers, keeps); err != nil {
+	if read.Space, err = a.spaceOf(r.Context(), request.Space, read.Space); err != nil {
 		return store.Provider{}, err
 	}
-	switch {
-	case request.APIKey != nil:
-		read.APIKey = strings.TrimSpace(*request.APIKey)
-		if !httpguts.ValidHeaderFieldValue(read.APIKey) {
-			return store.Provider{}, invalid("api_key must be a token that a header can carry")
+	space, err := a.spaceName(r.Context(), read.Space)
+	if err != nil {
+		return store.Provider{}, err
+	}
+	if read.Headers, err = a.headersOf(r.Context(), request.Headers, maxProviderHeaders, false, had.Headers, keeps, read.HeaderPlace, space); err != nil {
+		return store.Provider{}, err
+	}
+	switch request.Auth {
+	case "":
+		read.Auth = store.AuthFixed
+		if request.APIKey != nil {
+			if read.APIKey, _, err = a.credentialOf(r.Context(), *request.APIKey, "api_key", read.KeyPlace(), space, had.APIKey, keeps); err != nil {
+				return store.Provider{}, err
+			}
 		}
-	case had.APIKey != "" && !keeps:
-		return store.Provider{}, invalid(`api_key must be given again, or "" for none: the URL changed`)
+	case v1.AuthUserToken:
+		if request.APIKey != nil {
+			return store.Provider{}, invalid("api_key must be left out: the requests carry the user's token")
+		}
+		if err := a.userTokens(request.URL); err != nil {
+			return store.Provider{}, err
+		}
+		read.Auth = store.AuthUserToken
 	default:
-		read.APIKey = had.APIKey
+		return store.Provider{}, invalid("auth must be user_token, or left out")
 	}
 	return read, nil
 }
@@ -71,29 +95,55 @@ func (a *api) createProvider(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	respond(w, http.StatusCreated, providerShown(created))
+	space, err := a.spaceName(r.Context(), created.Space)
+	if err != nil {
+		return err
+	}
+	respond(w, http.StatusCreated, providerShown(created, space))
 	return nil
 }
 
+// listProviders lists the providers of the spaces in which the caller is an
+// editor.
 func (a *api) listProviders(w http.ResponseWriter, r *http.Request) error {
-	providers, err := a.store.Providers(r.Context())
+	space, err := a.listedSpace(r, editorRole)
+	if err != nil {
+		return err
+	}
+	providers, err := a.store.Providers(r.Context(), space)
+	if err != nil {
+		return err
+	}
+	names, err := a.spaceNames(r.Context())
+	if err != nil {
+		return err
+	}
+	editing, err := a.spacesWith(r.Context(), editorRole)
 	if err != nil {
 		return err
 	}
 	listed := v1.Providers{Providers: []v1.Provider{}}
 	for _, provider := range providers {
-		listed.Providers = append(listed.Providers, providerShown(provider))
+		if editing(provider.Space) {
+			listed.Providers = append(listed.Providers, providerShown(provider, names[provider.Space]))
+		}
 	}
 	respond(w, http.StatusOK, listed)
 	return nil
 }
 
+// provider returns the provider that the path names, if the caller is an
+// editor of its space.
 func (a *api) provider(r *http.Request) (store.Provider, error) {
 	id, err := pathID(r, "provider")
 	if err != nil {
 		return store.Provider{}, err
 	}
-	return a.store.Provider(r.Context(), id)
+	provider, err := a.store.Provider(r.Context(), id)
+	if err != nil {
+		return store.Provider{}, err
+	}
+	return provider, a.mayIn(r.Context(), provider.Space, editorRole)
 }
 
 func (a *api) getProvider(w http.ResponseWriter, r *http.Request) error {
@@ -101,7 +151,11 @@ func (a *api) getProvider(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	respond(w, http.StatusOK, providerShown(provider))
+	space, err := a.spaceName(r.Context(), provider.Space)
+	if err != nil {
+		return err
+	}
+	respond(w, http.StatusOK, providerShown(provider, space))
 	return nil
 }
 
@@ -118,16 +172,20 @@ func (a *api) replaceProvider(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	respond(w, http.StatusOK, providerShown(replaced))
+	space, err := a.spaceName(r.Context(), replaced.Space)
+	if err != nil {
+		return err
+	}
+	respond(w, http.StatusOK, providerShown(replaced, space))
 	return nil
 }
 
 func (a *api) deleteProvider(w http.ResponseWriter, r *http.Request) error {
-	id, err := pathID(r, "provider")
+	provider, err := a.provider(r)
 	if err != nil {
 		return err
 	}
-	if err := a.store.DeleteProvider(r.Context(), id); err != nil {
+	if err := a.store.DeleteProvider(r.Context(), provider.ID); err != nil {
 		return err
 	}
 	w.WriteHeader(http.StatusNoContent)

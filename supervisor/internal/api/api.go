@@ -1,7 +1,10 @@
 // Package api serves the Supervisor's HTTP API: the registry of model
 // providers, MCP servers and agents under /v1, and each agent as an agent of
-// the Agent2Agent (A2A) protocol under /a2a. It authenticates no one: an
-// installation puts in front of it what decides who may call it.
+// the Agent2Agent (A2A) protocol under /a2a. A sandbox's request is an
+// agent's, which may call agents over A2A and nothing else. Where callers
+// sign in, the API takes the tokens of the installation's identity
+// providers; otherwise anyone may do everything, and an installation puts in
+// front of the API what decides who may call it.
 package api
 
 import (
@@ -20,7 +23,9 @@ import (
 	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/driver"
 	"aviary/supervisor/internal/events"
+	"aviary/supervisor/internal/secret"
 	"aviary/supervisor/internal/store"
+	"aviary/supervisor/internal/vault"
 )
 
 const maxBodyBytes = 1 << 20
@@ -43,7 +48,19 @@ type api struct {
 	// address is where clients reach the API, or empty if the installation
 	// does not say.
 	address string
+	callers Callers
+	secrets Secrets
 	closing <-chan struct{}
+}
+
+// Secrets are what the API keeps the secrets that requests give with.
+type Secrets struct {
+	// Keys seal the values of secrets, or are nil if the installation has no
+	// encryption key.
+	Keys *secret.Keys
+	// Stores reads the values in the spaces' secret stores, which secrets
+	// name by their keys.
+	Stores *vault.Stores
 }
 
 // apiError is an error that refuses a request with the status and the body.
@@ -72,15 +89,18 @@ var (
 // New returns the API handler. Its event streams end when ctx is done, if
 // not before. address is where clients reach the API, such as
 // https://aviary.example.com, or empty: the API then names the address at
-// which each request reached it.
-func New(ctx context.Context, st *store.Store, ev *events.Streams, dr *driver.Driver, address string) http.Handler {
-	a := &api{store: st, events: ev, driver: dr, address: address, closing: ctx.Done()}
+// which each request reached it. callers says how the API knows who calls
+// it, and secrets what it keeps secrets with.
+func New(ctx context.Context, st *store.Store, ev *events.Streams, dr *driver.Driver, address string, callers Callers, secrets Secrets) http.Handler {
+	a := &api{store: st, events: ev, driver: dr, address: address, callers: callers, secrets: secrets, closing: ctx.Done()}
 	mux := http.NewServeMux()
 	mux.Handle("GET /healthz", handler(func(w http.ResponseWriter, _ *http.Request) error {
 		w.WriteHeader(http.StatusNoContent)
 		return nil
 	}))
+	mux.Handle("GET /v1/me", handler(a.me))
 	mux.Handle("GET /v1/harnesses", handler(a.listHarnesses))
+	mux.Handle("GET /v1/spaces", handler(a.listSpaces))
 	mux.Handle("POST /v1/providers", handler(a.createProvider))
 	mux.Handle("GET /v1/providers", handler(a.listProviders))
 	mux.Handle("GET /v1/providers/{provider}", handler(a.getProvider))
@@ -100,7 +120,7 @@ func New(ctx context.Context, st *store.Store, ev *events.Streams, dr *driver.Dr
 	mux.Handle("GET /v1/sessions/{session}", handler(a.getSession))
 	mux.Handle("DELETE /v1/sessions/{session}", handler(a.endSession))
 	a.serveAgents(mux)
-	return mux
+	return a.logged(a.identify(mux))
 }
 
 func (a *api) listHarnesses(w http.ResponseWriter, _ *http.Request) error {

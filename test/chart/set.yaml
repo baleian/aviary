@@ -2,6 +2,30 @@
 supervisor:
   replicas: 3
   url: https://api.aviary.example.com
+auth:
+  issuers:
+    - url: https://idp.example.com/realms/company
+      audiences: [aviary]
+    - url: https://other.example.com
+  admins:
+    - claim: groups
+      values: [aviary-admins]
+  userTokenHosts:
+    - https://ai-gateway.example.com
+encryption:
+  secret: keys
+  key: k2
+spaces:
+  default:
+    members:
+      - claim: realm_access.roles
+        values: [engineer, lead]
+    secretProvider:
+      vault:
+        address: https://vault.example.com
+        path: platform/aviary
+        token:
+          secretRef: {name: vault-token, key: token}
 stateMetrics:
   enabled: false
 harnesses:

@@ -45,7 +45,12 @@ func (d *Driver) look(ctx context.Context) {
 // compare brings the sandboxes in line with sessions, the sessions that had
 // a sandbox when they were read.
 func (d *Driver) compare(ctx context.Context, sessions []store.Session) {
-	sandboxes, err := d.sandboxes.Sandboxes(ctx)
+	atespaces, err := d.store.SpaceAtespaces(ctx)
+	if err != nil {
+		slog.ErrorContext(ctx, "list the atespaces of spaces", "error", err)
+		return
+	}
+	sandboxes, err := d.sandboxes.Sandboxes(ctx, atespaces)
 	if err != nil {
 		slog.ErrorContext(ctx, "list sandboxes", "error", err)
 		return
@@ -87,7 +92,12 @@ func (d *Driver) compare(ctx context.Context, sessions []store.Session) {
 // away, so that their snapshots outlive the workers. A sandbox whose snapshot
 // keeps its processes continues its turn on its next worker.
 func (d *Driver) evacuate(ctx context.Context) {
-	names, err := d.sandboxes.Draining(ctx)
+	atespaces, err := d.store.SpaceAtespaces(ctx)
+	if err != nil {
+		slog.ErrorContext(ctx, "list the atespaces of spaces", "error", err)
+		return
+	}
+	names, err := d.sandboxes.Draining(ctx, atespaces)
 	if err != nil {
 		slog.ErrorContext(ctx, "list sandboxes of workers that go away", "error", err)
 		return

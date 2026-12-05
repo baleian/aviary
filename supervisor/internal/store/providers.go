@@ -15,8 +15,10 @@ import (
 // names it.
 const agentsProvider = "agents_provider_id_fkey"
 
+// CreateProvider creates the provider, with its ID if it has one, which the
+// places of its sealed values name.
 func (s *Store) CreateProvider(ctx context.Context, provider Provider) (Provider, error) {
-	id, err := uuid.NewV7()
+	id, err := idOf(provider.ID)
 	if err != nil {
 		return Provider{}, err
 	}
@@ -25,7 +27,9 @@ func (s *Store) CreateProvider(ctx context.Context, provider Provider) (Provider
 		return Provider{}, err
 	}
 	row, err := s.queries.CreateProvider(ctx, db.CreateProviderParams{
-		ID: id, Name: provider.Name, Url: provider.URL, Headers: headers, ApiKey: optional(provider.APIKey),
+		ID: id, SpaceID: spaceOr(provider.Space), Name: provider.Name, Url: provider.URL, Headers: headers,
+		ApiKey: optional(provider.APIKey.Plain), ApiKeySealed: provider.APIKey.Sealed, ApiKeyRef: optional(provider.APIKey.Ref),
+		Auth: authOr(provider.Auth),
 	})
 	if err != nil {
 		return Provider{}, err
@@ -44,9 +48,10 @@ func (s *Store) Provider(ctx context.Context, id uuid.UUID) (Provider, error) {
 	return providerFrom(row)
 }
 
-// Providers returns the providers in creation order.
-func (s *Store) Providers(ctx context.Context) ([]Provider, error) {
-	rows, err := s.queries.ListProviders(ctx)
+// Providers returns the providers of the space, or of every space if space
+// is uuid.Nil, in creation order.
+func (s *Store) Providers(ctx context.Context, space uuid.UUID) ([]Provider, error) {
+	rows, err := s.queries.ListProviders(ctx, optionalID(space))
 	if err != nil {
 		return nil, err
 	}
@@ -67,7 +72,9 @@ func (s *Store) ReplaceProvider(ctx context.Context, provider Provider) (Provide
 		return Provider{}, err
 	}
 	row, err := s.queries.ReplaceProvider(ctx, db.ReplaceProviderParams{
-		ID: provider.ID, Name: provider.Name, Url: provider.URL, Headers: headers, ApiKey: optional(provider.APIKey),
+		ID: provider.ID, Name: provider.Name, Url: provider.URL, Headers: headers,
+		ApiKey: optional(provider.APIKey.Plain), ApiKeySealed: provider.APIKey.Sealed, ApiKeyRef: optional(provider.APIKey.Ref),
+		Auth: authOr(provider.Auth),
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Provider{}, ErrNotFound
@@ -99,10 +106,15 @@ func providerFrom(row db.Provider) (Provider, error) {
 		return Provider{}, err
 	}
 	provider := Provider{
-		ID: row.ID, Name: row.Name, URL: row.Url, Headers: headers, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
+		ID: row.ID, Space: row.SpaceID, Name: row.Name, URL: row.Url, Headers: headers, Auth: row.Auth,
+		CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
 	}
 	if row.ApiKey != nil {
-		provider.APIKey = *row.ApiKey
+		provider.APIKey.Plain = *row.ApiKey
+	}
+	provider.APIKey.Sealed = row.ApiKeySealed
+	if row.ApiKeyRef != nil {
+		provider.APIKey.Ref = *row.ApiKeyRef
 	}
 	return provider, nil
 }
@@ -123,6 +135,14 @@ func headersFrom(column []byte) ([]Header, error) {
 	var headers []Header
 	err := json.Unmarshal(column, &headers)
 	return headers, err
+}
+
+// idOf returns the ID, or a new one if it is uuid.Nil.
+func idOf(id uuid.UUID) (uuid.UUID, error) {
+	if id != uuid.Nil {
+		return id, nil
+	}
+	return uuid.NewV7()
 }
 
 // optional returns the column value for a text that is null when empty.

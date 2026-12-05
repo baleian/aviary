@@ -33,7 +33,9 @@ import (
 	"google.golang.org/grpc/status"
 
 	"aviary/supervisor/internal/sandbox"
+	"aviary/supervisor/internal/secret"
 	"aviary/supervisor/internal/store"
+	"aviary/supervisor/internal/vault"
 )
 
 // Class names the Supervisor as a credential provider of the egress gateway.
@@ -129,12 +131,66 @@ type Service struct {
 	// localhost, if not empty, is the host that sandboxes reach in place of
 	// a local host.
 	localhost string
+	Sources
+}
+
+// Sources are where the values that the gateway puts into requests come
+// from, besides those in plain text.
+type Sources struct {
+	// Keys open the sealed values, or are nil if the installation has no
+	// encryption key.
+	Keys *secret.Keys
+	// Tokens tells the tokens of the turns' senders.
+	Tokens Tokens
+	// Stores reads the values in the spaces' secret stores.
+	Stores *vault.Stores
+}
+
+// Tokens tells the sealed tokens of the turns' senders, which the endpoints of
+// store.AuthUserToken get. It is implemented by *events.Streams.
+type Tokens interface {
+	Token(ctx context.Context, person store.Person) ([]byte, bool, error)
 }
 
 // New returns the service for the sandboxes of the atespace. localhost, if
 // not empty, is the host that sandboxes reach in place of a local host.
-func New(st *store.Store, atespace, localhost string) *Service {
-	return &Service{store: st, atespace: atespace, localhost: localhost}
+func New(st *store.Store, atespace, localhost string, sources Sources) *Service {
+	return &Service{store: st, atespace: atespace, localhost: localhost, Sources: sources}
+}
+
+// userToken returns the token of the turn's sender, for an endpoint that
+// takes it. Its errors are gRPC statuses: PermissionDenied refuses the
+// request, and Unavailable means that it may succeed later.
+func (s *Service) userToken(ctx context.Context, origin store.Origin) (string, error) {
+	if origin.Sender.IsZero() || s.Tokens == nil || s.Keys == nil {
+		return "", status.Error(codes.PermissionDenied, "the turn has no sender whose token the request may carry")
+	}
+	sealed, found, err := s.Tokens.Token(ctx, origin.Sender)
+	switch {
+	case err != nil:
+		return "", failed(ctx, "read the token of a turn's sender", err)
+	case !found:
+		return "", status.Error(codes.PermissionDenied, "the token of the turn's sender has expired: the sender's next message brings a new one")
+	}
+	token, err := s.Keys.Open(sealed, origin.Sender.TokenPlace())
+	if err != nil {
+		return "", failed(ctx, "open the token of a turn's sender", err)
+	}
+	return token, nil
+}
+
+// open returns the value in plain text: as it is, opened for the place where
+// it was sealed, or read from the secret store of the space.
+func (s *Service) open(ctx context.Context, value store.Credential, place, space string) (string, error) {
+	switch {
+	case value.Ref != "":
+		return s.Stores.Value(ctx, space, value.Ref)
+	case len(value.Sealed) == 0:
+		return value.Plain, nil
+	case s.Keys == nil:
+		return "", errors.New("a value is sealed, and the installation has no encryption key")
+	}
+	return s.Keys.Open(value.Sealed, place)
 }
 
 // at reports whether sandboxes reach the URL at the endpoint.
@@ -150,31 +206,44 @@ func (s *Service) at(address, named string) bool {
 // actorDomain is the trust domain of actors' SPIFFE IDs.
 const actorDomain = "substrate-actor.local"
 
-// session returns the session whose sandbox has the actor's SPIFFE ID,
-// spiffe://substrate-actor.local/<kind>/<atespace>/session-<ID>. The kind is
-// worker-for-actor for the certificate of the actor's tunnel, and actor
-// otherwise.
-func (s *Service) session(actor string) (uuid.UUID, bool) {
+// sandboxOf returns the sandbox that has the actor's SPIFFE ID,
+// spiffe://substrate-actor.local/<kind>/<atespace>/session-<ID>, as its ID
+// and its session. The kind is worker-for-actor for the certificate of the
+// actor's tunnel, and actor otherwise. The ID has the actor's atespace: the
+// actor is the session's sandbox only if the session records that ID.
+func (s *Service) sandboxOf(actor string) (string, uuid.UUID, bool) {
 	at, err := url.Parse(actor)
 	if err != nil || at.Scheme != "spiffe" || at.Host != actorDomain {
-		return uuid.Nil, false
+		return "", uuid.Nil, false
 	}
 	for _, kind := range []string{"worker-for-actor", "actor"} {
-		if name, found := strings.CutPrefix(at.Path, "/"+kind+"/"+s.atespace+"/session-"); found {
-			session, err := uuid.Parse(name)
-			return session, err == nil
+		rest, found := strings.CutPrefix(at.Path, "/"+kind+"/")
+		if !found {
+			continue
 		}
+		atespace, name, named := strings.Cut(rest, "/")
+		session, isSession := sandbox.SessionOf(name)
+		if !named || !isSession {
+			return "", uuid.Nil, false
+		}
+		if atespace == s.atespace {
+			atespace = ""
+		}
+		return sandbox.ID(atespace, session), session, true
 	}
-	return uuid.Nil, false
+	return "", uuid.Nil, false
 }
+
+// errNotTheSandbox refuses an actor that is not the sandbox of its session.
+var errNotTheSandbox = status.Error(codes.PermissionDenied, "the actor is not the sandbox of a session")
 
 // FetchSecret returns the value that the URI names, for the actor's sandbox.
 // It logs every value that it gives, with the turn that the request comes
 // from.
 func (s *Service) FetchSecret(ctx context.Context, request *credprovider.FetchSecretRequest) (*credprovider.FetchSecretResponse, error) {
-	sessionID, known := s.session(request.GetActorSpiffeId())
+	id, sessionID, known := s.sandboxOf(request.GetActorSpiffeId())
 	if !known {
-		return nil, status.Error(codes.PermissionDenied, "the actor is not the sandbox of a session")
+		return nil, errNotTheSandbox
 	}
 	what, err := parse(request.GetUri())
 	if err != nil {
@@ -186,51 +255,86 @@ func (s *Service) FetchSecret(ctx context.Context, request *credprovider.FetchSe
 		return nil, status.Error(codes.PermissionDenied, "no turn runs in the session")
 	case err != nil:
 		return nil, failed(ctx, "look up the running turn of a session", err)
+	case origin.Sandbox != id:
+		return nil, errNotTheSandbox
 	case what.id != provider.ID:
 		return nil, status.Error(codes.PermissionDenied, "the model provider is not that of the turn's agent")
 	case !s.at(provider.URL, what.endpoint):
 		return nil, status.Error(codes.PermissionDenied, "the value is for another endpoint than the model provider's")
 	}
-	value, header := provider.APIKey, "authorization"
+	if what.header == "" && provider.Auth == store.AuthUserToken {
+		token, err := s.userToken(ctx, origin)
+		if err != nil {
+			return nil, err
+		}
+		logger(origin).InfoContext(ctx, "user's token put into a request of a sandbox", "provider", provider.ID)
+		return &credprovider.FetchSecretResponse{OpaqueBytes: []byte(token)}, nil
+	}
+	given, place, header := provider.APIKey, provider.KeyPlace(), "authorization"
 	if what.header != "" {
-		header = what.header
 		i := slices.IndexFunc(provider.Headers, func(header store.Header) bool { return strings.EqualFold(header.Name, what.header) })
 		if i < 0 {
 			return nil, status.Error(codes.NotFound, "the model provider has no such header")
 		}
-		value = provider.Headers[i].Value
-	} else if value == "" {
+		header = provider.Headers[i].Name
+		given, place = provider.Headers[i].Credential, provider.HeaderPlace(header)
+	} else if given.IsZero() {
 		return nil, status.Error(codes.NotFound, "the model provider has no API key")
+	}
+	value, err := s.open(ctx, given, place, origin.Space)
+	if err != nil {
+		return nil, failed(ctx, "open a value of a model provider", err)
 	}
 	logger(origin).InfoContext(ctx, "value put into a request of a sandbox", "provider", provider.ID, "header", header)
 	return &credprovider.FetchSecretResponse{OpaqueBytes: []byte(value)}, nil
 }
 
 // mcpHeaders returns the headers of the MCP server for a request of the
-// session's sandbox to the host. A turn must run in the session, the turn's
-// agent must use the server, and the server's URL must be at the host. Its
-// errors are gRPC statuses: PermissionDenied and NotFound refuse the request,
-// and Unavailable means that it may succeed later.
-func (s *Service) mcpHeaders(ctx context.Context, sessionID, serverID uuid.UUID, to sandbox.Host) ([]store.Header, error) {
+// session's sandbox to the host, with their values in plain text. A turn
+// must run in the session, the turn's agent must use the server, and the
+// server's URL must be at the host. Its errors are gRPC statuses:
+// PermissionDenied and NotFound refuse the request, and Unavailable means
+// that it may succeed later.
+func (s *Service) mcpHeaders(ctx context.Context, id string, sessionID, serverID uuid.UUID, to sandbox.Host) ([]store.Header, error) {
 	origin, server, err := s.store.RunningMcpServer(ctx, sessionID, serverID)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		return nil, status.Error(codes.PermissionDenied, "no turn whose agent uses the MCP server runs in the session")
 	case err != nil:
 		return nil, failed(ctx, "look up an MCP server of the running turn of a session", err)
+	case origin.Sandbox != id:
+		return nil, errNotTheSandbox
 	case server.Transport != store.TransportHTTP || !s.at(server.URL, endpoint(to)):
 		return nil, status.Error(codes.PermissionDenied, "the request is for another endpoint than the MCP server's")
 	}
 	log := logger(origin)
+	opened := make([]store.Header, 0, len(server.Headers)+1)
 	for _, header := range server.Headers {
+		value, err := s.open(ctx, header.Credential, server.HeaderPlace(header.Name), origin.Space)
+		if err != nil {
+			return nil, failed(ctx, "open a value of an MCP server", err)
+		}
+		opened = append(opened, store.Header{Name: header.Name, Credential: store.Credential{Plain: value}})
 		log.InfoContext(ctx, "value put into a request of a sandbox", "mcp_server", server.ID, "header", header.Name)
 	}
-	return server.Headers, nil
+	if server.Auth == store.AuthUserToken {
+		token, err := s.userToken(ctx, origin)
+		if err != nil {
+			return nil, err
+		}
+		opened = append(opened, store.Header{Name: "authorization", Credential: store.Credential{Plain: "Bearer " + token}})
+		log.InfoContext(ctx, "user's token put into a request of a sandbox", "mcp_server", server.ID)
+	}
+	return opened, nil
 }
 
-// logger returns a logger that names the turn.
+// logger returns a logger that names the turn, and its sender if it has one.
 func logger(origin store.Origin) *slog.Logger {
-	return slog.With("turn", origin.TurnID, "session", origin.SessionID, "agent", origin.AgentID)
+	log := slog.With("turn", origin.TurnID, "session", origin.SessionID, "agent", origin.AgentID, "space", origin.Space)
+	if !origin.Sender.IsZero() {
+		log = log.With("user", origin.Sender.Subject, "issuer", origin.Sender.Issuer)
+	}
+	return log
 }
 
 // failed returns the error of a call that failed on the Supervisor's side.

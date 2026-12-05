@@ -50,12 +50,12 @@ type Sandboxes interface {
 	Create(ctx context.Context, request sandbox.Request) error
 	SetEgress(ctx context.Context, name string, egress sandbox.Egress) error
 	Sandbox(ctx context.Context, name string) (sandbox.Sandbox, error)
-	Sandboxes(ctx context.Context) ([]sandbox.Sandbox, error)
+	Sandboxes(ctx context.Context, atespaces []string) ([]sandbox.Sandbox, error)
 	Resume(ctx context.Context, name string) error
 	Suspend(ctx context.Context, name string, durable bool) error
 	Revert(ctx context.Context, name string) error
 	Delete(ctx context.Context, name, uid string) error
-	Draining(ctx context.Context) ([]string, error)
+	Draining(ctx context.Context, atespaces []string) ([]string, error)
 	Runner(name string) *sandbox.Runner
 }
 
@@ -94,6 +94,14 @@ type Config struct {
 	// MaxMessageBytes limits the size of a request that sends an agent a
 	// message.
 	MaxMessageBytes int64
+	// SandboxAPI is the URL at which sandboxes reach the API, to call other
+	// agents over A2A, or empty if they do not. Substrate's egress gateway
+	// puts a token that it signs for the sandbox into their requests to it,
+	// with the URL as its audience.
+	SandboxAPI string
+	// MaxAgentDepth limits how many agents a chain of agents that call each
+	// other may hold below the session that a client opened.
+	MaxAgentDepth int
 	// Sweep and CancelGrace default to the constants of the same name.
 	Sweep       time.Duration
 	CancelGrace time.Duration
@@ -170,11 +178,19 @@ func (d *Driver) Wake() {
 	}
 }
 
+// MaxAgentDepth returns how many agents a chain of agents may hold below the
+// session that a client opened.
+func (d *Driver) MaxAgentDepth() int {
+	return d.config.MaxAgentDepth
+}
+
 // Accept queues the message as the next turn of the session, or as the first
-// turn of a new session of the agent if sessionID is uuid.Nil. The text is
-// kept in the event log, not in the store. Accept returns the errors of
-// store.CreateSession and store.CreateTurn.
-func (d *Driver) Accept(ctx context.Context, agentID, sessionID uuid.UUID, text string) (store.Turn, error) {
+// turn of a new session of the agent if sessionID is uuid.Nil, which the
+// sender sent. parent is the session whose agent opens the new session, or
+// nil if a client opens it, and the sender owns a new session. The text is
+// kept in the event log, not in the store. Accept returns the
+// errors of store.CreateSession and store.CreateTurn.
+func (d *Driver) Accept(ctx context.Context, agentID, sessionID uuid.UUID, text string, parent *store.Session, sender store.Person) (store.Turn, error) {
 	id, err := uuid.NewV7()
 	if err != nil {
 		return store.Turn{}, err
@@ -182,15 +198,12 @@ func (d *Driver) Accept(ctx context.Context, agentID, sessionID uuid.UUID, text 
 	var turn store.Turn
 	var queued int
 	if sessionID == uuid.Nil {
-		_, turn, queued, err = d.store.CreateSession(ctx, agentID, id, d.config.MaxQueuedTurns)
+		_, turn, queued, err = d.store.CreateSession(ctx, agentID, id, d.config.MaxQueuedTurns, parent, sender)
 	} else {
-		turn, queued, err = d.store.CreateTurn(ctx, id, sessionID, d.config.MaxQueuedTurns)
+		turn, queued, err = d.store.CreateTurn(ctx, id, sessionID, sender, d.config.MaxQueuedTurns)
 	}
-	switch {
-	case errors.Is(err, store.ErrQueueFull):
+	if errors.Is(err, store.ErrQueueFull) {
 		d.metrics.Refused(metrics.QueueFull)
-	case errors.Is(err, store.ErrSessionBusy):
-		d.metrics.Refused(metrics.SessionBusy)
 	}
 	if err != nil {
 		return store.Turn{}, err
@@ -359,7 +372,7 @@ func (d *Driver) dispatch(ctx context.Context) {
 func (d *Driver) place(ctx context.Context, turn store.QueuedTurn) bool {
 	id := turn.Sandbox
 	if id == "" {
-		created, err := d.create(ctx, turn.SessionID, turn.Harness, sandbox.Egress{})
+		created, err := d.create(ctx, turn.SessionID, turn.Atespace, turn.Harness, sandbox.Egress{})
 		if err != nil {
 			slog.WarnContext(ctx, "create sandbox", "session", turn.SessionID, "error", err)
 			return true
@@ -561,10 +574,13 @@ func (d *Driver) end(ctx context.Context, turnID uuid.UUID, succeeded bool, fail
 	return true
 }
 
-// Ended publishes the last event of a turn that has ended, and records the
-// turn in the metrics.
+// Ended publishes the last event of a turn that has ended, records the turn
+// in the metrics, and has the driver dispatch soon, for the session's next
+// turn.
 func (d *Driver) Ended(ctx context.Context, turn store.Turn) {
 	slog.InfoContext(ctx, "turn ended", "turn", turn.ID, "state", turn.State)
+	// The next turn of the session, if one is queued, may leave the queue.
+	d.Wake()
 	// If this fails, clients learn how the turn ended from its record.
 	if err := d.events.AppendLast(ctx, turn); err != nil {
 		slog.ErrorContext(ctx, "publish turn event", "turn", turn.ID, "error", err)
