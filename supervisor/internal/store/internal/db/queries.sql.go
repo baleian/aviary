@@ -1040,9 +1040,11 @@ func (q *Queries) IsAgentBusy(ctx context.Context, agentID uuid.UUID) (bool, err
 }
 
 const lastDispatchedTurn = `-- name: LastDispatchedTurn :one
-select turns.id as turn_id, sessions.agent_id, coalesce(sessions.sandbox, '')::text as sandbox
+select turns.id as turn_id, sessions.agent_id, coalesce(sessions.sandbox, '')::text as sandbox, spaces.name as space
 from turns
 join sessions on sessions.id = turns.session_id
+join agents on agents.id = sessions.agent_id
+join spaces on spaces.id = agents.space_id
 where turns.session_id = $1 and turns.dispatched_at is not null
 order by turns.seq desc
 limit 1
@@ -1052,14 +1054,21 @@ type LastDispatchedTurnRow struct {
 	TurnID  uuid.UUID
 	AgentID uuid.UUID
 	Sandbox string
+	Space   string
 }
 
 // Returns the session's dispatched turn with the highest number, and its
-// agent; the unique key on (session_id, seq) serves the order.
+// agent and the agent's space; the unique key on (session_id, seq) serves
+// the order.
 func (q *Queries) LastDispatchedTurn(ctx context.Context, sessionID uuid.UUID) (LastDispatchedTurnRow, error) {
 	row := q.db.QueryRow(ctx, lastDispatchedTurn, sessionID)
 	var i LastDispatchedTurnRow
-	err := row.Scan(&i.TurnID, &i.AgentID, &i.Sandbox)
+	err := row.Scan(
+		&i.TurnID,
+		&i.AgentID,
+		&i.Sandbox,
+		&i.Space,
+	)
 	return i, err
 }
 
@@ -1729,9 +1738,12 @@ func (q *Queries) ReplaceProvider(ctx context.Context, arg ReplaceProviderParams
 }
 
 const runningMcpServer = `-- name: RunningMcpServer :one
-select turns.id as turn_id, sessions.agent_id, coalesce(sessions.sandbox, '')::text as sandbox, mcp_servers.id, mcp_servers.name, mcp_servers.transport, mcp_servers.url, mcp_servers.headers, mcp_servers.command, mcp_servers.args, mcp_servers.env, mcp_servers.created_at, mcp_servers.updated_at, mcp_servers.space_id
+select turns.id as turn_id, sessions.agent_id, coalesce(sessions.sandbox, '')::text as sandbox, spaces.name as space,
+       mcp_servers.id, mcp_servers.name, mcp_servers.transport, mcp_servers.url, mcp_servers.headers, mcp_servers.command, mcp_servers.args, mcp_servers.env, mcp_servers.created_at, mcp_servers.updated_at, mcp_servers.space_id
 from turns
 join sessions on sessions.id = turns.session_id
+join agents on agents.id = sessions.agent_id
+join spaces on spaces.id = agents.space_id
 join agent_mcp_servers on agent_mcp_servers.agent_id = sessions.agent_id
 join mcp_servers on mcp_servers.id = agent_mcp_servers.mcp_server_id
 where turns.session_id = $1 and turns.ended_at is null and turns.state = 'running'
@@ -1747,11 +1759,12 @@ type RunningMcpServerRow struct {
 	TurnID    uuid.UUID
 	AgentID   uuid.UUID
 	Sandbox   string
+	Space     string
 	McpServer McpServer
 }
 
-// Returns the session's running turn, its agent and the MCP server, if the
-// agent uses the server.
+// Returns the session's running turn, its agent and the agent's space, and
+// the MCP server, if the agent uses the server.
 func (q *Queries) RunningMcpServer(ctx context.Context, arg RunningMcpServerParams) (RunningMcpServerRow, error) {
 	row := q.db.QueryRow(ctx, runningMcpServer, arg.SessionID, arg.ServerID)
 	var i RunningMcpServerRow
@@ -1759,6 +1772,7 @@ func (q *Queries) RunningMcpServer(ctx context.Context, arg RunningMcpServerPara
 		&i.TurnID,
 		&i.AgentID,
 		&i.Sandbox,
+		&i.Space,
 		&i.McpServer.ID,
 		&i.McpServer.Name,
 		&i.McpServer.Transport,
@@ -1775,10 +1789,12 @@ func (q *Queries) RunningMcpServer(ctx context.Context, arg RunningMcpServerPara
 }
 
 const runningProvider = `-- name: RunningProvider :one
-select turns.id as turn_id, sessions.agent_id, coalesce(sessions.sandbox, '')::text as sandbox, providers.id, providers.name, providers.url, providers.headers, providers.api_key, providers.created_at, providers.updated_at, providers.space_id
+select turns.id as turn_id, sessions.agent_id, coalesce(sessions.sandbox, '')::text as sandbox, spaces.name as space,
+       providers.id, providers.name, providers.url, providers.headers, providers.api_key, providers.created_at, providers.updated_at, providers.space_id
 from turns
 join sessions on sessions.id = turns.session_id
 join agents on agents.id = sessions.agent_id
+join spaces on spaces.id = agents.space_id
 join providers on providers.id = agents.provider_id
 where turns.session_id = $1 and turns.ended_at is null and turns.state = 'running'
 `
@@ -1787,11 +1803,13 @@ type RunningProviderRow struct {
 	TurnID   uuid.UUID
 	AgentID  uuid.UUID
 	Sandbox  string
+	Space    string
 	Provider Provider
 }
 
-// Returns the session's running turn, its agent and the provider of the
-// agent's model. The index of the unfinished turns serves it.
+// Returns the session's running turn, its agent and the agent's space, and
+// the provider of the agent's model. The index of the unfinished turns
+// serves it.
 func (q *Queries) RunningProvider(ctx context.Context, sessionID uuid.UUID) (RunningProviderRow, error) {
 	row := q.db.QueryRow(ctx, runningProvider, sessionID)
 	var i RunningProviderRow
@@ -1799,6 +1817,7 @@ func (q *Queries) RunningProvider(ctx context.Context, sessionID uuid.UUID) (Run
 		&i.TurnID,
 		&i.AgentID,
 		&i.Sandbox,
+		&i.Space,
 		&i.Provider.ID,
 		&i.Provider.Name,
 		&i.Provider.Url,

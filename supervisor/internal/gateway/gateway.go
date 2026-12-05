@@ -247,7 +247,7 @@ func (s *Service) mcpHeaders(ctx context.Context, id string, sessionID, serverID
 
 // logger returns a logger that names the turn.
 func logger(origin store.Origin) *slog.Logger {
-	return slog.With("turn", origin.TurnID, "session", origin.SessionID, "agent", origin.AgentID)
+	return slog.With("turn", origin.TurnID, "session", origin.SessionID, "agent", origin.AgentID, "space", origin.Space)
 }
 
 // failed returns the error of a call that failed on the Supervisor's side.

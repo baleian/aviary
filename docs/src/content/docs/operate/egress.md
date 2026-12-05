@@ -105,7 +105,8 @@ connection or sent the request:
 
 - `turn`: the turn that runs in the session or, between turns, the last
   one that ran;
-- `session` and `agent`: the turn's session and agent.
+- `session` and `agent`: the turn's session and agent;
+- `space`: the name of the agent's [space](./spaces.md).
 
 The gateway asks only about traffic that the sandbox's policy allows. A
 connection or request that no Supervisor answers for fails after three

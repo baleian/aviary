@@ -273,21 +273,27 @@ select id from turns
 where session_id = @session_id and ended_at is null and state = 'running';
 
 -- name: RunningProvider :one
--- Returns the session's running turn, its agent and the provider of the
--- agent's model. The index of the unfinished turns serves it.
-select turns.id as turn_id, sessions.agent_id, coalesce(sessions.sandbox, '')::text as sandbox, sqlc.embed(providers)
+-- Returns the session's running turn, its agent and the agent's space, and
+-- the provider of the agent's model. The index of the unfinished turns
+-- serves it.
+select turns.id as turn_id, sessions.agent_id, coalesce(sessions.sandbox, '')::text as sandbox, spaces.name as space,
+       sqlc.embed(providers)
 from turns
 join sessions on sessions.id = turns.session_id
 join agents on agents.id = sessions.agent_id
+join spaces on spaces.id = agents.space_id
 join providers on providers.id = agents.provider_id
 where turns.session_id = @session_id and turns.ended_at is null and turns.state = 'running';
 
 -- name: RunningMcpServer :one
--- Returns the session's running turn, its agent and the MCP server, if the
--- agent uses the server.
-select turns.id as turn_id, sessions.agent_id, coalesce(sessions.sandbox, '')::text as sandbox, sqlc.embed(mcp_servers)
+-- Returns the session's running turn, its agent and the agent's space, and
+-- the MCP server, if the agent uses the server.
+select turns.id as turn_id, sessions.agent_id, coalesce(sessions.sandbox, '')::text as sandbox, spaces.name as space,
+       sqlc.embed(mcp_servers)
 from turns
 join sessions on sessions.id = turns.session_id
+join agents on agents.id = sessions.agent_id
+join spaces on spaces.id = agents.space_id
 join agent_mcp_servers on agent_mcp_servers.agent_id = sessions.agent_id
 join mcp_servers on mcp_servers.id = agent_mcp_servers.mcp_server_id
 where turns.session_id = @session_id and turns.ended_at is null and turns.state = 'running'
@@ -295,10 +301,13 @@ where turns.session_id = @session_id and turns.ended_at is null and turns.state 
 
 -- name: LastDispatchedTurn :one
 -- Returns the session's dispatched turn with the highest number, and its
--- agent; the unique key on (session_id, seq) serves the order.
-select turns.id as turn_id, sessions.agent_id, coalesce(sessions.sandbox, '')::text as sandbox
+-- agent and the agent's space; the unique key on (session_id, seq) serves
+-- the order.
+select turns.id as turn_id, sessions.agent_id, coalesce(sessions.sandbox, '')::text as sandbox, spaces.name as space
 from turns
 join sessions on sessions.id = turns.session_id
+join agents on agents.id = sessions.agent_id
+join spaces on spaces.id = agents.space_id
 where turns.session_id = @session_id and turns.dispatched_at is not null
 order by turns.seq desc
 limit 1;

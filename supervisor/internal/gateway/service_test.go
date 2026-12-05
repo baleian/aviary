@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"io"
+	"maps"
 	"slices"
 	"testing"
 
@@ -259,8 +260,8 @@ func TestOriginOfAConnection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]string{"session": in.session.String(), "turn": in.turn.String(), "agent": in.agent.ID.String()}
-	if got := origin(answer); len(got) != 3 || got["session"] != want["session"] || got["turn"] != want["turn"] || got["agent"] != want["agent"] {
+	want := map[string]string{"session": in.session.String(), "turn": in.turn.String(), "agent": in.agent.ID.String(), "space": "default"}
+	if got := origin(answer); !maps.Equal(got, want) {
 		t.Errorf("origin = %v, want %v", got, want)
 	}
 	if answer.GetRequestHeaders().GetResponse() != nil {

@@ -556,7 +556,7 @@ func TestOrigins(t *testing.T) {
 	if err := running(); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("RunningProvider before the turn is followed: %v, want ErrNotFound", err)
 	}
-	want := store.Origin{TurnID: first.ID, SessionID: session.ID, AgentID: agent.ID}
+	want := store.Origin{TurnID: first.ID, SessionID: session.ID, AgentID: agent.ID, Space: "default"}
 	if last, err := st.LastDispatchedTurn(ctx, session.ID); err != nil || last != want {
 		t.Errorf("LastDispatchedTurn = %+v, %v, want %+v", last, err, want)
 	}

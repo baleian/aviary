@@ -194,8 +194,8 @@ func egress(t *testing.T) {
 		}
 		return false
 	})
-	if logged["session"] != c.session || logged["agent"] != agent {
-		t.Errorf("the log of the request = %v, want the session %s and the agent %s", logged, c.session, agent)
+	if logged["session"] != c.session || logged["agent"] != agent || logged["space"] != "default" {
+		t.Errorf("the log of the request = %v, want the session %s, the agent %s and the space default", logged, c.session, agent)
 	}
 }
 

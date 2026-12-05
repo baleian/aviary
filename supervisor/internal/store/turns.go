@@ -319,11 +319,13 @@ func (s *Store) FollowTurn(ctx context.Context, turnID uuid.UUID) (FollowedTurn,
 }
 
 // Origin identifies the source of a request from a sandbox: a turn of the
-// sandbox's session, and the session's agent and sandbox.
+// sandbox's session, and the session's agent, the agent's space and the
+// session's sandbox.
 type Origin struct {
 	TurnID    uuid.UUID
 	SessionID uuid.UUID
 	AgentID   uuid.UUID
+	Space     string
 	Sandbox   string
 }
 
@@ -349,7 +351,7 @@ func (s *Store) RunningProvider(ctx context.Context, sessionID uuid.UUID) (Origi
 		return Origin{}, Provider{}, err
 	}
 	provider, err := providerFrom(row.Provider)
-	return Origin{TurnID: row.TurnID, SessionID: sessionID, AgentID: row.AgentID, Sandbox: row.Sandbox}, provider, err
+	return Origin{TurnID: row.TurnID, SessionID: sessionID, AgentID: row.AgentID, Space: row.Space, Sandbox: row.Sandbox}, provider, err
 }
 
 // RunningMcpServer returns the turn that runs in the session, and the MCP
@@ -364,7 +366,7 @@ func (s *Store) RunningMcpServer(ctx context.Context, sessionID, serverID uuid.U
 		return Origin{}, McpServer{}, err
 	}
 	server, err := mcpServerFrom(row.McpServer)
-	return Origin{TurnID: row.TurnID, SessionID: sessionID, AgentID: row.AgentID, Sandbox: row.Sandbox}, server, err
+	return Origin{TurnID: row.TurnID, SessionID: sessionID, AgentID: row.AgentID, Space: row.Space, Sandbox: row.Sandbox}, server, err
 }
 
 // LastDispatchedTurn returns the session's dispatched turn with the highest
@@ -375,7 +377,7 @@ func (s *Store) LastDispatchedTurn(ctx context.Context, sessionID uuid.UUID) (Or
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Origin{}, ErrNotFound
 	}
-	return Origin{TurnID: row.TurnID, SessionID: sessionID, AgentID: row.AgentID, Sandbox: row.Sandbox}, err
+	return Origin{TurnID: row.TurnID, SessionID: sessionID, AgentID: row.AgentID, Space: row.Space, Sandbox: row.Sandbox}, err
 }
 
 // StartTurn records that the turn's harness is ready for the message, and
