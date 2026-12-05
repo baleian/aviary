@@ -33,6 +33,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"aviary/supervisor/internal/sandbox"
+	"aviary/supervisor/internal/secret"
 	"aviary/supervisor/internal/store"
 )
 
@@ -129,12 +130,28 @@ type Service struct {
 	// localhost, if not empty, is the host that sandboxes reach in place of
 	// a local host.
 	localhost string
+	// keys open the sealed values, or are nil if the installation has no
+	// encryption key.
+	keys *secret.Keys
 }
 
 // New returns the service for the sandboxes of the atespace. localhost, if
-// not empty, is the host that sandboxes reach in place of a local host.
-func New(st *store.Store, atespace, localhost string) *Service {
-	return &Service{store: st, atespace: atespace, localhost: localhost}
+// not empty, is the host that sandboxes reach in place of a local host, and
+// keys open the sealed values, if the installation has encryption keys.
+func New(st *store.Store, atespace, localhost string, keys *secret.Keys) *Service {
+	return &Service{store: st, atespace: atespace, localhost: localhost, keys: keys}
+}
+
+// open returns the value in plain text: as it is, or opened for the place
+// where it was sealed.
+func (s *Service) open(value store.Credential, place string) (string, error) {
+	switch {
+	case len(value.Sealed) == 0:
+		return value.Plain, nil
+	case s.keys == nil:
+		return "", errors.New("a value is sealed, and the installation has no encryption key")
+	}
+	return s.keys.Open(value.Sealed, place)
 }
 
 // at reports whether sandboxes reach the URL at the endpoint.
@@ -206,26 +223,31 @@ func (s *Service) FetchSecret(ctx context.Context, request *credprovider.FetchSe
 	case !s.at(provider.URL, what.endpoint):
 		return nil, status.Error(codes.PermissionDenied, "the value is for another endpoint than the model provider's")
 	}
-	value, header := provider.APIKey, "authorization"
+	given, place, header := provider.APIKey, provider.KeyPlace(), "authorization"
 	if what.header != "" {
-		header = what.header
 		i := slices.IndexFunc(provider.Headers, func(header store.Header) bool { return strings.EqualFold(header.Name, what.header) })
 		if i < 0 {
 			return nil, status.Error(codes.NotFound, "the model provider has no such header")
 		}
-		value = provider.Headers[i].Value
-	} else if value == "" {
+		header = provider.Headers[i].Name
+		given, place = provider.Headers[i].Credential, provider.HeaderPlace(header)
+	} else if given.IsZero() {
 		return nil, status.Error(codes.NotFound, "the model provider has no API key")
+	}
+	value, err := s.open(given, place)
+	if err != nil {
+		return nil, failed(ctx, "open a value of a model provider", err)
 	}
 	logger(origin).InfoContext(ctx, "value put into a request of a sandbox", "provider", provider.ID, "header", header)
 	return &credprovider.FetchSecretResponse{OpaqueBytes: []byte(value)}, nil
 }
 
 // mcpHeaders returns the headers of the MCP server for a request of the
-// session's sandbox to the host. A turn must run in the session, the turn's
-// agent must use the server, and the server's URL must be at the host. Its
-// errors are gRPC statuses: PermissionDenied and NotFound refuse the request,
-// and Unavailable means that it may succeed later.
+// session's sandbox to the host, with their values in plain text. A turn
+// must run in the session, the turn's agent must use the server, and the
+// server's URL must be at the host. Its errors are gRPC statuses:
+// PermissionDenied and NotFound refuse the request, and Unavailable means
+// that it may succeed later.
 func (s *Service) mcpHeaders(ctx context.Context, id string, sessionID, serverID uuid.UUID, to sandbox.Host) ([]store.Header, error) {
 	origin, server, err := s.store.RunningMcpServer(ctx, sessionID, serverID)
 	switch {
@@ -239,10 +261,16 @@ func (s *Service) mcpHeaders(ctx context.Context, id string, sessionID, serverID
 		return nil, status.Error(codes.PermissionDenied, "the request is for another endpoint than the MCP server's")
 	}
 	log := logger(origin)
+	opened := make([]store.Header, 0, len(server.Headers))
 	for _, header := range server.Headers {
+		value, err := s.open(header.Credential, server.HeaderPlace(header.Name))
+		if err != nil {
+			return nil, failed(ctx, "open a value of an MCP server", err)
+		}
+		opened = append(opened, store.Header{Name: header.Name, Credential: store.Credential{Plain: value}})
 		log.InfoContext(ctx, "value put into a request of a sandbox", "mcp_server", server.ID, "header", header.Name)
 	}
-	return server.Headers, nil
+	return opened, nil
 }
 
 // logger returns a logger that names the turn, and the session's owner if

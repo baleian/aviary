@@ -44,14 +44,15 @@ type McpServer struct {
 }
 
 type Provider struct {
-	ID        uuid.UUID
-	Name      string
-	Url       string
-	Headers   []byte
-	ApiKey    *string
-	CreatedAt time.Time
-	UpdatedAt time.Time
-	SpaceID   uuid.UUID
+	ID           uuid.UUID
+	Name         string
+	Url          string
+	Headers      []byte
+	ApiKey       *string
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
+	SpaceID      uuid.UUID
+	ApiKeySealed []byte
 }
 
 type Session struct {

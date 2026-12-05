@@ -115,6 +115,34 @@ for the snapshots. Substrate reaches it with the access key of
 which `substrate.serviceAccountAnnotations` can give a role. See
 [Storage](./storage.md#snapshots).
 
+## Encryption keys
+
+The API takes a model provider's key and the values of headers as
+[secrets](../reference/api/registry.md#values), which the Supervisors encrypt
+before they store them, only if the installation has an encryption key. The
+keys are the entries of a Secret in the release's namespace, each 32 random
+bytes in base64:
+
+```bash
+kubectl create secret generic aviary-encryption --namespace aviary-system \
+  --from-literal=k1="$(openssl rand -base64 32)"
+```
+
+```yaml
+encryption:
+  secret: aviary-encryption
+  key: k1
+```
+
+`encryption.key` names the entry that encrypts new secrets. To change keys,
+add an entry, wait for the Supervisors to see it, about a minute, and name
+it in `encryption.key`. Keep the entries before it: the secrets that they
+encrypted open only with them. Back the Secret up with the database: without
+it, the secrets in the database do not open.
+
+The chart does not make the Secret, so that a release that is rendered
+again, as Argo CD does, keeps its keys.
+
 ## Images
 
 The cluster pulls the images that the values name: `supervisor.image`,

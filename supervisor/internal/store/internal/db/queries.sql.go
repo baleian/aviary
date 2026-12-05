@@ -235,18 +235,19 @@ func (q *Queries) CreateMcpServer(ctx context.Context, arg CreateMcpServerParams
 }
 
 const createProvider = `-- name: CreateProvider :one
-insert into providers (id, space_id, name, url, headers, api_key)
-values ($1, $2, $3, $4, $5, $6)
-returning id, name, url, headers, api_key, created_at, updated_at, space_id
+insert into providers (id, space_id, name, url, headers, api_key, api_key_sealed)
+values ($1, $2, $3, $4, $5, $6, $7)
+returning id, name, url, headers, api_key, created_at, updated_at, space_id, api_key_sealed
 `
 
 type CreateProviderParams struct {
-	ID      uuid.UUID
-	SpaceID uuid.UUID
-	Name    string
-	Url     string
-	Headers []byte
-	ApiKey  *string
+	ID           uuid.UUID
+	SpaceID      uuid.UUID
+	Name         string
+	Url          string
+	Headers      []byte
+	ApiKey       *string
+	ApiKeySealed []byte
 }
 
 func (q *Queries) CreateProvider(ctx context.Context, arg CreateProviderParams) (Provider, error) {
@@ -257,6 +258,7 @@ func (q *Queries) CreateProvider(ctx context.Context, arg CreateProviderParams) 
 		arg.Url,
 		arg.Headers,
 		arg.ApiKey,
+		arg.ApiKeySealed,
 	)
 	var i Provider
 	err := row.Scan(
@@ -268,6 +270,7 @@ func (q *Queries) CreateProvider(ctx context.Context, arg CreateProviderParams) 
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.SpaceID,
+		&i.ApiKeySealed,
 	)
 	return i, err
 }
@@ -857,7 +860,7 @@ func (q *Queries) GetMcpServer(ctx context.Context, id uuid.UUID) (McpServer, er
 }
 
 const getProvider = `-- name: GetProvider :one
-select id, name, url, headers, api_key, created_at, updated_at, space_id from providers where id = $1
+select id, name, url, headers, api_key, created_at, updated_at, space_id, api_key_sealed from providers where id = $1
 `
 
 func (q *Queries) GetProvider(ctx context.Context, id uuid.UUID) (Provider, error) {
@@ -872,6 +875,7 @@ func (q *Queries) GetProvider(ctx context.Context, id uuid.UUID) (Provider, erro
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.SpaceID,
+		&i.ApiKeySealed,
 	)
 	return i, err
 }
@@ -1304,7 +1308,7 @@ func (q *Queries) ListOwnedSessions(ctx context.Context, arg ListOwnedSessionsPa
 }
 
 const listProviders = `-- name: ListProviders :many
-select id, name, url, headers, api_key, created_at, updated_at, space_id from providers
+select id, name, url, headers, api_key, created_at, updated_at, space_id, api_key_sealed from providers
 where $1::uuid is null or space_id = $1
 order by created_at, id
 `
@@ -1328,6 +1332,7 @@ func (q *Queries) ListProviders(ctx context.Context, spaceID *uuid.UUID) ([]Prov
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.SpaceID,
+			&i.ApiKeySealed,
 		); err != nil {
 			return nil, err
 		}
@@ -1783,17 +1788,18 @@ func (q *Queries) ReplaceMcpServer(ctx context.Context, arg ReplaceMcpServerPara
 
 const replaceProvider = `-- name: ReplaceProvider :one
 update providers set name = $1, url = $2, headers = $3, api_key = $4,
-       updated_at = now()
-where id = $5
-returning id, name, url, headers, api_key, created_at, updated_at, space_id
+       api_key_sealed = $5, updated_at = now()
+where id = $6
+returning id, name, url, headers, api_key, created_at, updated_at, space_id, api_key_sealed
 `
 
 type ReplaceProviderParams struct {
-	Name    string
-	Url     string
-	Headers []byte
-	ApiKey  *string
-	ID      uuid.UUID
+	Name         string
+	Url          string
+	Headers      []byte
+	ApiKey       *string
+	ApiKeySealed []byte
+	ID           uuid.UUID
 }
 
 func (q *Queries) ReplaceProvider(ctx context.Context, arg ReplaceProviderParams) (Provider, error) {
@@ -1802,6 +1808,7 @@ func (q *Queries) ReplaceProvider(ctx context.Context, arg ReplaceProviderParams
 		arg.Url,
 		arg.Headers,
 		arg.ApiKey,
+		arg.ApiKeySealed,
 		arg.ID,
 	)
 	var i Provider
@@ -1814,6 +1821,7 @@ func (q *Queries) ReplaceProvider(ctx context.Context, arg ReplaceProviderParams
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.SpaceID,
+		&i.ApiKeySealed,
 	)
 	return i, err
 }
@@ -1871,7 +1879,7 @@ func (q *Queries) RunningMcpServer(ctx context.Context, arg RunningMcpServerPara
 
 const runningProvider = `-- name: RunningProvider :one
 select turns.id as turn_id, sessions.agent_id, coalesce(sessions.sandbox, '')::text as sandbox, spaces.name as space,
-       providers.id, providers.name, providers.url, providers.headers, providers.api_key, providers.created_at, providers.updated_at, providers.space_id
+       providers.id, providers.name, providers.url, providers.headers, providers.api_key, providers.created_at, providers.updated_at, providers.space_id, providers.api_key_sealed
 from turns
 join sessions on sessions.id = turns.session_id
 join agents on agents.id = sessions.agent_id
@@ -1907,6 +1915,7 @@ func (q *Queries) RunningProvider(ctx context.Context, sessionID uuid.UUID) (Run
 		&i.Provider.CreatedAt,
 		&i.Provider.UpdatedAt,
 		&i.Provider.SpaceID,
+		&i.Provider.ApiKeySealed,
 	)
 	return i, err
 }

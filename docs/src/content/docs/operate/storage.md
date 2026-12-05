@@ -12,8 +12,9 @@ Substrate keeps its records in the same database, in a schema of its own.
 See [Installation](./installation.md#your-own-database).
 
 The keys of model providers and the header values of providers and MCP
-servers are stored as they are given. Restrict who can read the database
-and its backups.
+servers are stored as they are given, in plain text, or encrypted if they
+are given as secrets: see [Encryption keys](./installation.md#encryption-keys).
+Restrict who can read the database and its backups.
 
 ## The event log
 

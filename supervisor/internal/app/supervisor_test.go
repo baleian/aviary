@@ -28,6 +28,8 @@ import (
 	memorylog "aviary/supervisor/internal/events/memory"
 	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/sandbox/sandboxtest"
+	"aviary/supervisor/internal/secret"
+	"aviary/supervisor/internal/secret/secrettest"
 	"aviary/supervisor/internal/store"
 	"aviary/supervisor/internal/store/storetest"
 )
@@ -74,6 +76,9 @@ type installation struct {
 	people       *auth.People
 	admins       []auth.Rule
 	defaultSpace auth.Roles
+	// keys seal the secrets that the API takes, unless a test takes them
+	// away.
+	keys *secret.Keys
 }
 
 // install returns an installation without Supervisors, with the harnesses
@@ -99,7 +104,7 @@ func install(t *testing.T, changes ...func(*driver.Config)) *installation {
 	}
 	return &installation{
 		t: t, database: database, store: storetest.Open(t, database), log: memorylog.New(),
-		service: sandboxtest.New(t), config: config,
+		service: sandboxtest.New(t), config: config, keys: secrettest.Keys(t),
 	}
 }
 
@@ -144,7 +149,7 @@ func (i *installation) supervisor() *supervisor {
 	ev := events.New(i.log, time.Hour)
 	go func() {
 		callers := api.Callers{Sandboxes: i.tokens, Atespace: atespace, People: i.people, Admins: i.admins, DefaultSpace: i.defaultSpace}
-		stopped <- serveOn(ctx, on, i.store, ev, i.service, i.config, i.address, nil, callers, i.declared)
+		stopped <- serveOn(ctx, on, i.store, ev, i.service, i.config, i.address, nil, callers, i.declared, i.keys)
 	}()
 	s.stop = sync.OnceFunc(func() {
 		stop()
@@ -232,7 +237,7 @@ func (s *supervisor) create(path, body string) string {
 // provider creates a provider with a key and returns its ID.
 func (s *supervisor) provider() string {
 	s.t.Helper()
-	return s.create("/v1/providers", `{"name": "models", "url": "https://models.example.com/v1", "api_key": "sk-a-key"}`)
+	return s.create("/v1/providers", `{"name": "models", "url": "https://models.example.com/v1", "api_key": {"secret": {"value": "sk-a-key"}}}`)
 }
 
 // agent creates an OpenCode agent with a-model of a new provider, and returns

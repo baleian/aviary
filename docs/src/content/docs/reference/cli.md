@@ -58,14 +58,15 @@ what its flags give.
 | Flags of `providers create` and `update` | |
 | --- | --- |
 | `--name`, `--url` | The provider's name and base URL. |
-| `--api-key-file FILE` | The key, read from the file. |
-| `--header-file NAME=FILE` | A header, with its value read from the file. Repeatable. |
+| `--api-key-file FILE` | The key, read from the file, as a secret. |
+| `--header NAME=VALUE` | A header, with its value in plain text. Repeatable. |
+| `--header-file NAME=FILE` | A header, with its value read from the file, as a secret. Repeatable. |
 
 | Flags of `mcp create` and `update` | |
 | --- | --- |
 | `--name` | The server's name. |
 | `--url` | The URL of a server over Streamable HTTP. |
-| `--header-file NAME=FILE` | A header of a server at a URL, with its value read from the file. Repeatable. |
+| `--header NAME=VALUE`, `--header-file NAME=FILE` | A header of a server at a URL, with its value in plain text, or read from the file as a secret. Repeatable. |
 | `--command`, `--arg`, `--env NAME=VALUE` | The command of a server over stdio, its arguments and its environment. `--arg` and `--env` are repeatable, and replace all of them. |
 
 | Flags of `agents create` and `update` | |

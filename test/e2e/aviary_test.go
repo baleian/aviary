@@ -149,7 +149,7 @@ func mcpServers(t *testing.T, harness string) {
 	key := "Bearer " + mockKey
 	web := create(t, "/v1/mcp-servers", v1.McpServer{
 		Name: "web", Transport: v1.TransportHTTP, URL: "http://" + mcpHost + "/mcp",
-		Headers: []v1.Header{{Name: "authorization", Value: key}, {Name: "x-probe", Value: probe}},
+		Headers: []v1.Header{{Name: "authorization", Credential: *secret(key)}, {Name: "x-probe", Credential: v1.Credential{Value: probe}}},
 	})
 	local := create(t, "/v1/mcp-servers", v1.McpServer{
 		Name: "local", Transport: v1.TransportStdio, Command: "uvx",
@@ -270,9 +270,10 @@ func failure(t *testing.T) {
 	}
 	c.run("say again")
 
-	// So does a turn whose provider's key the model does not take.
-	unknown := "a-key-that-the-model-does-not-know"
-	wrong := create(t, "/v1/providers", v1.Provider{Name: "wrong", URL: mockURL, APIKey: &unknown})
+	// So does a turn whose provider's key the model does not take, here in
+	// plain text.
+	unknown := &v1.Credential{Value: "a-key-that-the-model-does-not-know"}
+	wrong := create(t, "/v1/providers", v1.Provider{Name: "wrong", URL: mockURL, APIKey: unknown})
 	refused := talk(t, agentOf(t, harnesses[0], func(a *v1.Agent) { a.Provider = wrong }))
 	if ended := refused.end(refused.send("say done").ID); ended.State != "failed" || ended.Failure["reason"] != "harness_error" {
 		t.Errorf("the turn of a provider with a wrong key ended as %s %v, want failed with harness_error", ended.State, ended.Failure)
@@ -455,8 +456,7 @@ func spacesFollowDeclarations(t *testing.T) {
 		return strings.HasPrefix(atespace, name+"-")
 	})
 
-	key := mockKey
-	model := create(t, "/v1/providers", v1.Provider{Space: name, Name: "mock", URL: mockURL, APIKey: &key})
+	model := create(t, "/v1/providers", v1.Provider{Space: name, Name: "mock", URL: mockURL, APIKey: secret(mockKey)})
 	agent := agentOf(t, harnesses[0], func(agent *v1.Agent) { agent.Space, agent.Provider = name, model })
 	c := talk(t, agent)
 	said := "say " + unique("before")

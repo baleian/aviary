@@ -11,8 +11,10 @@ import (
 	"aviary/supervisor/internal/store/internal/db"
 )
 
+// CreateMcpServer creates the server, with its ID if it has one, as
+// CreateProvider does.
 func (s *Store) CreateMcpServer(ctx context.Context, server McpServer) (McpServer, error) {
-	id, err := uuid.NewV7()
+	id, err := idOf(server.ID)
 	if err != nil {
 		return McpServer{}, err
 	}

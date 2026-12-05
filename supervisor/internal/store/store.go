@@ -106,18 +106,47 @@ type Provider struct {
 	// Headers are the headers that every request to the endpoint carries
 	// besides its key.
 	Headers []Header
-	// APIKey is empty if the endpoint takes no key.
-	APIKey    string
+	// APIKey is zero if the endpoint takes no key.
+	APIKey    Credential
 	CreatedAt time.Time
 	// UpdatedAt is when the provider was last replaced.
 	UpdatedAt time.Time
 }
 
+// KeyPlace is where the provider's key is kept: a key that was sealed for it
+// opens only there.
+func (p Provider) KeyPlace() string {
+	return "providers/" + p.ID.String() + "/api_key"
+}
+
+// HeaderPlace is where the value of the provider's header is kept.
+func (p Provider) HeaderPlace(name string) string {
+	return "providers/" + p.ID.String() + "/headers/" + name
+}
+
+// HeaderPlace is where the value of the server's header is kept.
+func (s McpServer) HeaderPlace(name string) string {
+	return "mcp_servers/" + s.ID.String() + "/headers/" + name
+}
+
 // Header is a header of the requests to an endpoint.
 type Header struct {
 	// Name is the header's name, in lowercase.
-	Name  string `json:"name"`
-	Value string `json:"value"`
+	Name string `json:"name"`
+	Credential
+}
+
+// Credential is a value that the egress gateway puts into requests to an
+// endpoint: in plain text, or sealed with one of the installation's keys,
+// which only the Supervisors open.
+type Credential struct {
+	Plain  string `json:"value,omitempty"`
+	Sealed []byte `json:"sealed,omitempty"`
+}
+
+// IsZero reports whether there is no value.
+func (c Credential) IsZero() bool {
+	return c.Plain == "" && len(c.Sealed) == 0
 }
 
 // McpServer is an MCP server, whose tools agents can use.

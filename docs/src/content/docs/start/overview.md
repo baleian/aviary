@@ -80,8 +80,9 @@ Aviary is at an early stage and has only run on a local cluster.
 
 ## Limitations
 
-- **Secrets in plain text.** The keys of model providers and the header
-  values of MCP servers are stored in the database as they are given.
+- **Secrets in the database.** The keys of model providers and the header
+  values are kept in Aviary's database, encrypted if they are given as
+  secrets, with keys in a Kubernetes Secret. No secret store holds them.
 - **No inspection of what an agent sends.** The egress gateway reads only
   the requests to the model provider and to MCP servers with headers; other
   HTTPS passes through unread.

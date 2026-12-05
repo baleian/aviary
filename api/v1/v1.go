@@ -67,10 +67,24 @@ type Spaces struct {
 type Header struct {
 	// Name is the header's name, which is kept in lowercase.
 	Name string `json:"name"`
-	// Value is the header's value, in requests only. A request that replaces
-	// a resource may leave it empty to keep the value that the header has,
-	// while the resource's URL stays the same.
-	Value string `json:"value,omitempty"`
+	Credential
+}
+
+// Credential is a value that the egress gateway puts into the requests to
+// an endpoint, such as a header's: in plain text in Value, which responses
+// show, or in Secret, which they do not. Sandboxes get neither.
+type Credential struct {
+	Value  string  `json:"value,omitempty"`
+	Secret *Secret `json:"secret,omitempty"`
+}
+
+// Secret is a value that responses do not show. A request gives it in Value,
+// and the installation stores it encrypted. A response has Stored in its
+// place, which a request that replaces the resource gives back to keep the
+// value, while the resource's URL stays the same.
+type Secret struct {
+	Value  string `json:"value,omitempty"`
+	Stored bool   `json:"stored,omitempty"`
 }
 
 // Provider is a model provider: a model endpoint and what the requests to it
@@ -88,15 +102,11 @@ type Provider struct {
 	// Headers are the headers that every request to the endpoint carries
 	// besides its key.
 	Headers []Header `json:"headers,omitempty"`
-	// APIKey is the endpoint's key, in requests only. Every request to the
-	// endpoint carries it as a bearer token. A request that replaces a
-	// provider may leave it out to keep the key that the provider has,
-	// while the URL stays the same, or give "" for no key.
-	APIKey *string `json:"api_key,omitempty"`
-	// HasAPIKey reports whether the provider has a key.
-	HasAPIKey bool      `json:"has_api_key"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	// APIKey is the endpoint's key, if it takes one. Every request to the
+	// endpoint carries it as a bearer token.
+	APIKey    *Credential `json:"api_key,omitempty"`
+	CreatedAt time.Time   `json:"created_at"`
+	UpdatedAt time.Time   `json:"updated_at"`
 }
 
 // Providers is the response that lists the providers.
@@ -123,7 +133,7 @@ type McpServer struct {
 	Transport string `json:"transport"`
 	// URL and Headers are those of a server over TransportHTTP. Every
 	// request to the server carries the headers, which the egress gateway
-	// puts into it: sandboxes never get their values.
+	// puts into it.
 	URL     string   `json:"url,omitempty"`
 	Headers []Header `json:"headers,omitempty"`
 	// Command, Args and Env are the command of a server over

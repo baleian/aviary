@@ -23,6 +23,7 @@ import (
 	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/driver"
 	"aviary/supervisor/internal/events"
+	"aviary/supervisor/internal/secret"
 	"aviary/supervisor/internal/store"
 )
 
@@ -47,6 +48,9 @@ type api struct {
 	// does not say.
 	address string
 	callers Callers
+	// keys seal the secrets that requests give, or are nil if the
+	// installation has no encryption key.
+	keys    *secret.Keys
 	closing <-chan struct{}
 }
 
@@ -77,9 +81,10 @@ var (
 // not before. address is where clients reach the API, such as
 // https://aviary.example.com, or empty: the API then names the address at
 // which each request reached it. callers says how the API knows who calls
-// it.
-func New(ctx context.Context, st *store.Store, ev *events.Streams, dr *driver.Driver, address string, callers Callers) http.Handler {
-	a := &api{store: st, events: ev, driver: dr, address: address, callers: callers, closing: ctx.Done()}
+// it, and keys seal the secrets that requests give, or are nil if the
+// installation has no encryption key.
+func New(ctx context.Context, st *store.Store, ev *events.Streams, dr *driver.Driver, address string, callers Callers, keys *secret.Keys) http.Handler {
+	a := &api{store: st, events: ev, driver: dr, address: address, callers: callers, keys: keys, closing: ctx.Done()}
 	mux := http.NewServeMux()
 	mux.Handle("GET /healthz", handler(func(w http.ResponseWriter, _ *http.Request) error {
 		w.WriteHeader(http.StatusNoContent)

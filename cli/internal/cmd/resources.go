@@ -35,32 +35,45 @@ func harnessesCommand(o *options) *cobra.Command {
 	return command
 }
 
-// secrets are the flags that give an endpoint's secrets, from files: a key,
-// and headers as NAME=FILE.
-type secrets struct {
-	key     string
-	headers []string
+// values are the flags that give an endpoint's key and headers: headers in
+// plain text as NAME=VALUE, and the key and headers whose values are secrets
+// from files, which the installation stores encrypted.
+type values struct {
+	key            string
+	plain, secrets []string
 }
 
-func (s *secrets) flags(command *cobra.Command, key bool) {
+func (v *values) flags(command *cobra.Command, key bool) {
 	if key {
-		command.Flags().StringVar(&s.key, "api-key-file", "", "file with the endpoint's key, or - for the standard input")
+		command.Flags().StringVar(&v.key, "api-key-file", "", "file with the endpoint's key, a secret, or - for the standard input")
 	}
-	command.Flags().StringArrayVar(&s.headers, "header-file", nil, "a header of every request to the endpoint, as NAME=FILE with the value in the file; repeatable")
+	command.Flags().StringArrayVar(&v.plain, "header", nil, "a header of every request to the endpoint, as NAME=VALUE in plain text; repeatable")
+	command.Flags().StringArrayVar(&v.secrets, "header-file", nil, "a header of every request to the endpoint, as NAME=FILE with a secret value in the file; repeatable")
 }
 
 // apply sets the headers from the flags in headers, and returns them.
-func (s *secrets) apply(headers []v1.Header) ([]v1.Header, error) {
-	for _, given := range s.headers {
-		name, path, found := strings.Cut(given, "=")
+func (v *values) apply(headers []v1.Header) ([]v1.Header, error) {
+	var given []v1.Header
+	for _, flag := range v.plain {
+		name, value, found := strings.Cut(flag, "=")
+		if !found || name == "" || value == "" {
+			return nil, fmt.Errorf("--header %q is not NAME=VALUE", flag)
+		}
+		given = append(given, v1.Header{Name: strings.ToLower(name), Credential: v1.Credential{Value: value}})
+	}
+	for _, flag := range v.secrets {
+		name, path, found := strings.Cut(flag, "=")
 		if !found || name == "" || path == "" {
-			return nil, fmt.Errorf("--header-file %q is not NAME=FILE", given)
+			return nil, fmt.Errorf("--header-file %q is not NAME=FILE", flag)
 		}
 		value, err := readFile(path)
 		if err != nil {
 			return nil, err
 		}
-		header := v1.Header{Name: strings.ToLower(name), Value: strings.TrimSpace(string(value))}
+		secret := &v1.Secret{Value: strings.TrimSpace(string(value))}
+		given = append(given, v1.Header{Name: strings.ToLower(name), Credential: v1.Credential{Secret: secret}})
+	}
+	for _, header := range given {
 		replaced := false
 		for i := range headers {
 			if headers[i].Name == header.Name {
@@ -74,17 +87,29 @@ func (s *secrets) apply(headers []v1.Header) ([]v1.Header, error) {
 	return headers, nil
 }
 
-// keyOf returns the key from the flag's file, or nil if the flag is not set.
-func (s *secrets) keyOf() (*string, error) {
-	if s.key == "" {
+// keyOf returns the key from the flag's file, as a secret, or nil if the
+// flag is not set.
+func (v *values) keyOf() (*v1.Credential, error) {
+	if v.key == "" {
 		return nil, nil
 	}
-	value, err := readFile(s.key)
+	value, err := readFile(v.key)
 	if err != nil {
 		return nil, err
 	}
-	key := strings.TrimSpace(string(value))
-	return &key, nil
+	return &v1.Credential{Secret: &v1.Secret{Value: strings.TrimSpace(string(value))}}, nil
+}
+
+// kindOf names how a value is kept, as a table shows it: a secret, in plain
+// text, or none.
+func kindOf(value *v1.Credential) string {
+	switch {
+	case value == nil:
+		return "-"
+	case value.Secret != nil:
+		return "secret"
+	}
+	return "plain"
 }
 
 // findProvider returns the ID of the provider that ref names in the space,
@@ -133,11 +158,7 @@ func providersCommand(o *options) *cobra.Command {
 	show := func(command *cobra.Command, value any, providers ...v1.Provider) error {
 		var rows [][]string
 		for _, p := range providers {
-			key := "no"
-			if p.HasAPIKey {
-				key = "yes"
-			}
-			rows = append(rows, []string{p.ID, p.Space, p.Name, p.URL, key, headerNames(p.Headers)})
+			rows = append(rows, []string{p.ID, p.Space, p.Name, p.URL, kindOf(p.APIKey), headerNames(p.Headers)})
 		}
 		return o.show(command.OutOrStdout(), value, []string{"ID", "SPACE", "NAME", "URL", "KEY", "HEADERS"}, rows)
 	}
@@ -191,20 +212,23 @@ func providersCommand(o *options) *cobra.Command {
 	})
 	for _, replace := range []bool{false, true} {
 		var file, name, url string
-		var given secrets
+		var given values
 		edit := &cobra.Command{
-			Use:   "create (-f FILE | --name NAME --url URL [--api-key-file FILE] [--header-file NAME=FILE]...)",
+			Use:   "create (-f FILE | --name NAME --url URL [--api-key-file FILE] [--header NAME=VALUE]... [--header-file NAME=FILE]...)",
 			Short: "Register a model provider",
 			Long: `Register a model provider: a model endpoint, such as https://api.openai.com/v1,
-and what every request to it carries. The key and the header values are read
-from files, and the egress gateway puts them into the sandboxes' requests.`,
+and what every request to it carries, which the egress gateway puts into the
+sandboxes' requests. The key, and the values of --header-file, are secrets
+read from files, which the installation stores encrypted and never shows.
+The values of --header are in plain text, and shown. With -f, the key can be
+in plain text too.`,
 			Args: cobra.NoArgs,
 		}
 		if replace {
-			edit.Use = "update PROVIDER (-f FILE | [--name NAME] [--url URL] [--api-key-file FILE] [--header-file NAME=FILE]...)"
+			edit.Use = "update PROVIDER (-f FILE | [--name NAME] [--url URL] [--api-key-file FILE] [--header NAME=VALUE]... [--header-file NAME=FILE]...)"
 			edit.Short = "Change a model provider"
-			edit.Long = `Change a model provider. Without -f, what no flag changes stays: also the key
-and the header values while the URL stays the same.`
+			edit.Long = `Change a model provider. Without -f, what no flag changes stays: also the
+secrets, while the URL stays the same.`
 			edit.Args = cobra.ExactArgs(1)
 		}
 		edit.RunE = func(command *cobra.Command, args []string) error {
@@ -329,22 +353,23 @@ func mcpCommand(o *options) *cobra.Command {
 	for _, replace := range []bool{false, true} {
 		var file, name, url, run string
 		var arguments, environment []string
-		var given secrets
+		var given values
 		edit := &cobra.Command{
-			Use:   "create (-f FILE | --name NAME (--url URL [--header-file NAME=FILE]... | --command COMMAND [--arg ARG]... [--env NAME=VALUE]...))",
+			Use:   "create (-f FILE | --name NAME (--url URL [--header NAME=VALUE]... [--header-file NAME=FILE]... | --command COMMAND [--arg ARG]... [--env NAME=VALUE]...))",
 			Short: "Register an MCP server",
-			Long: `Register an MCP server: one at a URL, over Streamable HTTP, whose header values
-are read from files and put into the sandboxes' requests by the egress gateway;
-or a command that the harness runs in the sandbox over stdio, such as
+			Long: `Register an MCP server: one at a URL, over Streamable HTTP, whose headers the
+egress gateway puts into the sandboxes' requests, with the values of
+--header-file as secrets that the installation stores encrypted and never
+shows; or a command that the harness runs in the sandbox over stdio, such as
 npx -y @modelcontextprotocol/server-filesystem. A command's environment
 reaches the sandbox as it is: keep secrets out of it.`,
 			Args: cobra.NoArgs,
 		}
 		if replace {
-			edit.Use = "update SERVER (-f FILE | [--name NAME] [--url URL] [--header-file NAME=FILE]... [--command COMMAND] [--arg ARG]... [--env NAME=VALUE]...)"
+			edit.Use = "update SERVER (-f FILE | [--name NAME] [--url URL] [--header NAME=VALUE]... [--header-file NAME=FILE]... [--command COMMAND] [--arg ARG]... [--env NAME=VALUE]...)"
 			edit.Short = "Change an MCP server"
-			edit.Long = `Change an MCP server. Without -f, what no flag changes stays: also the header
-values while the URL stays the same. --arg and --env replace all the
+			edit.Long = `Change an MCP server. Without -f, what no flag changes stays: also the
+secrets, while the URL stays the same. --arg and --env replace all the
 arguments and all the environment.`
 			edit.Args = cobra.ExactArgs(1)
 		}

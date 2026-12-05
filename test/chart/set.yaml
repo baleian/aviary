@@ -10,6 +10,9 @@ auth:
   admins:
     - claim: groups
       values: [aviary-admins]
+encryption:
+  secret: keys
+  key: k2
 spaces:
   default:
     members:

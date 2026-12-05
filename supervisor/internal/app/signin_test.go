@@ -125,7 +125,7 @@ func TestCallersSignIn(t *testing.T) {
 	}
 
 	var provider v1.Provider
-	if status, _ := s.requestAs(alice, "POST", "/v1/providers", `{"name": "models", "url": "https://models.example.com/v1", "api_key": "sk-a-key"}`, &provider); status != http.StatusCreated {
+	if status, _ := s.requestAs(alice, "POST", "/v1/providers", `{"name": "models", "url": "https://models.example.com/v1", "api_key": {"secret": {"value": "sk-a-key"}}}`, &provider); status != http.StatusCreated {
 		t.Fatalf("alice registers a provider: status %d", status)
 	}
 	var agent v1.Agent

@@ -121,7 +121,7 @@ func (s *Service) mcp(ctx context.Context, request *extprocv3.ProcessingRequest,
 	set := make([]*corev3.HeaderValueOption, 0, len(headers))
 	for _, header := range headers {
 		set = append(set, &corev3.HeaderValueOption{
-			Header:       &corev3.HeaderValue{Key: header.Name, RawValue: []byte(header.Value)},
+			Header:       &corev3.HeaderValue{Key: header.Name, RawValue: []byte(header.Plain)},
 			AppendAction: corev3.HeaderValueOption_OVERWRITE_IF_EXISTS_OR_ADD,
 		})
 	}

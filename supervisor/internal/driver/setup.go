@@ -53,7 +53,7 @@ func (d *Driver) setUp(ctx context.Context, turn store.FollowedTurn) (setup, err
 	}
 	set := setup{egress: sandbox.Egress{Hosts: slices.Clone(d.config.Hosts)}}
 	headers := map[string]string{}
-	if provider.APIKey != "" {
+	if !provider.APIKey.IsZero() {
 		set.egress.Secrets = append(set.egress.Secrets, sandbox.Secret{
 			Host: host, Header: "authorization", Prefix: "Bearer ", URI: gateway.ProviderKey(provider.ID, host),
 		})

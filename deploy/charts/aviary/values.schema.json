@@ -49,6 +49,14 @@
         }
       }
     },
+    "encryption": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "secret": {"type": "string"},
+        "key": {"type": "string", "pattern": "^[-._a-zA-Z0-9]*$"}
+      }
+    },
     "stateMetrics": {
       "type": "object",
       "additionalProperties": false,

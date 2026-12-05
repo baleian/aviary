@@ -5,7 +5,6 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
-	"golang.org/x/net/http/httpguts"
 
 	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/store"
@@ -18,16 +17,20 @@ const maxProviderHeaders = 15
 // providerShown returns the provider as a response shows it, in the space
 // with the name.
 func providerShown(provider store.Provider, space string) v1.Provider {
-	return v1.Provider{
+	shown := v1.Provider{
 		ID: provider.ID.String(), Space: space, Name: provider.Name, URL: provider.URL, Headers: headersShown(provider.Headers),
-		HasAPIKey: provider.APIKey != "", CreatedAt: provider.CreatedAt, UpdatedAt: provider.UpdatedAt,
+		CreatedAt: provider.CreatedAt, UpdatedAt: provider.UpdatedAt,
 	}
+	if !provider.APIKey.IsZero() {
+		key := credentialShown(provider.APIKey)
+		shown.APIKey = &key
+	}
+	return shown
 }
 
 // readProvider decodes and validates a request to create a provider, or to
-// replace the provider had. The provider keeps its key and the values of its
-// headers while its URL stays the same, so that they go to no other
-// endpoint.
+// replace the provider had. The provider keeps its stored secrets only while
+// its URL stays the same, so that they go to no other endpoint.
 func (a *api) readProvider(w http.ResponseWriter, r *http.Request, had *store.Provider) (store.Provider, error) {
 	var request v1.Provider
 	if err := decode(w, r, &request); err != nil {
@@ -41,28 +44,26 @@ func (a *api) readProvider(w http.ResponseWriter, r *http.Request, had *store.Pr
 	}
 	read := store.Provider{Name: request.Name, URL: request.URL}
 	keeps := had != nil && had.URL == request.URL
+	var err error
 	if had != nil {
 		read.ID, read.Space = had.ID, had.Space
 	} else {
+		// The places of the provider's sealed values name its ID.
+		if read.ID, err = uuid.NewV7(); err != nil {
+			return store.Provider{}, err
+		}
 		had = &store.Provider{}
 	}
-	var err error
 	if read.Space, err = a.spaceOf(r.Context(), request.Space, read.Space); err != nil {
 		return store.Provider{}, err
 	}
-	if read.Headers, err = headersOf(request.Headers, maxProviderHeaders, false, had.Headers, keeps); err != nil {
+	if read.Headers, err = a.headersOf(request.Headers, maxProviderHeaders, false, had.Headers, keeps, read.HeaderPlace); err != nil {
 		return store.Provider{}, err
 	}
-	switch {
-	case request.APIKey != nil:
-		read.APIKey = strings.TrimSpace(*request.APIKey)
-		if !httpguts.ValidHeaderFieldValue(read.APIKey) {
-			return store.Provider{}, invalid("api_key must be a token that a header can carry")
+	if request.APIKey != nil {
+		if read.APIKey, _, err = a.credentialOf(*request.APIKey, "api_key", read.KeyPlace(), had.APIKey, keeps); err != nil {
+			return store.Provider{}, err
 		}
-	case had.APIKey != "" && !keeps:
-		return store.Provider{}, invalid(`api_key must be given again, or "" for none: the URL changed`)
-	default:
-		read.APIKey = had.APIKey
 	}
 	return read, nil
 }

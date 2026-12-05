@@ -42,6 +42,7 @@ import (
 	"aviary/supervisor/internal/gateway"
 	"aviary/supervisor/internal/metrics"
 	"aviary/supervisor/internal/sandbox"
+	"aviary/supervisor/internal/secret"
 	"aviary/supervisor/internal/spaces"
 	"aviary/supervisor/internal/store"
 )
@@ -81,6 +82,8 @@ const (
 	authIssuers        = "AVIARY_AUTH_ISSUERS"
 	authAdmins         = "AVIARY_AUTH_ADMINS"
 	defaultSpace       = "AVIARY_DEFAULT_SPACE"
+	encryptionKeys     = "AVIARY_ENCRYPTION_KEYS"
+	encryptionKey      = "AVIARY_ENCRYPTION_KEY"
 	actorKeys          = "AVIARY_SUBSTRATE_ACTOR_KEYS"
 	gatewayCert        = "AVIARY_GATEWAY_CERT_FILE"
 	gatewayClients     = "AVIARY_GATEWAY_CLIENT_CA_FILE"
@@ -263,6 +266,10 @@ func serve(ctx context.Context, database string) error {
 	if err != nil {
 		return err
 	}
+	keys, err := encryption()
+	if err != nil {
+		return err
+	}
 
 	var on ports
 	if on.api, err = net.Listen("tcp", apiAddr); err != nil {
@@ -275,7 +282,21 @@ func serve(ctx context.Context, database string) error {
 		return err
 	}
 	callers := api.Callers{Sandboxes: tokens, Atespace: settings.Atespace, People: people, Admins: admins, DefaultSpace: roles}
-	return serveOn(ctx, on, st, ev, client, config, address, secured, callers, declared)
+	return serveOn(ctx, on, st, ev, client, config, address, secured, callers, declared, keys)
+}
+
+// encryption reads the keys that seal the secrets that the API takes: the
+// directory of the keys, and the name of the one that seals new secrets.
+// Without them, the API takes no secrets, and there are no keys.
+func encryption() (*secret.Keys, error) {
+	dir, current := os.Getenv(encryptionKeys), os.Getenv(encryptionKey)
+	switch {
+	case dir == "" && current == "":
+		return nil, nil
+	case dir == "" || current == "":
+		return nil, fmt.Errorf("%s and %s are set together", encryptionKeys, encryptionKey)
+	}
+	return secret.Load(dir, current)
 }
 
 // signIn reads how callers sign in: the identity providers whose tokens the
@@ -345,9 +366,10 @@ type sandboxes interface {
 // TLS with secured, or no TLS if it is nil. callers says how the API knows
 // who calls it, and its atespace holds the sandboxes of the default space.
 // The Supervisor follows the Space resources where declared says, or has
-// only the default space if it is nil.
+// only the default space if it is nil. keys seal and open secrets, or are
+// nil if the installation has no encryption key.
 func serveOn(ctx context.Context, on ports, st *store.Store, ev *events.Streams, sandboxes sandboxes, config driver.Config,
-	address string, secured *tls.Config, callers api.Callers, declared *declared) error {
+	address string, secured *tls.Config, callers api.Callers, declared *declared, keys *secret.Keys) error {
 	atespace := callers.Atespace
 	m := metrics.New(slices.Sorted(maps.Keys(config.Harnesses)))
 	dr := driver.New(config, sandboxes, st, ev, m)
@@ -356,7 +378,7 @@ func serveOn(ctx context.Context, on ports, st *store.Store, ev *events.Streams,
 		reconciler = spaces.New(st, sandboxes, dr, declared.client, declared.namespace, atespace, spacesEvery)
 		callers.Spaces = reconciler
 	}
-	apiServer := &http.Server{Handler: api.New(ctx, st, ev, dr, address, callers), ReadHeaderTimeout: 10 * time.Second}
+	apiServer := &http.Server{Handler: api.New(ctx, st, ev, dr, address, callers, keys), ReadHeaderTimeout: 10 * time.Second}
 	// The egress gateway asks on a port of its own. A peer that disappears
 	// does not close its connections, so the server sends keepalive pings
 	// and permits the gateway's.
@@ -371,7 +393,7 @@ func serveOn(ctx context.Context, on ports, st *store.Store, ev *events.Streams,
 		options = append(options, grpc.Creds(grpccredentials.NewTLS(secured)))
 	}
 	gatewayServer := grpc.NewServer(options...)
-	answers := gateway.New(st, atespace, config.Localhost)
+	answers := gateway.New(st, atespace, config.Localhost, keys)
 	credprovider.RegisterCredentialProviderServer(gatewayServer, answers)
 	extprocv3.RegisterExternalProcessorServer(gatewayServer, answers)
 	// Metrics have a port of their own, so that they are not exposed with the

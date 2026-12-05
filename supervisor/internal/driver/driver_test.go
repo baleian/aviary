@@ -1459,12 +1459,14 @@ func TestTheMcpServersOfATurn(t *testing.T) {
 	i := install(t)
 	driver, _ := i.supervisor()
 	provider, err := i.store.CreateProvider(ctx, store.Provider{
-		Name: "gateway", URL: "https://gateway.example.com/v1", APIKey: "sk-1", Headers: []store.Header{{Name: "x-team", Value: "birds"}},
+		Name: "gateway", URL: "https://gateway.example.com/v1", APIKey: store.Credential{Plain: "sk-1"}, Headers: []store.Header{{Name: "x-team", Credential: store.Credential{Plain: "birds"}}},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	header := func(name string) store.Header { return store.Header{Name: name, Value: "a value"} }
+	header := func(name string) store.Header {
+		return store.Header{Name: name, Credential: store.Credential{Plain: "a value"}}
+	}
 	var servers []uuid.UUID
 	for _, server := range []store.McpServer{
 		{Name: "Token", Transport: store.TransportHTTP, URL: "https://gateway.example.com/mcp", Headers: []store.Header{header("authorization")}},

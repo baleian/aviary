@@ -163,6 +163,8 @@ func TestSupervisorSettings(t *testing.T) {
 			"AVIARY_AUTH_ISSUERS":             `[{"audiences":["aviary"],"url":"https://idp.example.com/realms/company"},{"url":"https://other.example.com"}]`,
 			"AVIARY_AUTH_ADMINS":              `[{"claim":"groups","values":["aviary-admins"]}]`,
 			"AVIARY_DEFAULT_SPACE":            `{"editors":[],"members":[{"claim":"realm_access.roles","values":["engineer","lead"]}]}`,
+			"AVIARY_ENCRYPTION_KEYS":          "/var/run/aviary/encryption",
+			"AVIARY_ENCRYPTION_KEY":           "k2",
 			// A harness without resources has the sandboxes', and one with
 			// some has the rest of the sandboxes'.
 			"AVIARY_HARNESSES": `{"codex":{"image":"registry.example.com/aviary-harness-codex@sha256:3333333333333333333333333333333333333333333333333333333333333333",` +
@@ -202,9 +204,18 @@ func TestSupervisorSettings(t *testing.T) {
 		}
 	}
 
+	// Without encryption keys, the Supervisors take no secrets.
+	if settings := variables(container(find(chart(t, "default"), "Deployment", "aviary-supervisor"), "supervisor")); settings["AVIARY_ENCRYPTION_KEYS"] != "" {
+		t.Errorf("the Supervisors have encryption keys at %s, which the values do not name", settings["AVIARY_ENCRYPTION_KEYS"])
+	}
 	objects := chart(t, "set")
 	if replicas := at(find(objects, "Deployment", "aviary-supervisor"), "spec", "replicas"); replicas != 3 {
 		t.Errorf("Supervisor replicas = %v, want 3", replicas)
+	}
+	supervisor := find(objects, "Deployment", "aviary-supervisor")
+	if keys := named(at(supervisor, "spec", "template", "spec", "volumes"), "encryption"); at(keys, "secret", "secretName") != "keys" ||
+		at(named(at(container(supervisor, "supervisor"), "volumeMounts"), "encryption"), "mountPath") != "/var/run/aviary/encryption" {
+		t.Errorf("the encryption keys = %v, want the Secret keys at /var/run/aviary/encryption", keys)
 	}
 	if find(objects, "Deployment", "aviary-state-metrics") != nil {
 		t.Error("the state metrics are served although the values turn them off")

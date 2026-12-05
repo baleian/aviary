@@ -51,6 +51,18 @@ spaces:
     editors: []
     members: []
 
+# The keys with which the Supervisors encrypt the secrets that the API takes,
+# such as a model provider's key given as a secret, before they store them.
+encryption:
+  # A Secret in the release's namespace, each of whose entries is a key of
+  # 32 random bytes in base64, as `openssl rand -base64 32` makes one. Empty:
+  # the API takes no secrets, and values in plain text only.
+  secret: ""
+  # The entry that encrypts new secrets. To change keys, add an entry and
+  # name it here. Keep the entries before it: the secrets that they
+  # encrypted open only with them.
+  key: ""
+
 # The installation's state metrics, such as the number of sandboxes in each
 # state. A pod of its own serves them from the database, since each
 # Supervisor reports only its own work.

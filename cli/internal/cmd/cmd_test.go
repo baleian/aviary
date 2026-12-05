@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -37,7 +38,7 @@ func (r *registry) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 		json.NewEncoder(w).Encode(v1.Spaces{Spaces: []v1.Space{{Name: "default"}, {Name: "team-a"}}})
 	case "GET /v1/providers":
 		json.NewEncoder(w).Encode(v1.Providers{Providers: []v1.Provider{
-			{ID: "01a2-1111", Name: "models", URL: "https://models.example.com/v1", HasAPIKey: true},
+			{ID: "01a2-1111", Name: "models", URL: "https://models.example.com/v1", APIKey: &v1.Credential{Secret: &v1.Secret{Stored: true}}},
 		}})
 	case "GET /v1/mcp-servers":
 		json.NewEncoder(w).Encode(v1.McpServers{McpServers: []v1.McpServer{
@@ -87,14 +88,15 @@ func TestRegistering(t *testing.T) {
 	os.WriteFile(token, []byte("Bearer secret\n"), 0o600)
 
 	if _, err := run(t, server.URL, "providers", "create", "--name", "models", "--url", "https://models.example.com/v1",
-		"--api-key-file", key, "--header-file", "X-Tenant="+token); err != nil {
+		"--api-key-file", key, "--header-file", "X-Token="+token, "--header", "X-Tenant=acme"); err != nil {
 		t.Fatal(err)
 	}
 	var provider v1.Provider
 	json.Unmarshal(fake.body("/v1/providers"), &provider)
-	if provider.APIKey == nil || *provider.APIKey != "sk-a-key" || len(provider.Headers) != 1 ||
-		provider.Headers[0] != (v1.Header{Name: "x-tenant", Value: "Bearer secret"}) {
-		t.Errorf("provider sent = %s", fake.body("/v1/providers"))
+	if !reflect.DeepEqual(provider.APIKey, &v1.Credential{Secret: &v1.Secret{Value: "sk-a-key"}}) || !reflect.DeepEqual(provider.Headers, []v1.Header{
+		{Name: "x-tenant", Credential: v1.Credential{Value: "acme"}}, {Name: "x-token", Credential: v1.Credential{Secret: &v1.Secret{Value: "Bearer secret"}}},
+	}) {
+		t.Errorf("provider sent = %s, want the key and x-token as secrets and x-tenant in plain text", fake.body("/v1/providers"))
 	}
 
 	// The provider and the MCP servers are named by their names or the

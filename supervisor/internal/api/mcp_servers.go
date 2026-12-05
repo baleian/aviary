@@ -6,6 +6,8 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/google/uuid"
+
 	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/store"
 )
@@ -27,8 +29,9 @@ func serverShown(server store.McpServer, space string) v1.McpServer {
 }
 
 // readServer decodes and validates a request to create an MCP server, or to
-// replace the server had. A server over HTTP keeps the values of its headers
-// while its URL stays the same, so that they go to no other endpoint.
+// replace the server had. A server over HTTP keeps the stored secrets of its
+// headers only while its URL stays the same, so that they go to no other
+// endpoint.
 func (a *api) readServer(w http.ResponseWriter, r *http.Request, had *store.McpServer) (store.McpServer, error) {
 	var request v1.McpServer
 	if err := decode(w, r, &request); err != nil {
@@ -41,7 +44,12 @@ func (a *api) readServer(w http.ResponseWriter, r *http.Request, had *store.McpS
 	if had != nil {
 		read.ID, read.Space = had.ID, had.Space
 	} else {
-		had = &store.McpServer{}
+		// The places of the server's sealed values name its ID.
+		id, err := uuid.NewV7()
+		if err != nil {
+			return store.McpServer{}, err
+		}
+		read.ID, had = id, &store.McpServer{}
 	}
 	space, err := a.spaceOf(r.Context(), request.Space, read.Space)
 	if err != nil {
@@ -58,7 +66,7 @@ func (a *api) readServer(w http.ResponseWriter, r *http.Request, had *store.McpS
 		}
 		keeps := had.Transport == store.TransportHTTP && had.URL == request.URL
 		var err error
-		if read.Headers, err = headersOf(request.Headers, maxServerHeaders, true, had.Headers, keeps); err != nil {
+		if read.Headers, err = a.headersOf(request.Headers, maxServerHeaders, true, had.Headers, keeps, read.HeaderPlace); err != nil {
 			return store.McpServer{}, err
 		}
 		read.URL = request.URL

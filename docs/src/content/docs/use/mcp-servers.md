@@ -19,13 +19,15 @@ Servers over SSE are not supported.
 ## A server at a URL
 
 ```bash
-aviary mcp create --name search --url https://mcp.example.com/mcp --header-file authorization=./token
+aviary mcp create --name search --url https://mcp.example.com/mcp --header-file authorization=./token \
+  --header x-region=eu
 ```
 
-`--header-file NAME=FILE` reads a header's value from the file, such as
-`Bearer …` for `authorization`. A server has at most 20 headers. The server
-keeps the values of its headers while its URL stays the same, as a
-[model provider](./model-providers.md#change-a-provider) does.
+`--header-file NAME=FILE` reads a header's value from the file as a secret,
+such as `Bearer …` for `authorization`, and `--header NAME=VALUE` gives one
+in plain text. A server has at most 20 headers. Its values are kept as a
+[model provider's](./model-providers.md#keys-and-headers-stay-out-of-sandboxes)
+are: secrets encrypted, and kept while the URL stays the same.
 
 ## A command
 

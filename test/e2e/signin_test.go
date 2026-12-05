@@ -118,8 +118,7 @@ func TestSignIn(t *testing.T) {
 	}
 
 	// bob registers an agent in the space default, where carol may not.
-	key := mockKey
-	provider := createAs(t, bob, "/v1/providers", v1.Provider{Name: "mock", URL: mockURL, APIKey: &key})
+	provider := createAs(t, bob, "/v1/providers", v1.Provider{Name: "mock", URL: mockURL, APIKey: secret(mockKey)})
 	agent := createAs(t, bob, "/v1/agents", v1.Agent{Name: "signed-in " + harnesses[0], Harness: harnesses[0], Provider: provider, Model: "mock"})
 	if status := requestAs(t, carol, "POST", "/v1/providers", `{"name": "mock", "url": "`+mockURL+`"}`, nil); status != http.StatusForbidden {
 		t.Errorf("carol registers a provider in the space default: status %d, want 403", status)

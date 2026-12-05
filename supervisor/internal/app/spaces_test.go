@@ -97,7 +97,7 @@ func TestSpacesFollowTheirDeclarations(t *testing.T) {
 		t.Errorf("spaces = %+v, want default and team-a", listed)
 	}
 
-	provider := s.create("/v1/providers", `{"space": "team-a", "name": "models", "url": "https://models.example.com/v1", "api_key": "sk-a-key"}`)
+	provider := s.create("/v1/providers", `{"space": "team-a", "name": "models", "url": "https://models.example.com/v1", "api_key": {"secret": {"value": "sk-a-key"}}}`)
 	elsewhere := s.create("/v1/providers", `{"name": "models", "url": "https://models.example.com/v1"}`)
 	if code := s.refused(http.StatusBadRequest, "POST", "/v1/agents", `{"space": "team-a", "name": "an agent", "harness": "opencode", "model": "a-model", "provider": "`+elsewhere+`"}`); code != "invalid_request" {
 		t.Errorf("an agent with a provider of another space: %s, want invalid_request", code)

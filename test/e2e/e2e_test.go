@@ -180,11 +180,17 @@ const (
 	probeURL = "http://" + mockHost + "/packages/aviary_probe-1.0-py3-none-any.whl"
 )
 
-// provider registers the mock model server as a provider with the key, and
-// returns its ID.
+// provider registers the mock model server as a provider with the key, as a
+// secret, and returns its ID.
 func provider(t *testing.T, key string) string {
 	t.Helper()
-	return create(t, "/v1/providers", v1.Provider{Name: "mock", URL: mockURL, APIKey: &key})
+	return create(t, "/v1/providers", v1.Provider{Name: "mock", URL: mockURL, APIKey: secret(key)})
+}
+
+// secret returns the value as a secret, which the installation stores
+// encrypted.
+func secret(value string) *v1.Credential {
+	return &v1.Credential{Secret: &v1.Secret{Value: value}}
 }
 
 // agentOf registers an agent of the harness, with a model of a new provider

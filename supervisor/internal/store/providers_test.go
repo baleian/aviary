@@ -15,8 +15,8 @@ func TestProviders(t *testing.T) {
 	t.Parallel()
 	st := open(t)
 	created, err := st.CreateProvider(ctx, store.Provider{
-		Name: "Example", URL: "https://api.example.com/v1", APIKey: "sk-1",
-		Headers: []store.Header{{Name: "x-team", Value: "birds"}},
+		Name: "Example", URL: "https://api.example.com/v1", APIKey: store.Credential{Plain: "sk-1"},
+		Headers: []store.Header{{Name: "x-team", Credential: store.Credential{Plain: "birds"}}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -32,7 +32,7 @@ func TestProviders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bare.APIKey != "" || bare.Headers != nil {
+	if !bare.APIKey.IsZero() || bare.Headers != nil {
 		t.Errorf("a provider without a key or headers = %+v", bare)
 	}
 	listed, err := st.Providers(ctx, uuid.Nil)
@@ -44,7 +44,7 @@ func TestProviders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if replaced.Name != "Renamed" || replaced.APIKey != "" || replaced.Headers != nil ||
+	if replaced.Name != "Renamed" || !replaced.APIKey.IsZero() || replaced.Headers != nil ||
 		!replaced.CreatedAt.Equal(created.CreatedAt) || replaced.UpdatedAt.Before(created.UpdatedAt) {
 		t.Errorf("replaced = %+v, want the new name and URL, and neither key nor headers", replaced)
 	}
@@ -81,7 +81,7 @@ func TestMcpServers(t *testing.T) {
 	st := open(t)
 	remote, err := st.CreateMcpServer(ctx, store.McpServer{
 		Name: "Docs", Transport: store.TransportHTTP, URL: "https://mcp.example.com/mcp",
-		Headers: []store.Header{{Name: "authorization", Value: "Bearer t"}},
+		Headers: []store.Header{{Name: "authorization", Credential: store.Credential{Plain: "Bearer t"}}},
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -35,9 +35,10 @@ The Supervisors serve the API on port 8080, which the chart's Service
 - **Times** are RFC 3339 strings in UTC.
 - **Unknown fields** in a request's body are refused. A response may gain
   fields.
-- **Secrets are written, never read.** The key of a model provider and the
-  values of headers are only ever sent to the API: a response says whether a
-  provider has a key, and names its headers without their values.
+- **Secrets are never read back.** The key of a model provider and the
+  values of headers are in plain text, which responses show, or
+  [secrets](./registry.md#values), which the installation stores encrypted
+  and responses show only as stored.
 
 ## Who calls
 

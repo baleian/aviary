@@ -27,6 +27,13 @@ seconds or bytes is a whole number.
 | `auth.admins` | `[]` | The installation's administrators, who may do everything: rules of a `claim` and its `values`, which match a caller whose token has one of the values in the claim. |
 | `spaces.default.editors`, `spaces.default.members` | `[]` | The editors and members of the space `default`, as rules like those of `auth.admins`. The [Space](../operate/spaces.md#who-uses-a-space) of another space names its own. |
 
+## Encryption
+
+| Value | Default | |
+| --- | --- | --- |
+| `encryption.secret` | `""` | A Secret in the release's namespace whose entries are the [encryption keys](../operate/installation.md#encryption-keys), each 32 random bytes in base64. Empty: the API takes no secrets, and values in plain text only. |
+| `encryption.key` | `""` | The entry that encrypts new secrets. Required with `encryption.secret`. |
+
 ## Harnesses and sandboxes
 
 | Value | Default | |

@@ -190,6 +190,7 @@ test-chart: $(CHART_SUBSTRATE)
 	! $(RENDER) --set substrate.gvisor.location=https://mirror.example.com/gvisor > /dev/null 2>&1
 	! $(RENDER) --set supervisor.unknown=1 > /dev/null 2>&1
 	! $(RENDER) --set 'auth.issuers[0].url=idp.example.com' > /dev/null 2>&1
+	! $(RENDER) --set encryption.secret=keys > /dev/null 2>&1
 	$(call GO,--env AVIARY_TEST_RENDERED=/src/.out/chart) $(GO_TEST) $(TESTS)
 
 $(SUBSTRATE_SOURCE):
@@ -317,6 +318,13 @@ images: build
 	done
 	mv $(HARNESS_VALUES).new $(HARNESS_VALUES)
 
+# Makes the Secret aviary-encryption, whose key k1 encrypts the secrets that
+# the API takes, unless the cluster has it. With DATA, the key is kept there,
+# with the database whose secrets it encrypts.
+ENCRYPTION_KEY = $(if $(KEPT),{ [ -s '$(KEPT)/encryption.key' ] || openssl rand -base64 32 > '$(KEPT)/encryption.key'; } && cat '$(KEPT)/encryption.key',openssl rand -base64 32)
+ENCRYPTION = $(KUBECTL) --namespace aviary-system get secret aviary-encryption > /dev/null 2>&1 || \
+	$(KUBECTL) --namespace aviary-system create secret generic aviary-encryption --from-literal=k1="$$($(ENCRYPTION_KEY))"
+
 # Installs Aviary with Agent Substrate, after make images, and runs make
 # gvisor. The image ID annotation restarts the pods that run the Supervisor
 # image when the image changes. The Service host.aviary-system has the
@@ -326,6 +334,7 @@ images: build
 # make deploy VALUES=my-values.yaml
 deploy: $(CHART_SUBSTRATE)
 	$(KUBECTL) create namespace aviary-system --dry-run=client --output yaml | $(KUBECTL) apply -f -
+	$(ENCRYPTION)
 	host=$$(docker run --rm --add-host host:host-gateway --entrypoint getent $(NODE_IMAGE) ahostsv4 host | head -n 1 | cut -d ' ' -f 1) && \
 	[ -n "$$host" ] && \
 	printf 'apiVersion: v1\nkind: Service\nmetadata: {name: host, namespace: aviary-system}\nspec: {clusterIP: None}\n---\napiVersion: discovery.k8s.io/v1\nkind: EndpointSlice\nmetadata:\n  name: host\n  namespace: aviary-system\n  labels: {kubernetes.io/service-name: host}\naddressType: IPv4\nendpoints:\n  - addresses: ["%s"]\n' "$$host" | \
@@ -441,6 +450,7 @@ e2e-up: $(CHART_SUBSTRATE)
 	$(MAKE) cluster-down cluster-up images CLUSTER=$(CLUSTER) KIND_CONFIG=$(KIND_CONFIG) DATA=
 	$(KUBECTL) apply --filename test/e2e/mock-llm.yaml
 	$(KUBECTL) create namespace aviary-system --dry-run=client --output yaml | $(KUBECTL) apply -f -
+	$(ENCRYPTION)
 	$(KUBECTL) apply --filename hack/kind/api.yaml
 	$(HELM) upgrade --install aviary $(CHART) --namespace aviary-system \
 		--values test/e2e/values.yaml --values $(HARNESS_VALUES) --wait --timeout 10m

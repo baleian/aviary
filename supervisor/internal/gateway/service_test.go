@@ -18,6 +18,8 @@ import (
 	"google.golang.org/protobuf/types/known/structpb"
 
 	"aviary/supervisor/internal/sandbox"
+	"aviary/supervisor/internal/secret"
+	"aviary/supervisor/internal/secret/secrettest"
 	"aviary/supervisor/internal/store"
 	"aviary/supervisor/internal/store/storetest"
 )
@@ -37,26 +39,31 @@ type installation struct {
 	agent        store.Agent
 	session      uuid.UUID
 	turn         uuid.UUID
+	// keys seal the provider's key and the servers' authorization headers.
+	keys *secret.Keys
 }
 
 func install(t *testing.T) *installation {
 	t.Helper()
 	st := storetest.Open(t, storetest.New(t))
-	in := &installation{Service: New(st, "aviary", "host.example.com"), t: t, store: st, turn: uuid.New()}
+	keys := secrettest.Keys(t)
+	in := &installation{Service: New(st, "aviary", "host.example.com", keys), t: t, store: st, turn: uuid.New(), keys: keys}
+	provider := store.Provider{
+		ID: uuid.New(), Name: "Example", URL: "https://api.example.com/v1",
+		Headers: []store.Header{{Name: "x-team", Credential: store.Credential{Plain: "birds"}}},
+	}
+	provider.APIKey = secrettest.Sealed(t, keys, "sk-1", provider.KeyPlace())
 	var err error
-	in.provider, err = st.CreateProvider(ctx, store.Provider{
-		Name: "Example", URL: "https://api.example.com/v1", APIKey: "sk-1",
-		Headers: []store.Header{{Name: "x-team", Value: "birds"}},
-	})
-	if err != nil {
+	if in.provider, err = st.CreateProvider(ctx, provider); err != nil {
 		t.Fatal(err)
 	}
 	for name, server := range map[string]*store.McpServer{"used": &in.used, "unused": &in.unused} {
-		*server, err = st.CreateMcpServer(ctx, store.McpServer{
-			Name: name, Transport: store.TransportHTTP, URL: "https://mcp.example.com/" + name,
-			Headers: []store.Header{{Name: "authorization", Value: "Bearer " + name}, {Name: "x-org", Value: "aviary"}},
-		})
-		if err != nil {
+		made := store.McpServer{ID: uuid.New(), Name: name, Transport: store.TransportHTTP, URL: "https://mcp.example.com/" + name}
+		made.Headers = []store.Header{
+			{Name: "authorization", Credential: secrettest.Sealed(t, keys, "Bearer "+name, made.HeaderPlace("authorization"))},
+			{Name: "x-org", Credential: store.Credential{Plain: "aviary"}},
+		}
+		if *server, err = st.CreateMcpServer(ctx, made); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -118,7 +125,7 @@ func TestFetchSecret(t *testing.T) {
 		t.Errorf("the header = %q, %v", value, err)
 	}
 
-	other, err := in.store.CreateProvider(ctx, store.Provider{Name: "Other", URL: "https://api.example.com/v1", APIKey: "sk-2"})
+	other, err := in.store.CreateProvider(ctx, store.Provider{Name: "Other", URL: "https://api.example.com/v1", APIKey: store.Credential{Plain: "sk-2"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +158,7 @@ func TestFetchSecret(t *testing.T) {
 
 	// A provider that moved gives its key only to requests to its new URL.
 	moved := in.provider
-	moved.URL, moved.APIKey, moved.Headers = "https://new.example.com/v1", "", nil
+	moved.URL, moved.APIKey, moved.Headers = "https://new.example.com/v1", store.Credential{}, nil
 	if _, err := in.store.ReplaceProvider(ctx, moved); err != nil {
 		t.Fatal(err)
 	}
@@ -160,6 +167,16 @@ func TestFetchSecret(t *testing.T) {
 	}
 	if _, err := in.fetch(ProviderKey(in.provider.ID, sandbox.Host{TLS: true, Name: "new.example.com", Port: 443})); status.Code(err) != codes.NotFound {
 		t.Errorf("the key of a provider without one: %v, want NotFound", err)
+	}
+
+	// A sealed value opens only for the place where it was sealed.
+	misplaced := moved
+	misplaced.APIKey = secrettest.Sealed(t, in.keys, "sk-1", other.KeyPlace())
+	if _, err := in.store.ReplaceProvider(ctx, misplaced); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := in.fetch(ProviderKey(in.provider.ID, sandbox.Host{TLS: true, Name: "new.example.com", Port: 443})); status.Code(err) != codes.Unavailable {
+		t.Errorf("a key that was sealed for another provider: %v, want Unavailable", err)
 	}
 
 	// Nothing is given once the turn has ended.

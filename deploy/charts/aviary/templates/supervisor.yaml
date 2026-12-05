@@ -86,6 +86,14 @@ spec:
               value: {{ .Values.auth.admins | toJson | quote }}
             - name: AVIARY_DEFAULT_SPACE
               value: {{ .Values.spaces.default | toJson | quote }}
+            {{- with .Values.encryption }}
+            {{- if .secret }}
+            - name: AVIARY_ENCRYPTION_KEYS
+              value: /var/run/aviary/encryption
+            - name: AVIARY_ENCRYPTION_KEY
+              value: {{ required "encryption.key must name the entry of encryption.secret that encrypts new secrets" .key | quote }}
+            {{- end }}
+            {{- end }}
             - name: AVIARY_HARNESSES
               value: {{ $harnesses | quote }}
             - name: AVIARY_RUNNER_IMAGE
@@ -181,6 +189,11 @@ spec:
             - name: podidentity
               mountPath: /var/run/substrate/podidentity
               readOnly: true
+            {{- if .Values.encryption.secret }}
+            - name: encryption
+              mountPath: /var/run/aviary/encryption
+              readOnly: true
+            {{- end }}
       volumes:
         # The token for Substrate's API. The kubelet renews it.
         - name: substrate-token
@@ -221,6 +234,13 @@ spec:
                     matchLabels:
                       podcert.ate.dev/canarying: live
                   path: trust-bundle.pem
+        {{- if .Values.encryption.secret }}
+        # The encryption keys, which the kubelet updates when the Secret
+        # changes.
+        - name: encryption
+          secret:
+            secretName: {{ .Values.encryption.secret }}
+        {{- end }}
 ---
 apiVersion: v1
 kind: Service

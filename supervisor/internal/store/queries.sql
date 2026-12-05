@@ -1,6 +1,6 @@
 -- name: CreateProvider :one
-insert into providers (id, space_id, name, url, headers, api_key)
-values (@id, @space_id, @name, @url, sqlc.narg(headers), sqlc.narg(api_key))
+insert into providers (id, space_id, name, url, headers, api_key, api_key_sealed)
+values (@id, @space_id, @name, @url, sqlc.narg(headers), sqlc.narg(api_key), sqlc.narg(api_key_sealed))
 returning *;
 
 -- name: GetProvider :one
@@ -14,7 +14,7 @@ order by created_at, id;
 
 -- name: ReplaceProvider :one
 update providers set name = @name, url = @url, headers = sqlc.narg(headers), api_key = sqlc.narg(api_key),
-       updated_at = now()
+       api_key_sealed = sqlc.narg(api_key_sealed), updated_at = now()
 where id = @id
 returning *;
 
