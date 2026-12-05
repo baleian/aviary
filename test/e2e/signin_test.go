@@ -179,14 +179,16 @@ func TestSignIn(t *testing.T) {
 	if again.State != "completed" || again.Sender.Subject != meOf(t, carol).Subject || again.StartedAt == nil || mine.EndedAt == nil || !again.StartedAt.After(*mine.EndedAt) {
 		t.Errorf("carol's turn sent with the administrator's = %+v, want one of carol that began after the administrator's (%+v) ended", again, mine)
 	}
-	// carol is told of both turns as they are queued, with their senders.
+	// carol is told of both turns as they are queued, with their numbers and
+	// their senders.
 	for _, want := range []struct {
 		task       a2a.TaskID
+		seq        int
 		user, name string
-	}{{sentByAlice.ID, administrator, "alice"}, {sentByCarol.ID, meOf(t, carol).Subject, "carol"}} {
+	}{{sentByAlice.ID, mine.Seq, administrator, "alice"}, {sentByCarol.ID, again.Seq, meOf(t, carol).Subject, "carol"}} {
 		select {
 		case event := <-following:
-			if event.Task != string(want.task) || event.Sender == nil || event.Sender.Subject != want.user || event.Sender.Name != want.name {
+			if event.Task != string(want.task) || event.Seq != want.seq || event.Sender == nil || event.Sender.Subject != want.user || event.Sender.Name != want.name {
 				t.Errorf("carol is told %+v, want the task %s of %s", event, want.task, want.name)
 			}
 		case <-time.After(soon):

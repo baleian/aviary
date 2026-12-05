@@ -287,7 +287,7 @@ func (a *api) sessionEvents(w http.ResponseWriter, r *http.Request) error {
 			if event.Type != events.SessionTurn || json.Unmarshal([]byte(event.Data), &told) != nil {
 				continue
 			}
-			shown := v1.SessionEvent{Task: told.Turn.String()}
+			shown := v1.SessionEvent{Task: told.Turn.String(), Seq: told.Seq}
 			if told.Sender != nil {
 				shown.Sender = &v1.Sender{Issuer: told.Sender.Issuer, Subject: told.Sender.Subject, Name: told.SenderName}
 			}

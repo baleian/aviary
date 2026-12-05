@@ -211,7 +211,7 @@ func (d *Driver) Accept(ctx context.Context, agentID, sessionID uuid.UUID, messa
 		return store.Turn{}, err
 	}
 	d.metrics.Accepted(queued)
-	told := events.SessionTold{Turn: id, SenderName: name}
+	told := events.SessionTold{Turn: id, Seq: turn.Seq, SenderName: name}
 	if !sender.IsZero() {
 		told.Sender = &sender
 	}

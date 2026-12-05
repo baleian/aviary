@@ -121,12 +121,13 @@ has the turn's message in its `history`.
 ```http
 id: 1733400000000-0
 event: task
-data: {"task": "0193a8b0-5d2e-7c41-9f3a-2b6c8e1d4a70", "sender": {"issuer": "https://idp.example.com/realms/company", "subject": "5d6b1f0e-8c3a-4e7b-9a21-0f4c6d8e2b13", "name": "ada"}}
+data: {"task": "0193a8b0-5d2e-7c41-9f3a-2b6c8e1d4a70", "seq": 2, "sender": {"issuer": "https://idp.example.com/realms/company", "subject": "5d6b1f0e-8c3a-4e7b-9a21-0f4c6d8e2b13", "name": "ada"}}
 ```
 
 | Field | |
 | --- | --- |
 | `task` | The ID of the turn's task. |
+| `seq` | The turn's number in the session. The turns run in this order, which the events can miss when messages come at nearly the same time. |
 | `sender` | Where callers [sign in](../../operate/sign-in.md#sessions), who sent the turn's message: the `issuer` of its token, its `subject` there, and its `name`, from the claim that `auth.nameClaim` names, if the token has one. |
 
 A new client gets the events that come after it connects. One that comes

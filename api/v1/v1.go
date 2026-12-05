@@ -232,6 +232,9 @@ type Session struct {
 type SessionEvent struct {
 	// Task is the ID of the turn's task.
 	Task string `json:"task"`
+	// Seq is the turn's number in its session, in whose order the turns
+	// run.
+	Seq int `json:"seq"`
 	// Sender is who sent the turn's message, where callers sign in.
 	Sender *Sender `json:"sender,omitempty"`
 }

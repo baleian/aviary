@@ -75,10 +75,11 @@ func (s *Streams) Append(ctx context.Context, turnID uuid.UUID, eventType string
 	return s.log.Append(ctx, turnID, eventType, string(encoded))
 }
 
-// SessionTold is the data of a SessionTurn event: the turn, and who sent it
-// where callers sign in.
+// SessionTold is the data of a SessionTurn event: the turn and its number in
+// the session, and who sent it where callers sign in.
 type SessionTold struct {
 	Turn       uuid.UUID     `json:"turn"`
+	Seq        int           `json:"seq"`
 	Sender     *store.Person `json:"sender,omitempty"`
 	SenderName string        `json:"sender_name,omitempty"`
 }

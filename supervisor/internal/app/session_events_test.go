@@ -112,11 +112,11 @@ func TestSessionEvents(t *testing.T) {
 	behind := tell(t, administering, saying(first.ContextID, "and me"))
 	again := tell(t, owning, saying(first.ContextID, "again"))
 	adas := nextEvent(t, told)
-	if adas.told.Task != string(behind.ID) || adas.told.Sender == nil ||
+	if adas.told.Task != string(behind.ID) || adas.told.Seq != 2 || adas.told.Sender == nil ||
 		*adas.told.Sender != (v1.Sender{Issuer: issuer.URL, Subject: "ada", Name: "Ada"}) {
 		t.Errorf("the first event = %+v, want the administrator's turn", adas)
 	}
-	if mias := nextEvent(t, told); mias.told.Task != string(again.ID) || mias.told.Sender == nil || mias.told.Sender.Name != "Mia" {
+	if mias := nextEvent(t, told); mias.told.Task != string(again.ID) || mias.told.Seq != 3 || mias.told.Sender == nil || mias.told.Sender.Name != "Mia" {
 		t.Errorf("the second event = %+v, want mia's turn", mias)
 	}
 	if later := nextEvent(t, s.followSession(owner, first.ContextID, adas.id)); later.told.Task != string(again.ID) {
@@ -160,7 +160,7 @@ func TestSessionEventsWithoutSigningIn(t *testing.T) {
 	given.Tell("finished", finished)
 	eventually(t, "the task completes", func() bool { return task(t, remote, first.ID).Status.State == a2a.TaskStateCompleted })
 	next := tell(t, remote, saying(first.ContextID, "again"))
-	if event := nextEvent(t, told); event.told.Task != string(next.ID) || event.told.Sender != nil {
+	if event := nextEvent(t, told); event.told.Task != string(next.ID) || event.told.Seq != 2 || event.told.Sender != nil {
 		t.Errorf("the event = %+v, want the next turn without a sender", event)
 	}
 }
