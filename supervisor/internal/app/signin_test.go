@@ -462,11 +462,19 @@ func TestUserTokens(t *testing.T) {
 	}
 }
 
-// Where callers do not sign in, nothing takes a user's token.
-func TestUserTokensNeedSignIn(t *testing.T) {
+// Where callers do not sign in, or the installation has no encryption key
+// to keep the users' tokens sealed with, nothing takes a user's token.
+func TestUserTokensNeedSignInAndAKey(t *testing.T) {
 	t.Parallel()
-	i := install(t)
-	i.userTokenHosts = []sandbox.Host{{TLS: true, Name: "gateway.example.com", Port: 443}}
-	s := i.supervisor()
-	s.refused(http.StatusBadRequest, "POST", "/v1/providers", `{"name": "models", "url": "https://gateway.example.com/v1", "auth": "user_token"}`)
+	hosts := []sandbox.Host{{TLS: true, Name: "gateway.example.com", Port: 443}}
+	body := `{"name": "models", "url": "https://gateway.example.com/v1", "auth": "user_token"}`
+	unsigned := install(t)
+	unsigned.userTokenHosts = hosts
+	unsigned.supervisor().refused(http.StatusBadRequest, "POST", "/v1/providers", body)
+	keyless, issuer := signingIn(t)
+	keyless.keys, keyless.userTokenHosts = nil, hosts
+	admin := issuer.TokenWith(t, map[string]any{"sub": "ada", "groups": []string{"aviary-admins"}})
+	if status, code := keyless.supervisor().refusedAs(admin, "POST", "/v1/providers", body); status != http.StatusBadRequest || code != "invalid_request" {
+		t.Errorf("a provider of the user's token without an encryption key: %d %s, want 400 invalid_request", status, code)
+	}
 }

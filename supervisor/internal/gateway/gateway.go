@@ -137,10 +137,10 @@ type Service struct {
 	tokens Tokens
 }
 
-// Tokens tells the tokens of the sessions' owners, which the endpoints of
-// store.AuthUserToken get. It is implemented by *events.Streams.
+// Tokens tells the sealed tokens of the sessions' owners, which the endpoints
+// of store.AuthUserToken get. It is implemented by *events.Streams.
 type Tokens interface {
-	Token(ctx context.Context, owner store.Owner) (string, bool, error)
+	Token(ctx context.Context, owner store.Owner) ([]byte, bool, error)
 }
 
 // New returns the service for the sandboxes of the atespace. localhost, if
@@ -155,15 +155,19 @@ func New(st *store.Store, atespace, localhost string, keys *secret.Keys, tokens 
 // takes it. Its errors are gRPC statuses: PermissionDenied refuses the
 // request, and Unavailable means that it may succeed later.
 func (s *Service) userToken(ctx context.Context, origin store.Origin) (string, error) {
-	if origin.Owner.IsZero() || s.tokens == nil {
+	if origin.Owner.IsZero() || s.tokens == nil || s.keys == nil {
 		return "", status.Error(codes.PermissionDenied, "the session has no owner whose token the request may carry")
 	}
-	token, found, err := s.tokens.Token(ctx, origin.Owner)
+	sealed, found, err := s.tokens.Token(ctx, origin.Owner)
 	switch {
 	case err != nil:
 		return "", failed(ctx, "read the token of a session's owner", err)
 	case !found:
 		return "", status.Error(codes.PermissionDenied, "the token of the session's owner has expired: the owner's next message brings a new one")
+	}
+	token, err := s.keys.Open(sealed, origin.Owner.TokenPlace())
+	if err != nil {
+		return "", failed(ctx, "open the token of a session's owner", err)
 	}
 	return token, nil
 }

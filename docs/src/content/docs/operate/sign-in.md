@@ -133,8 +133,11 @@ The egress gateway puts the token into the requests, as it puts keys in: the
 sandbox never holds it, so the agent cannot read it or send it elsewhere.
 The token is the one that the owner's latest message to any of the owner's
 sessions carried. The Supervisors keep it in the event log until it expires,
-and never in the database, and keep none where `auth.userTokenHosts` is
-empty.
+sealed with the installation's
+[encryption key](./installation.md#encryption-keys), and never in the
+database. An installation without an encryption key, or with an empty
+`auth.userTokenHosts`, keeps none, and its providers and servers cannot take
+the users' tokens.
 
 A turn that outlasts the token fails: the provider is not sent an expired
 token. The owner's next message brings a new one. Where tokens are short,

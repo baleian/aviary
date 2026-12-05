@@ -45,10 +45,11 @@ type installation struct {
 	tokens tokens
 }
 
-// tokens holds the tokens of the sessions' owners, as the event log does.
-type tokens map[store.Owner]string
+// tokens holds the sealed tokens of the sessions' owners, as the event log
+// does.
+type tokens map[store.Owner][]byte
 
-func (t tokens) Token(_ context.Context, owner store.Owner) (string, bool, error) {
+func (t tokens) Token(_ context.Context, owner store.Owner) ([]byte, bool, error) {
 	token, found := t[owner]
 	return token, found, nil
 }
@@ -418,7 +419,7 @@ func TestUserTokens(t *testing.T) {
 	if _, err := in.fetch(key); status.Code(err) != codes.PermissionDenied {
 		t.Errorf("a user's token that is not kept: %v, want PermissionDenied", err)
 	}
-	in.tokens[owner] = "alices-token"
+	in.tokens[owner] = secrettest.Sealed(t, in.keys, "alices-token", owner.TokenPlace()).Sealed
 	if value, err := in.fetch(key); err != nil || value != "alices-token" {
 		t.Errorf("the user's token = %q, %v", value, err)
 	}
@@ -441,5 +442,11 @@ func TestUserTokens(t *testing.T) {
 	}
 	if set["authorization"] != "Bearer alices-token" || set["x-org"] != "aviary" {
 		t.Errorf("the headers of the MCP server = %v, want the user's token and x-org", set)
+	}
+
+	// A token opens only for its owner.
+	in.tokens[owner] = secrettest.Sealed(t, in.keys, "bobs-token", store.Owner{Issuer: owner.Issuer, Subject: "bob"}.TokenPlace()).Sealed
+	if _, err := in.fetch(key); status.Code(err) != codes.Unavailable {
+		t.Errorf("a token that was sealed for another owner: %v, want Unavailable", err)
 	}
 }

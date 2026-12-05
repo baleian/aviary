@@ -8,6 +8,7 @@ package events
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"time"
@@ -158,18 +159,23 @@ func (s *Streams) Leave(ctx context.Context, turnID, follower uuid.UUID) error {
 	return s.log.Leave(ctx, turnID, follower)
 }
 
-// KeepToken keeps the token of a person or a service until the token
-// expires, in place of the one kept before: the token of its latest message,
-// which the egress gateway puts into the requests of its sessions to the
-// endpoints that take it.
-func (s *Streams) KeepToken(ctx context.Context, owner store.Owner, token string, until time.Time) error {
-	return s.log.Keep(ctx, tokenName(owner), token, until)
+// KeepToken keeps the token of a person or a service, sealed, until the
+// token expires, in place of the one kept before: the token of its latest
+// message, which the egress gateway puts into the requests of its sessions to
+// the endpoints that take it.
+func (s *Streams) KeepToken(ctx context.Context, owner store.Owner, sealed []byte, until time.Time) error {
+	return s.log.Keep(ctx, tokenName(owner), base64.StdEncoding.EncodeToString(sealed), until)
 }
 
-// Token returns the token that is kept for a person or a service, and false
-// if none is, as when it expired.
-func (s *Streams) Token(ctx context.Context, owner store.Owner) (string, bool, error) {
-	return s.log.Kept(ctx, tokenName(owner))
+// Token returns the sealed token that is kept for a person or a service, and
+// false if none is, as when it expired.
+func (s *Streams) Token(ctx context.Context, owner store.Owner) ([]byte, bool, error) {
+	kept, found, err := s.log.Kept(ctx, tokenName(owner))
+	if err != nil || !found {
+		return nil, false, err
+	}
+	sealed, err := base64.StdEncoding.DecodeString(kept)
+	return sealed, err == nil, err
 }
 
 // tokenName names the token of the owner by a hash of its issuer and

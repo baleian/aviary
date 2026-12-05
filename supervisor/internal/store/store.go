@@ -256,6 +256,12 @@ func (o Owner) IsZero() bool {
 	return o.Subject == ""
 }
 
+// TokenPlace is where the owner's token is kept: a token that was sealed for
+// it opens only there.
+func (o Owner) TokenPlace() string {
+	return "tokens/" + o.Issuer + "\n" + o.Subject
+}
+
 // nullable returns the owner's issuer and subject as the columns hold them:
 // null for no one.
 func (o Owner) nullable() (*string, *string) {

@@ -138,11 +138,15 @@ func headersShown(headers []store.Header) []v1.Header {
 }
 
 // userTokens checks that the endpoint at the URL may get the tokens of the
-// sessions' owners: callers sign in, and the installation names the
-// endpoint's host among the hosts that get them.
+// sessions' owners: callers sign in, the installation names the endpoint's
+// host among the hosts that get them, and has an encryption key, with which
+// the tokens are kept sealed.
 func (a *api) userTokens(address string) error {
-	if !a.signingIn() {
+	switch {
+	case !a.signingIn():
 		return invalid("auth cannot be user_token: callers do not sign in")
+	case a.keys == nil:
+		return invalid("auth cannot be user_token: the installation has no encryption key, with which the users' tokens are kept")
 	}
 	reached, err := sandbox.Reached(address, a.driver.Localhost())
 	if err != nil {
