@@ -8,7 +8,10 @@
 // values, and say whether a provider has a key.
 package v1
 
-import "time"
+import (
+	"encoding/json"
+	"time"
+)
 
 // Error is the body of a response that refuses a request.
 type Error struct {
@@ -223,6 +226,27 @@ type Session struct {
 	LastTurn *Turn `json:"last_turn,omitempty"`
 }
 
+// SessionEvent is an event of a session, as GET
+// /v1/sessions/{session}/events tells it: that a turn of the session was
+// queued.
+type SessionEvent struct {
+	// Task is the ID of the turn's task.
+	Task string `json:"task"`
+	// Seq is the turn's number in its session, in whose order the turns
+	// run.
+	Seq int `json:"seq"`
+	// Sender is who sent the turn's message, where callers sign in.
+	Sender *Sender `json:"sender,omitempty"`
+}
+
+// Sender is the person or service that sent a turn's message: the issuer of
+// its token, its subject there, and its name if the token has one.
+type Sender struct {
+	Issuer  string `json:"issuer"`
+	Subject string `json:"subject"`
+	Name    string `json:"name,omitempty"`
+}
+
 // Sessions is the response that lists sessions, newest first.
 type Sessions struct {
 	Sessions []Session `json:"sessions"`
@@ -239,14 +263,69 @@ const (
 )
 
 // Turn is how a message to a session, and the work that the agent does in
-// reply, runs. It is the task of the A2A protocol with the same ID.
+// reply, runs. It is the task of the A2A protocol with the same ID. Only the
+// list of a session's turns has Sender, Message, Items, Incomplete and what
+// the agent forgot.
 type Turn struct {
 	ID string `json:"id"`
+	// Seq is the turn's number in its session, from 1.
+	Seq int `json:"seq"`
 	// State is one of the turn states.
 	State string `json:"state"`
 	// Waiting reports whether the turn waits for a person's answer to an
 	// approval request of its harness.
-	Waiting   bool       `json:"waiting,omitempty"`
-	CreatedAt time.Time  `json:"created_at"`
+	Waiting   bool      `json:"waiting,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	// StartedAt is when the harness was ready for the message.
+	StartedAt *time.Time `json:"started_at,omitempty"`
 	EndedAt   *time.Time `json:"ended_at,omitempty"`
+	// StopReason is why the harness ended a completed turn, such as
+	// "end_turn".
+	StopReason string `json:"stop_reason,omitempty"`
+	// Failure is why a failed turn failed.
+	Failure *Failure `json:"failure,omitempty"`
+	// Usage is the token usage that the harness reported.
+	Usage *Usage `json:"usage,omitempty"`
+	// Sender is who sent the turn's message, where callers sign in.
+	Sender *Sender `json:"sender,omitempty"`
+	// Message is the A2A message that began the turn, as its sender sent it,
+	// if it is kept.
+	Message json.RawMessage `json:"message,omitempty"`
+	// Items are what the agent said and did in the turn, in the order in
+	// which each began: what the turn's events amount to, as the activity
+	// extension of A2A describes them.
+	Items []json.RawMessage `json:"items,omitempty"`
+	// Incomplete reports that the turn's events were lost before its record
+	// was kept, so that its items are missing.
+	Incomplete bool `json:"incomplete,omitempty"`
+	// ForgottenAt is when the Supervisor learned that the agent no longer
+	// remembers the turn, as after the session's sandbox went back to an
+	// earlier snapshot. ForgottenAfter is the turn's approval request up to
+	// which the agent remembers it, if it remembers a part.
+	ForgottenAt    *time.Time `json:"forgotten_at,omitempty"`
+	ForgottenAfter string     `json:"forgotten_after,omitempty"`
+}
+
+// Turns is the response that lists the turns of a session, newest first.
+type Turns struct {
+	Turns []Turn `json:"turns"`
+}
+
+// Failure is why a turn failed: one of the reasons, such as "timed_out",
+// and a description.
+type Failure struct {
+	Reason  string `json:"reason"`
+	Message string `json:"message,omitempty"`
+}
+
+// Usage is the token usage that a harness reports for a turn. Harnesses
+// count differently: some report the sum over the turn's model requests,
+// others only the last request.
+type Usage struct {
+	TotalTokens       int64  `json:"total_tokens"`
+	InputTokens       int64  `json:"input_tokens"`
+	OutputTokens      int64  `json:"output_tokens"`
+	ThoughtTokens     *int64 `json:"thought_tokens,omitempty"`
+	CachedReadTokens  *int64 `json:"cached_read_tokens,omitempty"`
+	CachedWriteTokens *int64 `json:"cached_write_tokens,omitempty"`
 }

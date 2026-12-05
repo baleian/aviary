@@ -7,6 +7,7 @@ package chat
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -19,6 +20,8 @@ import (
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/a2aproject/a2a-go/v2/a2aext/structuredinput"
+
+	v1 "aviary/api/v1"
 )
 
 // Activity is the URI of Aviary's activity extension, with which an agent
@@ -127,6 +130,111 @@ func (c *Conversation) Say(ctx context.Context, text string) error {
 			return err
 		}
 		message = answer
+	}
+}
+
+// Recall shows the turns, oldest first, as the conversation shows a turn:
+// the message as its sender sent it, what the agent said and did, and how
+// the turn ended, and says if the agent no longer remembers a turn. The
+// turns are as the API lists them, newest first.
+func (c *Conversation) Recall(turns []v1.Turn) {
+	for i := len(turns) - 1; i >= 0; i-- {
+		c.recall(turns[i])
+	}
+}
+
+// recall shows a turn as Recall does.
+func (c *Conversation) recall(recalled v1.Turn) {
+	var message a2a.Message
+	// The message is as its sender sent it, over A2A.
+	_ = json.Unmarshal(recalled.Message, &message)
+	sender := ""
+	if recalled.Sender != nil {
+		sender = recalled.Sender.Name
+	}
+	c.endLine()
+	fmt.Fprintf(c.Notes, "%s> %s\n", sender, textOf(&message))
+	t := &turn{conversation: c}
+	for _, encoded := range recalled.Items {
+		var item struct {
+			Type, Text, Title, Kind, Status, Outcome string
+			OptionID                                 string                 `json:"option_id"`
+			ToolCall                                 struct{ Title string } `json:"tool_call"`
+			Options                                  []struct{ ID, Name string }
+			Entries                                  []struct{ Status string }
+			Servers                                  []struct{ Name string }
+		}
+		// The items are the API's.
+		_ = json.Unmarshal(encoded, &item)
+		if item.Type != "thought" {
+			t.flushThought()
+		}
+		switch item.Type {
+		case "message":
+			if t.said != "" {
+				item.Text = "\n\n" + item.Text
+			}
+			t.say(item.Text)
+		case "thought":
+			t.thought.WriteString(item.Text)
+		case "tool_call":
+			title := item.Title
+			if title == "" {
+				title = item.Kind
+			}
+			if item.Status == "failed" {
+				title = "failed: " + title
+			}
+			c.note(title)
+		case "plan":
+			done := 0
+			for _, entry := range item.Entries {
+				if entry.Status == "completed" {
+					done++
+				}
+			}
+			c.note(fmt.Sprintf("plan: %d of %d steps done", done, len(item.Entries)))
+		case "mcp_unsupported":
+			for _, server := range item.Servers {
+				c.note("the harness cannot use the MCP server " + server.Name)
+			}
+		case "approval":
+			answer := item.Outcome
+			for _, option := range item.Options {
+				if option.ID == item.OptionID {
+					answer = option.Name
+				}
+			}
+			if answer == "" {
+				answer = "not answered"
+			}
+			c.note("asked: " + item.ToolCall.Title + " → " + answer)
+		}
+	}
+	t.flushThought()
+	c.endLine()
+	switch recalled.State {
+	case v1.TurnCancelled:
+		c.note("cancelled")
+	case v1.TurnFailed:
+		why := ""
+		if recalled.Failure != nil {
+			if why = recalled.Failure.Message; why == "" {
+				why = recalled.Failure.Reason
+			}
+		}
+		c.note("failed: " + why)
+	case v1.TurnExpired:
+		c.note("expired in the queue")
+	case v1.TurnQueued, v1.TurnRunning:
+		c.note("the turn has not ended")
+	}
+	switch {
+	case recalled.ForgottenAt == nil:
+	case recalled.ForgottenAfter != "":
+		c.note("the agent remembers this turn only up to approval request " + recalled.ForgottenAfter)
+	default:
+		c.note("the agent no longer remembers this turn")
 	}
 }
 

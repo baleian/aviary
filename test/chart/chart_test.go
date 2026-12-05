@@ -141,6 +141,7 @@ func TestSupervisorSettings(t *testing.T) {
 			"AVIARY_AUTH_ISSUERS":              "[]",
 			"AVIARY_AUTH_ADMINS":               "[]",
 			"AVIARY_DEFAULT_SPACE":             `{"editors":[],"members":[]}`,
+			"AVIARY_AUTH_NAME_CLAIM":           "preferred_username",
 			"AVIARY_AUTH_USER_TOKEN_HOSTS":     "[]",
 			"AVIARY_HARNESSES":                 "{}",
 			"AVIARY_RUNNER_IMAGE":              "",
@@ -155,7 +156,7 @@ func TestSupervisorSettings(t *testing.T) {
 			"AVIARY_MAX_STARTUP_SECONDS":       "120",
 			"AVIARY_MAX_TURN_SECONDS":          "1800",
 			"AVIARY_MAX_TOOL_OUTPUT_BYTES":     "65536",
-			"AVIARY_MAX_MESSAGE_BYTES":         "1048576",
+			"AVIARY_MAX_MESSAGE_BYTES":         "16777216",
 			"AVIARY_SUBSTRATE_EGRESS_GATEWAY":  "spiffe://cluster.local/ns/ate-system/sa/atenet-egress",
 		}},
 		{values: "set", want: map[string]string{
@@ -167,6 +168,7 @@ func TestSupervisorSettings(t *testing.T) {
 				`"secretProvider":{"vault":{"address":"https://vault.example.com","path":"platform/aviary","token":{"secretRef":{"key":"token","name":"vault-token"}}}}}`,
 			"AVIARY_ENCRYPTION_KEYS":       "/var/run/aviary/encryption",
 			"AVIARY_AUTH_USER_TOKEN_HOSTS": `["https://ai-gateway.example.com"]`,
+			"AVIARY_AUTH_NAME_CLAIM":       "email",
 			"AVIARY_ENCRYPTION_KEY":        "k2",
 			// A harness without resources has the sandboxes', and one with
 			// some has the rest of the sandboxes'.

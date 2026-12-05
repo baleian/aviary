@@ -33,6 +33,11 @@ auth:
   #   - claim: groups
   #     values: [aviary-admins]
   admins: []
+  # The claim of a token that holds its caller's name, named as the claim
+  # of a rule. Each sender's name is kept as their latest message's token
+  # has it, and shown with their turns, so that others in a session see who
+  # sent them.
+  nameClaim: preferred_username
   # The hosts of the model providers and MCP servers that may take the token
   # of a turn's sender in place of a key of their own, as URLs whose paths
   # are ignored, as egress.allowedHosts has them. The egress gateway puts the
@@ -169,8 +174,9 @@ limits:
   # Bytes of a text in a tool call's input or output that the turn's events
   # report at most. The agent itself gets all of it. 0 means no limit.
   maxToolOutputBytes: 65536
-  # Bytes of a request that sends an agent a message, at most.
-  maxMessageBytes: 1048576
+  # Bytes of a request that sends an agent a message, at most, with the bytes
+  # of the files and pictures in it. The database keeps each message.
+  maxMessageBytes: 16777216
   # Agents that a chain of agents calling each other over A2A may hold below
   # the session that a client opened. A session at this depth may not open
   # another. 0 lets no agent open a session.
@@ -203,11 +209,11 @@ database:
       # Empty: the cluster's default storage class.
       storageClass: ""
 
-# The event log, Valkey or Redis, which carries what is said in running turns
+# The event log, Valkey or Redis, which carries the events of running turns
 # between the Supervisors.
 events:
-  # Seconds that the log keeps what was said in a turn after the turn ends,
-  # for clients that read the turn's task.
+  # Seconds that the log keeps the events of a turn after the turn's record is
+  # in the database, for clients that follow the turn.
   retentionSeconds: 3600
   # An existing Valkey or Redis. Empty: the chart's Valkey below.
   external:

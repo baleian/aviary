@@ -305,6 +305,17 @@ type Turn struct {
 	// Sender is the person or service that sent the turn's message, where
 	// callers sign in.
 	Sender Person
+	// RecordedAt is when the items of the ended turn were written, and
+	// RecordIncomplete reports whether the event log had lost the turn's
+	// events by then, so that its items are missing.
+	RecordedAt       *time.Time
+	RecordIncomplete bool
+	// ForgottenAt is when the Supervisor learned that the agent no longer
+	// remembers the turn, as after the session's sandbox went back to an
+	// earlier snapshot. ForgottenAfter is the turn's approval request up to
+	// which the agent remembers it, if it remembers a part.
+	ForgottenAt    *time.Time
+	ForgottenAfter *string
 }
 
 // Failure describes why a turn failed.
@@ -336,8 +347,8 @@ const (
 	// older than the installation keeps sandboxes and its sandbox is gone,
 	// with the agent's files: the session has ended.
 	FailureSessionExpired = "session_expired"
-	// FailureMessageLost means that the turn's message was no longer kept
-	// when the turn left the queue.
+	// FailureMessageLost means that the store does not have the turn's
+	// message, so that the turn did not run: its sender sends it again.
 	FailureMessageLost = "message_lost"
 	// FailureRunner means that the runner failed in some other way.
 	FailureRunner = "runner_error"

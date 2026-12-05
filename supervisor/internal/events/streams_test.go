@@ -71,6 +71,38 @@ func itemsOf(t *testing.T, streams *events.Streams, turn uuid.UUID) ([]json.RawM
 	return record.Items()
 }
 
+// A session's stream tells the turns that are queued in the session, after a
+// position, and a reader after its last event waits for the next.
+func TestSessionStream(t *testing.T) {
+	t.Parallel()
+	streams, session := events.New(memory.New(), time.Hour), uuid.New()
+	ada := store.Person{Issuer: "https://idp.example.com", Subject: "ada"}
+	first := events.SessionTold{Turn: uuid.New(), Sender: &ada, SenderName: "Ada"}
+	if err := streams.TellSession(ctx, session, first); err != nil {
+		t.Fatal(err)
+	}
+	read, err := streams.ReadSession(ctx, session, events.Start, 0)
+	if err != nil || len(read) != 1 || read[0].Type != events.SessionTurn {
+		t.Fatalf("ReadSession = %+v, %v, want the turn", read, err)
+	}
+	var told events.SessionTold
+	if err := json.Unmarshal([]byte(read[0].Data), &told); err != nil || told.Turn != first.Turn || told.Sender == nil ||
+		*told.Sender != ada || told.SenderName != "Ada" {
+		t.Errorf("the event tells %+v, %v, want %+v", told, err, first)
+	}
+	second := uuid.New()
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		if err := streams.TellSession(context.Background(), session, events.SessionTold{Turn: second}); err != nil {
+			t.Error(err)
+		}
+	}()
+	next, err := streams.ReadSession(ctx, session, read[0].ID, 5*time.Second)
+	if err != nil || len(next) != 1 || !strings.Contains(next[0].Data, second.String()) {
+		t.Errorf("ReadSession after the first = %+v, %v, want the second turn", next, err)
+	}
+}
+
 // A rewound turn has only the TurnRewound event, and accepts its runner's
 // messages from the first again.
 func TestRewind(t *testing.T) {
@@ -262,8 +294,15 @@ func TestAppendLast(t *testing.T) {
 	if recorded := texts(all(t, streams, waited.ID)); !slices.Equal(recorded, []string{`turn.expired {}`}) {
 		t.Errorf("events of a turn that never ran = %q", recorded)
 	}
-	// The turn's data expires after a grace period for its readers.
+	// The turn's data is kept until the store has the turn's record, and
+	// then for a grace period for its readers.
+	if _, expiring := log.kept[ran.ID]; expiring {
+		t.Error("the data of a turn whose record the store does not have expires")
+	}
 	for _, turn := range []uuid.UUID{ran.ID, waited.ID} {
+		if err := streams.Retire(ctx, turn); err != nil {
+			t.Fatal(err)
+		}
 		if kept := log.kept[turn]; kept <= 0 || kept > time.Hour {
 			t.Errorf("Expire after %s, want a positive duration of at most an hour", kept)
 		}
@@ -310,36 +349,7 @@ func TestAnnounce(t *testing.T) {
 		}
 	}
 	heard(asked.AnnounceCancel, cancelled, answered)
-	heard(func(ctx context.Context, turn uuid.UUID) error { return asked.Answer(ctx, turn, "1", "once") }, answered, cancelled)
-}
-
-// A turn's message is kept as its first event until the turn's events are
-// deleted.
-func TestMessage(t *testing.T) {
-	t.Parallel()
-	streams, turn := events.New(memory.New(), time.Hour), uuid.New()
-	if _, kept, err := streams.Message(ctx, turn); err != nil || kept {
-		t.Errorf("Message of a turn that has none: kept = %t, %v", kept, err)
-	}
-	if err := streams.KeepMessage(ctx, turn, "Hello,\nworld"); err != nil {
-		t.Fatal(err)
-	}
-	if err := streams.Receive(ctx, turn, 1, "message.delta", said("Hi")); err != nil {
-		t.Fatal(err)
-	}
-	if text, kept, err := streams.Message(ctx, turn); err != nil || !kept || text != "Hello,\nworld" {
-		t.Errorf("Message = %q, %t, %v", text, kept, err)
-	}
-	// The message is not one of the turn's items.
-	if said, err := itemsOf(t, streams, turn); err != nil || len(said) != 1 {
-		t.Errorf("items = %s, %v, want only what the agent said", said, err)
-	}
-	if err := streams.Forget(ctx, turn); err != nil {
-		t.Fatal(err)
-	}
-	if _, kept, err := streams.Message(ctx, turn); err != nil || kept {
-		t.Errorf("Message of a forgotten turn: kept = %t, %v", kept, err)
-	}
+	heard(func(ctx context.Context, turn uuid.UUID) error { return asked.Answer(ctx, turn, "1", "once", nil) }, answered, cancelled)
 }
 
 // An answer to an approval request is kept in the turn's events, where the
@@ -352,7 +362,7 @@ func TestAnswer(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, option := range []string{"once", "never"} {
-		if err := streams.Answer(ctx, turn, "1", option); err != nil {
+		if err := streams.Answer(ctx, turn, "1", option, nil); err != nil {
 			t.Fatal(err)
 		}
 	}

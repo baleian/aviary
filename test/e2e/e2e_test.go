@@ -147,6 +147,46 @@ func requestAs(t *testing.T, token, method, path, body string, into any) int {
 	return response.StatusCode
 }
 
+// followSession follows the events of the session with the token, and
+// returns them as they come. The stream ends with the test.
+func followSession(t *testing.T, token, session string) <-chan v1.SessionEvent {
+	t.Helper()
+	following, stop := context.WithCancel(ctx)
+	t.Cleanup(stop)
+	sent, err := http.NewRequestWithContext(following, http.MethodGet, apiURL+"/v1/sessions/"+session+"/events", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent.Header.Set("Authorization", "Bearer "+token)
+	response, err := http.DefaultClient.Do(sent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusOK {
+		response.Body.Close()
+		t.Fatalf("follow the events of session %s: status %d", session, response.StatusCode)
+	}
+	told := make(chan v1.SessionEvent)
+	go func() {
+		defer close(told)
+		defer response.Body.Close()
+		lines := bufio.NewScanner(response.Body)
+		for lines.Scan() {
+			data, isData := strings.CutPrefix(lines.Text(), "data: ")
+			var event v1.SessionEvent
+			if !isData || json.Unmarshal([]byte(data), &event) != nil {
+				continue
+			}
+			select {
+			case told <- event:
+			case <-following.Done():
+				return
+			}
+		}
+	}()
+	return told
+}
+
 // create creates a resource and returns its ID.
 func create(t *testing.T, path string, resource any) string {
 	t.Helper()

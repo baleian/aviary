@@ -106,4 +106,13 @@ type Turn struct {
 	CachedWriteTokens *int64
 	SenderIssuer      *string
 	SenderSubject     *string
+	RecordedAt        *time.Time
+	RecordIncomplete  bool
+	ForgottenAt       *time.Time
+	ForgottenAfter    *string
+}
+
+type TurnMessage struct {
+	TurnID  uuid.UUID
+	Message []byte
 }

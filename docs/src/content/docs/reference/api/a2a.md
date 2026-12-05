@@ -58,10 +58,12 @@ message with a `taskId` is instead the answer to an
   `TASK_STATE_SUBMITTED`. Where callers [sign in](../../operate/sign-in.md#sessions), the
   session's owner and administrators send it, and each turn runs as its
   sender.
-- **The content.** The message's text is its text parts, with a blank line
-  between them. A message with a part of another kind is refused with
-  `ContentTypeNotSupportedError`, and one without text with
-  `InvalidParamsError`.
+- **The content.** The message's parts reach the agent's harness in order,
+  as ACP content: a text as text; a file's bytes, `raw`, as an image or a
+  sound by its media type, and else as a resource; a file's `url` as a
+  resource link; and `data` as text of its JSON. Whether the harness takes
+  each kind is up to it. A message without content, no parts or only empty
+  texts, is refused with `InvalidParamsError`.
 - **The response.** By default, the response is the task once the turn has
   ended or waits for a person. With `configuration.returnImmediately`, it
   is the task as it is when the message is accepted. A Supervisor that stops
@@ -123,11 +125,12 @@ the turn's session.
   begins with a blank line. What else the agent did is in the turn's record,
   which a caller of the [activity extension](../extensions/activity/v1.md)
   gets with the task.
-- **`history`** is empty: the message is not kept for clients.
-
-What is said in a turn is kept `events.retentionSeconds` after the turn
-ends, an hour by default. After that, the task has its status, and no
-artifacts.
+- **`history`** has the turn's messages, in order: the message that began
+  it, as its sender sent it; what the agent said, a message for each of its
+  messages; and for each [approval request](#approvals), the question that
+  the task's status asked and the answer that was taken, as its sender sent
+  it. A request's `historyLength` keeps no more than that many of the
+  latest: `0` keeps none.
 
 ## Streams
 
@@ -169,7 +172,8 @@ option, in any case.
 
 - The first answer stands. The response is that of
   [Send a message](#send-a-message) or of its stream: the task goes on
-  until its turn has ended or waits again.
+  until its turn has ended or waits again. The question and the answer stay
+  in the task's history.
 - An answer that chooses none of the options is not taken. The response is
   the task, which still waits: its status message says why, and asks again.
 - A message to a task that waits for no answer, or that has ended

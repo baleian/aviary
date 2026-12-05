@@ -23,8 +23,9 @@ type Event struct {
 }
 
 // Log keeps the events of turns while clients read them, and carries
-// announcements between Supervisors. All Supervisors of an installation share
-// one log.
+// announcements between Supervisors. A session's stream is kept the same way
+// as a turn's, under the session's ID. All Supervisors of an installation
+// share one log.
 type Log interface {
 	// Append appends an event to the turn's events.
 	Append(ctx context.Context, turnID uuid.UUID, eventType, data string) error

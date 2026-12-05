@@ -33,6 +33,7 @@
           }
         },
         "admins": {"$ref": "#/$defs/rules"},
+        "nameClaim": {"type": "string", "minLength": 1},
         "userTokenHosts": {"type": "array", "items": {"type": "string", "pattern": "^https?://"}}
       }
     },

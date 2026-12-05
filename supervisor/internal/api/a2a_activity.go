@@ -41,34 +41,40 @@ type turnRecord struct {
 	Seq       int    `json:"seq"`
 	// Sender is the person or service that sent the turn's message, where
 	// callers sign in.
-	Sender     *sender           `json:"sender,omitempty"`
-	State      string            `json:"state"`
-	CreatedAt  time.Time         `json:"created_at"`
-	StartedAt  *time.Time        `json:"started_at,omitempty"`
-	EndedAt    *time.Time        `json:"ended_at,omitempty"`
-	StopReason *string           `json:"stop_reason,omitempty"`
-	Failure    *store.Failure    `json:"failure,omitempty"`
-	Usage      *store.Usage      `json:"usage,omitempty"`
+	Sender     *sender        `json:"sender,omitempty"`
+	State      string         `json:"state"`
+	CreatedAt  time.Time      `json:"created_at"`
+	StartedAt  *time.Time     `json:"started_at,omitempty"`
+	EndedAt    *time.Time     `json:"ended_at,omitempty"`
+	StopReason *string        `json:"stop_reason,omitempty"`
+	Failure    *store.Failure `json:"failure,omitempty"`
+	Usage      *store.Usage   `json:"usage,omitempty"`
+	// Incomplete reports that the event log lost the turn's events before
+	// the store had its record, so that its items are missing.
+	Incomplete bool              `json:"incomplete,omitempty"`
 	Items      []json.RawMessage `json:"items,omitempty"`
 	Approvals  []json.RawMessage `json:"approvals,omitempty"`
 }
 
-// sender is the sender of a turn, as a record shows it.
+// sender is the sender of a turn, as a record shows it, with the name that
+// went with the turn's message while the record has the message.
 type sender struct {
 	Issuer  string `json:"issuer"`
 	Subject string `json:"subject"`
+	Name    string `json:"name,omitempty"`
 }
 
 // recorded returns the metadata of a turn's task for a caller of the
-// activity extension: the turn's record, with its items if withItems.
-func recorded(turn store.Turn, items []json.RawMessage, record *events.Record, withItems bool) (map[string]any, error) {
+// activity extension: the turn's record, with its items if withItems, and
+// with the sender's name, if it has one.
+func recorded(turn store.Turn, name string, items []json.RawMessage, record *events.Record, withItems bool) (map[string]any, error) {
 	shown := turnRecord{
 		ID: turn.ID.String(), SessionID: turn.SessionID.String(), Seq: turn.Seq, State: turnShown(turn).State,
 		CreatedAt: turn.CreatedAt, StartedAt: turn.StartedAt, EndedAt: turn.EndedAt,
-		StopReason: turn.StopReason, Failure: turn.Failure, Usage: turn.Usage,
+		StopReason: turn.StopReason, Failure: turn.Failure, Usage: turn.Usage, Incomplete: turn.RecordIncomplete,
 	}
 	if !turn.Sender.IsZero() {
-		shown.Sender = &sender{Issuer: turn.Sender.Issuer, Subject: turn.Sender.Subject}
+		shown.Sender = &sender{Issuer: turn.Sender.Issuer, Subject: turn.Sender.Subject, Name: name}
 	}
 	if withItems {
 		shown.Items = items

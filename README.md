@@ -74,9 +74,9 @@ behind this, and follows a message from a client to the sandbox and back.
   your identity provider, their claims make them administrators, or editors
   and members of spaces, each session is its owner's, and each turn runs,
   and its agent calls other agents, as the person who sent it.
-- **A core to build on.** Aviary keeps no users or conversation history of
-  its own: an application adds them around its API, with a database of its
-  own. See
+- **A core to build on.** Aviary keeps the conversations and the names of
+  those who send them, but no accounts or teams: an application adds them
+  around its API. See
   [Building on the core](docs/src/content/docs/operate/building-on-the-core.md).
 
 ## Quick start

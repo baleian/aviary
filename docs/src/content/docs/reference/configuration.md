@@ -25,6 +25,7 @@ seconds or bytes is a whole number.
 | --- | --- | --- |
 | `auth.issuers` | `[]` | The identity providers whose tokens the API takes, each with its issuer's `url`, and optionally `audiences`, of which a token must name one, and `caBundle`, the certificates in PEM that sign the issuer's. Empty: callers do not sign in, and anyone who reaches the API may do everything. See [Sign-in](../operate/sign-in.md). |
 | `auth.admins` | `[]` | The installation's administrators, who may do everything: rules of a `claim` and its `values`, which match a caller whose token has one of the values in the claim. |
+| `auth.nameClaim` | `preferred_username` | The claim of a token that holds its caller's name, named as a rule's claim. Each sender's name is kept as their latest message has it, and shown with their turns, so that others in a session see who sent them. |
 | `auth.userTokenHosts` | `[]` | The hosts of the model providers and MCP servers that may take the token of a turn's sender, as URLs whose paths are ignored, as `egress.allowedHosts` has them. See [Users' tokens](../operate/sign-in.md#users-tokens). |
 | `spaces.default.editors`, `spaces.default.members` | `[]` | The editors and members of the space `default`, as rules like those of `auth.admins`. The [Space](../operate/spaces.md#who-uses-a-space) of another space names its own. |
 | `spaces.default.secretProvider` | | The [secret store](../operate/spaces.md#a-spaces-secret-store) of the space `default`, as a Space declares one. |
@@ -70,7 +71,7 @@ seconds or bytes is a whole number.
 | `limits.maxStartupSeconds` | `120` | Seconds a turn may take, after it leaves the queue, to reach its harness. `0`: no limit. |
 | `limits.maxTurnSeconds` | `1800` | Seconds a turn may run after it leaves the queue, not counting the time it waits for a person. Must be positive. |
 | `limits.maxToolOutputBytes` | `65536` | Bytes of a text in a tool call's input or output that the turn's events report. `0`: no limit. |
-| `limits.maxMessageBytes` | `1048576` | Bytes of a request that sends an agent a message. |
+| `limits.maxMessageBytes` | `16777216` | Bytes of a request that sends an agent a message, with the files and pictures in it. |
 | `limits.maxAgentDepth` | `3` | Agents that a chain of agents calling each other over A2A may hold below the session that a client opened. `0`: no agent opens a session. |
 
 ## Database
@@ -89,7 +90,7 @@ See [Your own database](../operate/installation.md#your-own-database).
 
 | Value | Default | |
 | --- | --- | --- |
-| `events.retentionSeconds` | `3600` | Seconds that the event log keeps what was said in a turn after the turn ends. |
+| `events.retentionSeconds` | `3600` | Seconds that the event log keeps the events of a turn after the turn's record is in the database. |
 | `events.external.secret` | `""` | A Secret in the release namespace with the URL of a Valkey or Redis under the key `uri`. |
 | `events.external.uri` | `""` | The URL, such as `valkeys://user:password@host:6379`, of which the chart makes its Secret when `secret` is empty. |
 | `events.valkey.image`, `resources` | `valkey/valkey:9.1.3` by digest | The chart's Valkey, when `events.external` names none. |

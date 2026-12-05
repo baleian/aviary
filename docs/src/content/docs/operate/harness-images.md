@@ -41,10 +41,13 @@ The runner talks to the harness over its standard input and output with the
   harness does not announce `http` in the `mcpCapabilities` of its
   `initialize` response, and each turn says so.
 - **Turns.** For each turn, the runner sends `session/prompt` with the
-  message as text. The turn ends when the prompt returns, and the harness
+  message's content, as the [A2A API](../reference/api/a2a.md#send-a-message)
+  describes it. The turn ends when the prompt returns, and the harness
   stays for the next turn. The harness starts again, and resumes the
   session, when it has exited or failed a turn, or when the turn's model,
-  instructions or MCP servers differ from those that it started with.
+  instructions or MCP servers differ from those that it started with. What
+  the agent finished in a turn, the harness keeps for the next turns as its
+  updates told it, also when the turn was cancelled or its model failed.
 - **Events.** From `session/update`, the runner reports the agent's message
   and thought text, tool calls and their updates, plans, and a title that
   the harness gives the session. It advertises `session.notices`, so that a

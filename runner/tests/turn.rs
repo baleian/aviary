@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::time;
 
-use support::{Event, Home, PATIENCE, Session, ending, names, runner, said, start};
+use support::{Event, Home, PATIENCE, Session, ending, names, prompt, runner, said, start};
 
 #[tokio::test(flavor = "multi_thread")]
 async fn turn_events_are_streamed_in_order() {
@@ -142,12 +142,34 @@ async fn starting_a_turn_is_idempotent() {
 
 /// Whoever sends a turn may be newer than the runner, and know fields that
 /// the runner does not.
+/// The harness is given the turn's prompt as it is: its content blocks, in
+/// order, of whatever type.
+#[tokio::test]
+async fn harness_is_given_the_prompt_as_it_is() {
+    let home = Home::new();
+    let runner = start(runner(&home)).await;
+    let prompt = json!([
+        {"type": "text", "text": "blocks"},
+        {"type": "image", "data": "iVBORw0KGgo=", "mimeType": "image/png"},
+        {"type": "resource_link", "uri": "https://files.example.com/report.pdf", "name": "report.pdf", "mimeType": "application/pdf"},
+    ]);
+    assert_eq!(
+        runner.turn_with("t1", json!({"prompt": prompt})).await,
+        StatusCode::NO_CONTENT
+    );
+    let events = runner.events("t1").await;
+    assert_eq!(
+        said(&events),
+        "text image:image/png resource_link:application/pdf"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn unknown_fields_of_a_turn_are_ignored() {
     let home = Home::new();
     let runner = start(runner(&home)).await;
     let start = json!({
-        "text": "say hello ; mcp",
+        "prompt": prompt("say hello ; mcp"),
         "mcp_servers": [{
             "id": "1", "name": "notes", "transport": "stdio", "command": "notes-mcp",
             "startup_timeout": 30,
@@ -193,7 +215,41 @@ async fn the_next_turn_stops_one_left_behind() {
     assert_eq!(runner.turn("t2", "say two").await, StatusCode::CONFLICT);
     let events = runner.events("t1").await;
     assert_eq!(ending(&events).data["stop_reason"], "cancelled");
-    assert_eq!(said(&runner.run("t2", "say two").await), "two");
+    let next = runner.run("t2", "say two").await;
+    assert_eq!(said(&next), "two");
+    assert_eq!(next[0].data["before"], json!({"turn": "t1", "left": true}));
+}
+
+/// A turn left behind while it waited for an answer is told with the request
+/// that it waited for, by the runner that stops it, and by a new runner in
+/// the same home.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_left_while_it_waited_tells_the_request() {
+    let left = json!({"turn": "t1", "left": true, "waiting": "1"});
+    let home = Home::new();
+    let stopping = start(runner(&home)).await;
+    stopping.turn("t1", "ask").await;
+    let mut events = stopping.follow("t1", 0).await;
+    events.until("approval.requested").await;
+    assert_eq!(stopping.turn("t2", "say two").await, StatusCode::CONFLICT);
+    events.until("finished").await;
+    let next = stopping.run("t2", "say two").await;
+    assert_eq!(next[0].data["before"], left);
+
+    let home = Home::new();
+    let first = start(runner(&home)).await;
+    first.turn("t1", "ask").await;
+    first
+        .follow("t1", 0)
+        .await
+        .until("approval.requested")
+        .await;
+    // As when a sandbox that waited for an answer comes back with only its
+    // files.
+    drop(first);
+    let again = start(runner(&home)).await;
+    let next = again.run("t2", "say two").await;
+    assert_eq!(next[0].data["before"], left);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -346,6 +402,23 @@ async fn new_runner_resumes_the_session() {
         after[0].data["harness_session_id"],
         before[0].data["harness_session_id"]
     );
+    // The new runner tells the turn before from the home.
+    assert_eq!(after[0].data["before"], json!({"turn": "t1"}));
+}
+
+/// A turn's started event tells the turn that the runner ran before it, if
+/// any.
+#[tokio::test(flavor = "multi_thread")]
+async fn started_tells_the_turn_before() {
+    let home = Home::new();
+    let runner = start(runner(&home)).await;
+    let first = runner.run("t1", "say one").await;
+    assert_eq!(first[0].data.get("before"), None);
+    // The harness exits after this turn, and the next one gets a new harness.
+    let leaving = runner.run("t2", "say two ; leave").await;
+    assert_eq!(leaving[0].data["before"], json!({"turn": "t1"}));
+    let next = runner.run("t3", "say three").await;
+    assert_eq!(next[0].data["before"], json!({"turn": "t2"}));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -438,7 +511,7 @@ async fn instructions_file_is_written_every_turn() {
         runner
             .turn_with(
                 "t1",
-                json!({"text": "instructions", "instructions": "Answer in French."})
+                json!({"prompt": prompt("instructions"), "instructions": "Answer in French."})
             )
             .await,
         StatusCode::NO_CONTENT
@@ -458,7 +531,7 @@ async fn instructions_file_is_written_every_turn() {
     runner
         .turn_with(
             "t1",
-            json!({"text": "instructions", "instructions": "Answer in French."}),
+            json!({"prompt": prompt("instructions"), "instructions": "Answer in French."}),
         )
         .await;
     let events = runner.events("t1").await;
@@ -476,7 +549,7 @@ async fn harness_starts_with_the_instructions() {
     command.env("AVIARY_INSTRUCTIONS_FILE", home.instructions());
     let runner = start(command).await;
     let run = async |id: &str, instructions: &str| {
-        let start = json!({"text": "instructed ; tool a", "instructions": instructions});
+        let start = json!({"prompt": prompt("instructed ; tool a"), "instructions": instructions});
         assert_eq!(runner.turn_with(id, start).await, StatusCode::NO_CONTENT);
         runner.events(id).await
     };
@@ -506,7 +579,7 @@ async fn harness_starts_with_the_turn_environment() {
         .turn_with(
             "t1",
             json!({
-                "text": "env AVIARY_LLM_MODEL ; say , ; env FROM_THE_IMAGE",
+                "prompt": prompt("env AVIARY_LLM_MODEL ; say , ; env FROM_THE_IMAGE"),
                 "environment": {"AVIARY_LLM_MODEL": "a-model"},
             }),
         )
@@ -520,7 +593,7 @@ async fn turn_with_other_settings_gets_a_new_harness() {
     let runner = start(runner(&home)).await;
     // Runs a turn with the model.
     let run = async |id: &str, text: &str, model: &str| {
-        let start = json!({"text": text, "environment": {"AVIARY_LLM_MODEL": model}});
+        let start = json!({"prompt": prompt(text), "environment": {"AVIARY_LLM_MODEL": model}});
         assert_eq!(runner.turn_with(id, start).await, StatusCode::NO_CONTENT);
         runner.events(id).await
     };
@@ -561,7 +634,7 @@ async fn harness_starts_with_the_mcp_servers_of_the_turn() {
     let notes = json!({"id": "2", "name": "notes", "transport": "stdio", "command": "uvx",
         "args": ["notes-mcp", "--read-only"], "env": {"NOTES_DIR": "/home/notes", "LEVEL": "debug"}});
     let run = async |id: &str, text: &str, servers: Value| {
-        let start = json!({"text": text, "mcp_servers": servers});
+        let start = json!({"prompt": prompt(text), "mcp_servers": servers});
         assert_eq!(runner.turn_with(id, start).await, StatusCode::NO_CONTENT);
         runner.events(id).await
     };
@@ -644,7 +717,7 @@ async fn mcp_servers_that_the_harness_does_not_support_are_left_out() {
         // Every turn of the harness says which it goes without.
         for id in ["t1", "t2"] {
             runner
-                .turn_with(id, json!({"text": "mcp", "mcp_servers": servers}))
+                .turn_with(id, json!({"prompt": prompt("mcp"), "mcp_servers": servers}))
                 .await;
             let events = runner.events(id).await;
             assert_eq!(names(&events)[..2], ["started", "mcp.unsupported"]);
@@ -666,7 +739,7 @@ async fn calls_of_mcp_tools_name_their_server() {
     let server =
         json!({"id": "1", "name": "tracker", "transport": "stdio", "command": "tracker-mcp"});
     let turn = json!({
-        "text": "tool tracker: search ; tool ls ; ask-for tracker: delete ; ask-for rm",
+        "prompt": prompt("tool tracker: search ; tool ls ; ask-for tracker: delete ; ask-for rm"),
         "mcp_servers": [server],
     });
     runner.turn_with("t1", turn).await;

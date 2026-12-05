@@ -27,6 +27,8 @@
 //!                      and the URL and the headers, or the command, its
 //!                      arguments and its variables
 //!   size               says how many bytes the prompt has
+//!   blocks             says the types of the prompt's content blocks, and
+//!                      the media type of each one that has one
 //!   die                exits without answering the prompt
 //!   leave              exits after answering the prompt
 //!
@@ -65,6 +67,7 @@ fn main() {
     });
     let mut harness = Harness {
         incoming,
+        blocks: String::new(),
         cancels: 0,
         deaf: false,
         calls: 0,
@@ -81,6 +84,8 @@ fn main() {
 
 struct Harness {
     incoming: Receiver<Value>,
+    /// The types of the current prompt's content blocks, as blocks says them.
+    blocks: String,
     /// The session/cancel notifications received during the current turn.
     cancels: u32,
     deaf: bool,
@@ -229,6 +234,7 @@ impl Harness {
             Some("session/prompt") => {
                 let session = params["sessionId"].as_str().unwrap_or_default().to_owned();
                 let text = params["prompt"][0]["text"].as_str().unwrap_or_default();
+                self.blocks = blocks(&params["prompt"]);
                 match self.turn(&session, text) {
                     Ending::Stopped(reason) => answer(
                         id,
@@ -447,6 +453,10 @@ impl Harness {
                 "mcp" if self.mcp.is_empty() => self.say(session, "none"),
                 "mcp" => self.say(session, &self.mcp.join("\n")),
                 "size" => self.say(session, &text.len().to_string()),
+                "blocks" => {
+                    let blocks = self.blocks.clone();
+                    self.say(session, &blocks)
+                }
                 "die" => process::exit(1),
                 "leave" => self.leaving = true,
                 _ => self.say(session, "fake"),
@@ -460,4 +470,28 @@ impl Harness {
         }
         Ending::Stopped("end_turn")
     }
+}
+
+/// Returns the types of the prompt's content blocks, each with its media type
+/// if it has one, separated by spaces.
+fn blocks(prompt: &Value) -> String {
+    prompt
+        .as_array()
+        .map(|blocks| {
+            blocks
+                .iter()
+                .map(|block| {
+                    let kind = block["type"].as_str().unwrap_or_default();
+                    match block["mimeType"]
+                        .as_str()
+                        .or(block["resource"]["mimeType"].as_str())
+                    {
+                        Some(media) => format!("{kind}:{media}"),
+                        None => kind.to_owned(),
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .unwrap_or_default()
 }

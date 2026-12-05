@@ -20,6 +20,10 @@ a session, whose ID the command shows. To continue the session later:
 aviary chat reviewer --session 0193a8b0-4f1c-7b22-8e6d-91a3c5f7e2b4
 ```
 
+The command first shows the session's latest turns, and says of each that
+the agent no longer remembers, as after its sandbox went back to an earlier
+snapshot.
+
 To send one message and print the answer, as a script would:
 
 ```bash
@@ -69,9 +73,6 @@ cannot be recovered. An ended session takes no message.
 
 ## What is kept of a turn
 
-What is said in a turn, the answer and the tools that the agent called, is
-kept for an hour after the turn ends, for clients that follow or read it.
-After that, the turn shows only how it ran. Aviary keeps no history of
-conversations: the agent remembers its session, and an application that
-shows conversations records them as they stream. See
-[Building on the core](../operate/building-on-the-core.md).
+What is said in a turn, the answer, what the agent thought and the tools
+that it called, is kept with the session: the turn's task has it after the
+turn ends. See [Building on the core](../operate/building-on-the-core.md).

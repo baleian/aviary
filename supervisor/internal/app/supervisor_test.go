@@ -157,7 +157,7 @@ func (i *installation) supervisor() *supervisor {
 	go func() {
 		callers := api.Callers{
 			Sandboxes: i.tokens, Atespace: atespace, People: i.people, Admins: i.admins, DefaultSpace: i.defaultSpace,
-			UserTokenHosts: i.userTokenHosts,
+			NameClaim: "preferred_username", UserTokenHosts: i.userTokenHosts,
 		}
 		space := spaces.Spec{Roles: i.defaultSpace}
 		if i.defaultStore != nil {

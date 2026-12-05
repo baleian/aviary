@@ -88,6 +88,7 @@ const (
 	authAdmins         = "AVIARY_AUTH_ADMINS"
 	defaultSpace       = "AVIARY_DEFAULT_SPACE"
 	userTokenHosts     = "AVIARY_AUTH_USER_TOKEN_HOSTS"
+	authNameClaim      = "AVIARY_AUTH_NAME_CLAIM"
 	encryptionKeys     = "AVIARY_ENCRYPTION_KEYS"
 	encryptionKey      = "AVIARY_ENCRYPTION_KEY"
 	actorKeys          = "AVIARY_SUBSTRATE_ACTOR_KEYS"
@@ -298,9 +299,14 @@ func serve(ctx context.Context, database string) error {
 	if on.metrics, err = net.Listen("tcp", metricsAddr); err != nil {
 		return err
 	}
+	// The claim of the callers' names.
+	nameClaim := os.Getenv(authNameClaim)
+	if nameClaim == "" {
+		nameClaim = "preferred_username"
+	}
 	callers := api.Callers{
 		Sandboxes: tokens, Atespace: settings.Atespace, People: people, Admins: admins, DefaultSpace: space.Roles,
-		UserTokenHosts: tokenHosts,
+		NameClaim: nameClaim, UserTokenHosts: tokenHosts,
 	}
 	return serveOn(ctx, on, st, ev, client, config, address, secured, callers, declared, keys, space)
 }

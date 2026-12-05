@@ -69,6 +69,15 @@ func (c Caller) Matches(rules []Rule) bool {
 	return false
 }
 
+// Name returns the caller's name as the claim tells it, named as a rule
+// names one, or "" if the claim holds no string.
+func (c Caller) Name(claim string) string {
+	if values := c.strings(claim); len(values) > 0 {
+		return values[0]
+	}
+	return ""
+}
+
 // strings returns the values of the claim that are strings.
 func (c Caller) strings(name string) []string {
 	var value any = c.claims

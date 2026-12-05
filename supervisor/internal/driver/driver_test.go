@@ -2,6 +2,7 @@ package driver
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -96,7 +97,7 @@ func (i *installation) session(agent store.Agent) *store.Session {
 func (i *installation) idle() *store.Session {
 	i.t.Helper()
 	session := i.session(store.Agent{})
-	begun, turn, _, err := i.store.CreateSession(ctx, session.AgentID, uuid.New(), 0, nil, store.Person{})
+	begun, turn, _, err := i.store.CreateSession(ctx, session.AgentID, uuid.New(), nil, 0, nil, store.Person{}, "")
 	if err != nil {
 		i.t.Fatal(err)
 	}
@@ -115,11 +116,17 @@ func (i *installation) sessionOf(id uuid.UUID) store.Session {
 	return session
 }
 
+// sent returns a message with the text as a client sends it, A2A's JSON.
+func sent(text string) json.RawMessage {
+	message, _ := json.Marshal(map[string]any{"role": "ROLE_USER", "parts": []map[string]string{{"text": text}}})
+	return message
+}
+
 // send accepts the message as the session's next turn, which is the first
 // of a session that has not begun.
 func (i *installation) send(driver *Driver, session *store.Session, text string) store.Turn {
 	i.t.Helper()
-	turn, err := driver.Accept(ctx, session.AgentID, session.ID, text, nil, store.Person{})
+	turn, err := driver.Accept(ctx, session.AgentID, session.ID, sent(text), nil, store.Person{}, "")
 	if err != nil {
 		i.t.Fatal(err)
 	}
@@ -156,9 +163,8 @@ func (i *installation) told(turn uuid.UUID) []string {
 			return types
 		}
 		for _, event := range batch {
-			// Clients are told neither the turn's message nor the answers
-			// to its requests.
-			if event.Type != events.TurnMessage && event.Type != events.ApprovalAnswered {
+			// Clients are not told the answers to the turn's requests.
+			if event.Type != events.ApprovalAnswered {
 				types = append(types, event.Type)
 			}
 		}
@@ -741,7 +747,7 @@ func TestARunnerStopsATurnThatWasLeftBehind(t *testing.T) {
 	given.Tell("finished", finished)
 	i.ended(first.ID)
 
-	if err := i.service.Runner(given.Sandbox).Start(ctx, uuid.New(), sandbox.Turn{Text: "left behind"}); err != nil {
+	if err := i.service.Runner(given.Sandbox).Start(ctx, uuid.New(), sandbox.Turn{Prompt: []json.RawMessage{json.RawMessage(`{"type": "text", "text": "left behind"}`)}}); err != nil {
 		t.Fatal(err)
 	}
 	behind := i.service.Turn(t)
@@ -1194,7 +1200,7 @@ func TestATurnThatWaitsForAPersonGoesOnWhenItIsToldSomething(t *testing.T) {
 		i.eventually("the request is recorded", func() bool { return len(i.told(turn.ID)) == 2 })
 
 		if answered {
-			if err := i.events.Answer(ctx, turn.ID, "1", "once"); err != nil {
+			if err := i.events.Answer(ctx, turn.ID, "1", "once", nil); err != nil {
 				t.Fatal(err)
 			}
 			if request, option := given.Answered(t); request != "1" || option != "once" {
@@ -1319,7 +1325,7 @@ func TestASessionThatIsNotUsedForLongerThanRetentionEnds(t *testing.T) {
 	if reason := i.sessionOf(session.ID).EndReason; reason != store.EndExpired {
 		t.Errorf("end reason of the session = %q, want expired", reason)
 	}
-	if _, err := driver.Accept(ctx, session.AgentID, session.ID, "once more", nil, store.Person{}); !errors.Is(err, store.ErrSessionEnded) {
+	if _, err := driver.Accept(ctx, session.AgentID, session.ID, sent("once more"), nil, store.Person{}, ""); !errors.Is(err, store.ErrSessionEnded) {
 		t.Errorf("Accept on an ended session = %v, want ErrSessionEnded", err)
 	}
 	if len(i.service.Made()) != 0 || len(i.service.Given()) != 2 {
@@ -1562,23 +1568,29 @@ func TestTheMcpServersOfATurn(t *testing.T) {
 	}
 }
 
-// The message of a turn is kept in the event log, where the turn's follower
-// finds it. The store has none of it.
-func TestTheMessageOfATurnIsKeptInTheEventLog(t *testing.T) {
+// The message of a turn is kept in the store with the turn, where the turn's
+// follower finds it: a turn whose events the event log lost before it ran
+// runs with its message.
+func TestTheMessageOfATurnIsKeptInTheStore(t *testing.T) {
 	i := install(t)
+	// No worker has room, so the second turn waits in the queue.
+	i.service.Room(1)
 	driver, _ := i.supervisor()
-	turn := i.send(driver, i.session(store.Agent{}), "hello,\nagent")
-	if text, kept, err := i.events.Message(ctx, turn.ID); err != nil || !kept || text != "hello,\nagent" {
-		t.Errorf("the message in the event log = %q, %t, %v", text, kept, err)
-	}
-	if given := i.service.Turn(t); given.Text != "hello,\nagent" {
+	busy := i.send(driver, i.session(store.Agent{}), "first")
+	i.service.Turn(t).Tell("started", started)
+	waiting := i.send(driver, i.session(store.Agent{}), "hello,\nagent")
+	i.lose(waiting.ID)
+	i.cancel(busy.ID, true)
+	i.service.TurnWith(t, busy.ID.String()).Tell("finished", map[string]string{"stop_reason": "cancelled"})
+	i.ended(busy.ID)
+	if given := i.service.TurnWith(t, waiting.ID.String()); given.Text != "hello,\nagent" {
 		t.Errorf("the runner was given %q", given.Text)
 	}
 }
 
-// A turn whose message the event log has lost before its runner has it fails,
-// so that its sender sends the message again.
-func TestATurnWhoseMessageIsLostFails(t *testing.T) {
+// A turn whose message the store does not have fails before its runner has
+// it, so that its sender sends the message again.
+func TestATurnWithoutItsMessageFails(t *testing.T) {
 	i := install(t)
 	// No worker has room, so the turn waits in the queue.
 	i.service.Room(1)
@@ -1586,54 +1598,207 @@ func TestATurnWhoseMessageIsLostFails(t *testing.T) {
 	busy := i.send(driver, i.session(store.Agent{}), "first")
 	i.service.Turn(t).Tell("started", started)
 	waiting := i.send(driver, i.session(store.Agent{}), "second")
-	i.lose(waiting.ID)
+	storetest.Exec(t, i.database, "delete from turn_messages where turn_id = $1", waiting.ID)
 	i.cancel(busy.ID, true)
 	i.service.TurnWith(t, busy.ID.String()).Tell("finished", map[string]string{"stop_reason": "cancelled"})
 	i.ended(busy.ID)
 
 	if ended := i.ended(waiting.ID); !failed(ended, store.FailureMessageLost) {
-		t.Errorf("the turn whose message was lost = %+v, failure = %+v", ended, ended.Failure)
+		t.Errorf("the turn without its message = %+v, failure = %+v", ended, ended.Failure)
 	}
 	if given := i.service.Given(); len(given) != 1 {
 		t.Errorf("the runners were given %v, want only the first turn", given)
 	}
 }
 
-// unkept is a log that does not keep the messages of turns.
-type unkept struct {
-	events.Log
-}
-
-func (l unkept) Append(ctx context.Context, turn uuid.UUID, eventType, data string) error {
-	if eventType == events.TurnMessage {
-		return errors.New("the log is unreachable")
+// The harness is given a content block for each part of a message, in order:
+// texts as they are, a file's bytes as a picture, a sound or a resource by
+// its media type, a file's URL as a link, and data as its JSON.
+func TestThePromptOfAMessage(t *testing.T) {
+	message := json.RawMessage(`{"messageId": "m-1", "role": "ROLE_USER", "parts": [
+		{"text": "look at these"},
+		{"text": ""},
+		{"raw": "iVBORw0KGgo=", "filename": "a.png", "mediaType": "image/png"},
+		{"raw": "SUQz", "mediaType": "audio/mpeg"},
+		{"raw": "JVBERi0=", "filename": "the report.pdf", "mediaType": "application/pdf"},
+		{"raw": "AAE="},
+		{"url": "https://files.example.com/notes/b.txt", "mediaType": "text/plain"},
+		{"data": {"answer": 42}}
+	]}`)
+	prompt, kept := promptOf(message)
+	want := []string{
+		`{"text":"look at these","type":"text"}`,
+		`{"data":"iVBORw0KGgo=","mimeType":"image/png","type":"image"}`,
+		`{"data":"SUQz","mimeType":"audio/mpeg","type":"audio"}`,
+		`{"resource":{"blob":"JVBERi0=","mimeType":"application/pdf","uri":"file:///the%20report.pdf"},"type":"resource"}`,
+		`{"resource":{"blob":"AAE=","uri":"file:///part-6"},"type":"resource"}`,
+		`{"mimeType":"text/plain","name":"b.txt","type":"resource_link","uri":"https://files.example.com/notes/b.txt"}`,
+		`{"text":"{\"answer\": 42}","type":"text"}`,
 	}
-	return l.Log.Append(ctx, turn, eventType, data)
+	var got []string
+	for _, block := range prompt {
+		got = append(got, string(block))
+	}
+	if !kept || !slices.Equal(got, want) {
+		t.Errorf("promptOf = %t\n%s\nwant\n%s", kept, strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	for _, missing := range []json.RawMessage{nil, json.RawMessage("not JSON")} {
+		if _, kept := promptOf(missing); kept {
+			t.Errorf("promptOf(%q) is kept", missing)
+		}
+	}
 }
 
-// A message that cannot be kept is refused, and leaves its session free for
-// the next.
-func TestAMessageThatCannotBeKeptIsRefused(t *testing.T) {
+// recorded waits until the record of the turn is written, and returns the
+// turn.
+func (i *installation) recorded(id uuid.UUID) store.Turn {
+	i.t.Helper()
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		if turn := i.turn(id); turn.RecordedAt != nil {
+			return turn
+		}
+		if time.Now().After(end) {
+			i.t.Fatal("the record of the turn was not written")
+		}
+	}
+}
+
+// items returns the items of the turn's record in the store, as JSON with
+// the fields of each item in order.
+func (i *installation) items(id uuid.UUID) string {
+	i.t.Helper()
+	items, err := i.store.TurnItems(ctx, id)
+	if err != nil {
+		i.t.Fatal(err)
+	}
+	decoded := make([]any, len(items))
+	for n, item := range items {
+		if err := json.Unmarshal(item, &decoded[n]); err != nil {
+			i.t.Fatal(err)
+		}
+	}
+	encoded, err := json.Marshal(decoded)
+	if err != nil {
+		i.t.Fatal(err)
+	}
+	return string(encoded)
+}
+
+// When a turn ends, its record is written to the store: what the agent said
+// and did in it.
+func TestTheRecordOfATurnIsWritten(t *testing.T) {
 	i := install(t)
-	working, _ := i.supervisor()
-	session := i.session(store.Agent{})
-	first := i.send(working, session, "hello")
+	driver, _ := i.supervisor()
+	turn := i.send(driver, i.session(store.Agent{}), "hello")
 	given := i.service.Turn(t)
 	given.Tell("started", started)
+	given.Tell("thought.delta", map[string]string{"text": "Greet back."})
+	given.Tell("tool.call", map[string]string{"id": "t1", "title": "ls", "kind": "execute", "status": "pending"})
+	given.Tell("tool.update", map[string]string{"id": "t1", "status": "completed"})
+	given.Tell("message.delta", map[string]string{"text": "Hi!"})
 	given.Tell("finished", finished)
-	i.ended(first.ID)
 
-	failing := New(i.config, i.service, i.store, events.New(unkept{i.log}, time.Hour), metrics.New(nil))
-	if _, err := failing.Accept(ctx, session.AgentID, session.ID, "are you there", nil, store.Person{}); err == nil {
-		t.Fatal("Accept succeeded although the message was not kept")
+	if recorded := i.recorded(turn.ID); recorded.RecordIncomplete {
+		t.Error("the record of a turn whose events the log kept is incomplete")
 	}
-	turns, err := i.store.Turns(ctx, session.ID, 100, 10)
-	if err != nil || len(turns) != 2 || !failed(turns[0], store.FailureMessageLost) {
-		t.Fatalf("turns of the session = %+v, %v, want the refused one failed", turns, err)
+	want := `[{"text":"Greet back.","type":"thought"},` +
+		`{"id":"t1","kind":"execute","status":"completed","title":"ls","type":"tool_call"},` +
+		`{"text":"Hi!","type":"message"}]`
+	if items := i.items(turn.ID); items != want {
+		t.Errorf("the items of the record = %s, want %s", items, want)
 	}
-	second := i.send(working, session, "are you there")
-	if given := i.service.Turn(t); given.ID != second.ID.String() || given.Text != "are you there" {
-		t.Errorf("the runner was given %+v", given)
+}
+
+// When a turn starts, its runner tells the turn that it ran before, which is
+// as far as the harness remembers the session. The turns after it that the
+// harness had are marked forgotten, as after the sandbox went back to an
+// earlier snapshot, and a turn that was left while it waited for an answer
+// is forgotten after the approval request. A runner that tells no turn, as
+// in a new sandbox, remembers none.
+func TestTheTurnsThatTheAgentForgotAreMarked(t *testing.T) {
+	i := install(t)
+	driver, _ := i.supervisor()
+	session := i.session(store.Agent{})
+	var turns []store.Turn
+	// run runs the session's next turn, whose runner tells before.
+	run := func(before map[string]any) {
+		t.Helper()
+		turn := i.send(driver, session, "hello")
+		given := i.service.TurnWith(t, turn.ID.String())
+		given.Tell("started", map[string]any{"harness_session_id": "s-1", "before": before})
+		given.Tell("finished", finished)
+		i.ended(turn.ID)
+		turns = append(turns, turn)
+	}
+	// forgotten returns how much the agent forgot of each turn so far.
+	forgotten := func() []string {
+		t.Helper()
+		var forgotten []string
+		for _, turn := range turns {
+			read := i.turn(turn.ID)
+			switch {
+			case read.ForgottenAt == nil:
+				forgotten = append(forgotten, "")
+			case read.ForgottenAfter != nil:
+				forgotten = append(forgotten, "after "+*read.ForgottenAfter)
+			default:
+				forgotten = append(forgotten, "all")
+			}
+		}
+		return forgotten
+	}
+	after := func(n int) map[string]any { return map[string]any{"turn": turns[n].ID} }
+
+	run(nil)
+	run(after(0))
+	if got := forgotten(); !slices.Equal(got, []string{"", ""}) {
+		t.Errorf("forgotten while the harness remembers = %q", got)
+	}
+	// The sandbox went back to a snapshot taken after the first turn.
+	run(after(0))
+	if got := forgotten(); !slices.Equal(got, []string{"", "all", ""}) {
+		t.Errorf("forgotten after the sandbox went back = %q", got)
+	}
+	// The sandbox went back to a snapshot taken while the third turn waited.
+	run(map[string]any{"turn": turns[2].ID, "left": true, "waiting": "1"})
+	if got := forgotten(); !slices.Equal(got, []string{"", "all", "after 1", ""}) {
+		t.Errorf("forgotten after a turn was left while it waited = %q", got)
+	}
+	// A new sandbox.
+	run(nil)
+	if got := forgotten(); !slices.Equal(got, []string{"all", "all", "all", "all", ""}) {
+		t.Errorf("forgotten in a new sandbox = %q", got)
+	}
+}
+
+// A record that is not written when its turn ends, as when the store is
+// unreachable, is written by a later sweep from the event log. If the log has
+// lost the turn's events by then, the record is incomplete.
+func TestALaterSweepWritesTheRecord(t *testing.T) {
+	i := install(t)
+	driver, _ := i.supervisor()
+	var turns []store.Turn
+	for range 2 {
+		turn := i.send(driver, i.session(store.Agent{}), "hello")
+		given := i.service.TurnWith(t, turn.ID.String())
+		given.Tell("started", started)
+		given.Tell("message.delta", map[string]string{"text": "Hi!"})
+		given.Tell("finished", finished)
+		i.recorded(turn.ID)
+		turns = append(turns, turn)
+	}
+	kept, lost := turns[0], turns[1]
+	for _, turn := range turns {
+		storetest.Exec(t, i.database, "delete from turn_items where turn_id = $1", turn.ID)
+		storetest.Exec(t, i.database, "update turns set recorded_at = null where id = $1", turn.ID)
+	}
+	i.lose(lost.ID)
+
+	if rewritten := i.recorded(kept.ID); rewritten.RecordIncomplete || i.items(kept.ID) != `[{"text":"Hi!","type":"message"}]` {
+		t.Errorf("the record written later = %s, incomplete %t", i.items(kept.ID), rewritten.RecordIncomplete)
+	}
+	if incomplete := i.recorded(lost.ID); !incomplete.RecordIncomplete || i.items(lost.ID) != "[]" {
+		t.Errorf("the record of a turn whose events the log lost = %s, incomplete %t", i.items(lost.ID), incomplete.RecordIncomplete)
 	}
 }
 
@@ -1667,7 +1832,7 @@ func TestATurnThatWaitsForAPersonSleeps(t *testing.T) {
 		t.Errorf("sandbox state while the turn waits = %s, want Asleep", state)
 	}
 
-	if err := i.events.Answer(ctx, turn.ID, "1", "once"); err != nil {
+	if err := i.events.Answer(ctx, turn.ID, "1", "once", nil); err != nil {
 		t.Fatal(err)
 	}
 	if request, option := given.Answered(t); request != "1" || option != "once" {

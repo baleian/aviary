@@ -46,19 +46,15 @@ sandbox and back.
 
 ## What it leaves to you
 
-Aviary is a core to build on. It knows its callers only by their tokens,
-and keeps no conversations:
+Aviary is a core to build on. It knows its callers only by their tokens:
 
 - **Roles by claims.** Where callers sign in, the claims of their tokens
   make them administrators, or editors and members of
   [spaces](../operate/spaces.md), which the installation declares. Aviary
-  keeps no users or teams of its own. Without sign-in, the API serves
+  keeps no accounts or teams of its own, only the name of each person who
+  sends a message. Without sign-in, the API serves
   whoever reaches it, except that agents in sandboxes may call only other
   agents.
-- **No conversation history.** What is said in a turn is kept for an hour
-  after the turn ends, for clients that follow it. The harness keeps the
-  conversation in the sandbox, for the agent; Aviary has no API that reads
-  it back.
 
 [Building on the core](../operate/building-on-the-core.md) describes how an
 application adds these around Aviary.

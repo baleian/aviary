@@ -1,11 +1,16 @@
 package api
 
 import (
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"math"
 	"net/http"
 
 	"github.com/google/uuid"
 
 	v1 "aviary/api/v1"
+	"aviary/supervisor/internal/events"
 	"aviary/supervisor/internal/store"
 )
 
@@ -34,10 +39,21 @@ func turnShown(turn store.Turn) v1.Turn {
 	if state == store.TurnDispatching {
 		state = store.TurnRunning
 	}
-	return v1.Turn{
-		ID: turn.ID.String(), State: state, Waiting: turn.WaitingSince != nil && turn.EndedAt == nil,
-		CreatedAt: turn.CreatedAt, EndedAt: turn.EndedAt,
+	shown := v1.Turn{
+		ID: turn.ID.String(), Seq: turn.Seq, State: state, Waiting: turn.WaitingSince != nil && turn.EndedAt == nil,
+		CreatedAt: turn.CreatedAt, StartedAt: turn.StartedAt, EndedAt: turn.EndedAt,
 	}
+	if turn.StopReason != nil {
+		shown.StopReason = *turn.StopReason
+	}
+	if turn.Failure != nil {
+		shown.Failure = &v1.Failure{Reason: turn.Failure.Reason, Message: turn.Failure.Message}
+	}
+	if turn.Usage != nil {
+		usage := v1.Usage(*turn.Usage)
+		shown.Usage = &usage
+	}
+	return shown
 }
 
 // sessionsShown returns the sessions as a response shows them, each with its
@@ -151,4 +167,135 @@ func (a *api) endSession(w http.ResponseWriter, r *http.Request) error {
 	}
 	respond(w, http.StatusOK, shown[0])
 	return nil
+}
+
+// listTurns lists the session's turns, newest first, a page at a time: limit
+// turns with numbers below before. Each has its message, as its sender sent
+// it, and its items: from the store once the turn's record is written there,
+// and else as the turn's events in the log have them so far.
+func (a *api) listTurns(w http.ResponseWriter, r *http.Request) error {
+	session, err := a.session(r)
+	if err != nil {
+		return err
+	}
+	limit, err := queryNumber(r, "limit", defaultListed, maxListed)
+	if err != nil {
+		return err
+	}
+	before, err := queryNumber(r, "before", math.MaxInt32, math.MaxInt32)
+	if err != nil {
+		return err
+	}
+	ctx := r.Context()
+	turns, err := a.store.Turns(ctx, session.ID, before, limit)
+	if err != nil {
+		return err
+	}
+	ids := make([]uuid.UUID, len(turns))
+	for i, turn := range turns {
+		ids[i] = turn.ID
+	}
+	messages, err := a.store.MessagesOf(ctx, ids)
+	if err != nil {
+		return err
+	}
+	items, err := a.store.ItemsOf(ctx, ids)
+	if err != nil {
+		return err
+	}
+	names := map[store.Person]string{}
+	shown := make([]v1.Turn, len(turns))
+	for i, turn := range turns {
+		shown[i] = turnShown(turn)
+		shown[i].Message, shown[i].Items, shown[i].Incomplete = messages[turn.ID], items[turn.ID], turn.RecordIncomplete
+		shown[i].ForgottenAt = turn.ForgottenAt
+		if turn.ForgottenAfter != nil {
+			shown[i].ForgottenAfter = *turn.ForgottenAfter
+		}
+		if turn.RecordedAt == nil {
+			record, _, err := a.events.Record(ctx, turn.ID)
+			if err != nil {
+				return err
+			}
+			if shown[i].Items, err = record.Items(); err != nil {
+				return err
+			}
+		}
+		if turn.Sender.IsZero() {
+			continue
+		}
+		name, found := names[turn.Sender]
+		if !found {
+			if name, err = a.store.Name(ctx, turn.Sender); err != nil {
+				return err
+			}
+			names[turn.Sender] = name
+		}
+		shown[i].Sender = &v1.Sender{Issuer: turn.Sender.Issuer, Subject: turn.Sender.Subject, Name: name}
+	}
+	respond(w, http.StatusOK, v1.Turns{Turns: shown})
+	return nil
+}
+
+// sessionEvents streams the session's events, as server-sent events: a task
+// event as each turn of the session is queued, with its sender where callers
+// sign in. A client that reconnects with Last-Event-ID gets the events after
+// that one, and a new client only those that come after it. The stream ends
+// when the client leaves or the Supervisor stops.
+func (a *api) sessionEvents(w http.ResponseWriter, r *http.Request) error {
+	session, err := a.session(r)
+	if err != nil {
+		return err
+	}
+	ctx, stop := a.untilStopping(r.Context())
+	defer stop()
+	after := r.Header.Get("Last-Event-ID")
+	for after == "" {
+		// The events that the log holds already, which a new client skips.
+		held, err := a.events.ReadSession(ctx, session.ID, after, 0)
+		if err != nil {
+			return err
+		}
+		if len(held) == 0 {
+			break
+		}
+		after = held[len(held)-1].ID
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	flusher, _ := w.(http.Flusher)
+	for {
+		if flusher != nil {
+			flusher.Flush()
+		}
+		batch, err := a.events.ReadSession(ctx, session.ID, after, keepalive)
+		switch {
+		case ctx.Err() != nil:
+			return nil
+		case err != nil:
+			// The response has begun: the client sees the stream end.
+			slog.ErrorContext(ctx, "read the events of a session", "session", session.ID, "error", err)
+			return nil
+		case len(batch) == 0:
+			fmt.Fprint(w, ": keep-alive\n\n")
+			continue
+		}
+		for _, event := range batch {
+			after = event.ID
+			var told events.SessionTold
+			if event.Type != events.SessionTurn || json.Unmarshal([]byte(event.Data), &told) != nil {
+				continue
+			}
+			shown := v1.SessionEvent{Task: told.Turn.String(), Seq: told.Seq}
+			if told.Sender != nil {
+				shown.Sender = &v1.Sender{Issuer: told.Sender.Issuer, Subject: told.Sender.Subject, Name: told.SenderName}
+			}
+			data, err := json.Marshal(shown)
+			if err != nil {
+				return nil
+			}
+			fmt.Fprintf(w, "id: %s\nevent: task\ndata: %s\n\n", event.ID, data)
+		}
+	}
 }

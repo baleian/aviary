@@ -76,8 +76,9 @@ func (s *Streams) Record(ctx context.Context, turnID uuid.UUID) (*Record, string
 //     tool.update events.
 //   - plan holds the entries of the last plan.update.
 //   - mcp_unsupported holds the fields of an mcp.unsupported event.
-//   - approval holds the fields of approval.requested and, once the harness
-//     has the answer, those of approval.resolved.
+//   - approval holds the fields of approval.requested, the message of the
+//     answer that stands as answer, and, once the harness has the answer,
+//     the fields of approval.resolved.
 type Record struct {
 	items []*item
 	// tools and approvals index their items by ID.
@@ -115,10 +116,12 @@ type Asked struct {
 	Resolved bool
 }
 
-// answered is the data of an ApprovalAnswered event.
+// answered is the data of an ApprovalAnswered event: the option, and the
+// message that chose it, as its sender sent it.
 type answered struct {
-	ID       string `json:"id"`
-	OptionID string `json:"option_id"`
+	ID       string          `json:"id"`
+	OptionID string          `json:"option_id"`
+	Message  json.RawMessage `json:"message,omitempty"`
 }
 
 // Delta is the text that an event adds to what the agent says or thinks in
@@ -163,9 +166,13 @@ func (r *Record) Add(eventType, data string) (Delta, error) {
 		if err := json.Unmarshal([]byte(data), &answer); err != nil {
 			return Delta{}, err
 		}
-		// The first answer stands.
+		// The first answer stands, and its message goes with the request.
 		if asked := r.request(answer.ID); asked != nil && asked.Answer == "" {
 			asked.Answer = answer.OptionID
+			key, _ := json.Marshal(answer.ID)
+			if shown := r.approvals[string(key)]; shown != nil && answer.Message != nil {
+				shown.fields["answer"] = answer.Message
+			}
 		}
 		return Delta{}, nil
 	case messageDelta:

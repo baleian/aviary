@@ -1,6 +1,6 @@
 ---
 title: Sessions
-description: The requests that list, read and end the sessions of agents.
+description: The requests that list, read and end the sessions of agents, and list their turns.
 ---
 
 A session is a conversation with an agent, which runs in a sandbox of its
@@ -11,6 +11,8 @@ a context over [A2A](./a2a.md), and its ID is that context's.
 | --- | --- |
 | `GET /v1/agents/{agent}/sessions` | Lists the agent's sessions, newest first: `{"sessions": […]}`. Where callers sign in, the caller's own, and every session to an administrator. |
 | `GET /v1/sessions/{session}` | Returns the session. |
+| `GET /v1/sessions/{session}/turns` | Lists the session's [turns](#turns), newest first, with what was said and done in each: `{"turns": […]}`. |
+| `GET /v1/sessions/{session}/events` | Streams the session's [events](#events) as server-sent events, as its turns are queued. |
 | `DELETE /v1/sessions/{session}` | Ends the session, deletes its sandbox, and returns it. `409 session_busy` while a turn of it has not ended. Ending a session that has ended deletes its sandbox if that failed before. |
 
 Where callers sign in, a session is its owner's, whose token sent its first
@@ -31,6 +33,7 @@ one.
   "sandbox": "asleep",
   "last_turn": {
     "id": "0193a8b0-5d2e-7c41-9f3a-2b6c8e1d4a70",
+    "seq": 1,
     "state": "completed",
     "created_at": "2026-12-01T09:00:01Z",
     "ended_at": "2026-12-01T09:00:12Z"
@@ -45,12 +48,90 @@ one.
 | `end_reason` | `expired` for a session that ended because it took no message for `sandbox.retentionSeconds`, and `agent_deleted` for one whose agent was deleted, as the agents of a deleted space are. Empty for a session that a client ended. |
 | `sandbox` | The state of the session's sandbox: `awake`, `asleep`, or `lost`, for a sandbox that is gone while the session goes on: its next turn gets a new one. Empty while the session has none. |
 | `parent_session`, `root_session` | For a session that an agent opened over A2A: the session from which the agent called, and the first session of the chain, which a client opened. |
-| `last_turn` | The session's newest turn. |
+| `last_turn` | The session's newest [turn](#turns), without `sender`, `message`, `items`, `incomplete` and what the agent forgot. |
 
-A turn is the task of the same ID over A2A, which has what is said in it:
+## Turns
+
+A turn is the task of the same ID over [A2A](./a2a.md). The list of a
+session's turns has what was said and done in each, and a turn that runs
+has what it has so far. The list takes `limit`, from 1 to 100, 20 by
+default, and `before`, the `seq` of a turn: the page lists the turns before
+that one. To read the next page, pass the `seq` of the last turn of this
+one.
+
+```json
+{
+  "id": "0193a8b0-5d2e-7c41-9f3a-2b6c8e1d4a70",
+  "seq": 1,
+  "state": "completed",
+  "created_at": "2026-12-01T09:00:01Z",
+  "started_at": "2026-12-01T09:00:03Z",
+  "ended_at": "2026-12-01T09:00:12Z",
+  "stop_reason": "end_turn",
+  "usage": {"total_tokens": 18, "input_tokens": 11, "output_tokens": 7},
+  "message": {
+    "messageId": "0193a8b0-5c11-7a20-b4d3-6e2f8a9c0d15",
+    "role": "ROLE_USER",
+    "parts": [{"text": "Clean the build."}]
+  },
+  "items": [
+    {"type": "thought", "text": "The build first."},
+    {"type": "tool_call", "id": "t1", "title": "rm -r build", "kind": "execute", "status": "completed"},
+    {"type": "message", "text": "Done."}
+  ]
+}
+```
 
 | Field | |
 | --- | --- |
+| `seq` | The turn's number in its session, from 1. |
 | `state` | `queued`, `running`, `completed`, `failed`, `cancelled`, or `expired`, for a turn that waited in the queue for too long. |
 | `waiting` | Whether the turn waits for a person's answer to a request of its harness. |
-| `created_at`, `ended_at` | When the message came, and when the turn ended. |
+| `created_at`, `started_at`, `ended_at` | When the message came, when the harness was ready for it, and when the turn ended. |
+| `stop_reason` | Why the harness ended the turn, such as `end_turn`. |
+| `failure` | Why a failed turn failed: a `reason`, as the [activity extension](../extensions/activity/v1.md#the-turn-of-a-task) lists them, and a `message`. |
+| `usage` | The token usage that the harness reported: `total_tokens`, `input_tokens`, `output_tokens`, and `thought_tokens`, `cached_read_tokens` and `cached_write_tokens` if it gave them. Harnesses count differently. |
+| `sender` | Where callers [sign in](../../operate/sign-in.md#sessions), who sent the turn's message: the `issuer` of its token, its `subject` there, and its `name`, as the claim that `auth.nameClaim` names had it in the sender's latest message, if it had one. |
+| `message` | The A2A message that began the turn, as its sender sent it, with its parts in order. |
+| `items` | What the agent said and did in the turn, in the order in which each began, as the [activity extension](../extensions/activity/v1.md#the-turn-of-a-task) describes them: what it said and thought, its tool calls, its plan and the approval requests of its harness. |
+| `incomplete` | `true` if the event log lost the turn's events after the turn ended, before its record was kept: its `items` are missing. |
+| `forgotten_at`, `forgotten_after` | When Aviary learned that the agent no longer [remembers](#what-the-agent-forgets) the turn, and, if the agent remembers a part of it, the `id` of the approval request up to which it does. |
+
+### What the agent forgets
+
+An agent remembers its session in the sandbox. When the sandbox goes back to
+an earlier snapshot, as when a turn fails with `timed_out` or
+`sandbox_lost`, the agent no longer remembers what came after the snapshot,
+and in a new sandbox it remembers none of the session's earlier turns.
+Aviary learns this when the session's next turn starts, and each turn that
+the agent forgot has `forgotten_at`.
+
+A turn that waits for an answer can be in the snapshot. If the sandbox goes
+back to it, the agent remembers the turn up to the approval request, whose
+`id` the turn has in `forgotten_after`: it forgot the answer and what came
+after it.
+
+## Events
+
+`GET /v1/sessions/{session}/events` tells, as server-sent events, each turn
+of the session as it is queued: those that others send too. A client
+follows a turn that it did not send with A2A's `SubscribeToTask`, whose task
+has the turn's message in its `history`.
+
+```http
+id: 1733400000000-0
+event: task
+data: {"task": "0193a8b0-5d2e-7c41-9f3a-2b6c8e1d4a70", "seq": 2, "sender": {"issuer": "https://idp.example.com/realms/company", "subject": "5d6b1f0e-8c3a-4e7b-9a21-0f4c6d8e2b13", "name": "ada"}}
+```
+
+| Field | |
+| --- | --- |
+| `task` | The ID of the turn's task. |
+| `seq` | The turn's number in the session. The turns run in this order, which the events can miss when messages come at nearly the same time. |
+| `sender` | Where callers [sign in](../../operate/sign-in.md#sessions), who sent the turn's message: the `issuer` of its token, its `subject` there, and its `name`, from the claim that `auth.nameClaim` names, if the token has one. |
+
+A new client gets the events that come after it connects. One that comes
+back with the `Last-Event-ID` of the last event that it got gets those that
+followed, while the session has had a turn within `events.retentionSeconds`.
+The stream sends a comment when it has been silent for a while, and ends
+when the Supervisor stops: connect again.

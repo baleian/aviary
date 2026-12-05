@@ -194,8 +194,49 @@ select @id::uuid, sessions.id,
 from sessions where sessions.id = @session_id and sessions.ended_at is null
 returning *;
 
+-- name: CreateTurnMessage :exec
+insert into turn_messages (turn_id, message) values (@turn_id, @message);
+
 -- name: GetTurn :one
 select * from turns where id = @id;
+
+-- name: NamePerson :exec
+-- Keeps the person's name, writing nothing if it is the one kept.
+insert into people (issuer, subject, name) values (@issuer, @subject, @name)
+on conflict (issuer, subject) do update set name = excluded.name where people.name <> excluded.name;
+
+-- name: GetPersonName :one
+select name from people where issuer = @issuer and subject = @subject;
+
+-- name: GetTurnMessage :one
+select message from turn_messages where turn_id = @turn_id;
+
+-- name: RecordTurn :execrows
+-- Records that the items of the ended turn are written, unless they are.
+update turns set recorded_at = now(), record_incomplete = @incomplete
+where id = @id and ended_at is not null and recorded_at is null;
+
+-- name: CreateTurnItems :exec
+insert into turn_items (turn_id, seq, item)
+select @turn_id::uuid, item.seq::integer, item.value
+from unnest(@items::jsonb[]) with ordinality as item(value, seq);
+
+-- name: ListTurnItems :many
+select item from turn_items where turn_id = @turn_id order by seq;
+
+-- name: ListTurnsMessages :many
+select turn_id, message from turn_messages where turn_id = any(@turn_ids::uuid[]);
+
+-- name: ListTurnsItems :many
+select turn_id, item from turn_items where turn_id = any(@turn_ids::uuid[]) order by turn_id, seq;
+
+-- name: ListUnrecordedTurns :many
+-- Lists the turns that ended before @before and whose items are yet to be
+-- written, the earliest ended first, with whether their harness had the
+-- message.
+select id, (started_at is not null)::boolean as started from turns
+where ended_at is not null and recorded_at is null and ended_at < @before::timestamptz
+order by ended_at limit @max;
 
 -- name: ListTurns :many
 select * from turns where session_id = @session_id and seq < @before order by seq desc limit @count;
@@ -283,11 +324,13 @@ update turns set state = 'running' where id = @id and state in ('dispatching', '
 -- name: FollowedTurn :one
 select sqlc.embed(turns), agents.id as agent_id, agents.harness, agents.instructions, agents.model,
        sessions.sandbox, sessions.sandbox_state, coalesce(spaces.atespace, '')::text as atespace,
-       extract(epoch from now() - coalesce(turns.dispatched_at, turns.created_at))::float8 as dispatched
+       extract(epoch from now() - coalesce(turns.dispatched_at, turns.created_at))::float8 as dispatched,
+       turn_messages.message
 from turns
 join sessions on sessions.id = turns.session_id
 join agents on agents.id = sessions.agent_id
 join spaces on spaces.id = agents.space_id
+left join turn_messages on turn_messages.turn_id = turns.id
 where turns.id = @id;
 
 -- name: RunningTurn :one
@@ -345,6 +388,25 @@ limit 1;
 update turns set started_at = now()
 where id = @turn_id and started_at is null
 returning coalesce(extract(epoch from now() - dispatched_at), 0)::float8 as startup;
+
+-- name: TurnSeq :one
+-- Returns the sequence number of the session's turn.
+select seq from turns where id = @id and session_id = @session_id;
+
+-- name: ForgetTurns :exec
+-- Records that the agent of the session no longer remembers the turns that
+-- its harness had between the sequence numbers, also those of which it
+-- remembered a part.
+update turns set forgotten_at = coalesce(forgotten_at, now()), forgotten_after = null
+where session_id = @session_id and seq > @after::integer and seq < @before::integer
+  and started_at is not null and (forgotten_at is null or forgotten_after is not null);
+
+-- name: ForgetTurnAfter :exec
+-- Records that the agent remembers the turn only up to its approval request
+-- @request, or that it forgot the turn if @request is null, unless it has
+-- already forgotten the turn.
+update turns set forgotten_at = now(), forgotten_after = sqlc.narg(request)
+where id = @id and forgotten_at is null;
 
 -- name: SetFinished :exec
 update turns set stop_reason = @stop_reason::text, total_tokens = @total_tokens, input_tokens = @input_tokens,

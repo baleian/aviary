@@ -82,7 +82,8 @@ what its flags give.
 
 | Flags of `chat` | |
 | --- | --- |
-| `--session` | Continue the session with this ID. |
+| `--session` | Continue the session with this ID, after showing its latest turns. |
+| `--history` | How many of the session's latest turns to show when continuing it: 10 by default, and 0 for none. |
 | `-m`, `--message` | Send just this message, and write the answer to the standard output. |
 
 Keys and header values are read from files rather than taken as flags, so

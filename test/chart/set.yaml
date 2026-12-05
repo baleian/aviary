@@ -10,6 +10,7 @@ auth:
   admins:
     - claim: groups
       values: [aviary-admins]
+  nameClaim: email
   userTokenHosts:
     - https://ai-gateway.example.com
 encryption:

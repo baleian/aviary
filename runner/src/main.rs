@@ -8,7 +8,8 @@
 //!   PUT  /turns/{turn}/approvals/{request}   answers an approval request
 //!   GET  /healthz                            answers once the runner serves
 //!
-//! A turn's prompt is its message's text.
+//! A turn's prompt is the content blocks of its message, which the harness is
+//! given as they are.
 //!
 //! Every request is idempotent, so a caller can retry one whose outcome it
 //! does not know. Requests from the runner's own sandbox are refused, so that
@@ -18,6 +19,12 @@
 //! A permission request from the harness becomes an approval request of the
 //! turn, which waits until a person answers it or the turn is cancelled or
 //! ends.
+//!
+//! A turn's started event tells the turn that the runner ran before it, in
+//! `before`, so that the Supervisor learns what the harness remembers of the
+//! session. A turn that had not ended when the next one came, as after the
+//! sandbox went back to a snapshot taken while it ran, is told as left, with
+//! the approval request that it waited for then.
 //!
 //! The harness is started for the first turn and kept for later turns. A turn
 //! gets a new harness if the last one exited or failed, or if the turn has a

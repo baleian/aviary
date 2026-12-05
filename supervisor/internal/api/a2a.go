@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
@@ -153,7 +152,7 @@ func (h a2aHandler) SendMessage(ctx context.Context, request *a2a.SendMessageReq
 			return nil, err
 		}
 	}
-	task, err := h.task(ctx, turn, true)
+	task, err := h.task(ctx, turn, true, historyLength(request))
 	if err == nil && again != nil {
 		task.Status = *again
 	}
@@ -171,14 +170,14 @@ func (h a2aHandler) SendStreamingMessage(ctx context.Context, request *a2a.SendM
 			return
 		}
 		if again != nil {
-			task, err := h.task(ctx, turn, true)
+			task, err := h.task(ctx, turn, true, historyLength(request))
 			if err == nil {
 				task.Status = *again
 			}
 			yield(task, err)
 			return
 		}
-		h.stream(ctx, turn, yield)
+		h.stream(ctx, turn, historyLength(request), yield)
 	}
 }
 
@@ -211,8 +210,7 @@ func (h a2aHandler) accept(ctx context.Context, request *a2a.SendMessageRequest)
 	case message.TaskID != "":
 		return h.answer(ctx, message)
 	}
-	text, err := textOf(message)
-	if err != nil {
+	if err := takes(message); err != nil {
 		return store.Turn{}, nil, err
 	}
 	session := uuid.Nil
@@ -233,30 +231,34 @@ func (h a2aHandler) accept(ctx context.Context, request *a2a.SendMessageRequest)
 		}
 		parent = &calling
 	}
-	turn, err := h.driver.Accept(ctx, agentOf(ctx).ID, session, text, parent, personOf(ctx))
+	encoded, err := sentOf(message)
+	if err != nil {
+		return store.Turn{}, nil, err
+	}
+	turn, err := h.driver.Accept(ctx, agentOf(ctx).ID, session, encoded, parent, personOf(ctx), h.nameOf(ctx))
 	if err != nil {
 		return store.Turn{}, nil, refused(err)
 	}
 	return turn, nil, nil
 }
 
-// textOf returns the text of a message to an agent: its parts, which must be
-// text, with a blank line between them.
-func textOf(message *a2a.Message) (string, error) {
-	var texts []string
+// sentOf returns the message as its sender sent it, as JSON, to keep: without
+// its task and context, which are those of its turn and session.
+func sentOf(message *a2a.Message) (json.RawMessage, error) {
+	sent := *message
+	sent.TaskID, sent.ContextID = "", ""
+	return json.Marshal(&sent)
+}
+
+// takes returns an A2A error for a message without content: no parts, or
+// only empty texts. The parts go to the agent's harness as they are.
+func takes(message *a2a.Message) error {
 	for _, part := range message.Parts {
-		text, isText := part.Content.(a2a.Text)
-		if !isText {
-			return "", a2a.NewError(a2a.ErrUnsupportedContentType, "the agent takes only text")
-		}
-		if text != "" {
-			texts = append(texts, string(text))
+		if text, isText := part.Content.(a2a.Text); !isText || text != "" {
+			return nil
 		}
 	}
-	if len(texts) == 0 {
-		return "", a2a.NewError(a2a.ErrInvalidParams, "message has no text")
-	}
-	return strings.Join(texts, "\n\n"), nil
+	return a2a.NewError(a2a.ErrInvalidParams, "message has no content")
 }
 
 // answer takes the message as the answer to an approval request for which
@@ -290,7 +292,11 @@ func (h a2aHandler) answer(ctx context.Context, message *a2a.Message) (store.Tur
 	if err != nil || again != nil {
 		return turn, again, err
 	}
-	if err := h.events.Answer(ctx, turn.ID, waiting.ID, option); err != nil {
+	sent, err := sentOf(message)
+	if err != nil {
+		return store.Turn{}, nil, err
+	}
+	if err := h.events.Answer(ctx, turn.ID, waiting.ID, option, sent); err != nil {
 		return store.Turn{}, nil, err
 	}
 	return turn, nil, nil
@@ -363,11 +369,11 @@ func (h a2aHandler) turnOf(ctx context.Context, task a2a.TaskID) (store.Turn, er
 
 // untilStopping returns a context that is done when ctx is, or when the
 // Supervisor stops.
-func (h a2aHandler) untilStopping(ctx context.Context) (context.Context, context.CancelFunc) {
+func (a *api) untilStopping(ctx context.Context) (context.Context, context.CancelFunc) {
 	waiting, cancel := context.WithCancel(ctx)
 	go func() {
 		select {
-		case <-h.closing:
+		case <-a.closing:
 			cancel()
 		case <-waiting.Done():
 		}
@@ -450,14 +456,15 @@ func (h a2aHandler) until(ctx context.Context, turn store.Turn, asks bool) (stor
 	return turn, nil
 }
 
-// stream sends the turn's task as it is, and then what happens in the turn
-// until it has ended or waits for a person: the task's status as it changes,
-// and what the agent says as chunks of the response artifact, which a client
-// appends to what the task has. A caller of the activity extension also gets
+// stream sends the turn's task as it is, with no more than historyLength of
+// the messages of its history, and then what happens in the turn until it
+// has ended or waits for a person: the task's status as it changes, and what
+// the agent says as chunks of the response artifact, which a client appends
+// to what the task has. A caller of the activity extension also gets
 // each event of the turn that clients are told: with the event of the stream
 // that tells it, or else with one that repeats the task's status. The stream
 // ends early if the Supervisor stops.
-func (h a2aHandler) stream(ctx context.Context, turn store.Turn, yield func(a2a.Event, error) bool) {
+func (h a2aHandler) stream(ctx context.Context, turn store.Turn, historyLength *int, yield func(a2a.Event, error) bool) {
 	activity := tellsActivity(ctx)
 	record, after, err := h.events.Record(ctx, turn.ID)
 	if err != nil {
@@ -470,12 +477,27 @@ func (h a2aHandler) stream(ctx context.Context, turn store.Turn, yield func(a2a.
 		yield(nil, err)
 		return
 	}
-	task, err := taskOf(ctx, turn, record, true)
+	items, err := itemsOf(ctx, h.store, turn, record)
 	if err != nil {
 		yield(nil, err)
 		return
 	}
-	if !yield(task, nil) || turn.EndedAt != nil || task.Status.State == a2a.TaskStateInputRequired {
+	message, err := h.messageOf(ctx, turn, historyLength)
+	if err != nil {
+		yield(nil, err)
+		return
+	}
+	name, err := h.senderName(ctx, turn)
+	if err != nil {
+		yield(nil, err)
+		return
+	}
+	task, err := taskOf(ctx, turn, name, items, record, message, true)
+	if err != nil {
+		yield(nil, err)
+		return
+	}
+	if !yield(trimmed(task, historyLength), nil) || turn.EndedAt != nil || task.Status.State == a2a.TaskStateInputRequired {
 		return
 	}
 	said := len(task.Artifacts) > 0
@@ -509,8 +531,6 @@ func (h a2aHandler) stream(ctx context.Context, turn store.Turn, yield func(a2a.
 			case events.IsLast(event.Type):
 				// The task's last status tells it.
 				over = true
-				continue
-			case event.Type == events.TurnMessage:
 				continue
 			case event.Type == events.ApprovalAnswered:
 				add(ctx, record, turn.ID, event)
@@ -624,7 +644,7 @@ func (h a2aHandler) GetTask(ctx context.Context, request *a2a.GetTaskRequest) (*
 	if err != nil {
 		return nil, err
 	}
-	return h.task(ctx, turn, true)
+	return h.task(ctx, turn, true, request.HistoryLength)
 }
 
 // ListTasks lists the tasks of a context, the turns of its session, newest
@@ -680,7 +700,9 @@ read:
 			status := statusOf(turn, &a2a.Task{}, nil)
 			if filtered && turn.EndedAt == nil {
 				// Only a turn that has not ended can wait for a person.
-				task, err := h.task(ctx, turn, false)
+				// Only its status is needed.
+				none := 0
+				task, err := h.task(ctx, turn, false, &none)
 				if err != nil {
 					return nil, err
 				}
@@ -714,7 +736,7 @@ read:
 		listed.NextPageToken = strconv.Itoa(page[len(page)-1].Seq)
 	}
 	for _, turn := range page {
-		task, err := h.task(ctx, turn, request.IncludeArtifacts)
+		task, err := h.task(ctx, turn, request.IncludeArtifacts, request.HistoryLength)
 		if err != nil {
 			return nil, err
 		}
@@ -741,7 +763,7 @@ func (h a2aHandler) CancelTask(ctx context.Context, request *a2a.CancelTaskReque
 	case turn.State != store.TurnCancelled:
 		return nil, coded(a2a.ErrTaskNotCancelable, "the task has ended", "turn_ended")
 	}
-	return h.task(ctx, turn, true)
+	return h.task(ctx, turn, true, nil)
 }
 
 // SubscribeToTask streams the task of a turn that has not ended, and what
@@ -755,7 +777,7 @@ func (h a2aHandler) SubscribeToTask(ctx context.Context, request *a2a.SubscribeT
 		case turn.EndedAt != nil:
 			yield(nil, errTaskEnded)
 		default:
-			h.stream(ctx, turn, yield)
+			h.stream(ctx, turn, nil, yield)
 		}
 	}
 }

@@ -350,6 +350,9 @@ func TestRolesInSpaces(t *testing.T) {
 		if status, _ := s.requestAs(test.token, "GET", "/v1/sessions/"+mine.ContextID, "", nil); status != test.status {
 			t.Errorf("%s reads the session of %s: status %d, want %d", test.name, member.name, status, test.status)
 		}
+		if status, _ := s.requestAs(test.token, "GET", "/v1/sessions/"+mine.ContextID+"/turns", "", nil); status != test.status {
+			t.Errorf("%s lists the turns of the session of %s: status %d, want %d", test.name, member.name, status, test.status)
+		}
 	}
 	if _, err := s.sendAs(other.token, agent.ID, saying(mine.ContextID, "and me")); !errors.Is(err, a2a.ErrInvalidParams) {
 		t.Errorf("%s sends to the context of %s: %v, want invalid params", other.name, member.name, err)
@@ -373,11 +376,14 @@ func TestRolesInSpaces(t *testing.T) {
 
 	// A session without an owner, opened before callers signed in, is the
 	// administrators'.
-	ownerless, _, _, err := s.store.CreateSession(context.Background(), uuid.MustParse(agent.ID), uuid.New(), 0, nil, store.Person{})
+	ownerless, first, _, err := s.store.CreateSession(context.Background(), uuid.MustParse(agent.ID), uuid.New(), nil, 0, nil, store.Person{}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "the turn without a message ends", func() bool {
+	if _, _, err := s.store.CancelTurn(context.Background(), first.ID); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the first turn of the session without an owner ends", func() bool {
 		last, err := s.store.LastTurns(context.Background(), []uuid.UUID{ownerless.ID})
 		return err == nil && last[ownerless.ID].EndedAt != nil
 	})

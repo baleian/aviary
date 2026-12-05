@@ -123,10 +123,24 @@ func continues(t *testing.T, harness string) {
 		listed.Sessions[0].ID != c.session || listed.Sessions[0].LastTurn == nil || listed.Sessions[0].LastTurn.State != "completed" {
 		t.Errorf("sessions of the agent: status %d, %+v", status, listed.Sessions)
 	}
+	// Its turns are listed newest first, each with its message and its
+	// items.
+	var turns v1.Turns
+	if status := request(t, "GET", "/v1/sessions/"+c.session+"/turns", "", &turns); status != http.StatusOK || len(turns.Turns) != 4 {
+		t.Fatalf("turns of the session: status %d, %d turns", status, len(turns.Turns))
+	}
+	oldest := turns.Turns[3]
+	var message a2a.Message
+	if err := json.Unmarshal(oldest.Message, &message); err != nil || len(message.Parts) != 1 || message.Parts[0].Text() != write ||
+		oldest.ID != first.ID || len(oldest.Items) == 0 {
+		t.Errorf("the first turn as the session lists it = %+v, message %+v, %v", oldest, message, err)
+	}
 }
 
 // A session whose sandbox has slept recalls its conversation when it wakes,
-// from the snapshot of its sandbox.
+// from the snapshot of its sandbox, and the turn from before is not marked
+// forgotten. Its sandbox may sleep again as soon as the turn has ended, to
+// make room for the turns of the other tests.
 func sleeps(t *testing.T, harness string) {
 	c := talk(t, agentOf(t, harness))
 	said := "say " + unique("before")
@@ -137,8 +151,12 @@ func sleeps(t *testing.T, harness string) {
 	if recalled := c.run("recall"); !strings.Contains(recalled.said(), said) {
 		t.Errorf("the session did not recall its turn before it slept: said %q", recalled.said())
 	}
-	if state := sessionOf(t, c.session).Sandbox; state != "awake" {
-		t.Errorf("sandbox after a turn = %q, want awake", state)
+	var turns v1.Turns
+	request(t, "GET", "/v1/sessions/"+c.session+"/turns", "", &turns)
+	for _, turn := range turns.Turns {
+		if turn.ForgottenAt != nil {
+			t.Errorf("turn %d of the session is marked forgotten at %s", turn.Seq, turn.ForgottenAt)
+		}
 	}
 }
 
@@ -428,6 +446,10 @@ func commandLine(t *testing.T) {
 	var sessions v1.Sessions
 	if err := json.Unmarshal([]byte(listed), &sessions); err != nil || len(sessions.Sessions) != 1 {
 		t.Fatalf("sessions of the agent = %s, %v", listed, err)
+	}
+	// Continuing the session shows its turns first.
+	if shown := aviary("chat", name, "--session", sessions.Sessions[0].ID); strings.TrimSpace(shown) != "hello from the CLI" {
+		t.Errorf("continuing the session showed %q", shown)
 	}
 	aviary("sessions", "delete", sessions.Sessions[0].ID)
 }

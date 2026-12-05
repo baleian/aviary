@@ -28,10 +28,17 @@
 //	               tool's output, one per line, or "none" if there are none
 //	recall         replies with the user's earlier instructions, one per
 //	               line, or "nothing" if there are none
-//	find <text>    replies "present" if the harness sent the text along with
-//	               the conversation, as it does with an agent's
-//	               instructions and the descriptions of its tools, and
-//	               "absent" if not
+//	find <word>... replies with a line for each word: "present" if the
+//	               request has the word other than in the user's
+//	               instructions, and "absent" if not. A harness sends the
+//	               agent's instructions and the descriptions of its tools,
+//	               and the conversation so far: what the model said, thought
+//	               and called, and the tools' outputs
+//	chain <n> <instruction>
+//	               takes n steps, and then answers as the instruction does.
+//	               In step k, the model thinks "thought-k", says "note-k" and
+//	               runs a command with the harness's shell tool whose output
+//	               is "step-k-done"
 //	fail <text>    refuses the request with the text as the error, as a
 //	               model server refuses an unknown caller
 //	flaky <text>   refuses the request once, as an overloaded model server
@@ -77,7 +84,9 @@ import (
 	"maps"
 	"net/http"
 	"os"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -297,9 +306,9 @@ type conversation struct {
 	attached []string
 	// pictures holds the media types of the conversation's pictures.
 	pictures []string
-	// sent holds the text that the harness added itself: its instructions to
-	// the model, and the messages that it added to the conversation.
-	sent []string
+	// texts holds the strings of the request but the user's instructions,
+	// where find looks.
+	texts []string
 	// toolOutput is the tool output that ends the conversation, if any, and
 	// searched is set if it is the output of a tool search.
 	toolOutput *string
@@ -328,16 +337,24 @@ type call struct {
 	name, namespace, arguments string
 }
 
-// answer is the model's next move: a tool call, or else text, with pause
-// after each word. If status is set, the request is refused with status and
-// failure instead. A flaky answer is given only after it was refused once.
+// answer is the model's next move: a thought, if any, and then text, with
+// pause after each word, or a tool call, or both. If status is set, the
+// request is refused with status and failure instead. A flaky answer is
+// given only after it was refused once.
 type answer struct {
+	thought string
 	text    string
 	pause   time.Duration
 	call    *call
 	failure string
 	status  int
 	flaky   bool
+}
+
+// says reports whether the answer has text, which it has unless it is only a
+// tool call.
+func (a answer) says() bool {
+	return a.text != "" || a.call == nil
 }
 
 // called says what tool call the answer is, for the log.
@@ -359,10 +376,8 @@ func (a answer) wait(r *http.Request) bool {
 	}
 }
 
-// hear adds a user message, part by part. A part that is not an instruction
-// is taken to be added by the harness, and also goes to sent. Parts that
-// follow an instruction in its message are attached to it, and are not
-// messages of their own.
+// hear adds a user message, part by part. Parts that follow an instruction
+// in its message are attached to it, and are not messages of their own.
 func (c *conversation) hear(parts ...string) {
 	instructed := false
 	for _, part := range parts {
@@ -373,23 +388,29 @@ func (c *conversation) hear(parts ...string) {
 			c.said = append(c.said, part)
 		case instructed:
 			c.attached = append(c.attached, part)
-			c.sent = append(c.sent, part)
 		default:
 			c.said = append(c.said, part)
-			c.sent = append(c.sent, part)
 		}
 	}
 }
 
+// instructed returns the user's last message as an instruction.
+func (c conversation) instructed() (word, rest string, found bool) {
+	if len(c.said) == 0 {
+		return "", "", false
+	}
+	return instruction(c.said[len(c.said)-1])
+}
+
 func (c conversation) next() answer {
+	word, rest, found := c.instructed()
 	// After a tool search, the instruction is taken up again.
 	if c.toolOutput != nil && !c.searched {
+		if word == "chain" {
+			return c.chain(rest)
+		}
 		return answer{text: *c.toolOutput}
 	}
-	if len(c.said) == 0 {
-		return answer{text: "mock"}
-	}
-	word, rest, found := instruction(c.said[len(c.said)-1])
 	switch {
 	case !found:
 		return answer{text: "mock"}
@@ -418,10 +439,18 @@ func (c conversation) next() answer {
 		return c.use(rest)
 	case word == "describe":
 		return c.describe(rest)
-	case word == "find" && c.mentions(rest):
-		return answer{text: "present"}
 	case word == "find":
-		return answer{text: "absent"}
+		var lines []string
+		for _, each := range strings.Fields(rest) {
+			if c.mentions(each) {
+				lines = append(lines, "present")
+			} else {
+				lines = append(lines, "absent")
+			}
+		}
+		return answer{text: strings.Join(lines, "\n")}
+	case word == "chain":
+		return c.chain(rest)
 	case word == "attached" && len(c.attached) == 0:
 		return answer{text: "nothing"}
 	case word == "attached":
@@ -447,23 +476,71 @@ func (c conversation) next() answer {
 	return answer{text: strings.Join(before, "\n")}
 }
 
-// mentions reports whether the harness sent the text along with the
-// conversation: in what it added to the messages, such as an agent's
-// instructions, or in the description of a tool that it offers.
+// mentions reports whether the request has the text other than in the
+// user's instructions.
 func (c conversation) mentions(text string) bool {
-	if strings.Contains(strings.Join(c.sent, "\n"), text) {
-		return true
+	return slices.ContainsFunc(c.texts, func(each string) bool { return strings.Contains(each, text) })
+}
+
+// stepDone matches the output of a step of a chain, with the step's number.
+var stepDone = regexp.MustCompile(`step-(\d+)-done`)
+
+// chain answers a chain instruction: rest is the number of steps, and the
+// instruction that follows them. The output of the last step's command tells
+// how many steps the model has taken.
+func (c conversation) chain(rest string) answer {
+	count, then, _ := strings.Cut(rest, " ")
+	steps, err := strconv.Atoi(count)
+	if err != nil || c.shell == nil {
+		return answer{text: "mock: a chain needs a number of steps and a tool that runs a command"}
 	}
-	var described func(tools []tool) bool
-	described = func(tools []tool) bool {
-		for _, offered := range tools {
-			if strings.Contains(offered.Description, text) || described(offered.Tools) {
-				return true
+	taken := 0
+	if c.toolOutput != nil && !c.searched {
+		step := stepDone.FindStringSubmatch(*c.toolOutput)
+		if step == nil {
+			// The output of the tool call of the instruction that follows.
+			return answer{text: *c.toolOutput}
+		}
+		taken, _ = strconv.Atoi(step[1])
+	}
+	if taken < steps {
+		step := taken + 1
+		return answer{
+			thought: fmt.Sprintf("thought-%d", step),
+			text:    fmt.Sprintf("note-%d", step),
+			call:    c.shell.call(fmt.Sprintf("echo step-$((%d))-done", step)),
+		}
+	}
+	c.said = append(slices.Clone(c.said[:len(c.said)-1]), then)
+	c.toolOutput = nil
+	return c.next()
+}
+
+// textsOf returns the strings of a request body but the user's
+// instructions.
+func textsOf(body []byte) []string {
+	var value any
+	json.Unmarshal(body, &value)
+	var texts []string
+	var walk func(value any)
+	walk = func(value any) {
+		switch value := value.(type) {
+		case string:
+			if _, _, found := instruction(value); !found {
+				texts = append(texts, value)
+			}
+		case []any:
+			for _, each := range value {
+				walk(each)
+			}
+		case map[string]any:
+			for _, each := range value {
+				walk(each)
 			}
 		}
-		return false
 	}
-	return described(c.tools)
+	walk(value)
+	return texts
 }
 
 // use calls a tool of an MCP server. rest is the server's name, the tool's
@@ -534,7 +611,7 @@ func (c conversation) describe(rest string) answer {
 func instruction(message string) (word, rest string, found bool) {
 	word, rest, _ = strings.Cut(strings.TrimSpace(message), " ")
 	switch word {
-	case "say", "drawl", "run", "read", "use", "describe", "attached", "pictures", "recall", "find", "fail", "flaky", "whose":
+	case "say", "drawl", "run", "read", "use", "describe", "attached", "pictures", "recall", "find", "chain", "fail", "flaky", "whose":
 		return word, strings.TrimSpace(rest), true
 	}
 	return "", "", false
@@ -694,6 +771,15 @@ func pictures(part json.RawMessage) []string {
 	return found
 }
 
+// decode reads the request's body into request, and returns the body.
+func decode(r *http.Request, request any) ([]byte, error) {
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		return nil, err
+	}
+	return body, json.Unmarshal(body, request)
+}
+
 // pieces splits text into the words in which it is streamed.
 func pieces(text string) []string {
 	return strings.SplitAfter(text, " ")
@@ -804,7 +890,8 @@ func (m *mock) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			Function tool `json:"function"`
 		} `json:"tools"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+	body, err := decode(r, &request)
+	if err != nil {
 		refuse(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
 		return
 	}
@@ -812,14 +899,12 @@ func (m *mock) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		refuse(w, http.StatusBadRequest, "mock-llm only streams; set stream to true")
 		return
 	}
-	c := conversation{model: request.Model, caller: callerOf(r)}
+	c := conversation{model: request.Model, caller: callerOf(r), texts: textsOf(body)}
 	for i, message := range request.Messages {
 		c.pictures = append(c.pictures, pictures(message.Content)...)
 		switch message.Role {
 		case "user":
 			c.hear(texts(message.Content)...)
-		case "system", "developer":
-			c.sent = append(c.sent, text(message.Content))
 		case "tool":
 			if i == len(request.Messages)-1 {
 				output := text(message.Content)
@@ -856,13 +941,18 @@ func (m *mock) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		out.send("", data)
 	}
 	chunk(map[string]any{"role": "assistant", "content": ""}, nil)
-	if next.call == nil {
+	if next.thought != "" {
+		chunk(map[string]any{"reasoning_content": next.thought}, nil)
+	}
+	if next.says() {
 		for _, piece := range pieces(next.text) {
 			chunk(map[string]any{"content": piece}, nil)
 			if !next.wait(r) {
 				return
 			}
 		}
+	}
+	if next.call == nil {
 		chunk(map[string]any{}, "stop")
 	} else {
 		call := func(function map[string]any) map[string]any {
@@ -883,13 +973,13 @@ func (m *mock) chatCompletions(w http.ResponseWriter, r *http.Request) {
 // responses serves the Responses API, which Codex uses.
 func (m *mock) responses(w http.ResponseWriter, r *http.Request) {
 	var request struct {
-		Model        string          `json:"model"`
-		Stream       bool            `json:"stream"`
-		Instructions string          `json:"instructions"`
-		Input        json.RawMessage `json:"input"`
-		Tools        []tool          `json:"tools"`
+		Model  string          `json:"model"`
+		Stream bool            `json:"stream"`
+		Input  json.RawMessage `json:"input"`
+		Tools  []tool          `json:"tools"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+	body, err := decode(r, &request)
+	if err != nil {
 		refuse(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
 		return
 	}
@@ -905,7 +995,7 @@ func (m *mock) responses(w http.ResponseWriter, r *http.Request) {
 		Content json.RawMessage `json:"content"`
 		Output  json.RawMessage `json:"output"`
 	}
-	c := conversation{model: request.Model, caller: callerOf(r), sent: []string{request.Instructions}, pictures: pictures(request.Input)}
+	c := conversation{model: request.Model, caller: callerOf(r), texts: textsOf(body), pictures: pictures(request.Input)}
 	if json.Unmarshal(request.Input, &items) != nil {
 		c.said = []string{text(request.Input)}
 	}
@@ -913,8 +1003,6 @@ func (m *mock) responses(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case item.Type == "message" && item.Role == "user":
 			c.hear(texts(item.Content)...)
-		case item.Type == "message" && (item.Role == "system" || item.Role == "developer"):
-			c.sent = append(c.sent, text(item.Content))
 		case item.Type == "function_call_output" && i == len(items)-1:
 			output := text(item.Output)
 			c.toolOutput = &output
@@ -944,18 +1032,34 @@ func (m *mock) responses(w http.ResponseWriter, r *http.Request) {
 	send("response.created", map[string]any{"response": response})
 	send("response.in_progress", map[string]any{"response": response})
 
-	var item map[string]any
-	if next.call == nil {
-		id := newID("msg_")
+	var output []any
+	if next.thought != "" {
+		index, id := len(output), newID("rs_")
+		summary := map[string]any{"type": "summary_text", "text": next.thought}
+		at := func(fields map[string]any) map[string]any {
+			fields["item_id"], fields["output_index"], fields["summary_index"] = id, index, 0
+			return fields
+		}
+		send("response.output_item.added", map[string]any{"output_index": index, "item": map[string]any{"id": id, "type": "reasoning", "summary": []any{}}})
+		send("response.reasoning_summary_part.added", at(map[string]any{"part": map[string]any{"type": "summary_text", "text": ""}}))
+		send("response.reasoning_summary_text.delta", at(map[string]any{"delta": next.thought}))
+		send("response.reasoning_summary_text.done", at(map[string]any{"text": next.thought}))
+		send("response.reasoning_summary_part.done", at(map[string]any{"part": summary}))
+		item := map[string]any{"id": id, "type": "reasoning", "summary": []any{summary}}
+		send("response.output_item.done", map[string]any{"output_index": index, "item": item})
+		output = append(output, item)
+	}
+	if next.says() {
+		index, id := len(output), newID("msg_")
 		part := func(text string) map[string]any {
 			return map[string]any{"type": "output_text", "text": text, "annotations": []any{}}
 		}
 		at := func(fields map[string]any) map[string]any {
-			fields["item_id"], fields["output_index"], fields["content_index"] = id, 0, 0
+			fields["item_id"], fields["output_index"], fields["content_index"] = id, index, 0
 			return fields
 		}
-		item = map[string]any{"id": id, "type": "message", "status": "in_progress", "role": "assistant", "content": []any{}}
-		send("response.output_item.added", map[string]any{"output_index": 0, "item": item})
+		item := map[string]any{"id": id, "type": "message", "status": "in_progress", "role": "assistant", "content": []any{}}
+		send("response.output_item.added", map[string]any{"output_index": index, "item": item})
 		send("response.content_part.added", at(map[string]any{"part": part("")}))
 		for _, piece := range pieces(next.text) {
 			send("response.output_text.delta", at(map[string]any{"delta": piece}))
@@ -966,8 +1070,11 @@ func (m *mock) responses(w http.ResponseWriter, r *http.Request) {
 		send("response.output_text.done", at(map[string]any{"text": next.text}))
 		send("response.content_part.done", at(map[string]any{"part": part(next.text)}))
 		item = map[string]any{"id": id, "type": "message", "status": "completed", "role": "assistant", "content": []any{part(next.text)}}
-	} else {
-		id, callID := newID("fc_"), newID("call_")
+		send("response.output_item.done", map[string]any{"output_index": index, "item": item})
+		output = append(output, item)
+	}
+	if next.call != nil {
+		index, id, callID := len(output), newID("fc_"), newID("call_")
 		arguments := next.call.arguments
 		call := func(status, arguments string) map[string]any {
 			item := map[string]any{
@@ -979,14 +1086,15 @@ func (m *mock) responses(w http.ResponseWriter, r *http.Request) {
 			}
 			return item
 		}
-		item = call("completed", arguments)
-		send("response.output_item.added", map[string]any{"output_index": 0, "item": call("in_progress", "")})
-		send("response.function_call_arguments.delta", map[string]any{"item_id": id, "output_index": 0, "delta": arguments})
-		send("response.function_call_arguments.done", map[string]any{"item_id": id, "output_index": 0, "name": next.call.name, "arguments": arguments})
+		send("response.output_item.added", map[string]any{"output_index": index, "item": call("in_progress", "")})
+		send("response.function_call_arguments.delta", map[string]any{"item_id": id, "output_index": index, "delta": arguments})
+		send("response.function_call_arguments.done", map[string]any{"item_id": id, "output_index": index, "name": next.call.name, "arguments": arguments})
+		item := call("completed", arguments)
+		send("response.output_item.done", map[string]any{"output_index": index, "item": item})
+		output = append(output, item)
 	}
-	send("response.output_item.done", map[string]any{"output_index": 0, "item": item})
 	response["status"] = "completed"
-	response["output"] = []any{item}
+	response["output"] = output
 	response["usage"] = map[string]any{
 		"input_tokens": inputTokens, "input_tokens_details": map[string]int{"cached_tokens": 0},
 		"output_tokens": outputTokens, "output_tokens_details": map[string]int{"reasoning_tokens": 0},
@@ -998,9 +1106,8 @@ func (m *mock) responses(w http.ResponseWriter, r *http.Request) {
 // messages serves the Messages API, which Claude Code uses.
 func (m *mock) messages(w http.ResponseWriter, r *http.Request) {
 	var request struct {
-		Model    string          `json:"model"`
-		Stream   bool            `json:"stream"`
-		System   json.RawMessage `json:"system"`
+		Model    string `json:"model"`
+		Stream   bool   `json:"stream"`
 		Messages []struct {
 			Role    string          `json:"role"`
 			Content json.RawMessage `json:"content"`
@@ -1011,7 +1118,8 @@ func (m *mock) messages(w http.ResponseWriter, r *http.Request) {
 			InputSchema schema `json:"input_schema"`
 		} `json:"tools"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+	body, err := decode(r, &request)
+	if err != nil {
 		refuse(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
 		return
 	}
@@ -1019,15 +1127,11 @@ func (m *mock) messages(w http.ResponseWriter, r *http.Request) {
 		refuse(w, http.StatusBadRequest, "mock-llm only streams; set stream to true")
 		return
 	}
-	c := conversation{model: request.Model, caller: callerOf(r), sent: []string{text(request.System)}}
+	c := conversation{model: request.Model, caller: callerOf(r), texts: textsOf(body)}
 	// The names of the tools that the model called, by call ID.
 	called := map[string]string{}
 	for i, message := range request.Messages {
 		c.pictures = append(c.pictures, pictures(message.Content)...)
-		// A harness can add instructions in the conversation, too.
-		if message.Role == "system" {
-			c.sent = append(c.sent, text(message.Content))
-		}
 		// The content is a string or a list of blocks, such as text, tool
 		// calls and their results.
 		var blocks []struct {
@@ -1091,25 +1195,36 @@ func (m *mock) messages(w http.ResponseWriter, r *http.Request) {
 		"id": newID("msg_"), "type": "message", "role": "assistant", "model": request.Model, "content": []any{},
 		"stop_reason": nil, "stop_sequence": nil, "usage": map[string]int{"input_tokens": inputTokens, "output_tokens": 0},
 	}})
-	stop := "end_turn"
-	if next.call == nil {
-		send("content_block_start", map[string]any{"index": 0, "content_block": map[string]any{"type": "text", "text": ""}})
+	stop, index := "end_turn", 0
+	if next.thought != "" {
+		send("content_block_start", map[string]any{"index": index, "content_block": map[string]any{"type": "thinking", "thinking": "", "signature": ""}})
+		send("content_block_delta", map[string]any{"index": index, "delta": map[string]any{"type": "thinking_delta", "thinking": next.thought}})
+		// The model signs its thinking, which the harness sends back with it.
+		send("content_block_delta", map[string]any{"index": index, "delta": map[string]any{"type": "signature_delta", "signature": "bW9jaw=="}})
+		send("content_block_stop", map[string]any{"index": index})
+		index++
+	}
+	if next.says() {
+		send("content_block_start", map[string]any{"index": index, "content_block": map[string]any{"type": "text", "text": ""}})
 		for _, piece := range pieces(next.text) {
-			send("content_block_delta", map[string]any{"index": 0, "delta": map[string]any{"type": "text_delta", "text": piece}})
+			send("content_block_delta", map[string]any{"index": index, "delta": map[string]any{"type": "text_delta", "text": piece}})
 			if !next.wait(r) {
 				return
 			}
 		}
-	} else {
+		send("content_block_stop", map[string]any{"index": index})
+		index++
+	}
+	if next.call != nil {
 		stop = "tool_use"
-		send("content_block_start", map[string]any{"index": 0, "content_block": map[string]any{
+		send("content_block_start", map[string]any{"index": index, "content_block": map[string]any{
 			"type": "tool_use", "id": newID("toolu_"), "name": next.call.name, "input": map[string]any{},
 		}})
-		send("content_block_delta", map[string]any{"index": 0, "delta": map[string]any{
+		send("content_block_delta", map[string]any{"index": index, "delta": map[string]any{
 			"type": "input_json_delta", "partial_json": next.call.arguments,
 		}})
+		send("content_block_stop", map[string]any{"index": index})
 	}
-	send("content_block_stop", map[string]any{"index": 0})
 	// The usage of a message_delta event is the total so far.
 	send("message_delta", map[string]any{
 		"delta": map[string]any{"stop_reason": stop, "stop_sequence": nil},

@@ -18,7 +18,7 @@ func TestCreateSession(t *testing.T) {
 	st := open(t)
 	agent := st.agentOf("opencode")
 	id := uuid.New()
-	session, turn, queued, err := st.CreateSession(ctx, agent.ID, id, 0, nil, store.Person{})
+	session, turn, queued, err := st.CreateSession(ctx, agent.ID, id, nil, 0, nil, store.Person{}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -28,11 +28,11 @@ func TestCreateSession(t *testing.T) {
 	if turn.ID != id || turn.SessionID != session.ID || turn.Seq != 1 || turn.State != store.TurnQueued || queued != 1 {
 		t.Errorf("turn = %+v, queued = %d, want the first turn of the session, queued", turn, queued)
 	}
-	if _, _, _, err := st.CreateSession(ctx, uuid.New(), uuid.New(), 0, nil, store.Person{}); !errors.Is(err, store.ErrNotFound) {
+	if _, _, _, err := st.CreateSession(ctx, uuid.New(), uuid.New(), nil, 0, nil, store.Person{}, ""); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("CreateSession of no agent: %v, want ErrNotFound", err)
 	}
 	// With one turn queued and room for one, a second session is refused.
-	if _, _, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), 1, nil, store.Person{}); !errors.Is(err, store.ErrQueueFull) {
+	if _, _, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, 1, nil, store.Person{}, ""); !errors.Is(err, store.ErrQueueFull) {
 		t.Errorf("CreateSession beyond the queue limit: %v, want ErrQueueFull", err)
 	}
 	if listed, err := st.Sessions(ctx, agent.ID, uuid.Max, 10); err != nil || len(listed) != 1 {
@@ -46,18 +46,18 @@ func TestSessionChains(t *testing.T) {
 	t.Parallel()
 	st := open(t)
 	agent := st.agentOf("opencode")
-	first, _, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), 0, nil, store.Person{})
+	first, _, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, 0, nil, store.Person{}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if first.Parent != uuid.Nil || first.Root != uuid.Nil || first.Depth != 0 || first.RootID() != first.ID {
 		t.Errorf("a client's session = %+v, want no chain", first)
 	}
-	second, _, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), 0, &first, store.Person{})
+	second, _, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, 0, &first, store.Person{}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	third, _, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), 0, &second, store.Person{})
+	third, _, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, 0, &second, store.Person{}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +86,7 @@ func TestOwnedSessions(t *testing.T) {
 	elsewhere := store.Person{Issuer: "https://other.example.com", Subject: "alice"}
 	var hers []uuid.UUID
 	for _, owner := range []store.Person{alice, elsewhere, alice, {}} {
-		session, first, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), 0, nil, owner)
+		session, first, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, 0, nil, owner, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -160,7 +160,7 @@ func TestEndSession(t *testing.T) {
 	if err != nil || !again.EndedAt.Equal(*ended.EndedAt) || again.EndReason != store.EndExpired {
 		t.Errorf("second EndSession = %+v, %v, want the session unchanged", again, err)
 	}
-	if _, _, err := st.CreateTurn(ctx, uuid.New(), session, store.Person{}, 0); !errors.Is(err, store.ErrSessionEnded) {
+	if _, _, err := st.CreateTurn(ctx, uuid.New(), session, nil, store.Person{}, "", 0); !errors.Is(err, store.ErrSessionEnded) {
 		t.Errorf("CreateTurn in an ended session: %v, want ErrSessionEnded", err)
 	}
 	if _, err := st.EndSession(ctx, uuid.New(), ""); !errors.Is(err, store.ErrNotFound) {
@@ -182,7 +182,7 @@ func TestConcurrentEndSessionAndCreateTurn(t *testing.T) {
 			if i == 0 {
 				_, ended = supervisors[i].EndSession(ctx, session, "")
 			} else {
-				_, _, accepted = supervisors[i].CreateTurn(ctx, uuid.New(), session, store.Person{}, 0)
+				_, _, accepted = supervisors[i].CreateTurn(ctx, uuid.New(), session, nil, store.Person{}, "", 0)
 			}
 		})
 		switch {

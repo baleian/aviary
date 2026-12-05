@@ -1,6 +1,6 @@
 ---
 title: Building on the core
-description: How an application adds users, teams, conversation history and sign-in around Aviary's API.
+description: How an application adds users, teams and sign-in around Aviary's API, and reads its conversations.
 ---
 
 Aviary is the core of an agent platform: it runs agents and lets clients
@@ -52,17 +52,25 @@ The application lists a team's sessions from its own records, or from
 
 ## Conversation history
 
-Aviary keeps what is said in a turn for an hour after the turn ends. The
-agent remembers its session, but no API reads the conversation back. An
-application that shows past conversations records them as they happen:
+Aviary keeps what is said and done in each turn with its session. An
+application shows a session's conversation:
 
-1. Send messages with `SendStreamingMessage`, or follow a running turn with
-   `SubscribeToTask`, and ask for the
-   [activity extension](../reference/extensions/activity/v1.md).
-2. Record each event that the stream sends: what the agent says, its tool
-   calls, thoughts and plan, under the task's ID and the context's ID.
-3. When the stream ends, read the task with `GetTask`: its metadata has the
-   turn's record, with all its items, and how it ended.
+1. List its turns with
+   [`GET /v1/sessions/{session}/turns`](../reference/api/sessions.md#turns),
+   the newest first, a page at a time: each has the message that began it,
+   as its sender sent it, and its items: what the agent said and thought,
+   its tool calls and its plan. A turn that the agent no longer remembers,
+   as after its sandbox went back to an earlier snapshot, has
+   [`forgotten_at`](../reference/api/sessions.md#what-the-agent-forgets):
+   the application can show it apart, so that people know what the agent
+   can still refer to.
+2. Follow a running turn over A2A with `SubscribeToTask`, or send with
+   `SendStreamingMessage`, and ask for the
+   [activity extension](../reference/extensions/activity/v1.md) to show its
+   events as they come.
+
+A client that knows only A2A reads the messages of each task's `history`
+with `ListTasks`.
 
 A client that loses its stream reads the task again with `GetTask`, which
 has everything said so far, and follows it with `SubscribeToTask`.

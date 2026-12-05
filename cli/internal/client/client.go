@@ -240,6 +240,25 @@ func (c *Client) Session(ctx context.Context, id string) (v1.Session, error) {
 	return session, c.do(ctx, http.MethodGet, "/v1/sessions/"+url.PathEscape(id), nil, &session)
 }
 
+// Turns returns up to limit turns of the session, newest first, with
+// numbers below before if it is above 0, each with what was said and done in
+// it.
+func (c *Client) Turns(ctx context.Context, session string, before, limit int) ([]v1.Turn, error) {
+	query := url.Values{}
+	if before > 0 {
+		query.Set("before", strconv.Itoa(before))
+	}
+	if limit > 0 {
+		query.Set("limit", strconv.Itoa(limit))
+	}
+	path := "/v1/sessions/" + url.PathEscape(session) + "/turns"
+	if len(query) > 0 {
+		path += "?" + query.Encode()
+	}
+	var listed v1.Turns
+	return listed.Turns, c.do(ctx, http.MethodGet, path, nil, &listed)
+}
+
 // EndSession ends the session and returns it.
 func (c *Client) EndSession(ctx context.Context, id string) (v1.Session, error) {
 	var session v1.Session

@@ -119,6 +119,15 @@ func personOf(ctx context.Context) store.Person {
 	return store.Person{}
 }
 
+// nameOf returns the caller's name, as its token's name claim has it, or ""
+// where callers do not sign in or the token has none.
+func (a *api) nameOf(ctx context.Context) string {
+	if person := callerOf(ctx).person; person != nil && a.callers.NameClaim != "" {
+		return person.Name(a.callers.NameClaim)
+	}
+	return ""
+}
+
 // mayUseSession reports whether the caller may read a session of an agent
 // that it sees, send to it, and answer and cancel its turns: anyone where
 // callers do not sign in, and otherwise the session's owner and

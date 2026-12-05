@@ -66,12 +66,12 @@ any replica serves any request.
 | --- | --- | --- |
 | Agents, model providers, MCP servers | PostgreSQL | Until deleted |
 | Sessions, and how their turns ran: state, times, failures, token usage | PostgreSQL | With the session |
-| What is said in a turn: the message, the answer, tool calls, approval requests and answers | The event log | An hour after the turn ends, by default |
+| What is said in a turn: the message, the answer, thoughts, tool calls, approval requests and answers | PostgreSQL, once the turn has ended | With the session |
+| The events of a turn, which clients follow | The event log | An hour after the turn is recorded, by default |
 | The conversation as the agent remembers it, and the session's files | The sandbox's home directory and its snapshot | Until the session ends |
 
-Aviary keeps no conversation history for clients: an application that needs
-one records the turns' streams. See
-[Building on the core](../operate/building-on-the-core.md).
+Clients read a session's conversation as the tasks of its context over
+A2A. See [Building on the core](../operate/building-on-the-core.md).
 
 ## Read on
 

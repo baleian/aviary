@@ -1,8 +1,8 @@
-// Package events keeps what is said in running turns in a log that all
-// Supervisors share: the message of each turn and the events of its agent,
-// so that any Supervisor can run the turn and stream it to a client. The log
-// forgets a turn a while after it ends. The Supervisors also send each other
-// announcements through the log.
+// Package events keeps the events of running turns in a log that all
+// Supervisors share, so that any Supervisor can run a turn and stream it to a
+// client. The log forgets a turn a while after the store has the turn's
+// record. The Supervisors also send each other announcements through the
+// log.
 package events
 
 import (
@@ -20,9 +20,9 @@ import (
 
 // Events that the Supervisor writes. All other events come from the runner.
 const (
-	// TurnMessage holds the text of the turn's message. It is the first
-	// event of a turn, and is not told to clients.
-	TurnMessage = "turn.message"
+	// SessionTurn tells a session's stream that a turn of the session was
+	// queued, and who sent it.
+	SessionTurn = "session.turn"
 	// TurnStarted reports that the turn's harness is ready for the message.
 	TurnStarted = "turn.started"
 	// TurnRewound reports that the turn's events follow again from the
@@ -46,7 +46,8 @@ const cancelChannel = "turns:cancel"
 // answerChannel announces answers to approval requests.
 const answerChannel = "turns:answer"
 
-// Kept is the default time for which a turn's events are kept after it ends.
+// Kept is the default time for which a turn's events are kept after the
+// store has the turn's record.
 const Kept = time.Hour
 
 // Streams are the event streams of the turns in a Log.
@@ -56,7 +57,7 @@ type Streams struct {
 }
 
 // New returns the streams of the turns in log, which keeps the events of a
-// turn for kept after the turn ends.
+// turn for kept after the store has the turn's record.
 func New(log Log, kept time.Duration) *Streams {
 	return &Streams{log: log, kept: kept}
 }
@@ -74,35 +75,30 @@ func (s *Streams) Append(ctx context.Context, turnID uuid.UUID, eventType string
 	return s.log.Append(ctx, turnID, eventType, string(encoded))
 }
 
-// said is the data of a TurnMessage event.
-type said struct {
-	Text string `json:"text"`
+// SessionTold is the data of a SessionTurn event: the turn and its number in
+// the session, and who sent it where callers sign in.
+type SessionTold struct {
+	Turn       uuid.UUID     `json:"turn"`
+	Seq        int           `json:"seq"`
+	Sender     *store.Person `json:"sender,omitempty"`
+	SenderName string        `json:"sender_name,omitempty"`
 }
 
-// KeepMessage keeps the text of the turn's message, as the turn's first
-// event.
-func (s *Streams) KeepMessage(ctx context.Context, turnID uuid.UUID, text string) error {
-	return s.Append(ctx, turnID, TurnMessage, said{text})
+// TellSession tells the session's stream that the turn was queued. The log
+// keeps the stream for as long after its last event as it keeps a turn's
+// events after the turn's record is in the store.
+func (s *Streams) TellSession(ctx context.Context, sessionID uuid.UUID, told SessionTold) error {
+	if err := s.Append(ctx, sessionID, SessionTurn, told); err != nil {
+		return err
+	}
+	return s.log.Expire(ctx, sessionID, s.kept)
 }
 
-// Message returns the text of the turn's message, and whether the log has
-// it.
-func (s *Streams) Message(ctx context.Context, turnID uuid.UUID) (string, bool, error) {
-	first, err := s.log.Read(ctx, turnID, Start, 0)
-	if err != nil {
-		return "", false, err
-	}
-	for _, event := range first {
-		if event.Type != TurnMessage {
-			continue
-		}
-		var message said
-		if err := json.Unmarshal([]byte(event.Data), &message); err != nil {
-			return "", false, err
-		}
-		return message.Text, true, nil
-	}
-	return "", false, nil
+// ReadSession returns the events of the session's stream after the position
+// after, which is Start or an event ID, oldest first, waiting up to wait for
+// one if none follow.
+func (s *Streams) ReadSession(ctx context.Context, sessionID uuid.UUID, after string, wait time.Duration) ([]Event, error) {
+	return s.log.Read(ctx, sessionID, after, wait)
 }
 
 // Receive records message seq of the turn's runner and, if eventType is not
@@ -198,11 +194,12 @@ func (s *Streams) WatchCancels(ctx context.Context, cancel func(turnID uuid.UUID
 }
 
 // Answer keeps a person's answer to the approval request of the turn's
-// harness that the runner numbered request, and tells every Supervisor of
-// it, since any of them may follow the turn. The first answer to a request
+// harness that the runner numbered request: the option, and the message
+// that chose it, as its sender sent it. It tells every Supervisor of it,
+// since any of them may follow the turn. The first answer to a request
 // stands.
-func (s *Streams) Answer(ctx context.Context, turnID uuid.UUID, request, optionID string) error {
-	answer := answered{ID: request, OptionID: optionID}
+func (s *Streams) Answer(ctx context.Context, turnID uuid.UUID, request, optionID string, message json.RawMessage) error {
+	answer := answered{ID: request, OptionID: optionID, Message: message}
 	if err := s.Append(ctx, turnID, ApprovalAnswered, answer); err != nil {
 		return err
 	}
@@ -248,14 +245,18 @@ func IsLast(eventType string) bool {
 	return false
 }
 
-// AppendLast appends the turn's last event and schedules the deletion of the
-// turn's data from the log.
+// AppendLast appends the turn's last event. The log keeps the turn's data
+// until Retire.
 func (s *Streams) AppendLast(ctx context.Context, turn store.Turn) error {
 	eventType, data := Last(turn)
-	if err := s.Append(ctx, turn.ID, eventType, data); err != nil {
-		return err
-	}
-	return s.log.Expire(ctx, turn.ID, s.kept)
+	return s.Append(ctx, turn.ID, eventType, data)
+}
+
+// Retire schedules the deletion of the ended turn's data from the log, once
+// the store has the turn's record. Until then, clients that follow the turn
+// read its events from the log.
+func (s *Streams) Retire(ctx context.Context, turnID uuid.UUID) error {
+	return s.log.Expire(ctx, turnID, s.kept)
 }
 
 // Read returns the turn's events after the position after, oldest first. If

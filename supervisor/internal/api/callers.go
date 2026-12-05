@@ -31,6 +31,9 @@ type Callers struct {
 	Admins       []auth.Rule
 	DefaultSpace auth.Roles
 	Spaces       Spaces
+	// NameClaim names the claim of a token that holds its caller's name, as
+	// a rule names one. The name goes with the turns that the caller sends.
+	NameClaim string
 	// UserTokenHosts are the hosts of the endpoints that may get the tokens
 	// of the turns' senders, which the egress gateway puts into their
 	// requests.
