@@ -12,7 +12,7 @@
       }
     ]
   },
-  "description": "Sandboxes, turns, latency, tokens and secret stores of an Aviary installation, from its metrics, and what its sandboxes sent out, from the egress gateway's log.",
+  "description": "Sandboxes, turns, latency and tokens of an Aviary installation, from its metrics, and what its sandboxes sent out, from the egress gateway's log.",
   "editable": true,
   "graphTooltip": 1,
   "links": [],
@@ -984,15 +984,15 @@
     },
     {
       "type": "timeseries",
-      "title": "Requests waiting for an answer",
-      "description": "Requests that wait for a person's answer: approval requests, and surfaces that an agent waits on. A turn can have several.",
+      "title": "Turns waiting for an answer",
+      "description": "Turns that wait for a person's answer to an approval request of their harness. Their sandboxes sleep meanwhile.",
       "id": 103,
       "gridPos": {"h": 8, "w": 6, "x": 18, "y": 43},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
         {
           "datasource": {"type": "prometheus", "uid": "${datasource}"},
-          "expr": "sum(aviary_approvals_waiting{namespace=\"$namespace\", harness=~\"$harness\"})",
+          "expr": "sum(aviary_turns{namespace=\"$namespace\", harness=~\"$harness\", state=\"awaiting_approval\"})",
           "legendFormat": "waiting",
           "refId": "A"
         }
@@ -1371,161 +1371,23 @@
     },
     {
       "type": "row",
-      "title": "Secret stores",
-      "id": 70,
-      "gridPos": {"h": 1, "w": 24, "x": 0, "y": 77},
-      "collapsed": false,
-      "panels": []
-    },
-    {
-      "type": "timeseries",
-      "title": "Secret reads",
-      "description": "Values read from the projects' secret stores per second, by store kind and outcome. Values that a Supervisor has cached are not read.",
-      "id": 71,
-      "gridPos": {"h": 8, "w": 9, "x": 0, "y": 78},
-      "interval": "1m",
-      "datasource": {"type": "prometheus", "uid": "${datasource}"},
-      "targets": [
-        {
-          "datasource": {"type": "prometheus", "uid": "${datasource}"},
-          "expr": "sum by (kind, outcome) (rate(aviary_secret_read_seconds_count{namespace=\"$namespace\"}[$__rate_interval]))",
-          "legendFormat": "{{kind}} {{outcome}}",
-          "refId": "A"
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "reqps",
-          "min": 0,
-          "color": {"mode": "palette-classic"},
-          "custom": {"drawStyle": "bars", "fillOpacity": 80, "lineWidth": 0, "stacking": {"mode": "normal", "group": "A"}}
-        },
-        "overrides": [
-          {"matcher": {"id": "byRegexp", "options": ".* read"}, "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "green"}}]},
-          {"matcher": {"id": "byRegexp", "options": ".* failed"}, "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "red"}}]}
-        ]
-      },
-      "options": {
-        "legend": {"calcs": [], "displayMode": "list", "placement": "bottom", "showLegend": true},
-        "tooltip": {"mode": "multi", "sort": "desc"}
-      }
-    },
-    {
-      "type": "timeseries",
-      "title": "Secret read time",
-      "description": "Time that the secret stores took to return a value, by store kind.",
-      "id": 72,
-      "gridPos": {"h": 8, "w": 9, "x": 9, "y": 78},
-      "interval": "1m",
-      "datasource": {"type": "prometheus", "uid": "${datasource}"},
-      "targets": [
-        {
-          "datasource": {"type": "prometheus", "uid": "${datasource}"},
-          "expr": "histogram_quantile(0.5, sum by (le, kind) (rate(aviary_secret_read_seconds_bucket{namespace=\"$namespace\"}[$__rate_interval])))",
-          "legendFormat": "{{kind}} p50",
-          "refId": "A"
-        },
-        {
-          "datasource": {"type": "prometheus", "uid": "${datasource}"},
-          "expr": "histogram_quantile(0.95, sum by (le, kind) (rate(aviary_secret_read_seconds_bucket{namespace=\"$namespace\"}[$__rate_interval])))",
-          "legendFormat": "{{kind}} p95",
-          "refId": "B"
-        },
-        {
-          "datasource": {"type": "prometheus", "uid": "${datasource}"},
-          "expr": "histogram_quantile(0.99, sum by (le, kind) (rate(aviary_secret_read_seconds_bucket{namespace=\"$namespace\"}[$__rate_interval])))",
-          "legendFormat": "{{kind}} p99",
-          "refId": "C"
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "s",
-          "min": 0,
-          "color": {"mode": "palette-classic"},
-          "custom": {"drawStyle": "line", "fillOpacity": 10, "gradientMode": "opacity", "lineWidth": 1}
-        },
-        "overrides": [
-          {"matcher": {"id": "byRegexp", "options": ".* p50"}, "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "light-blue"}}]},
-          {"matcher": {"id": "byRegexp", "options": ".* p95"}, "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "blue"}}]},
-          {"matcher": {"id": "byRegexp", "options": ".* p99"}, "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "dark-blue"}}]}
-        ]
-      },
-      "options": {
-        "legend": {"calcs": ["max"], "displayMode": "list", "placement": "bottom", "showLegend": true},
-        "tooltip": {"mode": "multi", "sort": "desc"}
-      }
-    },
-    {
-      "type": "stat",
-      "title": "Secret reads in range",
-      "description": "Values read from secret stores in the selected range, and reads that failed. A model or MCP request whose secret cannot be read fails.",
-      "id": 73,
-      "gridPos": {"h": 8, "w": 6, "x": 18, "y": 78},
-      "datasource": {"type": "prometheus", "uid": "${datasource}"},
-      "targets": [
-        {
-          "datasource": {"type": "prometheus", "uid": "${datasource}"},
-          "expr": "sum(increase(aviary_secret_read_seconds_count{namespace=\"$namespace\", outcome=\"read\"}[$__range])) or vector(0)",
-          "instant": true,
-          "legendFormat": "read",
-          "refId": "A"
-        },
-        {
-          "datasource": {"type": "prometheus", "uid": "${datasource}"},
-          "expr": "sum(increase(aviary_secret_read_seconds_count{namespace=\"$namespace\", outcome=\"failed\"}[$__range])) or vector(0)",
-          "instant": true,
-          "legendFormat": "failed",
-          "refId": "B"
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "decimals": 0,
-          "color": {"mode": "fixed", "fixedColor": "green"}
-        },
-        "overrides": [
-          {
-            "matcher": {"id": "byName", "options": "failed"},
-            "properties": [
-              {"id": "color", "value": {"mode": "thresholds"}},
-              {"id": "thresholds", "value": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 0.5}]}}
-            ]
-          }
-        ]
-      },
-      "options": {
-        "colorMode": "value",
-        "graphMode": "none",
-        "justifyMode": "auto",
-        "orientation": "vertical",
-        "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false},
-        "showPercentChange": false,
-        "text": {"titleSize": 13, "valueSize": 34},
-        "textMode": "value_and_name",
-        "wideLayout": true
-      }
-    },
-    {
-      "type": "row",
       "title": "Egress",
       "id": 90,
-      "gridPos": {"h": 1, "w": 24, "x": 0, "y": 86},
+      "gridPos": {"h": 1, "w": 24, "x": 0, "y": 77},
       "collapsed": false,
       "panels": []
     },
     {
       "type": "table",
       "title": "Requests that leave the sandboxes",
-      "description": "What the sandboxes sent out, from the egress gateway's log: each connection that it passed through unread, by host, and each request that it read, by host and path. Requests that the gateway refused are left out. The user is the name of whoever sent the turn's message, or the identity provider's subject if it gave no name.",
+      "description": "What the sandboxes sent out, from the egress gateway's log: each connection that it passed through unread, by host, and each request that it read, by host and path, with the agent, session and turn that it was for. Requests that the gateway refused are left out.",
       "id": 91,
-      "gridPos": {"h": 12, "w": 24, "x": 0, "y": 87},
+      "gridPos": {"h": 12, "w": 24, "x": 0, "y": 78},
       "datasource": {"type": "loki", "uid": "${logs}"},
       "targets": [
         {
           "datasource": {"type": "loki", "uid": "${logs}"},
-          "expr": "{app=\"atenet-egress\", container=\"envoy\"} | json | leg=~\"passthrough|mitm|cleartext\" | turn!=\"\" | label_format destination=`{{ if .authority }}{{ .authority }}{{ .path }}{{ else }}{{ .sni }}{{ end }}`, username=`{{ if .username }}{{ .username }}{{ else }}{{ .subject }}{{ end }}` | drop username=\"\"",
+          "expr": "{app=\"atenet-egress\", container=\"envoy\"} | json | leg=~\"passthrough|mitm|cleartext\" | turn!=\"\" | label_format destination=`{{ if .authority }}{{ .authority }}{{ .path }}{{ else }}{{ .sni }}{{ end }}`",
           "queryType": "range",
           "maxLines": 1000,
           "refId": "A"
@@ -1533,14 +1395,14 @@
       ],
       "transformations": [
         {"id": "extractFields", "options": {"source": "labels", "format": "json"}},
-        {"id": "filterFieldsByName", "options": {"include": {"names": ["time", "username", "destination", "status", "duration_ms", "project", "agent", "session", "turn"]}}},
+        {"id": "filterFieldsByName", "options": {"include": {"names": ["time", "destination", "status", "duration_ms", "agent", "session", "turn"]}}},
         {"id": "convertFieldType", "options": {"conversions": [{"targetField": "time", "destinationType": "time"}, {"targetField": "duration_ms", "destinationType": "number"}]}},
         {"id": "sortBy", "options": {"sort": [{"field": "time", "desc": true}]}},
         {
           "id": "organize",
           "options": {
-            "indexByName": {"time": 0, "username": 1, "destination": 2, "status": 3, "duration_ms": 4, "project": 5, "agent": 6, "session": 7, "turn": 8},
-            "renameByName": {"duration_ms": "duration", "username": "user"}
+            "indexByName": {"time": 0, "destination": 1, "status": 2, "duration_ms": 3, "agent": 4, "session": 5, "turn": 6},
+            "renameByName": {"duration_ms": "duration"}
           }
         }
       ],
@@ -1553,7 +1415,7 @@
           {"matcher": {"id": "byName", "options": "destination"}, "properties": [{"id": "custom.width", "value": 400}]},
           {"matcher": {"id": "byName", "options": "status"}, "properties": [{"id": "custom.width", "value": 70}]},
           {"matcher": {"id": "byName", "options": "duration"}, "properties": [{"id": "unit", "value": "ms"}, {"id": "custom.width", "value": 90}]},
-          {"matcher": {"id": "byRegexp", "options": "user|project|agent|session|turn"}, "properties": [{"id": "custom.width", "value": 300}]}
+          {"matcher": {"id": "byRegexp", "options": "agent|session|turn"}, "properties": [{"id": "custom.width", "value": 300}]}
         ]
       },
       "options": {
@@ -1566,7 +1428,7 @@
       "type": "row",
       "title": "Supervisor runtime",
       "id": 80,
-      "gridPos": {"h": 1, "w": 24, "x": 0, "y": 99},
+      "gridPos": {"h": 1, "w": 24, "x": 0, "y": 90},
       "collapsed": false,
       "panels": []
     },
@@ -1575,7 +1437,7 @@
       "title": "Supervisor pods",
       "description": "The Supervisor pods now: how long they have run, and their CPU, memory, goroutines and open files.",
       "id": 81,
-      "gridPos": {"h": 6, "w": 12, "x": 0, "y": 100},
+      "gridPos": {"h": 6, "w": 12, "x": 0, "y": 91},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
         {
@@ -1649,7 +1511,7 @@
       "title": "Supervisor pods up",
       "description": "Whether each Supervisor pod answered its scrapes. Replaced pods end and new pods begin.",
       "id": 82,
-      "gridPos": {"h": 6, "w": 12, "x": 12, "y": 100},
+      "gridPos": {"h": 6, "w": 12, "x": 12, "y": 91},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
         {
@@ -1682,7 +1544,7 @@
       "title": "CPU",
       "description": "CPU used by each Supervisor, in cores.",
       "id": 83,
-      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 106},
+      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 97},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
         {
@@ -1711,7 +1573,7 @@
       "title": "Memory",
       "description": "Resident memory of each Supervisor, and the part of it that its Go heap uses.",
       "id": 84,
-      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 106},
+      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 97},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
         {
@@ -1748,7 +1610,7 @@
       "title": "Goroutines",
       "description": "Goroutines of each Supervisor. They grow with the turns that it follows and the event streams that it serves.",
       "id": 85,
-      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 106},
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 97},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
         {
@@ -1778,7 +1640,7 @@
       "title": "Garbage collection",
       "description": "Garbage collections per minute of each Supervisor, and the longest of its recent stop-the-world pauses (dashed, right axis).",
       "id": 86,
-      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 114},
+      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 105},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
         {
@@ -1822,7 +1684,7 @@
       "title": "Open files",
       "description": "File descriptors that each Supervisor has open, its network connections included.",
       "id": 87,
-      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 114},
+      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 105},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
         {
@@ -1852,7 +1714,7 @@
       "title": "Network",
       "description": "Bytes per second that each Supervisor received and sent over the network.",
       "id": 88,
-      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 114},
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 105},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
         {

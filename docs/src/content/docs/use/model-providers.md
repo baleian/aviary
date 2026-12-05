@@ -1,72 +1,78 @@
 ---
 title: Model providers
-description: How a project connects its agents to model endpoints, and what happens to the keys.
+description: Register the endpoints of the models that agents use, with their keys and headers, which never reach a sandbox.
 ---
 
-A model provider is the base URL of a model endpoint and its API key: a
-provider's API, an AI gateway or your own model server. A project registers
-its providers, and each agent uses a model at one of them. An agent's turns
-send their model requests to its provider's endpoint, for the agent's model.
+A model provider is an endpoint of models, such as OpenAI's API, an AI
+gateway or a model server of your own, and what every request to it
+carries: a key, and other headers. Each agent uses one model of one
+provider.
 
-## Adding a provider
+## Register a provider
 
-In the web UI, **Add provider** under **Model providers** asks for a name,
-the URL and the key. The key can be stored in Aviary, read from one of the
-project's [secret stores](./secret-stores.md), or left out for an endpoint
-that takes none. Other headers that the endpoint needs are under
-**Advanced**. **Test connection** lists the endpoint's models before you
-save the provider. For the API, see
-[Model providers](../reference/api/connections.md#model-providers).
+```bash
+aviary providers create --name models --url https://api.openai.com/v1 --api-key-file ./openai.key
+```
 
-![The form of a new model provider](../../../assets/screens/add-provider.png)
+- `--url` is the endpoint's base URL, to which a harness adds the path of
+  its API, such as `/chat/completions`. It begins with `https://` or
+  `http://`, and has no user name, query or fragment.
+- `--api-key-file` reads the key from a file, or from the standard input
+  with `-`. Every request to the endpoint carries it as
+  `Authorization: Bearer <key>`. A provider without a key, such as a local
+  model server, has none.
+- `--header-file NAME=FILE` adds a header to every request, with the value
+  in the file, such as a tenant or a gateway's routing header. A provider has
+  at most 15 headers.
 
-Which API the endpoint must serve depends on the harness of the agents that
-use it: see
-[the harness images](../operate/harness-images.md#the-images-in-this-repository).
+The same, over the API:
 
-## How providers behave
+```bash
+curl -X POST http://localhost:8080/v1/providers -H 'Content-Type: application/json' \
+  -d '{"name": "models", "url": "https://api.openai.com/v1", "api_key": "sk-…"}'
+```
 
-- **Secrets are write-only.** A key, or a header's secret, is stored
-  encrypted with a key of the installation that the database does not hold.
-  A provider is returned with `{"stored": true}` in its place, as
-  `"api_key": {"stored": true}`.
-- **A stored secret stays with its URL.** When you replace a provider, a
-  secret given as `{"stored": true}` is kept only if the URL stays the same,
-  so a stored secret does not follow the provider to another endpoint.
-- **A secret can stay in one of the project's secret stores.** Aviary then
-  stores the secret's location, not the secret, and reads it from the store
-  when a model request needs it. See [Secret stores](./secret-stores.md).
-- **A key goes only to its host.** A turn's harness sends its model requests
-  to the provider's URL with a placeholder key, and the egress gateway
-  replaces it with the real key in every request to the URL's host and
-  port. A request to another host carries no key, and a provider without a
-  key gets the placeholder itself, as `Authorization: Bearer aviary`. See
-  [Network and egress](../operate/egress.md#secrets).
-- **An endpoint can need headers besides its key**, such as a gateway that
-  routes requests by a header. A provider has up to 20 of them, as
-  `"headers": [{"name": "x-gateway-route", "value": "team-a"}]`, and the
-  harness sends them with its model requests. Headers that control where or
-  how a request is sent, such as `host`, are not allowed, and neither is
-  `authorization`, which carries the key. A secret value is given like a
-  key, as `{"name": "x-team-token", "secret": {"value": "..."}}` or by its
-  location in a secret store, and the egress gateway adds it. Other values
-  are not secret, and a provider is returned with them.
-- **A provider can be replaced while turns use it.** Their next model
-  request gets the new key and secrets if the URL keeps its scheme, host and
-  port, and no secrets otherwise. The next turn gets the new URL and
-  headers.
-- **A provider's models can be listed**, before it is registered and after.
-  The Supervisor asks the endpoint directly, with its key and headers, so an
-  endpoint that it cannot reach, or a key that the endpoint refuses, shows
-  at once instead of as a failed turn. An endpoint that has no list of
-  models answers 404, which still shows that it was reached. The Supervisor
-  does not connect to loopback or link-local addresses, or to the addresses
-  of cloud metadata servers.
-- **A provider's host must be a name**, which the sandboxes of its turns may
-  reach whatever `sandboxes.allowedHosts` says. A URL with an IP address in
-  its place is refused, except a loopback address. A Service in the cluster
-  needs its full name, such as `models.llm.svc.cluster.local`.
-- **A provider can be at `localhost` or a loopback address** only if
-  `sandboxes.localhost` names a host that stands in for it; otherwise its URL
-  is refused. The sandboxes and the Supervisor reach that host, on the port
-  of the provider's URL.
+## Keys and headers stay out of sandboxes
+
+A sandbox never holds a provider's key or the values of its headers. The
+harness is given the provider's URL and placeholders in their places, and
+the [egress gateway](../operate/egress.md) puts the real values into each
+request to the provider's host. The API never returns them either: it shows
+whether a provider has a key, and the names of its headers.
+
+:::caution
+The keys and header values are stored in the database as they are given.
+Restrict who can read the database and its backups.
+:::
+
+## Change a provider
+
+```bash
+aviary providers update models --url https://gateway.example.com/v1
+```
+
+A provider keeps its key and the values of its headers while its URL stays
+the same. When the URL changes, give them again, so that they go to no
+other endpoint: the API refuses the change otherwise. Agents use the change
+from their next turn.
+
+## A model on the local machine
+
+A provider's URL may be at `localhost` or a loopback address only if the
+installation names the host that sandboxes reach in its place, with
+`egress.localhost`. The local cluster of the
+[quick start](../start/quick-start.md) names the machine it runs on, so a
+model server there is registered at its usual address, such as
+`http://localhost:11434/v1`.
+
+## Delete a provider
+
+```bash
+aviary providers delete models
+```
+
+A provider that an agent uses cannot be deleted: change or delete the agent
+first.
+
+[Registry](../reference/api/registry.md#model-providers) describes the
+provider's fields and rules.

@@ -1,0 +1,26 @@
+# Values for the local cluster. make images writes the digests of the harness
+# and runner images into a values file of its own. egress.localhost is the
+# name that make deploy gives this machine, so that a model provider at
+# localhost reaches a model server on it. make gvisor copies the gVisor
+# releases into the chart's store at substrate.gvisor.location, under their
+# names at storage.googleapis.com.
+egress:
+  localhost: host.aviary-system.svc.cluster.local
+sandbox:
+  resources:
+    limits: {cpu: "2", memory: 2Gi}
+workers:
+  replicas: 2
+  resources:
+    limits: {cpu: "4", memory: 8Gi}
+database:
+  postgres:
+    volume: {size: 1Gi}
+objectStorage:
+  store:
+    volume: {size: 10Gi}
+substrate:
+  atelet:
+    localhostRegistry: registry.registry.svc.cluster.local:5000
+  gvisor:
+    location: s3://aviary/gvisor

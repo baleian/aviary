@@ -265,8 +265,8 @@ func TestCreate(t *testing.T) {
 	if err := c.Create(ctx, Request{Session: session, Harness: "opencode", Egress: egress}); err != nil {
 		t.Fatal(err)
 	}
-	// Created again without egress, as when a file is written into its
-	// workspace while a turn with that egress runs.
+	// Created again without egress, as by a dispatch that finds no sandbox
+	// while the turn's follower has made one.
 	if err := c.Create(ctx, Request{Session: session, Harness: "opencode"}); err != nil {
 		t.Fatalf("create again: %v", err)
 	}

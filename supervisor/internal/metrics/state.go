@@ -11,7 +11,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
-	"aviary/supervisor/store"
+	"aviary/supervisor/internal/store"
 )
 
 // readTimeout limits how long a scrape waits for the store.
@@ -48,10 +48,6 @@ func NewState(counts Counts, harnesses []string) *State {
 				"aviary_turns_oldest_age_seconds",
 				"Time since the oldest turn of a harness and state left the queue or, for queued turns, since its message, in seconds. 0 without such a turn.",
 				[]string{"harness", "state"}, nil,
-			),
-			asking: prometheus.NewDesc(
-				"aviary_approvals_waiting", "Number of requests that wait for a person's answer, by harness: approval requests, and calls that wait on a surface.",
-				[]string{"harness"}, nil,
 			),
 		},
 		collectors.NewGoCollector(),
@@ -100,8 +96,8 @@ func (s sandboxes) Collect(collected chan<- prometheus.Metric) {
 
 // The states of an unfinished turn that the metrics tell apart. A turn that
 // has left the queue is starting until its harness is ready for the message.
-// From then on it is running, or awaiting approval while one of its requests
-// waits for a person.
+// From then on it is running, or awaiting approval while it waits for a
+// person's answer.
 const (
 	turnQueued           = "queued"
 	turnStarting         = "starting"
@@ -115,7 +111,7 @@ func stateOf(turn store.UnfinishedTurn) string {
 	switch {
 	case turn.State == store.TurnQueued:
 		return turnQueued
-	case turn.Asking > 0:
+	case turn.Waiting:
 		return turnAwaitingApproval
 	case turn.Started:
 		return turnRunning
@@ -124,18 +120,16 @@ func stateOf(turn store.UnfinishedTurn) string {
 }
 
 // turns collects the number of unfinished turns of each harness in each
-// state, the age of the oldest of them, and the number of their requests
-// that wait for a person.
+// state, and the age of the oldest of them.
 type turns struct {
-	counts                Counts
-	harnesses             []string
-	count, oldest, asking *prometheus.Desc
+	counts        Counts
+	harnesses     []string
+	count, oldest *prometheus.Desc
 }
 
 func (t turns) Describe(descs chan<- *prometheus.Desc) {
 	descs <- t.count
 	descs <- t.oldest
-	descs <- t.asking
 }
 
 func (t turns) Collect(collected chan<- prometheus.Metric) {
@@ -147,9 +141,8 @@ func (t turns) Collect(collected chan<- prometheus.Metric) {
 		return
 	}
 	type group struct{ harness, state string }
-	count, oldest, asking := map[group]int{}, map[group]time.Duration{}, map[string]int{}
+	count, oldest := map[group]int{}, map[group]time.Duration{}
 	for _, harness := range t.harnesses {
-		asking[harness] = 0
 		for _, state := range turnStates {
 			count[group{harness, state}] = 0
 		}
@@ -158,13 +151,9 @@ func (t turns) Collect(collected chan<- prometheus.Metric) {
 		of := group{turn.Harness, stateOf(turn)}
 		count[of]++
 		oldest[of] = max(oldest[of], turn.Age)
-		asking[turn.Harness] += turn.Asking
 	}
 	for of, turns := range count {
 		collected <- prometheus.MustNewConstMetric(t.count, prometheus.GaugeValue, float64(turns), of.harness, of.state)
 		collected <- prometheus.MustNewConstMetric(t.oldest, prometheus.GaugeValue, oldest[of].Seconds(), of.harness, of.state)
-	}
-	for harness, requests := range asking {
-		collected <- prometheus.MustNewConstMetric(t.asking, prometheus.GaugeValue, float64(requests), harness)
 	}
 }

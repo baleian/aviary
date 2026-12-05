@@ -1,46 +1,40 @@
 ---
 title: Approvals
-description: What a harness asks a person, and what the answers do.
+description: What happens when a harness asks a person for permission, and how to answer.
 ---
 
-An agent acts without asking: it reads and changes files, runs commands and
-calls MCP servers' tools on its own. Its harness may still ask a person what
-only a person can decide, such as whether to carry out a plan. The turn then
-emits `approval.requested`, and the harness waits: the turn's task requires
-input. A client answers with a message to the task that chooses one of the
-options that the harness offered (see
-[Approval requests](../reference/api/a2a.md#approval-requests)). The harness
-continues with that answer, and the turn emits `approval.resolved`, which
-says who answered. While a request waits, the task asks for it and the
-turn's record lists it in `approvals`, so a client that connects later can
-find it.
+The harness images run their harnesses without asking: an agent reads,
+writes and runs what it needs to in its sandbox. Some requests for
+permission are still made, and wait for a person:
 
-In the web UI, the request shows in the conversation with what the agent is
-about to do and the answers that its harness offers, and the project's
-overview says that an agent is waiting for you.
+- **Claude Code** asks to approve a plan after the model enters plan mode,
+  asks before removals of a whole directory such as `rm -rf .`, and asks
+  when the workspace's own settings say so.
+- **Codex** asks whether to implement a plan after a message that begins
+  with `/plan`.
+- **OpenCode** asks when the workspace's own configuration says so.
 
-![A request for approval in a conversation](../../../assets/screens/approval.png)
+## A turn that waits
 
-- **What a harness asks depends on the harness** and on how its image
-  configures it. Aviary passes the requests and the answers through
-  unchanged, except that the runner itself allows calls to
-  [`show`](./surfaces.md) when the image sets `AVIARY_MCP_TOOL_TITLE`. The
-  images in this repository start their harnesses so that they do not ask
-  before acting: see [Harness images](../operate/harness-images.md). Claude
-  Code still asks whether to carry out a plan that it made in plan mode, and
-  asks for confirmation before a few actions in any mode.
-- **A request waits until a person answers it.** Meanwhile the session's
-  sandbox goes to sleep as an idle one does (see
-  [Sessions and storage](../operate/storage.md#the-life-of-a-sandbox)), and
-  the answer wakes it where it left off. Time spent waiting does not count
-  toward `runtime.maxTurnSeconds`. Cancelling the turn ends its requests as
-  `cancelled`.
-- **What an option does depends on the harness too.** After a refusal,
-  Claude Code tells the model and goes on, but a refused plan ends the turn.
-  The answer to a plan also sets how Claude Code continues: with “Yes, and
-  bypass permissions” it keeps acting without asking, and with “Yes,
-  manually approve edits” it asks before acting for the rest of the session.
-- **Approval is not a security boundary.** The harness that asks runs in
-  the sandbox, next to the agent's tools and as the same user. Approval
-  keeps a well-meaning agent from acting on a mistake. What a sandbox can
-  reach is limited by its egress policy, whatever was approved.
+When the harness asks, the turn waits for an answer, and its task requires
+input: its status says what the harness wants to do and offers options,
+such as "Allow once" and "Reject". The sandbox sleeps while the turn waits
+longer than sessions stay idle, and wakes when the answer comes. The time
+that a turn waits does not count toward the time that a turn may run.
+
+## Answer
+
+`aviary chat` shows the request and its options:
+
+```
+Permission required: rm -r build.
+  1) Allow once
+  2) Reject
+answer> 1
+```
+
+An A2A client answers with a message to the task: a
+[structured input](../reference/api/a2a.md#approvals) with the chosen
+option, or text that names it. An answer that names none of the options is
+asked again. The first answer to a request stands, and the turn goes on.
+Cancelling the turn cancels the request.

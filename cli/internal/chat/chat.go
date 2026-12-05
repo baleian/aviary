@@ -1,0 +1,421 @@
+// Package chat lets a person talk to an agent over A2A in a terminal: it
+// sends what the person writes, shows what the agent says as it comes, with
+// a line for each tool call, thought and plan, and asks the person when the
+// agent's harness asks for permission.
+package chat
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"iter"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"unicode/utf8"
+
+	"github.com/a2aproject/a2a-go/v2/a2a"
+	"github.com/a2aproject/a2a-go/v2/a2aext/structuredinput"
+)
+
+// Activity is the URI of Aviary's activity extension, with which an agent
+// tells what it does in a turn besides what it says.
+const Activity = "https://github.com/baleian/aviary/blob/main/docs/src/content/docs/reference/extensions/activity/v1.md"
+
+// noteWidth is the most characters of a note's text that are shown.
+const noteWidth = 100
+
+// Remote is what a conversation uses of an A2A client.
+type Remote interface {
+	SendStreamingMessage(ctx context.Context, request *a2a.SendMessageRequest) iter.Seq2[a2a.Event, error]
+	CancelTask(ctx context.Context, request *a2a.CancelTaskRequest) (*a2a.Task, error)
+}
+
+// Conversation is a conversation with an agent, in one session.
+type Conversation struct {
+	Remote Remote
+	// Session is the session to continue, or empty for a new one. The
+	// conversation sets it when the agent begins a session.
+	Session string
+	// Out shows what the agent says, and Notes the rest: what it does, the
+	// session's ID, and what it asks.
+	Out, Notes io.Writer
+	// Prompt shows a prompt before each line that the conversation reads.
+	Prompt bool
+	// Interrupts are the person's interrupts: during a turn, one cancels
+	// the turn, and otherwise it ends the conversation.
+	Interrupts <-chan os.Signal
+
+	lines <-chan string
+	// mu serializes what the conversation shows, since an interrupt shows a
+	// note while a turn streams.
+	mu sync.Mutex
+	// midline reports whether Out is in the middle of a line.
+	midline bool
+}
+
+// Listen has the conversation read the person's lines from in.
+func (c *Conversation) Listen(in io.Reader) {
+	lines := make(chan string)
+	go func() {
+		defer close(lines)
+		scanner := bufio.NewScanner(in)
+		scanner.Buffer(make([]byte, 64<<10), 1<<20)
+		for scanner.Scan() {
+			lines <- scanner.Text()
+		}
+	}()
+	c.lines = lines
+}
+
+// read returns the person's next line, after the prompt, and false if there
+// is none: the input ended or the person interrupted.
+func (c *Conversation) read(ctx context.Context, prompt string) (string, bool) {
+	if c.Prompt {
+		fmt.Fprint(c.Notes, prompt)
+	}
+	select {
+	case line, more := <-c.lines:
+		return line, more
+	case <-c.Interrupts:
+		fmt.Fprintln(c.Notes)
+		return "", false
+	case <-ctx.Done():
+		return "", false
+	}
+}
+
+// Run sends each line that the person writes as a message, and shows the
+// agent's turn, until the input ends or the person interrupts.
+func (c *Conversation) Run(ctx context.Context) error {
+	for {
+		text, more := c.read(ctx, "> ")
+		if !more {
+			return ctx.Err()
+		}
+		if strings.TrimSpace(text) == "" {
+			continue
+		}
+		if err := c.Say(ctx, text); err != nil {
+			return err
+		}
+	}
+}
+
+// Say sends the agent a message, and shows its turn until the turn ends. When
+// the agent's harness asks for permission, Say asks the person and passes the
+// answer on.
+func (c *Conversation) Say(ctx context.Context, text string) error {
+	message := a2a.NewMessage(a2a.MessageRoleUser, a2a.NewTextPart(text))
+	message.ContextID = c.Session
+	t := &turn{conversation: c}
+	for {
+		if err := t.stream(ctx, message); errors.Is(err, errDropped) {
+			c.note("interrupted before the agent took the message")
+			return nil
+		} else if err != nil {
+			return err
+		}
+		if t.state != a2a.TaskStateInputRequired {
+			return t.end()
+		}
+		answer, err := c.ask(ctx, t)
+		if err != nil || answer == nil {
+			return err
+		}
+		message = answer
+	}
+}
+
+// turn is what a conversation knows of a turn as it streams.
+type turn struct {
+	conversation *Conversation
+	task         *a2a.Task
+	// said is what the agent has said in the turn, as shown.
+	said string
+	// thought is what the agent thinks, until it is shown.
+	thought strings.Builder
+	state   a2a.TaskState
+	// status is the turn's last status message.
+	status *a2a.Message
+}
+
+// errDropped means that the person interrupted before the agent took the
+// message.
+var errDropped = errors.New("the message was dropped")
+
+// stream sends the message and shows what the stream tells until it ends.
+// An interrupt cancels the turn, whose stream then tells how it ended.
+func (t *turn) stream(ctx context.Context, message *a2a.Message) error {
+	c := t.conversation
+	streaming, stop := context.WithCancel(ctx)
+	defer stop()
+	var id a2a.TaskID
+	if t.task != nil {
+		id = t.task.ID
+	}
+	known := make(chan a2a.TaskID, 1)
+	dropped := make(chan struct{})
+	go func(id a2a.TaskID) {
+		for {
+			select {
+			case id = <-known:
+			case <-c.Interrupts:
+				if id == "" {
+					close(dropped)
+					stop()
+					return
+				}
+				c.note("cancelling")
+				_, _ = c.Remote.CancelTask(context.WithoutCancel(ctx), &a2a.CancelTaskRequest{ID: id})
+			case <-streaming.Done():
+				return
+			}
+		}
+	}(id)
+	for event, err := range c.Remote.SendStreamingMessage(streaming, &a2a.SendMessageRequest{Message: message}) {
+		if err != nil {
+			select {
+			case <-dropped:
+				return errDropped
+			default:
+			}
+			return err
+		}
+		if task, isTask := event.(*a2a.Task); isTask && t.task == nil {
+			t.task = task
+			known <- task.ID
+		}
+		t.tell(event)
+	}
+	return nil
+}
+
+// tell shows an event of a turn's stream.
+func (t *turn) tell(event a2a.Event) {
+	c := t.conversation
+	switch event := event.(type) {
+	case *a2a.Task:
+		if c.Session == "" {
+			c.Session = event.ContextID
+			c.note("session " + event.ContextID)
+		}
+		var said strings.Builder
+		for _, artifact := range event.Artifacts {
+			for _, part := range artifact.Parts {
+				said.WriteString(part.Text())
+			}
+		}
+		// A task that is streamed again has what was shown already.
+		t.say(strings.TrimPrefix(said.String(), t.said))
+		t.status, t.state = event.Status.Message, event.Status.State
+	case *a2a.TaskArtifactUpdateEvent:
+		for _, part := range event.Artifact.Parts {
+			t.say(part.Text())
+		}
+	case *a2a.TaskStatusUpdateEvent:
+		t.status, t.state = event.Status.Message, event.Status.State
+		t.act(event.Metadata)
+	}
+}
+
+// say shows what the agent says.
+func (t *turn) say(text string) {
+	if text == "" {
+		return
+	}
+	t.flushThought()
+	t.said += text
+	c := t.conversation
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	fmt.Fprint(c.Out, text)
+	c.midline = !strings.HasSuffix(text, "\n")
+}
+
+// act shows what the agent does, as the activity extension tells it.
+func (t *turn) act(metadata map[string]any) {
+	told, _ := metadata[Activity].(map[string]any)
+	data, _ := told["data"].(map[string]any)
+	field := func(name string) string {
+		value, _ := data[name].(string)
+		return value
+	}
+	if told["type"] != "thought.delta" {
+		// A thought ends where the agent does something else.
+		t.flushThought()
+	}
+	switch told["type"] {
+	case "thought.delta":
+		if begins, _ := data["begins"].(bool); begins {
+			t.flushThought()
+		}
+		t.thought.WriteString(field("text"))
+	case "tool.call":
+		title := field("title")
+		if title == "" {
+			title = field("kind")
+		}
+		t.conversation.note(title)
+	case "tool.update":
+		if field("status") == "failed" {
+			t.conversation.note("failed: " + field("title"))
+		}
+	case "plan.update":
+		entries, _ := data["entries"].([]any)
+		done := 0
+		for _, entry := range entries {
+			if status, _ := entry.(map[string]any)["status"].(string); status == "completed" {
+				done++
+			}
+		}
+		t.conversation.note(fmt.Sprintf("plan: %d of %d steps done", done, len(entries)))
+	case "mcp.unsupported":
+		t.conversation.note("the harness cannot use the MCP server " + field("name"))
+	}
+}
+
+// flushThought shows what the agent has thought since the last time.
+func (t *turn) flushThought() {
+	if thought := strings.Join(strings.Fields(t.thought.String()), " "); thought != "" {
+		t.conversation.note("thinking: " + thought)
+	}
+	t.thought.Reset()
+}
+
+// end shows how the turn ended.
+func (t *turn) end() error {
+	t.flushThought()
+	c := t.conversation
+	c.endLine()
+	why := textOf(t.status)
+	switch t.state {
+	case a2a.TaskStateCompleted:
+		return nil
+	case a2a.TaskStateCanceled:
+		c.note("cancelled")
+		return nil
+	case a2a.TaskStateFailed:
+		return fmt.Errorf("the turn failed: %s", why)
+	case a2a.TaskStateRejected:
+		return fmt.Errorf("the turn expired: %s", why)
+	}
+	return fmt.Errorf("the turn's stream ended while it is %s", t.state)
+}
+
+// ask shows what the harness asks, and returns the message that answers with
+// the option that the person chooses, or nil if the person gives none.
+func (c *Conversation) ask(ctx context.Context, t *turn) (*a2a.Message, error) {
+	t.flushThought()
+	c.endLine()
+	request, err := structuredinput.ParseRequest(t.status)
+	if err != nil {
+		return nil, err
+	}
+	options := optionsOf(request)
+	fmt.Fprintln(c.Notes, firstLine(textOf(t.status)))
+	for i, option := range options {
+		fmt.Fprintf(c.Notes, "  %d) %s\n", i+1, option.name)
+	}
+	for {
+		line, more := c.read(ctx, "answer> ")
+		if !more {
+			return nil, ctx.Err()
+		}
+		chosen := strings.TrimSpace(line)
+		if chosen == "" {
+			continue
+		}
+		if n, err := strconv.Atoi(chosen); err == nil && n >= 1 && n <= len(options) {
+			chosen = options[n-1].id
+		}
+		for _, option := range options {
+			if strings.EqualFold(chosen, option.id) || strings.EqualFold(chosen, option.name) {
+				return structuredinput.NewResponse(t.task, request, map[string]string{"option": option.id})
+			}
+		}
+		if len(options) == 0 {
+			// The agent reads the answer itself.
+			return a2a.NewMessageForTask(a2a.MessageRoleUser, t.task, a2a.NewTextPart(chosen)), nil
+		}
+		fmt.Fprintf(c.Notes, "Choose a number from 1 to %d.\n", len(options))
+	}
+}
+
+// option is an option of a request for permission.
+type option struct {
+	id, name string
+}
+
+// optionsOf returns the options of a request for permission, as its schema
+// lists them, or none if it lists none.
+func optionsOf(request *structuredinput.Request) []option {
+	if request == nil || request.Schema == nil {
+		return nil
+	}
+	chosen := request.Schema.Properties["option"]
+	if chosen == nil {
+		return nil
+	}
+	var options []option
+	for _, each := range chosen.OneOf {
+		if each.Const == nil {
+			continue
+		}
+		id, _ := (*each.Const).(string)
+		name := each.Title
+		if name == "" {
+			name = id
+		}
+		options = append(options, option{id: id, name: name})
+	}
+	return options
+}
+
+// textOf returns the text of the message's parts.
+func textOf(message *a2a.Message) string {
+	if message == nil {
+		return ""
+	}
+	var texts []string
+	for _, part := range message.Parts {
+		if text := part.Text(); text != "" {
+			texts = append(texts, text)
+		}
+	}
+	return strings.Join(texts, "\n")
+}
+
+func firstLine(text string) string {
+	line, _, _ := strings.Cut(text, "\n")
+	return line
+}
+
+// note shows a line of what the conversation tells the person, cut to
+// noteWidth characters.
+func (c *Conversation) note(text string) {
+	if utf8.RuneCountInString(text) > noteWidth {
+		text = string([]rune(text)[:noteWidth-1]) + "…"
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.endLineLocked()
+	fmt.Fprintln(c.Notes, "· "+text)
+}
+
+// endLine ends the line of what the agent says, if it has not ended.
+func (c *Conversation) endLine() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.endLineLocked()
+}
+
+func (c *Conversation) endLineLocked() {
+	if c.midline {
+		fmt.Fprintln(c.Out)
+		c.midline = false
+	}
+}

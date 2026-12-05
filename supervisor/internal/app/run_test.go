@@ -1,0 +1,131 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"aviary/supervisor/internal/sandbox"
+	"aviary/supervisor/internal/store"
+	"aviary/supervisor/internal/store/storetest"
+)
+
+// encode returns the value as JSON.
+func encode(t *testing.T, value any) string {
+	t.Helper()
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(encoded)
+}
+
+// settings are the settings in the environment that the driver needs.
+var settings = map[string]string{
+	harnesses:        `{"opencode": {"image": "registry.example.com/opencode@sha256:0123", "resources": {"limits": {"cpu": "2"}}}}`,
+	sandboxHosts:     `["https://*", "http://pypi.example.com:8080"]`,
+	sandboxLocalhost: "host.example.com",
+	sandboxIdle:      "60",
+	sandboxRetention: "0",
+	maxQueueWait:     "120",
+	maxStartup:       "300",
+	maxTurn:          "1800",
+	maxQueuedTurns:   "500",
+	maxMessageBytes:  "1048576",
+}
+
+func setting(t *testing.T, changes map[string]string) {
+	for name, value := range settings {
+		t.Setenv(name, value)
+	}
+	for name, value := range changes {
+		t.Setenv(name, value)
+	}
+}
+
+func TestTheDriverIsConfiguredFromTheEnvironment(t *testing.T) {
+	setting(t, nil)
+	config, err := driverConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if config.Harnesses["opencode"].Image != "registry.example.com/opencode@sha256:0123" || len(config.Hosts) != 2 ||
+		config.Hosts[1] != (sandbox.Host{Name: "pypi.example.com", Port: 8080}) || config.Localhost != "host.example.com" ||
+		config.Idle != time.Minute || config.Retention != 0 || config.MaxTurn != 30*time.Minute || config.MaxQueuedTurns != 500 ||
+		config.MaxMessageBytes != 1<<20 {
+		t.Errorf("config = %+v", config)
+	}
+
+	for name, value := range map[string]string{
+		harnesses:        `{"opencode": {}}`,
+		sandboxHosts:     `["ftp://example.com"]`,
+		sandboxLocalhost: "localhost",
+		sandboxIdle:      "-1",
+		maxTurn:          "0",
+		maxMessageBytes:  "a lot",
+	} {
+		setting(t, map[string]string{name: value})
+		if _, err := driverConfig(); err == nil || !strings.Contains(err.Error(), name) {
+			t.Errorf("%s=%s: %v", name, value, err)
+		}
+	}
+	setting(t, map[string]string{maxTurn: ""})
+	if _, err := driverConfig(); err == nil || !strings.Contains(err.Error(), maxTurn+" is not set") {
+		t.Errorf("without %s: %v", maxTurn, err)
+	}
+}
+
+func TestTheAPIAddressIsOptional(t *testing.T) {
+	for value, want := range map[string]string{"": "", "https://aviary.example.com/": "https://aviary.example.com"} {
+		t.Setenv(apiURL, value)
+		if address, err := apiAddress(); err != nil || address != want {
+			t.Errorf("%q: %q, %v", value, address, err)
+		}
+	}
+	t.Setenv(apiURL, "aviary.example.com")
+	if _, err := apiAddress(); err == nil {
+		t.Error("an address without a scheme was taken")
+	}
+}
+
+func TestRunMigrates(t *testing.T) {
+	database := storetest.Empty(t)
+	t.Setenv(databaseURL, database)
+	ctx := context.Background()
+	if err := Run(ctx, []string{"migrate"}); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(ctx, database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	if err := Run(ctx, []string{"migrate", "0"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Open(ctx, database); err == nil {
+		t.Error("the store opens a database migrated down to nothing")
+	}
+	if err := Run(ctx, []string{"migrate", "first"}); err == nil {
+		t.Error("migrate took a version that is not a number")
+	}
+	if err := Run(ctx, []string{"serve"}); err == nil || !strings.Contains(err.Error(), "usage") {
+		t.Errorf("an unknown command: %v", err)
+	}
+	t.Setenv(databaseURL, "")
+	if err := Run(ctx, nil); err == nil || !strings.Contains(err.Error(), databaseURL) {
+		t.Errorf("without a database: %v", err)
+	}
+
+	// A migration waits a while for a database that does not take
+	// connections yet.
+	patience := databasePatience
+	t.Cleanup(func() { databasePatience = patience })
+	databasePatience = 100 * time.Millisecond
+	t.Setenv(databaseURL, "postgres://aviary@127.0.0.1:1/aviary?connect_timeout=1")
+	if err := Run(ctx, []string{"migrate"}); err == nil || !strings.Contains(err.Error(), "connect to database") {
+		t.Errorf("migrate an unreachable database: %v", err)
+	}
+}

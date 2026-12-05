@@ -1,13 +1,9 @@
-/target/
 /.env
 /.out/
-/web/dist/
-/web/node_modules/
-/runner/a2ui/dist/
-/runner/a2ui/node_modules/
-/deploy/charts/aviary/charts/
-/deploy/charts/substrate/crds/
-/deploy/charts/substrate/templates/upstream.yaml
+# Generated from the Agent Substrate release by make.
+/deploy/charts/aviary/crds/
+/deploy/charts/aviary/files/substrate-setup.sql
+/deploy/charts/aviary/templates/substrate/upstream.yaml
 /docs/.astro/
 /docs/dist/
 /docs/node_modules/

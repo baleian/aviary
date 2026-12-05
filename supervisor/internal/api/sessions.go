@@ -1,0 +1,124 @@
+package api
+
+import (
+	"net/http"
+
+	"github.com/google/uuid"
+
+	v1 "aviary/api/v1"
+	"aviary/supervisor/internal/store"
+)
+
+// sessionShown returns the session as a response shows it, with its newest
+// turn if it has one.
+func sessionShown(session store.Session, last *store.Turn) v1.Session {
+	shown := v1.Session{
+		ID: session.ID.String(), AgentID: session.AgentID.String(), Title: session.Title,
+		CreatedAt: session.CreatedAt, EndedAt: session.EndedAt, EndReason: session.EndReason,
+		Sandbox: session.SandboxState,
+	}
+	if last != nil {
+		turn := turnShown(*last)
+		shown.LastTurn = &turn
+	}
+	return shown
+}
+
+// turnShown returns the turn as a response shows it. A turn that waits for a
+// Supervisor to follow it is running.
+func turnShown(turn store.Turn) v1.Turn {
+	state := turn.State
+	if state == store.TurnDispatching {
+		state = store.TurnRunning
+	}
+	return v1.Turn{
+		ID: turn.ID.String(), State: state, Waiting: turn.WaitingSince != nil && turn.EndedAt == nil,
+		CreatedAt: turn.CreatedAt, EndedAt: turn.EndedAt,
+	}
+}
+
+// sessionsShown returns the sessions as a response shows them, each with its
+// newest turn.
+func (a *api) sessionsShown(r *http.Request, sessions ...store.Session) ([]v1.Session, error) {
+	ids := make([]uuid.UUID, len(sessions))
+	for i, session := range sessions {
+		ids[i] = session.ID
+	}
+	last, err := a.store.LastTurns(r.Context(), ids)
+	if err != nil {
+		return nil, err
+	}
+	shown := make([]v1.Session, len(sessions))
+	for i, session := range sessions {
+		var turn *store.Turn
+		if found, ok := last[session.ID]; ok {
+			turn = &found
+		}
+		shown[i] = sessionShown(session, turn)
+	}
+	return shown, nil
+}
+
+// listSessions lists the agent's sessions, newest first, a page at a time:
+// limit sessions with IDs below before.
+func (a *api) listSessions(w http.ResponseWriter, r *http.Request) error {
+	agent, err := a.agent(r)
+	if err != nil {
+		return err
+	}
+	limit, err := queryNumber(r, "limit", defaultListed, maxListed)
+	if err != nil {
+		return err
+	}
+	before, err := queryID(r, "before", uuid.Max)
+	if err != nil {
+		return err
+	}
+	sessions, err := a.store.Sessions(r.Context(), agent.ID, before, limit)
+	if err != nil {
+		return err
+	}
+	shown, err := a.sessionsShown(r, sessions...)
+	if err != nil {
+		return err
+	}
+	respond(w, http.StatusOK, v1.Sessions{Sessions: shown})
+	return nil
+}
+
+func (a *api) getSession(w http.ResponseWriter, r *http.Request) error {
+	id, err := pathID(r, "session")
+	if err != nil {
+		return err
+	}
+	session, err := a.store.Session(r.Context(), id)
+	if err != nil {
+		return err
+	}
+	shown, err := a.sessionsShown(r, session)
+	if err != nil {
+		return err
+	}
+	respond(w, http.StatusOK, shown[0])
+	return nil
+}
+
+// endSession ends the session and deletes its sandbox, and returns the ended
+// session. Ending a session that has ended deletes its sandbox if that
+// failed before.
+func (a *api) endSession(w http.ResponseWriter, r *http.Request) error {
+	id, err := pathID(r, "session")
+	if err != nil {
+		return err
+	}
+	session, err := a.driver.EndSession(r.Context(), id)
+	if err != nil {
+		return err
+	}
+	shown, err := a.sessionsShown(r, session)
+	if err != nil {
+		return err
+	}
+	respond(w, http.StatusOK, shown[0])
+	return nil
+}

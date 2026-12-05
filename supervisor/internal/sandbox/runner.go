@@ -44,9 +44,6 @@ func (r *Refusal) Is(target error) bool {
 // runner then stops that turn.
 var ErrBusy = errors.New("runner is busy with another turn")
 
-// ErrNoRoom means that the sandbox's home has no room for a file.
-var ErrNoRoom = errors.New("the home has no room")
-
 // Runner is a client of the runner in a sandbox. Its responses come from the
 // sandbox, which the agent controls, so they are not trusted.
 type Runner struct {
@@ -74,12 +71,6 @@ func RunnerAt(address string) *Runner {
 // that the running harness started with.
 type Turn struct {
 	Text string `json:"text"`
-	// Files are the paths at which PutFile wrote the message's files, in the
-	// message's order. The runner links them in the prompt.
-	Files []string `json:"files,omitempty"`
-	// Links are the files elsewhere that the message names, in order. The
-	// runner links them in the prompt after the message's files.
-	Links []Link `json:"links,omitempty"`
 	// Instructions are given to the agent before every turn.
 	Instructions string `json:"instructions"`
 	// Environment holds environment variables of the harness, such as the
@@ -87,34 +78,26 @@ type Turn struct {
 	Environment map[string]string `json:"environment"`
 	// McpServers are the MCP servers that the harness can use in the turn.
 	McpServers []McpServer `json:"mcp_servers,omitempty"`
-	// Action is what a person did on a surface of an earlier turn, when the
-	// message is such an action.
-	Action json.RawMessage `json:"action,omitempty"`
-	// Surfaces reports whether the sender of the message shows the surfaces
-	// that the agent draws. For a sender that shows none, the runner gives
-	// the harness nothing to draw them with.
-	Surfaces bool `json:"surfaces"`
 }
 
-// Link names a file elsewhere by its address, and by its name if it has
-// one.
-type Link struct {
-	URL  string `json:"url"`
-	Name string `json:"name,omitempty"`
-}
-
-// McpServer is an MCP server as a harness reaches it.
+// McpServer is an MCP server as a harness reaches or runs it.
 type McpServer struct {
 	// ID identifies the server in the turn's events.
 	ID uuid.UUID `json:"id"`
 	// Name names the server, and its tools, to the harness.
 	Name string `json:"name"`
-	// Transport is "http" for Streamable HTTP, or "sse".
+	// Transport is "http" for a server at URL, over Streamable HTTP, or
+	// "stdio" for one that the harness runs as Command.
 	Transport string `json:"transport"`
-	URL       string `json:"url"`
-	// Headers go with every request to the server. A secret header has a
-	// placeholder, which the egress gateway replaces.
+	URL       string `json:"url,omitempty"`
+	// Headers go with every request to the server. Each has a placeholder
+	// for its value, which the egress gateway replaces.
 	Headers []McpHeader `json:"headers,omitempty"`
+	// Command, Args and Env are the command, its arguments and its
+	// environment variables.
+	Command string            `json:"command,omitempty"`
+	Args    []string          `json:"args,omitempty"`
+	Env     map[string]string `json:"env,omitempty"`
 }
 
 // McpHeader is a header of the requests to an MCP server.
@@ -155,14 +138,6 @@ func (r *Runner) Cancel(ctx context.Context, turn uuid.UUID) error {
 func (r *Runner) Answer(ctx context.Context, turn uuid.UUID, request, option string) error {
 	path := "/turns/" + turn.String() + "/approvals/" + url.PathEscape(request)
 	return r.tell(ctx, http.MethodPut, path, map[string]string{"option_id": option})
-}
-
-// AnswerSurface sends the runner what a person said on a surface, for the
-// turn's call that waits on it as request. It returns ErrNotFound if the
-// runner does not have the turn.
-func (r *Runner) AnswerSurface(ctx context.Context, turn uuid.UUID, request string, answer json.RawMessage) error {
-	path := "/turns/" + turn.String() + "/surfaces/" + url.PathEscape(request)
-	return r.tell(ctx, http.MethodPut, path, answer)
 }
 
 // Events calls each for the events of the turn after the one numbered after,
@@ -236,36 +211,6 @@ func (r *Runner) Events(ctx context.Context, turn uuid.UUID, after uint64, each 
 	}
 	if err := lines.Err(); err != nil {
 		return r.cut(ctx, err)
-	}
-	return nil
-}
-
-// PutFile has the runner write a message's file, of size bytes, at the path
-// in the home's attachments. The path is relative, with slashes between its
-// elements. An existing file is replaced. It returns ErrNoRoom if the home
-// has no room for the file.
-func (r *Runner) PutFile(ctx context.Context, path string, file io.Reader, size int64) error {
-	elements := strings.Split(path, "/")
-	for i, element := range elements {
-		elements[i] = url.PathEscape(element)
-	}
-	asked := "/files/" + strings.Join(elements, "/")
-	request, err := http.NewRequestWithContext(ctx, http.MethodPut, r.address+asked, file)
-	if err != nil {
-		return err
-	}
-	r.name(request)
-	request.ContentLength = size
-	answer, err := r.http.Do(request)
-	if err != nil {
-		return fmt.Errorf("runner: %w", err)
-	}
-	defer answer.Body.Close()
-	switch {
-	case answer.StatusCode == http.StatusInsufficientStorage:
-		return ErrNoRoom
-	case answer.StatusCode < 200 || answer.StatusCode > 299:
-		return refused(answer, http.MethodPut+" "+asked)
 	}
 	return nil
 }

@@ -1,29 +1,24 @@
-// Package driver dispatches queued turns, runs each in its session's sandbox
-// and records the events that the sandbox's runner reports.
+// Package driver takes the messages to agents as turns, dispatches the
+// queued turns, runs each in its session's sandbox and records the events
+// that the sandbox's runner reports.
 package driver
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"maps"
-	"math"
 	"slices"
-	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
 
-	"aviary/supervisor/events"
-	"aviary/supervisor/internal/credentials"
+	"aviary/supervisor/internal/events"
 	"aviary/supervisor/internal/metrics"
 	"aviary/supervisor/internal/sandbox"
-	"aviary/supervisor/store"
+	"aviary/supervisor/internal/store"
 )
 
 const (
@@ -47,14 +42,6 @@ const (
 	// CancelGrace is the default time that a cancelled turn has to stop by
 	// itself before its sandbox is stopped.
 	CancelGrace = 30 * time.Second
-	// UnsentFor is the default time for which an attachment is kept while no
-	// message carries it.
-	UnsentFor = time.Hour
-	// WaitAwake is the default time that a turn's sandbox stays awake once a
-	// call of its agent waits for a person to answer on a surface, so that a
-	// quick answer does not wait for the sandbox to wake. It must be shorter
-	// than the time a harness waits for a tool call before it gives up.
-	WaitAwake = 10 * time.Second
 )
 
 // Sandboxes manages the sandbox of each session. It is implemented by
@@ -72,14 +59,6 @@ type Sandboxes interface {
 	Runner(name string) *sandbox.Runner
 }
 
-// Objects keeps the files that messages carry. It is implemented by
-// *objects.Store.
-type Objects interface {
-	Put(ctx context.Context, key string, body io.Reader, size int64) error
-	Get(ctx context.Context, key string) (io.ReadCloser, int64, error)
-	Delete(ctx context.Context, key string) error
-}
-
 type Config struct {
 	// Harnesses are the harnesses that agents can use, by name.
 	Harnesses map[string]sandbox.Harness
@@ -90,12 +69,10 @@ type Config struct {
 	// localhost or a loopback address in a model provider's or an MCP
 	// server's URL.
 	Localhost string
-	// Idle is how long a session's sandbox may go unused, without a running
-	// turn or a request for its files, before it is put to sleep. A turn may
-	// wait for a person that long before its sandbox is put to sleep, or
-	// WaitAwake for an answer on a surface if that is shorter. Zero keeps idle
-	// sandboxes awake until another sandbox needs their room or their worker
-	// goes away.
+	// Idle is how long a session's sandbox may go without a running turn
+	// before it is put to sleep. A turn may wait for a person that long
+	// before its sandbox is put to sleep. Zero keeps idle sandboxes awake
+	// until another sandbox needs their room or their worker goes away.
 	Idle time.Duration
 	// Retention is how long a session is kept after its last message. After
 	// that its sandbox is deleted, and the session ends. Zero keeps it until
@@ -106,7 +83,7 @@ type Config struct {
 	// no limit.
 	MaxStartup time.Duration
 	// MaxTurn limits the time a turn runs after it is dispatched, not
-	// counting the time that its requests wait for a person.
+	// counting the time that it waits for a person.
 	MaxTurn time.Duration
 	// MaxQueueWait limits the time a turn may be queued before it expires.
 	// Zero means no limit.
@@ -114,26 +91,12 @@ type Config struct {
 	// MaxQueuedTurns limits the number of queued turns. Further messages are
 	// refused. Zero means no limit.
 	MaxQueuedTurns int
-	// Objects keeps the files that messages carry. Without it, messages
-	// carry none.
-	Objects Objects
-	// MaxAttachmentBytes limits the size of a file that a message carries.
-	MaxAttachmentBytes int64
-	// MaxAttachments limits the number of files that a message carries.
-	// Zero means that the installation takes none.
-	MaxAttachments int
-	// MaxFileBytes limits the size of a file that is written into a
-	// session's workspace.
-	MaxFileBytes int64
 	// MaxMessageBytes limits the size of a request that sends an agent a
-	// message over A2A, with the files that the message has in it.
+	// message.
 	MaxMessageBytes int64
-	// Sweep, CancelGrace, UnsentFor and WaitAwake default to the constants
-	// of the same name.
+	// Sweep and CancelGrace default to the constants of the same name.
 	Sweep       time.Duration
 	CancelGrace time.Duration
-	UnsentFor   time.Duration
-	WaitAwake   time.Duration
 }
 
 type Driver struct {
@@ -141,13 +104,11 @@ type Driver struct {
 	// id identifies this Supervisor in the leases of the turns it follows.
 	id        uuid.UUID
 	sandboxes Sandboxes
-	store     store.Store
+	store     *store.Store
 	events    *events.Streams
 	metrics   *metrics.Metrics
 	wake      chan struct{}
-	// moved is set when a turn leaves the queue without being dispatched.
-	moved  atomic.Bool
-	sweeps int
+	sweeps    int
 
 	mu        sync.Mutex
 	following map[uuid.UUID]*orders
@@ -158,23 +119,17 @@ type orders struct {
 	// leave stops following the turn.
 	leave context.CancelFunc
 	// stop is signaled when the turn is cancelled, and answers when one of
-	// its requests for a person may have been answered.
+	// its approval requests may have been answered.
 	stop, answers chan struct{}
 }
 
 // New returns a Driver that runs turns in sandboxes.
-func New(config Config, sandboxes Sandboxes, st store.Store, ev *events.Streams, m *metrics.Metrics) *Driver {
+func New(config Config, sandboxes Sandboxes, st *store.Store, ev *events.Streams, m *metrics.Metrics) *Driver {
 	if config.Sweep == 0 {
 		config.Sweep = Sweep
 	}
 	if config.CancelGrace == 0 {
 		config.CancelGrace = CancelGrace
-	}
-	if config.UnsentFor == 0 {
-		config.UnsentFor = UnsentFor
-	}
-	if config.WaitAwake == 0 {
-		config.WaitAwake = WaitAwake
 	}
 	return &Driver{
 		config: config, id: uuid.New(), sandboxes: sandboxes, store: st, events: ev, metrics: m,
@@ -200,6 +155,12 @@ func (d *Driver) Localhost() string {
 	return d.config.Localhost
 }
 
+// MaxMessageBytes returns the limit on the size of a request that sends an
+// agent a message.
+func (d *Driver) MaxMessageBytes() int64 {
+	return d.config.MaxMessageBytes
+}
+
 // Wake has the driver dispatch queued turns soon. It does not block.
 func (d *Driver) Wake() {
 	select {
@@ -209,24 +170,60 @@ func (d *Driver) Wake() {
 	}
 }
 
-// Accept queues the message as the session's next turn. by is the user who
-// sent it, or uuid.Nil if requests are not authenticated. It returns
-// ErrTooManyAttachments if the message carries more than MaxAttachments
-// attachments, and the errors of store.CreateTurn.
-func (d *Driver) Accept(ctx context.Context, sessionID, by uuid.UUID, message store.Message) (store.Turn, error) {
-	if len(message.Attachments) > d.config.MaxAttachments {
-		return store.Turn{}, ErrTooManyAttachments
+// Accept queues the message as the next turn of the session, or as the first
+// turn of a new session of the agent if sessionID is uuid.Nil. The text is
+// kept in the event log, not in the store. Accept returns the errors of
+// store.CreateSession and store.CreateTurn.
+func (d *Driver) Accept(ctx context.Context, agentID, sessionID uuid.UUID, text string) (store.Turn, error) {
+	id, err := uuid.NewV7()
+	if err != nil {
+		return store.Turn{}, err
 	}
-	turn, queued, err := d.store.CreateTurn(ctx, sessionID, by, message, d.config.MaxQueuedTurns)
+	var turn store.Turn
+	var queued int
+	if sessionID == uuid.Nil {
+		_, turn, queued, err = d.store.CreateSession(ctx, agentID, id, d.config.MaxQueuedTurns)
+	} else {
+		turn, queued, err = d.store.CreateTurn(ctx, id, sessionID, d.config.MaxQueuedTurns)
+	}
 	switch {
-	case err == nil:
-		d.metrics.Accepted(queued)
 	case errors.Is(err, store.ErrQueueFull):
 		d.metrics.Refused(metrics.QueueFull)
 	case errors.Is(err, store.ErrSessionBusy):
 		d.metrics.Refused(metrics.SessionBusy)
 	}
-	return turn, err
+	if err != nil {
+		return store.Turn{}, err
+	}
+	d.metrics.Accepted(queued)
+	if err := d.events.KeepMessage(ctx, id, text); err != nil {
+		// The turn cannot run without its message.
+		d.end(context.WithoutCancel(ctx), id, false, store.Failure{
+			Reason: store.FailureMessageLost, Message: "the turn's message could not be kept",
+		})
+		return store.Turn{}, fmt.Errorf("keep the message of turn %s: %w", id, err)
+	}
+	d.Wake()
+	return turn, nil
+}
+
+// Cancel asks the turn to stop: a queued turn ends at once, and a dispatched
+// one when its harness has stopped. It returns the turn, and the errors of
+// store.CancelTurn.
+func (d *Driver) Cancel(ctx context.Context, id uuid.UUID) (store.Turn, error) {
+	turn, changed, err := d.store.CancelTurn(ctx, id)
+	if err != nil || !changed {
+		return turn, err
+	}
+	if turn.EndedAt != nil {
+		d.Ended(ctx, turn)
+		return turn, nil
+	}
+	// If this fails, the next sweep of the turn's follower signals it.
+	if err := d.events.AnnounceCancel(ctx, id); err != nil {
+		slog.ErrorContext(ctx, "announce the cancellation of a turn", "turn", id, "error", err)
+	}
+	return turn, nil
 }
 
 // EndSession ends the session and deletes its sandbox with its snapshot. It
@@ -280,13 +277,6 @@ func (d *Driver) discard(ctx context.Context, session store.Session) error {
 	return err
 }
 
-// QueueMoved tells the driver that a turn left the queue without being
-// dispatched, so that the turns behind it are told their new positions.
-func (d *Driver) QueueMoved() {
-	d.moved.Store(true)
-	d.Wake()
-}
-
 // Run dispatches queued turns and follows them until ctx is done, including
 // turns queued while no Supervisor ran. It also takes over turns whose
 // Supervisor is gone.
@@ -334,13 +324,13 @@ func (d *Driver) dispatching(ctx context.Context) {
 // a turn finds no worker with room, even after the idle sandboxes were put
 // to sleep, the turns behind it that need room wait too.
 func (d *Driver) dispatch(ctx context.Context) {
-	expired := d.expire(ctx)
+	d.expire(ctx)
 	next, err := d.store.NextTurns(ctx, nextTurns)
 	if err != nil {
 		slog.ErrorContext(ctx, "read queued turns", "error", err)
 		return
 	}
-	full, dispatched := false, false
+	full := false
 	for _, turn := range next {
 		if turn.SandboxState != store.SandboxAwake {
 			if full = full || !d.place(ctx, turn); full {
@@ -355,13 +345,9 @@ func (d *Driver) dispatch(ctx context.Context) {
 		if !taken {
 			continue
 		}
-		dispatched = true
 		d.metrics.Dispatched(turn.Harness, turn.Waited)
 		// If following fails here, a sweep takes the turn over.
 		d.follow(ctx, turn.TurnID)
-	}
-	if d.moved.Swap(false) || expired || dispatched {
-		d.announcePositions(ctx)
 	}
 }
 
@@ -435,7 +421,7 @@ func (d *Driver) makeRoom(ctx context.Context) bool {
 	}
 	switch err := d.suspend(ctx, idle[0].SessionID, idle[0].Sandbox); {
 	case err == nil:
-		slog.InfoContext(ctx, "idle sandbox put to sleep to make room", "session", idle[0].SessionID, "sandbox", idle[0].Sandbox, "idle", idle[0].Idle)
+		slog.InfoContext(ctx, "idle sandbox put to sleep to make room", "session", idle[0].SessionID, "sandbox", idle[0].Sandbox, "idle", idle[0].Idle.String())
 		return true
 	case !errors.Is(err, sandbox.ErrNotFound):
 		slog.ErrorContext(ctx, "put idle sandbox to sleep to make room", "session", idle[0].SessionID, "sandbox", idle[0].Sandbox, "error", err)
@@ -443,315 +429,19 @@ func (d *Driver) makeRoom(ctx context.Context) bool {
 	return false
 }
 
-// expire ends the turns that have been queued for longer than MaxQueueWait,
-// and reports whether there were any.
-func (d *Driver) expire(ctx context.Context) bool {
+// expire ends the turns that have been queued for longer than MaxQueueWait.
+func (d *Driver) expire(ctx context.Context) {
 	if d.config.MaxQueueWait == 0 {
-		return false
+		return
 	}
 	turns, err := d.store.ExpireTurns(ctx, d.config.MaxQueueWait)
 	if err != nil {
 		slog.ErrorContext(ctx, "expire turns", "error", err)
-		return false
+		return
 	}
 	for _, turn := range turns {
 		d.Ended(ctx, turn)
 	}
-	return len(turns) > 0
-}
-
-func (d *Driver) announcePositions(ctx context.Context) {
-	err := d.store.AnnounceQueue(ctx, func(queued []uuid.UUID) error {
-		for i, turnID := range queued {
-			if err := d.events.AppendQueued(ctx, turnID, i+1); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		slog.ErrorContext(ctx, "announce queue positions", "error", err)
-	}
-}
-
-// lookEvery is the number of sweeps per look at the sandboxes.
-const lookEvery = 6
-
-// orphaned is the age after which a sandbox that its session does not
-// reference is deleted. A younger one may not be recorded for its session
-// yet.
-func (d *Driver) orphaned() time.Duration {
-	return 30 * d.config.Sweep
-}
-
-// look compares the sandboxes with what the sessions record. It deletes the
-// sandboxes that their sessions do not reference and those of sessions that
-// have ended or expired, puts idle sandboxes to sleep, and reverts crashed
-// sandboxes. It also corrects the recorded state of a sandbox that something
-// else has put to sleep, woken or deleted, puts to sleep the sandboxes whose
-// workers go away, and deletes unsent attachments and those of ended sessions.
-// Sandboxes of sessions that the store does not know are left alone.
-func (d *Driver) look(ctx context.Context) {
-	d.evacuate(ctx)
-	// The sessions are read first, so that a sandbox that is not listed is
-	// gone, not new.
-	sessions, err := d.store.SessionsWithSandbox(ctx)
-	if err != nil {
-		slog.ErrorContext(ctx, "list sessions with a sandbox", "error", err)
-		return
-	}
-	sandboxes, err := d.sandboxes.Sandboxes(ctx)
-	if err != nil {
-		slog.ErrorContext(ctx, "list sandboxes", "error", err)
-		return
-	}
-	recorded := make(map[string]store.Session, len(sessions))
-	for _, session := range sessions {
-		recorded[session.Sandbox] = session
-	}
-	for _, made := range sandboxes {
-		session, found := recorded[made.Name]
-		delete(recorded, made.Name)
-		if !found {
-			// The session got the sandbox after the sessions were read, or
-			// does not reference it.
-			sessionID, err := uuid.Parse(made.Session)
-			if err != nil {
-				continue
-			}
-			session, err = d.store.Session(ctx, sessionID)
-			switch {
-			case errors.Is(err, store.ErrNotFound):
-				continue
-			case err != nil:
-				slog.ErrorContext(ctx, "read sandbox session", "sandbox", made.Name, "error", err)
-				continue
-			case session.Sandbox != made.Name:
-				d.reap(ctx, sessionID, made)
-				continue
-			}
-		}
-		d.tend(ctx, session, made)
-	}
-	for _, session := range recorded {
-		d.tend(ctx, session, sandbox.Sandbox{Name: session.Sandbox, State: sandbox.Lost})
-	}
-	if d.config.Idle > 0 {
-		d.lull(ctx)
-	}
-	d.discardAttachments(ctx)
-}
-
-// evacuate puts to sleep, durably, the sandboxes whose workers are going
-// away, so that their snapshots outlive the workers. A sandbox whose snapshot
-// keeps its processes continues its turn on its next worker.
-func (d *Driver) evacuate(ctx context.Context) {
-	names, err := d.sandboxes.Draining(ctx)
-	if err != nil {
-		slog.ErrorContext(ctx, "list sandboxes of workers that go away", "error", err)
-		return
-	}
-	for _, name := range names {
-		if err := d.sandboxes.Suspend(ctx, name, true); err != nil && !errors.Is(err, sandbox.ErrNotFound) {
-			slog.ErrorContext(ctx, "put to sleep a sandbox whose worker goes away", "sandbox", name, "error", err)
-			continue
-		}
-		slog.InfoContext(ctx, "sandbox put to sleep, since its worker goes away", "sandbox", name)
-	}
-}
-
-// tend brings the session's sandbox and its recorded state in line. made is
-// the sandbox as it was listed, lost if it was not.
-func (d *Driver) tend(ctx context.Context, session store.Session, made sandbox.Sandbox) {
-	switch {
-	case session.EndedAt != nil:
-		if err := d.discard(ctx, session); err != nil {
-			slog.ErrorContext(ctx, "delete sandbox of ended session", "session", session.ID, "sandbox", made.Name, "error", err)
-			return
-		}
-		slog.InfoContext(ctx, "sandbox of ended session deleted", "session", session.ID, "sandbox", made.Name)
-	case d.outlived(ctx, session):
-	case made.State == sandbox.Lost:
-		d.lose(ctx, session)
-	case made.State == sandbox.Crashed:
-		d.recover(ctx, session, made)
-	default:
-		d.correct(ctx, session, made)
-	}
-}
-
-// outlived ends the session if its last message is older than Retention
-// and it has no turn that has not ended. It reports whether it tried.
-func (d *Driver) outlived(ctx context.Context, session store.Session) bool {
-	if d.config.Retention == 0 {
-		return false
-	}
-	last, err := d.store.Turns(ctx, session.ID, math.MaxInt32, 1)
-	if err != nil {
-		slog.ErrorContext(ctx, "read last turn of session", "session", session.ID, "error", err)
-		return false
-	}
-	if len(last) == 0 || last[0].EndedAt == nil || !d.stale(last[0]) {
-		return false
-	}
-	// A session that got a turn meanwhile is left to that turn.
-	switch _, err := d.endSession(ctx, session.ID, store.EndExpired); {
-	case err == nil:
-		slog.InfoContext(ctx, "session expired", "session", session.ID, "sandbox", session.Sandbox)
-	case !errors.Is(err, store.ErrSessionBusy):
-		slog.ErrorContext(ctx, "end expired session", "session", session.ID, "error", err)
-	}
-	return true
-}
-
-// recover reverts a sandbox that crashed while no turn ran in it, so that it
-// sleeps at its last snapshot and the session's next turn wakes it. A session
-// with a turn that has not ended is left to that turn.
-func (d *Driver) recover(ctx context.Context, session store.Session, made sandbox.Sandbox) {
-	last, err := d.store.Turns(ctx, session.ID, math.MaxInt32, 1)
-	if err != nil {
-		slog.ErrorContext(ctx, "read last turn of session", "session", session.ID, "error", err)
-		return
-	}
-	if len(last) > 0 && last[0].EndedAt == nil {
-		return
-	}
-	if err := d.sandboxes.Revert(ctx, made.Name); err != nil {
-		slog.ErrorContext(ctx, "revert crashed sandbox", "session", session.ID, "sandbox", made.Name, "error", err)
-		return
-	}
-	if err := d.store.SetSandboxState(ctx, session.ID, made.Name, store.SandboxAsleep); err != nil {
-		slog.ErrorContext(ctx, "record sandbox state", "session", session.ID, "sandbox", made.Name, "error", err)
-		return
-	}
-	slog.WarnContext(ctx, "crashed sandbox reverted to its last snapshot", "session", session.ID, "sandbox", made.Name, "crash", made.Message)
-}
-
-// lose records that the session's sandbox is lost. A session with a turn
-// that has not ended is left to that turn, which finds the sandbox gone.
-func (d *Driver) lose(ctx context.Context, session store.Session) {
-	if session.SandboxState == store.SandboxLost {
-		return
-	}
-	last, err := d.store.Turns(ctx, session.ID, math.MaxInt32, 1)
-	if err != nil {
-		slog.ErrorContext(ctx, "read last turn of session", "session", session.ID, "error", err)
-		return
-	}
-	if len(last) > 0 && last[0].EndedAt == nil {
-		return
-	}
-	// A turn may have created the sandbox again since the sandboxes were
-	// listed.
-	seen, err := d.sandboxes.Sandbox(ctx, session.Sandbox)
-	switch {
-	case errors.Is(err, sandbox.ErrNotFound):
-	case err != nil:
-		slog.ErrorContext(ctx, "read sandbox", "session", session.ID, "sandbox", session.Sandbox, "error", err)
-		return
-	case seen.State != sandbox.Lost:
-		return
-	}
-	if err := d.store.SetSandboxState(ctx, session.ID, session.Sandbox, store.SandboxLost); err != nil {
-		slog.ErrorContext(ctx, "record sandbox state", "session", session.ID, "sandbox", session.Sandbox, "error", err)
-		return
-	}
-	slog.WarnContext(ctx, "sandbox lost", "session", session.ID, "sandbox", session.Sandbox)
-}
-
-// reap deletes a sandbox that its session does not reference: a Supervisor
-// stopped between creating it and recording it, or deleting it failed.
-func (d *Driver) reap(ctx context.Context, sessionID uuid.UUID, made sandbox.Sandbox) {
-	if time.Since(made.Created) < d.orphaned() {
-		return
-	}
-	slog.WarnContext(ctx, "deleting orphaned sandbox", "session", sessionID, "sandbox", made.Name)
-	// Only the listed sandbox: the session may have a new one with the same
-	// name by now.
-	if err := d.sandboxes.Delete(ctx, made.Name, made.UID); err != nil {
-		slog.ErrorContext(ctx, "delete orphaned sandbox", "sandbox", made.Name, "error", err)
-	}
-}
-
-// lull puts to sleep the sandboxes that have been idle for Idle: those whose
-// sessions have not run a turn or used their files for that long, and those
-// of the turns that have waited that long for a person. A turn that is given
-// to a sandbox right between the check and the suspension sleeps with it: the
-// follower of the turn then wakes the sandbox again, and the turn goes on if
-// the snapshot kept it.
-func (d *Driver) lull(ctx context.Context) {
-	idle, err := d.store.IdleSandboxes(ctx, lulled)
-	if err != nil {
-		slog.ErrorContext(ctx, "list idle sandboxes", "error", err)
-		return
-	}
-	for _, each := range idle {
-		if each.Idle < d.config.Idle {
-			return
-		}
-		switch err := d.suspend(ctx, each.SessionID, each.Sandbox); {
-		case err == nil:
-			slog.InfoContext(ctx, "idle sandbox put to sleep", "session", each.SessionID, "sandbox", each.Sandbox, "idle", each.Idle)
-		case !errors.Is(err, sandbox.ErrNotFound):
-			slog.ErrorContext(ctx, "put idle sandbox to sleep", "session", each.SessionID, "sandbox", each.Sandbox, "error", err)
-		}
-	}
-}
-
-// suspend puts the session's sandbox to sleep, and records that it is
-// asleep.
-func (d *Driver) suspend(ctx context.Context, sessionID uuid.UUID, name string) error {
-	if err := d.sandboxes.Suspend(ctx, name, false); err != nil {
-		return err
-	}
-	return d.store.SetSandboxState(ctx, sessionID, name, store.SandboxAsleep)
-}
-
-// halt stops what runs in the session's sandbox by reverting it to its last
-// snapshot, and records that it is asleep: what the sandbox did since is
-// lost.
-func (d *Driver) halt(ctx context.Context, sessionID uuid.UUID, name string) error {
-	if err := d.sandboxes.Revert(ctx, name); err != nil {
-		return err
-	}
-	return d.store.SetSandboxState(ctx, sessionID, name, store.SandboxAsleep)
-}
-
-// stateOf returns whether the sandbox, as it was read, is awake or asleep, or
-// "" if it has crashed or is lost.
-func stateOf(seen sandbox.Sandbox) string {
-	switch seen.State {
-	case sandbox.Asleep:
-		return store.SandboxAsleep
-	case sandbox.Running, sandbox.Starting:
-		return store.SandboxAwake
-	}
-	return ""
-}
-
-// correct records the state of the session's sandbox if the session records
-// another, as after something else has put the sandbox to sleep or woken it.
-func (d *Driver) correct(ctx context.Context, session store.Session, made sandbox.Sandbox) {
-	if state := stateOf(made); state == "" || state == session.SandboxState {
-		return
-	}
-	// The session may record what happened after made was read.
-	seen, err := d.sandboxes.Sandbox(ctx, made.Name)
-	if err != nil {
-		if !errors.Is(err, sandbox.ErrNotFound) {
-			slog.ErrorContext(ctx, "read sandbox", "session", session.ID, "sandbox", made.Name, "error", err)
-		}
-		return
-	}
-	state := stateOf(seen)
-	if state == "" || state == session.SandboxState {
-		return
-	}
-	if err := d.store.SetSandboxState(ctx, session.ID, made.Name, state); err != nil {
-		slog.ErrorContext(ctx, "record sandbox state", "session", session.ID, "sandbox", made.Name, "error", err)
-		return
-	}
-	slog.InfoContext(ctx, "sandbox state corrected", "session", session.ID, "sandbox", made.Name, "state", state)
 }
 
 // lease is how long a turn stays this Supervisor's after it claims the turn.
@@ -759,6 +449,9 @@ func (d *Driver) correct(ctx context.Context, session store.Session, made sandbo
 func (d *Driver) lease() time.Duration {
 	return 3 * d.config.Sweep
 }
+
+// lookEvery is the number of sweeps per look at the sandboxes.
+const lookEvery = 6
 
 // sweep renews the leases of the turns that this Supervisor follows. It also
 // recovers from Supervisors that are gone and from missed announcements: it
@@ -796,14 +489,9 @@ func (d *Driver) sweep(ctx context.Context) {
 		if turn.Cancelling > 0 {
 			d.tell(turn.ID, func(told *orders) chan struct{} { return told.stop })
 		}
-	}
-	answers, err := d.store.Answers(ctx, nil)
-	if err != nil {
-		slog.ErrorContext(ctx, "read approval answers", "error", err)
-		return
-	}
-	for _, answer := range answers {
-		d.tell(answer.TurnID, func(told *orders) chan struct{} { return told.answers })
+		if turn.Waiting {
+			d.tell(turn.ID, func(told *orders) chan struct{} { return told.answers })
+		}
 	}
 }
 
@@ -813,11 +501,7 @@ func (d *Driver) tell(turnID uuid.UUID, what func(*orders) chan struct{}) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if told, mine := d.following[turnID]; mine {
-		select {
-		case what(told) <- struct{}{}:
-		default:
-			// A pending signal covers this one.
-		}
+		poke(what(told))
 	}
 }
 
@@ -864,9 +548,7 @@ func (d *Driver) follow(ctx context.Context, turnID uuid.UUID) {
 // end ends the turn and reports whether it has ended, by this call or an
 // earlier one.
 func (d *Driver) end(ctx context.Context, turnID uuid.UUID, succeeded bool, failure store.Failure) bool {
-	turn, changed, err := d.store.EndTurn(ctx, turnID, succeeded, failure, func(ctx context.Context) ([]json.RawMessage, error) {
-		return d.events.Items(ctx, turnID)
-	})
+	turn, changed, err := d.store.EndTurn(ctx, turnID, succeeded, failure)
 	if err != nil {
 		slog.ErrorContext(ctx, "end turn", "turn", turnID, "error", err)
 		return false
@@ -883,7 +565,7 @@ func (d *Driver) end(ctx context.Context, turnID uuid.UUID, succeeded bool, fail
 // turn in the metrics.
 func (d *Driver) Ended(ctx context.Context, turn store.Turn) {
 	slog.InfoContext(ctx, "turn ended", "turn", turn.ID, "state", turn.State)
-	// If this fails, clients get the event from the turn's record.
+	// If this fails, clients learn how the turn ended from its record.
 	if err := d.events.AppendLast(ctx, turn); err != nil {
 		slog.ErrorContext(ctx, "publish turn event", "turn", turn.ID, "error", err)
 	}
@@ -895,115 +577,10 @@ func (d *Driver) Ended(ctx context.Context, turn store.Turn) {
 	d.metrics.Ended(harness, turn)
 }
 
-// setup is what the turn's harness is given, and what its sandbox may
-// reach.
-type setup struct {
-	environment map[string]string
-	servers     []sandbox.McpServer
-	egress      sandbox.Egress
-}
-
-// setUp returns what the turn's harness is given: the agent's model at its
-// provider's URL, and the MCP servers that the session has turned on, with
-// placeholders in place of their secrets. The sandbox may reach the
-// installation's hosts, the provider and the servers, and the egress gateway
-// puts the secrets into their requests.
-//
-// The gateway puts the provider's secrets into every request to its host that
-// has their headers. Servers can share a host, and a path, with each other
-// and with the provider, so a server whose requests the gateway reads is
-// given credentials.ServerHeader with its ID, and the gateway asks the
-// Supervisor for the server's headers for each request that names it.
-func (d *Driver) setUp(ctx context.Context, turn store.FollowedTurn) (setup, error) {
-	agent, err := d.store.Agent(ctx, turn.AgentID)
-	if err != nil {
-		return setup{}, fmt.Errorf("get the turn's agent: %w", err)
+// poke signals told without blocking. A pending signal covers this one.
+func poke(told chan struct{}) {
+	select {
+	case told <- struct{}{}:
+	default:
 	}
-	provider, err := d.store.Provider(ctx, agent.Model.Provider)
-	if err != nil {
-		return setup{}, fmt.Errorf("get the model provider of the turn's agent: %w", err)
-	}
-	address, err := sandbox.Reached(provider.URL, d.config.Localhost)
-	if err != nil {
-		return setup{}, fmt.Errorf("the model provider's URL: %w", err)
-	}
-	host, err := sandbox.HostOf(address)
-	if err != nil {
-		return setup{}, err
-	}
-	set := setup{egress: sandbox.Egress{Hosts: slices.Clone(d.config.Hosts)}}
-	headers := map[string]string{}
-	var secrets []sandbox.Secret
-	if provider.APIKey != nil || provider.APIKeyAt != nil {
-		secrets = append(secrets, sandbox.Secret{Host: host, Header: "authorization", Prefix: "Bearer ", URI: credentials.ProviderKey(provider.ID, host)})
-	}
-	for _, header := range provider.Headers {
-		if !credentials.Secret(header) {
-			headers[header.Name] = header.Value
-			continue
-		}
-		headers[header.Name] = credentials.Placeholder
-		secrets = append(secrets, sandbox.Secret{Host: host, Header: header.Name, URI: credentials.ProviderHeader(provider.ID, host, header.Name)})
-	}
-	if len(secrets) == 0 {
-		set.egress.Hosts = append(set.egress.Hosts, host)
-	}
-	set.egress.Secrets = secrets
-	providerHost := host
-	encoded, err := json.Marshal(headers)
-	if err != nil {
-		return setup{}, err
-	}
-	set.environment = map[string]string{
-		"AVIARY_LLM_BASE_URL": strings.TrimSuffix(address, "/"),
-		"AVIARY_LLM_MODEL":    turn.Model,
-		// The egress gateway puts the provider's key, if it has one, in its
-		// place.
-		"AVIARY_LLM_API_KEY": credentials.Placeholder,
-		"AVIARY_LLM_HEADERS": string(encoded),
-	}
-	on, err := d.store.SessionMcpServers(ctx, []uuid.UUID{turn.SessionID})
-	if err != nil {
-		return setup{}, fmt.Errorf("get the MCP servers of the session: %w", err)
-	}
-	for _, id := range on[turn.SessionID] {
-		server, err := d.store.McpServer(ctx, id)
-		if errors.Is(err, store.ErrNotFound) {
-			continue
-		}
-		if err != nil {
-			return setup{}, fmt.Errorf("get MCP server: %w", err)
-		}
-		address, err := sandbox.Reached(server.URL, d.config.Localhost)
-		if err != nil {
-			continue
-		}
-		host, err := sandbox.HostOf(address)
-		if err != nil {
-			slog.WarnContext(ctx, "MCP server left out of a turn", "server", server.ID, "error", err)
-			continue
-		}
-		given := sandbox.McpServer{ID: server.ID, Name: server.Slug, Transport: server.Transport, URL: address}
-		secret := false
-		for _, header := range server.Headers {
-			if !credentials.Secret(header) {
-				given.Headers = append(given.Headers, sandbox.McpHeader{Name: header.Name, Value: header.Value})
-				continue
-			}
-			secret = true
-			given.Headers = append(given.Headers, sandbox.McpHeader{Name: header.Name, Value: credentials.Placeholder})
-		}
-		if secret {
-			set.egress.Read = append(set.egress.Read, host)
-		} else {
-			set.egress.Hosts = append(set.egress.Hosts, host)
-		}
-		// The gateway reads the requests to a server with a secret, and those
-		// to the provider's host if the provider has secrets.
-		if secret || (len(secrets) > 0 && host == providerHost) {
-			given.Headers = append(given.Headers, sandbox.McpHeader{Name: credentials.ServerHeader, Value: server.ID.String()})
-		}
-		set.servers = append(set.servers, given)
-	}
-	return set, nil
 }

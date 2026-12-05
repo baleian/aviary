@@ -10,7 +10,7 @@ import (
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
 
-	"aviary/supervisor/store"
+	"aviary/supervisor/internal/store"
 )
 
 // agentCard returns the A2A card of the request's agent. A deleted agent has
@@ -48,17 +48,13 @@ func (a *api) addressFor(r *http.Request) string {
 // cardOf returns the agent's A2A card, for an API at the address api. The
 // agent has one skill, itself.
 func cardOf(agent store.Agent, api string) *a2a.AgentCard {
-	name := agent.Name
-	if name == "" {
-		name = agent.Slug
-	}
 	description := agent.Description
 	if description == "" {
-		description = name
+		description = agent.Name
 	}
 	address := api + "/a2a/agents/" + agent.ID.String()
 	return &a2a.AgentCard{
-		Name:        name,
+		Name:        agent.Name,
 		Description: description,
 		Version:     agent.UpdatedAt.UTC().Format(time.RFC3339),
 		SupportedInterfaces: []*a2a.AgentInterface{
@@ -66,10 +62,10 @@ func cardOf(agent store.Agent, api string) *a2a.AgentCard {
 			a2a.NewAgentInterface(address, a2a.TransportProtocolHTTPJSON),
 		},
 		Capabilities:       a2aCapabilities,
-		DefaultInputModes:  a2aInputs,
-		DefaultOutputModes: a2aOutputs,
+		DefaultInputModes:  a2aModes,
+		DefaultOutputModes: a2aModes,
 		Skills: []a2a.AgentSkill{
-			{ID: agent.Slug, Name: name, Description: description, Tags: []string{agent.Slug}},
+			{ID: agent.ID.String(), Name: agent.Name, Description: description, Tags: []string{}},
 		},
 	}
 }

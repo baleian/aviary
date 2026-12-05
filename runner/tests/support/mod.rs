@@ -81,28 +81,12 @@ pub struct Session {
     /// The runner's base URL.
     pub url: String,
     client: reqwest::Client,
-    /// Whether the turns that `turn` starts say that their sender shows
-    /// surfaces.
-    surfaces: bool,
 }
 
 impl Session {
     pub fn at(url: String) -> Self {
         let client = reqwest::Client::new();
-        Self {
-            url,
-            client,
-            surfaces: false,
-        }
-    }
-}
-
-impl Running {
-    /// Returns the runner with turns whose sender shows surfaces, so that
-    /// their harness has show.
-    pub fn showing(mut self) -> Self {
-        self.session.surfaces = true;
-        self
+        Self { url, client }
     }
 }
 
@@ -135,8 +119,7 @@ pub struct Event {
 impl Session {
     /// Starts a turn with only a message.
     pub async fn turn(&self, id: &str, text: &str) -> StatusCode {
-        let start = json!({"text": text, "surfaces": self.surfaces});
-        self.turn_with(id, start).await
+        self.turn_with(id, json!({"text": text})).await
     }
 
     /// Starts a turn with the given request body.
@@ -163,104 +146,18 @@ impl Session {
         .await
     }
 
-    /// Answers the surface that request `request` of the turn waits on.
-    pub async fn answer_surface(&self, id: &str, request: &str, answer: Value) -> StatusCode {
-        self.sent(
-            self.client
-                .put(format!("{}/turns/{id}/surfaces/{request}", self.url))
-                .json(&answer),
-        )
-        .await
-    }
-
     /// Asks whether the runner serves.
     pub async fn healthy(&self) -> StatusCode {
         self.sent(self.client.get(format!("{}/healthz", self.url)))
             .await
     }
 
-    /// Writes an attachment at the path.
-    pub async fn file(&self, path: &str, content: impl Into<reqwest::Body>) -> StatusCode {
-        let url = format!("{}/files/{path}", self.url);
-        self.sent(self.client.put(url).body(content)).await
-    }
-
-    /// Returns the URL of a workspace request: `at` follows /workspace, and
-    /// `query` is its query string.
-    fn workspace(&self, at: &str, query: &[(&str, &str)]) -> reqwest::Url {
-        let mut url = reqwest::Url::parse(&format!("{}/workspace{at}", self.url)).unwrap();
-        url.query_pairs_mut().extend_pairs(query);
-        url
-    }
-
-    /// Asks for a listing with `at` "", or for search results with `at`
-    /// "/search". Returns the status and the body.
-    pub async fn asked(&self, at: &str, query: &[(&str, &str)]) -> (StatusCode, Value) {
-        let answer = self
-            .answered(self.client.get(self.workspace(at, query)))
-            .await;
-        (answer.status(), answer.json().await.unwrap())
-    }
-
-    /// Reads the workspace file at the path, or a range of it.
-    /// Returns the status, the Content-Range header, and the body.
-    pub async fn content(&self, path: &str, range: Option<&str>) -> (StatusCode, String, Vec<u8>) {
-        let mut request = self
-            .client
-            .get(self.workspace("/content", &[("path", path)]));
-        if let Some(range) = range {
-            request = request.header("Range", range);
-        }
-        let answer = self.answered(request).await;
-        let told = answer
-            .headers()
-            .get("Content-Range")
-            .map(|told| told.to_str().unwrap().to_owned())
-            .unwrap_or_default();
-        (
-            answer.status(),
-            told,
-            answer.bytes().await.unwrap().to_vec(),
-        )
-    }
-
-    /// Writes the workspace file at the path. Returns the status and the
-    /// body.
-    pub async fn store(
-        &self,
-        path: &str,
-        content: impl Into<reqwest::Body>,
-    ) -> (StatusCode, Value) {
-        let url = self.workspace("/content", &[("path", path)]);
-        let answer = self.answered(self.client.put(url).body(content)).await;
-        (answer.status(), answer.json().await.unwrap())
-    }
-
-    /// Reads the workspace directory at the path as an archive.
-    /// Returns the status, the Content-Type header, and the body.
-    pub async fn archive(&self, path: &str) -> (StatusCode, String, Vec<u8>) {
-        let url = self.workspace("/archive", &[("path", path)]);
-        let answer = self.answered(self.client.get(url)).await;
-        let told = answer.headers()["Content-Type"]
-            .to_str()
-            .unwrap()
-            .to_owned();
-        (
-            answer.status(),
-            told,
-            answer.bytes().await.unwrap().to_vec(),
-        )
-    }
-
     async fn sent(&self, request: reqwest::RequestBuilder) -> StatusCode {
-        self.answered(request).await.status()
-    }
-
-    async fn answered(&self, request: reqwest::RequestBuilder) -> reqwest::Response {
         time::timeout(PATIENCE, request.send())
             .await
             .expect("timed out waiting for the runner")
             .unwrap()
+            .status()
     }
 
     /// Opens the turn's event stream after event number `after`, or from the

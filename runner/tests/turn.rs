@@ -140,6 +140,45 @@ async fn starting_a_turn_is_idempotent() {
     );
 }
 
+/// Whoever sends a turn may be newer than the runner, and know fields that
+/// the runner does not.
+#[tokio::test(flavor = "multi_thread")]
+async fn unknown_fields_of_a_turn_are_ignored() {
+    let home = Home::new();
+    let runner = start(runner(&home)).await;
+    let start = json!({
+        "text": "say hello ; mcp",
+        "mcp_servers": [{
+            "id": "1", "name": "notes", "transport": "stdio", "command": "notes-mcp",
+            "startup_timeout": 30,
+        }],
+        "deadline": {"seconds": 30},
+        "priority": "high",
+    });
+    assert_eq!(runner.turn_with("t1", start).await, StatusCode::NO_CONTENT);
+    let events = runner.events("t1").await;
+    assert_eq!(said(&events), "hellostdio notes notes-mcp");
+    assert_eq!(ending(&events).name, "finished");
+
+    // A turn without a message is not one.
+    let start = json!({"instructions": "Answer in French."});
+    assert_eq!(
+        runner.turn_with("t2", start).await,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+}
+
+/// The runner sets no limit on a turn: the Supervisor limits a message before
+/// it passes the message on.
+#[tokio::test(flavor = "multi_thread")]
+async fn turn_larger_than_the_http_library_takes_by_default_is_accepted() {
+    let home = Home::new();
+    let runner = start(runner(&home)).await;
+    // axum refuses a body of more than 2 MiB unless told otherwise.
+    let text = format!("size{}", " ".repeat(3 << 20));
+    assert_eq!(said(&runner.run("t1", &text).await), text.len().to_string());
+}
+
 /// A turn still running when the next one arrives was left behind, as by a
 /// snapshot taken while it ran: the runner stops it and refuses the next turn
 /// until it has stopped.
@@ -335,7 +374,7 @@ async fn turn_runs_on_after_sigterm() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn requests_from_own_pod_are_forbidden() {
+async fn requests_from_own_sandbox_are_forbidden() {
     let home = Home::new();
     let mut command = runner(&home);
     command.env("AVIARY_RUNNER_ADDRESS", "0.0.0.0:0");
@@ -349,6 +388,11 @@ async fn requests_from_own_pod_are_forbidden() {
             "{address}"
         );
         assert_eq!(ours.cancel("t1").await, StatusCode::FORBIDDEN, "{address}");
+        assert_eq!(
+            ours.answer("t1", "1", "once").await,
+            StatusCode::FORBIDDEN,
+            "{address}"
+        );
     }
 }
 
@@ -504,16 +548,18 @@ async fn turn_with_other_settings_gets_a_new_harness() {
     );
 }
 
-/// The harness reaches a turn's MCP servers with each server's headers.
+/// The harness gets a turn's MCP servers: one over HTTP with its URL and
+/// headers, one over stdio with its command, arguments and variables.
 #[tokio::test(flavor = "multi_thread")]
 async fn harness_starts_with_the_mcp_servers_of_the_turn() {
     let home = Home::new();
     let mut command = runner(&home);
-    command.env("FAKE_HARNESS_MCP", "http,sse");
+    command.env("FAKE_HARNESS_MCP", "http");
     let runner = start(command).await;
     let tracker = json!({"id": "1", "name": "tracker", "transport": "http", "url": "https://tracker.example.com/mcp",
         "headers": [{"name": "authorization", "value": "aviary"}, {"name": "x-team", "value": "a-team"}]});
-    let docs = json!({"id": "2", "name": "docs", "transport": "sse", "url": "http://docs.example.com/sse"});
+    let notes = json!({"id": "2", "name": "notes", "transport": "stdio", "command": "uvx",
+        "args": ["notes-mcp", "--read-only"], "env": {"NOTES_DIR": "/home/notes", "LEVEL": "debug"}});
     let run = async |id: &str, text: &str, servers: Value| {
         let start = json!({"text": text, "mcp_servers": servers});
         assert_eq!(runner.turn_with(id, start).await, StatusCode::NO_CONTENT);
@@ -524,83 +570,135 @@ async fn harness_starts_with_the_mcp_servers_of_the_turn() {
         let call = events.iter().find(|event| event.name == "tool.call");
         call.unwrap().data["id"].clone()
     };
-    let first = run("t1", "mcp ; tool a", json!([tracker, docs])).await;
+    let first = run("t1", "mcp ; tool a", json!([tracker, notes])).await;
     assert_eq!(
         said(&first),
         "http tracker https://tracker.example.com/mcp authorization=aviary x-team=a-team\n\
-         sse docs http://docs.example.com/sse"
+         stdio notes uvx notes-mcp --read-only LEVEL=debug NOTES_DIR=/home/notes"
     );
-    let same = run("t2", "tool b", json!([tracker, docs])).await;
+    assert_eq!(
+        names(&first),
+        [
+            "started",
+            "message.delta",
+            "tool.call",
+            "tool.update",
+            "finished"
+        ]
+    );
+    let same = run("t2", "tool b", json!([tracker, notes])).await;
     assert_eq!(call(&same), "call-2");
 
     // Other servers: a new harness, which resumes the session with them.
-    let other = run("t3", "mcp ; tool c ; say , ; recall", json!([docs])).await;
+    let other = run("t3", "mcp ; tool c ; say , ; recall", json!([notes])).await;
     assert_eq!(call(&other), "call-1");
     assert_eq!(
         said(&other),
-        "sse docs http://docs.example.com/sse,\
+        "stdio notes uvx notes-mcp --read-only LEVEL=debug NOTES_DIR=/home/notes,\
          mcp ; tool a\ntool b"
     );
-    let none = run("t4", "mcp", json!([])).await;
+    // The same server with another argument is another server.
+    let mut changed = notes.clone();
+    changed["args"] = json!(["notes-mcp"]);
+    let changed = run("t4", "mcp ; tool d", json!([changed])).await;
+    assert_eq!(call(&changed), "call-1");
+    assert_eq!(
+        said(&changed),
+        "stdio notes uvx notes-mcp LEVEL=debug NOTES_DIR=/home/notes"
+    );
+    let none = run("t5", "mcp", json!([])).await;
     assert_eq!(said(&none), "none");
-
-    // The harness also gets their names in its environment.
-    let named = run("t5", "env AVIARY_MCP_SERVERS", json!([tracker, docs])).await;
-    assert_eq!(said(&named), "tracker docs");
 }
 
+/// A server is left out if its transport is one that the harness does not
+/// say it takes, or one that the runner does not pass on, such as sse.
 #[tokio::test(flavor = "multi_thread")]
 async fn mcp_servers_that_the_harness_does_not_support_are_left_out() {
-    let home = Home::new();
-    let mut command = runner(&home);
-    command.env("FAKE_HARNESS_MCP", "http");
-    let runner = start(command).await;
     let servers = json!([
         {"id": "1", "name": "tracker", "transport": "http", "url": "https://tracker.example.com/mcp"},
         {"id": "2", "name": "docs", "transport": "sse", "url": "http://docs.example.com/sse"},
+        {"id": "3", "name": "notes", "transport": "stdio", "command": "notes-mcp"},
+        {"id": "4", "name": "later", "transport": "something-new", "address": "later:1"},
     ]);
-    // Every turn of the harness says which it goes without.
-    for id in ["t1", "t2"] {
-        runner
-            .turn_with(id, json!({"text": "mcp", "mcp_servers": servers}))
-            .await;
-        let events = runner.events(id).await;
-        assert_eq!(names(&events)[..2], ["started", "mcp.unsupported"]);
-        assert_eq!(
-            events[1].data,
-            json!({"servers": [{"id": "2", "name": "docs", "transport": "sse"}]})
-        );
-        assert_eq!(
-            said(&events),
-            "http tracker https://tracker.example.com/mcp"
-        );
+    // Returns what a turn says of the servers that it goes without.
+    let unsupported = |left_out: &[usize]| {
+        let left_out: Vec<Value> = left_out
+            .iter()
+            .map(|at| &servers[*at])
+            .map(|server| json!({"id": server["id"], "name": server["name"], "transport": server["transport"]}))
+            .collect();
+        json!({"servers": left_out})
+    };
+    for (takes, given, left_out) in [
+        (
+            "http,sse",
+            "http tracker https://tracker.example.com/mcp\nstdio notes notes-mcp",
+            unsupported(&[1, 3]),
+        ),
+        ("", "stdio notes notes-mcp", unsupported(&[0, 1, 3])),
+    ] {
+        let home = Home::new();
+        let mut command = runner(&home);
+        command.env("FAKE_HARNESS_MCP", takes);
+        let runner = start(command).await;
+        // Every turn of the harness says which it goes without.
+        for id in ["t1", "t2"] {
+            runner
+                .turn_with(id, json!({"text": "mcp", "mcp_servers": servers}))
+                .await;
+            let events = runner.events(id).await;
+            assert_eq!(names(&events)[..2], ["started", "mcp.unsupported"]);
+            assert_eq!(events[1].data, left_out, "{takes:?}");
+            assert_eq!(said(&events), given, "{takes:?}");
+        }
     }
 }
 
 /// The image says how the harness titles calls of MCP servers' tools, and
-/// such a call names its server and tool.
+/// such a call names its server and tool, also when the harness asks before
+/// it.
 #[tokio::test(flavor = "multi_thread")]
 async fn calls_of_mcp_tools_name_their_server() {
     let home = Home::new();
     let mut command = runner(&home);
-    command
-        .env("FAKE_HARNESS_MCP", "http")
-        .env("AVIARY_MCP_TOOL_TITLE", "{server}: {tool}");
+    command.env("AVIARY_MCP_TOOL_TITLE", "{server}: {tool}");
     let runner = start(command).await;
-    let server = json!({"id": "1", "name": "tracker", "transport": "http", "url": "https://tracker.example.com/mcp"});
-    let turn = json!({"text": "tool tracker: search ; tool ls", "mcp_servers": [server]});
+    let server =
+        json!({"id": "1", "name": "tracker", "transport": "stdio", "command": "tracker-mcp"});
+    let turn = json!({
+        "text": "tool tracker: search ; tool ls ; ask-for tracker: delete ; ask-for rm",
+        "mcp_servers": [server],
+    });
     runner.turn_with("t1", turn).await;
-    let events = runner.events("t1").await;
-    let calls: Vec<&Value> = events
-        .iter()
-        .filter(|event| event.name == "tool.call")
-        .map(|event| &event.data)
-        .collect();
+    let mut events = runner.follow("t1", 0).await;
+    let mut calls = Vec::new();
+    for _ in 0..2 {
+        calls.push(events.until("tool.call").await.data);
+    }
     assert_eq!(
         calls[0]["mcp"],
         json!({"server": "1", "slug": "tracker", "tool": "search"})
     );
     assert_eq!(calls[1].get("mcp"), None, "{}", calls[1]);
+
+    let asked = events.until("approval.requested").await.data;
+    assert_eq!(
+        asked["tool_call"],
+        json!({
+            "id": "call-asked", "title": "tracker: delete", "kind": "other",
+            "mcp": {"server": "1", "slug": "tracker", "tool": "delete"},
+        })
+    );
+    runner.answer("t1", "1", "once").await;
+    let asked = events.until("approval.requested").await.data;
+    assert_eq!(
+        asked["tool_call"],
+        json!({"id": "call-asked", "title": "rm", "kind": "other"})
+    );
+    runner.answer("t1", "2", "never").await;
+    let rest = events.rest().await;
+    assert_eq!(said(&rest), "never");
+    assert_eq!(ending(&rest).name, "finished");
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -1,0 +1,72 @@
+---
+title: CLI
+description: The aviary command, which registers agents and talks to them.
+---
+
+`aviary` registers the model providers, MCP servers and agents of an
+installation, lists and ends their sessions, and talks to the agents.
+`make cli` builds it for your machine as `.out/aviary`. Copied onto the
+`PATH` as `kubectl-aviary`, it is also `kubectl aviary`.
+
+## Reaching the API
+
+The command reaches the API at `--server`, or at `AVIARY_SERVER`, such as
+`https://aviary.example.com`. Without either, it forwards a local port to a
+Supervisor of the cluster that the kubeconfig names, as
+`kubectl port-forward` does: `--kubeconfig`, `--context` and `--namespace`
+(`-n`, `aviary-system` by default) say where.
+
+## Naming things
+
+Commands take an agent, a model provider or an MCP server by its ID, by the
+beginning of its ID, or by its name, as long as these name only one. A
+session is taken by its ID.
+
+## Output
+
+`--output` (`-o`) is `table`, the default, `json` or `yaml`. JSON and YAML
+show the API's fields.
+
+## Commands
+
+| Command | Does |
+| --- | --- |
+| `aviary harnesses list` | Lists the harnesses that agents can use. |
+| `aviary providers list`, `get`, `create`, `update`, `delete` | Registers [model providers](../use/model-providers.md). |
+| `aviary mcp list`, `get`, `create`, `update`, `delete` | Registers [MCP servers](../use/mcp-servers.md). |
+| `aviary agents list`, `get`, `create`, `update`, `delete` | Registers [agents](../use/agents.md). |
+| `aviary sessions list <agent>`, `get <session>`, `delete <session>` | Lists an agent's sessions, newest first, shows one, or ends one. `list` takes `--limit` and `--before`. |
+| `aviary chat <agent>` | Talks to an agent: see [Conversations](../use/conversations.md). |
+
+`create` and `update` take a file of the resource's fields, in YAML or JSON,
+with `-f`, or `-` for the standard input. Without `-f`, `update` changes only
+what its flags give.
+
+| Flags of `providers create` and `update` | |
+| --- | --- |
+| `--name`, `--url` | The provider's name and base URL. |
+| `--api-key-file FILE` | The key, read from the file. |
+| `--header-file NAME=FILE` | A header, with its value read from the file. Repeatable. |
+
+| Flags of `mcp create` and `update` | |
+| --- | --- |
+| `--name` | The server's name. |
+| `--url` | The URL of a server over Streamable HTTP. |
+| `--header-file NAME=FILE` | A header of a server at a URL, with its value read from the file. Repeatable. |
+| `--command`, `--arg`, `--env NAME=VALUE` | The command of a server over stdio, its arguments and its environment. `--arg` and `--env` are repeatable, and replace all of them. |
+
+| Flags of `agents create` and `update` | |
+| --- | --- |
+| `--name`, `--description` | The agent's name, and what it does. |
+| `--harness` | One of the installation's harnesses. It does not change. |
+| `--provider`, `--model` | The model: a provider, and the provider's name for the model. |
+| `--instructions`, `--instructions-file` | The agent's instructions, or a file of them. |
+| `--mcp` | An MCP server that the agent uses. Repeatable, and replaces all of them. |
+
+| Flags of `chat` | |
+| --- | --- |
+| `--session` | Continue the session with this ID. |
+| `-m`, `--message` | Send just this message, and write the answer to the standard output. |
+
+Keys and header values are read from files rather than taken as flags, so
+that they stay out of the shell's history.

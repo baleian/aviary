@@ -1,23 +1,27 @@
-//! Tests that the harness images meet the contract in
-//! docs/src/content/docs/operate/harness-images.md.
+//! Tests that the harness images run sessions as the runner needs them to.
 //!
 //! A session runs in a container of the image, started the way a sandbox
 //! starts it, and the test sends turns to its runner. The containers share an
 //! internal network with mock-llm, which serves as their model, their MCP
-//! servers and a forward proxy that refuses every request, so the test sees
-//! anything else they fetch.
+//! servers over HTTP and a forward proxy that refuses every request, so the
+//! test sees anything else they fetch.
 //!
-//! The tests need the images: run them with `make test-harness`.
+//! The tests are ignored unless asked for, since they need the images:
+//! AVIARY_HARNESS_IMAGES lists the harness images to test,
+//! AVIARY_RUNNER_IMAGE names the runner's image, and AVIARY_MODEL_IMAGE names
+//! mock-llm's.
 
 mod support;
 
 use std::future::Future;
+use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use reqwest::StatusCode;
 use serde_json::{Value, json};
+use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 use tokio::time;
 
@@ -31,12 +35,19 @@ const PATIENCE: Duration = Duration::from_secs(120);
 /// given the real key.
 const KEY: &str = "the-key-of-the-model";
 
+/// The value of the provider's header X-Probe, which every model request
+/// carries.
+const PROVIDER_PROBE: &str = "a-header-of-the-provider";
+
 const PROXY: &str = "http://turn:the-key-of-the-model@model:8080";
 
 /// Forwards a port of the host to the runner, since the internal network
 /// publishes no ports.
 const FORWARDER_IMAGE: &str =
     "alpine/socat:1.8.1.3@sha256:71131702f671a88b3808a70b7330f9679cd9b9933adcafadc191508edfe55bba";
+
+/// How long a test waits for the runner before it starts another forwarder.
+const FORWARDER_PATIENCE: Duration = Duration::from_secs(10);
 
 /// The forwarder's image at Docker Hub, or at the mirror that DOCKER_IO names.
 fn forwarder_image() -> String {
@@ -46,7 +57,7 @@ fn forwarder_image() -> String {
 
 fn images() -> Vec<String> {
     let images = std::env::var("AVIARY_HARNESS_IMAGES")
-        .expect("AVIARY_HARNESS_IMAGES is not set: run the tests with `make test-harness`");
+        .expect("AVIARY_HARNESS_IMAGES is not set: it lists the harness images to test");
     images.split_whitespace().map(str::to_owned).collect()
 }
 
@@ -58,7 +69,7 @@ fn model_image() -> String {
 /// The image of the runner, which a sandbox mounts at /opt/aviary.
 fn runner_image() -> String {
     std::env::var("AVIARY_RUNNER_IMAGE")
-        .expect("AVIARY_RUNNER_IMAGE is not set: run the tests with `make test-harness`")
+        .expect("AVIARY_RUNNER_IMAGE is not set: it names the image of the runner")
 }
 
 /// Runs docker and returns its trimmed standard output. Panics if it fails.
@@ -104,18 +115,10 @@ struct Bench {
 #[derive(Default)]
 struct Message<'a> {
     text: &'a str,
-    /// The message's files, as paths below the home's attachments directory.
-    files: &'a [String],
-    /// The files elsewhere that the message names.
-    links: &'a [Value],
     instructions: &'a str,
     mcp_servers: &'a [Value],
     /// The model of the turn, if not "mock".
     model: &'a str,
-    /// What a person did on a surface, if the message reports that.
-    action: Option<&'a Value>,
-    /// Set if the message's sender shows no surfaces.
-    plain: bool,
 }
 
 impl Bench {
@@ -173,19 +176,36 @@ impl Bench {
         )
     }
 
+    /// Returns what mock-llm has logged, a JSON object a line.
+    async fn logged(&self) -> Vec<Value> {
+        let log = docker(&["logs", &format!("{}-model", self.name)]).await;
+        log.lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect()
+    }
+
     /// Returns the hosts that the harness and the agent's tools asked the
     /// proxy for.
     async fn asked(&self) -> Vec<String> {
-        let log = docker(&["logs", &format!("{}-model", self.name)]).await;
-        let mut hosts: Vec<String> = log
-            .lines()
-            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        let mut hosts: Vec<String> = self
+            .logged()
+            .await
+            .iter()
             .filter(|line| line["msg"] == "refused proxy request")
             .filter_map(|line| line["host"].as_str().map(str::to_owned))
             .collect();
         hosts.sort();
         hosts.dedup();
         hosts
+    }
+
+    /// Reports whether the model has refused a request because it carried a
+    /// picture.
+    async fn refused_a_picture(&self) -> bool {
+        let logged = self.logged().await;
+        logged
+            .iter()
+            .any(|line| line["failure"] == "the model takes no pictures")
     }
 
     /// Starts a new session, with a new volume as its home.
@@ -237,45 +257,70 @@ impl Bench {
             "/opt/aviary/aviary-runner",
         ])
         .await;
-        // The forwarder starts with its published port and joins the network
-        // afterwards: Docker sometimes leaves the port unconnected when a
-        // container starts with both.
-        let forwarder = self.next("forwarder");
-        docker(&[
-            "run",
-            "--detach",
-            "--name",
-            &forwarder,
-            "--label",
-            &label,
-            "--publish",
-            "127.0.0.1::8700",
-            &forwarder_image(),
-            "tcp-listen:8700,fork,reuseaddr",
-            &format!("tcp-connect:{harness}:8700"),
-        ])
-        .await;
-        docker(&["network", "connect", &self.name, &forwarder]).await;
-        let port = docker(&["port", &forwarder, "8700/tcp"]).await;
-        let sitting = Sitting {
+        let mut sitting = Sitting {
             image: self.image.clone(),
             harness,
             home,
-            runner: Session::at(format!("http://{port}")),
+            runner: Session::at(String::new()),
             turns: AtomicU32::new(0),
         };
+        // The ways to the runner, one through each forwarder.
+        let mut ways: Vec<Session> = Vec::new();
         let began = Instant::now();
-        while !sitting.listens().await {
+        loop {
+            // The forwarder starts with its published port and joins the
+            // network afterwards: Docker sometimes leaves the port
+            // unconnected when a container starts with both.
+            let forwarder = self.next("forwarder");
+            docker(&[
+                "run",
+                "--detach",
+                "--name",
+                &forwarder,
+                "--label",
+                &label,
+                "--publish",
+                "127.0.0.1::8700",
+                &forwarder_image(),
+                "tcp-listen:8700,fork,reuseaddr",
+                &format!("tcp-connect:{}:8700", sitting.harness),
+            ])
+            .await;
+            docker(&["network", "connect", &self.name, &forwarder]).await;
+            let port = docker(&["port", &forwarder, "8700/tcp"]).await;
+            ways.push(Session::at(format!("http://{port}")));
+            // Docker sometimes leaves the port unconnected all the same, for
+            // a while or for good, so another forwarder joins this one after
+            // some time, and the first way that answers is taken.
+            let added = Instant::now();
+            while added.elapsed() < FORWARDER_PATIENCE {
+                for way in 0..ways.len() {
+                    if listens(&ways[way]).await {
+                        sitting.runner = ways.swap_remove(way);
+                        return sitting;
+                    }
+                }
+                time::sleep(Duration::from_millis(50)).await;
+            }
             assert!(
                 began.elapsed() < PATIENCE,
                 "{}: timed out waiting for the runner\n{}",
                 self.image,
                 sitting.log()
             );
-            time::sleep(Duration::from_millis(50)).await;
         }
-        sitting
     }
+}
+
+/// Reports whether the runner responds. The request times out, since a
+/// connection to a container that has just started can hang.
+async fn listens(runner: &Session) -> bool {
+    let client = reqwest::Client::new();
+    let asking = client
+        .get(format!("{}/turns/none/events", runner.url))
+        .send();
+    let asked = time::timeout(Duration::from_secs(2), asking).await;
+    matches!(asked, Ok(Ok(answer)) if answer.status() == StatusCode::NOT_FOUND)
 }
 
 impl Drop for Bench {
@@ -322,17 +367,6 @@ struct Sitting {
 }
 
 impl Sitting {
-    /// Reports whether the runner responds. The request times out, since a
-    /// connection to a container that has just started can hang.
-    async fn listens(&self) -> bool {
-        let client = reqwest::Client::new();
-        let asking = client
-            .get(format!("{}/turns/none/events", self.runner.url))
-            .send();
-        let asked = time::timeout(Duration::from_secs(2), asking).await;
-        matches!(asked, Ok(Ok(answer)) if answer.status() == StatusCode::NOT_FOUND)
-    }
-
     /// Returns the container's log, which holds the output of the runner and
     /// the harness.
     fn log(&self) -> String {
@@ -354,7 +388,7 @@ impl Sitting {
             "AVIARY_LLM_BASE_URL": "http://model:8080/v1",
             "AVIARY_LLM_MODEL": if message.model.is_empty() { "mock" } else { message.model },
             "AVIARY_LLM_API_KEY": KEY,
-            "AVIARY_LLM_HEADERS": "{}",
+            "AVIARY_LLM_HEADERS": json!({"x-probe": PROVIDER_PROBE}).to_string(),
             // The test sees what else the harness fetches.
             "HTTP_PROXY": PROXY, "HTTPS_PROXY": PROXY, "NO_PROXY": "localhost,127.0.0.1,::1,model",
             "http_proxy": PROXY, "https_proxy": PROXY, "no_proxy": "localhost,127.0.0.1,::1,model",
@@ -366,13 +400,9 @@ impl Sitting {
                 &id,
                 json!({
                     "text": message.text,
-                    "files": message.files,
-                    "links": message.links,
                     "instructions": message.instructions,
                     "environment": environment,
                     "mcp_servers": message.mcp_servers,
-                    "action": message.action,
-                    "surfaces": !message.plain,
                 }),
             )
             .await;
@@ -404,6 +434,22 @@ impl Sitting {
     /// Lists the files in the session's workspace.
     async fn files(&self) -> String {
         docker(&["exec", &self.harness, "ls", "/home/workspace"]).await
+    }
+
+    /// Writes a file in the session's sandbox, as the agent's user.
+    async fn write(&self, path: &str, content: &[u8]) {
+        let written = r#"mkdir -p "$(dirname "$1")" && cat > "$1""#;
+        let mut writing = Command::new("docker")
+            .args(["exec", "--interactive", &self.harness])
+            .args(["sh", "-c", written, "sh", path])
+            .stdin(Stdio::piped())
+            .spawn()
+            .expect("run docker");
+        let mut input = writing.stdin.take().expect("no stdin");
+        input.write_all(content).await.expect("write to docker");
+        drop(input);
+        let status = writing.wait().await.expect("wait for docker");
+        assert!(status.success(), "{}: write {path}", self.image);
     }
 
     /// Returns the size of the session's home in megabytes.
@@ -672,7 +718,10 @@ async fn session_resumes_in_a_new_sandbox() {
     .await;
 }
 
-/// The agent cannot become root, and npm and pip install into its home.
+/// A Python package that mock-llm serves, for tests to install.
+const PACKAGE: &str = "http://model:8080/packages/aviary_probe-1.0-py3-none-any.whl";
+
+/// The agent cannot become root, and npm, pip and uv install into its home.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the harness images"]
 async fn agent_installs_into_its_home_without_root() {
@@ -688,9 +737,10 @@ async fn agent_installs_into_its_home_without_root() {
             "{}: {told}",
             who.image
         );
-        // mock-llm serves a package to install.
         let installed = session
-            .say("run pip install http://model:8080/packages/aviary_probe-1.0-py3-none-any.whl && pip show aviary-probe")
+            .say(&format!(
+                "run pip install {PACKAGE} && pip show aviary-probe"
+            ))
             .await;
         installed.completed();
         let told = tools(&installed.events);
@@ -698,6 +748,20 @@ async fn agent_installs_into_its_home_without_root() {
             told.contains("Location: /home/.local/lib/python3"),
             "{}: {told}",
             installed.image
+        );
+        // uvx runs a program with the package, in an environment that uv
+        // makes for it.
+        let ran = session
+            .say(&format!(
+                "run uvx --no-index --with {PACKAGE} python -c 'import aviary_probe, sys; print(aviary_probe.name + \" runs in \" + sys.prefix)'"
+            ))
+            .await;
+        ran.completed();
+        let told = tools(&ran.events);
+        assert!(
+            told.contains("aviary-probe runs in /home/.cache/uv/"),
+            "{}: {told}",
+            ran.image
         );
         let root = session
             .say("run sudo -n true || echo nobody becomes root here")
@@ -756,21 +820,20 @@ const PIXEL: [u8; 69] = [
 
 /// An agent acts without asking: its harness asks nobody before it runs a
 /// command, even one that writes outside the workspace, or before it reads a
-/// secrets file or an attached file. The attachment is a picture, which every
-/// harness has a tool to look at.
+/// secrets file or a file outside the workspace. That file is a picture,
+/// which every harness has a tool to look at.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the harness images"]
 async fn agent_acts_without_asking() {
     each(|bench| async move {
         let session = bench.session().await;
-        let written = session.runner.file("1/pixel.png", PIXEL.to_vec()).await;
-        assert_eq!(written, StatusCode::NO_CONTENT, "{}", bench.image);
+        session.write("/home/pictures/pixel.png", &PIXEL).await;
         let made = word("made");
         let mut ended = Vec::new();
         for text in [
             format!("run touch {made} .env /home/{made}"),
             "read /home/workspace/.env".to_owned(),
-            "read /home/.attachments/1/pixel.png".to_owned(),
+            "read /home/pictures/pixel.png".to_owned(),
         ] {
             let mut turn = session
                 .start(Message {
@@ -807,7 +870,7 @@ async fn agent_acts_without_asking() {
             .collect();
         assert!(
             !calls.is_empty() && !calls.iter().any(|call| call.data["status"] == "failed"),
-            "{}: the file of the message was not read: {:?}",
+            "{}: the picture was not read: {:?}",
             read.image,
             read.events
         );
@@ -815,120 +878,59 @@ async fn agent_acts_without_asking() {
     .await;
 }
 
-/// An attached picture reaches the model as a picture, at the latest when
-/// the model reads the file with the harness's tool, and stays in the
-/// conversation. A model server does not say whether its model takes
-/// pictures, so a harness image that needs to know asks the model.
+/// A picture that the agent reads with the harness's tool reaches the model
+/// as a picture, and stays in the conversation.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the harness images"]
-async fn model_gets_the_picture_of_a_message_as_a_picture() {
+async fn model_gets_a_picture_that_the_agent_reads_as_a_picture() {
     each(|bench| async move {
         let session = bench.session().await;
-        let written = session.runner.file("1/pixel.png", PIXEL.to_vec()).await;
-        assert_eq!(written, StatusCode::NO_CONTENT, "{}", bench.image);
-        let files = ["1/pixel.png".to_owned()];
-        let read = Message {
-            text: "read /home/.attachments/1/pixel.png",
-            files: &files,
-            ..Message::default()
-        };
-        session.run(read).await.completed();
+        session.write("/home/workspace/pixel.png", &PIXEL).await;
+        session
+            .say("read /home/workspace/pixel.png")
+            .await
+            .completed();
         session.say("pictures").await.completed().says("image/png");
     })
     .await;
 }
 
-/// A text-only model refuses a request with a picture, and a harness sends
-/// its model the whole conversation every time, so a picture given to such a
-/// model would break the session for good. A message with a picture leaves
-/// the session usable: the turn completes, and so does the next one.
+/// A model that takes no pictures refuses a request with one, and a harness
+/// sends its model the whole conversation every time, so a picture given to
+/// such a model ends the session for good. A model server does not say what
+/// its model takes. An image whose harness must be told asks the model when
+/// the harness starts, and then a model that takes no pictures reads one and
+/// the session goes on.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the harness images"]
-async fn picture_does_not_end_the_session_of_a_model_that_takes_none() {
-    each(|bench| async move {
-        let session = bench.session().await;
-        let written = session.runner.file("1/pixel.png", PIXEL.to_vec()).await;
-        assert_eq!(written, StatusCode::NO_CONTENT, "{}", bench.image);
-        let files = ["1/pixel.png".to_owned()];
-        let told = Message {
-            text: "attached",
-            files: &files,
+async fn picture_does_not_end_the_session_of_a_model_that_was_asked_and_takes_none() {
+    // Returns a message for the model that takes no pictures.
+    fn told(text: &str) -> Message<'_> {
+        Message {
+            text,
             model: "mock-text",
             ..Message::default()
-        };
+        }
+    }
+    each(|bench| async move {
+        let session = bench.session().await;
+        session.write("/home/workspace/pixel.png", &PIXEL).await;
         session
-            .run(told)
+            .run(told("say hello"))
             .await
             .completed()
-            .says("/home/.attachments/1/pixel.png");
-        let again = Message {
-            text: "say still here",
-            model: "mock-text",
-            ..Message::default()
-        };
-        session.run(again).await.completed().says("still here");
-    })
-    .await;
-}
-
-/// A message's files are linked in its prompt, and a harness tells its model
-/// of each, in the message's order, whatever their names and types, and then
-/// of the files elsewhere that the message names. A file that the model does
-/// not take leaves the session usable: the turn completes, and so does the
-/// next one.
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "needs the harness images"]
-async fn harness_tells_its_model_of_the_files_of_a_message_in_their_order() {
-    each(|bench| async move {
-        let session = bench.session().await;
-        // A workbook is an archive, as far as its first bytes say.
-        let workbook = [b"PK\x03\x04".as_slice(), &[7; 2000]].concat();
-        let carried = [
-            ("notes-k.txt", b"to do".to_vec()),
-            ("pixel.png", PIXEL.to_vec()),
-            ("보고서 (2).txt", "할 일".as_bytes().to_vec()),
-            ("table.xlsx", workbook),
-            ("notes-a.txt", b"done".to_vec()),
-        ];
-        let mut files = Vec::new();
-        for (name, content) in carried {
-            let path = format!("1/{name}");
-            let written = session.runner.file(&path, content).await;
-            assert_eq!(written, StatusCode::NO_CONTENT, "{}: {path}", bench.image);
-            files.push(path);
+            .says("hello");
+        // Only a question to the model can have carried a picture so far. An
+        // image that asks none gives its model whatever a tool reads.
+        if !bench.refused_a_picture().await {
+            return;
         }
-        let elsewhere = "https://files.example.com/drafts/spec.pdf";
-        let links = [json!({"url": elsewhere, "name": "spec.pdf"})];
-        let told = Message {
-            text: "attached",
-            files: &files,
-            links: &links,
-            ..Message::default()
-        };
-        let ended = session.run(told).await;
-        ended.completed();
-        // The mock model says what came with its instruction, and every
-        // harness names a file by its path.
-        let said = said(&ended.events);
-        let mut after = 0;
-        for file in &files {
-            let path = format!("/home/.attachments/{file}");
-            let Some(at) = said[after..].find(&path) else {
-                panic!(
-                    "{}: the model was not told of {path} after the files before it: {said:?}",
-                    ended.image
-                );
-            };
-            after += at + path.len();
-        }
-        // A file elsewhere is named by its address.
-        assert!(
-            said[after..].contains(elsewhere),
-            "{}: the model was not told of {elsewhere} after the message's files: {said:?}",
-            ended.image
-        );
         session
-            .say("say still here")
+            .run(told("read /home/workspace/pixel.png"))
+            .await
+            .completed();
+        session
+            .run(told("say still here"))
             .await
             .completed()
             .says("still here");
@@ -1087,18 +1089,36 @@ async fn waiting_session_uses_little_cpu() {
     .await;
 }
 
-/// Whatever a harness fetches at startup, it fetches again for every new
-/// session home.
+/// A harness fetches nothing on its own: whatever it fetches at startup, it
+/// fetches again for every new session home. It asks only the agent's model,
+/// with the provider's headers: the provider may not serve a model of the
+/// harness's own choosing, such as one that titles the session after its
+/// first turn.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the harness images"]
 async fn harness_fetches_nothing_on_its_own() {
     each(|bench| async move {
         let session = bench.session().await;
         session.say("say hello").await.completed().says("hello");
+        // What a harness asks after a turn has ended reaches the model by then.
+        time::sleep(Duration::from_secs(3)).await;
         let asked = bench.asked().await;
         assert!(
             asked.is_empty(),
             "{}: harness sent requests for {asked:?}, want none",
+            bench.image
+        );
+        let models: Vec<String> = bench
+            .logged()
+            .await
+            .iter()
+            .filter(|line| line["msg"] == "answered")
+            .map(|line| format!("{} with X-Probe {}", line["model"], line["probe"]))
+            .collect();
+        let want = format!("\"mock\" with X-Probe \"{PROVIDER_PROBE}\"");
+        assert!(
+            !models.is_empty() && models.iter().all(|asked| *asked == want),
+            "{}: harness asked for {models:?}, want only {want}",
             bench.image
         );
     })
@@ -1107,24 +1127,34 @@ async fn harness_fetches_nothing_on_its_own() {
 
 /// Returns an MCP server of mock-llm at the path, with its key and a header
 /// that names the server.
-fn mcp_server(id: &str, name: &str, transport: &str, path: &str) -> Value {
-    json!({"id": id, "name": name, "transport": transport, "url": format!("http://model:8080{path}"), "headers": [
+fn http_server(id: &str, name: &str, path: &str) -> Value {
+    json!({"id": id, "name": name, "transport": "http", "url": format!("http://model:8080{path}"), "headers": [
         {"name": "authorization", "value": format!("Bearer {KEY}")}, {"name": "x-server", "value": name},
     ]})
 }
 
-/// The harness takes a turn's MCP servers whose transports it supports, and
-/// calls their tools with each server's headers. mock-llm serves as the
-/// servers, and its tool reports the headers.
+/// Returns the calls of MCP servers' tools in the events, as the servers and
+/// tools that they name. A harness may have the model search for the tools of
+/// MCP servers first, with a tool of its own.
+fn called(events: &[Event]) -> Vec<&Value> {
+    events
+        .iter()
+        .filter(|event| event.name == "tool.call" && !event.data["mcp"].is_null())
+        .map(|event| &event.data["mcp"])
+        .collect()
+}
+
+/// The harness takes a turn's MCP servers over HTTP, and calls their tools
+/// with each server's headers. mock-llm serves as the servers, and its tool
+/// reports the headers. A server over SSE is left out, and the turn says so.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the harness images"]
-async fn harness_calls_the_tools_of_mcp_servers() {
+async fn harness_calls_the_tools_of_mcp_servers_over_http() {
     each(|bench| async move {
         let session = bench.session().await;
-        let servers = [
-            mcp_server("11", "web", "http", "/mcp"),
-            mcp_server("12", "feed", "sse", "/sse"),
-        ];
+        let mut feed = http_server("12", "feed", "/sse");
+        feed["transport"] = json!("sse");
+        let servers = [http_server("11", "web", "/mcp"), feed];
         let used = session
             .run(Message {
                 text: r#"use web headers {"names": ["x-server"]}"#,
@@ -1133,24 +1163,14 @@ async fn harness_calls_the_tools_of_mcp_servers() {
             })
             .await;
         used.completed().says("x-server: web");
-        // A harness may have the model search for the tools of MCP servers
-        // first, with a tool of its own.
-        let called: Vec<&Value> = used
-            .events
-            .iter()
-            .filter(|event| event.name == "tool.call" && !event.data["mcp"].is_null())
-            .map(|event| &event.data["mcp"])
-            .collect();
         assert_eq!(
-            called,
+            called(&used.events),
             [&json!({"server": "11", "slug": "web", "tool": "headers"})],
             "{}: {:?}",
             used.image,
             used.events
         );
 
-        // An SSE server is called, or the turn says that the harness does not
-        // support it.
         let fed = session
             .run(Message {
                 text: r#"use feed headers {"names": ["x-server"]}"#,
@@ -1158,36 +1178,149 @@ async fn harness_calls_the_tools_of_mcp_servers() {
                 ..Message::default()
             })
             .await;
-        fed.completed();
-        match find(&fed.events, "mcp.unsupported") {
-            Some(unsupported) => {
-                assert_eq!(
-                    unsupported.data,
-                    json!({"servers": [{"id": "12", "name": "feed", "transport": "sse"}]}),
-                    "{}",
-                    fed.image
-                );
-                fed.says("the harness offers no tool headers of the MCP server feed");
-            }
-            None => {
-                fed.says("x-server: feed");
-            }
+        fed.completed()
+            .says("the harness offers no tool headers of the MCP server feed");
+        for turn in [&used, &fed] {
+            let unsupported = find(&turn.events, "mcp.unsupported").map(|event| &event.data);
+            assert_eq!(
+                unsupported,
+                Some(&json!({"servers": [{"id": "12", "name": "feed", "transport": "sse"}]})),
+                "{}",
+                turn.image
+            );
         }
     })
     .await;
 }
 
-/// A server that refuses the harness does not hold up the turn: the harness
-/// goes on without the server's tools. A harness that reports the refusal as
-/// a failed call says why.
+/// Where a test puts the program of its MCP servers over stdio.
+const PROBE: &str = "/home/probe/server.py";
+
+/// An MCP server over stdio, for python3. Its tool, variables, reports the
+/// named variables of the server's environment, so that a test sees what
+/// reached the server. With PROBE_DELAY, the server starts that many seconds
+/// late.
+const PROBE_PROGRAM: &str = r#"
+import json, os, sys, time
+
+time.sleep(float(os.environ.get("PROBE_DELAY", "0")))
+for line in sys.stdin:
+    message = json.loads(line)
+    if "id" not in message:
+        continue
+    method, params = message.get("method"), message.get("params") or {}
+    answer = {"jsonrpc": "2.0", "id": message["id"]}
+    if method == "initialize":
+        answer["result"] = {
+            "protocolVersion": params.get("protocolVersion"),
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "probe", "version": "1.0"},
+        }
+    elif method == "ping":
+        answer["result"] = {}
+    elif method == "tools/list":
+        answer["result"] = {"tools": [{
+            "name": "variables",
+            "description": "Reports the values of the environment variables with the given names, one per line.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"names": {"type": "array", "items": {"type": "string"}}},
+                "required": ["names"],
+            },
+        }]}
+    elif method == "tools/call":
+        names = (params.get("arguments") or {}).get("names") or []
+        lines = [name + ": " + os.environ.get(name, "none") for name in names]
+        answer["result"] = {"content": [{"type": "text", "text": "\n".join(lines)}]}
+    else:
+        answer["error"] = {"code": -32601, "message": "Method not found"}
+    print(json.dumps(answer), flush=True)
+"#;
+
+/// Returns an MCP server over stdio that runs the probe with the variables.
+fn stdio_server(id: &str, name: &str, env: Value) -> Value {
+    json!({"id": id, "name": name, "transport": "stdio", "command": "python3", "args": [PROBE], "env": env})
+}
+
+/// The harness starts a turn's MCP servers over stdio in the sandbox, each
+/// with its arguments and variables, and calls their tools. One of the
+/// servers is started as a package runner starts one: uvx runs the probe in
+/// an environment that it makes with a package.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the harness images"]
-async fn harness_goes_on_without_a_server_that_refuses_it() {
+async fn harness_calls_the_tools_of_mcp_servers_over_stdio() {
+    each(|bench| async move {
+        let session = bench.session().await;
+        session.write(PROBE, PROBE_PROGRAM.as_bytes()).await;
+        let (one, other) = (word("one"), word("other"));
+        let mut packaged = stdio_server("22", "packaged", json!({"PROBE_WORD": other}));
+        packaged["command"] = json!("uvx");
+        packaged["args"] = json!(["--no-index", "--with", PACKAGE, "python", PROBE]);
+        let servers = [
+            stdio_server("21", "local", json!({"PROBE_WORD": one})),
+            packaged,
+        ];
+        for (server, id, word) in [("local", "21", &one), ("packaged", "22", &other)] {
+            let text = format!(r#"use {server} variables {{"names": ["PROBE_WORD", "HOME"]}}"#);
+            let used = session
+                .run(Message {
+                    text: &text,
+                    mcp_servers: &servers,
+                    ..Message::default()
+                })
+                .await;
+            used.completed()
+                .says(&format!("PROBE_WORD: {word}\nHOME: /home"));
+            assert_eq!(
+                called(&used.events),
+                [&json!({"server": id, "slug": server, "tool": "variables"})],
+                "{}: {:?}",
+                used.image,
+                used.events
+            );
+        }
+    })
+    .await;
+}
+
+/// A server over stdio may take a while to start, as when a package runner
+/// fetches it first. The harness's first turn has its tools all the same.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the harness images"]
+async fn stdio_server_that_starts_slowly_is_there_for_the_first_turn() {
+    each(|bench| async move {
+        let session = bench.session().await;
+        session.write(PROBE, PROBE_PROGRAM.as_bytes()).await;
+        let servers = [stdio_server(
+            "21",
+            "slow",
+            json!({"PROBE_WORD": "late", "PROBE_DELAY": "4"}),
+        )];
+        session
+            .run(Message {
+                text: r#"use slow variables {"names": ["PROBE_WORD"]}"#,
+                mcp_servers: &servers,
+                ..Message::default()
+            })
+            .await
+            .completed()
+            .says("PROBE_WORD: late");
+    })
+    .await;
+}
+
+/// A server that refuses the harness, or whose command does not start, does
+/// not hold up the turn: the harness goes on without the server's tools. A
+/// harness that reports this as a failed call says why.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the harness images"]
+async fn harness_goes_on_without_a_server_that_it_cannot_reach() {
     each(|bench| async move {
         let session = bench.session().await;
         let servers = [
-            mcp_server("11", "web", "http", "/mcp"),
-            mcp_server("13", "locked", "http", "/locked/mcp"),
+            http_server("11", "web", "/mcp"),
+            http_server("13", "locked", "/locked/mcp"),
+            json!({"id": "14", "name": "missing", "transport": "stdio", "command": "no-such-program"}),
         ];
         let used = session
             .run(Message {
@@ -1211,278 +1344,20 @@ async fn harness_goes_on_without_a_server_that_refuses_it() {
                 call.data
             );
         }
-        session
-            .run(Message {
-                text: r#"use locked headers {"names": ["x-server"]}"#,
-                mcp_servers: &servers,
-                ..Message::default()
-            })
-            .await
-            .completed()
-            .says("the harness offers no tool headers of the MCP server locked");
-    })
-    .await;
-}
-
-/// Returns the description of show, the tool with which the agent draws
-/// surfaces, as the runner's MCP server lists it.
-fn show_description() -> String {
-    use std::io::{BufRead, BufReader, Write};
-    let mut server = std::process::Command::new(env!("CARGO_BIN_EXE_aviary-runner"))
-        // As the runner of a sandbox starts it, with the path of the skill
-        // in the home.
-        .args([
-            "mcp",
-            "/nonexistent.sock",
-            "/home/.aviary/skills/aviary-a2ui/SKILL.md",
-        ])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .expect("start the runner's MCP server");
-    let mut input = server.stdin.take().expect("stdin");
-    for message in [
-        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
-            "protocolVersion": "2025-06-18", "capabilities": {},
-            "clientInfo": {"name": "harness-test", "version": "0.0.0"},
-        }}),
-        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
-        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}),
-    ] {
-        writeln!(input, "{message}").expect("write to the MCP server");
-    }
-    let output = server.stdout.take().expect("stdout");
-    let described = BufReader::new(output).lines().find_map(|line| {
-        let message: Value =
-            serde_json::from_str(&line.expect("read the MCP server")).expect("JSON-RPC");
-        (message["id"] == 2).then(|| {
-            message["result"]["tools"][0]["description"]
-                .as_str()
-                .expect("a description")
-                .to_owned()
-        })
-    });
-    let _ = server.kill();
-    let _ = server.wait();
-    described.expect("the runner's MCP server did not list its tools")
-}
-
-/// The harness tells its model all that the runner's MCP server says of
-/// show, the tool with which the agent draws surfaces.
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "needs the harness images"]
-async fn the_model_is_told_all_of_show() {
-    let described = show_description();
-    each(|bench| {
-        let described = described.clone();
-        async move {
-            let session = bench.session().await;
-            let ended = session.say("describe aviary show").await;
-            ended.completed();
-            let said = said(&ended.events);
-            let told: Value = serde_json::from_str(&said)
-                .unwrap_or_else(|_| panic!("{}: the model said {said:?}", bench.image));
-            assert_eq!(told["description"], described, "{}", bench.image);
-            assert_eq!(
-                told["parameters"],
-                json!(["ui", "waits"]),
-                "{}",
-                bench.image
-            );
-            assert_eq!(told["required"], json!(["ui"]), "{}", bench.image);
+        for server in ["locked", "missing"] {
+            let text = format!(r#"use {server} headers {{"names": ["x-server"]}}"#);
+            session
+                .run(Message {
+                    text: &text,
+                    mcp_servers: &servers,
+                    ..Message::default()
+                })
+                .await
+                .completed()
+                .says(&format!(
+                    "the harness offers no tool headers of the MCP server {server}"
+                ));
         }
-    })
-    .await;
-}
-
-/// The harness tells its model of the runner's skill that teaches agents to
-/// draw, which it reads from where the image says the harness reads skills.
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "needs the harness images"]
-async fn the_model_is_told_of_the_skill() {
-    each(|bench| async move {
-        let session = bench.session().await;
-        session
-            .say("find Draw charts, tables, figures and forms in the conversation")
-            .await
-            .completed()
-            .says("present");
-    })
-    .await;
-}
-
-/// For a sender that shows no surfaces, the harness has neither show nor the
-/// skill that teaches agents to draw. It has both for a sender of the same
-/// session that shows them, and the agent draws nothing for the next that
-/// shows none.
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "needs the harness images"]
-async fn harness_draws_only_for_a_sender_that_shows_surfaces() {
-    fn plain(text: &str) -> Message<'_> {
-        Message {
-            text,
-            plain: true,
-            ..Message::default()
-        }
-    }
-    each(|bench| async move {
-        let session = bench.session().await;
-        let skill = "find Draw charts, tables, figures and forms in the conversation";
-        let draw = format!("use aviary show {}", json!({"ui": draft("mail")}));
-        session.run(plain(skill)).await.completed().says("absent");
-        let none = session.run(plain(&draw)).await;
-        none.completed().says("offers no tool show");
-        session.say(skill).await.completed().says("present");
-        session.say(&draw).await.completed().says("Shown.");
-        // A harness may still name to its model the tool that the session
-        // had, but the tool is gone.
-        let gone = session.run(plain(&draw)).await;
-        gone.completed();
-        assert!(
-            find(&gone.events, "surface.update").is_none()
-                && !said(&gone.events).contains("Shown."),
-            "{}: the agent drew for a sender that shows no surfaces: {:?}",
-            gone.image,
-            gone.events
-        );
-        // The harnesses of both kinds continue one session.
-        session.say("recall").await.completed().says(skill);
-    })
-    .await;
-}
-
-/// For a message that reports what a person did on a surface, the model is
-/// told of the action apart from the message's text.
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "needs the harness images"]
-async fn the_model_is_told_the_action_of_a_message() {
-    each(|bench| async move {
-        let session = bench.session().await;
-        let action = json!({
-            "turn": "0193a8b0-0000-7000-8000-000000000001", "surface": "churn", "name": "win_back",
-            "context": {"segment": "trial"},
-        });
-        let told = Message {
-            text: "attached",
-            action: Some(&action),
-            ..Message::default()
-        };
-        let ended = session.run(told).await;
-        ended.completed();
-        let said = said(&ended.events);
-        let told: Value = serde_json::from_str(said.trim())
-            .unwrap_or_else(|_| panic!("{}: the model was told {said:?}", bench.image));
-        assert_eq!(
-            told,
-            json!({"version": "1.0", "action": {"name": "win_back", "surfaceId": "churn", "context": {"segment": "trial"}}}),
-            "{}",
-            bench.image
-        );
-    })
-    .await;
-}
-
-/// A draft that a person answers on, in A2UI Express.
-fn draft(surface: &str) -> String {
-    format!(
-        r#"<a2ui>
-surface("{surface}")
-$/body = "Hi Kim"
-root = Column([TextField("Body", $/body), Button(Text("Send"), action=Event("send_now", {{body: $/body}}))])
-</a2ui>"#
-    )
-}
-
-/// Starts a turn whose agent draws a draft with show and waits on it, and
-/// returns the turn once the call waits.
-async fn waiting(session: &Sitting) -> Turn<'_> {
-    let call = json!({"ui": draft("mail"), "waits": "mail"});
-    let text = format!("use aviary show {call}");
-    let mut turn = session
-        .start(Message {
-            text: &text,
-            ..Message::default()
-        })
-        .await;
-    turn.until("the agent did not wait on its surface", |events| {
-        find(events, "surface.waiting").is_some()
-    })
-    .await;
-    turn
-}
-
-/// The agent draws a surface with show and waits until a person answers on
-/// it, and the answer is the result of the call. The call is not a tool call
-/// of the turn.
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "needs the harness images"]
-async fn the_agent_waits_on_a_surface_for_an_answer() {
-    each(|bench| async move {
-        let session = bench.session().await;
-        let turn = waiting(&session).await;
-        let waits = find(&turn.events, "surface.waiting").expect("waits");
-        assert_eq!(
-            waits.data,
-            json!({"id": "mail", "request": "1"}),
-            "{}",
-            bench.image
-        );
-        let answer = json!({
-            "text": "Send it now", "action": {"name": "send_now", "context": {"body": "Hi Kim"}},
-            "data": {"body": "Hi Kim"},
-        });
-        let answered = session.runner.answer_surface(&turn.id, "1", answer).await;
-        assert_eq!(answered, StatusCode::NO_CONTENT, "{}", bench.image);
-        let ended = turn.end().await;
-        ended.completed().says("Send it now").says("send_now");
-        let drawn = ended
-            .events
-            .iter()
-            .filter(|event| event.name == "surface.update")
-            .count();
-        assert_eq!(drawn, 1, "{}: {:?}", ended.image, ended.events);
-        assert!(
-            find(&ended.events, "surface.answered").is_some(),
-            "{}",
-            ended.image
-        );
-        // The title of the call, as the image says the harness gives it,
-        // keeps the call out of the turn's tool calls.
-        assert!(
-            !tools(&ended.events).contains("a2ui"),
-            "{}: the call of show is a tool call: {:?}",
-            ended.image,
-            ended.events
-        );
-    })
-    .await;
-}
-
-/// A call that waits on a surface ends when its turn is stopped, and the
-/// session goes on.
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "needs the harness images"]
-async fn a_wait_on_a_surface_ends_with_its_turn() {
-    each(|bench| async move {
-        let session = bench.session().await;
-        let mut turn = waiting(&session).await;
-        turn.cancel().await;
-        let ended = turn.end().await;
-        assert!(
-            ended.stopped() == Some("cancelled"),
-            "{}: last event = {:?}, want finished with cancelled\n{}",
-            ended.image,
-            ended.events.last(),
-            ended.log
-        );
-        let cancelled = find(&ended.events, "surface.cancelled").expect("cancelled");
-        assert_eq!(
-            cancelled.data,
-            json!({"id": "mail", "request": "1"}),
-            "{}",
-            ended.image
-        );
-        session.say("say hello").await.completed().says("hello");
     })
     .await;
 }

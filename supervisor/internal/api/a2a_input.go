@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"strconv"
 	"strings"
 	"time"
 
@@ -12,16 +11,14 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/google/uuid"
 
-	"aviary/supervisor/store"
+	"aviary/supervisor/internal/events"
+	"aviary/supervisor/internal/store"
 )
 
-// asked is a request of a turn for a person that waits for its answer. The
-// turn's task then requires input.
-//
-// For a request of the harness for an approval, the task's status asks with
+// asked is an approval request of a turn's harness that waits for a
+// person's answer. The turn's task then requires input: its status asks with
 // text for people, with the tool call as data, and with a request of the
-// Structured Input extension for the ID of one of the options. For a call of
-// the agent that waits on a surface, it names the surface.
+// Structured Input extension for the ID of one of the options.
 type asked struct {
 	ID       string          `json:"id"`
 	ToolCall json.RawMessage `json:"tool_call"`
@@ -29,10 +26,7 @@ type asked struct {
 		ID   string `json:"id"`
 		Name string `json:"name"`
 	} `json:"options"`
-	// surface is the ID of the surface that the call waits on, if the
-	// request is such a call.
-	surface string
-	// since is when the request was made.
+	// since is when the turn began to wait.
 	since time.Time
 	// input is the request as one for a structured input, and schema the
 	// part that carries it.
@@ -40,16 +34,20 @@ type asked struct {
 	schema *a2a.Part
 }
 
-// waitingFor returns the request as a task asks for its answer.
-func waitingFor(request store.Approval) (*asked, error) {
-	if request.Kind == store.AskedSurface {
-		return &asked{ID: request.ID, surface: store.SurfaceOf(request.Request), since: request.RequestedAt}, nil
+// waitingIn returns the approval requests of the turn's record that wait for
+// a person's answer, oldest first.
+func waitingIn(record *events.Record) []events.Asked {
+	var waiting []events.Asked
+	for _, request := range record.Asked() {
+		if request.Request != nil && request.Answer == "" && !request.Resolved {
+			waiting = append(waiting, request)
+		}
 	}
-	return asking(request.Request, request.RequestedAt)
+	return waiting
 }
 
-// asking returns the approval request, as its runner reported it, that has
-// waited since the time.
+// asking returns the approval request, as its runner reported it, of a turn
+// that has waited since the time.
 func asking(request json.RawMessage, since time.Time) (*asked, error) {
 	a := &asked{since: since}
 	if err := json.Unmarshal(request, a); err != nil {
@@ -86,16 +84,9 @@ func (a *asked) what() string {
 	return "a tool call"
 }
 
-// parts returns the parts that ask, before the schema of an approval's
-// answer: the question for people after the preface, and the tool call or
-// the surface.
+// parts returns the parts that ask, before the schema of the answer: the
+// question for people after the preface, and the tool call.
 func (a *asked) parts(preface string) []*a2a.Part {
-	if a.surface != "" {
-		return []*a2a.Part{
-			a2a.NewTextPart(preface + "The agent waits for an answer on the surface " + strconv.Quote(a.surface) + "."),
-			a2a.NewDataPart(map[string]any{"surface": map[string]any{"id": a.surface}}),
-		}
-	}
 	text := preface + "Permission required: " + a.what() + "."
 	var names []string
 	for _, offered := range a.Options {
@@ -115,22 +106,13 @@ func (a *asked) parts(preface string) []*a2a.Part {
 	return parts
 }
 
-// at returns when the harness asked, by the millisecond, as a status tells
-// it.
-func (a *asked) at() time.Time {
-	return a.since.Truncate(time.Millisecond)
-}
-
 // status returns the status of the turn's task while the request waits.
 func (a *asked) status(turn store.Turn, task *a2a.Task) a2a.TaskStatus {
-	message := a2a.NewMessageForTask(a2a.MessageRoleAgent, task, a.parts("")...)
-	if a.surface == "" {
-		message.Parts = append(message.Parts, a.schema)
-		message.Extensions = []string{structuredinput.URI}
-	}
+	message := a2a.NewMessageForTask(a2a.MessageRoleAgent, task, append(a.parts(""), a.schema)...)
+	message.Extensions = []string{structuredinput.URI}
 	// The same request has the same message, however often it is read.
 	message.ID = uuid.NewSHA1(turn.ID, []byte("input "+a.ID)).String()
-	at := a.at()
+	at := a.since
 	return a2a.TaskStatus{State: a2a.TaskStateInputRequired, Message: message, Timestamp: &at}
 }
 
@@ -166,9 +148,15 @@ func (a *asked) chosen(ctx context.Context, task *a2a.Task, message *a2a.Message
 	case structuredinput.OutcomeMultipleInputs:
 		why = "it has more than one answer"
 	default:
-		typed := strings.TrimSpace(textOf(message))
+		var typed []string
+		for _, part := range message.Parts {
+			if text, isText := part.Content.(a2a.Text); isText {
+				typed = append(typed, string(text))
+			}
+		}
+		chose := strings.TrimSpace(strings.Join(typed, " "))
 		for _, offered := range a.Options {
-			if read.Errors == nil && typed != "" && (strings.EqualFold(typed, offered.ID) || strings.EqualFold(typed, offered.Name)) {
+			if read.Errors == nil && chose != "" && (strings.EqualFold(chose, offered.ID) || strings.EqualFold(chose, offered.Name)) {
 				return offered.ID, nil, nil
 			}
 		}
@@ -179,7 +167,7 @@ func (a *asked) chosen(ctx context.Context, task *a2a.Task, message *a2a.Message
 		return "", nil, err
 	}
 	// A request that is asked again is as old as it was.
-	at := a.at()
+	at := a.since
 	again.Status.Timestamp = &at
 	return "", &again.Status, nil
 }

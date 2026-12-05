@@ -1,56 +1,71 @@
 ---
 title: Agents
-description: What an agent is made of, and what happens when it is changed or deleted.
+description: Describe an agent once, and call it over A2A.
 ---
 
-An agent is what a session talks to. It names:
+An agent is a harness with a model, instructions and tools. Registering one
+gives it an address, at which it speaks A2A, and an Agent Card.
 
-- **A harness**, the agent program that runs its turns: one of those that
-  the installation offers, such as `opencode`, `codex` or `claude-code`.
-- **A model**: one of the project's [model providers](./model-providers.md),
-  and the provider's name for the model.
-- **Instructions**, optionally, which the agent gets before every turn.
-- **MCP servers**, optionally: the project's [servers](./mcp-servers.md)
-  that its sessions start with.
+## Register an agent
 
-An agent acts without asking. What its harness may still ask a person is
-described in [Approvals](./approvals.md).
+```bash
+aviary agents create --name reviewer --harness codex --provider models --model gpt-5.2 \
+  --description "Reviews changes" --instructions-file ./reviewer.md --mcp search
+```
 
-An agent also has a slug, unique in its project, and can have a name and a
-description of what it is for. The name and the description are only for
-display.
+- `--harness` is one of the installation's harnesses, as
+  `aviary harnesses list` names them, such as `opencode`, `codex` or
+  `claude-code`. It does not change.
+- `--provider` and `--model` name the model: a
+  [model provider](./model-providers.md), and the provider's name for the
+  model.
+- `--instructions` or `--instructions-file` give the agent's instructions,
+  which it gets before every turn, as its harness takes them.
+- `--description` says what the agent does, on its Agent Card.
+- `--mcp` names an [MCP server](./mcp-servers.md) whose tools the agent
+  uses, as many times as it has servers.
 
-## Creating an agent
+Commands take an agent, a provider or a server by its ID, the beginning of
+its ID, or its name, as long as these name only one. A file with the
+agent's fields works too:
 
-In the web UI, **New agent** asks for these. You choose the model from the
-models that the provider lists. If the provider lists none, or cannot be
-reached, you type the model's name. Creating and changing agents needs the
-`agents.manage` permission.
+```bash
+aviary agents create -f reviewer.yaml
+```
 
-![The form of a new agent](../../../assets/screens/new-agent.png)
+```yaml
+name: reviewer
+harness: codex
+provider: models
+model: gpt-5.2
+instructions: |
+  Review the change that you are given, and say what you would change.
+mcp_servers: [search]
+```
 
-## Changing an agent
+## Call it
 
-**Edit agent**, in an agent's menu, changes everything but its slug and its
-harness. The agent's sessions use the change from their next turn. If the
-model, the instructions or the MCP servers changed, that turn starts a new
-harness, which resumes the session.
+The agent's address is `/a2a/agents/<ID>` on the API, and its Agent Card is
+at `/a2a/agents/<ID>/.well-known/agent-card.json`. Talk to it with
+`aviary chat`, or with any A2A client: see
+[Conversations](./conversations.md) and [A2A](../reference/api/a2a.md).
 
-## Deleting an agent
+## Change it
 
-**Delete agent** ends all of the agent's sessions, as if their owners had
-ended them: their sandboxes are deleted, and their conversations stay
-readable. The slug of a deleted agent can be reused. Since it ends every
-member's sessions, deleting an agent also needs the
-`sessions.control_all` permission, and an agent cannot be deleted while
-any of its sessions has an unfinished turn.
+```bash
+aviary agents update reviewer --model gpt-5.2-mini
+```
 
-## Agents for other software
+Without `-f`, the flags that you give change, and the rest stays. With
+`-f`, the file replaces the agent. Running turns go on as they began, and
+every session uses the change from its next turn.
 
-Every agent is an agent of the A2A protocol, which the web UI speaks, and
-which other agents and AI gateways speak too. With its address, they can
-send it messages as you do in a session: see
-[A2A](../reference/api/a2a.md). The web UI shows the address with the
-agent's details, beside a conversation.
+## Delete it
 
-For the API, see [Agents](../reference/api/agents.md).
+```bash
+aviary agents delete reviewer
+```
+
+Deleting an agent ends its sessions and deletes their sandboxes, with their
+files. An agent whose session has a turn that has not ended cannot be
+deleted: cancel the turn, or wait for it.

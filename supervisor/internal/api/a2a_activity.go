@@ -3,12 +3,13 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/a2aproject/a2a-go/v2/a2asrv"
 
-	"aviary/supervisor/events"
-	"aviary/supervisor/store"
+	"aviary/supervisor/internal/events"
+	"aviary/supervisor/internal/store"
 )
 
 // The activity extension tells a caller that asks for it what Aviary records
@@ -31,32 +32,41 @@ func tellsActivity(ctx context.Context) bool {
 	return found && extensions.Requested(&activitySupport)
 }
 
-// turnRecord is the record of a turn: the turn with its attachments and its
-// items. Until the turn ends, Approvals holds its approval requests that
-// wait for an answer, and Surfaces the surfaces that its agent waits on.
+// turnRecord is the record of a turn: how it runs, and its items. Until the
+// turn ends, Approvals holds its approval requests that wait for an answer,
+// of which the task's status asks for the oldest.
 type turnRecord struct {
-	store.Turn
-	Attachments []store.Attachment `json:"attachments,omitempty"`
-	Items       []json.RawMessage  `json:"items"`
-	Approvals   []json.RawMessage  `json:"approvals,omitempty"`
-	Surfaces    []string           `json:"surfaces,omitempty"`
+	ID         string            `json:"id"`
+	SessionID  string            `json:"session_id"`
+	Seq        int               `json:"seq"`
+	State      string            `json:"state"`
+	CreatedAt  time.Time         `json:"created_at"`
+	StartedAt  *time.Time        `json:"started_at,omitempty"`
+	EndedAt    *time.Time        `json:"ended_at,omitempty"`
+	StopReason *string           `json:"stop_reason,omitempty"`
+	Failure    *store.Failure    `json:"failure,omitempty"`
+	Usage      *store.Usage      `json:"usage,omitempty"`
+	Items      []json.RawMessage `json:"items,omitempty"`
+	Approvals  []json.RawMessage `json:"approvals,omitempty"`
 }
 
 // recorded returns the metadata of a turn's task for a caller of the
-// activity extension: the turn's record, with the requests that wait for an
-// answer, and with its items if withItems. The items of a turn that has not
-// ended are what its events amount to so far. A turn that waits in the
-// queue also has position, its place there, unless it is 0.
-func recorded(turn store.Turn, attachments []store.Attachment, items []json.RawMessage, waiting []store.Approval, position int, withItems bool) (map[string]any, error) {
-	record := turnRecord{Turn: reported(turn), Attachments: attachments, Items: append([]json.RawMessage{}, items...)}
-	for _, request := range waiting {
-		if request.Kind == store.AskedSurface {
-			record.Surfaces = append(record.Surfaces, store.SurfaceOf(request.Request))
-		} else {
-			record.Approvals = append(record.Approvals, request.Request)
+// activity extension: the turn's record, with its items if withItems.
+func recorded(turn store.Turn, items []json.RawMessage, record *events.Record, withItems bool) (map[string]any, error) {
+	shown := turnRecord{
+		ID: turn.ID.String(), SessionID: turn.SessionID.String(), Seq: turn.Seq, State: turnShown(turn).State,
+		CreatedAt: turn.CreatedAt, StartedAt: turn.StartedAt, EndedAt: turn.EndedAt,
+		StopReason: turn.StopReason, Failure: turn.Failure, Usage: turn.Usage,
+	}
+	if withItems {
+		shown.Items = items
+	}
+	if turn.EndedAt == nil {
+		for _, request := range waitingIn(record) {
+			shown.Approvals = append(shown.Approvals, request.Request)
 		}
 	}
-	encoded, err := json.Marshal(record)
+	encoded, err := json.Marshal(shown)
 	if err != nil {
 		return nil, err
 	}
@@ -64,12 +74,6 @@ func recorded(turn store.Turn, attachments []store.Attachment, items []json.RawM
 	var plain map[string]any
 	if err := json.Unmarshal(encoded, &plain); err != nil {
 		return nil, err
-	}
-	if !withItems {
-		delete(plain, "items")
-	}
-	if turn.State == store.TurnQueued && position > 0 {
-		plain["position"] = float64(position)
 	}
 	return map[string]any{activityExtension: plain}, nil
 }

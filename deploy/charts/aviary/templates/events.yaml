@@ -1,0 +1,101 @@
+{{- $valkey := not (or .Values.events.external.secret .Values.events.external.uri) }}
+{{- if not .Values.events.external.secret }}
+# The URL of the event log, for the Supervisors.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: aviary-events
+  labels:
+    {{- include "aviary.labels" (list $ "events") | nindent 4 }}
+stringData:
+  {{- if $valkey }}
+  uri: {{ printf "valkey://default:%s@aviary-valkey.%s.svc:6379" (include "aviary.valkeyPassword" .) .Release.Namespace | quote }}
+  {{- else }}
+  uri: {{ .Values.events.external.uri | quote }}
+  {{- end }}
+{{- end }}
+{{- if $valkey }}
+---
+# The chart's Valkey, when events.external names no event log. Its password
+# is fixed: only the Supervisors reach it, as the network policy below
+# admits.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: aviary-valkey
+  labels:
+    {{- include "aviary.labels" (list $ "valkey") | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "aviary.labels" (list $ "valkey") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "aviary.labels" (list $ "valkey") | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        {{- include "aviary.podSecurity" . | nindent 8 }}
+        # The image's user valkey.
+        runAsUser: 999
+        runAsGroup: 999
+      containers:
+        - name: valkey
+          image: {{ .Values.events.valkey.image }}
+          # Keeps the events in memory only: the Supervisors take the events of
+          # running turns from their runners again if the log loses them.
+          args: ["--requirepass", {{ include "aviary.valkeyPassword" . | quote }}, "--save", "", "--appendonly", "no"]
+          ports:
+            - name: valkey
+              containerPort: 6379
+          readinessProbe:
+            tcpSocket:
+              port: valkey
+          {{- with .Values.events.valkey.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          securityContext:
+            {{- include "aviary.containerSecurity" . | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: data
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: aviary-valkey
+  labels:
+    {{- include "aviary.labels" (list $ "valkey") | nindent 4 }}
+spec:
+  selector:
+    {{- include "aviary.labels" (list $ "valkey") | nindent 4 }}
+  ports:
+    - name: valkey
+      port: 6379
+      targetPort: valkey
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: aviary-valkey
+  labels:
+    {{- include "aviary.labels" (list $ "valkey") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "aviary.labels" (list $ "valkey") | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "aviary.labels" (list $ "supervisor") | nindent 14 }}
+      ports:
+        - {protocol: TCP, port: 6379}
+{{- end }}

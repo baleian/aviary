@@ -1,84 +1,21 @@
+# The Supervisors: the API, which registers agents and talks to them over A2A,
+# and what runs their turns in sandboxes. Any replica serves any request.
 supervisor:
   image: aviary-supervisor:dev
-  # Any replica can serve any request.
   replicas: 1
   podAnnotations: {}
-  # Annotations of the Supervisors' service account, such as an IRSA role for
-  # the object storage that keeps message attachments.
-  serviceAccountAnnotations: {}
   resources:
     requests: {cpu: 100m, memory: 128Mi}
-    # Leaves room for the output of long turns, which is held in memory
-    # until it is stored.
     limits: {memory: 1Gi}
-  database:
-    # Secret in the release namespace that holds the database URL. The URL
-    # scheme selects the plugin, for example
-    # postgresql://user:password@host:5432/dbname?sslmode=verify-full
-    # or mysql://user:password@host:3306/dbname?tls=true
-    secretName: aviary-database
-    secretKey: uri
-  events:
-    # Secret in the release namespace that holds the URL of the event log,
-    # which carries the events of running turns between Supervisors. For
-    # example valkeys://user:password@host:6379 (valkeys uses TLS).
-    secretName: aviary-events
-    secretKey: uri
-  # Keys that encrypt secrets, such as model provider API keys, before they
-  # are stored in the database.
-  encryption:
-    # Secret in the release namespace. Each entry is a key under a name of
-    # your choice: 32 random bytes in base64 (`openssl rand -base64 32`).
-    secretName: aviary-encryption
-    # The entry that new secrets are encrypted with. To rotate, add an entry
-    # and name it here. Keep the old entries: secrets encrypted with them
-    # cannot be decrypted without them.
-    key: k1
-  # Secret stores in which projects keep secrets outside Aviary.
-  secretStores:
-    # Hosts at which a store may be registered. The Supervisor connects to
-    # the stores itself, so list only hosts that it should reach.
-    #   "*"        any host
-    #   host       the host on the default HTTPS and HTTP ports
-    #   host:port  the host on another port, for example
-    #              secrets.example.com:8200
-    # Empty disables secret stores.
-    allowedHosts: []
-    # Seconds to cache a value read from a store. 0 disables caching.
-    cacheSeconds: 60
-  auth:
-    # The identity provider that authenticates API requests. If kind is
-    # empty, requests are not authenticated. "oidc" accepts the tokens of an
-    # OpenID Connect issuer:
-    #   kind: oidc
-    #   settings:
-    #     issuer: https://login.example.com/realms/main
-    #     audience: aviary
-    #     claims: {username: email}
-    provider:
-      kind: ""
-      settings: {}
-    # Groups, as named in tokens, whose members administer the installation.
-    admins: []
-    # Groups whose members may use the API, besides the admins. If empty,
-    # every authenticated user may.
-    users: []
-  # Origins whose pages may call the API from a browser, such as the web UI's
-  # when it is served from another address than the API:
-  #   https://aviary.example.com
-  # "*" allows every origin, and a "*" inside an origin matches any
-  # characters, as in https://*.example.com. Pages at the API's own address
-  # need none.
-  allowedOrigins: []
   # The address at which clients reach the API, such as
-  # https://aviary.example.com. The agents' A2A cards name it. If empty, a
-  # card names the address of the request for it, which is not the clients'
-  # behind a proxy that changes the host or ends TLS.
+  # https://aviary.example.com. The agents' A2A cards name it. Empty: a card
+  # names the address of the request for it, which is not the clients' behind
+  # a proxy that changes the host or ends TLS.
   url: ""
 
 # The installation's state metrics, such as the number of sandboxes in each
-# state. A separate pod serves them from the database with the Supervisor
-# image, since each Supervisor reports only its own work.
+# state. A pod of its own serves them from the database, since each
+# Supervisor reports only its own work.
 stateMetrics:
   enabled: true
   podAnnotations: {}
@@ -86,114 +23,238 @@ stateMetrics:
     requests: {cpu: 10m, memory: 64Mi}
     limits: {memory: 128Mi}
 
-# Agent Substrate, which runs the sandboxes. The chart installs it from its
-# release's manifests with the values under substrate, which
-# deploy/charts/substrate/values.yaml describes; substrate.database is
-# required. The Supervisors keep message attachments in its object storage,
-# under attachments/. The installation sets Substrate up for the Supervisors:
-# they are the egress gateway's credential provider aviary.io, at
-# aviary-supervisor.<release namespace>.svc:50051, and tell the gateway whom
-# its traffic is for; they own every atespace; and the router lets them in.
-# The release namespace needs the label ate.dev/api-access=true for the
-# Supervisors to reach Substrate's API.
-substrate:
-  # Whether the chart installs Substrate. If false, Substrate must already be
-  # installed for Aviary as described above, and messages carry attachments
-  # only if substrate.objectStorage.location names its object storage, with
-  # substrate.objectStorage.secret holding the access key if one is needed.
-  install: true
-  # The namespace of Substrate's control plane. The chart installs Substrate
-  # in ate-system, so set another namespace only with install: false.
-  namespace: ate-system
-  # The atespace that holds the sandboxes and their templates.
-  atespace: aviary
+# The harnesses that agents can use, by name. Substrate takes an image only by
+# its digest. resources, if set, replaces sandbox.resources for the
+# harness's sandboxes. Changes apply to new sessions. For example:
+#   opencode:
+#     image: registry.example.com/aviary-harness-opencode@sha256:...
+#     resources:
+#       limits: {cpu: "2", memory: 4Gi}
+harnesses: {}
+
+runner:
+  # The runner image, by its digest, such as
+  # registry.example.com/aviary-runner@sha256:... Every sandbox runs the
+  # runner from it, so the harness images do not contain it. Required with
+  # harnesses. Changes apply to new sessions.
+  image: ""
+
+# Each session runs in a sandbox of its own: a Substrate actor that runs the
+# agent's harness in gVisor, with its own home at /home.
+sandbox:
+  # The size of a sandbox on its worker, by its CPU and memory limits, both
+  # required.
+  resources:
+    limits: {cpu: "2", memory: 2Gi}
+  # Seconds without a running turn after which a session is put to sleep: its
+  # sandbox leaves its worker, and a snapshot keeps its processes, their memory
+  # and its files. The next turn wakes it on a worker with room. A turn that
+  # has waited this long for a person's answer sleeps too, until the answer.
+  # With 0, a session sleeps only when another sandbox needs its room or its
+  # worker goes away.
+  idleSeconds: 300
+  # Seconds after its last message after which a session ends, and its
+  # sandbox and snapshot are deleted. 0 keeps a session until it is ended.
+  retentionSeconds: 0
+
+# What sandboxes reach. The egress gateway logs each connection and request
+# of a sandbox with the session, turn and agent that it is for.
+egress:
+  # Hosts that every sandbox may reach besides its agent's model provider and
+  # MCP servers, as URLs whose paths are ignored. A host name may be "*" for
+  # any host, or start with "*." for one more label: "*.example.com" matches
+  # api.example.com, but not example.com or a.api.example.com. A URL without
+  # a port means its scheme's default port. The gateway passes HTTPS to these
+  # hosts through unread.
+  allowedHosts: ["https://*", "http://*"]
+  # A host name, not an IP address, that sandboxes reach in place of
+  # localhost or a loopback address in the URL of a model provider or an MCP
+  # server, such as http://localhost:11434/v1. On a single-machine
+  # installation, name that machine so that its models can be registered at
+  # their localhost URLs. Empty: such URLs are refused.
+  localhost: ""
 
 # The workers that hold the sandboxes while they are awake, in the namespace
 # aviary-runtime. A worker holds as many sandboxes as fit in its resources by
-# their harnesses' limits, and a waking sandbox goes to any worker with room.
-# Sleeping sandboxes take no room, so the pool limits how many sessions run
-# at once, not how many exist.
+# their limits, and a waking sandbox goes to any worker with room. Sleeping
+# sandboxes take no room, so the workers limit how many sessions run at once,
+# not how many exist.
 workers:
   replicas: 2
   image: ghcr.io/agent-substrate/substrate/ateworker-gvisor:v1.0.1@sha256:fd0c6a46d6c69d485856171e632906e774594bea9d00011a4d7038be3e084a2a
   resources:
     limits: {cpu: "8", memory: 16Gi}
 
-# Each session runs in its own sandbox: a Substrate actor that runs the
-# agent's harness in gVisor, with its own home at /home.
-sandboxes:
-  # Seconds without a running turn or a request for its workspace files
-  # after which a session is put to sleep: its sandbox leaves its worker, and
-  # a snapshot keeps its processes, their memory and its files. The next turn
-  # or file request wakes it on a worker with room, and what was running goes
-  # on. A turn that has waited this long for a person's answer sleeps too,
-  # until the answer; one whose agent waits for an answer on a surface that
-  # it drew sleeps after a short wait. With 0, a session sleeps only when
-  # another sandbox needs its room or its worker goes away.
-  idleSeconds: 300
-  # Seconds after its last message after which a session ends: its sandbox and
-  # snapshot are deleted, and its conversation stays in the database. 0 keeps
-  # the sandbox until the session is ended.
-  retentionSeconds: 0
-  # Hosts that every sandbox may reach besides its turn's model provider and
-  # MCP servers, as URLs whose paths are ignored. A host name may be "*" for
-  # any host, or start with "*." for one more label: "*.example.com" matches
-  # api.example.com, but not example.com or a.api.example.com. A URL without
-  # a port means its scheme's default port. The egress gateway passes HTTPS to
-  # these hosts through unread, unless it adds a secret to their requests.
-  allowedHosts: ["https://*", "http://*"]
-  # A host name, not an IP address, that the sandboxes and the Supervisors
-  # reach in place of localhost or a loopback address in the URL of a model
-  # provider or an MCP server, such as http://localhost:11434/v1. On a
-  # single-machine installation, name that machine so that users can register
-  # the models that run on it by their localhost URLs. Empty: such URLs are
-  # refused.
-  localhost: ""
-
-runtime:
-  # Maximum number of queued turns. A turn is queued until a worker has room
-  # for its session's sandbox, and turns get that room in arrival order.
-  # Beyond the limit, new messages are refused and the client is told to
-  # retry later. 0 means no limit.
+limits:
+  # Turns queued at most. A turn is queued until a worker has room for its
+  # session's sandbox, and turns get that room in arrival order. Beyond the
+  # limit, messages are refused and the client is told to retry later. 0
+  # means no limit.
   maxQueuedTurns: 500
   # Seconds a turn may stay queued before it expires. 0 means no limit.
   maxQueueWaitSeconds: 120
   # Seconds a turn may take after it leaves the queue to reach its harness,
   # including waking the sandbox and pulling the harness image onto the
-  # worker. A turn that takes longer fails. 0 means no limit.
+  # worker. 0 means no limit.
   maxStartupSeconds: 120
   # Seconds a turn may run after it leaves the queue, not counting the time
-  # it waits for a person's answer, during which its sandbox can sleep. A
-  # turn that runs longer fails, and what runs in its sandbox is stopped.
-  # Must be positive.
+  # it waits for a person's answer. A turn that runs longer fails. Must be
+  # positive.
   maxTurnSeconds: 1800
-  # Maximum bytes of a text in a tool call's input or output that turn events
-  # report. Longer text is truncated in the events; the agent itself gets all
-  # of it. 0 means no limit. Changes apply to new sessions.
+  # Bytes of a text in a tool call's input or output that the turn's events
+  # report at most. The agent itself gets all of it. 0 means no limit.
   maxToolOutputBytes: 65536
-  # Maximum bytes of a message attachment, and maximum number of attachments
-  # per message. maxAttachments 0 disables attachments.
-  maxAttachmentBytes: 67108864
-  maxAttachments: 10
-  # Maximum bytes of a file written into a session's workspace through the
-  # API. The workspace is part of its sandbox's snapshots, which grow with it.
-  maxFileBytes: 268435456
-  # Maximum bytes of a request that sends an agent a message over A2A. Such
-  # a message has its files in it, in base64, and a Supervisor holds the
-  # whole request in memory.
-  maxMessageBytes: 16777216
-  # Harnesses that agents can use, by name. Substrate takes an image only by
-  # its digest. The CPU and memory limits, both required, are the size of
-  # each of the harness's sandboxes on its worker. Changes apply to new
-  # sessions. For example:
-  #   opencode:
-  #     image: registry.example.com/aviary-harness-opencode@sha256:...
-  #     resources:
-  #       limits: {cpu: "2", memory: 2Gi}
-  harnesses: {}
-  runner:
-    # The runner image, by its digest, such as
-    # registry.example.com/aviary-runner@sha256:... Every sandbox runs the
-    # runner from it, so the harness images do not contain it. Required with
-    # harnesses. Changes apply to new sessions.
-    image: ""
+  # Bytes of a request that sends an agent a message, at most.
+  maxMessageBytes: 1048576
+
+# One PostgreSQL database for Agent Substrate and Aviary, each with a schema
+# of its own: substrate and aviary. It keeps the registered agents, providers
+# and MCP servers, and the sessions and their turns, but not what is said in
+# them.
+database:
+  # An existing PostgreSQL, 13 or later, prepared once with the scripts that
+  # the chart package has in files/. Empty: the chart's PostgreSQL below.
+  external:
+    # A Secret with the connection strings of Substrate's owner and
+    # read-write users and of Aviary's user, under the keys substrateOwner,
+    # substrateReadWrite and aviary, in both ate-system and the release
+    # namespace. Empty: the chart creates them from the strings below.
+    secret: ""
+    substrateOwner: ""
+    substrateReadWrite: ""
+    aviary: ""
+  # The chart's PostgreSQL, for evaluation: its users have fixed passwords,
+  # and network policies admit only the Supervisors and Substrate's API
+  # server.
+  postgres:
+    image: postgres:18.7@sha256:2ea8630df176ad090ec92136dee850397c5af8781e4bcf2e4162593691c61bbc
+    resources: {}
+    volume:
+      size: 10Gi
+      # Empty: the cluster's default storage class.
+      storageClass: ""
+
+# The event log, Valkey or Redis, which carries what is said in running turns
+# between the Supervisors.
+events:
+  # Seconds that the log keeps what was said in a turn after the turn ends,
+  # for clients that read the turn's task.
+  retentionSeconds: 3600
+  # An existing Valkey or Redis. Empty: the chart's Valkey below.
+  external:
+    # A Secret in the release namespace with its URL under the key uri.
+    # Empty: the chart creates it from the URL below, such as
+    # valkeys://user:password@host:6379 (valkeys uses TLS).
+    secret: ""
+    uri: ""
+  # The chart's Valkey, which keeps the events in memory only. A network
+  # policy admits only the Supervisors.
+  valkey:
+    image: valkey/valkey:9.1.3@sha256:3add1a336a920ea54770a001ab6feb3da5fceea96a40373a3a2cd469b815f0b7
+    resources: {}
+
+# The snapshots of sleeping sandboxes. The node where a snapshot is taken
+# keeps it and uploads it to the object storage, through its S3 API. A sandbox
+# that wakes on another node, or after its snapshot has left its node, wakes
+# from the object storage.
+objectStorage:
+  # Its location, such as s3://bucket/ or s3://bucket/prefix/. Empty: the
+  # chart's store below.
+  location: ""
+  region: us-east-1
+  # The endpoint of a store other than Amazon S3, such as
+  # http://s3.example.com:9000.
+  endpoint: ""
+  # Whether to address buckets in the path rather than in the host name, as
+  # many stores other than Amazon S3 need.
+  pathStyle: false
+  # A Secret in ate-system with an access key under the keys accessKeyId and
+  # secretAccessKey. Empty: the chart creates it from the key below, and
+  # without a key Substrate uses its service accounts' identity.
+  secret: ""
+  accessKeyId: ""
+  secretAccessKey: ""
+  # The store when location is empty, in the release namespace: an S3
+  # gateway that keeps each object as a file on its volume, which can be any
+  # kind of volume, such as a disk or a network file system. Only Substrate
+  # reaches it.
+  store:
+    image: versity/versitygw:v1.11.0@sha256:8319a530d08d537426e2f855bae5280709795dc73a3f0c347973ef915d6343c5
+    replicas: 1
+    resources: {}
+    volume:
+      size: 30Gi
+      # Empty: the cluster's default storage class.
+      storageClass: ""
+      # ReadWriteOnce: one node mounts the volume, and the replicas run on it.
+      # ReadWriteMany: many nodes mount it at once, and the replicas run on
+      # any node.
+      accessMode: ReadWriteOnce
+      # An existing claim in the release namespace, instead of the one that
+      # the chart creates. Set accessMode to how it can be mounted.
+      existingClaim: ""
+
+# Agent Substrate, which the chart installs in ate-system from its release's
+# manifests, set up for the Supervisors: they are the egress gateway's
+# credential provider, they own every atespace, and the router lets them in.
+substrate:
+  # The atespace that holds the sandboxes and their templates.
+  atespace: aviary
+  # The release's images, each pinned by its digest, which stays the same in
+  # a mirror of the registry.
+  images:
+    registry: ghcr.io/agent-substrate/substrate
+    tag: v1.0.1
+    digests:
+      ate-idp-server: sha256:5d9302255998a3f376cbea8d8860488d20b6c030417c0c3ea7fba53a67f2c9f7
+      ateapi: sha256:5d9f6da2e1446766a48908764891cc3c66cc6ff657279415c0d3839d5e9476ee
+      atecontroller: sha256:b63519a821f4c702a689caf5b1ff549a8d6134ac3da94def30c71f914a70d614
+      atelet: sha256:f6707957b470d8a8529e65a4ec3eb1ad5182a607b313b6b1628c7fe6c0e5a9e6
+      atenet: sha256:ccfa3265be2f45d5ffa7d86ffbe32fa0976426eb1fe1bb28dffbce451c1ea5d7
+      envoy-dataplane: sha256:6f59332e4e45da4b1600cf1f0c2104c595d875b661be86b4b8c5b16603ad8191
+      objectstore-plugin: sha256:311cc9cfb9ee8c344f3ebc3e4d5cafb88468840023b62d1c47c6338ed32b0352
+      podcertcontroller: sha256:46aa01a624053c23080da41ea37937afc5b544cecf77088ab2196b4ffb734b4f
+  # The issuer of the cluster's service account tokens, against which the API
+  # server checks its callers' tokens. The default is that of a kubeadm
+  # cluster, such as kind. On EKS, it is the cluster's OpenID Connect issuer.
+  kubernetesIssuer: https://kubernetes.default.svc.cluster.local
+  snapshots:
+    # How long after it is taken a snapshot is uploaded. At most detachDelay,
+    # or atelet does not start.
+    uploadDelay: 5m
+    # How long after it is taken a snapshot leaves its node. Until then, the
+    # sandbox wakes on that node if a worker there has room.
+    detachDelay: 30m
+  # Where atelet downloads the gVisor releases that the sandboxes run in,
+  # which it checks against the sha256 that the release pins. By default, the
+  # public bucket gs://gvisor. In a network that does not reach it, copy the
+  # releases into the object storage at the paths they have under gs://gvisor,
+  # and set their location, such as s3://bucket/gvisor. atelet reads them with
+  # the object storage's credentials.
+  gvisor:
+    location: gs://gvisor
+  # Annotations of the service accounts of the API server and atelet, which
+  # move the snapshots: for example, an IRSA role.
+  serviceAccountAnnotations: {}
+  atelet:
+    # The nodes' kubelet image credential provider, with which atelet pulls
+    # sandbox images from a registry that needs credentials: its plugin
+    # directory and configuration file on the node. Unless both are set,
+    # atelet pulls without credentials.
+    imageCredentialProvider:
+      binDir: ""
+      config: ""
+    # For a local cluster: the registry that serves the images that sandboxes
+    # name at localhost or a loopback address.
+    localhostRegistry: ""
+  # The OpenTelemetry environment of Substrate's components. By default they
+  # serve their metrics to be scraped and send no traces. To use a collector,
+  # set OTEL_EXPORTER_OTLP_ENDPOINT, and otlp in the exporters.
+  telemetry:
+    OTEL_TRACES_EXPORTER: none
+    OTEL_METRICS_EXPORTER: prometheus
+  # The Job that creates Substrate's signing keys and certificate authorities
+  # that do not exist yet. Its image holds the release's kubectl-ate and a
+  # shell.
+  keys:
+    image: aviary-substrate-keys:dev

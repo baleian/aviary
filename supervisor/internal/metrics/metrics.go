@@ -10,7 +10,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
-	"aviary/supervisor/store"
+	"aviary/supervisor/internal/store"
 )
 
 // Metrics counts and times the turns. Each Supervisor reports only its own
@@ -18,17 +18,16 @@ import (
 // the database, such as the number of queued turns, is left to State, since
 // every replica would report the same value.
 type Metrics struct {
-	registry   *prometheus.Registry
-	queue      prometheus.Histogram
-	followed   *prometheus.GaugeVec
-	ended      *prometheus.CounterVec
-	waited     *prometheus.HistogramVec
-	startup    *prometheus.HistogramVec
-	ran        *prometheus.HistogramVec
-	tokens     *prometheus.CounterVec
-	refused    *prometheus.CounterVec
-	approved   *prometheus.HistogramVec
-	secretRead *prometheus.HistogramVec
+	registry *prometheus.Registry
+	queue    prometheus.Histogram
+	followed *prometheus.GaugeVec
+	ended    *prometheus.CounterVec
+	waited   *prometheus.HistogramVec
+	startup  *prometheus.HistogramVec
+	ran      *prometheus.HistogramVec
+	tokens   *prometheus.CounterVec
+	refused  *prometheus.CounterVec
+	approved *prometheus.HistogramVec
 }
 
 // Reasons for Refused.
@@ -45,13 +44,12 @@ var (
 	// The option kinds of the Agent Client Protocol, and the other recorded
 	// outcomes.
 	approvalOutcomes = []string{"allow_once", "allow_always", "reject_once", "reject_always", "cancelled", "other"}
-	readOutcomes     = []string{"read", "failed"}
 )
 
-// New returns the metrics with every series of the harnesses and the secret
-// store kinds at zero. A series that appears with its first event would not
-// count that event in rate() or increase().
-func New(harnesses, secretStoreKinds []string) *Metrics {
+// New returns the metrics with every series of the harnesses at zero. A
+// series that appears with its first event would not count that event in
+// rate() or increase().
+func New(harnesses []string) *Metrics {
 	m := &Metrics{
 		registry: prometheus.NewRegistry(),
 		queue: prometheus.NewHistogram(prometheus.HistogramOpts{
@@ -92,17 +90,12 @@ func New(harnesses, secretStoreKinds []string) *Metrics {
 		}, []string{"reason"}),
 		approved: prometheus.NewHistogramVec(prometheus.HistogramOpts{
 			Name:    "aviary_approval_wait_seconds",
-			Help:    "Time that an approval request waited, from the harness asking until it had the answer, in seconds. outcome is the kind of the selected option, cancelled if the turn was cancelled before anyone answered, or other for one that the Agent Client Protocol does not define.",
+			Help:    "Time that a turn waited for a person to answer the approval requests of its harness, in seconds. outcome is the kind of the option selected for the request that the wait ended with, cancelled if the request was cancelled before anyone answered, or other for a kind that the Agent Client Protocol does not define.",
 			Buckets: []float64{1, 5, 15, 30, 60, 120, 300, 600, 1200, 1800, 3600},
 		}, []string{"harness", "outcome"}),
-		secretRead: prometheus.NewHistogramVec(prometheus.HistogramOpts{
-			Name:    "aviary_secret_read_seconds",
-			Help:    "Time to read a value from a project's secret store, in seconds, by store kind and outcome. Values cached by this Supervisor are not counted.",
-			Buckets: []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2, 3},
-		}, []string{"kind", "outcome"}),
 	}
 	m.registry.MustRegister(
-		m.queue, m.followed, m.ended, m.waited, m.startup, m.ran, m.tokens, m.refused, m.approved, m.secretRead,
+		m.queue, m.followed, m.ended, m.waited, m.startup, m.ran, m.tokens, m.refused, m.approved,
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 	)
@@ -127,11 +120,6 @@ func New(harnesses, secretStoreKinds []string) *Metrics {
 		}
 		for _, outcome := range approvalOutcomes {
 			m.approved.WithLabelValues(harness, outcome)
-		}
-	}
-	for _, kind := range secretStoreKinds {
-		for _, outcome := range readOutcomes {
-			m.secretRead.WithLabelValues(kind, outcome)
 		}
 	}
 	return m
@@ -190,25 +178,16 @@ func (m *Metrics) Ended(harness string, turn store.Turn) {
 	}
 }
 
-// Approved records how long an approval request waited for its answer. The
-// outcome is the kind of the chosen option, or "cancelled". Kinds other than
-// those of the Agent Client Protocol are recorded as "other", since the
-// runner is not trusted.
+// Approved records how long a turn waited for a person to answer the
+// approval requests of its harness. The outcome is the kind of the option
+// chosen for the request that the wait ended with, or "cancelled". Kinds
+// other than those of the Agent Client Protocol are recorded as "other",
+// since the runner is not trusted.
 func (m *Metrics) Approved(harness, outcome string, waited time.Duration) {
 	if !slices.Contains(approvalOutcomes, outcome) {
 		outcome = "other"
 	}
 	m.approved.WithLabelValues(harness, outcome).Observe(waited.Seconds())
-}
-
-// SecretRead records the duration and outcome of a read from a secret store
-// of the kind.
-func (m *Metrics) SecretRead(kind string, took time.Duration, err error) {
-	outcome := "read"
-	if err != nil {
-		outcome = "failed"
-	}
-	m.secretRead.WithLabelValues(kind, outcome).Observe(took.Seconds())
 }
 
 // Refused records that a message was not accepted as a turn.

@@ -1,0 +1,221 @@
+package store_test
+
+import (
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"aviary/supervisor/internal/store"
+	"aviary/supervisor/internal/store/storetest"
+)
+
+// A session begins with its first turn. A session that is not created leaves
+// nothing behind.
+func TestCreateSession(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	agent := st.agentOf("opencode")
+	id := uuid.New()
+	session, turn, queued, err := st.CreateSession(ctx, agent.ID, id, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if session.AgentID != agent.ID || session.EndedAt != nil || session.Sandbox != "" || session.Title != "" {
+		t.Errorf("session = %+v", session)
+	}
+	if turn.ID != id || turn.SessionID != session.ID || turn.Seq != 1 || turn.State != store.TurnQueued || queued != 1 {
+		t.Errorf("turn = %+v, queued = %d, want the first turn of the session, queued", turn, queued)
+	}
+	if _, _, _, err := st.CreateSession(ctx, uuid.New(), uuid.New(), 0); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("CreateSession of no agent: %v, want ErrNotFound", err)
+	}
+	// With one turn queued and room for one, a second session is refused.
+	if _, _, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), 1); !errors.Is(err, store.ErrQueueFull) {
+		t.Errorf("CreateSession beyond the queue limit: %v, want ErrQueueFull", err)
+	}
+	if listed, err := st.Sessions(ctx, agent.ID, uuid.Max, 10); err != nil || len(listed) != 1 {
+		t.Errorf("Sessions = %+v, %v, want only the session that was created", listed, err)
+	}
+}
+
+func TestSessions(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	agent := st.agentOf("opencode")
+	var ids []uuid.UUID
+	for range 3 {
+		ids = append(ids, st.sessionOf(agent.ID))
+	}
+	st.session() // of another agent
+	newest, err := st.Sessions(ctx, agent.ID, uuid.Max, 2)
+	if err != nil || len(newest) != 2 || newest[0].ID != ids[2] || newest[1].ID != ids[1] {
+		t.Errorf("Sessions = %+v, %v, want the two newest, newest first", newest, err)
+	}
+	older, err := st.Sessions(ctx, agent.ID, ids[1], 2)
+	if err != nil || len(older) != 1 || older[0].ID != ids[0] {
+		t.Errorf("Sessions before the second = %+v, %v, want the first", older, err)
+	}
+	if err := st.SetSessionTitle(ctx, ids[0], "A title"); err != nil {
+		t.Fatal(err)
+	}
+	if kept, err := st.Session(ctx, ids[0]); err != nil || kept.Title != "A title" {
+		t.Errorf("Session = %+v, %v, want the title", kept, err)
+	}
+	if _, err := st.Session(ctx, uuid.New()); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("Session of none: %v, want ErrNotFound", err)
+	}
+}
+
+func TestEndSession(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	session, turn := st.begin("opencode")
+	st.sandbox(session, "one", store.SandboxAwake)
+	if _, err := st.EndSession(ctx, session, ""); !errors.Is(err, store.ErrSessionBusy) {
+		t.Errorf("EndSession with an unfinished turn: %v, want ErrSessionBusy", err)
+	}
+	if _, _, err := st.CancelTurn(ctx, turn.ID); err != nil {
+		t.Fatal(err)
+	}
+	ended, err := st.EndSession(ctx, session, store.EndExpired)
+	if err != nil || ended.EndedAt == nil || ended.EndReason != store.EndExpired || ended.Sandbox != "one" {
+		t.Errorf("EndSession = %+v, %v, want the session ended as expired, with its sandbox", ended, err)
+	}
+	again, err := st.EndSession(ctx, session, "")
+	if err != nil || !again.EndedAt.Equal(*ended.EndedAt) || again.EndReason != store.EndExpired {
+		t.Errorf("second EndSession = %+v, %v, want the session unchanged", again, err)
+	}
+	if _, _, err := st.CreateTurn(ctx, uuid.New(), session, 0); !errors.Is(err, store.ErrSessionEnded) {
+		t.Errorf("CreateTurn in an ended session: %v, want ErrSessionEnded", err)
+	}
+	if _, err := st.EndSession(ctx, uuid.New(), ""); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("EndSession of none: %v, want ErrNotFound", err)
+	}
+}
+
+// A message and the end of its session at the same time: either the session
+// ends and the message is refused, or the message is accepted and the session
+// stays.
+func TestConcurrentEndSessionAndCreateTurn(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	for range 10 {
+		session := st.session()
+		supervisors := st.supervisors(2)
+		var ended, accepted error
+		atOnce(2, func(i int) {
+			if i == 0 {
+				_, ended = supervisors[i].EndSession(ctx, session, "")
+			} else {
+				_, _, accepted = supervisors[i].CreateTurn(ctx, uuid.New(), session, 0)
+			}
+		})
+		switch {
+		case ended == nil && errors.Is(accepted, store.ErrSessionEnded):
+		case errors.Is(ended, store.ErrSessionBusy) && accepted == nil:
+		default:
+			t.Fatalf("EndSession: %v, CreateTurn: %v, want exactly one to succeed", ended, accepted)
+		}
+	}
+}
+
+func TestSandboxes(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	session := st.session()
+	// SetSandbox changes the sandbox only from what the caller read.
+	if set, err := st.SetSandbox(ctx, session, "", "one"); err != nil || !set {
+		t.Fatalf("SetSandbox = %t, %v", set, err)
+	}
+	if set, err := st.SetSandbox(ctx, session, "", "two"); err != nil || set {
+		t.Errorf("SetSandbox from a sandbox that the session does not have = %t, %v, want no change", set, err)
+	}
+	if kept, err := st.Session(ctx, session); err != nil || kept.Sandbox != "one" || kept.SandboxState != store.SandboxAsleep {
+		t.Errorf("Session = %+v, %v, want the sandbox one, asleep", kept, err)
+	}
+	if err := st.SetSandboxState(ctx, session, "one", store.SandboxAwake); err != nil {
+		t.Fatal(err)
+	}
+	// The state of a sandbox that the session no longer has is not recorded.
+	if err := st.SetSandboxState(ctx, session, "two", store.SandboxLost); err != nil {
+		t.Fatal(err)
+	}
+	if kept, err := st.Session(ctx, session); err != nil || kept.SandboxState != store.SandboxAwake {
+		t.Errorf("Session = %+v, %v, want the sandbox awake", kept, err)
+	}
+
+	asleep := st.session()
+	st.sandbox(asleep, "asleep", store.SandboxAsleep)
+	over := st.session()
+	st.sandbox(over, "over", store.SandboxAwake)
+	if _, err := st.EndSession(ctx, over, ""); err != nil {
+		t.Fatal(err)
+	}
+	st.session() // without a sandbox
+	with, err := st.SessionsWithSandbox(ctx)
+	if err != nil || len(with) != 3 {
+		t.Errorf("SessionsWithSandbox = %+v, %v, want the three with a sandbox, the ended one too", with, err)
+	}
+	counts, err := st.SandboxCounts(ctx)
+	if err != nil || counts[store.SandboxAwake] != 1 || counts[store.SandboxAsleep] != 1 || len(counts) != 2 {
+		t.Errorf("SandboxCounts = %v, %v, want one awake and one asleep, without the ended session's", counts, err)
+	}
+
+	if set, err := st.SetSandbox(ctx, session, "one", ""); err != nil || !set {
+		t.Fatalf("SetSandbox to none = %t, %v", set, err)
+	}
+	if kept, err := st.Session(ctx, session); err != nil || kept.Sandbox != "" || kept.SandboxState != "" {
+		t.Errorf("Session = %+v, %v, want no sandbox", kept, err)
+	}
+}
+
+func TestIdleSandboxes(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	// A turn that waits for a person, and one that waits but is asked to
+	// stop.
+	waits := st.session()
+	st.sandbox(waits, "waits", store.SandboxAwake)
+	waiting := st.running(waits)
+	if err := st.BeginWaiting(ctx, waiting.ID); err != nil {
+		t.Fatal(err)
+	}
+	stopping := st.session()
+	st.sandbox(stopping, "stopping", store.SandboxAwake)
+	stopped := st.running(stopping)
+	if err := st.BeginWaiting(ctx, stopped.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.CancelTurn(ctx, stopped.ID); err != nil {
+		t.Fatal(err)
+	}
+	// Two sessions whose turns ended, one long ago.
+	old := st.session()
+	st.sandbox(old, "old", store.SandboxAwake)
+	last := st.running(old)
+	st.end(last.ID, true, store.Failure{})
+	storetest.Age(t, st.database, time.Hour, last.ID)
+	recent := st.session()
+	st.sandbox(recent, "recent", store.SandboxAwake)
+	// A session whose turn runs, and one whose sandbox sleeps.
+	busy := st.session()
+	st.sandbox(busy, "busy", store.SandboxAwake)
+	st.running(busy)
+	asleep := st.session()
+	st.sandbox(asleep, "asleep", store.SandboxAsleep)
+
+	storetest.Age(t, st.database, time.Minute, waiting.ID)
+	idle, err := st.IdleSandboxes(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(idle) != 3 || idle[0].SessionID != old || idle[0].Sandbox != "old" || idle[0].Idle < time.Hour ||
+		idle[1].SessionID != waits || idle[1].Idle < time.Minute || idle[2].SessionID != recent || idle[2].Idle < 0 {
+		t.Errorf("IdleSandboxes = %+v, want the one whose turn ended long ago, the one that waits, and the recent one", idle)
+	}
+	if one, err := st.IdleSandboxes(ctx, 1); err != nil || len(one) != 1 || one[0].SessionID != old {
+		t.Errorf("IdleSandboxes up to 1 = %+v, %v, want the longest idle", one, err)
+	}
+}

@@ -1,107 +1,101 @@
 ---
 title: Quick start
-description: Run Aviary in a local cluster, and give an agent its first message.
+description: Run Aviary in a Kubernetes cluster on your machine, register an agent and talk to it.
 ---
 
-This runs Aviary on your machine, in a Kubernetes cluster that
-[kind](https://kind.sigs.k8s.io) creates in Docker.
+The quick start builds Aviary from source and installs it, with Agent
+Substrate, in a [kind](https://kind.sigs.k8s.io) cluster on your machine.
 
-## Before you begin
+## Before you start
 
-You need Docker, [kind](https://kind.sigs.k8s.io), kubectl, Helm, jq, make,
-curl, openssl, tar and bash. Tested with kind 0.33, Helm 4.3 and Docker 29
-on Linux.
+You need [Docker](https://docs.docker.com/get-docker/), kind, `kubectl`,
+[Helm](https://helm.sh) 4, `make`, `curl`, `jq` and `openssl`. Go and Rust
+are not needed: the builds and the Go tools run in containers. The cluster
+has three nodes and uses about 8 GiB of memory with a few conversations.
 
-You also need a model endpoint: a provider's API, an AI gateway or your own
-model server.
+You also need a model: an OpenAI-compatible endpoint and its key, such as
+OpenAI's API, an AI gateway, or a model server on your machine such as
+[Ollama](https://ollama.com).
 
-## Start Aviary
+## Install Aviary
 
-```sh
-make cluster-up        # create a kind cluster
-make substrate         # prepare the cluster for Agent Substrate
-make postgres valkey   # install a database and an event log
-make images            # build the images and load them into the cluster
-make deploy            # install Aviary and Agent Substrate with the Helm chart
-make web               # build and install the web UI
+```bash
+git clone https://github.com/baleian/aviary
 ```
 
-The web UI is then at http://localhost:8082, and the API at
-http://localhost:8080. If your network cannot reach the public registries,
-see [Mirrors](../operate/mirrors.md).
-
-## Connect a model
-
-A model provider is the base URL of a model endpoint and its API key. Each
-harness needs a different API: OpenCode the OpenAI Chat Completions API,
-Codex the Responses API, and Claude Code the Anthropic Messages API (its base
-URL may end in `/v1` or not). See
-[Harness images](../operate/harness-images.md#the-images-in-this-repository).
-
-The endpoint must be reachable from the cluster:
-
-- **A model server on your machine.** Register it at `localhost`, as in
-  `http://localhost:11434/v1`. `make deploy` gives your machine the name
-  `host.aviary-system.svc.cluster.local` in the cluster, and
-  `hack/kind/aviary-values.yaml` sets `sandboxes.localhost` to it (see
-  [Configuration](../reference/configuration.md#sandboxes)), so the
-  sandboxes and the Supervisors reach the server there. With Docker Engine
-  on Linux, the server must listen on an address other than `127.0.0.1`,
-  which Docker's containers cannot reach.
-- **An endpoint in the cluster.** Use its full name, such as
-  `models.llm.svc.cluster.local`.
-
-## Send a message
-
-In the web UI at http://localhost:8082:
-
-1. Create a project.
-2. Under **Model providers**, add your endpoint with its URL and key.
-   **Test connection** shows whether Aviary can reach it.
-3. Under **Agents**, create an agent: choose a harness and one of the
-   provider's models.
-4. Open the agent, start a session, and send it a message, such as "Create
-   a file named hello.txt that says hello."
-
-The conversation shows what the agent does as it works. Send the session
-another message: the agent still knows the conversation and finds the file.
-[The web UI](../use/web-ui.md) describes the screens.
-
-## Or use the API
-
-```sh
-project=$(curl -s -X POST localhost:8080/v1/projects -d '{"slug": "demo"}' | jq -r .id)
-provider=$(curl -s -X POST localhost:8080/v1/projects/$project/providers \
-  -d '{"name": "a model server", "url": "https://model-server.example.com/v1", "api_key": {"value": "..."}}' | jq -r .id)
-agent=$(curl -s -X POST localhost:8080/v1/projects/$project/agents \
-  -d '{"slug": "assistant", "harness": "opencode", "model": {"provider": "'$provider'", "name": "..."}}' | jq -r .id)
-
-curl -N -X POST localhost:8080/a2a/agents/$agent/message:stream \
-  -H 'A2A-Version: 1.0' -H 'Content-Type: application/json' \
-  -d '{"message": {"messageId": "m1", "role": "ROLE_USER", "parts": [{"text": "Create a file named hello.txt that says hello."}]}}'
+```bash
+cd aviary
 ```
 
-The agent is an agent of the A2A protocol, and the last command sends it a
-message over the protocol. The message starts a session, and the command
-prints the task of its turn and what the agent says as it happens, and
-returns when the turn ends. Send another message with the task's
-`contextId` as the message's `contextId`: the agent still knows the
-conversation and finds the file.
+```bash
+make cluster-up images deploy cli
+```
 
-[API overview](../reference/api/overview.md) lists the requests, and
-[A2A](../reference/api/a2a.md) describes the conversation.
+- `make cluster-up` creates the cluster `aviary`, with a registry for the
+  harness images.
+- `make images` builds the images of the Supervisor, the runner and the
+  harnesses, and loads them into the cluster.
+- `make deploy` installs the chart, with the values in
+  `hack/kind/values.yaml`, and the gVisor releases that the sandboxes run
+  in. The API is then at http://localhost:8080.
+- `make cli` builds the `aviary` command as `.out/aviary`.
 
-## Stop
+The first run takes several minutes, most of it to build the harness images.
 
-`make cluster-down` deletes the cluster, including the sandboxes and their
-snapshots. A cluster created with `DATA`
-[keeps its data](../contribute/development.md#keep-the-data-of-the-cluster)
-in a directory on your machine, for the next cluster.
+## Register an agent
+
+Tell Aviary where your model is. The key is read from a file, so that it
+stays out of your shell's history:
+
+```bash
+.out/aviary providers create --name models --url https://api.openai.com/v1 --api-key-file ~/openai.key
+```
+
+A model server on your machine works too, at its usual address: the local
+cluster's sandboxes reach your machine at `localhost`.
+
+```bash
+.out/aviary providers create --name local --url http://localhost:11434/v1
+```
+
+Describe the agent: a harness that the installation has, a model of the
+provider, and its instructions.
+
+```bash
+.out/aviary harnesses list
+```
+
+```bash
+.out/aviary agents create --name helper --harness opencode --provider models --model gpt-5.2 --instructions "Answer briefly."
+```
+
+## Talk to it
+
+```bash
+.out/aviary chat helper
+```
+
+Each line that you write is a message. The answer streams back, with a line
+for each tool that the agent calls. The first message begins a session in a
+sandbox of its own, and the command shows its ID: `--session` continues the
+session later, also after its sandbox has slept. Ctrl-C stops the agent's
+turn, and Ctrl-D ends the conversation.
+
+The `aviary` command reaches the API through the cluster of your current
+kubeconfig context, as `kubectl port-forward` does. Any A2A client can talk
+to the agent too: its Agent Card is at
+`http://localhost:8080/a2a/agents/<ID>/.well-known/agent-card.json`. See
+[A2A](../reference/api/a2a.md).
+
+## Clean up
+
+```bash
+make cluster-down
+```
 
 ## Next
 
-- [Concepts](./concepts.md): the terms used here.
-- [Development environment](../contribute/development.md): more of the
-  local cluster, such as another database, an identity provider and
-  dashboards.
-- [Installation](../operate/installation.md): what your own cluster needs.
+- [How it works](./how-it-works.md): the parts behind a conversation.
+- [MCP servers](../use/mcp-servers.md): give the agent tools.
+- [Installation](../operate/installation.md): install Aviary on another
+  cluster.

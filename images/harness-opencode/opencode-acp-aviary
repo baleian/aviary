@@ -1,11 +1,12 @@
 #!/bin/sh
 set -eu
 # The configuration says that the model takes images, so OpenCode passes on
-# the images in messages. A model that takes none refuses a prompt with an
-# image and every prompt after it, so the model is asked first: if it refuses
-# an image, OpenCode is told that the model takes only text, and tells the
-# model instead that an image cannot be read. The provider's headers, an
-# object in AVIARY_LLM_HEADERS, go with every model request.
+# the images that its tools return, such as a picture that the agent reads. A
+# model that takes none refuses a request with an image and every request
+# after it, so the model is asked first: if it refuses an image, OpenCode is
+# told that the model takes only text, and tells the model instead that an
+# image cannot be read. The provider's headers, an object in
+# AVIARY_LLM_HEADERS, go with every model request.
 AVIARY_PICTURES=$(node /usr/local/lib/aviary/pictures.mjs)
 export AVIARY_PICTURES
 OPENCODE_CONFIG_CONTENT=$(node --eval '

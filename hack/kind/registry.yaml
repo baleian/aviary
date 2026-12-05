@@ -2,20 +2,25 @@
 # Substrate pulls sandbox images itself, by digest, and pulls localhost:5001
 # images over HTTP from the registry that substrate.atelet.localhostRegistry
 # names: this one. make images pushes the images from a node.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: registry
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: kind-registry
-  namespace: aviary-data
+  name: registry
+  namespace: registry
 spec:
   replicas: 1
   selector:
     matchLabels:
-      app: kind-registry
+      app: registry
   template:
     metadata:
       labels:
-        app: kind-registry
+        app: registry
     spec:
       containers:
         - name: registry
@@ -31,11 +36,11 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: kind-registry
-  namespace: aviary-data
+  name: registry
+  namespace: registry
 spec:
   selector:
-    app: kind-registry
+    app: registry
   ports:
     - port: 5000
       targetPort: registry

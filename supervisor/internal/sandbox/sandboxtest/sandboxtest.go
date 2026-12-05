@@ -50,9 +50,7 @@ type made struct {
 	// operating is the number of resumes that find another operation in
 	// progress.
 	operating int
-	// home outlives the runners.
-	home   *runnertest.Home
-	runner *runnertest.Runner
+	runner    *runnertest.Runner
 }
 
 // New returns a Service without sandboxes.
@@ -86,10 +84,9 @@ func (s *Service) Create(_ context.Context, request sandbox.Request) error {
 	if s.sandboxes[name] != nil {
 		return nil
 	}
-	home := &runnertest.Home{}
 	s.sandboxes[name] = &made{
 		request: request, uid: uuid.NewString(), state: sandbox.Asleep, created: time.Now(),
-		home: home, runner: s.Runners.Runner(name, home),
+		runner: s.Runners.Runner(name),
 	}
 	return nil
 }
@@ -197,7 +194,7 @@ func (s *Service) Revert(_ context.Context, name string) error {
 	return s.change(name, func(m *made) {
 		m.message = ""
 		s.sleep(name, m)
-		m.runner = s.Runners.Runner(name, m.home)
+		m.runner = s.Runners.Runner(name)
 	})
 }
 
@@ -207,7 +204,7 @@ func (s *Service) sleep(name string, m *made) {
 	m.state = sandbox.Asleep
 	m.runner.Gone()
 	if !s.keeps {
-		m.runner = s.Runners.Runner(name, m.home)
+		m.runner = s.Runners.Runner(name)
 	}
 }
 
@@ -220,7 +217,7 @@ func (s *Service) KeepProcesses() {
 	s.keeps = true
 }
 
-// Delete deletes the sandbox, with its runner and its home, if uid is empty
+// Delete deletes the sandbox, with its runner, if uid is empty
 // or the sandbox's.
 func (s *Service) Delete(_ context.Context, name, uid string) error {
 	s.mu.Lock()
@@ -291,7 +288,7 @@ func (s *Service) Age(name string, by time.Duration) {
 func (s *Service) Restart(name string) {
 	_ = s.change(name, func(m *made) {
 		m.runner.Gone()
-		m.runner = s.Runners.Runner(name, m.home)
+		m.runner = s.Runners.Runner(name)
 	})
 }
 
@@ -301,7 +298,7 @@ func (s *Service) Crash(name, why string) {
 	_ = s.change(name, func(m *made) {
 		m.state, m.message = sandbox.Crashed, why
 		m.runner.Gone()
-		m.runner = s.Runners.Runner(name, m.home)
+		m.runner = s.Runners.Runner(name)
 	})
 }
 
@@ -315,16 +312,6 @@ func (s *Service) Drain(name string) {
 // Lose deletes the sandbox, as if something else had deleted it.
 func (s *Service) Lose(name string) {
 	_ = s.Delete(context.Background(), name, "")
-}
-
-// Home returns the home of the sandbox, or nil if there is no such sandbox.
-func (s *Service) Home(name string) *runnertest.Home {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if m := s.sandboxes[name]; m != nil {
-		return m.home
-	}
-	return nil
 }
 
 // UID returns the UID of the sandbox, or "" if there is no such sandbox.

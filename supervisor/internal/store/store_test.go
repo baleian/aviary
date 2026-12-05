@@ -1,0 +1,172 @@
+package store_test
+
+import (
+	"context"
+	"sync"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"aviary/supervisor/internal/store"
+	"aviary/supervisor/internal/store/storetest"
+)
+
+var ctx = context.Background()
+
+// supervisor is the Store of one Supervisor, with what the tests arrange in
+// its database.
+type supervisor struct {
+	*store.Store
+	t        *testing.T
+	database string
+}
+
+// open returns a Supervisor on a database of the test's own.
+func open(t *testing.T) supervisor {
+	t.Helper()
+	database := storetest.New(t)
+	return supervisor{Store: storetest.Open(t, database), t: t, database: database}
+}
+
+// another returns one more Supervisor on the same database.
+func (s supervisor) another() supervisor {
+	s.t.Helper()
+	return supervisor{Store: storetest.Open(s.t, s.database), t: s.t, database: s.database}
+}
+
+// supervisors returns count Supervisors on the same database.
+func (s supervisor) supervisors(count int) []supervisor {
+	s.t.Helper()
+	all := make([]supervisor, count)
+	for i := range all {
+		all[i] = s.another()
+	}
+	return all
+}
+
+func (s supervisor) provider() store.Provider {
+	s.t.Helper()
+	provider, err := s.CreateProvider(ctx, store.Provider{Name: "a provider", URL: "https://api.example.com/v1"})
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	return provider
+}
+
+// agentOf returns a new agent of the harness.
+func (s supervisor) agentOf(harness string) store.Agent {
+	s.t.Helper()
+	agent, err := s.CreateAgent(ctx, store.Agent{
+		Name: "an agent", Harness: harness, Provider: s.provider().ID, Model: "a-model",
+	})
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	return agent
+}
+
+// begin returns a new session of a new agent of the harness, with its first
+// turn, which is queued.
+func (s supervisor) begin(harness string) (uuid.UUID, store.Turn) {
+	s.t.Helper()
+	session, turn, _, err := s.CreateSession(ctx, s.agentOf(harness).ID, uuid.New(), 0)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	return session.ID, turn
+}
+
+// session returns a new session without an unfinished turn: its first turn
+// was cancelled in the queue.
+func (s supervisor) session() uuid.UUID {
+	s.t.Helper()
+	session, turn := s.begin("opencode")
+	if _, _, err := s.CancelTurn(ctx, turn.ID); err != nil {
+		s.t.Fatal(err)
+	}
+	return session
+}
+
+// queue queues the session's next turn.
+func (s supervisor) queue(session uuid.UUID) store.Turn {
+	s.t.Helper()
+	turn, _, err := s.CreateTurn(ctx, uuid.New(), session, 0)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	return turn
+}
+
+// dispatch dispatches the oldest queued turn.
+func (s supervisor) dispatch() store.QueuedTurn {
+	s.t.Helper()
+	next, err := s.NextTurns(ctx, 1)
+	if err != nil || len(next) != 1 {
+		s.t.Fatalf("NextTurns = %+v: %v", next, err)
+	}
+	if dispatched, err := s.DispatchTurn(ctx, next[0].TurnID); err != nil || !dispatched {
+		s.t.Fatalf("DispatchTurn = %t, %v", dispatched, err)
+	}
+	return next[0]
+}
+
+// running queues the session's next turn, the only queued one, and returns
+// it followed.
+func (s supervisor) running(session uuid.UUID) store.FollowedTurn {
+	s.t.Helper()
+	s.queue(session)
+	followed, err := s.FollowTurn(ctx, s.dispatch().TurnID)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	return followed
+}
+
+func (s supervisor) turn(id uuid.UUID) store.Turn {
+	s.t.Helper()
+	turn, err := s.Turn(ctx, id)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	return turn
+}
+
+// end ends the turn, which has not ended.
+func (s supervisor) end(id uuid.UUID, succeeded bool, failure store.Failure) store.Turn {
+	s.t.Helper()
+	turn, changed, err := s.EndTurn(ctx, id, succeeded, failure)
+	if err != nil || !changed {
+		s.t.Fatalf("EndTurn = %t, %v", changed, err)
+	}
+	return turn
+}
+
+// sandbox gives the session a sandbox in the state.
+func (s supervisor) sandbox(session uuid.UUID, name, state string) {
+	s.t.Helper()
+	if set, err := s.SetSandbox(ctx, session, "", name); err != nil || !set {
+		s.t.Fatalf("SetSandbox = %t, %v", set, err)
+	}
+	if err := s.SetSandboxState(ctx, session, name, state); err != nil {
+		s.t.Fatal(err)
+	}
+}
+
+// atOnce makes the calls at the same time and waits for them.
+func atOnce(times int, call func(i int)) {
+	var ready, done sync.WaitGroup
+	start := make(chan struct{})
+	for i := range times {
+		ready.Add(1)
+		done.Add(1)
+		go func() {
+			defer done.Done()
+			ready.Done()
+			<-start
+			call(i)
+		}()
+	}
+	ready.Wait()
+	close(start)
+	done.Wait()
+}

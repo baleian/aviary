@@ -1,186 +1,161 @@
 package api
 
 import (
-	"log/slog"
+	"fmt"
 	"net/http"
+	"regexp"
+	"strings"
 
-	"github.com/google/uuid"
-
-	"aviary/supervisor/store"
+	v1 "aviary/api/v1"
+	"aviary/supervisor/internal/store"
 )
 
-// mcpServer is the API representation of an MCP server. A stored secret is
-// shown only as stored, and a secret in a secret store by its location. Tools
-// is set once the server has listed its tools.
-type mcpServer struct {
-	store.McpServer
-	Headers []header      `json:"headers,omitempty"`
-	Tools   *[]store.Tool `json:"tools,omitempty"`
+// maxServerHeaders limits the headers of an MCP server.
+const maxServerHeaders = 20
+
+// envName matches the names of environment variables.
+var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+func serverShown(server store.McpServer) v1.McpServer {
+	return v1.McpServer{
+		ID: server.ID.String(), Name: server.Name, Transport: server.Transport, URL: server.URL,
+		Headers: headersShown(server.Headers), Command: server.Command, Args: server.Args, Env: server.Env,
+		CreatedAt: server.CreatedAt, UpdatedAt: server.UpdatedAt,
+	}
 }
 
-func mcpServerAnswered(from store.McpServer) mcpServer {
-	answer := mcpServer{McpServer: from, Headers: headersAnswered(from.Headers)}
-	if from.ToolsListedAt != nil {
-		tools := from.Tools
-		if tools == nil {
-			tools = []store.Tool{}
+// readServer decodes and validates a request to create an MCP server, or to
+// replace the server had. A server over HTTP keeps the values of its headers
+// while its URL stays the same, so that they go to no other endpoint.
+func (a *api) readServer(w http.ResponseWriter, r *http.Request, had *store.McpServer) (store.McpServer, error) {
+	var request v1.McpServer
+	if err := decode(w, r, &request); err != nil {
+		return store.McpServer{}, err
+	}
+	if strings.TrimSpace(request.Name) == "" {
+		return store.McpServer{}, invalid("name is required")
+	}
+	read := store.McpServer{Name: request.Name, Transport: request.Transport}
+	if had != nil {
+		read.ID = had.ID
+	} else {
+		had = &store.McpServer{}
+	}
+	switch request.Transport {
+	case v1.TransportHTTP:
+		if request.Command != "" || len(request.Args) > 0 || len(request.Env) > 0 {
+			return store.McpServer{}, invalid("command, args and env are for a server over stdio")
 		}
-		answer.Tools = &tools
-	}
-	return answer
-}
-
-// mcpServerRequest is the body of a request that creates or replaces an MCP
-// server.
-type mcpServerRequest struct {
-	Slug      string        `json:"slug"`
-	Name      string        `json:"name"`
-	URL       string        `json:"url"`
-	Transport string        `json:"transport"`
-	Headers   []headerField `json:"headers"`
-}
-
-// mcpServerAt validates the request's fields other than the slug, and returns
-// the MCP server with the ID as it is stored. A secret given by value is
-// sealed for its place in that server. While its URL stays the same, an
-// existing server keeps its stored secrets and the tools it last listed.
-func (a *api) mcpServerAt(r *http.Request, id, projectID uuid.UUID, existing *store.McpServer, request mcpServerRequest) (store.McpServer, error) {
-	if err := a.endpoint(request.URL, "set the server's secrets in its headers"); err != nil {
-		return store.McpServer{}, err
-	}
-	if request.Transport != store.TransportHTTP && request.Transport != store.TransportSSE {
-		return store.McpServer{}, invalid(`transport must be "http" for Streamable HTTP, or "sse"`)
-	}
-	var had store.McpServer
-	if existing != nil {
-		had = *existing
-	}
-	keeps := existing != nil && existing.URL == request.URL
-	headers, err := a.headersAt(r, projectID, request.Headers, true, had.Headers, keeps, func(name string) string { return store.McpServerHeaderPlace(id, name) })
-	if err != nil {
-		return store.McpServer{}, err
-	}
-	read := store.McpServer{ID: id, Name: request.Name, URL: request.URL, Transport: request.Transport, Headers: headers}
-	if keeps {
-		read.Tools, read.ToolsListedAt = had.Tools, had.ToolsListedAt
+		if err := a.endpoint(request.URL, "set credentials in headers"); err != nil {
+			return store.McpServer{}, err
+		}
+		keeps := had.Transport == store.TransportHTTP && had.URL == request.URL
+		var err error
+		if read.Headers, err = headersOf(request.Headers, maxServerHeaders, true, had.Headers, keeps); err != nil {
+			return store.McpServer{}, err
+		}
+		read.URL = request.URL
+	case v1.TransportStdio:
+		if request.URL != "" || len(request.Headers) > 0 {
+			return store.McpServer{}, invalid("url and headers are for a server over http")
+		}
+		if err := command(request.Command, request.Args, request.Env); err != nil {
+			return store.McpServer{}, err
+		}
+		read.Command, read.Args, read.Env = request.Command, request.Args, request.Env
+	default:
+		return store.McpServer{}, invalid("transport must be http or stdio")
 	}
 	return read, nil
 }
 
-// runnerServer is the name of the runner's own MCP server, which every
-// harness gets for drawing surfaces.
-const runnerServer = "aviary"
+// command validates the command of a server over stdio, which the harness
+// runs in the sandbox.
+func command(name string, args []string, env map[string]string) error {
+	switch {
+	case strings.TrimSpace(name) == "":
+		return invalid("command is required")
+	case strings.ContainsRune(name, 0):
+		return invalid("command must not contain a NUL character")
+	}
+	for i, arg := range args {
+		if strings.ContainsRune(arg, 0) {
+			return invalid(fmt.Sprintf("args[%d] must not contain a NUL character", i))
+		}
+	}
+	for variable, value := range env {
+		switch {
+		case !envName.MatchString(variable):
+			return invalid("env must name variables with letters, digits and underscores, not beginning with a digit: " + variable)
+		case strings.ContainsRune(value, 0):
+			return invalid("env." + variable + " must not contain a NUL character")
+		}
+	}
+	return nil
+}
 
-// createMcpServer registers an MCP server with the tools that it lists. A
-// server that does not list them is still registered.
 func (a *api) createMcpServer(w http.ResponseWriter, r *http.Request) error {
-	projectID, err := pathID(r, "pid")
+	read, err := a.readServer(w, r, nil)
 	if err != nil {
-		return err
-	}
-	if _, err := a.store.Project(r.Context(), projectID); err != nil {
-		return err
-	}
-	var request mcpServerRequest
-	if err := decode(w, r, &request); err != nil {
-		return err
-	}
-	if err := checkSlug(request.Slug); err != nil {
-		return err
-	}
-	if request.Slug == runnerServer {
-		return invalid("slug must not be " + runnerServer + ", the name of the MCP server of the runner, which every harness gets")
-	}
-	id, err := uuid.NewV7()
-	if err != nil {
-		return err
-	}
-	read, err := a.mcpServerAt(r, id, projectID, nil, request)
-	if err != nil {
-		return err
-	}
-	read.ProjectID, read.Slug = projectID, request.Slug
-	if read, err = a.withTools(r, read); err != nil {
 		return err
 	}
 	created, err := a.store.CreateMcpServer(r.Context(), read)
 	if err != nil {
 		return err
 	}
-	respond(w, http.StatusCreated, mcpServerAnswered(created))
-	return nil
-}
-
-func (a *api) getMcpServer(w http.ResponseWriter, r *http.Request) error {
-	id, err := pathID(r, "server")
-	if err != nil {
-		return err
-	}
-	found, err := a.store.McpServer(r.Context(), id)
-	if err != nil {
-		return err
-	}
-	respond(w, http.StatusOK, mcpServerAnswered(found))
+	respond(w, http.StatusCreated, serverShown(created))
 	return nil
 }
 
 func (a *api) listMcpServers(w http.ResponseWriter, r *http.Request) error {
-	projectID, err := pathID(r, "pid")
+	servers, err := a.store.McpServers(r.Context())
 	if err != nil {
 		return err
 	}
-	if _, err := a.store.Project(r.Context(), projectID); err != nil {
-		return err
+	listed := v1.McpServers{McpServers: []v1.McpServer{}}
+	for _, server := range servers {
+		listed.McpServers = append(listed.McpServers, serverShown(server))
 	}
-	found, err := a.store.McpServers(r.Context(), projectID)
-	if err != nil {
-		return err
-	}
-	servers := make([]mcpServer, len(found))
-	for i, from := range found {
-		servers[i] = mcpServerAnswered(from)
-	}
-	respond(w, http.StatusOK, struct {
-		McpServers []mcpServer `json:"mcp_servers"`
-	}{servers})
+	respond(w, http.StatusOK, listed)
 	return nil
 }
 
-// replaceMcpServer replaces all of an MCP server but its slug, which names its
-// tools, and lists its tools again. Its stored secrets are kept only while its
-// URL stays the same, so that they cannot be redirected to another server.
-func (a *api) replaceMcpServer(w http.ResponseWriter, r *http.Request) error {
+func (a *api) mcpServer(r *http.Request) (store.McpServer, error) {
 	id, err := pathID(r, "server")
 	if err != nil {
-		return err
+		return store.McpServer{}, err
 	}
-	existing, err := a.store.McpServer(r.Context(), id)
+	return a.store.McpServer(r.Context(), id)
+}
+
+func (a *api) getMcpServer(w http.ResponseWriter, r *http.Request) error {
+	server, err := a.mcpServer(r)
 	if err != nil {
 		return err
 	}
-	var request mcpServerRequest
-	if err := decode(w, r, &request); err != nil {
-		return err
-	}
-	if request.Slug != "" && request.Slug != existing.Slug {
-		return invalid("slug cannot be changed")
-	}
-	read, err := a.mcpServerAt(r, id, existing.ProjectID, &existing, request)
+	respond(w, http.StatusOK, serverShown(server))
+	return nil
+}
+
+func (a *api) replaceMcpServer(w http.ResponseWriter, r *http.Request) error {
+	had, err := a.mcpServer(r)
 	if err != nil {
 		return err
 	}
-	read.ProjectID = existing.ProjectID
-	if read, err = a.withTools(r, read); err != nil {
+	read, err := a.readServer(w, r, &had)
+	if err != nil {
 		return err
 	}
 	replaced, err := a.store.ReplaceMcpServer(r.Context(), read)
 	if err != nil {
 		return err
 	}
-	respond(w, http.StatusOK, mcpServerAnswered(replaced))
+	respond(w, http.StatusOK, serverShown(replaced))
 	return nil
 }
 
+// deleteMcpServer deletes the MCP server. The agents that use it go on
+// without it.
 func (a *api) deleteMcpServer(w http.ResponseWriter, r *http.Request) error {
 	id, err := pathID(r, "server")
 	if err != nil {
@@ -189,7 +164,6 @@ func (a *api) deleteMcpServer(w http.ResponseWriter, r *http.Request) error {
 	if err := a.store.DeleteMcpServer(r.Context(), id); err != nil {
 		return err
 	}
-	slog.InfoContext(r.Context(), "MCP server deleted", "server", id, "by", callerOf(r).Subject)
 	w.WriteHeader(http.StatusNoContent)
 	return nil
 }

@@ -1,0 +1,278 @@
+// Package store keeps the Supervisor's records in PostgreSQL: the model
+// providers, MCP servers and agents that callers register, the sessions of
+// the agents, and how each turn of a session runs. What is said in a turn is
+// not stored here. The queries are in queries.sql, from which `make sqlc`
+// generates internal/db.
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"aviary/supervisor/internal/store/internal/db"
+)
+
+var (
+	ErrNotFound     = errors.New("not found")
+	ErrSessionBusy  = errors.New("session has an unfinished turn")
+	ErrSessionEnded = errors.New("session has ended")
+	ErrQueueFull    = errors.New("turn queue is full")
+	ErrTurnEnded    = errors.New("turn has ended")
+	ErrAgentDeleted = errors.New("agent is deleted")
+	// ErrInUse means that a provider cannot be deleted because an agent uses
+	// it.
+	ErrInUse = errors.New("in use")
+	// ErrNoProvider and ErrNoMcpServer mean that an agent names a provider or
+	// an MCP server that does not exist.
+	ErrNoProvider  = errors.New("no such provider")
+	ErrNoMcpServer = errors.New("no such MCP server")
+)
+
+// Turn states. A queued turn waits to run, a dispatching turn waits for a
+// Supervisor to follow it, and a running turn is followed. A turn ends as
+// completed, failed or cancelled, or as expired if it was queued too long.
+const (
+	TurnQueued      = "queued"
+	TurnDispatching = "dispatching"
+	TurnRunning     = "running"
+	TurnCompleted   = "completed"
+	TurnFailed      = "failed"
+	TurnCancelled   = "cancelled"
+	TurnExpired     = "expired"
+)
+
+// Sandbox states. An awake sandbox runs on a worker, or is being woken up.
+// An asleep sandbox takes no worker: its snapshot holds the session. A lost
+// sandbox is gone, although its session has not ended: the session's next
+// turn gets a new one.
+const (
+	SandboxAwake  = "awake"
+	SandboxAsleep = "asleep"
+	SandboxLost   = "lost"
+)
+
+// End reasons for sessions that no caller ended.
+const (
+	// EndExpired is the end reason of a session whose last message is older
+	// than the installation keeps sandboxes: its sandbox was deleted with
+	// the agent's files.
+	EndExpired = "expired"
+	// EndAgentDeleted is the end reason of a session whose agent was
+	// deleted.
+	EndAgentDeleted = "agent_deleted"
+)
+
+// Transports of MCP servers.
+const (
+	// TransportHTTP is the Streamable HTTP transport, to a server at a URL.
+	TransportHTTP = "http"
+	// TransportStdio is a command that the harness runs in the sandbox.
+	TransportStdio = "stdio"
+)
+
+// Provider is a model provider: a model endpoint and what the requests to it
+// carry.
+type Provider struct {
+	ID   uuid.UUID
+	Name string
+	// URL is the base URL of the model endpoint.
+	URL string
+	// Headers are the headers that every request to the endpoint carries
+	// besides its key.
+	Headers []Header
+	// APIKey is empty if the endpoint takes no key.
+	APIKey    string
+	CreatedAt time.Time
+	// UpdatedAt is when the provider was last replaced.
+	UpdatedAt time.Time
+}
+
+// Header is a header of the requests to an endpoint.
+type Header struct {
+	// Name is the header's name, in lowercase.
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
+// McpServer is an MCP server, whose tools agents can use.
+type McpServer struct {
+	ID   uuid.UUID
+	Name string
+	// Transport is TransportHTTP or TransportStdio.
+	Transport string
+	// URL and Headers are those of a server over TransportHTTP. Every
+	// request to the server carries the headers.
+	URL     string
+	Headers []Header
+	// Command, Args and Env are the command of a server over
+	// TransportStdio, its arguments and its environment variables.
+	Command   string
+	Args      []string
+	Env       map[string]string
+	CreatedAt time.Time
+	// UpdatedAt is when the server was last replaced.
+	UpdatedAt time.Time
+}
+
+type Agent struct {
+	ID          uuid.UUID
+	Name        string
+	Description string
+	Harness     string
+	// Instructions, if not empty, are given to the agent before every turn.
+	Instructions string
+	// Provider and Model are the agent's model: a provider and the
+	// provider's name for the model. A deleted agent has no provider.
+	Provider uuid.UUID
+	Model    string
+	// McpServers are the MCP servers that the agent uses, in the order of
+	// the servers.
+	McpServers []uuid.UUID
+	CreatedAt  time.Time
+	// UpdatedAt is when the agent was last replaced.
+	UpdatedAt time.Time
+	// DeletedAt is set if the agent is deleted: it is no longer listed and
+	// gets no new sessions, and its sessions have ended.
+	DeletedAt *time.Time
+}
+
+type Session struct {
+	ID      uuid.UUID
+	AgentID uuid.UUID
+	// Title is a display title. It is empty until the session has one.
+	Title     string
+	CreatedAt time.Time
+	EndedAt   *time.Time
+	// EndReason is EndExpired or EndAgentDeleted if the session ended for
+	// that reason. It is empty if a caller ended the session, or the session
+	// has not ended.
+	EndReason string
+	// Sandbox is the name of the session's sandbox, or empty if the session
+	// has none.
+	Sandbox string
+	// SandboxState is one of the sandbox states. It is empty if the session
+	// has no sandbox.
+	SandboxState string
+}
+
+// Turn is how a message to a session, and the work that the agent does in
+// reply, runs.
+type Turn struct {
+	ID        uuid.UUID
+	SessionID uuid.UUID
+	Seq       int
+	State     string
+	CreatedAt time.Time
+	// StartedAt is when the harness was ready for the message.
+	StartedAt         *time.Time
+	CancelRequestedAt *time.Time
+	EndedAt           *time.Time
+	// WaitingSince is since when the turn waits for a person's answer, or
+	// nil if it does not wait.
+	WaitingSince *time.Time
+	// StopReason is why the harness ended the turn, as the runner reported it.
+	StopReason *string
+	Failure    *Failure
+	Usage      *Usage
+}
+
+// Failure describes why a turn failed.
+type Failure struct {
+	// Reason is one of the Failure constants.
+	Reason string `json:"reason"`
+	// Message is a human-readable description of the failure.
+	Message string `json:"message,omitempty"`
+}
+
+// Failure reasons.
+const (
+	// FailureHarness means that the harness could not be started or returned
+	// an error, as it does when the model provider refuses a request.
+	FailureHarness = "harness_error"
+	// FailureStartup means that the harness was not ready for the message in
+	// time, for example because the session's sandbox could not be created.
+	FailureStartup = "startup_timed_out"
+	// FailureResume means that the harness could not resume its session
+	// because its saved conversation is missing or unreadable. The session
+	// keeps its harness session, and its next turn tries again.
+	FailureResume = "resume_failed"
+	// FailureTimedOut means that the turn ran longer than a turn may.
+	FailureTimedOut = "timed_out"
+	// FailureSandboxLost means that the session's sandbox was lost with the
+	// agent's files, or crashed and went back to its last snapshot.
+	FailureSandboxLost = "sandbox_lost"
+	// FailureSessionExpired means that the session's previous message is
+	// older than the installation keeps sandboxes and its sandbox is gone,
+	// with the agent's files: the session has ended.
+	FailureSessionExpired = "session_expired"
+	// FailureMessageLost means that the turn's message was no longer kept
+	// when the turn left the queue.
+	FailureMessageLost = "message_lost"
+	// FailureRunner means that the runner failed in some other way.
+	FailureRunner = "runner_error"
+)
+
+// FailureReasons are the failure reasons.
+var FailureReasons = []string{
+	FailureHarness, FailureStartup, FailureResume, FailureTimedOut, FailureSandboxLost,
+	FailureSessionExpired, FailureMessageLost, FailureRunner,
+}
+
+// Usage is the token usage of a turn as reported by its harness. Harnesses
+// count differently: some report the sum over the turn's model requests,
+// others only the last request.
+type Usage struct {
+	TotalTokens       int64  `json:"total_tokens"`
+	InputTokens       int64  `json:"input_tokens"`
+	OutputTokens      int64  `json:"output_tokens"`
+	ThoughtTokens     *int64 `json:"thought_tokens,omitempty"`
+	CachedReadTokens  *int64 `json:"cached_read_tokens,omitempty"`
+	CachedWriteTokens *int64 `json:"cached_write_tokens,omitempty"`
+}
+
+// Store keeps the records in a database that all Supervisors of an
+// installation share. Its guarantees hold when Supervisors call it
+// concurrently.
+//
+// Methods that read one record by ID return ErrNotFound if there is none. A
+// method whose context is done fails without effect.
+type Store struct {
+	pool    *pgxpool.Pool
+	queries *db.Queries
+}
+
+// Open connects to the database at address and checks that its schema suits
+// this build. The Supervisor's tables are in the schema that the connection
+// selects, by default the one named as its user.
+func Open(ctx context.Context, address string) (*Store, error) {
+	pool, err := pgxpool.New(ctx, address)
+	if err != nil {
+		return nil, fmt.Errorf("connect to database: %w", err)
+	}
+	if err := checkSchema(ctx, pool); err != nil {
+		pool.Close()
+		return nil, err
+	}
+	return &Store{pool: pool, queries: db.New(pool)}, nil
+}
+
+func (s *Store) Close() {
+	s.pool.Close()
+}
+
+// violates reports whether err is a violation of the named constraint.
+func violates(err error, constraint string) bool {
+	var failure *pgconn.PgError
+	return errors.As(err, &failure) && failure.ConstraintName == constraint
+}
+
+// seconds returns the number of seconds as a duration.
+func seconds(n float64) time.Duration {
+	return time.Duration(n * float64(time.Second))
+}

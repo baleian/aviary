@@ -4,19 +4,20 @@ description: The rules for changing the schema of the Supervisor's database.
 ---
 
 The schema of the Supervisor's database changes through migrations, one
-step each, applied in the order of their numbers. Each database plugin has
-its own, in `supervisor/store/postgres/migrations` and
-`supervisor/store/mysql/migrations`, so a schema change is a migration in
-both. They are written for [goose](https://github.com/pressly/goose) and
-embedded in the Supervisor.
+step each, applied in the order of their numbers. They are in
+`supervisor/internal/store/migrations`, written for
+[goose](https://github.com/pressly/goose) and embedded in the Supervisor.
+The queries are in `supervisor/internal/store/queries.sql`, from which
+`make sqlc` generates Go code.
 
 [Upgrades and rollbacks](../operate/upgrades.md) describes how a release
-applies them, and how Supervisors of two releases run on one database.
+applies the migrations, and how Supervisors of two releases run on one
+database.
 
 ## Rules for a migration
 
 1. **Do not change the Up part of a released migration.** Write a new
-   migration.
+   migration, numbered after the last one.
 2. **Only add.** The Supervisor of the previous release must work on the new
    schema, because it runs on it during the rollout and after a rollback. New
    tables, new indexes, and new columns that are nullable or have a default
@@ -36,11 +37,14 @@ applies them, and how Supervisors of two releases run on one database.
 5. **Keep it quick.** A release waits for its migrations. Move the data of a
    large table in batches, in a separate job, not in a migration.
 6. **Do not queue behind locks.** A schema change that waits for a lock on a
-   table makes every query on that table wait behind it. In PostgreSQL, a
-   migration that changes a table in use begins with
-   `set local lock_timeout = '5s';`, so that it fails and can be run again,
-   and an index on a table in use is built with `create index concurrently`,
-   in a migration marked `-- +goose NO TRANSACTION`.
+   table makes every query on that table wait behind it. A migration that
+   changes a table in use begins with `set local lock_timeout = '5s';`, so
+   that it fails and can be run again, and an index on a table in use is
+   built with `create index concurrently`, in a migration marked
+   `-- +goose NO TRANSACTION`.
+7. **Name no schema.** The Supervisor's tables are in the schema that its
+   connection selects, the one named as its user, and Substrate's are in
+   another schema of the same database.
 
-After adding a migration, run `make sqlc`: the Go code for the queries is
-generated from the schema that the migrations define.
+After adding a migration or changing a query, run `make sqlc`, and commit
+the generated code with them: `make lint` checks that it is up to date.

@@ -5,8 +5,6 @@ package runnertest
 import (
 	"encoding/json"
 	"fmt"
-	"io"
-	"maps"
 	"net/http"
 	"strconv"
 	"sync"
@@ -36,40 +34,9 @@ func New(t testing.TB) *Runners {
 	return rs
 }
 
-// Runner returns a new runner for the named sandbox, whose home is home.
-func (rs *Runners) Runner(sandbox string, home *Home) *Runner {
-	return &Runner{runners: rs, sandbox: sandbox, home: home}
-}
-
-// Home is a sandbox's home. It outlives the sandbox's runners.
-type Home struct {
-	mu sync.Mutex
-	// files are the files that messages carried, by their paths in the
-	// home's attachments. full makes the home refuse more.
-	files map[string]string
-	full  bool
-	// workspace are the workspace's files by path, and links the targets of
-	// the links at its top. The runner may not access the files at the
-	// denied paths, and cut makes it break off the archives that it sends.
-	workspace map[string]string
-	links     map[string]string
-	denied    map[string]bool
-	cut       bool
-}
-
-// Files returns the files that messages carried into the home, by their
-// paths in its attachments.
-func (h *Home) Files() map[string]string {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return maps.Clone(h.files)
-}
-
-// Fill leaves the home without room for the files of messages.
-func (h *Home) Fill() {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.full = true
+// Runner returns a new runner for the named sandbox.
+func (rs *Runners) Runner(sandbox string) *Runner {
+	return &Runner{runners: rs, sandbox: sandbox}
 }
 
 // Turn waits for the next turn given to any of the runners and returns it.
@@ -124,7 +91,6 @@ func (rs *Runners) Given() []string {
 type Runner struct {
 	runners *Runners
 	sandbox string
-	home    *Home
 	mu      sync.Mutex
 	// turn is the last turn given to the runner.
 	turn *Turn
@@ -148,13 +114,9 @@ type Turn struct {
 	ID      string `json:"-"`
 	// The request that started the turn.
 	Text         string            `json:"text"`
-	Files        []string          `json:"files"`
 	Instructions string            `json:"instructions"`
 	Environment  map[string]string `json:"environment"`
 	McpServers   []McpServer       `json:"mcp_servers"`
-	Action       json.RawMessage   `json:"action"`
-	Surfaces     bool              `json:"surfaces"`
-	Links        []Link            `json:"links"`
 
 	closed chan struct{}
 
@@ -167,10 +129,6 @@ type Turn struct {
 	stops, seenStops int
 	answers          [][2]string
 	seenAnswers      int
-	// said holds the request and the answer of each answer on a surface, and
-	// seenSaid counts those that the test has waited for.
-	said     [][2]string
-	seenSaid int
 	// cuts counts the times the event streams were cut off.
 	cuts int
 	// changed is closed when there is more to read.
@@ -179,17 +137,14 @@ type Turn struct {
 
 // McpServer is an MCP server of a turn.
 type McpServer struct {
-	ID        string      `json:"id"`
-	Name      string      `json:"name"`
-	Transport string      `json:"transport"`
-	URL       string      `json:"url"`
-	Headers   []McpHeader `json:"headers"`
-}
-
-// Link is a file elsewhere that a turn's message names.
-type Link struct {
-	URL  string `json:"url"`
-	Name string `json:"name"`
+	ID        string            `json:"id"`
+	Name      string            `json:"name"`
+	Transport string            `json:"transport"`
+	URL       string            `json:"url"`
+	Headers   []McpHeader       `json:"headers"`
+	Command   string            `json:"command"`
+	Args      []string          `json:"args"`
+	Env       map[string]string `json:"env"`
 }
 
 // McpHeader is a header of the requests to an MCP server.
@@ -228,46 +183,7 @@ func (rn *Runner) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			turn.answers = append(turn.answers, [2]string{r.PathValue("request"), answer.Option})
 		})
 	})
-	mux.HandleFunc("PUT /turns/{turn}/surfaces/{request}", func(w http.ResponseWriter, r *http.Request) {
-		var answer json.RawMessage
-		if json.NewDecoder(r.Body).Decode(&answer) != nil {
-			w.WriteHeader(http.StatusUnprocessableEntity)
-			return
-		}
-		rn.tell(w, r, func(turn *Turn) {
-			turn.mu.Lock()
-			defer turn.mu.Unlock()
-			turn.said = append(turn.said, [2]string{r.PathValue("request"), string(answer)})
-		})
-	})
-	mux.HandleFunc("PUT /files/{path...}", rn.file)
-	mux.HandleFunc("GET /workspace", rn.list)
-	mux.HandleFunc("GET /workspace/content", rn.content)
-	mux.HandleFunc("PUT /workspace/content", rn.write)
-	mux.HandleFunc("GET /workspace/search", rn.search)
-	mux.HandleFunc("GET /workspace/archive", rn.archive)
 	mux.ServeHTTP(w, r)
-}
-
-// file writes the body to the file at the path, unless the home is full.
-func (rn *Runner) file(w http.ResponseWriter, r *http.Request) {
-	content, err := io.ReadAll(r.Body)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	home := rn.home
-	home.mu.Lock()
-	defer home.mu.Unlock()
-	if home.full {
-		http.Error(w, "no space left on device", http.StatusInsufficientStorage)
-		return
-	}
-	if home.files == nil {
-		home.files = map[string]string{}
-	}
-	home.files[r.PathValue("path")] = string(content)
-	w.WriteHeader(http.StatusNoContent)
 }
 
 // has returns the turn named in the request path, or nil if the runner does
@@ -412,25 +328,6 @@ func (t *Turn) Stopped(tb testing.TB) {
 		t.mu.Unlock()
 		if time.Now().After(end) {
 			tb.Fatalf("turn %s was not cancelled", t.ID)
-		}
-	}
-}
-
-// Said waits for the next answer on a surface that the runner gets for the
-// turn, and returns the request and the answer.
-func (t *Turn) Said(tb testing.TB) (request, answer string) {
-	tb.Helper()
-	for end := time.Now().Add(patience); ; time.Sleep(5 * time.Millisecond) {
-		t.mu.Lock()
-		if t.seenSaid < len(t.said) {
-			t.seenSaid++
-			said := t.said[t.seenSaid-1]
-			t.mu.Unlock()
-			return said[0], said[1]
-		}
-		t.mu.Unlock()
-		if time.Now().After(end) {
-			tb.Fatalf("no surface of turn %s was answered", t.ID)
 		}
 	}
 }

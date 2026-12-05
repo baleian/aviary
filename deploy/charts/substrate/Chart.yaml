@@ -1,6 +1,0 @@
-apiVersion: v2
-name: substrate
-description: Agent Substrate, which runs Aviary's sandboxes, built from the manifests of its release.
-type: application
-version: 0.1.0
-appVersion: v1.0.1

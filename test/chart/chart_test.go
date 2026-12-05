@@ -4,13 +4,16 @@
 package chart
 
 import (
-	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 
-	"aviary/test/internal/rendered"
+	"go.yaml.in/yaml/v3"
 )
 
 // chart returns the objects rendered from the named values.
@@ -20,24 +23,266 @@ func chart(t *testing.T, values string) []map[string]any {
 	if directory == "" {
 		t.Fatal("AVIARY_TEST_RENDERED is not set: run the tests with `make test-chart`")
 	}
-	objects, err := rendered.Read(filepath.Join(directory, values+".yaml"))
+	file, err := os.Open(filepath.Join(directory, values+".yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return objects
+	defer file.Close()
+	var objects []map[string]any
+	documents := yaml.NewDecoder(file)
+	for {
+		var object map[string]any
+		err := documents.Decode(&object)
+		if errors.Is(err, io.EOF) {
+			return objects
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if object != nil {
+			objects = append(objects, object)
+		}
+	}
 }
 
-var at, named, find = rendered.At, rendered.Named, rendered.Find
+// release is the namespace of the release that make test-chart renders. An
+// object without a namespace is in it.
+const release = "aviary-system"
 
-// env returns the environment variables of a workload's first container.
-func env(workload map[string]any) map[string]string {
-	env := map[string]string{}
-	variables, _ := at(workload, "spec", "template", "spec", "containers", 0, "env").([]any)
-	for _, variable := range variables {
-		name, _ := at(variable, "name").(string)
-		env[name], _ = at(variable, "value").(string)
+// find returns the object with the kind and name, in the namespace if one is
+// given, or nil.
+func find(objects []map[string]any, kind, name string, namespace ...string) map[string]any {
+	for _, object := range objects {
+		in, _ := at(object, "metadata", "namespace").(string)
+		if in == "" {
+			in = release
+		}
+		if object["kind"] == kind && at(object, "metadata", "name") == name && (len(namespace) == 0 || in == namespace[0]) {
+			return object
+		}
 	}
-	return env
+	return nil
+}
+
+// at returns the value at path, which is made of field names and list
+// indexes, or nil if there is none.
+func at(value any, path ...any) any {
+	for _, step := range path {
+		switch step := step.(type) {
+		case string:
+			fields, _ := value.(map[string]any)
+			value = fields[step]
+		case int:
+			items, _ := value.([]any)
+			if step >= len(items) {
+				return nil
+			}
+			value = items[step]
+		}
+	}
+	return value
+}
+
+// named returns the item of list whose name field is name, or nil.
+func named(list any, name string) any {
+	items, _ := list.([]any)
+	for _, item := range items {
+		if at(item, "name") == name {
+			return item
+		}
+	}
+	return nil
+}
+
+// container returns the container or init container of a workload by name.
+func container(workload map[string]any, name string) any {
+	pod := at(workload, "spec", "template", "spec")
+	if found := named(at(pod, "containers"), name); found != nil {
+		return found
+	}
+	return named(at(pod, "initContainers"), name)
+}
+
+func args(container any) []string {
+	var list []string
+	items, _ := at(container, "args").([]any)
+	for _, arg := range items {
+		list = append(list, arg.(string))
+	}
+	return list
+}
+
+// variables returns the environment of a container: a value, or the Secret
+// and key that it comes from.
+func variables(container any) map[string]string {
+	list := map[string]string{}
+	items, _ := at(container, "env").([]any)
+	for _, variable := range items {
+		name := at(variable, "name").(string)
+		if value, ok := at(variable, "value").(string); ok {
+			list[name] = value
+		} else if secret := at(variable, "valueFrom", "secretKeyRef"); secret != nil {
+			list[name] = "secret " + at(secret, "name").(string) + " " + at(secret, "key").(string)
+		}
+	}
+	return list
+}
+
+func TestSupervisorSettings(t *testing.T) {
+	for _, test := range []struct {
+		values string
+		want   map[string]string
+	}{
+		{values: "default", want: map[string]string{
+			"AVIARY_DATABASE_URL":              "secret aviary-database aviary",
+			"AVIARY_EVENTS_URL":                "secret aviary-events uri",
+			"AVIARY_EVENTS_RETENTION_SECONDS":  "3600",
+			"AVIARY_API_URL":                   "",
+			"AVIARY_HARNESSES":                 "{}",
+			"AVIARY_RUNNER_IMAGE":              "",
+			"AVIARY_SANDBOX_ATESPACE":          "aviary",
+			"AVIARY_SANDBOX_POOL":              `{"aviary.io/pool":"aviary-system"}`,
+			"AVIARY_SANDBOX_IDLE_SECONDS":      "300",
+			"AVIARY_SANDBOX_RETENTION_SECONDS": "0",
+			"AVIARY_SANDBOX_HOSTS":             `["https://*","http://*"]`,
+			"AVIARY_SANDBOX_LOCALHOST":         "",
+			"AVIARY_MAX_QUEUED_TURNS":          "500",
+			"AVIARY_MAX_QUEUE_WAIT_SECONDS":    "120",
+			"AVIARY_MAX_STARTUP_SECONDS":       "120",
+			"AVIARY_MAX_TURN_SECONDS":          "1800",
+			"AVIARY_MAX_TOOL_OUTPUT_BYTES":     "65536",
+			"AVIARY_MAX_MESSAGE_BYTES":         "1048576",
+			"AVIARY_SUBSTRATE_EGRESS_GATEWAY":  "spiffe://cluster.local/ns/ate-system/sa/atenet-egress",
+		}},
+		{values: "set", want: map[string]string{
+			"AVIARY_EVENTS_RETENTION_SECONDS": "600",
+			"AVIARY_API_URL":                  "https://api.aviary.example.com",
+			// A harness without resources has the sandboxes', and one with
+			// some has the rest of the sandboxes'.
+			"AVIARY_HARNESSES": `{"codex":{"image":"registry.example.com/aviary-harness-codex@sha256:3333333333333333333333333333333333333333333333333333333333333333",` +
+				`"resources":{"limits":{"cpu":"1","memory":"1Gi"}}},` +
+				`"opencode":{"image":"registry.example.com/aviary-harness-opencode@sha256:2222222222222222222222222222222222222222222222222222222222222222",` +
+				`"resources":{"limits":{"cpu":"1","memory":"8Gi"}}}}`,
+			"AVIARY_RUNNER_IMAGE":              "registry.example.com/aviary-runner@sha256:4444444444444444444444444444444444444444444444444444444444444444",
+			"AVIARY_SANDBOX_ATESPACE":          "team-a",
+			"AVIARY_SANDBOX_IDLE_SECONDS":      "0",
+			"AVIARY_SANDBOX_RETENTION_SECONDS": "604800",
+			"AVIARY_SANDBOX_HOSTS":             `["https://llm.example.com","https://*.packages.example.com","https://git.example.com:8443"]`,
+			"AVIARY_SANDBOX_LOCALHOST":         "host.example.com",
+			"AVIARY_MAX_QUEUED_TURNS":          "11",
+			"AVIARY_MAX_QUEUE_WAIT_SECONDS":    "13",
+			"AVIARY_MAX_STARTUP_SECONDS":       "17",
+			"AVIARY_MAX_TURN_SECONDS":          "7200",
+			"AVIARY_MAX_TOOL_OUTPUT_BYTES":     "23",
+			"AVIARY_MAX_MESSAGE_BYTES":         "37",
+		}},
+		{values: "external", want: map[string]string{
+			"AVIARY_DATABASE_URL": "secret database aviary",
+			"AVIARY_EVENTS_URL":   "secret events uri",
+		}},
+	} {
+		objects := chart(t, test.values)
+		supervisor := find(objects, "Deployment", "aviary-supervisor")
+		settings := variables(container(supervisor, "supervisor"))
+		for name, value := range test.want {
+			if settings[name] != value {
+				t.Errorf("%s: Supervisor env %s = %q, want %q", test.values, name, settings[name], value)
+			}
+		}
+		// The schema is migrated before the Supervisor starts.
+		migrate := container(supervisor, "migrate")
+		if !slices.Equal(args(migrate), []string{"migrate"}) || variables(migrate)["AVIARY_DATABASE_URL"] != settings["AVIARY_DATABASE_URL"] {
+			t.Errorf("%s: migrate container = %v", test.values, migrate)
+		}
+	}
+
+	objects := chart(t, "set")
+	if replicas := at(find(objects, "Deployment", "aviary-supervisor"), "spec", "replicas"); replicas != 3 {
+		t.Errorf("Supervisor replicas = %v, want 3", replicas)
+	}
+	if find(objects, "Deployment", "aviary-state-metrics") != nil {
+		t.Error("the state metrics are served although the values turn them off")
+	}
+	pool := find(objects, "WorkerPool", "aviary", "aviary-runtime")
+	if at(pool, "spec", "replicas") != 5 || at(pool, "metadata", "labels", "aviary.io/pool") != "aviary-system" ||
+		at(pool, "spec", "template", "resources", "limits", "memory") != "64Gi" {
+		t.Errorf("worker pool = %v", pool)
+	}
+}
+
+// Without database.external, the chart installs a PostgreSQL that Substrate
+// and the Supervisors share, each with a user and a schema of its own.
+// Otherwise it makes the Secrets of the connection strings from the values,
+// or uses those that the values name.
+func TestDatabase(t *testing.T) {
+	objects := chart(t, "default")
+	postgres := find(objects, "StatefulSet", "aviary-postgres")
+	if postgres == nil {
+		t.Fatal("the chart has no PostgreSQL")
+	}
+	setup := at(find(objects, "ConfigMap", "aviary-postgres-setup"), "data").(map[string]any)
+	if !strings.Contains(setup["substrate-setup.sql"].(string), "agent_substrate.setup_schema") ||
+		!strings.Contains(setup["aviary-setup.sql"].(string), `CREATE SCHEMA :"aviary_user"`) ||
+		!strings.Contains(setup["setup.sh"].(string), "--file=/setup/aviary-setup.sql") {
+		t.Errorf("setup of the database = %v", setup)
+	}
+	connections := map[string]any{
+		"substrateOwner":     "postgresql://substrate_owner_user:substrate-owner@aviary-postgres.aviary-system.svc:5432/aviary?sslmode=disable",
+		"substrateReadWrite": "postgresql://substrate_readwrite_user:substrate-readwrite@aviary-postgres.aviary-system.svc:5432/aviary?sslmode=disable",
+	}
+	if got := at(find(objects, "Secret", "aviary-database", "ate-system"), "stringData"); !reflect.DeepEqual(got, connections) {
+		t.Errorf("Substrate's connection strings = %v, want %v", got, connections)
+	}
+	aviary := map[string]any{"aviary": "postgresql://aviary:aviary@aviary-postgres.aviary-system.svc:5432/aviary?sslmode=disable"}
+	if got := at(find(objects, "Secret", "aviary-database", release), "stringData"); !reflect.DeepEqual(got, aviary) {
+		t.Errorf("Aviary's connection string = %v, want %v", got, aviary)
+	}
+	api := variables(container(find(objects, "Deployment", "ate-api-server"), "ate-api-server"))
+	if api["ATE_API_POSTGRES_OWNER_CONNECTION_STRING"] != "secret aviary-database substrateOwner" ||
+		api["ATE_API_POSTGRES_READ_WRITE_CONNECTION_STRING"] != "secret aviary-database substrateReadWrite" {
+		t.Errorf("API server env = %v", api)
+	}
+	// Only the Supervisors, the state metrics and Substrate's API server
+	// reach the database.
+	from := at(find(objects, "NetworkPolicy", "aviary-postgres"), "spec", "ingress", 0, "from")
+	if !reflect.DeepEqual(at(from, 0, "podSelector", "matchExpressions", 1, "values"), []any{"supervisor", "state-metrics"}) ||
+		at(from, 1, "namespaceSelector", "matchLabels", "kubernetes.io/metadata.name") != "ate-system" ||
+		at(from, 1, "podSelector", "matchLabels", "app") != "ate-api-server" {
+		t.Errorf("database reached from %v", from)
+	}
+
+	objects = chart(t, "external")
+	for _, kind := range []string{"StatefulSet", "Secret"} {
+		for _, name := range []string{"aviary-postgres", "aviary-database"} {
+			if find(objects, kind, name) != nil {
+				t.Errorf("the chart makes the %s %s although the values name a database", kind, name)
+			}
+		}
+	}
+	api = variables(container(find(objects, "Deployment", "ate-api-server"), "ate-api-server"))
+	if api["ATE_API_POSTGRES_OWNER_CONNECTION_STRING"] != "secret database substrateOwner" {
+		t.Errorf("API server env = %v", api)
+	}
+}
+
+// Without events.external, the chart installs a Valkey that only the
+// Supervisors reach.
+func TestEvents(t *testing.T) {
+	objects := chart(t, "default")
+	if uri := at(find(objects, "Secret", "aviary-events"), "stringData", "uri"); uri != "valkey://default:aviary-valkey@aviary-valkey.aviary-system.svc:6379" {
+		t.Errorf("event log = %v", uri)
+	}
+	if !slices.Contains(args(container(find(objects, "Deployment", "aviary-valkey"), "valkey")), "aviary-valkey") {
+		t.Error("the chart's Valkey takes no password")
+	}
+	from := at(find(objects, "NetworkPolicy", "aviary-valkey"), "spec", "ingress", 0, "from")
+	if count(from) != 1 || at(from, 0, "podSelector", "matchLabels", "app.kubernetes.io/component") != "supervisor" {
+		t.Errorf("event log reached from %v", from)
+	}
+	objects = chart(t, "external")
+	if find(objects, "Deployment", "aviary-valkey") != nil || find(objects, "Secret", "aviary-events") != nil {
+		t.Error("the chart makes an event log although the values name one")
+	}
 }
 
 // count returns the length of a list, or -1 if value is not a list.
@@ -49,312 +294,171 @@ func count(value any) int {
 	return len(list)
 }
 
-func TestSupervisorSettings(t *testing.T) {
-	objects := chart(t, "default")
-	settings := env(find(objects, "Deployment", "aviary-supervisor"))
-	for name, value := range map[string]string{
-		"AVIARY_ENCRYPTION_KEY":            "k1",
-		"AVIARY_SECRET_STORE_HOSTS":        "[]",
-		"AVIARY_SECRET_CACHE_SECONDS":      "60",
-		"AVIARY_IDENTITY_PROVIDER":         `{"kind":"","settings":{}}`,
-		"AVIARY_ADMIN_GROUPS":              "[]",
-		"AVIARY_USER_GROUPS":               "[]",
-		"AVIARY_ALLOWED_ORIGINS":           "[]",
-		"AVIARY_API_URL":                   "",
-		"AVIARY_SANDBOX_ATESPACE":          "aviary",
-		"AVIARY_SANDBOX_POOL":              `{"aviary.io/pool":"aviary-system"}`,
-		"AVIARY_SANDBOX_HOSTS":             `["https://*","http://*"]`,
-		"AVIARY_SANDBOX_IDLE_SECONDS":      "300",
-		"AVIARY_SANDBOX_RETENTION_SECONDS": "0",
-		"AVIARY_LLM_LOCALHOST":             "",
-		"AVIARY_OBJECT_STORAGE":            "s3://aviary/",
-		"AVIARY_HARNESSES":                 "{}",
-		"AVIARY_RUNNER_IMAGE":              "",
-		"AVIARY_MAX_QUEUED_TURNS":          "500",
-		"AVIARY_MAX_QUEUE_WAIT_SECONDS":    "120",
-		"AVIARY_MAX_STARTUP_SECONDS":       "120",
-		"AVIARY_MAX_TURN_SECONDS":          "1800",
-		"AVIARY_MAX_TOOL_OUTPUT_BYTES":     "65536",
-		"AVIARY_MAX_ATTACHMENT_BYTES":      "67108864",
-		"AVIARY_MAX_ATTACHMENTS":           "10",
-		"AVIARY_MAX_FILE_BYTES":            "268435456",
-		"AVIARY_MAX_MESSAGE_BYTES":         "16777216",
-	} {
-		if settings[name] != value {
-			t.Errorf("Supervisor env %s = %q, want %q", name, settings[name], value)
-		}
-	}
-
-	// The model is set per agent, not per installation.
-	if model, told := settings["AVIARY_LLM_MODEL"]; told {
-		t.Errorf("Supervisor env AVIARY_LLM_MODEL = %q, want unset", model)
-	}
-
-	objects = chart(t, "set")
-	supervisor := find(objects, "Deployment", "aviary-supervisor")
-	settings = env(supervisor)
-	for name, value := range map[string]string{
-		"AVIARY_ENCRYPTION_KEY":            "k2",
-		"AVIARY_SECRET_STORE_HOSTS":        `["secrets.example.com:8200","store.example.com"]`,
-		"AVIARY_SECRET_CACHE_SECONDS":      "5",
-		"AVIARY_IDENTITY_PROVIDER":         `{"kind":"oidc","settings":{"audience":"aviary","claims":{"username":"email"},"issuer":"https://login.example.com/realms/main"}}`,
-		"AVIARY_ADMIN_GROUPS":              `["platform"]`,
-		"AVIARY_USER_GROUPS":               `["team-a","team-b"]`,
-		"AVIARY_ALLOWED_ORIGINS":           `["https://aviary.example.com"]`,
-		"AVIARY_API_URL":                   "https://api.aviary.example.com",
-		"AVIARY_SANDBOX_ATESPACE":          "team-a",
-		"AVIARY_SANDBOX_HOSTS":             `["https://llm.example.com","https://*.packages.example.com","https://git.example.com:8443"]`,
-		"AVIARY_SANDBOX_IDLE_SECONDS":      "0",
-		"AVIARY_SANDBOX_RETENTION_SECONDS": "604800",
-		"AVIARY_LLM_LOCALHOST":             "host.example.com",
-		"AVIARY_OBJECT_STORAGE":            "s3://bucket/aviary/",
-		"AWS_REGION":                       "us-east-1",
-		"AWS_S3_USE_PATH_STYLE":            "false",
-		"AVIARY_MAX_QUEUED_TURNS":          "11",
-		"AVIARY_MAX_QUEUE_WAIT_SECONDS":    "13",
-		"AVIARY_MAX_STARTUP_SECONDS":       "17",
-		"AVIARY_MAX_TURN_SECONDS":          "7200",
-		"AVIARY_MAX_TOOL_OUTPUT_BYTES":     "23",
-		"AVIARY_MAX_ATTACHMENT_BYTES":      "29",
-		"AVIARY_MAX_ATTACHMENTS":           "0",
-		"AVIARY_MAX_FILE_BYTES":            "31",
-		"AVIARY_MAX_MESSAGE_BYTES":         "37",
-		"AVIARY_RUNNER_IMAGE":              "registry.example.com/aviary-runner@sha256:4444444444444444444444444444444444444444444444444444444444444444",
-	} {
-		if settings[name] != value {
-			t.Errorf("Supervisor env %s = %q, want %q", name, settings[name], value)
-		}
-	}
-	if replicas := at(supervisor, "spec", "replicas"); replicas != 3 {
-		t.Errorf("Supervisor replicas = %v, want 3", replicas)
-	}
-	type harness struct {
-		Image     string
-		Resources map[string]map[string]string
-	}
-	var harnesses map[string]harness
-	if err := json.Unmarshal([]byte(settings["AVIARY_HARNESSES"]), &harnesses); err != nil {
-		t.Fatalf("parse AVIARY_HARNESSES %s: %v", settings["AVIARY_HARNESSES"], err)
-	}
-	want := map[string]harness{
-		"opencode": {"registry.example.com/aviary-harness-opencode@sha256:2222222222222222222222222222222222222222222222222222222222222222",
-			map[string]map[string]string{"limits": {"cpu": "2", "memory": "8Gi"}}},
-		"codex": {"registry.example.com/aviary-harness-codex@sha256:3333333333333333333333333333333333333333333333333333333333333333",
-			map[string]map[string]string{"limits": {"cpu": "1", "memory": "1Gi"}}},
-	}
-	if !reflect.DeepEqual(harnesses, want) {
-		t.Errorf("AVIARY_HARNESSES = %s", settings["AVIARY_HARNESSES"])
-	}
-}
-
-// A number of a million or more renders as an integer, not in the exponent
-// notation that Helm gives large numbers, which the Supervisor does not read.
-func TestNumbersOfAMillionOrMore(t *testing.T) {
-	objects := chart(t, "large")
-	settings := env(find(objects, "Deployment", "aviary-supervisor"))
-	for name, value := range map[string]string{
-		"AVIARY_SECRET_CACHE_SECONDS":      "1000001",
-		"AVIARY_SANDBOX_IDLE_SECONDS":      "1000002",
-		"AVIARY_SANDBOX_RETENTION_SECONDS": "31536000",
-		"AVIARY_MAX_QUEUED_TURNS":          "1000004",
-		"AVIARY_MAX_QUEUE_WAIT_SECONDS":    "1000005",
-		"AVIARY_MAX_STARTUP_SECONDS":       "1000006",
-		"AVIARY_MAX_TURN_SECONDS":          "1000008",
-		"AVIARY_MAX_TOOL_OUTPUT_BYTES":     "1048576",
-		"AVIARY_MAX_ATTACHMENT_BYTES":      "1073741824",
-		"AVIARY_MAX_ATTACHMENTS":           "1000009",
-		"AVIARY_MAX_FILE_BYTES":            "4294967296",
-		"AVIARY_MAX_MESSAGE_BYTES":         "8589934592",
-	} {
-		if settings[name] != value {
-			t.Errorf("Supervisor env %s = %q, want %q", name, settings[name], value)
-		}
-	}
-}
-
-// The Supervisor reaches Substrate in the namespace that the values name: the
-// API with a token for the Supervisor's service account, and the router with
-// the Supervisor's identity certificate. The egress gateway gets secrets on a
-// separate port, served with the Service's certificate, and the Supervisor
-// checks the gateway's identity. The kubelet renews the token and the
-// certificates in their files.
-func TestSupervisorReachesSubstrate(t *testing.T) {
-	for values, namespace := range map[string]string{"default": "ate-system", "set": "substrate-system"} {
-		objects := chart(t, values)
-		supervisor := find(objects, "Deployment", "aviary-supervisor")
-		settings := env(supervisor)
-		for name, value := range map[string]string{
-			"AVIARY_SUBSTRATE_API":              "api." + namespace + ".svc.cluster.local:443",
-			"AVIARY_SUBSTRATE_AUTHORITY":        "api." + namespace + ".svc",
-			"AVIARY_SUBSTRATE_ROUTER":           "https://atenet-router." + namespace + ".svc.cluster.local:443",
-			"AVIARY_SUBSTRATE_ROUTER_NAME":      "atenet-router." + namespace + ".svc",
-			"AVIARY_SUBSTRATE_EGRESS_GATEWAY":   "spiffe://cluster.local/ns/" + namespace + "/sa/atenet-egress",
-			"AVIARY_SUBSTRATE_TOKEN_FILE":       "/var/run/substrate/token/token",
-			"AVIARY_SUBSTRATE_CA_FILE":          "/var/run/substrate/servicedns/trust-bundle.pem",
-			"AVIARY_SUBSTRATE_IDENTITY_FILE":    "/var/run/substrate/podidentity/credential-bundle.pem",
-			"AVIARY_CREDENTIALS_CERT_FILE":      "/var/run/substrate/servicedns/credential-bundle.pem",
-			"AVIARY_CREDENTIALS_CLIENT_CA_FILE": "/var/run/substrate/podidentity/trust-bundle.pem",
-		} {
-			if settings[name] != value {
-				t.Errorf("%s: Supervisor env %s = %q, want %q", values, name, settings[name], value)
-			}
-		}
-		pod := at(supervisor, "spec", "template", "spec")
-		container := at(pod, "containers", 0)
-		for volume, path := range map[string]string{
-			"substrate-token": "/var/run/substrate/token", "servicedns": "/var/run/substrate/servicedns", "podidentity": "/var/run/substrate/podidentity",
-		} {
-			if mount := named(at(container, "volumeMounts"), volume); at(mount, "mountPath") != path || at(mount, "readOnly") != true {
-				t.Errorf("%s: mount of %s = %v, want it read-only at %s", values, volume, mount, path)
-			}
-		}
-		token := at(named(at(pod, "volumes"), "substrate-token"), "projected", "sources", 0, "serviceAccountToken")
-		if at(token, "audience") != "api."+namespace+".svc" || at(token, "path") != "token" {
-			t.Errorf("%s: token = %v, want one for the API of Substrate", values, token)
-		}
-		for volume, signer := range map[string]string{
-			"servicedns": "servicedns.podcert.ate.dev/identity", "podidentity": "podidentity.podcert.ate.dev/identity",
-		} {
-			sources := at(named(at(pod, "volumes"), volume), "projected", "sources")
-			if at(sources, 0, "podCertificate", "signerName") != signer || at(sources, 0, "podCertificate", "credentialBundlePath") != "credential-bundle.pem" ||
-				at(sources, 1, "clusterTrustBundle", "signerName") != signer || at(sources, 1, "clusterTrustBundle", "path") != "trust-bundle.pem" {
-				t.Errorf("%s: volume %s = %v, want the certificate and the trust bundle of %s", values, volume, sources, signer)
-			}
-		}
-		// The Supervisor has no access to the cluster itself.
-		if at(pod, "automountServiceAccountToken") != false || at(pod, "serviceAccountName") != "aviary-supervisor" {
-			t.Errorf("%s: Supervisor service account %v, token mounted %v; want aviary-supervisor, without its token",
-				values, at(pod, "serviceAccountName"), at(pod, "automountServiceAccountToken"))
-		}
-		port := named(at(find(objects, "Service", "aviary-supervisor"), "spec", "ports"), "credentials")
-		if at(port, "port") != 50051 || at(port, "targetPort") != "credentials" || at(named(at(container, "ports"), "credentials"), "containerPort") != 50051 {
-			t.Errorf("%s: credentials port of the Service = %v, want 50051 to the container's", values, port)
-		}
-		policy := at(find(objects, "NetworkPolicy", "aviary-supervisor"), "spec")
-		gateway := map[string]any{
-			"from": []any{map[string]any{
-				"namespaceSelector": map[string]any{"matchLabels": map[string]any{"kubernetes.io/metadata.name": namespace}},
-				"podSelector":       map[string]any{"matchLabels": map[string]any{"app": "atenet-egress"}},
-			}},
-			"ports": []any{map[string]any{"protocol": "TCP", "port": 50051}},
-		}
-		if !reflect.DeepEqual(at(policy, "podSelector", "matchLabels"), at(supervisor, "spec", "selector", "matchLabels")) ||
-			count(at(policy, "ingress")) != 2 || !reflect.DeepEqual(at(policy, "ingress", 1), gateway) ||
-			!reflect.DeepEqual(at(policy, "ingress", 0, "ports"), []any{map[string]any{"protocol": "TCP", "port": 8080}, map[string]any{"protocol": "TCP", "port": 9092}}) {
-			t.Errorf("%s: Supervisor NetworkPolicy = %v, want anyone at the API and the metrics, and only the egress gateway at the secrets", values, policy)
-		}
-	}
-}
-
-// The sandboxes' workers are a WorkerPool of the size that the values set,
-// and the sandboxes select its labels.
-func TestWorkers(t *testing.T) {
+// Without an object storage location, the chart's store keeps the snapshots
+// in a volume, one that it makes or that the values name. Only Substrate
+// reaches it.
+func TestStore(t *testing.T) {
 	for _, test := range []struct {
-		values, image string
-		replicas      int
-		limits        map[string]any
+		values, claim  string
+		made, together bool
 	}{
-		{"default", "ghcr.io/agent-substrate/substrate/ateworker-gvisor:v1.0.1@sha256:fd0c6a46d6c69d485856171e632906e774594bea9d00011a4d7038be3e084a2a",
-			2, map[string]any{"cpu": "8", "memory": "16Gi"}},
-		{"set", "registry.example.com/ateworker-gvisor@sha256:1111111111111111111111111111111111111111111111111111111111111111",
-			5, map[string]any{"cpu": "16", "memory": "64Gi"}},
+		{values: "default", claim: "aviary-store", made: true, together: true},
+		{values: "claim", claim: "objects"},
 	} {
 		objects := chart(t, test.values)
-		pool := find(objects, "WorkerPool", "aviary")
-		if at(pool, "metadata", "namespace") != "aviary-runtime" || find(objects, "Namespace", "aviary-runtime") == nil {
-			t.Errorf("%s: WorkerPool namespace = %v, want aviary-runtime, which the chart makes", test.values, at(pool, "metadata", "namespace"))
+		store := find(objects, "Deployment", "aviary-store")
+		pod := at(store, "spec", "template", "spec")
+		if at(named(at(pod, "volumes"), "store"), "persistentVolumeClaim", "claimName") != test.claim {
+			t.Errorf("%s: store volumes = %v, want the claim %s", test.values, at(pod, "volumes"), test.claim)
 		}
-		spec := at(pool, "spec")
-		if at(spec, "replicas") != test.replicas || at(spec, "workerImage") != test.image ||
-			!reflect.DeepEqual(at(spec, "sandboxClasses"), []any{map[string]any{"name": "gvisor"}}) ||
-			!reflect.DeepEqual(at(spec, "template", "resources", "limits"), test.limits) {
-			t.Errorf("%s: WorkerPool spec = %v", test.values, spec)
+		claim := find(objects, "PersistentVolumeClaim", "aviary-store")
+		if (claim != nil) != test.made || (test.made && at(claim, "metadata", "annotations", "helm.sh/resource-policy") != "keep") {
+			t.Errorf("%s: store claim = %v", test.values, claim)
 		}
-		var selected map[string]any
-		if err := json.Unmarshal([]byte(env(find(objects, "Deployment", "aviary-supervisor"))["AVIARY_SANDBOX_POOL"]), &selected); err != nil ||
-			!reflect.DeepEqual(selected, at(pool, "metadata", "labels")) {
-			t.Errorf("%s: sandboxes select %v, %v; want the labels of the WorkerPool, %v", test.values, selected, err, at(pool, "metadata", "labels"))
+		if (at(pod, "affinity", "podAffinity") != nil) != test.together {
+			t.Errorf("%s: store affinity = %v", test.values, at(pod, "affinity"))
+		}
+		if find(objects, "Secret", "aviary-store", "ate-system") == nil || find(objects, "Secret", "aviary-store", release) == nil {
+			t.Errorf("%s: the store's key is not in both the release's namespace and ate-system", test.values)
+		}
+		from := at(find(objects, "NetworkPolicy", "aviary-store"), "spec", "ingress", 0, "from")
+		if count(from) != 1 || !reflect.DeepEqual(at(from, 0, "podSelector", "matchExpressions", 0, "values"), []any{"ate-api-server", "atelet"}) {
+			t.Errorf("%s: store reached from %v, want the API server and atelet", test.values, from)
+		}
+	}
+	for _, values := range []string{"set", "external"} {
+		if find(chart(t, values), "Deployment", "aviary-store") != nil {
+			t.Errorf("%s: the chart has a store although the values name a location", values)
 		}
 	}
 }
 
-// One pod serves the state metrics. It gets only the Supervisor's database
-// and harness settings, and has no access to the cluster.
-func TestStateMetrics(t *testing.T) {
-	objects := chart(t, "default")
-	served := find(objects, "Deployment", "aviary-state-metrics")
-	// Two pods would report every count twice, even while one replaces the
-	// other.
-	if at(served, "spec", "replicas") != 1 || at(served, "spec", "strategy", "type") != "Recreate" {
-		t.Errorf("state metrics: replicas = %v, strategy = %v; want 1 and Recreate", at(served, "spec", "replicas"), at(served, "spec", "strategy"))
-	}
-	pod := at(served, "spec", "template", "spec")
-	container := at(pod, "containers", 0)
-	supervisor := at(find(objects, "Deployment", "aviary-supervisor"), "spec", "template", "spec", "containers", 0)
-	if at(container, "image") != at(supervisor, "image") || !reflect.DeepEqual(at(container, "args"), []any{"state-metrics"}) ||
-		at(named(at(container, "ports"), "metrics"), "containerPort") != 9092 {
-		t.Errorf("state metrics container = %v, want the image of the Supervisor with the command state-metrics and the port 9092", container)
-	}
-	for _, name := range []string{"AVIARY_DATABASE_URL", "AVIARY_HARNESSES"} {
-		if set := named(at(container, "env"), name); set == nil || !reflect.DeepEqual(set, named(at(supervisor, "env"), name)) {
-			t.Errorf("state metrics env %s = %v, want that of the Supervisor", name, set)
-		}
-	}
-	if count(at(container, "env")) != 2 {
-		t.Errorf("state metrics env = %v, want only the database URL and the harnesses", at(container, "env"))
-	}
-	if at(pod, "automountServiceAccountToken") != false || at(pod, "serviceAccountName") != nil {
-		t.Errorf("state metrics pod has the service account %v, token mounted %v; want neither",
-			at(pod, "serviceAccountName"), at(pod, "automountServiceAccountToken"))
-	}
-
-	objects = chart(t, "set")
-	if served := find(objects, "Deployment", "aviary-state-metrics"); served != nil {
-		t.Errorf("chart renders the state metrics although they are disabled: %v", served)
-	}
-}
-
-// No Aviary component has permissions in the cluster: no binding names a
-// service account in the release's namespace. Substrate has its own.
-func TestNoPermissions(t *testing.T) {
-	for _, object := range chart(t, "default") {
-		switch object["kind"] {
-		case "RoleBinding", "ClusterRoleBinding":
-			subjects, _ := at(object, "subjects").([]any)
-			for _, subject := range subjects {
-				if at(subject, "namespace") == "aviary-system" {
-					t.Errorf("the %v %v binds %v", object["kind"], at(object, "metadata", "name"), subject)
+// The chart installs Substrate for the release's Supervisors, with the
+// installation's values.
+func TestSubstrate(t *testing.T) {
+	for _, test := range []struct {
+		values, registry, location, upload, detach, storageSecret, gvisor string
+		storage                                                           map[string]string
+		registryReplacement, credentialProvider                           bool
+	}{
+		{values: "default", registry: "ghcr.io/agent-substrate/substrate", location: "s3://aviary/", upload: "5m", detach: "30m",
+			storageSecret: "aviary-store", gvisor: "gs://gvisor/",
+			storage: map[string]string{"AWS_REGION": "us-east-1", "AWS_ENDPOINT_URL": "http://aviary-store.aviary-system.svc:7070", "AWS_S3_USE_PATH_STYLE": "true",
+				"AWS_ACCESS_KEY_ID": "secret aviary-store accessKeyId", "AWS_SECRET_ACCESS_KEY": "secret aviary-store secretAccessKey"}},
+		{values: "set", registry: "mirror.example.com/substrate", location: "s3://bucket/aviary/", upload: "1m", detach: "2h",
+			storageSecret: "substrate-object-storage", gvisor: "s3://bucket/gvisor/",
+			storage: map[string]string{"AWS_REGION": "eu-west-1", "AWS_ENDPOINT_URL": "http://s3.example.com:9000", "AWS_S3_USE_PATH_STYLE": "true",
+				"AWS_ACCESS_KEY_ID": "secret substrate-object-storage accessKeyId", "AWS_SECRET_ACCESS_KEY": "secret substrate-object-storage secretAccessKey"},
+			registryReplacement: true, credentialProvider: true},
+	} {
+		objects := chart(t, test.values)
+		for _, object := range objects {
+			if at(object, "metadata", "namespace") != "ate-system" && at(object, "metadata", "namespace") != "podcertificate-controller-system" {
+				continue
+			}
+			switch object["kind"] {
+			case "Deployment", "DaemonSet":
+				pod := at(object, "spec", "template", "spec")
+				for _, list := range []string{"containers", "initContainers"} {
+					items, _ := at(pod, list).([]any)
+					for _, item := range items {
+						image := at(item, "image").(string)
+						if !strings.HasPrefix(image, test.registry+"/") || !strings.Contains(image, ":v1.0.1@sha256:") {
+							t.Errorf("%s: %v %v runs %s, want an image of the release at %s by digest",
+								test.values, object["kind"], at(object, "metadata", "name"), image, test.registry)
+						}
+					}
 				}
 			}
-		case "Role", "ClusterRole":
-			if at(object, "metadata", "namespace") == "aviary-system" {
-				t.Errorf("chart renders the %v %v in the namespace of the release", object["kind"], at(object, "metadata", "name"))
+		}
+		if location := at(find(objects, "ConfigMap", "ate-api-server-envvars"), "data", "ATE_API_SNAPSHOT_LOCATION"); location != test.location {
+			t.Errorf("%s: snapshot location = %v, want %s", test.values, location, test.location)
+		}
+		// atelet downloads the gVisor releases from the location in the
+		// values, at their paths in gs://gvisor.
+		releases := 0
+		for _, version := range at(find(objects, "SandboxConfig", "gvisor-default"), "spec", "versions").([]any) {
+			for arch, assets := range at(version, "assets").(map[string]any) {
+				releases++
+				if url := at(assets, "gvisor", "url").(string); !strings.HasPrefix(url, test.gvisor+"releases/release/") {
+					t.Errorf("%s: gVisor release of %s for %s at %s, want one under %s", test.values, at(version, "name"), arch, url, test.gvisor)
+				}
 			}
 		}
-	}
-	// The schema is migrated on every install and upgrade, before the
-	// Supervisors start.
-	migrate := find(chart(t, "default"), "Job", "aviary-migrate")
-	if at(migrate, "metadata", "annotations", "helm.sh/hook") != "pre-install,pre-upgrade" ||
-		!reflect.DeepEqual(at(migrate, "spec", "template", "spec", "containers", 0, "args"), []any{"migrate"}) {
-		t.Errorf("migration Job = %v", migrate)
-	}
-}
+		if releases == 0 {
+			t.Errorf("%s: SandboxConfig gvisor-default names no release of gVisor", test.values)
+		}
+		atelet := find(objects, "DaemonSet", "atelet")
+		flags := args(container(atelet, "atelet"))
+		for _, want := range []string{"--snapshot-upload-delay=" + test.upload, "--snapshot-detach-delay=" + test.detach} {
+			if !slices.Contains(flags, want) {
+				t.Errorf("%s: atelet args = %v, want %s", test.values, flags, want)
+			}
+		}
+		replaced := slices.Contains(flags, "--localhost-registry-replacement=registry.example.com:5000")
+		provided := slices.Contains(flags, "--image-credential-provider-bin-dir=/run/image-credential-provider/bin")
+		volume := named(at(atelet, "spec", "template", "spec", "volumes"), "image-credential-provider-config")
+		if replaced != test.registryReplacement || provided != test.credentialProvider || (volume != nil) != test.credentialProvider {
+			t.Errorf("%s: atelet args = %v, credential provider volume %v", test.values, flags, volume)
+		}
 
-// The encryption keys are mounted from the secret that the values name, at
-// the path in AVIARY_ENCRYPTION_KEYS.
-func TestSupervisorEncryptionKeys(t *testing.T) {
-	for values, secret := range map[string]string{"default": "aviary-encryption", "set": "other-keys"} {
-		objects := chart(t, values)
-		supervisor := find(objects, "Deployment", "aviary-supervisor")
-		pod := at(supervisor, "spec", "template", "spec")
-		mount := named(at(pod, "containers", 0, "volumeMounts"), "encryption")
-		told := env(supervisor)["AVIARY_ENCRYPTION_KEYS"]
-		if told == "" || at(mount, "mountPath") != told || at(mount, "readOnly") != true {
-			t.Errorf("%s: AVIARY_ENCRYPTION_KEYS = %q, mount = %v; want a read-only mount at that path", values, told, mount)
+		api := find(objects, "Deployment", "ate-api-server")
+		for _, workload := range []map[string]any{api, atelet} {
+			storage := variables(container(workload, "objectstore-plugin"))
+			if storage["ATE_STORAGE_BACKEND"] != "s3" {
+				t.Errorf("%s: %v stores snapshots in %q, want s3", test.values, at(workload, "metadata", "name"), storage["ATE_STORAGE_BACKEND"])
+			}
+			for name, want := range test.storage {
+				if storage[name] != want {
+					t.Errorf("%s: %v object storage %s = %q, want %q", test.values, at(workload, "metadata", "name"), name, storage[name], want)
+				}
+			}
 		}
-		if mounted := at(named(at(pod, "volumes"), "encryption"), "secret", "secretName"); mounted != secret {
-			t.Errorf("%s: encryption keys Secret = %v, want %s", values, mounted, secret)
+		if owners := args(container(api, "ate-api-server")); !slices.Contains(owners,
+			"--authz-bootstrap-owners=system:serviceaccount:ate-system:ate-client,system:serviceaccount:aviary-system:aviary-supervisor") {
+			t.Errorf("%s: API server args = %v, want the Supervisors as owners", test.values, owners)
 		}
+		egress := args(container(find(objects, "Deployment", "atenet-egress"), "ext-proc"))
+		for _, want := range []string{"--credential-provider-name=aviary.io",
+			"--credential-provider-address=aviary-supervisor.aviary-system.svc:50051",
+			"--credential-provider-server-name=aviary-supervisor.aviary-system.svc"} {
+			if !slices.Contains(egress, want) {
+				t.Errorf("%s: egress gateway args = %v, want %s", test.values, egress, want)
+			}
+		}
+		router := args(container(find(objects, "Deployment", "atenet-router"), "atenet-router"))
+		if !slices.Contains(router, "--ingress-allowed-spiffe-ids=spiffe://cluster.local/ns/ate-system/sa/atenet-client,spiffe://cluster.local/ns/aviary-system/sa/aviary-supervisor") {
+			t.Errorf("%s: router args = %v, want the Supervisors let in", test.values, router)
+		}
+		// Of the release's namespace, only the Supervisors reach Substrate's
+		// API.
+		access := at(find(objects, "NetworkPolicy", "aviary-supervisor", "ate-system"), "spec")
+		if at(access, "podSelector", "matchLabels", "app") != "ate-api-server" ||
+			at(access, "ingress", 0, "from", 0, "namespaceSelector", "matchLabels", "kubernetes.io/metadata.name") != "aviary-system" ||
+			at(access, "ingress", 0, "from", 0, "podSelector", "matchLabels", "app.kubernetes.io/component") != "supervisor" {
+			t.Errorf("%s: access to Substrate's API = %v", test.values, access)
+		}
+	}
+
+	objects := chart(t, "set")
+	secret := find(objects, "Secret", "substrate-object-storage", "ate-system")
+	if !reflect.DeepEqual(at(secret, "stringData"), map[string]any{"accessKeyId": "AKIA0000", "secretAccessKey": "a-secret"}) {
+		t.Errorf("object storage Secret = %v", secret)
+	}
+	authentication := at(find(objects, "ConfigMap", "ate-api-authentication"), "data", "authentication.yaml").(string)
+	if !strings.Contains(authentication, "issuer: https://oidc.example.com/id/0123") || strings.Contains(authentication, "discoveryTokenFile:") {
+		t.Errorf("authentication = %s, want the issuer of the values, discovered publicly", authentication)
+	}
+	for _, name := range []string{"ate-api-server", "atelet"} {
+		account := find(objects, "ServiceAccount", name)
+		if at(account, "metadata", "annotations", "eks.amazonaws.com/role-arn") != "arn:aws:iam::111111111111:role/substrate" {
+			t.Errorf("service account %s = %v, want the annotations of the values", name, at(account, "metadata"))
+		}
+	}
+	if at(find(objects, "ConfigMap", "ate-otel-config"), "data", "OTEL_EXPORTER_OTLP_ENDPOINT") != "http://collector.example.com:4317" {
+		t.Errorf("telemetry = %v", find(objects, "ConfigMap", "ate-otel-config"))
+	}
+	if find(chart(t, "external"), "Secret", "substrate-object-storage") != nil {
+		t.Error("the chart makes the object storage's Secret although the values name one")
 	}
 }

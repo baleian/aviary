@@ -1,6 +1,6 @@
 ---
 title: Contributing
-description: Where each part of Aviary is in the repository, and the parts that are made to be extended.
+description: Where each part of Aviary is in the repository, and where to begin.
 ---
 
 This section is for people who change Aviary. It assumes you have read
@@ -10,21 +10,25 @@ This section is for people who change Aviary. It assumes you have read
 
 | Path | Contents |
 | --- | --- |
-| `supervisor/` | The Supervisor, in Go: the API, the queue, the session sandboxes on Agent Substrate and their runners, the event streams, and the answers to the egress gateway: the secrets, and whom each connection and request is for. The plugin interfaces and the plugins are in `store/`, `events/`, `secret/` and `identity/`, and `plugins.go` lists the plugins in the build. |
+| `api/v1/` | The requests and responses of the API under `/v1`, as Go types that the Supervisor, the CLI and the tests share. |
+| `supervisor/` | The Supervisor, in Go. `internal/app` reads its settings and runs it; `internal/api` serves `/v1` and A2A; `internal/driver` queues turns, runs them in sandboxes and follows them; `internal/sandbox` talks to Agent Substrate and to runners; `internal/store` keeps its records in PostgreSQL; `internal/events` keeps what is said in turns in the event log; `internal/gateway` answers the egress gateway; `internal/metrics` counts and times. |
+| `cli/` | The `aviary` command, in Go. |
 | `runner/` | The runner, in Rust. |
-| `web/` | The web UI, in TypeScript with React. |
-| `images/` | The images: the Supervisor, the runner, the harnesses, the web UI, the mock model server, and the Job that makes Substrate's keys. |
-| `deploy/charts/aviary/` | The Helm chart. |
-| `deploy/charts/substrate/` | The Agent Substrate chart that the Helm chart depends on. `make` builds it from the manifests of the Substrate release. |
+| `images/` | The images: the Supervisor, the runner, the harnesses, the mock model server, and the Job that makes Substrate's keys. |
+| `deploy/charts/aviary/` | The Helm chart, which also installs Agent Substrate. |
+| `deploy/substrate/` | How `make` turns the Substrate release's manifests into a part of the chart. |
 | `deploy/grafana/` | Grafana dashboards for the metrics of Aviary and Agent Substrate. |
 | `hack/kind/` | The local cluster. |
-| `test/` | The tests of the chart, the documentation, the web UI's server and all components together (the e2e), the mock model server, and a Supervisor build with its own plugins. The tests of the Supervisor, the runner and the web UI are next to their code. |
+| `test/` | The tests of the chart, of the documentation and of all parts together (the e2e), and the mock model server. The tests of the Supervisor, the CLI and the runner are next to their code. |
 | `docs/` | This documentation site. |
+
+One Go module, `aviary`, at the repository's root, holds the Supervisor, the
+CLI and the Go tests.
 
 ## Where to begin
 
-- [Development environment](./development.md): run Aviary from a checkout,
-  and see your changes in it.
+- [Development environment](./development.md): build and run Aviary from a
+  checkout, and see your changes in it.
 - [Testing](./testing.md): what each level of tests checks, how to run
   them, and where a new test goes.
 - [Database migrations](./database-migrations.md): the rules for changing
@@ -32,17 +36,5 @@ This section is for people who change Aviary. It assumes you have read
 - [Documentation](./documentation.md): how these pages are written and
   built.
 
-## Extending Aviary
-
-Two parts can be replaced without changing the rest:
-
-- **Harnesses.** A harness image packages an agent program for Aviary. The
-  runner talks to the harness over the Agent Client Protocol, so the runner
-  does not depend on which harness it runs.
-  [Harness images](../operate/harness-images.md) describes what an image
-  must provide and how to test it.
-- **Plugins.** The Supervisor reaches its database, its event log, the
-  projects' secret stores and the identity provider through interfaces, and
-  a plugin implements one of them for a product.
-  [Plugins](../operate/plugins.md#writing-a-plugin) describes how to write
-  one, and the test suites it must pass.
+To run a harness that this repository does not include, see
+[Harness images](../operate/harness-images.md).

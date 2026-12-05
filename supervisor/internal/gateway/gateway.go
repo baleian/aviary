@@ -1,0 +1,243 @@
+// Package gateway answers Agent Substrate's egress gateway, through which
+// every connection of a sandbox leaves.
+//
+// The API keys and header values of model providers and MCP servers never
+// reach a sandbox: it sends a placeholder instead of each. The gateway asks
+// the Supervisor, its credential provider for the class [Class], for a
+// provider's key or header value and replaces the placeholder with it. The
+// gateway asks by the value's URI alone, so the URI also names the scheme,
+// host and port of the requests that the sandbox's egress policy puts the
+// value into, and the value is given only while its provider is at them.
+//
+// The gateway also asks, as an external processor, whom a sandbox's
+// connections and requests are for, and writes the answer into its access
+// log lines. A request to an MCP server names the server in [ServerHeader],
+// since servers can share a host and a path, and the answer puts the server's
+// headers into the request.
+package gateway
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+
+	extprocv3 "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
+	"github.com/google/uuid"
+	credprovider "go.ate.dev/substrate/api/credprovider/v1"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	"aviary/supervisor/internal/sandbox"
+	"aviary/supervisor/internal/store"
+)
+
+// Class names the Supervisor as a credential provider of the egress gateway.
+// It is the host of the values' URIs.
+const Class = "aviary.io"
+
+// Placeholder is what a sandbox sends in place of a key or a header value.
+const Placeholder = "aviary"
+
+// ServerHeader is the header with which a sandbox's request to an MCP server
+// names the server, by its ID. The gateway removes it from the request.
+const ServerHeader = "x-aviary-mcp"
+
+// Path segments of the values' URIs.
+const (
+	providers  = "providers"
+	keyPart    = "key"
+	headerPart = "headers"
+)
+
+// ProviderKey returns the URI of the API key of a model provider, for the
+// requests to host.
+func ProviderKey(provider uuid.UUID, host sandbox.Host) string {
+	return uri(provider, host, keyPart)
+}
+
+// ProviderHeader returns the URI of a header of a model provider, for the
+// requests to host.
+func ProviderHeader(provider uuid.UUID, host sandbox.Host, name string) string {
+	return uri(provider, host, headerPart, strings.ToLower(name))
+}
+
+// uri returns the URI of a value of a provider for the requests to host. An
+// egress policy cannot have a URI with escaped characters, so the names of
+// headers have only characters that a URI holds as they are.
+func uri(provider uuid.UUID, host sandbox.Host, parts ...string) string {
+	return "ate-secret://" + Class + "/default/" + providers + "/" + provider.String() + "/" + endpoint(host) + "/" + strings.Join(parts, "/")
+}
+
+// endpoint names the scheme, host and port of requests, as in
+// "https:api.example.com:443".
+func endpoint(host sandbox.Host) string {
+	scheme := "http"
+	if host.TLS {
+		scheme = "https"
+	}
+	return scheme + ":" + host.Name + ":" + strconv.Itoa(host.Port)
+}
+
+// asked is what a URI names: a value of the provider with the ID.
+type asked struct {
+	id uuid.UUID
+	// endpoint is the scheme, host and port of the requests that the value
+	// goes into.
+	endpoint string
+	// header is the header's name, lowercase, or empty for an API key.
+	header string
+}
+
+func parse(address string) (asked, error) {
+	at, err := url.Parse(address)
+	if err != nil || at.Scheme != "ate-secret" || at.Host != Class {
+		return asked{}, fmt.Errorf("%q is not the URI of a value of %s", address, Class)
+	}
+	parts := strings.Split(strings.TrimPrefix(at.Path, "/"), "/")
+	if len(parts) < 5 || parts[0] != "default" || parts[1] != providers || parts[3] == "" {
+		return asked{}, fmt.Errorf("%q is not the URI of a value of %s", address, Class)
+	}
+	id, err := uuid.Parse(parts[2])
+	if err != nil {
+		return asked{}, fmt.Errorf("%q names no ID", address)
+	}
+	switch {
+	case len(parts) == 5 && parts[4] == keyPart:
+		return asked{id: id, endpoint: parts[3]}, nil
+	case len(parts) == 6 && parts[4] == headerPart && parts[5] != "":
+		return asked{id: id, endpoint: parts[3], header: parts[5]}, nil
+	}
+	return asked{}, fmt.Errorf("%q is not the URI of a value of %s", address, Class)
+}
+
+// Service answers the egress gateway for the sandboxes of an atespace. It
+// gives a value only to the sandbox of a session with a running turn, only a
+// value of the model provider or of an MCP server of the turn's agent, and
+// only while that provider's or server's URL is at the endpoint of the
+// request.
+type Service struct {
+	credprovider.UnimplementedCredentialProviderServer
+	extprocv3.UnimplementedExternalProcessorServer
+	store *store.Store
+	// atespace holds the sandboxes.
+	atespace string
+	// localhost, if not empty, is the host that sandboxes reach in place of
+	// a local host.
+	localhost string
+}
+
+// New returns the service for the sandboxes of the atespace. localhost, if
+// not empty, is the host that sandboxes reach in place of a local host.
+func New(st *store.Store, atespace, localhost string) *Service {
+	return &Service{store: st, atespace: atespace, localhost: localhost}
+}
+
+// at reports whether sandboxes reach the URL at the endpoint.
+func (s *Service) at(address, named string) bool {
+	reached, err := sandbox.Reached(address, s.localhost)
+	if err != nil {
+		return false
+	}
+	host, err := sandbox.HostOf(reached)
+	return err == nil && endpoint(host) == named
+}
+
+// actorDomain is the trust domain of actors' SPIFFE IDs.
+const actorDomain = "substrate-actor.local"
+
+// session returns the session whose sandbox has the actor's SPIFFE ID,
+// spiffe://substrate-actor.local/<kind>/<atespace>/session-<ID>. The kind is
+// worker-for-actor for the certificate of the actor's tunnel, and actor
+// otherwise.
+func (s *Service) session(actor string) (uuid.UUID, bool) {
+	at, err := url.Parse(actor)
+	if err != nil || at.Scheme != "spiffe" || at.Host != actorDomain {
+		return uuid.Nil, false
+	}
+	for _, kind := range []string{"worker-for-actor", "actor"} {
+		if name, found := strings.CutPrefix(at.Path, "/"+kind+"/"+s.atespace+"/session-"); found {
+			session, err := uuid.Parse(name)
+			return session, err == nil
+		}
+	}
+	return uuid.Nil, false
+}
+
+// FetchSecret returns the value that the URI names, for the actor's sandbox.
+// It logs every value that it gives, with the turn that the request comes
+// from.
+func (s *Service) FetchSecret(ctx context.Context, request *credprovider.FetchSecretRequest) (*credprovider.FetchSecretResponse, error) {
+	sessionID, known := s.session(request.GetActorSpiffeId())
+	if !known {
+		return nil, status.Error(codes.PermissionDenied, "the actor is not the sandbox of a session")
+	}
+	what, err := parse(request.GetUri())
+	if err != nil {
+		return nil, status.Error(codes.NotFound, err.Error())
+	}
+	origin, provider, err := s.store.RunningProvider(ctx, sessionID)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return nil, status.Error(codes.PermissionDenied, "no turn runs in the session")
+	case err != nil:
+		return nil, failed(ctx, "look up the running turn of a session", err)
+	case what.id != provider.ID:
+		return nil, status.Error(codes.PermissionDenied, "the model provider is not that of the turn's agent")
+	case !s.at(provider.URL, what.endpoint):
+		return nil, status.Error(codes.PermissionDenied, "the value is for another endpoint than the model provider's")
+	}
+	value, header := provider.APIKey, "authorization"
+	if what.header != "" {
+		header = what.header
+		i := slices.IndexFunc(provider.Headers, func(header store.Header) bool { return strings.EqualFold(header.Name, what.header) })
+		if i < 0 {
+			return nil, status.Error(codes.NotFound, "the model provider has no such header")
+		}
+		value = provider.Headers[i].Value
+	} else if value == "" {
+		return nil, status.Error(codes.NotFound, "the model provider has no API key")
+	}
+	logger(origin).InfoContext(ctx, "value put into a request of a sandbox", "provider", provider.ID, "header", header)
+	return &credprovider.FetchSecretResponse{OpaqueBytes: []byte(value)}, nil
+}
+
+// mcpHeaders returns the headers of the MCP server for a request of the
+// session's sandbox to the host. A turn must run in the session, the turn's
+// agent must use the server, and the server's URL must be at the host. Its
+// errors are gRPC statuses: PermissionDenied and NotFound refuse the request,
+// and Unavailable means that it may succeed later.
+func (s *Service) mcpHeaders(ctx context.Context, sessionID, serverID uuid.UUID, to sandbox.Host) ([]store.Header, error) {
+	origin, server, err := s.store.RunningMcpServer(ctx, sessionID, serverID)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return nil, status.Error(codes.PermissionDenied, "no turn whose agent uses the MCP server runs in the session")
+	case err != nil:
+		return nil, failed(ctx, "look up an MCP server of the running turn of a session", err)
+	case server.Transport != store.TransportHTTP || !s.at(server.URL, endpoint(to)):
+		return nil, status.Error(codes.PermissionDenied, "the request is for another endpoint than the MCP server's")
+	}
+	log := logger(origin)
+	for _, header := range server.Headers {
+		log.InfoContext(ctx, "value put into a request of a sandbox", "mcp_server", server.ID, "header", header.Name)
+	}
+	return server.Headers, nil
+}
+
+// logger returns a logger that names the turn.
+func logger(origin store.Origin) *slog.Logger {
+	return slog.With("turn", origin.TurnID, "session", origin.SessionID, "agent", origin.AgentID)
+}
+
+// failed returns the error of a call that failed on the Supervisor's side.
+func failed(ctx context.Context, doing string, err error) error {
+	if ctx.Err() != nil {
+		return status.FromContextError(ctx.Err()).Err()
+	}
+	slog.ErrorContext(ctx, doing, "error", err)
+	return status.Error(codes.Unavailable, "internal error")
+}

@@ -15,6 +15,5 @@ COPY --chmod=755 claude-agent-acp-aviary /usr/local/bin/claude-agent-acp-aviary
 ENV CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
     AVIARY_HARNESS_COMMAND=claude-agent-acp-aviary \
     AVIARY_INSTRUCTIONS_FILE=/home/.claude/CLAUDE.md \
-    AVIARY_SKILLS_DIR=/home/.claude/skills \
     AVIARY_MCP_TOOL_TITLE="{server}: {tool}"
 USER 10000:10000

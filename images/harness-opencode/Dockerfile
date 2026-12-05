@@ -22,6 +22,5 @@ ENV XDG_CONFIG_HOME=/etc/xdg \
     OPENCODE_DISABLE_MODELS_FETCH=1 \
     AVIARY_HARNESS_COMMAND=opencode-acp-aviary \
     AVIARY_INSTRUCTIONS_FILE=/etc/xdg/opencode/AGENTS.md \
-    AVIARY_SKILLS_DIR=/home/.agents/skills \
     AVIARY_MCP_TOOL_TITLE="{server}_{tool}"
 USER 10000:10000

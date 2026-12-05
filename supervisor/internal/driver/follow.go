@@ -8,12 +8,13 @@ import (
 	"log/slog"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
-	"aviary/supervisor/events"
+	"aviary/supervisor/internal/events"
 	"aviary/supervisor/internal/sandbox"
-	"aviary/supervisor/store"
+	"aviary/supervisor/internal/store"
 )
 
 // run is the state of a turn that this Supervisor follows.
@@ -91,11 +92,6 @@ func (d *Driver) run(ctx context.Context, turnID uuid.UUID, told *orders) {
 	go d.watch(following, leave, r)
 
 	if runner := d.reach(ctx, following, r, given); runner != nil {
-		// A call may have begun to wait on a surface under an earlier
-		// Supervisor.
-		if given {
-			go d.doze(following, r)
-		}
 		d.read(ctx, following, r, runner, received)
 	}
 	if failure := r.failure(); failure != nil {
@@ -137,6 +133,64 @@ func (d *Driver) watch(following context.Context, leave context.CancelFunc, r *r
 	}
 }
 
+// requests returns the approval requests of the turn's harness, as the
+// turn's events tell them. Once none of them waits for a person's answer,
+// the turn's wait is over.
+func (d *Driver) requests(ctx context.Context, r *run) ([]events.Asked, error) {
+	record, _, err := d.events.Record(ctx, r.turn.ID)
+	if err != nil {
+		return nil, err
+	}
+	asked := record.Asked()
+	if !unanswered(asked) {
+		lasted, waited, err := d.store.EndWaiting(ctx, r.turn.ID)
+		if err != nil {
+			return nil, err
+		}
+		if waited {
+			d.metrics.Approved(r.turn.Harness, outcome(asked), lasted)
+			// The time that the turn waited does not count toward its
+			// deadline.
+			poke(r.changed)
+		}
+	}
+	return asked, nil
+}
+
+// unanswered reports whether one of the requests waits for a person's
+// answer.
+func unanswered(asked []events.Asked) bool {
+	for _, request := range asked {
+		if !request.Resolved && request.Answer == "" {
+			return true
+		}
+	}
+	return false
+}
+
+// outcome returns how the wait for the requests' answers ended: with the
+// kind of the option chosen for the last request that has an answer, or as
+// cancelled if none has.
+func outcome(asked []events.Asked) string {
+	for i := len(asked) - 1; i >= 0; i-- {
+		if asked[i].Answer == "" {
+			continue
+		}
+		var request struct {
+			Options []struct{ ID, Kind string } `json:"options"`
+		}
+		// The request comes from the sandbox.
+		_ = json.Unmarshal(asked[i].Request, &request)
+		for _, option := range request.Options {
+			if option.ID == asked[i].Answer {
+				return option.Kind
+			}
+		}
+		return ""
+	}
+	return "cancelled"
+}
+
 // answer passes the answers that the harness has not received yet on to the
 // runner. Repeating an answer is harmless: the runner ignores answers that no
 // request waits for.
@@ -145,23 +199,18 @@ func (d *Driver) answer(ctx context.Context, r *run) {
 	if runner == nil {
 		return
 	}
-	answers, err := d.store.Answers(ctx, &r.turn.ID)
+	asked, err := d.requests(ctx, r)
 	if err != nil {
-		slog.ErrorContext(ctx, "read approval answers", "turn", r.turn.ID, "error", err)
+		slog.ErrorContext(ctx, "read the approval requests of a turn", "turn", r.turn.ID, "error", err)
 		return
 	}
-	if len(answers) == 0 {
-		return
-	}
-	for _, answer := range answers {
-		var err error
-		if answer.Kind == store.AskedSurface {
-			err = runner.AnswerSurface(ctx, r.turn.ID, answer.ID, json.RawMessage(answer.Said))
-		} else {
-			err = runner.Answer(ctx, r.turn.ID, answer.ID, answer.OptionID)
+	for _, request := range asked {
+		if request.Resolved || request.Answer == "" {
+			continue
 		}
+		err := runner.Answer(ctx, r.turn.ID, request.ID, request.Answer)
 		if err != nil && !errors.Is(err, sandbox.ErrNotFound) {
-			slog.WarnContext(ctx, "send answer to runner", "turn", r.turn.ID, "kind", answer.Kind, "error", err)
+			slog.WarnContext(ctx, "send answer to runner", "turn", r.turn.ID, "request", request.ID, "error", err)
 		}
 	}
 	poke(r.roused)
@@ -205,9 +254,22 @@ func (d *Driver) attempt(ctx, following context.Context, r *run, given bool) (*s
 		r.lose()
 		return nil, nil
 	}
+	var text string
 	var set setup
 	if !given {
+		var kept bool
 		var err error
+		text, kept, err = d.events.Message(following, turn.ID)
+		switch {
+		case err != nil:
+			return nil, fmt.Errorf("read the turn's message: %w", err)
+		case !kept && time.Since(r.dispatched) < d.config.Sweep:
+			// The message is kept just after the turn is queued.
+			return nil, errors.New("the turn's message is not kept yet")
+		case !kept:
+			r.giveUp(store.Failure{Reason: store.FailureMessageLost, Message: "the turn's message is no longer kept: send it again"})
+			return nil, nil
+		}
 		if set, err = d.setUp(following, turn); err != nil {
 			return nil, err
 		}
@@ -286,7 +348,7 @@ func (d *Driver) attempt(ctx, following context.Context, r *run, given bool) (*s
 		return runner, nil
 	}
 	// The sandbox runs although the session does not record it as awake, as
-	// when the dispatcher or a request to it woke it up.
+	// when the dispatcher woke it up.
 	if turn.SandboxState != store.SandboxAwake {
 		d.awaken(ctx, r, id)
 	}
@@ -294,23 +356,10 @@ func (d *Driver) attempt(ctx, following context.Context, r *run, given bool) (*s
 	if err := d.sandboxes.SetEgress(following, id, set.egress); err != nil {
 		return nil, fmt.Errorf("set the egress of the sandbox: %w", err)
 	}
-	files, err := d.deliver(following, turn, runner)
-	switch {
-	case errors.Is(err, sandbox.ErrNoRoom):
-		r.giveUp(store.Failure{Reason: store.FailureAttachment, Message: err.Error()})
-		return nil, nil
-	case err != nil:
-		return nil, err
-	}
-	var links []sandbox.Link
-	for _, link := range turn.Links {
-		links = append(links, sandbox.Link{URL: link.URL, Name: link.Name})
-	}
 	// The runner may get the turn even if the request fails.
 	r.give()
 	err = runner.Start(following, turn.ID, sandbox.Turn{
-		Text: turn.Text, Files: files, Links: links, Instructions: turn.Instructions,
-		Environment: set.environment, McpServers: set.servers, Action: turn.Action, Surfaces: turn.Surfaces,
+		Text: text, Instructions: turn.Instructions, Environment: set.environment, McpServers: set.servers,
 	})
 	if errors.Is(err, sandbox.ErrBusy) {
 		// The runner still runs an earlier turn that the store records as
@@ -422,9 +471,9 @@ func (d *Driver) giveUp(ctx context.Context, r *run, failure store.Failure) {
 }
 
 // read records the runner's events of the turn after the event numbered
-// after, until the turn ends. A log that keeps the events in memory loses
-// them when it starts again: read then records the turn's events again from
-// the first, all of which the runner still has.
+// after, until the turn ends. A log that loses its data has none of the
+// turn's events left: read then records them again from the first, all of
+// which the runner still has.
 func (d *Driver) read(ctx, following context.Context, r *run, runner *sandbox.Runner, after uint64) {
 	turn := r.turn
 	// rewinding is set once the log lacks events of the turn, until the
@@ -533,56 +582,18 @@ func (d *Driver) rouse(ctx context.Context, r *run, id string) {
 }
 
 // waits reports whether the turn waits for a person, so that its sandbox may
-// sleep meanwhile: while one of its approval requests waits for an answer, or
-// a call of its agent for an answer on a surface, and the turn is not
-// cancelled.
+// sleep meanwhile: while one of its approval requests waits for an answer,
+// and the turn is not cancelled.
 func (d *Driver) waits(ctx context.Context, r *run) bool {
 	if r.stopped() {
 		return false
 	}
-	waiting, err := d.store.WaitingApprovals(ctx, r.turn.ID)
+	asked, err := d.requests(ctx, r)
 	if err != nil {
-		slog.ErrorContext(ctx, "read the approval requests that wait", "turn", r.turn.ID, "error", err)
+		slog.ErrorContext(ctx, "read the approval requests of a turn", "turn", r.turn.ID, "error", err)
 		return false
 	}
-	return len(waiting) > 0 || d.asks(ctx, r)
-}
-
-// asks reports whether a call of the turn's agent waits for a person to
-// answer on a surface.
-func (d *Driver) asks(ctx context.Context, r *run) bool {
-	surfaces, err := d.store.WaitingSurfaces(ctx, r.turn.ID)
-	if err != nil {
-		slog.ErrorContext(ctx, "read the surfaces that wait", "turn", r.turn.ID, "error", err)
-		return false
-	}
-	return len(surfaces) > 0
-}
-
-// doze puts the turn's sandbox to sleep once a call of its agent has waited
-// WaitAwake for a person to answer on a surface, unless the turn is
-// cancelled or Idle is zero. A harness gives up on a call that waits long
-// while it is awake, but its time stands still while its sandbox sleeps. An
-// answer wakes the sandbox.
-func (d *Driver) doze(ctx context.Context, r *run) {
-	if d.config.Idle == 0 {
-		return
-	}
-	select {
-	case <-time.After(d.config.WaitAwake):
-	case <-ctx.Done():
-		return
-	}
-	id := r.sandboxID()
-	if id == "" || r.stopped() || !d.asks(ctx, r) {
-		return
-	}
-	switch err := d.suspend(ctx, r.turn.SessionID, id); {
-	case err == nil:
-		slog.InfoContext(ctx, "sandbox put to sleep while its turn waits for an answer", "turn", r.turn.ID, "sandbox", id)
-	case !errors.Is(err, sandbox.ErrNotFound):
-		slog.WarnContext(ctx, "put the sandbox of a turn that waits for an answer to sleep", "turn", r.turn.ID, "sandbox", id, "error", err)
-	}
+	return unanswered(asked)
 }
 
 // errEnded stops reading the events of a turn that has ended.
@@ -606,11 +617,10 @@ var passed = map[string]bool{
 	"mcp.unsupported":    true,
 	"approval.requested": true,
 	"approval.resolved":  true,
-	"surface.update":     true,
-	"surface.waiting":    true,
-	"surface.answered":   true,
-	"surface.cancelled":  true,
 }
+
+// maxTitle is the most characters of a session's title that are kept.
+const maxTitle = 200
 
 // record records an event of the turn's runner. The event may have been
 // recorded already, by this or another Supervisor. record returns how the
@@ -655,83 +665,39 @@ func (d *Driver) record(ctx context.Context, r *run, event sandbox.Event) (*endi
 			failure.Reason = store.FailureRunner
 		}
 		return &ending{failure: failure}, d.events.Receive(ctx, turn.ID, event.Seq, "", nil)
-	case "approval.requested":
-		// Stored for the person who answers it, and also passed on as an
-		// event.
+	case "session.update":
+		var told struct {
+			Title string `json:"title"`
+		}
+		if json.Unmarshal(data, &told) != nil {
+			return wrong, nil
+		}
+		if told.Title != "" {
+			if err := d.store.SetSessionTitle(ctx, turn.SessionID, titled(told.Title)); err != nil {
+				return nil, err
+			}
+		}
+	case "approval.requested", "approval.resolved":
 		var asked struct {
 			ID string `json:"id"`
 		}
 		if json.Unmarshal(data, &asked) != nil || asked.ID == "" {
 			return wrong, nil
 		}
-		if err := d.store.AddApproval(ctx, turn.ID, asked.ID, store.AskedApproval, data); err != nil {
+		if event.Name == "approval.requested" {
+			// Recorded before the event is passed on, so that the sandbox
+			// of a turn that a client sees waiting may sleep.
+			if err := d.store.BeginWaiting(ctx, turn.ID); err != nil {
+				return nil, err
+			}
+			break
+		}
+		if err := d.events.Receive(ctx, turn.ID, event.Seq, event.Name, data); err != nil {
 			return nil, err
 		}
-	case "approval.resolved":
-		var resolved struct {
-			ID       string `json:"id"`
-			Outcome  string `json:"outcome"`
-			OptionID string `json:"option_id"`
-		}
-		if json.Unmarshal(data, &resolved) != nil || resolved.ID == "" {
-			return wrong, nil
-		}
-		asked, waited, first, err := d.store.ResolveApproval(ctx, turn.ID, resolved.ID, resolved.Outcome)
-		if err != nil {
-			return nil, err
-		}
-		outcome := resolved.Outcome
-		if outcome == "selected" {
-			// Add who chose the option, which the runner does not know.
-			kept, err := d.store.Approval(ctx, turn.ID, resolved.ID)
-			if err != nil && !errors.Is(err, store.ErrNotFound) {
-				return nil, err
-			}
-			if kept.AnsweredBy != uuid.Nil {
-				if data, err = with(data, "answered_by", kept.AnsweredBy); err != nil {
-					return nil, err
-				}
-			}
-			outcome = asked.OptionKind(resolved.OptionID)
-		}
-		if first {
-			d.metrics.Approved(turn.Harness, outcome, waited)
-		}
-	case "surface.waiting", "surface.answered", "surface.cancelled":
-		var call struct {
-			ID      string `json:"id"`
-			Request string `json:"request"`
-		}
-		if json.Unmarshal(data, &call) != nil || call.ID == "" || call.Request == "" {
-			return wrong, nil
-		}
-		switch event.Name {
-		case "surface.waiting":
-			// Stored for the person who answers on the surface, and also
-			// passed on as an event.
-			if err := d.store.AddApproval(ctx, turn.ID, call.Request, store.AskedSurface, data); err != nil {
-				return nil, err
-			}
-			go d.doze(ctx, r)
-		case "surface.cancelled":
-			if _, _, _, err := d.store.ResolveApproval(ctx, turn.ID, call.Request, "cancelled"); err != nil {
-				return nil, err
-			}
-		default:
-			if _, _, _, err := d.store.ResolveApproval(ctx, turn.ID, call.Request, "answered"); err != nil {
-				return nil, err
-			}
-			// Add who answered, which the runner does not know.
-			kept, err := d.store.Approval(ctx, turn.ID, call.Request)
-			if err != nil && !errors.Is(err, store.ErrNotFound) {
-				return nil, err
-			}
-			if kept.AnsweredBy != uuid.Nil {
-				if data, err = with(data, "by", kept.AnsweredBy); err != nil {
-					return nil, err
-				}
-			}
-		}
+		// The request may have been the last that a person had to answer.
+		_, err := d.requests(ctx, r)
+		return nil, err
 	}
 	if !passed[event.Name] {
 		return nil, d.events.Receive(ctx, turn.ID, event.Seq, "", nil)
@@ -739,24 +705,23 @@ func (d *Driver) record(ctx context.Context, r *run, event sandbox.Event) (*endi
 	return nil, d.events.Receive(ctx, turn.ID, event.Seq, event.Name, data)
 }
 
-// with returns the JSON object with the field added.
-func with(object []byte, name string, value any) ([]byte, error) {
-	fields := map[string]any{}
-	if err := json.Unmarshal(object, &fields); err != nil {
-		return nil, err
+// titled returns the title cut to maxTitle characters.
+func titled(title string) string {
+	if utf8.RuneCountInString(title) <= maxTitle {
+		return title
 	}
-	fields[name] = value
-	return json.Marshal(fields)
+	return string([]rune(title)[:maxTitle])
 }
 
 // limit returns the turn's deadline, and the failure to report if the turn
-// has not ended by then. The time that the turn's requests waited for a
-// person does not count toward MaxTurn, since its sandbox can sleep
-// meanwhile.
+// has not ended by then. The time that the turn waited for a person does not
+// count toward MaxTurn, since its sandbox can sleep meanwhile.
 func (d *Driver) limit(ctx context.Context, r *run) (time.Time, store.Failure) {
-	waited, err := d.store.WaitedForAnswers(ctx, r.turn.ID)
+	waited, err := d.store.Waited(ctx, r.turn.ID)
 	if err != nil {
-		slog.ErrorContext(ctx, "read how long the turn waited for answers", "turn", r.turn.ID, "error", err)
+		if ctx.Err() == nil {
+			slog.ErrorContext(ctx, "read how long the turn waited for answers", "turn", r.turn.ID, "error", err)
+		}
 		// Looked at again soon.
 		return time.Now().Add(d.again()), store.Failure{}
 	}
@@ -904,12 +869,4 @@ func (r *run) lost() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.gone
-}
-
-// poke signals told without blocking. A pending signal covers this one.
-func poke(told chan struct{}) {
-	select {
-	case told <- struct{}{}:
-	default:
-	}
 }

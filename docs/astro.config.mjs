@@ -33,7 +33,7 @@ export default defineConfig({
     starlight({
       title: "Aviary",
       description:
-        "Aviary runs AI agent harnesses on Kubernetes as A2A agents, with a sandbox for every conversation.",
+        "Aviary runs AI agent harnesses on Kubernetes as A2A agents, each conversation in a sandbox of its own.",
       logo: {
         light: "./src/assets/wordmark.svg",
         dark: "./src/assets/wordmark-dark.svg",
@@ -62,24 +62,15 @@ export default defineConfig({
       sidebar: [
         {
           label: "Start here",
-          items: [
-            "start/overview",
-            "start/quick-start",
-            "start/concepts",
-            "start/how-it-works",
-          ],
+          items: ["start/overview", "start/quick-start", "start/how-it-works"],
         },
         {
           label: "Use",
           items: [
-            "use/web-ui",
-            "use/projects",
             "use/model-providers",
             "use/mcp-servers",
-            "use/secret-stores",
             "use/agents",
-            "use/sessions",
-            "use/surfaces",
+            "use/conversations",
             "use/approvals",
           ],
         },
@@ -87,16 +78,14 @@ export default defineConfig({
           label: "Operate",
           items: [
             "operate/installation",
-            "operate/authentication",
             "operate/egress",
             "operate/storage",
             "operate/capacity",
-            "operate/web-ui",
             "operate/observability",
-            "operate/upgrades",
             "operate/harness-images",
-            "operate/plugins",
+            "operate/upgrades",
             "operate/mirrors",
+            "operate/building-on-the-core",
           ],
         },
         {
@@ -116,16 +105,13 @@ export default defineConfig({
               label: "API",
               items: [
                 "reference/api/overview",
-                "reference/api/projects",
-                "reference/api/connections",
-                "reference/api/agents",
+                "reference/api/registry",
                 "reference/api/sessions",
-                "reference/api/turns",
-                "reference/api/events",
                 "reference/api/a2a",
               ],
             },
             "reference/extensions/activity/v1",
+            "reference/cli",
             "reference/configuration",
             "reference/metrics",
           ],

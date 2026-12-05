@@ -1,66 +1,70 @@
 # Values that differ from the defaults, to check that the chart applies them.
 supervisor:
   replicas: 3
-  encryption:
-    secretName: other-keys
-    key: k2
-  secretStores:
-    allowedHosts:
-      - secrets.example.com:8200
-      - store.example.com
-    cacheSeconds: 5
-  auth:
-    provider:
-      kind: oidc
-      settings:
-        issuer: https://login.example.com/realms/main
-        audience: aviary
-        claims: {username: email}
-    admins: [platform]
-    users: [team-a, team-b]
-  allowedOrigins: [https://aviary.example.com]
   url: https://api.aviary.example.com
 stateMetrics:
   enabled: false
-# Substrate installed separately from Aviary.
-substrate:
-  install: false
-  namespace: substrate-system
-  atespace: team-a
-  objectStorage:
-    location: s3://bucket/aviary/
-    secret: object-storage
-workers:
-  replicas: 5
-  image: registry.example.com/ateworker-gvisor@sha256:1111111111111111111111111111111111111111111111111111111111111111
+harnesses:
+  opencode:
+    image: registry.example.com/aviary-harness-opencode@sha256:2222222222222222222222222222222222222222222222222222222222222222
+    resources:
+      limits: {memory: 8Gi}
+  codex:
+    image: registry.example.com/aviary-harness-codex@sha256:3333333333333333333333333333333333333333333333333333333333333333
+runner:
+  image: registry.example.com/aviary-runner@sha256:4444444444444444444444444444444444444444444444444444444444444444
+sandbox:
   resources:
-    limits: {cpu: "16", memory: 64Gi}
-sandboxes:
+    limits: {cpu: "1", memory: 1Gi}
   idleSeconds: 0
   retentionSeconds: 604800
+egress:
   allowedHosts:
     - https://llm.example.com
     - https://*.packages.example.com
     - https://git.example.com:8443
   localhost: host.example.com
-runtime:
+workers:
+  replicas: 5
+  image: registry.example.com/ateworker-gvisor@sha256:1111111111111111111111111111111111111111111111111111111111111111
+  resources:
+    limits: {cpu: "16", memory: 64Gi}
+limits:
   maxQueuedTurns: 11
   maxQueueWaitSeconds: 13
   maxStartupSeconds: 17
   maxTurnSeconds: 7200
   maxToolOutputBytes: 23
-  maxAttachmentBytes: 29
-  maxAttachments: 0
-  maxFileBytes: 31
   maxMessageBytes: 37
-  harnesses:
-    opencode:
-      image: registry.example.com/aviary-harness-opencode@sha256:2222222222222222222222222222222222222222222222222222222222222222
-      resources:
-        limits: {cpu: "2", memory: 8Gi}
-    codex:
-      image: registry.example.com/aviary-harness-codex@sha256:3333333333333333333333333333333333333333333333333333333333333333
-      resources:
-        limits: {cpu: "1", memory: 1Gi}
-  runner:
-    image: registry.example.com/aviary-runner@sha256:4444444444444444444444444444444444444444444444444444444444444444
+events:
+  retentionSeconds: 600
+objectStorage:
+  location: s3://bucket/aviary/
+  region: eu-west-1
+  endpoint: http://s3.example.com:9000
+  pathStyle: true
+  accessKeyId: AKIA0000
+  secretAccessKey: a-secret
+substrate:
+  atespace: team-a
+  images:
+    registry: mirror.example.com/substrate
+  kubernetesIssuer: https://oidc.example.com/id/0123
+  snapshots:
+    uploadDelay: 1m
+    detachDelay: 2h
+  gvisor:
+    location: s3://bucket/gvisor/
+  serviceAccountAnnotations:
+    eks.amazonaws.com/role-arn: arn:aws:iam::111111111111:role/substrate
+  atelet:
+    imageCredentialProvider:
+      binDir: /etc/image-credential-provider/bin
+      config: /etc/image-credential-provider/config.json
+    localhostRegistry: registry.example.com:5000
+  telemetry:
+    OTEL_TRACES_EXPORTER: otlp
+    OTEL_METRICS_EXPORTER: otlp
+    OTEL_EXPORTER_OTLP_ENDPOINT: http://collector.example.com:4317
+  keys:
+    image: registry.example.com/aviary-substrate-keys@sha256:5555555555555555555555555555555555555555555555555555555555555555

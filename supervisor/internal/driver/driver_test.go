@@ -12,33 +12,39 @@ import (
 
 	"github.com/google/uuid"
 
-	"aviary/supervisor/events"
-	memorylog "aviary/supervisor/events/memory"
-	"aviary/supervisor/internal/credentials"
+	"aviary/supervisor/internal/events"
+	memorylog "aviary/supervisor/internal/events/memory"
+	"aviary/supervisor/internal/gateway"
 	"aviary/supervisor/internal/metrics"
 	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/sandbox/runnertest"
 	"aviary/supervisor/internal/sandbox/sandboxtest"
-	"aviary/supervisor/store"
-	memorystore "aviary/supervisor/store/memory"
+	"aviary/supervisor/internal/store"
+	"aviary/supervisor/internal/store/storetest"
 )
 
 var ctx = context.Background()
 
 type installation struct {
-	t       *testing.T
-	store   *memorystore.Store
-	log     *memorylog.Log
-	events  *events.Streams
-	service *sandboxtest.Service
-	config  Config
+	t        *testing.T
+	database string
+	store    *store.Store
+	log      *memorylog.Log
+	events   *events.Streams
+	service  *sandboxtest.Service
+	config   Config
 }
 
-// install returns an in-memory installation with the harness opencode.
+// install returns an installation with the harness opencode, whose sandboxes
+// and event log are in memory.
 func install(t *testing.T, changes ...func(*Config)) *installation {
 	t.Helper()
 	log := memorylog.New()
-	i := &installation{t: t, store: memorystore.New(), log: log, events: events.New(log), service: sandboxtest.New(t)}
+	database := storetest.New(t)
+	i := &installation{
+		t: t, database: database, store: storetest.Open(t, database), log: log,
+		events: events.New(log, time.Hour), service: sandboxtest.New(t),
+	}
 	i.config = Config{
 		Harnesses:  map[string]sandbox.Harness{"opencode": {Image: "registry.example.com/opencode@sha256:0123"}},
 		Hosts:      []sandbox.Host{{TLS: true, Name: "*", Port: 443}},
@@ -57,7 +63,7 @@ func install(t *testing.T, changes ...func(*Config)) *installation {
 func (i *installation) supervisor() (*Driver, func()) {
 	running, stop := context.WithCancel(ctx)
 	i.t.Cleanup(stop)
-	driver := New(i.config, i.service, i.store, i.events, metrics.New(nil, nil))
+	driver := New(i.config, i.service, i.store, i.events, metrics.New(nil))
 	stopped := make(chan struct{})
 	go func() {
 		driver.Run(running)
@@ -69,28 +75,35 @@ func (i *installation) supervisor() (*Driver, func()) {
 	}
 }
 
-// session creates a session of a new agent in a new project. The agent's
-// model is a-model of a new provider.
-func (i *installation) session(agent store.Agent) store.Session {
+// session returns a session of a new agent, which begins with its first
+// message. The agent's model is a-model of a new provider.
+func (i *installation) session(agent store.Agent) *store.Session {
 	i.t.Helper()
-	project, err := i.store.CreateProject(ctx, store.Project{Slug: "project-" + uuid.NewString()})
+	provider, err := i.store.CreateProvider(ctx, store.Provider{Name: "models", URL: "https://models.example.com/v1/"})
 	if err != nil {
 		i.t.Fatal(err)
 	}
-	provider, err := i.store.CreateProvider(ctx, store.Provider{ID: uuid.New(), ProjectID: project.ID, Name: "models", URL: "https://models.example.com/v1/"})
+	agent.Name, agent.Harness, agent.Provider, agent.Model = "an agent", "opencode", provider.ID, "a-model"
+	made, err := i.store.CreateAgent(ctx, agent)
 	if err != nil {
 		i.t.Fatal(err)
 	}
-	agent.Slug, agent.Harness, agent.Model = "agent", "opencode", store.Model{Provider: provider.ID, Name: "a-model"}
-	made, err := i.store.CreateAgent(ctx, project.ID, agent)
+	return &store.Session{AgentID: made.ID}
+}
+
+// idle returns a session of a new agent that has begun and has no unfinished
+// turn: its first message was cancelled in the queue.
+func (i *installation) idle() *store.Session {
+	i.t.Helper()
+	session := i.session(store.Agent{})
+	begun, turn, _, err := i.store.CreateSession(ctx, session.AgentID, uuid.New(), 0)
 	if err != nil {
 		i.t.Fatal(err)
 	}
-	session, err := i.store.CreateSession(ctx, made.ID, uuid.Nil, "", nil)
-	if err != nil {
+	if _, _, err := i.store.CancelTurn(ctx, turn.ID); err != nil {
 		i.t.Fatal(err)
 	}
-	return session
+	return &begun
 }
 
 func (i *installation) sessionOf(id uuid.UUID) store.Session {
@@ -102,14 +115,15 @@ func (i *installation) sessionOf(id uuid.UUID) store.Session {
 	return session
 }
 
-// send accepts the message as the session's next turn and wakes the driver.
-func (i *installation) send(driver *Driver, session store.Session, text string) store.Turn {
+// send accepts the message as the session's next turn, which is the first
+// of a session that has not begun.
+func (i *installation) send(driver *Driver, session *store.Session, text string) store.Turn {
 	i.t.Helper()
-	turn, err := driver.Accept(ctx, session.ID, uuid.Nil, store.Message{Text: text})
+	turn, err := driver.Accept(ctx, session.AgentID, session.ID, text)
 	if err != nil {
 		i.t.Fatal(err)
 	}
-	driver.Wake()
+	session.ID = turn.SessionID
 	return turn
 }
 
@@ -123,13 +137,9 @@ func (i *installation) turn(id uuid.UUID) store.Turn {
 }
 
 // sandbox returns the name of the session's sandbox, or "" if it has none.
-func (i *installation) sandbox(session store.Session) string {
+func (i *installation) sandbox(session *store.Session) string {
 	i.t.Helper()
-	session, err := i.store.Session(ctx, session.ID)
-	if err != nil {
-		i.t.Fatal(err)
-	}
-	return session.Sandbox
+	return i.sessionOf(session.ID).Sandbox
 }
 
 // told returns the types of the turn's events, as clients read them.
@@ -146,7 +156,11 @@ func (i *installation) told(turn uuid.UUID) []string {
 			return types
 		}
 		for _, event := range batch {
-			types = append(types, event.Type)
+			// Clients are told neither the turn's message nor the answers
+			// to its requests.
+			if event.Type != events.TurnMessage && event.Type != events.ApprovalAnswered {
+				types = append(types, event.Type)
+			}
 		}
 		after = batch[len(batch)-1].ID
 	}
@@ -533,12 +547,16 @@ func (i *installation) lose(turn uuid.UUID) {
 // said returns the items of the turn.
 func (i *installation) said(turn uuid.UUID) []string {
 	i.t.Helper()
-	items, err := i.store.TurnItems(ctx, []uuid.UUID{turn})
+	record, _, err := i.events.Record(ctx, turn)
 	if err != nil {
 		i.t.Fatal(err)
 	}
-	said := make([]string, len(items[turn]))
-	for at, item := range items[turn] {
+	items, err := record.Items()
+	if err != nil {
+		i.t.Fatal(err)
+	}
+	said := make([]string, len(items))
+	for at, item := range items {
 		said[at] = string(item)
 	}
 	return said
@@ -597,7 +615,7 @@ func TestATurnThatItsRunnerHasLostKeepsWhatTheLogHasLeftOfIt(t *testing.T) {
 	// The runner restarts as the log is found to lack events.
 	i.events = events.New(lacking{Log: i.log, found: func() {
 		once.Do(func() { i.service.Restart(sandboxName) })
-	}})
+	}}, time.Hour)
 	driver, _ := i.supervisor()
 	turn := i.send(driver, i.session(store.Agent{}), "hello")
 	given := i.service.Turn(t)
@@ -647,7 +665,7 @@ func (l taken) Follow(ctx context.Context, turn, follower uuid.UUID, lease time.
 func TestATurnThatAnotherSupervisorHasTakenIsNotRecordedAgain(t *testing.T) {
 	i := install(t)
 	by := make(chan struct{})
-	i.events = events.New(taken{Log: i.log, by: by})
+	i.events = events.New(taken{Log: i.log, by: by}, time.Hour)
 	driver, _ := i.supervisor()
 	turn := i.send(driver, i.session(store.Agent{}), "hello")
 	given := i.service.Turn(t)
@@ -708,7 +726,7 @@ func TestARunnerStopsATurnThatWasLeftBehind(t *testing.T) {
 
 func TestTwoSupervisorsMakeOneSandboxForASession(t *testing.T) {
 	i := install(t)
-	driver := New(i.config, i.service, i.store, i.events, metrics.New(nil, nil))
+	driver := New(i.config, i.service, i.store, i.events, metrics.New(nil))
 	session := i.session(store.Agent{})
 	turn := i.send(driver, session, "hello")
 	if _, err := i.store.DispatchTurn(ctx, turn.ID); err != nil {
@@ -873,8 +891,8 @@ func (e earlier) Sandboxes(context.Context) ([]sandbox.Sandbox, error) {
 // does to the sandbox, and what it finds that something else has done.
 func TestASessionRecordsWhetherItsSandboxIsAsleep(t *testing.T) {
 	i := install(t)
-	driver := New(i.config, i.service, i.store, i.events, metrics.New(nil, nil))
-	session := i.session(store.Agent{})
+	driver := New(i.config, i.service, i.store, i.events, metrics.New(nil))
+	session := i.idle()
 	name := sandbox.Name(session.ID)
 	if err := i.service.Create(ctx, sandbox.Request{Session: session.ID}); err != nil {
 		t.Fatal(err)
@@ -923,7 +941,7 @@ func TestASessionRecordsWhetherItsSandboxIsAsleep(t *testing.T) {
 	if err := i.store.SetSandboxState(ctx, session.ID, name, store.SandboxAsleep); err != nil {
 		t.Fatal(err)
 	}
-	New(i.config, earlier{i.service, listed}, i.store, i.events, metrics.New(nil, nil)).look(ctx)
+	New(i.config, earlier{i.service, listed}, i.store, i.events, metrics.New(nil)).look(ctx)
 	recorded("a look at sandboxes that were listed earlier", store.SandboxAsleep)
 
 	// A turn wakes the sandbox, and giving the turn up puts it to sleep.
@@ -971,9 +989,9 @@ func TestASessionRecordsWhetherItsSandboxIsAsleep(t *testing.T) {
 	}
 	driver.look(ctx)
 	recorded("something else woke the sandbox again", store.SandboxAwake)
-	i.store.Age(time.Hour, turn.ID)
+	storetest.Age(i.t, i.database, time.Hour, turn.ID)
 	i.config.Idle = time.Minute
-	New(i.config, i.service, i.store, i.events, metrics.New(nil, nil)).look(ctx)
+	New(i.config, i.service, i.store, i.events, metrics.New(nil)).look(ctx)
 	recorded("the idle sandbox was put to sleep", store.SandboxAsleep)
 	if state := i.service.State(name); state != sandbox.Asleep {
 		t.Errorf("state of the idle sandbox = %s, want Asleep", state)
@@ -984,8 +1002,8 @@ func TestASessionRecordsWhetherItsSandboxIsAsleep(t *testing.T) {
 // has a turn that has not ended.
 func TestASessionRecordsThatItsSandboxIsLost(t *testing.T) {
 	i := install(t)
-	driver := New(i.config, i.service, i.store, i.events, metrics.New(nil, nil))
-	session := i.session(store.Agent{})
+	driver := New(i.config, i.service, i.store, i.events, metrics.New(nil))
+	session := i.idle()
 	name := sandbox.Name(session.ID)
 	create := func() {
 		t.Helper()
@@ -1005,7 +1023,7 @@ func TestASessionRecordsThatItsSandboxIsLost(t *testing.T) {
 	}
 
 	// The sandbox was created after this Supervisor listed the sandboxes.
-	New(i.config, earlier{i.service, nil}, i.store, i.events, metrics.New(nil, nil)).look(ctx)
+	New(i.config, earlier{i.service, nil}, i.store, i.events, metrics.New(nil)).look(ctx)
 	recorded("a look at sandboxes that were listed before the session's was created", store.SandboxAsleep)
 
 	// A queued turn has not ended.
@@ -1017,7 +1035,7 @@ func TestASessionRecordsThatItsSandboxIsLost(t *testing.T) {
 	driver.look(ctx)
 	recorded("the sandbox was deleted", store.SandboxLost)
 	// A sandbox that is recorded as it is found is not read again.
-	settled := New(i.config, unread{i.service, t}, i.store, i.events, metrics.New(nil, nil))
+	settled := New(i.config, unread{i.service, t}, i.store, i.events, metrics.New(nil))
 	settled.look(ctx)
 
 	// The sandbox is there again, made asleep.
@@ -1074,11 +1092,11 @@ func (stuck) Delete(context.Context, string, string) error {
 
 func TestTheSandboxOfASessionThatHasEndedIsDeleted(t *testing.T) {
 	i := install(t)
-	driver := New(i.config, i.service, i.store, i.events, metrics.New(nil, nil))
+	driver := New(i.config, i.service, i.store, i.events, metrics.New(nil))
 	// housed returns a new session with a sandbox.
-	housed := func() (store.Session, string) {
+	housed := func() (*store.Session, string) {
 		t.Helper()
-		session := i.session(store.Agent{})
+		session := i.idle()
 		if err := i.service.Create(ctx, sandbox.Request{Session: session.ID}); err != nil {
 			t.Fatal(err)
 		}
@@ -1094,7 +1112,7 @@ func TestTheSandboxOfASessionThatHasEndedIsDeleted(t *testing.T) {
 
 	// The sandbox cannot be deleted when the session is ended, nor later.
 	session, name := housed()
-	failing := New(i.config, stuck{i.service}, i.store, i.events, metrics.New(nil, nil))
+	failing := New(i.config, stuck{i.service}, i.store, i.events, metrics.New(nil))
 	if ended, err := failing.EndSession(ctx, session.ID); err == nil || ended.EndedAt == nil {
 		t.Fatalf("EndSession = %+v, %v, want the ended session and an error", ended, err)
 	}
@@ -1141,10 +1159,7 @@ func TestATurnThatWaitsForAPersonGoesOnWhenItIsToldSomething(t *testing.T) {
 		i.eventually("the request is recorded", func() bool { return len(i.told(turn.ID)) == 2 })
 
 		if answered {
-			if kept, err := i.store.AnswerApproval(ctx, turn.ID, "1", "once", uuid.Nil); err != nil || !kept {
-				t.Fatalf("AnswerApproval = %t, %v", kept, err)
-			}
-			if err := i.events.AnnounceAnswer(ctx, turn.ID); err != nil {
+			if err := i.events.Answer(ctx, turn.ID, "1", "once"); err != nil {
 				t.Fatal(err)
 			}
 			if request, option := given.Answered(t); request != "1" || option != "once" {
@@ -1190,7 +1205,7 @@ func TestASandboxThatItsSessionDoesNotHaveIsDeleted(t *testing.T) {
 		}
 		return sandbox.Name(session)
 	}
-	left, young := stray(i.session(store.Agent{}).ID), stray(i.session(store.Agent{}).ID)
+	left, young := stray(i.idle().ID), stray(i.idle().ID)
 	// The sandbox of a session that the store does not know.
 	foreign := stray(uuid.New())
 	for _, name := range []string{given.Sandbox, left, foreign} {
@@ -1208,20 +1223,10 @@ func TestASandboxThatItsSessionDoesNotHaveIsDeleted(t *testing.T) {
 	}
 
 	// A session got its sandbox after a Supervisor read the sessions.
-	New(i.config, i.service, before{Store: i.store}, i.events, metrics.New(nil, nil)).look(ctx)
+	New(i.config, i.service, i.store, i.events, metrics.New(nil)).compare(ctx, nil)
 	if _, there := i.service.Made()[given.Sandbox]; !there {
 		t.Error("the sandbox that its session got after the sessions were read was deleted")
 	}
-}
-
-// before is a store whose sessions with a sandbox were read before any
-// session had one.
-type before struct {
-	store.Store
-}
-
-func (before) SessionsWithSandbox(context.Context) ([]store.Session, error) {
-	return nil, nil
 }
 
 func TestATurnWhoseSandboxIsPutToSleepFails(t *testing.T) {
@@ -1274,12 +1279,12 @@ func TestASessionThatIsNotUsedForLongerThanRetentionEnds(t *testing.T) {
 	i.ended(second.ID)
 
 	// Two hours later, the session ends, and its sandbox is deleted.
-	i.store.Age(2*time.Hour, first.ID, second.ID)
+	storetest.Age(i.t, i.database, 2*time.Hour, first.ID, second.ID)
 	i.eventually("the session has ended", func() bool { return i.sessionOf(session.ID).EndedAt != nil })
 	if reason := i.sessionOf(session.ID).EndReason; reason != store.EndExpired {
 		t.Errorf("end reason of the session = %q, want expired", reason)
 	}
-	if _, err := driver.Accept(ctx, session.ID, uuid.Nil, store.Message{Text: "once more"}); !errors.Is(err, store.ErrSessionEnded) {
+	if _, err := driver.Accept(ctx, session.AgentID, session.ID, "once more"); !errors.Is(err, store.ErrSessionEnded) {
 		t.Errorf("Accept on an ended session = %v, want ErrSessionEnded", err)
 	}
 	if len(i.service.Made()) != 0 || len(i.service.Given()) != 2 {
@@ -1303,7 +1308,7 @@ func TestAMessageAfterRetentionEndsASessionWhoseSandboxIsGone(t *testing.T) {
 	given.Tell("finished", finished)
 	i.ended(first.ID)
 
-	i.store.Age(2*time.Hour, first.ID)
+	storetest.Age(i.t, i.database, 2*time.Hour, first.ID)
 	i.service.Lose(given.Sandbox)
 	second := i.send(driver, session, "are you there")
 	const why = "the session's previous message is older than 1h0m0s and its sandbox is gone: the session has ended"
@@ -1323,7 +1328,7 @@ func TestASessionEndsAfterRetention(t *testing.T) {
 	i := install(t, func(config *Config) { config.Retention = time.Hour })
 	// ran returns a session that has run a turn, with the turn and the name of
 	// the sandbox.
-	ran := func() (store.Session, uuid.UUID, string) {
+	ran := func() (*store.Session, uuid.UUID, string) {
 		t.Helper()
 		driver, stop := i.supervisor()
 		defer stop()
@@ -1335,8 +1340,8 @@ func TestASessionEndsAfterRetention(t *testing.T) {
 		i.ended(turn.ID)
 		return session, turn.ID, given.Sandbox
 	}
-	driver := New(i.config, i.service, i.store, i.events, metrics.New(nil, nil))
-	expired := func(session store.Session) bool {
+	driver := New(i.config, i.service, i.store, i.events, metrics.New(nil))
+	expired := func(session *store.Session) bool {
 		kept := i.sessionOf(session.ID)
 		return kept.EndedAt != nil && kept.EndReason == store.EndExpired && kept.Sandbox == ""
 	}
@@ -1347,7 +1352,7 @@ func TestASessionEndsAfterRetention(t *testing.T) {
 	if expired(session) {
 		t.Fatal("a session that was used lately expired")
 	}
-	i.store.Age(2*time.Hour, turn)
+	storetest.Age(i.t, i.database, 2*time.Hour, turn)
 	driver.look(ctx)
 	if _, there := i.service.Made()[name]; !expired(session) || there {
 		t.Errorf("session not used for longer than Retention = %+v, its sandbox is there: %t; want it ended as expired, without a sandbox", i.sessionOf(session.ID), there)
@@ -1361,7 +1366,7 @@ func TestASessionEndsAfterRetention(t *testing.T) {
 	if kept := i.sessionOf(session.ID); kept.EndedAt != nil || kept.SandboxState != store.SandboxLost {
 		t.Errorf("session whose sandbox is gone early = %+v, want it to go on with its sandbox recorded as lost", kept)
 	}
-	i.store.Age(2*time.Hour, turn)
+	storetest.Age(i.t, i.database, 2*time.Hour, turn)
 	driver.look(ctx)
 	if !expired(session) {
 		t.Errorf("unused session whose sandbox is lost = %+v, want it ended as expired, without a sandbox", i.sessionOf(session.ID))
@@ -1421,7 +1426,7 @@ func TestATurnWhoseSandboxCrashesFails(t *testing.T) {
 // session goes on on another worker.
 func TestASandboxWhoseWorkerGoesAwayIsPutToSleep(t *testing.T) {
 	i := install(t)
-	driver := New(i.config, i.service, i.store, i.events, metrics.New(nil, nil))
+	driver := New(i.config, i.service, i.store, i.events, metrics.New(nil))
 	session := i.session(store.Agent{})
 	name := sandbox.Name(session.ID)
 	if err := i.service.Create(ctx, sandbox.Request{Session: session.ID}); err != nil {
@@ -1439,94 +1444,264 @@ func TestASandboxWhoseWorkerGoesAwayIsPutToSleep(t *testing.T) {
 
 func TestAHarnessThatAnInstallationHas(t *testing.T) {
 	i := install(t)
-	driver := New(i.config, i.service, i.store, i.events, metrics.New(nil, nil))
+	driver := New(i.config, i.service, i.store, i.events, metrics.New(nil))
 	if !driver.HasHarness("opencode") || driver.HasHarness("codex") {
 		t.Error("HasHarness does not match the configured harnesses")
 	}
 }
 
 // MCP servers can share a host, and a path, with each other and with the
-// provider. The gateway reads the requests to a server with a secret, and
-// those to the provider's host, which name their server for the Supervisor to
-// put its headers into. The gateway passes the TLS of other servers through.
-func TestMcpServersAtTheSameHost(t *testing.T) {
+// provider. The gateway reads the requests to a server with headers, which
+// name their server for the Supervisor to put its headers into, and passes
+// the TLS of other servers through. A server that the harness runs itself
+// gets its command as it is.
+func TestTheMcpServersOfATurn(t *testing.T) {
 	i := install(t)
 	driver, _ := i.supervisor()
-	project, err := i.store.CreateProject(ctx, store.Project{Slug: "project-" + uuid.NewString()})
+	provider, err := i.store.CreateProvider(ctx, store.Provider{
+		Name: "gateway", URL: "https://gateway.example.com/v1", APIKey: "sk-1", Headers: []store.Header{{Name: "x-team", Value: "birds"}},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	provider, err := i.store.CreateProvider(ctx, store.Provider{ID: uuid.New(), ProjectID: project.ID, Name: "gateway", URL: "https://gateway.example.com/v1", APIKey: []byte("sealed")})
-	if err != nil {
-		t.Fatal(err)
-	}
-	secret := func(name string) store.Header { return store.Header{Name: name, Sealed: []byte("sealed")} }
-	plain := func(name string) store.Header { return store.Header{Name: name, Value: "a value"} }
+	header := func(name string) store.Header { return store.Header{Name: name, Value: "a value"} }
 	var servers []uuid.UUID
 	for _, server := range []store.McpServer{
-		{Slug: "token", URL: "https://gateway.example.com/mcp", Headers: []store.Header{secret("authorization")}},
-		{Slug: "plain", URL: "https://gateway.example.com/mcp", Headers: []store.Header{plain("authorization")}},
-		{Slug: "prod", URL: "https://tools.example.com/grafana", Headers: []store.Header{secret("authorization"), plain("x-base-url")}},
-		{Slug: "dev", URL: "https://tools.example.com/grafana", Headers: []store.Header{secret("authorization"), plain("x-base-url")}},
-		{Slug: "open", URL: "https://tools.example.com:8443/mcp", Headers: []store.Header{plain("authorization")}},
+		{Name: "Token", Transport: store.TransportHTTP, URL: "https://gateway.example.com/mcp", Headers: []store.Header{header("authorization")}},
+		{Name: "Grafana (prod)", Transport: store.TransportHTTP, URL: "https://tools.example.com/grafana", Headers: []store.Header{header("authorization"), header("x-base-url")}},
+		{Name: "Grafana (dev)", Transport: store.TransportHTTP, URL: "https://tools.example.com/grafana", Headers: []store.Header{header("x-base-url")}},
+		{Name: "Open", Transport: store.TransportHTTP, URL: "https://tools.example.com:8443/mcp"},
+		{Name: "Files", Transport: store.TransportStdio, Command: "npx", Args: []string{"-y", "files"}, Env: map[string]string{"ROOT": "/home"}},
+		{Name: "files", Transport: store.TransportStdio, Command: "uvx", Args: []string{"files"}},
+		{Name: "파일", Transport: store.TransportStdio, Command: "files"},
 	} {
-		server.ID, server.ProjectID, server.Transport = uuid.New(), project.ID, store.TransportHTTP
 		made, err := i.store.CreateMcpServer(ctx, server)
 		if err != nil {
 			t.Fatal(err)
 		}
 		servers = append(servers, made.ID)
 	}
-	agent, err := i.store.CreateAgent(ctx, project.ID, store.Agent{
-		Slug: "agent", Harness: "opencode", Model: store.Model{Provider: provider.ID, Name: "a-model"}, McpServers: servers,
+	agent, err := i.store.CreateAgent(ctx, store.Agent{
+		Name: "an agent", Harness: "opencode", Provider: provider.ID, Model: "a-model", McpServers: servers,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	session, err := i.store.CreateSession(ctx, agent.ID, uuid.Nil, "", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	i.send(driver, session, "hello")
+	i.send(driver, &store.Session{AgentID: agent.ID}, "hello")
 	given := i.service.Turn(t)
 	var named []string
 	for _, server := range given.McpServers {
-		marked := slices.Contains(server.Headers, runnertest.McpHeader{Name: credentials.ServerHeader, Value: server.ID})
-		named = append(named, fmt.Sprintf("%s %t", server.Name, marked))
+		marked := slices.Contains(server.Headers, runnertest.McpHeader{Name: gateway.ServerHeader, Value: server.ID})
+		for _, header := range server.Headers {
+			if header.Name != gateway.ServerHeader && header.Value != gateway.Placeholder {
+				t.Errorf("the header %s of %s has the value %q, want the placeholder", header.Name, server.Name, header.Value)
+			}
+		}
+		named = append(named, fmt.Sprintf("%s %s %t", server.Name, server.Transport, marked))
 	}
-	if want := []string{"token true", "plain true", "prod true", "dev true", "open false"}; !slices.Equal(named, want) {
+	want := []string{
+		"token http true", "grafana-prod http true", "grafana-dev http true", "open http false",
+		"files stdio false", "files-2 stdio false", "mcp-" + servers[6].String()[:8] + " stdio false",
+	}
+	if !slices.Equal(named, want) {
 		t.Errorf("MCP servers of the turn, and whether they name themselves = %v, want %v", named, want)
 	}
+	if local := given.McpServers[4]; local.Command != "npx" || !slices.Equal(local.Args, []string{"-y", "files"}) || local.Env["ROOT"] != "/home" || local.URL != "" {
+		t.Errorf("the server that the harness runs = %+v", local)
+	}
+	if given.Environment["AVIARY_LLM_API_KEY"] != gateway.Placeholder || given.Environment["AVIARY_LLM_HEADERS"] != `{"x-team":"`+gateway.Placeholder+`"}` ||
+		given.Environment["AVIARY_LLM_BASE_URL"] != "https://gateway.example.com/v1" || given.Environment["AVIARY_LLM_MODEL"] != "a-model" {
+		t.Errorf("environment of the harness = %v", given.Environment)
+	}
 	egress := i.service.Made()[given.Sandbox].Egress
-	gateway, tools := sandbox.Host{TLS: true, Name: "gateway.example.com", Port: 443}, sandbox.Host{TLS: true, Name: "tools.example.com", Port: 443}
-	if len(egress.Secrets) != 1 || !slices.Equal(egress.Read, []sandbox.Host{gateway, tools, tools}) ||
-		!slices.Contains(egress.Hosts, sandbox.Host{TLS: true, Name: "tools.example.com", Port: 8443}) {
-		t.Errorf("egress of the sandbox = %+v, want the provider's key, and the servers with secrets read", egress)
+	at, tools := sandbox.Host{TLS: true, Name: "gateway.example.com", Port: 443}, sandbox.Host{TLS: true, Name: "tools.example.com", Port: 443}
+	if len(egress.Secrets) != 2 || egress.Secrets[0].Header != "authorization" || egress.Secrets[0].Prefix != "Bearer " ||
+		egress.Secrets[0].URI != gateway.ProviderKey(provider.ID, at) || egress.Secrets[1].URI != gateway.ProviderHeader(provider.ID, at, "x-team") {
+		t.Errorf("what the gateway puts into the sandbox's requests = %+v, want the provider's key and header", egress.Secrets)
+	}
+	if !slices.Equal(egress.Read, []sandbox.Host{at, tools, tools}) || !slices.Contains(egress.Hosts, sandbox.Host{TLS: true, Name: "tools.example.com", Port: 8443}) ||
+		slices.Contains(egress.Hosts, at) {
+		t.Errorf("egress of the sandbox = %+v, want the servers with headers read, and the one without passed through", egress)
 	}
 }
 
-// The runner of a turn is given the files elsewhere that the turn's message
-// names, by their addresses and names.
-func TestTheRunnerIsGivenTheFilesThatAMessageNames(t *testing.T) {
+// The message of a turn is kept in the event log, where the turn's follower
+// finds it. The store has none of it.
+func TestTheMessageOfATurnIsKeptInTheEventLog(t *testing.T) {
+	i := install(t)
+	driver, _ := i.supervisor()
+	turn := i.send(driver, i.session(store.Agent{}), "hello,\nagent")
+	if text, kept, err := i.events.Message(ctx, turn.ID); err != nil || !kept || text != "hello,\nagent" {
+		t.Errorf("the message in the event log = %q, %t, %v", text, kept, err)
+	}
+	if given := i.service.Turn(t); given.Text != "hello,\nagent" {
+		t.Errorf("the runner was given %q", given.Text)
+	}
+}
+
+// A turn whose message the event log has lost before its runner has it fails,
+// so that its sender sends the message again.
+func TestATurnWhoseMessageIsLostFails(t *testing.T) {
+	i := install(t)
+	// No worker has room, so the turn waits in the queue.
+	i.service.Room(1)
+	driver, _ := i.supervisor()
+	busy := i.send(driver, i.session(store.Agent{}), "first")
+	i.service.Turn(t).Tell("started", started)
+	waiting := i.send(driver, i.session(store.Agent{}), "second")
+	i.lose(waiting.ID)
+	i.cancel(busy.ID, true)
+	i.service.TurnWith(t, busy.ID.String()).Tell("finished", map[string]string{"stop_reason": "cancelled"})
+	i.ended(busy.ID)
+
+	if ended := i.ended(waiting.ID); !failed(ended, store.FailureMessageLost) {
+		t.Errorf("the turn whose message was lost = %+v, failure = %+v", ended, ended.Failure)
+	}
+	if given := i.service.Given(); len(given) != 1 {
+		t.Errorf("the runners were given %v, want only the first turn", given)
+	}
+}
+
+// unkept is a log that does not keep the messages of turns.
+type unkept struct {
+	events.Log
+}
+
+func (l unkept) Append(ctx context.Context, turn uuid.UUID, eventType, data string) error {
+	if eventType == events.TurnMessage {
+		return errors.New("the log is unreachable")
+	}
+	return l.Log.Append(ctx, turn, eventType, data)
+}
+
+// A message that cannot be kept is refused, and leaves its session free for
+// the next.
+func TestAMessageThatCannotBeKeptIsRefused(t *testing.T) {
+	i := install(t)
+	working, _ := i.supervisor()
+	session := i.session(store.Agent{})
+	first := i.send(working, session, "hello")
+	given := i.service.Turn(t)
+	given.Tell("started", started)
+	given.Tell("finished", finished)
+	i.ended(first.ID)
+
+	failing := New(i.config, i.service, i.store, events.New(unkept{i.log}, time.Hour), metrics.New(nil))
+	if _, err := failing.Accept(ctx, session.AgentID, session.ID, "are you there"); err == nil {
+		t.Fatal("Accept succeeded although the message was not kept")
+	}
+	turns, err := i.store.Turns(ctx, session.ID, 100, 10)
+	if err != nil || len(turns) != 2 || !failed(turns[0], store.FailureMessageLost) {
+		t.Fatalf("turns of the session = %+v, %v, want the refused one failed", turns, err)
+	}
+	second := i.send(working, session, "are you there")
+	if given := i.service.Turn(t); given.ID != second.ID.String() || given.Text != "are you there" {
+		t.Errorf("the runner was given %+v", given)
+	}
+}
+
+// A turn that waits for a person's answer lets its sandbox sleep, and the
+// time that it waits does not count toward the time that a turn may run. An
+// answer wakes the sandbox, and the turn goes on.
+func TestATurnThatWaitsForAPersonSleeps(t *testing.T) {
+	i := install(t, func(config *Config) {
+		config.Idle = 100 * time.Millisecond
+		config.MaxTurn = time.Second
+	})
+	// The snapshot keeps the turn.
+	i.service.KeepProcesses()
+	driver, _ := i.supervisor()
+	session := i.session(store.Agent{})
+	turn := i.send(driver, session, "hello")
+	given := i.service.Turn(t)
+	given.Tell("started", started)
+	given.Tell("approval.requested", asks)
+	i.eventually("the turn waits", func() bool { return i.turn(turn.ID).WaitingSince != nil })
+	i.eventually("the sandbox of the waiting turn sleeps", func() bool {
+		return i.service.State(given.Sandbox) == sandbox.Asleep && i.sessionOf(session.ID).SandboxState == store.SandboxAsleep
+	})
+
+	// Longer than a turn may run.
+	time.Sleep(1500 * time.Millisecond)
+	if waiting := i.turn(turn.ID); waiting.EndedAt != nil {
+		t.Fatalf("the turn ended while it waited: %+v, failure = %+v", waiting, waiting.Failure)
+	}
+	if state := i.service.State(given.Sandbox); state != sandbox.Asleep {
+		t.Errorf("sandbox state while the turn waits = %s, want Asleep", state)
+	}
+
+	if err := i.events.Answer(ctx, turn.ID, "1", "once"); err != nil {
+		t.Fatal(err)
+	}
+	if request, option := given.Answered(t); request != "1" || option != "once" {
+		t.Errorf("answered request %q with option %q", request, option)
+	}
+	i.eventually("the sandbox is awake again", func() bool {
+		return i.service.State(given.Sandbox) == sandbox.Running && i.sessionOf(session.ID).SandboxState == store.SandboxAwake
+	})
+	i.eventually("the turn no longer waits", func() bool { return i.turn(turn.ID).WaitingSince == nil })
+	if waited, err := i.store.Waited(ctx, turn.ID); err != nil || waited < time.Second {
+		t.Errorf("the turn waited %s, %v, want more than a second", waited, err)
+	}
+	given.Tell("approval.resolved", map[string]string{"id": "1", "outcome": "selected", "option_id": "once"})
+	given.Tell("finished", finished)
+	if ended := i.ended(turn.ID); ended.State != store.TurnCompleted {
+		t.Errorf("ended turn = %+v, failure = %+v", ended, ended.Failure)
+	}
+}
+
+// A session takes the title that its harness gives the conversation.
+func TestASessionIsTitledByItsHarness(t *testing.T) {
 	i := install(t)
 	driver, _ := i.supervisor()
 	session := i.session(store.Agent{})
-	links := []store.Link{
-		{URL: "https://files.example.com/q3.pdf", Name: "Third quarter.pdf", MediaType: "application/pdf"},
-		{URL: "https://files.example.com/a.txt"},
+	turn := i.send(driver, session, "hello")
+	given := i.service.Turn(t)
+	given.Tell("started", started)
+	given.Tell("session.update", map[string]string{"title": "Greetings " + strings.Repeat("é", 300)})
+	given.Tell("finished", finished)
+	i.ended(turn.ID)
+	title := i.sessionOf(session.ID).Title
+	if !strings.HasPrefix(title, "Greetings é") || len([]rune(title)) != 200 {
+		t.Errorf("title = %q (%d characters), want the harness's, cut to 200 characters", title, len([]rune(title)))
 	}
-	if _, err := driver.Accept(ctx, session.ID, uuid.Nil, store.Message{Text: "read these", Links: links}); err != nil {
-		t.Fatal(err)
+	if told := i.toldAll(turn.ID); !slices.Equal(told, []string{events.TurnStarted, "session.update", events.TurnCompleted}) {
+		t.Errorf("events = %v", told)
 	}
-	driver.Wake()
-	want := []runnertest.Link{{URL: "https://files.example.com/q3.pdf", Name: "Third quarter.pdf"}, {URL: "https://files.example.com/a.txt"}}
-	if given := i.service.Turn(t); !slices.Equal(given.Links, want) {
-		t.Errorf("the runner was given the links %+v, want %+v", given.Links, want)
+}
+
+// Cancel ends a queued turn at once, and tells its readers so. It asks a
+// turn that runs to stop.
+func TestCancel(t *testing.T) {
+	i := install(t)
+	i.service.Room(1)
+	driver, _ := i.supervisor()
+	running := i.send(driver, i.session(store.Agent{}), "first")
+	given := i.service.Turn(t)
+	given.Tell("started", started)
+	queued := i.send(driver, i.session(store.Agent{}), "second")
+
+	cancelled, err := driver.Cancel(ctx, queued.ID)
+	if err != nil || cancelled.State != store.TurnCancelled || cancelled.EndedAt == nil {
+		t.Errorf("Cancel of a queued turn = %+v, %v", cancelled, err)
 	}
-	// A message that names none gives none.
-	other := i.session(store.Agent{})
-	i.send(driver, other, "hello")
-	if given := i.service.Turn(t); given.Links != nil {
-		t.Errorf("the runner of a message that names no files was given the links %+v", given.Links)
+	if told := i.toldAll(queued.ID); !slices.Equal(told, []string{events.TurnCancelled}) {
+		t.Errorf("events of the cancelled turn = %v", told)
+	}
+	asked, err := driver.Cancel(ctx, running.ID)
+	if err != nil || asked.State != store.TurnRunning || asked.CancelRequestedAt == nil {
+		t.Errorf("Cancel of a running turn = %+v, %v", asked, err)
+	}
+	given.Stopped(t)
+	given.Tell("finished", map[string]string{"stop_reason": "cancelled"})
+	if ended := i.ended(running.ID); ended.State != store.TurnCancelled {
+		t.Errorf("ended turn = %+v", ended)
+	}
+	// Cancelling a turn that has ended changes nothing.
+	if again, err := driver.Cancel(ctx, running.ID); err != nil || again.State != store.TurnCancelled {
+		t.Errorf("Cancel of an ended turn = %+v, %v", again, err)
+	}
+	if _, err := driver.Cancel(ctx, uuid.New()); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("Cancel of no turn: %v, want ErrNotFound", err)
 	}
 }

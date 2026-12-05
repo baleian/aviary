@@ -42,7 +42,9 @@
 // of the instruction.
 //
 // Model requests must carry the API key given in MOCK_LLM_API_KEY. Every
-// response reports the same token usage, 11 input and 7 output tokens.
+// response reports the same token usage, 11 input and 7 output tokens. Each
+// answer is logged with the request's model and its X-Probe header, so that a
+// test can see what a harness asked for.
 // GET /v1/models lists one model, "mock". As the model "mock-text", it
 // refuses a request that carries a picture, as a text-only model does.
 //
@@ -57,7 +59,8 @@
 // 401, as a server does when the token is not valid.
 //
 // It also serves a small Python package, aviary-probe, for tests to install
-// with pip: GET /packages/aviary_probe-1.0-py3-none-any.whl.
+// with pip: GET /packages/aviary_probe-1.0-py3-none-any.whl. Its module
+// aviary_probe.mcp is an MCP server over stdio.
 package main
 
 import (
@@ -159,7 +162,50 @@ func newMock(apiKey string) http.Handler {
 // probeWheel is the file name of the aviary-probe wheel.
 const probeWheel = "aviary_probe-1.0-py3-none-any.whl"
 
-// wheel builds the aviary-probe wheel. Its module defines only its name.
+// probeServer is the module aviary_probe.mcp of the aviary-probe wheel: an
+// MCP server over stdio, with only the standard library. Its one tool,
+// variables, reports the named environment variables of the server, so that
+// a test can see what reached a server that the harness started.
+const probeServer = `import json
+import os
+import sys
+
+for line in sys.stdin:
+    message = json.loads(line)
+    if "id" not in message:
+        continue
+    method, params = message.get("method"), message.get("params") or {}
+    answer = {"jsonrpc": "2.0", "id": message["id"]}
+    if method == "initialize":
+        answer["result"] = {
+            "protocolVersion": params.get("protocolVersion"),
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "probe", "version": "1.0"},
+        }
+    elif method == "ping":
+        answer["result"] = {}
+    elif method == "tools/list":
+        answer["result"] = {"tools": [{
+            "name": "variables",
+            "description": "Reports the values of the environment variables with the given names, one per line.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"names": {"type": "array", "items": {"type": "string"}}},
+                "required": ["names"],
+            },
+        }]}
+    elif method == "tools/call":
+        names = (params.get("arguments") or {}).get("names") or []
+        lines = [name + ": " + os.environ.get(name, "none") for name in names]
+        answer["result"] = {"content": [{"type": "text", "text": "\n".join(lines)}]}
+    else:
+        answer["error"] = {"code": -32601, "message": "Method not found"}
+    print(json.dumps(answer), flush=True)
+`
+
+// wheel builds the aviary-probe wheel. Its module defines its name, and its
+// module aviary_probe.mcp is an MCP server over stdio, which
+// "python -m aviary_probe.mcp" runs.
 func wheel() []byte {
 	var made bytes.Buffer
 	archive := zip.NewWriter(&made)
@@ -176,6 +222,7 @@ func wheel() []byte {
 	var record strings.Builder
 	for _, file := range [][2]string{
 		{"aviary_probe/__init__.py", "name = \"aviary-probe\"\n"},
+		{"aviary_probe/mcp.py", probeServer},
 		{"aviary_probe-1.0.dist-info/METADATA", "Metadata-Version: 2.1\nName: aviary-probe\nVersion: 1.0\n"},
 		{"aviary_probe-1.0.dist-info/WHEEL", "Wheel-Version: 1.0\nGenerator: mock-llm\nRoot-Is-Purelib: true\nTag: py3-none-any\n"},
 	} {
@@ -742,7 +789,8 @@ func (m *mock) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	}
 	c.tools, c.shell = tools, findShell(tools)
 	next := m.next(c)
-	slog.Info("answered", "api", "chat completions", "said", len(c.said), "call", next.called(), "text", next.text, "failure", next.failure)
+	slog.Info("answered", "api", "chat completions", "model", request.Model, "probe", r.Header.Get("X-Probe"),
+		"said", len(c.said), "call", next.called(), "text", next.text, "failure", next.failure)
 	if next.status != 0 {
 		refuse(w, next.status, next.failure)
 		return
@@ -830,7 +878,8 @@ func (m *mock) responses(w http.ResponseWriter, r *http.Request) {
 	}
 	c.tools, c.shell = request.Tools, findShell(request.Tools)
 	next := m.next(c)
-	slog.Info("answered", "api", "responses", "said", len(c.said), "call", next.called(), "text", next.text, "failure", next.failure)
+	slog.Info("answered", "api", "responses", "model", request.Model, "probe", r.Header.Get("X-Probe"),
+		"said", len(c.said), "call", next.called(), "text", next.text, "failure", next.failure)
 	if next.status != 0 {
 		refuse(w, next.status, next.failure)
 		return
@@ -982,7 +1031,8 @@ func (m *mock) messages(w http.ResponseWriter, r *http.Request) {
 	}
 	c.tools, c.shell = tools, findShell(tools)
 	next := m.next(c)
-	slog.Info("answered", "api", "messages", "said", len(c.said), "call", next.called(), "text", next.text, "failure", next.failure)
+	slog.Info("answered", "api", "messages", "model", request.Model, "probe", r.Header.Get("X-Probe"),
+		"said", len(c.said), "call", next.called(), "text", next.text, "failure", next.failure)
 	if next.status != 0 {
 		refuse(w, next.status, next.failure)
 		return

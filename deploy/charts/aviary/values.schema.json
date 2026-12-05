@@ -1,0 +1,245 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The values of the Aviary chart. A key that the chart does not know is refused, so that a misspelled or renamed key does not go unnoticed.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "supervisor": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "image": {"type": "string", "minLength": 1},
+        "replicas": {"type": "integer", "minimum": 1},
+        "podAnnotations": {"$ref": "#/$defs/strings"},
+        "resources": {"$ref": "#/$defs/resources"},
+        "url": {"type": "string", "pattern": "^(https?://[^/?#]+(/[^?#]*)?)?$"}
+      }
+    },
+    "stateMetrics": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "podAnnotations": {"$ref": "#/$defs/strings"},
+        "resources": {"$ref": "#/$defs/resources"}
+      }
+    },
+    "harnesses": {
+      "type": "object",
+      "propertyNames": {"pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$"},
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["image"],
+        "properties": {
+          "image": {"type": "string"},
+          "resources": {"$ref": "#/$defs/resources"}
+        }
+      }
+    },
+    "runner": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "image": {"type": "string"}
+      }
+    },
+    "sandbox": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "resources": {"$ref": "#/$defs/resources"},
+        "idleSeconds": {"type": "integer", "minimum": 0},
+        "retentionSeconds": {"type": "integer", "minimum": 0}
+      }
+    },
+    "egress": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "allowedHosts": {"type": "array", "items": {"type": "string", "pattern": "^https?://"}},
+        "localhost": {"type": "string"}
+      }
+    },
+    "workers": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "replicas": {"type": "integer", "minimum": 0},
+        "image": {"type": "string", "minLength": 1},
+        "resources": {"$ref": "#/$defs/resources"}
+      }
+    },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "maxQueuedTurns": {"type": "integer", "minimum": 0},
+        "maxQueueWaitSeconds": {"type": "integer", "minimum": 0},
+        "maxStartupSeconds": {"type": "integer", "minimum": 0},
+        "maxTurnSeconds": {"type": "integer", "minimum": 1},
+        "maxToolOutputBytes": {"type": "integer", "minimum": 0},
+        "maxMessageBytes": {"type": "integer", "minimum": 1}
+      }
+    },
+    "database": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "external": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "secret": {"type": "string"},
+            "substrateOwner": {"type": "string"},
+            "substrateReadWrite": {"type": "string"},
+            "aviary": {"type": "string"}
+          }
+        },
+        "postgres": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "image": {"type": "string", "minLength": 1},
+            "resources": {"$ref": "#/$defs/resources"},
+            "volume": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "size": {"type": "string"},
+                "storageClass": {"type": "string"}
+              }
+            }
+          }
+        }
+      }
+    },
+    "events": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "retentionSeconds": {"type": "integer", "minimum": 1},
+        "external": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "secret": {"type": "string"},
+            "uri": {"type": "string", "pattern": "^((valkeys?|rediss?)://.+)?$"}
+          }
+        },
+        "valkey": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "image": {"type": "string", "minLength": 1},
+            "resources": {"$ref": "#/$defs/resources"}
+          }
+        }
+      }
+    },
+    "objectStorage": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "location": {"type": "string"},
+        "region": {"type": "string"},
+        "endpoint": {"type": "string"},
+        "pathStyle": {"type": "boolean"},
+        "secret": {"type": "string"},
+        "accessKeyId": {"type": "string"},
+        "secretAccessKey": {"type": "string"},
+        "store": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "image": {"type": "string", "minLength": 1},
+            "replicas": {"type": "integer", "minimum": 1},
+            "resources": {"$ref": "#/$defs/resources"},
+            "volume": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "size": {"type": "string"},
+                "storageClass": {"type": "string"},
+                "accessMode": {"type": "string"},
+                "existingClaim": {"type": "string"}
+              }
+            }
+          }
+        }
+      }
+    },
+    "substrate": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "atespace": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$"},
+        "images": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "registry": {"type": "string", "minLength": 1},
+            "tag": {"type": "string", "minLength": 1},
+            "digests": {"$ref": "#/$defs/strings"}
+          }
+        },
+        "kubernetesIssuer": {"type": "string", "minLength": 1},
+        "snapshots": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "uploadDelay": {"type": "string"},
+            "detachDelay": {"type": "string"}
+          }
+        },
+        "gvisor": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "location": {"type": "string"}
+          }
+        },
+        "serviceAccountAnnotations": {"$ref": "#/$defs/strings"},
+        "atelet": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "imageCredentialProvider": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "binDir": {"type": "string"},
+                "config": {"type": "string"}
+              }
+            },
+            "localhostRegistry": {"type": "string"}
+          }
+        },
+        "telemetry": {"$ref": "#/$defs/strings"},
+        "keys": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "image": {"type": "string", "minLength": 1}
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "strings": {
+      "type": "object",
+      "additionalProperties": {"type": "string"}
+    },
+    "resources": {
+      "description": "The resources of a container, as Kubernetes has them.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "requests": {"type": "object"},
+        "limits": {"type": "object"},
+        "claims": {"type": "array"}
+      }
+    }
+  }
+}

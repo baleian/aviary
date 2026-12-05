@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 568" role="img" aria-labelledby="title desc">
   <title id="title">Describe an agent once. Call it from anywhere.</title>
-  <desc id="desc">The web UI, your apps and other agents call an agent over the A2A protocol, directly or through an AI gateway. Aviary serves a card for every agent and runs every conversation in a sandbox of its own, which sleeps while the conversation is idle and never holds your keys.</desc>
+  <desc id="desc">The aviary command, your apps and other agents call an agent over the A2A protocol, directly or through an AI gateway. Aviary serves a card for every agent and runs every conversation in a sandbox of its own, which sleeps while the conversation is idle and never holds your keys.</desc>
   <style>
     svg {
       --bg: #ffffff; --bg-top: #f4f8fd; --frame: #d9e0ea; --glow: #0b6fe0; --glow-opacity: 0.1;
@@ -109,8 +109,8 @@
   <rect class="zone" x="48" y="166" width="180" height="226" rx="14"/>
   <text class="k" x="64" y="193">ANY A2A CLIENT</text>
   <rect class="box" x="62" y="208" width="152" height="44" rx="10" filter="url(#lift)"/>
-  <path class="icon" transform="translate(75 221)" d="M2.5 4.5h13a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1h-13a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1z M1.5 7.5h15 M4 6h.01 M6 6h.01"/>
-  <text class="n" x="103" y="234.8">The web UI</text>
+  <path class="icon" transform="translate(75 221)" d="M2.5 4.5h13a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1h-13a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1z M4.5 7.5l2.5 2-2.5 2 M8.5 11.5h4"/>
+  <text class="n" x="103" y="234.8">The aviary CLI</text>
   <rect class="box" x="62" y="262" width="152" height="44" rx="10" filter="url(#lift)"/>
   <path class="icon" transform="translate(75 275)" d="M6.5 5.5 3 9l3.5 3.5 M11.5 5.5 15 9l-3.5 3.5 M10 4 8 14"/>
   <text class="n" x="103" y="288.8">Your apps</text>

@@ -91,7 +91,7 @@ data:
             regex: "\
               aviary_turns_(followed|ended_total)|aviary_turn_tokens_total|aviary_messages_refused_total|\
               aviary_turn_queue_length_(bucket|count)|aviary_turn_(queue|startup|run)_duration_seconds_bucket|\
-              aviary_(approval_wait|secret_read)_seconds_(bucket|count)|\
+              aviary_approval_wait_seconds_(bucket|count)|\
               go_goroutines|go_gc_duration_seconds(_count)?|go_memstats_heap_inuse_bytes|\
               process_(cpu_seconds_total|resident_memory_bytes|open_fds|start_time_seconds)|\
               process_network_(receive|transmit)_bytes_total"
@@ -116,7 +116,7 @@ data:
             target_label: pod
         metric_relabel_configs:
           - source_labels: [__name__]
-            regex: aviary_(sandboxes|turns|turns_oldest_age_seconds|approvals_waiting)
+            regex: aviary_(sandboxes|turns|turns_oldest_age_seconds)
             action: keep
 ---
 apiVersion: apps/v1

@@ -1,12 +1,7 @@
 apiVersion: v2
 name: aviary
-description: Aviary runs AI agent harnesses on Kubernetes, each session in its own sandbox on Agent Substrate.
+description: Aviary runs AI agents on Kubernetes, each conversation in a sandbox of its own on Agent Substrate, and lets clients talk to them over A2A.
 type: application
 version: 0.1.0
-dependencies:
-  # Built from an Agent Substrate release's manifests; `make chart` packages
-  # it into charts/.
-  - name: substrate
-    version: 0.1.0
-    repository: file://../substrate
-    condition: substrate.install
+# The Agent Substrate release that the chart installs with Aviary.
+appVersion: v1.0.1

@@ -16,6 +16,5 @@ COPY --chmod=755 codex-acp-aviary /usr/local/bin/codex-acp-aviary
 ENV INITIAL_AGENT_MODE=agent-full-access \
     AVIARY_HARNESS_COMMAND=codex-acp-aviary \
     AVIARY_INSTRUCTIONS_FILE=/home/.codex/AGENTS.md \
-    AVIARY_SKILLS_DIR=/home/.codex/skills \
     AVIARY_MCP_TOOL_TITLE="mcp.{server}.{tool}"
 USER 10000:10000

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -22,7 +21,7 @@ var ctx = context.Background()
 func running(t *testing.T) (*runnertest.Runners, *Runner) {
 	t.Helper()
 	runners := runnertest.New(t)
-	server := httptest.NewServer(runners.Runner("a-sandbox", &runnertest.Home{}))
+	server := httptest.NewServer(runners.Runner("a-sandbox"))
 	t.Cleanup(server.Close)
 	return runners, &Runner{address: server.URL, http: server.Client(), quiet: time.Minute}
 }
@@ -58,10 +57,15 @@ func TestARunnerIsGivenATurn(t *testing.T) {
 	ctx := context.Background()
 	s, runner := running(t)
 	first := uuid.New()
+	remote, local := uuid.New(), uuid.New()
 	start := Turn{
 		Text:         "hello",
 		Instructions: "be kind",
 		Environment:  map[string]string{"AVIARY_LLM_MODEL": "a-model"},
+		McpServers: []McpServer{
+			{ID: remote, Name: "docs", Transport: "http", URL: "https://mcp.example.com/mcp", Headers: []McpHeader{{Name: "x-key", Value: "k"}}},
+			{ID: local, Name: "files", Transport: "stdio", Command: "npx", Args: []string{"-y", "files"}, Env: map[string]string{"ROOT": "/home"}},
+		},
 	}
 	// Start is idempotent, since the caller may have missed the response.
 	for range 2 {
@@ -71,8 +75,16 @@ func TestARunnerIsGivenATurn(t *testing.T) {
 	}
 	turn := s.Turn(t)
 	if turn.Sandbox != "a-sandbox" || turn.ID != first.String() || turn.Text != "hello" || turn.Instructions != "be kind" ||
-		turn.Environment["AVIARY_LLM_MODEL"] != "a-model" {
-		t.Errorf("runner got %+v", turn)
+		turn.Environment["AVIARY_LLM_MODEL"] != "a-model" || len(turn.McpServers) != 2 {
+		t.Fatalf("runner got %+v", turn)
+	}
+	if got := turn.McpServers[0]; got.ID != remote.String() || got.Name != "docs" || got.Transport != "http" ||
+		got.URL != "https://mcp.example.com/mcp" || len(got.Headers) != 1 || got.Headers[0].Name != "x-key" || got.Command != "" {
+		t.Errorf("runner got the server %+v", got)
+	}
+	if got := turn.McpServers[1]; got.ID != local.String() || got.Transport != "stdio" || got.Command != "npx" ||
+		len(got.Args) != 2 || got.Env["ROOT"] != "/home" || got.URL != "" {
+		t.Errorf("runner got the server %+v", got)
 	}
 	// The runner runs one turn at a time.
 	second := uuid.New()
@@ -280,38 +292,5 @@ func TestARunnerThatSaysNothingIsGivenUp(t *testing.T) {
 	err := silent.Events(ctx, uuid.New(), 0, func(Event) error { return nil })
 	if !errors.Is(err, context.Canceled) || errors.Is(err, errSilent) {
 		t.Errorf("Events after cancel = %v, want context.Canceled", err)
-	}
-}
-
-// A runner writes a message's file at the given path in the home's
-// attachments, whatever the file's name, and says so if the home has no room
-// for it.
-func TestARunnerWritesTheFilesOfAMessage(t *testing.T) {
-	runners := runnertest.New(t)
-	home := &runnertest.Home{}
-	server := httptest.NewServer(runners.Runner("a-sandbox", home))
-	t.Cleanup(server.Close)
-	runner := &Runner{address: server.URL, http: server.Client(), quiet: time.Minute}
-
-	want := map[string]string{"3/notes.txt": "to do", "3/보고서 2026 (2).pdf": "%PDF", "3/50% off?.txt": "sale", "4/notes.txt": "done"}
-	for path, content := range want {
-		if err := runner.PutFile(ctx, path, strings.NewReader(content), int64(len(content))); err != nil {
-			t.Fatalf("PutFile(%q): %v", path, err)
-		}
-	}
-	if got := home.Files(); !maps.Equal(got, want) {
-		t.Errorf("files of the home = %q, want %q", got, want)
-	}
-	// Sent again, a file replaces the one that is there.
-	if err := runner.PutFile(ctx, "3/notes.txt", strings.NewReader("done"), 4); err != nil || home.Files()["3/notes.txt"] != "done" {
-		t.Errorf("PutFile again: %v, the file is %q; want it replaced", err, home.Files()["3/notes.txt"])
-	}
-	home.Fill()
-	if err := runner.PutFile(ctx, "5/large.bin", strings.NewReader("a"), 1); !errors.Is(err, ErrNoRoom) {
-		t.Errorf("PutFile into a full home: %v, want ErrNoRoom", err)
-	}
-	server.Close()
-	if err := runner.PutFile(ctx, "5/notes.txt", strings.NewReader("a"), 1); err == nil || errors.Is(err, ErrNoRoom) {
-		t.Errorf("PutFile to a runner that is gone: %v, want another error", err)
 	}
 }

@@ -1,67 +1,77 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/google/uuid"
 
-	"aviary/supervisor/store"
+	"aviary/supervisor/internal/events"
+	"aviary/supervisor/internal/store"
 )
 
 // responseArtifact is the ID and the name of the artifact that holds what
 // the agent said in a turn.
 const responseArtifact = "response"
 
-// taskOf returns the turn as an A2A task in the context of its session. Its
-// history is the turn's message, with the parts sent, followed by a message
-// of the agent for each surface that the agent drew and a message of the
-// user for each answer on a surface. What the agent said, from the turn's
-// items, is its response artifact: a part for each of the agent's messages,
-// which read as one text. waiting is the request for whose answer the turn
-// waits, if it waits for one.
-func taskOf(turn store.Turn, sent a2a.ContentParts, items []json.RawMessage, waiting *asked) *a2a.Task {
-	task := &a2a.Task{ID: a2a.TaskID(turn.ID.String()), ContextID: turn.SessionID.String()}
-	task.Status = statusOf(turn, task, waiting)
-	if len(sent) > 0 {
-		message := a2a.NewMessageForTask(a2a.MessageRoleUser, task, sent...)
-		if message.ID = turn.MessageID; message.ID == "" {
-			message.ID = turn.ID.String()
-		}
-		var reported acted
-		// A message with an action refers to the task of the action's
-		// surface.
-		if turn.Action != nil && json.Unmarshal(turn.Action, &reported) == nil {
-			message.ReferenceTasks = []a2a.TaskID{a2a.TaskID(reported.Turn.String())}
-		}
-		task.History = []*a2a.Message{message}
+// task returns the turn's task, with its artifact if artifacts.
+func (h a2aHandler) task(ctx context.Context, turn store.Turn, artifacts bool) (*a2a.Task, error) {
+	record, _, err := h.events.Record(ctx, turn.ID)
+	if err != nil {
+		return nil, err
 	}
-	var said a2a.ContentParts
-	for _, encoded := range items {
-		var item struct {
-			Type, Text, ID, Surface string
-			Messages                []json.RawMessage
-			Action                  *pressed
+	return taskOf(ctx, turn, record, artifacts)
+}
+
+// taskOf returns the turn as an A2A task in the context of its session, as
+// the turn's record has it so far. What the agent said is the task's
+// response artifact, if artifacts: a part for each of the agent's messages,
+// which read as one text. The task has no history: the turn's message is
+// not kept for clients. For a caller of the activity extension, the task
+// has the turn's record in its metadata.
+//
+// The event log forgets a turn a while after it ends, and a turn that it
+// forgot has its status only.
+func taskOf(ctx context.Context, turn store.Turn, record *events.Record, artifacts bool) (*a2a.Task, error) {
+	task := &a2a.Task{ID: a2a.TaskID(turn.ID.String()), ContextID: turn.SessionID.String()}
+	var waiting *asked
+	if requests := waitingIn(record); turn.EndedAt == nil && len(requests) > 0 {
+		var err error
+		if waiting, err = asking(requests[0].Request, waitedSince(turn)); err != nil {
+			return nil, err
 		}
-		// The items are the Supervisor's own records.
-		_ = json.Unmarshal(encoded, &item)
-		switch {
-		case item.Type == "surface" && len(item.Messages) > 0:
-			task.History = append(task.History, surfaceOf(turn, task, "surface "+item.ID, item.Messages))
-		case item.Type == "answer":
-			task.History = append(task.History, answerOf(turn, task, len(task.History), item.Surface, item.Text, item.Action))
-		case item.Type == "message" && item.Text != "":
+	}
+	task.Status = statusOf(turn, task, waiting)
+	items, err := record.Items()
+	if err != nil {
+		return nil, err
+	}
+	if artifacts {
+		var said a2a.ContentParts
+		for _, encoded := range items {
+			var item struct{ Type, Text string }
+			// The items are the Supervisor's own records.
+			_ = json.Unmarshal(encoded, &item)
+			if item.Type != "message" || item.Text == "" {
+				continue
+			}
 			if len(said) > 0 {
 				item.Text = "\n\n" + item.Text
 			}
 			said = append(said, a2a.NewTextPart(item.Text))
 		}
+		if len(said) > 0 {
+			task.Artifacts = []*a2a.Artifact{{ID: responseArtifact, Name: responseArtifact, Parts: said}}
+		}
 	}
-	if len(said) > 0 {
-		task.Artifacts = []*a2a.Artifact{{ID: responseArtifact, Name: responseArtifact, Parts: said}}
+	if tellsActivity(ctx) {
+		if task.Metadata, err = recorded(turn, items, record, artifacts); err != nil {
+			return nil, err
+		}
 	}
-	return task
+	return task, nil
 }
 
 // statusEvent returns the event that tells a stream the task's status as its

@@ -1,0 +1,599 @@
+package store_test
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"aviary/supervisor/internal/store"
+	"aviary/supervisor/internal/store/storetest"
+)
+
+func TestCreateTurn(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	session, first := st.begin("opencode")
+	if _, _, err := st.CreateTurn(ctx, uuid.New(), session, 0); !errors.Is(err, store.ErrSessionBusy) {
+		t.Errorf("CreateTurn while a turn is unfinished: %v, want ErrSessionBusy", err)
+	}
+	st.end(st.dispatch().TurnID, true, store.Failure{})
+	id := uuid.New()
+	second, queued, err := st.CreateTurn(ctx, id, session, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.ID != id || second.Seq != first.Seq+1 || second.State != store.TurnQueued || second.EndedAt != nil || queued != 1 {
+		t.Errorf("second turn = %+v, queued = %d", second, queued)
+	}
+	if kept := st.turn(id); kept.ID != id || kept.SessionID != session {
+		t.Errorf("Turn = %+v", kept)
+	}
+	if _, _, err := st.CreateTurn(ctx, uuid.New(), uuid.New(), 0); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("CreateTurn in no session: %v, want ErrNotFound", err)
+	}
+	if _, err := st.Turn(ctx, uuid.New()); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("Turn of none: %v, want ErrNotFound", err)
+	}
+}
+
+// Of the messages that reach a session at the same time, one is accepted.
+func TestConcurrentCreateTurn(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	session := st.session()
+	supervisors := st.supervisors(8)
+	var accepted atomic.Int32
+	atOnce(len(supervisors), func(i int) {
+		switch _, _, err := supervisors[i].CreateTurn(ctx, uuid.New(), session, 0); {
+		case err == nil:
+			accepted.Add(1)
+		case !errors.Is(err, store.ErrSessionBusy):
+			t.Error(err)
+		}
+	})
+	if accepted.Load() != 1 {
+		t.Errorf("%d of 8 concurrent messages were accepted, want 1", accepted.Load())
+	}
+}
+
+// The queue limit holds when messages arrive at several Supervisors at once.
+func TestQueueLimit(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	const limit = 3
+	sessions := make([]uuid.UUID, 8)
+	for i := range sessions {
+		sessions[i] = st.session()
+	}
+	supervisors := st.supervisors(len(sessions))
+	var accepted atomic.Int32
+	atOnce(len(sessions), func(i int) {
+		switch _, queued, err := supervisors[i].CreateTurn(ctx, uuid.New(), sessions[i], limit); {
+		case err == nil:
+			accepted.Add(1)
+			if queued < 1 || queued > limit {
+				t.Errorf("queued = %d, want between 1 and %d", queued, limit)
+			}
+		case !errors.Is(err, store.ErrQueueFull):
+			t.Error(err)
+		}
+	})
+	if accepted.Load() != limit {
+		t.Errorf("%d of 8 concurrent messages were accepted, want %d", accepted.Load(), limit)
+	}
+	// A turn that leaves the queue makes room for another.
+	st.dispatch()
+	if _, _, err := st.CreateTurn(ctx, uuid.New(), st.session(), limit); err != nil {
+		t.Errorf("CreateTurn after a turn left the queue: %v", err)
+	}
+	if _, _, err := st.CreateTurn(ctx, uuid.New(), st.session(), limit); !errors.Is(err, store.ErrQueueFull) {
+		t.Errorf("CreateTurn into a full queue: %v, want ErrQueueFull", err)
+	}
+}
+
+func TestNextTurns(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	first, _ := st.begin("codex")
+	st.sandbox(first, "one", store.SandboxAwake)
+	second, _ := st.begin("opencode")
+	next, err := st.NextTurns(ctx, 10)
+	if err != nil || len(next) != 2 {
+		t.Fatalf("NextTurns = %+v, %v, want the two queued turns", next, err)
+	}
+	if next[0].SessionID != first || next[0].Harness != "codex" || next[0].Sandbox != "one" ||
+		next[0].SandboxState != store.SandboxAwake || next[0].Waited < 0 {
+		t.Errorf("the oldest = %+v, want the first session's, with its sandbox", next[0])
+	}
+	if next[1].SessionID != second || next[1].Harness != "opencode" || next[1].Sandbox != "" || next[1].SandboxState != "" {
+		t.Errorf("the next = %+v, want the second session's, without a sandbox", next[1])
+	}
+	if one, err := st.NextTurns(ctx, 1); err != nil || len(one) != 1 || one[0].TurnID != next[0].TurnID {
+		t.Errorf("NextTurns up to 1 = %+v, %v, want the oldest", one, err)
+	}
+}
+
+// Of the Supervisors that dispatch a turn at the same time, one does. A turn
+// that is cancelled at the same time is either dispatched and asked to stop,
+// or ends in the queue.
+func TestConcurrentDispatchTurn(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	_, turn := st.begin("opencode")
+	supervisors := st.supervisors(8)
+	var dispatched atomic.Int32
+	atOnce(len(supervisors), func(i int) {
+		if i == 0 {
+			if _, _, err := supervisors[i].CancelTurn(ctx, turn.ID); err != nil {
+				t.Error(err)
+			}
+			return
+		}
+		switch taken, err := supervisors[i].DispatchTurn(ctx, turn.ID); {
+		case err != nil:
+			t.Error(err)
+		case taken:
+			dispatched.Add(1)
+		}
+	})
+	kept := st.turn(turn.ID)
+	switch dispatched.Load() {
+	case 0:
+		if kept.State != store.TurnCancelled || kept.EndedAt == nil {
+			t.Errorf("turn = %+v, want cancelled in the queue", kept)
+		}
+	case 1:
+		if kept.State != store.TurnDispatching || kept.EndedAt != nil || kept.CancelRequestedAt == nil {
+			t.Errorf("turn = %+v, want dispatched and asked to stop", kept)
+		}
+	default:
+		t.Errorf("%d Supervisors dispatched the turn, want at most 1", dispatched.Load())
+	}
+}
+
+func TestFollowTurn(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	agent, err := st.CreateAgent(ctx, store.Agent{
+		Name: "an agent", Harness: "codex", Instructions: "Be brief.", Provider: st.provider().ID, Model: "a-model",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, turn, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.FollowTurn(ctx, turn.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("FollowTurn of a queued turn: %v, want ErrNotFound", err)
+	}
+	st.sandbox(session.ID, "one", store.SandboxAwake)
+	st.dispatch()
+	followed, err := st.FollowTurn(ctx, turn.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if followed.ID != turn.ID || followed.State != store.TurnRunning || followed.AgentID != agent.ID ||
+		followed.Harness != "codex" || followed.Instructions != "Be brief." || followed.Model != "a-model" ||
+		followed.Sandbox != "one" || followed.SandboxState != store.SandboxAwake || followed.Dispatched < 0 {
+		t.Errorf("followed = %+v", followed)
+	}
+	// Another Supervisor that takes the turn over follows it too.
+	if again, err := st.another().FollowTurn(ctx, turn.ID); err != nil || again.State != store.TurnRunning {
+		t.Errorf("second FollowTurn = %+v, %v", again, err)
+	}
+	st.end(turn.ID, true, store.Failure{})
+	if _, err := st.FollowTurn(ctx, turn.ID); !errors.Is(err, store.ErrTurnEnded) {
+		t.Errorf("FollowTurn of an ended turn: %v, want ErrTurnEnded", err)
+	}
+	if _, err := st.FollowTurn(ctx, uuid.New()); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("FollowTurn of none: %v, want ErrNotFound", err)
+	}
+}
+
+func TestStartTurn(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	turn := st.running(st.session())
+	storetest.Age(t, st.database, time.Minute, turn.ID)
+	startup, first, err := st.StartTurn(ctx, turn.ID)
+	if err != nil || !first || startup < time.Minute {
+		t.Errorf("StartTurn = %s, %t, %v, want the time since dispatch", startup, first, err)
+	}
+	if kept := st.turn(turn.ID); kept.StartedAt == nil {
+		t.Error("the turn has no start time")
+	}
+	if _, first, err := st.another().StartTurn(ctx, turn.ID); err != nil || first {
+		t.Errorf("second StartTurn = %t, %v, want no change", first, err)
+	}
+	if _, first, err := st.StartTurn(ctx, uuid.New()); err != nil || first {
+		t.Errorf("StartTurn of none = %t, %v, want no change", first, err)
+	}
+	if harness, err := st.TurnHarness(ctx, turn.ID); err != nil || harness != "opencode" {
+		t.Errorf("TurnHarness = %q, %v", harness, err)
+	}
+	if _, err := st.TurnHarness(ctx, uuid.New()); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("TurnHarness of none: %v, want ErrNotFound", err)
+	}
+}
+
+func TestSetFinished(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	turn := st.running(st.session())
+	thought := int64(7)
+	usage := store.Usage{TotalTokens: 30, InputTokens: 10, OutputTokens: 20, ThoughtTokens: &thought}
+	if err := st.SetFinished(ctx, turn.ID, "end_turn", &usage); err != nil {
+		t.Fatal(err)
+	}
+	kept := st.turn(turn.ID)
+	if kept.StopReason == nil || *kept.StopReason != "end_turn" || kept.Usage == nil || kept.Usage.TotalTokens != 30 ||
+		kept.Usage.ThoughtTokens == nil || *kept.Usage.ThoughtTokens != 7 || kept.Usage.CachedReadTokens != nil {
+		t.Errorf("turn = %+v, usage = %+v", kept, kept.Usage)
+	}
+	if kept.EndedAt != nil {
+		t.Error("SetFinished ended the turn")
+	}
+	other := st.running(st.session())
+	if err := st.SetFinished(ctx, other.ID, "end_turn", nil); err != nil {
+		t.Fatal(err)
+	}
+	if kept := st.turn(other.ID); kept.Usage != nil {
+		t.Errorf("usage of a turn that reported none = %+v", kept.Usage)
+	}
+}
+
+func TestCancelTurn(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	session, queued := st.begin("opencode")
+	cancelled, changed, err := st.CancelTurn(ctx, queued.ID)
+	if err != nil || !changed || cancelled.State != store.TurnCancelled || cancelled.EndedAt == nil || cancelled.CancelRequestedAt == nil {
+		t.Errorf("CancelTurn of a queued turn = %+v, %t, %v, want it ended as cancelled", cancelled, changed, err)
+	}
+	if again, changed, err := st.CancelTurn(ctx, queued.ID); err != nil || changed || again.State != store.TurnCancelled {
+		t.Errorf("CancelTurn of an ended turn = %+v, %t, %v, want the turn and no change", again, changed, err)
+	}
+
+	running := st.running(session)
+	marked, changed, err := st.CancelTurn(ctx, running.ID)
+	if err != nil || !changed || marked.State != store.TurnRunning || marked.EndedAt != nil || marked.CancelRequestedAt == nil {
+		t.Errorf("CancelTurn of a running turn = %+v, %t, %v, want it marked only", marked, changed, err)
+	}
+	// A second request keeps the time of the first.
+	again, changed, err := st.another().CancelTurn(ctx, running.ID)
+	if err != nil || !changed || !again.CancelRequestedAt.Equal(*marked.CancelRequestedAt) {
+		t.Errorf("second CancelTurn = %+v, %t, %v, want the first request's time", again, changed, err)
+	}
+	if _, _, err := st.CancelTurn(ctx, uuid.New()); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("CancelTurn of none: %v, want ErrNotFound", err)
+	}
+}
+
+func TestExpireTurns(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	_, old := st.begin("opencode")
+	_, young := st.begin("opencode")
+	_, dispatched := st.begin("opencode")
+	if taken, err := st.DispatchTurn(ctx, dispatched.ID); err != nil || !taken {
+		t.Fatalf("DispatchTurn = %t, %v", taken, err)
+	}
+	storetest.Age(t, st.database, time.Hour, old.ID, dispatched.ID)
+	expired, err := st.ExpireTurns(ctx, time.Minute)
+	if err != nil || len(expired) != 1 || expired[0].ID != old.ID || expired[0].State != store.TurnExpired || expired[0].EndedAt == nil {
+		t.Errorf("ExpireTurns = %+v, %v, want only the turn queued for an hour", expired, err)
+	}
+	if kept := st.turn(young.ID); kept.State != store.TurnQueued {
+		t.Errorf("the young turn = %+v, want queued", kept)
+	}
+	if kept := st.turn(dispatched.ID); kept.State != store.TurnDispatching {
+		t.Errorf("the dispatched turn = %+v, want dispatching", kept)
+	}
+}
+
+func TestEndTurn(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	lost := store.Failure{Reason: store.FailureSandboxLost, Message: "the session's sandbox is gone"}
+	tests := []struct {
+		name string
+		// Whether cancellation was requested, and the stop reason, if any,
+		// before the turn ends.
+		cancelled  bool
+		stopReason string
+		succeeded  bool
+		state      string
+		failure    *store.Failure
+	}{
+		{name: "succeeded", stopReason: "end_turn", succeeded: true, state: store.TurnCompleted},
+		{name: "succeeded without stop reason", succeeded: true, state: store.TurnFailed, failure: &lost},
+		{name: "failed", state: store.TurnFailed, failure: &lost},
+		{name: "failed after stop reason", stopReason: "end_turn", state: store.TurnFailed, failure: &lost},
+		{name: "cancelled and failed", cancelled: true, state: store.TurnCancelled},
+		{name: "cancelled and stopped by harness", cancelled: true, stopReason: "cancelled", succeeded: true, state: store.TurnCancelled},
+		{name: "cancelled and succeeded without stop reason", cancelled: true, succeeded: true, state: store.TurnCancelled},
+		{name: "cancelled after harness ended turn", cancelled: true, stopReason: "end_turn", succeeded: true, state: store.TurnCompleted},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			session := st.session()
+			turn := st.running(session)
+			if test.cancelled {
+				if _, _, err := st.CancelTurn(ctx, turn.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if test.stopReason != "" {
+				if err := st.SetFinished(ctx, turn.ID, test.stopReason, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ended := st.end(turn.ID, test.succeeded, lost)
+			if ended.State != test.state || ended.EndedAt == nil {
+				t.Errorf("state = %s, want %s", ended.State, test.state)
+			}
+			if (ended.Failure == nil) != (test.failure == nil) || ended.Failure != nil && *ended.Failure != *test.failure {
+				t.Errorf("failure = %+v, want %+v", ended.Failure, test.failure)
+			}
+			// A turn ends once. Later calls change nothing.
+			again, changed, err := st.another().EndTurn(ctx, turn.ID, !test.succeeded, store.Failure{Reason: store.FailureRunner})
+			if err != nil || changed || again.ID != uuid.Nil {
+				t.Errorf("second EndTurn = %+v, %t, %v", again, changed, err)
+			}
+			if kept := st.turn(turn.ID); kept.State != ended.State {
+				t.Errorf("state after the second EndTurn = %s, want %s", kept.State, ended.State)
+			}
+			// The session accepts its next message.
+			if next := st.queue(session); next.Seq != turn.Seq+1 {
+				t.Errorf("next turn Seq = %d, want %d", next.Seq, turn.Seq+1)
+			}
+			st.dispatch()
+		})
+	}
+	if _, changed, err := st.EndTurn(ctx, uuid.New(), true, store.Failure{}); err != nil || changed {
+		t.Errorf("EndTurn of none = %t, %v, want no change", changed, err)
+	}
+}
+
+// Of the Supervisors that end a turn at the same time, one does.
+func TestConcurrentEndTurn(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	turn := st.running(st.session())
+	supervisors := st.supervisors(8)
+	var ended atomic.Int32
+	atOnce(len(supervisors), func(i int) {
+		_, changed, err := supervisors[i].EndTurn(ctx, turn.ID, i%2 == 0, store.Failure{Reason: store.FailureSandboxLost})
+		if err != nil {
+			t.Error(err)
+		}
+		if changed {
+			ended.Add(1)
+		}
+	})
+	if ended.Load() != 1 {
+		t.Errorf("%d of 8 concurrent EndTurn calls ended the turn, want 1", ended.Load())
+	}
+}
+
+// The time that a turn waits for people adds up over its waits, and a wait
+// that goes on when the turn ends is over.
+func TestWaiting(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	turn := st.running(st.session())
+	if waited, err := st.Waited(ctx, turn.ID); err != nil || waited != 0 {
+		t.Errorf("Waited before any wait = %s, %v", waited, err)
+	}
+	if _, waiting, err := st.EndWaiting(ctx, turn.ID); err != nil || waiting {
+		t.Errorf("EndWaiting of a turn that does not wait = %t, %v", waiting, err)
+	}
+	if err := st.BeginWaiting(ctx, turn.ID); err != nil {
+		t.Fatal(err)
+	}
+	since := st.turn(turn.ID).WaitingSince
+	if since == nil {
+		t.Fatal("the turn does not wait")
+	}
+	// A wait that has begun keeps its beginning.
+	if err := st.another().BeginWaiting(ctx, turn.ID); err != nil {
+		t.Fatal(err)
+	}
+	if kept := st.turn(turn.ID).WaitingSince; kept == nil || !kept.Equal(*since) {
+		t.Errorf("WaitingSince after a second BeginWaiting = %v, want %v", kept, since)
+	}
+	storetest.Age(t, st.database, time.Minute, turn.ID)
+	if waited, err := st.Waited(ctx, turn.ID); err != nil || waited < time.Minute {
+		t.Errorf("Waited during a wait = %s, %v, want at least a minute", waited, err)
+	}
+	lasted, waiting, err := st.EndWaiting(ctx, turn.ID)
+	if err != nil || !waiting || lasted < time.Minute {
+		t.Errorf("EndWaiting = %s, %t, %v, want at least a minute", lasted, waiting, err)
+	}
+	if kept := st.turn(turn.ID); kept.WaitingSince != nil {
+		t.Errorf("WaitingSince after the wait = %v", kept.WaitingSince)
+	}
+
+	if err := st.BeginWaiting(ctx, turn.ID); err != nil {
+		t.Fatal(err)
+	}
+	storetest.Age(t, st.database, time.Minute, turn.ID)
+	if ended := st.end(turn.ID, false, store.Failure{Reason: store.FailureTimedOut}); ended.WaitingSince != nil {
+		t.Errorf("WaitingSince of an ended turn = %v", ended.WaitingSince)
+	}
+	if waited, err := st.Waited(ctx, turn.ID); err != nil || waited < 2*time.Minute || waited > 3*time.Minute {
+		t.Errorf("Waited in all = %s, %v, want the two waits of a minute", waited, err)
+	}
+	if err := st.BeginWaiting(ctx, turn.ID); err != nil {
+		t.Fatal(err)
+	}
+	if kept := st.turn(turn.ID); kept.WaitingSince != nil {
+		t.Error("an ended turn began to wait")
+	}
+	if _, err := st.Waited(ctx, uuid.New()); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("Waited of none: %v, want ErrNotFound", err)
+	}
+}
+
+func TestListedTurns(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	session, first := st.begin("opencode")
+	st.end(st.dispatch().TurnID, true, store.Failure{})
+	second := st.queue(session)
+	other := st.session()
+
+	turns, err := st.Turns(ctx, session, 100, 10)
+	if err != nil || len(turns) != 2 || turns[0].ID != second.ID || turns[1].ID != first.ID {
+		t.Errorf("Turns = %+v, %v, want the two, newest first", turns, err)
+	}
+	if older, err := st.Turns(ctx, session, second.Seq, 10); err != nil || len(older) != 1 || older[0].ID != first.ID {
+		t.Errorf("Turns before the second = %+v, %v, want the first", older, err)
+	}
+	last, err := st.LastTurns(ctx, []uuid.UUID{session, other, uuid.New()})
+	if err != nil || len(last) != 2 || last[session].ID != second.ID || last[other].State != store.TurnCancelled {
+		t.Errorf("LastTurns = %+v, %v, want the newest turn of each session that has one", last, err)
+	}
+}
+
+func TestUnfinishedTurns(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	st.session() // its turn has ended
+	st.begin("codex")
+	_, dispatched := st.begin("opencode")
+	if taken, err := st.DispatchTurn(ctx, dispatched.ID); err != nil || !taken {
+		t.Fatalf("DispatchTurn = %t, %v", taken, err)
+	}
+	_, running := st.begin("opencode")
+	if taken, err := st.DispatchTurn(ctx, running.ID); err != nil || !taken {
+		t.Fatalf("DispatchTurn = %t, %v", taken, err)
+	}
+	if _, err := st.FollowTurn(ctx, running.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.StartTurn(ctx, running.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.BeginWaiting(ctx, running.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.CancelTurn(ctx, dispatched.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	unfinished, err := st.UnfinishedTurns(ctx)
+	if err != nil || len(unfinished) != 3 {
+		t.Fatalf("UnfinishedTurns = %+v, %v, want three", unfinished, err)
+	}
+	slices.SortFunc(unfinished, func(a, b store.UnfinishedTurn) int { return len(a.State) - len(b.State) })
+	if got := unfinished[0]; got.State != store.TurnQueued || got.Harness != "codex" || got.Started || got.Waiting {
+		t.Errorf("the queued turn = %+v", got)
+	}
+	if got := unfinished[1]; got.State != store.TurnRunning || !got.Started || !got.Waiting {
+		t.Errorf("the running turn = %+v, want started and waiting", got)
+	}
+	if got := unfinished[2]; got.State != store.TurnDispatching || got.Started || got.Age < 0 {
+		t.Errorf("the dispatching turn = %+v", got)
+	}
+
+	following, err := st.DispatchedTurns(ctx)
+	if err != nil || len(following) != 2 {
+		t.Fatalf("DispatchedTurns = %+v, %v, want the two that left the queue", following, err)
+	}
+	for _, turn := range following {
+		if (turn.ID == dispatched.ID) != (turn.Cancelling > 0) {
+			t.Errorf("DispatchedTurns = %+v, want only the cancelled one cancelling", following)
+		}
+	}
+}
+
+// The gateway asks whose requests a sandbox sends: those of the turn that
+// runs in its session, or of the last one that left the queue. It is given
+// the provider and the MCP servers of the running turn's agent only.
+func TestOrigins(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	provider := st.provider()
+	var servers []uuid.UUID
+	for _, name := range []string{"used", "unused"} {
+		server, err := st.CreateMcpServer(ctx, store.McpServer{Name: name, Transport: store.TransportHTTP, URL: "https://" + name + ".example.com"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		servers = append(servers, server.ID)
+	}
+	agent, err := st.CreateAgent(ctx, store.Agent{
+		Name: "an agent", Harness: "opencode", Provider: provider.ID, Model: "a-model", McpServers: servers[:1],
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, first, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	running := func() error {
+		_, _, err := st.RunningProvider(ctx, session.ID)
+		return err
+	}
+	if err := running(); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("RunningProvider while the turn is queued: %v, want ErrNotFound", err)
+	}
+	if _, err := st.LastDispatchedTurn(ctx, session.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("LastDispatchedTurn while the turn is queued: %v, want ErrNotFound", err)
+	}
+	st.dispatch()
+	if err := running(); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("RunningProvider before the turn is followed: %v, want ErrNotFound", err)
+	}
+	want := store.Origin{TurnID: first.ID, SessionID: session.ID, AgentID: agent.ID}
+	if last, err := st.LastDispatchedTurn(ctx, session.ID); err != nil || last != want {
+		t.Errorf("LastDispatchedTurn = %+v, %v, want %+v", last, err, want)
+	}
+	if _, err := st.FollowTurn(ctx, first.ID); err != nil {
+		t.Fatal(err)
+	}
+	if origin, of, err := st.RunningProvider(ctx, session.ID); err != nil || origin != want || of.ID != provider.ID || of.URL != provider.URL {
+		t.Errorf("RunningProvider = %+v, %+v, %v, want %+v and the agent's provider", origin, of, err, want)
+	}
+	if origin, server, err := st.RunningMcpServer(ctx, session.ID, servers[0]); err != nil || origin != want || server.ID != servers[0] {
+		t.Errorf("RunningMcpServer = %+v, %+v, %v, want %+v and the agent's server", origin, server, err, want)
+	}
+	if _, _, err := st.RunningMcpServer(ctx, session.ID, servers[1]); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("RunningMcpServer of a server that the agent does not use: %v, want ErrNotFound", err)
+	}
+	st.end(first.ID, true, store.Failure{})
+	if err := running(); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("RunningProvider after the turn ended: %v, want ErrNotFound", err)
+	}
+	if _, _, err := st.RunningMcpServer(ctx, session.ID, servers[0]); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("RunningMcpServer after the turn ended: %v, want ErrNotFound", err)
+	}
+	// A queued turn is not yet the session's last dispatched one.
+	st.queue(session.ID)
+	if last, err := st.LastDispatchedTurn(ctx, session.ID); err != nil || last != want {
+		t.Errorf("LastDispatchedTurn with a queued turn = %+v, %v, want %+v", last, err, want)
+	}
+}
+
+// A call whose context is done fails without effect.
+func TestCancelledContext(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	session := st.session()
+	done, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, _, err := st.CreateTurn(done, uuid.New(), session, 0); err == nil {
+		t.Error("CreateTurn with a done context succeeded")
+	}
+	if turns, err := st.Turns(ctx, session, 100, 10); err != nil || len(turns) != 1 {
+		t.Errorf("Turns = %+v, %v, want only the session's first", turns, err)
+	}
+}
