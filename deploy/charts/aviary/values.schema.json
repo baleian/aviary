@@ -79,7 +79,8 @@
         "maxStartupSeconds": {"type": "integer", "minimum": 0},
         "maxTurnSeconds": {"type": "integer", "minimum": 1},
         "maxToolOutputBytes": {"type": "integer", "minimum": 0},
-        "maxMessageBytes": {"type": "integer", "minimum": 1}
+        "maxMessageBytes": {"type": "integer", "minimum": 1},
+        "maxAgentDepth": {"type": "integer", "minimum": 0}
       }
     },
     "database": {

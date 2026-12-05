@@ -145,6 +145,11 @@ type Session struct {
 	// Sandbox is the state of the session's sandbox: "awake", "asleep" or
 	// "lost". It is empty if the session has none.
 	Sandbox string `json:"sandbox,omitempty"`
+	// ParentSession is the session whose agent opened this one over A2A,
+	// and RootSession the first session of that chain, which a client
+	// opened. Both are empty for a session that a client opened.
+	ParentSession string `json:"parent_session,omitempty"`
+	RootSession   string `json:"root_session,omitempty"`
 	// LastTurn is the session's newest turn.
 	LastTurn *Turn `json:"last_turn,omitempty"`
 }

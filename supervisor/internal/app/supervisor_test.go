@@ -21,6 +21,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 
+	"aviary/supervisor/internal/auth"
 	"aviary/supervisor/internal/driver"
 	"aviary/supervisor/internal/events"
 	memorylog "aviary/supervisor/internal/events/memory"
@@ -61,6 +62,9 @@ type installation struct {
 	config   driver.Config
 	// address is where clients reach the API, if a test says.
 	address string
+	// tokens checks the tokens of sandboxes, if a test lets sandboxes call
+	// the API.
+	tokens *auth.Sandboxes
 }
 
 // install returns an installation without Supervisors, with the harnesses
@@ -130,7 +134,7 @@ func (i *installation) supervisor() *supervisor {
 	stopped := make(chan error, 1)
 	ev := events.New(i.log, time.Hour)
 	go func() {
-		stopped <- serveOn(ctx, on, i.store, ev, i.service, i.config, i.address, atespace, nil)
+		stopped <- serveOn(ctx, on, i.store, ev, i.service, i.config, i.address, atespace, nil, i.tokens)
 	}()
 	s.stop = sync.OnceFunc(func() {
 		stop()

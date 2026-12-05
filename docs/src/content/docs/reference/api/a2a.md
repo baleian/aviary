@@ -185,5 +185,6 @@ error alone does not say why, its `ErrorInfo` has a `code` in its
 | `agent_deleted` | `UnsupportedOperationError` | The agent is deleted. |
 | `queue_full` | Server error | Too many turns are queued: retry later. |
 | `turn_ended` | `UnsupportedOperationError`, `TaskNotCancelableError` | The task has ended. |
+| `chain_too_deep` | `UnsupportedOperationError` | The agent that sends the message is in a session as deep in a chain of agents as `limits.maxAgentDepth` allows. |
 
 A task that does not exist, or is not the agent's, is not found.

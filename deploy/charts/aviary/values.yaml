@@ -106,6 +106,10 @@ limits:
   maxToolOutputBytes: 65536
   # Bytes of a request that sends an agent a message, at most.
   maxMessageBytes: 1048576
+  # Agents that a chain of agents calling each other over A2A may hold below
+  # the session that a client opened. A session at this depth may not open
+  # another. 0 lets no agent open a session.
+  maxAgentDepth: 3
 
 # One PostgreSQL database for Agent Substrate and Aviary, each with a schema
 # of its own: substrate and aviary. It keeps the registered agents, providers

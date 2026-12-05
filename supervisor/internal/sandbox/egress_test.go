@@ -47,6 +47,8 @@ func TestEgressRules(t *testing.T) {
 	api := Host{TLS: true, Name: "api.example.com", Port: 443}
 	model := Host{Name: "model.example.com", Port: 8000}
 	tools := Host{TLS: true, Name: "tools.example.com", Port: 443}
+	supervisor := Host{Name: "aviary-supervisor.aviary.svc.cluster.local", Port: 80}
+	const audience = "http://aviary-supervisor.aviary.svc.cluster.local"
 	const key, team, token = "ate-secret://aviary.io/default/providers/1/key", "ate-secret://aviary.io/default/providers/1/headers/x-team", "ate-secret://aviary.io/default/providers/2/headers/x-token"
 	egress := Egress{
 		Hosts: []Host{{Name: "pypi.example.com", Port: 80}, {TLS: true, Name: "*", Port: 443}, api, model, tools},
@@ -54,6 +56,7 @@ func TestEgressRules(t *testing.T) {
 			{Host: api, Header: "X-Team", URI: team},
 			{Host: api, Header: "authorization", Prefix: "Bearer ", URI: key},
 			{Host: model, Header: "x-token", URI: token},
+			{Host: supervisor, Header: "Authorization", Prefix: "Bearer ", Audience: audience},
 		},
 		Read: []Host{tools, {Name: "mcp.example.com", Port: 8080}, api},
 	}
@@ -70,6 +73,9 @@ func TestEgressRules(t *testing.T) {
 		{Https: &ateapi.HttpsRule{Hostnames: []string{"api.example.com"}, Ports: on(443), Effects: &ateapi.HttpRuleEffects{ReplaceHeaders: []*ateapi.CredentialHeader{
 			{Header: "authorization", Prefix: "Bearer ", CredentialUri: key},
 			{Header: "x-team", CredentialUri: team},
+		}}}},
+		{Http: &ateapi.HttpRule{Hostnames: []string{supervisor.Name}, Ports: on(80), Effects: &ateapi.HttpRuleEffects{ReplaceHeaders: []*ateapi.CredentialHeader{
+			{Header: "authorization", Prefix: "Bearer ", ActorJwt: &ateapi.ActorJwtSource{Audiences: []string{audience}, ExpirationSeconds: 900}},
 		}}}},
 		{Http: &ateapi.HttpRule{Hostnames: []string{"mcp.example.com"}, Ports: on(8080)}},
 		{Http: &ateapi.HttpRule{Hostnames: []string{"model.example.com"}, Ports: on(8000), Effects: &ateapi.HttpRuleEffects{ReplaceHeaders: []*ateapi.CredentialHeader{

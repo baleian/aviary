@@ -165,7 +165,7 @@ func TestFollowTurn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	session, turn, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), 0)
+	session, turn, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), 0, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -535,12 +535,15 @@ func TestOrigins(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	session, first, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), 0)
+	session, first, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), 0, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	running := func() error {
 		_, _, err := st.RunningProvider(ctx, session.ID)
+		if _, other := st.RunningTurn(ctx, session.ID); !errors.Is(other, err) {
+			t.Errorf("RunningTurn: %v, but RunningProvider: %v", other, err)
+		}
 		return err
 	}
 	if err := running(); !errors.Is(err, store.ErrNotFound) {
@@ -559,6 +562,9 @@ func TestOrigins(t *testing.T) {
 	}
 	if _, err := st.FollowTurn(ctx, first.ID); err != nil {
 		t.Fatal(err)
+	}
+	if running, err := st.RunningTurn(ctx, session.ID); err != nil || running != first.ID {
+		t.Errorf("RunningTurn = %s, %v, want %s", running, err, first.ID)
 	}
 	if origin, of, err := st.RunningProvider(ctx, session.ID); err != nil || origin != want || of.ID != provider.ID || of.URL != provider.URL {
 		t.Errorf("RunningProvider = %+v, %+v, %v, want %+v and the agent's provider", origin, of, err, want)

@@ -65,7 +65,7 @@ func install(t *testing.T) *installation {
 	if err != nil {
 		t.Fatal(err)
 	}
-	session, _, _, err := st.CreateSession(ctx, in.agent.ID, in.turn, 0)
+	session, _, _, err := st.CreateSession(ctx, in.agent.ID, in.turn, 0, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -278,6 +278,32 @@ func TestOriginOfAConnection(t *testing.T) {
 	}
 }
 
+// Every request that the gateway reads is marked as a sandbox's, over any
+// value that the sandbox sent. A leg that reads no requests is not changed.
+func TestRequestsFromSandboxesAreMarked(t *testing.T) {
+	t.Parallel()
+	in := install(t)
+	in.run()
+	for _, chain := range []string{cleartextChain, mitmChain} {
+		answer, err := in.process(request{
+			actor: in.actor(), chain: chain, host: "aviary-supervisor.aviary.svc.cluster.local", port: "80",
+			headers: map[string]string{SandboxHeader: "forged"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		set := answer.GetRequestHeaders().GetResponse().GetHeaderMutation().GetSetHeaders()
+		if len(set) != 1 || set[0].GetHeader().GetKey() != SandboxHeader || string(set[0].GetHeader().GetRawValue()) != "1" ||
+			set[0].GetAppendAction() != corev3.HeaderValueOption_OVERWRITE_IF_EXISTS_OR_ADD {
+			t.Errorf("%s: headers set = %v, want only the mark, over the sandbox's", chain, set)
+		}
+	}
+	answer, err := in.process(request{actor: in.actor(), chain: "egress_connect", host: "api.example.com", port: "443"})
+	if err != nil || answer.GetRequestHeaders().GetResponse() != nil {
+		t.Errorf("a connection = %v, %v, want it unchanged", answer, err)
+	}
+}
+
 // A request that names an MCP server of the running turn's agent gets the
 // server's headers in place of the name. Any other is refused.
 func TestHeadersOfAnMcpServer(t *testing.T) {
@@ -314,9 +340,9 @@ func TestHeadersOfAnMcpServer(t *testing.T) {
 			t.Errorf("the header %s is not set over what the sandbox sent", header.GetHeader().GetKey())
 		}
 	}
-	if len(set) != 2 || set["authorization"] != "Bearer used" || set["x-org"] != "aviary" ||
+	if len(set) != 3 || set["authorization"] != "Bearer used" || set["x-org"] != "aviary" || set[SandboxHeader] != "1" ||
 		!slices.Equal(mutation.GetRemoveHeaders(), []string{ServerHeader}) {
-		t.Errorf("mutation = %v, want the server's two headers and its name removed", mutation)
+		t.Errorf("mutation = %v, want the server's two headers, the sandbox's mark and the server's name removed", mutation)
 	}
 	if origin(answer)["turn"] != in.turn.String() {
 		t.Errorf("origin = %v, want the turn", origin(answer))

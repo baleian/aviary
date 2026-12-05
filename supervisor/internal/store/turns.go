@@ -20,14 +20,20 @@ const (
 )
 
 // CreateSession creates a session of the agent with its first turn, queued
-// under turnID, and also returns how many turns are then queued. It returns
-// ErrNotFound if the agent does not exist, ErrAgentDeleted if it is deleted,
-// and ErrQueueFull as CreateTurn does. A session that is not created leaves
-// nothing behind.
-func (s *Store) CreateSession(ctx context.Context, agentID, turnID uuid.UUID, maxQueued int) (Session, Turn, int, error) {
+// under turnID, and also returns how many turns are then queued. parent is
+// the session from which an agent opens the session, or nil if a client
+// opens it. It returns ErrNotFound if the agent does not exist,
+// ErrAgentDeleted if it is deleted, and ErrQueueFull as CreateTurn does. A
+// session that is not created leaves nothing behind.
+func (s *Store) CreateSession(ctx context.Context, agentID, turnID uuid.UUID, maxQueued int, parent *Session) (Session, Turn, int, error) {
 	id, err := uuid.NewV7()
 	if err != nil {
 		return Session{}, Turn{}, 0, err
+	}
+	params := db.CreateSessionParams{ID: id, AgentID: agentID}
+	if parent != nil {
+		root := parent.RootID()
+		params.ParentID, params.RootID, params.Depth = &parent.ID, &root, int32(parent.Depth+1)
 	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -38,7 +44,7 @@ func (s *Store) CreateSession(ctx context.Context, agentID, turnID uuid.UUID, ma
 	if err := limiting(ctx, queries, maxQueued); err != nil {
 		return Session{}, Turn{}, 0, err
 	}
-	row, err := queries.CreateSession(ctx, db.CreateSessionParams{ID: id, AgentID: agentID})
+	row, err := queries.CreateSession(ctx, params)
 	if errors.Is(err, pgx.ErrNoRows) {
 		if _, err := s.Agent(ctx, agentID); err != nil {
 			return Session{}, Turn{}, 0, err
@@ -312,6 +318,16 @@ type Origin struct {
 	TurnID    uuid.UUID
 	SessionID uuid.UUID
 	AgentID   uuid.UUID
+}
+
+// RunningTurn returns the ID of the turn that runs in the session. It returns
+// ErrNotFound if no turn runs in the session.
+func (s *Store) RunningTurn(ctx context.Context, sessionID uuid.UUID) (uuid.UUID, error) {
+	id, err := s.queries.RunningTurn(ctx, sessionID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return uuid.Nil, ErrNotFound
+	}
+	return id, err
 }
 
 // RunningProvider returns the turn that runs in the session, and the provider

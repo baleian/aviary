@@ -97,8 +97,8 @@ insert into agent_mcp_servers (agent_id, mcp_server_id) values (@agent_id, @mcp_
 -- Returns no row if the agent does not exist or is deleted. It takes the key
 -- share lock that the insert takes anyway, but before reading the agent, so
 -- that an agent being deleted is read as deleted.
-insert into sessions (id, agent_id)
-select @id::uuid, agents.id from agents
+insert into sessions (id, agent_id, parent_id, root_id, depth)
+select @id::uuid, agents.id, sqlc.narg(parent_id)::uuid, sqlc.narg(root_id)::uuid, @depth::integer from agents
 where agents.id = @agent_id and agents.deleted_at is null
 for key share
 returning *;
@@ -254,6 +254,12 @@ from turns
 join sessions on sessions.id = turns.session_id
 join agents on agents.id = sessions.agent_id
 where turns.id = @id;
+
+-- name: RunningTurn :one
+-- Returns the session's running turn. The index of the unfinished turns
+-- serves it.
+select id from turns
+where session_id = @session_id and ended_at is null and state = 'running';
 
 -- name: RunningProvider :one
 -- Returns the session's running turn, its agent and the provider of the

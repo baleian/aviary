@@ -24,6 +24,7 @@ The harness runs in this environment:
 | User | The image's user, which cannot become root: the sandbox runs without capabilities, in gVisor. npm and pip install under `/home/.local`, whose programs come first on the `PATH`. |
 | Home | `/home`, also in `HOME`: the sandbox's durable directory, which its snapshot keeps while the session sleeps. |
 | Model | `AVIARY_LLM_BASE_URL`, `AVIARY_LLM_MODEL`, `AVIARY_LLM_API_KEY`, and `AVIARY_LLM_HEADERS`, the provider's headers as a JSON object. The key and the header values are the placeholder `aviary`, which the egress gateway replaces. |
+| Agents | `AVIARY_A2A_URL`, the address below which each agent is served over A2A at `/<agent ID>`, and `AVIARY_A2A_TOKEN`, the placeholder to send there as a bearer token, which the egress gateway replaces with the sandbox's token. See [Agents that call agents](./egress.md#agents-that-call-agents). |
 | Network | The hosts that the installation and the turn allow, through Agent Substrate's egress gateway, which takes the connections without a proxy setting. The gateway reads the HTTPS to the hosts whose requests get keys or headers with a certificate that the sandbox trusts: `/etc/aviary/trust/ca.pem` holds it with the public authorities, and `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `GIT_SSL_CAINFO` and `PIP_CERT` name that file. Names resolve only for the allowed hosts. |
 
 The runner talks to the harness over its standard input and output with the

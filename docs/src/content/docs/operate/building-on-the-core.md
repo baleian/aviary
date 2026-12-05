@@ -25,9 +25,10 @@ of anything that people reach:
 Either way, set `supervisor.url` to the address at which the clients reach
 the agents, which their Agent Cards name.
 
-Sandboxes reach whatever the [allowed hosts](./egress.md#allowed-hosts) let
-them reach, which by default includes the API inside the cluster. If agents
-must not call it, leave its Service's host out of the allowed hosts.
+Agents call other agents over A2A from their sandboxes, as their sessions,
+and nothing else: the API tells their requests by the egress gateway's mark
+and Agent Substrate's token. See
+[Agents that call agents](./egress.md#agents-that-call-agents).
 
 ## Users, teams and projects
 

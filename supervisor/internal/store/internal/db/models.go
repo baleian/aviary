@@ -60,6 +60,9 @@ type Session struct {
 	CreatedAt    time.Time
 	EndedAt      *time.Time
 	EndReason    *string
+	ParentID     *uuid.UUID
+	RootID       *uuid.UUID
+	Depth        int32
 }
 
 type Turn struct {

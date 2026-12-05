@@ -44,11 +44,16 @@ const (
 // the host name on which the gateway decided a request, and dials it.
 const decided = "dev.ate.egress"
 
+// SandboxHeader is set on every request from a sandbox that the gateway reads,
+// whatever its host, and replaces any value that the sandbox sent. The API
+// tells the requests of agents from those of other callers by it.
+const SandboxHeader = "x-aviary-sandbox"
+
 // Process answers each request's headers with the request's origin as
 // dynamic metadata: the session of the sandbox, and the turn that runs in it
 // or, between turns, the last turn that ran, with its agent. A request that
-// names an MCP server gets the server's headers, and others continue
-// unchanged. An error refuses the request.
+// names an MCP server gets the server's headers, and every request that the
+// gateway reads gets SandboxHeader. An error refuses the request.
 func (s *Service) Process(stream extprocv3.ExternalProcessor_ProcessServer) error {
 	for {
 		request, err := stream.Recv()
@@ -77,6 +82,9 @@ func (s *Service) Process(stream extprocv3.ExternalProcessor_ProcessServer) erro
 			if err := s.mcp(stream.Context(), request, sessionID, named, answer); err != nil {
 				return err
 			}
+		}
+		if chain := attribute(request, chainAttribute); chain == mitmChain || chain == cleartextChain {
+			mark(answer)
 		}
 		if err := stream.Send(answer); err != nil {
 			return err
@@ -120,6 +128,25 @@ func (s *Service) mcp(ctx context.Context, request *extprocv3.ProcessingRequest,
 		Response: &extprocv3.CommonResponse{HeaderMutation: &extprocv3.HeaderMutation{SetHeaders: set, RemoveHeaders: []string{ServerHeader}}},
 	}}
 	return nil
+}
+
+// mark sets SandboxHeader on the request, unless the answer refuses it.
+func mark(answer *extprocv3.ProcessingResponse) {
+	headers, continues := answer.Response.(*extprocv3.ProcessingResponse_RequestHeaders)
+	if !continues {
+		return
+	}
+	if headers.RequestHeaders.Response == nil {
+		headers.RequestHeaders.Response = &extprocv3.CommonResponse{}
+	}
+	common := headers.RequestHeaders.Response
+	if common.HeaderMutation == nil {
+		common.HeaderMutation = &extprocv3.HeaderMutation{}
+	}
+	common.HeaderMutation.SetHeaders = append(common.HeaderMutation.SetHeaders, &corev3.HeaderValueOption{
+		Header:       &corev3.HeaderValue{Key: SandboxHeader, RawValue: []byte("1")},
+		AppendAction: corev3.HeaderValueOption_OVERWRITE_IF_EXISTS_OR_ADD,
+	})
 }
 
 // refuse makes the answer refuse the request with the HTTP status and the

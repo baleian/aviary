@@ -159,5 +159,12 @@ func sessionFrom(row db.Session) Session {
 	if row.SandboxState != nil {
 		session.SandboxState = *row.SandboxState
 	}
+	if row.ParentID != nil {
+		session.Parent = *row.ParentID
+	}
+	if row.RootID != nil {
+		session.Root = *row.RootID
+	}
+	session.Depth = int(row.Depth)
 	return session
 }

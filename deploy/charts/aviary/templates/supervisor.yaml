@@ -77,6 +77,13 @@ spec:
               value: {{ .Values.limits.maxToolOutputBytes | int64 | quote }}
             - name: AVIARY_MAX_MESSAGE_BYTES
               value: {{ .Values.limits.maxMessageBytes | int64 | quote }}
+            - name: AVIARY_MAX_AGENT_DEPTH
+              value: {{ .Values.limits.maxAgentDepth | int64 | quote }}
+            # Where sandboxes reach the API to call agents over A2A: the
+            # egress gateway puts a token that Substrate's issuer signs for
+            # the sandbox into their requests to it.
+            - name: AVIARY_SANDBOX_API_URL
+              value: http://aviary-supervisor.{{ .Release.Namespace }}.svc.cluster.local
             - name: AVIARY_SUBSTRATE_API
               value: api.ate-system.svc.cluster.local:443
             - name: AVIARY_SUBSTRATE_AUTHORITY
@@ -93,6 +100,12 @@ spec:
               value: /var/run/substrate/podidentity/credential-bundle.pem
             - name: AVIARY_SUBSTRATE_EGRESS_GATEWAY
               value: spiffe://cluster.local/ns/ate-system/sa/atenet-egress
+            # The issuer of sandboxes' tokens, as substrate/config.yaml sets
+            # it, and its keys.
+            - name: AVIARY_SUBSTRATE_ACTOR_ISSUER
+              value: https://idp.ate-system.svc
+            - name: AVIARY_SUBSTRATE_ACTOR_KEYS
+              value: https://idp.ate-system.svc/openid/v1/jwks
             - name: AVIARY_GATEWAY_CERT_FILE
               value: /var/run/substrate/servicedns/credential-bundle.pem
             - name: AVIARY_GATEWAY_CLIENT_CA_FILE

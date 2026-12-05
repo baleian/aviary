@@ -23,7 +23,7 @@ func routine(t *testing.T, st supervisor) {
 			t.Fatalf("%s: %v", what, err)
 		}
 	}
-	session, turn, _, err := st.CreateSession(ctx, st.agentOf("opencode").ID, uuid.New(), 500)
+	session, turn, _, err := st.CreateSession(ctx, st.agentOf("opencode").ID, uuid.New(), 500, nil)
 	must("CreateSession", err)
 	_, err = st.ExpireTurns(ctx, time.Hour)
 	must("ExpireTurns", err)
@@ -35,6 +35,8 @@ func routine(t *testing.T, st supervisor) {
 	must("SetSandboxState", st.SetSandboxState(ctx, session.ID, "sandbox-1", store.SandboxAwake))
 	_, _, err = st.StartTurn(ctx, turn.ID)
 	must("StartTurn", err)
+	_, err = st.RunningTurn(ctx, session.ID)
+	must("RunningTurn", err)
 	_, _, err = st.RunningProvider(ctx, session.ID)
 	must("RunningProvider", err)
 	if _, _, err = st.RunningMcpServer(ctx, session.ID, uuid.New()); !errors.Is(err, store.ErrNotFound) {

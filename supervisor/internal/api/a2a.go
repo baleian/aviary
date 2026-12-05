@@ -199,6 +199,7 @@ func (h a2aHandler) accept(ctx context.Context, request *a2a.SendMessageRequest)
 		return store.Turn{}, nil, err
 	}
 	session := uuid.Nil
+	var parent *store.Session
 	if message.ContextID != "" {
 		found, err := h.sessionIn(ctx, message.ContextID)
 		if err != nil {
@@ -208,8 +209,14 @@ func (h a2aHandler) accept(ctx context.Context, request *a2a.SendMessageRequest)
 			return store.Turn{}, nil, a2a.NewError(a2a.ErrInvalidParams, "message.contextId is not a context of the agent")
 		}
 		session = found.ID
+	} else if calling, fromSandbox := callingSession(ctx); fromSandbox {
+		if calling.Depth >= h.driver.MaxAgentDepth() {
+			return store.Turn{}, nil, coded(a2a.ErrUnsupportedOperation,
+				"the agent is as deep in a chain of agents as the installation allows", "chain_too_deep")
+		}
+		parent = &calling
 	}
-	turn, err := h.driver.Accept(ctx, agentOf(ctx).ID, session, text)
+	turn, err := h.driver.Accept(ctx, agentOf(ctx).ID, session, text, parent)
 	if err != nil {
 		return store.Turn{}, nil, refused(err)
 	}

@@ -237,6 +237,16 @@ func Name(session uuid.UUID) string {
 	return prefix + session.String()
 }
 
+// SessionOf returns the session whose sandbox has the name.
+func SessionOf(name string) (uuid.UUID, bool) {
+	id, found := strings.CutPrefix(name, prefix)
+	if !found {
+		return uuid.Nil, false
+	}
+	session, err := uuid.Parse(id)
+	return session, err == nil
+}
+
 // template returns the harness's actor template. Substrate does not update
 // templates, so the name carries a hash of the definition, and a harness
 // that the installation changes gets a new template.

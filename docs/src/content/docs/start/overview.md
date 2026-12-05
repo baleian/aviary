@@ -45,8 +45,9 @@ sandbox and back.
 Aviary is a core to build on. It has no notion of users, and keeps no
 conversations:
 
-- **No authentication.** The API serves whoever reaches it. Put something
-  that authenticates callers in front of it before you open it beyond the
+- **No authentication.** The API serves whoever reaches it, except that
+  agents in sandboxes may call only other agents. Put something that
+  authenticates callers in front of it before you open it beyond the
   cluster.
 - **No users, teams or projects.** Every agent, provider and MCP server
   belongs to the installation.

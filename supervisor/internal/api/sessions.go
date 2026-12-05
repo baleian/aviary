@@ -17,6 +17,9 @@ func sessionShown(session store.Session, last *store.Turn) v1.Session {
 		CreatedAt: session.CreatedAt, EndedAt: session.EndedAt, EndReason: session.EndReason,
 		Sandbox: session.SandboxState,
 	}
+	if session.Parent != uuid.Nil {
+		shown.ParentSession, shown.RootSession = session.Parent.String(), session.Root.String()
+	}
 	if last != nil {
 		turn := turnShown(*last)
 		shown.LastTurn = &turn

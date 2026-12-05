@@ -47,6 +47,7 @@ func TestAviary(t *testing.T) {
 			"a client follows a turn again":                resubscribes,
 			"the Supervisors report metrics":               reported,
 			"the CLI talks to an agent":                    commandLine,
+			"an agent calls an agent, and only over A2A":   agentsCall,
 		} {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
@@ -191,6 +192,46 @@ func egress(t *testing.T) {
 	})
 	if logged["session"] != c.session || logged["agent"] != agent {
 		t.Errorf("the log of the request = %v, want the session %s and the agent %s", logged, c.session, agent)
+	}
+}
+
+// The instructions that have the agent call the API from its sandbox, at the
+// address of the agents that it is given, and print the response: a message
+// to the agent that follows, with the placeholder that the egress gateway
+// replaces with the sandbox's token; the list of agents under /v1, with it;
+// and the card of the agent that follows, without it.
+const (
+	call = `run node -e "fetch(process.env.AVIARY_A2A_URL + '/' + process.argv[1], {method: 'POST', ` +
+		`headers: {'content-type': 'application/json', 'a2a-version': '1.0', authorization: 'Bearer ' + process.env.AVIARY_A2A_TOKEN}, ` +
+		`body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'SendMessage', params: {message: {messageId: 'call-' + Date.now(), role: 'ROLE_USER', parts: [{text: 'say pong'}]}}})})` +
+		`.then(r => r.text().then(b => console.log('status', r.status, b)), e => console.log('failed', e.message))" `
+	listAgents = `run node -e "fetch(process.env.AVIARY_A2A_URL.replace('/a2a/agents', '/v1/agents'), {headers: {authorization: 'Bearer ' + process.env.AVIARY_A2A_TOKEN}})` +
+		`.then(r => console.log('status', r.status), e => console.log('failed', e.message))"`
+	tokenless = `run node -e "fetch(process.env.AVIARY_A2A_URL + '/' + process.argv[1] + '/.well-known/agent-card.json')` +
+		`.then(r => console.log('status', r.status), e => console.log('failed', e.message))" `
+)
+
+// An agent calls another agent over A2A from its sandbox, and the session
+// that it opens names the session from which it called. The rest of the API
+// refuses agents, and a sandbox's request without the token is refused.
+func agentsCall(t *testing.T) {
+	caller, callee := agentOf(t, harnesses[0]), agentOf(t, harnesses[0])
+	c := talk(t, caller)
+	if said := c.run(call + callee).said(); !strings.Contains(said, "status 200") || !strings.Contains(said, "pong") {
+		t.Errorf("a call of another agent: said %q, want status 200 and the other agent's answer", said)
+	}
+	var opened v1.Sessions
+	if status := request(t, "GET", "/v1/agents/"+callee+"/sessions", "", &opened); status != http.StatusOK || len(opened.Sessions) != 1 {
+		t.Fatalf("the sessions of the agent that was called: status %d, %+v, want one", status, opened)
+	}
+	if got := opened.Sessions[0]; got.ParentSession != c.session || got.RootSession != c.session {
+		t.Errorf("the session that the agent opened = %+v, want %s as its parent and its root", got, c.session)
+	}
+	if said := c.run(listAgents).said(); !strings.Contains(said, "status 403") {
+		t.Errorf("an agent's request under /v1: said %q, want status 403", said)
+	}
+	if said := c.run(tokenless + callee).said(); !strings.Contains(said, "status 401") {
+		t.Errorf("a sandbox's request without the token: said %q, want status 401", said)
 	}
 }
 

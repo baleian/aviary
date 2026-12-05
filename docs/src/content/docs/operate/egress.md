@@ -59,6 +59,34 @@ values in:
 
 HTTPS to other hosts passes through the gateway unread.
 
+## Agents that call agents
+
+An agent may call other agents over [A2A](../reference/api/a2a.md) from its
+sandbox, at the address in `AVIARY_A2A_URL`: the Supervisors' Service inside
+the cluster, which every sandbox may reach whatever the allowed hosts. A
+request there carries `Authorization: Bearer` with the placeholder in
+`AVIARY_A2A_TOKEN`, and the gateway replaces the placeholder with a token
+that Agent Substrate signs for the sandbox. The token names the sandbox, and
+so the session from which the agent calls.
+
+The gateway also marks every request of a sandbox that it reads, to any
+host, with the header `x-aviary-sandbox`, over whatever the sandbox sent.
+The API takes a marked request only with the sandbox's token, while a turn
+runs in its session, and only for an agent: it refuses the rest of the API
+with `403 forbidden`, and a marked request without a valid token with
+`401 unauthenticated`. A sandbox that reaches the API by another name or
+address, which the allowed hosts may let it, gets no token there, and is
+refused.
+
+The session that an agent opens names the session from which the agent
+called, and the first session of the chain, which a client opened. A chain
+holds at most `limits.maxAgentDepth` agents below that first session.
+
+The gateway reads plain HTTP, and HTTPS only to the hosts whose requests get
+keys or headers. If the API is also open outside the cluster over HTTPS, a
+sandbox's request to that address is not marked: authenticate callers there,
+as for anyone.
+
 ## Localhost
 
 `egress.localhost` names the host that sandboxes reach in place of

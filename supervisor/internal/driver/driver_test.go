@@ -96,7 +96,7 @@ func (i *installation) session(agent store.Agent) *store.Session {
 func (i *installation) idle() *store.Session {
 	i.t.Helper()
 	session := i.session(store.Agent{})
-	begun, turn, _, err := i.store.CreateSession(ctx, session.AgentID, uuid.New(), 0)
+	begun, turn, _, err := i.store.CreateSession(ctx, session.AgentID, uuid.New(), 0, nil)
 	if err != nil {
 		i.t.Fatal(err)
 	}
@@ -119,7 +119,7 @@ func (i *installation) sessionOf(id uuid.UUID) store.Session {
 // of a session that has not begun.
 func (i *installation) send(driver *Driver, session *store.Session, text string) store.Turn {
 	i.t.Helper()
-	turn, err := driver.Accept(ctx, session.AgentID, session.ID, text)
+	turn, err := driver.Accept(ctx, session.AgentID, session.ID, text, nil)
 	if err != nil {
 		i.t.Fatal(err)
 	}
@@ -1284,7 +1284,7 @@ func TestASessionThatIsNotUsedForLongerThanRetentionEnds(t *testing.T) {
 	if reason := i.sessionOf(session.ID).EndReason; reason != store.EndExpired {
 		t.Errorf("end reason of the session = %q, want expired", reason)
 	}
-	if _, err := driver.Accept(ctx, session.AgentID, session.ID, "once more"); !errors.Is(err, store.ErrSessionEnded) {
+	if _, err := driver.Accept(ctx, session.AgentID, session.ID, "once more", nil); !errors.Is(err, store.ErrSessionEnded) {
 		t.Errorf("Accept on an ended session = %v, want ErrSessionEnded", err)
 	}
 	if len(i.service.Made()) != 0 || len(i.service.Given()) != 2 {
@@ -1587,7 +1587,7 @@ func TestAMessageThatCannotBeKeptIsRefused(t *testing.T) {
 	i.ended(first.ID)
 
 	failing := New(i.config, i.service, i.store, events.New(unkept{i.log}, time.Hour), metrics.New(nil))
-	if _, err := failing.Accept(ctx, session.AgentID, session.ID, "are you there"); err == nil {
+	if _, err := failing.Accept(ctx, session.AgentID, session.ID, "are you there", nil); err == nil {
 		t.Fatal("Accept succeeded although the message was not kept")
 	}
 	turns, err := i.store.Turns(ctx, session.ID, 100, 10)

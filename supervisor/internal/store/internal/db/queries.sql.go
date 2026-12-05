@@ -251,23 +251,32 @@ func (q *Queries) CreateProvider(ctx context.Context, arg CreateProviderParams) 
 }
 
 const createSession = `-- name: CreateSession :one
-insert into sessions (id, agent_id)
-select $1::uuid, agents.id from agents
-where agents.id = $2 and agents.deleted_at is null
+insert into sessions (id, agent_id, parent_id, root_id, depth)
+select $1::uuid, agents.id, $2::uuid, $3::uuid, $4::integer from agents
+where agents.id = $5 and agents.deleted_at is null
 for key share
-returning id, agent_id, title, sandbox, sandbox_state, created_at, ended_at, end_reason
+returning id, agent_id, title, sandbox, sandbox_state, created_at, ended_at, end_reason, parent_id, root_id, depth
 `
 
 type CreateSessionParams struct {
-	ID      uuid.UUID
-	AgentID uuid.UUID
+	ID       uuid.UUID
+	ParentID *uuid.UUID
+	RootID   *uuid.UUID
+	Depth    int32
+	AgentID  uuid.UUID
 }
 
 // Returns no row if the agent does not exist or is deleted. It takes the key
 // share lock that the insert takes anyway, but before reading the agent, so
 // that an agent being deleted is read as deleted.
 func (q *Queries) CreateSession(ctx context.Context, arg CreateSessionParams) (Session, error) {
-	row := q.db.QueryRow(ctx, createSession, arg.ID, arg.AgentID)
+	row := q.db.QueryRow(ctx, createSession,
+		arg.ID,
+		arg.ParentID,
+		arg.RootID,
+		arg.Depth,
+		arg.AgentID,
+	)
 	var i Session
 	err := row.Scan(
 		&i.ID,
@@ -278,6 +287,9 @@ func (q *Queries) CreateSession(ctx context.Context, arg CreateSessionParams) (S
 		&i.CreatedAt,
 		&i.EndedAt,
 		&i.EndReason,
+		&i.ParentID,
+		&i.RootID,
+		&i.Depth,
 	)
 	return i, err
 }
@@ -421,7 +433,7 @@ func (q *Queries) DispatchedTurns(ctx context.Context) ([]DispatchedTurnsRow, er
 const endAgentSessions = `-- name: EndAgentSessions :many
 update sessions set ended_at = now(), end_reason = 'agent_deleted'
 where agent_id = $1 and ended_at is null
-returning id, agent_id, title, sandbox, sandbox_state, created_at, ended_at, end_reason
+returning id, agent_id, title, sandbox, sandbox_state, created_at, ended_at, end_reason, parent_id, root_id, depth
 `
 
 func (q *Queries) EndAgentSessions(ctx context.Context, agentID uuid.UUID) ([]Session, error) {
@@ -442,6 +454,9 @@ func (q *Queries) EndAgentSessions(ctx context.Context, agentID uuid.UUID) ([]Se
 			&i.CreatedAt,
 			&i.EndedAt,
 			&i.EndReason,
+			&i.ParentID,
+			&i.RootID,
+			&i.Depth,
 		); err != nil {
 			return nil, err
 		}
@@ -457,7 +472,7 @@ const endSession = `-- name: EndSession :one
 update sessions set ended_at = now(), end_reason = nullif($1::text, '')
 where sessions.id = $2
   and not exists (select 1 from turns where turns.session_id = sessions.id and turns.ended_at is null)
-returning id, agent_id, title, sandbox, sandbox_state, created_at, ended_at, end_reason
+returning id, agent_id, title, sandbox, sandbox_state, created_at, ended_at, end_reason, parent_id, root_id, depth
 `
 
 type EndSessionParams struct {
@@ -479,6 +494,9 @@ func (q *Queries) EndSession(ctx context.Context, arg EndSessionParams) (Session
 		&i.CreatedAt,
 		&i.EndedAt,
 		&i.EndReason,
+		&i.ParentID,
+		&i.RootID,
+		&i.Depth,
 	)
 	return i, err
 }
@@ -744,7 +762,7 @@ func (q *Queries) GetProvider(ctx context.Context, id uuid.UUID) (Provider, erro
 }
 
 const getSession = `-- name: GetSession :one
-select id, agent_id, title, sandbox, sandbox_state, created_at, ended_at, end_reason from sessions where id = $1
+select id, agent_id, title, sandbox, sandbox_state, created_at, ended_at, end_reason, parent_id, root_id, depth from sessions where id = $1
 `
 
 func (q *Queries) GetSession(ctx context.Context, id uuid.UUID) (Session, error) {
@@ -759,6 +777,9 @@ func (q *Queries) GetSession(ctx context.Context, id uuid.UUID) (Session, error)
 		&i.CreatedAt,
 		&i.EndedAt,
 		&i.EndReason,
+		&i.ParentID,
+		&i.RootID,
+		&i.Depth,
 	)
 	return i, err
 }
@@ -1083,7 +1104,7 @@ func (q *Queries) ListProviders(ctx context.Context) ([]Provider, error) {
 }
 
 const listSessions = `-- name: ListSessions :many
-select id, agent_id, title, sandbox, sandbox_state, created_at, ended_at, end_reason from sessions where agent_id = $1 and id < $2 order by id desc limit $3
+select id, agent_id, title, sandbox, sandbox_state, created_at, ended_at, end_reason, parent_id, root_id, depth from sessions where agent_id = $1 and id < $2 order by id desc limit $3
 `
 
 type ListSessionsParams struct {
@@ -1112,6 +1133,9 @@ func (q *Queries) ListSessions(ctx context.Context, arg ListSessionsParams) ([]S
 			&i.CreatedAt,
 			&i.EndedAt,
 			&i.EndReason,
+			&i.ParentID,
+			&i.RootID,
+			&i.Depth,
 		); err != nil {
 			return nil, err
 		}
@@ -1124,7 +1148,7 @@ func (q *Queries) ListSessions(ctx context.Context, arg ListSessionsParams) ([]S
 }
 
 const listSessionsWithSandbox = `-- name: ListSessionsWithSandbox :many
-select id, agent_id, title, sandbox, sandbox_state, created_at, ended_at, end_reason from sessions where sandbox is not null
+select id, agent_id, title, sandbox, sandbox_state, created_at, ended_at, end_reason, parent_id, root_id, depth from sessions where sandbox is not null
 `
 
 func (q *Queries) ListSessionsWithSandbox(ctx context.Context) ([]Session, error) {
@@ -1145,6 +1169,9 @@ func (q *Queries) ListSessionsWithSandbox(ctx context.Context) ([]Session, error
 			&i.CreatedAt,
 			&i.EndedAt,
 			&i.EndReason,
+			&i.ParentID,
+			&i.RootID,
+			&i.Depth,
 		); err != nil {
 			return nil, err
 		}
@@ -1315,7 +1342,7 @@ func (q *Queries) LockQueue(ctx context.Context) error {
 }
 
 const lockSession = `-- name: LockSession :one
-select id, agent_id, title, sandbox, sandbox_state, created_at, ended_at, end_reason from sessions where id = $1 for update
+select id, agent_id, title, sandbox, sandbox_state, created_at, ended_at, end_reason, parent_id, root_id, depth from sessions where id = $1 for update
 `
 
 // Locks the session until the transaction ends, so that no message is
@@ -1332,6 +1359,9 @@ func (q *Queries) LockSession(ctx context.Context, id uuid.UUID) (Session, error
 		&i.CreatedAt,
 		&i.EndedAt,
 		&i.EndReason,
+		&i.ParentID,
+		&i.RootID,
+		&i.Depth,
 	)
 	return i, err
 }
@@ -1583,6 +1613,20 @@ func (q *Queries) RunningProvider(ctx context.Context, sessionID uuid.UUID) (Run
 		&i.Provider.UpdatedAt,
 	)
 	return i, err
+}
+
+const runningTurn = `-- name: RunningTurn :one
+select id from turns
+where session_id = $1 and ended_at is null and state = 'running'
+`
+
+// Returns the session's running turn. The index of the unfinished turns
+// serves it.
+func (q *Queries) RunningTurn(ctx context.Context, sessionID uuid.UUID) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, runningTurn, sessionID)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
 }
 
 const setFinished = `-- name: SetFinished :exec

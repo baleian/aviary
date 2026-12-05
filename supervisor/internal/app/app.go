@@ -33,6 +33,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 
 	"aviary/supervisor/internal/api"
+	"aviary/supervisor/internal/auth"
 	"aviary/supervisor/internal/driver"
 	"aviary/supervisor/internal/events"
 	"aviary/supervisor/internal/events/resp"
@@ -56,12 +57,14 @@ const (
 	maxTurn            = "AVIARY_MAX_TURN_SECONDS"
 	maxToolOutput      = "AVIARY_MAX_TOOL_OUTPUT_BYTES"
 	maxMessageBytes    = "AVIARY_MAX_MESSAGE_BYTES"
+	maxAgentDepth      = "AVIARY_MAX_AGENT_DEPTH"
 	sandboxAtespace    = "AVIARY_SANDBOX_ATESPACE"
 	sandboxPool        = "AVIARY_SANDBOX_POOL"
 	sandboxHosts       = "AVIARY_SANDBOX_HOSTS"
 	sandboxLocalhost   = "AVIARY_SANDBOX_LOCALHOST"
 	sandboxIdle        = "AVIARY_SANDBOX_IDLE_SECONDS"
 	sandboxRetention   = "AVIARY_SANDBOX_RETENTION_SECONDS"
+	sandboxAPI         = "AVIARY_SANDBOX_API_URL"
 	substrateAPI       = "AVIARY_SUBSTRATE_API"
 	substrateAuthority = "AVIARY_SUBSTRATE_AUTHORITY"
 	substrateToken     = "AVIARY_SUBSTRATE_TOKEN_FILE"
@@ -70,6 +73,8 @@ const (
 	routerName         = "AVIARY_SUBSTRATE_ROUTER_NAME"
 	substrateIdentity  = "AVIARY_SUBSTRATE_IDENTITY_FILE"
 	egressGateway      = "AVIARY_SUBSTRATE_EGRESS_GATEWAY"
+	actorIssuer        = "AVIARY_SUBSTRATE_ACTOR_ISSUER"
+	actorKeys          = "AVIARY_SUBSTRATE_ACTOR_KEYS"
 	gatewayCert        = "AVIARY_GATEWAY_CERT_FILE"
 	gatewayClients     = "AVIARY_GATEWAY_CLIENT_CA_FILE"
 )
@@ -235,6 +240,10 @@ func serve(ctx context.Context, database string) error {
 	if err != nil {
 		return err
 	}
+	tokens, err := sandboxTokens(config.SandboxAPI)
+	if err != nil {
+		return err
+	}
 
 	var on ports
 	if on.api, err = net.Listen("tcp", apiAddr); err != nil {
@@ -246,18 +255,19 @@ func serve(ctx context.Context, database string) error {
 	if on.metrics, err = net.Listen("tcp", metricsAddr); err != nil {
 		return err
 	}
-	return serveOn(ctx, on, st, ev, client, config, address, settings.Atespace, secured)
+	return serveOn(ctx, on, st, ev, client, config, address, settings.Atespace, secured, tokens)
 }
 
 // serveOn serves on the listeners until ctx is done. address is where
 // clients reach the API, if the installation says, and atespace holds the
 // sandboxes. The gateway server uses TLS with secured, or no TLS if it is
-// nil.
+// nil. tokens checks the tokens with which sandboxes call the API, or is nil
+// if they do not.
 func serveOn(ctx context.Context, on ports, st *store.Store, ev *events.Streams, sandboxes driver.Sandboxes, config driver.Config,
-	address, atespace string, secured *tls.Config) error {
+	address, atespace string, secured *tls.Config, tokens *auth.Sandboxes) error {
 	m := metrics.New(slices.Sorted(maps.Keys(config.Harnesses)))
 	dr := driver.New(config, sandboxes, st, ev, m)
-	apiServer := &http.Server{Handler: api.New(ctx, st, ev, dr, address), ReadHeaderTimeout: 10 * time.Second}
+	apiServer := &http.Server{Handler: api.New(ctx, st, ev, dr, address, tokens, atespace), ReadHeaderTimeout: 10 * time.Second}
 	// The egress gateway asks on a port of its own. A peer that disappears
 	// does not close its connections, so the server sends keepalive pings
 	// and permits the gateway's.
@@ -510,8 +520,65 @@ func driverConfig() (driver.Config, error) {
 		return config, err
 	}
 	config.MaxQueuedTurns = int(queued)
-	config.MaxMessageBytes, err = number(maxMessageBytes, 1, "a positive number of bytes")
+	if config.MaxMessageBytes, err = number(maxMessageBytes, 1, "a positive number of bytes"); err != nil {
+		return config, err
+	}
+	depth, err := number(maxAgentDepth, 0, "a number of agents, or 0 to let no agent open a session")
+	if err != nil {
+		return config, err
+	}
+	config.MaxAgentDepth = int(depth)
+	config.SandboxAPI, err = sandboxAPIOf()
 	return config, err
+}
+
+// sandboxAPIOf reads the URL at which sandboxes reach the API, which is
+// empty if they do not call it.
+func sandboxAPIOf() (string, error) {
+	address := os.Getenv(sandboxAPI)
+	if address == "" {
+		return "", nil
+	}
+	parsed, err := url.Parse(address)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" ||
+		parsed.User != nil || strings.Trim(parsed.Path, "/") != "" || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return "", fmt.Errorf("%s must be the URL of the API's Service, such as http://aviary-supervisor.aviary-system.svc.cluster.local", sandboxAPI)
+	}
+	if _, err := sandbox.HostOf(address); err != nil {
+		return "", fmt.Errorf("%s: %w", sandboxAPI, err)
+	}
+	return strings.TrimSuffix(address, "/"), nil
+}
+
+// sandboxTokens returns the checker of the tokens that Substrate signs for
+// sandboxes with the URL of the API as their audience, or nil if sandboxes
+// do not call the API. The keys come from Substrate's issuer, whose
+// certificate the authorities of Substrate's API sign.
+func sandboxTokens(audience string) (*auth.Sandboxes, error) {
+	if audience == "" {
+		return nil, nil
+	}
+	settings := map[string]string{}
+	for _, name := range []string{actorIssuer, actorKeys, substrateCA} {
+		value, err := env(name)
+		if err != nil {
+			return nil, err
+		}
+		settings[name] = value
+	}
+	encoded, err := os.ReadFile(settings[substrateCA])
+	if err != nil {
+		return nil, err
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(encoded) {
+		return nil, fmt.Errorf("%s has no certificate", settings[substrateCA])
+	}
+	client := &http.Client{
+		Timeout:   10 * time.Second,
+		Transport: &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots}},
+	}
+	return auth.NewSandboxes(settings[actorIssuer], settings[actorKeys], audience, client), nil
 }
 
 // number reads a whole number of at least least from the environment

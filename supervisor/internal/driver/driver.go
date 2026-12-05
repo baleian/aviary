@@ -94,6 +94,14 @@ type Config struct {
 	// MaxMessageBytes limits the size of a request that sends an agent a
 	// message.
 	MaxMessageBytes int64
+	// SandboxAPI is the URL at which sandboxes reach the API, to call other
+	// agents over A2A, or empty if they do not. Substrate's egress gateway
+	// puts a token that it signs for the sandbox into their requests to it,
+	// with the URL as its audience.
+	SandboxAPI string
+	// MaxAgentDepth limits how many agents a chain of agents that call each
+	// other may hold below the session that a client opened.
+	MaxAgentDepth int
 	// Sweep and CancelGrace default to the constants of the same name.
 	Sweep       time.Duration
 	CancelGrace time.Duration
@@ -170,11 +178,18 @@ func (d *Driver) Wake() {
 	}
 }
 
+// MaxAgentDepth returns how many agents a chain of agents may hold below the
+// session that a client opened.
+func (d *Driver) MaxAgentDepth() int {
+	return d.config.MaxAgentDepth
+}
+
 // Accept queues the message as the next turn of the session, or as the first
-// turn of a new session of the agent if sessionID is uuid.Nil. The text is
-// kept in the event log, not in the store. Accept returns the errors of
-// store.CreateSession and store.CreateTurn.
-func (d *Driver) Accept(ctx context.Context, agentID, sessionID uuid.UUID, text string) (store.Turn, error) {
+// turn of a new session of the agent if sessionID is uuid.Nil. parent is the
+// session whose agent opens the new session, or nil if a client opens it.
+// The text is kept in the event log, not in the store. Accept returns the
+// errors of store.CreateSession and store.CreateTurn.
+func (d *Driver) Accept(ctx context.Context, agentID, sessionID uuid.UUID, text string, parent *store.Session) (store.Turn, error) {
 	id, err := uuid.NewV7()
 	if err != nil {
 		return store.Turn{}, err
@@ -182,7 +197,7 @@ func (d *Driver) Accept(ctx context.Context, agentID, sessionID uuid.UUID, text 
 	var turn store.Turn
 	var queued int
 	if sessionID == uuid.Nil {
-		_, turn, queued, err = d.store.CreateSession(ctx, agentID, id, d.config.MaxQueuedTurns)
+		_, turn, queued, err = d.store.CreateSession(ctx, agentID, id, d.config.MaxQueuedTurns, parent)
 	} else {
 		turn, queued, err = d.store.CreateTurn(ctx, id, sessionID, d.config.MaxQueuedTurns)
 	}

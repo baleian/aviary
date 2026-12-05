@@ -18,7 +18,7 @@ func TestCreateSession(t *testing.T) {
 	st := open(t)
 	agent := st.agentOf("opencode")
 	id := uuid.New()
-	session, turn, queued, err := st.CreateSession(ctx, agent.ID, id, 0)
+	session, turn, queued, err := st.CreateSession(ctx, agent.ID, id, 0, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -28,15 +28,50 @@ func TestCreateSession(t *testing.T) {
 	if turn.ID != id || turn.SessionID != session.ID || turn.Seq != 1 || turn.State != store.TurnQueued || queued != 1 {
 		t.Errorf("turn = %+v, queued = %d, want the first turn of the session, queued", turn, queued)
 	}
-	if _, _, _, err := st.CreateSession(ctx, uuid.New(), uuid.New(), 0); !errors.Is(err, store.ErrNotFound) {
+	if _, _, _, err := st.CreateSession(ctx, uuid.New(), uuid.New(), 0, nil); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("CreateSession of no agent: %v, want ErrNotFound", err)
 	}
 	// With one turn queued and room for one, a second session is refused.
-	if _, _, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), 1); !errors.Is(err, store.ErrQueueFull) {
+	if _, _, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), 1, nil); !errors.Is(err, store.ErrQueueFull) {
 		t.Errorf("CreateSession beyond the queue limit: %v, want ErrQueueFull", err)
 	}
 	if listed, err := st.Sessions(ctx, agent.ID, uuid.Max, 10); err != nil || len(listed) != 1 {
 		t.Errorf("Sessions = %+v, %v, want only the session that was created", listed, err)
+	}
+}
+
+// A session that an agent opens names the session from which the agent
+// called and the first session of the chain, one deeper.
+func TestSessionChains(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	agent := st.agentOf("opencode")
+	first, _, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), 0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Parent != uuid.Nil || first.Root != uuid.Nil || first.Depth != 0 || first.RootID() != first.ID {
+		t.Errorf("a client's session = %+v, want no chain", first)
+	}
+	second, _, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), 0, &first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	third, _, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), 0, &second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read, err := st.Session(ctx, third.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, got := range []store.Session{third, read} {
+		if got.Parent != second.ID || got.Root != first.ID || got.Depth != 2 || got.RootID() != first.ID {
+			t.Errorf("the third session = %+v, want the second as its parent, the first as its root, at depth 2", got)
+		}
+	}
+	if second.Parent != first.ID || second.Root != first.ID || second.Depth != 1 {
+		t.Errorf("the second session = %+v, want the first as its parent and root, at depth 1", second)
 	}
 }
 
