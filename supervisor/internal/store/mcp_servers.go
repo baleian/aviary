@@ -24,7 +24,7 @@ func (s *Store) CreateMcpServer(ctx context.Context, server McpServer) (McpServe
 	}
 	row, err := s.queries.CreateMcpServer(ctx, db.CreateMcpServerParams{
 		ID: id, SpaceID: spaceOr(server.Space), Name: server.Name, Transport: server.Transport, Url: columns.url,
-		Headers: columns.headers, Command: columns.command, Args: columns.args, Env: columns.env,
+		Headers: columns.headers, Command: columns.command, Args: columns.args, Env: columns.env, Auth: authOr(server.Auth),
 	})
 	if err != nil {
 		return McpServer{}, err
@@ -69,7 +69,7 @@ func (s *Store) ReplaceMcpServer(ctx context.Context, server McpServer) (McpServ
 	}
 	row, err := s.queries.ReplaceMcpServer(ctx, db.ReplaceMcpServerParams{
 		ID: server.ID, Name: server.Name, Transport: server.Transport, Url: columns.url, Headers: columns.headers,
-		Command: columns.command, Args: columns.args, Env: columns.env,
+		Command: columns.command, Args: columns.args, Env: columns.env, Auth: authOr(server.Auth),
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return McpServer{}, ErrNotFound
@@ -124,7 +124,7 @@ func columnsOf(server McpServer) (mcpServerColumns, error) {
 
 func mcpServerFrom(row db.McpServer) (McpServer, error) {
 	server := McpServer{
-		ID: row.ID, Space: row.SpaceID, Name: row.Name, Transport: row.Transport,
+		ID: row.ID, Space: row.SpaceID, Name: row.Name, Transport: row.Transport, Auth: row.Auth,
 		CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
 	}
 	if row.Url != nil {

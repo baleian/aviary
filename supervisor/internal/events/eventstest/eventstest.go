@@ -76,6 +76,34 @@ func words(from, to int) []string {
 // own. The log may be shared with other tests, so each test uses its own
 // turns.
 func Run(t *testing.T, open func(t *testing.T) events.Log) {
+	t.Run("a kept value lasts until its time", func(t *testing.T) {
+		t.Parallel()
+		log, name := open(t), uuid.NewString()
+		if _, found, err := log.Kept(ctx, name); err != nil || found {
+			t.Fatalf("Kept of a name that holds nothing = %t, %v", found, err)
+		}
+		for _, value := range []string{"first", "second"} {
+			if err := log.Keep(ctx, name, value, time.Now().Add(time.Hour)); err != nil {
+				t.Fatal(err)
+			}
+			if kept, found, err := log.Kept(ctx, name); err != nil || !found || kept != value {
+				t.Errorf("Kept = %q, %t, %v, want %q", kept, found, err, value)
+			}
+		}
+		if err := log.Keep(ctx, name, "past", time.Now().Add(-time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		if kept, found, err := log.Kept(ctx, name); err != nil || found {
+			t.Errorf("Kept of a value whose time has passed = %q, %t, %v", kept, found, err)
+		}
+		if err := log.Keep(ctx, name, "soon", time.Now().Add(300*time.Millisecond)); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Second)
+		if kept, found, err := log.Kept(ctx, name); err != nil || found {
+			t.Errorf("Kept after the value's time = %q, %t, %v", kept, found, err)
+		}
+	})
 	t.Run("receive records each message once and in order", func(t *testing.T) {
 		t.Parallel()
 		log, turn := open(t), uuid.New()

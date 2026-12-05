@@ -99,3 +99,27 @@ func TestEgressRules(t *testing.T) {
 		t.Errorf("two secrets for a header: %v, want an error", err)
 	}
 }
+
+// A pattern matches a host name of one more label than its own, and only on
+// its scheme and port.
+func TestHostsMatch(t *testing.T) {
+	t.Parallel()
+	pattern := Host{TLS: true, Name: "*.example.com", Port: 443}
+	for host, want := range map[Host]bool{
+		{TLS: true, Name: "api.example.com", Port: 443}:   true,
+		{TLS: true, Name: "example.com", Port: 443}:       false,
+		{TLS: true, Name: "a.api.example.com", Port: 443}: false,
+		{TLS: false, Name: "api.example.com", Port: 443}:  false,
+		{TLS: true, Name: "api.example.com", Port: 8443}:  false,
+	} {
+		if got := pattern.Matches(host); got != want {
+			t.Errorf("%+v matches %+v: %t, want %t", pattern, host, got, want)
+		}
+	}
+	if !(Host{TLS: true, Name: "*", Port: 443}).Matches(Host{TLS: true, Name: "any.example.org", Port: 443}) {
+		t.Error("* does not match a host name")
+	}
+	if (Host{TLS: true, Name: "api.example.com", Port: 443}).Matches(Host{TLS: true, Name: "web.example.com", Port: 443}) {
+		t.Error("a host name matches another")
+	}
+}

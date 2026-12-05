@@ -173,9 +173,26 @@ func TestSignIn(t *testing.T) {
 		t.Errorf("the administrator sends to carol's session: %v, want forbidden", err)
 	}
 
+	// A provider and an MCP server of the user's token get the token of
+	// the session's owner.
+	tokened := createAs(t, bob, "/v1/providers", v1.Provider{Name: "mock of the user's token", URL: mockURL, Auth: v1.AuthUserToken})
+	web := createAs(t, bob, "/v1/mcp-servers", v1.McpServer{
+		Name: "web", Transport: v1.TransportHTTP, URL: "http://" + mcpHost + "/mcp", Auth: v1.AuthUserToken,
+	})
+	helper := createAs(t, bob, "/v1/agents", v1.Agent{
+		Name: "signed-in helper", Harness: harnesses[0], Provider: tokened, Model: "mock", McpServers: []string{web},
+	})
+	asked := talkAs(t, carol, helper)
+	subject := meOf(t, carol).Subject
+	if whose := asked.run("whose"); !strings.Contains(whose.said(), "the token of "+subject) {
+		t.Errorf("the model of the user's token said %q, want the token of carol, %s", whose.said(), subject)
+	}
+	if heard := asked.run(`use web headers {"names": ["authorization"]}`); !strings.Contains(heard.said(), "authorization: Bearer "+carol) {
+		t.Errorf("the MCP server of the user's token was not sent carol's token: said %q", heard.said())
+	}
+
 	// The egress gateway's log names carol as the user of her session's
 	// requests.
-	subject := meOf(t, carol).Subject
 	eventually(t, soon, "the egress log has no request of carol's session", func() bool {
 		for _, line := range egressLog(t) {
 			if line["session"] == c.session && line["authority"] == mockHost {

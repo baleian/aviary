@@ -1,6 +1,6 @@
 -- name: CreateProvider :one
-insert into providers (id, space_id, name, url, headers, api_key, api_key_sealed)
-values (@id, @space_id, @name, @url, sqlc.narg(headers), sqlc.narg(api_key), sqlc.narg(api_key_sealed))
+insert into providers (id, space_id, name, url, headers, api_key, api_key_sealed, auth)
+values (@id, @space_id, @name, @url, sqlc.narg(headers), sqlc.narg(api_key), sqlc.narg(api_key_sealed), @auth)
 returning *;
 
 -- name: GetProvider :one
@@ -14,7 +14,7 @@ order by created_at, id;
 
 -- name: ReplaceProvider :one
 update providers set name = @name, url = @url, headers = sqlc.narg(headers), api_key = sqlc.narg(api_key),
-       api_key_sealed = sqlc.narg(api_key_sealed), updated_at = now()
+       api_key_sealed = sqlc.narg(api_key_sealed), auth = @auth, updated_at = now()
 where id = @id
 returning *;
 
@@ -22,9 +22,9 @@ returning *;
 delete from providers where id = @id;
 
 -- name: CreateMcpServer :one
-insert into mcp_servers (id, space_id, name, transport, url, headers, command, args, env)
+insert into mcp_servers (id, space_id, name, transport, url, headers, command, args, env, auth)
 values (@id, @space_id, @name, @transport, sqlc.narg(url), sqlc.narg(headers), sqlc.narg(command), sqlc.narg(args),
-        sqlc.narg(env))
+        sqlc.narg(env), @auth)
 returning *;
 
 -- name: GetMcpServer :one
@@ -38,7 +38,7 @@ order by created_at, id;
 
 -- name: ReplaceMcpServer :one
 update mcp_servers set name = @name, transport = @transport, url = sqlc.narg(url), headers = sqlc.narg(headers),
-       command = sqlc.narg(command), args = sqlc.narg(args), env = sqlc.narg(env), updated_at = now()
+       command = sqlc.narg(command), args = sqlc.narg(args), env = sqlc.narg(env), auth = @auth, updated_at = now()
 where id = @id
 returning *;
 
@@ -282,10 +282,11 @@ select id from turns
 where session_id = @session_id and ended_at is null and state = 'running';
 
 -- name: RunningProvider :one
--- Returns the session's running turn, its agent and the agent's space, and
--- the provider of the agent's model. The index of the unfinished turns
--- serves it.
+-- Returns the session's running turn, its agent and the agent's space, the
+-- session's owner, and the provider of the agent's model. The index of the
+-- unfinished turns serves it.
 select turns.id as turn_id, sessions.agent_id, coalesce(sessions.sandbox, '')::text as sandbox, spaces.name as space,
+       coalesce(sessions.owner_issuer, '')::text as owner_issuer, coalesce(sessions.owner_subject, '')::text as owner_subject,
        sqlc.embed(providers)
 from turns
 join sessions on sessions.id = turns.session_id
@@ -295,9 +296,10 @@ join providers on providers.id = agents.provider_id
 where turns.session_id = @session_id and turns.ended_at is null and turns.state = 'running';
 
 -- name: RunningMcpServer :one
--- Returns the session's running turn, its agent and the agent's space, and
--- the MCP server, if the agent uses the server.
+-- Returns the session's running turn, its agent and the agent's space, the
+-- session's owner, and the MCP server, if the agent uses the server.
 select turns.id as turn_id, sessions.agent_id, coalesce(sessions.sandbox, '')::text as sandbox, spaces.name as space,
+       coalesce(sessions.owner_issuer, '')::text as owner_issuer, coalesce(sessions.owner_subject, '')::text as owner_subject,
        sqlc.embed(mcp_servers)
 from turns
 join sessions on sessions.id = turns.session_id

@@ -53,7 +53,9 @@ func (d *Driver) setUp(ctx context.Context, turn store.FollowedTurn) (setup, err
 	}
 	set := setup{egress: sandbox.Egress{Hosts: slices.Clone(d.config.Hosts)}}
 	headers := map[string]string{}
-	if !provider.APIKey.IsZero() {
+	// The gateway puts the provider's key, or the token of the session's
+	// owner, into the requests' authorization header.
+	if !provider.APIKey.IsZero() || provider.Auth == store.AuthUserToken {
 		set.egress.Secrets = append(set.egress.Secrets, sandbox.Secret{
 			Host: host, Header: "authorization", Prefix: "Bearer ", URI: gateway.ProviderKey(provider.ID, host),
 		})
@@ -124,13 +126,21 @@ func (d *Driver) setUp(ctx context.Context, turn store.FollowedTurn) (setup, err
 			continue
 		}
 		given.URL = address
-		if len(server.Headers) == 0 {
+		names := make([]string, 0, len(server.Headers)+1)
+		for _, header := range server.Headers {
+			names = append(names, header.Name)
+		}
+		if server.Auth == store.AuthUserToken {
+			names = append(names, "authorization")
+		}
+		if len(names) == 0 {
 			set.egress.Hosts = append(set.egress.Hosts, host)
 		} else {
-			// The gateway reads the requests to a server with headers.
+			// The gateway reads the requests to a server with headers, and
+			// puts their values in.
 			set.egress.Read = append(set.egress.Read, host)
-			for _, header := range server.Headers {
-				given.Headers = append(given.Headers, sandbox.McpHeader{Name: header.Name, Value: gateway.Placeholder})
+			for _, name := range names {
+				given.Headers = append(given.Headers, sandbox.McpHeader{Name: name, Value: gateway.Placeholder})
 			}
 			given.Headers = append(given.Headers, sandbox.McpHeader{Name: gateway.ServerHeader, Value: server.ID.String()})
 		}

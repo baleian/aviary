@@ -104,15 +104,23 @@ type Provider struct {
 	Headers []Header `json:"headers,omitempty"`
 	// APIKey is the endpoint's key, if it takes one. Every request to the
 	// endpoint carries it as a bearer token.
-	APIKey    *Credential `json:"api_key,omitempty"`
-	CreatedAt time.Time   `json:"created_at"`
-	UpdatedAt time.Time   `json:"updated_at"`
+	APIKey *Credential `json:"api_key,omitempty"`
+	// Auth is AuthUserToken for a provider whose requests carry the token of
+	// the session's owner as a bearer token, in place of a key. It is empty
+	// for one that has a key or none.
+	Auth      string    `json:"auth,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 // Providers is the response that lists the providers.
 type Providers struct {
 	Providers []Provider `json:"providers"`
 }
+
+// AuthUserToken authorizes the requests to an endpoint with the token of the
+// session's owner, where callers sign in.
+const AuthUserToken = "user_token"
 
 // Transports of MCP servers.
 const (
@@ -136,6 +144,9 @@ type McpServer struct {
 	// puts into it.
 	URL     string   `json:"url,omitempty"`
 	Headers []Header `json:"headers,omitempty"`
+	// Auth is AuthUserToken for a server over TransportHTTP whose requests
+	// carry the token of the session's owner as a bearer token.
+	Auth string `json:"auth,omitempty"`
 	// Command, Args and Env are the command of a server over
 	// TransportStdio, its arguments and its environment variables. They
 	// reach the sandbox as they are.

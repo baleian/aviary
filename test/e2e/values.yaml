@@ -13,6 +13,12 @@ sandbox:
 encryption:
   secret: aviary-encryption
   key: k1
+# The mock model server and MCP server take the users' tokens where callers
+# sign in, after make keycloak.
+auth:
+  userTokenHosts:
+    - http://mock-llm.aviary-e2e.svc.cluster.local
+    - http://mock-mcp.aviary-e2e.svc.cluster.local
 egress:
   allowedHosts:
     - http://mock-llm.aviary-e2e.svc.cluster.local

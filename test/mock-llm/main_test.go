@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bufio"
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -950,5 +951,30 @@ func TestLockedMcpServer(t *testing.T) {
 		if response.StatusCode != http.StatusUnauthorized || response.Header.Get("WWW-Authenticate") != want {
 			t.Errorf("%s: got %d with %q", path, response.StatusCode, response.Header.Get("WWW-Authenticate"))
 		}
+	}
+}
+
+// A request with a user's token, a JWT, is taken, and the model tells whose
+// token it is. A request with the key is the key's.
+func TestUserTokens(t *testing.T) {
+	t.Parallel()
+	model := httptest.NewServer(newMock(apiKey))
+	defer model.Close()
+	encode := func(part string) string { return base64.RawURLEncoding.EncodeToString([]byte(part)) }
+	token := encode(`{"alg":"none"}`) + "." + encode(`{"sub":"alice"}`) + "." + encode("signature")
+	ask := map[string]any{"model": "mock", "stream": true, "messages": []map[string]any{{"role": "user", "content": "whose"}}}
+	for key, want := range map[string]string{token: "the token of alice", apiKey: "the key"} {
+		status, stream, refusal := events(t, model.URL+"/v1/chat/completions", key, ask)
+		var said string
+		for _, chunk := range stream {
+			said += str(at(chunk, "choices", 0, "delta", "content"))
+		}
+		if status != http.StatusOK || said != want {
+			t.Errorf("whose, with %s: status %d %s, said %q, want %q", key, status, refusal, said, want)
+		}
+	}
+	notAToken := encode(`{"alg":"none"}`) + "." + encode(`{}`) + "." + encode("signature")
+	if status, _, _ := events(t, model.URL+"/v1/chat/completions", notAToken, ask); status != http.StatusUnauthorized {
+		t.Errorf("a JWT without a subject: status %d, want 401", status)
 	}
 }

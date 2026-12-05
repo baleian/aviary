@@ -37,6 +37,23 @@ type Host struct {
 	Port int
 }
 
+// Matches reports whether the host is h, or one that h matches if it is a
+// pattern: "*" matches any host name, and "*.example.com" a host name of one
+// more label than example.com.
+func (h Host) Matches(host Host) bool {
+	if h.TLS != host.TLS || h.Port != host.Port {
+		return false
+	}
+	switch {
+	case h.Name == "*":
+		return true
+	case strings.HasPrefix(h.Name, "*."):
+		label, rest, found := strings.Cut(host.Name, ".")
+		return found && label != "" && rest == h.Name[len("*."):]
+	}
+	return h.Name == host.Name
+}
+
 // Secret goes into a header of the requests to its host: the gateway replaces
 // the header's value with Prefix followed by the secret that URI names, or,
 // if Audience is set, by a JWT that Substrate signs for the sandbox with that

@@ -355,7 +355,10 @@ func (s *Store) RunningProvider(ctx context.Context, sessionID uuid.UUID) (Origi
 		return Origin{}, Provider{}, err
 	}
 	provider, err := providerFrom(row.Provider)
-	return Origin{TurnID: row.TurnID, SessionID: sessionID, AgentID: row.AgentID, Space: row.Space, Sandbox: row.Sandbox}, provider, err
+	return Origin{
+		TurnID: row.TurnID, SessionID: sessionID, AgentID: row.AgentID, Space: row.Space, Sandbox: row.Sandbox,
+		Owner: Owner{Issuer: row.OwnerIssuer, Subject: row.OwnerSubject},
+	}, provider, err
 }
 
 // RunningMcpServer returns the turn that runs in the session, and the MCP
@@ -370,7 +373,10 @@ func (s *Store) RunningMcpServer(ctx context.Context, sessionID, serverID uuid.U
 		return Origin{}, McpServer{}, err
 	}
 	server, err := mcpServerFrom(row.McpServer)
-	return Origin{TurnID: row.TurnID, SessionID: sessionID, AgentID: row.AgentID, Space: row.Space, Sandbox: row.Sandbox}, server, err
+	return Origin{
+		TurnID: row.TurnID, SessionID: sessionID, AgentID: row.AgentID, Space: row.Space, Sandbox: row.Sandbox,
+		Owner: Owner{Issuer: row.OwnerIssuer, Subject: row.OwnerSubject},
+	}, server, err
 }
 
 // LastDispatchedTurn returns the session's dispatched turn with the highest

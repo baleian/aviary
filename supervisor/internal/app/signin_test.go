@@ -10,14 +10,21 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/a2aproject/a2a-go/v2/a2aclient"
 	"github.com/google/uuid"
+	credprovider "go.ate.dev/substrate/api/credprovider/v1"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/auth"
 	"aviary/supervisor/internal/auth/authtest"
+	"aviary/supervisor/internal/gateway"
+	"aviary/supervisor/internal/sandbox"
+	"aviary/supervisor/internal/sandbox/runnertest"
 	"aviary/supervisor/internal/store"
 )
 
@@ -383,4 +390,83 @@ func TestRolesInSpaces(t *testing.T) {
 	if status, _ := s.requestAs(admin.token, "DELETE", "/v1/sessions/"+mine.ContextID, "", nil); status != http.StatusOK {
 		t.Errorf("the administrator ends the session of %s: status %d", member.name, status)
 	}
+}
+
+// Where callers sign in, a provider or an MCP server at a host that the
+// installation names can take the token of the session's owner in place of a
+// key. The egress gateway gives it the token of the owner's latest message,
+// while the token lasts.
+func TestUserTokens(t *testing.T) {
+	t.Parallel()
+	i, issuer := signingIn(t)
+	gatewayHost := sandbox.Host{TLS: true, Name: "gateway.example.com", Port: 443}
+	i.userTokenHosts = []sandbox.Host{gatewayHost}
+	s := i.supervisor()
+	admin := issuer.TokenWith(t, map[string]any{"sub": "ada", "groups": []string{"aviary-admins"}})
+	for _, refused := range []struct{ path, body string }{
+		{"/v1/providers", `{"name": "models", "url": "https://elsewhere.example.com/v1", "auth": "user_token"}`},
+		{"/v1/providers", `{"name": "models", "url": "https://gateway.example.com/v1", "auth": "user_token", "api_key": {"value": "sk"}}`},
+		{"/v1/providers", `{"name": "models", "url": "https://gateway.example.com/v1", "auth": "fixed"}`},
+		{"/v1/mcp-servers", `{"name": "tools", "transport": "stdio", "command": "uvx", "auth": "user_token"}`},
+		{"/v1/mcp-servers", `{"name": "tools", "transport": "http", "url": "https://gateway.example.com/mcp", "auth": "user_token",
+			"headers": [{"name": "authorization", "value": "Bearer a"}]}`},
+		{"/v1/mcp-servers", `{"name": "tools", "transport": "http", "url": "https://elsewhere.example.com/mcp", "auth": "user_token"}`},
+	} {
+		if status, code := s.refusedAs(admin, "POST", refused.path, refused.body); status != http.StatusBadRequest || code != "invalid_request" {
+			t.Errorf("POST %s %s: %d %s, want 400 invalid_request", refused.path, refused.body, status, code)
+		}
+	}
+	var provider v1.Provider
+	if status, _ := s.requestAs(admin, "POST", "/v1/providers", `{"name": "models", "url": "https://gateway.example.com/v1", "auth": "user_token"}`, &provider); status != http.StatusCreated || provider.Auth != v1.AuthUserToken {
+		t.Fatalf("a provider of the user's token: status %d, %+v", status, provider)
+	}
+	var server v1.McpServer
+	if status, _ := s.requestAs(admin, "POST", "/v1/mcp-servers", `{"name": "tools", "transport": "http", "url": "https://gateway.example.com/mcp",
+		"auth": "user_token", "headers": [{"name": "x-region", "value": "eu"}]}`, &server); status != http.StatusCreated || server.Auth != v1.AuthUserToken {
+		t.Fatalf("an MCP server of the user's token: status %d, %+v", status, server)
+	}
+	var agent v1.Agent
+	s.requestAs(admin, "POST", "/v1/agents", `{"name": "an agent", "harness": "opencode", "model": "a-model", "provider": "`+provider.ID+
+		`", "mcp_servers": ["`+server.ID+`"]}`, &agent)
+
+	// The token of each owner's latest message goes to the endpoints of its
+	// sessions, until it expires.
+	begin := func(token string) string {
+		t.Helper()
+		sent := tell(t, s.remoteAs(agent.ID, token), saying("", "hello"))
+		given := s.service.TurnWith(t, string(sent.ID))
+		given.Tell("started", started)
+		if mcp := given.McpServers; len(mcp) != 1 || !slices.Contains(mcp[0].Headers, runnertest.McpHeader{Name: "authorization", Value: gateway.Placeholder}) {
+			t.Errorf("the MCP server given to the runner = %+v, want a placeholder for authorization", mcp)
+		}
+		return "spiffe://substrate-actor.local/actor/" + atespace + "/" + given.Sandbox
+	}
+	fetch := func(actor string) (string, error) {
+		t.Helper()
+		answer, err := s.gateway.FetchSecret(context.Background(), &credprovider.FetchSecretRequest{
+			Uri: gateway.ProviderKey(uuid.MustParse(provider.ID), gatewayHost), ActorSpiffeId: actor,
+		})
+		return string(answer.GetOpaqueBytes()), err
+	}
+	if value, err := fetch(begin(admin)); err != nil || value != admin {
+		t.Errorf("the key of the provider = %q, %v, want the owner's token", value, err)
+	}
+	brief := issuer.TokenWith(t, map[string]any{"sub": "bo", "groups": []string{"aviary-admins"}, "exp": time.Now().Add(2 * time.Second).Unix()})
+	actor := begin(brief)
+	if value, err := fetch(actor); err != nil || value != brief {
+		t.Errorf("the key of the provider = %q, %v, want the token of its session's owner", value, err)
+	}
+	time.Sleep(3 * time.Second)
+	if _, err := fetch(actor); status.Code(err) != codes.PermissionDenied {
+		t.Errorf("the key of the provider after the owner's token expired: %v, want PermissionDenied", err)
+	}
+}
+
+// Where callers do not sign in, nothing takes a user's token.
+func TestUserTokensNeedSignIn(t *testing.T) {
+	t.Parallel()
+	i := install(t)
+	i.userTokenHosts = []sandbox.Host{{TLS: true, Name: "gateway.example.com", Port: 443}}
+	s := i.supervisor()
+	s.refused(http.StatusBadRequest, "POST", "/v1/providers", `{"name": "models", "url": "https://gateway.example.com/v1", "auth": "user_token"}`)
 }

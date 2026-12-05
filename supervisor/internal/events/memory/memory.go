@@ -29,6 +29,14 @@ type Log struct {
 	followed map[uuid.UUID]lease
 	// watchers holds the callbacks of each channel.
 	watchers map[string]map[*func(uuid.UUID)]struct{}
+	// kept holds the values that Keep keeps, by their names.
+	kept map[string]kept
+}
+
+// kept is a value that Keep keeps, until a time.
+type kept struct {
+	value string
+	until time.Time
 }
 
 type lease struct {
@@ -51,8 +59,26 @@ type turn struct {
 func New() *Log {
 	return &Log{
 		turns: map[uuid.UUID]*turn{}, deleted: map[uuid.UUID]int{}, followed: map[uuid.UUID]lease{},
-		watchers: map[string]map[*func(uuid.UUID)]struct{}{},
+		watchers: map[string]map[*func(uuid.UUID)]struct{}{}, kept: map[string]kept{},
 	}
+}
+
+func (l *Log) Keep(_ context.Context, name, value string, until time.Time) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.kept[name] = kept{value: value, until: until}
+	return nil
+}
+
+func (l *Log) Kept(_ context.Context, name string) (string, bool, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	found, ok := l.kept[name]
+	if !ok || !time.Now().Before(found.until) {
+		delete(l.kept, name)
+		return "", false, nil
+	}
+	return found.value, true, nil
 }
 
 // Close does nothing, since the Supervisors of a test share the log.

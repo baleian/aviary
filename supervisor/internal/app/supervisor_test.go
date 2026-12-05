@@ -79,6 +79,8 @@ type installation struct {
 	// keys seal the secrets that the API takes, unless a test takes them
 	// away.
 	keys *secret.Keys
+	// userTokenHosts are the hosts that may get the users' tokens.
+	userTokenHosts []sandbox.Host
 }
 
 // install returns an installation without Supervisors, with the harnesses
@@ -148,7 +150,10 @@ func (i *installation) supervisor() *supervisor {
 	stopped := make(chan error, 1)
 	ev := events.New(i.log, time.Hour)
 	go func() {
-		callers := api.Callers{Sandboxes: i.tokens, Atespace: atespace, People: i.people, Admins: i.admins, DefaultSpace: i.defaultSpace}
+		callers := api.Callers{
+			Sandboxes: i.tokens, Atespace: atespace, People: i.people, Admins: i.admins, DefaultSpace: i.defaultSpace,
+			UserTokenHosts: i.userTokenHosts,
+		}
 		stopped <- serveOn(ctx, on, i.store, ev, i.service, i.config, i.address, nil, callers, i.declared, i.keys)
 	}()
 	s.stop = sync.OnceFunc(func() {

@@ -125,6 +125,15 @@ func TestRegistering(t *testing.T) {
 		t.Error("a file with a field that a server does not have was taken")
 	}
 
+	if _, err := run(t, server.URL, "providers", "create", "--name", "gateway", "--url", "https://gateway.example.com/v1", "--user-token"); err != nil {
+		t.Fatal(err)
+	}
+	var gateway v1.Provider
+	json.Unmarshal(fake.body("/v1/providers"), &gateway)
+	if gateway.Auth != v1.AuthUserToken || gateway.APIKey != nil {
+		t.Errorf("provider sent = %s, want one of the user's token", fake.body("/v1/providers"))
+	}
+
 	if _, err := run(t, server.URL, "agents", "create", "--provider", "nobody"); err == nil || !strings.Contains(err.Error(), `no model provider is "nobody"`) {
 		t.Errorf("an agent of a provider that does not exist: %v", err)
 	}

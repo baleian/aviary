@@ -41,13 +41,23 @@ type installation struct {
 	turn         uuid.UUID
 	// keys seal the provider's key and the servers' authorization headers.
 	keys *secret.Keys
+	// tokens holds the tokens of the sessions' owners.
+	tokens tokens
+}
+
+// tokens holds the tokens of the sessions' owners, as the event log does.
+type tokens map[store.Owner]string
+
+func (t tokens) Token(_ context.Context, owner store.Owner) (string, bool, error) {
+	token, found := t[owner]
+	return token, found, nil
 }
 
 func install(t *testing.T) *installation {
 	t.Helper()
 	st := storetest.Open(t, storetest.New(t))
-	keys := secrettest.Keys(t)
-	in := &installation{Service: New(st, "aviary", "host.example.com", keys), t: t, store: st, turn: uuid.New(), keys: keys}
+	keys, held := secrettest.Keys(t), tokens{}
+	in := &installation{Service: New(st, "aviary", "host.example.com", keys, held), t: t, store: st, turn: uuid.New(), keys: keys, tokens: held}
 	provider := store.Provider{
 		ID: uuid.New(), Name: "Example", URL: "https://api.example.com/v1",
 		Headers: []store.Header{{Name: "x-team", Credential: store.Credential{Plain: "birds"}}},
@@ -389,5 +399,47 @@ func TestHeadersOfAnMcpServer(t *testing.T) {
 	passing.chain = "egress_connect"
 	if answer, err := in.process(passing); err != nil || answer.GetImmediateResponse() != nil || answer.GetRequestHeaders().GetResponse() != nil {
 		t.Errorf("on a leg that reads no requests: %v, %v, want the request unchanged", answer, err)
+	}
+}
+
+// An endpoint of a user's token gets the token of the session's owner, while
+// it has not expired, in place of a key of its own.
+func TestUserTokens(t *testing.T) {
+	t.Parallel()
+	in := install(t)
+	in.run()
+	owner := store.Owner{Issuer: "https://idp.example.com", Subject: "alice"}
+	moved := in.provider
+	moved.APIKey, moved.Auth = store.Credential{}, store.AuthUserToken
+	if _, err := in.store.ReplaceProvider(ctx, moved); err != nil {
+		t.Fatal(err)
+	}
+	key := ProviderKey(in.provider.ID, sandbox.Host{TLS: true, Name: "api.example.com", Port: 443})
+	if _, err := in.fetch(key); status.Code(err) != codes.PermissionDenied {
+		t.Errorf("a user's token that is not kept: %v, want PermissionDenied", err)
+	}
+	in.tokens[owner] = "alices-token"
+	if value, err := in.fetch(key); err != nil || value != "alices-token" {
+		t.Errorf("the user's token = %q, %v", value, err)
+	}
+
+	server := in.used
+	server.Auth, server.Headers = store.AuthUserToken, server.Headers[1:]
+	if _, err := in.store.ReplaceMcpServer(ctx, server); err != nil {
+		t.Fatal(err)
+	}
+	answer, err := in.process(request{
+		actor: in.actor(), chain: mitmChain, host: "mcp.example.com", port: "443",
+		headers: map[string]string{ServerHeader: server.ID.String(), "authorization": Placeholder},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	set := map[string]string{}
+	for _, header := range answer.GetRequestHeaders().GetResponse().GetHeaderMutation().GetSetHeaders() {
+		set[header.GetHeader().GetKey()] = string(header.GetHeader().GetRawValue())
+	}
+	if set["authorization"] != "Bearer alices-token" || set["x-org"] != "aviary" {
+		t.Errorf("the headers of the MCP server = %v, want the user's token and x-org", set)
 	}
 }

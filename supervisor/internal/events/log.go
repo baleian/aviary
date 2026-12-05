@@ -60,6 +60,11 @@ type Log interface {
 	// done. It may miss announcements while the log is unreachable, and
 	// resumes when it is reachable again.
 	Watch(ctx context.Context, channel string, announced func(id uuid.UUID))
+	// Keep keeps the value under the name until the time, in place of what
+	// the name held. Past the time, the name holds nothing.
+	Keep(ctx context.Context, name, value string, until time.Time) error
+	// Kept returns the value that the name holds, and false if it holds none.
+	Kept(ctx context.Context, name string) (string, bool, error)
 	// Close closes the connection to the log.
 	Close()
 }

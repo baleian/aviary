@@ -187,10 +187,10 @@ func (q *Queries) CreateAgent(ctx context.Context, arg CreateAgentParams) (Agent
 }
 
 const createMcpServer = `-- name: CreateMcpServer :one
-insert into mcp_servers (id, space_id, name, transport, url, headers, command, args, env)
+insert into mcp_servers (id, space_id, name, transport, url, headers, command, args, env, auth)
 values ($1, $2, $3, $4, $5, $6, $7, $8,
-        $9)
-returning id, name, transport, url, headers, command, args, env, created_at, updated_at, space_id
+        $9, $10)
+returning id, name, transport, url, headers, command, args, env, created_at, updated_at, space_id, auth
 `
 
 type CreateMcpServerParams struct {
@@ -203,6 +203,7 @@ type CreateMcpServerParams struct {
 	Command   *string
 	Args      []byte
 	Env       []byte
+	Auth      string
 }
 
 func (q *Queries) CreateMcpServer(ctx context.Context, arg CreateMcpServerParams) (McpServer, error) {
@@ -216,6 +217,7 @@ func (q *Queries) CreateMcpServer(ctx context.Context, arg CreateMcpServerParams
 		arg.Command,
 		arg.Args,
 		arg.Env,
+		arg.Auth,
 	)
 	var i McpServer
 	err := row.Scan(
@@ -230,14 +232,15 @@ func (q *Queries) CreateMcpServer(ctx context.Context, arg CreateMcpServerParams
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.SpaceID,
+		&i.Auth,
 	)
 	return i, err
 }
 
 const createProvider = `-- name: CreateProvider :one
-insert into providers (id, space_id, name, url, headers, api_key, api_key_sealed)
-values ($1, $2, $3, $4, $5, $6, $7)
-returning id, name, url, headers, api_key, created_at, updated_at, space_id, api_key_sealed
+insert into providers (id, space_id, name, url, headers, api_key, api_key_sealed, auth)
+values ($1, $2, $3, $4, $5, $6, $7, $8)
+returning id, name, url, headers, api_key, created_at, updated_at, space_id, api_key_sealed, auth
 `
 
 type CreateProviderParams struct {
@@ -248,6 +251,7 @@ type CreateProviderParams struct {
 	Headers      []byte
 	ApiKey       *string
 	ApiKeySealed []byte
+	Auth         string
 }
 
 func (q *Queries) CreateProvider(ctx context.Context, arg CreateProviderParams) (Provider, error) {
@@ -259,6 +263,7 @@ func (q *Queries) CreateProvider(ctx context.Context, arg CreateProviderParams) 
 		arg.Headers,
 		arg.ApiKey,
 		arg.ApiKeySealed,
+		arg.Auth,
 	)
 	var i Provider
 	err := row.Scan(
@@ -271,6 +276,7 @@ func (q *Queries) CreateProvider(ctx context.Context, arg CreateProviderParams) 
 		&i.UpdatedAt,
 		&i.SpaceID,
 		&i.ApiKeySealed,
+		&i.Auth,
 	)
 	return i, err
 }
@@ -837,7 +843,7 @@ func (q *Queries) GetAgent(ctx context.Context, id uuid.UUID) (Agent, error) {
 }
 
 const getMcpServer = `-- name: GetMcpServer :one
-select id, name, transport, url, headers, command, args, env, created_at, updated_at, space_id from mcp_servers where id = $1
+select id, name, transport, url, headers, command, args, env, created_at, updated_at, space_id, auth from mcp_servers where id = $1
 `
 
 func (q *Queries) GetMcpServer(ctx context.Context, id uuid.UUID) (McpServer, error) {
@@ -855,12 +861,13 @@ func (q *Queries) GetMcpServer(ctx context.Context, id uuid.UUID) (McpServer, er
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.SpaceID,
+		&i.Auth,
 	)
 	return i, err
 }
 
 const getProvider = `-- name: GetProvider :one
-select id, name, url, headers, api_key, created_at, updated_at, space_id, api_key_sealed from providers where id = $1
+select id, name, url, headers, api_key, created_at, updated_at, space_id, api_key_sealed, auth from providers where id = $1
 `
 
 func (q *Queries) GetProvider(ctx context.Context, id uuid.UUID) (Provider, error) {
@@ -876,6 +883,7 @@ func (q *Queries) GetProvider(ctx context.Context, id uuid.UUID) (Provider, erro
 		&i.UpdatedAt,
 		&i.SpaceID,
 		&i.ApiKeySealed,
+		&i.Auth,
 	)
 	return i, err
 }
@@ -1213,7 +1221,7 @@ func (q *Queries) ListLastTurns(ctx context.Context, sessionIds []uuid.UUID) ([]
 }
 
 const listMcpServers = `-- name: ListMcpServers :many
-select id, name, transport, url, headers, command, args, env, created_at, updated_at, space_id from mcp_servers
+select id, name, transport, url, headers, command, args, env, created_at, updated_at, space_id, auth from mcp_servers
 where $1::uuid is null or space_id = $1
 order by created_at, id
 `
@@ -1240,6 +1248,7 @@ func (q *Queries) ListMcpServers(ctx context.Context, spaceID *uuid.UUID) ([]Mcp
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.SpaceID,
+			&i.Auth,
 		); err != nil {
 			return nil, err
 		}
@@ -1308,7 +1317,7 @@ func (q *Queries) ListOwnedSessions(ctx context.Context, arg ListOwnedSessionsPa
 }
 
 const listProviders = `-- name: ListProviders :many
-select id, name, url, headers, api_key, created_at, updated_at, space_id, api_key_sealed from providers
+select id, name, url, headers, api_key, created_at, updated_at, space_id, api_key_sealed, auth from providers
 where $1::uuid is null or space_id = $1
 order by created_at, id
 `
@@ -1333,6 +1342,7 @@ func (q *Queries) ListProviders(ctx context.Context, spaceID *uuid.UUID) ([]Prov
 			&i.UpdatedAt,
 			&i.SpaceID,
 			&i.ApiKeySealed,
+			&i.Auth,
 		); err != nil {
 			return nil, err
 		}
@@ -1742,9 +1752,9 @@ func (q *Queries) ReplaceAgent(ctx context.Context, arg ReplaceAgentParams) (Age
 
 const replaceMcpServer = `-- name: ReplaceMcpServer :one
 update mcp_servers set name = $1, transport = $2, url = $3, headers = $4,
-       command = $5, args = $6, env = $7, updated_at = now()
-where id = $8
-returning id, name, transport, url, headers, command, args, env, created_at, updated_at, space_id
+       command = $5, args = $6, env = $7, auth = $8, updated_at = now()
+where id = $9
+returning id, name, transport, url, headers, command, args, env, created_at, updated_at, space_id, auth
 `
 
 type ReplaceMcpServerParams struct {
@@ -1755,6 +1765,7 @@ type ReplaceMcpServerParams struct {
 	Command   *string
 	Args      []byte
 	Env       []byte
+	Auth      string
 	ID        uuid.UUID
 }
 
@@ -1767,6 +1778,7 @@ func (q *Queries) ReplaceMcpServer(ctx context.Context, arg ReplaceMcpServerPara
 		arg.Command,
 		arg.Args,
 		arg.Env,
+		arg.Auth,
 		arg.ID,
 	)
 	var i McpServer
@@ -1782,15 +1794,16 @@ func (q *Queries) ReplaceMcpServer(ctx context.Context, arg ReplaceMcpServerPara
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.SpaceID,
+		&i.Auth,
 	)
 	return i, err
 }
 
 const replaceProvider = `-- name: ReplaceProvider :one
 update providers set name = $1, url = $2, headers = $3, api_key = $4,
-       api_key_sealed = $5, updated_at = now()
-where id = $6
-returning id, name, url, headers, api_key, created_at, updated_at, space_id, api_key_sealed
+       api_key_sealed = $5, auth = $6, updated_at = now()
+where id = $7
+returning id, name, url, headers, api_key, created_at, updated_at, space_id, api_key_sealed, auth
 `
 
 type ReplaceProviderParams struct {
@@ -1799,6 +1812,7 @@ type ReplaceProviderParams struct {
 	Headers      []byte
 	ApiKey       *string
 	ApiKeySealed []byte
+	Auth         string
 	ID           uuid.UUID
 }
 
@@ -1809,6 +1823,7 @@ func (q *Queries) ReplaceProvider(ctx context.Context, arg ReplaceProviderParams
 		arg.Headers,
 		arg.ApiKey,
 		arg.ApiKeySealed,
+		arg.Auth,
 		arg.ID,
 	)
 	var i Provider
@@ -1822,13 +1837,15 @@ func (q *Queries) ReplaceProvider(ctx context.Context, arg ReplaceProviderParams
 		&i.UpdatedAt,
 		&i.SpaceID,
 		&i.ApiKeySealed,
+		&i.Auth,
 	)
 	return i, err
 }
 
 const runningMcpServer = `-- name: RunningMcpServer :one
 select turns.id as turn_id, sessions.agent_id, coalesce(sessions.sandbox, '')::text as sandbox, spaces.name as space,
-       mcp_servers.id, mcp_servers.name, mcp_servers.transport, mcp_servers.url, mcp_servers.headers, mcp_servers.command, mcp_servers.args, mcp_servers.env, mcp_servers.created_at, mcp_servers.updated_at, mcp_servers.space_id
+       coalesce(sessions.owner_issuer, '')::text as owner_issuer, coalesce(sessions.owner_subject, '')::text as owner_subject,
+       mcp_servers.id, mcp_servers.name, mcp_servers.transport, mcp_servers.url, mcp_servers.headers, mcp_servers.command, mcp_servers.args, mcp_servers.env, mcp_servers.created_at, mcp_servers.updated_at, mcp_servers.space_id, mcp_servers.auth
 from turns
 join sessions on sessions.id = turns.session_id
 join agents on agents.id = sessions.agent_id
@@ -1845,15 +1862,17 @@ type RunningMcpServerParams struct {
 }
 
 type RunningMcpServerRow struct {
-	TurnID    uuid.UUID
-	AgentID   uuid.UUID
-	Sandbox   string
-	Space     string
-	McpServer McpServer
+	TurnID       uuid.UUID
+	AgentID      uuid.UUID
+	Sandbox      string
+	Space        string
+	OwnerIssuer  string
+	OwnerSubject string
+	McpServer    McpServer
 }
 
-// Returns the session's running turn, its agent and the agent's space, and
-// the MCP server, if the agent uses the server.
+// Returns the session's running turn, its agent and the agent's space, the
+// session's owner, and the MCP server, if the agent uses the server.
 func (q *Queries) RunningMcpServer(ctx context.Context, arg RunningMcpServerParams) (RunningMcpServerRow, error) {
 	row := q.db.QueryRow(ctx, runningMcpServer, arg.SessionID, arg.ServerID)
 	var i RunningMcpServerRow
@@ -1862,6 +1881,8 @@ func (q *Queries) RunningMcpServer(ctx context.Context, arg RunningMcpServerPara
 		&i.AgentID,
 		&i.Sandbox,
 		&i.Space,
+		&i.OwnerIssuer,
+		&i.OwnerSubject,
 		&i.McpServer.ID,
 		&i.McpServer.Name,
 		&i.McpServer.Transport,
@@ -1873,13 +1894,15 @@ func (q *Queries) RunningMcpServer(ctx context.Context, arg RunningMcpServerPara
 		&i.McpServer.CreatedAt,
 		&i.McpServer.UpdatedAt,
 		&i.McpServer.SpaceID,
+		&i.McpServer.Auth,
 	)
 	return i, err
 }
 
 const runningProvider = `-- name: RunningProvider :one
 select turns.id as turn_id, sessions.agent_id, coalesce(sessions.sandbox, '')::text as sandbox, spaces.name as space,
-       providers.id, providers.name, providers.url, providers.headers, providers.api_key, providers.created_at, providers.updated_at, providers.space_id, providers.api_key_sealed
+       coalesce(sessions.owner_issuer, '')::text as owner_issuer, coalesce(sessions.owner_subject, '')::text as owner_subject,
+       providers.id, providers.name, providers.url, providers.headers, providers.api_key, providers.created_at, providers.updated_at, providers.space_id, providers.api_key_sealed, providers.auth
 from turns
 join sessions on sessions.id = turns.session_id
 join agents on agents.id = sessions.agent_id
@@ -1889,16 +1912,18 @@ where turns.session_id = $1 and turns.ended_at is null and turns.state = 'runnin
 `
 
 type RunningProviderRow struct {
-	TurnID   uuid.UUID
-	AgentID  uuid.UUID
-	Sandbox  string
-	Space    string
-	Provider Provider
+	TurnID       uuid.UUID
+	AgentID      uuid.UUID
+	Sandbox      string
+	Space        string
+	OwnerIssuer  string
+	OwnerSubject string
+	Provider     Provider
 }
 
-// Returns the session's running turn, its agent and the agent's space, and
-// the provider of the agent's model. The index of the unfinished turns
-// serves it.
+// Returns the session's running turn, its agent and the agent's space, the
+// session's owner, and the provider of the agent's model. The index of the
+// unfinished turns serves it.
 func (q *Queries) RunningProvider(ctx context.Context, sessionID uuid.UUID) (RunningProviderRow, error) {
 	row := q.db.QueryRow(ctx, runningProvider, sessionID)
 	var i RunningProviderRow
@@ -1907,6 +1932,8 @@ func (q *Queries) RunningProvider(ctx context.Context, sessionID uuid.UUID) (Run
 		&i.AgentID,
 		&i.Sandbox,
 		&i.Space,
+		&i.OwnerIssuer,
+		&i.OwnerSubject,
 		&i.Provider.ID,
 		&i.Provider.Name,
 		&i.Provider.Url,
@@ -1916,6 +1943,7 @@ func (q *Queries) RunningProvider(ctx context.Context, sessionID uuid.UUID) (Run
 		&i.Provider.UpdatedAt,
 		&i.Provider.SpaceID,
 		&i.Provider.ApiKeySealed,
+		&i.Provider.Auth,
 	)
 	return i, err
 }

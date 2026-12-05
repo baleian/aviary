@@ -33,6 +33,14 @@ auth:
   #   - claim: groups
   #     values: [aviary-admins]
   admins: []
+  # The hosts of the model providers and MCP servers that may take the token
+  # of a session's owner in place of a key of their own, as URLs whose paths
+  # are ignored, as egress.allowedHosts has them. The egress gateway puts the
+  # token of the owner's latest message into their requests, and the API
+  # refuses such a provider or server at any other host. Empty: none takes
+  # the users' tokens. For example:
+  #   - https://ai-gateway.example.com
+  userTokenHosts: []
 
 # The space default, which every installation has. Where callers sign in,
 # its editors register its agents, model providers and MCP servers, and talk

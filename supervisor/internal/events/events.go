@@ -7,6 +7,8 @@ package events
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"time"
 
@@ -154,6 +156,27 @@ func (s *Streams) Follow(ctx context.Context, turnID, follower uuid.UUID, lease 
 // or stops, so that the next Supervisor that asks can follow it at once.
 func (s *Streams) Leave(ctx context.Context, turnID, follower uuid.UUID) error {
 	return s.log.Leave(ctx, turnID, follower)
+}
+
+// KeepToken keeps the token of a person or a service until the token
+// expires, in place of the one kept before: the token of its latest message,
+// which the egress gateway puts into the requests of its sessions to the
+// endpoints that take it.
+func (s *Streams) KeepToken(ctx context.Context, owner store.Owner, token string, until time.Time) error {
+	return s.log.Keep(ctx, tokenName(owner), token, until)
+}
+
+// Token returns the token that is kept for a person or a service, and false
+// if none is, as when it expired.
+func (s *Streams) Token(ctx context.Context, owner store.Owner) (string, bool, error) {
+	return s.log.Kept(ctx, tokenName(owner))
+}
+
+// tokenName names the token of the owner by a hash of its issuer and
+// subject, which may hold any characters.
+func tokenName(owner store.Owner) string {
+	sum := sha256.Sum256([]byte(owner.Issuer + "\x00" + owner.Subject))
+	return "token:" + hex.EncodeToString(sum[:])
 }
 
 // AnnounceCancel tells every Supervisor that the turn was asked to stop,

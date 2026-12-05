@@ -32,7 +32,8 @@
             }
           }
         },
-        "admins": {"$ref": "#/$defs/rules"}
+        "admins": {"$ref": "#/$defs/rules"},
+        "userTokenHosts": {"type": "array", "items": {"type": "string", "pattern": "^https?://"}}
       }
     },
     "spaces": {

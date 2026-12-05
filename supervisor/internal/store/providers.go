@@ -28,7 +28,7 @@ func (s *Store) CreateProvider(ctx context.Context, provider Provider) (Provider
 	}
 	row, err := s.queries.CreateProvider(ctx, db.CreateProviderParams{
 		ID: id, SpaceID: spaceOr(provider.Space), Name: provider.Name, Url: provider.URL, Headers: headers,
-		ApiKey: optional(provider.APIKey.Plain), ApiKeySealed: provider.APIKey.Sealed,
+		ApiKey: optional(provider.APIKey.Plain), ApiKeySealed: provider.APIKey.Sealed, Auth: authOr(provider.Auth),
 	})
 	if err != nil {
 		return Provider{}, err
@@ -72,7 +72,7 @@ func (s *Store) ReplaceProvider(ctx context.Context, provider Provider) (Provide
 	}
 	row, err := s.queries.ReplaceProvider(ctx, db.ReplaceProviderParams{
 		ID: provider.ID, Name: provider.Name, Url: provider.URL, Headers: headers,
-		ApiKey: optional(provider.APIKey.Plain), ApiKeySealed: provider.APIKey.Sealed,
+		ApiKey: optional(provider.APIKey.Plain), ApiKeySealed: provider.APIKey.Sealed, Auth: authOr(provider.Auth),
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Provider{}, ErrNotFound
@@ -104,7 +104,7 @@ func providerFrom(row db.Provider) (Provider, error) {
 		return Provider{}, err
 	}
 	provider := Provider{
-		ID: row.ID, Space: row.SpaceID, Name: row.Name, URL: row.Url, Headers: headers,
+		ID: row.ID, Space: row.SpaceID, Name: row.Name, URL: row.Url, Headers: headers, Auth: row.Auth,
 		CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
 	}
 	if row.ApiKey != nil {

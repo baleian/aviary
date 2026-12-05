@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -23,8 +24,8 @@ var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 func serverShown(server store.McpServer, space string) v1.McpServer {
 	return v1.McpServer{
 		ID: server.ID.String(), Space: space, Name: server.Name, Transport: server.Transport, URL: server.URL,
-		Headers: headersShown(server.Headers), Command: server.Command, Args: server.Args, Env: server.Env,
-		CreatedAt: server.CreatedAt, UpdatedAt: server.UpdatedAt,
+		Headers: headersShown(server.Headers), Auth: authShown(server.Auth), Command: server.Command, Args: server.Args,
+		Env: server.Env, CreatedAt: server.CreatedAt, UpdatedAt: server.UpdatedAt,
 	}
 }
 
@@ -70,10 +71,25 @@ func (a *api) readServer(w http.ResponseWriter, r *http.Request, had *store.McpS
 			return store.McpServer{}, err
 		}
 		read.URL = request.URL
-	case v1.TransportStdio:
-		if request.URL != "" || len(request.Headers) > 0 {
-			return store.McpServer{}, invalid("url and headers are for a server over http")
+		switch request.Auth {
+		case "":
+			read.Auth = store.AuthFixed
+		case v1.AuthUserToken:
+			if slices.ContainsFunc(read.Headers, func(header store.Header) bool { return header.Name == "authorization" }) {
+				return store.McpServer{}, invalid("headers must not have authorization: the requests carry the user's token")
+			}
+			if err := a.userTokens(request.URL); err != nil {
+				return store.McpServer{}, err
+			}
+			read.Auth = store.AuthUserToken
+		default:
+			return store.McpServer{}, invalid("auth must be user_token, or left out")
 		}
+	case v1.TransportStdio:
+		if request.URL != "" || len(request.Headers) > 0 || request.Auth != "" {
+			return store.McpServer{}, invalid("url, headers and auth are for a server over http")
+		}
+		read.Auth = store.AuthFixed
 		if err := command(request.Command, request.Args, request.Env); err != nil {
 			return store.McpServer{}, err
 		}

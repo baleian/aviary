@@ -82,6 +82,7 @@ const (
 	authIssuers        = "AVIARY_AUTH_ISSUERS"
 	authAdmins         = "AVIARY_AUTH_ADMINS"
 	defaultSpace       = "AVIARY_DEFAULT_SPACE"
+	userTokenHosts     = "AVIARY_AUTH_USER_TOKEN_HOSTS"
 	encryptionKeys     = "AVIARY_ENCRYPTION_KEYS"
 	encryptionKey      = "AVIARY_ENCRYPTION_KEY"
 	actorKeys          = "AVIARY_SUBSTRATE_ACTOR_KEYS"
@@ -270,6 +271,13 @@ func serve(ctx context.Context, database string) error {
 	if err != nil {
 		return err
 	}
+	// The hosts of the endpoints that may get the users' tokens.
+	var tokenHosts []sandbox.Host
+	if encoded := os.Getenv(userTokenHosts); encoded != "" {
+		if tokenHosts, err = hostsOf(userTokenHosts, encoded); err != nil {
+			return err
+		}
+	}
 
 	var on ports
 	if on.api, err = net.Listen("tcp", apiAddr); err != nil {
@@ -281,7 +289,10 @@ func serve(ctx context.Context, database string) error {
 	if on.metrics, err = net.Listen("tcp", metricsAddr); err != nil {
 		return err
 	}
-	callers := api.Callers{Sandboxes: tokens, Atespace: settings.Atespace, People: people, Admins: admins, DefaultSpace: roles}
+	callers := api.Callers{
+		Sandboxes: tokens, Atespace: settings.Atespace, People: people, Admins: admins, DefaultSpace: roles,
+		UserTokenHosts: tokenHosts,
+	}
 	return serveOn(ctx, on, st, ev, client, config, address, secured, callers, declared, keys)
 }
 
@@ -393,7 +404,7 @@ func serveOn(ctx context.Context, on ports, st *store.Store, ev *events.Streams,
 		options = append(options, grpc.Creds(grpccredentials.NewTLS(secured)))
 	}
 	gatewayServer := grpc.NewServer(options...)
-	answers := gateway.New(st, atespace, config.Localhost, keys)
+	answers := gateway.New(st, atespace, config.Localhost, keys, ev)
 	credprovider.RegisterCredentialProviderServer(gatewayServer, answers)
 	extprocv3.RegisterExternalProcessorServer(gatewayServer, answers)
 	// Metrics have a port of their own, so that they are not exposed with the
@@ -524,15 +535,22 @@ func sandboxHostsOf() ([]sandbox.Host, error) {
 	if err != nil {
 		return nil, err
 	}
+	return hostsOf(sandboxHosts, encoded)
+}
+
+// hostsOf reads the hosts of the setting with the name: a JSON list of URLs
+// such as ["https://*", "https://*.example.com:8443"], whose paths are
+// ignored.
+func hostsOf(name, encoded string) ([]sandbox.Host, error) {
 	var addresses []string
 	if err := json.Unmarshal([]byte(encoded), &addresses); err != nil {
-		return nil, fmt.Errorf("%s: %w", sandboxHosts, err)
+		return nil, fmt.Errorf("%s: %w", name, err)
 	}
 	hosts := make([]sandbox.Host, 0, len(addresses))
 	for _, address := range addresses {
 		host, err := sandbox.HostOf(address)
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", sandboxHosts, err)
+			return nil, fmt.Errorf("%s: %w", name, err)
 		}
 		hosts = append(hosts, host)
 	}

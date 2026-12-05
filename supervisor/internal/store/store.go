@@ -107,7 +107,10 @@ type Provider struct {
 	// besides its key.
 	Headers []Header
 	// APIKey is zero if the endpoint takes no key.
-	APIKey    Credential
+	APIKey Credential
+	// Auth is AuthFixed or AuthUserToken. A provider of AuthUserToken has no
+	// key.
+	Auth      string
 	CreatedAt time.Time
 	// UpdatedAt is when the provider was last replaced.
 	UpdatedAt time.Time
@@ -162,12 +165,33 @@ type McpServer struct {
 	Headers []Header
 	// Command, Args and Env are the command of a server over
 	// TransportStdio, its arguments and its environment variables.
-	Command   string
-	Args      []string
-	Env       map[string]string
+	Command string
+	Args    []string
+	Env     map[string]string
+	// Auth is AuthFixed or AuthUserToken, which only a server over
+	// TransportHTTP has.
+	Auth      string
 	CreatedAt time.Time
 	// UpdatedAt is when the server was last replaced.
 	UpdatedAt time.Time
+}
+
+// How the requests to a model provider or an MCP server are authorized.
+const (
+	// AuthFixed authorizes them with the key and headers that are
+	// registered.
+	AuthFixed = "fixed"
+	// AuthUserToken authorizes them with the token of the session's owner,
+	// as a bearer token.
+	AuthUserToken = "user_token"
+)
+
+// authOr returns the auth, or AuthFixed if it is empty.
+func authOr(auth string) string {
+	if auth == "" {
+		return AuthFixed
+	}
+	return auth
 }
 
 type Agent struct {

@@ -49,9 +49,11 @@ type Roles struct {
 }
 
 // Caller is a person or a service that calls the API with a token of one of
-// the installation's issuers.
+// the installation's issuers: Token, until Expiry.
 type Caller struct {
 	Issuer, Subject string
+	Token           string
+	Expiry          time.Time
 	claims          map[string]any
 }
 
@@ -173,7 +175,7 @@ func (p *People) Caller(ctx context.Context, token string) (Caller, error) {
 	if verified.Subject == "" {
 		return Caller{}, errors.New("the token has no subject")
 	}
-	return Caller{Issuer: verified.Issuer, Subject: verified.Subject, claims: claims}, nil
+	return Caller{Issuer: verified.Issuer, Subject: verified.Subject, Token: token, Expiry: verified.Expiry, claims: claims}, nil
 }
 
 // verifierFor returns the issuer's verifier, which it makes from the issuer's

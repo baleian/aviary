@@ -114,6 +114,32 @@ session to an administrator.
 takes the caller for, and its roles by space, which helps to check a rule
 that does not match as you meant.
 
+## Users' tokens
+
+A model provider or an MCP server can take the token of the session's owner
+in place of a key of its own, such as an AI gateway that knows your users:
+its requests carry the owner's token as `Authorization: Bearer`. Register it
+with `"auth": "user_token"`, or `--user-token`. Only a provider or server at
+a host that `auth.userTokenHosts` names can be registered so, and only where
+callers sign in:
+
+```yaml
+auth:
+  userTokenHosts:
+    - https://ai-gateway.example.com
+```
+
+The egress gateway puts the token into the requests, as it puts keys in: the
+sandbox never holds it, so the agent cannot read it or send it elsewhere.
+The token is the one that the owner's latest message to any of the owner's
+sessions carried. The Supervisors keep it in the event log until it expires,
+and never in the database, and keep none where `auth.userTokenHosts` is
+empty.
+
+A turn that outlasts the token fails: the provider is not sent an expired
+token. The owner's next message brings a new one. Where tokens are short,
+the identity provider's token lifetime bounds a turn.
+
 ## Clients
 
 **The `aviary` command** sends the token in the file at `--token-file` or

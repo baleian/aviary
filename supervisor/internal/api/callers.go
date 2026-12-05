@@ -10,6 +10,7 @@ import (
 	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/auth"
 	"aviary/supervisor/internal/gateway"
+	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/store"
 )
 
@@ -30,6 +31,10 @@ type Callers struct {
 	Admins       []auth.Rule
 	DefaultSpace auth.Roles
 	Spaces       Spaces
+	// UserTokenHosts are the hosts of the endpoints that may get the tokens
+	// of the sessions' owners, which the egress gateway puts into their
+	// requests.
+	UserTokenHosts []sandbox.Host
 }
 
 // Spaces tells the roles of spaces. It is implemented by

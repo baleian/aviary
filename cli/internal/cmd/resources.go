@@ -41,12 +41,14 @@ func harnessesCommand(o *options) *cobra.Command {
 type values struct {
 	key            string
 	plain, secrets []string
+	userToken      bool
 }
 
 func (v *values) flags(command *cobra.Command, key bool) {
 	if key {
 		command.Flags().StringVar(&v.key, "api-key-file", "", "file with the endpoint's key, a secret, or - for the standard input")
 	}
+	command.Flags().BoolVar(&v.userToken, "user-token", false, "authorize the requests with the token of the session's owner, where callers sign in")
 	command.Flags().StringArrayVar(&v.plain, "header", nil, "a header of every request to the endpoint, as NAME=VALUE in plain text; repeatable")
 	command.Flags().StringArrayVar(&v.secrets, "header-file", nil, "a header of every request to the endpoint, as NAME=FILE with a secret value in the file; repeatable")
 }
@@ -100,6 +102,15 @@ func (v *values) keyOf() (*v1.Credential, error) {
 	return &v1.Credential{Secret: &v1.Secret{Value: strings.TrimSpace(string(value))}}, nil
 }
 
+// auth returns the auth of an endpoint whose requests carry the token of the
+// session's owner, if the flag says so, or else their key and headers.
+func (v *values) auth() string {
+	if v.userToken {
+		return v1.AuthUserToken
+	}
+	return ""
+}
+
 // kindOf names how a value is kept, as a table shows it: a secret, in plain
 // text, or none.
 func kindOf(value *v1.Credential) string {
@@ -145,8 +156,13 @@ func findAgent(ctx context.Context, api *client.Client, space, ref string) (stri
 		func(a v1.Agent) string { return a.ID }, func(a v1.Agent) string { return a.Name })
 }
 
-func headerNames(headers []v1.Header) string {
+// headerNames names the headers of an endpoint, as a table shows them, with
+// the authorization header that carries the user's token if the auth says so.
+func headerNames(headers []v1.Header, auth string) string {
 	var names []string
+	if auth == v1.AuthUserToken {
+		names = append(names, "authorization (user token)")
+	}
 	for _, header := range headers {
 		names = append(names, header.Name)
 	}
@@ -158,7 +174,11 @@ func providersCommand(o *options) *cobra.Command {
 	show := func(command *cobra.Command, value any, providers ...v1.Provider) error {
 		var rows [][]string
 		for _, p := range providers {
-			rows = append(rows, []string{p.ID, p.Space, p.Name, p.URL, kindOf(p.APIKey), headerNames(p.Headers)})
+			key := kindOf(p.APIKey)
+			if p.Auth == v1.AuthUserToken {
+				key = "user token"
+			}
+			rows = append(rows, []string{p.ID, p.Space, p.Name, p.URL, key, headerNames(p.Headers, "")})
 		}
 		return o.show(command.OutOrStdout(), value, []string{"ID", "SPACE", "NAME", "URL", "KEY", "HEADERS"}, rows)
 	}
@@ -214,14 +234,16 @@ func providersCommand(o *options) *cobra.Command {
 		var file, name, url string
 		var given values
 		edit := &cobra.Command{
-			Use:   "create (-f FILE | --name NAME --url URL [--api-key-file FILE] [--header NAME=VALUE]... [--header-file NAME=FILE]...)",
+			Use:   "create (-f FILE | --name NAME --url URL [--api-key-file FILE | --user-token] [--header NAME=VALUE]... [--header-file NAME=FILE]...)",
 			Short: "Register a model provider",
 			Long: `Register a model provider: a model endpoint, such as https://api.openai.com/v1,
 and what every request to it carries, which the egress gateway puts into the
 sandboxes' requests. The key, and the values of --header-file, are secrets
 read from files, which the installation stores encrypted and never shows.
 The values of --header are in plain text, and shown. With -f, the key can be
-in plain text too.`,
+in plain text too. With --user-token, the requests carry the token of the
+session's owner in place of a key, where callers sign in and the
+installation sends the users' tokens to the URL's host.`,
 			Args: cobra.NoArgs,
 		}
 		if replace {
@@ -256,6 +278,9 @@ secrets, while the URL stays the same.`
 				}
 				if command.Flags().Changed("url") {
 					provider.URL = url
+				}
+				if command.Flags().Changed("user-token") {
+					provider.Auth = given.auth()
 				}
 				var err error
 				if provider.Headers, err = given.apply(provider.Headers); err != nil {
@@ -298,7 +323,7 @@ func mcpCommand(o *options) *cobra.Command {
 			if s.Transport == v1.TransportStdio {
 				target = strings.Join(append([]string{s.Command}, s.Args...), " ")
 			}
-			rows = append(rows, []string{s.ID, s.Space, s.Name, s.Transport, target, headerNames(s.Headers)})
+			rows = append(rows, []string{s.ID, s.Space, s.Name, s.Transport, target, headerNames(s.Headers, s.Auth)})
 		}
 		return o.show(command.OutOrStdout(), value, []string{"ID", "SPACE", "NAME", "TRANSPORT", "TARGET", "HEADERS"}, rows)
 	}
@@ -355,12 +380,13 @@ func mcpCommand(o *options) *cobra.Command {
 		var arguments, environment []string
 		var given values
 		edit := &cobra.Command{
-			Use:   "create (-f FILE | --name NAME (--url URL [--header NAME=VALUE]... [--header-file NAME=FILE]... | --command COMMAND [--arg ARG]... [--env NAME=VALUE]...))",
+			Use:   "create (-f FILE | --name NAME (--url URL [--header NAME=VALUE]... [--header-file NAME=FILE]... [--user-token] | --command COMMAND [--arg ARG]... [--env NAME=VALUE]...))",
 			Short: "Register an MCP server",
 			Long: `Register an MCP server: one at a URL, over Streamable HTTP, whose headers the
 egress gateway puts into the sandboxes' requests, with the values of
 --header-file as secrets that the installation stores encrypted and never
-shows; or a command that the harness runs in the sandbox over stdio, such as
+shows, and with --user-token the token of the session's owner; or a command
+that the harness runs in the sandbox over stdio, such as
 npx -y @modelcontextprotocol/server-filesystem. A command's environment
 reaches the sandbox as it is: keep secrets out of it.`,
 			Args: cobra.NoArgs,
@@ -401,7 +427,10 @@ arguments and all the environment.`
 					server.Transport, server.URL, server.Command, server.Args, server.Env = v1.TransportHTTP, url, "", nil, nil
 				}
 				if flags.Changed("command") {
-					server.Transport, server.Command, server.URL, server.Headers = v1.TransportStdio, run, "", nil
+					server.Transport, server.Command, server.URL, server.Headers, server.Auth = v1.TransportStdio, run, "", nil, ""
+				}
+				if flags.Changed("user-token") {
+					server.Auth = given.auth()
 				}
 				if flags.Changed("arg") {
 					server.Args = arguments

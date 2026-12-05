@@ -11,6 +11,7 @@ import (
 	"golang.org/x/net/http/httpguts"
 
 	v1 "aviary/api/v1"
+	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/store"
 )
 
@@ -134,6 +135,36 @@ func headersShown(headers []store.Header) []v1.Header {
 		shown = append(shown, v1.Header{Name: header.Name, Credential: credentialShown(header.Credential)})
 	}
 	return shown
+}
+
+// userTokens checks that the endpoint at the URL may get the tokens of the
+// sessions' owners: callers sign in, and the installation names the
+// endpoint's host among the hosts that get them.
+func (a *api) userTokens(address string) error {
+	if !a.signingIn() {
+		return invalid("auth cannot be user_token: callers do not sign in")
+	}
+	reached, err := sandbox.Reached(address, a.driver.Localhost())
+	if err != nil {
+		return invalid("url must be a URL")
+	}
+	host, err := sandbox.HostOf(reached)
+	if err != nil {
+		return invalid("url must be a URL that sandboxes reach: " + err.Error())
+	}
+	if !slices.ContainsFunc(a.callers.UserTokenHosts, func(allowed sandbox.Host) bool { return allowed.Matches(host) }) {
+		return invalid("auth cannot be user_token at this URL: the installation sends the users' tokens only to the hosts that auth.userTokenHosts names")
+	}
+	return nil
+}
+
+// authShown returns the auth of an endpoint as a response shows it: empty
+// for its key and headers.
+func authShown(auth string) string {
+	if auth == store.AuthUserToken {
+		return v1.AuthUserToken
+	}
+	return ""
 }
 
 // endpoint validates an endpoint's base URL. secrets says where the

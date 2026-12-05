@@ -133,13 +133,39 @@ type Service struct {
 	// keys open the sealed values, or are nil if the installation has no
 	// encryption key.
 	keys *secret.Keys
+	// tokens tells the tokens of the sessions' owners.
+	tokens Tokens
+}
+
+// Tokens tells the tokens of the sessions' owners, which the endpoints of
+// store.AuthUserToken get. It is implemented by *events.Streams.
+type Tokens interface {
+	Token(ctx context.Context, owner store.Owner) (string, bool, error)
 }
 
 // New returns the service for the sandboxes of the atespace. localhost, if
-// not empty, is the host that sandboxes reach in place of a local host, and
-// keys open the sealed values, if the installation has encryption keys.
-func New(st *store.Store, atespace, localhost string, keys *secret.Keys) *Service {
-	return &Service{store: st, atespace: atespace, localhost: localhost, keys: keys}
+// not empty, is the host that sandboxes reach in place of a local host, keys
+// open the sealed values, if the installation has encryption keys, and
+// tokens tells the tokens of the sessions' owners.
+func New(st *store.Store, atespace, localhost string, keys *secret.Keys, tokens Tokens) *Service {
+	return &Service{store: st, atespace: atespace, localhost: localhost, keys: keys, tokens: tokens}
+}
+
+// userToken returns the token of the session's owner, for an endpoint that
+// takes it. Its errors are gRPC statuses: PermissionDenied refuses the
+// request, and Unavailable means that it may succeed later.
+func (s *Service) userToken(ctx context.Context, origin store.Origin) (string, error) {
+	if origin.Owner.IsZero() || s.tokens == nil {
+		return "", status.Error(codes.PermissionDenied, "the session has no owner whose token the request may carry")
+	}
+	token, found, err := s.tokens.Token(ctx, origin.Owner)
+	switch {
+	case err != nil:
+		return "", failed(ctx, "read the token of a session's owner", err)
+	case !found:
+		return "", status.Error(codes.PermissionDenied, "the token of the session's owner has expired: the owner's next message brings a new one")
+	}
+	return token, nil
 }
 
 // open returns the value in plain text: as it is, or opened for the place
@@ -223,6 +249,14 @@ func (s *Service) FetchSecret(ctx context.Context, request *credprovider.FetchSe
 	case !s.at(provider.URL, what.endpoint):
 		return nil, status.Error(codes.PermissionDenied, "the value is for another endpoint than the model provider's")
 	}
+	if what.header == "" && provider.Auth == store.AuthUserToken {
+		token, err := s.userToken(ctx, origin)
+		if err != nil {
+			return nil, err
+		}
+		logger(origin).InfoContext(ctx, "user's token put into a request of a sandbox", "provider", provider.ID)
+		return &credprovider.FetchSecretResponse{OpaqueBytes: []byte(token)}, nil
+	}
 	given, place, header := provider.APIKey, provider.KeyPlace(), "authorization"
 	if what.header != "" {
 		i := slices.IndexFunc(provider.Headers, func(header store.Header) bool { return strings.EqualFold(header.Name, what.header) })
@@ -261,7 +295,7 @@ func (s *Service) mcpHeaders(ctx context.Context, id string, sessionID, serverID
 		return nil, status.Error(codes.PermissionDenied, "the request is for another endpoint than the MCP server's")
 	}
 	log := logger(origin)
-	opened := make([]store.Header, 0, len(server.Headers))
+	opened := make([]store.Header, 0, len(server.Headers)+1)
 	for _, header := range server.Headers {
 		value, err := s.open(header.Credential, server.HeaderPlace(header.Name))
 		if err != nil {
@@ -269,6 +303,14 @@ func (s *Service) mcpHeaders(ctx context.Context, id string, sessionID, serverID
 		}
 		opened = append(opened, store.Header{Name: header.Name, Credential: store.Credential{Plain: value}})
 		log.InfoContext(ctx, "value put into a request of a sandbox", "mcp_server", server.ID, "header", header.Name)
+	}
+	if server.Auth == store.AuthUserToken {
+		token, err := s.userToken(ctx, origin)
+		if err != nil {
+			return nil, err
+		}
+		opened = append(opened, store.Header{Name: "authorization", Credential: store.Credential{Plain: "Bearer " + token}})
+		log.InfoContext(ctx, "user's token put into a request of a sandbox", "mcp_server", server.ID)
 	}
 	return opened, nil
 }

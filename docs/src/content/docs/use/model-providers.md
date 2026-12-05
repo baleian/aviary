@@ -54,6 +54,19 @@ A key or a header's value is in plain text or a secret:
 The API takes secrets only if the installation has an encryption key. See
 [Values](../reference/api/registry.md#values).
 
+## A provider of the user's token
+
+Where callers [sign in](../operate/sign-in.md#users-tokens), a provider can
+take the token of the session's owner in place of a key, such as an AI
+gateway that checks your users' tokens:
+
+```bash
+aviary providers create --name gateway --url https://ai-gateway.example.com/v1 --user-token
+```
+
+The installation names the hosts of such providers in
+`auth.userTokenHosts`.
+
 ## Change a provider
 
 ```bash

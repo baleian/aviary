@@ -19,7 +19,7 @@ const maxProviderHeaders = 15
 func providerShown(provider store.Provider, space string) v1.Provider {
 	shown := v1.Provider{
 		ID: provider.ID.String(), Space: space, Name: provider.Name, URL: provider.URL, Headers: headersShown(provider.Headers),
-		CreatedAt: provider.CreatedAt, UpdatedAt: provider.UpdatedAt,
+		Auth: authShown(provider.Auth), CreatedAt: provider.CreatedAt, UpdatedAt: provider.UpdatedAt,
 	}
 	if !provider.APIKey.IsZero() {
 		key := credentialShown(provider.APIKey)
@@ -60,10 +60,24 @@ func (a *api) readProvider(w http.ResponseWriter, r *http.Request, had *store.Pr
 	if read.Headers, err = a.headersOf(request.Headers, maxProviderHeaders, false, had.Headers, keeps, read.HeaderPlace); err != nil {
 		return store.Provider{}, err
 	}
-	if request.APIKey != nil {
-		if read.APIKey, _, err = a.credentialOf(*request.APIKey, "api_key", read.KeyPlace(), had.APIKey, keeps); err != nil {
+	switch request.Auth {
+	case "":
+		read.Auth = store.AuthFixed
+		if request.APIKey != nil {
+			if read.APIKey, _, err = a.credentialOf(*request.APIKey, "api_key", read.KeyPlace(), had.APIKey, keeps); err != nil {
+				return store.Provider{}, err
+			}
+		}
+	case v1.AuthUserToken:
+		if request.APIKey != nil {
+			return store.Provider{}, invalid("api_key must be left out: the requests carry the user's token")
+		}
+		if err := a.userTokens(request.URL); err != nil {
 			return store.Provider{}, err
 		}
+		read.Auth = store.AuthUserToken
+	default:
+		return store.Provider{}, invalid("auth must be user_token, or left out")
 	}
 	return read, nil
 }

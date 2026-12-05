@@ -41,6 +41,7 @@ type McpServer struct {
 	CreatedAt time.Time
 	UpdatedAt time.Time
 	SpaceID   uuid.UUID
+	Auth      string
 }
 
 type Provider struct {
@@ -53,6 +54,7 @@ type Provider struct {
 	UpdatedAt    time.Time
 	SpaceID      uuid.UUID
 	ApiKeySealed []byte
+	Auth         string
 }
 
 type Session struct {

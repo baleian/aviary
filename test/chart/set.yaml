@@ -10,6 +10,8 @@ auth:
   admins:
     - claim: groups
       values: [aviary-admins]
+  userTokenHosts:
+    - https://ai-gateway.example.com
 encryption:
   secret: keys
   key: k2
