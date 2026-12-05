@@ -33,6 +33,22 @@ func (s *Store) Sessions(ctx context.Context, agentID, before uuid.UUID, limit i
 	return sessions, nil
 }
 
+// OwnedSessions returns up to limit sessions of the agent that the owner
+// owns, with IDs below before, newest first.
+func (s *Store) OwnedSessions(ctx context.Context, agentID uuid.UUID, owner Owner, before uuid.UUID, limit int) ([]Session, error) {
+	params := db.ListOwnedSessionsParams{AgentID: agentID, Before: before, Count: int32(limit)}
+	params.OwnerIssuer, params.OwnerSubject = owner.nullable()
+	rows, err := s.queries.ListOwnedSessions(ctx, params)
+	if err != nil {
+		return nil, err
+	}
+	sessions := make([]Session, len(rows))
+	for i, row := range rows {
+		sessions[i] = sessionFrom(row)
+	}
+	return sessions, nil
+}
+
 // SetSessionTitle replaces the session's title. It does nothing if there is
 // no such session.
 func (s *Store) SetSessionTitle(ctx context.Context, id uuid.UUID, title string) error {
@@ -166,5 +182,8 @@ func sessionFrom(row db.Session) Session {
 		session.Root = *row.RootID
 	}
 	session.Depth = int(row.Depth)
+	if row.OwnerIssuer != nil && row.OwnerSubject != nil {
+		session.Owner = Owner{Issuer: *row.OwnerIssuer, Subject: *row.OwnerSubject}
+	}
 	return session
 }

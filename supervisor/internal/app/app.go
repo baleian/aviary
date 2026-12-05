@@ -80,6 +80,7 @@ const (
 	namespace          = "AVIARY_NAMESPACE"
 	authIssuers        = "AVIARY_AUTH_ISSUERS"
 	authAdmins         = "AVIARY_AUTH_ADMINS"
+	defaultSpace       = "AVIARY_DEFAULT_SPACE"
 	actorKeys          = "AVIARY_SUBSTRATE_ACTOR_KEYS"
 	gatewayCert        = "AVIARY_GATEWAY_CERT_FILE"
 	gatewayClients     = "AVIARY_GATEWAY_CLIENT_CA_FILE"
@@ -258,7 +259,7 @@ func serve(ctx context.Context, database string) error {
 	if err != nil {
 		return err
 	}
-	people, admins, err := signIn()
+	people, admins, roles, err := signIn()
 	if err != nil {
 		return err
 	}
@@ -273,35 +274,37 @@ func serve(ctx context.Context, database string) error {
 	if on.metrics, err = net.Listen("tcp", metricsAddr); err != nil {
 		return err
 	}
-	callers := api.Callers{Sandboxes: tokens, Atespace: settings.Atespace, People: people, Admins: admins}
+	callers := api.Callers{Sandboxes: tokens, Atespace: settings.Atespace, People: people, Admins: admins, DefaultSpace: roles}
 	return serveOn(ctx, on, st, ev, client, config, address, secured, callers, declared)
 }
 
 // signIn reads how callers sign in: the identity providers whose tokens the
 // API takes, as a JSON array such as [{"url": "https://idp.example.com",
-// "audiences": ["aviary"]}], and the rules that match the installation's
-// administrators, such as [{"claim": "groups", "values": ["aviary-admins"]}].
-// Without identity providers, callers do not sign in.
-func signIn() (*auth.People, []auth.Rule, error) {
+// "audiences": ["aviary"]}], the rules that match the installation's
+// administrators, such as [{"claim": "groups", "values": ["aviary-admins"]}],
+// and those of the roles in the default space, such as {"editors": [...],
+// "members": [...]}. Without identity providers, callers do not sign in.
+func signIn() (*auth.People, []auth.Rule, auth.Roles, error) {
 	var issuers []auth.Issuer
 	var admins []auth.Rule
-	for name, into := range map[string]any{authIssuers: &issuers, authAdmins: &admins} {
+	var roles auth.Roles
+	for name, into := range map[string]any{authIssuers: &issuers, authAdmins: &admins, defaultSpace: &roles} {
 		if value := os.Getenv(name); value != "" {
 			decoder := json.NewDecoder(strings.NewReader(value))
 			decoder.DisallowUnknownFields()
 			if err := decoder.Decode(into); err != nil {
-				return nil, nil, fmt.Errorf("%s is not valid: %w", name, err)
+				return nil, nil, auth.Roles{}, fmt.Errorf("%s is not valid: %w", name, err)
 			}
 		}
 	}
 	if len(issuers) == 0 {
-		return nil, nil, nil
+		return nil, nil, auth.Roles{}, nil
 	}
 	people, err := auth.NewPeople(issuers)
 	if err != nil {
-		return nil, nil, fmt.Errorf("%s: %w", authIssuers, err)
+		return nil, nil, auth.Roles{}, fmt.Errorf("%s: %w", authIssuers, err)
 	}
-	return people, admins, nil
+	return people, admins, roles, nil
 }
 
 // declared is where the Supervisor reads the Space resources that declare
@@ -348,6 +351,11 @@ func serveOn(ctx context.Context, on ports, st *store.Store, ev *events.Streams,
 	atespace := callers.Atespace
 	m := metrics.New(slices.Sorted(maps.Keys(config.Harnesses)))
 	dr := driver.New(config, sandboxes, st, ev, m)
+	var reconciler *spaces.Reconciler
+	if declared != nil {
+		reconciler = spaces.New(st, sandboxes, dr, declared.client, declared.namespace, atespace, spacesEvery)
+		callers.Spaces = reconciler
+	}
 	apiServer := &http.Server{Handler: api.New(ctx, st, ev, dr, address, callers), ReadHeaderTimeout: 10 * time.Second}
 	// The egress gateway asks on a port of its own. A peer that disappears
 	// does not close its connections, so the server sends keepalive pings
@@ -377,8 +385,8 @@ func serveOn(ctx context.Context, on ports, st *store.Store, ev *events.Streams,
 	go func() { failed <- gatewayServer.Serve(on.gateway) }()
 	go func() { failed <- metricsServer.Serve(on.metrics) }()
 	go dr.Run(ctx)
-	if declared != nil {
-		go spaces.New(st, sandboxes, dr, declared.client, declared.namespace, atespace, spacesEvery).Run(ctx)
+	if reconciler != nil {
+		go reconciler.Run(ctx)
 	}
 	slog.Info("listening", "api", on.api.Addr().String(), "gateway", on.gateway.Addr().String(),
 		"metrics", on.metrics.Addr().String())

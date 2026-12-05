@@ -18,7 +18,7 @@ func TestCreateSession(t *testing.T) {
 	st := open(t)
 	agent := st.agentOf("opencode")
 	id := uuid.New()
-	session, turn, queued, err := st.CreateSession(ctx, agent.ID, id, 0, nil)
+	session, turn, queued, err := st.CreateSession(ctx, agent.ID, id, 0, nil, store.Owner{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -28,11 +28,11 @@ func TestCreateSession(t *testing.T) {
 	if turn.ID != id || turn.SessionID != session.ID || turn.Seq != 1 || turn.State != store.TurnQueued || queued != 1 {
 		t.Errorf("turn = %+v, queued = %d, want the first turn of the session, queued", turn, queued)
 	}
-	if _, _, _, err := st.CreateSession(ctx, uuid.New(), uuid.New(), 0, nil); !errors.Is(err, store.ErrNotFound) {
+	if _, _, _, err := st.CreateSession(ctx, uuid.New(), uuid.New(), 0, nil, store.Owner{}); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("CreateSession of no agent: %v, want ErrNotFound", err)
 	}
 	// With one turn queued and room for one, a second session is refused.
-	if _, _, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), 1, nil); !errors.Is(err, store.ErrQueueFull) {
+	if _, _, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), 1, nil, store.Owner{}); !errors.Is(err, store.ErrQueueFull) {
 		t.Errorf("CreateSession beyond the queue limit: %v, want ErrQueueFull", err)
 	}
 	if listed, err := st.Sessions(ctx, agent.ID, uuid.Max, 10); err != nil || len(listed) != 1 {
@@ -46,18 +46,18 @@ func TestSessionChains(t *testing.T) {
 	t.Parallel()
 	st := open(t)
 	agent := st.agentOf("opencode")
-	first, _, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), 0, nil)
+	first, _, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), 0, nil, store.Owner{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if first.Parent != uuid.Nil || first.Root != uuid.Nil || first.Depth != 0 || first.RootID() != first.ID {
 		t.Errorf("a client's session = %+v, want no chain", first)
 	}
-	second, _, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), 0, &first)
+	second, _, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), 0, &first, store.Owner{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	third, _, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), 0, &second)
+	third, _, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), 0, &second, store.Owner{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,6 +72,40 @@ func TestSessionChains(t *testing.T) {
 	}
 	if second.Parent != first.ID || second.Root != first.ID || second.Depth != 1 {
 		t.Errorf("the second session = %+v, want the first as its parent and root, at depth 1", second)
+	}
+}
+
+// A session keeps its owner, and an owner's sessions of an agent are listed
+// apart from the others'.
+func TestOwnedSessions(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	agent := st.agentOf("opencode")
+	alice := store.Owner{Issuer: "https://idp.example.com", Subject: "alice"}
+	// The same subject of another issuer is someone else.
+	elsewhere := store.Owner{Issuer: "https://other.example.com", Subject: "alice"}
+	var hers []uuid.UUID
+	for _, owner := range []store.Owner{alice, elsewhere, alice, {}} {
+		session, _, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), 0, nil, owner)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if read, err := st.Session(ctx, session.ID); err != nil || read.Owner != owner || session.Owner != owner {
+			t.Errorf("the session of %+v = %+v, read as %+v, %v", owner, session, read, err)
+		}
+		if owner == alice {
+			hers = append(hers, session.ID)
+		}
+	}
+	owned, err := st.OwnedSessions(ctx, agent.ID, alice, uuid.Max, 10)
+	if err != nil || len(owned) != 2 || owned[0].ID != hers[1] || owned[1].ID != hers[0] {
+		t.Errorf("OwnedSessions = %+v, %v, want the two of alice, newest first", owned, err)
+	}
+	if older, err := st.OwnedSessions(ctx, agent.ID, alice, hers[1], 10); err != nil || len(older) != 1 || older[0].ID != hers[0] {
+		t.Errorf("OwnedSessions before the newest = %+v, %v, want the first", older, err)
+	}
+	if all, err := st.Sessions(ctx, agent.ID, uuid.Max, 10); err != nil || len(all) != 4 {
+		t.Errorf("Sessions = %+v, %v, want all four", all, err)
 	}
 }
 

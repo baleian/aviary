@@ -68,10 +68,12 @@ type installation struct {
 	tokens *auth.Sandboxes
 	// declared holds the Space resources, if a test declares spaces.
 	declared *declared
-	// people checks the tokens of people, if a test has callers sign in, and
-	// admins match the administrators.
-	people *auth.People
-	admins []auth.Rule
+	// people checks the tokens of people, if a test has callers sign in,
+	// admins match the administrators, and defaultSpace has the roles of the
+	// default space.
+	people       *auth.People
+	admins       []auth.Rule
+	defaultSpace auth.Roles
 }
 
 // install returns an installation without Supervisors, with the harnesses
@@ -141,7 +143,7 @@ func (i *installation) supervisor() *supervisor {
 	stopped := make(chan error, 1)
 	ev := events.New(i.log, time.Hour)
 	go func() {
-		callers := api.Callers{Sandboxes: i.tokens, Atespace: atespace, People: i.people, Admins: i.admins}
+		callers := api.Callers{Sandboxes: i.tokens, Atespace: atespace, People: i.people, Admins: i.admins, DefaultSpace: i.defaultSpace}
 		stopped <- serveOn(ctx, on, i.store, ev, i.service, i.config, i.address, nil, callers, i.declared)
 	}()
 	s.stop = sync.OnceFunc(func() {

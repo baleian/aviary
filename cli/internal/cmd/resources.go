@@ -590,7 +590,10 @@ func spacesCommand(o *options) *cobra.Command {
 	command.AddCommand(&cobra.Command{
 		Use:   "list",
 		Short: "List the spaces",
-		Args:  cobra.NoArgs,
+		Long: `List the spaces that you see. Where callers sign in, these are the spaces
+in which you have a role, whose ROLE is editor or member, and every space
+for an administrator.`,
+		Args: cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
 			return o.run(command, func(ctx context.Context, api *client.Client) error {
 				spaces, err := api.Spaces(ctx)
@@ -599,9 +602,9 @@ func spacesCommand(o *options) *cobra.Command {
 				}
 				var rows [][]string
 				for _, space := range spaces {
-					rows = append(rows, []string{space.Name, space.CreatedAt.Local().Format(time.DateTime)})
+					rows = append(rows, []string{space.Name, orNone(space.Role), space.CreatedAt.Local().Format(time.DateTime)})
 				}
-				return o.show(command.OutOrStdout(), v1.Spaces{Spaces: spaces}, []string{"NAME", "CREATED"}, rows)
+				return o.show(command.OutOrStdout(), v1.Spaces{Spaces: spaces}, []string{"NAME", "ROLE", "CREATED"}, rows)
 			})
 		},
 	})

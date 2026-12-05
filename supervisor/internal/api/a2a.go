@@ -73,7 +73,9 @@ func (a *api) serveAgents(mux *http.ServeMux) {
 
 // forAgent passes on the requests for the agent that the path names, with
 // the agent in the request's context and without the agent's address in the
-// request's path. As under /v1, a request's body must be JSON and say so.
+// request's path. Where callers sign in, the agent is only for the members
+// and editors of its space, and administrators. As under /v1, a request's
+// body must be JSON and say so.
 func (a *api) forAgent(next http.Handler) http.Handler {
 	return handler(func(w http.ResponseWriter, r *http.Request) error {
 		id, err := pathID(r, "agent")
@@ -82,6 +84,9 @@ func (a *api) forAgent(next http.Handler) http.Handler {
 		}
 		agent, err := a.store.Agent(r.Context(), id)
 		if err != nil {
+			return err
+		}
+		if err := a.mayIn(r.Context(), agent.Space, memberRole); err != nil {
 			return err
 		}
 		if r.ContentLength != 0 {
@@ -111,6 +116,10 @@ var errNoTask = a2a.NewError(a2a.ErrTaskNotFound, "no such task")
 
 // errTaskEnded refuses what only a task that has not ended takes.
 var errTaskEnded = coded(a2a.ErrUnsupportedOperation, "the task has ended", "turn_ended")
+
+// errNotOwner refuses to send to a context, or to a task in it, a caller who
+// may only read it: an administrator, in the context of another.
+var errNotOwner = coded(a2a.ErrUnauthorized, "only the owner of the context sends to it", errForbidden.body.Code)
 
 // coded returns the A2A error of the kind for a refusal. The protocol's
 // errors are fewer than the refusals, so the error also names its refusal:
@@ -201,7 +210,7 @@ func (h a2aHandler) accept(ctx context.Context, request *a2a.SendMessageRequest)
 	session := uuid.Nil
 	var parent *store.Session
 	if message.ContextID != "" {
-		found, err := h.sessionIn(ctx, message.ContextID)
+		found, err := h.sessionIn(ctx, message.ContextID, true)
 		if err != nil {
 			return store.Turn{}, nil, err
 		}
@@ -216,7 +225,7 @@ func (h a2aHandler) accept(ctx context.Context, request *a2a.SendMessageRequest)
 		}
 		parent = &calling
 	}
-	turn, err := h.driver.Accept(ctx, agentOf(ctx).ID, session, text, parent)
+	turn, err := h.driver.Accept(ctx, agentOf(ctx).ID, session, text, parent, ownerOf(ctx))
 	if err != nil {
 		return store.Turn{}, nil, refused(err)
 	}
@@ -248,7 +257,7 @@ func textOf(message *a2a.Message) (string, error) {
 // the message does not answer the request, answer also returns the status
 // that asks again.
 func (h a2aHandler) answer(ctx context.Context, message *a2a.Message) (store.Turn, *a2a.TaskStatus, error) {
-	turn, err := h.readable(ctx, message.TaskID)
+	turn, err := h.turnOf(ctx, message.TaskID, true)
 	switch {
 	case err != nil:
 		return store.Turn{}, nil, err
@@ -302,8 +311,9 @@ func addressed(turn store.Turn, record *events.Record, message *a2a.Message) (*a
 }
 
 // sessionIn returns the session that the context ID names, if it names a
-// session of the agent, or nil.
-func (h a2aHandler) sessionIn(ctx context.Context, contextID string) (*store.Session, error) {
+// session of the agent that the caller may read, or nil. If send is set,
+// the caller must also be one who may send to the session.
+func (h a2aHandler) sessionIn(ctx context.Context, contextID string, send bool) (*store.Session, error) {
 	id, err := uuid.Parse(contextID)
 	if err != nil {
 		return nil, nil
@@ -315,11 +325,19 @@ func (h a2aHandler) sessionIn(ctx context.Context, contextID string) (*store.Ses
 	case err != nil:
 		return nil, err
 	}
+	switch read, sends := h.sessionAccess(ctx, session); {
+	case !read:
+		return nil, nil
+	case send && !sends:
+		return nil, errNotOwner
+	}
 	return &session, nil
 }
 
-// readable returns the turn of the task, if it is a turn of the agent.
-func (h a2aHandler) readable(ctx context.Context, task a2a.TaskID) (store.Turn, error) {
+// turnOf returns the turn of the task, if it is a turn of the agent in a
+// session that the caller may read. If send is set, the caller must also be
+// one who may send to the session.
+func (h a2aHandler) turnOf(ctx context.Context, task a2a.TaskID, send bool) (store.Turn, error) {
 	id, err := uuid.Parse(string(task))
 	if err != nil {
 		return store.Turn{}, errNoTask
@@ -331,11 +349,11 @@ func (h a2aHandler) readable(ctx context.Context, task a2a.TaskID) (store.Turn, 
 	if err != nil {
 		return store.Turn{}, err
 	}
-	session, err := h.store.Session(ctx, turn.SessionID)
-	if err != nil {
+	session, err := h.sessionIn(ctx, turn.SessionID.String(), send)
+	switch {
+	case err != nil:
 		return store.Turn{}, err
-	}
-	if session.AgentID != agentOf(ctx).ID {
+	case session == nil:
 		return store.Turn{}, errNoTask
 	}
 	return turn, nil
@@ -600,7 +618,7 @@ func requestOf(event events.Event) string {
 
 // GetTask returns the task of a turn of the agent.
 func (h a2aHandler) GetTask(ctx context.Context, request *a2a.GetTaskRequest) (*a2a.Task, error) {
-	turn, err := h.readable(ctx, request.ID)
+	turn, err := h.turnOf(ctx, request.ID, false)
 	if err != nil {
 		return nil, err
 	}
@@ -627,7 +645,7 @@ func (h a2aHandler) ListTasks(ctx context.Context, request *a2a.ListTasksRequest
 		}
 	}
 	listed := &a2a.ListTasksResponse{Tasks: []*a2a.Task{}, PageSize: size}
-	session, err := h.sessionIn(ctx, request.ContextID)
+	session, err := h.sessionIn(ctx, request.ContextID, false)
 	if err != nil || session == nil {
 		return listed, err
 	}
@@ -706,7 +724,7 @@ read:
 // CancelTask cancels the turn of a task, and returns the task: once the turn
 // has ended, if it runs. Cancelling a cancelled task returns it as it is.
 func (h a2aHandler) CancelTask(ctx context.Context, request *a2a.CancelTaskRequest) (*a2a.Task, error) {
-	turn, err := h.readable(ctx, request.ID)
+	turn, err := h.turnOf(ctx, request.ID, true)
 	if err != nil {
 		return nil, err
 	}
@@ -728,7 +746,7 @@ func (h a2aHandler) CancelTask(ctx context.Context, request *a2a.CancelTaskReque
 // happens in the turn until it has.
 func (h a2aHandler) SubscribeToTask(ctx context.Context, request *a2a.SubscribeToTaskRequest) iter.Seq2[a2a.Event, error] {
 	return func(yield func(a2a.Event, error) bool) {
-		turn, err := h.readable(ctx, request.ID)
+		turn, err := h.turnOf(ctx, request.ID, false)
 		switch {
 		case err != nil:
 			yield(nil, err)

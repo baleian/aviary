@@ -25,6 +25,7 @@ seconds or bytes is a whole number.
 | --- | --- | --- |
 | `auth.issuers` | `[]` | The identity providers whose tokens the API takes, each with its issuer's `url`, and optionally `audiences`, of which a token must name one, and `caBundle`, the certificates in PEM that sign the issuer's. Empty: callers do not sign in, and anyone who reaches the API may do everything. See [Sign-in](../operate/sign-in.md). |
 | `auth.admins` | `[]` | The installation's administrators, who may do everything: rules of a `claim` and its `values`, which match a caller whose token has one of the values in the claim. |
+| `spaces.default.editors`, `spaces.default.members` | `[]` | The editors and members of the space `default`, as rules like those of `auth.admins`. The [Space](../operate/spaces.md#who-uses-a-space) of another space names its own. |
 
 ## Harnesses and sandboxes
 

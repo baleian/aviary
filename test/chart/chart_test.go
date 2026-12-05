@@ -140,6 +140,7 @@ func TestSupervisorSettings(t *testing.T) {
 			"AVIARY_API_URL":                   "",
 			"AVIARY_AUTH_ISSUERS":              "[]",
 			"AVIARY_AUTH_ADMINS":               "[]",
+			"AVIARY_DEFAULT_SPACE":             `{"editors":[],"members":[]}`,
 			"AVIARY_HARNESSES":                 "{}",
 			"AVIARY_RUNNER_IMAGE":              "",
 			"AVIARY_SANDBOX_ATESPACE":          "aviary",
@@ -161,6 +162,7 @@ func TestSupervisorSettings(t *testing.T) {
 			"AVIARY_API_URL":                  "https://api.aviary.example.com",
 			"AVIARY_AUTH_ISSUERS":             `[{"audiences":["aviary"],"url":"https://idp.example.com/realms/company"},{"url":"https://other.example.com"}]`,
 			"AVIARY_AUTH_ADMINS":              `[{"claim":"groups","values":["aviary-admins"]}]`,
+			"AVIARY_DEFAULT_SPACE":            `{"editors":[],"members":[{"claim":"realm_access.roles","values":["engineer","lead"]}]}`,
 			// A harness without resources has the sandboxes', and one with
 			// some has the rest of the sandboxes'.
 			"AVIARY_HARNESSES": `{"codex":{"image":"registry.example.com/aviary-harness-codex@sha256:3333333333333333333333333333333333333333333333333333333333333333",` +
@@ -476,6 +478,13 @@ func TestSpaces(t *testing.T) {
 	if definition == nil || at(definition, "metadata", "annotations", "helm.sh/resource-policy") != "keep" ||
 		at(definition, "spec", "scope") != "Namespaced" {
 		t.Fatalf("the definition of Space = %v, want a namespaced one that the release keeps", definition)
+	}
+	// The roles are in the schema, which keeps them from being pruned.
+	spec := at(definition, "spec", "versions", 0, "schema", "openAPIV3Schema", "properties", "spec", "properties")
+	for _, roles := range []string{"editors", "members"} {
+		if at(spec, roles, "items", "properties", "claim") == nil || at(spec, roles, "items", "properties", "values") == nil {
+			t.Errorf("the spec of a Space has no %s: %v", roles, spec)
+		}
 	}
 	role := find(objects, "Role", "aviary-supervisor", "aviary-system")
 	want := []any{

@@ -3,31 +3,44 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/a2aproject/a2a-go/v2/a2aclient"
+	"github.com/google/uuid"
 
 	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/auth"
 	"aviary/supervisor/internal/auth/authtest"
+	"aviary/supervisor/internal/store"
 )
 
-// signingIn returns an installation where callers sign in with tokens of the
-// issuer, and those in the group aviary-admins administer it.
+// signingIn returns an installation where callers sign in, as signInTo has
+// them.
 func signingIn(t *testing.T) (*installation, *authtest.Issuer) {
+	t.Helper()
+	i := install(t)
+	return i, signInTo(t, i)
+}
+
+// signInTo has the callers of the installation sign in with tokens of the
+// issuer that it returns, of whom those in the group aviary-admins
+// administer it.
+func signInTo(t *testing.T, i *installation) *authtest.Issuer {
 	t.Helper()
 	issuer := authtest.New(t)
 	people, err := auth.NewPeople([]auth.Issuer{{URL: issuer.URL, CABundle: issuer.CA()}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	i := install(t)
 	i.people, i.admins = people, []auth.Rule{{Claim: "groups", Values: []string{"aviary-admins"}}}
-	return i, issuer
+	return issuer
 }
 
 // bearing sends requests with a bearer token.
@@ -84,8 +97,7 @@ func (s *supervisor) remoteAs(agent, token string) *a2aclient.Client {
 }
 
 // Where callers sign in, a request needs a token of one of the issuers. An
-// administrator may do everything, and anyone else only ask who they are.
-// The agents' cards name the issuers.
+// administrator may do everything. The agents' cards name the issuers.
 func TestCallersSignIn(t *testing.T) {
 	t.Parallel()
 	i, issuer := signingIn(t)
@@ -108,11 +120,8 @@ func TestCallersSignIn(t *testing.T) {
 	if s.requestAs(alice, "GET", "/v1/me", "", &me); me.Kind != "person" || me.Subject != "alice" || me.Issuer != issuer.URL || !me.Admin {
 		t.Errorf("alice is %+v, want an administrator", me)
 	}
-	if s.requestAs(bob, "GET", "/v1/me", "", &me); me.Subject != "bob" || me.Admin {
-		t.Errorf("bob is %+v, want no administrator", me)
-	}
-	if status, _ := s.requestAs(bob, "GET", "/v1/agents", "", nil); status != http.StatusForbidden {
-		t.Errorf("bob lists the agents: status %d, want 403", status)
+	if s.requestAs(bob, "GET", "/v1/me", "", &me); me.Subject != "bob" || me.Admin || me.Roles != nil {
+		t.Errorf("bob is %+v, want no administrator, without roles", me)
 	}
 
 	var provider v1.Provider
@@ -135,6 +144,9 @@ func TestCallersSignIn(t *testing.T) {
 	if status, _ := s.requestAs("", "GET", "/a2a/agents/"+agent.ID+"/.well-known/agent-card.json", "", nil); status != http.StatusUnauthorized {
 		t.Errorf("the card without a token: status %d, want 401", status)
 	}
+	if status, _ := s.requestAs(bob, "GET", "/a2a/agents/"+agent.ID+"/.well-known/agent-card.json", "", nil); status != http.StatusNotFound {
+		t.Errorf("the card for bob, who has no role in its space: status %d, want 404", status)
+	}
 	sent := tell(t, s.remoteAs(agent.ID, alice), saying("", "hello"))
 	if sent.ContextID == "" {
 		t.Errorf("alice's message = %+v, want a task of a new session", sent)
@@ -148,5 +160,227 @@ func TestAnyoneWithoutSigningIn(t *testing.T) {
 	var me v1.Me
 	if status := s.request("GET", "/v1/me", "", &me); status != http.StatusOK || me.Kind != "anyone" || !me.Admin || me.Subject != "" {
 		t.Errorf("GET /v1/me: status %d, %+v, want anyone who may do everything", status, me)
+	}
+}
+
+// refusedAs sends the request with the token, and returns the status and the
+// code of the refusal.
+func (s *supervisor) refusedAs(token, method, path, body string) (int, string) {
+	s.t.Helper()
+	var refusal v1.Error
+	status, _ := s.requestAs(token, method, path, body, &refusal)
+	return status, refusal.Code
+}
+
+// sendAs sends the message to the agent with the token, without waiting for
+// its task to end.
+func (s *supervisor) sendAs(token, agent string, message *a2a.Message) (*a2a.Task, error) {
+	s.t.Helper()
+	result, err := s.remoteAs(agent, token).SendMessage(context.Background(), &a2a.SendMessageRequest{
+		Message: message, Config: &a2a.SendMessageConfig{ReturnImmediately: true},
+	})
+	if err != nil {
+		return nil, err
+	}
+	task, _ := result.(*a2a.Task)
+	return task, nil
+}
+
+// Where callers sign in, a caller's role in a space decides what it may do
+// there: an editor registers the space's agents, model providers and MCP
+// servers, and talks to its agents, a member talks to them, and others do
+// not see the space. A session is its owner's: an administrator reads every
+// session, and sends only to one without an owner.
+func TestRolesInSpaces(t *testing.T) {
+	t.Parallel()
+	i, client := declaring(t)
+	issuer := signInTo(t, i)
+	i.defaultSpace = auth.Roles{Members: []auth.Rule{{Claim: "groups", Values: []string{"team-a"}}}}
+	s := i.supervisor()
+	declare(t, client, "team-a", map[string]any{
+		"editors": []any{map[string]any{"claim": "groups", "values": []any{"team-a-leads"}}},
+		"members": []any{map[string]any{"claim": "groups", "values": []any{"team-a"}}},
+	})
+	eventually(t, "team-a is ready", func() bool { return atespaceOf(t, client, "team-a") != "" })
+	type caller struct{ name, token string }
+	as := func(name string, groups ...string) caller {
+		return caller{name, issuer.TokenWith(t, map[string]any{"sub": name, "groups": groups})}
+	}
+	admin, lead, member, other, stranger := as("ada", "aviary-admins"), as("lee", "team-a-leads"), as("mia", "team-a"), as("max", "team-a"), as("sam")
+
+	for _, test := range []struct {
+		caller
+		want map[string]string
+	}{
+		{admin, map[string]string{"default": "", "team-a": ""}},
+		{lead, map[string]string{"team-a": "editor"}},
+		{member, map[string]string{"default": "member", "team-a": "member"}},
+		{stranger, map[string]string{}},
+	} {
+		var listed v1.Spaces
+		s.requestAs(test.token, "GET", "/v1/spaces", "", &listed)
+		seen := map[string]string{}
+		for _, space := range listed.Spaces {
+			seen[space.Name] = space.Role
+		}
+		if !maps.Equal(seen, test.want) {
+			t.Errorf("the spaces that %s sees = %v, want %v", test.name, seen, test.want)
+		}
+	}
+	var me v1.Me
+	if s.requestAs(member.token, "GET", "/v1/me", "", &me); !maps.Equal(me.Roles, map[string]string{"default": "member", "team-a": "member"}) {
+		t.Errorf("the roles of %s = %v", member.name, me.Roles)
+	}
+
+	// Only editors register, and see what is registered but agents.
+	registering := `{"space": "team-a", "name": "models", "url": "https://models.example.com/v1"}`
+	var provider v1.Provider
+	if status, _ := s.requestAs(lead.token, "POST", "/v1/providers", registering, &provider); status != http.StatusCreated {
+		t.Fatalf("%s registers a provider: status %d", lead.name, status)
+	}
+	for _, test := range []struct {
+		caller
+		body   string
+		status int
+		code   string
+	}{
+		{member, registering, http.StatusForbidden, "forbidden"},
+		{stranger, registering, http.StatusBadRequest, "invalid_request"},
+		{lead, `{"name": "models", "url": "https://models.example.com/v1"}`, http.StatusBadRequest, "invalid_request"},
+	} {
+		if status, code := s.refusedAs(test.token, "POST", "/v1/providers", test.body); status != test.status || code != test.code {
+			t.Errorf("%s registers %s: %d %s, want %d %s", test.name, test.body, status, code, test.status, test.code)
+		}
+	}
+	var agent v1.Agent
+	if status, _ := s.requestAs(lead.token, "POST", "/v1/agents",
+		`{"space": "team-a", "name": "an agent", "harness": "opencode", "model": "a-model", "provider": "`+provider.ID+`"}`, &agent); status != http.StatusCreated {
+		t.Fatalf("%s registers an agent: status %d", lead.name, status)
+	}
+	for _, test := range []struct {
+		caller
+		method, path string
+		status       int
+	}{
+		{lead, "GET", "/v1/providers/" + provider.ID, http.StatusOK},
+		{admin, "GET", "/v1/providers/" + provider.ID, http.StatusOK},
+		{member, "GET", "/v1/providers/" + provider.ID, http.StatusForbidden},
+		{stranger, "GET", "/v1/providers/" + provider.ID, http.StatusNotFound},
+		{member, "DELETE", "/v1/providers/" + provider.ID, http.StatusForbidden},
+		{member, "GET", "/v1/providers?space=team-a", http.StatusForbidden},
+		{stranger, "GET", "/v1/providers?space=team-a", http.StatusBadRequest},
+		{member, "GET", "/v1/agents/" + agent.ID, http.StatusOK},
+		{stranger, "GET", "/v1/agents/" + agent.ID, http.StatusNotFound},
+		{member, "DELETE", "/v1/agents/" + agent.ID, http.StatusForbidden},
+		{stranger, "DELETE", "/v1/agents/" + agent.ID, http.StatusNotFound},
+		{member, "GET", "/a2a/agents/" + agent.ID + "/.well-known/agent-card.json", http.StatusOK},
+		{stranger, "GET", "/a2a/agents/" + agent.ID + "/.well-known/agent-card.json", http.StatusNotFound},
+	} {
+		if status, _ := s.requestAs(test.token, test.method, test.path, "", nil); status != test.status {
+			t.Errorf("%s: %s %s: status %d, want %d", test.name, test.method, test.path, status, test.status)
+		}
+	}
+	for _, test := range []struct {
+		caller
+		providers, agents int
+	}{
+		{admin, 1, 1}, {lead, 1, 1}, {member, 0, 1}, {stranger, 0, 0},
+	} {
+		var providers v1.Providers
+		var agents v1.Agents
+		s.requestAs(test.token, "GET", "/v1/providers", "", &providers)
+		s.requestAs(test.token, "GET", "/v1/agents", "", &agents)
+		if len(providers.Providers) != test.providers || len(agents.Agents) != test.agents {
+			t.Errorf("%s lists %d providers and %d agents, want %d and %d",
+				test.name, len(providers.Providers), len(agents.Agents), test.providers, test.agents)
+		}
+	}
+
+	// Each member's session is its own.
+	answered := func(sent *a2a.Task) {
+		t.Helper()
+		given := s.service.TurnWith(t, string(sent.ID))
+		given.Tell("started", started)
+		given.Tell("finished", finished)
+		eventually(t, "the task completes", func() bool {
+			read, err := s.remoteAs(agent.ID, admin.token).GetTask(context.Background(), &a2a.GetTaskRequest{ID: sent.ID})
+			return err == nil && read.Status.State == a2a.TaskStateCompleted
+		})
+	}
+	mine := tell(t, s.remoteAs(agent.ID, member.token), saying("", "hello"))
+	answered(mine)
+	theirs := tell(t, s.remoteAs(agent.ID, other.token), saying("", "hi"))
+	answered(theirs)
+	for _, test := range []struct {
+		caller
+		want []string
+	}{
+		{member, []string{mine.ContextID}}, {other, []string{theirs.ContextID}}, {lead, nil},
+		{admin, []string{theirs.ContextID, mine.ContextID}},
+	} {
+		var listed v1.Sessions
+		s.requestAs(test.token, "GET", "/v1/agents/"+agent.ID+"/sessions", "", &listed)
+		var ids []string
+		for _, session := range listed.Sessions {
+			ids = append(ids, session.ID)
+		}
+		if !slices.Equal(ids, test.want) {
+			t.Errorf("the sessions that %s lists = %v, want %v", test.name, ids, test.want)
+		}
+	}
+	for _, test := range []struct {
+		caller
+		status int
+	}{
+		{member, http.StatusOK}, {admin, http.StatusOK}, {other, http.StatusNotFound}, {lead, http.StatusNotFound},
+		{stranger, http.StatusNotFound},
+	} {
+		if status, _ := s.requestAs(test.token, "GET", "/v1/sessions/"+mine.ContextID, "", nil); status != test.status {
+			t.Errorf("%s reads the session of %s: status %d, want %d", test.name, member.name, status, test.status)
+		}
+	}
+	if _, err := s.sendAs(other.token, agent.ID, saying(mine.ContextID, "and me")); !errors.Is(err, a2a.ErrInvalidParams) {
+		t.Errorf("%s sends to the context of %s: %v, want invalid params", other.name, member.name, err)
+	}
+	if _, err := s.sendAs(admin.token, agent.ID, saying(mine.ContextID, "and me")); codeOf(err) != "forbidden" {
+		t.Errorf("the administrator sends to the context of %s: %v, want forbidden", member.name, err)
+	}
+	if _, err := s.remoteAs(agent.ID, other.token).GetTask(context.Background(), &a2a.GetTaskRequest{ID: mine.ID}); !errors.Is(err, a2a.ErrTaskNotFound) {
+		t.Errorf("%s reads the task of %s: %v, want task not found", other.name, member.name, err)
+	}
+	if _, err := s.remoteAs(agent.ID, admin.token).CancelTask(context.Background(), &a2a.CancelTaskRequest{ID: mine.ID}); codeOf(err) != "forbidden" {
+		t.Errorf("the administrator cancels the task of %s: %v, want forbidden", member.name, err)
+	}
+	again, err := s.sendAs(member.token, agent.ID, saying(mine.ContextID, "again"))
+	if err != nil {
+		t.Fatalf("%s continues the session: %v", member.name, err)
+	}
+	answered(again)
+
+	// A session without an owner, opened before callers signed in, is the
+	// administrators'.
+	ownerless, _, _, err := s.store.CreateSession(context.Background(), uuid.MustParse(agent.ID), uuid.New(), 0, nil, store.Owner{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the turn without a message ends", func() bool {
+		last, err := s.store.LastTurns(context.Background(), []uuid.UUID{ownerless.ID})
+		return err == nil && last[ownerless.ID].EndedAt != nil
+	})
+	if status, _ := s.requestAs(member.token, "GET", "/v1/sessions/"+ownerless.ID.String(), "", nil); status != http.StatusNotFound {
+		t.Errorf("%s reads a session without an owner: status %d, want 404", member.name, status)
+	}
+	if _, err := s.sendAs(admin.token, agent.ID, saying(ownerless.ID.String(), "anyone there?")); err != nil {
+		t.Errorf("the administrator sends to a session without an owner: %v", err)
+	}
+
+	if status, _ := s.requestAs(other.token, "DELETE", "/v1/sessions/"+theirs.ContextID, "", nil); status != http.StatusOK {
+		t.Errorf("%s ends its session: status %d", other.name, status)
+	}
+	if status, _ := s.requestAs(other.token, "DELETE", "/v1/sessions/"+mine.ContextID, "", nil); status != http.StatusNotFound {
+		t.Errorf("%s ends the session of %s: status %d, want 404", other.name, member.name, status)
+	}
+	if status, _ := s.requestAs(admin.token, "DELETE", "/v1/sessions/"+mine.ContextID, "", nil); status != http.StatusOK {
+		t.Errorf("the administrator ends the session of %s: status %d", member.name, status)
 	}
 }

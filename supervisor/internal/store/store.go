@@ -187,6 +187,29 @@ type Session struct {
 	// session: 0 for a session that a client opened.
 	Parent, Root uuid.UUID
 	Depth        int
+	// Owner is the person or service that opened the session where callers
+	// sign in. It is zero for a session opened where they do not.
+	Owner Owner
+}
+
+// Owner is a person or a service with a token of one of the installation's
+// identity providers: its issuer, and its subject there.
+type Owner struct {
+	Issuer, Subject string
+}
+
+// IsZero reports whether the owner is no one.
+func (o Owner) IsZero() bool {
+	return o.Subject == ""
+}
+
+// nullable returns the owner's issuer and subject as the columns hold them:
+// null for no one.
+func (o Owner) nullable() (*string, *string) {
+	if o.IsZero() {
+		return nil, nil
+	}
+	return &o.Issuer, &o.Subject
 }
 
 // RootID returns the first session of the session's chain: the session

@@ -40,6 +40,14 @@ type Rule struct {
 	Values []string `json:"values"`
 }
 
+// Roles are the rules that match the editors and the members of a space.
+// Members talk to the space's agents, and editors also register its agents,
+// model providers and MCP servers.
+type Roles struct {
+	Editors []Rule `json:"editors,omitempty"`
+	Members []Rule `json:"members,omitempty"`
+}
+
 // Caller is a person or a service that calls the API with a token of one of
 // the installation's issuers.
 type Caller struct {

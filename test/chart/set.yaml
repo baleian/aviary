@@ -10,6 +10,11 @@ auth:
   admins:
     - claim: groups
       values: [aviary-admins]
+spaces:
+  default:
+    members:
+      - claim: realm_access.roles
+        values: [engineer, lead]
 stateMetrics:
   enabled: false
 harnesses:

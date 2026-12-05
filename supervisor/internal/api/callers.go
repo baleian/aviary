@@ -21,10 +21,21 @@ type Callers struct {
 	Sandboxes *auth.Sandboxes
 	Atespace  string
 	// People checks the tokens with which people and services call the API,
-	// if they sign in. Admins match the administrators of the installation.
-	// Without People, anyone may do everything.
-	People *auth.People
-	Admins []auth.Rule
+	// if they sign in. Admins match the administrators of the installation,
+	// and DefaultSpace the editors and members of the default space. Spaces
+	// tells the roles of the other spaces by their names, or is nil if the
+	// installation has only the default space. Without People, anyone may do
+	// everything.
+	People       *auth.People
+	Admins       []auth.Rule
+	DefaultSpace auth.Roles
+	Spaces       Spaces
+}
+
+// Spaces tells the roles of spaces. It is implemented by
+// *spaces.Reconciler.
+type Spaces interface {
+	Roles(space string) auth.Roles
 }
 
 // caller is who sends a request: an agent from its session's sandbox, a
@@ -95,7 +106,7 @@ func (a *api) logged(next http.Handler) http.Handler {
 			"caller", who.kind(),
 		}
 		if who.person != nil {
-			attributes = append(attributes, "issuer", who.person.Issuer, "subject", who.person.Subject)
+			attributes = append(attributes, "user", who.person.Subject, "issuer", who.person.Issuer)
 		}
 		if who.session != nil {
 			attributes = append(attributes, "session", who.session.ID)
@@ -134,11 +145,10 @@ func (r *recorder) Flush() {
 	}
 }
 
-// identify finds out who sends each request and refuses what the caller may
-// not do. A sandbox's request is an agent's, which may call agents over A2A
-// and nothing else. Where callers sign in, any other request needs a token
-// of one of the issuers, and only the installation's administrators may do
-// more than ask who they are.
+// identify finds out who sends each request. A sandbox's request is an
+// agent's, which may call agents over A2A and nothing else. Where callers
+// sign in, any other request needs a token of one of the issuers, and its
+// handler checks what the caller may do.
 func (a *api) identify(next http.Handler) http.Handler {
 	return handler(func(w http.ResponseWriter, r *http.Request) error {
 		who := callerOf(r.Context())
@@ -178,20 +188,29 @@ func (a *api) identify(next http.Handler) http.Handler {
 			return errNoToken
 		}
 		who.person, who.admin = &person, person.Matches(a.callers.Admins)
-		if !who.admin && r.URL.Path != "/v1/me" {
-			return errForbidden
-		}
 		next.ServeHTTP(w, r)
 		return nil
 	})
 }
 
-// me answers who calls.
+// me answers who calls, and the caller's roles in the spaces.
 func (a *api) me(w http.ResponseWriter, r *http.Request) error {
 	who := callerOf(r.Context())
 	me := v1.Me{Kind: who.kind(), Admin: who.admin}
 	if who.person != nil {
 		me.Issuer, me.Subject = who.person.Issuer, who.person.Subject
+		spaces, err := a.store.Spaces(r.Context())
+		if err != nil {
+			return err
+		}
+		for _, space := range spaces {
+			if role := a.roleIn(r.Context(), space); role != noRole {
+				if me.Roles == nil {
+					me.Roles = map[string]string{}
+				}
+				me.Roles[space.Name] = role.String()
+			}
+		}
 	}
 	respond(w, http.StatusOK, me)
 	return nil

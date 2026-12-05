@@ -23,7 +23,7 @@ func routine(t *testing.T, st supervisor) {
 			t.Fatalf("%s: %v", what, err)
 		}
 	}
-	session, turn, _, err := st.CreateSession(ctx, st.agentOf("opencode").ID, uuid.New(), 500, nil)
+	session, turn, _, err := st.CreateSession(ctx, st.agentOf("opencode").ID, uuid.New(), 500, nil, store.Owner{})
 	must("CreateSession", err)
 	_, err = st.ExpireTurns(ctx, time.Hour)
 	must("ExpireTurns", err)

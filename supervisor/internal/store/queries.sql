@@ -106,8 +106,10 @@ insert into agent_mcp_servers (agent_id, mcp_server_id) values (@agent_id, @mcp_
 -- Returns no row if the agent does not exist or is deleted. It takes the key
 -- share lock that the insert takes anyway, but before reading the agent, so
 -- that an agent being deleted is read as deleted.
-insert into sessions (id, agent_id, parent_id, root_id, depth)
-select @id::uuid, agents.id, sqlc.narg(parent_id)::uuid, sqlc.narg(root_id)::uuid, @depth::integer from agents
+insert into sessions (id, agent_id, parent_id, root_id, depth, owner_issuer, owner_subject)
+select @id::uuid, agents.id, sqlc.narg(parent_id)::uuid, sqlc.narg(root_id)::uuid, @depth::integer,
+       sqlc.narg(owner_issuer)::text, sqlc.narg(owner_subject)::text
+from agents
 where agents.id = @agent_id and agents.deleted_at is null
 for key share
 returning *;
@@ -164,6 +166,13 @@ returning *;
 -- Lists the agent's sessions with IDs below @before, newest first: IDs
 -- increase with creation time.
 select * from sessions where agent_id = @agent_id and id < @before order by id desc limit @count;
+
+-- name: ListOwnedSessions :many
+-- Lists the agent's sessions of the owner with IDs below @before, newest
+-- first.
+select * from sessions
+where agent_id = @agent_id and owner_subject = @owner_subject and owner_issuer = @owner_issuer and id < @before
+order by id desc limit @count;
 
 -- name: LockQueue :exec
 -- Waits for the advisory lock of this schema's queue and holds it until the
@@ -300,10 +309,11 @@ where turns.session_id = @session_id and turns.ended_at is null and turns.state 
   and mcp_servers.id = @server_id;
 
 -- name: LastDispatchedTurn :one
--- Returns the session's dispatched turn with the highest number, and its
--- agent and the agent's space; the unique key on (session_id, seq) serves
--- the order.
-select turns.id as turn_id, sessions.agent_id, coalesce(sessions.sandbox, '')::text as sandbox, spaces.name as space
+-- Returns the session's dispatched turn with the highest number, its agent
+-- and the agent's space, and the session's owner; the unique key on
+-- (session_id, seq) serves the order.
+select turns.id as turn_id, sessions.agent_id, coalesce(sessions.sandbox, '')::text as sandbox, spaces.name as space,
+       coalesce(sessions.owner_issuer, '')::text as owner_issuer, coalesce(sessions.owner_subject, '')::text as owner_subject
 from turns
 join sessions on sessions.id = turns.session_id
 join agents on agents.id = sessions.agent_id

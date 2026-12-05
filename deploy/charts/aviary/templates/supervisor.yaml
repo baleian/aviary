@@ -84,6 +84,8 @@ spec:
               value: {{ .Values.auth.issuers | toJson | quote }}
             - name: AVIARY_AUTH_ADMINS
               value: {{ .Values.auth.admins | toJson | quote }}
+            - name: AVIARY_DEFAULT_SPACE
+              value: {{ .Values.spaces.default | toJson | quote }}
             - name: AVIARY_HARNESSES
               value: {{ $harnesses | quote }}
             - name: AVIARY_RUNNER_IMAGE

@@ -84,8 +84,10 @@ func (a *api) createProvider(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+// listProviders lists the providers of the spaces in which the caller is an
+// editor.
 func (a *api) listProviders(w http.ResponseWriter, r *http.Request) error {
-	space, err := a.listedSpace(r)
+	space, err := a.listedSpace(r, editorRole)
 	if err != nil {
 		return err
 	}
@@ -97,20 +99,32 @@ func (a *api) listProviders(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	editing, err := a.spacesWith(r.Context(), editorRole)
+	if err != nil {
+		return err
+	}
 	listed := v1.Providers{Providers: []v1.Provider{}}
 	for _, provider := range providers {
-		listed.Providers = append(listed.Providers, providerShown(provider, names[provider.Space]))
+		if editing(provider.Space) {
+			listed.Providers = append(listed.Providers, providerShown(provider, names[provider.Space]))
+		}
 	}
 	respond(w, http.StatusOK, listed)
 	return nil
 }
 
+// provider returns the provider that the path names, if the caller is an
+// editor of its space.
 func (a *api) provider(r *http.Request) (store.Provider, error) {
 	id, err := pathID(r, "provider")
 	if err != nil {
 		return store.Provider{}, err
 	}
-	return a.store.Provider(r.Context(), id)
+	provider, err := a.store.Provider(r.Context(), id)
+	if err != nil {
+		return store.Provider{}, err
+	}
+	return provider, a.mayIn(r.Context(), provider.Space, editorRole)
 }
 
 func (a *api) getProvider(w http.ResponseWriter, r *http.Request) error {
@@ -148,11 +162,11 @@ func (a *api) replaceProvider(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (a *api) deleteProvider(w http.ResponseWriter, r *http.Request) error {
-	id, err := pathID(r, "provider")
+	provider, err := a.provider(r)
 	if err != nil {
 		return err
 	}
-	if err := a.store.DeleteProvider(r.Context(), id); err != nil {
+	if err := a.store.DeleteProvider(r.Context(), provider.ID); err != nil {
 		return err
 	}
 	w.WriteHeader(http.StatusNoContent)

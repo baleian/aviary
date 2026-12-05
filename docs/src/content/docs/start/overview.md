@@ -48,13 +48,12 @@ sandbox and back.
 Aviary is a core to build on. It knows its callers only by their tokens,
 and keeps no conversations:
 
-- **Administrators only.** Where callers sign in, the installation's
-  administrators may do everything, and other callers nothing. Without
-  sign-in, the API serves whoever reaches it, except that agents in
-  sandboxes may call only other agents.
-- **No teams of its own.** Agents, providers and MCP servers belong to
-  [spaces](../operate/spaces.md), which the installation declares, and an
-  administrator reaches every space.
+- **Roles by claims.** Where callers sign in, the claims of their tokens
+  make them administrators, or editors and members of
+  [spaces](../operate/spaces.md), which the installation declares. Aviary
+  keeps no users or teams of its own. Without sign-in, the API serves
+  whoever reaches it, except that agents in sandboxes may call only other
+  agents.
 - **No conversation history.** What is said in a turn is kept for an hour
   after the turn ends, for clients that follow it. The harness keeps the
   conversation in the sandbox, for the agent; Aviary has no API that reads

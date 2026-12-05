@@ -24,6 +24,7 @@ import (
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/util/workqueue"
 
+	"aviary/supervisor/internal/auth"
 	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/store"
 )
@@ -164,6 +165,29 @@ func (r *Reconciler) work(ctx context.Context) {
 		}
 		r.queue.Done(name)
 	}
+}
+
+// Roles returns the rules of the roles in the named space, as its Space
+// declares them in spec.editors and spec.members. A space without a Space
+// has none. Each request reads them anew, so that a change applies within
+// seconds.
+func (r *Reconciler) Roles(name string) auth.Roles {
+	object, exists, err := r.informer.GetStore().GetByKey(r.namespace + "/" + name)
+	declared, _ := object.(*unstructured.Unstructured)
+	if err != nil || !exists || declared == nil {
+		return auth.Roles{}
+	}
+	spec, _, _ := unstructured.NestedMap(declared.Object, "spec")
+	encoded, err := json.Marshal(spec)
+	if err != nil {
+		return auth.Roles{}
+	}
+	var roles auth.Roles
+	if err := json.Unmarshal(encoded, &roles); err != nil {
+		slog.Warn("read the roles of a space", "space", name, "error", err)
+		return auth.Roles{}
+	}
+	return roles
 }
 
 // reconcile makes the named space match its Space: there while the Space is

@@ -43,9 +43,9 @@ or projects onto spaces, and keeps its own records by those IDs:
 - a table of its projects or teams, and of the space of each;
 - its own names for them, such as a name that is unique in a project, since
   Aviary's names are free text that need not be unique;
-- which user began each session, since Aviary's sessions belong to their
-  agent only: the session's ID is the A2A context of its first message's
-  task.
+- which user began each session, unless callers sign in to Aviary, whose
+  sessions then belong to their owners: the session's ID is the A2A context
+  of its first message's task.
 
 The application lists a team's sessions from its own records, or from
 `GET /v1/agents/{agent}/sessions` for each of the team's agents.
@@ -70,9 +70,9 @@ has everything said so far, and follows it with `SubscribeToTask`.
 ## Who sent what out
 
 The egress gateway's log names the turn, session and agent of every
-connection and request that leaves a sandbox. With the application's records
-of who began each session, it names the user too. See
-[The log](./egress.md#the-log).
+connection and request that leaves a sandbox, and the session's owner where
+callers sign in. Otherwise the application's records of who began each
+session name the user. See [The log](./egress.md#the-log).
 
 ## Metrics
 

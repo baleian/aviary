@@ -19,10 +19,12 @@ installation's values name them:
 ## Spaces
 
 The installation declares its [spaces](../../operate/spaces.md) with Space
-resources. `GET /v1/spaces` lists them, in the order of their names:
+resources. `GET /v1/spaces` lists them, in the order of their names: where
+callers [sign in](../../operate/sign-in.md#roles), those in which the caller
+has a `role`, `editor` or `member`, and every space for an administrator.
 
 ```json
-{"spaces": [{"name": "default", "created_at": "2026-12-01T09:00:00Z"}]}
+{"spaces": [{"name": "default", "created_at": "2026-12-01T09:00:00Z", "role": "member"}]}
 ```
 
 A request that registers a provider, an MCP server or an agent may name its
@@ -30,7 +32,9 @@ A request that registers a provider, an MCP server or an agent may name its
 keeps its space: a request that replaces it may leave `space` out, and
 cannot change it. An agent's provider and MCP servers are in the agent's
 space. The lists take `?space=` for the resources of one space, and list
-those of every space without it.
+those of every space without it. Where callers sign in, a list has what the
+caller may see: the providers and MCP servers of the spaces in which it is
+an editor, and the agents of those in which it has a role.
 
 ## Model providers
 

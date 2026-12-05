@@ -28,11 +28,28 @@ auth:
   # The installation's administrators, who may do everything: callers whose
   # tokens have one of the values in the claim of one of these rules. A claim
   # is named as in the token, or by its dotted path if it is nested, such as
-  # realm_access.roles. Other callers may only ask the API who they are. For
-  # example:
+  # realm_access.roles. Other callers may do what their roles in spaces let
+  # them: see spaces below. For example:
   #   - claim: groups
   #     values: [aviary-admins]
   admins: []
+
+# The space default, which every installation has. Where callers sign in,
+# its editors register its agents, model providers and MCP servers, and talk
+# to its agents, and its members talk to its agents: callers whose tokens
+# match one of the rules, as auth.admins has them. Other spaces are declared
+# by Space resources, which name their own. For example:
+#   default:
+#     editors:
+#       - claim: groups
+#         values: [platform]
+#     members:
+#       - claim: groups
+#         values: [engineering]
+spaces:
+  default:
+    editors: []
+    members: []
 
 # The installation's state metrics, such as the number of sandboxes in each
 # state. A pod of its own serves them from the database, since each

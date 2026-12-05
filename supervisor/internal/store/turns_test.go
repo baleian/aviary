@@ -165,7 +165,7 @@ func TestFollowTurn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	session, turn, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), 0, nil)
+	session, turn, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), 0, nil, store.Owner{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -535,7 +535,7 @@ func TestOrigins(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	session, first, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), 0, nil)
+	session, first, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), 0, nil, store.Owner{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -66,7 +66,7 @@ func install(t *testing.T) *installation {
 	if err != nil {
 		t.Fatal(err)
 	}
-	session, _, _, err := st.CreateSession(ctx, in.agent.ID, in.turn, 0, nil)
+	session, _, _, err := st.CreateSession(ctx, in.agent.ID, in.turn, 0, nil, store.Owner{Issuer: "https://idp.example.com", Subject: "alice"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -260,7 +260,10 @@ func TestOriginOfAConnection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]string{"session": in.session.String(), "turn": in.turn.String(), "agent": in.agent.ID.String(), "space": "default"}
+	want := map[string]string{
+		"session": in.session.String(), "turn": in.turn.String(), "agent": in.agent.ID.String(), "space": "default",
+		"user": "alice", "issuer": "https://idp.example.com",
+	}
 	if got := origin(answer); !maps.Equal(got, want) {
 		t.Errorf("origin = %v, want %v", got, want)
 	}

@@ -118,8 +118,10 @@ func (a *api) createMcpServer(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+// listMcpServers lists the MCP servers of the spaces in which the caller is
+// an editor.
 func (a *api) listMcpServers(w http.ResponseWriter, r *http.Request) error {
-	space, err := a.listedSpace(r)
+	space, err := a.listedSpace(r, editorRole)
 	if err != nil {
 		return err
 	}
@@ -131,20 +133,32 @@ func (a *api) listMcpServers(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	editing, err := a.spacesWith(r.Context(), editorRole)
+	if err != nil {
+		return err
+	}
 	listed := v1.McpServers{McpServers: []v1.McpServer{}}
 	for _, server := range servers {
-		listed.McpServers = append(listed.McpServers, serverShown(server, names[server.Space]))
+		if editing(server.Space) {
+			listed.McpServers = append(listed.McpServers, serverShown(server, names[server.Space]))
+		}
 	}
 	respond(w, http.StatusOK, listed)
 	return nil
 }
 
+// mcpServer returns the MCP server that the path names, if the caller is
+// an editor of its space.
 func (a *api) mcpServer(r *http.Request) (store.McpServer, error) {
 	id, err := pathID(r, "server")
 	if err != nil {
 		return store.McpServer{}, err
 	}
-	return a.store.McpServer(r.Context(), id)
+	server, err := a.store.McpServer(r.Context(), id)
+	if err != nil {
+		return store.McpServer{}, err
+	}
+	return server, a.mayIn(r.Context(), server.Space, editorRole)
 }
 
 func (a *api) getMcpServer(w http.ResponseWriter, r *http.Request) error {
@@ -184,11 +198,11 @@ func (a *api) replaceMcpServer(w http.ResponseWriter, r *http.Request) error {
 // deleteMcpServer deletes the MCP server. The agents that use it go on
 // without it.
 func (a *api) deleteMcpServer(w http.ResponseWriter, r *http.Request) error {
-	id, err := pathID(r, "server")
+	server, err := a.mcpServer(r)
 	if err != nil {
 		return err
 	}
-	if err := a.store.DeleteMcpServer(r.Context(), id); err != nil {
+	if err := a.store.DeleteMcpServer(r.Context(), server.ID); err != nil {
 		return err
 	}
 	w.WriteHeader(http.StatusNoContent)

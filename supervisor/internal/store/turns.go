@@ -22,15 +22,17 @@ const (
 // CreateSession creates a session of the agent with its first turn, queued
 // under turnID, and also returns how many turns are then queued. parent is
 // the session from which an agent opens the session, or nil if a client
-// opens it. It returns ErrNotFound if the agent does not exist,
+// opens it, and owner owns it. It returns ErrNotFound if the agent does not
+// exist,
 // ErrAgentDeleted if it is deleted, and ErrQueueFull as CreateTurn does. A
 // session that is not created leaves nothing behind.
-func (s *Store) CreateSession(ctx context.Context, agentID, turnID uuid.UUID, maxQueued int, parent *Session) (Session, Turn, int, error) {
+func (s *Store) CreateSession(ctx context.Context, agentID, turnID uuid.UUID, maxQueued int, parent *Session, owner Owner) (Session, Turn, int, error) {
 	id, err := uuid.NewV7()
 	if err != nil {
 		return Session{}, Turn{}, 0, err
 	}
 	params := db.CreateSessionParams{ID: id, AgentID: agentID}
+	params.OwnerIssuer, params.OwnerSubject = owner.nullable()
 	if parent != nil {
 		root := parent.RootID()
 		params.ParentID, params.RootID, params.Depth = &parent.ID, &root, int32(parent.Depth+1)
@@ -327,6 +329,8 @@ type Origin struct {
 	AgentID   uuid.UUID
 	Space     string
 	Sandbox   string
+	// Owner is the session's owner, if it has one.
+	Owner Owner
 }
 
 // RunningTurn returns the ID of the turn that runs in the session. It returns
@@ -377,7 +381,10 @@ func (s *Store) LastDispatchedTurn(ctx context.Context, sessionID uuid.UUID) (Or
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Origin{}, ErrNotFound
 	}
-	return Origin{TurnID: row.TurnID, SessionID: sessionID, AgentID: row.AgentID, Space: row.Space, Sandbox: row.Sandbox}, err
+	return Origin{
+		TurnID: row.TurnID, SessionID: sessionID, AgentID: row.AgentID, Space: row.Space, Sandbox: row.Sandbox,
+		Owner: Owner{Issuer: row.OwnerIssuer, Subject: row.OwnerSubject},
+	}, err
 }
 
 // StartTurn records that the turn's harness is ready for the message, and

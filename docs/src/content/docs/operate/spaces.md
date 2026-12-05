@@ -1,6 +1,6 @@
 ---
 title: Spaces
-description: How an installation declares the spaces of its agents with Space resources, and what deleting one deletes.
+description: How an installation declares the spaces of its agents with Space resources, who uses each, and what deleting one deletes.
 ---
 
 A space holds agents, model providers and MCP servers, and the sessions of
@@ -38,7 +38,34 @@ on `spaces.aviary.io` in the namespace, not by Aviary. The Supervisors may
 only read the Spaces and report their status.
 
 A Space named `default` reports the default space: it neither creates nor
-deletes it.
+deletes it, and the chart's values name the default space's editors and
+members.
+
+## Who uses a space
+
+Where callers [sign in](./sign-in.md), a Space names who uses its space:
+editors, who register its agents, model providers and MCP servers and talk
+to its agents, and members, who talk to its agents. Each is a list of rules
+of a claim and its values:
+
+```yaml
+apiVersion: aviary.io/v1alpha1
+kind: Space
+metadata:
+  name: team-a
+  namespace: aviary-system
+spec:
+  editors:
+    - claim: groups
+      values: [team-a-leads]
+  members:
+    - claim: groups
+      values: [team-a]
+```
+
+A change applies to the next request. The editors and members of the space
+`default` are in the chart's values `spaces.default`. Where callers do not
+sign in, the roles do nothing.
 
 ## What is in a space
 

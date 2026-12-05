@@ -43,6 +43,9 @@ type Me struct {
 	// Admin reports whether the caller may do everything: an administrator
 	// of the installation, or anyone where callers do not sign in.
 	Admin bool `json:"admin"`
+	// Roles are the caller's roles in spaces, by the spaces' names: "editor"
+	// or "member". A space in which the caller has none is not named.
+	Roles map[string]string `json:"roles,omitempty"`
 }
 
 // Space holds agents, model providers and MCP servers, and the sessions of
@@ -50,6 +53,9 @@ type Me struct {
 type Space struct {
 	Name      string    `json:"name"`
 	CreatedAt time.Time `json:"created_at"`
+	// Role is the caller's role in the space where callers sign in: "editor"
+	// or "member", or empty for an administrator without one.
+	Role string `json:"role,omitempty"`
 }
 
 // Spaces is the response that lists the spaces, in the order of their names.

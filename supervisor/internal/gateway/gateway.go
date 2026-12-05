@@ -245,9 +245,14 @@ func (s *Service) mcpHeaders(ctx context.Context, id string, sessionID, serverID
 	return server.Headers, nil
 }
 
-// logger returns a logger that names the turn.
+// logger returns a logger that names the turn, and the session's owner if
+// it has one.
 func logger(origin store.Origin) *slog.Logger {
-	return slog.With("turn", origin.TurnID, "session", origin.SessionID, "agent", origin.AgentID, "space", origin.Space)
+	log := slog.With("turn", origin.TurnID, "session", origin.SessionID, "agent", origin.AgentID, "space", origin.Space)
+	if !origin.Owner.IsZero() {
+		log = log.With("user", origin.Owner.Subject, "issuer", origin.Owner.Issuer)
+	}
+	return log
 }
 
 // failed returns the error of a call that failed on the Supervisor's side.

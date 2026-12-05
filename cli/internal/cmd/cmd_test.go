@@ -182,7 +182,9 @@ func TestSigningIn(t *testing.T) {
 		sent = append(sent, request.Header.Get("Authorization"))
 		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(v1.Me{Kind: "person", Issuer: "https://idp.example.com", Subject: "alice", Admin: true})
+		json.NewEncoder(w).Encode(v1.Me{
+			Kind: "person", Issuer: "https://idp.example.com", Subject: "alice", Roles: map[string]string{"team-b": "member", "team-a": "editor"},
+		})
 	}))
 	defer server.Close()
 	last := func() string {
@@ -193,7 +195,7 @@ func TestSigningIn(t *testing.T) {
 	t.Setenv("AVIARY_TOKEN_FILE", "")
 	file := filepath.Join(t.TempDir(), "token")
 
-	if out, err := run(t, server.URL, "whoami"); err != nil || last() != "" || !strings.Contains(out, "alice") {
+	if out, err := run(t, server.URL, "whoami"); err != nil || last() != "" || !strings.Contains(out, "alice") || !strings.Contains(out, "team-a=editor,team-b=member") {
 		t.Errorf("whoami without a token file: %q, %v, sent %q", out, err, last())
 	}
 	os.WriteFile(file, []byte("first\n"), 0o600)

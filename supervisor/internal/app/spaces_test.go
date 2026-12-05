@@ -41,13 +41,16 @@ func declaring(t *testing.T) (*installation, *dynamicfake.FakeDynamicClient) {
 	return i, client
 }
 
-// declare creates the Space.
-func declare(t *testing.T, client *dynamicfake.FakeDynamicClient, name string) {
+// declare creates the Space, with the spec if one is given.
+func declare(t *testing.T, client *dynamicfake.FakeDynamicClient, name string, spec ...map[string]any) {
 	t.Helper()
 	space := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "aviary.io/v1alpha1", "kind": "Space",
 		"metadata": map[string]any{"name": name, "namespace": "aviary-system"}, "spec": map[string]any{},
 	}}
+	if len(spec) > 0 {
+		space.Object["spec"] = spec[0]
+	}
 	if _, err := client.Resource(spaces.Resource).Namespace("aviary-system").Create(context.Background(), space, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}

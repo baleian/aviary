@@ -66,6 +66,8 @@ type Session struct {
 	ParentID     *uuid.UUID
 	RootID       *uuid.UUID
 	Depth        int32
+	OwnerIssuer  *string
+	OwnerSubject *string
 }
 
 type Space struct {

@@ -43,13 +43,13 @@ show the API's fields.
 | Command | Does |
 | --- | --- |
 | `aviary harnesses list` | Lists the harnesses that agents can use. |
-| `aviary spaces list` | Lists the spaces. |
+| `aviary spaces list` | Lists the spaces that you see, with your role in each. |
 | `aviary providers list`, `get`, `create`, `update`, `delete` | Registers [model providers](../use/model-providers.md). |
 | `aviary mcp list`, `get`, `create`, `update`, `delete` | Registers [MCP servers](../use/mcp-servers.md). |
 | `aviary agents list`, `get`, `create`, `update`, `delete` | Registers [agents](../use/agents.md). |
 | `aviary sessions list <agent>`, `get <session>`, `delete <session>` | Lists an agent's sessions, newest first, shows one, or ends one. `list` takes `--limit` and `--before`. |
 | `aviary chat <agent>` | Talks to an agent: see [Conversations](../use/conversations.md). |
-| `aviary whoami` | Shows who the API takes you for, and whether you are an administrator. |
+| `aviary whoami` | Shows who the API takes you for, whether you are an administrator, and your roles in spaces. |
 
 `create` and `update` take a file of the resource's fields, in YAML or JSON,
 with `-f`, or `-` for the standard input. Without `-f`, `update` changes only

@@ -32,16 +32,19 @@
             }
           }
         },
-        "admins": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["claim", "values"],
-            "properties": {
-              "claim": {"type": "string", "minLength": 1},
-              "values": {"type": "array", "minItems": 1, "items": {"type": "string"}}
-            }
+        "admins": {"$ref": "#/$defs/rules"}
+      }
+    },
+    "spaces": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "default": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "editors": {"$ref": "#/$defs/rules"},
+            "members": {"$ref": "#/$defs/rules"}
           }
         }
       }
@@ -262,6 +265,18 @@
     "strings": {
       "type": "object",
       "additionalProperties": {"type": "string"}
+    },
+    "rules": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["claim", "values"],
+        "properties": {
+          "claim": {"type": "string", "minLength": 1},
+          "values": {"type": "array", "minItems": 1, "items": {"type": "string"}}
+        }
+      }
     },
     "resources": {
       "description": "The resources of a container, as Kubernetes has them.",
