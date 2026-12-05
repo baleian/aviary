@@ -125,7 +125,10 @@ the turn's session.
   begins with a blank line. What else the agent did is in the turn's record,
   which a caller of the [activity extension](../extensions/activity/v1.md)
   gets with the task.
-- **`history`** is empty.
+- **`history`** has the turn's messages: the message that began it, as its
+  sender sent it, and then what the agent said, a message for each of its
+  messages. A request's `historyLength` keeps no more than that many of the
+  latest: `0` keeps none.
 
 ## Streams
 

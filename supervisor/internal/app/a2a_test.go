@@ -28,7 +28,8 @@ func TestTalkingToAnAgent(t *testing.T) {
 			agent := s.agent(`"instructions": "Be brief."`)
 			remote := s.remote(agent, binding)
 
-			sent := tell(t, remote, saying("", "hello"))
+			hello := saying("", "hello")
+			sent := tell(t, remote, hello)
 			if sent.Status.State != a2a.TaskStateSubmitted || sent.ContextID == "" {
 				t.Errorf("task of the first message = %+v", sent)
 			}
@@ -44,8 +45,30 @@ func TestTalkingToAnAgent(t *testing.T) {
 			eventually(t, "the task completes", func() bool {
 				return task(t, remote, sent.ID).Status.State == a2a.TaskStateCompleted
 			})
-			if done := task(t, remote, sent.ID); said(done) != "Hi there\n\nBye" || len(done.History) != 0 {
-				t.Errorf("completed task says %q, with history %v", said(done), done.History)
+			// The task's history is the message, as it was sent, and then
+			// what the agent said, a message each.
+			done := task(t, remote, sent.ID)
+			if said(done) != "Hi there\n\nBye" || len(done.History) != 3 {
+				t.Fatalf("completed task says %q, with history %v", said(done), done.History)
+			}
+			if message := done.History[0]; message.ID != hello.ID || message.Role != a2a.MessageRoleUser ||
+				message.TaskID != sent.ID || message.ContextID != sent.ContextID || len(message.Parts) != 1 || message.Parts[0].Text() != "hello" {
+				t.Errorf("the task's history begins with %+v, want the message %s", message, hello.ID)
+			}
+			for i, text := range []string{"Hi there", "Bye"} {
+				if message := done.History[i+1]; message.Role != a2a.MessageRoleAgent || message.ID == "" ||
+					message.TaskID != sent.ID || len(message.Parts) != 1 || message.Parts[0].Text() != text {
+					t.Errorf("the agent's message %d in the history = %+v, want %q", i, message, text)
+				}
+			}
+			if again := task(t, remote, sent.ID); again.History[1].ID != done.History[1].ID {
+				t.Error("the agent's message has another ID when the task is read again")
+			}
+			for _, length := range []int{0, 1} {
+				read, err := remote.GetTask(context.Background(), &a2a.GetTaskRequest{ID: sent.ID, HistoryLength: &length})
+				if err != nil || len(read.History) != length || length == 1 && read.History[0].Parts[0].Text() != "Bye" {
+					t.Errorf("the task with %d messages of history = %+v, %v", length, read.History, err)
+				}
 			}
 
 			// The next message to the context waits for its task to end.
@@ -100,6 +123,11 @@ func TestAMessageReachesTheHarnessAsItIs(t *testing.T) {
 	if !slices.Equal(blocks, []string{"text:", "image:image/png", "resource_link:application/pdf"}) || given.Text != "look at these" {
 		t.Errorf("the harness was given %s", given.Prompt)
 	}
+	// The task's history has the message as it was sent.
+	if history := task(t, remote, sent.ID).History; len(history) != 1 || len(history[0].Parts) != 3 ||
+		history[0].Parts[1].Filename != "a.png" || string(history[0].Parts[1].Raw()) != "a picture" {
+		t.Errorf("the task's history = %+v, want the message with its parts", history)
+	}
 }
 
 // What is said in a turn is in its task after the event log forgets the
@@ -129,6 +157,9 @@ func TestAnEndedTaskIsReadFromTheStore(t *testing.T) {
 	if read.Status.State != a2a.TaskStateCompleted || said(read) != "Hi there" || len(items) != 2 {
 		t.Errorf("the task after the event log forgot the turn = %+v, says %q, with items %v", read.Status, said(read), items)
 	}
+	if history := read.History; len(history) != 2 || history[0].Parts[0].Text() != "hello" || history[1].Parts[0].Text() != "Hi there" {
+		t.Errorf("the task's history after the event log forgot the turn = %+v", history)
+	}
 	listed, err := remote.ListTasks(context.Background(), &a2a.ListTasksRequest{ContextID: sent.ContextID, IncludeArtifacts: true})
 	if err != nil || len(listed.Tasks) != 1 || said(listed.Tasks[0]) != "Hi there" {
 		t.Errorf("the listed tasks = %+v, %v", listed, err)
@@ -156,8 +187,11 @@ func TestStreamingATurn(t *testing.T) {
 				remote := s.remote(s.agent(), binding, extensions...)
 				stream := receiving(t, remote.SendStreamingMessage(context.Background(), &a2a.SendMessageRequest{Message: saying("", "hello")}))
 				first := expect[*a2a.Task](stream)
-				if first.Status.State != a2a.TaskStateSubmitted {
-					t.Errorf("first task = %+v", first)
+				// The turn may have left the queue by the time that the stream
+				// reads it.
+				if state := first.Status.State; state != a2a.TaskStateSubmitted && state != a2a.TaskStateWorking ||
+					len(first.History) != 1 || first.History[0].Parts[0].Text() != "hello" {
+					t.Errorf("first task = %+v, want one that has not ended, with its message", first)
 				}
 				given := s.service.TurnWith(t, string(first.ID))
 				given.Tell("started", started)
@@ -310,12 +344,16 @@ func TestListingTasks(t *testing.T) {
 		page.NextPageToken == "" || said(page.Tasks[0]) != "re: three" {
 		t.Fatalf("first page = %+v", page)
 	}
-	rest, err := remote.ListTasks(context.Background(), &a2a.ListTasksRequest{ContextID: contextID, PageSize: 2, PageToken: page.NextPageToken})
+	if history := page.Tasks[0].History; len(history) != 2 || history[0].Parts[0].Text() != "three" || history[1].Parts[0].Text() != "re: three" {
+		t.Errorf("the history of the newest task = %+v, want its message and the answer", history)
+	}
+	none := 0
+	rest, err := remote.ListTasks(context.Background(), &a2a.ListTasksRequest{ContextID: contextID, PageSize: 2, PageToken: page.NextPageToken, HistoryLength: &none})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(rest.Tasks) != 1 || rest.Tasks[0].ID != ids[0] || rest.NextPageToken != "" || len(rest.Tasks[0].Artifacts) != 0 {
-		t.Errorf("second page = %+v", rest)
+	if len(rest.Tasks) != 1 || rest.Tasks[0].ID != ids[0] || rest.NextPageToken != "" || len(rest.Tasks[0].Artifacts) != 0 || len(rest.Tasks[0].History) != 0 {
+		t.Errorf("second page, without artifacts and history = %+v", rest)
 	}
 
 	// The tasks of another agent's context are not listed.

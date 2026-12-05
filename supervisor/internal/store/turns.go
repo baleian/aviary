@@ -357,6 +357,16 @@ func (s *Store) RecordTurn(ctx context.Context, id uuid.UUID, items []json.RawMe
 	return true, tx.Commit(ctx)
 }
 
+// TurnMessage returns the message that began the turn, as the client sent
+// it, or nil if the store does not have it.
+func (s *Store) TurnMessage(ctx context.Context, id uuid.UUID) (json.RawMessage, error) {
+	message, err := s.queries.GetTurnMessage(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	return message, err
+}
+
 // TurnItems returns the items of the turn as RecordTurn wrote them.
 func (s *Store) TurnItems(ctx context.Context, id uuid.UUID) ([]json.RawMessage, error) {
 	rows, err := s.queries.ListTurnItems(ctx, id)

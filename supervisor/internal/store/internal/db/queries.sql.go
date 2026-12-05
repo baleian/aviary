@@ -1073,6 +1073,17 @@ func (q *Queries) GetTurnHarness(ctx context.Context, id uuid.UUID) (string, err
 	return harness, err
 }
 
+const getTurnMessage = `-- name: GetTurnMessage :one
+select message from turn_messages where turn_id = $1
+`
+
+func (q *Queries) GetTurnMessage(ctx context.Context, turnID uuid.UUID) ([]byte, error) {
+	row := q.db.QueryRow(ctx, getTurnMessage, turnID)
+	var message []byte
+	err := row.Scan(&message)
+	return message, err
+}
+
 const holdSession = `-- name: HoldSession :one
 select id from sessions where id = $1 for key share
 `

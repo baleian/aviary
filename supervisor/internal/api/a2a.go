@@ -152,7 +152,7 @@ func (h a2aHandler) SendMessage(ctx context.Context, request *a2a.SendMessageReq
 			return nil, err
 		}
 	}
-	task, err := h.task(ctx, turn, true)
+	task, err := h.task(ctx, turn, true, historyLength(request))
 	if err == nil && again != nil {
 		task.Status = *again
 	}
@@ -170,14 +170,14 @@ func (h a2aHandler) SendStreamingMessage(ctx context.Context, request *a2a.SendM
 			return
 		}
 		if again != nil {
-			task, err := h.task(ctx, turn, true)
+			task, err := h.task(ctx, turn, true, historyLength(request))
 			if err == nil {
 				task.Status = *again
 			}
 			yield(task, err)
 			return
 		}
-		h.stream(ctx, turn, yield)
+		h.stream(ctx, turn, historyLength(request), yield)
 	}
 }
 
@@ -447,14 +447,15 @@ func (h a2aHandler) until(ctx context.Context, turn store.Turn, asks bool) (stor
 	return turn, nil
 }
 
-// stream sends the turn's task as it is, and then what happens in the turn
-// until it has ended or waits for a person: the task's status as it changes,
-// and what the agent says as chunks of the response artifact, which a client
-// appends to what the task has. A caller of the activity extension also gets
+// stream sends the turn's task as it is, with no more than historyLength of
+// the messages of its history, and then what happens in the turn until it
+// has ended or waits for a person: the task's status as it changes, and what
+// the agent says as chunks of the response artifact, which a client appends
+// to what the task has. A caller of the activity extension also gets
 // each event of the turn that clients are told: with the event of the stream
 // that tells it, or else with one that repeats the task's status. The stream
 // ends early if the Supervisor stops.
-func (h a2aHandler) stream(ctx context.Context, turn store.Turn, yield func(a2a.Event, error) bool) {
+func (h a2aHandler) stream(ctx context.Context, turn store.Turn, historyLength *int, yield func(a2a.Event, error) bool) {
 	activity := tellsActivity(ctx)
 	record, after, err := h.events.Record(ctx, turn.ID)
 	if err != nil {
@@ -472,12 +473,17 @@ func (h a2aHandler) stream(ctx context.Context, turn store.Turn, yield func(a2a.
 		yield(nil, err)
 		return
 	}
-	task, err := taskOf(ctx, turn, items, record, true)
+	message, err := h.messageOf(ctx, turn, historyLength)
 	if err != nil {
 		yield(nil, err)
 		return
 	}
-	if !yield(task, nil) || turn.EndedAt != nil || task.Status.State == a2a.TaskStateInputRequired {
+	task, err := taskOf(ctx, turn, items, record, message, true)
+	if err != nil {
+		yield(nil, err)
+		return
+	}
+	if !yield(trimmed(task, historyLength), nil) || turn.EndedAt != nil || task.Status.State == a2a.TaskStateInputRequired {
 		return
 	}
 	said := len(task.Artifacts) > 0
@@ -624,7 +630,7 @@ func (h a2aHandler) GetTask(ctx context.Context, request *a2a.GetTaskRequest) (*
 	if err != nil {
 		return nil, err
 	}
-	return h.task(ctx, turn, true)
+	return h.task(ctx, turn, true, request.HistoryLength)
 }
 
 // ListTasks lists the tasks of a context, the turns of its session, newest
@@ -680,7 +686,9 @@ read:
 			status := statusOf(turn, &a2a.Task{}, nil)
 			if filtered && turn.EndedAt == nil {
 				// Only a turn that has not ended can wait for a person.
-				task, err := h.task(ctx, turn, false)
+				// Only its status is needed.
+				none := 0
+				task, err := h.task(ctx, turn, false, &none)
 				if err != nil {
 					return nil, err
 				}
@@ -714,7 +722,7 @@ read:
 		listed.NextPageToken = strconv.Itoa(page[len(page)-1].Seq)
 	}
 	for _, turn := range page {
-		task, err := h.task(ctx, turn, request.IncludeArtifacts)
+		task, err := h.task(ctx, turn, request.IncludeArtifacts, request.HistoryLength)
 		if err != nil {
 			return nil, err
 		}
@@ -741,7 +749,7 @@ func (h a2aHandler) CancelTask(ctx context.Context, request *a2a.CancelTaskReque
 	case turn.State != store.TurnCancelled:
 		return nil, coded(a2a.ErrTaskNotCancelable, "the task has ended", "turn_ended")
 	}
-	return h.task(ctx, turn, true)
+	return h.task(ctx, turn, true, nil)
 }
 
 // SubscribeToTask streams the task of a turn that has not ended, and what
@@ -755,7 +763,7 @@ func (h a2aHandler) SubscribeToTask(ctx context.Context, request *a2a.SubscribeT
 		case turn.EndedAt != nil:
 			yield(nil, errTaskEnded)
 		default:
-			h.stream(ctx, turn, yield)
+			h.stream(ctx, turn, nil, yield)
 		}
 	}
 }

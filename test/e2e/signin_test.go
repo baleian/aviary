@@ -169,13 +169,20 @@ func TestSignIn(t *testing.T) {
 	}
 	administrator := meOf(t, alice).Subject
 	joined := &conversation{t: t, agent: agent, remote: administering, session: c.session}
-	sentByAlice, sentByCarol := joined.send("say "+unique("mine")), c.send("say "+unique("again"))
+	saidByAlice := "say " + unique("mine")
+	sentByAlice, sentByCarol := joined.send(saidByAlice), c.send("say "+unique("again"))
 	mine, again := joined.end(sentByAlice.ID), c.end(sentByCarol.ID)
 	if mine.State != "completed" || mine.SessionID != c.session || mine.Sender.Issuer != issuer || mine.Sender.Subject != administrator {
 		t.Errorf("the administrator's turn in carol's session = %+v, want one that the administrator sent", mine)
 	}
 	if again.State != "completed" || again.Sender.Subject != meOf(t, carol).Subject || again.StartedAt == nil || mine.EndedAt == nil || !again.StartedAt.After(*mine.EndedAt) {
 		t.Errorf("carol's turn sent with the administrator's = %+v, want one of carol that began after the administrator's (%+v) ended", again, mine)
+	}
+	// carol reads what the administrator said, and the answer, in the task's
+	// history.
+	if read, err := c.remote.GetTask(ctx, &a2a.GetTaskRequest{ID: sentByAlice.ID}); err != nil || len(read.History) < 2 ||
+		read.History[0].Parts[0].Text() != saidByAlice || read.History[len(read.History)-1].Role != a2a.MessageRoleAgent {
+		t.Errorf("carol reads the administrator's task as %+v, %v, want its message %q and the answer in its history", read, err, saidByAlice)
 	}
 
 	// carol's agent calls another agent as carol: the session that it opens

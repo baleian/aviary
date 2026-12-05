@@ -118,17 +118,17 @@ func TestTheGatewayAndMetricsAreServed(t *testing.T) {
 	}
 
 	given.Tell("finished", finished)
-	eventually(t, "the task completes", func() bool { return task(t, remote, sent.ID).Status.State == a2a.TaskStateCompleted })
-	response, err := httpClient.Get(s.metrics + "/metrics")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	exposed, err := io.ReadAll(response.Body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(exposed), `aviary_turns_ended_total{harness="opencode",reason="",state="completed"} 1`) {
-		t.Errorf("metrics = %s", exposed)
-	}
+	// The turn is counted once it has ended in the store.
+	eventually(t, "the metrics count the completed turn", func() bool {
+		response, err := httpClient.Get(s.metrics + "/metrics")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		exposed, err := io.ReadAll(response.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Contains(string(exposed), `aviary_turns_ended_total{harness="opencode",reason="",state="completed"} 1`)
+	})
 }

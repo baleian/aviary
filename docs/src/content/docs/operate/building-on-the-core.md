@@ -55,11 +55,11 @@ The application lists a team's sessions from its own records, or from
 Aviary keeps what is said in each turn with its session. An application
 shows a session's conversation from the tasks of its context:
 
-1. List them with `ListTasks`, the newest first, a page at a time, with
-   `includeArtifacts`, and ask for the
-   [activity extension](../reference/extensions/activity/v1.md): each task
-   has what the agent said, and its record has the turn's items: thoughts,
-   tool calls and plans.
+1. List them with `ListTasks`, the newest first, a page at a time, and ask
+   for the [activity extension](../reference/extensions/activity/v1.md):
+   each task's `history` has the message that began it and what the agent
+   said, and its record has the turn's items: thoughts, tool calls and
+   plans.
 2. Follow a running turn with `SubscribeToTask`, or send with
    `SendStreamingMessage`, and show its events as they come.
 

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"strconv"
 	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
@@ -16,8 +17,10 @@ import (
 // the agent said in a turn.
 const responseArtifact = "response"
 
-// task returns the turn's task, with its artifact if artifacts.
-func (h a2aHandler) task(ctx context.Context, turn store.Turn, artifacts bool) (*a2a.Task, error) {
+// task returns the turn's task, with its artifact if artifacts, and with no
+// more than history of the latest messages of its history, or with all of
+// them if history is nil.
+func (h a2aHandler) task(ctx context.Context, turn store.Turn, artifacts bool, history *int) (*a2a.Task, error) {
 	record, _, err := h.events.Record(ctx, turn.ID)
 	if err != nil {
 		return nil, err
@@ -26,7 +29,40 @@ func (h a2aHandler) task(ctx context.Context, turn store.Turn, artifacts bool) (
 	if err != nil {
 		return nil, err
 	}
-	return taskOf(ctx, turn, items, record, artifacts)
+	message, err := h.messageOf(ctx, turn, history)
+	if err != nil {
+		return nil, err
+	}
+	task, err := taskOf(ctx, turn, items, record, message, artifacts)
+	return trimmed(task, history), err
+}
+
+// messageOf returns the message that began the turn, as the client sent it,
+// unless no history is asked for.
+func (h a2aHandler) messageOf(ctx context.Context, turn store.Turn, history *int) (json.RawMessage, error) {
+	if history != nil && *history <= 0 {
+		return nil, nil
+	}
+	return h.store.TurnMessage(ctx, turn.ID)
+}
+
+// trimmed returns the task with no more than length of the latest messages
+// of its history, as a request's historyLength asks, or with all of them if
+// length is nil.
+func trimmed(task *a2a.Task, length *int) *a2a.Task {
+	if task != nil && length != nil && *length < len(task.History) {
+		task.History = task.History[len(task.History)-max(*length, 0):]
+	}
+	return task
+}
+
+// historyLength returns the historyLength of the request's configuration, if
+// it has one.
+func historyLength(request *a2a.SendMessageRequest) *int {
+	if request.Config == nil {
+		return nil
+	}
+	return request.Config.HistoryLength
 }
 
 // itemsOf returns the items of the turn: from the store once the turn's
@@ -40,12 +76,14 @@ func itemsOf(ctx context.Context, st *store.Store, turn store.Turn, record *even
 }
 
 // taskOf returns the turn as an A2A task in the context of its session, with
-// the turn's items, and its approval requests that wait as the record of its
-// events has them. What the agent said is the task's response artifact, if
+// the turn's message, as the client sent it, and the turn's items, and its
+// approval requests that wait as the record of its events has them. The
+// task's history is the message, and then a message for each of the agent's
+// messages. What the agent said is also the task's response artifact, if
 // artifacts: a part for each of the agent's messages, which read as one
 // text. For a caller of the activity extension, the task has the turn's
 // record in its metadata.
-func taskOf(ctx context.Context, turn store.Turn, items []json.RawMessage, record *events.Record, artifacts bool) (*a2a.Task, error) {
+func taskOf(ctx context.Context, turn store.Turn, items []json.RawMessage, record *events.Record, message json.RawMessage, artifacts bool) (*a2a.Task, error) {
 	task := &a2a.Task{ID: a2a.TaskID(turn.ID.String()), ContextID: turn.SessionID.String()}
 	var waiting *asked
 	if requests := waitingIn(record); turn.EndedAt == nil && len(requests) > 0 {
@@ -55,6 +93,7 @@ func taskOf(ctx context.Context, turn store.Turn, items []json.RawMessage, recor
 		}
 	}
 	task.Status = statusOf(turn, task, waiting)
+	task.History = historyOf(task, message, items)
 	if artifacts {
 		var said a2a.ContentParts
 		for _, encoded := range items {
@@ -80,6 +119,34 @@ func taskOf(ctx context.Context, turn store.Turn, items []json.RawMessage, recor
 		}
 	}
 	return task, nil
+}
+
+// historyOf returns the messages of the task of a turn: the message that
+// began the turn, as the client sent it, if there is one, and then a message
+// for each of the agent's messages among the turn's items.
+func historyOf(task *a2a.Task, message json.RawMessage, items []json.RawMessage) []*a2a.Message {
+	var history []*a2a.Message
+	if message != nil {
+		var sent a2a.Message
+		// The message is as the API took it.
+		if json.Unmarshal(message, &sent) == nil {
+			sent.TaskID, sent.ContextID = task.ID, task.ContextID
+			history = append(history, &sent)
+		}
+	}
+	for i, encoded := range items {
+		var item struct{ Type, Text string }
+		// The items are the Supervisor's own records.
+		_ = json.Unmarshal(encoded, &item)
+		if item.Type != "message" || item.Text == "" {
+			continue
+		}
+		said := a2a.NewMessageForTask(a2a.MessageRoleAgent, task, a2a.NewTextPart(item.Text))
+		// The same message has the same ID, however often it is read.
+		said.ID = uuid.NewSHA1(uuid.MustParse(string(task.ID)), []byte("message "+strconv.Itoa(i))).String()
+		history = append(history, said)
+	}
+	return history
 }
 
 // statusEvent returns the event that tells a stream the task's status as its

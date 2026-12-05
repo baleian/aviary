@@ -200,6 +200,9 @@ insert into turn_messages (turn_id, message) values (@turn_id, @message);
 -- name: GetTurn :one
 select * from turns where id = @id;
 
+-- name: GetTurnMessage :one
+select message from turn_messages where turn_id = @turn_id;
+
 -- name: RecordTurn :execrows
 -- Records that the items of the ended turn are written, unless they are.
 update turns set recorded_at = now(), record_incomplete = @incomplete
