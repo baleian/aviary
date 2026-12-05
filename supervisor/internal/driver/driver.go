@@ -202,11 +202,8 @@ func (d *Driver) Accept(ctx context.Context, agentID, sessionID uuid.UUID, text 
 	} else {
 		turn, queued, err = d.store.CreateTurn(ctx, id, sessionID, sender, d.config.MaxQueuedTurns)
 	}
-	switch {
-	case errors.Is(err, store.ErrQueueFull):
+	if errors.Is(err, store.ErrQueueFull) {
 		d.metrics.Refused(metrics.QueueFull)
-	case errors.Is(err, store.ErrSessionBusy):
-		d.metrics.Refused(metrics.SessionBusy)
 	}
 	if err != nil {
 		return store.Turn{}, err
@@ -577,10 +574,13 @@ func (d *Driver) end(ctx context.Context, turnID uuid.UUID, succeeded bool, fail
 	return true
 }
 
-// Ended publishes the last event of a turn that has ended, and records the
-// turn in the metrics.
+// Ended publishes the last event of a turn that has ended, records the turn
+// in the metrics, and has the driver dispatch soon, for the session's next
+// turn.
 func (d *Driver) Ended(ctx context.Context, turn store.Turn) {
 	slog.InfoContext(ctx, "turn ended", "turn", turn.ID, "state", turn.State)
+	// The next turn of the session, if one is queued, may leave the queue.
+	d.Wake()
 	// If this fails, clients learn how the turn ended from its record.
 	if err := d.events.AppendLast(ctx, turn); err != nil {
 		slog.ErrorContext(ctx, "publish turn event", "turn", turn.ID, "error", err)

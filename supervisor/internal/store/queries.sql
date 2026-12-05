@@ -174,6 +174,12 @@ select * from sessions
 where agent_id = @agent_id and owner_subject = @owner_subject and owner_issuer = @owner_issuer and id < @before
 order by id desc limit @count;
 
+-- name: LockSessionTurns :exec
+-- Waits for the advisory lock of the session's turns and holds it until the
+-- transaction ends, so that the messages that reach a session at once are
+-- numbered one after another.
+select pg_advisory_xact_lock(hashtextextended('aviary:session:' || (@session_id::uuid)::text, 0));
+
 -- name: LockQueue :exec
 -- Waits for the advisory lock of this schema's queue and holds it until the
 -- transaction ends. Other schemas of the database have queues of their own.
@@ -213,30 +219,39 @@ where turns.id = @id;
 select count(*) from turns where state = 'queued';
 
 -- name: NextTurns :many
--- Lists the oldest queued turns, with their sessions' sandboxes.
+-- Lists the queued turns that are next in their sessions, with their
+-- sessions' sandboxes, the longest waiting first. A turn waits from its
+-- message, or from when the turns before it in its session ended; waited is
+-- in seconds.
 select turns.id as turn_id, turns.session_id, agents.harness, coalesce(sessions.sandbox, '') as sandbox,
        coalesce(sessions.sandbox_state, '') as sandbox_state, coalesce(spaces.atespace, '')::text as atespace,
-       extract(epoch from now() - turns.created_at)::float8 as waited
+       extract(epoch from now() - next.since)::float8 as waited
 from turns
+cross join lateral (select greatest(turns.created_at, max(earlier.ended_at)) as since from turns earlier
+                    where earlier.session_id = turns.session_id and earlier.seq < turns.seq) as next
 join sessions on sessions.id = turns.session_id
 join agents on agents.id = sessions.agent_id
 join spaces on spaces.id = agents.space_id
 where turns.state = 'queued'
-order by turns.created_at, turns.id
+  and not exists (select 1 from turns ahead
+                  where ahead.session_id = turns.session_id and ahead.ended_at is null and ahead.seq < turns.seq)
+order by next.since, turns.id
 limit @max;
 
 -- name: IdleSandboxes :many
 -- Lists the sessions whose sandboxes are recorded awake and idle, as
 -- Store.IdleSandboxes describes, the longest idle first; idle is in seconds.
--- A session's unfinished turn is its last.
+-- A session's oldest unfinished turn is the one that runs, if any does.
 select sessions.id, coalesce(sessions.sandbox, '') as sandbox,
-       extract(epoch from now() - coalesce(last.ended_at, last.waiting_since, sessions.created_at))::float8 as idle
+       extract(epoch from now() - coalesce(oldest.waiting_since, last.ended_at, sessions.created_at))::float8 as idle
 from sessions
-left join lateral (select turns.id, turns.ended_at, turns.waiting_since, turns.cancel_requested_at from turns
+left join lateral (select turns.id, turns.waiting_since, turns.cancel_requested_at from turns
+                   where turns.session_id = sessions.id and turns.ended_at is null
+                   order by turns.seq limit 1) as oldest on true
+left join lateral (select turns.ended_at from turns
                    where turns.session_id = sessions.id order by turns.seq desc limit 1) as last on true
 where sessions.sandbox is not null and sessions.sandbox_state = 'awake'
-  and (last.id is null or last.ended_at is not null
-       or (last.waiting_since is not null and last.cancel_requested_at is null))
+  and (oldest.id is null or (oldest.waiting_since is not null and oldest.cancel_requested_at is null))
 order by idle desc, sessions.id
 limit @max;
 
@@ -276,15 +291,15 @@ join spaces on spaces.id = agents.space_id
 where turns.id = @id;
 
 -- name: RunningTurn :one
--- Returns the session's running turn. The index of the unfinished turns
--- serves it.
+-- Returns the session's running turn. An index of the turns that have not
+-- ended serves it.
 select id from turns
 where session_id = @session_id and ended_at is null and state = 'running';
 
 -- name: RunningProvider :one
 -- Returns the session's running turn, its agent and the agent's space, the
--- turn's sender, and the provider of the agent's model. The index of the
--- unfinished turns serves it.
+-- turn's sender, and the provider of the agent's model. An index of the
+-- turns that have not ended serves it.
 select turns.id as turn_id, sessions.agent_id, coalesce(sessions.sandbox, '')::text as sandbox, spaces.name as space,
        coalesce(turns.sender_issuer, '')::text as sender_issuer, coalesce(turns.sender_subject, '')::text as sender_subject,
        sqlc.embed(providers)
@@ -372,8 +387,15 @@ where id = @id and ended_at is null
 returning *;
 
 -- name: ExpireTurns :many
+-- Expires the queued turns that are next in their sessions and have waited
+-- longer than the seconds, as NextTurns counts the wait.
 update turns set state = 'expired', ended_at = now()
-where state = 'queued' and created_at < now() - make_interval(secs => @seconds::float8)
+where state = 'queued'
+  and not exists (select 1 from turns ahead
+                  where ahead.session_id = turns.session_id and ahead.ended_at is null and ahead.seq < turns.seq)
+  and greatest(created_at, (select max(earlier.ended_at) from turns earlier
+                            where earlier.session_id = turns.session_id and earlier.seq < turns.seq))
+      < now() - make_interval(secs => @seconds::float8)
 returning *;
 
 -- name: EndTurn :one

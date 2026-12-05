@@ -131,7 +131,7 @@ func TestSignIn(t *testing.T) {
 	}
 
 	// carol's session is hers. The administrator reads it, and sends to it
-	// as the administrator.
+	// as the administrator: their messages at once run one after the other.
 	c := talkAs(t, carol, agent)
 	said := "say " + unique("hers")
 	hers := c.run(said)
@@ -169,9 +169,13 @@ func TestSignIn(t *testing.T) {
 	}
 	administrator := meOf(t, alice).Subject
 	joined := &conversation{t: t, agent: agent, remote: administering, session: c.session}
-	mine := joined.run("say " + unique("mine"))
-	if mine.SessionID != c.session || mine.Sender.Issuer != issuer || mine.Sender.Subject != administrator {
+	sentByAlice, sentByCarol := joined.send("say "+unique("mine")), c.send("say "+unique("again"))
+	mine, again := joined.end(sentByAlice.ID), c.end(sentByCarol.ID)
+	if mine.State != "completed" || mine.SessionID != c.session || mine.Sender.Issuer != issuer || mine.Sender.Subject != administrator {
 		t.Errorf("the administrator's turn in carol's session = %+v, want one that the administrator sent", mine)
+	}
+	if again.State != "completed" || again.Sender.Subject != meOf(t, carol).Subject || again.StartedAt == nil || mine.EndedAt == nil || !again.StartedAt.After(*mine.EndedAt) {
+		t.Errorf("carol's turn sent with the administrator's = %+v, want one of carol that began after the administrator's (%+v) ended", again, mine)
 	}
 
 	// carol's agent calls another agent as carol: the session that it opens

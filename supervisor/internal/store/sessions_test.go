@@ -247,14 +247,15 @@ func TestSandboxes(t *testing.T) {
 func TestIdleSandboxes(t *testing.T) {
 	t.Parallel()
 	st := open(t)
-	// A turn that waits for a person, and one that waits but is asked to
-	// stop.
+	// A turn that waits for a person, with another queued behind it, and one
+	// that waits but is asked to stop.
 	waits := st.session()
 	st.sandbox(waits, "waits", store.SandboxAwake)
 	waiting := st.running(waits)
 	if err := st.BeginWaiting(ctx, waiting.ID); err != nil {
 		t.Fatal(err)
 	}
+	st.queue(waits)
 	stopping := st.session()
 	st.sandbox(stopping, "stopping", store.SandboxAwake)
 	stopped := st.running(stopping)
@@ -276,6 +277,11 @@ func TestIdleSandboxes(t *testing.T) {
 	busy := st.session()
 	st.sandbox(busy, "busy", store.SandboxAwake)
 	st.running(busy)
+	// A session whose next turn has yet to leave the queue.
+	between := st.session()
+	st.sandbox(between, "between", store.SandboxAwake)
+	st.end(st.running(between).ID, true, store.Failure{})
+	st.queue(between)
 	asleep := st.session()
 	st.sandbox(asleep, "asleep", store.SandboxAsleep)
 

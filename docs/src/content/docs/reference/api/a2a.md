@@ -53,8 +53,9 @@ message with a `taskId` is instead the answer to an
 
 - **The context.** A message without `contextId` begins a session of the
   agent, and the task's `contextId` is the session's ID. A message with the
-  `contextId` of a session of the agent is the session's next message.
-  Where callers [sign in](../../operate/sign-in.md#sessions), the
+  `contextId` of a session of the agent is the session's next message: if
+  a turn of the session has not ended, the new task waits for it as
+  `TASK_STATE_SUBMITTED`. Where callers [sign in](../../operate/sign-in.md#sessions), the
   session's owner and administrators send it, and each turn runs as its
   sender.
 - **The content.** The message's text is its text parts, with a blank line
@@ -183,7 +184,6 @@ error alone does not say why, its `ErrorInfo` has a `code` in its
 
 | Code | Error | Means |
 | --- | --- | --- |
-| `session_busy` | `UnsupportedOperationError` | The context has a task that has not ended. |
 | `session_ended` | `UnsupportedOperationError` | The context has ended. |
 | `agent_deleted` | `UnsupportedOperationError` | The agent is deleted. |
 | `queue_full` | Server error | Too many turns are queued: retry later. |

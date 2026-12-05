@@ -35,9 +35,10 @@ harness keeps the conversation in the sandbox's home directory, with the
 files that the agent writes there, so each turn continues where the last
 one ended. Sessions do not share sandboxes, files or conversations.
 
-A session takes one message at a time: a message while a turn runs is
-refused. Turns wait in a queue for room on a worker, in the order they were
-sent; a turn that waits too long expires.
+A session runs one turn at a time. A message that comes while a turn runs
+waits for it, and the session's turns run in the order in which their
+messages came. Turns also wait in a queue for room on a worker, in the order
+they were sent; a turn that waits there too long expires.
 
 ## Sleeping sessions
 

@@ -11,7 +11,7 @@ a context over [A2A](./a2a.md), and its ID is that context's.
 | --- | --- |
 | `GET /v1/agents/{agent}/sessions` | Lists the agent's sessions, newest first: `{"sessions": […]}`. Where callers sign in, the caller's own, and every session to an administrator. |
 | `GET /v1/sessions/{session}` | Returns the session. |
-| `DELETE /v1/sessions/{session}` | Ends the session, deletes its sandbox, and returns it. `409 session_busy` while its turn has not ended. Ending a session that has ended deletes its sandbox if that failed before. |
+| `DELETE /v1/sessions/{session}` | Ends the session, deletes its sandbox, and returns it. `409 session_busy` while a turn of it has not ended. Ending a session that has ended deletes its sandbox if that failed before. |
 
 Where callers sign in, a session is its owner's, whose token sent its first
 message, and each turn runs as its sender: see

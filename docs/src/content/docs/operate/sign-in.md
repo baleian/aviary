@@ -116,7 +116,8 @@ its turns and cancel them, whoever sent them.
 
 All who send to a session share its sandbox: its files, and what the harness
 remembers of the conversation, also what an earlier turn fetched with its
-sender's token. The agent is not told who sent each message.
+sender's token. Their turns run one after another, in the order in which the
+messages came, and the agent is not told who sent each message.
 
 ### Who calls
 

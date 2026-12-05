@@ -277,6 +277,41 @@ func TestATurnRunsInTheSandboxOfItsSession(t *testing.T) {
 	}
 }
 
+// A session runs one turn at a time: the messages that come while a turn
+// runs wait in the queue, and leave it one by one, in the order in which they
+// came, once the turn before each has ended.
+func TestTheTurnsOfASessionRunOneAfterAnother(t *testing.T) {
+	i := install(t)
+	driver, _ := i.supervisor()
+	session := i.session(store.Agent{})
+	first := i.send(driver, session, "one")
+	given := i.service.Turn(t)
+	given.Tell("started", started)
+	waiting := []store.Turn{i.send(driver, session, "two"), i.send(driver, session, "three")}
+	for n, text := range []string{"two", "three"} {
+		// The messages woke the dispatcher, which left them in the queue.
+		time.Sleep(100 * time.Millisecond)
+		for _, turn := range waiting[n:] {
+			if kept := i.turn(turn.ID); kept.State != store.TurnQueued {
+				t.Errorf("a turn while the turn before it runs = %+v, want queued", kept)
+			}
+		}
+		given.Tell("finished", finished)
+		next := i.service.Turn(t)
+		if next.ID != waiting[n].ID.String() || next.Text != text || next.Sandbox != given.Sandbox {
+			t.Errorf("the turn given once the one before it ended = %+v, want %s", next, waiting[n].ID)
+		}
+		given = next
+		given.Tell("started", started)
+	}
+	given.Tell("finished", finished)
+	for _, turn := range append([]store.Turn{first}, waiting...) {
+		if ended := i.ended(turn.ID); ended.State != store.TurnCompleted {
+			t.Errorf("turn %s = %+v, want completed", turn.ID, ended)
+		}
+	}
+}
+
 func TestASessionWhoseSandboxIsGoneGetsANewOne(t *testing.T) {
 	i := install(t)
 	driver, _ := i.supervisor()

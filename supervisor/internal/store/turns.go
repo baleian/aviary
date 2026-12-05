@@ -11,14 +11,6 @@ import (
 	"aviary/supervisor/internal/store/internal/db"
 )
 
-// The unique indexes that keep a session to one unfinished turn and its turns
-// numbered apart, as the schema names them. Of the messages that reach a
-// session at the same time, all but one violate either.
-const (
-	turnsUnfinished = "turns_unfinished_per_session"
-	turnsNumbered   = "turns_session_id_seq_key"
-)
-
 // CreateSession creates a session of the agent with its first turn, queued
 // under turnID, and also returns how many turns are then queued. parent is
 // the session from which an agent opens the session, or nil if a client
@@ -65,11 +57,10 @@ func (s *Store) CreateSession(ctx context.Context, agentID, turnID uuid.UUID, ma
 
 // CreateTurn queues a turn under id as the session's next, which the sender
 // sent, and also returns how many turns are then queued, including the new
-// one. It returns
-// ErrNotFound if the session does not exist, ErrSessionEnded if it has
-// ended, ErrSessionBusy if it has an unfinished turn, and ErrQueueFull if
-// more than maxQueued turns would be queued. A maxQueued of 0 means no
-// limit.
+// one. The turn leaves the queue only after the session's turns before it
+// have ended. It returns ErrNotFound if the session does not exist,
+// ErrSessionEnded if it has ended, and ErrQueueFull if more than maxQueued
+// turns would be queued. A maxQueued of 0 means no limit.
 func (s *Store) CreateTurn(ctx context.Context, id, sessionID uuid.UUID, sender Person, maxQueued int) (Turn, int, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -84,6 +75,9 @@ func (s *Store) CreateTurn(ctx context.Context, id, sessionID uuid.UUID, sender 
 		if errors.Is(err, pgx.ErrNoRows) {
 			return Turn{}, 0, ErrNotFound
 		}
+		return Turn{}, 0, err
+	}
+	if err := queries.LockSessionTurns(ctx, sessionID); err != nil {
 		return Turn{}, 0, err
 	}
 	turn, queued, err := queue(ctx, queries, id, sessionID, sender, maxQueued)
@@ -111,8 +105,6 @@ func queue(ctx context.Context, queries *db.Queries, id, sessionID uuid.UUID, se
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return Turn{}, 0, ErrSessionEnded
-	case violates(err, turnsUnfinished), violates(err, turnsNumbered):
-		return Turn{}, 0, ErrSessionBusy
 	case err != nil:
 		return Turn{}, 0, err
 	}
@@ -171,11 +163,13 @@ type QueuedTurn struct {
 	// Atespace holds the sandboxes of the agent's space, or is empty for the
 	// installation's atespace.
 	Atespace string
-	// Waited is how long the turn has been queued.
+	// Waited is how long the turn has waited in the queue: since its message,
+	// or since the turns before it in its session ended.
 	Waited time.Duration
 }
 
-// NextTurns returns up to limit queued turns, oldest first.
+// NextTurns returns up to limit queued turns that are next in their
+// sessions, the longest waiting first.
 func (s *Store) NextTurns(ctx context.Context, limit int) ([]QueuedTurn, error) {
 	rows, err := s.queries.NextTurns(ctx, int32(limit))
 	if err != nil {
@@ -198,7 +192,8 @@ func (s *Store) DispatchTurn(ctx context.Context, turnID uuid.UUID) (bool, error
 	return dispatched == 1, err
 }
 
-// ExpireTurns ends the turns that have been queued for longer than wait as
+// ExpireTurns ends the turns that are next in their sessions and have waited
+// in the queue for longer than wait, as QueuedTurn.Waited counts it, as
 // expired, and returns them.
 func (s *Store) ExpireTurns(ctx context.Context, wait time.Duration) ([]Turn, error) {
 	rows, err := s.queries.ExpireTurns(ctx, wait.Seconds())

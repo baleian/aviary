@@ -137,19 +137,19 @@ func (s *Store) SandboxCounts(ctx context.Context) (map[string]int, error) {
 }
 
 // IdleSandbox is the awake sandbox of a session that has no unfinished turn,
-// or whose unfinished turn waits for a person and is not asked to stop.
+// or whose running turn waits for a person and is not asked to stop.
 type IdleSandbox struct {
 	SessionID uuid.UUID
 	Sandbox   string
-	// Idle is how long ago the session's last turn ended, or its unfinished
+	// Idle is how long ago the session's last turn ended, or its running
 	// turn began to wait for a person.
 	Idle time.Duration
 }
 
 // IdleSandboxes returns up to limit sessions whose sandboxes are recorded
 // awake and that have no unfinished turn, the longest idle first. A session
-// whose unfinished turn waits for a person is idle too, since the turn began
-// to wait, unless the turn is asked to stop.
+// whose running turn waits for a person is idle too, since the turn began to
+// wait, unless the turn is asked to stop: also with turns queued behind it.
 func (s *Store) IdleSandboxes(ctx context.Context, limit int) ([]IdleSandbox, error) {
 	rows, err := s.queries.IdleSandboxes(ctx, int32(limit))
 	if err != nil {

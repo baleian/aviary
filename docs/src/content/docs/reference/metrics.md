@@ -18,10 +18,10 @@ values `stateMetrics.enabled` turns the state metrics off.
 | Metric | Type | Labels | |
 | --- | --- | --- | --- |
 | `aviary_turn_queue_length` | Histogram | | Number of queued turns when a turn is accepted, including that turn. |
-| `aviary_messages_refused_total` | Counter | `reason` | Messages that were not accepted as turns: `queue_full` or `session_busy`. |
+| `aviary_messages_refused_total` | Counter | `reason` | Messages that were not accepted as turns: `queue_full`. |
 | `aviary_turns_followed` | Gauge | `harness` | Turns that this Supervisor follows. |
 | `aviary_turns_ended_total` | Counter | `harness`, `state`, `reason` | Turns that have ended, by state and, for failed turns, [reason](./extensions/activity/v1.md#the-turn-of-a-task). |
-| `aviary_turn_queue_duration_seconds` | Histogram | `harness` | Time from a turn's message until it left the queue. |
+| `aviary_turn_queue_duration_seconds` | Histogram | `harness` | Time from a turn's message, or from when the turns before it in its session ended, until it left the queue. |
 | `aviary_turn_startup_duration_seconds` | Histogram | `harness` | Time from a turn leaving the queue until its harness was ready for the message, waking the sandbox included. |
 | `aviary_turn_run_duration_seconds` | Histogram | `harness`, `state` | Time from a turn's harness being ready until the turn ended. |
 | `aviary_turn_tokens_total` | Counter | `harness`, `kind` | Tokens that turns used, as their harnesses report them: `input`, `output`, `thought`, `cached_read`, `cached_write`. Harnesses differ in what they count. |
