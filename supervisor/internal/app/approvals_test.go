@@ -108,7 +108,8 @@ func TestApprovals(t *testing.T) {
 			}
 
 			// The answer wakes the sandbox.
-			ended := sending(t, remote, answering(t, asked, "1", "once"))
+			answer := answering(t, asked, "1", "once")
+			ended := sending(t, remote, answer)
 			if request, option := given.Answered(t); request != "1" || option != "once" {
 				t.Errorf("the harness was given option %q for request %q", option, request)
 			}
@@ -120,6 +121,15 @@ func TestApprovals(t *testing.T) {
 			given.Tell("finished", finished)
 			if done := ended(); done.Status.State != a2a.TaskStateCompleted || said(done) != "Cleaned up." {
 				t.Errorf("task after the answer = %+v, says %q", done.Status, said(done))
+			}
+			// The task's history has the question, as the status asked it,
+			// and the answer that was taken, where the turn asked.
+			history := task(t, remote, asked.ID).History
+			if len(history) != 4 || history[0].Parts[0].Text() != "clean up" ||
+				history[1].ID != status.Message.ID || history[1].Role != a2a.MessageRoleAgent || history[1].Parts[0].Text() != status.Message.Parts[0].Text() ||
+				history[2].ID != answer.ID || history[2].Role != a2a.MessageRoleUser || history[2].TaskID != asked.ID ||
+				history[3].Parts[0].Text() != "Cleaned up." {
+				t.Errorf("the task's history = %+v, want its message, the question, the answer and what the agent said", history)
 			}
 
 			// A task that waits for nothing takes no answer.

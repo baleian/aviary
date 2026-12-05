@@ -121,12 +121,14 @@ func taskOf(ctx context.Context, turn store.Turn, items []json.RawMessage, recor
 	return task, nil
 }
 
-// historyOf returns the messages of the task of a turn: the message that
-// began the turn, as the client sent it, if there is one, and then a message
-// for each of the agent's messages among the turn's items.
+// historyOf returns the messages of the task of a turn, in the order of the
+// turn's items: the message that began the turn, as the client sent it, if
+// there is one; a message for each of the agent's messages; and for each
+// approval request, the question that the task's status asked, and the
+// answer that stood, as its sender sent it.
 func historyOf(task *a2a.Task, message json.RawMessage, items []json.RawMessage) []*a2a.Message {
 	var history []*a2a.Message
-	if message != nil {
+	kept := func(message json.RawMessage) {
 		var sent a2a.Message
 		// The message is as the API took it.
 		if json.Unmarshal(message, &sent) == nil {
@@ -134,17 +136,31 @@ func historyOf(task *a2a.Task, message json.RawMessage, items []json.RawMessage)
 			history = append(history, &sent)
 		}
 	}
+	if message != nil {
+		kept(message)
+	}
+	turn := store.Turn{ID: uuid.MustParse(string(task.ID))}
 	for i, encoded := range items {
-		var item struct{ Type, Text string }
+		var item struct {
+			Type, Text string
+			Answer     json.RawMessage
+		}
 		// The items are the Supervisor's own records.
 		_ = json.Unmarshal(encoded, &item)
-		if item.Type != "message" || item.Text == "" {
-			continue
+		switch {
+		case item.Type == "message" && item.Text != "":
+			said := a2a.NewMessageForTask(a2a.MessageRoleAgent, task, a2a.NewTextPart(item.Text))
+			// The same message has the same ID, however often it is read.
+			said.ID = uuid.NewSHA1(turn.ID, []byte("message "+strconv.Itoa(i))).String()
+			history = append(history, said)
+		case item.Type == "approval":
+			if request, err := asking(encoded, time.Time{}); err == nil {
+				history = append(history, request.status(turn, task).Message)
+			}
+			if item.Answer != nil {
+				kept(item.Answer)
+			}
 		}
-		said := a2a.NewMessageForTask(a2a.MessageRoleAgent, task, a2a.NewTextPart(item.Text))
-		// The same message has the same ID, however often it is read.
-		said.ID = uuid.NewSHA1(uuid.MustParse(string(task.ID)), []byte("message "+strconv.Itoa(i))).String()
-		history = append(history, said)
 	}
 	return history
 }

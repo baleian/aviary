@@ -125,9 +125,11 @@ the turn's session.
   begins with a blank line. What else the agent did is in the turn's record,
   which a caller of the [activity extension](../extensions/activity/v1.md)
   gets with the task.
-- **`history`** has the turn's messages: the message that began it, as its
-  sender sent it, and then what the agent said, a message for each of its
-  messages. A request's `historyLength` keeps no more than that many of the
+- **`history`** has the turn's messages, in order: the message that began
+  it, as its sender sent it; what the agent said, a message for each of its
+  messages; and for each [approval request](#approvals), the question that
+  the task's status asked and the answer that was taken, as its sender sent
+  it. A request's `historyLength` keeps no more than that many of the
   latest: `0` keeps none.
 
 ## Streams
@@ -170,7 +172,8 @@ option, in any case.
 
 - The first answer stands. The response is that of
   [Send a message](#send-a-message) or of its stream: the task goes on
-  until its turn has ended or waits again.
+  until its turn has ended or waits again. The question and the answer stay
+  in the task's history.
 - An answer that chooses none of the options is not taken. The response is
   the task, which still waits: its status message says why, and asks again.
 - A message to a task that waits for no answer, or that has ended

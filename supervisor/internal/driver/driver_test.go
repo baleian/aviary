@@ -1200,7 +1200,7 @@ func TestATurnThatWaitsForAPersonGoesOnWhenItIsToldSomething(t *testing.T) {
 		i.eventually("the request is recorded", func() bool { return len(i.told(turn.ID)) == 2 })
 
 		if answered {
-			if err := i.events.Answer(ctx, turn.ID, "1", "once"); err != nil {
+			if err := i.events.Answer(ctx, turn.ID, "1", "once", nil); err != nil {
 				t.Fatal(err)
 			}
 			if request, option := given.Answered(t); request != "1" || option != "once" {
@@ -1770,7 +1770,7 @@ func TestATurnThatWaitsForAPersonSleeps(t *testing.T) {
 		t.Errorf("sandbox state while the turn waits = %s, want Asleep", state)
 	}
 
-	if err := i.events.Answer(ctx, turn.ID, "1", "once"); err != nil {
+	if err := i.events.Answer(ctx, turn.ID, "1", "once", nil); err != nil {
 		t.Fatal(err)
 	}
 	if request, option := given.Answered(t); request != "1" || option != "once" {

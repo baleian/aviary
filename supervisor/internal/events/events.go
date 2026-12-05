@@ -165,11 +165,12 @@ func (s *Streams) WatchCancels(ctx context.Context, cancel func(turnID uuid.UUID
 }
 
 // Answer keeps a person's answer to the approval request of the turn's
-// harness that the runner numbered request, and tells every Supervisor of
-// it, since any of them may follow the turn. The first answer to a request
+// harness that the runner numbered request: the option, and the message
+// that chose it, as its sender sent it. It tells every Supervisor of it,
+// since any of them may follow the turn. The first answer to a request
 // stands.
-func (s *Streams) Answer(ctx context.Context, turnID uuid.UUID, request, optionID string) error {
-	answer := answered{ID: request, OptionID: optionID}
+func (s *Streams) Answer(ctx context.Context, turnID uuid.UUID, request, optionID string, message json.RawMessage) error {
+	answer := answered{ID: request, OptionID: optionID, Message: message}
 	if err := s.Append(ctx, turnID, ApprovalAnswered, answer); err != nil {
 		return err
 	}

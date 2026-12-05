@@ -71,6 +71,18 @@ func TestRecord(t *testing.T) {
 			},
 		},
 		{
+			name: "the message of the answer that stands goes with its request",
+			events: []event{
+				{approvalRequested, `{"id": "1", "tool_call": {"id": "t1"}, "options": [{"id": "once", "kind": "allow_once", "name": "Once"}]}`},
+				{ApprovalAnswered, `{"id": "1", "option_id": "once", "message": {"messageId": "a-1", "parts": [{"text": "once"}]}}`},
+				{ApprovalAnswered, `{"id": "1", "option_id": "never", "message": {"messageId": "a-2", "parts": [{"text": "never"}]}}`},
+				{approvalResolved, `{"id": "1", "outcome": "selected", "option_id": "once"}`},
+			},
+			items: []string{
+				`{"answer":{"messageId":"a-1","parts":[{"text":"once"}]},"id":"1","option_id":"once","options":[{"id":"once","kind":"allow_once","name":"Once"}],"outcome":"selected","tool_call":{"id":"t1"},"type":"approval"}`,
+			},
+		},
+		{
 			name: "unresolved approval request",
 			events: []event{
 				{approvalRequested, `{"id": "1", "tool_call": {"id": "t1"}, "options": []}`},

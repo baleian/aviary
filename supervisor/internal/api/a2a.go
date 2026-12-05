@@ -231,10 +231,7 @@ func (h a2aHandler) accept(ctx context.Context, request *a2a.SendMessageRequest)
 		}
 		parent = &calling
 	}
-	// The message's task and context are its turn's and session's.
-	sent := *message
-	sent.TaskID, sent.ContextID = "", ""
-	encoded, err := json.Marshal(&sent)
+	encoded, err := sentOf(message)
 	if err != nil {
 		return store.Turn{}, nil, err
 	}
@@ -243,6 +240,14 @@ func (h a2aHandler) accept(ctx context.Context, request *a2a.SendMessageRequest)
 		return store.Turn{}, nil, refused(err)
 	}
 	return turn, nil, nil
+}
+
+// sentOf returns the message as its sender sent it, as JSON, to keep: without
+// its task and context, which are those of its turn and session.
+func sentOf(message *a2a.Message) (json.RawMessage, error) {
+	sent := *message
+	sent.TaskID, sent.ContextID = "", ""
+	return json.Marshal(&sent)
 }
 
 // takes returns an A2A error for a message without content: no parts, or
@@ -287,7 +292,11 @@ func (h a2aHandler) answer(ctx context.Context, message *a2a.Message) (store.Tur
 	if err != nil || again != nil {
 		return turn, again, err
 	}
-	if err := h.events.Answer(ctx, turn.ID, waiting.ID, option); err != nil {
+	sent, err := sentOf(message)
+	if err != nil {
+		return store.Turn{}, nil, err
+	}
+	if err := h.events.Answer(ctx, turn.ID, waiting.ID, option, sent); err != nil {
 		return store.Turn{}, nil, err
 	}
 	return turn, nil, nil

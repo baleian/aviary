@@ -317,7 +317,7 @@ func TestAnnounce(t *testing.T) {
 		}
 	}
 	heard(asked.AnnounceCancel, cancelled, answered)
-	heard(func(ctx context.Context, turn uuid.UUID) error { return asked.Answer(ctx, turn, "1", "once") }, answered, cancelled)
+	heard(func(ctx context.Context, turn uuid.UUID) error { return asked.Answer(ctx, turn, "1", "once", nil) }, answered, cancelled)
 }
 
 // An answer to an approval request is kept in the turn's events, where the
@@ -330,7 +330,7 @@ func TestAnswer(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, option := range []string{"once", "never"} {
-		if err := streams.Answer(ctx, turn, "1", option); err != nil {
+		if err := streams.Answer(ctx, turn, "1", option, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
