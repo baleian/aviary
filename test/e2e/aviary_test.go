@@ -447,6 +447,10 @@ func commandLine(t *testing.T) {
 	if err := json.Unmarshal([]byte(listed), &sessions); err != nil || len(sessions.Sessions) != 1 {
 		t.Fatalf("sessions of the agent = %s, %v", listed, err)
 	}
+	// Continuing the session shows its turns first.
+	if shown := aviary("chat", name, "--session", sessions.Sessions[0].ID); strings.TrimSpace(shown) != "hello from the CLI" {
+		t.Errorf("continuing the session showed %q", shown)
+	}
 	aviary("sessions", "delete", sessions.Sessions[0].ID)
 }
 

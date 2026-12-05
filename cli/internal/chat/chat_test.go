@@ -3,6 +3,7 @@ package chat
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"iter"
 	"net/http/httptest"
@@ -17,6 +18,8 @@ import (
 	"github.com/a2aproject/a2a-go/v2/a2aext/structuredinput"
 	"github.com/a2aproject/a2a-go/v2/a2asrv"
 	"github.com/google/jsonschema-go/jsonschema"
+
+	v1 "aviary/api/v1"
 )
 
 // script is an agent that answers each message as the message says.
@@ -228,5 +231,61 @@ func TestRunning(t *testing.T) {
 	}
 	if out.String() != "Hi there\nHi there\n" {
 		t.Errorf("out = %q", out)
+	}
+}
+
+// The turns of a session are shown oldest first, as a turn is shown while it
+// streams: the message as its sender sent it, what the agent said and did,
+// how the turn ended, and whether the agent still remembers the turn.
+func TestRecalling(t *testing.T) {
+	said := func(text string) json.RawMessage {
+		encoded, err := json.Marshal(a2a.NewMessage(a2a.MessageRoleUser, a2a.NewTextPart(text)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return encoded
+	}
+	items := func(items ...string) []json.RawMessage {
+		encoded := make([]json.RawMessage, len(items))
+		for i, item := range items {
+			encoded[i] = json.RawMessage(item)
+		}
+		return encoded
+	}
+	asked := `{"type": "approval", "id": "1", "tool_call": {"title": "rm -r build"}, "options": [{"id": "once", "name": "Allow once"}]`
+	now := time.Now()
+	// As the API lists them, newest first.
+	turns := []v1.Turn{
+		{Seq: 4, State: v1.TurnRunning, Message: said("and you?"), Items: items(`{"type": "message", "text": "Let"}`)},
+		{
+			Seq: 3, State: v1.TurnCancelled, Message: said("again"), ForgottenAt: &now, ForgottenAfter: "1",
+			Items: items(asked + `, "outcome": "cancelled"}`),
+		},
+		{
+			Seq: 2, State: v1.TurnFailed, Sender: &v1.Sender{Name: "ada"}, Message: said("clean up"), ForgottenAt: &now,
+			Failure: &v1.Failure{Reason: "timed_out", Message: "the turn ran for longer than 1h0m0s"},
+			Items: items(
+				asked+`, "outcome": "selected", "option_id": "once"}`,
+				`{"type": "tool_call", "id": "t1", "title": "rm -r build", "status": "failed"}`,
+				`{"type": "plan", "entries": [{"status": "completed"}, {"status": "pending"}]}`,
+			),
+		},
+		{
+			Seq: 1, State: v1.TurnCompleted, Message: said("hello"),
+			Items: items(`{"type": "thought", "text": "Greet back."}`, `{"type": "message", "text": "Hi"}`, `{"type": "message", "text": "there"}`),
+		},
+	}
+	var out, notes bytes.Buffer
+	(&Conversation{Out: &out, Notes: &notes}).Recall(turns)
+	if want := "Hi\n\nthere\nLet\n"; out.String() != want {
+		t.Errorf("out = %q, want %q", out.String(), want)
+	}
+	want := "> hello\n· thinking: Greet back.\n" +
+		"ada> clean up\n· asked: rm -r build → Allow once\n· failed: rm -r build\n· plan: 1 of 2 steps done\n" +
+		"· failed: the turn ran for longer than 1h0m0s\n· the agent no longer remembers this turn\n" +
+		"> again\n· asked: rm -r build → cancelled\n· cancelled\n· the agent remembers this turn only up to approval request 1\n" +
+		"> and you?\n· the turn has not ended\n"
+	if notes.String() != want {
+		t.Errorf("notes =\n%s\nwant\n%s", notes.String(), want)
 	}
 }
