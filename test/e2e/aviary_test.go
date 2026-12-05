@@ -21,9 +21,13 @@ import (
 	v1 "aviary/api/v1"
 )
 
-// TestAviary runs the tests on the installation that `make e2e-up` makes.
-// The tests under "turns" run in parallel, each with its own sessions.
+// TestAviary runs the tests on the installation that `make e2e-up` makes,
+// where callers do not sign in. The tests under "turns" run in parallel, each
+// with its own sessions.
 func TestAviary(t *testing.T) {
+	if signingIn {
+		t.Skip("callers sign in: TestSignIn tests this installation")
+	}
 	if !t.Run("the installation runs turns", installation) {
 		t.Fatal("the installation runs no turns; not running the other tests")
 	}

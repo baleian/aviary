@@ -113,7 +113,7 @@ IN_SERVICES := --network aviary-test-supervisor-$(CHECKOUT)_default \
 	--env AVIARY_TEST_VALKEY_URL=valkey://default:test@events-valkey:6379 \
 	--env AVIARY_TEST_REDIS_URL=redis://default:test@events-redis:6379
 
-.PHONY: sqlc lint test test-supervisor test-cli test-mock-llm test-chart test-runner test-harness test-docs docs docs-dev cli chart cluster-up cluster-down build images deploy gvisor headlamp grafana e2e e2e-up e2e-run e2e-down
+.PHONY: sqlc lint test test-supervisor test-cli test-mock-llm test-chart test-runner test-harness test-docs docs docs-dev cli chart cluster-up cluster-down build images deploy gvisor keycloak headlamp grafana e2e e2e-up e2e-run e2e-down
 
 # Generates the Go code of the SQL queries. Run it after changing a query or
 # a migration.
@@ -377,6 +377,17 @@ gvisor:
 		docker exec $$node rm /tmp/gvisor.tar.zstd || exit 1; \
 	done
 
+# Installs Keycloak, with the realm of hack/kind/keycloak.yaml, at
+# http://keycloak.localhost:8081, and has the callers of the installed Aviary
+# sign in with its tokens, as hack/kind/keycloak-values.yaml says. make
+# deploy installs Aviary without sign-in again: run make keycloak after it.
+keycloak: $(CHART_SUBSTRATE)
+	$(KUBECTL) apply -f hack/kind/keycloak.yaml
+	$(KUBECTL) --namespace localhost rollout status deployment/keycloak --timeout 300s
+	$(HELM) upgrade aviary $(CHART) --namespace aviary-system --reuse-values \
+		--values hack/kind/keycloak-values.yaml --wait --timeout 10m
+	@echo "Keycloak is at http://keycloak.localhost:8081"
+
 # Installs Headlamp, a web UI for the cluster's resources, logs and events,
 # at http://localhost:4466.
 headlamp:
@@ -411,12 +422,16 @@ grafana:
 # depend on a harness.
 E2E_HARNESSES ?= $(HARNESSES)
 
-# Runs the e2e in a new cluster of its own. The cluster is deleted if the
-# tests pass. After a failure it is kept, with its logs and kubeconfig in
+# Runs the e2e in a new cluster of its own: once without sign-in, and again
+# after make keycloak has callers sign in. Each run tests what fits the
+# installation, and skips the rest. The cluster is deleted if the tests pass.
+# After a failure it is kept, with its logs and kubeconfig in
 # .out/e2e/<cluster>:
 # KUBECONFIG=.out/e2e/aviary-e2e/host.kubeconfig kubectl get pods --all-namespaces
 # make e2e-run runs the tests again, and make e2e-down deletes the cluster.
 e2e: e2e-up
+	$(MAKE) e2e-run
+	$(MAKE) keycloak CLUSTER=$(CLUSTER)
 	$(MAKE) e2e-run
 	$(MAKE) e2e-down
 
@@ -433,12 +448,13 @@ e2e-up: $(CHART_SUBSTRATE)
 	$(KUBECTL) --namespace aviary-e2e rollout status deployment/mock-llm --timeout 120s
 
 # The tests run on the kind network and reach the API at the node port that
-# hack/kind/api.yaml opens, as a client would.
+# hack/kind/api.yaml opens, as a client would, and Keycloak at its own.
 e2e-run:
 	mkdir -p $(E2E_OUT)
 	kind get kubeconfig --internal --name $(CLUSTER) > $(E2E_OUT)/kubeconfig
 	$(call GO,--network kind --env AVIARY_E2E_KUBECONFIG=/src/$(E2E_OUT)/kubeconfig \
 		--env AVIARY_E2E_API=http://$(CLUSTER)-control-plane:30080 \
+		--env AVIARY_E2E_KEYCLOAK=http://$(CLUSTER)-control-plane:30081 \
 		--env AVIARY_E2E_HARNESSES="$(E2E_HARNESSES)") test -count=1 -timeout 30m -v ./test/e2e/... $(TESTS); \
 		status=$$?; [ $$status = 0 ] || { \
 			for part in supervisor state-metrics; do \

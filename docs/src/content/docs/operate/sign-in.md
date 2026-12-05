@@ -49,7 +49,8 @@ reach Aviary.
 
 The request for a token is the identity provider's, not Aviary's: a person
 signs in to it in a browser, and a service gets a token with its own
-credentials, such as the client credentials grant.
+credentials, such as the client credentials grant. To try sign-in on a local
+cluster, see [Development](../contribute/development.md#sign-in-with-the-local-keycloak).
 
 ## Roles
 

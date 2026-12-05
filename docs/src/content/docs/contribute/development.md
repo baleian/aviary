@@ -47,6 +47,25 @@ You can add more to the cluster:
 | --- | --- |
 | `make grafana` | [Prometheus](https://prometheus.io), which scrapes the metrics of Aviary and Agent Substrate; [Loki](https://grafana.com/oss/loki/) and [Alloy](https://grafana.com/oss/alloy/), which collect their logs; and [Grafana](https://grafana.com) with the dashboards in `deploy/grafana`, at http://localhost:3000. |
 | `make headlamp` | [Headlamp](https://headlamp.dev), a web UI for the cluster's resources, logs and events, at http://localhost:4466. |
+| `make keycloak` | [Keycloak](https://www.keycloak.org), with a realm of test users, at http://keycloak.localhost:8081, and has the callers of the installed Aviary [sign in](../operate/sign-in.md) with its tokens. |
+
+### Sign-in with the local Keycloak
+
+`make keycloak` installs Aviary again with the values in
+`hack/kind/keycloak-values.yaml`, after `make deploy`, which installs it
+without sign-in. Each user's password is its name: alice administers the
+installation, and in the space `default` bob is an editor and carol a member.
+dave has no role. Give the `aviary` command a token:
+
+```bash
+curl -s http://keycloak.localhost:8081/realms/aviary/protocol/openid-connect/token \
+  -d grant_type=password -d client_id=aviary -d username=bob -d password=bob |
+  jq -r .access_token > .out/token
+.out/aviary --token-file .out/token whoami
+```
+
+Tokens last an hour. The realm is in `hack/kind/keycloak.yaml`, and Keycloak
+imports it each time it starts, with what changed since lost.
 
 ## Keep the data of the cluster
 
