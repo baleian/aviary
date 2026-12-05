@@ -109,3 +109,8 @@ type Turn struct {
 	RecordedAt        *time.Time
 	RecordIncomplete  bool
 }
+
+type TurnMessage struct {
+	TurnID  uuid.UUID
+	Message []byte
+}

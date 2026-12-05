@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -311,6 +312,45 @@ func TestRecordTurn(t *testing.T) {
 	if unrecorded, err := st.UnrecordedTurns(ctx, time.Now().Add(time.Minute), 10); err != nil || len(unrecorded) != 0 {
 		t.Errorf("UnrecordedTurns after both were written = %+v, %v", unrecorded, err)
 	}
+}
+
+// The messages and the items of many turns are read at once, by turn.
+func TestMessagesAndItemsOfTurns(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	session := st.session()
+	said := json.RawMessage(`{"role": "user", "parts": [{"text": "hello"}]}`)
+	first, _, err := st.CreateTurn(ctx, uuid.New(), session, said, store.Person{}, "", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.dispatch()
+	if _, err := st.FollowTurn(ctx, first.ID); err != nil {
+		t.Fatal(err)
+	}
+	st.end(first.ID, false, store.Failure{Reason: store.FailureHarness})
+	items := []json.RawMessage{json.RawMessage(`{"type": "thought", "text": "Greet back."}`), json.RawMessage(`{"type": "message", "text": "Hi!"}`)}
+	if _, err := st.RecordTurn(ctx, first.ID, items, false); err != nil {
+		t.Fatal(err)
+	}
+	second := st.queue(session)
+	ids := []uuid.UUID{first.ID, second.ID}
+
+	messages, err := st.MessagesOf(ctx, ids)
+	if err != nil || len(messages) != 1 || !sameJSON(messages[first.ID], said) {
+		t.Errorf("MessagesOf = %s, %v, want the first turn's message only", messages, err)
+	}
+	read, err := st.ItemsOf(ctx, ids)
+	if err != nil || len(read) != 1 || len(read[first.ID]) != 2 || !sameJSON(read[first.ID][0], items[0]) || !sameJSON(read[first.ID][1], items[1]) {
+		t.Errorf("ItemsOf = %s, %v, want the first turn's items in order", read, err)
+	}
+}
+
+// sameJSON reports whether the two JSON values are equal, whatever the order
+// of their objects' fields.
+func sameJSON(a, b json.RawMessage) bool {
+	var decodedA, decodedB any
+	return json.Unmarshal(a, &decodedA) == nil && json.Unmarshal(b, &decodedB) == nil && reflect.DeepEqual(decodedA, decodedB)
 }
 
 // The store keeps each sender's name as the sender's latest message gives

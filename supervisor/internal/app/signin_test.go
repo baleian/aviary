@@ -350,6 +350,9 @@ func TestRolesInSpaces(t *testing.T) {
 		if status, _ := s.requestAs(test.token, "GET", "/v1/sessions/"+mine.ContextID, "", nil); status != test.status {
 			t.Errorf("%s reads the session of %s: status %d, want %d", test.name, member.name, status, test.status)
 		}
+		if status, _ := s.requestAs(test.token, "GET", "/v1/sessions/"+mine.ContextID+"/turns", "", nil); status != test.status {
+			t.Errorf("%s lists the turns of the session of %s: status %d, want %d", test.name, member.name, status, test.status)
+		}
 	}
 	if _, err := s.sendAs(other.token, agent.ID, saying(mine.ContextID, "and me")); !errors.Is(err, a2a.ErrInvalidParams) {
 		t.Errorf("%s sends to the context of %s: %v, want invalid params", other.name, member.name, err)

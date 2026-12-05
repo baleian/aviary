@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"strings"
@@ -71,6 +72,73 @@ func TestSessions(t *testing.T) {
 		t.Errorf("read ended session = %+v", read)
 	}
 	s.refused(http.StatusNotFound, "GET", "/v1/sessions/"+uuid.NewString(), "")
+}
+
+// The turns of a session are listed newest first, a page at a time, each
+// with its message as its sender sent it and its items: those that the
+// store has of an ended turn, and those that the event log has so far of
+// one that runs.
+func TestTurnsOfASession(t *testing.T) {
+	t.Parallel()
+	s := install(t).supervisor()
+	remote := s.remote(s.agent(), a2a.TransportProtocolHTTPJSON)
+	first := tell(t, remote, saying("", "hello"))
+	given := s.service.TurnWith(t, string(first.ID))
+	given.Tell("started", started)
+	given.Tell("thought.delta", map[string]string{"text": "Greet back."})
+	given.Tell("tool.call", map[string]string{"id": "t1", "title": "ls", "status": "completed"})
+	given.Tell("message.delta", map[string]string{"text": "Hi!"})
+	given.Tell("finished", finished)
+	eventually(t, "the first task completes", func() bool { return task(t, remote, first.ID).Status.State == a2a.TaskStateCompleted })
+	second := tell(t, remote, saying(first.ContextID, "again"))
+	running := s.service.TurnWith(t, string(second.ID))
+	running.Tell("started", started)
+	running.Tell("message.delta", map[string]string{"text": "Partly"})
+	turns := "/v1/sessions/" + first.ContextID + "/turns"
+	// itemTypes returns the types of the turn's items.
+	itemTypes := func(turn v1.Turn) string {
+		var types []string
+		for _, item := range turn.Items {
+			var decoded struct{ Type string }
+			_ = json.Unmarshal(item, &decoded)
+			types = append(types, decoded.Type)
+		}
+		return strings.Join(types, " ")
+	}
+	// said returns the text of the turn's message.
+	said := func(turn v1.Turn) string {
+		var message a2a.Message
+		if json.Unmarshal(turn.Message, &message) != nil || len(message.Parts) != 1 {
+			return ""
+		}
+		return message.Parts[0].Text()
+	}
+
+	var listed v1.Turns
+	eventually(t, "the running turn has said something", func() bool {
+		s.request("GET", turns, "", &listed)
+		return len(listed.Turns) == 2 && itemTypes(listed.Turns[0]) == "message"
+	})
+	newest, oldest := listed.Turns[0], listed.Turns[1]
+	if newest.ID != string(second.ID) || newest.Seq != 2 || newest.State != v1.TurnRunning || newest.EndedAt != nil || said(newest) != "again" {
+		t.Errorf("the running turn = %+v", newest)
+	}
+	if oldest.ID != string(first.ID) || oldest.Seq != 1 || oldest.State != v1.TurnCompleted || oldest.StopReason != "end_turn" ||
+		oldest.StartedAt == nil || oldest.EndedAt == nil || said(oldest) != "hello" || itemTypes(oldest) != "thought tool_call message" {
+		t.Errorf("the completed turn = %+v, with items %s", oldest, itemTypes(oldest))
+	}
+	var page v1.Turns
+	if s.request("GET", turns+"?limit=1", "", &page); len(page.Turns) != 1 || page.Turns[0].ID != string(second.ID) {
+		t.Errorf("first page = %+v", page.Turns)
+	}
+	if s.request("GET", turns+"?limit=1&before=2", "", &page); len(page.Turns) != 1 || page.Turns[0].ID != string(first.ID) {
+		t.Errorf("second page = %+v", page.Turns)
+	}
+	for _, query := range []string{"?limit=0", "?limit=101", "?before=0", "?before=a"} {
+		s.refused(http.StatusBadRequest, "GET", turns+query, "")
+	}
+	s.refused(http.StatusNotFound, "GET", "/v1/sessions/"+uuid.NewString()+"/turns", "")
+	running.Tell("finished", finished)
 }
 
 // A session with a turn that runs is not ended.

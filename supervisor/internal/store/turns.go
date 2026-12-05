@@ -397,6 +397,33 @@ func (s *Store) TurnItems(ctx context.Context, id uuid.UUID) ([]json.RawMessage,
 	return items, nil
 }
 
+// MessagesOf returns the messages that began the turns, as their senders
+// sent them, by turn. A turn whose message is not kept has none.
+func (s *Store) MessagesOf(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]json.RawMessage, error) {
+	rows, err := s.queries.ListTurnsMessages(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	messages := make(map[uuid.UUID]json.RawMessage, len(rows))
+	for _, row := range rows {
+		messages[row.TurnID] = row.Message
+	}
+	return messages, nil
+}
+
+// ItemsOf returns the items of the turns as RecordTurn wrote them, by turn.
+func (s *Store) ItemsOf(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID][]json.RawMessage, error) {
+	rows, err := s.queries.ListTurnsItems(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	items := make(map[uuid.UUID][]json.RawMessage, len(ids))
+	for _, row := range rows {
+		items[row.TurnID] = append(items[row.TurnID], row.Item)
+	}
+	return items, nil
+}
+
 // UnrecordedTurn is an ended turn whose items are yet to be written.
 type UnrecordedTurn struct {
 	ID uuid.UUID

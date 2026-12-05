@@ -1659,6 +1659,59 @@ func (q *Queries) ListTurns(ctx context.Context, arg ListTurnsParams) ([]Turn, e
 	return items, nil
 }
 
+const listTurnsItems = `-- name: ListTurnsItems :many
+select turn_id, item from turn_items where turn_id = any($1::uuid[]) order by turn_id, seq
+`
+
+type ListTurnsItemsRow struct {
+	TurnID uuid.UUID
+	Item   []byte
+}
+
+func (q *Queries) ListTurnsItems(ctx context.Context, turnIds []uuid.UUID) ([]ListTurnsItemsRow, error) {
+	rows, err := q.db.Query(ctx, listTurnsItems, turnIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListTurnsItemsRow
+	for rows.Next() {
+		var i ListTurnsItemsRow
+		if err := rows.Scan(&i.TurnID, &i.Item); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listTurnsMessages = `-- name: ListTurnsMessages :many
+select turn_id, message from turn_messages where turn_id = any($1::uuid[])
+`
+
+func (q *Queries) ListTurnsMessages(ctx context.Context, turnIds []uuid.UUID) ([]TurnMessage, error) {
+	rows, err := q.db.Query(ctx, listTurnsMessages, turnIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TurnMessage
+	for rows.Next() {
+		var i TurnMessage
+		if err := rows.Scan(&i.TurnID, &i.Message); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listUnfinishedTurns = `-- name: ListUnfinishedTurns :many
 select agents.harness, turns.state, (turns.started_at is not null)::boolean as started,
        (turns.waiting_since is not null)::boolean as waiting,

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 
 	"github.com/google/uuid"
@@ -38,10 +39,21 @@ func turnShown(turn store.Turn) v1.Turn {
 	if state == store.TurnDispatching {
 		state = store.TurnRunning
 	}
-	return v1.Turn{
-		ID: turn.ID.String(), State: state, Waiting: turn.WaitingSince != nil && turn.EndedAt == nil,
-		CreatedAt: turn.CreatedAt, EndedAt: turn.EndedAt,
+	shown := v1.Turn{
+		ID: turn.ID.String(), Seq: turn.Seq, State: state, Waiting: turn.WaitingSince != nil && turn.EndedAt == nil,
+		CreatedAt: turn.CreatedAt, StartedAt: turn.StartedAt, EndedAt: turn.EndedAt,
 	}
+	if turn.StopReason != nil {
+		shown.StopReason = *turn.StopReason
+	}
+	if turn.Failure != nil {
+		shown.Failure = &v1.Failure{Reason: turn.Failure.Reason, Message: turn.Failure.Message}
+	}
+	if turn.Usage != nil {
+		usage := v1.Usage(*turn.Usage)
+		shown.Usage = &usage
+	}
+	return shown
 }
 
 // sessionsShown returns the sessions as a response shows them, each with its
@@ -154,6 +166,70 @@ func (a *api) endSession(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	respond(w, http.StatusOK, shown[0])
+	return nil
+}
+
+// listTurns lists the session's turns, newest first, a page at a time: limit
+// turns with numbers below before. Each has its message, as its sender sent
+// it, and its items: from the store once the turn's record is written there,
+// and else as the turn's events in the log have them so far.
+func (a *api) listTurns(w http.ResponseWriter, r *http.Request) error {
+	session, err := a.session(r)
+	if err != nil {
+		return err
+	}
+	limit, err := queryNumber(r, "limit", defaultListed, maxListed)
+	if err != nil {
+		return err
+	}
+	before, err := queryNumber(r, "before", math.MaxInt32, math.MaxInt32)
+	if err != nil {
+		return err
+	}
+	ctx := r.Context()
+	turns, err := a.store.Turns(ctx, session.ID, before, limit)
+	if err != nil {
+		return err
+	}
+	ids := make([]uuid.UUID, len(turns))
+	for i, turn := range turns {
+		ids[i] = turn.ID
+	}
+	messages, err := a.store.MessagesOf(ctx, ids)
+	if err != nil {
+		return err
+	}
+	items, err := a.store.ItemsOf(ctx, ids)
+	if err != nil {
+		return err
+	}
+	names := map[store.Person]string{}
+	shown := make([]v1.Turn, len(turns))
+	for i, turn := range turns {
+		shown[i] = turnShown(turn)
+		shown[i].Message, shown[i].Items, shown[i].Incomplete = messages[turn.ID], items[turn.ID], turn.RecordIncomplete
+		if turn.RecordedAt == nil {
+			record, _, err := a.events.Record(ctx, turn.ID)
+			if err != nil {
+				return err
+			}
+			if shown[i].Items, err = record.Items(); err != nil {
+				return err
+			}
+		}
+		if turn.Sender.IsZero() {
+			continue
+		}
+		name, found := names[turn.Sender]
+		if !found {
+			if name, err = a.store.Name(ctx, turn.Sender); err != nil {
+				return err
+			}
+			names[turn.Sender] = name
+		}
+		shown[i].Sender = &v1.Sender{Issuer: turn.Sender.Issuer, Subject: turn.Sender.Subject, Name: name}
+	}
+	respond(w, http.StatusOK, v1.Turns{Turns: shown})
 	return nil
 }
 

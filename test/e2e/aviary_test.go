@@ -123,6 +123,18 @@ func continues(t *testing.T, harness string) {
 		listed.Sessions[0].ID != c.session || listed.Sessions[0].LastTurn == nil || listed.Sessions[0].LastTurn.State != "completed" {
 		t.Errorf("sessions of the agent: status %d, %+v", status, listed.Sessions)
 	}
+	// Its turns are listed newest first, each with its message and its
+	// items.
+	var turns v1.Turns
+	if status := request(t, "GET", "/v1/sessions/"+c.session+"/turns", "", &turns); status != http.StatusOK || len(turns.Turns) != 4 {
+		t.Fatalf("turns of the session: status %d, %d turns", status, len(turns.Turns))
+	}
+	oldest := turns.Turns[3]
+	var message a2a.Message
+	if err := json.Unmarshal(oldest.Message, &message); err != nil || len(message.Parts) != 1 || message.Parts[0].Text() != write ||
+		oldest.ID != first.ID || len(oldest.Items) == 0 {
+		t.Errorf("the first turn as the session lists it = %+v, message %+v, %v", oldest, message, err)
+	}
 }
 
 // A session whose sandbox has slept recalls its conversation when it wakes,

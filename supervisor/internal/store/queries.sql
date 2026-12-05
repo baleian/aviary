@@ -224,6 +224,12 @@ from unnest(@items::jsonb[]) with ordinality as item(value, seq);
 -- name: ListTurnItems :many
 select item from turn_items where turn_id = @turn_id order by seq;
 
+-- name: ListTurnsMessages :many
+select turn_id, message from turn_messages where turn_id = any(@turn_ids::uuid[]);
+
+-- name: ListTurnsItems :many
+select turn_id, item from turn_items where turn_id = any(@turn_ids::uuid[]) order by turn_id, seq;
+
 -- name: ListUnrecordedTurns :many
 -- Lists the turns that ended before @before and whose items are yet to be
 -- written, the earliest ended first, with whether their harness had the
