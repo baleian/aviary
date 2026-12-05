@@ -1709,6 +1709,68 @@ func TestTheRecordOfATurnIsWritten(t *testing.T) {
 	}
 }
 
+// When a turn starts, its runner tells the turn that it ran before, which is
+// as far as the harness remembers the session. The turns after it that the
+// harness had are marked forgotten, as after the sandbox went back to an
+// earlier snapshot, and a turn that was left while it waited for an answer
+// is forgotten after the approval request. A runner that tells no turn, as
+// in a new sandbox, remembers none.
+func TestTheTurnsThatTheAgentForgotAreMarked(t *testing.T) {
+	i := install(t)
+	driver, _ := i.supervisor()
+	session := i.session(store.Agent{})
+	var turns []store.Turn
+	// run runs the session's next turn, whose runner tells before.
+	run := func(before map[string]any) {
+		t.Helper()
+		turn := i.send(driver, session, "hello")
+		given := i.service.TurnWith(t, turn.ID.String())
+		given.Tell("started", map[string]any{"harness_session_id": "s-1", "before": before})
+		given.Tell("finished", finished)
+		i.ended(turn.ID)
+		turns = append(turns, turn)
+	}
+	// forgotten returns how much the agent forgot of each turn so far.
+	forgotten := func() []string {
+		t.Helper()
+		var forgotten []string
+		for _, turn := range turns {
+			read := i.turn(turn.ID)
+			switch {
+			case read.ForgottenAt == nil:
+				forgotten = append(forgotten, "")
+			case read.ForgottenAfter != nil:
+				forgotten = append(forgotten, "after "+*read.ForgottenAfter)
+			default:
+				forgotten = append(forgotten, "all")
+			}
+		}
+		return forgotten
+	}
+	after := func(n int) map[string]any { return map[string]any{"turn": turns[n].ID} }
+
+	run(nil)
+	run(after(0))
+	if got := forgotten(); !slices.Equal(got, []string{"", ""}) {
+		t.Errorf("forgotten while the harness remembers = %q", got)
+	}
+	// The sandbox went back to a snapshot taken after the first turn.
+	run(after(0))
+	if got := forgotten(); !slices.Equal(got, []string{"", "all", ""}) {
+		t.Errorf("forgotten after the sandbox went back = %q", got)
+	}
+	// The sandbox went back to a snapshot taken while the third turn waited.
+	run(map[string]any{"turn": turns[2].ID, "left": true, "waiting": "1"})
+	if got := forgotten(); !slices.Equal(got, []string{"", "all", "after 1", ""}) {
+		t.Errorf("forgotten after a turn was left while it waited = %q", got)
+	}
+	// A new sandbox.
+	run(nil)
+	if got := forgotten(); !slices.Equal(got, []string{"all", "all", "all", "all", ""}) {
+		t.Errorf("forgotten in a new sandbox = %q", got)
+	}
+}
+
 // A record that is not written when its turn ends, as when the store is
 // unreachable, is written by a later sweep from the event log. If the log has
 // lost the turn's events by then, the record is incomplete.

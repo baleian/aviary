@@ -141,6 +141,34 @@ func TestTurnsOfASession(t *testing.T) {
 	running.Tell("finished", finished)
 }
 
+// The list of a session's turns tells the turns that the agent no longer
+// remembers, as when the session's next turn starts in a new sandbox, whose
+// runner tells no turn before.
+func TestTurnsTellWhatTheAgentForgot(t *testing.T) {
+	t.Parallel()
+	s := install(t).supervisor()
+	remote := s.remote(s.agent(), a2a.TransportProtocolHTTPJSON)
+	first := tell(t, remote, saying("", "hello"))
+	given := s.service.TurnWith(t, string(first.ID))
+	given.Tell("started", started)
+	given.Tell("finished", finished)
+	eventually(t, "the first task completes", func() bool { return task(t, remote, first.ID).Status.State == a2a.TaskStateCompleted })
+	turns := "/v1/sessions/" + first.ContextID + "/turns"
+	var listed v1.Turns
+	if s.request("GET", turns, "", &listed); len(listed.Turns) != 1 || listed.Turns[0].ForgottenAt != nil {
+		t.Errorf("the turns while the agent remembers them = %+v", listed.Turns)
+	}
+	next := tell(t, remote, saying(first.ContextID, "again"))
+	again := s.service.TurnWith(t, string(next.ID))
+	again.Tell("started", map[string]any{"harness_session_id": "s-2"})
+	again.Tell("finished", finished)
+	eventually(t, "the first turn is listed as forgotten", func() bool {
+		s.request("GET", turns, "", &listed)
+		return len(listed.Turns) == 2 && listed.Turns[0].ForgottenAt == nil &&
+			listed.Turns[1].ForgottenAt != nil && listed.Turns[1].ForgottenAfter == ""
+	})
+}
+
 // A session with a turn that runs is not ended.
 func TestABusySessionDoesNotEnd(t *testing.T) {
 	t.Parallel()

@@ -30,15 +30,12 @@ use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
 use crate::event;
 use crate::mcp::Titles;
-use crate::turn::{FAILED, FINISHED, Order, Runner, Start, Told};
+use crate::turn::{FAILED, FINISHED, Order, REQUESTED, RESOLVED, Runner, Start, Told};
 
 const HARNESS_COMMAND: &str = "AVIARY_HARNESS_COMMAND";
 const MAX_TOOL_OUTPUT: &str = "AVIARY_MAX_TOOL_OUTPUT_BYTES";
 const INSTRUCTIONS_FILE: &str = "AVIARY_INSTRUCTIONS_FILE";
 const MCP_TOOL_TITLE: &str = "AVIARY_MCP_TOOL_TITLE";
-
-const REQUESTED: &str = "approval.requested";
-const RESOLVED: &str = "approval.resolved";
 
 /// Names the MCP servers of a turn whose transport the harness does not
 /// support.
@@ -245,7 +242,11 @@ async fn run_harness(
             };
             *session = Some(session_id.clone());
             loop {
-                let Order { start, mut told } = match next.take() {
+                let Order {
+                    start,
+                    mut told,
+                    before,
+                } = match next.take() {
                     Some(order) => order,
                     // The harness first: a turn that comes as it exits is
                     // left to a new one.
@@ -269,7 +270,11 @@ async fn run_harness(
                     || start.instructions != instructions
                     || start.mcp_servers != mcp_servers
                 {
-                    left = Some(Order { start, told });
+                    left = Some(Order {
+                        start,
+                        told,
+                        before,
+                    });
                     return Ok(());
                 }
                 // Again for every turn, since the agent can change the file.
@@ -277,10 +282,11 @@ async fn run_harness(
                     unready.set(Some(failure));
                     return Err(agent_client_protocol::Error::internal_error());
                 }
-                runner.emit(
-                    "started",
-                    &json!({"harness_session_id": session_id.to_string()}),
-                );
+                let mut started = json!({"harness_session_id": session_id.to_string()});
+                if let Some(before) = &before {
+                    started["before"] = json!(before);
+                }
+                runner.emit("started", &started);
                 // Every turn of the harness goes without them, and says so.
                 if !unsupported.is_empty() {
                     runner.emit(UNSUPPORTED, &json!({"servers": unsupported}));

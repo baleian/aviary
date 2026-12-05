@@ -691,12 +691,31 @@ func (d *Driver) record(ctx context.Context, r *run, event sandbox.Event) (*endi
 	data := event.Data
 	switch event.Name {
 	case "started":
+		// The runner tells the turn that it ran before, which is as far as
+		// the harness remembers the session.
+		var told struct {
+			Before *struct {
+				Turn    uuid.UUID `json:"turn"`
+				Left    bool      `json:"left"`
+				Waiting string    `json:"waiting"`
+			} `json:"before"`
+		}
+		if json.Unmarshal(data, &told) != nil {
+			return wrong, nil
+		}
 		startup, first, err := d.store.StartTurn(ctx, turn.ID)
 		if err != nil {
 			return nil, err
 		}
 		if first {
 			d.metrics.Started(turn.Harness, startup)
+		}
+		var remembered *store.Remembered
+		if before := told.Before; before != nil {
+			remembered = &store.Remembered{Turn: before.Turn, Left: before.Left, Waiting: before.Waiting}
+		}
+		if err := d.store.Forget(ctx, turn.Turn, remembered); err != nil {
+			return nil, err
 		}
 		r.start()
 		return nil, d.events.Receive(ctx, turn.ID, event.Seq, events.TurnStarted, struct{}{})

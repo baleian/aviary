@@ -432,6 +432,49 @@ type UnrecordedTurn struct {
 	Started bool
 }
 
+// Remembered is what the harness of a session remembers, as the runner tells
+// when the session's next turn starts: the last turn that it had.
+type Remembered struct {
+	Turn uuid.UUID
+	// Left reports that the turn had not ended when the next one came, as
+	// when the sandbox went back to a snapshot taken while it ran: the harness
+	// has the turn up to there.
+	Left bool
+	// Waiting is the approval request that the left turn waited for then, up
+	// to which the harness has the turn, without the answer. It is empty if
+	// the turn did not wait, and the turn counts as forgotten.
+	Waiting string
+}
+
+// Forget records what the agent of the turn's session no longer remembers
+// when the turn starts: the turns before it that its harness had after
+// remembered, or all of them if remembered is nil, and of a left turn what
+// came after its waiting request. A remembered turn that is not one of the
+// session's is ignored.
+func (s *Store) Forget(ctx context.Context, turn Turn, remembered *Remembered) error {
+	var after int32
+	if remembered != nil {
+		seq, err := s.queries.TurnSeq(ctx, db.TurnSeqParams{ID: remembered.Turn, SessionID: turn.SessionID})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		after = seq
+		if remembered.Left {
+			var request *string
+			if remembered.Waiting != "" {
+				request = &remembered.Waiting
+			}
+			if err := s.queries.ForgetTurnAfter(ctx, db.ForgetTurnAfterParams{ID: remembered.Turn, Request: request}); err != nil {
+				return err
+			}
+		}
+	}
+	return s.queries.ForgetTurns(ctx, db.ForgetTurnsParams{SessionID: turn.SessionID, After: after, Before: int32(turn.Seq)})
+}
+
 // UnrecordedTurns returns up to limit turns that ended before before and
 // whose items are yet to be written, the earliest ended first.
 func (s *Store) UnrecordedTurns(ctx context.Context, before time.Time, limit int) ([]UnrecordedTurn, error) {
@@ -611,6 +654,7 @@ func turnFrom(row db.Turn) Turn {
 		CreatedAt: row.CreatedAt, StartedAt: row.StartedAt, CancelRequestedAt: row.CancelRequestedAt,
 		EndedAt: row.EndedAt, WaitingSince: row.WaitingSince, StopReason: row.StopReason,
 		RecordedAt: row.RecordedAt, RecordIncomplete: row.RecordIncomplete,
+		ForgottenAt: row.ForgottenAt, ForgottenAfter: row.ForgottenAfter,
 	}
 	if row.FailureReason != nil {
 		turn.Failure = &Failure{Reason: *row.FailureReason}

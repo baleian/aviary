@@ -59,7 +59,11 @@ application shows a session's conversation:
    [`GET /v1/sessions/{session}/turns`](../reference/api/sessions.md#turns),
    the newest first, a page at a time: each has the message that began it,
    as its sender sent it, and its items: what the agent said and thought,
-   its tool calls and its plan.
+   its tool calls and its plan. A turn that the agent no longer remembers,
+   as after its sandbox went back to an earlier snapshot, has
+   [`forgotten_at`](../reference/api/sessions.md#what-the-agent-forgets):
+   the application can show it apart, so that people know what the agent
+   can still refer to.
 2. Follow a running turn over A2A with `SubscribeToTask`, or send with
    `SendStreamingMessage`, and ask for the
    [activity extension](../reference/extensions/activity/v1.md) to show its

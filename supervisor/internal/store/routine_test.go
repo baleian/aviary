@@ -41,6 +41,10 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 	must("SetSandboxState", st.SetSandboxState(ctx, session, "sandbox-1", store.SandboxAwake))
 	_, _, err = st.StartTurn(ctx, turn.ID)
 	must("StartTurn", err)
+	// The runner tells the turn before, which it left.
+	before, err := st.Turns(ctx, session, turn.Seq, 1)
+	must("Turns", err)
+	must("Forget", st.Forget(ctx, turn, &store.Remembered{Turn: before[0].ID, Left: true, Waiting: "1"}))
 	// A message while the turn runs waits behind it, from someone who signed
 	// in.
 	ada := store.Person{Issuer: "https://idp.example.com", Subject: "ada"}

@@ -1,12 +1,15 @@
 //! The turn that the runner runs, or ran last, and the log of its events.
 
 use std::collections::BTreeMap;
+use std::env;
+use std::fs;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use agent_client_protocol::v1::schema::ContentBlock;
 use futures::channel::mpsc;
-use serde::Deserialize;
-use serde_json::Value;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use tokio::sync::watch;
 
 use crate::mcp;
@@ -14,6 +17,10 @@ use crate::mcp;
 // The events that end a turn.
 pub const FINISHED: &str = "finished";
 pub const FAILED: &str = "failed";
+
+// The events of an approval request.
+pub const REQUESTED: &str = "approval.requested";
+pub const RESOLVED: &str = "approval.resolved";
 
 /// The request body that starts a turn. Fields that the runner does not know
 /// are ignored: whoever sends the turn may be newer than the runner.
@@ -40,6 +47,29 @@ pub struct Start {
 pub struct Order {
     pub start: Start,
     pub told: mpsc::UnboundedReceiver<Told>,
+    /// The turn that the runner ran before, which the turn's started event
+    /// tells.
+    pub before: Option<Before>,
+}
+
+/// The turn that the runner ran before the current one, which the current
+/// turn's started event tells, so that the Supervisor learns what the
+/// harness remembers of the session. The runner keeps it in memory and in
+/// the home, beside the harness session, so that a sandbox that goes back to
+/// a snapshot, or comes back with only its files, has it as the harness has
+/// its conversation.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Before {
+    pub turn: String,
+    /// Set if the turn had not ended when the next one came, as when the
+    /// sandbox went back to a snapshot taken while it ran, so that the
+    /// runner stopped it: the harness has the turn up to there.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub left: bool,
+    /// The first approval request of the left turn that waited for an answer
+    /// then, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<String>,
 }
 
 /// A message from an HTTP handler to the running turn.
@@ -80,6 +110,8 @@ struct Turn {
     /// Sends cancellations and answers to approval requests to the harness
     /// loop, in order.
     tell: mpsc::UnboundedSender<Told>,
+    /// Set once the turn is found left behind.
+    left: Option<Before>,
 }
 
 impl Runner {
@@ -98,26 +130,53 @@ impl Runner {
     /// it is the current turn already. Returns false if another turn still
     /// runs.
     pub fn start(&self, id: String, start: Start) -> bool {
-        let mut turn = self.turn.lock().expect("turn lock poisoned");
-        match turn.as_ref() {
+        let mut current = self.turn.lock().expect("turn lock poisoned");
+        match current.as_mut() {
             Some(turn) if turn.id == id => return true,
             Some(turn) if !turn.ended => {
                 // The Supervisor gives a turn only once the one before it has
                 // ended, so this one was left behind, as by a snapshot taken while
                 // it ran. Stop it, and refuse the new turn until it has stopped.
+                if turn.left.is_none() {
+                    turn.left = Some(Before {
+                        turn: turn.id.clone(),
+                        left: true,
+                        waiting: waiting(&turn.events),
+                    });
+                }
                 let _ = turn.tell.unbounded_send(Told::Stop);
                 return false;
             }
             _ => {}
         }
+        let before = match current.take() {
+            Some(turn) => Some(turn.left.unwrap_or(Before {
+                turn: turn.id,
+                left: false,
+                waiting: None,
+            })),
+            // A new runner, in a new sandbox or in one that came back with
+            // only its files.
+            None => kept(),
+        };
+        keep(&Before {
+            turn: id.clone(),
+            left: true,
+            waiting: None,
+        });
         let (tell, told) = mpsc::unbounded();
-        *turn = Some(Turn {
+        *current = Some(Turn {
             id,
             events: Vec::new(),
             ended: false,
             tell,
+            left: None,
         });
-        let _ = self.orders.unbounded_send(Order { start, told });
+        let _ = self.orders.unbounded_send(Order {
+            start,
+            told,
+            before,
+        });
         true
     }
 
@@ -130,6 +189,14 @@ impl Runner {
                 data: data.to_string(),
             });
             turn.ended = name == FINISHED || name == FAILED;
+            // The points at which the sandbox may sleep.
+            if turn.ended || name == REQUESTED || name == RESOLVED {
+                keep(&Before {
+                    turn: turn.id.clone(),
+                    left: !turn.ended,
+                    waiting: waiting(&turn.events).filter(|_| !turn.ended),
+                });
+            }
         }
         drop(turn);
         self.changed.send_replace(());
@@ -168,5 +235,55 @@ impl Runner {
                 true
             }
         }
+    }
+}
+
+/// Returns the first approval request of the events that waits for an answer,
+/// if any.
+fn waiting(events: &[Event]) -> Option<String> {
+    let mut asked: Vec<String> = Vec::new();
+    for event in events {
+        let id = || {
+            let data: Value = serde_json::from_str(&event.data).ok()?;
+            data["id"].as_str().map(str::to_owned)
+        };
+        match event.name {
+            REQUESTED => asked.extend(id()),
+            RESOLVED => {
+                if let Some(id) = id() {
+                    asked.retain(|asked| *asked != id);
+                }
+            }
+            _ => {}
+        }
+    }
+    asked.into_iter().next()
+}
+
+/// Returns the file in the home that keeps the runner's last turn.
+fn turn_file() -> Option<PathBuf> {
+    Some(PathBuf::from(env::var_os("HOME")?).join(".aviary/turn"))
+}
+
+/// Returns the runner's last turn as the home keeps it, if it does.
+fn kept() -> Option<Before> {
+    serde_json::from_str(&fs::read_to_string(turn_file()?).ok()?).ok()
+}
+
+/// Keeps the runner's last turn in the home, atomically, by writing a
+/// temporary file and renaming it. A failure is logged: the Supervisor may
+/// then take the agent to have forgotten what it remembers.
+fn keep(last: &Before) {
+    let Some(file) = turn_file() else {
+        return;
+    };
+    let written = file.with_extension("new");
+    let kept = file
+        .parent()
+        .map_or(Ok(()), fs::create_dir_all)
+        .and_then(|()| fs::write(&written, json!(last).to_string()))
+        .and_then(|()| fs::rename(&written, &file));
+    if let Err(error) = kept {
+        eprintln!("keep the last turn: {error}");
     }
 }

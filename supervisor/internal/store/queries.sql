@@ -389,6 +389,25 @@ update turns set started_at = now()
 where id = @turn_id and started_at is null
 returning coalesce(extract(epoch from now() - dispatched_at), 0)::float8 as startup;
 
+-- name: TurnSeq :one
+-- Returns the sequence number of the session's turn.
+select seq from turns where id = @id and session_id = @session_id;
+
+-- name: ForgetTurns :exec
+-- Records that the agent of the session no longer remembers the turns that
+-- its harness had between the sequence numbers, also those of which it
+-- remembered a part.
+update turns set forgotten_at = coalesce(forgotten_at, now()), forgotten_after = null
+where session_id = @session_id and seq > @after::integer and seq < @before::integer
+  and started_at is not null and (forgotten_at is null or forgotten_after is not null);
+
+-- name: ForgetTurnAfter :exec
+-- Records that the agent remembers the turn only up to its approval request
+-- @request, or that it forgot the turn if @request is null, unless it has
+-- already forgotten the turn.
+update turns set forgotten_at = now(), forgotten_after = sqlc.narg(request)
+where id = @id and forgotten_at is null;
+
 -- name: SetFinished :exec
 update turns set stop_reason = @stop_reason::text, total_tokens = @total_tokens, input_tokens = @input_tokens,
        output_tokens = @output_tokens, thought_tokens = @thought_tokens,

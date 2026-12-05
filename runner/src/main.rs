@@ -20,6 +20,12 @@
 //! turn, which waits until a person answers it or the turn is cancelled or
 //! ends.
 //!
+//! A turn's started event tells the turn that the runner ran before it, in
+//! `before`, so that the Supervisor learns what the harness remembers of the
+//! session. A turn that had not ended when the next one came, as after the
+//! sandbox went back to a snapshot taken while it ran, is told as left, with
+//! the approval request that it waited for then.
+//!
 //! The harness is started for the first turn and kept for later turns. A turn
 //! gets a new harness if the last one exited or failed, or if the turn has a
 //! different environment, instructions or set of MCP servers. The runner

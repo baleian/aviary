@@ -310,6 +310,12 @@ type Turn struct {
 	// events by then, so that its items are missing.
 	RecordedAt       *time.Time
 	RecordIncomplete bool
+	// ForgottenAt is when the Supervisor learned that the agent no longer
+	// remembers the turn, as after the session's sandbox went back to an
+	// earlier snapshot. ForgottenAfter is the turn's approval request up to
+	// which the agent remembers it, if it remembers a part.
+	ForgottenAt    *time.Time
+	ForgottenAfter *string
 }
 
 // Failure describes why a turn failed.

@@ -48,7 +48,7 @@ one.
 | `end_reason` | `expired` for a session that ended because it took no message for `sandbox.retentionSeconds`, and `agent_deleted` for one whose agent was deleted, as the agents of a deleted space are. Empty for a session that a client ended. |
 | `sandbox` | The state of the session's sandbox: `awake`, `asleep`, or `lost`, for a sandbox that is gone while the session goes on: its next turn gets a new one. Empty while the session has none. |
 | `parent_session`, `root_session` | For a session that an agent opened over A2A: the session from which the agent called, and the first session of the chain, which a client opened. |
-| `last_turn` | The session's newest [turn](#turns), without `sender`, `message`, `items` and `incomplete`. |
+| `last_turn` | The session's newest [turn](#turns), without `sender`, `message`, `items`, `incomplete` and what the agent forgot. |
 
 ## Turns
 
@@ -95,6 +95,21 @@ one.
 | `message` | The A2A message that began the turn, as its sender sent it, with its parts in order. |
 | `items` | What the agent said and did in the turn, in the order in which each began, as the [activity extension](../extensions/activity/v1.md#the-turn-of-a-task) describes them: what it said and thought, its tool calls, its plan and the approval requests of its harness. |
 | `incomplete` | `true` if the event log lost the turn's events after the turn ended, before its record was kept: its `items` are missing. |
+| `forgotten_at`, `forgotten_after` | When Aviary learned that the agent no longer [remembers](#what-the-agent-forgets) the turn, and, if the agent remembers a part of it, the `id` of the approval request up to which it does. |
+
+### What the agent forgets
+
+An agent remembers its session in the sandbox. When the sandbox goes back to
+an earlier snapshot, as when a turn fails with `timed_out` or
+`sandbox_lost`, the agent no longer remembers what came after the snapshot,
+and in a new sandbox it remembers none of the session's earlier turns.
+Aviary learns this when the session's next turn starts, and each turn that
+the agent forgot has `forgotten_at`.
+
+A turn that waits for an answer can be in the snapshot. If the sandbox goes
+back to it, the agent remembers the turn up to the approval request, whose
+`id` the turn has in `forgotten_after`: it forgot the answer and what came
+after it.
 
 ## Events
 

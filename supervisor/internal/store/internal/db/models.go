@@ -108,6 +108,8 @@ type Turn struct {
 	SenderSubject     *string
 	RecordedAt        *time.Time
 	RecordIncomplete  bool
+	ForgottenAt       *time.Time
+	ForgottenAfter    *string
 }
 
 type TurnMessage struct {

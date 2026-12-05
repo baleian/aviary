@@ -208,6 +208,10 @@ func (a *api) listTurns(w http.ResponseWriter, r *http.Request) error {
 	for i, turn := range turns {
 		shown[i] = turnShown(turn)
 		shown[i].Message, shown[i].Items, shown[i].Incomplete = messages[turn.ID], items[turn.ID], turn.RecordIncomplete
+		shown[i].ForgottenAt = turn.ForgottenAt
+		if turn.ForgottenAfter != nil {
+			shown[i].ForgottenAfter = *turn.ForgottenAfter
+		}
 		if turn.RecordedAt == nil {
 			record, _, err := a.events.Record(ctx, turn.ID)
 			if err != nil {

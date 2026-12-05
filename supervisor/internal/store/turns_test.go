@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -351,6 +352,65 @@ func TestMessagesAndItemsOfTurns(t *testing.T) {
 func sameJSON(a, b json.RawMessage) bool {
 	var decodedA, decodedB any
 	return json.Unmarshal(a, &decodedA) == nil && json.Unmarshal(b, &decodedB) == nil && reflect.DeepEqual(decodedA, decodedB)
+}
+
+// The store records which turns of a session the agent no longer remembers,
+// as the runner tells when a turn starts: those that its harness had after
+// the turn that it remembers, and the part of a left turn after the approval
+// request that it waited for.
+func TestForget(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	session := st.session()
+	// ran runs the session's next turn to its end: as it starts, its harness
+	// has the message, unless it is told not to.
+	ran := func(started bool) store.Turn {
+		t.Helper()
+		turn := st.running(session)
+		if started {
+			if _, _, err := st.StartTurn(ctx, turn.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return st.end(turn.ID, false, store.Failure{Reason: store.FailureHarness})
+	}
+	first, second, unstarted, third := ran(true), ran(true), ran(false), ran(true)
+	next := st.queue(session)
+	forgotten := func() map[uuid.UUID]string {
+		t.Helper()
+		forgotten := map[uuid.UUID]string{}
+		for _, turn := range []store.Turn{first, second, unstarted, third} {
+			if read := st.turn(turn.ID); read.ForgottenAt != nil {
+				forgotten[turn.ID] = "all"
+				if read.ForgottenAfter != nil {
+					forgotten[turn.ID] = "after " + *read.ForgottenAfter
+				}
+			}
+		}
+		return forgotten
+	}
+
+	if err := st.Forget(ctx, next, &store.Remembered{Turn: third.ID}); err != nil || len(forgotten()) != 0 {
+		t.Errorf("Forget with the last turn remembered: %v, forgotten %v", err, forgotten())
+	}
+	if err := st.Forget(ctx, next, &store.Remembered{Turn: uuid.New()}); err != nil || len(forgotten()) != 0 {
+		t.Errorf("Forget with a turn of another session remembered: %v, forgotten %v", err, forgotten())
+	}
+	if err := st.Forget(ctx, next, &store.Remembered{Turn: first.ID, Left: true, Waiting: "2"}); err != nil {
+		t.Fatal(err)
+	}
+	want := map[uuid.UUID]string{first.ID: "after 2", second.ID: "all", third.ID: "all"}
+	if got := forgotten(); !maps.Equal(got, want) {
+		t.Errorf("forgotten after the first turn was left = %v, want %v", got, want)
+	}
+	// A harness that remembers nothing has forgotten every turn that it had.
+	if err := st.Forget(ctx, next, nil); err != nil {
+		t.Fatal(err)
+	}
+	want[first.ID] = "all"
+	if got := forgotten(); !maps.Equal(got, want) {
+		t.Errorf("forgotten by a harness that remembers nothing = %v, want %v", got, want)
+	}
 }
 
 // The store keeps each sender's name as the sender's latest message gives

@@ -261,7 +261,8 @@ const (
 
 // Turn is how a message to a session, and the work that the agent does in
 // reply, runs. It is the task of the A2A protocol with the same ID. Only the
-// list of a session's turns has Sender, Message, Items and Incomplete.
+// list of a session's turns has Sender, Message, Items, Incomplete and what
+// the agent forgot.
 type Turn struct {
 	ID string `json:"id"`
 	// Seq is the turn's number in its session, from 1.
@@ -294,6 +295,12 @@ type Turn struct {
 	// Incomplete reports that the turn's events were lost before its record
 	// was kept, so that its items are missing.
 	Incomplete bool `json:"incomplete,omitempty"`
+	// ForgottenAt is when the Supervisor learned that the agent no longer
+	// remembers the turn, as after the session's sandbox went back to an
+	// earlier snapshot. ForgottenAfter is the turn's approval request up to
+	// which the agent remembers it, if it remembers a part.
+	ForgottenAt    *time.Time `json:"forgotten_at,omitempty"`
+	ForgottenAfter string     `json:"forgotten_after,omitempty"`
 }
 
 // Turns is the response that lists the turns of a session, newest first.
