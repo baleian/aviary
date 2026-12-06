@@ -1852,20 +1852,20 @@ func TestATurnThatWaitsForAPersonSleeps(t *testing.T) {
 	}
 }
 
-// A session takes the title that its harness gives the conversation.
-func TestASessionIsTitledByItsHarness(t *testing.T) {
+// The title that a harness gives the conversation goes on to the clients,
+// and the session does not take it.
+func TestTheTitleOfTheHarnessGoesOnToClients(t *testing.T) {
 	i := install(t)
 	driver, _ := i.supervisor()
 	session := i.session(store.Agent{})
 	turn := i.send(driver, session, "hello")
 	given := i.service.Turn(t)
 	given.Tell("started", started)
-	given.Tell("session.update", map[string]string{"title": "Greetings " + strings.Repeat("é", 300)})
+	given.Tell("session.update", map[string]string{"title": "Greetings"})
 	given.Tell("finished", finished)
 	i.ended(turn.ID)
-	title := i.sessionOf(session.ID).Title
-	if !strings.HasPrefix(title, "Greetings é") || len([]rune(title)) != 200 {
-		t.Errorf("title = %q (%d characters), want the harness's, cut to 200 characters", title, len([]rune(title)))
+	if title := i.sessionOf(session.ID).Title; title != "" {
+		t.Errorf("title = %q, want none", title)
 	}
 	if told := i.toldAll(turn.ID); !slices.Equal(told, []string{events.TurnStarted, "session.update", events.TurnCompleted}) {
 		t.Errorf("events = %v", told)

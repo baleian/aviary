@@ -8,6 +8,7 @@ import (
 	"iter"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -92,6 +93,10 @@ func (s *script) Execute(ctx context.Context, ec *a2asrv.ExecutorContext) iter.S
 		case "rm":
 			yield(structuredinput.NewRequestEvent(ec, permission,
 				a2a.NewTextPart("Permission required: rm -r build.\nReply with one of: Allow once, Reject.")))
+		case "titled":
+			_ = working(activity("session.update", map[string]any{"title": "Greetings"})) &&
+				working(activity("session.update", map[string]any{"title": "Greetings"})) &&
+				yield(a2a.NewStatusUpdateEvent(ec, a2a.TaskStateCompleted, nil), nil)
 		case "fail":
 			message := a2a.NewMessageForTask(a2a.MessageRoleAgent, ec, a2a.NewTextPart("the model is out of order"))
 			yield(a2a.NewStatusUpdateEvent(ec, a2a.TaskStateFailed, message), nil)
@@ -168,6 +173,40 @@ func TestSaying(t *testing.T) {
 	c, _, _, _ = talking(t, "")
 	if err := c.Say(context.Background(), "fail"); err == nil || err.Error() != "the turn failed: the model is out of order" {
 		t.Errorf("a failed turn: %v", err)
+	}
+}
+
+// A conversation titles a new session by its first message, and takes the
+// title that the harness gives the conversation, once.
+func TestTitling(t *testing.T) {
+	c, _, _, notes := talking(t, "")
+	var titles []string
+	c.Retitle = func(_ context.Context, session, title string) error {
+		if session != c.Session {
+			t.Errorf("titled the session %q, want %q", session, c.Session)
+		}
+		titles = append(titles, title)
+		return nil
+	}
+	for _, text := range []string{"titled", "hello", "titled"} {
+		if err := c.Say(context.Background(), text); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !slices.Equal(titles, []string{"titled", "Greetings"}) {
+		t.Errorf("titles = %q, want the first message's, then the harness's", titles)
+	}
+
+	c.Retitle = func(context.Context, string, string) error { return errors.New("no such session") }
+	c.title = ""
+	if err := c.Say(context.Background(), "titled"); err != nil || !strings.Contains(notes.String(), "the session keeps its title: no such session") {
+		t.Errorf("a title that the API refuses: %v, notes = %q", err, notes)
+	}
+
+	for text, want := range map[string]string{"  \n Fix the build \nand say why": "Fix the build", " ": "", strings.Repeat("é", 201): strings.Repeat("é", 200)} {
+		if title := Title(text); title != want {
+			t.Errorf("Title(%q) = %q, want %q", text, title, want)
+		}
 	}
 }
 

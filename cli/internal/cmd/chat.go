@@ -35,11 +35,11 @@ func chatCommand(o *options) *cobra.Command {
 		Short: "Talk to an agent",
 		Long: `Talk to an agent over A2A: each line is a message, and the agent's answer
 streams back, with a line for each of its tool calls, thoughts and plans.
-The first message begins a session, whose ID the command shows: --session
-continues it later, and shows its latest turns first. When the agent's
-harness asks for permission, the command shows the options and sends the
-one chosen. Ctrl-C cancels the agent's turn, and ends the conversation
-between turns.
+The first message begins a session, whose ID the command shows, and titles
+it until the agent's harness gives a title: --session continues it later,
+and shows its latest turns first. When the agent's harness asks for
+permission, the command shows the options and sends the one chosen. Ctrl-C
+cancels the agent's turn, and ends the conversation between turns.
 
 With -m, the command sends just that message, and writes the agent's answer
 to the standard output.`,
@@ -63,6 +63,10 @@ to the standard output.`,
 				conversation := &chat.Conversation{
 					Remote: remote, Session: session, Out: command.OutOrStdout(), Notes: command.ErrOrStderr(),
 					Prompt: term.IsTerminal(int(os.Stdin.Fd())), Interrupts: interrupts,
+					Retitle: func(ctx context.Context, session, title string) error {
+						_, err := api.TitleSession(ctx, session, title)
+						return err
+					},
 				}
 				conversation.Listen(command.InOrStdin())
 				if message != "" {

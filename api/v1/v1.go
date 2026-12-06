@@ -223,8 +223,7 @@ type Agents struct {
 type Session struct {
 	ID      string `json:"id"`
 	AgentID string `json:"agent_id"`
-	// Title is the title that the harness gave the conversation, if it gave
-	// one.
+	// Title is the title that a client gave the session, if one gave it.
 	Title     string     `json:"title,omitempty"`
 	CreatedAt time.Time  `json:"created_at"`
 	EndedAt   *time.Time `json:"ended_at,omitempty"`

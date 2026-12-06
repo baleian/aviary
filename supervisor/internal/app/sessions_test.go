@@ -43,7 +43,7 @@ func TestSessions(t *testing.T) {
 		t.Fatalf("first page = %+v", page.Sessions)
 	}
 	newest := page.Sessions[0]
-	if newest.AgentID != agent || newest.Title != "Greetings" || newest.Sandbox != "awake" || newest.LastTurn == nil ||
+	if newest.AgentID != agent || newest.Title != "" || newest.Sandbox != "awake" || newest.LastTurn == nil ||
 		newest.LastTurn.State != "completed" || newest.LastTurn.EndedAt == nil {
 		t.Errorf("newest session = %+v, last turn %+v", newest, newest.LastTurn)
 	}
@@ -53,6 +53,23 @@ func TestSessions(t *testing.T) {
 	}
 	for _, query := range []string{"?limit=0", "?limit=101", "?before=a"} {
 		s.refused(http.StatusBadRequest, "GET", "/v1/agents/"+agent+"/sessions"+query, "")
+	}
+
+	// A client gives a session its title, which the harness did not.
+	var titled v1.Session
+	if status := s.request("PUT", "/v1/sessions/"+newest.ID, `{"title": "Greetings"}`, &titled); status != http.StatusOK ||
+		titled.ID != newest.ID || titled.Title != "Greetings" || titled.LastTurn == nil {
+		t.Errorf("PUT of the title: %d, %+v", status, titled)
+	}
+	if s.request("GET", "/v1/sessions/"+newest.ID, "", &titled); titled.Title != "Greetings" {
+		t.Errorf("the title after PUT = %q", titled.Title)
+	}
+	if code := s.refused(http.StatusBadRequest, "PUT", "/v1/sessions/"+newest.ID, `{"title": "`+strings.Repeat("é", 201)+`"}`); code != "invalid_request" {
+		t.Errorf("PUT of a title of 201 characters: %s, want invalid_request", code)
+	}
+	var untitled v1.Session
+	if status := s.request("PUT", "/v1/sessions/"+newest.ID, `{"title": ""}`, &untitled); status != http.StatusOK || untitled.Title != "" {
+		t.Errorf("PUT of an empty title: %d, %+v", status, untitled)
 	}
 
 	// Ending a session deletes its sandbox.

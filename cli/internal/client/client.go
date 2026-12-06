@@ -259,6 +259,16 @@ func (c *Client) Turns(ctx context.Context, session string, before, limit int) (
 	return listed.Turns, c.do(ctx, http.MethodGet, path, nil, &listed)
 }
 
+// TitleSession gives the session the title, or takes its title away if the
+// title is empty, and returns the session.
+func (c *Client) TitleSession(ctx context.Context, id, title string) (v1.Session, error) {
+	body := struct {
+		Title string `json:"title"`
+	}{title}
+	var titled v1.Session
+	return titled, c.do(ctx, http.MethodPut, "/v1/sessions/"+url.PathEscape(id), body, &titled)
+}
+
 // EndSession ends the session and returns it.
 func (c *Client) EndSession(ctx context.Context, id string) (v1.Session, error) {
 	var session v1.Session

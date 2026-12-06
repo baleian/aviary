@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -141,6 +142,35 @@ func (a *api) getSession(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	shown, err := a.sessionsShown(r, session)
+	if err != nil {
+		return err
+	}
+	respond(w, http.StatusOK, shown[0])
+	return nil
+}
+
+// maxTitle is the most characters of a session's title.
+const maxTitle = 200
+
+// replaceSession gives the session the title of the body, which is a
+// session, and returns it. A client changes nothing else of a session.
+func (a *api) replaceSession(w http.ResponseWriter, r *http.Request) error {
+	session, err := a.session(r)
+	if err != nil {
+		return err
+	}
+	var body v1.Session
+	if err := decode(w, r, &body); err != nil {
+		return err
+	}
+	if utf8.RuneCountInString(body.Title) > maxTitle {
+		return invalid(fmt.Sprintf("title must have at most %d characters", maxTitle))
+	}
+	if err := a.store.SetSessionTitle(r.Context(), session.ID, body.Title); err != nil {
+		return err
+	}
+	session.Title = body.Title
 	shown, err := a.sessionsShown(r, session)
 	if err != nil {
 		return err

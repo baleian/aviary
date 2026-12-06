@@ -51,6 +51,10 @@ type Conversation struct {
 	// Interrupts are the person's interrupts: during a turn, one cancels
 	// the turn, and otherwise it ends the conversation.
 	Interrupts <-chan os.Signal
+	// Retitle gives the session a title. The conversation titles a new
+	// session by its first message, and takes the title that the harness
+	// gives the conversation.
+	Retitle func(ctx context.Context, session, title string) error
 
 	lines <-chan string
 	// mu serializes what the conversation shows, since an interrupt shows a
@@ -58,6 +62,8 @@ type Conversation struct {
 	mu sync.Mutex
 	// midline reports whether Out is in the middle of a line.
 	midline bool
+	// title is the title that the conversation gave the session last.
+	title string
 }
 
 // Listen has the conversation read the person's lines from in.
@@ -114,7 +120,7 @@ func (c *Conversation) Run(ctx context.Context) error {
 func (c *Conversation) Say(ctx context.Context, text string) error {
 	message := a2a.NewMessage(a2a.MessageRoleUser, a2a.NewTextPart(text))
 	message.ContextID = c.Session
-	t := &turn{conversation: c}
+	t := &turn{conversation: c, text: text}
 	for {
 		if err := t.stream(ctx, message); errors.Is(err, errDropped) {
 			c.note("interrupted before the agent took the message")
@@ -241,7 +247,9 @@ func (c *Conversation) recall(recalled v1.Turn) {
 // turn is what a conversation knows of a turn as it streams.
 type turn struct {
 	conversation *Conversation
-	task         *a2a.Task
+	// text is the message that began the turn.
+	text string
+	task *a2a.Task
 	// said is what the agent has said in the turn, as shown.
 	said string
 	// thought is what the agent thinks, until it is shown.
@@ -297,19 +305,20 @@ func (t *turn) stream(ctx context.Context, message *a2a.Message) error {
 			t.task = task
 			known <- task.ID
 		}
-		t.tell(event)
+		t.tell(ctx, event)
 	}
 	return nil
 }
 
 // tell shows an event of a turn's stream.
-func (t *turn) tell(event a2a.Event) {
+func (t *turn) tell(ctx context.Context, event a2a.Event) {
 	c := t.conversation
 	switch event := event.(type) {
 	case *a2a.Task:
 		if c.Session == "" {
 			c.Session = event.ContextID
 			c.note("session " + event.ContextID)
+			c.retitle(ctx, t.text)
 		}
 		var said strings.Builder
 		for _, artifact := range event.Artifacts {
@@ -326,7 +335,7 @@ func (t *turn) tell(event a2a.Event) {
 		}
 	case *a2a.TaskStatusUpdateEvent:
 		t.status, t.state = event.Status.Message, event.Status.State
-		t.act(event.Metadata)
+		t.act(ctx, event.Metadata)
 	}
 }
 
@@ -345,7 +354,7 @@ func (t *turn) say(text string) {
 }
 
 // act shows what the agent does, as the activity extension tells it.
-func (t *turn) act(metadata map[string]any) {
+func (t *turn) act(ctx context.Context, metadata map[string]any) {
 	told, _ := metadata[Activity].(map[string]any)
 	data, _ := told["data"].(map[string]any)
 	field := func(name string) string {
@@ -383,7 +392,40 @@ func (t *turn) act(metadata map[string]any) {
 		t.conversation.note(fmt.Sprintf("plan: %d of %d steps done", done, len(entries)))
 	case "mcp.unsupported":
 		t.conversation.note("the harness cannot use the MCP server " + field("name"))
+	case "session.update":
+		t.conversation.retitle(ctx, field("title"))
 	}
+}
+
+// retitle gives the session the title of the text. A failure is a note,
+// and the conversation goes on.
+func (c *Conversation) retitle(ctx context.Context, text string) {
+	title := Title(text)
+	if c.Retitle == nil || title == "" || title == c.title {
+		return
+	}
+	if err := c.Retitle(ctx, c.Session, title); err != nil {
+		c.note("the session keeps its title: " + err.Error())
+		return
+	}
+	c.title = title
+}
+
+// maxTitle is the most characters of a session's title.
+const maxTitle = 200
+
+// Title returns a session's title from the text: its first line that is not
+// blank, cut to the most characters that a title has.
+func Title(text string) string {
+	for line := range strings.Lines(text) {
+		if line = strings.TrimSpace(line); line != "" {
+			if runes := []rune(line); len(runes) > maxTitle {
+				return string(runes[:maxTitle])
+			}
+			return line
+		}
+	}
+	return ""
 }
 
 // flushThought shows what the agent has thought since the last time.

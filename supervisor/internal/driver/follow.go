@@ -11,7 +11,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -677,9 +676,6 @@ var passed = map[string]bool{
 	"approval.resolved":  true,
 }
 
-// maxTitle is the most characters of a session's title that are kept.
-const maxTitle = 200
-
 // record records an event of the turn's runner. The event may have been
 // recorded already, by this or another Supervisor. record returns how the
 // turn ended, if the event ends it.
@@ -742,18 +738,6 @@ func (d *Driver) record(ctx context.Context, r *run, event sandbox.Event) (*endi
 			failure.Reason = store.FailureRunner
 		}
 		return &ending{failure: failure}, d.events.Receive(ctx, turn.ID, event.Seq, "", nil)
-	case "session.update":
-		var told struct {
-			Title string `json:"title"`
-		}
-		if json.Unmarshal(data, &told) != nil {
-			return wrong, nil
-		}
-		if told.Title != "" {
-			if err := d.store.SetSessionTitle(ctx, turn.SessionID, titled(told.Title)); err != nil {
-				return nil, err
-			}
-		}
 	case "approval.requested", "approval.resolved":
 		var asked struct {
 			ID string `json:"id"`
@@ -780,14 +764,6 @@ func (d *Driver) record(ctx context.Context, r *run, event sandbox.Event) (*endi
 		return nil, d.events.Receive(ctx, turn.ID, event.Seq, "", nil)
 	}
 	return nil, d.events.Receive(ctx, turn.ID, event.Seq, event.Name, data)
-}
-
-// titled returns the title cut to maxTitle characters.
-func titled(title string) string {
-	if utf8.RuneCountInString(title) <= maxTitle {
-		return title
-	}
-	return string([]rune(title)[:maxTitle])
 }
 
 // limit returns the turn's deadline, and the failure to report if the turn

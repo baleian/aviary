@@ -47,7 +47,7 @@ show the API's fields.
 | `aviary providers list`, `get`, `create`, `update`, `delete` | Registers [model providers](../use/model-providers.md). |
 | `aviary mcp list`, `get`, `create`, `update`, `delete` | Registers [MCP servers](../use/mcp-servers.md). |
 | `aviary agents list`, `get`, `create`, `update`, `delete` | Registers [agents](../use/agents.md). |
-| `aviary sessions list <agent>`, `get <session>`, `delete <session>` | Lists an agent's sessions, newest first, shows one, or ends one. `list` takes `--limit` and `--before`. |
+| `aviary sessions list <agent>`, `get <session>`, `update <session>`, `delete <session>` | Lists an agent's sessions, newest first, shows one, titles one, or ends one. `list` takes `--limit` and `--before`, and `update` takes `--title`. |
 | `aviary chat <agent>` | Talks to an agent: see [Conversations](../use/conversations.md). |
 | `aviary whoami` | Shows who the API takes you for, whether you are an administrator, and your roles in spaces. |
 
