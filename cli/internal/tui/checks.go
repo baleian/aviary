@@ -90,12 +90,13 @@ func (c *checks) label(id, item string) string {
 }
 
 // refusalShown says in short why an endpoint that answered listed nothing:
-// its status and what it said, or else the reason.
+// its status where it was not a success, or else the reason, and what it
+// said.
 func refusalShown(checked v1.Check) string {
-	if checked.Status == 0 || checked.Status == http.StatusOK {
-		return checked.Reason
+	shown := checked.Reason
+	if checked.Status != 0 && checked.Status != http.StatusOK {
+		shown = fmt.Sprintf("%d %s", checked.Status, http.StatusText(checked.Status))
 	}
-	shown := fmt.Sprintf("%d %s", checked.Status, http.StatusText(checked.Status))
 	if checked.Message != "" {
 		shown += ", " + checked.Message
 	}

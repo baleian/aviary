@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	v1 "aviary/api/v1"
@@ -140,6 +141,18 @@ func TestCheckingAnMcpServer(t *testing.T) {
 		handler.ServeHTTP(w, r)
 	}))
 	t.Cleanup(endpoint.Close)
+	// A gateway whose servers all fail answers the list with an error.
+	failing := mcp.NewServer(&mcp.Implementation{Name: "gateway", Version: "1.0"}, nil)
+	failing.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, request mcp.Request) (mcp.Result, error) {
+			if method == "tools/list" {
+				return nil, &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: "Every MCP server in scope failed to list tools"}
+			}
+			return next(ctx, method, request)
+		}
+	})
+	gateway := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return failing }, nil))
+	t.Cleanup(gateway.Close)
 	s, check := checking(t, "/v1/mcp-servers/check")
 	server := func(url, key string) string {
 		return `{"name": "tools", "transport": "http", "url": "` + url + `",
@@ -152,6 +165,8 @@ func TestCheckingAnMcpServer(t *testing.T) {
 	for body, want := range map[string]v1.Check{
 		server(atLocalhost(endpoint), "wrong"): {Reached: true, Status: http.StatusUnauthorized, Reason: "the server answered 401 Unauthorized", Message: "missing token"},
 		server(gone(), "mcp-key"):              {Reason: "the server refused the connection"},
+		server(atLocalhost(gateway), "mcp-key"): {Reached: true, Status: http.StatusOK, Reason: "the server answered with an error",
+			Message: "Every MCP server in scope failed to list tools"},
 	} {
 		if checked := check(body); !reflect.DeepEqual(checked, want) {
 			t.Errorf("the check of %s = %+v, want %+v", body, checked, want)

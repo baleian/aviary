@@ -19,6 +19,7 @@ import (
 	"unicode"
 
 	"github.com/google/uuid"
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	v1 "aviary/api/v1"
@@ -267,6 +268,12 @@ func (a *api) reachMcpServer(r *http.Request, server store.McpServer, space stri
 		return v1.Check{Reached: true, Status: through.status, Message: through.said,
 			Reason: fmt.Sprintf("the server answered %d %s", through.status, http.StatusText(through.status))}, nil
 	}
+	// A gateway in front of servers may answer so when those behind it fail.
+	var refused *jsonrpc.Error
+	if errors.As(err, &refused) {
+		return v1.Check{Reached: true, Status: http.StatusOK, Reason: "the server answered with an error",
+			Message: firstLineOf(refused.Message)}, nil
+	}
 	slog.InfoContext(ctx, "an MCP server did not list its tools", "server", server.ID, "error", err)
 	return v1.Check{Reached: true, Status: http.StatusOK, Reason: "the server does not answer as an MCP server does"}, nil
 }
@@ -325,6 +332,12 @@ func refusalOf(refusal []byte) string {
 	} else if strings.HasPrefix(text, "<") {
 		text = ""
 	}
+	return firstLineOf(text)
+}
+
+// firstLineOf returns the first line of what an endpoint said, without
+// control characters, cut to maxSaid characters.
+func firstLineOf(text string) string {
 	text, _, _ = strings.Cut(strings.TrimSpace(text), "\n")
 	text = strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {

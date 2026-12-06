@@ -160,8 +160,10 @@ metadata servers of clouds, and it follows no redirect.
 is a server as `POST /v1/mcp-servers` takes it, or with the `id` of a kept
 one. The Supervisor connects to the server as a harness does, with its
 headers, and asks for its tools: `tools` are their names, sorted, if it
-listed them. A server over `stdio` is not checked, since the harness runs it
-in the sandbox: `400 invalid_request`.
+listed them. Where the server answered with a JSON-RPC error in their place,
+as a gateway may when the servers behind it fail, `message` is the error's.
+A server over `stdio` is not checked, since the harness runs it in the
+sandbox: `400 invalid_request`.
 
 ## Agents
 

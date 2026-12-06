@@ -585,6 +585,20 @@ func TestAnEndpointThatListsNothing(t *testing.T) {
 	shows(t, a, "MCP servers", "✓ reached  ⚠ no tools")
 }
 
+// A server that answers with an error in place of its tools, as a gateway
+// does when the servers behind it fail, says the error as it is checked.
+func TestAnErrorInPlaceOfTools(t *testing.T) {
+	responses := installation()
+	responses["POST /v1/mcp-servers/check"] = v1.Check{Reached: true, Status: http.StatusOK,
+		Reason: "the server answered with an error", Message: "Every MCP server in scope failed to list tools"}
+	_, api := serve(t, responses)
+	a := open(t, api, "team-a")
+	press(t, a, "a", "n")
+	typing(t, a, "writer")
+	press(t, a, "enter", "enter", "enter", "enter", "enter")
+	shows(t, a, "MCP servers", "⚠ no tools: the server answered with an error, Every MCP server in scope")
+}
+
 // What an endpoint says as it refuses is shown whole as it is checked, on as
 // many lines as it takes, and the agent's form keeps each provider and each
 // server to a line, cut where it is longer.
