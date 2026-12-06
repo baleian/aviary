@@ -317,6 +317,18 @@ func (a *api) tellChange(ctx context.Context, c change, space uuid.UUID) error {
 			return err
 		}
 		event.editors = true
+		// The agents that use the server name it.
+		if space != uuid.Nil {
+			agents, err := a.store.Agents(ctx, space)
+			if err != nil {
+				return err
+			}
+			for _, agent := range agents {
+				if slices.Contains(agent.McpServers, c.id) {
+					a.watching.note(store.Change{Kind: store.KindAgent, ID: agent.ID, Space: agent.Space})
+				}
+			}
+		}
 		// The sessions of the space name the servers that are on in them.
 		for _, watch := range a.watching.matching(func(watch *watch) bool { return watch.session != uuid.Nil && watch.space == space }) {
 			if err := a.tellSession(ctx, watch.session); err != nil {

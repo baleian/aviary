@@ -248,7 +248,7 @@ func (a *api) me(w http.ResponseWriter, r *http.Request) error {
 	who := callerOf(r.Context())
 	me := v1.Me{Kind: who.kind(), Admin: who.admin}
 	if who.person != nil {
-		me.Issuer, me.Subject = who.person.Issuer, who.person.Subject
+		me.Issuer, me.Subject, me.Name = who.person.Issuer, who.person.Subject, a.nameOf(r.Context())
 		spaces, err := a.store.Spaces(r.Context())
 		if err != nil {
 			return err

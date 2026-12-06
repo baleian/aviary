@@ -114,7 +114,7 @@ func TestCallersSignIn(t *testing.T) {
 	t.Parallel()
 	i, issuer := signingIn(t)
 	s := i.supervisor()
-	alice := issuer.TokenWith(t, map[string]any{"sub": "alice", "groups": []string{"aviary-admins"}})
+	alice := issuer.TokenWith(t, map[string]any{"sub": "alice", "preferred_username": "Alice", "groups": []string{"aviary-admins"}})
 	bob := issuer.TokenWith(t, map[string]any{"sub": "bob", "groups": []string{"team-a"}})
 
 	status, headers := s.requestAs("", "GET", "/v1/agents", "", nil)
@@ -128,12 +128,12 @@ func TestCallersSignIn(t *testing.T) {
 		t.Errorf("GET /healthz without a token: status %d, want 204", status)
 	}
 
-	var me v1.Me
-	if s.requestAs(alice, "GET", "/v1/me", "", &me); me.Kind != "person" || me.Subject != "alice" || me.Issuer != issuer.URL || !me.Admin {
-		t.Errorf("alice is %+v, want an administrator", me)
+	var me, bobs v1.Me
+	if s.requestAs(alice, "GET", "/v1/me", "", &me); me.Kind != "person" || me.Subject != "alice" || me.Issuer != issuer.URL || me.Name != "Alice" || !me.Admin {
+		t.Errorf("alice is %+v, want an administrator named Alice", me)
 	}
-	if s.requestAs(bob, "GET", "/v1/me", "", &me); me.Subject != "bob" || me.Admin || me.Roles != nil {
-		t.Errorf("bob is %+v, want no administrator, without roles", me)
+	if s.requestAs(bob, "GET", "/v1/me", "", &bobs); bobs.Subject != "bob" || bobs.Name != "" || bobs.Admin || bobs.Roles != nil {
+		t.Errorf("bob is %+v, want no administrator, without a name or roles", bobs)
 	}
 
 	var provider v1.Provider
@@ -258,8 +258,8 @@ func TestRolesInSpaces(t *testing.T) {
 		code   string
 	}{
 		{member, registering, http.StatusForbidden, "forbidden"},
-		{stranger, registering, http.StatusBadRequest, "invalid_request"},
-		{lead, `{"name": "models", "url": "https://models.example.com/v1"}`, http.StatusBadRequest, "invalid_request"},
+		{stranger, registering, http.StatusNotFound, "not_found"},
+		{lead, `{"name": "models", "url": "https://models.example.com/v1"}`, http.StatusNotFound, "not_found"},
 	} {
 		if status, code := s.refusedAs(test.token, "POST", "/v1/providers", test.body); status != test.status || code != test.code {
 			t.Errorf("%s registers %s: %d %s, want %d %s", test.name, test.body, status, code, test.status, test.code)
@@ -281,7 +281,7 @@ func TestRolesInSpaces(t *testing.T) {
 		{stranger, "GET", "/v1/providers/" + provider.ID, http.StatusNotFound},
 		{member, "DELETE", "/v1/providers/" + provider.ID, http.StatusForbidden},
 		{member, "GET", "/v1/providers?space=team-a", http.StatusForbidden},
-		{stranger, "GET", "/v1/providers?space=team-a", http.StatusBadRequest},
+		{stranger, "GET", "/v1/providers?space=team-a", http.StatusNotFound},
 		{member, "GET", "/v1/agents/" + agent.ID, http.StatusOK},
 		{stranger, "GET", "/v1/agents/" + agent.ID, http.StatusNotFound},
 		{member, "DELETE", "/v1/agents/" + agent.ID, http.StatusForbidden},

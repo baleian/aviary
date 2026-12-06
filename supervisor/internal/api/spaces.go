@@ -15,7 +15,11 @@ import (
 	"aviary/supervisor/internal/vault"
 )
 
-var errNoSpace = invalid("space must name a space: GET /v1/spaces lists them")
+// noSpace refuses a request that names a space which does not exist, or in
+// which the caller has no role.
+func noSpace(name string) error {
+	return refusal(http.StatusNotFound, "not_found", fmt.Sprintf("no space named %q that you may use", name))
+}
 
 // listSpaces lists the spaces that the caller sees: those in which it has a
 // role, or every space for a caller who may do everything.
@@ -54,10 +58,13 @@ func (a *api) spaceShown(ctx context.Context, space store.Space) (v1.Space, bool
 // Supervisor stops.
 func (a *api) spaceEvents(w http.ResponseWriter, r *http.Request) error {
 	space, err := a.store.SpaceNamed(r.Context(), r.PathValue("space"))
+	if errors.Is(err, store.ErrNotFound) {
+		return noSpace(r.PathValue("space"))
+	}
 	if err != nil {
 		return err
 	}
-	if err := a.mayIn(r.Context(), space.ID, memberRole); err != nil {
+	if err := a.mayInNamed(r.Context(), space.ID, memberRole); err != nil {
 		return err
 	}
 	ctx, stop := a.untilStopping(r.Context())
@@ -151,7 +158,7 @@ func (a *api) spaceOf(ctx context.Context, named string, had uuid.UUID) (uuid.UU
 	if named != "" {
 		found, err := a.store.SpaceNamed(ctx, named)
 		if errors.Is(err, store.ErrNotFound) {
-			return uuid.Nil, errNoSpace
+			return uuid.Nil, noSpace(named)
 		}
 		if err != nil {
 			return uuid.Nil, err
@@ -166,7 +173,11 @@ func (a *api) spaceOf(ctx context.Context, named string, had uuid.UUID) (uuid.UU
 func (a *api) mayInNamed(ctx context.Context, space uuid.UUID, need role) error {
 	err := a.mayIn(ctx, space, need)
 	if err == errNotFound {
-		return errNoSpace
+		name, err := a.spaceName(ctx, space)
+		if err != nil {
+			return err
+		}
+		return noSpace(name)
 	}
 	return err
 }
@@ -181,7 +192,7 @@ func (a *api) listedSpace(r *http.Request, need role) (uuid.UUID, error) {
 	}
 	space, err := a.store.SpaceNamed(r.Context(), named)
 	if errors.Is(err, store.ErrNotFound) {
-		return uuid.Nil, errNoSpace
+		return uuid.Nil, noSpace(named)
 	}
 	if err != nil {
 		return uuid.Nil, err

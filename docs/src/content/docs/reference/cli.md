@@ -50,7 +50,7 @@ show the API's fields.
 | `aviary sessions list <agent>`, `get <session>`, `update <session>`, `delete <session>` | Lists an agent's sessions, newest first, shows one, titles one, or ends one. `list` takes `--limit`, `--before` and `--mine`, for only the sessions that you opened, and `update` takes `--title`. |
 | `aviary chat <agent>` | Talks to an agent: see [Conversations](../use/conversations.md). |
 | `aviary tui` | Opens a [terminal UI](../use/terminal-ui.md) over the installation. |
-| `aviary whoami` | Shows who the API takes you for, whether you are an administrator, and your roles in spaces. |
+| `aviary whoami` | Shows who the API takes you for, with your name, whether you are an administrator, and your roles in spaces. |
 
 `create` and `update` take a file of the resource's fields, in YAML or JSON,
 with `-f`, or `-` for the standard input. Without `-f`, `update` changes only

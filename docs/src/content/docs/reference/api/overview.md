@@ -49,6 +49,7 @@ The Supervisors serve the API on port 8080, which the chart's Service
   "kind": "person",
   "issuer": "https://idp.example.com/realms/company",
   "subject": "f3b1c2d4",
+  "name": "ada",
   "admin": false,
   "roles": {"default": "member", "team-a": "editor"}
 }
@@ -58,6 +59,7 @@ The Supervisors serve the API on port 8080, which the chart's Service
 | --- | --- |
 | `kind` | `person` for a caller with a token of one of the identity providers, a person or a service. `anyone` where callers do not sign in. |
 | `issuer`, `subject` | The caller's identity provider, and its ID there. |
+| `name` | The caller's name, from the claim that `auth.nameClaim` names, if the token has one. |
 | `admin` | Whether the caller may do everything: an administrator, or anyone where callers do not sign in. |
 | `roles` | The caller's roles, `editor` or `member`, by the names of the spaces in which it has one. |
 

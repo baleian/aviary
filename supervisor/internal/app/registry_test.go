@@ -55,11 +55,17 @@ func TestRegisteredResourcesAreInSpaces(t *testing.T) {
 	for _, refused := range []struct{ method, path, body string }{
 		{"POST", "/v1/providers", `{"space": "nowhere", "name": "models", "url": "https://models.example.com/v1"}`},
 		{"GET", "/v1/agents?space=nowhere", ""},
-		{"PUT", "/v1/providers/" + created.ID, `{"space": "elsewhere", "name": "models", "url": "https://models.example.com/v1"}`},
+		{"GET", "/v1/spaces/nowhere/events", ""},
 	} {
-		if code := s.refused(http.StatusBadRequest, refused.method, refused.path, refused.body); code != "invalid_request" {
-			t.Errorf("%s %s: %s, want invalid_request", refused.method, refused.path, code)
+		var refusal v1.Error
+		if status := s.request(refused.method, refused.path, refused.body, &refusal); status != http.StatusNotFound ||
+			refusal != (v1.Error{Code: "not_found", Message: `no space named "nowhere" that you may use`}) {
+			t.Errorf("%s %s: %d %+v, want 404 for no such space", refused.method, refused.path, status, refusal)
 		}
+	}
+	if code := s.refused(http.StatusBadRequest, "PUT", "/v1/providers/"+created.ID,
+		`{"space": "elsewhere", "name": "models", "url": "https://models.example.com/v1"}`); code != "invalid_request" {
+		t.Errorf("PUT of a provider in another space: %s, want invalid_request", code)
 	}
 	var replaced v1.Provider
 	if s.request("PUT", "/v1/providers/"+created.ID, `{"name": "renamed", "url": "https://models.example.com/v1"}`, &replaced); replaced.Space != "default" || replaced.Name != "renamed" {
@@ -388,7 +394,8 @@ func TestAgents(t *testing.T) {
 		t.Fatalf("status %d", status)
 	}
 	if read.Name != "Reviewer" || read.Description != "Reviews changes" || read.Harness != "codex" || read.Instructions != "Be brief." ||
-		read.Provider != provider || read.Model != "a-model" || !slices.Equal(read.McpServers, []string{server}) {
+		read.Provider != provider || read.Model != "a-model" || !slices.Equal(read.McpServers, []string{server}) ||
+		!slices.Equal(read.McpServerNames, []string{"files"}) {
 		t.Errorf("agent = %+v", read)
 	}
 

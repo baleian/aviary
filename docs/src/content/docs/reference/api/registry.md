@@ -52,7 +52,7 @@ data: {"kind": "mcp_server", "id": "0193a8b0-2d3e-7f40-9b5c-6d7e8f9a0b1c"}
 | Event | |
 | --- | --- |
 | `space` | The space as `GET /v1/spaces` lists it to the caller, as its declaration changes. |
-| `agent` | An agent as `GET /v1/agents/{agent}` returns it, as it is registered or changes. |
+| `agent` | An agent as `GET /v1/agents/{agent}` returns it but without `open_sessions`, as it is registered or changes, also when one of its MCP servers is renamed. |
 | `provider`, `mcp_server` | For the space's editors, a provider or an MCP server as the requests that read them return it. |
 | `session` | A session of the space's agents, as `GET /v1/sessions/{session}` returns it, as it begins or changes: its title, its sandbox, its MCP servers, its newest turn and its end. |
 | `deleted` | What is gone: its `kind`, `space`, `agent`, `provider` or `mcp_server`, and its `id`. The stream ends after the space is gone. |
@@ -75,7 +75,9 @@ cannot change it. An agent's provider and MCP servers are in the agent's
 space. The lists take `?space=` for the resources of one space, and list
 those of every space without it. Where callers sign in, a list has what the
 caller may see: the providers and MCP servers of the spaces in which it is
-an editor, and the agents of those in which it has a role.
+an editor, and the agents of those in which it has a role. A request that
+names a space which does not exist, or in which the caller has no role, is
+refused with `404 not_found`.
 
 ### Changes by others
 
@@ -227,6 +229,8 @@ sandbox: `400 invalid_request`.
   "provider": "0193a8b0-1c2d-7e3f-8a4b-5c6d7e8f9a0b",
   "model": "gpt-5.2",
   "mcp_servers": ["0193a8b0-2d3e-7f40-9b5c-6d7e8f9a0b1c"],
+  "mcp_server_names": ["search"],
+  "open_sessions": 3,
   "created_at": "2026-12-01T09:00:00Z",
   "updated_at": "2026-12-01T09:00:00Z"
 }
@@ -240,6 +244,8 @@ sandbox: `400 invalid_request`.
 | `instructions` | Given to the agent before every turn. |
 | `provider`, `model` | Required. The ID of the model's provider, and the provider's name for the model. |
 | `mcp_servers` | The IDs of the MCP servers that the agent uses, each once. |
+| `mcp_server_names` | The names of the agent's MCP servers, in the order of `mcp_servers`, which the space's members see without reading the servers. |
+| `open_sessions` | How many of the agent's sessions have not ended. Only the list and `GET /v1/agents/{agent}` have it. |
 
 Changes apply to each session from its next turn. The agent's address over
 A2A is `/a2a/agents/{agent}`: see [A2A](./a2a.md).

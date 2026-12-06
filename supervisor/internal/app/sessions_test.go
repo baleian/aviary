@@ -89,6 +89,16 @@ func TestSessions(t *testing.T) {
 		t.Errorf("read ended session = %+v", read)
 	}
 	s.refused(http.StatusNotFound, "GET", "/v1/sessions/"+uuid.NewString(), "")
+
+	// The agent counts the sessions that have not ended.
+	var counted v1.Agent
+	if s.request("GET", "/v1/agents/"+agent, "", &counted); counted.OpenSessions != 2 {
+		t.Errorf("the open sessions of the agent = %d, want 2", counted.OpenSessions)
+	}
+	var listed v1.Agents
+	if s.request("GET", "/v1/agents", "", &listed); len(listed.Agents) != 1 || listed.Agents[0].OpenSessions != 2 {
+		t.Errorf("the agents listed = %+v, want the agent with 2 open sessions", listed.Agents)
+	}
 }
 
 // A session turns servers of its agent's space on and off for its next

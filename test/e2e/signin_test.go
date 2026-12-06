@@ -112,8 +112,8 @@ func TestSignIn(t *testing.T) {
 		{"carol", carol, false, map[string]string{"default": "member", name: "editor"}},
 		{"dave", dave, false, nil},
 	} {
-		if me := meOf(t, test.token); me.Kind != "person" || me.Issuer != issuer || me.Admin != test.admin || !maps.Equal(me.Roles, test.roles) {
-			t.Errorf("%s is %+v, want an administrator: %t, with the roles %v", test.user, me, test.admin, test.roles)
+		if me := meOf(t, test.token); me.Kind != "person" || me.Issuer != issuer || me.Name != test.user || me.Admin != test.admin || !maps.Equal(me.Roles, test.roles) {
+			t.Errorf("%s is %+v, want one of that name, an administrator: %t, with the roles %v", test.user, me, test.admin, test.roles)
 		}
 	}
 

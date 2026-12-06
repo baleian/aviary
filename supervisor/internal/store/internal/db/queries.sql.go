@@ -115,6 +115,39 @@ func (q *Queries) ClearSessionMcpServers(ctx context.Context, sessionID uuid.UUI
 	return err
 }
 
+const countOpenSessions = `-- name: CountOpenSessions :many
+select agent_id, count(*)::integer as sessions from sessions
+where agent_id = any($1::uuid[]) and ended_at is null
+group by agent_id
+`
+
+type CountOpenSessionsRow struct {
+	AgentID  uuid.UUID
+	Sessions int32
+}
+
+// Counts the sessions of each of the agents that have not ended. An agent
+// without such sessions has no row.
+func (q *Queries) CountOpenSessions(ctx context.Context, agentIds []uuid.UUID) ([]CountOpenSessionsRow, error) {
+	rows, err := q.db.Query(ctx, countOpenSessions, agentIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []CountOpenSessionsRow
+	for rows.Next() {
+		var i CountOpenSessionsRow
+		if err := rows.Scan(&i.AgentID, &i.Sessions); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const countQueuedTurns = `-- name: CountQueuedTurns :one
 select count(*) from turns where state = 'queued'
 `
@@ -1283,23 +1316,30 @@ func (q *Queries) LastDispatchedTurn(ctx context.Context, sessionID uuid.UUID) (
 }
 
 const listAgentMcpServers = `-- name: ListAgentMcpServers :many
-select agent_mcp_servers.agent_id, agent_mcp_servers.mcp_server_id
+select agent_mcp_servers.agent_id, agent_mcp_servers.mcp_server_id, mcp_servers.name
 from agent_mcp_servers join mcp_servers on mcp_servers.id = agent_mcp_servers.mcp_server_id
 where agent_mcp_servers.agent_id = any($1::uuid[])
 order by mcp_servers.created_at, mcp_servers.id
 `
 
-// Returns the MCP servers of the agents, in the order of the servers.
-func (q *Queries) ListAgentMcpServers(ctx context.Context, agentIds []uuid.UUID) ([]AgentMcpServer, error) {
+type ListAgentMcpServersRow struct {
+	AgentID     uuid.UUID
+	McpServerID uuid.UUID
+	Name        string
+}
+
+// Returns the MCP servers of the agents, with their names, in the order of
+// the servers.
+func (q *Queries) ListAgentMcpServers(ctx context.Context, agentIds []uuid.UUID) ([]ListAgentMcpServersRow, error) {
 	rows, err := q.db.Query(ctx, listAgentMcpServers, agentIds)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []AgentMcpServer
+	var items []ListAgentMcpServersRow
 	for rows.Next() {
-		var i AgentMcpServer
-		if err := rows.Scan(&i.AgentID, &i.McpServerID); err != nil {
+		var i ListAgentMcpServersRow
+		if err := rows.Scan(&i.AgentID, &i.McpServerID, &i.Name); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

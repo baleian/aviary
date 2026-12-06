@@ -49,9 +49,11 @@ type Me struct {
 	// sign in.
 	Kind string `json:"kind"`
 	// Issuer and Subject name a caller with a token: its identity provider,
-	// and the caller's ID there.
+	// and the caller's ID there. Name is the caller's name, from the claim
+	// that the installation names, if the token has it.
 	Issuer  string `json:"issuer,omitempty"`
 	Subject string `json:"subject,omitempty"`
+	Name    string `json:"name,omitempty"`
 	// Admin reports whether the caller may do everything: an administrator
 	// of the installation, or anyone where callers do not sign in.
 	Admin bool `json:"admin"`
@@ -233,10 +235,15 @@ type Agent struct {
 	// the provider's name for the model.
 	Provider string `json:"provider"`
 	Model    string `json:"model"`
-	// McpServers are the IDs of the MCP servers that the agent uses.
-	McpServers []string  `json:"mcp_servers,omitempty"`
-	CreatedAt  time.Time `json:"created_at"`
-	UpdatedAt  time.Time `json:"updated_at"`
+	// McpServers are the IDs of the MCP servers that the agent uses, and
+	// McpServerNames their names, in the same order.
+	McpServers     []string `json:"mcp_servers,omitempty"`
+	McpServerNames []string `json:"mcp_server_names,omitempty"`
+	// OpenSessions is how many of the agent's sessions have not ended. Only
+	// the list of agents and GET /v1/agents/{agent} tell it.
+	OpenSessions int       `json:"open_sessions,omitempty"`
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
 }
 
 // Agents is the response that lists the agents.

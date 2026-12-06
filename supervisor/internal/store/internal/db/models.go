@@ -24,11 +24,6 @@ type Agent struct {
 	SpaceID      uuid.UUID
 }
 
-type AgentMcpServer struct {
-	AgentID     uuid.UUID
-	McpServerID uuid.UUID
-}
-
 type McpServer struct {
 	ID        uuid.UUID
 	Name      string

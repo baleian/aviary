@@ -55,9 +55,7 @@ func (s *Store) Agent(ctx context.Context, id uuid.UUID) (Agent, error) {
 	if err != nil {
 		return Agent{}, err
 	}
-	agent := agentFrom(row)
-	agent.McpServers = servers[id]
-	return agent, nil
+	return withServers(agentFrom(row), servers[id]), nil
 }
 
 // Agents returns the agents that are not deleted, in creation order.
@@ -76,9 +74,24 @@ func (s *Store) Agents(ctx context.Context, space uuid.UUID) ([]Agent, error) {
 		return nil, err
 	}
 	for i := range agents {
-		agents[i].McpServers = servers[agents[i].ID]
+		agents[i] = withServers(agents[i], servers[agents[i].ID])
 	}
 	return agents, nil
+}
+
+// OpenSessions returns the number of the sessions of each of the agents that
+// have not ended, keyed by agent ID. An agent without such sessions is not
+// in the map.
+func (s *Store) OpenSessions(ctx context.Context, agentIDs []uuid.UUID) (map[uuid.UUID]int, error) {
+	rows, err := s.queries.CountOpenSessions(ctx, agentIDs)
+	if err != nil {
+		return nil, err
+	}
+	open := make(map[uuid.UUID]int, len(rows))
+	for _, row := range rows {
+		open[row.AgentID] = int(row.Sessions)
+	}
+	return open, nil
 }
 
 // ReplaceAgent replaces the name, description, instructions, model and MCP
@@ -147,9 +160,7 @@ func (s *Store) DeleteAgent(ctx context.Context, id uuid.UUID) (Agent, []Session
 		return Agent{}, nil, err
 	}
 	if row.DeletedAt != nil {
-		agent := agentFrom(row)
-		agent.McpServers = servers[id]
-		return agent, nil, nil
+		return withServers(agentFrom(row), servers[id]), nil, nil
 	}
 	if _, err := queries.LockAgentSessions(ctx, id); err != nil {
 		return Agent{}, nil, err
@@ -172,9 +183,7 @@ func (s *Store) DeleteAgent(ctx context.Context, id uuid.UUID) (Agent, []Session
 	for i, row := range rows {
 		ended[i] = sessionFrom(row)
 	}
-	agent := agentFrom(row)
-	agent.McpServers = servers[id]
-	return agent, ended, tx.Commit(ctx)
+	return withServers(agentFrom(row), servers[id]), ended, tx.Commit(ctx)
 }
 
 // missing returns ErrNoProvider or ErrNoMcpServer for the error of a
@@ -203,21 +212,31 @@ func setServers(ctx context.Context, queries *db.Queries, agent Agent, servers [
 		}
 	}
 	kept, err := agentServers(ctx, queries, agent.ID)
-	agent.McpServers = kept[agent.ID]
-	return agent, err
+	return withServers(agent, kept[agent.ID]), err
 }
 
-// agentServers returns the MCP servers of the agents, keyed by agent ID.
-func agentServers(ctx context.Context, queries *db.Queries, agentIDs ...uuid.UUID) (map[uuid.UUID][]uuid.UUID, error) {
+// agentServers returns the MCP servers of the agents, keyed by agent ID, in
+// the order of the servers.
+func agentServers(ctx context.Context, queries *db.Queries, agentIDs ...uuid.UUID) (map[uuid.UUID][]McpServerName, error) {
 	rows, err := queries.ListAgentMcpServers(ctx, agentIDs)
 	if err != nil {
 		return nil, err
 	}
-	servers := map[uuid.UUID][]uuid.UUID{}
+	servers := map[uuid.UUID][]McpServerName{}
 	for _, row := range rows {
-		servers[row.AgentID] = append(servers[row.AgentID], row.McpServerID)
+		servers[row.AgentID] = append(servers[row.AgentID], McpServerName{ID: row.McpServerID, Name: row.Name})
 	}
 	return servers, nil
+}
+
+// withServers returns the agent with the MCP servers.
+func withServers(agent Agent, servers []McpServerName) Agent {
+	agent.McpServers, agent.McpServerNames = nil, nil
+	for _, server := range servers {
+		agent.McpServers = append(agent.McpServers, server.ID)
+		agent.McpServerNames = append(agent.McpServerNames, server.Name)
+	}
+	return agent
 }
 
 func agentFrom(row db.Agent) Agent {

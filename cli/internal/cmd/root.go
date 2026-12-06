@@ -132,9 +132,9 @@ func whoamiCommand(o *options) *cobra.Command {
 		Use:   "whoami",
 		Short: "Show who the API takes you for",
 		Long: `Show who the API takes you for: a person or a service with a token of
-an identity provider, by its issuer and subject, or anyone where callers do
-not sign in. ADMIN tells whether you may do everything, and ROLES your roles
-in spaces.`,
+an identity provider, by its issuer, subject and name, or anyone where
+callers do not sign in. ADMIN tells whether you may do everything, and ROLES
+your roles in spaces.`,
 		Args: cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
 			return o.run(command, func(ctx context.Context, api *client.Client) error {
@@ -146,8 +146,8 @@ in spaces.`,
 				for _, space := range slices.Sorted(maps.Keys(me.Roles)) {
 					roles = append(roles, space+"="+me.Roles[space])
 				}
-				row := []string{me.Kind, orNone(me.Issuer), orNone(me.Subject), fmt.Sprint(me.Admin), orNone(strings.Join(roles, ","))}
-				return o.show(command.OutOrStdout(), me, []string{"KIND", "ISSUER", "SUBJECT", "ADMIN", "ROLES"}, [][]string{row})
+				row := []string{me.Kind, orNone(me.Issuer), orNone(me.Subject), orNone(me.Name), fmt.Sprint(me.Admin), orNone(strings.Join(roles, ","))}
+				return o.show(command.OutOrStdout(), me, []string{"KIND", "ISSUER", "SUBJECT", "NAME", "ADMIN", "ROLES"}, [][]string{row})
 			})
 		},
 	}

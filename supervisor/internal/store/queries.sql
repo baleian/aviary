@@ -96,11 +96,19 @@ returning *;
 update agents set deleted_at = now(), provider_id = null where id = @id returning *;
 
 -- name: ListAgentMcpServers :many
--- Returns the MCP servers of the agents, in the order of the servers.
-select agent_mcp_servers.agent_id, agent_mcp_servers.mcp_server_id
+-- Returns the MCP servers of the agents, with their names, in the order of
+-- the servers.
+select agent_mcp_servers.agent_id, agent_mcp_servers.mcp_server_id, mcp_servers.name
 from agent_mcp_servers join mcp_servers on mcp_servers.id = agent_mcp_servers.mcp_server_id
 where agent_mcp_servers.agent_id = any(@agent_ids::uuid[])
 order by mcp_servers.created_at, mcp_servers.id;
+
+-- name: CountOpenSessions :many
+-- Counts the sessions of each of the agents that have not ended. An agent
+-- without such sessions has no row.
+select agent_id, count(*)::integer as sessions from sessions
+where agent_id = any(@agent_ids::uuid[]) and ended_at is null
+group by agent_id;
 
 -- name: ClearAgentMcpServers :exec
 delete from agent_mcp_servers where agent_id = @agent_id;

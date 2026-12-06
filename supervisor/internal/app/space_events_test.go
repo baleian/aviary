@@ -152,6 +152,11 @@ func TestSpaceEvents(t *testing.T) {
 		t.Fatalf("PUT of the agent: status %d", status)
 	}
 	spaceTold(t, told, "agent", func(a v1.Agent) bool { return a.ID == agent && a.Name == "a renamed agent" && len(a.McpServers) == 1 })
+	// The agent names its server as the server is renamed.
+	if status := s.request("PUT", "/v1/mcp-servers/"+server, `{"name": "search", "transport": "stdio", "command": "uvx"}`, nil); status != http.StatusOK {
+		t.Fatalf("PUT of the MCP server: status %d", status)
+	}
+	spaceTold(t, told, "agent", func(a v1.Agent) bool { return a.ID == agent && slices.Equal(a.McpServerNames, []string{"search"}) })
 
 	remote := s.remote(agent, a2a.TransportProtocolHTTPJSON)
 	sent := tell(t, remote, saying("", "hello"))

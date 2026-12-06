@@ -28,7 +28,7 @@ func agentShown(agent store.Agent, space string) v1.Agent {
 	shown := v1.Agent{
 		ID: agent.ID.String(), Space: space, Name: agent.Name, Description: agent.Description, Harness: agent.Harness,
 		Instructions: agent.Instructions, Provider: agent.Provider.String(), Model: agent.Model,
-		CreatedAt: agent.CreatedAt, UpdatedAt: agent.UpdatedAt,
+		McpServerNames: agent.McpServerNames, CreatedAt: agent.CreatedAt, UpdatedAt: agent.UpdatedAt,
 	}
 	for _, server := range agent.McpServers {
 		shown.McpServers = append(shown.McpServers, server.String())
@@ -141,7 +141,7 @@ func (a *api) inSpace(ctx context.Context, agent store.Agent) error {
 }
 
 // listAgents lists the agents of the spaces in which the caller is a member
-// or an editor.
+// or an editor, each with the number of its sessions that have not ended.
 func (a *api) listAgents(w http.ResponseWriter, r *http.Request) error {
 	space, err := a.listedSpace(r, memberRole)
 	if err != nil {
@@ -159,11 +159,19 @@ func (a *api) listAgents(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	listed := v1.Agents{Agents: []v1.Agent{}}
-	for _, agent := range agents {
-		if seen(agent.Space) {
-			listed.Agents = append(listed.Agents, agentShown(agent, names[agent.Space]))
-		}
+	agents = slices.DeleteFunc(agents, func(agent store.Agent) bool { return !seen(agent.Space) })
+	ids := make([]uuid.UUID, len(agents))
+	for i, agent := range agents {
+		ids[i] = agent.ID
+	}
+	open, err := a.store.OpenSessions(r.Context(), ids)
+	if err != nil {
+		return err
+	}
+	listed := v1.Agents{Agents: make([]v1.Agent, len(agents))}
+	for i, agent := range agents {
+		listed.Agents[i] = agentShown(agent, names[agent.Space])
+		listed.Agents[i].OpenSessions = open[agent.ID]
 	}
 	respond(w, http.StatusOK, listed)
 	return nil
@@ -186,6 +194,8 @@ func (a *api) agent(r *http.Request, need role) (store.Agent, error) {
 	return agent, a.mayIn(r.Context(), agent.Space, need)
 }
 
+// getAgent returns the agent, with the number of its sessions that have not
+// ended.
 func (a *api) getAgent(w http.ResponseWriter, r *http.Request) error {
 	agent, err := a.agent(r, memberRole)
 	if err != nil {
@@ -195,8 +205,14 @@ func (a *api) getAgent(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	open, err := a.store.OpenSessions(r.Context(), []uuid.UUID{agent.ID})
+	if err != nil {
+		return err
+	}
+	shown := agentShown(agent, space)
+	shown.OpenSessions = open[agent.ID]
 	w.Header().Set("ETag", v1.ETag(agent.UpdatedAt))
-	respond(w, http.StatusOK, agentShown(agent, space))
+	respond(w, http.StatusOK, shown)
 	return nil
 }
 

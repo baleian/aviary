@@ -78,6 +78,11 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 	must("UnfinishedTurns", err)
 	_, err = st.SessionsWithSandbox(ctx)
 	must("SessionsWithSandbox", err)
+	// The agent of the session has many sessions that have ended.
+	opened, err := st.Session(ctx, session)
+	must("Session", err)
+	_, err = st.OpenSessions(ctx, []uuid.UUID{opened.AgentID})
+	must("OpenSessions", err)
 	_, err = st.SandboxCounts(ctx)
 	must("SandboxCounts", err)
 	_, err = st.Turns(ctx, session, math.MaxInt32, 1)

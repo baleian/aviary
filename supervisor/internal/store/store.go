@@ -212,9 +212,11 @@ type Agent struct {
 	Provider uuid.UUID
 	Model    string
 	// McpServers are the MCP servers that the agent uses, in the order of
-	// the servers.
-	McpServers []uuid.UUID
-	CreatedAt  time.Time
+	// the servers, and McpServerNames their names, in the same order. A
+	// request to create or replace the agent gives only McpServers.
+	McpServers     []uuid.UUID
+	McpServerNames []string
+	CreatedAt      time.Time
 	// UpdatedAt is when the agent was last replaced.
 	UpdatedAt time.Time
 	// DeletedAt is set if the agent is deleted: it is no longer listed and
