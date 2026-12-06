@@ -78,6 +78,6 @@ for administrators and for the owner if an editor of the space, and
 | `x`, `a` | End the session under the cursor, and show ended sessions too. |
 | `m` | On an agent or the space's sessions, list only your sessions, or everyone's. |
 | `o` | On an agent, order its sessions by last activity or by when they began. |
-| `pgup`, `pgdown` | Scroll a conversation. |
+| `pgup`, `pgdown` | Scroll a conversation, as the mouse wheel does. Hold shift to select text. |
 | `r` | Reload. |
 | `q`, `ctrl+c` | Quit. In a conversation, only `ctrl+c`. |

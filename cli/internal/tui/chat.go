@@ -409,6 +409,8 @@ func (s *chatScreen) update(msg tea.Msg) tea.Cmd {
 		return cmd
 	case tea.WindowSizeMsg:
 		s.resize(msg.Width, msg.Height)
+	case tea.MouseWheelMsg:
+		return s.wheel(msg)
 	case tea.KeyPressMsg:
 		return s.key(msg)
 	default:
@@ -418,6 +420,23 @@ func (s *chatScreen) update(msg tea.Msg) tea.Cmd {
 		return cmd
 	}
 	return nil
+}
+
+func (s *chatScreen) mouse() bool { return true }
+
+// wheel scrolls the conversation as the mouse wheel turns, and loads the
+// turns before the oldest shown past its top, as pgup does.
+func (s *chatScreen) wheel(msg tea.MouseWheelMsg) tea.Cmd {
+	if msg.Button == tea.MouseWheelUp && s.scroll.AtTop() {
+		return s.loadOlder()
+	}
+	var cmd tea.Cmd
+	s.scroll, cmd = s.scroll.Update(msg)
+	s.sticky = s.scroll.AtBottom()
+	if s.sticky {
+		s.unseen = false
+	}
+	return cmd
 }
 
 // key takes a key that the person pressed.

@@ -107,6 +107,12 @@ type repainter interface {
 	repaint()
 }
 
+// mouser is a screen that takes the mouse, as the conversation takes its
+// wheel to scroll. While it shows, a terminal selects text with shift held.
+type mouser interface {
+	mouse() bool
+}
+
 // closer is a screen that ends what it runs when it closes, such as its
 // streams.
 type closer interface {
@@ -475,6 +481,9 @@ func (a *app) View() tea.View {
 	view := tea.NewView(strings.Join(parts, "\n"))
 	view.AltScreen = true
 	view.WindowTitle = "Aviary"
+	if m, ok := top.(mouser); ok && m.mouse() {
+		view.MouseMode = tea.MouseModeCellMotion
+	}
 	return view
 }
 
