@@ -62,7 +62,7 @@ func (h *home) update(msg tea.Msg) tea.Cmd {
 		if h.list.key(msg) {
 			return nil
 		}
-		switch msg.String() {
+		switch shortcut(msg) {
 		case "enter":
 			if len(h.spaces) > 0 {
 				return push(newSpace(h.env, h.spaces[h.list.cursor]))

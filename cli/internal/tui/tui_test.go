@@ -138,6 +138,9 @@ func pressOf(name string) tea.KeyPressMsg {
 	if strings.HasPrefix(name, "ctrl+") {
 		return tea.KeyPressMsg{Code: rune(name[len("ctrl+")]), Mod: tea.ModCtrl}
 	}
+	if name == "shift+enter" {
+		return tea.KeyPressMsg{Code: tea.KeyEnter, Mod: tea.ModShift}
+	}
 	r := []rune(name)[0]
 	return tea.KeyPressMsg{Code: r, Text: name}
 }
@@ -417,6 +420,44 @@ func TestRegisteringAServer(t *testing.T) {
 	if err := json.Unmarshal([]byte(fake.body("POST /v1/mcp-servers")), &sent); err != nil || sent.Transport != v1.TransportStdio ||
 		sent.Command != "uvx" || strings.Join(sent.Args, " ") != "--with probe" || sent.Env["WORD"] != "plum" {
 		t.Errorf("the server sent = %+v, %v", sent, err)
+	}
+}
+
+// The shortcuts take a letter in either case, as with caps lock.
+func TestShortcutsTakeCapitals(t *testing.T) {
+	_, api := serve(t, installation())
+	a := open(t, api, "team-a")
+	press(t, a, "P")
+	shows(t, a, "Model providers", "models")
+	press(t, a, "N")
+	shows(t, a, "New model provider")
+}
+
+// A new line in a field of many lines is shift+enter where the terminal tells
+// it from enter, as the hints then say, and ctrl+j in every terminal.
+func TestNewLines(t *testing.T) {
+	fake, api := serve(t, installation())
+	fake.set("POST /v1/agents", v1.Agent{ID: "a2", Name: "writer"})
+	a := open(t, api, "team-a")
+	press(t, a, "a", "n")
+	shows(t, a, "ctrl+j new line")
+	press(t, a, "esc")
+	_, cmd := a.Update(tea.KeyboardEnhancementsMsg{Flags: 1})
+	settle(t, a, cmd)
+	press(t, a, "n")
+	shows(t, a, "shift+enter new line")
+	typing(t, a, "writer")
+	press(t, a, "enter", "enter", "enter", "enter", "enter", "space", "enter")
+	shows(t, a, "Instructions", "shift+enter starts a new line")
+	typing(t, a, "Write.")
+	press(t, a, "shift+enter")
+	typing(t, a, "Be brief.")
+	press(t, a, "ctrl+j")
+	typing(t, a, "Cite.")
+	press(t, a, "enter")
+	var sent v1.Agent
+	if err := json.Unmarshal([]byte(fake.body("POST /v1/agents")), &sent); err != nil || sent.Instructions != "Write.\nBe brief.\nCite." {
+		t.Errorf("the agent sent = %+v, %v", sent, err)
 	}
 }
 

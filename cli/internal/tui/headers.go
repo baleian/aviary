@@ -71,7 +71,7 @@ func (l *headerList) update(msg tea.Msg) (tea.Cmd, headerStep) {
 	if !ok {
 		return nil, headersStay
 	}
-	switch key.String() {
+	switch shortcut(key) {
 	case "up", "k":
 		l.cursor = max(l.cursor-1, 0)
 	case "down", "j":

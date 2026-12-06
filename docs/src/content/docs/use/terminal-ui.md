@@ -111,9 +111,10 @@ number, send the answer. Anyone in the session may answer.
 | `n`, `e`, `d` | Register, change, or delete. On an agent, `n` begins a session. |
 | `@` | Fill the form of a new agent from a file. |
 | `x`, `a` | End a session, and list the sessions that ended too. |
-| `enter`, `ctrl+j` | Send a message, and begin a new line in it or in a field of many lines. |
+| `enter`, `shift+enter` | Send a message, and begin a new line in it or in a field of many lines. `shift+enter` needs a terminal that tells it from `enter`, as those of the kitty keyboard protocol do; `ctrl+j` begins a new line in every terminal, and the hints say which works. |
 | `pgup`, `pgdown` | Scroll a conversation. |
 | `r` | Load again. |
 | `q`, `ctrl+c` | Quit. In a conversation, only `ctrl+c`. |
 
-When the API refuses a request, the line above the keys says why.
+A shortcut takes its letter in either case. When the API refuses a request,
+the line above the keys says why.

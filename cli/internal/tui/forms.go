@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/huh/v2"
 
@@ -17,6 +18,7 @@ import (
 
 // formScreen is a form that makes a request when the person completes it.
 type formScreen struct {
+	env  *env
 	name string
 	// build builds the form over the answers, again after a refused request,
 	// so that the person can fix what was refused and send it again.
@@ -64,7 +66,7 @@ type (
 func (f *formScreen) title() string { return f.name }
 
 func (f *formScreen) init() tea.Cmd {
-	f.form = f.build().WithTheme(huh.ThemeFunc(huh.ThemeCharm)).WithShowHelp(false)
+	f.form = f.build().WithKeyMap(formKeys()).WithTheme(huh.ThemeFunc(huh.ThemeCharm)).WithShowHelp(false)
 	return f.form.Init()
 }
 
@@ -91,7 +93,7 @@ func (f *formScreen) update(msg tea.Msg) tea.Cmd {
 		return tea.Sequence(told(msg.notice), back)
 	case tea.KeyPressMsg:
 		if f.found != nil {
-			switch msg.String() {
+			switch shortcut(msg) {
 			case "enter":
 				f.found = nil
 				return f.sendIt()
@@ -189,7 +191,15 @@ func (f *formScreen) hints() []hint {
 	case f.found != nil:
 		return []hint{{"enter", "save it anyway"}, {"esc", "back to the form"}}
 	}
-	return []hint{{"enter", "next"}, {"shift+tab", "back a field"}, {"ctrl+j", "new line"}, {"esc", "cancel"}}
+	return []hint{{"enter", "next"}, {"shift+tab", "back a field"}, {newLine(f.env), "new line"}, {"esc", "cancel"}}
+}
+
+// formKeys are the keys of the forms: Huh's, with shift+enter for a new line
+// in a field of many lines, where the terminal tells it from enter.
+func formKeys() *huh.KeyMap {
+	keys := huh.NewDefaultKeyMap()
+	keys.Text.NewLine = key.NewBinding(key.WithKeys("shift+enter", "ctrl+j", "alt+enter"), key.WithHelp("shift+enter", "new line"))
+	return keys
 }
 
 // required returns a check that a field is not empty.
@@ -261,6 +271,7 @@ func providerForm(e *env, space v1.Space, had *v1.Provider) *formScreen {
 	}
 	options = append(options, huh.NewOption("The token of each turn's sender", keptToken))
 	return &formScreen{
+		env:  e,
 		name: title,
 		build: func() *huh.Form {
 			return huh.NewForm(
@@ -372,6 +383,7 @@ func serverForm(e *env, space v1.Space, had *v1.McpServer) *formScreen {
 	}
 	isStdio := func() bool { return a.transport == v1.TransportStdio }
 	return &formScreen{
+		env:         e,
 		name:        title,
 		headers:     headers,
 		withHeaders: func() bool { return !isStdio() },
@@ -555,6 +567,7 @@ func agentForm(e *env, space v1.Space, h held, harnesses []string, had, from *v1
 		return options
 	}
 	return &formScreen{
+		env:  e,
 		name: title,
 		build: func() *huh.Form {
 			var harness huh.Field = huh.NewSelect[string]().Title("Harness").
@@ -588,7 +601,7 @@ func agentForm(e *env, space v1.Space, h held, harnesses []string, had, from *v1
 						OptionsFunc(serverOptions, &space.Name).Value(&a.servers).Height(min(len(h.servers), 10)+3),
 				).WithHideFunc(func() bool { return len(h.servers) == 0 }),
 				huh.NewGroup(
-					huh.NewText().Title("Instructions").Description("What the agent gets before every turn. ctrl+j starts a new line.").
+					huh.NewText().Title("Instructions").Description("What the agent gets before every turn. "+newLine(e)+" starts a new line.").
 						Lines(10).Value(&a.instructions),
 				),
 			)

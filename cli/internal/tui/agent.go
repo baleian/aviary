@@ -81,7 +81,7 @@ func (s *agentScreen) update(msg tea.Msg) tea.Cmd {
 	case tea.KeyPressMsg:
 		if s.confirming {
 			s.confirming = false
-			if msg.String() == "y" {
+			if shortcut(msg) == "y" {
 				return s.end()
 			}
 			return told("Kept the session.")
@@ -89,7 +89,7 @@ func (s *agentScreen) update(msg tea.Msg) tea.Cmd {
 		if s.list.key(msg) {
 			return nil
 		}
-		switch msg.String() {
+		switch shortcut(msg) {
 		case "enter":
 			if len(s.shown) > 0 {
 				return push(newChat(s.env, s.agent, s.shown[s.list.cursor]))

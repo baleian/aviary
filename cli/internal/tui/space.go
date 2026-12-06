@@ -122,7 +122,7 @@ func (s *spaceScreen) update(msg tea.Msg) tea.Cmd {
 		if !s.loaded || s.err != nil {
 			return nil
 		}
-		switch msg.String() {
+		switch shortcut(msg) {
 		case "enter":
 			return s.open(s.menu.cursor)
 		case "a":

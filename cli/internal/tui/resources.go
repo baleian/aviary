@@ -111,7 +111,7 @@ func (l *listing) update(msg tea.Msg) tea.Cmd {
 	case tea.KeyPressMsg:
 		if l.confirming {
 			l.confirming = false
-			if msg.String() == "y" {
+			if shortcut(msg) == "y" {
 				return l.delete()
 			}
 			return told("Kept it.")
@@ -119,7 +119,7 @@ func (l *listing) update(msg tea.Msg) tea.Cmd {
 		if l.list.key(msg) {
 			return nil
 		}
-		switch msg.String() {
+		switch shortcut(msg) {
 		case "enter":
 			if l.kind == agentsKind && l.count() > 0 {
 				return push(newAgentScreen(l.env, l.space, l.held.agents[l.list.cursor], l.held, l.harnesses))

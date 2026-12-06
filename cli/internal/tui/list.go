@@ -29,7 +29,7 @@ func (l *list) move(by int) {
 // key moves the cursor as the key says, and reports whether the key was one
 // of the list's.
 func (l *list) key(msg tea.KeyPressMsg) bool {
-	switch msg.String() {
+	switch shortcut(msg) {
 	case "up", "k":
 		l.move(-1)
 	case "down", "j":

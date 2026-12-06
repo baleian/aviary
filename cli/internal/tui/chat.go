@@ -352,7 +352,7 @@ func (s *chatScreen) update(msg tea.Msg) tea.Cmd {
 
 // key takes a key that the person pressed.
 func (s *chatScreen) key(msg tea.KeyPressMsg) tea.Cmd {
-	switch msg.String() {
+	switch shortcut(msg) {
 	case "esc":
 		return s.escape()
 	case "pgup", "pgdown":
@@ -361,7 +361,7 @@ func (s *chatScreen) key(msg tea.KeyPressMsg) tea.Cmd {
 		return cmd
 	}
 	if q := s.asking; q != nil {
-		switch name := msg.String(); name {
+		switch name := shortcut(msg); name {
 		case "up", "k":
 			s.choice = max(s.choice-1, 0)
 		case "down", "j":
@@ -663,7 +663,7 @@ func (s *chatScreen) hints() []hint {
 	if s.asking != nil {
 		return []hint{{"↑↓", "choose"}, {"enter", "answer"}, {"pgup pgdn", "scroll"}, esc, {"ctrl+c", "quit"}}
 	}
-	return []hint{{"enter", "send"}, {"ctrl+j", "new line"}, {"pgup pgdn", "scroll"}, esc, {"ctrl+c", "quit"}}
+	return []hint{{"enter", "send"}, {newLine(s.env), "new line"}, {"pgup pgdn", "scroll"}, esc, {"ctrl+c", "quit"}}
 }
 
 // sessionState says what state a session is in: its sandbox's, how full its

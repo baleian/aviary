@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -18,6 +19,28 @@ type env struct {
 	api    *client.Client
 	config Config
 	me     v1.Me
+	// shiftEnter reports that the terminal tells shift+enter from enter.
+	shiftEnter bool
+}
+
+// newLine names the key that begins a new line in a field of many lines, as
+// the hints tell it: shift+enter, where the terminal tells it from enter, or
+// else ctrl+j, which does it in every terminal.
+func newLine(e *env) string {
+	if e != nil && e.shiftEnter {
+		return "shift+enter"
+	}
+	return "ctrl+j"
+}
+
+// shortcut returns the name of the key as the shortcuts take it: a letter in
+// lower case, so that a shortcut works with caps lock or shift as well.
+func shortcut(msg tea.KeyPressMsg) string {
+	name := msg.String()
+	if utf8.RuneCountInString(name) == 1 {
+		return strings.ToLower(name)
+	}
+	return name
 }
 
 // screen is a screen of the UI. The app keeps a stack of screens and shows
@@ -141,6 +164,9 @@ func (a *app) Init() tea.Cmd {
 
 func (a *app) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
+	case tea.KeyboardEnhancementsMsg:
+		a.env.shiftEnter = msg.SupportsKeyDisambiguation()
+		return a, nil
 	case tea.WindowSizeMsg:
 		a.width, a.height = msg.Width, msg.Height
 		return a, a.top().update(a.bodySize())
@@ -150,7 +176,7 @@ func (a *app) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if c, ok := a.top().(capturer); ok {
 			capturing = c.capturing()
 		}
-		switch msg.String() {
+		switch shortcut(msg) {
 		case "ctrl+c":
 			return a, tea.Quit
 		case "q":
