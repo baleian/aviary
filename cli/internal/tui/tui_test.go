@@ -225,7 +225,8 @@ var (
 	models = v1.Provider{ID: "p1", Space: "team-a", Name: "models", URL: "https://models.example.com/v1",
 		APIKey:  &v1.Credential{Secret: &v1.Secret{Key: "openai"}},
 		Headers: []v1.Header{{Name: "x-team", Credential: v1.Credential{Value: "a"}}}}
-	docs     = v1.McpServer{ID: "m1", Space: "team-a", Name: "docs", Transport: v1.TransportHTTP, URL: "https://docs.example.com/mcp"}
+	docs = v1.McpServer{ID: "m1", Space: "team-a", Name: "docs", Transport: v1.TransportHTTP, URL: "https://docs.example.com/mcp",
+		Headers: []v1.Header{{Name: "authorization", Credential: v1.Credential{Secret: &v1.Secret{Stored: true}}}}}
 	reviewer = v1.Agent{ID: "a1", Space: "team-a", Name: "reviewer", Harness: "opencode", Provider: "p1", Model: "big",
 		McpServers: []string{"m1"}, Instructions: "Review the change.\nBe brief."}
 )
@@ -335,7 +336,14 @@ func TestRegisteringAProvider(t *testing.T) {
 	press(t, a, "enter", "down", "down", "enter")
 	typing(t, a, "sk-123")
 	press(t, a, "enter")
-	typing(t, a, "x-team: a")
+	// The headers come in a list, a header at a time.
+	shows(t, a, "Headers", "None.", "a add a header")
+	press(t, a, "a")
+	typing(t, a, "X-Team")
+	press(t, a, "enter", "enter")
+	typing(t, a, "a")
+	press(t, a, "enter")
+	shows(t, a, "x-team", "plain text")
 	press(t, a, "enter")
 	// The provider is checked before it is saved.
 	shows(t, a, "✓ Reached: it lists 2 models.", "save it")
@@ -430,6 +438,56 @@ func TestRegisteringAServerAtAURL(t *testing.T) {
 		t.Errorf("the server sent = %+v, %v", sent, err)
 	}
 	shows(t, a, "Registered the MCP server web.")
+}
+
+// The headers of an MCP server are added one at a time, each with how its
+// value is kept, and the list shows them, but not a secret. A header is
+// deleted, and one that is stored stays as it is.
+func TestTheHeaderList(t *testing.T) {
+	fake, api := serve(t, installation())
+	fake.set("POST /v1/mcp-servers", v1.McpServer{ID: "m2", Name: "web"})
+	fake.set("PUT /v1/mcp-servers/m1", docs)
+	a := open(t, api, "team-a")
+	press(t, a, "m", "n")
+	typing(t, a, "web")
+	press(t, a, "enter", "enter")
+	typing(t, a, "https://mcp.example.com/mcp")
+	press(t, a, "enter", "enter")
+	shows(t, a, "Headers", "None.")
+	press(t, a, "a")
+	typing(t, a, "authorization")
+	press(t, a, "enter", "down", "enter")
+	typing(t, a, "Bearer k")
+	press(t, a, "enter", "a")
+	typing(t, a, "x-team")
+	press(t, a, "enter", "enter")
+	typing(t, a, "a")
+	press(t, a, "enter")
+	shows(t, a, "authorization", "secret", "••••", "x-team", "plain text")
+	if strings.Contains(screenOf(a), "Bearer k") {
+		t.Errorf("the list shows a secret:\n%s", screenOf(a))
+	}
+	// The cursor is on the header added last.
+	press(t, a, "d")
+	if strings.Contains(screenOf(a), "x-team") {
+		t.Errorf("a deleted header is listed:\n%s", screenOf(a))
+	}
+	press(t, a, "enter", "enter")
+	var sent v1.McpServer
+	if err := json.Unmarshal([]byte(fake.body("POST /v1/mcp-servers")), &sent); err != nil || len(sent.Headers) != 1 ||
+		sent.Headers[0].Name != "authorization" || sent.Headers[0].Secret == nil || sent.Headers[0].Secret.Value != "Bearer k" {
+		t.Errorf("the server sent = %+v, %v", sent, err)
+	}
+
+	press(t, a, "e")
+	shows(t, a, "Change docs")
+	press(t, a, "enter", "enter", "enter", "enter")
+	shows(t, a, "authorization", "secret", "stored")
+	press(t, a, "enter", "enter")
+	if err := json.Unmarshal([]byte(fake.body("PUT /v1/mcp-servers/m1")), &sent); err != nil || len(sent.Headers) != 1 ||
+		sent.Headers[0].Secret == nil || !sent.Headers[0].Secret.Stored {
+		t.Errorf("the server sent unchanged = %+v, %v", sent, err)
+	}
 }
 
 // An agent's form offers the installation's harnesses, the space's providers

@@ -22,6 +22,11 @@ type formScreen struct {
 	// so that the person can fix what was refused and send it again.
 	build func() *huh.Form
 	form  *huh.Form
+	// headers, if not nil, are edited after the form, if withHeaders is nil
+	// or says so, and editing reports that they are.
+	headers     *headerList
+	withHeaders func() bool
+	editing     bool
 	// check, if not nil, checks what the form gives before it is sent: it
 	// says what it found, or nothing if it checked nothing, and whether all
 	// is well. The person then sends it, or goes back to the form.
@@ -96,12 +101,24 @@ func (f *formScreen) update(msg tea.Msg) tea.Cmd {
 			}
 			return nil
 		}
-		if msg.String() == "esc" {
+		if msg.String() == "esc" && !f.editing {
 			return back
 		}
 	}
 	if f.checking || f.sending || f.sent || f.found != nil {
 		return nil
+	}
+	if f.editing {
+		cmd, step := f.headers.update(msg)
+		switch step {
+		case headersDone:
+			f.editing = false
+			return tea.Batch(cmd, f.proceed())
+		case headersBack:
+			f.editing = false
+			return tea.Batch(cmd, f.init())
+		}
+		return cmd
 	}
 	model, cmd := f.form.Update(msg)
 	if form, ok := model.(*huh.Form); ok {
@@ -109,18 +126,27 @@ func (f *formScreen) update(msg tea.Msg) tea.Cmd {
 	}
 	switch f.form.State {
 	case huh.StateCompleted:
-		if f.check == nil {
-			return tea.Batch(cmd, f.sendIt())
+		if f.headers != nil && (f.withHeaders == nil || f.withHeaders()) {
+			f.editing = true
+			return cmd
 		}
-		f.checking = true
-		return tea.Batch(cmd, func() tea.Msg {
-			said, well, err := f.check()
-			return toMsg{f, checkedMsg{said, well, err}}
-		})
+		return tea.Batch(cmd, f.proceed())
 	case huh.StateAborted:
 		return back
 	}
 	return cmd
+}
+
+// proceed checks what the form gives, if the form checks it, or sends it.
+func (f *formScreen) proceed() tea.Cmd {
+	if f.check == nil {
+		return f.sendIt()
+	}
+	f.checking = true
+	return func() tea.Msg {
+		said, well, err := f.check()
+		return toMsg{f, checkedMsg{said, well, err}}
+	}
 }
 
 // sendIt returns the command that sends what the form gives.
@@ -134,6 +160,8 @@ func (f *formScreen) sendIt() tea.Cmd {
 
 func (f *formScreen) view(width, height int) string {
 	switch {
+	case f.editing:
+		return f.headers.view(width)
 	case f.checking:
 		return " " + mutedStyle.Render("Checking…")
 	case f.sending:
@@ -152,6 +180,8 @@ func (f *formScreen) view(width, height int) string {
 
 func (f *formScreen) hints() []hint {
 	switch {
+	case f.editing:
+		return f.headers.hints()
 	case f.found != nil && f.found.well:
 		return []hint{{"enter", "save it"}, {"esc", "back to the form"}}
 	case f.found != nil:
@@ -180,80 +210,31 @@ const (
 	keptToken  = "token"
 )
 
-// headerHelp tells how the headers field takes headers.
-const headerHelp = "One a line, as name: value. (secret) value keeps the value as a secret, (store) key names a key of the space's secret store, and (stored) keeps a stored secret."
-
-// headersText writes headers as the headers field takes them.
-func headersText(headers []v1.Header) string {
-	var lines []string
-	for _, h := range headers {
-		value := h.Value
-		switch {
-		case h.Secret != nil && h.Secret.Key != "":
-			value = "(store) " + h.Secret.Key
-		case h.Secret != nil:
-			value = "(stored)"
-		}
-		lines = append(lines, h.Name+": "+value)
-	}
-	return strings.Join(lines, "\n")
-}
-
-// headersOfText reads the headers field.
-func headersOfText(text string) ([]v1.Header, error) {
-	var headers []v1.Header
-	for _, line := range strings.Split(text, "\n") {
-		if strings.TrimSpace(line) == "" {
-			continue
-		}
-		name, value, found := strings.Cut(line, ":")
-		name, value = strings.TrimSpace(name), strings.TrimSpace(value)
-		if !found || name == "" {
-			return nil, fmt.Errorf("%q is not name: value", line)
-		}
-		header := v1.Header{Name: name}
-		switch {
-		case value == "(stored)":
-			header.Secret = &v1.Secret{Stored: true}
-		case strings.HasPrefix(value, "(secret)"):
-			header.Secret = &v1.Secret{Value: strings.TrimSpace(strings.TrimPrefix(value, "(secret)"))}
-		case strings.HasPrefix(value, "(store)"):
-			header.Secret = &v1.Secret{Key: strings.TrimSpace(strings.TrimPrefix(value, "(store)"))}
-		default:
-			header.Value = value
-		}
-		headers = append(headers, header)
-	}
-	return headers, nil
-}
-
-// validHeaders checks the headers field.
-func validHeaders(text string) error {
-	_, err := headersOfText(text)
-	return err
-}
-
 // providerAnswers are the answers of a provider's form.
 type providerAnswers struct {
-	name, url, kept, key, storeKey, headers string
+	name, url, kept, key, storeKey string
 }
 
 // providerForm returns the form that registers a provider in the space, or
 // changes had.
 func providerForm(e *env, space v1.Space, had *v1.Provider) *formScreen {
 	a := &providerAnswers{kept: keptNone}
+	var kept []v1.Header
+	if had != nil {
+		kept = had.Headers
+	}
+	headers := newHeaderList(kept, vaultOf(space) != nil)
 	// given returns the provider that the form gives.
 	given := func() (v1.Provider, error) {
 		provider := v1.Provider{Space: space.Name, Name: strings.TrimSpace(a.name), URL: strings.TrimSpace(a.url)}
 		provider.APIKey, provider.Auth = credentialOf(a.kept, a.key, a.storeKey)
-		var err error
-		provider.Headers, err = headersOfText(a.headers)
-		return provider, err
+		provider.Headers = headers.headers
+		return provider, nil
 	}
 	title := "New model provider"
 	if had != nil {
 		title = "Change " + had.Name
-		a.name, a.url, a.headers = had.Name, had.URL, headersText(had.Headers)
+		a.name, a.url = had.Name, had.URL
 		switch {
 		case had.Auth == v1.AuthUserToken:
 			a.kept = keptToken
@@ -293,11 +274,9 @@ func providerForm(e *env, space v1.Space, had *v1.Provider) *formScreen {
 				huh.NewGroup(
 					huh.NewInput().Title("Key of the secret store").Value(&a.storeKey).Validate(required("a key")),
 				).WithHideFunc(func() bool { return a.kept != keptStore }),
-				huh.NewGroup(
-					huh.NewText().Title("Headers").Description(headerHelp).Lines(4).Value(&a.headers).Validate(validHeaders),
-				),
 			)
 		},
+		headers: headers,
 		check: func() (string, bool, error) {
 			provider, err := given()
 			if err != nil {
@@ -347,13 +326,18 @@ func credentialOf(kept, value, storeKey string) (*v1.Credential, string) {
 
 // serverAnswers are the answers of an MCP server's form.
 type serverAnswers struct {
-	name, transport, url, headers, auth, command, args, env string
+	name, transport, url, auth, command, args, env string
 }
 
 // serverForm returns the form that registers an MCP server in the space, or
 // changes had.
 func serverForm(e *env, space v1.Space, had *v1.McpServer) *formScreen {
 	a := &serverAnswers{transport: v1.TransportHTTP, auth: keptNone}
+	var kept []v1.Header
+	if had != nil {
+		kept = had.Headers
+	}
+	headers := newHeaderList(kept, vaultOf(space) != nil)
 	// given returns the server that the form gives.
 	given := func() (v1.McpServer, error) {
 		server := v1.McpServer{Space: space.Name, Name: strings.TrimSpace(a.name), Transport: a.transport}
@@ -367,14 +351,13 @@ func serverForm(e *env, space v1.Space, had *v1.McpServer) *formScreen {
 		if a.auth == keptToken {
 			server.Auth = v1.AuthUserToken
 		}
-		var err error
-		server.Headers, err = headersOfText(a.headers)
-		return server, err
+		server.Headers = headers.headers
+		return server, nil
 	}
 	title := "New MCP server"
 	if had != nil {
 		title = "Change " + had.Name
-		a.name, a.transport, a.url, a.headers, a.command = had.Name, had.Transport, had.URL, headersText(had.Headers), had.Command
+		a.name, a.transport, a.url, a.command = had.Name, had.Transport, had.URL, had.Command
 		a.args = strings.Join(had.Args, "\n")
 		var env []string
 		for _, name := range slices.Sorted(maps.Keys(had.Env)) {
@@ -387,7 +370,9 @@ func serverForm(e *env, space v1.Space, had *v1.McpServer) *formScreen {
 	}
 	isStdio := func() bool { return a.transport == v1.TransportStdio }
 	return &formScreen{
-		name: title,
+		name:        title,
+		headers:     headers,
+		withHeaders: func() bool { return !isStdio() },
 		build: func() *huh.Form {
 			return huh.NewForm(
 				huh.NewGroup(
@@ -399,7 +384,6 @@ func serverForm(e *env, space v1.Space, had *v1.McpServer) *formScreen {
 				),
 				huh.NewGroup(
 					huh.NewInput().Title("URL").Placeholder("https://mcp.example.com/mcp").Value(&a.url).Validate(required("a URL")),
-					huh.NewText().Title("Headers").Description(headerHelp).Lines(3).Value(&a.headers).Validate(validHeaders),
 					huh.NewSelect[string]().Title("Authorization").Options(
 						huh.NewOption("The headers", keptNone), huh.NewOption("The token of each turn's sender", keptToken),
 					).Value(&a.auth),

@@ -39,9 +39,12 @@ goes on, `shift+tab` goes back, and `esc` leaves without a change.
 - A provider's key is in plain text, kept as a secret, a key of the space's
   secret store, or none, or the provider takes the token of each turn's
   sender.
-- Headers are one a line, as `name: value`. `(secret) value` keeps the
-  value as a secret, `(store) key` names a key of the space's secret store,
-  and `(stored)` keeps a value that is stored already.
+- The headers of a provider, or of an MCP server at a URL, come after its
+  other fields, in a list. `a` adds a header: its name, then whether its
+  value is in plain text, a secret that is not shown again, or a key of the
+  space's secret store, then the value. `e` changes the header under the
+  cursor, whose stored value it may keep, `d` deletes it, and `enter` goes
+  on.
 - An MCP server is at a URL, with headers, or a command that the harness
   runs in the sandbox, with arguments a line each and an environment as
   `NAME=value` lines.
