@@ -1,0 +1,368 @@
+package tui
+
+import (
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+
+	tea "charm.land/bubbletea/v2"
+	"charm.land/huh/v2"
+
+	v1 "aviary/api/v1"
+)
+
+// formScreen is a form that makes a request when the person completes it.
+type formScreen struct {
+	name string
+	// build builds the form over the answers, again after a refused request,
+	// so that the person can fix what was refused and send it again.
+	build func() *huh.Form
+	form  *huh.Form
+	// send makes the request, and returns what to tell the person when it
+	// is made.
+	send    func() (string, error)
+	sending bool
+	// sent is set once the request is made, after which the form takes
+	// nothing more.
+	sent bool
+}
+
+type sentMsg struct {
+	notice string
+	err    error
+}
+
+func (f *formScreen) title() string { return f.name }
+
+func (f *formScreen) init() tea.Cmd {
+	f.form = f.build().WithTheme(huh.ThemeFunc(huh.ThemeCharm)).WithShowHelp(false)
+	return f.form.Init()
+}
+
+func (f *formScreen) capturing() bool { return true }
+
+func (f *formScreen) update(msg tea.Msg) tea.Cmd {
+	switch msg := msg.(type) {
+	case sentMsg:
+		f.sending = false
+		if msg.err != nil {
+			return tea.Batch(refused(msg.err), f.init())
+		}
+		f.sent = true
+		return tea.Sequence(told(msg.notice), back)
+	case tea.KeyPressMsg:
+		if msg.String() == "esc" {
+			return back
+		}
+	}
+	if f.sending || f.sent {
+		return nil
+	}
+	model, cmd := f.form.Update(msg)
+	if form, ok := model.(*huh.Form); ok {
+		f.form = form
+	}
+	switch f.form.State {
+	case huh.StateCompleted:
+		f.sending = true
+		return tea.Batch(cmd, func() tea.Msg {
+			notice, err := f.send()
+			return toMsg{f, sentMsg{notice, err}}
+		})
+	case huh.StateAborted:
+		return back
+	}
+	return cmd
+}
+
+func (f *formScreen) view(width, height int) string {
+	if f.sending {
+		return " " + mutedStyle.Render("Sending…")
+	}
+	lines := strings.Split(f.form.WithWidth(min(width-2, 100)).WithHeight(height).View(), "\n")
+	for i, line := range lines {
+		lines[i] = " " + line
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (f *formScreen) hints() []hint {
+	return []hint{{"enter", "next"}, {"shift+tab", "back a field"}, {"ctrl+j", "new line"}, {"esc", "cancel"}}
+}
+
+// required returns a check that a field is not empty.
+func required(what string) func(string) error {
+	return func(value string) error {
+		if strings.TrimSpace(value) == "" {
+			return errors.New("give " + what)
+		}
+		return nil
+	}
+}
+
+// How a value is kept, as a form asks it.
+const (
+	keptPlain  = "plain"
+	keptSecret = "secret"
+	keptStore  = "store"
+	keptStored = "stored"
+	keptNone   = "none"
+	keptToken  = "token"
+)
+
+// headerHelp tells how the headers field takes headers.
+const headerHelp = "One a line, as name: value. (secret) value keeps the value as a secret, (store) key names a key of the space's secret store, and (stored) keeps a stored secret."
+
+// headersText writes headers as the headers field takes them.
+func headersText(headers []v1.Header) string {
+	var lines []string
+	for _, h := range headers {
+		value := h.Value
+		switch {
+		case h.Secret != nil && h.Secret.Key != "":
+			value = "(store) " + h.Secret.Key
+		case h.Secret != nil:
+			value = "(stored)"
+		}
+		lines = append(lines, h.Name+": "+value)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// headersOfText reads the headers field.
+func headersOfText(text string) ([]v1.Header, error) {
+	var headers []v1.Header
+	for _, line := range strings.Split(text, "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		name, value, found := strings.Cut(line, ":")
+		name, value = strings.TrimSpace(name), strings.TrimSpace(value)
+		if !found || name == "" {
+			return nil, fmt.Errorf("%q is not name: value", line)
+		}
+		header := v1.Header{Name: name}
+		switch {
+		case value == "(stored)":
+			header.Secret = &v1.Secret{Stored: true}
+		case strings.HasPrefix(value, "(secret)"):
+			header.Secret = &v1.Secret{Value: strings.TrimSpace(strings.TrimPrefix(value, "(secret)"))}
+		case strings.HasPrefix(value, "(store)"):
+			header.Secret = &v1.Secret{Key: strings.TrimSpace(strings.TrimPrefix(value, "(store)"))}
+		default:
+			header.Value = value
+		}
+		headers = append(headers, header)
+	}
+	return headers, nil
+}
+
+// validHeaders checks the headers field.
+func validHeaders(text string) error {
+	_, err := headersOfText(text)
+	return err
+}
+
+// providerAnswers are the answers of a provider's form.
+type providerAnswers struct {
+	name, url, kept, key, storeKey, headers string
+}
+
+// providerForm returns the form that registers a provider in the space, or
+// changes had.
+func providerForm(e *env, space v1.Space, had *v1.Provider) *formScreen {
+	a := &providerAnswers{kept: keptNone}
+	title := "New model provider"
+	if had != nil {
+		title = "Change " + had.Name
+		a.name, a.url, a.headers = had.Name, had.URL, headersText(had.Headers)
+		switch {
+		case had.Auth == v1.AuthUserToken:
+			a.kept = keptToken
+		case had.APIKey == nil:
+		case had.APIKey.Secret != nil && had.APIKey.Secret.Key != "":
+			a.kept, a.storeKey = keptStore, had.APIKey.Secret.Key
+		case had.APIKey.Secret != nil:
+			a.kept = keptStored
+		default:
+			a.kept, a.key = keptPlain, had.APIKey.Value
+		}
+	}
+	options := []huh.Option[string]{
+		huh.NewOption("No key", keptNone), huh.NewOption("A key in plain text", keptPlain),
+		huh.NewOption("A key kept as a secret", keptSecret),
+	}
+	if had != nil && a.kept == keptStored {
+		options = append(options, huh.NewOption("The stored key, as it is", keptStored))
+	}
+	if vaultOf(space) != nil {
+		options = append(options, huh.NewOption("A key of the space's secret store", keptStore))
+	}
+	options = append(options, huh.NewOption("The token of each turn's sender", keptToken))
+	return &formScreen{
+		name: title,
+		build: func() *huh.Form {
+			return huh.NewForm(
+				huh.NewGroup(
+					huh.NewInput().Title("Name").Value(&a.name).Validate(required("a name")),
+					huh.NewInput().Title("URL").Description("The base URL of the model endpoint.").
+						Placeholder("https://api.openai.com/v1").Value(&a.url).Validate(required("a URL")),
+					huh.NewSelect[string]().Title("Key").Options(options...).Value(&a.kept),
+				),
+				huh.NewGroup(
+					huh.NewInput().Title("Key").EchoMode(huh.EchoModePassword).Value(&a.key).Validate(required("the key")),
+				).WithHideFunc(func() bool { return a.kept != keptPlain && a.kept != keptSecret }),
+				huh.NewGroup(
+					huh.NewInput().Title("Key of the secret store").Value(&a.storeKey).Validate(required("a key")),
+				).WithHideFunc(func() bool { return a.kept != keptStore }),
+				huh.NewGroup(
+					huh.NewText().Title("Headers").Description(headerHelp).Lines(4).Value(&a.headers).Validate(validHeaders),
+				),
+			)
+		},
+		send: func() (string, error) {
+			provider := v1.Provider{Space: space.Name, Name: strings.TrimSpace(a.name), URL: strings.TrimSpace(a.url)}
+			provider.APIKey, provider.Auth = credentialOf(a.kept, a.key, a.storeKey)
+			var err error
+			if provider.Headers, err = headersOfText(a.headers); err != nil {
+				return "", err
+			}
+			if had == nil {
+				_, err = e.api.CreateProvider(e.ctx, provider)
+				return "Registered the model provider " + provider.Name + ".", err
+			}
+			_, err = e.api.ReplaceProvider(e.ctx, had.ID, provider)
+			return "Changed the model provider " + provider.Name + ".", err
+		},
+	}
+}
+
+// credentialOf returns a key, as a form's answers keep it, and the
+// authorization that goes with it.
+func credentialOf(kept, value, storeKey string) (*v1.Credential, string) {
+	switch kept {
+	case keptPlain:
+		return &v1.Credential{Value: value}, ""
+	case keptSecret:
+		return &v1.Credential{Secret: &v1.Secret{Value: value}}, ""
+	case keptStore:
+		return &v1.Credential{Secret: &v1.Secret{Key: strings.TrimSpace(storeKey)}}, ""
+	case keptStored:
+		return &v1.Credential{Secret: &v1.Secret{Stored: true}}, ""
+	case keptToken:
+		return nil, v1.AuthUserToken
+	}
+	return nil, ""
+}
+
+// serverAnswers are the answers of an MCP server's form.
+type serverAnswers struct {
+	name, transport, url, headers, auth, command, args, env string
+}
+
+// serverForm returns the form that registers an MCP server in the space, or
+// changes had.
+func serverForm(e *env, space v1.Space, had *v1.McpServer) *formScreen {
+	a := &serverAnswers{transport: v1.TransportHTTP, auth: keptNone}
+	title := "New MCP server"
+	if had != nil {
+		title = "Change " + had.Name
+		a.name, a.transport, a.url, a.headers, a.command = had.Name, had.Transport, had.URL, headersText(had.Headers), had.Command
+		a.args = strings.Join(had.Args, "\n")
+		var env []string
+		for _, name := range slices.Sorted(maps.Keys(had.Env)) {
+			env = append(env, name+"="+had.Env[name])
+		}
+		a.env = strings.Join(env, "\n")
+		if had.Auth == v1.AuthUserToken {
+			a.auth = keptToken
+		}
+	}
+	isStdio := func() bool { return a.transport == v1.TransportStdio }
+	return &formScreen{
+		name: title,
+		build: func() *huh.Form {
+			return huh.NewForm(
+				huh.NewGroup(
+					huh.NewInput().Title("Name").Value(&a.name).Validate(required("a name")),
+					huh.NewSelect[string]().Title("Transport").Options(
+						huh.NewOption("At a URL, over Streamable HTTP", v1.TransportHTTP),
+						huh.NewOption("A command that the harness runs in the sandbox, over stdio", v1.TransportStdio),
+					).Value(&a.transport),
+				),
+				huh.NewGroup(
+					huh.NewInput().Title("URL").Placeholder("https://mcp.example.com/mcp").Value(&a.url).Validate(required("a URL")),
+					huh.NewText().Title("Headers").Description(headerHelp).Lines(3).Value(&a.headers).Validate(validHeaders),
+					huh.NewSelect[string]().Title("Authorization").Options(
+						huh.NewOption("The headers", keptNone), huh.NewOption("The token of each turn's sender", keptToken),
+					).Value(&a.auth),
+				).WithHideFunc(isStdio),
+				huh.NewGroup(
+					huh.NewInput().Title("Command").Placeholder("uvx").Value(&a.command).Validate(required("a command")),
+					huh.NewText().Title("Arguments").Description("One a line.").Lines(3).Value(&a.args),
+					huh.NewText().Title("Environment").Description("One a line, as NAME=value. It reaches the sandbox as it is: keep secrets out.").
+						Lines(3).Value(&a.env).Validate(validEnv),
+				).WithHideFunc(func() bool { return !isStdio() }),
+			)
+		},
+		send: func() (string, error) {
+			server := v1.McpServer{Space: space.Name, Name: strings.TrimSpace(a.name), Transport: a.transport}
+			if isStdio() {
+				server.Command = strings.TrimSpace(a.command)
+				server.Args = linesOf(a.args)
+				server.Env, _ = envOf(a.env)
+			} else {
+				server.URL = strings.TrimSpace(a.url)
+				var err error
+				if server.Headers, err = headersOfText(a.headers); err != nil {
+					return "", err
+				}
+				if a.auth == keptToken {
+					server.Auth = v1.AuthUserToken
+				}
+			}
+			var err error
+			if had == nil {
+				_, err = e.api.CreateMcpServer(e.ctx, server)
+				return "Registered the MCP server " + server.Name + ".", err
+			}
+			_, err = e.api.ReplaceMcpServer(e.ctx, had.ID, server)
+			return "Changed the MCP server " + server.Name + ".", err
+		},
+	}
+}
+
+// linesOf returns the lines of the text that are not empty.
+func linesOf(text string) []string {
+	var lines []string
+	for _, line := range strings.Split(text, "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
+// envOf reads the environment field.
+func envOf(text string) (map[string]string, error) {
+	env := map[string]string{}
+	for _, line := range linesOf(text) {
+		name, value, found := strings.Cut(line, "=")
+		if !found || strings.TrimSpace(name) == "" {
+			return nil, fmt.Errorf("%q is not NAME=value", line)
+		}
+		env[strings.TrimSpace(name)] = value
+	}
+	if len(env) == 0 {
+		return nil, nil
+	}
+	return env, nil
+}
+
+// validEnv checks the environment field.
+func validEnv(text string) error {
+	_, err := envOf(text)
+	return err
+}

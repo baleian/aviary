@@ -33,11 +33,19 @@ type listing struct {
 	list   list
 	loaded bool
 	err    error
+	// confirming is set while the listing asks whether to delete the
+	// resource under the cursor.
+	confirming bool
 }
 
 type listingLoaded struct {
 	held held
 	err  error
+}
+
+type deletedMsg struct {
+	notice string
+	err    error
 }
 
 func newAgents(e *env, space v1.Space) *listing {
@@ -82,15 +90,112 @@ func (l *listing) update(msg tea.Msg) tea.Cmd {
 		}
 		l.held = msg.held
 		l.list.set(l.rows())
+	case deletedMsg:
+		if msg.err != nil {
+			return refused(msg.err)
+		}
+		return tea.Batch(told(msg.notice), l.load())
 	case tea.KeyPressMsg:
+		if l.confirming {
+			l.confirming = false
+			if msg.String() == "y" {
+				return l.delete()
+			}
+			return told("Kept it.")
+		}
 		if l.list.key(msg) {
 			return nil
 		}
-		if msg.String() == "r" {
+		switch msg.String() {
+		case "r":
 			return l.load()
+		case "n":
+			return l.change(false)
+		case "e":
+			return l.change(true)
+		case "d":
+			if l.count() == 0 {
+				return nil
+			}
+			if !edits(l.env.me, l.space) {
+				return l.refuse()
+			}
+			l.confirming = true
+			return told("Delete " + l.name() + "? y deletes it, any other key keeps it.")
 		}
 	}
 	return nil
+}
+
+// noun names the kind of resource.
+func (l *listing) noun() string {
+	return [...]string{"agent", "model provider", "MCP server"}[l.kind]
+}
+
+// name names the resource under the cursor.
+func (l *listing) name() string {
+	at := l.list.cursor
+	switch l.kind {
+	case agentsKind:
+		return "the agent " + l.held.agents[at].Name
+	case providersKind:
+		return "the model provider " + l.held.providers[at].Name
+	}
+	return "the MCP server " + l.held.servers[at].Name
+}
+
+// refuse tells a caller who does not edit the space that it may not change
+// what the space holds.
+func (l *listing) refuse() tea.Cmd {
+	return func() tea.Msg {
+		return statusMsg{text: "Refused: only the space's editors register and change its " + l.noun() + "s.", failed: true}
+	}
+}
+
+// change opens the form that registers a resource, or changes the one under
+// the cursor.
+func (l *listing) change(existing bool) tea.Cmd {
+	if existing && l.count() == 0 {
+		return nil
+	}
+	if !edits(l.env.me, l.space) {
+		return l.refuse()
+	}
+	at := l.list.cursor
+	switch l.kind {
+	case providersKind:
+		if existing {
+			return push(providerForm(l.env, l.space, &l.held.providers[at]))
+		}
+		return push(providerForm(l.env, l.space, nil))
+	case serversKind:
+		if existing {
+			return push(serverForm(l.env, l.space, &l.held.servers[at]))
+		}
+		return push(serverForm(l.env, l.space, nil))
+	}
+	return nil
+}
+
+// delete deletes the resource under the cursor.
+func (l *listing) delete() tea.Cmd {
+	e, at, name := l.env, l.list.cursor, l.name()
+	var del func() error
+	switch l.kind {
+	case agentsKind:
+		id := l.held.agents[at].ID
+		del = func() error { return e.api.DeleteAgent(e.ctx, id) }
+	case providersKind:
+		id := l.held.providers[at].ID
+		del = func() error { return e.api.DeleteProvider(e.ctx, id) }
+	case serversKind:
+		id := l.held.servers[at].ID
+		del = func() error { return e.api.DeleteMcpServer(e.ctx, id) }
+	}
+	return func() tea.Msg {
+		err := del()
+		return toMsg{l, deletedMsg{"Deleted " + name + ".", err}}
+	}
 }
 
 // rows returns a row for each of the listed resources.
@@ -155,8 +260,13 @@ func (l *listing) empty() string {
 }
 
 func (l *listing) hints() []hint {
-	return []hint{{"↑↓", "move"}, {"r", "reload"}}
+	if l.confirming {
+		return []hint{{"y", "delete"}, {"any other key", "keep"}}
+	}
+	return []hint{{"↑↓", "move"}, {"n", "new"}, {"e", "edit"}, {"d", "delete"}, {"r", "reload"}}
 }
+
+func (l *listing) capturing() bool { return l.confirming }
 
 // providerName returns the name of the provider with the ID, or empty if
 // the caller does not see it.

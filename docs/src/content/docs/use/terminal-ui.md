@@ -29,12 +29,31 @@ The secret store is as the space's declaration sets it: where it is, and
 which of its keys the space's providers and MCP servers name. It does not
 change here.
 
+## Register and change
+
+In the views of model providers and MCP servers, an editor of the space
+registers one with `n`, changes the one under the cursor with `e`, and
+deletes it with `d`, then `y`. A form asks one thing after another: `enter`
+goes on, `shift+tab` goes back, and `esc` leaves without a change.
+
+- A provider's key is in plain text, kept as a secret, a key of the space's
+  secret store, or none, or the provider takes the token of each turn's
+  sender.
+- Headers are one a line, as `name: value`. `(secret) value` keeps the
+  value as a secret, `(store) key` names a key of the space's secret store,
+  and `(stored)` keeps a value that is stored already.
+- An MCP server is at a URL, with headers, or a command that the harness
+  runs in the sandbox, with arguments a line each and an environment as
+  `NAME=value` lines.
+
 ## Keys
 
 | Key | Does |
 | --- | --- |
 | `↑` `↓`, `enter` | Move, and open. |
 | `esc` | Go back to the screen before. |
+| `n`, `e`, `d` | Register, change, or delete. |
+| `ctrl+j` | A new line, in a field of many lines. |
 | `r` | Load again. |
 | `q`, `ctrl+c` | Quit. |
 

@@ -3,12 +3,16 @@ package tui
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -119,21 +123,53 @@ func pressOf(name string) tea.KeyPressMsg {
 	return tea.KeyPressMsg{Code: r, Text: name}
 }
 
+// typing types the text into the UI, a key at a time.
+func typing(t *testing.T, a *app, text string) {
+	t.Helper()
+	for _, r := range text {
+		_, cmd := a.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
+		settle(t, a, cmd)
+	}
+}
+
 // settle runs the command and what follows from it, as the program would,
 // until nothing is left. It does not run commands that wait for time.
 func settle(t *testing.T, a *app, cmd tea.Cmd) {
 	t.Helper()
 	queue := []tea.Cmd{cmd}
+	var seen []string
 	for steps := 0; len(queue) > 0; steps++ {
 		if steps > 1000 {
-			t.Fatal("the UI does not settle")
+			t.Fatalf("the UI does not settle: %v", seen[len(seen)-10:])
 		}
 		next := queue[0]
 		queue = queue[1:]
 		if next == nil {
 			continue
 		}
-		switch msg := next().(type) {
+		// A command that waits, such as a cursor's blink, is left out.
+		if name := runtime.FuncForPC(reflect.ValueOf(next).Pointer()).Name(); strings.Contains(name, "Tick") || strings.Contains(strings.ToLower(name), "blink") {
+			continue
+		}
+		done := make(chan tea.Msg, 1)
+		go func() { done <- next() }()
+		var got tea.Msg
+		select {
+		case got = <-done:
+		case <-time.After(100 * time.Millisecond):
+			continue
+		}
+		seen = append(seen, fmt.Sprintf("%T", got))
+		// tea.Sequence's message runs its commands in order.
+		if v := reflect.ValueOf(got); v.Kind() == reflect.Slice && v.Type().Elem() == reflect.TypeFor[tea.Cmd]() {
+			var cmds []tea.Cmd
+			for i := range v.Len() {
+				cmds = append(cmds, v.Index(i).Interface().(tea.Cmd))
+			}
+			queue = append(cmds, queue...)
+			continue
+		}
+		switch msg := got.(type) {
 		case nil:
 		case tea.BatchMsg:
 			queue = append(queue, msg...)
@@ -259,4 +295,84 @@ func TestSigningInIsRequired(t *testing.T) {
 	})
 	a := open(t, api, "")
 	shows(t, a, "Sign-in required: the request has no token. Pass a token with --token-file or $AVIARY_TOKEN_FILE.")
+}
+
+// An editor registers a model provider, changes it and deletes it, and the
+// API's refusal says why.
+func TestRegisteringAProvider(t *testing.T) {
+	fake, api := serve(t, installation())
+	fake.set("POST /v1/providers", v1.Provider{ID: "p2", Name: "openai"})
+	fake.set("PUT /v1/providers/p1", models)
+	fake.set("DELETE /v1/providers/p1", nil)
+	a := open(t, api, "team-a")
+	press(t, a, "p", "n")
+	shows(t, a, "New model provider", "Name", "URL")
+	typing(t, a, "openai")
+	press(t, a, "enter")
+	typing(t, a, "https://api.openai.com/v1")
+	// The second option keeps the key as a secret.
+	press(t, a, "enter", "down", "down", "enter")
+	typing(t, a, "sk-123")
+	press(t, a, "enter")
+	typing(t, a, "x-team: a")
+	press(t, a, "enter")
+	var sent v1.Provider
+	if err := json.Unmarshal([]byte(fake.body("POST /v1/providers")), &sent); err != nil {
+		t.Fatalf("the request = %q: %v", fake.body("POST /v1/providers"), err)
+	}
+	if sent.Space != "team-a" || sent.Name != "openai" || sent.URL != "https://api.openai.com/v1" || sent.APIKey == nil ||
+		sent.APIKey.Secret == nil || sent.APIKey.Secret.Value != "sk-123" || len(sent.Headers) != 1 || sent.Headers[0].Value != "a" {
+		t.Errorf("the provider sent = %+v", sent)
+	}
+	shows(t, a, "Registered the model provider openai.", "Model providers")
+
+	// The form of a provider has what it has: here, a key of the store.
+	press(t, a, "e")
+	shows(t, a, "Change models", "https://models.example.com/v1")
+	press(t, a, "enter", "enter", "enter", "enter", "enter")
+	if err := json.Unmarshal([]byte(fake.body("PUT /v1/providers/p1")), &sent); err != nil || sent.APIKey == nil ||
+		sent.APIKey.Secret == nil || sent.APIKey.Secret.Key != "openai" || sent.Headers[0].Name != "x-team" {
+		t.Errorf("the provider sent unchanged = %+v, %v", sent, err)
+	}
+
+	press(t, a, "d")
+	shows(t, a, "Delete the model provider models? y deletes it, any other key keeps it.")
+	press(t, a, "y")
+	shows(t, a, "Deleted the model provider models.")
+
+	fake.set("DELETE /v1/providers/p1", refusal{http.StatusConflict, v1.Error{Code: "provider_in_use", Message: "agents use the provider: reviewer"}})
+	press(t, a, "d", "y")
+	shows(t, a, "agents use the provider: reviewer")
+}
+
+// A member of a space is told that only editors register what it holds.
+func TestAMemberDoesNotRegister(t *testing.T) {
+	_, api := serve(t, installation())
+	a := open(t, api, "default")
+	press(t, a, "a", "n")
+	shows(t, a, "Refused: only the space's editors register and change its agents.")
+}
+
+// An MCP server over stdio is registered with its command, its arguments,
+// a line each, and its environment.
+func TestRegisteringAServer(t *testing.T) {
+	fake, api := serve(t, installation())
+	fake.set("POST /v1/mcp-servers", v1.McpServer{ID: "m2", Name: "local"})
+	a := open(t, api, "team-a")
+	press(t, a, "m", "n")
+	typing(t, a, "local")
+	press(t, a, "enter", "down", "enter")
+	typing(t, a, "uvx")
+	press(t, a, "enter")
+	typing(t, a, "--with")
+	press(t, a, "ctrl+j")
+	typing(t, a, "probe")
+	press(t, a, "enter")
+	typing(t, a, "WORD=plum")
+	press(t, a, "enter")
+	var sent v1.McpServer
+	if err := json.Unmarshal([]byte(fake.body("POST /v1/mcp-servers")), &sent); err != nil || sent.Transport != v1.TransportStdio ||
+		sent.Command != "uvx" || strings.Join(sent.Args, " ") != "--with probe" || sent.Env["WORD"] != "plum" {
+		t.Errorf("the server sent = %+v, %v", sent, err)
+	}
 }
