@@ -22,11 +22,18 @@ The installation declares its [spaces](../../operate/spaces.md) with Space
 resources. `GET /v1/spaces` lists them, in the order of their names: where
 callers [sign in](../../operate/sign-in.md#roles), those in which the caller
 has a `role`, `editor` or `member`, and every space for an administrator.
-`secret_store` is set for a space that declares a
-[secret store](../../operate/spaces.md#a-spaces-secret-store).
+A space that declares a
+[secret store](../../operate/spaces.md#a-spaces-secret-store) has it in
+`secret_provider`: the server's `address`, the `mount` of its secrets engine
+and the `path` of the secret.
 
 ```json
-{"spaces": [{"name": "default", "created_at": "2026-12-01T09:00:00Z", "role": "member"}]}
+{"spaces": [
+  {"name": "default", "created_at": "2026-12-01T09:00:00Z", "role": "member"},
+  {"name": "team-a", "created_at": "2026-12-01T09:00:00Z", "role": "editor", "secret_provider": {"vault": {
+    "address": "https://vault.example.com", "mount": "secret", "path": "team-a/aviary"
+  }}}
+]}
 ```
 
 A request that registers a provider, an MCP server or an agent may name its

@@ -9,6 +9,7 @@ import (
 
 	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/store"
+	"aviary/supervisor/internal/vault"
 )
 
 var errNoSpace = invalid("space must name a space: GET /v1/spaces lists them")
@@ -27,11 +28,25 @@ func (a *api) listSpaces(w http.ResponseWriter, r *http.Request) error {
 			continue
 		}
 		listed.Spaces = append(listed.Spaces, v1.Space{
-			Name: space.Name, CreatedAt: space.CreatedAt, Role: role.String(), SecretStore: a.secrets.Stores.Has(space.Name),
+			Name: space.Name, CreatedAt: space.CreatedAt, Role: role.String(), SecretProvider: a.secretProviderOf(space.Name),
 		})
 	}
 	respond(w, http.StatusOK, listed)
 	return nil
+}
+
+// secretProviderOf returns where the secret store that the space declares
+// is, or nil if it declares none.
+func (a *api) secretProviderOf(space string) *v1.SecretProvider {
+	store, found := a.secrets.Stores.Of(space)
+	if !found {
+		return nil
+	}
+	mount := store.Mount
+	if mount == "" {
+		mount = vault.DefaultMount
+	}
+	return &v1.SecretProvider{Vault: &v1.VaultSecret{Address: store.Address, Mount: mount, Path: store.Path}}
 }
 
 // spaceOf returns the space of a resource that a request creates, or

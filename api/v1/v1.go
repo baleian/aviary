@@ -59,9 +59,27 @@ type Space struct {
 	// Role is the caller's role in the space where callers sign in: "editor"
 	// or "member", or empty for an administrator without one.
 	Role string `json:"role,omitempty"`
-	// SecretStore reports whether the space declares a secret store, whose
-	// keys the values of its model providers and MCP servers can name.
-	SecretStore bool `json:"secret_store,omitempty"`
+	// SecretProvider is the secret store that the space declares, if it
+	// declares one, whose keys the values of its model providers and MCP
+	// servers can name.
+	SecretProvider *SecretProvider `json:"secret_provider,omitempty"`
+}
+
+// SecretProvider is a space's secret store, as the space declares it.
+type SecretProvider struct {
+	// Vault is a secret of a Vault or OpenBao server, whose keys hold the
+	// values.
+	Vault *VaultSecret `json:"vault,omitempty"`
+}
+
+// VaultSecret is a secret of a Vault or OpenBao server's KV version 2
+// secrets engine.
+type VaultSecret struct {
+	Address string `json:"address"`
+	// Mount is the mount path of the secrets engine, and Path the path of
+	// the secret below it.
+	Mount string `json:"mount"`
+	Path  string `json:"path"`
 }
 
 // Spaces is the response that lists the spaces, in the order of their names.
