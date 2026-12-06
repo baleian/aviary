@@ -36,6 +36,9 @@ type formScreen struct {
 	checking bool
 	// found is what the check said, while the person decides.
 	found *found
+	// keys, if not nil, takes a key before the form does, and returns the key
+	// that the form takes in its place, which may be the same.
+	keys func(tea.KeyPressMsg) tea.KeyPressMsg
 	// send makes the request, and returns what to tell the person when it
 	// is made.
 	send    func() (string, error)
@@ -122,6 +125,9 @@ func (f *formScreen) update(msg tea.Msg) tea.Cmd {
 		}
 		return cmd
 	}
+	if pressed, ok := msg.(tea.KeyPressMsg); ok && f.keys != nil {
+		msg = f.keys(pressed)
+	}
 	model, cmd := f.form.Update(msg)
 	if form, ok := model.(*huh.Form); ok {
 		f.form = form
@@ -180,6 +186,24 @@ func (f *formScreen) view(width, height int) string {
 		lines[i] = " " + line
 	}
 	return strings.Join(lines, "\n")
+}
+
+// serverNamesShown returns the name of each server as a choice of servers
+// shows it: with the end of its ID where another server has its name, since
+// Huh tells the options of a multiple choice apart by what they show.
+func serverNamesShown(servers []v1.McpServer) []string {
+	named := map[string]int{}
+	for _, server := range servers {
+		named[server.Name]++
+	}
+	names := make([]string, len(servers))
+	for i, server := range servers {
+		names[i] = server.Name
+		if named[server.Name] > 1 {
+			names[i] += " " + mutedStyle.Render("#"+server.ID[max(len(server.ID)-6, 0):])
+		}
+	}
+	return names
 }
 
 // formWidth is the width of a form in a body of the width.
@@ -573,13 +597,14 @@ func agentForm(e *env, space v1.Space, h held, harnesses []string, had, from *v1
 	}
 	serverOptions := func() []huh.Option[string] {
 		var options []huh.Option[string]
-		for _, s := range h.servers {
+		names := serverNamesShown(h.servers)
+		for i, s := range h.servers {
 			status := mutedStyle.Render("stdio, runs in the sandbox")
 			if s.Transport == v1.TransportHTTP {
 				status = checked.label(s.ID, "tool")
 			}
 			// The field's border, the cursor and the mark come before an option.
-			option := optionIn(s.Name+"  "+status, e.width, 6)
+			option := optionIn(names[i]+"  "+status, e.width, 6)
 			options = append(options, huh.NewOption(option, s.ID).Selected(slices.Contains(servers, s.ID)))
 		}
 		return options

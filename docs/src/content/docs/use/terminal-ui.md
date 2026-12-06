@@ -113,8 +113,8 @@ number, send the answer. Anyone in the session may answer.
 
 `/mcp`, sent as a message, lists the space's MCP servers with what their
 checks found, the agent's marked and the session's picked: the servers that
-you pick are the session's from its next message, and the last line takes
-the agent's again. To a member of the space, it names the servers that are
+you pick are the session's from its next message. The last line picks the
+agent's in their place, which `enter` takes. To a member of the space, it names the servers that are
 on, which its editors change.
 
 ## Keys

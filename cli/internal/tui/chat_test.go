@@ -317,11 +317,53 @@ func TestTheMcpServersOfTheSession(t *testing.T) {
 	if fake.called("DELETE /v1/sessions/s1/mcp-servers") {
 		t.Error("the session's servers were reset")
 	}
+	// The last line picks the agent's servers in the list, which enter takes.
 	typing(t, a, "/mcp")
-	press(t, a, "enter", "down", "down", "x", "enter")
+	press(t, a, "enter", "down", "x")
+	shows(t, a, "✓ web  ✓ 1 tool")
+	press(t, a, "down", "x")
+	shows(t, a, "✓ docs  the agent's", "• web  ✓ 1 tool", "> • ↺ Back to the agent's servers")
+	press(t, a, "enter")
 	shows(t, a, "The session takes its agent's MCP servers from its next message.")
 	if !fake.called("DELETE /v1/sessions/s1/mcp-servers") {
 		t.Error("the session's servers were not reset to the agent's")
+	}
+}
+
+// Servers of the same name are told apart by the end of their IDs, in /mcp
+// and in an agent's form: picking one picks it alone.
+func TestServersOfTheSameName(t *testing.T) {
+	first, second := "0193a8b0-aaaa-7000-8000-00000000a111", "0193a8b0-bbbb-7000-8000-00000000b222"
+	responses := installation()
+	sessions(responses)
+	responses["GET /v1/sessions/s1/events"] = sessionSaid(t, v1.Session{ID: "s1", AgentID: "a1", Sandbox: "awake"})
+	responses["GET /v1/mcp-servers?space=team-a"] = v1.McpServers{McpServers: []v1.McpServer{
+		{ID: first, Space: "team-a", Name: "web", Transport: v1.TransportHTTP},
+		{ID: second, Space: "team-a", Name: "web", Transport: v1.TransportHTTP},
+	}}
+	for _, id := range []string{first, second} {
+		responses["PUT /v1/sessions/s1/mcp-servers/"+id] = v1.Session{ID: "s1"}
+	}
+	responses["POST /v1/agents"] = v1.Agent{ID: "a2", Name: "writer"}
+	fake, a := atReviewer(t, responses, newFakeAgent(nil))
+	press(t, a, "enter")
+	typing(t, a, "/mcp")
+	press(t, a, "enter")
+	shows(t, a, "web #00a111", "web #00b222")
+	press(t, a, "x", "enter")
+	shows(t, a, "The session takes these MCP servers from its next message.")
+	if !fake.called("PUT /v1/sessions/s1/mcp-servers/"+first) || fake.called("PUT /v1/sessions/s1/mcp-servers/"+second) {
+		t.Error("picking the first of the servers named web did not turn on the first alone")
+	}
+
+	press(t, a, "esc", "esc", "n")
+	typing(t, a, "writer")
+	press(t, a, "enter", "enter", "enter", "enter", "enter")
+	shows(t, a, "MCP servers", "web #00a111", "web #00b222")
+	press(t, a, "x", "enter", "enter")
+	var sent v1.Agent
+	if err := json.Unmarshal([]byte(fake.body("POST /v1/agents")), &sent); err != nil || !slices.Equal(sent.McpServers, []string{first}) {
+		t.Errorf("the agent's servers = %v, %v, want the first web alone", sent.McpServers, err)
 	}
 }
 
