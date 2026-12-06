@@ -449,21 +449,35 @@ func (l *listing) delete() tea.Cmd {
 // fill lays out the listed resources as the rows of a table.
 func (l *listing) fill() {
 	var cells [][]string
+	var ids []string
 	switch l.kind {
 	case agentsKind:
+		// Only the editors list the providers, whose names the column shows.
+		named := edits(l.env.me, l.space)
+		heads := []string{"Agent", "Harness", "Model", "Model provider", "Open sessions"}
 		for _, a := range l.held.agents {
 			open := ""
 			if a.OpenSessions > 0 {
 				open = strconv.Itoa(a.OpenSessions)
 			}
-			cells = append(cells, []string{a.Name, a.Harness, a.Model, mutedStyle.Render(l.held.providerName(a.Provider)), open})
+			ids = append(ids, a.ID)
+			if named {
+				cells = append(cells, []string{a.Name, a.Harness, a.Model, mutedStyle.Render(l.held.providerName(a.Provider)), open})
+			} else {
+				cells = append(cells, []string{a.Name, a.Harness, a.Model, open})
+			}
 		}
-		l.list.setTable([]string{"Agent", "Harness", "Model", "Model provider", "Open sessions"}, cells, 3)
+		flex := 3
+		if !named {
+			heads, flex = append(heads[:3:3], heads[4]), 2
+		}
+		l.list.setTable(heads, cells, flex, ids)
 	case providersKind:
 		for _, p := range l.held.providers {
+			ids = append(ids, p.ID)
 			cells = append(cells, []string{p.Name, p.URL, mutedStyle.Render(keyBrief(p)), l.statusCell(p.ID)})
 		}
-		l.list.setTable([]string{"Model provider", "URL", "Key", "Status"}, cells, 1)
+		l.list.setTable([]string{"Model provider", "URL", "Key", "Status"}, cells, 1, ids)
 	case serversKind:
 		names := serverNamesShown(l.held.servers)
 		for i, s := range l.held.servers {
@@ -471,9 +485,10 @@ func (l *listing) fill() {
 			if s.Transport == v1.TransportStdio {
 				where, status = strings.Join(append([]string{s.Command}, s.Args...), " "), mutedStyle.Render("stdio")
 			}
+			ids = append(ids, s.ID)
 			cells = append(cells, []string{names[i], s.Transport, mutedStyle.Render(where), status})
 		}
-		l.list.setTable([]string{"MCP server", "Transport", "Where", "Status"}, cells, 2)
+		l.list.setTable([]string{"MCP server", "Transport", "Where", "Status"}, cells, 2, ids)
 	}
 }
 

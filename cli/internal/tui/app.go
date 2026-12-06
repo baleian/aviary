@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -345,6 +346,7 @@ func (a *app) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 	case pushMsg:
+		a.leaveStatus()
 		a.stack = append(a.stack, msg.to)
 		return a, tea.Batch(msg.to.init(), msg.to.update(a.bodySize()))
 	case popMsg:
@@ -421,6 +423,7 @@ func (a *app) close() tea.Cmd {
 		c.close()
 	}
 	a.stack = a.stack[:len(a.stack)-1]
+	a.leaveStatus()
 	if r, ok := a.top().(resumer); ok {
 		return r.resume()
 	}
@@ -492,9 +495,51 @@ func (a *app) hintLine() string {
 		}
 		hints = append(hints, hint{"q", "quit"})
 	}
-	var parts []string
-	for _, h := range hints {
-		parts = append(parts, keyStyle.Render(h.key)+" "+mutedStyle.Render(h.does))
+	line := func(hs []hint) string {
+		parts := make([]string, len(hs))
+		for i, h := range hs {
+			parts[i] = keyStyle.Render(h.key) + " " + mutedStyle.Render(h.does)
+		}
+		return strings.Join(parts, mutedStyle.Render(" · "))
 	}
-	return cut(strings.Join(parts, mutedStyle.Render(" · ")), a.width-2)
+	if ansi.StringWidth(line(hints)) <= a.width-2 {
+		return line(hints)
+	}
+	// The hints do not fit: the keys that matter least go first, then the
+	// last ones, and the line ends with the key that lists them all.
+	more := hint{"?", "more"}
+	_, helps := a.top().(helper)
+	if capturing || !helps || slices.ContainsFunc(hints, func(h hint) bool { return h.key == "/help" }) {
+		more = hint{}
+	}
+	for _, key := range []string{"q", "r", "?", "esc"} {
+		if i := slices.IndexFunc(hints, func(h hint) bool { return h.key == key }); i >= 0 && len(hints) > 1 {
+			hints = slices.Delete(hints, i, i+1)
+			if ansi.StringWidth(line(hints)) <= a.width-2 {
+				break
+			}
+		}
+	}
+	shown := func(hs []hint) []hint {
+		if more.key != "" {
+			return append(slices.Clone(hs), more)
+		}
+		return hs
+	}
+	for len(hints) > 1 && ansi.StringWidth(line(shown(hints))) > a.width-2 {
+		if last := hints[len(hints)-1]; last.key == "/help" {
+			hints = slices.Delete(hints, len(hints)-2, len(hints)-1)
+		} else {
+			hints = hints[:len(hints)-1]
+		}
+	}
+	return cut(line(shown(hints)), a.width-2)
+}
+
+// leaveStatus takes down a failure when the screen changes, which stays
+// until then. A notice goes by itself.
+func (a *app) leaveStatus() {
+	if a.status.failed {
+		a.status = statusMsg{}
+	}
 }

@@ -262,11 +262,13 @@ func (s *agentScreen) follow(change spaceChange) tea.Cmd {
 func (s *agentScreen) show() {
 	s.shown = nil
 	var cells [][]string
+	var ids []string
 	for _, session := range s.sessions {
 		if session.EndedAt != nil && !s.ended {
 			continue
 		}
 		s.shown = append(s.shown, session)
+		ids = append(ids, session.ID)
 		last := ""
 		if session.LastTurn != nil {
 			last = session.LastTurn.State
@@ -276,7 +278,7 @@ func (s *agentScreen) show() {
 		}
 		cells = append(cells, []string{sandboxMark(session.Sandbox), titleOf(session), s.ownerCell(session), last, mutedStyle.Render(ago(lastActive(session))), mutedStyle.Render(when(session.CreatedAt)), mutedStyle.Render(sessionTokens(session))})
 	}
-	s.list.setTable([]string{"", "Session", "Owner", "Last turn", "Last activity", "Created", "Tokens"}, cells, 1)
+	s.list.setTable([]string{"", "Session", "Owner", "Last turn", "Last activity", "Created", "Tokens"}, cells, 1, ids)
 }
 
 // sessionTokens returns the tokens that the session has used in all.

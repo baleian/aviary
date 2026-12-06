@@ -104,14 +104,16 @@ func (h *home) update(msg tea.Msg) tea.Cmd {
 // fill lays out the spaces as the rows of a table.
 func (h *home) fill() {
 	cells := make([][]string, len(h.spaces))
+	ids := make([]string, len(h.spaces))
 	for i, space := range h.spaces {
 		agents := ""
 		if n, ok := h.agents[space.Name]; ok && n >= 0 {
 			agents = strconv.Itoa(n)
 		}
+		ids[i] = space.Name
 		cells[i] = []string{space.Name, roleOf(h.env.me, space), agents, mutedStyle.Render(storeOf(space))}
 	}
-	h.list.setTable([]string{"Space", "Role", "Agents", "Secret store"}, cells, 3)
+	h.list.setTable([]string{"Space", "Role", "Agents", "Secret store"}, cells, 3, ids)
 }
 
 // count returns the commands that count the agents of the first spaces, all

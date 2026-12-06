@@ -147,7 +147,9 @@ func (s *spaceSessions) follow(change spaceChange) tea.Cmd {
 // show lays out the sessions as the rows of the table.
 func (s *spaceSessions) show() {
 	var cells [][]string
+	var ids []string
 	for _, session := range s.sessions {
+		ids = append(ids, session.ID)
 		agent := session.AgentID
 		for _, each := range s.agents {
 			if each.ID == agent {
@@ -167,7 +169,7 @@ func (s *spaceSessions) show() {
 		}
 		cells = append(cells, []string{sandboxMark(session.Sandbox), agent, titleOf(session), owner, last, mutedStyle.Render(ago(session.ActiveAt))})
 	}
-	s.list.setTable([]string{"", "Agent", "Session", "Owner", "Last turn", "Last activity"}, cells, 2)
+	s.list.setTable([]string{"", "Agent", "Session", "Owner", "Last turn", "Last activity"}, cells, 2, ids)
 }
 
 func (s *spaceSessions) view(width, height int) string {

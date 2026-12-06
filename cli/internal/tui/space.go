@@ -324,7 +324,9 @@ func (s *spaceScreen) fillRecent() {
 	slices.SortStableFunc(s.shown, func(a, b v1.Session) int { return b.ActiveAt.Compare(a.ActiveAt) })
 	s.shown = s.shown[:min(len(s.shown), recentShown)]
 	var cells [][]string
+	var ids []string
 	for _, session := range s.shown {
+		ids = append(ids, session.ID)
 		agent := session.AgentID
 		for _, each := range s.held.agents {
 			if each.ID == agent {
@@ -340,7 +342,7 @@ func (s *spaceScreen) fillRecent() {
 		}
 		cells = append(cells, []string{agent, titleOf(session), last, mutedStyle.Render(ago(session.ActiveAt))})
 	}
-	s.recent.setTable([]string{"Agent", "Session", "Last turn", "Last activity"}, cells, 1)
+	s.recent.setTable([]string{"Agent", "Session", "Last turn", "Last activity"}, cells, 1, ids)
 	if len(cells) == 0 {
 		s.inRecent = false
 	}

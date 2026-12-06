@@ -467,8 +467,8 @@ func TestTheSandboxAsItIsReadied(t *testing.T) {
 func TestTheContextShown(t *testing.T) {
 	for window, want := range map[v1.ContextWindow]string{
 		{Used: 18342, Size: 258400}: "context 18k/258k (7%)",
-		{Used: 18342}:               "context 18k tokens",
-		{Used: 18}:                  "context 18 tokens",
+		{Used: 18342}:               "context 18k",
+		{Used: 18}:                  "context 18",
 	} {
 		if shown := contextOf(window); shown != want {
 			t.Errorf("contextOf(%+v) = %q, want %q", window, shown, want)

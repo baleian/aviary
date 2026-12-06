@@ -72,7 +72,7 @@ func TestTables(t *testing.T) {
 		t.Errorf("the first row = %q", got)
 	}
 	var l list
-	l.setTable([]string{"A"}, [][]string{{"1"}, {"2"}, {"3"}, {"4"}}, 0)
+	l.setTable([]string{"A"}, [][]string{{"1"}, {"2"}, {"3"}, {"4"}}, 0, nil)
 	if shown := ansi.Strip(l.view(20, 4)); !strings.Contains(shown, "1–2 / 4") {
 		t.Errorf("the list shows %q, want the range", shown)
 	}

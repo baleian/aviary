@@ -1156,23 +1156,24 @@ func (s *chatScreen) sandboxState() string {
 // and whether it has ended.
 func sessionState(session v1.Session, sandbox string, window *v1.ContextWindow, total bool) string {
 	state := sandboxMark(sandbox) + " " + mutedStyle.Render(orDash(sandbox))
+	if session.EndedAt != nil {
+		// The sandbox's last state means nothing once the session is over.
+		state = mutedStyle.Render("ended")
+	}
 	if window != nil {
 		state += mutedStyle.Render(" · " + contextOf(*window))
 	}
 	if total && session.Usage.TotalTokens > 0 {
-		state += mutedStyle.Render(" · " + tokens(uint64(session.Usage.TotalTokens)) + " tokens")
-	}
-	if session.EndedAt != nil {
-		state += mutedStyle.Render(" · ended")
+		state += mutedStyle.Render(" · " + tokens(uint64(session.Usage.TotalTokens)) + " tokens used")
 	}
 	return state
 }
 
 // contextOf says how full a context is, such as "context 18k/258k (7%)", or
-// "context 18k tokens" if the size of its window is not known.
+// "context 18k" if the size of its window is not known.
 func contextOf(window v1.ContextWindow) string {
 	if window.Size == 0 {
-		return "context " + tokens(window.Used) + " tokens"
+		return "context " + tokens(window.Used)
 	}
 	return fmt.Sprintf("context %s/%s (%d%%)", tokens(window.Used), tokens(window.Size), window.Used*100/window.Size)
 }

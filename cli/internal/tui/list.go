@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -24,8 +25,11 @@ type list struct {
 	// all are the cells of every row of a table, of which the filter keeps
 	// those whose cell in the column by has its text, and idx the place in
 	// all of each row that is shown.
-	all       [][]string
-	idx       []int
+	all [][]string
+	idx []int
+	// ids name the rows of all, so that the cursor stays on its row when the
+	// rows change.
+	ids       []string
 	by        int
 	filter    string
 	filtering bool
@@ -41,10 +45,35 @@ func (l *list) set(rows []string) {
 }
 
 // setTable replaces the rows with a table of the cells, under the heads, in
-// which the column flex takes what the others leave.
-func (l *list) setTable(heads []string, cells [][]string, flex int) {
-	l.heads, l.all, l.flex = heads, cells, flex
+// which the column flex takes what the others leave. The ids name the rows:
+// the cursor stays on the row it was on, or the nearest one if that is gone.
+func (l *list) setTable(heads []string, cells [][]string, flex int, ids []string) {
+	kept, was := "", l.cursor
+	if at := l.index(); at >= 0 && at < len(l.ids) {
+		kept = l.ids[at]
+	}
+	oldAll := l.ids
+	l.heads, l.all, l.flex, l.ids = heads, cells, flex, ids
 	l.apply()
+	if kept == "" {
+		return
+	}
+	if at := slices.Index(ids, kept); at >= 0 {
+		if shown := slices.Index(l.idx, at); shown >= 0 {
+			l.cursor = shown
+			return
+		}
+	}
+	// The row is gone: the nearest row that remains, after its place.
+	for i := slices.Index(oldAll, kept); i >= 0 && i < len(oldAll); i++ {
+		if at := slices.Index(ids, oldAll[i]); at >= 0 {
+			if shown := slices.Index(l.idx, at); shown >= 0 {
+				l.cursor = shown
+				return
+			}
+		}
+	}
+	l.cursor = min(was, max(len(l.rows)-1, 0))
 }
 
 // apply shows the rows of the table that the filter keeps.
