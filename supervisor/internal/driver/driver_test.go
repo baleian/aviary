@@ -1873,8 +1873,8 @@ func TestTheTitleOfTheHarnessGoesOnToClients(t *testing.T) {
 }
 
 // How full its context is, as the harness tells it, goes to the session's
-// stream rather than to the turn's. An event that does not tell it fails the
-// turn, as other events from the sandbox do.
+// stream rather than to the turn's. An event that does not tell it is
+// dropped, and the turn goes on.
 func TestTheContextGoesToTheSession(t *testing.T) {
 	i := install(t)
 	driver, _ := i.supervisor()
@@ -1908,8 +1908,12 @@ func TestTheContextGoesToTheSession(t *testing.T) {
 	given = i.service.Turn(t)
 	given.Tell("started", started)
 	given.Tell("context.update", map[string]int{"used": -1})
-	if ended := i.ended(turn.ID); !failed(ended, store.FailureRunner) {
+	given.Tell("finished", finished)
+	if ended := i.ended(turn.ID); ended.State != store.TurnCompleted {
 		t.Errorf("a turn with a wrong context event = %+v, %+v", ended, ended.Failure)
+	}
+	if held, err := i.events.ReadSession(ctx, session.ID, events.Start, 0); err != nil || held[len(held)-1].Type == events.SessionContext {
+		t.Errorf("the session's stream told the wrong context: %v", err)
 	}
 }
 
