@@ -258,6 +258,9 @@ func installation() map[string]any {
 		"GET /v1/mcp-servers?space=default":   v1.McpServers{},
 		"GET /v1/harnesses":                   v1.Harnesses{Harnesses: []v1.Harness{{Name: "codex"}, {Name: "opencode"}}},
 		"GET /v1/agents/a1/sessions?limit=50": v1.Sessions{},
+		"GET /a2a/agents/a1/.well-known/agent-card.json": map[string]any{
+			"supportedInterfaces": []map[string]string{{"url": "https://aviary.example.com/a2a/agents/a1"}},
+		},
 	}
 }
 
@@ -277,9 +280,27 @@ func TestGoingThroughASpace(t *testing.T) {
 	press(t, a, "esc", "m")
 	shows(t, a, "docs", "http", "https://docs.example.com/mcp")
 	press(t, a, "esc", "a")
-	shows(t, a, "reviewer", "opencode", "big", "models", "Review the change. …")
+	shows(t, a, "reviewer", "opencode", "big", "models", "Review the change. …",
+		"A2A address", "https://aviary.example.com/a2a/agents/a1")
 	press(t, a, "esc", "s")
 	shows(t, a, "Vault or OpenBao", "https://vault.example.com", "team-a/aviary", "openai", "key of the provider models")
+}
+
+// An agent's A2A address is the one that its card names. A client that
+// forwarded a port reaches the API at an address that no one else reaches:
+// its card names that, and the address is the API's path alone.
+func TestAgentAddressThroughAForwardedPort(t *testing.T) {
+	fake, api := serve(t, installation())
+	fake.set("GET /a2a/agents/a1/.well-known/agent-card.json", map[string]any{
+		"supportedInterfaces": []map[string]string{{"url": api.Address() + "/a2a/agents/a1"}},
+	})
+	api.Forwarded = true
+	a := open(t, api, "team-a")
+	press(t, a, "a")
+	shows(t, a, "A2A address", "/a2a/agents/a1")
+	if strings.Contains(screenOf(a), api.Address()) {
+		t.Errorf("the screen names the forwarded address %s:\n%s", api.Address(), screenOf(a))
+	}
 }
 
 // --space opens the space at once, and a space that the caller does not see

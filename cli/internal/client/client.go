@@ -22,6 +22,9 @@ import (
 type Client struct {
 	address string
 	http    *http.Client
+	// Forwarded reports that the client reaches the API through a port that
+	// it forwarded, at an address that no one else reaches.
+	Forwarded bool
 }
 
 // New returns a client of the API at address, such as http://127.0.0.1:8080.
@@ -115,6 +118,24 @@ func (c *Client) do(ctx context.Context, method, path string, body, into any) er
 		return nil
 	}
 	return json.Unmarshal(answer, into)
+}
+
+// AgentAddress returns the address at which the agent's card says that
+// clients call it over A2A.
+func (c *Client) AgentAddress(ctx context.Context, agent string) (string, error) {
+	var card struct {
+		Interfaces []struct {
+			URL string `json:"url"`
+		} `json:"supportedInterfaces"`
+	}
+	err := c.do(ctx, http.MethodGet, "/a2a/agents/"+url.PathEscape(agent)+"/.well-known/agent-card.json", nil, &card)
+	if err != nil {
+		return "", err
+	}
+	if len(card.Interfaces) == 0 {
+		return "", errors.New("the agent's card names no address")
+	}
+	return card.Interfaces[0].URL, nil
 }
 
 // Me returns who the API takes the caller for.

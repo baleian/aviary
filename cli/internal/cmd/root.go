@@ -116,12 +116,15 @@ func (o *options) connect(ctx context.Context) (*client.Client, func(), error) {
 		return nil, nil, err
 	}
 	stop := func() {}
-	if address == "" {
+	forwarded := address == ""
+	if forwarded {
 		if address, stop, err = client.Forward(ctx, o.cluster); err != nil {
 			return nil, nil, err
 		}
 	}
-	return client.New(address, &http.Client{Transport: o.transport()}), stop, nil
+	api := client.New(address, &http.Client{Transport: o.transport()})
+	api.Forwarded = forwarded
+	return api, stop, nil
 }
 
 func whoamiCommand(o *options) *cobra.Command {

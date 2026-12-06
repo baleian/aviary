@@ -45,7 +45,10 @@ type listing struct {
 type listingLoaded struct {
 	held      held
 	harnesses []string
-	err       error
+	// a2a is the address below which the agents are called over A2A, if
+	// the listing learned it.
+	a2a *string
+	err error
 }
 
 type deletedMsg struct {
@@ -74,19 +77,39 @@ func (l *listing) init() tea.Cmd { return l.load() }
 func (l *listing) resume() tea.Cmd { return l.load() }
 
 func (l *listing) load() tea.Cmd {
-	e, me, space, agents := l.env, l.env.me, l.space, l.kind == agentsKind
+	e, me, space, agents, known := l.env, l.env.me, l.space, l.kind == agentsKind, l.env.a2aKnown
 	return func() tea.Msg {
 		h, err := holdings(e, me, space)
 		var harnesses []string
+		var a2a *string
 		if err == nil && agents {
 			var listed []v1.Harness
 			listed, err = e.api.Harnesses(e.ctx)
 			for _, harness := range listed {
 				harnesses = append(harnesses, harness.Name)
 			}
+			if !known && len(h.agents) > 0 {
+				a2a = a2aOf(e, h.agents[0].ID)
+			}
 		}
-		return toMsg{l, listingLoaded{h, harnesses, err}}
+		return toMsg{l, listingLoaded{held: h, harnesses: harnesses, a2a: a2a, err: err}}
 	}
+}
+
+// a2aOf returns the address below which the agents are called over A2A, as
+// the card of the agent with the ID names it: the same for every agent. An
+// address of a port that the client forwarded is no one else's, and is
+// returned as empty. It returns nil if the card does not say.
+func a2aOf(e *env, agent string) *string {
+	address, err := e.api.AgentAddress(e.ctx, agent)
+	below, found := strings.CutSuffix(address, "/a2a/agents/"+agent)
+	if err != nil || !found {
+		return nil
+	}
+	if e.api.Forwarded && below == e.api.Address() {
+		below = ""
+	}
+	return &below
 }
 
 // follow takes what changed in the space.
@@ -119,6 +142,9 @@ func (l *listing) update(msg tea.Msg) tea.Cmd {
 			return refused(msg.err)
 		}
 		l.held, l.harnesses = msg.held, msg.harnesses
+		if msg.a2a != nil {
+			l.env.a2a, l.env.a2aKnown = *msg.a2a, true
+		}
 		l.list.set(l.rows())
 	case deletedMsg:
 		if msg.err != nil {
@@ -290,7 +316,7 @@ func (l *listing) details() []field {
 	at := l.list.cursor
 	switch l.kind {
 	case agentsKind:
-		return agentFields(l.held, l.held.agents[at])
+		return agentFields(l.held, l.held.agents[at], l.env.a2a)
 	case providersKind:
 		return providerFields(l.held.providers[at])
 	}
@@ -500,13 +526,16 @@ func serverFields(s v1.McpServer) []field {
 	return append(fields, field{"Created", when(s.CreatedAt)}, field{"Updated", when(s.UpdatedAt)})
 }
 
-func agentFields(h held, a v1.Agent) []field {
+// agentFields returns the agent's fields. a2a is the address below which
+// the agents are called over A2A, or empty for the API's path alone.
+func agentFields(h held, a v1.Agent, a2a string) []field {
 	instructions := mutedStyle.Render("none")
 	if a.Instructions != "" {
 		instructions = oneLine(a.Instructions)
 	}
 	return []field{
-		{"Name", headingStyle.Render(a.Name)}, {"ID", a.ID}, {"Description", orDash(a.Description)},
+		{"Name", headingStyle.Render(a.Name)}, {"ID", a.ID}, {"A2A address", a2a + "/a2a/agents/" + a.ID},
+		{"Description", orDash(a.Description)},
 		{"Harness", a.Harness}, {"Model", h.modelOf(a)},
 		{"MCP servers", orDash(strings.Join(h.serverNames(a.McpServers), ", "))},
 		{"Instructions", instructions}, {"Created", when(a.CreatedAt)},

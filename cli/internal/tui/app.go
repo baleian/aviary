@@ -23,6 +23,10 @@ type env struct {
 	width int
 	// shiftEnter reports that the terminal tells shift+enter from enter.
 	shiftEnter bool
+	// a2a is the address below which the agents' cards say that clients
+	// call them, once a2aKnown, or empty if no one else reaches it.
+	a2a      string
+	a2aKnown bool
 }
 
 // newLine names the key that begins a new line in a field of many lines, as
