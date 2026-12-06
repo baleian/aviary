@@ -7,6 +7,7 @@ import (
 
 	"charm.land/lipgloss/v2"
 	"github.com/a2aproject/a2a-go/v2/a2a"
+	"github.com/charmbracelet/x/ansi"
 
 	v1 "aviary/api/v1"
 )
@@ -42,9 +43,11 @@ type item struct {
 // turnBlock is a turn as a transcript shows it: the message that began it,
 // what the agent said and did, and how it ended.
 type turnBlock struct {
-	id     string
-	seq    int
-	sender string
+	id  string
+	seq int
+	// sender is the name of who sent the message, and issuer and subject
+	// who that is, where callers sign in.
+	sender, issuer, subject string
 	// said is the text of the message, and others counts its parts that
 	// are not text.
 	said   string
@@ -55,13 +58,21 @@ type turnBlock struct {
 	why string
 	// forgotten says what of the turn the agent no longer remembers.
 	forgotten string
+	// by is the stream whose task told the turn last: another stream of the
+	// same task does not change it, so that no event counts twice.
+	by *stream
+	// shown is the turn as last rendered, in shownWidth cells, until the
+	// turn changes.
+	shown      string
+	shownWidth int
+	changed    bool
 }
 
 // blockOf returns the turn as a transcript shows it.
-func blockOf(turn v1.Turn) turnBlock {
-	b := turnBlock{id: turn.ID, seq: turn.Seq, state: turn.State}
+func blockOf(turn v1.Turn) *turnBlock {
+	b := &turnBlock{id: turn.ID, seq: turn.Seq, state: turn.State, changed: true}
 	if turn.Sender != nil {
-		b.sender = turn.Sender.Name
+		b.sender, b.issuer, b.subject = turn.Sender.Name, turn.Sender.Issuer, turn.Sender.Subject
 	}
 	var message a2a.Message
 	if json.Unmarshal(turn.Message, &message) == nil {
@@ -124,7 +135,15 @@ func (b turnBlock) render(width int) string {
 	if b.others > 0 {
 		said += mutedStyle.Render(fmt.Sprintf(" [%d more parts]", b.others))
 	}
-	lines = append(lines, titleStyle.Render(who)+" "+headingStyle.Render(wrap(said, len(who)+1)))
+	// The lines of the message line up after who sent it.
+	inset := ansi.StringWidth(who) + 1
+	for i, line := range strings.Split(wrap(said, inset), "\n") {
+		if i == 0 {
+			lines = append(lines, titleStyle.Render(who)+" "+headingStyle.Render(line))
+		} else {
+			lines = append(lines, strings.Repeat(" ", inset)+headingStyle.Render(line))
+		}
+	}
 	saidAny := false
 	for _, it := range b.items {
 		switch it.Type {
@@ -173,11 +192,10 @@ func (b turnBlock) render(width int) string {
 			}
 		}
 	}
+	// A turn that runs has the line above the input.
 	switch b.state {
 	case v1.TurnQueued:
 		lines = append(lines, "  "+mutedStyle.Render("◌ queued"))
-	case v1.TurnRunning:
-		lines = append(lines, "  "+warnStyle.Render("… working"))
 	case v1.TurnCancelled:
 		lines = append(lines, "  "+warnStyle.Render("■ cancelled"))
 	case v1.TurnFailed:
@@ -242,11 +260,15 @@ func textIn(value any) string {
 	return ""
 }
 
-// renderBlocks renders the turns, oldest first, in width cells.
-func renderBlocks(blocks []turnBlock, width int) string {
-	var rendered []string
-	for _, b := range blocks {
-		rendered = append(rendered, b.render(width))
+// renderBlocks renders the turns, oldest first, in width cells. It renders
+// again only the turns that changed.
+func renderBlocks(blocks []*turnBlock, width int) string {
+	rendered := make([]string, len(blocks))
+	for i, b := range blocks {
+		if b.changed || b.shownWidth != width {
+			b.shown, b.shownWidth, b.changed = b.render(width), width, false
+		}
+		rendered[i] = b.shown
 	}
 	return strings.Join(rendered, "\n\n")
 }

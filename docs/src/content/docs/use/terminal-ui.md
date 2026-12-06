@@ -1,6 +1,6 @@
 ---
 title: Terminal UI
-description: Go through the spaces of an installation, what they hold, and their agents in a terminal UI.
+description: Go through the spaces of an installation, what they hold, and their agents, and talk to the agents, in a terminal UI.
 ---
 
 `aviary tui` opens a terminal UI over the installation that the
@@ -66,25 +66,42 @@ its last turn. Only the sessions that go on are listed: `a` lists those
 that ended too. `x`, then `y`, ends the session under the cursor and
 deletes its sandbox, and `e` changes the agent.
 
-`enter` on a session shows its conversation, the oldest turn at the top:
-each message with its sender, what the agent thought, the tools that it
-called with the first line of their output, its plan, the approval
-requests of its harness and their answers, and what it said. A turn that
-did not complete says how it ended, and a turn that the agent no longer
-remembers says so.
+## Talk to an agent
+
+`n` on an agent begins a session, and `enter` on a session continues it.
+The conversation fills the screen: the agent and the session at the top,
+with the session's sandbox and, once its harness tells it, how full its
+context is, its turns, the oldest at the top, and the input at the bottom.
+The first message of a new session begins it, and titles it until the
+harness gives it a title of its own.
+
+`enter` sends the message, and `shift+enter` or `ctrl+j` begins a new line.
+The agent's turn shows as it runs: what the agent thinks, the tools that it
+calls with the first line of their output, its plan, and what it says. A
+turn that did not complete says how it ended, and a turn that the agent no
+longer remembers says so.
+
+The conversation follows every turn of the session, whoever sends it. A
+message sent while another turn runs waits in the queue, below that turn,
+until its own turn begins. `esc` cancels your turn that runs, or else your
+message that waits in the queue, and otherwise goes back.
+
+When the agent's harness asks for permission, the request takes the place
+of the input with its options: `↑` `↓` and `enter`, or the option's
+number, send the answer. Anyone in the session may answer.
 
 ## Keys
 
 | Key | Does |
 | --- | --- |
 | `↑` `↓`, `enter` | Move, and open. |
-| `esc` | Go back to the screen before. |
-| `n`, `e`, `d` | Register, change, or delete. |
+| `esc` | Go back to the screen before. In a conversation, cancel your turn first. |
+| `n`, `e`, `d` | Register, change, or delete. On an agent, `n` begins a session. |
 | `@` | Fill the form of a new agent from a file. |
 | `x`, `a` | End a session, and list the sessions that ended too. |
+| `enter`, `ctrl+j` | Send a message, and begin a new line in it or in a field of many lines. |
 | `pgup`, `pgdown` | Scroll a conversation. |
-| `ctrl+j` | A new line, in a field of many lines. |
 | `r` | Load again. |
-| `q`, `ctrl+c` | Quit. |
+| `q`, `ctrl+c` | Quit. In a conversation, only `ctrl+c`. |
 
 When the API refuses a request, the line above the keys says why.

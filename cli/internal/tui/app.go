@@ -55,6 +55,12 @@ type fullScreen interface {
 	full() bool
 }
 
+// closer is a screen that ends what it runs when it closes, such as its
+// streams.
+type closer interface {
+	close()
+}
+
 // hint is a key that a screen takes, and what it does.
 type hint struct{ key, does string }
 
@@ -186,6 +192,9 @@ func (a *app) bodySize() tea.WindowSizeMsg {
 func (a *app) close() tea.Cmd {
 	if len(a.stack) == 1 {
 		return nil
+	}
+	if c, ok := a.top().(closer); ok {
+		c.close()
 	}
 	a.stack = a.stack[:len(a.stack)-1]
 	if r, ok := a.top().(resumer); ok {

@@ -1,0 +1,458 @@
+package tui
+
+import (
+	"encoding/json"
+	"errors"
+	"iter"
+	"slices"
+	"strings"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/a2aproject/a2a-go/v2/a2a"
+	"github.com/a2aproject/a2a-go/v2/a2aext/structuredinput"
+
+	v1 "aviary/api/v1"
+	"aviary/cli/internal/chat"
+	"aviary/cli/internal/client"
+)
+
+// stream is a stream of a turn's task: the stream that a message begins, or
+// a subscription to the task of a turn that goes on.
+type stream struct {
+	// task is the ID of the stream's task, once the stream tells it.
+	task string
+	// events has the stream's events, and is closed where the stream ends.
+	events chan streamItem
+	// sent is the turn of the message that began the stream, as the
+	// transcript shows it until the task is known, and text is the message.
+	sent *turnBlock
+	text string
+}
+
+type streamItem struct {
+	event a2a.Event
+	err   error
+}
+
+// streamed is the next event of a stream, or its end: more is false where
+// the stream ends, and err says why it failed.
+type streamed struct {
+	from  *stream
+	event a2a.Event
+	err   error
+	more  bool
+}
+
+// question is an approval request of a turn that waits for a person.
+type question struct {
+	turn    *turnBlock
+	task    a2a.TaskInfoProvider
+	request *structuredinput.Request
+	// what is what the harness is about to do.
+	what    string
+	options []option
+}
+
+// option is a possible answer to an approval request.
+type option struct{ id, name string }
+
+// streamOf returns a stream of the events that seq yields, which it reads
+// until it ends or done is closed.
+func streamOf(seq iter.Seq2[a2a.Event, error], done <-chan struct{}) *stream {
+	s := &stream{events: make(chan streamItem, 64)}
+	go func() {
+		defer close(s.events)
+		for event, err := range seq {
+			select {
+			case s.events <- streamItem{event, err}:
+			case <-done:
+				return
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	return s
+}
+
+// blockOfTask returns the turn of a task, as the activity extension tells it
+// in the task's metadata, with the message that began the turn.
+func blockOfTask(task *a2a.Task) *turnBlock {
+	var turn v1.Turn
+	if record, found := task.Metadata[chat.Activity]; found {
+		encoded, _ := json.Marshal(record)
+		// A record that cannot be read leaves the turn as the task has it.
+		_ = json.Unmarshal(encoded, &turn)
+	}
+	turn.ID = string(task.ID)
+	if turn.State == "" {
+		turn.State = stateOf(task.Status.State)
+	}
+	b := blockOf(turn)
+	if len(task.History) > 0 && task.History[0].Role == a2a.MessageRoleUser {
+		b.said, b.others = textOf(task.History[0])
+	}
+	return b
+}
+
+// stateOf returns the state of a turn whose task is in the state.
+func stateOf(state a2a.TaskState) string {
+	switch state {
+	case a2a.TaskStateSubmitted:
+		return v1.TurnQueued
+	case a2a.TaskStateCompleted:
+		return v1.TurnCompleted
+	case a2a.TaskStateCanceled:
+		return v1.TurnCancelled
+	case a2a.TaskStateFailed:
+		return v1.TurnFailed
+	case a2a.TaskStateRejected:
+		return v1.TurnExpired
+	}
+	return v1.TurnRunning
+}
+
+// ended reports whether a turn in the state has ended.
+func ended(state string) bool {
+	switch state {
+	case v1.TurnCompleted, v1.TurnCancelled, v1.TurnFailed, v1.TurnExpired:
+		return true
+	}
+	return false
+}
+
+// activityOf returns the event of the turn that an event of a stream tells,
+// as the activity extension has it in the event's metadata.
+func activityOf(metadata map[string]any) (string, json.RawMessage) {
+	told, _ := metadata[chat.Activity].(map[string]any)
+	eventType, _ := told["type"].(string)
+	data, _ := json.Marshal(told["data"])
+	return eventType, data
+}
+
+// apply changes the turn as an event of the turn tells, and returns the
+// title that the harness gives the session, if the event gives one.
+func (b *turnBlock) apply(eventType string, data json.RawMessage) (title string) {
+	b.changed = true
+	switch eventType {
+	case "message.delta", "thought.delta":
+		var piece struct {
+			Text   string `json:"text"`
+			Begins bool   `json:"begins"`
+		}
+		_ = json.Unmarshal(data, &piece)
+		kind := "message"
+		if eventType == "thought.delta" {
+			kind = "thought"
+		}
+		if last := len(b.items) - 1; !piece.Begins && last >= 0 && b.items[last].Type == kind {
+			b.items[last].Text += piece.Text
+		} else {
+			b.items = append(b.items, item{Type: kind, Text: piece.Text})
+		}
+	case "tool.call":
+		b.add("tool_call", data)
+	case "tool.update":
+		if i := b.find("tool_call", data); i >= 0 {
+			// Only the fields that the update has change.
+			_ = json.Unmarshal(data, &b.items[i])
+		} else {
+			b.add("tool_call", data)
+		}
+	case "plan.update":
+		if i := b.find("plan", nil); i >= 0 {
+			_ = json.Unmarshal(data, &b.items[i])
+		} else {
+			b.add("plan", data)
+		}
+	case "mcp.unsupported":
+		b.add("mcp_unsupported", data)
+	case "approval.requested":
+		b.add("approval", data)
+	case "approval.resolved":
+		if i := b.find("approval", data); i >= 0 {
+			_ = json.Unmarshal(data, &b.items[i])
+		}
+	case "session.update":
+		var session struct {
+			Title string `json:"title"`
+		}
+		_ = json.Unmarshal(data, &session)
+		return session.Title
+	case "turn.started":
+		b.state = v1.TurnRunning
+	case "turn.rewound":
+		// The turn's events follow again, from its start.
+		b.items = nil
+	case "turn.completed":
+		b.state = v1.TurnCompleted
+	case "turn.failed":
+		var failure v1.Failure
+		_ = json.Unmarshal(data, &failure)
+		if b.why = failure.Message; b.why == "" {
+			b.why = failure.Reason
+		}
+		b.state = v1.TurnFailed
+	case "turn.cancelled":
+		b.state = v1.TurnCancelled
+	case "turn.expired":
+		b.state = v1.TurnExpired
+	}
+	return ""
+}
+
+// add adds an item of the kind with the fields of data.
+func (b *turnBlock) add(kind string, data json.RawMessage) {
+	var it item
+	_ = json.Unmarshal(data, &it)
+	it.Type = kind
+	b.items = append(b.items, it)
+}
+
+// find returns the index of the last item of the kind with the ID that data
+// has, or of the kind if data is nil, or -1.
+func (b *turnBlock) find(kind string, data json.RawMessage) int {
+	var id struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(data, &id)
+	for i := len(b.items) - 1; i >= 0; i-- {
+		if b.items[i].Type == kind && (data == nil || b.items[i].ID == id.ID) {
+			return i
+		}
+	}
+	return -1
+}
+
+// questionOf returns the approval request that a status asks a person, or
+// nil if it asks none.
+func questionOf(turn *turnBlock, task a2a.TaskInfoProvider, status a2a.TaskStatus) *question {
+	if status.State != a2a.TaskStateInputRequired || status.Message == nil {
+		return nil
+	}
+	request, err := structuredinput.ParseRequest(status.Message)
+	if err != nil || request == nil || request.Schema == nil {
+		return nil
+	}
+	q := &question{turn: turn, task: task, request: request, what: request.Schema.Title}
+	if chosen := request.Schema.Properties["option"]; chosen != nil {
+		for _, each := range chosen.OneOf {
+			if each.Const == nil {
+				continue
+			}
+			id, _ := (*each.Const).(string)
+			name := each.Title
+			if name == "" {
+				name = id
+			}
+			q.options = append(q.options, option{id, name})
+		}
+	}
+	return q
+}
+
+// followAll follows the turns that have not ended.
+func (s *chatScreen) followAll() tea.Cmd {
+	var cmds []tea.Cmd
+	for _, b := range s.blocks {
+		if b.id != "" && !ended(b.state) && s.followed[b.id] == 0 {
+			cmds = append(cmds, s.follow(b.id))
+		}
+	}
+	return tea.Batch(cmds...)
+}
+
+// follow reads the stream of the task of a turn that goes on.
+func (s *chatScreen) follow(task string) tea.Cmd {
+	if s.remote == nil {
+		return nil
+	}
+	st := streamOf(s.remote.SubscribeToTask(s.ctx, &a2a.SubscribeToTaskRequest{ID: a2a.TaskID(task)}), s.ctx.Done())
+	st.task = task
+	s.followed[task]++
+	return tea.Batch(s.pull(st), s.spinUp())
+}
+
+// pull returns the command that reads the stream's next event.
+func (s *chatScreen) pull(st *stream) tea.Cmd {
+	return func() tea.Msg {
+		got, more := <-st.events
+		return toMsg{s, streamed{st, got.event, got.err, more}}
+	}
+}
+
+// told takes an event of the session: that a turn was queued, or how full
+// the context of the session's harness is.
+func (s *chatScreen) told(event client.Event) tea.Cmd {
+	if event.Context != nil {
+		s.window = event.Context
+		return nil
+	}
+	if event.Task == nil {
+		return nil
+	}
+	return s.queued(*event.Task)
+}
+
+// queued takes the event that a turn of the session was queued. The screen
+// follows a turn that it does not know of.
+func (s *chatScreen) queued(event v1.SessionEvent) tea.Cmd {
+	if b := s.block(event.Task); b != nil {
+		if b.seq == 0 {
+			b.seq = event.Seq
+			s.put(b)
+		}
+		return nil
+	}
+	if len(s.sending) > 0 {
+		// The turn may be that of a message that is being sent.
+		s.held = append(s.held, event)
+		return nil
+	}
+	b := &turnBlock{id: event.Task, seq: event.Seq, state: v1.TurnQueued, changed: true}
+	if event.Sender != nil {
+		b.sender, b.issuer, b.subject = event.Sender.Name, event.Sender.Issuer, event.Sender.Subject
+	}
+	s.put(b)
+	s.refresh(false)
+	return s.follow(event.Task)
+}
+
+// release takes the session's events that were held while messages were
+// being sent, once none is.
+func (s *chatScreen) release() tea.Cmd {
+	if len(s.sending) > 0 {
+		return nil
+	}
+	held := s.held
+	s.held = nil
+	var cmds []tea.Cmd
+	for _, event := range held {
+		cmds = append(cmds, s.queued(event))
+	}
+	return tea.Batch(cmds...)
+}
+
+// streamed takes the next event of a stream, or its end.
+func (s *chatScreen) streamed(msg streamed) tea.Cmd {
+	st := msg.from
+	if !msg.more || msg.err != nil {
+		return s.streamEnded(st, msg.err)
+	}
+	cmd := s.apply(st, msg.event)
+	s.refresh(false)
+	return tea.Batch(cmd, s.pull(st), s.spinUp())
+}
+
+// apply changes the turn of a stream's task as an event of the stream tells.
+func (s *chatScreen) apply(st *stream, event a2a.Event) tea.Cmd {
+	var cmds []tea.Cmd
+	switch event := event.(type) {
+	case *a2a.Task:
+		b := blockOfTask(event)
+		b.by = st
+		if st.task == "" {
+			// The agent took the message.
+			st.task = b.id
+			s.followed[b.id]++
+			s.remove(st.sent)
+			st.sent = nil
+			s.sending = slices.DeleteFunc(s.sending, func(other *stream) bool { return other == st })
+			if s.session.ID == "" {
+				// The screen titles a new session by its first message.
+				s.session.ID = event.ContextID
+				cmds = append(cmds, s.listen(), s.loadSession(), s.retitle(st.text))
+			}
+			cmds = append(cmds, s.release())
+		}
+		s.put(b)
+		s.ask(b, event, event.Status)
+	case *a2a.TaskStatusUpdateEvent:
+		b := s.block(string(event.TaskID))
+		if b == nil || b.by != st {
+			return nil
+		}
+		eventType, data := activityOf(event.Metadata)
+		if title := b.apply(eventType, data); title != "" {
+			// The screen takes the title that the harness gives.
+			cmds = append(cmds, s.retitle(title))
+		}
+		b.state = stateOf(event.Status.State)
+		if b.state == v1.TurnFailed && b.why == "" {
+			b.why, _ = textOf(event.Status.Message)
+		}
+		s.ask(b, &a2a.Task{ID: event.TaskID, ContextID: event.ContextID}, event.Status)
+		if eventType == "turn.started" || ended(b.state) {
+			// Turns that begin and end change the session's sandbox.
+			cmds = append(cmds, s.loadSession())
+		}
+	case *a2a.TaskArtifactUpdateEvent:
+		b := s.block(string(event.TaskID))
+		if b == nil || b.by != st {
+			return nil
+		}
+		b.apply(activityOf(event.Metadata))
+	}
+	return tea.Batch(cmds...)
+}
+
+// ask shows the approval request that the status of a turn asks, if it
+// asks one, and else hides the one that the turn asked.
+func (s *chatScreen) ask(b *turnBlock, task a2a.TaskInfoProvider, status a2a.TaskStatus) {
+	q := questionOf(b, task, status)
+	switch {
+	case q == nil:
+		if s.asking != nil && s.asking.turn.id == b.id {
+			s.asking = nil
+			s.layout()
+		}
+		return
+	case s.asking == nil || s.asking.turn.id != b.id || s.asking.request.ID != q.request.ID:
+		// The cursor stays on its option while the same request is asked.
+		s.choice = 0
+	}
+	s.asking = q
+	s.layout()
+}
+
+// streamEnded takes the end of a stream.
+func (s *chatScreen) streamEnded(st *stream, err error) tea.Cmd {
+	if st.task != "" {
+		s.followed[st.task]--
+	}
+	if s.ctx.Err() != nil {
+		return nil
+	}
+	if st.sent != nil {
+		// The agent did not take the message: it goes back to the input.
+		s.remove(st.sent)
+		s.sending = slices.DeleteFunc(s.sending, func(other *stream) bool { return other == st })
+		if strings.TrimSpace(s.input.Value()) == "" {
+			s.input.SetValue(st.text)
+		}
+		s.layout()
+		s.refresh(false)
+		if err == nil {
+			err = errors.New("the agent did not take the message")
+		}
+		return tea.Batch(refused(err), s.release())
+	}
+	b := s.block(st.task)
+	switch {
+	case b == nil || ended(b.state) || s.followed[st.task] > 0:
+		if err != nil {
+			return refused(err)
+		}
+		return nil
+	case err != nil:
+		return tea.Batch(refused(err), s.later(followAgain{st.task}, 3*time.Second))
+	case s.asking != nil && s.asking.turn.id == b.id:
+		// The stream of a task ends where it asks a person, and someone else
+		// may answer: the screen looks again in a while.
+		return s.later(followAgain{st.task}, 3*time.Second)
+	}
+	// The stream ended before the turn did.
+	return s.later(followAgain{st.task}, time.Second)
+}

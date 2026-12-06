@@ -1,0 +1,702 @@
+package tui
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"charm.land/bubbles/v2/key"
+	"charm.land/bubbles/v2/spinner"
+	"charm.land/bubbles/v2/textarea"
+	"charm.land/bubbles/v2/viewport"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/a2aproject/a2a-go/v2/a2a"
+	"github.com/a2aproject/a2a-go/v2/a2aext/structuredinput"
+	"github.com/charmbracelet/x/ansi"
+
+	v1 "aviary/api/v1"
+	"aviary/cli/internal/chat"
+	"aviary/cli/internal/client"
+)
+
+// turnsShown is how many of a session's newest turns a conversation shows.
+const turnsShown = 50
+
+// sending is the state of the turn of a message that is being sent, until
+// the agent takes it.
+const sending = "sending"
+
+// chatScreen is a conversation with an agent in a session: the session's
+// turns, the oldest at the top, which follow the turns as they run, whoever
+// sent them, and an input for the next message. A new conversation begins a
+// session with its first message.
+type chatScreen struct {
+	env   *env
+	agent v1.Agent
+	// session is the session, whose ID is empty until the first message of
+	// a new conversation begins it.
+	session v1.Session
+	// wanted is the title that the screen gives the session, and titling
+	// reports that a request to give it one is on its way.
+	wanted  string
+	titling bool
+	// window is how full the context of the session's harness is, as the
+	// session's events last told it, if they have.
+	window *v1.ContextWindow
+	// ctx is done when the screen closes, which ends its streams.
+	ctx    context.Context
+	stop   context.CancelFunc
+	remote Remote
+	// talkErr is why the screen cannot talk to the agent.
+	talkErr error
+	// blocks are the turns, in their order in the session; a turn whose
+	// number is not known yet is last.
+	blocks []*turnBlock
+	// followed counts the streams of each task that the screen reads.
+	followed map[string]int
+	// sending are the streams of messages whose tasks are not known yet,
+	// and held the session's events that came meanwhile, which may be of
+	// those tasks.
+	sending []*stream
+	held    []v1.SessionEvent
+	// lastEvent is the ID of the session's last event, after which the
+	// session's events go on when their stream breaks.
+	lastEvent string
+	// asking is the approval request on the screen, and choice the option
+	// under the cursor.
+	asking   *question
+	choice   int
+	scroll   viewport.Model
+	input    textarea.Model
+	spin     spinner.Model
+	spinning bool
+	width    int
+	height   int
+	loaded   bool
+	err      error
+}
+
+// Messages of a conversation.
+type (
+	chatLoaded struct {
+		session v1.Session
+		turns   []v1.Turn
+		err     error
+	}
+	sessionLoaded struct {
+		session v1.Session
+		err     error
+	}
+	sessionTitled struct {
+		title   string
+		session v1.Session
+		err     error
+	}
+	talking struct {
+		remote Remote
+		err    error
+	}
+	eventsOpened struct {
+		events *client.Events
+		err    error
+	}
+	sessionTold struct {
+		events *client.Events
+		event  client.Event
+		err    error
+	}
+	listenAgain struct{}
+	followAgain struct{ task string }
+	cancelled   struct{ err error }
+)
+
+func newChat(e *env, agent v1.Agent, session v1.Session) *chatScreen {
+	ctx, stop := context.WithCancel(e.ctx)
+	input := textarea.New()
+	input.ShowLineNumbers = false
+	input.Placeholder = "Write a message"
+	input.DynamicHeight, input.MinHeight, input.MaxHeight, input.MaxContentHeight = true, 1, 8, 1000
+	input.KeyMap.InsertNewline = key.NewBinding(key.WithKeys("shift+enter", "ctrl+j", "alt+enter"))
+	input.SetPromptFunc(2, func(info textarea.PromptInfo) string {
+		if info.LineNumber == 0 {
+			return "› "
+		}
+		return "  "
+	})
+	styles := textarea.DefaultStyles(true)
+	styles.Focused.CursorLine = lipgloss.NewStyle()
+	styles.Focused.Prompt = keyStyle
+	styles.Focused.Placeholder = mutedStyle
+	input.SetStyles(styles)
+	return &chatScreen{
+		env: e, agent: agent, session: session, ctx: ctx, stop: stop, followed: map[string]int{},
+		scroll: viewport.New(), input: input,
+		spin: spinner.New(spinner.WithSpinner(spinner.MiniDot), spinner.WithStyle(keyStyle)),
+	}
+}
+
+func (s *chatScreen) title() string {
+	if s.session.ID == "" {
+		return "New session"
+	}
+	return titleOf(s.session)
+}
+
+func (s *chatScreen) full() bool { return true }
+
+// capturing reports that the input takes every key.
+func (s *chatScreen) capturing() bool { return true }
+
+func (s *chatScreen) close() { s.stop() }
+
+func (s *chatScreen) init() tea.Cmd {
+	cmds := []tea.Cmd{s.input.Focus(), s.connect()}
+	if s.session.ID == "" {
+		s.loaded = true
+	} else {
+		// The turns load once the session's events are read, so that none
+		// is missed in between.
+		cmds = append(cmds, s.listen())
+	}
+	return tea.Batch(cmds...)
+}
+
+// connect returns the command that makes the client of the agent.
+func (s *chatScreen) connect() tea.Cmd {
+	talk, ctx, agent := s.env.config.Talk, s.ctx, s.agent.ID
+	return func() tea.Msg {
+		if talk == nil {
+			return toMsg{s, talking{err: errors.New("this UI does not talk to agents")}}
+		}
+		remote, err := talk(ctx, agent)
+		return toMsg{s, talking{remote, err}}
+	}
+}
+
+// listen returns the command that reads the session's events.
+func (s *chatScreen) listen() tea.Cmd {
+	e, ctx, id, after := s.env, s.ctx, s.session.ID, s.lastEvent
+	return func() tea.Msg {
+		events, err := e.api.SessionEvents(ctx, id, after)
+		return toMsg{s, eventsOpened{events, err}}
+	}
+}
+
+// next returns the command that reads the session's next event.
+func (s *chatScreen) next(events *client.Events) tea.Cmd {
+	return func() tea.Msg {
+		event, err := events.Next()
+		return toMsg{s, sessionTold{events, event, err}}
+	}
+}
+
+// load returns the command that loads the session and its newest turns.
+func (s *chatScreen) load() tea.Cmd {
+	e, ctx, id := s.env, s.ctx, s.session.ID
+	return func() tea.Msg {
+		session, err := e.api.Session(ctx, id)
+		if err != nil {
+			return toMsg{s, chatLoaded{err: err}}
+		}
+		turns, err := e.api.Turns(ctx, id, 0, turnsShown)
+		return toMsg{s, chatLoaded{session, turns, err}}
+	}
+}
+
+// loadSession returns the command that loads the session again, as its
+// sandbox changes.
+func (s *chatScreen) loadSession() tea.Cmd {
+	e, ctx, id := s.env, s.ctx, s.session.ID
+	return func() tea.Msg {
+		session, err := e.api.Session(ctx, id)
+		return toMsg{s, sessionLoaded{session, err}}
+	}
+}
+
+// retitle gives the session a title from the text, as the screen does with
+// the first message of a new session and with a title that the harness
+// gives the conversation.
+func (s *chatScreen) retitle(text string) tea.Cmd {
+	title := chat.Title(text)
+	if title == "" || title == s.wanted {
+		return nil
+	}
+	s.wanted, s.session.Title = title, title
+	return s.sendTitle()
+}
+
+// sendTitle sends the title that the screen gives the session, unless a
+// request is on its way, which sends it when it returns: requests go one at
+// a time, so that the last title stays.
+func (s *chatScreen) sendTitle() tea.Cmd {
+	if s.titling || s.session.ID == "" {
+		return nil
+	}
+	s.titling = true
+	e, ctx, id, title := s.env, s.ctx, s.session.ID, s.wanted
+	return func() tea.Msg {
+		session, err := e.api.TitleSession(ctx, id, title)
+		return toMsg{s, sessionTitled{title, session, err}}
+	}
+}
+
+// later returns the command that gives the screen msg after a while.
+func (s *chatScreen) later(msg tea.Msg, after time.Duration) tea.Cmd {
+	return tea.Tick(after, func(time.Time) tea.Msg { return toMsg{s, msg} })
+}
+
+func (s *chatScreen) update(msg tea.Msg) tea.Cmd {
+	switch msg := msg.(type) {
+	case talking:
+		s.remote, s.talkErr = msg.remote, msg.err
+		if msg.err != nil {
+			return refused(msg.err)
+		}
+		return s.followAll()
+	case eventsOpened:
+		var cmds []tea.Cmd
+		if !s.loaded {
+			cmds = append(cmds, s.load())
+		}
+		if msg.err != nil {
+			cmds = append(cmds, s.later(listenAgain{}, 3*time.Second))
+		} else {
+			cmds = append(cmds, s.next(msg.events))
+		}
+		return tea.Batch(cmds...)
+	case sessionTold:
+		if msg.err != nil {
+			msg.events.Close()
+			if s.ctx.Err() != nil {
+				return nil
+			}
+			s.lastEvent = msg.events.Last()
+			return s.later(listenAgain{}, time.Second)
+		}
+		s.lastEvent = msg.events.Last()
+		return tea.Batch(s.told(msg.event), s.next(msg.events))
+	case listenAgain:
+		return s.listen()
+	case chatLoaded:
+		s.loaded, s.err = true, msg.err
+		if msg.err != nil {
+			return refused(msg.err)
+		}
+		s.session = msg.session
+		for _, turn := range msg.turns {
+			// A turn that a stream told already is as new as the list.
+			if s.block(turn.ID) == nil {
+				s.put(blockOf(turn))
+			}
+		}
+		s.layout()
+		s.refresh(true)
+		return s.followAll()
+	case sessionLoaded:
+		if msg.err == nil {
+			s.session = msg.session
+			if s.titling {
+				// The request on its way gives the session this title.
+				s.session.Title = s.wanted
+			}
+			s.layout()
+		}
+	case sessionTitled:
+		s.titling = false
+		switch {
+		case msg.err != nil:
+			return refused(msg.err)
+		case msg.title != s.wanted:
+			// A later title waits.
+			return s.sendTitle()
+		}
+		s.session = msg.session
+		s.layout()
+	case streamed:
+		return s.streamed(msg)
+	case followAgain:
+		if b := s.block(msg.task); b != nil && !ended(b.state) && s.followed[msg.task] == 0 {
+			return s.follow(msg.task)
+		}
+	case cancelled:
+		if msg.err != nil {
+			return refused(msg.err)
+		}
+		// The turn tells how it ended.
+		return func() tea.Msg { return statusMsg{} }
+	case spinner.TickMsg:
+		if s.busy() == "" {
+			s.spinning = false
+			return nil
+		}
+		var cmd tea.Cmd
+		s.spin, cmd = s.spin.Update(msg)
+		return cmd
+	case tea.WindowSizeMsg:
+		s.resize(msg.Width, msg.Height)
+	case tea.KeyPressMsg:
+		return s.key(msg)
+	default:
+		// Such as the blink of the input's cursor.
+		var cmd tea.Cmd
+		s.input, cmd = s.input.Update(msg)
+		return cmd
+	}
+	return nil
+}
+
+// key takes a key that the person pressed.
+func (s *chatScreen) key(msg tea.KeyPressMsg) tea.Cmd {
+	switch msg.String() {
+	case "esc":
+		return s.escape()
+	case "pgup", "pgdown":
+		var cmd tea.Cmd
+		s.scroll, cmd = s.scroll.Update(msg)
+		return cmd
+	}
+	if q := s.asking; q != nil {
+		switch name := msg.String(); name {
+		case "up", "k":
+			s.choice = max(s.choice-1, 0)
+		case "down", "j":
+			s.choice = min(s.choice+1, len(q.options)-1)
+		case "enter":
+			return s.answer(s.choice)
+		default:
+			if n, err := strconv.Atoi(name); err == nil {
+				return s.answer(n - 1)
+			}
+		}
+		return nil
+	}
+	if s.session.EndedAt != nil {
+		return nil
+	}
+	if msg.String() == "enter" {
+		return s.send()
+	}
+	var cmd tea.Cmd
+	s.input, cmd = s.input.Update(msg)
+	s.layout()
+	return cmd
+}
+
+// escape cancels the person's turn that runs, or else the one that waits in
+// the queue, or else closes the screen.
+func (s *chatScreen) escape() tea.Cmd {
+	b := s.mine()
+	if b == nil || s.remote == nil {
+		return back
+	}
+	remote, ctx, id := s.remote, s.ctx, b.id
+	return tea.Batch(told("Cancelling the turn…"), func() tea.Msg {
+		// The turn is cancelled even if the screen closes meanwhile.
+		ctx, stop := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer stop()
+		_, err := remote.CancelTask(ctx, &a2a.CancelTaskRequest{ID: a2a.TaskID(id)})
+		return toMsg{s, cancelled{err}}
+	})
+}
+
+// mine returns the person's newest turn that runs, or else the newest one
+// that waits in the queue, or nil.
+func (s *chatScreen) mine() *turnBlock {
+	var queued *turnBlock
+	for _, b := range slices.Backward(s.blocks) {
+		if b.id == "" || b.issuer != s.env.me.Issuer || b.subject != s.env.me.Subject {
+			continue
+		}
+		switch b.state {
+		case v1.TurnRunning:
+			return b
+		case v1.TurnQueued:
+			if queued == nil {
+				queued = b
+			}
+		}
+	}
+	return queued
+}
+
+// send sends what the input holds as a message.
+func (s *chatScreen) send() tea.Cmd {
+	text := strings.TrimSpace(s.input.Value())
+	switch {
+	case text == "":
+		return nil
+	case s.remote == nil && s.talkErr != nil:
+		return refused(s.talkErr)
+	case s.remote == nil:
+		return told("Connecting to the agent…")
+	case s.session.ID == "" && len(s.sending) > 0:
+		// Another message would begin another session.
+		return told("The first message begins the session: wait until the agent takes it.")
+	}
+	s.input.Reset()
+	sent := &turnBlock{said: text, issuer: s.env.me.Issuer, subject: s.env.me.Subject, state: sending, changed: true}
+	s.put(sent)
+	message := a2a.NewMessage(a2a.MessageRoleUser, a2a.NewTextPart(text))
+	message.ContextID = s.session.ID
+	st := streamOf(s.remote.SendStreamingMessage(s.ctx, &a2a.SendMessageRequest{Message: message}), s.ctx.Done())
+	st.sent, st.text = sent, text
+	s.sending = append(s.sending, st)
+	s.layout()
+	s.refresh(true)
+	return tea.Batch(s.pull(st), s.spinUp())
+}
+
+// answer answers the approval request on the screen with its option at i.
+func (s *chatScreen) answer(i int) tea.Cmd {
+	q := s.asking
+	if q == nil || s.remote == nil || i < 0 || i >= len(q.options) {
+		return nil
+	}
+	message, err := structuredinput.NewResponse(q.task, q.request, map[string]string{"option": q.options[i].id})
+	if err != nil {
+		return refused(err)
+	}
+	s.asking = nil
+	st := streamOf(s.remote.SendStreamingMessage(s.ctx, &a2a.SendMessageRequest{Message: message}), s.ctx.Done())
+	st.task = q.turn.id
+	s.followed[st.task]++
+	s.layout()
+	return tea.Batch(s.pull(st), s.spinUp())
+}
+
+// block returns the turn of the task, or nil.
+func (s *chatScreen) block(task string) *turnBlock {
+	for _, b := range s.blocks {
+		if b.id != "" && b.id == task {
+			return b
+		}
+	}
+	return nil
+}
+
+// put puts the turn in its place, in place of the turn of the same task.
+func (s *chatScreen) put(b *turnBlock) {
+	b.changed = true
+	if i := slices.IndexFunc(s.blocks, func(have *turnBlock) bool { return have == b || b.id != "" && have.id == b.id }); i >= 0 {
+		s.blocks[i] = b
+	} else {
+		s.blocks = append(s.blocks, b)
+	}
+	order := func(b *turnBlock) int {
+		if b.seq == 0 {
+			return int(^uint(0) >> 1)
+		}
+		return b.seq
+	}
+	slices.SortStableFunc(s.blocks, func(a, b *turnBlock) int { return order(a) - order(b) })
+}
+
+// remove removes the turn.
+func (s *chatScreen) remove(b *turnBlock) {
+	s.blocks = slices.DeleteFunc(s.blocks, func(have *turnBlock) bool { return have == b })
+}
+
+// busy returns what goes on, as the line above the input says it, or empty.
+func (s *chatScreen) busy() string {
+	if len(s.sending) > 0 {
+		return "Sending…"
+	}
+	for _, b := range s.blocks {
+		switch {
+		case b.state != v1.TurnRunning || s.asking != nil && s.asking.turn.id == b.id:
+			continue
+		case b.issuer == s.env.me.Issuer && b.subject == s.env.me.Subject:
+			return "Working…"
+		case b.sender == "":
+			return "Another turn runs…"
+		}
+		return b.sender + "'s turn runs…"
+	}
+	for _, b := range s.blocks {
+		if b.state == v1.TurnQueued {
+			// Such as for the session's sandbox.
+			return "Waiting to start…"
+		}
+	}
+	return ""
+}
+
+// spinUp returns the command that starts the spinner if something goes on
+// and it does not spin.
+func (s *chatScreen) spinUp() tea.Cmd {
+	if s.spinning || s.busy() == "" {
+		return nil
+	}
+	s.spinning = true
+	return s.spin.Tick
+}
+
+// resize fits the conversation to a screen of width by height cells.
+func (s *chatScreen) resize(width, height int) {
+	s.width, s.height = width, height
+	s.input.SetWidth(max(width-6, 10))
+	s.layout()
+}
+
+// layout gives the conversation the lines that the head and the input leave.
+func (s *chatScreen) layout() {
+	if s.width == 0 {
+		return
+	}
+	height := max(s.height-3-s.bottomHeight(), 3)
+	if s.scroll.Width() != s.width-1 || s.scroll.Height() != height {
+		s.scroll.SetWidth(s.width - 1)
+		s.scroll.SetHeight(height)
+		s.refresh(false)
+	}
+}
+
+// refresh renders the turns into the conversation, at its bottom if bottom
+// or if it was there.
+func (s *chatScreen) refresh(bottom bool) {
+	if s.width == 0 {
+		return
+	}
+	at := s.scroll.AtBottom()
+	s.scroll.SetContent(renderBlocks(s.blocks, s.width-3))
+	if bottom || at {
+		s.scroll.GotoBottom()
+	}
+}
+
+// bottomHeight returns how many lines the input, or what replaces it, takes.
+func (s *chatScreen) bottomHeight() int {
+	switch {
+	case s.asking != nil:
+		return len(s.asking.options) + 3
+	case s.session.EndedAt != nil:
+		return 1
+	}
+	return s.input.Height() + 2
+}
+
+func (s *chatScreen) view(width, height int) string {
+	if s.width != width || s.height != height {
+		s.resize(width, height)
+	}
+	var body string
+	switch {
+	case s.err != nil:
+		body = " " + errorStyle.Render(explain(s.err))
+	case !s.loaded:
+		body = " " + mutedStyle.Render("Loading…")
+	case len(s.blocks) == 0 && s.session.ID == "":
+		body = " " + mutedStyle.Render("A new session with "+s.agent.Name+": the first message begins it, and titles it.")
+	case len(s.blocks) == 0:
+		body = " " + mutedStyle.Render("No turns.")
+	default:
+		lines := strings.Split(s.scroll.View(), "\n")
+		for i, line := range lines {
+			lines[i] = " " + line
+		}
+		body = strings.Join(lines, "\n")
+	}
+	activity := ""
+	if doing := s.busy(); doing != "" {
+		activity = " " + s.spin.View() + " " + warnStyle.Render(doing)
+		if does := s.escapes(); does != "back" {
+			activity += mutedStyle.Render("  esc: " + does)
+		}
+	}
+	return strings.Join([]string{
+		s.head(width), mutedStyle.Render(strings.Repeat("─", width)),
+		fit(body, width, s.scroll.Height()), activity, s.bottom(width),
+	}, "\n")
+}
+
+// head returns the line that heads the conversation: the agent and the
+// session, and the session's state at the right.
+func (s *chatScreen) head(width int) string {
+	left := " " + brand() + mutedStyle.Render(" · ") + s.agent.Name + mutedStyle.Render(" · ") + headingStyle.Render(cut(s.title(), 60))
+	right := mutedStyle.Render("new") + " "
+	if s.session.ID != "" {
+		right = sessionState(s.session, s.window) + " "
+	}
+	gap := width - ansi.StringWidth(left) - ansi.StringWidth(right)
+	return left + strings.Repeat(" ", max(gap, 2)) + right
+}
+
+// bottom returns the input, or the approval request in its place.
+func (s *chatScreen) bottom(width int) string {
+	box := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).Padding(0, 1).MarginLeft(1).Width(width - 2)
+	switch {
+	case s.asking != nil:
+		q := s.asking
+		lines := []string{warnStyle.Render("? ") + headingStyle.Render(cut("Permission: "+q.what, width-10))}
+		for i, offered := range q.options {
+			mark := "  "
+			if i == s.choice {
+				mark = keyStyle.Render("▸ ")
+			}
+			lines = append(lines, mark+fmt.Sprintf("%d. %s", i+1, offered.name))
+		}
+		return box.BorderForeground(amber).Render(strings.Join(lines, "\n"))
+	case s.session.EndedAt != nil:
+		return " " + mutedStyle.Render("The session has ended: begin another with n on the agent's screen.")
+	}
+	return box.BorderForeground(grey).Render(s.input.View())
+}
+
+// escapes says what esc does.
+func (s *chatScreen) escapes() string {
+	switch b := s.mine(); {
+	case b == nil || s.remote == nil:
+		return "back"
+	case b.state == v1.TurnQueued:
+		return "cancel your queued message"
+	}
+	return "cancel your turn"
+}
+
+func (s *chatScreen) hints() []hint {
+	esc := hint{"esc", s.escapes()}
+	if s.asking != nil {
+		return []hint{{"↑↓", "choose"}, {"enter", "answer"}, {"pgup pgdn", "scroll"}, esc, {"ctrl+c", "quit"}}
+	}
+	return []hint{{"enter", "send"}, {"ctrl+j", "new line"}, {"pgup pgdn", "scroll"}, esc, {"ctrl+c", "quit"}}
+}
+
+// sessionState says what state a session is in: its sandbox's, how full its
+// harness's context is if the window is known, and whether it has ended.
+func sessionState(session v1.Session, window *v1.ContextWindow) string {
+	state := sandboxMark(session.Sandbox) + " " + mutedStyle.Render(orDash(session.Sandbox))
+	if window != nil {
+		state += mutedStyle.Render(" · " + contextOf(*window))
+	}
+	if session.EndedAt != nil {
+		state += mutedStyle.Render(" · ended")
+	}
+	return state
+}
+
+// contextOf says how full a context is, such as "context 18k/258k (7%)", or
+// "context 18k" if the size of its window is not known.
+func contextOf(window v1.ContextWindow) string {
+	if window.Size == 0 {
+		return "context " + tokens(window.Used)
+	}
+	return fmt.Sprintf("context %s/%s (%d%%)", tokens(window.Used), tokens(window.Size), window.Used*100/window.Size)
+}
+
+// tokens returns a count of tokens as a person reads it, such as 1.8k.
+func tokens(count uint64) string {
+	switch {
+	case count >= 1_000_000:
+		return fmt.Sprintf("%.1fM", float64(count)/1_000_000)
+	case count >= 10_000:
+		return fmt.Sprintf("%dk", count/1000)
+	case count >= 1000:
+		return fmt.Sprintf("%.1fk", float64(count)/1000)
+	}
+	return fmt.Sprint(count)
+}

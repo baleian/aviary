@@ -92,8 +92,10 @@ func (s *agentScreen) update(msg tea.Msg) tea.Cmd {
 		switch msg.String() {
 		case "enter":
 			if len(s.shown) > 0 {
-				return push(newSessionScreen(s.env, s.agent, s.shown[s.list.cursor]))
+				return push(newChat(s.env, s.agent, s.shown[s.list.cursor]))
 			}
+		case "n":
+			return push(newChat(s.env, s.agent, v1.Session{}))
 		case "a":
 			s.ended = !s.ended
 			s.show()
@@ -193,7 +195,11 @@ func (s *agentScreen) hero(width int) []string {
 			awake++
 		}
 	}
-	lines = append(lines, " "+mutedStyle.Render(fmt.Sprintf("%d sessions go on, %d of them awake", open, awake)))
+	goOn := fmt.Sprintf("%d sessions go on", open)
+	if open == 1 {
+		goOn = "1 session goes on"
+	}
+	lines = append(lines, " "+mutedStyle.Render(fmt.Sprintf("%s, %d of them awake", goOn, awake)))
 	return lines
 }
 
@@ -201,7 +207,7 @@ func (s *agentScreen) hints() []hint {
 	if s.confirming {
 		return []hint{{"y", "end it"}, {"any other key", "keep"}}
 	}
-	return []hint{{"enter", "open"}, {"x", "end"}, {"a", "ended too"}, {"e", "edit agent"}, {"r", "reload"}}
+	return []hint{{"n", "new session"}, {"enter", "continue"}, {"x", "end"}, {"a", "ended too"}, {"e", "edit agent"}, {"r", "reload"}}
 }
 
 func (s *agentScreen) capturing() bool { return s.confirming }

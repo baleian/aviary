@@ -37,6 +37,9 @@ type refusal struct {
 	v1.Error
 }
 
+// sse is a response of server-sent events, which ends after them.
+type sse string
+
 func serve(t *testing.T, responses map[string]any) (*api, *client.Client) {
 	t.Helper()
 	fake := &api{responses: responses, sent: map[string]string{}}
@@ -49,8 +52,9 @@ func (f *api) serve(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	route := r.Method + " " + r.URL.Path
+	var body []byte
 	if r.Body != nil {
-		body, _ := io.ReadAll(r.Body)
+		body, _ = io.ReadAll(r.Body)
 		f.sent[route] = string(body)
 	}
 	response, found := f.responses[route]
@@ -59,6 +63,13 @@ func (f *api) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	switch response := response.(type) {
+	case func(body string) any:
+		_ = json.NewEncoder(w).Encode(response(string(body)))
+		return
+	case sse:
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte(response))
+		return
 	case refusal:
 		w.WriteHeader(response.status)
 		_ = json.NewEncoder(w).Encode(response.Error)
@@ -89,10 +100,15 @@ func (f *api) body(route string) string {
 	return f.sent[route]
 }
 
-// open returns the UI over the API, as Run starts it, once it has loaded.
-func open(t *testing.T, api *client.Client, space string) *app {
+// open returns the UI over the API, as Run starts it, once it has loaded,
+// which talks to the agent if it is given one.
+func open(t *testing.T, api *client.Client, space string, agent ...Remote) *app {
 	t.Helper()
-	e := &env{ctx: context.Background(), api: api, config: Config{API: api, Space: space}}
+	config := Config{API: api, Space: space}
+	if len(agent) > 0 {
+		config.Talk = func(context.Context, string) (Remote, error) { return agent[0], nil }
+	}
+	e := &env{ctx: context.Background(), api: api, config: config}
 	first := []screen{newHome(e)}
 	if space != "" {
 		first = append(first, newSpaceNamed(e, space))
@@ -508,7 +524,7 @@ func TestAnAgentsSessions(t *testing.T) {
 	fake, api := serve(t, responses)
 	a := open(t, api, "team-a")
 	press(t, a, "a", "enter")
-	shows(t, a, "reviewer", "opencode · big of models · MCP: docs", "1 sessions go on, 1 of them awake",
+	shows(t, a, "reviewer", "opencode · big of models · MCP: docs", "1 session goes on, 1 of them awake",
 		"● Review the release notes", "failed")
 	if strings.Contains(screenOf(a), "Old talk") {
 		t.Errorf("an ended session is listed:\n%s", screenOf(a))

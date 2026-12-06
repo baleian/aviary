@@ -33,7 +33,10 @@ With --space or $AVIARY_SPACE, the UI opens that space.`,
 			klog.SetOutput(io.Discard)
 			klog.LogToStderr(false)
 			return o.run(command, func(ctx context.Context, api *client.Client) error {
-				return tui.Run(ctx, tui.Config{API: api, Space: o.spaceName()})
+				talk := func(ctx context.Context, agent string) (tui.Remote, error) {
+					return o.remote(ctx, api, agent)
+				}
+				return tui.Run(ctx, tui.Config{API: api, Space: o.spaceName(), Talk: talk})
 			})
 		},
 	}

@@ -27,6 +27,14 @@ func (e extending) RoundTrip(request *http.Request) (*http.Response, error) {
 	return e.next.RoundTrip(request)
 }
 
+// remote returns an A2A client of the agent with the ID, which asks for the
+// activity extension.
+func (o *options) remote(ctx context.Context, api *client.Client, agent string) (*a2aclient.Client, error) {
+	transport := extending{extensions: chat.Activity, next: o.transport()}
+	served := []*a2a.AgentInterface{a2a.NewAgentInterface(api.Address()+"/a2a/agents/"+agent, a2a.TransportProtocolHTTPJSON)}
+	return a2aclient.NewFromEndpoints(ctx, served, a2aclient.WithRESTTransport(&http.Client{Transport: transport}))
+}
+
 func chatCommand(o *options) *cobra.Command {
 	var session, message string
 	var history int
@@ -50,9 +58,7 @@ to the standard output.`,
 				if err != nil {
 					return err
 				}
-				transport := extending{extensions: chat.Activity, next: o.transport()}
-				served := []*a2a.AgentInterface{a2a.NewAgentInterface(api.Address()+"/a2a/agents/"+agent, a2a.TransportProtocolHTTPJSON)}
-				remote, err := a2aclient.NewFromEndpoints(ctx, served, a2aclient.WithRESTTransport(&http.Client{Transport: transport}))
+				remote, err := o.remote(ctx, api, agent)
 				if err != nil {
 					return err
 				}
