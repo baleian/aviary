@@ -41,20 +41,25 @@ on a session continues it.
 
 `enter` sends a message, and `shift+enter` or `ctrl+j` begins a new line.
 The conversation shows every turn of the session, whoever sends it. A
-message sent while a turn runs waits for it. `esc` cancels your running turn
-or waiting message.
+message sent while a turn runs waits for it. `ctrl+x` cancels your running
+turn or waiting message, and for an administrator, with no turn of their own,
+another person's running turn. `esc` leaves the conversation, and the turn
+goes on.
 
 When the harness asks for permission, pick an option with `↑` `↓` and
 `enter`, or type its number. Anyone in the session may answer.
 
-`/mcp` picks the MCP servers that the session uses from its next message.
+`/mcp` picks the MCP servers that the session uses from its next message, and
+`/help` lists the keys of a conversation.
 
 ## Keys
 
 | Key | Does |
 | --- | --- |
 | `↑` `↓`, `enter` | Move, and open. |
-| `esc` | Go back. In a conversation, cancel your turn first. |
+| `esc` | Go back. In a conversation, the turn goes on. |
+| `ctrl+x` | In a conversation, cancel your turn. |
+| `?` | List the keys of the screen. |
 | `n`, `e`, `d` | Register, change, or delete. On an agent, `n` begins a session. |
 | `x`, `a` | End the session under the cursor, and show ended sessions too. |
 | `pgup`, `pgdown` | Scroll a conversation. |
