@@ -86,6 +86,12 @@ type closer interface {
 	close()
 }
 
+// follower is a screen that follows what changes in its space, as the screen
+// of the space reads it from the space's events.
+type follower interface {
+	follow(change spaceChange) tea.Cmd
+}
+
 // hint is a key that a screen takes, and what it does.
 type hint struct{ key, does string }
 
@@ -102,6 +108,13 @@ type (
 	toMsg struct {
 		to  screen
 		msg tea.Msg
+	}
+	// spaceChange is what changed in the named space, for every screen that
+	// follows it: an event of the space, or none where the screens may have
+	// missed events, and read what they show again.
+	spaceChange struct {
+		space string
+		event *client.SpaceEvent
 	}
 )
 
@@ -206,6 +219,14 @@ func (a *app) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 		return a, nil
+	case spaceChange:
+		var cmds []tea.Cmd
+		for _, s := range a.stack {
+			if f, ok := s.(follower); ok {
+				cmds = append(cmds, f.follow(msg))
+			}
+		}
+		return a, tea.Batch(cmds...)
 	}
 	return a, a.top().update(msg)
 }

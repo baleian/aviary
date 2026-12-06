@@ -135,3 +135,41 @@ func TestSessionEvents(t *testing.T) {
 		t.Errorf("the events of a missing session: %v", err)
 	}
 }
+
+// A space's stream tells what changes in it, each as it is now, and what is
+// gone. Events that the client does not know are skipped.
+func TestSpaceEvents(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/spaces/team-a/events" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Write([]byte("event: agent\ndata: {\"id\": \"a1\", \"name\": \"reviewer\"}\n\n: keep-alive\n\n" +
+			"event: other\ndata: {}\n\n" +
+			"event: session\ndata: {\"id\": \"s1\", \"agent_id\": \"a1\", \"sandbox\": \"asleep\"}\n\n" +
+			"event: deleted\ndata: {\"kind\": \"mcp_server\", \"id\": \"m1\"}\n\n"))
+	}))
+	defer server.Close()
+	api := New(server.URL, server.Client())
+	stream, err := api.SpaceEvents(context.Background(), "team-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	if event, err := stream.Next(); err != nil || event.Agent == nil || event.Agent.Name != "reviewer" {
+		t.Errorf("the first event = %+v, %v, want the agent", event, err)
+	}
+	if event, err := stream.Next(); err != nil || event.Session == nil || event.Session.Sandbox != "asleep" {
+		t.Errorf("the second event = %+v, %v, want the session", event, err)
+	}
+	if event, err := stream.Next(); err != nil || event.Deleted == nil || *event.Deleted != (v1.Deleted{Kind: "mcp_server", ID: "m1"}) {
+		t.Errorf("the third event = %+v, %v, want what is gone", event, err)
+	}
+	if _, err := stream.Next(); err != io.EOF {
+		t.Errorf("the end of the stream = %v, want io.EOF", err)
+	}
+	if _, err := api.SpaceEvents(context.Background(), "missing"); !NotFound(err) {
+		t.Errorf("the events of a missing space: %v", err)
+	}
+}

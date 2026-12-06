@@ -25,6 +25,11 @@ cursor. A value that is kept as a secret is not shown, and a provider's key
 in plain text shows its last four characters. Only the space's editors see
 its model providers and MCP servers.
 
+The screens of a space follow it as it changes, by any client: what it
+holds, the sessions of its agents, and your role and its secret store as its
+declaration changes. Where they may have missed a change, as when the
+connection breaks, they load again.
+
 The secret store is as the space's declaration sets it: where it is, and
 which of its keys the space's providers and MCP servers name. It does not
 change here.

@@ -796,6 +796,83 @@ func sessions(responses map[string]any) {
 	responses["DELETE /v1/sessions/s1"] = ongoing
 }
 
+// told returns server-sent events, each of the name with the data as JSON.
+func toldAs(t *testing.T, events ...any) sse {
+	t.Helper()
+	var said strings.Builder
+	for i := 0; i < len(events); i += 2 {
+		encoded, err := json.Marshal(events[i+1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintf(&said, "event: %s\ndata: %s\n\n", events[i], encoded)
+	}
+	return sse(said.String())
+}
+
+// The screen of a space follows the space's events, from a stream that it
+// opens before it loads: what the space holds, each as it is now, what is
+// gone, and the space itself.
+func TestTheSpaceAsItChanges(t *testing.T) {
+	responses := installation()
+	critic := reviewer
+	critic.Name = "critic"
+	unshared := team
+	unshared.SecretProvider = nil
+	responses["GET /v1/spaces/team-a/events"] = toldAs(t,
+		"agent", critic, "provider", v1.Provider{ID: "p2", Space: "team-a", Name: "spare", URL: "https://spare.example.com/v1"},
+		"deleted", v1.Deleted{Kind: "mcp_server", ID: "m1"}, "space", unshared)
+	_, api := serve(t, responses)
+	a := open(t, api, "team-a")
+	shows(t, a, pad("Agents", 18)+pad("1", 5)+"critic", pad("Model providers", 18)+pad("2", 5)+"models, spare",
+		pad("MCP servers", 18)+pad("0", 5), pad("Secret store", 23)+"none")
+}
+
+// The screens below the space's follow what changes in it, as it tells them:
+// a list of what the space holds, and an agent's screen, with its sessions,
+// until the agent is deleted. Where they may have missed changes, they load
+// again.
+func TestFollowersOfTheSpace(t *testing.T) {
+	responses := installation()
+	sessions(responses)
+	fake, api := serve(t, responses)
+	a := open(t, api, "team-a")
+	change := func(event *client.SpaceEvent) {
+		t.Helper()
+		settle(t, a, func() tea.Msg { return spaceChange{space: "team-a", event: event} })
+	}
+	press(t, a, "a")
+	writer := v1.Agent{ID: "a2", Space: "team-a", Name: "writer", Harness: "codex", Provider: "p1", Model: "big"}
+	change(&client.SpaceEvent{Agent: &writer})
+	shows(t, a, "reviewer", "writer")
+	press(t, a, "enter")
+	shows(t, a, "● Review the release notes")
+	change(&client.SpaceEvent{Session: &v1.Session{ID: "s1", AgentID: "a1", Title: "Review the release notes", Sandbox: "asleep",
+		LastTurn: &v1.Turn{ID: "t3", Seq: 3, State: "completed"}}})
+	shows(t, a, "○ Review the release notes", "completed")
+	change(&client.SpaceEvent{Session: &v1.Session{ID: "s3", AgentID: "a1", Title: "A new talk", Sandbox: "awake", CreatedAt: time.Now()}})
+	change(&client.SpaceEvent{Session: &v1.Session{ID: "s4", AgentID: "a2", Title: "Their talk"}})
+	shown := screenOf(a)
+	if !strings.Contains(shown, "● A new talk") || strings.Index(shown, "A new talk") > strings.Index(shown, "Review the release notes") ||
+		strings.Contains(shown, "Their talk") {
+		t.Errorf("the sessions, after a new session of the agent and one of another agent:\n%s", shown)
+	}
+	change(&client.SpaceEvent{Deleted: &v1.Deleted{Kind: "agent", ID: "a1"}})
+	shows(t, a, "the agent was deleted")
+	// The list loads again as it shows again, as the API has it now.
+	fake.set("GET /v1/agents?space=team-a", v1.Agents{Agents: []v1.Agent{reviewer, writer}})
+	press(t, a, "esc")
+	change(&client.SpaceEvent{Deleted: &v1.Deleted{Kind: "agent", ID: "a1"}})
+	shows(t, a, "writer")
+	if strings.Contains(screenOf(a), "reviewer") {
+		t.Errorf("the deleted agent is listed:\n%s", screenOf(a))
+	}
+	scout := v1.Agent{ID: "a3", Space: "team-a", Name: "scout", Harness: "codex", Provider: "p1", Model: "big"}
+	fake.set("GET /v1/agents?space=team-a", v1.Agents{Agents: []v1.Agent{scout}})
+	change(nil)
+	shows(t, a, "scout")
+}
+
 // An agent's screen tells what the agent is and lists its sessions, and a
 // session shows its conversation.
 func TestAnAgentsSessions(t *testing.T) {

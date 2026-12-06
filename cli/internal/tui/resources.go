@@ -89,6 +89,23 @@ func (l *listing) load() tea.Cmd {
 	}
 }
 
+// follow takes what changed in the space.
+func (l *listing) follow(change spaceChange) tea.Cmd {
+	event := change.event
+	switch {
+	case change.space != l.space.Name:
+		return nil
+	case event == nil:
+		return l.load()
+	case event.Space != nil:
+		l.space = *event.Space
+	case !l.held.apply(*event):
+		return nil
+	}
+	l.list.set(l.rows())
+	return nil
+}
+
 // count returns how many of the kind the space holds.
 func (l *listing) count() int {
 	return [...]int{len(l.held.agents), len(l.held.providers), len(l.held.servers)}[l.kind]

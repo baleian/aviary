@@ -1,7 +1,9 @@
 package tui
 
 import (
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -114,6 +116,38 @@ func (s *agentScreen) update(msg tea.Msg) tea.Cmd {
 		case "r":
 			return s.load()
 		}
+	}
+	return nil
+}
+
+// follow takes what changed in the space: the agent, its sessions, and what
+// its form offers.
+func (s *agentScreen) follow(change spaceChange) tea.Cmd {
+	event := change.event
+	switch {
+	case change.space != s.space.Name:
+		return nil
+	case event == nil:
+		return s.load()
+	case event.Space != nil:
+		s.space = *event.Space
+		return nil
+	}
+	s.held.apply(*event)
+	switch {
+	case event.Agent != nil && event.Agent.ID == s.agent.ID:
+		s.agent = *event.Agent
+	case event.Deleted != nil && event.Deleted.Kind == "agent" && event.Deleted.ID == s.agent.ID:
+		s.err = errors.New("the agent was deleted")
+	case event.Session != nil && event.Session.AgentID == s.agent.ID:
+		// A session that the list does not have is the newest.
+		if i := slices.IndexFunc(s.sessions, func(session v1.Session) bool { return session.ID == event.Session.ID }); i >= 0 {
+			s.sessions = slices.Clone(s.sessions)
+			s.sessions[i] = *event.Session
+		} else {
+			s.sessions = append([]v1.Session{*event.Session}, s.sessions...)
+		}
+		s.show()
 	}
 	return nil
 }

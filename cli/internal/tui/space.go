@@ -1,13 +1,18 @@
 package tui
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 
 	v1 "aviary/api/v1"
+	"aviary/cli/internal/client"
 )
 
 // spaceScreen is a space: what it holds, with a view of each.
@@ -21,6 +26,15 @@ type spaceScreen struct {
 	loaded bool
 	err    error
 	menu   list
+	// ctx is done when the screen closes, which ends the stream of the
+	// space's events. The screen reads the stream, once it is open, after
+	// it has loaded what the space holds, and tells every screen that
+	// follows the space what changes.
+	ctx     context.Context
+	stop    context.CancelFunc
+	events  *client.SpaceEvents
+	reading bool
+	watched bool
 }
 
 // held is what a space holds, as far as the caller may see it.
@@ -38,19 +52,69 @@ type spaceLoaded struct {
 	err   error
 }
 
+// Messages of the stream of a space's events.
+type (
+	spaceWatched struct {
+		events *client.SpaceEvents
+		err    error
+	}
+	spaceRead struct {
+		events *client.SpaceEvents
+		event  client.SpaceEvent
+		err    error
+	}
+	watchAgain struct{}
+)
+
 func newSpace(e *env, space v1.Space) *spaceScreen {
-	return &spaceScreen{env: e, space: space}
+	ctx, stop := context.WithCancel(e.ctx)
+	return &spaceScreen{env: e, space: space, ctx: ctx, stop: stop}
 }
 
 // newSpaceNamed returns the screen of the space with the name, which it looks
 // up as it loads.
 func newSpaceNamed(e *env, name string) *spaceScreen {
-	return &spaceScreen{env: e, space: v1.Space{Name: name}, named: true}
+	s := newSpace(e, v1.Space{Name: name})
+	s.named = true
+	return s
 }
 
 func (s *spaceScreen) title() string { return s.space.Name }
 
-func (s *spaceScreen) init() tea.Cmd { return s.load() }
+// init opens the stream of the space's events, and then loads what the space
+// holds, so that no change after the load goes untold.
+func (s *spaceScreen) init() tea.Cmd { return s.watch() }
+
+func (s *spaceScreen) close() { s.stop() }
+
+// watch returns the command that opens the stream of the space's events.
+func (s *spaceScreen) watch() tea.Cmd {
+	e, ctx, name := s.env, s.ctx, s.space.Name
+	return func() tea.Msg {
+		events, err := e.api.SpaceEvents(ctx, name)
+		return toMsg{s, spaceWatched{events, err}}
+	}
+}
+
+// read returns the command that reads the space's next event.
+func (s *spaceScreen) read(events *client.SpaceEvents) tea.Cmd {
+	return func() tea.Msg {
+		event, err := events.Next()
+		return toMsg{s, spaceRead{events, event, err}}
+	}
+}
+
+// after returns the command that gives the screen msg after a while.
+func (s *spaceScreen) after(msg tea.Msg, wait time.Duration) tea.Cmd {
+	return tea.Tick(wait, func(time.Time) tea.Msg { return toMsg{s, msg} })
+}
+
+// refusedForGood reports whether the API refused a request for a reason that
+// asking again does not change.
+func refusedForGood(err error) bool {
+	var refusal *client.Error
+	return errors.As(err, &refusal) && refusal.Status >= 400 && refusal.Status < 500
+}
 
 func (s *spaceScreen) resume() tea.Cmd { return s.load() }
 
@@ -102,6 +166,38 @@ func holdings(e *env, me v1.Me, space v1.Space) (held, error) {
 
 func (s *spaceScreen) update(msg tea.Msg) tea.Cmd {
 	switch msg := msg.(type) {
+	case spaceWatched:
+		first := !s.watched
+		s.watched = true
+		var cmds []tea.Cmd
+		switch {
+		case msg.err != nil && refusedForGood(msg.err):
+			// The screen goes on without the space's events.
+		case msg.err != nil:
+			cmds = append(cmds, s.after(watchAgain{}, 3*time.Second))
+		default:
+			s.events, s.reading = msg.events, false
+		}
+		if first {
+			cmds = append(cmds, s.load())
+		} else {
+			// The screens read again what changed while no stream was open.
+			cmds = append(cmds, func() tea.Msg { return spaceChange{space: s.space.Name} })
+		}
+		return tea.Batch(cmds...)
+	case spaceRead:
+		if msg.err != nil {
+			msg.events.Close()
+			s.events = nil
+			if s.ctx.Err() != nil {
+				return nil
+			}
+			return s.after(watchAgain{}, time.Second)
+		}
+		change := spaceChange{space: s.space.Name, event: &msg.event}
+		return tea.Batch(func() tea.Msg { return change }, s.read(msg.events))
+	case watchAgain:
+		return s.watch()
 	case spaceLoaded:
 		s.loaded, s.err = true, msg.err
 		if msg.me != nil {
@@ -115,6 +211,11 @@ func (s *spaceScreen) update(msg tea.Msg) tea.Cmd {
 		}
 		s.held = msg.held
 		s.menu.set(s.entries())
+		if s.events != nil && !s.reading {
+			// The events that came since the stream opened follow the load.
+			s.reading = true
+			return s.read(s.events)
+		}
 	case tea.KeyPressMsg:
 		if s.menu.key(msg) {
 			return nil
@@ -138,6 +239,68 @@ func (s *spaceScreen) update(msg tea.Msg) tea.Cmd {
 		}
 	}
 	return nil
+}
+
+// follow takes what changed in the space.
+func (s *spaceScreen) follow(change spaceChange) tea.Cmd {
+	event := change.event
+	switch {
+	case change.space != s.space.Name:
+		return nil
+	case event == nil:
+		return s.load()
+	case event.Space != nil:
+		s.space = *event.Space
+	case event.Deleted != nil && event.Deleted.Kind == "space":
+		s.err = errors.New("the space was deleted")
+		return nil
+	case !s.held.apply(*event):
+		return nil
+	}
+	s.menu.set(s.entries())
+	return nil
+}
+
+// apply takes an event of the space into what it holds, and reports whether
+// what it holds changed.
+func (h *held) apply(event client.SpaceEvent) bool {
+	switch {
+	case event.Agent != nil:
+		h.agents = put(h.agents, *event.Agent, func(a v1.Agent) string { return a.ID })
+	case event.Provider != nil:
+		h.providers = put(h.providers, *event.Provider, func(p v1.Provider) string { return p.ID })
+	case event.McpServer != nil:
+		h.servers = put(h.servers, *event.McpServer, func(m v1.McpServer) string { return m.ID })
+	case event.Deleted == nil:
+		return false
+	case event.Deleted.Kind == "agent":
+		h.agents = without(h.agents, event.Deleted.ID, func(a v1.Agent) string { return a.ID })
+	case event.Deleted.Kind == "provider":
+		h.providers = without(h.providers, event.Deleted.ID, func(p v1.Provider) string { return p.ID })
+	case event.Deleted.Kind == "mcp_server":
+		h.servers = without(h.servers, event.Deleted.ID, func(m v1.McpServer) string { return m.ID })
+	default:
+		return false
+	}
+	return true
+}
+
+// put returns the items with the item in place of the one with its ID, or
+// after them if none has it. The screens share what they hold, so put
+// changes a copy.
+func put[T any](items []T, item T, id func(T) string) []T {
+	i := slices.IndexFunc(items, func(each T) bool { return id(each) == id(item) })
+	if i < 0 {
+		return append(slices.Clip(items), item)
+	}
+	items = slices.Clone(items)
+	items[i] = item
+	return items
+}
+
+// without returns the items without the one with the ID, in a copy.
+func without[T any](items []T, gone string, id func(T) string) []T {
+	return slices.DeleteFunc(slices.Clone(items), func(each T) bool { return id(each) == gone })
 }
 
 // open opens the view of the menu's entry.
