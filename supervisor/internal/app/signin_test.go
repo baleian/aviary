@@ -392,20 +392,35 @@ func TestRolesInSpaces(t *testing.T) {
 	}
 	answered(again)
 
-	// Only an editor of the space, or an administrator, turns its servers on
-	// in a session, as they carry what its editors gave them; whoever reads
-	// the session sees them.
+	// Only administrators, and the owner of a session who edits the space,
+	// turn the space's servers on in the session, as they carry what its
+	// editors gave them; whoever reads the session sees them.
 	var tools v1.McpServer
 	if status, _ := s.requestAs(lead.token, "POST", "/v1/mcp-servers",
 		`{"space": "team-a", "name": "tools", "transport": "stdio", "command": "uvx"}`, &tools); status != http.StatusCreated {
 		t.Fatalf("%s registers an MCP server: status %d", lead.name, status)
 	}
 	turnOn := "/v1/sessions/" + mine.ContextID + "/mcp-servers/" + tools.ID
-	if status, code := s.refusedAs(member.token, "PUT", turnOn, `{"enabled": true}`); status != http.StatusForbidden || code != "forbidden" {
-		t.Errorf("%s turns a server on in its session: %d %s, want 403 forbidden", member.name, status, code)
+	for _, test := range []struct {
+		caller
+		method, path, body string
+	}{
+		{member, "PUT", turnOn, `{"enabled": true}`},
+		{member, "DELETE", "/v1/sessions/" + mine.ContextID + "/mcp-servers", ""},
+		{lead, "PUT", turnOn, `{"enabled": true}`},
+		{other, "PUT", turnOn, `{"enabled": true}`},
+	} {
+		if status, code := s.refusedAs(test.token, test.method, test.path, test.body); status != http.StatusForbidden || code != "forbidden" {
+			t.Errorf("%s: %s %s in the session of %s: %d %s, want 403 forbidden", test.name, test.method, test.path, member.name, status, code)
+		}
 	}
 	if status, _ := s.requestAs(admin.token, "PUT", turnOn, `{"enabled": true}`, nil); status != http.StatusOK {
 		t.Errorf("the administrator turns a server on in the session of %s: status %d", member.name, status)
+	}
+	leads := tell(t, s.remoteAs(agent.ID, lead.token), saying("", "hello"))
+	answered(leads)
+	if status, _ := s.requestAs(lead.token, "PUT", "/v1/sessions/"+leads.ContextID+"/mcp-servers/"+tools.ID, `{"enabled": true}`, nil); status != http.StatusOK {
+		t.Errorf("%s turns a server on in the session of its own: status %d", lead.name, status)
 	}
 	var withTools v1.Session
 	if s.requestAs(member.token, "GET", "/v1/sessions/"+mine.ContextID, "", &withTools); len(withTools.McpServers) != 1 ||

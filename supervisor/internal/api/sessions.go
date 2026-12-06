@@ -222,20 +222,31 @@ func (a *api) replaceSession(w http.ResponseWriter, r *http.Request) error {
 	return a.respondSession(w, r, session)
 }
 
-// sessionToSet returns the session that the path names if the caller may act
-// in it, as sessionToAct does, and may change what its turns use: an editor
-// of its agent's space, or an administrator, since the MCP servers of the
-// space carry the values that its editors gave them.
+// errMayNotSet refuses to change the MCP servers of a session to a caller who
+// may read it.
+var errMayNotSet = refusal(http.StatusForbidden, "forbidden",
+	"only administrators, and the session's owner if an editor of the space, change the session's MCP servers")
+
+// sessionToSet returns the session that the path names if the caller may
+// change what its turns use: an administrator, or its owner if an editor of
+// its agent's space, since the MCP servers of the space carry the values
+// that its editors gave them. A member's sessions use their agent's.
 func (a *api) sessionToSet(r *http.Request) (store.Session, error) {
-	session, err := a.sessionToAct(r)
+	session, err := a.session(r)
 	if err != nil {
 		return store.Session{}, err
+	}
+	if !a.mayActIn(r.Context(), session) {
+		return store.Session{}, errMayNotSet
 	}
 	agent, err := a.store.Agent(r.Context(), session.AgentID)
 	if err != nil {
 		return store.Session{}, err
 	}
-	if err := a.mayIn(r.Context(), agent.Space, editorRole); err != nil {
+	switch err := a.mayIn(r.Context(), agent.Space, editorRole); {
+	case errors.Is(err, errForbidden):
+		return store.Session{}, errMayNotSet
+	case err != nil:
 		return store.Session{}, err
 	}
 	return session, nil

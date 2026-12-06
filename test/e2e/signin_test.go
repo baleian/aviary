@@ -231,6 +231,13 @@ func TestSignIn(t *testing.T) {
 	helper := createAs(t, bob, "/v1/agents", v1.Agent{
 		Name: "signed-in helper", Harness: harnesses[0], Provider: tokened, Model: "mock", McpServers: []string{web},
 	})
+	// Neither carol, a member who owns the session, nor bob, an editor who
+	// does not, turns a server on in it.
+	for _, test := range []struct{ user, token string }{{"carol", carol}, {"bob", bob}} {
+		if status := requestAs(t, test.token, "PUT", "/v1/sessions/"+c.session+"/mcp-servers/"+web, `{"enabled": true}`, nil); status != http.StatusForbidden {
+			t.Errorf("%s turns a server on in carol's session: status %d, want 403", test.user, status)
+		}
+	}
 	asked := talkAs(t, carol, helper)
 	subject := meOf(t, carol).Subject
 	if whose := asked.run("whose"); !strings.Contains(whose.said(), "the token of "+subject) {

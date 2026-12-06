@@ -69,11 +69,12 @@ session did not turn on or off follows the agent as the agent's servers
 change. The turn after a change that lets the sandbox reach a host that it
 could not begins a few seconds later, while the sandbox takes the change.
 
-Where callers sign in, only an editor of the agent's space, or an
-administrator, changes a session's servers, since the space's servers carry
-the values that its editors gave them. Whoever may read the session sees
-which are on. A server that is not in the agent's space is `404 not_found`,
-and a session that has ended is `409 session_ended`.
+Where callers sign in, only administrators, and the session's owner if an
+editor of the agent's space, change a session's servers, since the space's
+servers carry the values that its editors gave them: the sessions of a
+member use the agent's. Others who read the session see which are on, and
+are refused with `403 forbidden`. A server that is not in the agent's space
+is `404 not_found`, and a session that has ended is `409 session_ended`.
 
 ## Turns
 
