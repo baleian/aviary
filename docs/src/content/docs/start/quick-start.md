@@ -31,13 +31,10 @@ cd aviary
 make cluster-up images deploy cli
 ```
 
-- `make cluster-up` creates the cluster `aviary`, with a registry for the
-  harness images.
-- `make images` builds the images of the Supervisor, the runner and the
-  harnesses, and loads them into the cluster.
-- `make deploy` installs the chart, with the values in
-  `hack/kind/values.yaml`, and the gVisor releases that the sandboxes run
-  in. The API is then at http://localhost:8080.
+- `make cluster-up` creates the kind cluster `aviary`.
+- `make images` builds the images and loads them into the cluster.
+- `make deploy` installs Aviary with Agent Substrate. The API is then at
+  http://localhost:8080.
 - `make cli` builds the `aviary` command as `.out/aviary`.
 
 The first run takes several minutes, most of it to build the harness images.
@@ -45,21 +42,20 @@ The first run takes several minutes, most of it to build the harness images.
 ## Register an agent
 
 Tell Aviary where your model is. The key is read from a file, so that it
-stays out of your shell's history:
+stays out of your shell history:
 
 ```bash
 .out/aviary providers create --name models --url https://api.openai.com/v1 --api-key-file ~/openai.key
 ```
 
-A model server on your machine works too, at its usual address: the local
-cluster's sandboxes reach your machine at `localhost`.
+A model server on your machine works too, at its usual address:
 
 ```bash
 .out/aviary providers create --name local --url http://localhost:11434/v1
 ```
 
-Describe the agent: a harness that the installation has, a model of the
-provider, and its instructions.
+Describe the agent: a harness, a model of the provider, and its
+instructions.
 
 ```bash
 .out/aviary harnesses list
@@ -75,15 +71,14 @@ provider, and its instructions.
 .out/aviary chat helper
 ```
 
-Each line that you write is a message. The answer streams back, with a line
-for each tool that the agent calls. The first message begins a session in a
-sandbox of its own, and the command shows its ID: `--session` continues the
-session later, also after its sandbox has slept. Ctrl-C stops the agent's
-turn, and Ctrl-D ends the conversation.
+Each line that you write is a message, and the answer streams back. The
+first message begins a session in a sandbox of its own and prints its ID;
+`--session` continues it later, even after its sandbox has slept. Ctrl-C
+stops the agent's turn, and Ctrl-D ends the conversation.
 
-The `aviary` command reaches the API through the cluster of your current
-kubeconfig context, as `kubectl port-forward` does. Any A2A client can talk
-to the agent too: its Agent Card is at
+The `aviary` command reaches the API through your current kubeconfig
+context, as `kubectl port-forward` does. Any A2A client can talk to the
+agent too: its Agent Card is at
 `http://localhost:8080/a2a/agents/<ID>/.well-known/agent-card.json`. See
 [A2A](../reference/api/a2a.md).
 

@@ -30,18 +30,16 @@ http://localhost:3000.
 ## The egress log
 
 Substrate's egress gateway logs every connection and request that leaves a
-sandbox, with the turn, session, agent, space and user that it is for: see
-[The log](./egress.md#the-log). The Aviary dashboard shows these lines in a
-table. It reads them from a Loki data source whose lines carry the `app`
-label of their pod and the name of their `container`, as Alloy labels them
-in the local cluster.
+sandbox: see [The log](./egress.md#the-log). The Aviary dashboard shows
+these lines in a table, from a Loki data source whose lines carry the pod's
+`app` label and the `container` name, as Alloy labels them in the local
+cluster.
 
 ## Logs
 
-The Supervisors log JSON lines on their standard output: turns that fail
-and why, sandboxes that are put to sleep, lost or deleted, and the values
-that they give the egress gateway. A turn's token usage is what its harness
-reports, not a measurement.
+The Supervisors log JSON lines on their standard output: failed turns and
+why, sandboxes that sleep, are lost or are deleted, and the values that they
+give the egress gateway.
 
 ## The cluster
 

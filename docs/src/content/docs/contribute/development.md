@@ -29,17 +29,15 @@ make cluster-up images deploy cli
 | `make cli` | Builds the `aviary` command for this machine as `.out/aviary`. |
 | `make cluster-down` | Deletes the cluster, with its sessions and their sandboxes. |
 
-After a change, `make images deploy` builds the images again and installs
-them. The pods that run the Supervisor's image restart if the image changed,
-and new sessions use a changed harness image or runner.
-`make deploy VALUES=<file>` also installs the chart with a values file of
-your own, or with several, separated by spaces. `CLUSTER=<name>` works on
+After a change, `make images deploy` builds and installs the images again.
+The Supervisors restart if their image changed, and new sessions use a
+changed harness image or runner. `make deploy VALUES=<file>` adds values
+files of your own, separated by spaces, and `CLUSTER=<name>` works on
 another cluster than `aviary`.
 
-`make chart` packages the chart as `.out/aviary-<version>.tgz`. The chart
-installs Agent Substrate from its release's manifests: `make` downloads the
-release's source, checks it against a pinned checksum, and renders the
-manifests with the patches in `deploy/substrate`.
+`make chart` packages the chart as `.out/aviary-<version>.tgz`, with
+Agent Substrate rendered from its release's manifests and the patches in
+`deploy/substrate`.
 
 You can add more to the cluster:
 
@@ -78,13 +76,10 @@ that Git ignores, or on the command line of every `make`.
 DATA=/home/me/aviary-data
 ```
 
-`make cluster-up` then creates a cluster whose nodes keep their volumes
-under `volumes` in that directory, each in `<namespace>/<claim>`: the
-database, and the store with the sandboxes' snapshots. A new cluster created
-with the same directory has the agents and sessions of the last one. The
-event log is kept only in memory: a turn that is running when the cluster
-stops does not continue. A cluster created without `DATA` cannot be given it
-later, and the e2e cluster keeps nothing.
+`make cluster-up` then keeps the database and the snapshots in that
+directory, and a new cluster created with it has the agents and sessions of
+the last one. A turn that is running when the cluster stops does not
+continue. A cluster created without `DATA` cannot be given it later.
 
 ## The code
 

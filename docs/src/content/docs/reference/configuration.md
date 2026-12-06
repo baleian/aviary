@@ -25,7 +25,7 @@ seconds or bytes is a whole number.
 | --- | --- | --- |
 | `auth.issuers` | `[]` | The identity providers whose tokens the API takes, each with its issuer's `url`, and optionally `audiences`, of which a token must name one, and `caBundle`, the certificates in PEM that sign the issuer's. Empty: callers do not sign in, and anyone who reaches the API may do everything. See [Sign-in](../operate/sign-in.md). |
 | `auth.admins` | `[]` | The installation's administrators, who may do everything: rules of a `claim` and its `values`, which match a caller whose token has one of the values in the claim. |
-| `auth.nameClaim` | `preferred_username` | The claim of a token that holds its caller's name, named as a rule's claim. Each sender's name is kept as their latest message has it, and shown with their turns, so that others in a session see who sent them. |
+| `auth.nameClaim` | `preferred_username` | The claim that holds a caller's name, which is shown with the turns that they send. |
 | `auth.userTokenHosts` | `[]` | The hosts of the model providers and MCP servers that may take the token of a turn's sender, as URLs whose paths are ignored, as `egress.allowedHosts` has them. See [Users' tokens](../operate/sign-in.md#users-tokens). |
 | `spaces.default.editors`, `spaces.default.members` | `[]` | The editors and members of the space `default`, as rules like those of `auth.admins`. The [Space](../operate/spaces.md#who-uses-a-space) of another space names its own. |
 | `spaces.default.secretProvider` | | The [secret store](../operate/spaces.md#a-spaces-secret-store) of the space `default`, as a Space declares one. |

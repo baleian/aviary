@@ -22,23 +22,20 @@ helm upgrade --install aviary .out/aviary-0.1.0.tgz --namespace aviary-system --
   --values my-values.yaml --wait --timeout 10m
 ```
 
-The chart installs Substrate's control plane in `ate-system` and the worker
-pool in `aviary-runtime`, and Aviary's own parts in the release namespace.
-It renders the same output for the same values and reads nothing from the
-cluster, so a GitOps tool can apply it as Helm does. Some of its resources
-use Substrate's CRDs, which the chart includes: a tool that validates every
-resource before it applies any must skip that check for the resources whose
-CRDs it applies in the same run.
+The chart installs Substrate's control plane in `ate-system`, the workers in
+`aviary-runtime`, and Aviary in the release namespace. It reads nothing from
+the cluster, so a GitOps tool such as Argo CD can apply it as Helm does. It
+also installs Substrate's CRDs, so a tool that validates every resource
+before applying any must skip that check for the resources that use them.
 
-The chart refuses values that it does not know, so that a misspelled key
-does not go unnoticed. [Configuration](../reference/configuration.md) lists
-them all.
+The chart refuses unknown values, so a misspelled key does not go
+unnoticed. [Configuration](../reference/configuration.md) lists them all.
 
 ## What it runs
 
 | Part | What it is |
 | --- | --- |
-| The Supervisors | The API and what runs the turns, `supervisor.replicas` of them. Before a Supervisor starts, a container of its pod migrates the database's schema. They follow the [Space](./spaces.md) resources of the release's namespace, which they may only read and report the status of. |
+| The Supervisors | The API, and what runs the turns. `supervisor.replicas` of them. |
 | The state metrics | One pod that serves the installation's state metrics from the database. |
 | PostgreSQL | One database for Substrate and Aviary, unless `database.external` names yours. |
 | Valkey | The event log, unless `events.external` names yours. |
@@ -46,9 +43,8 @@ them all.
 | Agent Substrate | Its API server, controller, router, egress gateway, identity server, and `atelet` on every node. |
 | The workers | `workers.replicas` pods that hold the awake sandboxes. |
 
-The chart's PostgreSQL and Valkey are for evaluation: their users have
-fixed passwords, which network policies guard by admitting only the pods
-that use them. Use your own for anything else.
+The chart's PostgreSQL and Valkey are for evaluation: they use fixed
+passwords, guarded only by network policies. Use your own for anything else.
 
 ## What the cluster needs
 
@@ -99,18 +95,18 @@ database:
     secret: aviary-database
 ```
 
-The Supervisors keep their tables in the schema named as their user, which
-PostgreSQL's default search path selects. Each Supervisor keeps a connection
-that listens for the changes of the others, with `LISTEN`, which a pooler in
-transaction mode, such as PgBouncer's, does not carry: connect them directly,
-or through a pooler in session mode.
+The Supervisors keep their tables in the schema named after their user, which
+PostgreSQL's default search path selects. They use `LISTEN` to hear each
+other's changes, which a pooler in transaction mode, such as PgBouncer's,
+does not support: connect them directly, or through a pooler in session
+mode.
 
 ## Your own event log and object storage
 
 `events.external` names a Valkey or Redis of yours, by a URL such as
 `valkeys://user:password@valkey.example.com:6379` (`valkeys` and `rediss`
-use TLS). The event log needs no persistence: Supervisors take the events
-of running turns from the runners again if it loses them.
+use TLS). The event log needs no persistence: see
+[Storage](./storage.md#the-event-log).
 
 `objectStorage.location` names an S3 bucket, such as `s3://bucket/aviary/`,
 for the snapshots. Substrate reaches it with the access key of
@@ -120,11 +116,10 @@ which `substrate.serviceAccountAnnotations` can give a role. See
 
 ## Encryption keys
 
-The API takes a model provider's key and the values of headers as
-[secrets](../reference/api/registry.md#values), which the Supervisors encrypt
-before they store them, only if the installation has an encryption key. The
-keys are the entries of a Secret in the release's namespace, each 32 random
-bytes in base64:
+The API accepts [secrets](../reference/api/registry.md#values), such as
+provider keys, only if the installation has an encryption key. The keys are
+the entries of a Secret in the release's namespace, each 32 random bytes in
+base64:
 
 ```bash
 kubectl create secret generic aviary-encryption --namespace aviary-system \
@@ -137,30 +132,17 @@ encryption:
   key: k1
 ```
 
-`encryption.key` names the entry that encrypts new secrets. To change keys,
-add an entry, wait for the Supervisors to see it, about a minute, and name
-it in `encryption.key`. Keep the entries before it: the secrets that they
-encrypted open only with them. Back the Secret up with the database: without
-it, the secrets in the database do not open.
-
-The chart does not make the Secret, so that a release that is rendered
-again, as Argo CD does, keeps its keys.
+`encryption.key` names the entry that encrypts new secrets. To rotate, add an
+entry, wait about a minute for the Supervisors to see it, and name it in
+`encryption.key`. Keep the old entries: secrets encrypted with them open only
+with them. Back up the Secret with the database: without it, the stored
+secrets cannot be read.
 
 ## Images
 
-The cluster pulls the images that the values name: `supervisor.image`,
-`workers.image`, `substrate.keys.image`, the release's images at
-`substrate.images.registry`, the chart's PostgreSQL, Valkey and store unless
-you bring your own, the `image` of each harness, and `runner.image`.
-Substrate pulls the images of a sandbox itself, by digest: from a registry
-that it reaches without credentials, or with the kubelet's image credential
-provider that `substrate.atelet.imageCredentialProvider` names.
-
-`make build` builds the images of this repository: the Supervisor, the
-runner, each harness as `aviary-harness-<name>:dev`, the image of
-Substrate's key Job, and the mock model server of the tests. Push them to a
-registry that your cluster pulls from, and name them in your values, each
-harness and the runner by digest:
+`make build` builds the images of this repository. Push them to a registry
+that your cluster pulls from, and name them in your values, each harness and
+the runner by digest:
 
 ```yaml
 supervisor:
@@ -175,22 +157,19 @@ substrate:
     image: registry.example.com/aviary-substrate-keys:0.1.0
 ```
 
-To run a harness that this repository does not include, see
-[Harness images](./harness-images.md). If your network does not reach the
-public registries, see [Mirrors](./mirrors.md).
+Substrate pulls sandbox images itself, from a registry that it reaches
+without credentials, or with the kubelet image credential provider that
+`substrate.atelet.imageCredentialProvider` names. To run another harness,
+see [Harness images](./harness-images.md). If your network does not reach
+the public registries, see [Mirrors](./mirrors.md).
 
 ## Reaching the API
 
 The chart exposes the API as the Service `aviary-supervisor` on port 80, and
 adds no Ingress. **Without [sign-in](./sign-in.md), the API authenticates
 no one**: whoever reaches it can register, change and delete agents, and
-talk to them. Inside the cluster, reach it through `kubectl port-forward`,
-as the `aviary` command does. Before you open it to others, have callers
-sign in, or put something in front of it that authenticates them, such as
-an API gateway or an authenticating proxy, and set `supervisor.url` to the
-address at which clients reach it, which the agents' cards name. See
-[Building on the core](./building-on-the-core.md#authentication).
-
-Sandboxes reach the API through the egress gateway when the allowed hosts
-let them, as the default `http://*` does. Narrow
-[the allowed hosts](./egress.md#allowed-hosts) if agents must not call it.
+talk to them. The `aviary` command reaches it through
+`kubectl port-forward`. Before you open it to others, have callers sign in,
+or put something in front of it that authenticates them, such as an API
+gateway. Set `supervisor.url` to the address at which clients reach it,
+which the agents' cards name.

@@ -63,6 +63,12 @@ dark colors and follows the page's theme.
 - Each fact lives on one page, and other pages link to it. What a value, a
   request or a metric is belongs in the reference; how to reach a goal with
   them belongs in the other sections.
+- Write what a reader needs to decide or act. Leave out what the screen, the
+  command's help or an error message already tells, limits that only matter
+  when you hit them, and how Aviary works inside unless the reader must know
+  it.
+- Keep sentences short, in plain technical English. Say how something
+  works; leave out its history.
 - Pages are plain Markdown, without components, so that they also read well
   as files. The home page, `index.mdx`, is the only exception.
 

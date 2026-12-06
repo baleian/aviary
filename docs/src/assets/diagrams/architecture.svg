@@ -1,0 +1,173 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 572" role="img" aria-labelledby="title desc">
+  <title id="title">The parts of Aviary</title>
+  <desc id="desc">Clients call the Supervisor over A2A and /v1. The Supervisor keeps state and history in PostgreSQL and the events of running turns in an event log, checks tokens with your identity provider, and reads secrets from the secret stores of the spaces. Over gRPC to the Agent Substrate API it creates, wakes and puts to sleep a sandbox for each session on the workers, and sends turns to the runner in the sandbox through Substrate's router over HTTP, with events coming back over SSE. The runner drives the harness over ACP on stdio. Sleeping sandboxes are kept as snapshots in S3 object storage. All traffic out of a sandbox goes through Substrate's egress gateway, which lets through only allowed hosts, asks the Supervisor over gRPC for keys and whom the traffic is for, and adds keys and headers to requests to model providers, MCP servers over Streamable HTTP, and the hosts in egress.allowedHosts.</desc>
+  <style>
+    svg {
+      --bg: #ffffff; --frame: #d9e0ea;
+      --zone: #f5f8fc; --zone-line: #b4c1d3;
+      --box: #ffffff; --box-line: #93a2b8;
+      --ink: #0d1b2e; --note: #55637a; --edge: #5d6b82;
+      --accent: #0b6fe0; --accent-soft: #e8f1ff;
+      font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    }
+    @media (prefers-color-scheme: dark) {
+      svg {
+        --bg: #0b1526; --frame: #24344f;
+        --zone: #101c31; --zone-line: #3a4c6c;
+        --box: #16243d; --box-line: #4c6085;
+        --ink: #e9eff8; --note: #a3b2c9; --edge: #93a1b9;
+        --accent: #6cb2ff; --accent-soft: #14294b;
+      }
+    }
+    .bg { fill: var(--bg); stroke: var(--frame); }
+    .zone { fill: var(--zone); stroke: var(--zone-line); stroke-dasharray: 5 4; }
+    .cluster { fill: none; stroke: var(--zone-line); stroke-dasharray: 5 4; }
+    .closed { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 1.5; stroke-dasharray: 6 4; }
+    .box { fill: var(--box); stroke: var(--box-line); }
+    .hub { fill: var(--box); stroke: var(--ink); stroke-width: 1.5; }
+    .out { fill: var(--box); stroke: var(--accent); stroke-width: 1.5; }
+    .back { opacity: 0.55; }
+    .e { fill: none; stroke: var(--edge); stroke-width: 1.5; }
+    .e.way { stroke: var(--accent); }
+    .head { fill: var(--edge); }
+    .head.way { fill: var(--accent); }
+    text { fill: var(--ink); }
+    .t { font-size: 16px; font-weight: 700; }
+    .n { font-size: 13.5px; font-weight: 650; }
+    .d { font-size: 12.5px; fill: var(--note); }
+    .l { font-size: 12.5px; fill: var(--note); }
+    .l.way { fill: var(--accent); }
+    .z { font-size: 11px; font-weight: 700; letter-spacing: 0.08em; fill: var(--note); }
+    .m { font-size: 11.5px; fill: var(--note); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; }
+    .c { text-anchor: middle; }
+    .r { text-anchor: end; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="head" d="M0 0 10 5 0 10z"/></marker>
+    <marker id="w" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="head way" d="M0 0 10 5 0 10z"/></marker>
+  </defs>
+
+  <rect class="bg" x="0.5" y="0.5" width="899" height="571" rx="14"/>
+
+  <!-- Clients -->
+  <text class="z" x="20" y="86">CLIENTS</text>
+  <rect class="box" x="20" y="96" width="124" height="44" rx="8"/>
+  <text class="n c" x="82" y="115">aviary</text>
+  <text class="d c" x="82" y="131">CLI · terminal UI</text>
+  <rect class="box" x="20" y="150" width="124" height="44" rx="8"/>
+  <text class="n c" x="82" y="169">A2A clients</text>
+  <text class="d c" x="82" y="185">your software</text>
+  <rect class="box" x="20" y="204" width="124" height="44" rx="8"/>
+  <text class="n c" x="82" y="223">AI gateways</text>
+  <text class="d c" x="82" y="239">other agents</text>
+  <path class="e" d="M144 118H160M144 172H160M144 226H160M160 118V226"/>
+  <path class="e" d="M160 176H224" marker-end="url(#a)"/>
+  <text class="l c" x="184" y="152">A2A</text>
+  <text class="l c" x="184" y="166">/v1</text>
+
+  <!-- Services that the installation connects to -->
+  <rect class="zone" x="20" y="298" width="170" height="134" rx="12"/>
+  <text class="z" x="32" y="318">YOUR SERVICES</text>
+  <rect class="box" x="32" y="328" width="146" height="44" rx="8"/>
+  <text class="n" x="44" y="346">Identity provider</text>
+  <text class="d" x="44" y="362">OpenID Connect</text>
+  <rect class="box" x="32" y="378" width="146" height="44" rx="8"/>
+  <text class="n" x="44" y="396">Secret stores</text>
+  <text class="d" x="44" y="412">one per space</text>
+  <path class="e" d="M226 210H176V296" marker-end="url(#a)"/>
+  <text class="l r" x="170" y="268">checks tokens,</text>
+  <text class="l r" x="170" y="282">reads secrets</text>
+
+  <!-- The cluster -->
+  <rect class="cluster" x="208" y="20" width="678" height="392" rx="14"/>
+  <text class="z" x="226" y="39">KUBERNETES CLUSTER</text>
+
+  <!-- The Supervisor and its stores -->
+  <rect class="box" x="226" y="48" width="104" height="44" rx="8"/>
+  <text class="n c" x="278" y="67">PostgreSQL</text>
+  <text class="d c" x="278" y="83">state, history</text>
+  <rect class="box" x="336" y="48" width="94" height="44" rx="8"/>
+  <text class="n c" x="383" y="67">Event log</text>
+  <text class="d c" x="383" y="83">Valkey, Redis</text>
+  <path class="e" d="M278 94V122" marker-start="url(#a)" marker-end="url(#a)"/>
+  <path class="e" d="M383 94V122" marker-start="url(#a)" marker-end="url(#a)"/>
+  <rect class="hub back" x="234" y="116" width="192" height="100" rx="10"/>
+  <rect class="hub back" x="230" y="120" width="192" height="100" rx="10"/>
+  <rect class="hub" x="226" y="124" width="192" height="100" rx="10"/>
+  <text class="t" x="242" y="152">Supervisor</text>
+  <text class="d" x="242" y="176">serves /v1 and A2A</text>
+  <text class="d" x="242" y="194">queues and runs turns</text>
+
+  <!-- Agent Substrate: its API and router -->
+  <rect class="box" x="448" y="124" width="144" height="44" rx="8"/>
+  <text class="n c" x="520" y="143">Substrate API</text>
+  <text class="d c" x="520" y="159">gRPC</text>
+  <path class="e" d="M426 146H446" marker-end="url(#a)"/>
+  <path class="e" d="M592 146H608" marker-end="url(#a)"/>
+  <text class="l c" x="520" y="186">create · wake · sleep</text>
+  <rect class="box" x="448" y="196" width="144" height="44" rx="8"/>
+  <text class="n c" x="520" y="215">Substrate router</text>
+  <text class="d c" x="520" y="231">HTTP · SSE</text>
+  <path class="e" d="M420 218H446" marker-start="url(#a)" marker-end="url(#a)"/>
+  <text class="l c" x="520" y="258">turns down · events up</text>
+
+  <!-- The object storage -->
+  <rect class="box" x="610" y="48" width="262" height="44" rx="8"/>
+  <text class="n c" x="741" y="67">Object storage</text>
+  <text class="d c" x="741" y="83">S3 bucket, or the chart's store</text>
+  <path class="e" d="M846 94V118" marker-start="url(#a)" marker-end="url(#a)"/>
+  <text class="l r" x="838" y="111">snapshots of sleeping sandboxes</text>
+
+  <!-- The workers and the sandboxes on them -->
+  <rect class="closed" x="610" y="120" width="262" height="188" rx="12"/>
+  <text class="z" x="624" y="140">WORKERS</text>
+  <rect class="box back" x="632" y="142" width="218" height="144" rx="10"/>
+  <rect class="box back" x="628" y="146" width="218" height="144" rx="10"/>
+  <rect class="box" x="624" y="150" width="218" height="144" rx="10"/>
+  <text class="n" x="636" y="170">Session sandbox</text>
+  <text class="d" x="636" y="185">gVisor · no keys</text>
+  <rect class="box" x="636" y="201" width="72" height="34" rx="6"/>
+  <text class="n c" x="672" y="223">runner</text>
+  <rect class="box" x="742" y="201" width="88" height="34" rx="6"/>
+  <text class="n c" x="786" y="223">harness</text>
+  <path class="e" d="M710 218H740" marker-start="url(#a)" marker-end="url(#a)"/>
+  <path class="e" d="M594 218H634" marker-start="url(#a)" marker-end="url(#a)"/>
+  <text class="l c" x="725" y="252">ACP over stdio</text>
+  <rect class="box" x="636" y="262" width="194" height="24" rx="12"/>
+  <text class="n c" x="733" y="279">/home</text>
+
+  <!-- The egress gateway of Agent Substrate -->
+  <rect class="out back" x="456" y="332" width="200" height="48" rx="10"/>
+  <rect class="out back" x="452" y="336" width="200" height="48" rx="10"/>
+  <rect class="out" x="448" y="340" width="200" height="48" rx="10"/>
+  <text class="n c" x="548" y="360">Egress gateway</text>
+  <text class="d c" x="548" y="376">allowed hosts only</text>
+  <path class="e way" d="M760 308V364H658" marker-end="url(#w)"/>
+  <text class="l way" x="768" y="340">all traffic out</text>
+  <path class="e" d="M448 364H390V226" marker-end="url(#a)"/>
+  <text class="l r" x="382" y="290">gRPC: asks for keys</text>
+  <text class="l r" x="382" y="305">and whom traffic is for</text>
+
+  <!-- Where the egress gateway sends on -->
+  <path class="e way" d="M548 388V456" marker-end="url(#w)"/>
+  <text class="l way" x="556" y="436">keys and headers added</text>
+  <rect class="zone" x="448" y="458" width="438" height="98" rx="12"/>
+  <text class="z" x="462" y="478">ALLOWED HOSTS</text>
+  <rect class="box" x="462" y="488" width="136" height="48" rx="8"/>
+  <text class="n c" x="530" y="508">Model providers</text>
+  <text class="d c" x="530" y="525">APIs, AI gateways</text>
+  <rect class="box" x="606" y="488" width="116" height="48" rx="8"/>
+  <text class="n c" x="664" y="508">MCP servers</text>
+  <text class="d c" x="664" y="525">Streamable HTTP</text>
+  <rect class="box" x="730" y="488" width="142" height="48" rx="8"/>
+  <text class="n c" x="801" y="508">Other hosts</text>
+  <text class="m c" x="801" y="525">egress.allowedHosts</text>
+
+  <!-- Legend -->
+  <rect class="box back" x="28" y="508" width="26" height="16" rx="4"/>
+  <rect class="box back" x="24" y="512" width="26" height="16" rx="4"/>
+  <rect class="box" x="20" y="516" width="26" height="16" rx="4"/>
+  <text class="d" x="64" y="528">replicas, or one per session</text>
+  <rect class="closed" x="20" y="542" width="34" height="18" rx="5"/>
+  <text class="d" x="64" y="555">reached only through Substrate</text>
+</svg>

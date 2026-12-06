@@ -7,14 +7,12 @@ An agent uses the tools of the
 [MCP servers](https://modelcontextprotocol.io) that it names. A server is
 one of two kinds:
 
-- **At a URL**, over Streamable HTTP. Every request to it carries the
-  server's headers, which the egress gateway puts in: the sandbox never
-  holds their values.
-- **A command** that the harness runs in the sandbox, over stdio, such as
+- **At a URL**, over Streamable HTTP. The egress gateway adds the server's
+  headers to its requests, so the sandbox never holds their values. SSE is
+  not supported.
+- **A command** that the harness runs in the sandbox over stdio, such as
   `npx -y @modelcontextprotocol/server-filesystem` or `uvx mcp-server-time`.
-  The images have `npx` and `uvx`.
-
-Servers over SSE are not supported.
+  The harness images include `npx` and `uvx`.
 
 ## A server at a URL
 
@@ -23,16 +21,11 @@ aviary mcp create --name search --url https://mcp.example.com/mcp --header-file 
   --header x-region=eu
 ```
 
-`--header-file NAME=FILE` reads a header's value from the file as a secret,
-such as `Bearer …` for `authorization`, and `--header NAME=VALUE` gives one
-in plain text. A server has at most 20 headers. Its values are kept as a
-[model provider's](./model-providers.md#keys-and-headers-stay-out-of-sandboxes)
-are: secrets encrypted, and kept while the URL stays the same.
-`--header-ref NAME=KEY` names a value in the space's
-[secret store](../operate/spaces.md#a-spaces-secret-store).
-`--user-token` has the server's requests carry the token of the turn's
-sender, as a [provider's](./model-providers.md#a-provider-of-the-users-token)
-can, in place of an `authorization` header of its own.
+Headers work as a [model provider's](./model-providers.md#keys-and-headers-stay-out-of-sandboxes)
+do: `--header-file` for a secret, `--header` for plain text, and
+`--header-ref` for a key in the space's secret store. `--user-token` sends
+the token of the person who sent the turn, as a
+[provider](./model-providers.md#the-users-token-in-place-of-a-key) can.
 
 ## A command
 
@@ -40,16 +33,14 @@ can, in place of an `authorization` header of its own.
 aviary mcp create --name time --command uvx --arg mcp-server-time --env TZ=Europe/Berlin
 ```
 
-The command runs as the agent, in the sandbox, for as long as the harness
-runs. Its arguments and environment reach the sandbox as they are, so keep
-secrets out of them. Harnesses pass a server the variables of its `env`, and
-differ in what else they pass: Codex passes only a few, such as `HOME` and
-`PATH`.
+The command runs in the sandbox for as long as the harness runs. Its
+arguments and environment reach the sandbox as they are, so keep secrets
+out of them. Give the command every variable that it needs with `--env`:
+harnesses differ in what else they pass on.
 
 A command that downloads its package, as `npx` and `uvx` do, needs the
 installation to [allow](../operate/egress.md#allowed-hosts) the package
-registry's host. A harness waits about 30 seconds for a server to start;
-one that takes longer is left out until the harness starts again.
+registry. A server that takes too long to start is left out of the turn.
 
 ## Give an agent the server
 
@@ -57,17 +48,12 @@ one that takes longer is left out until the harness starts again.
 aviary agents update helper --mcp search --mcp time
 ```
 
-`--mcp` replaces all the agent's servers. The agent uses them from its next
-turn. The harness names a server's tools after the server's name, in
-lowercase letters, digits and hyphens; two servers of a turn whose names
-come out the same are numbered, in the order in which they were registered.
+`--mcp` replaces all of the agent's servers. The agent uses them from its
+next turn.
 
-## Turn servers on and off in a session
-
-A session uses its agent's servers, and an editor of the space can turn
-others of the space on for one session, or some of the agent's off, from
-the session's next turn: see
-[Sessions](../reference/api/sessions.md#mcp-servers).
+An editor of the space can also turn servers on or off for one session, with
+[`/mcp`](./terminal-ui.md#talk-to-an-agent) in the terminal UI or the
+[API](../reference/api/sessions.md#mcp-servers).
 
 ## Delete a server
 
@@ -75,7 +61,7 @@ the session's next turn: see
 aviary mcp delete search
 ```
 
-The agents and the sessions that use a deleted server go on without it.
+Agents and sessions that use the server go on without it.
 
-[Registry](../reference/api/registry.md#mcp-servers) describes the server's
-fields and rules.
+[Registry](../reference/api/registry.md#mcp-servers) lists all the server's
+fields.

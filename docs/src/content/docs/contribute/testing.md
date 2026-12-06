@@ -18,8 +18,8 @@ make e2e           # all parts together, in a kind cluster of its own
 | --- | --- | --- | --- |
 | Lint | `make lint` | gofmt, go vet, rustfmt, clippy, and the check of the generated code. | The code is formatted, the linters pass, and the generated code is up to date. |
 | Unit and component | `make test` | Each part on its own, with the test standing in for what it talks to. | The Supervisor, the CLI, the runner, the chart and the mock model server. |
-| Harness | `make test-harness` | The harness images in containers, each with the runner mounted from its image, against the mock model server. The tests are in `runner/tests/harness.rs`. | A harness and the runner work together: sessions, tools, MCP servers over HTTP and stdio, cancellation, failures, what the agent installs, and what the harness requests from outside. |
-| e2e | `make e2e` | Aviary as the chart installs it, on Agent Substrate, in a kind cluster that the run creates and deletes. The tests are in `test/e2e/`. | The parts work together: turns from a client to a sandbox and back over both bindings of A2A, sessions that continue, sleep and wake, MCP servers, what a sandbox can reach and the keys and headers that the egress gateway puts into its requests, the egress log, cancelled and failed turns, ended sessions, deleted agents, metrics, the CLI, the secret stores of spaces, and sign-in with the roles that it gives and the users' tokens. |
+| Harness | `make test-harness` | The harness images in containers, with the runner, against the mock model server. The tests are in `runner/tests/harness.rs`. | A harness and the runner work together. |
+| e2e | `make e2e` | Aviary as the chart installs it, in a kind cluster that the run creates and deletes. The tests are in `test/e2e/`. | The parts work together, from a client to a sandbox and back. |
 
 No test needs a model. The mock model server in `test/mock-llm` follows a
 script: each message to a session is an instruction, such as `say done` or
@@ -33,12 +33,12 @@ own.
 
 | Target | What the tests run against |
 | --- | --- |
-| `test-supervisor` | PostgreSQL, Valkey and Redis in containers that the run starts and removes, with a database of its own for each test. The tests in `supervisor/internal/app` run the whole Supervisor, with sandboxes from `internal/sandbox/sandboxtest` that Substrate would make, each with a runner that the test plays, and the event log in memory; the other packages test themselves. |
+| `test-supervisor` | PostgreSQL, Valkey and Redis in containers that the run starts and removes. The tests in `supervisor/internal/app` run the whole Supervisor with fake sandboxes and runners from `internal/sandbox/sandboxtest`. |
 | `test-cli` | The CLI against a fake API, and its conversations against an A2A agent that follows a script. |
 | `test-runner` | The runner with `fake-harness`, a harness that does what its message says, sent requests as the Supervisor sends them. |
 | `test-chart` | The chart rendered with its default values and with the values files in `test/chart`. Values that the chart must refuse are checked too. |
 | `test-mock-llm` | The mock model server. |
-| `test-docs` | The site build, which fails if a link leads to a page or a heading that does not exist, and the requests and metrics that the reference names, against those of the Supervisor. |
+| `test-docs` | The site build, which checks the links, and the requests and metrics that the reference names, against the Supervisor's. |
 
 `TESTS` selects tests. It is passed to `go test` or `cargo test`:
 
@@ -54,18 +54,13 @@ make test-runner TESTS=cancel
 make test-harness HARNESSES=codex TESTS=instructions
 ```
 
-The containers that the tests start are named after the checkout's
-directory, so several checkouts on one machine can run their tests at once.
-
 ## e2e
 
 `make e2e` creates a cluster with the mock model server, installs Aviary with
 the values in `test/e2e/values.yaml`, runs the tests, and deletes the
-cluster if they pass. The tests run twice: without sign-in, and after
-`make keycloak` with the users of its realm, for which the tests check the
-roles, the sessions' owners and the turns' senders. Each run skips the tests that do not fit the
-installation. After a failure, it keeps the cluster, with the logs
-of the Supervisors and of Substrate in `.out/e2e/<cluster>`:
+cluster if they pass. The tests run twice: without sign-in, and with the
+users of the local Keycloak. After a failure, it keeps the cluster, with the
+logs of the Supervisors and of Substrate in `.out/e2e/<cluster>`:
 
 ```bash
 KUBECONFIG=.out/e2e/aviary-e2e/host.kubeconfig kubectl get pods --all-namespaces

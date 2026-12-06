@@ -47,36 +47,28 @@ behind this, and follows a message from a client to the sandbox and back.
 ## Why Aviary
 
 - **Every agent speaks A2A.** Registering an agent gives it an address and
-  an Agent Card, at which any client of version 1.0 of the protocol talks
-  to it.
+  an Agent Card, so any A2A 1.0 client can talk to it.
 - **A sandbox for every conversation.** A conversation's harness runs in
   gVisor, in a sandbox that no other conversation shares. Its home directory
   keeps the conversation and its files from one message to the next.
-- **Asleep when idle.** An idle sandbox is put to sleep: a snapshot holds
-  it, so it uses no CPU or memory, and the next message wakes it where it
-  left off. A small pool of workers serves many conversations, and a turn
-  that finds no room waits in order.
-- **No keys in sandboxes.** No sandbox holds the keys of the model
-  providers and MCP servers that it uses, nor your users' tokens: each is
-  added to a request on its way out. Keys can be stored encrypted, or kept in
-  a Vault of their space.
+- **Asleep when idle.** An idle sandbox sleeps as a snapshot that uses no
+  CPU or memory, and the next message wakes it where it left off. A small
+  pool of workers serves many conversations.
+- **No keys in sandboxes.** Provider keys, MCP server headers and your
+  users' tokens are added to requests on their way out, so no sandbox holds
+  them.
 - **Controlled egress.** An agent reaches only the hosts that the
-  installation and its turn allow, and every connection that leaves a
-  sandbox is logged with the turn, session, agent, space and user that it is
-  for.
-- **A person in the loop.** An agent acts without asking. When its harness
-  asks a person anyway, the turn waits for the answer while its sandbox
-  sleeps.
+  installation and its turn allow, and every connection is logged with the
+  turn, session, agent, space and user that it is for.
+- **A person in the loop.** When a harness asks a person for permission,
+  the turn waits for the answer while its sandbox sleeps.
 - **Spaces and sign-in.** Agents, providers and MCP servers live in
-  [spaces](docs/src/content/docs/operate/spaces.md) that the installation
-  declares as Kubernetes resources. Where callers
-  [sign in](docs/src/content/docs/operate/sign-in.md) with the tokens of
-  your identity provider, their claims make them administrators, or editors
-  and members of spaces, each session is its owner's, and each turn runs,
-  and its agent calls other agents, as the person who sent it.
-- **A core to build on.** Aviary keeps the conversations and the names of
-  those who send them, but no accounts or teams: an application adds them
-  around its API. See
+  [spaces](docs/src/content/docs/operate/spaces.md), declared as Kubernetes
+  resources. Callers [sign in](docs/src/content/docs/operate/sign-in.md)
+  with your identity provider's tokens, whose claims give them roles in
+  spaces, and each turn runs as the person who sent it.
+- **A core to build on.** Aviary keeps the conversations, but no accounts
+  or teams: an application adds them around its API. See
   [Building on the core](docs/src/content/docs/operate/building-on-the-core.md).
 
 ## Quick start

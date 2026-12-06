@@ -11,7 +11,7 @@ This section is for people who change Aviary. It assumes you have read
 | Path | Contents |
 | --- | --- |
 | `api/v1/` | The requests and responses of the API under `/v1`, as Go types that the Supervisor, the CLI and the tests share. |
-| `supervisor/` | The Supervisor, in Go. `internal/app` reads its settings and runs it; `internal/api` serves `/v1` and A2A; `internal/driver` queues turns, runs them in sandboxes and follows them; `internal/sandbox` talks to Agent Substrate and to runners; `internal/store` keeps its records in PostgreSQL; `internal/events` keeps what is said in turns in the event log; `internal/gateway` answers the egress gateway; `internal/metrics` counts and times. |
+| `supervisor/` | The Supervisor, in Go. The main packages: `internal/api` serves `/v1` and A2A, `internal/driver` queues and runs turns, `internal/sandbox` talks to Agent Substrate and runners, `internal/store` keeps records in PostgreSQL, and `internal/gateway` answers the egress gateway. |
 | `cli/` | The `aviary` command, in Go. |
 | `runner/` | The runner, in Rust. |
 | `images/` | The images: the Supervisor, the runner, the harnesses, the mock model server, and the Job that makes Substrate's keys. |

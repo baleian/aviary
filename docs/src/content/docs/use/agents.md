@@ -13,21 +13,17 @@ aviary agents create --name reviewer --harness codex --provider models --model g
   --description "Reviews changes" --instructions-file ./reviewer.md --mcp search
 ```
 
-- `--harness` is one of the installation's harnesses, as
-  `aviary harnesses list` names them, such as `opencode`, `codex` or
-  `claude-code`. It does not change.
-- `--provider` and `--model` name the model: a
-  [model provider](./model-providers.md), and the provider's name for the
-  model.
-- `--instructions` or `--instructions-file` give the agent's instructions,
-  which it gets before every turn, as its harness takes them.
+- `--harness` is one of the harnesses that `aviary harnesses list` shows,
+  such as `opencode`, `codex` or `claude-code`. It cannot be changed later.
+- `--provider` and `--model` name a [model provider](./model-providers.md)
+  and the provider's name for the model.
+- `--instructions` or `--instructions-file` give the instructions that the
+  agent gets before every turn.
 - `--description` says what the agent does, on its Agent Card.
 - `--mcp` names an [MCP server](./mcp-servers.md) whose tools the agent
-  uses, as many times as it has servers.
+  uses. Repeat it for each server.
 
-Commands take an agent, a provider or a server by its ID, the beginning of
-its ID, or its name, as long as these name only one. A file with the
-agent's fields works too:
+The same fields can come from a file:
 
 ```bash
 aviary agents create -f reviewer.yaml
@@ -56,9 +52,8 @@ at `/a2a/agents/<ID>/.well-known/agent-card.json`. Talk to it with
 aviary agents update reviewer --model gpt-5.2-mini
 ```
 
-Without `-f`, the flags that you give change, and the rest stays. With
-`-f`, the file replaces the agent. Running turns go on as they began, and
-every session uses the change from its next turn.
+Flags change only what they name; `-f` replaces the whole agent. Sessions
+use the change from their next turn.
 
 ## Delete it
 
@@ -66,6 +61,5 @@ every session uses the change from its next turn.
 aviary agents delete reviewer
 ```
 
-Deleting an agent ends its sessions and deletes their sandboxes, with their
-files. An agent whose session has a turn that has not ended cannot be
-deleted: cancel the turn, or wait for it.
+Deleting an agent ends all its sessions and deletes their sandboxes and
+files.
