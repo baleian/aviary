@@ -8,8 +8,10 @@ import (
 	"strings"
 	"time"
 
-	v1 "aviary/api/v1"
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
+
+	v1 "aviary/api/v1"
 )
 
 // checkWait is how long a check of a model provider or an MCP server may
@@ -22,6 +24,12 @@ type checks struct {
 	// of is the check of each provider and server by ID. It does not change
 	// once the checks begin.
 	of map[string]*checking
+	// ends takes the ID of each check as it ends. pending counts the ends
+	// that the screen has not read, and ended those that it has: a form binds
+	// its options to ended, which changes as a check ends.
+	ends    chan string
+	pending int
+	ended   int
 }
 
 // checking is a check, whose check and err are set once done is closed.
@@ -31,49 +39,92 @@ type checking struct {
 	err     error
 }
 
+// checkEnded tells a screen that one of its checks ended.
+type checkEnded struct{}
+
+// checkProvider checks the provider within the time that a check may take.
+func checkProvider(e *env, provider v1.Provider) (v1.Check, error) {
+	ctx, cancel := context.WithTimeout(e.ctx, checkWait)
+	defer cancel()
+	return e.api.CheckProvider(ctx, provider)
+}
+
+// checkServer checks the MCP server within the time that a check may take.
+func checkServer(e *env, server v1.McpServer) (v1.Check, error) {
+	ctx, cancel := context.WithTimeout(e.ctx, checkWait)
+	defer cancel()
+	return e.api.CheckMcpServer(ctx, server)
+}
+
 // checkAll begins the checks of what the space holds.
 func checkAll(e *env, h held) *checks {
-	c := &checks{of: map[string]*checking{}}
-	begin := func(id string, check func(ctx context.Context) (v1.Check, error)) {
+	c := &checks{of: map[string]*checking{}, ends: make(chan string, len(h.providers)+len(h.servers))}
+	begin := func(id string, check func() (v1.Check, error)) {
 		one := &checking{done: make(chan struct{})}
 		c.of[id] = one
+		c.pending++
 		go func() {
-			defer close(one.done)
-			ctx, cancel := context.WithTimeout(e.ctx, checkWait)
-			defer cancel()
-			one.checked, one.err = check(ctx)
+			one.checked, one.err = check()
+			close(one.done)
+			c.ends <- id
 		}()
 	}
 	for _, provider := range h.providers {
-		begin(provider.ID, func(ctx context.Context) (v1.Check, error) { return e.api.CheckProvider(ctx, provider) })
+		begin(provider.ID, func() (v1.Check, error) { return checkProvider(e, provider) })
 	}
 	for _, server := range h.servers {
 		if server.Transport == v1.TransportHTTP {
-			begin(server.ID, func(ctx context.Context) (v1.Check, error) { return e.api.CheckMcpServer(ctx, server) })
+			begin(server.ID, func() (v1.Check, error) { return checkServer(e, server) })
 		}
 	}
 	return c
 }
 
-// result waits for the check of the ID and returns it. It reports false if
-// there is no check of the ID.
-func (c *checks) result(id string) (v1.Check, error, bool) {
+// wait returns the command that gives the screen checkEnded when the next
+// check ends, or nil if none is left.
+func (c *checks) wait(to screen) tea.Cmd {
+	if c == nil || c.pending == 0 {
+		return nil
+	}
+	return func() tea.Msg {
+		<-c.ends
+		return toMsg{to, checkEnded{}}
+	}
+}
+
+// took notes a check that ended, of which the screen was told, and returns
+// the command that waits for the next.
+func (c *checks) took(to screen) tea.Cmd {
+	c.pending--
+	c.ended++
+	return c.wait(to)
+}
+
+// result returns the check of the ID if it has ended. It reports whether
+// there is a check of the ID, and whether it has ended.
+func (c *checks) result(id string) (checked v1.Check, err error, found, done bool) {
 	one := c.of[id]
 	if one == nil {
-		return v1.Check{}, nil, false
+		return v1.Check{}, nil, false, false
 	}
-	<-one.done
-	return one.checked, one.err, true
+	select {
+	case <-one.done:
+		return one.checked, one.err, true, true
+	default:
+		return v1.Check{}, nil, true, false
+	}
 }
 
 // label says in short what the check of the ID found: whether the endpoint
 // answered, and how many of the items it lists, or, in amber, that it lists
 // none, and why where it refused to.
 func (c *checks) label(id, item string) string {
-	checked, err, found := c.result(id)
+	checked, err, found, done := c.result(id)
 	switch {
 	case !found:
 		return ""
+	case !done:
+		return mutedStyle.Render("checking…")
 	case err != nil:
 		return mutedStyle.Render("? not checked")
 	case !checked.Reached:
@@ -87,6 +138,23 @@ func (c *checks) label(id, item string) string {
 		warning += ": " + refusal
 	}
 	return goodStyle.Render("✓ reached") + "  " + warnStyle.Render(warning)
+}
+
+// checkStatus says in few words what a check found, for a column of a table.
+func checkStatus(checked v1.Check, err error, item string) string {
+	switch {
+	case err != nil:
+		return mutedStyle.Render("? not checked")
+	case !checked.Reached:
+		return errorStyle.Render("✗ not reached")
+	}
+	if listed := listedOf(checked, item); len(listed) > 0 {
+		return goodStyle.Render("✓ " + counted(len(listed), item))
+	}
+	if checked.Status != 0 && checked.Status != http.StatusOK {
+		return warnStyle.Render(fmt.Sprintf("⚠ %d", checked.Status))
+	}
+	return warnStyle.Render("⚠ no " + item + "s")
 }
 
 // refusalShown says in short why an endpoint that answered listed nothing:

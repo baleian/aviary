@@ -21,19 +21,62 @@ type list struct {
 	heads []string
 	cells [][]string
 	flex  int
+	// all are the cells of every row of a table, of which the filter keeps
+	// those whose cell in the column by has its text, and idx the place in
+	// all of each row that is shown.
+	all       [][]string
+	idx       []int
+	by        int
+	filter    string
+	filtering bool
+	// nofilter is set for a table that takes no filter, and blur for a list
+	// that does not mark its cursor, as one that is not in focus.
+	nofilter, blur bool
 }
 
 // set replaces the rows, and keeps the cursor on a row.
 func (l *list) set(rows []string) {
-	l.rows, l.heads, l.cells = rows, nil, nil
+	l.rows, l.heads, l.cells, l.all, l.idx = rows, nil, nil, nil, nil
 	l.cursor = min(l.cursor, max(len(rows)-1, 0))
 }
 
 // setTable replaces the rows with a table of the cells, under the heads, in
 // which the column flex takes what the others leave.
 func (l *list) setTable(heads []string, cells [][]string, flex int) {
-	l.set(make([]string, len(cells)))
-	l.heads, l.cells, l.flex = heads, cells, flex
+	l.heads, l.all, l.flex = heads, cells, flex
+	l.apply()
+}
+
+// apply shows the rows of the table that the filter keeps.
+func (l *list) apply() {
+	needle := strings.ToLower(l.filter)
+	l.cells, l.idx = nil, make([]int, 0, len(l.all))
+	for i, row := range l.all {
+		if needle == "" || l.by < len(row) && strings.Contains(strings.ToLower(ansi.Strip(row[l.by])), needle) {
+			l.cells, l.idx = append(l.cells, row), append(l.idx, i)
+		}
+	}
+	l.rows = make([]string, len(l.cells))
+	l.cursor = min(l.cursor, max(len(l.rows)-1, 0))
+}
+
+// index returns the place, among the rows that were set, of the row under
+// the cursor, or -1 if no row is shown.
+func (l *list) index() int {
+	switch {
+	case l.cursor >= len(l.rows):
+		return -1
+	case l.idx != nil:
+		return l.idx[l.cursor]
+	}
+	return l.cursor
+}
+
+// pick puts the cursor on the row at the place, without the filter.
+func (l *list) pick(at int) {
+	l.filter, l.filtering = "", false
+	l.apply()
+	l.cursor = min(at, max(len(l.rows)-1, 0))
 }
 
 // move moves the cursor by rows, within the list.
@@ -44,6 +87,13 @@ func (l *list) move(by int) {
 // key moves the cursor as the key says, and reports whether the key was one
 // of the list's.
 func (l *list) key(msg tea.KeyPressMsg) bool {
+	if l.filtering {
+		return l.typing(msg)
+	}
+	if msg.String() == "/" && l.heads != nil && !l.nofilter {
+		l.filtering = true
+		return true
+	}
 	if msg.String() == "G" {
 		l.move(len(l.rows))
 		return true
@@ -64,6 +114,36 @@ func (l *list) key(msg tea.KeyPressMsg) bool {
 	default:
 		return false
 	}
+	return true
+}
+
+// typing takes a key while the person types the filter. It does not take
+// enter, which opens the row.
+func (l *list) typing(msg tea.KeyPressMsg) bool {
+	switch msg.String() {
+	case "esc":
+		l.filter, l.filtering = "", false
+	case "enter":
+		l.filtering = false
+		return false
+	case "up":
+		l.move(-1)
+		return true
+	case "down":
+		l.move(1)
+		return true
+	case "backspace":
+		runes := []rune(l.filter)
+		l.filter = string(runes[:max(len(runes)-1, 0)])
+		l.cursor = 0
+	default:
+		if msg.Text == "" {
+			return true
+		}
+		l.filter += msg.Text
+		l.cursor = 0
+	}
+	l.apply()
 	return true
 }
 
@@ -136,12 +216,26 @@ func table(width, flex int, heads []string, cells [][]string) (string, []string)
 // the line of heads of a table, and, if the rows do not all fit, below them
 // the range that is shown.
 func (l *list) view(width, height int) string {
-	if height <= 0 || len(l.rows) == 0 {
-		return ""
+	var lines []string
+	if l.filter != "" || l.filtering {
+		line := " " + keyStyle.Render("/") + " " + l.filter
+		if l.filtering {
+			line += mutedStyle.Render("▏")
+		}
+		lines = append(lines, line)
+		height--
+	}
+	if height <= 0 {
+		return strings.Join(lines, "\n")
+	}
+	if len(l.rows) == 0 {
+		if len(lines) > 0 {
+			lines = append(lines, "   "+mutedStyle.Render("No match."))
+		}
+		return strings.Join(lines, "\n")
 	}
 	rows := l.rows
-	var lines []string
-	if l.cells != nil {
+	if l.heads != nil {
 		var head string
 		head, rows = table(width-3, l.flex, l.heads, l.cells)
 		lines = append(lines, "   "+head)
@@ -161,7 +255,7 @@ func (l *list) view(width, height int) string {
 	end := min(l.offset+height, len(rows))
 	for i := l.offset; i < end; i++ {
 		row := cut(rows[i], width-3)
-		if i == l.cursor {
+		if i == l.cursor && !l.blur {
 			lines = append(lines, selectedStyle.Render(" ▸ ")+selectedStyle.Render(row))
 		} else {
 			lines = append(lines, "   "+row)
@@ -171,4 +265,9 @@ func (l *list) view(width, height int) string {
 		lines = append(lines, "   "+mutedStyle.Render(fmt.Sprintf("%d–%d / %d", l.offset+1, end, len(rows))))
 	}
 	return strings.Join(lines, "\n")
+}
+
+// filterHints are the keys of a screen while its filter is typed.
+func filterHints() []hint {
+	return []hint{{"enter", "open"}, {"esc", "clear the filter"}}
 }

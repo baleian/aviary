@@ -56,7 +56,8 @@ type endedMsg struct {
 }
 
 func newAgentScreen(e *env, space v1.Space, agent v1.Agent, h held, harnesses []string) *agentScreen {
-	return &agentScreen{env: e, space: space, agent: agent, held: h, harnesses: harnesses}
+	// The sessions are filtered by their titles.
+	return &agentScreen{env: e, space: space, agent: agent, held: h, harnesses: harnesses, list: list{by: 1}}
 }
 
 func (s *agentScreen) title() string { return s.agent.Name }
@@ -122,26 +123,26 @@ func (s *agentScreen) update(msg tea.Msg) tea.Cmd {
 			}
 			return told("Kept the session.")
 		}
-		last := len(s.shown) > 0 && s.list.cursor == len(s.shown)-1
+		last := len(s.list.rows) > 0 && s.list.cursor == len(s.list.rows)-1
 		if s.list.key(msg) {
-			if name := shortcut(msg); last && s.list.cursor == len(s.shown)-1 && (name == "down" || name == "j" || name == "pgdown" || name == "end" || msg.String() == "G") {
+			if name := shortcut(msg); last && s.list.cursor == len(s.list.rows)-1 && (name == "down" || name == "j" || name == "pgdown" || name == "end" || msg.String() == "G") {
 				return s.next()
 			}
 			return nil
 		}
 		switch shortcut(msg) {
 		case "t":
-			if len(s.shown) > 0 {
-				return push(titleForm(s.env, s.shown[s.list.cursor]))
+			if at := s.list.index(); at >= 0 {
+				return push(titleForm(s.env, s.shown[at]))
 			}
 		case "y":
-			if len(s.shown) > 0 {
-				id := s.shown[s.list.cursor].ID
+			if at := s.list.index(); at >= 0 {
+				id := s.shown[at].ID
 				return tea.Batch(tea.SetClipboard(id), told("Copied the session ID "+id+"."))
 			}
 		case "enter":
-			if len(s.shown) > 0 {
-				return push(newChat(s.env, s.space, s.agent, s.shown[s.list.cursor]))
+			if at := s.list.index(); at >= 0 {
+				return push(newChat(s.env, s.space, s.agent, s.shown[at]))
 			}
 		case "n":
 			return push(newChat(s.env, s.space, s.agent, v1.Session{}))
@@ -149,9 +150,9 @@ func (s *agentScreen) update(msg tea.Msg) tea.Cmd {
 			s.ended = !s.ended
 			s.show()
 		case "x":
-			if len(s.shown) > 0 && s.shown[s.list.cursor].EndedAt == nil {
+			if at := s.list.index(); at >= 0 && s.shown[at].EndedAt == nil {
 				s.confirming = true
-				return asked(`End the session "` + titleOf(s.shown[s.list.cursor]) + `" and delete its sandbox? y ends it, any other key keeps it.`)
+				return asked(`End the session "` + titleOf(s.shown[at]) + `" and delete its sandbox? y ends it, any other key keeps it.`)
 			}
 		case "e":
 			if !edits(s.env.me, s.space) {
@@ -237,7 +238,7 @@ func (s *agentScreen) show() {
 
 // end ends the session under the cursor.
 func (s *agentScreen) end() tea.Cmd {
-	e, session := s.env, s.shown[s.list.cursor]
+	e, session := s.env, s.shown[s.list.index()]
 	return func() tea.Msg {
 		_, err := e.api.EndSession(e.ctx, session.ID)
 		return toMsg{s, endedMsg{`Ended the session "` + titleOf(session) + `".`, err}}
@@ -260,7 +261,9 @@ func (s *agentScreen) view(width, height int) string {
 		return strings.Join(lines, "\n")
 	}
 	lines = append(lines, s.list.view(width-1, height-len(lines)-1))
-	lines = append(lines, " "+mutedStyle.Render("Session "+s.shown[s.list.cursor].ID))
+	if at := s.list.index(); at >= 0 {
+		lines = append(lines, " "+mutedStyle.Render("Session "+s.shown[at].ID))
+	}
 	return strings.Join(lines, "\n")
 }
 
@@ -308,7 +311,10 @@ func (s *agentScreen) hints() []hint {
 	case s.confirming:
 		return []hint{{"y", "end it"}, {"any other key", "keep"}}
 	}
-	hints := []hint{{"n", "new session"}, {"enter", "continue"}, {"x", "end"}, {"a", "ended too"}, {"t", "title"}, {"y", "copy ID"}}
+	if s.list.filtering {
+		return filterHints()
+	}
+	hints := []hint{{"n", "new session"}, {"enter", "continue"}, {"/", "filter"}, {"x", "end"}, {"a", "ended too"}, {"t", "title"}, {"y", "copy ID"}}
 	if edits(s.env.me, s.space) {
 		hints = append(hints, hint{"e", "edit agent"})
 	}
@@ -317,12 +323,12 @@ func (s *agentScreen) hints() []hint {
 
 func (s *agentScreen) help() []helpSection {
 	return helpOf("Agent", []hint{
-		{"n", "begin a session"}, {"enter", "continue the session under the cursor"}, {"x", "end the session and delete its sandbox"},
+		{"n", "begin a session"}, {"enter", "continue the session under the cursor"}, {"/", "filter by title: enter opens the row, esc clears"}, {"x", "end the session and delete its sandbox"},
 		{"a", "show the sessions that ended too, or hide them"}, {"t", "retitle the session"}, {"y", "copy the session's ID"}, {"e", "change the agent, for the space's editors"}, {"r", "reload"},
 	}, true)
 }
 
-func (s *agentScreen) capturing() bool { return s.confirming }
+func (s *agentScreen) capturing() bool { return s.confirming || s.list.filtering }
 
 // titleForm is the form that retitles a session.
 func titleForm(e *env, session v1.Session) *formScreen {

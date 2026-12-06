@@ -2,6 +2,7 @@ package tui
 
 import (
 	"errors"
+	"strconv"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -17,7 +18,24 @@ type home struct {
 	list   list
 	loaded bool
 	err    error
+	// agents counts the agents of each space by its name, as they load, and
+	// gen counts the loads of the spaces, so that a count of an earlier load
+	// is dropped.
+	agents map[string]int
+	gen    int
 }
+
+// agentsCounted is how many agents a space holds, or an error if the caller
+// could not list them.
+type agentsCounted struct {
+	gen   int
+	space string
+	count int
+	err   error
+}
+
+// spacesCounted is how many spaces whose agents the home screen counts.
+const spacesCounted = 20
 
 type homeLoaded struct {
 	me     v1.Me
@@ -55,25 +73,59 @@ func (h *home) update(msg tea.Msg) tea.Cmd {
 			return nil
 		}
 		h.env.me, h.spaces = msg.me, msg.spaces
-		cells := make([][]string, len(h.spaces))
-		for i, space := range h.spaces {
-			cells[i] = []string{space.Name, roleOf(h.env.me, space), mutedStyle.Render(storeOf(space))}
+		h.gen++
+		h.agents = map[string]int{}
+		h.fill()
+		return h.count()
+	case agentsCounted:
+		if msg.gen == h.gen {
+			h.agents[msg.space] = msg.count
+			if msg.err != nil {
+				h.agents[msg.space] = -1
+			}
+			h.fill()
 		}
-		h.list.setTable([]string{"Space", "Role", "Secret store"}, cells, 2)
 	case tea.KeyPressMsg:
 		if h.list.key(msg) {
 			return nil
 		}
 		switch shortcut(msg) {
 		case "enter":
-			if len(h.spaces) > 0 {
-				return push(newSpace(h.env, h.spaces[h.list.cursor]))
+			if at := h.list.index(); at >= 0 {
+				return push(newSpace(h.env, h.spaces[at]))
 			}
 		case "r":
 			return h.load()
 		}
 	}
 	return nil
+}
+
+// fill lays out the spaces as the rows of a table.
+func (h *home) fill() {
+	cells := make([][]string, len(h.spaces))
+	for i, space := range h.spaces {
+		agents := ""
+		if n, ok := h.agents[space.Name]; ok && n >= 0 {
+			agents = strconv.Itoa(n)
+		}
+		cells[i] = []string{space.Name, roleOf(h.env.me, space), agents, mutedStyle.Render(storeOf(space))}
+	}
+	h.list.setTable([]string{"Space", "Role", "Agents", "Secret store"}, cells, 3)
+}
+
+// count returns the commands that count the agents of the first spaces, all
+// at once.
+func (h *home) count() tea.Cmd {
+	e, gen := h.env, h.gen
+	var cmds []tea.Cmd
+	for _, space := range h.spaces[:min(len(h.spaces), spacesCounted)] {
+		cmds = append(cmds, func() tea.Msg {
+			agents, err := e.api.Agents(e.ctx, space.Name)
+			return toMsg{h, agentsCounted{gen, space.Name, len(agents), err}}
+		})
+	}
+	return tea.Batch(cmds...)
 }
 
 func (h *home) view(width, height int) string {
@@ -117,15 +169,20 @@ func (h *home) unreached(width int, where string) string {
 }
 
 func (h *home) hints() []hint {
+	if h.list.filtering {
+		return filterHints()
+	}
 	if h.err != nil || len(h.spaces) == 0 && h.loaded {
 		return []hint{{"r", "reload"}}
 	}
-	return []hint{{"↑↓", "move"}, {"enter", "open"}, {"r", "reload"}}
+	return []hint{{"↑↓", "move"}, {"enter", "open"}, {"/", "filter"}, {"r", "reload"}}
 }
 
 func (h *home) help() []helpSection {
-	return helpOf("Spaces", []hint{{"enter", "open the space under the cursor"}, {"r", "reload"}}, true)
+	return helpOf("Spaces", []hint{{"enter", "open the space under the cursor"}, {"/", "filter by name: enter opens the row, esc clears"}, {"r", "reload"}}, true)
 }
+
+func (h *home) capturing() bool { return h.list.filtering }
 
 // whoIs says who the API takes the caller for.
 func whoIs(me v1.Me) string {

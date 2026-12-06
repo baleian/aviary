@@ -45,6 +45,10 @@ type listing struct {
 	// once the listing loads.
 	pending *formScreen
 	focus   string
+	// status is what the check of each provider and MCP server found, by
+	// ID, as the table shows it, and begun the IDs whose check has begun.
+	status map[string]string
+	begun  map[string]bool
 }
 
 type listingLoaded struct {
@@ -55,6 +59,9 @@ type listingLoaded struct {
 	a2a *string
 	err error
 }
+
+// itemChecked is what the check of a provider or an MCP server found.
+type itemChecked struct{ id, status string }
 
 type deletedMsg struct {
 	notice string
@@ -105,7 +112,7 @@ func (l *listing) focusOn(id string) {
 		at = slices.IndexFunc(l.held.servers, func(s v1.McpServer) bool { return s.ID == id })
 	}
 	if at >= 0 {
-		l.list.cursor = at
+		l.list.pick(at)
 	}
 }
 
@@ -159,7 +166,58 @@ func (l *listing) follow(change spaceChange) tea.Cmd {
 		return nil
 	}
 	l.fill()
+	changed := ""
+	switch {
+	case event.Provider != nil:
+		changed = event.Provider.ID
+	case event.McpServer != nil:
+		changed = event.McpServer.ID
+	}
+	if changed != "" {
+		delete(l.begun, changed)
+		delete(l.status, changed)
+		return l.checkNew()
+	}
 	return nil
+}
+
+// checkNew returns the commands that check the providers or MCP servers that
+// the listing has not checked, each telling its end as it comes.
+func (l *listing) checkNew() tea.Cmd {
+	e := l.env
+	if l.begun == nil {
+		l.begun, l.status = map[string]bool{}, map[string]string{}
+	}
+	var cmds []tea.Cmd
+	begin := func(id string, check func() string) {
+		if l.begun[id] {
+			return
+		}
+		l.begun[id] = true
+		cmds = append(cmds, func() tea.Msg { return toMsg{l, itemChecked{id, check()}} })
+	}
+	switch l.kind {
+	case providersKind:
+		for _, p := range l.held.providers {
+			begin(p.ID, func() string { checked, err := checkProvider(e, p); return checkStatus(checked, err, "model") })
+		}
+	case serversKind:
+		for _, s := range l.held.servers {
+			if s.Transport == v1.TransportHTTP {
+				begin(s.ID, func() string { checked, err := checkServer(e, s); return checkStatus(checked, err, "tool") })
+			}
+		}
+	}
+	return tea.Batch(cmds...)
+}
+
+// statusCell returns what the table shows of the check of a provider or MCP
+// server: the status, or that the check goes on.
+func (l *listing) statusCell(id string) string {
+	if status, ok := l.status[id]; ok {
+		return status
+	}
+	return mutedStyle.Render("…")
 }
 
 // count returns how many of the kind the space holds.
@@ -183,6 +241,14 @@ func (l *listing) update(msg tea.Msg) tea.Cmd {
 			l.focusOn(l.focus)
 			l.focus = ""
 		}
+		return l.checkNew()
+	case itemChecked:
+		if l.status == nil {
+			// The listing was reloaded since the check began.
+			return nil
+		}
+		l.status[msg.id] = msg.status
+		l.fill()
 	case deletedMsg:
 		if msg.err != nil {
 			return refused(msg.err)
@@ -201,14 +267,19 @@ func (l *listing) update(msg tea.Msg) tea.Cmd {
 		}
 		switch shortcut(msg) {
 		case "enter":
-			if l.kind == agentsKind && l.count() > 0 {
-				return push(newAgentScreen(l.env, l.space, l.held.agents[l.list.cursor], l.held, l.harnesses))
+			if l.kind == agentsKind && l.list.index() >= 0 {
+				return push(newAgentScreen(l.env, l.space, l.held.agents[l.list.index()], l.held, l.harnesses))
 			}
 		case "r":
+			l.status, l.begun = nil, nil
 			return l.load()
+		case "c":
+			if l.kind == agentsKind && l.list.index() >= 0 {
+				return push(newCall(l.env, l.held.agents[l.list.index()]))
+			}
 		case "y":
-			if l.kind == agentsKind && l.count() > 0 {
-				address := l.env.a2a + "/a2a/agents/" + l.held.agents[l.list.cursor].ID
+			if l.kind == agentsKind && l.list.index() >= 0 {
+				address := l.env.a2a + "/a2a/agents/" + l.held.agents[l.list.index()].ID
 				return tea.Batch(tea.SetClipboard(address), told("Copied "+address))
 			}
 		case "n":
@@ -220,7 +291,7 @@ func (l *listing) update(msg tea.Msg) tea.Cmd {
 				return l.fromFile()
 			}
 		case "d":
-			if l.count() == 0 {
+			if l.list.index() < 0 {
 				return nil
 			}
 			if !edits(l.env.me, l.space) {
@@ -247,7 +318,7 @@ func (l *listing) noun() string {
 
 // name names the resource under the cursor.
 func (l *listing) name() string {
-	at := l.list.cursor
+	at := l.list.index()
 	switch l.kind {
 	case agentsKind:
 		return `the agent "` + l.held.agents[at].Name + `"`
@@ -260,7 +331,7 @@ func (l *listing) name() string {
 // usedBy returns the names of the agents that use the provider or MCP
 // server under the cursor.
 func (l *listing) usedBy() []string {
-	at := l.list.cursor
+	at := l.list.index()
 	switch l.kind {
 	case providersKind:
 		return l.held.agentsOf(func(a v1.Agent) bool { return a.Provider == l.held.providers[at].ID })
@@ -292,13 +363,13 @@ func (l *listing) refuse() tea.Cmd {
 // change opens the form that registers a resource, or changes the one under
 // the cursor.
 func (l *listing) change(existing bool) tea.Cmd {
-	if existing && l.count() == 0 {
+	if existing && l.list.index() < 0 {
 		return nil
 	}
 	if !edits(l.env.me, l.space) {
 		return l.refuse()
 	}
-	at := l.list.cursor
+	at := l.list.index()
 	switch l.kind {
 	case providersKind:
 		if existing {
@@ -341,7 +412,7 @@ func (l *listing) fromFile() tea.Cmd {
 
 // delete deletes the resource under the cursor.
 func (l *listing) delete() tea.Cmd {
-	e, at, name := l.env, l.list.cursor, l.name()
+	e, at, name := l.env, l.list.index(), l.name()
 	var del func() error
 	switch l.kind {
 	case agentsKind:
@@ -371,25 +442,25 @@ func (l *listing) fill() {
 		l.list.setTable([]string{"Agent", "Harness", "Model", "Model provider"}, cells, 3)
 	case providersKind:
 		for _, p := range l.held.providers {
-			cells = append(cells, []string{p.Name, p.URL, mutedStyle.Render(keyBrief(p))})
+			cells = append(cells, []string{p.Name, p.URL, mutedStyle.Render(keyBrief(p)), l.statusCell(p.ID)})
 		}
-		l.list.setTable([]string{"Model provider", "URL", "Key"}, cells, 1)
+		l.list.setTable([]string{"Model provider", "URL", "Key", "Status"}, cells, 1)
 	case serversKind:
 		names := serverNamesShown(l.held.servers)
 		for i, s := range l.held.servers {
-			where := s.URL
+			where, status := s.URL, l.statusCell(s.ID)
 			if s.Transport == v1.TransportStdio {
-				where = strings.Join(append([]string{s.Command}, s.Args...), " ")
+				where, status = strings.Join(append([]string{s.Command}, s.Args...), " "), mutedStyle.Render("stdio")
 			}
-			cells = append(cells, []string{names[i], s.Transport, mutedStyle.Render(where)})
+			cells = append(cells, []string{names[i], s.Transport, mutedStyle.Render(where), status})
 		}
-		l.list.setTable([]string{"MCP server", "Transport", "Where"}, cells, 2)
+		l.list.setTable([]string{"MCP server", "Transport", "Where", "Status"}, cells, 2)
 	}
 }
 
 // details returns the fields of the resource under the cursor.
 func (l *listing) details() []field {
-	at := l.list.cursor
+	at := l.list.index()
 	switch l.kind {
 	case agentsKind:
 		return agentFields(l.held, l.held.agents[at], l.env.a2a)
@@ -407,6 +478,9 @@ func (l *listing) view(width, height int) string {
 		return " " + mutedStyle.Render("Loading…")
 	case l.count() == 0:
 		return " " + mutedStyle.Render(l.empty())
+	}
+	if l.list.index() < 0 {
+		return l.list.view(width-1, height)
 	}
 	// The details come first, and the list has the lines that they leave.
 	box := boxed(fieldsView(l.details(), width-6), width-2)
@@ -428,10 +502,13 @@ func (l *listing) hints() []hint {
 	if l.confirming {
 		return []hint{{"y", "delete"}, {"any other key", "keep"}}
 	}
-	hints := []hint{{"↑↓", "move"}}
+	if l.list.filtering {
+		return filterHints()
+	}
+	hints := []hint{{"↑↓", "move"}, {"/", "filter"}}
 	if l.kind == agentsKind {
 		hints = append([]hint{{"enter", "open"}}, hints...)
-		hints = append(hints, hint{"y", "copy A2A address"})
+		hints = append(hints, hint{"c", "call it"}, hint{"y", "copy A2A address"})
 	}
 	if edits(l.env.me, l.space) {
 		hints = append(hints, hint{"n", "new"}, hint{"e", "edit"}, hint{"d", "delete"})
@@ -443,9 +520,9 @@ func (l *listing) hints() []hint {
 }
 
 func (l *listing) help() []helpSection {
-	keys := []hint{{"r", "reload"}}
+	keys := []hint{{"/", "filter by name: enter opens the row, esc clears"}, {"r", "reload"}}
 	if l.kind == agentsKind {
-		keys = append([]hint{{"enter", "open the agent under the cursor"}, {"y", "copy the agent's A2A address"}}, keys...)
+		keys = append([]hint{{"enter", "open the agent under the cursor"}, {"c", "how to call the agent over A2A"}, {"y", "copy the agent's A2A address"}}, keys...)
 	}
 	if edits(l.env.me, l.space) {
 		keys = append(keys, hint{"n", "register one"}, hint{"e", "change the one under the cursor"}, hint{"d", "delete the one under the cursor"})
@@ -456,7 +533,7 @@ func (l *listing) help() []helpSection {
 	return helpOf(l.title(), keys, true)
 }
 
-func (l *listing) capturing() bool { return l.confirming }
+func (l *listing) capturing() bool { return l.confirming || l.list.filtering }
 
 // providerName returns the name of the provider with the ID, or empty if
 // the caller does not see it.
@@ -540,6 +617,24 @@ func when(t time.Time) string {
 		return "-"
 	}
 	return t.Local().Format("2006-01-02 15:04")
+}
+
+// ago says how long ago a time was, as a person reads it.
+func ago(t time.Time) string {
+	since := time.Since(t)
+	switch {
+	case t.IsZero():
+		return "-"
+	case since < time.Minute:
+		return "just now"
+	case since < time.Hour:
+		return fmt.Sprintf("%dm ago", int(since.Minutes()))
+	case since < 24*time.Hour:
+		return fmt.Sprintf("%dh ago", int(since.Hours()))
+	case since < 14*24*time.Hour:
+		return fmt.Sprintf("%dd ago", int(since.Hours()/24))
+	}
+	return t.Local().Format("2006-01-02")
 }
 
 // valueOf describes a value that the egress gateway puts into requests: in

@@ -80,13 +80,14 @@ func mcpForm(e *env, agent v1.Agent, session v1.Session, listed []v1.McpServer) 
 	return &formScreen{
 		env:      e,
 		name:     "MCP servers",
+		checks:   checked,
 		extra:    []hint{{"ctrl+r", "the agent's servers"}},
 		snapshot: snapshotOf(&chosen, nil),
 		build: func() *huh.Form {
 			// The height holds the title, the description and the options.
 			field = huh.NewMultiSelect[string]().Title("MCP servers of the session").
 				Description("From its next message. space or x picks a server, ctrl+r the agent's.").
-				OptionsFunc(func() []huh.Option[string] { return optionsOf(on) }, &session.ID).
+				OptionsFunc(func() []huh.Option[string] { return optionsOf(on) }, &bound{&session.ID, &checked.ended}).
 				Value(&chosen).Height(min(len(listed), 10) + 3)
 			return huh.NewForm(huh.NewGroup(field))
 		},

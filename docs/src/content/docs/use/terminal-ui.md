@@ -22,7 +22,10 @@ The first screen lists the spaces that you see, with your role in each.
 `--space` or `$AVIARY_SPACE` opens a space directly. In a space, `a`, `p`,
 `m` and `s` open its agents, model providers, MCP servers and secret store.
 Only editors see providers and MCP servers. An agent's details include its
-A2A address, at which your applications call it.
+A2A address, at which your applications call it, and `c` shows a request
+and a Python program that call it.
+
+`/` filters a list by name.
 
 ## Register and change
 
@@ -63,6 +66,7 @@ removed, and `ctrl+o` shows the changes.
 | `esc` | Go back. In a conversation, the turn goes on. |
 | `ctrl+x` | In a conversation, cancel your turn. |
 | `?` | List the keys of the screen. |
+| `/` | Filter a list by name. `enter` opens the row, `esc` clears the filter. |
 | `n`, `e`, `d` | Register, change, or delete. On an agent, `n` begins a session. |
 | `x`, `a` | End the session under the cursor, and show ended sessions too. |
 | `pgup`, `pgdown` | Scroll a conversation. |
