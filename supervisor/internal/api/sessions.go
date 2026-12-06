@@ -1,12 +1,14 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"math"
 	"net/http"
+	"time"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -60,16 +62,16 @@ func turnShown(turn store.Turn) v1.Turn {
 
 // sessionsShown returns the sessions as a response shows them, each with its
 // newest turn and the MCP servers on for its next turns.
-func (a *api) sessionsShown(r *http.Request, sessions ...store.Session) ([]v1.Session, error) {
+func (a *api) sessionsShown(ctx context.Context, sessions ...store.Session) ([]v1.Session, error) {
 	ids := make([]uuid.UUID, len(sessions))
 	for i, session := range sessions {
 		ids[i] = session.ID
 	}
-	last, err := a.store.LastTurns(r.Context(), ids)
+	last, err := a.store.LastTurns(ctx, ids)
 	if err != nil {
 		return nil, err
 	}
-	on, err := a.store.SessionMcpServers(r.Context(), ids)
+	on, err := a.store.SessionMcpServers(ctx, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -89,7 +91,7 @@ func (a *api) sessionsShown(r *http.Request, sessions ...store.Session) ([]v1.Se
 
 // respondSession responds with the session as a response shows it.
 func (a *api) respondSession(w http.ResponseWriter, r *http.Request, session store.Session) error {
-	shown, err := a.sessionsShown(r, session)
+	shown, err := a.sessionsShown(r.Context(), session)
 	if err != nil {
 		return err
 	}
@@ -122,7 +124,7 @@ func (a *api) listSessions(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	shown, err := a.sessionsShown(r, sessions...)
+	shown, err := a.sessionsShown(r.Context(), sessions...)
 	if err != nil {
 		return err
 	}
@@ -330,12 +332,15 @@ func (a *api) listTurns(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// sessionEvents streams the session's events, as server-sent events: a task
-// event as each turn of the session is queued, with its sender where callers
-// sign in, and a context event as the session's harness tells how full its
-// context is. A client that reconnects with Last-Event-ID gets the events
-// after that one, and a new client only those that come after it. The stream
-// ends when the client leaves or the Supervisor stops.
+// sessionEvents streams the session's events, as server-sent events: first
+// the session as it is, then a session event each time that it changes, a
+// task event as each turn of the session is queued, with its sender where
+// callers sign in, and a context event as the session's harness tells how
+// full its context is. A client that reconnects with Last-Event-ID gets the
+// task and context events after that one, and a new client those that come
+// after it, with the newest context that the log holds. The stream ends
+// after the session ends, when its life is over, when the client falls
+// behind or changes may have been missed, and when the Supervisor stops.
 func (a *api) sessionEvents(w http.ResponseWriter, r *http.Request) error {
 	session, err := a.session(r)
 	if err != nil {
@@ -343,9 +348,15 @@ func (a *api) sessionEvents(w http.ResponseWriter, r *http.Request) error {
 	}
 	ctx, stop := a.untilStopping(r.Context())
 	defer stop()
+	// The watch begins before the session is read, so that a change after the
+	// read is told.
+	watch := a.watching.add(session.ID)
+	defer a.watching.remove(watch)
 	after := r.Header.Get("Last-Event-ID")
+	var newest *told
 	for after == "" {
-		// The events that the log holds already, which a new client skips.
+		// The events that the log holds already, which a new client skips but
+		// for the newest context.
 		held, err := a.events.ReadSession(ctx, session.ID, after, 0)
 		if err != nil {
 			return err
@@ -353,39 +364,97 @@ func (a *api) sessionEvents(w http.ResponseWriter, r *http.Request) error {
 		if len(held) == 0 {
 			break
 		}
+		for _, event := range held {
+			if name, shown := sessionEventShown(event); name == "context" {
+				data, err := json.Marshal(shown)
+				if err != nil {
+					return err
+				}
+				newest = &told{name: name, data: data}
+			}
+		}
 		after = held[len(held)-1].ID
+	}
+	if session, err = a.store.Session(ctx, session.ID); err != nil {
+		return err
+	}
+	first, err := a.sessionTold(ctx, session)
+	if err != nil {
+		return err
 	}
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
 	flusher, _ := w.(http.Flusher)
+	// The status is sent, so errors only end the stream.
+	if writeEvent(w, "", first) != nil || first.last {
+		return nil
+	}
+	if newest != nil && writeEvent(w, "", *newest) != nil {
+		return nil
+	}
+	logged := make(chan []events.Event)
+	go func() {
+		defer close(logged)
+		for from := after; ; {
+			batch, err := a.events.ReadSession(ctx, session.ID, from, keepalive)
+			if err != nil {
+				if ctx.Err() == nil {
+					slog.ErrorContext(ctx, "read the events of a session", "session", session.ID, "error", err)
+				}
+				return
+			}
+			if len(batch) == 0 {
+				continue
+			}
+			from = batch[len(batch)-1].ID
+			select {
+			case logged <- batch:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	ends := time.NewTimer(lifeOfAStream())
+	defer ends.Stop()
+	idle := time.NewTicker(keepalive)
+	defer idle.Stop()
 	for {
 		if flusher != nil {
 			flusher.Flush()
 		}
-		batch, err := a.events.ReadSession(ctx, session.ID, after, keepalive)
-		switch {
-		case ctx.Err() != nil:
-			return nil
-		case err != nil:
-			// The response has begun: the client sees the stream end.
-			slog.ErrorContext(ctx, "read the events of a session", "session", session.ID, "error", err)
-			return nil
-		case len(batch) == 0:
-			fmt.Fprint(w, ": keep-alive\n\n")
-			continue
-		}
-		for _, event := range batch {
-			after = event.ID
-			name, shown := sessionEventShown(event)
-			if name == "" {
-				continue
-			}
-			data, err := json.Marshal(shown)
-			if err != nil {
+		select {
+		case batch, open := <-logged:
+			if !open {
 				return nil
 			}
-			fmt.Fprintf(w, "id: %s\nevent: %s\ndata: %s\n\n", event.ID, name, data)
+			for _, event := range batch {
+				name, shown := sessionEventShown(event)
+				if name == "" {
+					continue
+				}
+				data, err := json.Marshal(shown)
+				if err != nil {
+					return nil
+				}
+				if writeEvent(w, event.ID, told{name: name, data: data}) != nil {
+					return nil
+				}
+			}
+			idle.Reset(keepalive)
+		case event, open := <-watch.events:
+			if !open || writeEvent(w, "", event) != nil || event.last {
+				return nil
+			}
+			idle.Reset(keepalive)
+		case <-idle.C:
+			if _, err := fmt.Fprint(w, ": keep-alive\n\n"); err != nil {
+				return nil
+			}
+		case <-ends.C:
+			return nil
+		case <-ctx.Done():
+			return nil
 		}
 	}
 }

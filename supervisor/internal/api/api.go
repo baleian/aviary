@@ -54,6 +54,8 @@ type api struct {
 	// the MCP servers, to check them.
 	reach   *http.Client
 	closing <-chan struct{}
+	// watching tells the streams of the clients what changes.
+	watching *watching
 }
 
 // Secrets are what the API keeps the secrets that requests give with.
@@ -97,7 +99,9 @@ var (
 // own requests to the model providers and the MCP servers.
 func New(ctx context.Context, st *store.Store, ev *events.Streams, dr *driver.Driver, address string, callers Callers, secrets Secrets,
 	reach *http.Client) http.Handler {
-	a := &api{store: st, events: ev, driver: dr, address: address, callers: callers, secrets: secrets, reach: reach, closing: ctx.Done()}
+	a := &api{store: st, events: ev, driver: dr, address: address, callers: callers, secrets: secrets, reach: reach, closing: ctx.Done(),
+		watching: newWatching()}
+	go a.tellChanges(ctx)
 	mux := http.NewServeMux()
 	mux.Handle("GET /healthz", handler(func(w http.ResponseWriter, _ *http.Request) error {
 		w.WriteHeader(http.StatusNoContent)

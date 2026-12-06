@@ -100,7 +100,10 @@ database:
 ```
 
 The Supervisors keep their tables in the schema named as their user, which
-PostgreSQL's default search path selects.
+PostgreSQL's default search path selects. Each Supervisor keeps a connection
+that listens for the changes of the others, with `LISTEN`, which a pooler in
+transaction mode, such as PgBouncer's, does not carry: connect them directly,
+or through a pooler in session mode.
 
 ## Your own event log and object storage
 

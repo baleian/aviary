@@ -13,7 +13,7 @@ a context over [A2A](./a2a.md), and its ID is that context's.
 | `GET /v1/sessions/{session}` | Returns the session. |
 | `PUT /v1/sessions/{session}` | Gives the session the body's `title`, of at most 200 characters, or takes its title away if it is empty, and returns the session. The body is a session, of which only `title` counts. |
 | `GET /v1/sessions/{session}/turns` | Lists the session's [turns](#turns), newest first, with what was said and done in each: `{"turns": […]}`. |
-| `GET /v1/sessions/{session}/events` | Streams the session's [events](#events) as server-sent events, as its turns are queued and as its harness tells how full its context is. |
+| `GET /v1/sessions/{session}/events` | Streams the session's [events](#events) as server-sent events: the session as it changes, its turns as they are queued, and how full its harness's context is. |
 | `PUT /v1/sessions/{session}/mcp-servers/{server}` | Turns an [MCP server](#mcp-servers) of the agent's space on, with the body `{"enabled": true}`, or off, with `{"enabled": false}`, for the session's next turns, and returns the session. |
 | `DELETE /v1/sessions/{session}/mcp-servers` | Gives the session's next turns the agent's [MCP servers](#mcp-servers) again, and returns the session. |
 | `DELETE /v1/sessions/{session}` | Ends the session, deletes its sandbox, and returns it. `409 session_busy` while a turn of it has not ended. Ending a session that has ended deletes its sandbox if that failed before. |
@@ -134,13 +134,16 @@ after it.
 
 ## Events
 
-`GET /v1/sessions/{session}/events` tells, as server-sent events, each turn
-of the session as it is queued, those that others send too, and how full
-the context of the session's harness is. A client follows a turn that it
-did not send with A2A's `SubscribeToTask`, whose task has the turn's
-message in its `history`.
+`GET /v1/sessions/{session}/events` tells, as server-sent events, the
+session as it is and as it changes, each turn of the session as it is
+queued, those that others send too, and how full the context of the
+session's harness is. A client follows a turn that it did not send with
+A2A's `SubscribeToTask`, whose task has the turn's message in its `history`.
 
 ```http
+event: session
+data: {"id": "0193a8b0-4f1c-7b22-8e6d-91a3c5f7e2b4", "agent_id": "0193a8b0-3e4f-7051-8c6d-7e8f9a0b1c2d", "created_at": "2026-12-01T09:00:01Z", "sandbox": "awake", "last_turn": {"id": "0193a8b0-5d2e-7c41-9f3a-2b6c8e1d4a70", "seq": 1, "state": "completed", "created_at": "2026-12-01T09:00:01Z", "ended_at": "2026-12-01T09:00:12Z"}}
+
 id: 1733400000000-0
 event: task
 data: {"task": "0193a8b0-5d2e-7c41-9f3a-2b6c8e1d4a70", "seq": 2, "sender": {"issuer": "https://idp.example.com/realms/company", "subject": "5d6b1f0e-8c3a-4e7b-9a21-0f4c6d8e2b13", "name": "ada"}}
@@ -149,6 +152,12 @@ id: 1733400004000-0
 event: context
 data: {"used": 18342, "size": 258400}
 ```
+
+A `session` event comes first, with the session as
+`GET /v1/sessions/{session}` returns it, and again whenever something of it
+changes, by any client or by Aviary: its title, its sandbox as it wakes and
+sleeps, its MCP servers, its newest turn, and its end, after which the
+stream ends. A client takes the newest.
 
 A `task` event has:
 
@@ -163,11 +172,16 @@ as the harness tells it while a turn runs: the tokens in the context,
 `used`, of the `size` of the model's context window. Where a harness tells
 none in a turn, the event comes as the turn ends, with the tokens of the
 turn's usage and no `size`: that is the context where the harness reports
-the usage of its last model request alone. Aviary keeps none of it: a
-client knows it from the next event.
+the usage of its last model request alone. Aviary keeps none of it but in
+the event log, from which a new client gets the newest after the first
+`session` event.
 
 A new client gets the events that come after it connects. One that comes
-back with the `Last-Event-ID` of the last event that it got gets those that
-followed, while the session has had a turn within `events.retentionSeconds`.
-The stream sends a comment when it has been silent for a while, and ends
-when the Supervisor stops: connect again.
+back with the `Last-Event-ID` of the last event that it got gets the `task`
+and `context` events that followed, while the session has had a turn within
+`events.retentionSeconds`, after the session as it is. A turn that the log
+lost shows in the session's `last_turn`: read the turns again. The stream
+sends a comment when it has been silent for a while, and ends after about
+five minutes, so that the next one checks the caller's token again, when
+the client falls behind, when the Supervisor may have missed changes and
+when it stops: connect again.
