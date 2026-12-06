@@ -21,6 +21,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 
+	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/api"
 	"aviary/supervisor/internal/auth"
 	"aviary/supervisor/internal/driver"
@@ -84,6 +85,8 @@ type installation struct {
 	keys *secret.Keys
 	// userTokenHosts are the hosts that may get the users' tokens.
 	userTokenHosts []sandbox.Host
+	// cli is the client of command-line tools, if a test names one.
+	cli *v1.AuthClient
 	// defaultStore is the secret store of the default space, if a test
 	// gives it one.
 	defaultStore *vault.Store
@@ -158,7 +161,7 @@ func (i *installation) supervisor() *supervisor {
 	go func() {
 		callers := api.Callers{
 			Sandboxes: i.tokens, Atespace: atespace, People: i.people, Admins: i.admins, DefaultSpace: i.defaultSpace,
-			NameClaim: "preferred_username", UserTokenHosts: i.userTokenHosts,
+			NameClaim: "preferred_username", UserTokenHosts: i.userTokenHosts, CLI: i.cli,
 		}
 		space := spaces.Spec{Roles: i.defaultSpace}
 		if i.defaultStore != nil {

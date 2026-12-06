@@ -11,7 +11,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -36,29 +35,6 @@ func New(address string, client *http.Client) *Client {
 // Address returns the API's address.
 func (c *Client) Address() string {
 	return c.address
-}
-
-// Bearer sends each request with the token in File. It reads the file for
-// each request, so that a token renewed in the file is sent from then on.
-type Bearer struct {
-	File string
-	Next http.RoundTripper
-}
-
-func (b Bearer) RoundTrip(request *http.Request) (*http.Response, error) {
-	token, err := os.ReadFile(b.File)
-	if err == nil && strings.TrimSpace(string(token)) == "" {
-		err = errors.New("the file is empty")
-	}
-	if err != nil {
-		if request.Body != nil {
-			request.Body.Close()
-		}
-		return nil, fmt.Errorf("read the token: %w", err)
-	}
-	request = request.Clone(request.Context())
-	request.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(token)))
-	return b.Next.RoundTrip(request)
 }
 
 // Error is a response of the API that refuses a request: its status, and
@@ -164,6 +140,12 @@ func (c *Client) AgentAddress(ctx context.Context, agent string) (string, error)
 		return "", errors.New("the agent's card names no address")
 	}
 	return card.Interfaces[0].URL, nil
+}
+
+// Auth returns how callers sign in, which the API tells without a token.
+func (c *Client) Auth(ctx context.Context) (v1.Auth, error) {
+	var told v1.Auth
+	return told, c.do(ctx, http.MethodGet, "/v1/auth", nil, &told)
 }
 
 // Me returns who the API takes the caller for.

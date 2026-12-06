@@ -112,6 +112,7 @@ func New(ctx context.Context, st *store.Store, ev *events.Streams, dr *driver.Dr
 		w.WriteHeader(http.StatusNoContent)
 		return nil
 	}))
+	mux.Handle("GET /v1/auth", handler(a.howToSignIn))
 	mux.Handle("GET /v1/me", handler(a.me))
 	mux.Handle("GET /v1/harnesses", handler(a.listHarnesses))
 	mux.Handle("GET /v1/spaces", handler(a.listSpaces))

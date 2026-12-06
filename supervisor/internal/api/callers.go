@@ -38,6 +38,9 @@ type Callers struct {
 	// of the turns' senders, which the egress gateway puts into their
 	// requests.
 	UserTokenHosts []sandbox.Host
+	// CLI is the client of one of the issuers with which command-line tools
+	// sign people in, or nil if the installation names none.
+	CLI *v1.AuthClient
 }
 
 // Spaces tells the roles of spaces, and when their declarations change. It
@@ -162,8 +165,8 @@ func (r *recorder) Flush() {
 // identify finds out who sends each request. A sandbox's request is an
 // agent's, which may call agents over A2A and nothing else, and where
 // callers sign in does so as the sender of the turn that runs in its
-// session. Any other request needs a token of one of the issuers there, and
-// its handler checks what the caller may do.
+// session. Any other request but GET /v1/auth needs a token of one of the
+// issuers there, and its handler checks what the caller may do.
 func (a *api) identify(next http.Handler) http.Handler {
 	return handler(func(w http.ResponseWriter, r *http.Request) error {
 		who := callerOf(r.Context())
@@ -187,6 +190,11 @@ func (a *api) identify(next http.Handler) http.Handler {
 				}
 				who.person, who.admin = &person, person.Matches(a.callers.Admins)
 			}
+			next.ServeHTTP(w, r)
+			return nil
+		}
+		if r.URL.Path == "/v1/auth" {
+			// How to sign in is told to anyone.
 			next.ServeHTTP(w, r)
 			return nil
 		}
@@ -241,6 +249,20 @@ func (a *api) onBehalfOf(ctx context.Context, turn store.Turn) (auth.Caller, err
 		return auth.Caller{}, errSenderTokenGone
 	}
 	return person, nil
+}
+
+// howToSignIn answers how callers sign in, to anyone: the issuers whose
+// tokens the API takes, and the client with which command-line tools sign
+// people in.
+func (a *api) howToSignIn(w http.ResponseWriter, _ *http.Request) error {
+	told := v1.Auth{Issuers: []string{}, CLI: a.callers.CLI}
+	if a.callers.People != nil {
+		for _, issuer := range a.callers.People.Issuers() {
+			told.Issuers = append(told.Issuers, issuer.URL)
+		}
+	}
+	respond(w, http.StatusOK, told)
+	return nil
 }
 
 // me answers who calls, and the caller's roles in the spaces.

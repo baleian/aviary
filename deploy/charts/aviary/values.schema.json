@@ -34,7 +34,16 @@
         },
         "admins": {"$ref": "#/$defs/rules"},
         "nameClaim": {"type": "string", "minLength": 1},
-        "userTokenHosts": {"type": "array", "items": {"type": "string", "pattern": "^https?://"}}
+        "userTokenHosts": {"type": "array", "items": {"type": "string", "pattern": "^https?://"}},
+        "cli": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "issuer": {"type": "string"},
+            "clientId": {"type": "string"},
+            "scopes": {"type": "array", "items": {"type": "string", "minLength": 1}}
+          }
+        }
       }
     },
     "spaces": {

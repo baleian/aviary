@@ -109,10 +109,13 @@ func (s *supervisor) remoteAs(agent, token string, extensions ...string) *a2acli
 }
 
 // Where callers sign in, a request needs a token of one of the issuers. An
-// administrator may do everything. The agents' cards name the issuers.
+// administrator may do everything. The agents' cards name the issuers, and
+// GET /v1/auth tells anyone the issuers and the client of command-line
+// tools.
 func TestCallersSignIn(t *testing.T) {
 	t.Parallel()
 	i, issuer := signingIn(t)
+	i.cli = &v1.AuthClient{Issuer: issuer.URL, ClientID: "aviary-cli", Scopes: []string{"openid", "offline_access"}}
 	s := i.supervisor()
 	alice := issuer.TokenWith(t, map[string]any{"sub": "alice", "preferred_username": "Alice", "groups": []string{"aviary-admins"}})
 	bob := issuer.TokenWith(t, map[string]any{"sub": "bob", "groups": []string{"team-a"}})
@@ -126,6 +129,11 @@ func TestCallersSignIn(t *testing.T) {
 	}
 	if status, _ := s.requestAs("", "GET", "/healthz", "", nil); status != http.StatusNoContent {
 		t.Errorf("GET /healthz without a token: status %d, want 204", status)
+	}
+	var told v1.Auth
+	if status, _ := s.requestAs("", "GET", "/v1/auth", "", &told); status != http.StatusOK || !slices.Equal(told.Issuers, []string{issuer.URL}) ||
+		told.CLI == nil || told.CLI.ClientID != "aviary-cli" || told.CLI.Issuer != issuer.URL || len(told.CLI.Scopes) != 2 {
+		t.Errorf("GET /v1/auth without a token: status %d, %+v", status, told)
 	}
 
 	var me, bobs v1.Me
@@ -172,6 +180,10 @@ func TestAnyoneWithoutSigningIn(t *testing.T) {
 	var me v1.Me
 	if status := s.request("GET", "/v1/me", "", &me); status != http.StatusOK || me.Kind != "anyone" || !me.Admin || me.Subject != "" {
 		t.Errorf("GET /v1/me: status %d, %+v, want anyone who may do everything", status, me)
+	}
+	var told v1.Auth
+	if status := s.request("GET", "/v1/auth", "", &told); status != http.StatusOK || told.Issuers == nil || len(told.Issuers) != 0 || told.CLI != nil {
+		t.Errorf("GET /v1/auth: status %d, %+v, want no issuers", status, told)
 	}
 }
 

@@ -143,6 +143,7 @@ func TestSupervisorSettings(t *testing.T) {
 			"AVIARY_DEFAULT_SPACE":             `{"editors":[],"members":[]}`,
 			"AVIARY_AUTH_NAME_CLAIM":           "preferred_username",
 			"AVIARY_AUTH_USER_TOKEN_HOSTS":     "[]",
+			"AVIARY_AUTH_CLI":                  `{"clientId":"","issuer":"","scopes":["openid","offline_access"]}`,
 			"AVIARY_HARNESSES":                 "{}",
 			"AVIARY_RUNNER_IMAGE":              "",
 			"AVIARY_SANDBOX_ATESPACE":          "aviary",
@@ -168,6 +169,7 @@ func TestSupervisorSettings(t *testing.T) {
 				`"secretProvider":{"vault":{"address":"https://vault.example.com","path":"platform/aviary","token":{"secretRef":{"key":"token","name":"vault-token"}}}}}`,
 			"AVIARY_ENCRYPTION_KEYS":       "/var/run/aviary/encryption",
 			"AVIARY_AUTH_USER_TOKEN_HOSTS": `["https://ai-gateway.example.com"]`,
+			"AVIARY_AUTH_CLI":              `{"clientId":"aviary-cli","issuer":"https://idp.example.com/realms/company","scopes":["openid","offline_access"]}`,
 			"AVIARY_AUTH_NAME_CLAIM":       "email",
 			"AVIARY_ENCRYPTION_KEY":        "k2",
 			// A harness without resources has the sandboxes', and one with

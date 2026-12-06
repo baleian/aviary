@@ -15,7 +15,21 @@ import (
 	"time"
 
 	v1 "aviary/api/v1"
+	"aviary/cli/internal/client"
+	"aviary/cli/internal/client/idptest"
 )
+
+// TestMain keeps the commands from the token file of whoever runs the tests.
+func TestMain(m *testing.M) {
+	home, err := os.MkdirTemp("", "aviary-cmd-test-")
+	if err != nil {
+		panic(err)
+	}
+	os.Setenv("HOME", home)
+	status := m.Run()
+	os.RemoveAll(home)
+	os.Exit(status)
+}
 
 // registry is a fake API that keeps what it is sent, the queries of the
 // lists that it is asked for, and the If-Match of the last replacement.
@@ -337,5 +351,69 @@ func TestSigningIn(t *testing.T) {
 	}
 	if _, err := run(t, server.URL, "--token-file", file+".missing", "whoami"); err == nil {
 		t.Error("a token file that does not exist was taken")
+	}
+}
+
+// login signs in to the identity provider that the API names, and keeps the
+// token in the default token file, which the other commands send, and
+// logout deletes it.
+func TestLoggingIn(t *testing.T) {
+	provider := idptest.New(t, true)
+	named := true
+	var mu sync.Mutex
+	var sent []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		mu.Lock()
+		defer mu.Unlock()
+		sent = append(sent, request.Header.Get("Authorization"))
+		switch request.URL.Path {
+		case "/v1/auth":
+			told := v1.Auth{Issuers: []string{provider.URL}}
+			if named {
+				told.CLI = &v1.AuthClient{Issuer: provider.URL, ClientID: idptest.ClientID}
+			}
+			json.NewEncoder(w).Encode(told)
+		case "/v1/me":
+			json.NewEncoder(w).Encode(v1.Me{Kind: "person", Issuer: provider.URL, Subject: "ada", Name: "Ada"})
+		}
+	}))
+	defer server.Close()
+	last := func() string {
+		mu.Lock()
+		defer mu.Unlock()
+		return sent[len(sent)-1]
+	}
+	t.Setenv("AVIARY_TOKEN_FILE", "")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	file := filepath.Join(home, ".config", "aviary", "token")
+
+	out, err := run(t, server.URL, "login")
+	if err != nil || !strings.Contains(out, "WDJB-MJHT") || !strings.Contains(out, "Signed in as Ada.") {
+		t.Fatalf("login: %q, %v", out, err)
+	}
+	if kept, err := os.ReadFile(file); err != nil || strings.TrimSpace(string(kept)) != provider.Token() {
+		t.Errorf("the token file has %q, %v, want the provider's token", kept, err)
+	}
+	if _, err := run(t, server.URL, "whoami"); err != nil || last() != "Bearer "+provider.Token() {
+		t.Errorf("whoami after login: %v, sent %q", err, last())
+	}
+	if _, err := run(t, server.URL, "logout"); err != nil {
+		t.Fatal(err)
+	}
+	for _, each := range []string{file, client.RefreshFile(file)} {
+		if _, err := os.Stat(each); !os.IsNotExist(err) {
+			t.Errorf("%s is left after logout: %v", each, err)
+		}
+	}
+	if _, err := run(t, server.URL, "whoami"); err != nil || last() != "" {
+		t.Errorf("whoami after logout: %v, sent %q", err, last())
+	}
+	mu.Lock()
+	named = false
+	mu.Unlock()
+	if out, err := run(t, server.URL, "login"); err == nil || !strings.Contains(err.Error(), "auth.cli") {
+		t.Errorf("login where the installation names no client: %q, %v", out, err)
 	}
 }

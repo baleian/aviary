@@ -62,6 +62,24 @@ type Me struct {
 	Roles map[string]string `json:"roles,omitempty"`
 }
 
+// Auth is how callers sign in, as GET /v1/auth tells it to anyone.
+type Auth struct {
+	// Issuers are the URLs of the identity providers whose tokens the API
+	// takes. There are none where callers do not sign in.
+	Issuers []string `json:"issuers"`
+	// CLI is the client of one of the issuers with which command-line tools
+	// sign people in, if the installation names one.
+	CLI *AuthClient `json:"cli,omitempty"`
+}
+
+// AuthClient is a public client of an identity provider: the issuer, the
+// client's ID there, and the scopes that it asks for.
+type AuthClient struct {
+	Issuer   string   `json:"issuer"`
+	ClientID string   `json:"client_id"`
+	Scopes   []string `json:"scopes,omitempty"`
+}
+
 // Space holds agents, model providers and MCP servers, and the sessions of
 // its agents. The installation declares its spaces.
 type Space struct {

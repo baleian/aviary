@@ -54,7 +54,13 @@ You can add more to the cluster:
 `hack/kind/keycloak-values.yaml`, after `make deploy`, which installs it
 without sign-in. Each user's password is its name: alice administers the
 installation, and in the space `default` bob is an editor and carol a member.
-dave has no role. Give the `aviary` command a token:
+dave has no role. Sign in as one of them on the page that this shows:
+
+```bash
+.out/aviary login
+```
+
+A script can get a token of the client `aviary` instead:
 
 ```bash
 curl -s http://keycloak.localhost:8081/realms/aviary/protocol/openid-connect/token \

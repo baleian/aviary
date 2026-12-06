@@ -42,6 +42,18 @@ The Supervisors serve the API on port 8080, which the chart's Service
 
 ## Who calls
 
+`GET /v1/auth` tells anyone, without a token, how callers sign in: the
+`issuers` whose tokens the API takes, none where callers do not sign in,
+and the client of one of them with which command-line tools sign people in,
+if the installation names one in `auth.cli`.
+
+```json
+{
+  "issuers": ["https://idp.example.com/realms/company"],
+  "cli": {"issuer": "https://idp.example.com/realms/company", "client_id": "aviary-cli", "scopes": ["openid", "offline_access"]}
+}
+```
+
 `GET /v1/me` answers who the API takes the caller for:
 
 ```json
@@ -70,6 +82,7 @@ a role:
 
 | Request | Who may |
 | --- | --- |
+| `GET /v1/auth` | Anyone, without a token. |
 | `GET /v1/me`, `GET /v1/harnesses`, `GET /v1/spaces` | Anyone who signs in. `GET /v1/spaces` lists the spaces in which the caller has a role. |
 | Model providers and MCP servers, checking them, and checking the space's secret store | The space's editors. |
 | Agents: reading and listing | The space's editors and members. |

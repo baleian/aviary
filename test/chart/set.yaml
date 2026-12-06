@@ -13,6 +13,9 @@ auth:
   nameClaim: email
   userTokenHosts:
     - https://ai-gateway.example.com
+  cli:
+    issuer: https://idp.example.com/realms/company
+    clientId: aviary-cli
 encryption:
   secret: keys
   key: k2

@@ -92,6 +92,8 @@ spec:
               value: {{ .Values.auth.nameClaim | quote }}
             - name: AVIARY_AUTH_USER_TOKEN_HOSTS
               value: {{ .Values.auth.userTokenHosts | toJson | quote }}
+            - name: AVIARY_AUTH_CLI
+              value: {{ .Values.auth.cli | toJson | quote }}
             - name: AVIARY_DEFAULT_SPACE
               value: {{ .Values.spaces.default | toJson | quote }}
             {{- with .Values.encryption }}
