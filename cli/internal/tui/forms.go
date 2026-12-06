@@ -525,7 +525,7 @@ func modelOptions(c *checks, provider, model string) []huh.Option[string] {
 	case checked.Models == nil:
 		other += "  " + errorStyle.Render("✗ "+checked.Reason)
 	case len(checked.Models) == 0:
-		other += "  " + mutedStyle.Render("the provider lists none")
+		other += "  " + warnStyle.Render("⚠ the provider lists no models")
 	}
 	return append(options, huh.NewOption(other, typed))
 }

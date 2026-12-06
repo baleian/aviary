@@ -555,6 +555,36 @@ func TestAServerThatListsNoTools(t *testing.T) {
 	shows(t, a, "MCP servers", "docs", "✓ reached", "⚠ no tools: 401 Unauthorized, the token is not valid for this server")
 }
 
+// An endpoint that answers but lists nothing, as a gateway may for a server
+// behind it that refuses, is reached, with a warning that it lists none.
+func TestAnEndpointThatListsNothing(t *testing.T) {
+	responses := installation()
+	responses["POST /v1/providers/check"] = v1.Check{Reached: true, Status: http.StatusOK, Models: []string{}}
+	responses["POST /v1/mcp-servers/check"] = v1.Check{Reached: true, Status: http.StatusOK, Tools: []string{}}
+	fake, api := serve(t, responses)
+	fake.set("POST /v1/mcp-servers", v1.McpServer{ID: "m2", Name: "web"})
+	a := open(t, api, "team-a")
+	press(t, a, "m", "n")
+	typing(t, a, "web")
+	press(t, a, "enter", "enter")
+	typing(t, a, "https://mcp.example.com/mcp")
+	press(t, a, "enter", "enter", "enter")
+	shows(t, a, "✓ Reached.", "⚠ It lists no tools.", "save it")
+	if strings.Contains(screenOf(a), "anyway") {
+		t.Errorf("a server that answers is saved only anyway:\n%s", screenOf(a))
+	}
+	press(t, a, "enter", "esc", "a", "n")
+	typing(t, a, "writer")
+	press(t, a, "enter", "enter", "enter")
+	shows(t, a, "Model provider", "✓ reached  ⚠ no models")
+	press(t, a, "enter")
+	shows(t, a, "Type a model name", "⚠ the provider lists no models")
+	press(t, a, "enter")
+	typing(t, a, "custom")
+	press(t, a, "enter")
+	shows(t, a, "MCP servers", "✓ reached  ⚠ no tools")
+}
+
 // What an endpoint says as it refuses is shown whole as it is checked, on as
 // many lines as it takes, and the agent's form keeps each provider and each
 // server to a line, cut where it is longer.

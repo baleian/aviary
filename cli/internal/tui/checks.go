@@ -67,7 +67,8 @@ func (c *checks) result(id string) (v1.Check, error, bool) {
 }
 
 // label says in short what the check of the ID found: whether the endpoint
-// answered, and how many of the items it lists.
+// answered, and how many of the items it lists, or, in amber, that it lists
+// none, and why where it refused to.
 func (c *checks) label(id, item string) string {
 	checked, err, found := c.result(id)
 	switch {
@@ -78,10 +79,14 @@ func (c *checks) label(id, item string) string {
 	case !checked.Reached:
 		return errorStyle.Render("✗ not reached")
 	}
-	if listed := listedOf(checked, item); listed != nil {
+	if listed := listedOf(checked, item); len(listed) > 0 {
 		return goodStyle.Render("✓ " + counted(len(listed), item))
 	}
-	return goodStyle.Render("✓ reached") + "  " + warnStyle.Render("⚠ no "+item+"s: "+refusalShown(checked))
+	warning := "⚠ no " + item + "s"
+	if refusal := refusalShown(checked); refusal != "" {
+		warning += ": " + refusal
+	}
+	return goodStyle.Render("✓ reached") + "  " + warnStyle.Render(warning)
 }
 
 // refusalShown says in short why an endpoint that answered listed nothing:
@@ -97,8 +102,7 @@ func refusalShown(checked v1.Check) string {
 	return shown
 }
 
-// listedOf returns what the check listed of the items, models or tools, or
-// nil if it listed none.
+// listedOf returns what the check listed of the items, models or tools.
 func listedOf(checked v1.Check, item string) []string {
 	if item == "tool" {
 		return checked.Tools
@@ -107,10 +111,10 @@ func listedOf(checked v1.Check, item string) []string {
 }
 
 // said shows what a check found, a line each: whether the endpoint answered,
-// in green, or not, in red, and, in amber, that it listed nothing, with what
-// it said as it refused, wrapped to width cells. It reports whether the
-// endpoint answered. err is that of the check, of which only a time out is
-// shown: other errors are the request's to fix.
+// in green, or not, in red, and, in amber, that it listed nothing, with why
+// and what it said where it refused to, wrapped to width cells. It reports
+// whether the endpoint answered. err is that of the check, of which only a
+// time out is shown: other errors are the request's to fix.
 func said(checked v1.Check, err error, item string, width int) (string, bool, error) {
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
@@ -120,10 +124,14 @@ func said(checked v1.Check, err error, item string, width int) (string, bool, er
 	case !checked.Reached:
 		return errorStyle.Render("✗ Not reached: " + checked.Reason + "."), false, nil
 	}
-	if listed := listedOf(checked, item); listed != nil {
+	if listed := listedOf(checked, item); len(listed) > 0 {
 		return goodStyle.Render("✓ Reached: it lists " + counted(len(listed), item) + "."), true, nil
 	}
-	lines := []string{goodStyle.Render("✓ Reached."), warnStyle.Render("⚠ It lists no " + item + "s: " + checked.Reason + ".")}
+	warning := "⚠ It lists no " + item + "s."
+	if checked.Reason != "" {
+		warning = "⚠ It lists no " + item + "s: " + checked.Reason + "."
+	}
+	lines := []string{goodStyle.Render("✓ Reached."), warnStyle.Render(warning)}
 	if checked.Message != "" {
 		text := `It said: "` + checked.Message + `"`
 		if width > 2 {
@@ -136,12 +144,9 @@ func said(checked v1.Check, err error, item string, width int) (string, bool, er
 	return strings.Join(lines, "\n"), true, nil
 }
 
-// counted returns a count of things, such as "1 model" or "no tools".
+// counted returns a count of things, such as "1 model" or "12 tools".
 func counted(n int, thing string) string {
-	switch n {
-	case 0:
-		return "no " + thing + "s"
-	case 1:
+	if n == 1 {
 		return "1 " + thing
 	}
 	return fmt.Sprintf("%d %ss", n, thing)
