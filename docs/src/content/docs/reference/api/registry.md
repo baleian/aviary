@@ -54,7 +54,7 @@ data: {"kind": "mcp_server", "id": "0193a8b0-2d3e-7f40-9b5c-6d7e8f9a0b1c"}
 | `space` | The space as `GET /v1/spaces` lists it to the caller, as its declaration changes. |
 | `agent` | An agent as `GET /v1/agents/{agent}` returns it, as it is registered or changes. |
 | `provider`, `mcp_server` | For the space's editors, a provider or an MCP server as the requests that read them return it. |
-| `session` | A session of the space's agents that the caller may use, as `GET /v1/sessions/{session}` returns it, as it begins or changes: its title, its sandbox, its MCP servers, its newest turn and its end. |
+| `session` | A session of the space's agents, as `GET /v1/sessions/{session}` returns it, as it begins or changes: its title, its sandbox, its MCP servers, its newest turn and its end. |
 | `deleted` | What is gone: its `kind`, `space`, `agent`, `provider` or `mcp_server`, and its `id`. The stream ends after the space is gone. |
 
 The stream tells only what changes after it opens: a client reads what it

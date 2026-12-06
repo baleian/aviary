@@ -45,8 +45,8 @@ func (a *api) spaceShown(ctx context.Context, space store.Space) (v1.Space, bool
 
 // spaceEvents streams what changes in the space, as server-sent events, each
 // as it is now: the space as the caller sees it, its agents, its providers
-// and MCP servers to its editors, the sessions of its agents that the caller
-// may use, and what of them is deleted. The stream tells only what changes
+// and MCP servers to its editors, the sessions of its agents, and what of
+// them is deleted. The stream tells only what changes
 // after it opens, so a client reads what it shows after the stream opens,
 // and again whenever it opens another. The stream ends when the space is
 // deleted or the caller loses its role in it, when its life is over, when
@@ -95,7 +95,7 @@ func (a *api) spaceEvents(w http.ResponseWriter, r *http.Request) error {
 				if event.data, err = json.Marshal(shown); err != nil {
 					return nil
 				}
-			case event.editors && !edits, event.session != nil && !a.mayUseSession(ctx, *event.session):
+			case event.editors && !edits:
 				continue
 			}
 			if writeEvent(w, "", event) != nil || event.last {

@@ -54,6 +54,9 @@ aviary sessions list reviewer
 aviary sessions delete 0193a8b0-4f1c-7b22-8e6d-91a3c5f7e2b4
 ```
 
+Where callers [sign in](../operate/sign-in.md#sessions), the list has the
+sessions of everyone in the agent's space, and `--mine` only yours.
+
 Ending a session deletes its sandbox, files and snapshot, which cannot be
 recovered. An installation can also end sessions that have been idle for
 too long: see

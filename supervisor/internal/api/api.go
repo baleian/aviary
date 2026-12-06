@@ -222,6 +222,18 @@ func queryID(r *http.Request, name string, absent uuid.UUID) (uuid.UUID, error) 
 	return id, nil
 }
 
+// queryBool returns the named query parameter, true or false, or false if it
+// is not set.
+func queryBool(r *http.Request, name string) (bool, error) {
+	switch r.URL.Query().Get(name) {
+	case "", "false":
+		return false, nil
+	case "true":
+		return true, nil
+	}
+	return false, invalid(name + " must be true or false")
+}
+
 func invalid(message string) error {
 	return refusal(http.StatusBadRequest, "invalid_request", message)
 }

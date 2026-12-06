@@ -257,6 +257,10 @@ type Session struct {
 	// opened. Both are empty for a session that a client opened.
 	ParentSession string `json:"parent_session,omitempty"`
 	RootSession   string `json:"root_session,omitempty"`
+	// Owner is who opened the session, where callers sign in. Only the
+	// owner and administrators send to the session, answer and cancel its
+	// turns, title it and end it.
+	Owner *Sender `json:"owner,omitempty"`
 	// LastTurn is the session's newest turn.
 	LastTurn *Turn `json:"last_turn,omitempty"`
 	// McpServers are the MCP servers on for the session's next turns: its
@@ -308,8 +312,9 @@ type SessionEvent struct {
 	Sender *Sender `json:"sender,omitempty"`
 }
 
-// Sender is the person or service that sent a turn's message: the issuer of
-// its token, its subject there, and its name if the token has one.
+// Sender is the person or service that sent a turn's message, or that owns
+// a session: the issuer of its token, its subject there, and its name if the
+// token has one.
 type Sender struct {
 	Issuer  string `json:"issuer"`
 	Subject string `json:"subject"`

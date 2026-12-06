@@ -130,14 +130,15 @@ func TestSignIn(t *testing.T) {
 		}
 	}
 
-	// carol's session is hers. The administrator reads it, and sends to it
-	// as the administrator: their messages at once run one after the other.
+	// carol's session is hers. bob, an editor of its space, reads it but does
+	// not end it. The administrator reads it, and sends to it as the
+	// administrator: their messages at once run one after the other.
 	c := talkAs(t, carol, agent)
 	said := "say " + unique("hers")
 	hers := c.run(said)
-	sessionsOf := func(token, agent string) []string {
+	sessionsOf := func(token, agent, query string) []string {
 		var listed v1.Sessions
-		if status := requestAs(t, token, "GET", "/v1/agents/"+agent+"/sessions", "", &listed); status != http.StatusOK {
+		if status := requestAs(t, token, "GET", "/v1/agents/"+agent+"/sessions"+query, "", &listed); status != http.StatusOK {
 			t.Fatalf("list the sessions of %s: status %d", agent, status)
 		}
 		var ids []string
@@ -147,17 +148,23 @@ func TestSignIn(t *testing.T) {
 		return ids
 	}
 	for _, test := range []struct {
-		user, token string
-		want        []string
+		user, token, query string
+		want               []string
 	}{
-		{"carol", carol, []string{c.session}}, {"bob", bob, nil}, {"alice", alice, []string{c.session}},
+		{"carol", carol, "", []string{c.session}}, {"bob", bob, "", []string{c.session}}, {"alice", alice, "", []string{c.session}},
+		{"carol", carol, "?mine=true", []string{c.session}}, {"bob", bob, "?mine=true", nil},
 	} {
-		if listed := sessionsOf(test.token, agent); !slices.Equal(listed, test.want) {
-			t.Errorf("the sessions that %s lists = %v, want %v", test.user, listed, test.want)
+		if listed := sessionsOf(test.token, agent, test.query); !slices.Equal(listed, test.want) {
+			t.Errorf("the sessions that %s lists with %q = %v, want %v", test.user, test.query, listed, test.want)
 		}
 	}
-	if status := requestAs(t, bob, "GET", "/v1/sessions/"+c.session, "", nil); status != http.StatusNotFound {
-		t.Errorf("bob gets the session of carol: status %d, want 404", status)
+	var read v1.Session
+	if status := requestAs(t, bob, "GET", "/v1/sessions/"+c.session, "", &read); status != http.StatusOK ||
+		read.Owner == nil || read.Owner.Issuer != issuer || read.Owner.Name != "carol" {
+		t.Errorf("bob gets the session of carol: status %d, owner %+v, want carol", status, read.Owner)
+	}
+	if status := requestAs(t, bob, "DELETE", "/v1/sessions/"+c.session, "", nil); status != http.StatusForbidden {
+		t.Errorf("bob ends the session of carol: status %d, want 403", status)
 	}
 	administering := remoteAs(t, alice, agent, a2a.TransportProtocolHTTPJSON)
 	listed, err := administering.ListTasks(ctx, &a2a.ListTasksRequest{ContextID: c.session, IncludeArtifacts: true})
@@ -208,11 +215,11 @@ func TestSignIn(t *testing.T) {
 	if said := c.run(call + callee).said(); !strings.Contains(said, "status 200") || !strings.Contains(said, "pong") {
 		t.Errorf("carol's agent calls another agent: said %q, want status 200 and the other agent's answer", said)
 	}
-	if listed := sessionsOf(carol, callee); len(listed) != 1 {
-		t.Errorf("the sessions of the agent that carol's agent called, as carol lists them = %v, want one", listed)
+	if listed := sessionsOf(carol, callee, "?mine=true"); len(listed) != 1 {
+		t.Errorf("the sessions of the agent that carol's agent called, as carol lists hers = %v, want one", listed)
 	}
-	if listed := sessionsOf(bob, callee); len(listed) != 0 {
-		t.Errorf("the sessions of the agent that carol's agent called, as bob lists them = %v, want none", listed)
+	if listed := sessionsOf(bob, callee, "?mine=true"); len(listed) != 0 {
+		t.Errorf("the sessions of the agent that carol's agent called, as bob lists his = %v, want none", listed)
 	}
 
 	// A provider and an MCP server of the user's token get the token of
@@ -253,21 +260,25 @@ func TestSignIn(t *testing.T) {
 		})
 	}
 
-	// The sessions from before callers signed in have no owner: only the
-	// administrator sees them.
+	// The sessions from before callers signed in have no owner: the members
+	// of their space read them, and only the administrator acts in them.
 	var agents v1.Agents
 	if status := requestAs(t, alice, "GET", "/v1/agents?space=default", "", &agents); status != http.StatusOK {
 		t.Fatalf("the administrator lists the agents: status %d", status)
 	}
 	before := ""
 	for _, listed := range agents.Agents {
-		if sessions := sessionsOf(alice, listed.ID); strings.HasPrefix(listed.Name, "e2e ") && len(sessions) > 0 {
+		if sessions := sessionsOf(alice, listed.ID, ""); strings.HasPrefix(listed.Name, "e2e ") && len(sessions) > 0 {
 			before = listed.ID
-			if mine := sessionsOf(carol, listed.ID); len(mine) != 0 {
-				t.Errorf("carol lists sessions from before sign-in: %v", mine)
+			if mine := sessionsOf(carol, listed.ID, "?mine=true"); len(mine) != 0 {
+				t.Errorf("carol lists sessions from before sign-in as hers: %v", mine)
 			}
-			if status := requestAs(t, carol, "GET", "/v1/sessions/"+sessions[0], "", nil); status != http.StatusNotFound {
-				t.Errorf("carol gets a session from before sign-in: status %d, want 404", status)
+			var read v1.Session
+			if status := requestAs(t, carol, "GET", "/v1/sessions/"+sessions[0], "", &read); status != http.StatusOK || read.Owner != nil {
+				t.Errorf("carol gets a session from before sign-in: status %d, owner %+v, want none", status, read.Owner)
+			}
+			if status := requestAs(t, carol, "PUT", "/v1/sessions/"+sessions[0], `{"title": "mine"}`, nil); status != http.StatusForbidden {
+				t.Errorf("carol titles a session from before sign-in: status %d, want 403", status)
 			}
 			break
 		}

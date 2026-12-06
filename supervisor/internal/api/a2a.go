@@ -113,6 +113,10 @@ var _ a2asrv.RequestHandler = a2aHandler{}
 // agent's.
 var errNoTask = a2a.NewError(a2a.ErrTaskNotFound, "no such task")
 
+// errNotOwnContext refuses to act in a context to a caller who may only read
+// it.
+var errNotOwnContext = coded(a2a.ErrUnauthorized, "only the context's owner and administrators may do this", errNotOwner.body.Code)
+
 // errTaskEnded refuses what only a task that has not ended takes.
 var errTaskEnded = coded(a2a.ErrUnsupportedOperation, "the task has ended", "turn_ended")
 
@@ -223,6 +227,9 @@ func (h a2aHandler) accept(ctx context.Context, request *a2a.SendMessageRequest)
 		if found == nil {
 			return store.Turn{}, nil, a2a.NewError(a2a.ErrInvalidParams, "message.contextId is not a context of the agent")
 		}
+		if !h.mayActIn(ctx, *found) {
+			return store.Turn{}, nil, errNotOwnContext
+		}
 		session = found.ID
 	} else if calling, fromSandbox := callingSession(ctx); fromSandbox {
 		if calling.Depth >= h.driver.MaxAgentDepth() {
@@ -267,7 +274,7 @@ func takes(message *a2a.Message) error {
 // the message does not answer the request, answer also returns the status
 // that asks again.
 func (h a2aHandler) answer(ctx context.Context, message *a2a.Message) (store.Turn, *a2a.TaskStatus, error) {
-	turn, err := h.turnOf(ctx, message.TaskID)
+	turn, err := h.turnToAct(ctx, message.TaskID)
 	switch {
 	case err != nil:
 		return store.Turn{}, nil, err
@@ -325,7 +332,8 @@ func addressed(turn store.Turn, record *events.Record, message *a2a.Message) (*a
 }
 
 // sessionIn returns the session that the context ID names, if it names a
-// session of the agent that the caller may use, or nil.
+// session of the agent, or nil. Whoever may call the agent reads its
+// sessions.
 func (h a2aHandler) sessionIn(ctx context.Context, contextID string) (*store.Session, error) {
 	id, err := uuid.Parse(contextID)
 	if err != nil {
@@ -337,34 +345,42 @@ func (h a2aHandler) sessionIn(ctx context.Context, contextID string) (*store.Ses
 		return nil, nil
 	case err != nil:
 		return nil, err
-	case !h.mayUseSession(ctx, session):
-		return nil, nil
 	}
 	return &session, nil
 }
 
-// turnOf returns the turn of the task, if it is a turn of the agent in a
-// session that the caller may use.
-func (h a2aHandler) turnOf(ctx context.Context, task a2a.TaskID) (store.Turn, error) {
+// turnOf returns the turn of the task, if it is a turn of the agent, and the
+// turn's session.
+func (h a2aHandler) turnOf(ctx context.Context, task a2a.TaskID) (store.Turn, store.Session, error) {
 	id, err := uuid.Parse(string(task))
 	if err != nil {
-		return store.Turn{}, errNoTask
+		return store.Turn{}, store.Session{}, errNoTask
 	}
 	turn, err := h.store.Turn(ctx, id)
 	if errors.Is(err, store.ErrNotFound) {
-		return store.Turn{}, errNoTask
+		return store.Turn{}, store.Session{}, errNoTask
 	}
 	if err != nil {
-		return store.Turn{}, err
+		return store.Turn{}, store.Session{}, err
 	}
 	session, err := h.sessionIn(ctx, turn.SessionID.String())
 	switch {
 	case err != nil:
-		return store.Turn{}, err
+		return store.Turn{}, store.Session{}, err
 	case session == nil:
-		return store.Turn{}, errNoTask
+		return store.Turn{}, store.Session{}, errNoTask
 	}
-	return turn, nil
+	return turn, *session, nil
+}
+
+// turnToAct returns the turn of the task, as turnOf does, if the caller may
+// act in the turn's session.
+func (h a2aHandler) turnToAct(ctx context.Context, task a2a.TaskID) (store.Turn, error) {
+	turn, session, err := h.turnOf(ctx, task)
+	if err == nil && !h.mayActIn(ctx, session) {
+		return store.Turn{}, errNotOwnContext
+	}
+	return turn, err
 }
 
 // untilStopping returns a context that is done when ctx is, or when the
@@ -640,7 +656,7 @@ func requestOf(event events.Event) string {
 
 // GetTask returns the task of a turn of the agent.
 func (h a2aHandler) GetTask(ctx context.Context, request *a2a.GetTaskRequest) (*a2a.Task, error) {
-	turn, err := h.turnOf(ctx, request.ID)
+	turn, _, err := h.turnOf(ctx, request.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -748,7 +764,7 @@ read:
 // CancelTask cancels the turn of a task, and returns the task: once the turn
 // has ended, if it runs. Cancelling a cancelled task returns it as it is.
 func (h a2aHandler) CancelTask(ctx context.Context, request *a2a.CancelTaskRequest) (*a2a.Task, error) {
-	turn, err := h.turnOf(ctx, request.ID)
+	turn, err := h.turnToAct(ctx, request.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -770,7 +786,7 @@ func (h a2aHandler) CancelTask(ctx context.Context, request *a2a.CancelTaskReque
 // happens in the turn until it has.
 func (h a2aHandler) SubscribeToTask(ctx context.Context, request *a2a.SubscribeToTaskRequest) iter.Seq2[a2a.Event, error] {
 	return func(yield func(a2a.Event, error) bool) {
-		turn, err := h.turnOf(ctx, request.ID)
+		turn, _, err := h.turnOf(ctx, request.ID)
 		switch {
 		case err != nil:
 			yield(nil, err)

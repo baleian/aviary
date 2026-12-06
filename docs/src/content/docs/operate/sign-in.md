@@ -56,9 +56,9 @@ in Keycloak's tokens. To name one person, use the claim `sub`.
 
 | Role | Given by | Can |
 | --- | --- | --- |
-| Administrator | `auth.admins` | Everything, in every space, including every session. |
-| Editor of a space | The Space's `editors` | Register, change and delete the space's agents, model providers and MCP servers, and talk to its agents. |
-| Member of a space | The Space's `members` | See the space's agents and talk to them. |
+| Administrator | `auth.admins` | Everything, in every space and every session. |
+| Editor of a space | The Space's `editors` | Register, change and delete the space's agents, model providers and MCP servers, talk to its agents, and read all their sessions. |
+| Member of a space | The Space's `members` | See the space's agents, talk to them, and read all their sessions. |
 
 A caller without a role in a space does not see it or anything in it. The
 API reference lists which requests each role may make: see
@@ -84,9 +84,10 @@ helps to check that a rule matches as you meant.
 
 ## Sessions
 
-A session belongs to whoever sent its first message. Only its owner and
-administrators can see it, send to it, answer its approval requests and end
-it.
+A session belongs to whoever sent its first message. The editors and
+members of its agent's space read it and follow it, including what each
+turn fetched with its sender's token. Only its owner and administrators can
+send to it, answer its approval requests, cancel its turns and end it.
 
 Each turn runs as the person who sent it: requests that take
 [users' tokens](#users-tokens) carry that person's token, the egress log

@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"time"
@@ -26,12 +27,17 @@ func sessionsCommand(o *options) *cobra.Command {
 			if s.EndedAt != nil {
 				ended = s.EndedAt.Local().Format(time.DateTime)
 			}
-			rows = append(rows, []string{s.ID, orNone(s.Title), s.CreatedAt.Local().Format(time.DateTime), last, orNone(s.Sandbox), ended})
+			owner := "-"
+			if s.Owner != nil {
+				owner = cmp.Or(s.Owner.Name, s.Owner.Subject)
+			}
+			rows = append(rows, []string{s.ID, orNone(s.Title), owner, s.CreatedAt.Local().Format(time.DateTime), last, orNone(s.Sandbox), ended})
 		}
-		return o.show(command.OutOrStdout(), value, []string{"ID", "TITLE", "CREATED", "LAST TURN", "SANDBOX", "ENDED"}, rows)
+		return o.show(command.OutOrStdout(), value, []string{"ID", "TITLE", "OWNER", "CREATED", "LAST TURN", "SANDBOX", "ENDED"}, rows)
 	}
 	var limit int
 	var before string
+	var mine bool
 	list := &cobra.Command{
 		Use:   "list AGENT",
 		Short: "List the sessions of an agent, newest first",
@@ -42,7 +48,11 @@ func sessionsCommand(o *options) *cobra.Command {
 				if err != nil {
 					return err
 				}
-				sessions, err := api.Sessions(ctx, agent, before, limit)
+				list := api.Sessions
+				if mine {
+					list = api.OwnSessions
+				}
+				sessions, err := list(ctx, agent, before, limit)
 				if err != nil {
 					return err
 				}
@@ -52,6 +62,7 @@ func sessionsCommand(o *options) *cobra.Command {
 	}
 	list.Flags().IntVar(&limit, "limit", 20, "the most sessions to list, up to 100")
 	list.Flags().StringVar(&before, "before", "", "list the sessions older than the one with this ID")
+	list.Flags().BoolVar(&mine, "mine", false, "list only the sessions that you opened, where callers sign in")
 	var title string
 	update := &cobra.Command{
 		Use:   "update SESSION",

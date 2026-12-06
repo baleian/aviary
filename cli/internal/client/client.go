@@ -257,12 +257,25 @@ func (c *Client) DeleteAgent(ctx context.Context, id string) error {
 // Sessions returns up to limit sessions of the agent, newest first, with IDs
 // below before if it is not empty.
 func (c *Client) Sessions(ctx context.Context, agentID, before string, limit int) ([]v1.Session, error) {
+	return c.sessions(ctx, agentID, before, limit, false)
+}
+
+// OwnSessions returns the sessions of the agent that the caller owns, as
+// Sessions does, where callers sign in.
+func (c *Client) OwnSessions(ctx context.Context, agentID, before string, limit int) ([]v1.Session, error) {
+	return c.sessions(ctx, agentID, before, limit, true)
+}
+
+func (c *Client) sessions(ctx context.Context, agentID, before string, limit int, mine bool) ([]v1.Session, error) {
 	query := url.Values{}
 	if before != "" {
 		query.Set("before", before)
 	}
 	if limit > 0 {
 		query.Set("limit", strconv.Itoa(limit))
+	}
+	if mine {
+		query.Set("mine", "true")
 	}
 	path := "/v1/agents/" + url.PathEscape(agentID) + "/sessions"
 	if len(query) > 0 {

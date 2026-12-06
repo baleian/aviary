@@ -74,12 +74,14 @@ a role:
 | Agents: registering, changing and deleting | The space's editors. |
 | `GET /v1/spaces/{space}/events` | The space's editors and members, each told only what they may see. |
 | An agent's card, and a message that begins a session | The space's editors and members. |
-| A session: reading it and its tasks, following them, sending to it, answering its approval requests, cancelling its tasks, and ending it | The session's owner. |
+| Sessions: listing and reading them, their turns and tasks, and following them | The space's editors and members. |
+| A session: sending to it, answering its approval requests, cancelling its tasks, titling it and ending it | The session's owner. |
 | A session's MCP servers: turning them on and off | The session's owner, if an editor of the space. |
 
 Administrators may make every request. What is in a space in which the
-caller has no role is not found (`404 not_found`); a request that only an
-editor may make is refused to a member (`403 forbidden`).
+caller has no role is not found (`404 not_found`). A request that only an
+editor or a session's owner may make is refused to the others in the space
+(`403 forbidden`).
 
 ## Errors
 
@@ -94,7 +96,7 @@ for programs and a `message` for people:
 | --- | --- | --- |
 | 400 | `invalid_request` | The request is not as the API takes it. The message says why. |
 | 401 | `unauthenticated` | Where callers sign in, the request has no token that the API takes. The response's `WWW-Authenticate` asks for a bearer token. A request from a sandbox has no valid token from the egress gateway. |
-| 403 | `forbidden` | The caller may not do this: only an editor of the space may, or the request is from a sandbox and is not for an agent, no turn runs in its session, or the token of the person for whom the agent works has expired. |
+| 403 | `forbidden` | The caller may not do this: only an editor of the space or the session's owner may, or the request is from a sandbox and is not for an agent, no turn runs in its session, or the token of the person for whom the agent works has expired. |
 | 404 | `not_found` | No such resource, or none that the caller sees. |
 | 409 | `session_busy` | A turn of the session, or of a session of the agent, has not ended. |
 | 409 | `session_ended` | The session has ended. |

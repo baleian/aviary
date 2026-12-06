@@ -61,7 +61,7 @@ func turnShown(turn store.Turn) v1.Turn {
 }
 
 // sessionsShown returns the sessions as a response shows them, each with its
-// newest turn and the MCP servers on for its next turns.
+// owner, its newest turn and the MCP servers on for its next turns.
 func (a *api) sessionsShown(ctx context.Context, sessions ...store.Session) ([]v1.Session, error) {
 	ids := make([]uuid.UUID, len(sessions))
 	for i, session := range sessions {
@@ -75,6 +75,7 @@ func (a *api) sessionsShown(ctx context.Context, sessions ...store.Session) ([]v
 	if err != nil {
 		return nil, err
 	}
+	names := map[store.Person]string{}
 	shown := make([]v1.Session, len(sessions))
 	for i, session := range sessions {
 		var turn *store.Turn
@@ -82,11 +83,32 @@ func (a *api) sessionsShown(ctx context.Context, sessions ...store.Session) ([]v
 			turn = &found
 		}
 		shown[i] = sessionShown(session, turn)
+		if shown[i].Owner, err = a.personShown(ctx, session.Owner, names); err != nil {
+			return nil, err
+		}
 		for _, server := range on[session.ID] {
 			shown[i].McpServers = append(shown[i].McpServers, v1.SessionMcpServer{ID: server.ID.String(), Name: server.Name})
 		}
 	}
 	return shown, nil
+}
+
+// personShown returns the person as a response shows the sender of a turn or
+// the owner of a session, with the name that the store keeps for them, or
+// nil for no one. names holds the names read so far.
+func (a *api) personShown(ctx context.Context, person store.Person, names map[store.Person]string) (*v1.Sender, error) {
+	if person.IsZero() {
+		return nil, nil
+	}
+	name, found := names[person]
+	if !found {
+		var err error
+		if name, err = a.store.Name(ctx, person); err != nil {
+			return nil, err
+		}
+		names[person] = name
+	}
+	return &v1.Sender{Issuer: person.Issuer, Subject: person.Subject, Name: name}, nil
 }
 
 // respondSession responds with the session as a response shows it.
@@ -100,8 +122,8 @@ func (a *api) respondSession(w http.ResponseWriter, r *http.Request, session sto
 }
 
 // listSessions lists the agent's sessions, newest first, a page at a time:
-// limit sessions with IDs below before. Where callers sign in, it lists the
-// caller's own, and every session to an administrator.
+// limit sessions with IDs below before. Where callers sign in, mine=true
+// lists only the caller's own.
 func (a *api) listSessions(w http.ResponseWriter, r *http.Request) error {
 	agent, err := a.agent(r, memberRole)
 	if err != nil {
@@ -115,11 +137,15 @@ func (a *api) listSessions(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	mine, err := queryBool(r, "mine")
+	if err != nil {
+		return err
+	}
 	var sessions []store.Session
-	if a.everything(r.Context()) {
-		sessions, err = a.store.Sessions(r.Context(), agent.ID, before, limit)
-	} else {
+	if mine && a.signingIn() {
 		sessions, err = a.store.OwnedSessions(r.Context(), agent.ID, personOf(r.Context()), before, limit)
+	} else {
+		sessions, err = a.store.Sessions(r.Context(), agent.ID, before, limit)
 	}
 	if err != nil {
 		return err
@@ -132,9 +158,12 @@ func (a *api) listSessions(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+// errNotOwner refuses to act in a session to a caller who may only read it.
+var errNotOwner = refusal(http.StatusForbidden, "forbidden", "only the session's owner and administrators may do this")
+
 // session returns the session that the path names, if the caller may read
-// it: where callers sign in, its owner, who must be a member or an editor of
-// its agent's space, or an administrator.
+// it: where callers sign in, an editor or a member of its agent's space, or
+// an administrator.
 func (a *api) session(r *http.Request) (store.Session, error) {
 	id, err := pathID(r, "session")
 	if err != nil {
@@ -148,13 +177,17 @@ func (a *api) session(r *http.Request) (store.Session, error) {
 	if err != nil {
 		return store.Session{}, err
 	}
-	if err := a.mayIn(r.Context(), agent.Space, memberRole); err != nil {
-		return store.Session{}, err
+	return session, a.mayIn(r.Context(), agent.Space, memberRole)
+}
+
+// sessionToAct returns the session that the path names, if the caller may
+// read it, as session does, and act in it, as mayActIn tells.
+func (a *api) sessionToAct(r *http.Request) (store.Session, error) {
+	session, err := a.session(r)
+	if err == nil && !a.mayActIn(r.Context(), session) {
+		err = errNotOwner
 	}
-	if !a.mayUseSession(r.Context(), session) {
-		return store.Session{}, errNotFound
-	}
-	return session, nil
+	return session, err
 }
 
 func (a *api) getSession(w http.ResponseWriter, r *http.Request) error {
@@ -171,7 +204,7 @@ const maxTitle = 200
 // replaceSession gives the session the title of the body, which is a
 // session, and returns it. A client changes nothing else of a session.
 func (a *api) replaceSession(w http.ResponseWriter, r *http.Request) error {
-	session, err := a.session(r)
+	session, err := a.sessionToAct(r)
 	if err != nil {
 		return err
 	}
@@ -189,12 +222,12 @@ func (a *api) replaceSession(w http.ResponseWriter, r *http.Request) error {
 	return a.respondSession(w, r, session)
 }
 
-// sessionToSet returns the session that the path names if the caller may
-// read it, as session does, and may change what its turns use: an editor of
-// its agent's space, or an administrator, since the MCP servers of the space
-// carry the values that its editors gave them.
+// sessionToSet returns the session that the path names if the caller may act
+// in it, as sessionToAct does, and may change what its turns use: an editor
+// of its agent's space, or an administrator, since the MCP servers of the
+// space carry the values that its editors gave them.
 func (a *api) sessionToSet(r *http.Request) (store.Session, error) {
-	session, err := a.session(r)
+	session, err := a.sessionToAct(r)
 	if err != nil {
 		return store.Session{}, err
 	}
@@ -253,7 +286,7 @@ func (a *api) resetSessionMcpServers(w http.ResponseWriter, r *http.Request) err
 // session. Ending a session that has ended deletes its sandbox if that
 // failed before.
 func (a *api) endSession(w http.ResponseWriter, r *http.Request) error {
-	session, err := a.session(r)
+	session, err := a.sessionToAct(r)
 	if err != nil {
 		return err
 	}
@@ -316,17 +349,9 @@ func (a *api) listTurns(w http.ResponseWriter, r *http.Request) error {
 				return err
 			}
 		}
-		if turn.Sender.IsZero() {
-			continue
+		if shown[i].Sender, err = a.personShown(ctx, turn.Sender, names); err != nil {
+			return err
 		}
-		name, found := names[turn.Sender]
-		if !found {
-			if name, err = a.store.Name(ctx, turn.Sender); err != nil {
-				return err
-			}
-			names[turn.Sender] = name
-		}
-		shown[i].Sender = &v1.Sender{Issuer: turn.Sender.Issuer, Subject: turn.Sender.Subject, Name: name}
 	}
 	respond(w, http.StatusOK, v1.Turns{Turns: shown})
 	return nil

@@ -151,7 +151,8 @@ func TestSessionEvents(t *testing.T) {
 	s := i.supervisor()
 	admin := issuer.TokenWith(t, map[string]any{"sub": "ada", "preferred_username": "Ada", "groups": []string{"aviary-admins"}})
 	owner := issuer.TokenWith(t, map[string]any{"sub": "mia", "preferred_username": "Mia", "groups": []string{"team-a"}})
-	stranger := issuer.TokenWith(t, map[string]any{"sub": "sam", "groups": []string{"team-a"}})
+	member := issuer.TokenWith(t, map[string]any{"sub": "max", "groups": []string{"team-a"}})
+	stranger := issuer.TokenWith(t, map[string]any{"sub": "sam"})
 	var provider v1.Provider
 	var agent v1.Agent
 	s.requestAs(admin, "POST", "/v1/providers", `{"name": "models", "url": "https://models.example.com/v1"}`, &provider)
@@ -195,9 +196,13 @@ func TestSessionEvents(t *testing.T) {
 		t.Errorf("the record of the administrator's turn names %v as its sender after a rename, want Ada L.", record["sender"])
 	}
 
-	// Others do not see the session.
+	// Every member of the space follows the session, and sees whose it is.
+	// Others do not see it.
+	sessionTold(t, s.followSession(member, first.ContextID, ""), func(session v1.Session) bool {
+		return session.Owner != nil && *session.Owner == (v1.Sender{Issuer: issuer.URL, Subject: "mia", Name: "Mia"})
+	})
 	if status, _ := s.requestAs(stranger, "GET", "/v1/sessions/"+first.ContextID+"/events", "", nil); status != http.StatusNotFound {
-		t.Errorf("another member follows the session: status %d, want 404", status)
+		t.Errorf("a stranger follows the session: status %d, want 404", status)
 	}
 }
 
