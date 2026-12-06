@@ -102,6 +102,9 @@ func New(ctx context.Context, st *store.Store, ev *events.Streams, dr *driver.Dr
 	a := &api{store: st, events: ev, driver: dr, address: address, callers: callers, secrets: secrets, reach: reach, closing: ctx.Done(),
 		watching: newWatching()}
 	go a.tellChanges(ctx)
+	if callers.Spaces != nil {
+		callers.Spaces.Watch(a.spaceDeclared)
+	}
 	mux := http.NewServeMux()
 	mux.Handle("GET /healthz", handler(func(w http.ResponseWriter, _ *http.Request) error {
 		w.WriteHeader(http.StatusNoContent)
@@ -128,6 +131,7 @@ func New(ctx context.Context, st *store.Store, ev *events.Streams, dr *driver.Dr
 	mux.Handle("PUT /v1/agents/{agent}", handler(a.replaceAgent))
 	mux.Handle("DELETE /v1/agents/{agent}", handler(a.deleteAgent))
 	mux.Handle("GET /v1/agents/{agent}/sessions", handler(a.listSessions))
+	mux.Handle("GET /v1/spaces/{space}/events", handler(a.spaceEvents))
 	mux.Handle("GET /v1/sessions/{session}", handler(a.getSession))
 	mux.Handle("PUT /v1/sessions/{session}", handler(a.replaceSession))
 	mux.Handle("GET /v1/sessions/{session}/turns", handler(a.listTurns))

@@ -348,9 +348,13 @@ func (a *api) sessionEvents(w http.ResponseWriter, r *http.Request) error {
 	}
 	ctx, stop := a.untilStopping(r.Context())
 	defer stop()
+	agent, err := a.store.Agent(ctx, session.AgentID)
+	if err != nil {
+		return err
+	}
 	// The watch begins before the session is read, so that a change after the
 	// read is told.
-	watch := a.watching.add(session.ID)
+	watch := a.watching.addSession(session, agent)
 	defer a.watching.remove(watch)
 	after := r.Header.Get("Last-Event-ID")
 	var newest *told

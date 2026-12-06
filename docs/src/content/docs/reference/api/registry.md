@@ -36,6 +36,38 @@ and the `path` of the secret.
 ]}
 ```
 
+### Events of a space
+
+`GET /v1/spaces/{space}/events` tells, as server-sent events, what changes
+in the space, by any client or by Aviary, each as it is now:
+
+```http
+event: agent
+data: {"id": "0193a8b0-3e4f-7051-8c6d-7e8f9a0b1c2d", "space": "default", "name": "reviewer", "harness": "opencode", "provider": "0193a8b0-1c2d-7e3f-8a9b-0c1d2e3f4a5b", "model": "gpt-4o", "created_at": "2026-12-01T09:00:00Z", "updated_at": "2026-12-01T09:05:00Z"}
+
+event: deleted
+data: {"kind": "mcp_server", "id": "0193a8b0-2d3e-7f40-9b5c-6d7e8f9a0b1c"}
+```
+
+| Event | |
+| --- | --- |
+| `space` | The space as `GET /v1/spaces` lists it to the caller, as its declaration changes. |
+| `agent` | An agent as `GET /v1/agents/{agent}` returns it, as it is registered or changes. |
+| `provider`, `mcp_server` | For the space's editors, a provider or an MCP server as the requests that read them return it. |
+| `session` | A session of the space's agents that the caller may use, as `GET /v1/sessions/{session}` returns it, as it begins or changes: its title, its sandbox, its MCP servers, its newest turn and its end. |
+| `deleted` | What is gone: its `kind`, `space`, `agent`, `provider` or `mcp_server`, and its `id`. The stream ends after the space is gone. |
+
+The stream tells only what changes after it opens: a client reads what it
+shows after the stream opens, and again whenever it opens another, and takes
+the newest of each. Changes that come at once can come in any order. The
+stream sends a comment when it has been silent for a while, and ends after
+about five minutes, so that the next one checks the caller's token and roles
+again, when the caller loses its role in the space, when the client falls
+behind, when the Supervisor may have missed changes and when it stops:
+connect again.
+
+### Resources in spaces
+
 A request that registers a provider, an MCP server or an agent may name its
 `space`, and without one registers it in the space `default`. A resource
 keeps its space: a request that replaces it may leave `space` out, and

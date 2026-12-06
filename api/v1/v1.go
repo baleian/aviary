@@ -272,6 +272,14 @@ type SessionMcpServer struct {
 	Name string `json:"name"`
 }
 
+// Deleted is the data of a deleted event of GET /v1/spaces/{space}/events:
+// the kind of what is gone, "space", "agent", "provider" or "mcp_server",
+// and its ID.
+type Deleted struct {
+	Kind string `json:"kind"`
+	ID   string `json:"id"`
+}
+
 // McpServerSwitch is the body of PUT
 // /v1/sessions/{session}/mcp-servers/{server}: whether the server is on for
 // the session's next turns.

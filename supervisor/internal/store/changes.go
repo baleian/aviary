@@ -11,6 +11,7 @@ import (
 
 // The kinds of what a Change changed.
 const (
+	KindSpace     = "space"
 	KindAgent     = "agent"
 	KindProvider  = "provider"
 	KindMcpServer = "mcp_server"
@@ -18,14 +19,14 @@ const (
 )
 
 // changesChannel is where the database tells the changes, as the triggers of
-// the migration 00015 do.
+// the migrations 00015 and 00016 do.
 const changesChannel = "aviary_changes"
 
-// Change is what a transaction changed: an agent, a provider, an MCP server
-// or a session, by its ID. A change to an agent's MCP servers is the agent's,
-// and a change to a session's turns or MCP servers is the session's. Space is
-// the space of an agent, a provider or an MCP server, and uuid.Nil for a
-// session.
+// Change is what a transaction changed: a space, an agent, a provider, an
+// MCP server or a session, by its ID. A change to an agent's MCP servers is
+// the agent's, and a change to a session's turns or MCP servers is the
+// session's. Space is the space of what changed, and uuid.Nil for a session
+// and for the MCP servers of an agent.
 type Change struct {
 	Kind  string    `json:"kind"`
 	ID    uuid.UUID `json:"id"`

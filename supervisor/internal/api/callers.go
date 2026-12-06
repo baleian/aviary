@@ -40,10 +40,13 @@ type Callers struct {
 	UserTokenHosts []sandbox.Host
 }
 
-// Spaces tells the roles of spaces. It is implemented by
-// *spaces.Reconciler.
+// Spaces tells the roles of spaces, and when their declarations change. It
+// is implemented by *spaces.Reconciler.
 type Spaces interface {
 	Roles(space string) auth.Roles
+	// Watch calls changed with the name of each space whose declaration
+	// comes, changes or goes.
+	Watch(changed func(name string))
 }
 
 // caller is who sends a request: an agent from its session's sandbox, a
