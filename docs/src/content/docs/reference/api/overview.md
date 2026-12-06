@@ -61,6 +61,26 @@ The Supervisors serve the API on port 8080, which the chart's Service
 | `admin` | Whether the caller may do everything: an administrator, or anyone where callers do not sign in. |
 | `roles` | The caller's roles, `editor` or `member`, by the names of the spaces in which it has one. |
 
+## Who may call what
+
+Where callers [sign in](../../operate/sign-in.md#roles), each request needs
+a role:
+
+| Request | Who may |
+| --- | --- |
+| `GET /v1/me`, `GET /v1/harnesses`, `GET /v1/spaces` | Anyone who signs in. `GET /v1/spaces` lists the spaces in which the caller has a role. |
+| Model providers and MCP servers, and checking them | The space's editors. |
+| Agents: reading and listing | The space's editors and members. |
+| Agents: registering, changing and deleting | The space's editors. |
+| `GET /v1/spaces/{space}/events` | The space's editors and members, each told only what they may see. |
+| An agent's card, and a message that begins a session | The space's editors and members. |
+| A session: reading it and its tasks, following them, sending to it, answering its approval requests, cancelling its tasks, and ending it | The session's owner. |
+| A session's MCP servers: turning them on and off | The session's owner, if an editor of the space. |
+
+Administrators may make every request. What is in a space in which the
+caller has no role is not found (`404 not_found`); a request that only an
+editor may make is refused to a member (`403 forbidden`).
+
 ## Errors
 
 A request that the API refuses gets an error status and a body with a `code`

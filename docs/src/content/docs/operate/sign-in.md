@@ -49,15 +49,20 @@ credentials grant. To try sign-in on a local cluster, see
 
 ## Roles
 
-Roles come from rules that match claims of the token. A caller matches a
-rule if the rule's claim holds one of the rule's values. Nested claims are
-named by their dotted path, such as `realm_access.roles` in Keycloak's
-tokens. To name one person, use the claim `sub`.
+Each caller gets its roles from rules that match claims of its token. A
+caller matches a rule if the rule's claim holds one of the rule's values.
+Nested claims are named by their dotted path, such as `realm_access.roles`
+in Keycloak's tokens. To name one person, use the claim `sub`.
 
-- **Administrators** match `auth.admins`, and may do everything.
-- **Editors** of a space register its agents, model providers and MCP
-  servers, and talk to its agents.
-- **Members** of a space talk to its agents.
+| Role | Given by | Can |
+| --- | --- | --- |
+| Administrator | `auth.admins` | Everything, in every space, including every session. |
+| Editor of a space | The Space's `editors` | Register, change and delete the space's agents, model providers and MCP servers, and talk to its agents. |
+| Member of a space | The Space's `members` | See the space's agents and talk to them. |
+
+A caller without a role in a space does not see it or anything in it. The
+API reference lists which requests each role may make: see
+[Who may call what](../reference/api/overview.md#who-may-call-what).
 
 A [Space](./spaces.md#who-uses-a-space) names its editors and members, and
 the chart's values `spaces.default` name those of the space `default`:
@@ -72,17 +77,6 @@ spaces:
       - claim: groups
         values: [engineering]
 ```
-
-A caller without a role in a space does not see it or anything in it.
-
-| Request | Who may |
-| --- | --- |
-| `GET /v1/me`, `GET /v1/harnesses`, `GET /v1/spaces` | Anyone who signs in. |
-| Model providers and MCP servers | The space's editors. |
-| Agents: reading and listing, and the space's events | The space's editors and members. |
-| Agents: registering, changing and deleting | The space's editors. |
-| An agent's card, and a message that begins a session | The space's editors and members. |
-| Everything else on a session | The session's owner, and administrators. |
 
 [`GET /v1/me`](../reference/api/overview.md#who-calls), or
 `aviary whoami`, shows who the API takes the caller for and its roles, which

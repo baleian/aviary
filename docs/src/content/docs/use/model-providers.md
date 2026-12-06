@@ -23,13 +23,8 @@ aviary providers create --name models --url https://api.openai.com/v1 --api-key-
   gateway's routing header. `--header-file NAME=FILE` adds one whose value
   is a secret.
 
-The same, over the API:
-
-```bash
-curl -X POST http://localhost:8080/v1/providers -H 'Content-Type: application/json' \
-  -d '{"name": "models", "url": "https://api.openai.com/v1", "api_key": {"secret": {"value": "sk-…"}},
-       "headers": [{"name": "openai-organization", "value": "org-acme"}]}'
-```
+Over the API, see [Model providers](../reference/api/registry.md#model-providers)
+in the API reference, which also lists every field.
 
 ## Keys and headers stay out of sandboxes
 
@@ -83,6 +78,3 @@ need [`egress.localhost`](../operate/egress.md#localhost) for this.
 ```bash
 aviary providers delete models
 ```
-
-[Registry](../reference/api/registry.md#model-providers) lists all the
-provider's fields.

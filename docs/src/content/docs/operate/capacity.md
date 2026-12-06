@@ -23,14 +23,17 @@ they were sent. When no worker has room, the session that has been idle
 longest is put to sleep; a session whose turn waits for a person counts as
 idle.
 
-| Value | Bounds |
-| --- | --- |
-| `limits.maxQueuedTurns` | The turns that wait in the queue. Beyond it, messages are refused, and the client is told to retry later. |
-| `limits.maxQueueWaitSeconds` | How long a turn may wait in the queue before it expires, from its message or from when the turns before it in its session ended. |
-| `limits.maxStartupSeconds` | How long a turn may take, after it leaves the queue, to reach its harness: waking the sandbox and pulling the harness image onto the worker included. |
-| `limits.maxTurnSeconds` | How long a turn may run after it leaves the queue, not counting the time it waits for a person. |
-| `limits.maxMessageBytes` | The size of a request that sends an agent a message. |
-| `limits.maxToolOutputBytes` | How much of a text in a tool call's input or output the turn's events report. The agent gets all of it. |
+The installation can bound:
+
+- how many turns wait in the queue: beyond that, new messages are refused,
+  and the client is told to retry later;
+- how long a turn may wait in the queue before it expires;
+- how long a turn may take to start, including waking its sandbox and
+  pulling the harness image;
+- how long a turn may run, not counting the time it waits for a person.
+
+[Limits](../reference/configuration.md#limits) in the Configuration
+reference has the name, default and constraints of each.
 
 ## Idle sessions
 

@@ -39,6 +39,9 @@ instructions: |
 mcp_servers: [search]
 ```
 
+Over the API, see [Agents](../reference/api/registry.md#agents) in the API
+reference, which also lists every field.
+
 ## Call it
 
 The agent's address is `/a2a/agents/<ID>` on the API, and its Agent Card is

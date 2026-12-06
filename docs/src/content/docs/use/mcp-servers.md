@@ -14,6 +14,9 @@ one of two kinds:
   `npx -y @modelcontextprotocol/server-filesystem` or `uvx mcp-server-time`.
   The harness images include `npx` and `uvx`.
 
+Over the API, see [MCP servers](../reference/api/registry.md#mcp-servers) in
+the API reference, which also lists every field.
+
 ## A server at a URL
 
 ```bash
@@ -62,6 +65,3 @@ aviary mcp delete search
 ```
 
 Agents and sessions that use the server go on without it.
-
-[Registry](../reference/api/registry.md#mcp-servers) lists all the server's
-fields.
