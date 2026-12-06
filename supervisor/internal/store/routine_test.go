@@ -27,7 +27,7 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 	}
 	_, first, _, err := st.CreateSession(ctx, st.agentOf("opencode").ID, uuid.New(), nil, 500, nil, store.Person{}, "")
 	must("CreateSession", err)
-	_, _, err = st.CancelTurn(ctx, first.ID)
+	_, _, err = st.CancelTurn(ctx, first.ID, store.Person{}, "")
 	must("CancelTurn", err)
 	turn, _, err := st.CreateTurn(ctx, uuid.New(), session, nil, store.Person{}, "", 500)
 	must("CreateTurn", err)
@@ -108,7 +108,7 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 	must("Name", err)
 	_, err = st.TurnHarness(ctx, turn.ID)
 	must("TurnHarness", err)
-	_, _, err = st.CancelTurn(ctx, behind.ID)
+	_, _, err = st.CancelTurn(ctx, behind.ID, store.Person{}, "")
 	must("CancelTurn", err)
 	_, err = st.EndSession(ctx, session, "")
 	must("EndSession", err)

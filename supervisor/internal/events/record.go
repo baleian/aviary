@@ -77,8 +77,8 @@ func (s *Streams) Record(ctx context.Context, turnID uuid.UUID) (*Record, string
 //   - plan holds the entries of the last plan.update.
 //   - mcp_unsupported holds the fields of an mcp.unsupported event.
 //   - approval holds the fields of approval.requested, the message of the
-//     answer that stands as answer, and, once the harness has the answer,
-//     the fields of approval.resolved.
+//     answer that stands as answer, who sent it as answered_by, and, once
+//     the harness has the answer, the fields of approval.resolved.
 type Record struct {
 	items []*item
 	// tools and approvals index their items by ID.
@@ -116,12 +116,13 @@ type Asked struct {
 	Resolved bool
 }
 
-// answered is the data of an ApprovalAnswered event: the option, and the
-// message that chose it, as its sender sent it.
+// answered is the data of an ApprovalAnswered event: the option, the message
+// that chose it, as its sender sent it, and who sent it, if callers sign in.
 type answered struct {
 	ID       string          `json:"id"`
 	OptionID string          `json:"option_id"`
 	Message  json.RawMessage `json:"message,omitempty"`
+	By       *Person         `json:"by,omitempty"`
 }
 
 // Delta is the text that an event adds to what the agent says or thinks in
@@ -166,12 +167,19 @@ func (r *Record) Add(eventType, data string) (Delta, error) {
 		if err := json.Unmarshal([]byte(data), &answer); err != nil {
 			return Delta{}, err
 		}
-		// The first answer stands, and its message goes with the request.
+		// The first answer stands, and its message and sender go with the
+		// request.
 		if asked := r.request(answer.ID); asked != nil && asked.Answer == "" {
 			asked.Answer = answer.OptionID
 			key, _ := json.Marshal(answer.ID)
-			if shown := r.approvals[string(key)]; shown != nil && answer.Message != nil {
-				shown.fields["answer"] = answer.Message
+			if shown := r.approvals[string(key)]; shown != nil {
+				if answer.Message != nil {
+					shown.fields["answer"] = answer.Message
+				}
+				if answer.By != nil {
+					// The person is made of plain values.
+					shown.fields["answered_by"], _ = json.Marshal(answer.By)
+				}
 			}
 		}
 		return Delta{}, nil

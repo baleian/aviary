@@ -328,9 +328,9 @@ type SessionEvent struct {
 	Sender *Sender `json:"sender,omitempty"`
 }
 
-// Sender is the person or service that sent a turn's message, or that owns
-// a session: the issuer of its token, its subject there, and its name if the
-// token has one.
+// Sender is the person or service that sent a turn's message, that owns a
+// session, or that cancelled a turn: the issuer of its token, its subject
+// there, and its name if the token has one.
 type Sender struct {
 	Issuer  string `json:"issuer"`
 	Subject string `json:"subject"`
@@ -378,6 +378,10 @@ type Turn struct {
 	Usage *Usage `json:"usage,omitempty"`
 	// Sender is who sent the turn's message, where callers sign in.
 	Sender *Sender `json:"sender,omitempty"`
+	// CancelledBy is who cancelled a cancelled turn, where callers sign in.
+	// A turn that was cancelled at no one's request, as when its space was
+	// deleted, has none.
+	CancelledBy *Sender `json:"cancelled_by,omitempty"`
 	// Message is the A2A message that began the turn, as its sender sent it,
 	// if it is kept.
 	Message json.RawMessage `json:"message,omitempty"`

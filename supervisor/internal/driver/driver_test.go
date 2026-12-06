@@ -101,7 +101,7 @@ func (i *installation) idle() *store.Session {
 	if err != nil {
 		i.t.Fatal(err)
 	}
-	if _, _, err := i.store.CancelTurn(ctx, turn.ID); err != nil {
+	if _, _, err := i.store.CancelTurn(ctx, turn.ID, store.Person{}, ""); err != nil {
 		i.t.Fatal(err)
 	}
 	return &begun
@@ -456,7 +456,7 @@ func TestATurnThatRunsForTooLongIsGivenUp(t *testing.T) {
 // cancel cancels the turn as the API does, with or without announcing it.
 func (i *installation) cancel(turn uuid.UUID, announce bool) {
 	i.t.Helper()
-	if _, _, err := i.store.CancelTurn(ctx, turn); err != nil {
+	if _, _, err := i.store.CancelTurn(ctx, turn, store.Person{}, ""); err != nil {
 		i.t.Fatal(err)
 	}
 	if announce {
@@ -1200,7 +1200,7 @@ func TestATurnThatWaitsForAPersonGoesOnWhenItIsToldSomething(t *testing.T) {
 		i.eventually("the request is recorded", func() bool { return len(i.told(turn.ID)) == 2 })
 
 		if answered {
-			if err := i.events.Answer(ctx, turn.ID, "1", "once", nil); err != nil {
+			if err := i.events.Answer(ctx, turn.ID, "1", "once", nil, nil); err != nil {
 				t.Fatal(err)
 			}
 			if request, option := given.Answered(t); request != "1" || option != "once" {
@@ -1909,7 +1909,7 @@ func TestATurnThatWaitsForAPersonSleeps(t *testing.T) {
 		t.Errorf("sandbox state while the turn waits = %s, want Asleep", state)
 	}
 
-	if err := i.events.Answer(ctx, turn.ID, "1", "once", nil); err != nil {
+	if err := i.events.Answer(ctx, turn.ID, "1", "once", nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if request, option := given.Answered(t); request != "1" || option != "once" {
@@ -2024,14 +2024,14 @@ func TestCancel(t *testing.T) {
 	given.Tell("started", started)
 	queued := i.send(driver, i.session(store.Agent{}), "second")
 
-	cancelled, err := driver.Cancel(ctx, queued.ID)
+	cancelled, err := driver.Cancel(ctx, queued.ID, store.Person{}, "")
 	if err != nil || cancelled.State != store.TurnCancelled || cancelled.EndedAt == nil {
 		t.Errorf("Cancel of a queued turn = %+v, %v", cancelled, err)
 	}
 	if told := i.toldAll(queued.ID); !slices.Equal(told, []string{events.TurnCancelled}) {
 		t.Errorf("events of the cancelled turn = %v", told)
 	}
-	asked, err := driver.Cancel(ctx, running.ID)
+	asked, err := driver.Cancel(ctx, running.ID, store.Person{}, "")
 	if err != nil || asked.State != store.TurnRunning || asked.CancelRequestedAt == nil {
 		t.Errorf("Cancel of a running turn = %+v, %v", asked, err)
 	}
@@ -2041,10 +2041,10 @@ func TestCancel(t *testing.T) {
 		t.Errorf("ended turn = %+v", ended)
 	}
 	// Cancelling a turn that has ended changes nothing.
-	if again, err := driver.Cancel(ctx, running.ID); err != nil || again.State != store.TurnCancelled {
+	if again, err := driver.Cancel(ctx, running.ID, store.Person{}, ""); err != nil || again.State != store.TurnCancelled {
 		t.Errorf("Cancel of an ended turn = %+v, %v", again, err)
 	}
-	if _, err := driver.Cancel(ctx, uuid.New()); !errors.Is(err, store.ErrNotFound) {
+	if _, err := driver.Cancel(ctx, uuid.New(), store.Person{}, ""); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("Cancel of no turn: %v, want ErrNotFound", err)
 	}
 }

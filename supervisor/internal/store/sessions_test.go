@@ -150,7 +150,7 @@ func TestEndSession(t *testing.T) {
 	if _, err := st.EndSession(ctx, session, ""); !errors.Is(err, store.ErrSessionBusy) {
 		t.Errorf("EndSession with an unfinished turn: %v, want ErrSessionBusy", err)
 	}
-	if _, _, err := st.CancelTurn(ctx, turn.ID); err != nil {
+	if _, _, err := st.CancelTurn(ctx, turn.ID, store.Person{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	ended, err := st.EndSession(ctx, session, store.EndExpired)
@@ -362,7 +362,7 @@ func TestIdleSandboxes(t *testing.T) {
 	if err := st.BeginWaiting(ctx, stopped.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := st.CancelTurn(ctx, stopped.ID); err != nil {
+	if _, _, err := st.CancelTurn(ctx, stopped.ID, store.Person{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	// Two sessions whose turns ended, one long ago.

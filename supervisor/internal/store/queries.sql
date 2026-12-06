@@ -504,10 +504,14 @@ from turns where id = @id;
 
 -- name: CancelTurn :one
 -- Ends a queued turn at once, and only requests cancellation of a dispatched
--- one.
+-- one. The first request names who made it, if anyone did.
 update turns set
        state = case when state = 'queued' then 'cancelled' else state end,
        ended_at = case when state = 'queued' then now() end,
+       cancelled_by_issuer = case when cancel_requested_at is null then sqlc.narg(by_issuer)::text
+                                  else cancelled_by_issuer end,
+       cancelled_by_subject = case when cancel_requested_at is null then sqlc.narg(by_subject)::text
+                                   else cancelled_by_subject end,
        cancel_requested_at = coalesce(cancel_requested_at, now())
 where id = @id and ended_at is null
 returning *;

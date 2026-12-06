@@ -620,17 +620,30 @@ func (s *Store) Waited(ctx context.Context, turnID uuid.UUID) (time.Duration, er
 	return seconds(waited), err
 }
 
-// CancelTurn cancels the turn. A queued turn ends at once; a dispatched turn
-// is marked, and ends when its harness has stopped. CancelTurn returns the
-// updated turn and whether it had not ended yet. It returns ErrNotFound if
-// there is no such turn.
-func (s *Store) CancelTurn(ctx context.Context, id uuid.UUID) (Turn, bool, error) {
-	row, err := s.queries.CancelTurn(ctx, id)
+// CancelTurn cancels the turn at the request of by, who is no one if no
+// person asked, as when the turn's space is deleted. A queued turn ends at
+// once; a dispatched turn is marked, and ends when its harness has stopped.
+// The first request names who cancelled the turn. name is the name of by,
+// which the store keeps as theirs, or empty. CancelTurn returns the updated
+// turn and whether it had not ended yet. It returns ErrNotFound if there is
+// no such turn.
+func (s *Store) CancelTurn(ctx context.Context, id uuid.UUID, by Person, name string) (Turn, bool, error) {
+	params := db.CancelTurnParams{ID: id}
+	params.ByIssuer, params.BySubject = by.nullable()
+	row, err := s.queries.CancelTurn(ctx, params)
 	if errors.Is(err, pgx.ErrNoRows) {
 		turn, err := s.Turn(ctx, id)
 		return turn, false, err
 	}
-	return turnFrom(row), err == nil, err
+	if err != nil {
+		return Turn{}, false, err
+	}
+	if !by.IsZero() && name != "" {
+		if err := s.queries.NamePerson(ctx, db.NamePersonParams{Issuer: by.Issuer, Subject: by.Subject, Name: name}); err != nil {
+			return Turn{}, false, err
+		}
+	}
+	return turnFrom(row), true, nil
 }
 
 // EndTurn ends the turn: as completed if succeeded is true and SetFinished
@@ -664,6 +677,9 @@ func turnFrom(row db.Turn) Turn {
 	}
 	if row.SenderIssuer != nil && row.SenderSubject != nil {
 		turn.Sender = Person{Issuer: *row.SenderIssuer, Subject: *row.SenderSubject}
+	}
+	if row.CancelledByIssuer != nil && row.CancelledBySubject != nil {
+		turn.CancelledBy = Person{Issuer: *row.CancelledByIssuer, Subject: *row.CancelledBySubject}
 	}
 	if row.TotalTokens != nil && row.InputTokens != nil && row.OutputTokens != nil {
 		turn.Usage = &Usage{

@@ -87,7 +87,8 @@ helps to check that a rule matches as you meant.
 A session belongs to whoever sent its first message. The editors and
 members of its agent's space read it and follow it, including what each
 turn fetched with its sender's token. Only its owner and administrators can
-send to it, answer its approval requests, cancel its turns and end it.
+send to it, answer its approval requests, cancel its turns and end it. A
+turn's record names who answered and who cancelled.
 
 Each turn runs as the person who sent it: requests that take
 [users' tokens](#users-tokens) carry that person's token, the egress log

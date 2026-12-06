@@ -94,7 +94,7 @@ func TestTurnsOfASessionTakeTurns(t *testing.T) {
 		t.Error("DispatchTurn dispatched a second turn of a session")
 	}
 	// A turn that is cancelled in the queue holds up none.
-	if _, _, err := st.CancelTurn(ctx, second.ID); err != nil {
+	if _, _, err := st.CancelTurn(ctx, second.ID, store.Person{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	if ids := next(); len(ids) != 0 {
@@ -174,7 +174,7 @@ func TestConcurrentDispatchTurn(t *testing.T) {
 	var dispatched atomic.Int32
 	atOnce(len(supervisors), func(i int) {
 		if i == 0 {
-			if _, _, err := supervisors[i].CancelTurn(ctx, turn.ID); err != nil {
+			if _, _, err := supervisors[i].CancelTurn(ctx, turn.ID, store.Person{}, ""); err != nil {
 				t.Error(err)
 			}
 			return
@@ -428,7 +428,7 @@ func TestPeopleNames(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := st.CancelTurn(ctx, turn.ID); err != nil {
+		if _, _, err := st.CancelTurn(ctx, turn.ID, store.Person{}, ""); err != nil {
 			t.Fatal(err)
 		}
 		if name, err := st.Name(ctx, ada); err != nil || name != each.kept {
@@ -493,25 +493,31 @@ func TestCancelTurn(t *testing.T) {
 	t.Parallel()
 	st := open(t)
 	session, queued := st.begin("opencode")
-	cancelled, changed, err := st.CancelTurn(ctx, queued.ID)
+	cancelled, changed, err := st.CancelTurn(ctx, queued.ID, store.Person{}, "")
 	if err != nil || !changed || cancelled.State != store.TurnCancelled || cancelled.EndedAt == nil || cancelled.CancelRequestedAt == nil {
 		t.Errorf("CancelTurn of a queued turn = %+v, %t, %v, want it ended as cancelled", cancelled, changed, err)
 	}
-	if again, changed, err := st.CancelTurn(ctx, queued.ID); err != nil || changed || again.State != store.TurnCancelled {
+	if again, changed, err := st.CancelTurn(ctx, queued.ID, store.Person{}, ""); err != nil || changed || again.State != store.TurnCancelled {
 		t.Errorf("CancelTurn of an ended turn = %+v, %t, %v, want the turn and no change", again, changed, err)
 	}
 
 	running := st.running(session)
-	marked, changed, err := st.CancelTurn(ctx, running.ID)
-	if err != nil || !changed || marked.State != store.TurnRunning || marked.EndedAt != nil || marked.CancelRequestedAt == nil {
-		t.Errorf("CancelTurn of a running turn = %+v, %t, %v, want it marked only", marked, changed, err)
+	ada := store.Person{Issuer: "https://idp.example.com", Subject: "ada"}
+	marked, changed, err := st.CancelTurn(ctx, running.ID, ada, "Ada")
+	if err != nil || !changed || marked.State != store.TurnRunning || marked.EndedAt != nil || marked.CancelRequestedAt == nil ||
+		marked.CancelledBy != ada {
+		t.Errorf("CancelTurn of a running turn = %+v, %t, %v, want it marked only, by ada", marked, changed, err)
 	}
-	// A second request keeps the time of the first.
-	again, changed, err := st.another().CancelTurn(ctx, running.ID)
-	if err != nil || !changed || !again.CancelRequestedAt.Equal(*marked.CancelRequestedAt) {
-		t.Errorf("second CancelTurn = %+v, %t, %v, want the first request's time", again, changed, err)
+	if name, err := st.Name(ctx, ada); err != nil || name != "Ada" {
+		t.Errorf("the name of who cancelled = %q, %v, want Ada", name, err)
 	}
-	if _, _, err := st.CancelTurn(ctx, uuid.New()); !errors.Is(err, store.ErrNotFound) {
+	// A second request keeps the time and the person of the first.
+	bob := store.Person{Issuer: "https://idp.example.com", Subject: "bob"}
+	again, changed, err := st.another().CancelTurn(ctx, running.ID, bob, "Bob")
+	if err != nil || !changed || !again.CancelRequestedAt.Equal(*marked.CancelRequestedAt) || again.CancelledBy != ada {
+		t.Errorf("second CancelTurn = %+v, %t, %v, want the first request's time and person", again, changed, err)
+	}
+	if _, _, err := st.CancelTurn(ctx, uuid.New(), store.Person{}, ""); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("CancelTurn of none: %v, want ErrNotFound", err)
 	}
 }
@@ -593,7 +599,7 @@ func TestEndTurn(t *testing.T) {
 			session := st.session()
 			turn := st.running(session)
 			if test.cancelled {
-				if _, _, err := st.CancelTurn(ctx, turn.ID); err != nil {
+				if _, _, err := st.CancelTurn(ctx, turn.ID, store.Person{}, ""); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -752,7 +758,7 @@ func TestUnfinishedTurns(t *testing.T) {
 	if err := st.BeginWaiting(ctx, running.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := st.CancelTurn(ctx, dispatched.ID); err != nil {
+	if _, _, err := st.CancelTurn(ctx, dispatched.ID, store.Person{}, ""); err != nil {
 		t.Fatal(err)
 	}
 

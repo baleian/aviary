@@ -254,7 +254,7 @@ type Session struct {
 
 // Person is a person or a service with a token of one of the installation's
 // identity providers: its issuer, and its subject there. It owns sessions,
-// and sends their turns.
+// sends their turns, and cancels them.
 type Person struct {
 	Issuer, Subject string
 }
@@ -310,6 +310,9 @@ type Turn struct {
 	// Sender is the person or service that sent the turn's message, where
 	// callers sign in.
 	Sender Person
+	// CancelledBy is the person or service that first asked the turn to
+	// stop, where callers sign in. It is zero if no one did.
+	CancelledBy Person
 	// RecordedAt is when the items of the ended turn were written, and
 	// RecordIncomplete reports whether the event log had lost the turn's
 	// events by then, so that its items are missing.

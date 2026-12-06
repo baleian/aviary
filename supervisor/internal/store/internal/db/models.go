@@ -79,32 +79,34 @@ type Space struct {
 }
 
 type Turn struct {
-	ID                uuid.UUID
-	SessionID         uuid.UUID
-	Seq               int32
-	State             string
-	CreatedAt         time.Time
-	DispatchedAt      *time.Time
-	StartedAt         *time.Time
-	CancelRequestedAt *time.Time
-	EndedAt           *time.Time
-	WaitingSince      *time.Time
-	Waited            float64
-	StopReason        *string
-	FailureReason     *string
-	FailureMessage    *string
-	TotalTokens       *int64
-	InputTokens       *int64
-	OutputTokens      *int64
-	ThoughtTokens     *int64
-	CachedReadTokens  *int64
-	CachedWriteTokens *int64
-	SenderIssuer      *string
-	SenderSubject     *string
-	RecordedAt        *time.Time
-	RecordIncomplete  bool
-	ForgottenAt       *time.Time
-	ForgottenAfter    *string
+	ID                 uuid.UUID
+	SessionID          uuid.UUID
+	Seq                int32
+	State              string
+	CreatedAt          time.Time
+	DispatchedAt       *time.Time
+	StartedAt          *time.Time
+	CancelRequestedAt  *time.Time
+	EndedAt            *time.Time
+	WaitingSince       *time.Time
+	Waited             float64
+	StopReason         *string
+	FailureReason      *string
+	FailureMessage     *string
+	TotalTokens        *int64
+	InputTokens        *int64
+	OutputTokens       *int64
+	ThoughtTokens      *int64
+	CachedReadTokens   *int64
+	CachedWriteTokens  *int64
+	SenderIssuer       *string
+	SenderSubject      *string
+	RecordedAt         *time.Time
+	RecordIncomplete   bool
+	ForgottenAt        *time.Time
+	ForgottenAfter     *string
+	CancelledByIssuer  *string
+	CancelledBySubject *string
 }
 
 type TurnMessage struct {

@@ -54,7 +54,7 @@ func TestLast(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			eventType, data := Last(test.turn)
+			eventType, data := Last(test.turn, "")
 			encoded, err := json.Marshal(data)
 			if err != nil {
 				t.Fatal(err)

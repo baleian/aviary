@@ -434,7 +434,7 @@ func TestRolesInSpaces(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.store.CancelTurn(context.Background(), first.ID); err != nil {
+	if _, _, err := s.store.CancelTurn(context.Background(), first.ID, store.Person{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, "the first turn of the session without an owner ends", func() bool {
@@ -465,7 +465,8 @@ func TestRolesInSpaces(t *testing.T) {
 
 // Where callers sign in, a turn is its sender's, as its task's record tells.
 // Whoever may act in the session answers what the turn asks, and cancels
-// it, but not another who only reads the session.
+// it, but not another who only reads the session. The turn's record names
+// who answered and who cancelled.
 func TestTurnsOfTheirSenders(t *testing.T) {
 	t.Parallel()
 	i, issuer := signingIn(t)
@@ -511,13 +512,25 @@ func TestTurnsOfTheirSenders(t *testing.T) {
 	if done := ended(); done.Status.State != a2a.TaskStateCompleted {
 		t.Errorf("the administrator's task after the answer = %+v", done.Status)
 	}
+	var turns v1.Turns
+	s.requestAs(admin, "GET", "/v1/sessions/"+first.ContextID+"/turns?limit=1", "", &turns)
+	var approval struct {
+		AnsweredBy *v1.Sender `json:"answered_by"`
+	}
+	if len(turns.Turns) == 1 && len(turns.Turns[0].Items) == 1 {
+		_ = json.Unmarshal(turns.Turns[0].Items[0], &approval)
+	}
+	if approval.AnsweredBy == nil || approval.AnsweredBy.Issuer != issuer.URL || approval.AnsweredBy.Subject != "mia" {
+		t.Errorf("the administrator's turn = %+v, want its approval answered by mia", turns.Turns)
+	}
 
 	for _, test := range []struct {
 		what              string
 		sender, canceller string
+		by                string
 	}{
-		{"mia cancels the administrator's turn", admin, owner},
-		{"the administrator cancels mia's turn", owner, admin},
+		{"mia cancels the administrator's turn", admin, owner, "mia"},
+		{"the administrator cancels mia's turn", owner, admin, "ada"},
 	} {
 		sent := tell(t, s.remoteAs(agent.ID, test.sender), saying(first.ContextID, "wait"))
 		given := s.service.TurnWith(t, string(sent.ID))
@@ -535,6 +548,15 @@ func TestTurnsOfTheirSenders(t *testing.T) {
 		given.Tell("finished", map[string]string{"stop_reason": "cancelled"})
 		if err := <-cancelled; err != nil {
 			t.Errorf("%s: %v", test.what, err)
+		}
+		var turns v1.Turns
+		s.requestAs(admin, "GET", "/v1/sessions/"+first.ContextID+"/turns?limit=1", "", &turns)
+		if len(turns.Turns) != 1 || turns.Turns[0].CancelledBy == nil || turns.Turns[0].CancelledBy.Subject != test.by {
+			t.Errorf("%s: the turn = %+v, want it cancelled by %s", test.what, turns.Turns, test.by)
+		}
+		record, _ := task(t, administering, sent.ID).Metadata[activity].(map[string]any)
+		if by, _ := record["cancelled_by"].(map[string]any); by["subject"] != test.by {
+			t.Errorf("%s: the task's record names %v as who cancelled it, want %s", test.what, record["cancelled_by"], test.by)
 		}
 	}
 }

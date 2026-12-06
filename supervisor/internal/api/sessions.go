@@ -86,6 +86,11 @@ func (a *api) sessionsShown(ctx context.Context, sessions ...store.Session) ([]v
 		if shown[i].Owner, err = a.personShown(ctx, session.Owner, names); err != nil {
 			return nil, err
 		}
+		if turn != nil {
+			if shown[i].LastTurn.CancelledBy, err = a.cancellerShown(ctx, *turn, names); err != nil {
+				return nil, err
+			}
+		}
 		for _, server := range on[session.ID] {
 			shown[i].McpServers = append(shown[i].McpServers, v1.SessionMcpServer{ID: server.ID.String(), Name: server.Name})
 		}
@@ -109,6 +114,15 @@ func (a *api) personShown(ctx context.Context, person store.Person, names map[st
 		names[person] = name
 	}
 	return &v1.Sender{Issuer: person.Issuer, Subject: person.Subject, Name: name}, nil
+}
+
+// cancellerShown returns who cancelled the turn, as a response shows them, if
+// it ended cancelled at someone's request. names holds the names read so far.
+func (a *api) cancellerShown(ctx context.Context, turn store.Turn, names map[store.Person]string) (*v1.Sender, error) {
+	if turn.State != store.TurnCancelled {
+		return nil, nil
+	}
+	return a.personShown(ctx, turn.CancelledBy, names)
 }
 
 // respondSession responds with the session as a response shows it.
@@ -361,6 +375,9 @@ func (a *api) listTurns(w http.ResponseWriter, r *http.Request) error {
 			}
 		}
 		if shown[i].Sender, err = a.personShown(ctx, turn.Sender, names); err != nil {
+			return err
+		}
+		if shown[i].CancelledBy, err = a.cancellerShown(ctx, turn, names); err != nil {
 			return err
 		}
 	}

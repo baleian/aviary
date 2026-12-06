@@ -133,7 +133,7 @@ func TestOpenSessions(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := st.CancelTurn(ctx, turn.ID); err != nil {
+		if _, _, err := st.CancelTurn(ctx, turn.ID, store.Person{}, ""); err != nil {
 			t.Fatal(err)
 		}
 		sessions = append(sessions, session.ID)
@@ -158,7 +158,7 @@ func TestDeleteAgent(t *testing.T) {
 	if _, _, err := st.DeleteAgent(ctx, agent.ID); !errors.Is(err, store.ErrSessionBusy) {
 		t.Errorf("DeleteAgent with an unfinished turn: %v, want ErrSessionBusy", err)
 	}
-	if _, _, err := st.CancelTurn(ctx, turn.ID); err != nil {
+	if _, _, err := st.CancelTurn(ctx, turn.ID, store.Person{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	already, err := st.EndSession(ctx, st.another().sessionOf(agent.ID), "")
@@ -208,7 +208,7 @@ func (s supervisor) sessionOf(agent uuid.UUID) uuid.UUID {
 	if err != nil {
 		s.t.Fatal(err)
 	}
-	if _, _, err := s.CancelTurn(ctx, turn.ID); err != nil {
+	if _, _, err := s.CancelTurn(ctx, turn.ID, store.Person{}, ""); err != nil {
 		s.t.Fatal(err)
 	}
 	return session.ID

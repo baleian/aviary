@@ -303,7 +303,7 @@ func (h a2aHandler) answer(ctx context.Context, message *a2a.Message) (store.Tur
 	if err != nil {
 		return store.Turn{}, nil, err
 	}
-	if err := h.events.Answer(ctx, turn.ID, waiting.ID, option, sent); err != nil {
+	if err := h.events.Answer(ctx, turn.ID, waiting.ID, option, sent, events.PersonOf(personOf(ctx), h.nameOf(ctx))); err != nil {
 		return store.Turn{}, nil, err
 	}
 	return turn, nil, nil
@@ -503,12 +503,12 @@ func (h a2aHandler) stream(ctx context.Context, turn store.Turn, historyLength *
 		yield(nil, err)
 		return
 	}
-	name, err := h.senderName(ctx, turn)
+	names, err := h.namesOf(ctx, turn)
 	if err != nil {
 		yield(nil, err)
 		return
 	}
-	task, err := taskOf(ctx, turn, name, items, record, message, true)
+	task, err := taskOf(ctx, turn, names, items, record, message, true)
 	if err != nil {
 		yield(nil, err)
 		return
@@ -607,7 +607,12 @@ func (h a2aHandler) stream(ctx context.Context, turn store.Turn, historyLength *
 			if ended.EndedAt != nil {
 				var last a2a.Event = statusEvent(ended, task, nil)
 				if activity {
-					eventType, data := lastOf(ended)
+					names, err := h.namesOf(ctx, ended)
+					if err != nil {
+						yield(nil, err)
+						return
+					}
+					eventType, data := lastOf(ended, names.canceller)
 					last = telling(last, eventType, data, false)
 				}
 				yield(last, nil)
@@ -768,7 +773,7 @@ func (h a2aHandler) CancelTask(ctx context.Context, request *a2a.CancelTaskReque
 	if err != nil {
 		return nil, err
 	}
-	if turn, err = h.driver.Cancel(ctx, turn.ID); err != nil {
+	if turn, err = h.driver.Cancel(ctx, turn.ID, personOf(ctx), h.nameOf(ctx)); err != nil {
 		return nil, err
 	}
 	switch {

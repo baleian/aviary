@@ -279,7 +279,7 @@ func TestAppendLast(t *testing.T) {
 	if err := streams.Receive(ctx, ran.ID, 1, "message.delta", said("hello")); err != nil {
 		t.Fatal(err)
 	}
-	if err := streams.AppendLast(ctx, ran); err != nil {
+	if err := streams.AppendLast(ctx, ran, ""); err != nil {
 		t.Fatal(err)
 	}
 	expected := []string{`message.delta {"text":"hello"}`, `turn.completed {"stop_reason":"end_turn"}`}
@@ -288,11 +288,20 @@ func TestAppendLast(t *testing.T) {
 	}
 	// A turn that never ran has only its last event.
 	waited := store.Turn{ID: uuid.New(), State: store.TurnExpired}
-	if err := streams.AppendLast(ctx, waited); err != nil {
+	if err := streams.AppendLast(ctx, waited, ""); err != nil {
 		t.Fatal(err)
 	}
 	if recorded := texts(all(t, streams, waited.ID)); !slices.Equal(recorded, []string{`turn.expired {}`}) {
 		t.Errorf("events of a turn that never ran = %q", recorded)
+	}
+	// A cancelled turn tells who cancelled it.
+	stopped := store.Turn{ID: uuid.New(), State: store.TurnCancelled, CancelledBy: store.Person{Issuer: "https://idp.example.com", Subject: "ada"}}
+	if err := streams.AppendLast(ctx, stopped, "Ada"); err != nil {
+		t.Fatal(err)
+	}
+	expected = []string{`turn.cancelled {"by":{"issuer":"https://idp.example.com","subject":"ada","name":"Ada"}}`}
+	if recorded := texts(all(t, streams, stopped.ID)); !slices.Equal(recorded, expected) {
+		t.Errorf("events of a cancelled turn = %q, want %q", recorded, expected)
 	}
 	// The turn's data is kept until the store has the turn's record, and
 	// then for a grace period for its readers.
@@ -349,7 +358,7 @@ func TestAnnounce(t *testing.T) {
 		}
 	}
 	heard(asked.AnnounceCancel, cancelled, answered)
-	heard(func(ctx context.Context, turn uuid.UUID) error { return asked.Answer(ctx, turn, "1", "once", nil) }, answered, cancelled)
+	heard(func(ctx context.Context, turn uuid.UUID) error { return asked.Answer(ctx, turn, "1", "once", nil, nil) }, answered, cancelled)
 }
 
 // An answer to an approval request is kept in the turn's events, where the
@@ -362,7 +371,7 @@ func TestAnswer(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, option := range []string{"once", "never"} {
-		if err := streams.Answer(ctx, turn, "1", option, nil); err != nil {
+		if err := streams.Answer(ctx, turn, "1", option, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 	}

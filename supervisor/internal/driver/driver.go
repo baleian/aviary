@@ -228,11 +228,12 @@ func (d *Driver) Accept(ctx context.Context, agentID, sessionID uuid.UUID, messa
 	return turn, nil
 }
 
-// Cancel asks the turn to stop: a queued turn ends at once, and a dispatched
-// one when its harness has stopped. It returns the turn, and the errors of
+// Cancel asks the turn to stop at the request of by, who is named name, or
+// at no one's: a queued turn ends at once, and a dispatched one when its
+// harness has stopped. It returns the turn, and the errors of
 // store.CancelTurn.
-func (d *Driver) Cancel(ctx context.Context, id uuid.UUID) (store.Turn, error) {
-	turn, changed, err := d.store.CancelTurn(ctx, id)
+func (d *Driver) Cancel(ctx context.Context, id uuid.UUID, by store.Person, name string) (store.Turn, error) {
+	turn, changed, err := d.store.CancelTurn(ctx, id, by, name)
 	if err != nil || !changed {
 		return turn, err
 	}
@@ -595,7 +596,7 @@ func (d *Driver) Ended(ctx context.Context, turn store.Turn) {
 	// The next turn of the session, if one is queued, may leave the queue.
 	d.Wake()
 	// If this fails, clients learn how the turn ended from its record.
-	if err := d.events.AppendLast(ctx, turn); err != nil {
+	if err := d.events.AppendLast(ctx, turn, d.cancellerOf(ctx, turn)); err != nil {
 		slog.ErrorContext(ctx, "publish turn event", "turn", turn.ID, "error", err)
 	}
 	// If this fails, a later sweep writes the record.
@@ -608,6 +609,19 @@ func (d *Driver) Ended(ctx context.Context, turn store.Turn) {
 		return
 	}
 	d.metrics.Ended(harness, turn)
+}
+
+// cancellerOf returns the name of who cancelled the turn, if the turn ended
+// cancelled at someone's request and the store has their name.
+func (d *Driver) cancellerOf(ctx context.Context, turn store.Turn) string {
+	if turn.State != store.TurnCancelled || turn.CancelledBy.IsZero() {
+		return ""
+	}
+	name, err := d.store.Name(ctx, turn.CancelledBy)
+	if err != nil {
+		slog.ErrorContext(ctx, "read the name of who cancelled a turn", "turn", turn.ID, "error", err)
+	}
+	return name
 }
 
 // write writes the record of the ended turn to the store from the turn's
