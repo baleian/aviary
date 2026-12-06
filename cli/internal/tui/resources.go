@@ -794,6 +794,16 @@ type secretStore struct {
 	held   held
 	loaded bool
 	err    error
+	// check is what the Supervisor found as it read the store, for the
+	// space's editors, and checkErr is why it could not tell.
+	check    *v1.SecretStoreCheck
+	checkErr error
+}
+
+// storeChecked is the result of a check of the secret store.
+type storeChecked struct {
+	check v1.SecretStoreCheck
+	err   error
 }
 
 func newSecretStore(e *env, space v1.Space) *secretStore {
@@ -804,17 +814,39 @@ func (s *secretStore) title() string { return "Secret store" }
 
 func (s *secretStore) init() tea.Cmd {
 	e, me, space := s.env, s.env.me, s.space
-	return func() tea.Msg {
+	load := func() tea.Msg {
 		h, err := holdings(e, me, space)
 		return toMsg{s, listingLoaded{held: h, err: err}}
+	}
+	return tea.Batch(load, s.verify())
+}
+
+// verify reads the store as the turns' requests would, for those who edit the
+// space.
+func (s *secretStore) verify() tea.Cmd {
+	if vaultOf(s.space) == nil || !edits(s.env.me, s.space) {
+		return nil
+	}
+	e, name := s.env, s.space.Name
+	return func() tea.Msg {
+		check, err := e.api.CheckSecretStore(e.ctx, name)
+		return toMsg{s, storeChecked{check, err}}
 	}
 }
 
 func (s *secretStore) update(msg tea.Msg) tea.Cmd {
-	if loaded, ok := msg.(listingLoaded); ok {
-		s.loaded, s.err, s.held = true, loaded.err, loaded.held
-		if loaded.err != nil {
-			return nil
+	switch msg := msg.(type) {
+	case listingLoaded:
+		s.loaded, s.err, s.held = true, msg.err, msg.held
+	case storeChecked:
+		s.check, s.checkErr = &msg.check, msg.err
+		if msg.err != nil {
+			s.check = nil
+		}
+	case tea.KeyPressMsg:
+		if shortcut(msg) == "r" {
+			s.check, s.checkErr = nil, nil
+			return s.verify()
 		}
 	}
 	return nil
@@ -829,8 +861,16 @@ func (s *secretStore) view(width, height int) string {
 		boxed(fieldsView([]field{
 			{"Kind", "Vault or OpenBao, KV version 2"}, {"Address", vault.Address}, {"Mount", vault.Mount}, {"Path", vault.Path},
 		}, width-6), width-2),
-		"", " " + headingStyle.Render("Keys that the space's values name"),
 	}
+	switch {
+	case s.checkErr != nil:
+		lines = append(lines, " "+warnStyle.Render("Could not check the store: "+s.checkErr.Error()))
+	case s.check != nil && s.check.Reached:
+		lines = append(lines, " "+goodStyle.Render("✓ Reached the store"))
+	case s.check != nil:
+		lines = append(lines, " "+errorStyle.Render(cut("✗ Did not reach the store: "+s.check.Reason, width-2)))
+	}
+	lines = append(lines, "", " "+headingStyle.Render("Keys that the space's values name"))
 	switch {
 	case s.err != nil:
 		lines = append(lines, errorView(s.err, width))
@@ -842,14 +882,28 @@ func (s *secretStore) view(width, height int) string {
 			lines = append(lines, " "+mutedStyle.Render("None of the values that you see name a key."))
 		}
 		for _, n := range named {
-			lines = append(lines, "  "+pad(n.key, 20)+mutedStyle.Render(n.by))
+			mark := "  "
+			if s.check != nil {
+				mark = errorStyle.Render("✗ ")
+				for _, have := range s.check.Keys {
+					if have.Key == n.key && have.Present {
+						mark = goodStyle.Render("✓ ")
+					}
+				}
+			}
+			lines = append(lines, "  "+mark+pad(n.key, 20)+mutedStyle.Render(n.by))
 		}
 	}
 	lines = append(lines, "", " "+mutedStyle.Render("The space's declaration sets its secret store: change it there."))
 	return strings.Join(lines, "\n")
 }
 
-func (s *secretStore) hints() []hint { return nil }
+func (s *secretStore) hints() []hint {
+	if vaultOf(s.space) == nil || !edits(s.env.me, s.space) {
+		return nil
+	}
+	return []hint{{"r", "check again"}}
+}
 
 // keyNamed is a key of the secret store that a value names.
 type keyNamed struct{ key, by string }

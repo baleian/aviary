@@ -28,7 +28,9 @@ type item struct {
 	Output   json.RawMessage `json:"output"`
 	Outcome  string          `json:"outcome"`
 	OptionID string          `json:"option_id"`
-	ToolCall struct {
+	// AnsweredBy is who answered an approval, where callers sign in.
+	AnsweredBy *v1.Sender `json:"answered_by"`
+	ToolCall   struct {
 		Title   string          `json:"title"`
 		Kind    string          `json:"kind"`
 		Input   json.RawMessage `json:"input"`
@@ -87,6 +89,8 @@ type turnBlock struct {
 	state  string
 	// why is why the turn failed.
 	why string
+	// cancelledBy is the name of who cancelled the turn, if known.
+	cancelledBy string
 	// created, started and ended are when the turn was queued, began and
 	// ended, where known, and used is the tokens that it used.
 	created, started, ended time.Time
@@ -135,6 +139,9 @@ func blockOf(turn v1.Turn) *turnBlock {
 		if b.why = turn.Failure.Message; b.why == "" {
 			b.why = turn.Failure.Reason
 		}
+	}
+	if turn.CancelledBy != nil {
+		b.cancelledBy = " by " + senderName(*turn.CancelledBy)
 	}
 	switch {
 	case turn.ForgottenAt == nil:
@@ -266,6 +273,9 @@ func (b *turnBlock) render(v view) string {
 			} else if answer == "" {
 				answer = "waits for an answer"
 			}
+			if it.AnsweredBy != nil {
+				answer += " · " + senderName(*it.AnsweredBy)
+			}
 			lines = append(lines, "  "+warnStyle.Render("?")+" "+cut(it.ToolCall.Title+mutedStyle.Render(" → "+answer), width-4))
 		case "mcp_unsupported":
 			for _, server := range it.Servers {
@@ -282,7 +292,7 @@ func (b *turnBlock) render(v view) string {
 			lines = append(lines, "  "+mutedStyle.Render("✓ "+took))
 		}
 	case v1.TurnCancelled:
-		lines = append(lines, "  "+warnStyle.Render("■ cancelled")+mutedStyle.Render(b.tookAfter()))
+		lines = append(lines, "  "+warnStyle.Render("■ cancelled")+mutedStyle.Render(b.cancelledBy+b.tookAfter()))
 	case v1.TurnFailed:
 		lines = append(lines, "  "+errorStyle.Render(cut("✗ failed: "+b.why, width-2))+mutedStyle.Render(b.tookAfter()))
 	case v1.TurnExpired:
@@ -641,4 +651,9 @@ func renderBlocks(blocks []*turnBlock, v view) string {
 		rendered[i] = b.shown
 	}
 	return strings.Join(rendered, "\n\n")
+}
+
+// senderName returns the name of who the sender is, or else their subject.
+func senderName(sender v1.Sender) string {
+	return cmpOr(sender.Name, sender.Subject)
 }

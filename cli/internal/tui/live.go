@@ -206,6 +206,12 @@ func (b *turnBlock) apply(eventType string, data json.RawMessage) (title string)
 		b.state = v1.TurnFailed
 	case "turn.cancelled":
 		b.state = v1.TurnCancelled
+		var cancelled struct {
+			By *v1.Sender `json:"by"`
+		}
+		if json.Unmarshal(data, &cancelled) == nil && cancelled.By != nil {
+			b.cancelledBy = " by " + senderName(*cancelled.By)
+		}
 	case "turn.expired":
 		b.state = v1.TurnExpired
 	}

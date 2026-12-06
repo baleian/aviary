@@ -26,11 +26,9 @@ type spaceScreen struct {
 	loaded bool
 	err    error
 	menu   list
-	// recent are the newest sessions across the space's agents, which load
-	// per agent: recentBy holds those that arrived, by agent, and gen counts
-	// the loads. inRecent is set while the cursor is in them.
+	// recent are the space's sessions that were active last, and inRecent
+	// is set while the cursor is in them.
 	recent   list
-	recentBy map[string][]v1.Session
 	shown    []v1.Session
 	gen      int
 	inRecent bool
@@ -79,17 +77,15 @@ func newSpace(e *env, space v1.Space) *spaceScreen {
 	return &spaceScreen{env: e, space: space, ctx: ctx, stop: stop, recent: list{nofilter: true}}
 }
 
-// Of the space's sessions, the screen shows the newest recentShown, of the
-// newest of the space's agents recentAgents.
+// Of the space's sessions, the screen shows the recentShown that were active
+// last.
 const (
-	recentShown  = 5
-	recentAgents = 20
+	recentShown = 5
 )
 
 // recentLoaded is the newest sessions of an agent.
 type recentLoaded struct {
 	gen      int
-	agent    string
 	sessions []v1.Session
 	err      error
 }
@@ -243,7 +239,7 @@ func (s *spaceScreen) update(msg tea.Msg) tea.Cmd {
 		return loading
 	case recentLoaded:
 		if msg.gen == s.gen && msg.err == nil {
-			s.recentBy[msg.agent] = msg.sessions
+			s.shown = msg.sessions
 			s.fillRecent()
 		}
 	case tea.KeyPressMsg:
@@ -278,6 +274,8 @@ func (s *spaceScreen) update(msg tea.Msg) tea.Cmd {
 			return s.open(2)
 		case "s":
 			return s.open(3)
+		case "l":
+			return s.open(4)
 		case "r":
 			return s.load()
 		}
@@ -296,10 +294,8 @@ func (s *spaceScreen) follow(change spaceChange) tea.Cmd {
 	case event.Space != nil:
 		s.space = *event.Space
 	case event.Session != nil:
-		if s.recentBy != nil {
-			s.recentBy[event.Session.AgentID] = put(s.recentBy[event.Session.AgentID], *event.Session, func(each v1.Session) string { return each.ID })
-			s.fillRecent()
-		}
+		s.shown = put(s.shown, *event.Session, func(each v1.Session) string { return each.ID })
+		s.fillRecent()
 		return nil
 	case event.Deleted != nil && event.Deleted.Kind == "space":
 		s.err = errors.New("the space was deleted")
@@ -311,31 +307,22 @@ func (s *spaceScreen) follow(change spaceChange) tea.Cmd {
 	return nil
 }
 
-// loadRecent returns the commands that load the newest sessions of the
-// space's agents, all at once, for the list of recent sessions.
+// loadRecent returns the command that loads the space's sessions that were
+// active last, for the list of recent sessions.
 func (s *spaceScreen) loadRecent() tea.Cmd {
-	e, gen := s.env, s.gen+1
-	s.gen, s.recentBy = gen, map[string][]v1.Session{}
-	s.fillRecent()
-	var cmds []tea.Cmd
-	for _, agent := range s.held.agents[:min(len(s.held.agents), recentAgents)] {
-		cmds = append(cmds, func() tea.Msg {
-			sessions, err := e.api.Sessions(e.ctx, agent.ID, "", recentShown)
-			return toMsg{s, recentLoaded{gen, agent.ID, sessions, err}}
-		})
+	e, gen, query := s.env, s.gen+1, client.SessionQuery{Space: s.space.Name, Active: true, Limit: recentShown}
+	s.gen = gen
+	return func() tea.Msg {
+		sessions, err := e.api.ListSessions(e.ctx, query)
+		return toMsg{s, recentLoaded{gen, sessions, err}}
 	}
-	return tea.Batch(cmds...)
 }
 
-// fillRecent lays out the newest of the loaded sessions as the rows of a
-// table.
+// fillRecent lays out the sessions as the rows of a table.
 func (s *spaceScreen) fillRecent() {
-	var all []v1.Session
-	for _, sessions := range s.recentBy {
-		all = append(all, sessions...)
-	}
-	slices.SortStableFunc(all, func(a, b v1.Session) int { return b.CreatedAt.Compare(a.CreatedAt) })
-	s.shown = all[:min(len(all), recentShown)]
+	s.shown = slices.Clone(s.shown)
+	slices.SortStableFunc(s.shown, func(a, b v1.Session) int { return b.ActiveAt.Compare(a.ActiveAt) })
+	s.shown = s.shown[:min(len(s.shown), recentShown)]
 	var cells [][]string
 	for _, session := range s.shown {
 		agent := session.AgentID
@@ -351,9 +338,9 @@ func (s *spaceScreen) fillRecent() {
 		if session.EndedAt != nil {
 			last = "ended"
 		}
-		cells = append(cells, []string{agent, titleOf(session), last, mutedStyle.Render(ago(session.CreatedAt))})
+		cells = append(cells, []string{agent, titleOf(session), last, mutedStyle.Render(ago(session.ActiveAt))})
 	}
-	s.recent.setTable([]string{"Agent", "Session", "Last turn", "Created"}, cells, 1)
+	s.recent.setTable([]string{"Agent", "Session", "Last turn", "Last activity"}, cells, 1)
 	if len(cells) == 0 {
 		s.inRecent = false
 	}
@@ -426,6 +413,8 @@ func (s *spaceScreen) open(entry int) tea.Cmd {
 		return push(newProviders(s.env, s.space))
 	case 2:
 		return push(newServers(s.env, s.space))
+	case 4:
+		return push(newSpaceSessions(s.env, s.space, s.held.agents))
 	}
 	return push(newSecretStore(s.env, s.space))
 }
@@ -459,6 +448,7 @@ func (s *spaceScreen) entries() []string {
 		pad("Model providers", 18) + providers,
 		pad("MCP servers", 18) + servers,
 		pad("Secret store", 23) + store,
+		pad("Sessions", 18) + mutedStyle.Render("every agent's, the last active first"),
 	}
 }
 
@@ -476,7 +466,7 @@ func (s *spaceScreen) view(width, height int) string {
 	s.menu.blur, s.recent.blur = s.inRecent, !s.inRecent
 	lines := []string{
 		" " + titleStyle.Render(s.space.Name) + mutedStyle.Render("  ·  your role: ") + role, "",
-		s.menu.view(width-1, 4), "",
+		s.menu.view(width-1, 5), "",
 	}
 	if len(s.recent.rows) > 0 {
 		lines = append(lines, " "+headingStyle.Render("Recent sessions"), s.recent.view(width-1, height-len(lines)-2), "")
@@ -488,12 +478,12 @@ func (s *spaceScreen) view(width, height int) string {
 }
 
 func (s *spaceScreen) hints() []hint {
-	return []hint{{"↑↓", "move"}, {"enter", "open"}, {"a p m s", "agents, providers, MCP, secrets"}, {"r", "reload"}}
+	return []hint{{"↑↓", "move"}, {"enter", "open"}, {"a p m s l", "agents, providers, MCP, secrets, sessions"}, {"r", "reload"}}
 }
 
 func (s *spaceScreen) help() []helpSection {
 	return helpOf("Space", []hint{
-		{"enter", "open the view or the recent session under the cursor"}, {"↓ from the last view", "recent sessions, ↑ back"}, {"a", "agents"}, {"p", "model providers"}, {"m", "MCP servers"}, {"s", "secret store"}, {"r", "reload"},
+		{"enter", "open the view or the recent session under the cursor"}, {"↓ from the last view", "recent sessions, ↑ back"}, {"a", "agents"}, {"p", "model providers"}, {"m", "MCP servers"}, {"s", "secret store"}, {"l", "all the sessions"}, {"r", "reload"},
 	}, true)
 }
 

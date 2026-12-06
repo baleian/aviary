@@ -22,7 +22,7 @@ func TestFilteringAList(t *testing.T) {
 	responses["GET /v1/agents?space=team-a"] = v1.Agents{Agents: []v1.Agent{reviewer, writer}}
 	sessions(responses)
 	responses["GET /v1/agents/a2"] = writer
-	responses["GET /v1/agents/a2/sessions?limit=50"] = v1.Sessions{}
+	responses["GET /v1/agents/a2/sessions?limit=50&order=active"] = v1.Sessions{}
 	_, api := serve(t, responses)
 	a := open(t, api, "team-a")
 	press(t, a, "a")
@@ -96,7 +96,7 @@ func TestCallingAnAgent(t *testing.T) {
 func TestAgentCountsAndRecentSessions(t *testing.T) {
 	responses := installation()
 	sessions(responses)
-	responses["GET /v1/agents/a1/sessions?limit=5"] = responses["GET /v1/agents/a1/sessions?limit=50"]
+	responses["GET /v1/spaces/team-a/sessions?limit=5&order=active"] = responses["GET /v1/agents/a1/sessions?limit=50&order=active"]
 	_, api := serve(t, responses)
 	a := open(t, api, "")
 	shows(t, a, "Agents")
@@ -107,7 +107,7 @@ func TestAgentCountsAndRecentSessions(t *testing.T) {
 	}
 	press(t, a, "down", "enter")
 	shows(t, a, "Recent sessions", "reviewer", "Review the release notes", "failed", "just now")
-	press(t, a, "down", "down", "down", "down", "enter")
+	press(t, a, "down", "down", "down", "down", "down", "enter")
 	shows(t, a, "reviewer · Review the release notes")
 }
 

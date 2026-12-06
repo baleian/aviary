@@ -249,18 +249,18 @@ var ada = &v1.Sender{Issuer: "https://idp.example.com", Subject: "ada", Name: "a
 // team-a, as an editor of it sees them.
 func installation() map[string]any {
 	return map[string]any{
-		"GET /v1/me":                          v1.Me{Kind: "person", Issuer: "https://idp.example.com", Subject: "ada", Roles: map[string]string{"team-a": "editor"}},
-		"GET /v1/spaces":                      v1.Spaces{Spaces: []v1.Space{{Name: "default", Role: "member"}, team}},
-		"GET /v1/agents?space=team-a":         v1.Agents{Agents: []v1.Agent{reviewer}},
-		"GET /v1/providers?space=team-a":      v1.Providers{Providers: []v1.Provider{models}},
-		"POST /v1/providers/check":            v1.Check{Reached: true, Status: 200, Models: []string{"big", "small"}},
-		"POST /v1/mcp-servers/check":          v1.Check{Reached: true, Status: 200, Tools: []string{"search"}},
-		"GET /v1/mcp-servers?space=team-a":    v1.McpServers{McpServers: []v1.McpServer{docs}},
-		"GET /v1/agents?space=default":        v1.Agents{},
-		"GET /v1/providers?space=default":     v1.Providers{},
-		"GET /v1/mcp-servers?space=default":   v1.McpServers{},
-		"GET /v1/harnesses":                   v1.Harnesses{Harnesses: []v1.Harness{{Name: "codex"}, {Name: "opencode"}}},
-		"GET /v1/agents/a1/sessions?limit=50": v1.Sessions{},
+		"GET /v1/me":                                       v1.Me{Kind: "person", Issuer: "https://idp.example.com", Subject: "ada", Roles: map[string]string{"team-a": "editor"}},
+		"GET /v1/spaces":                                   v1.Spaces{Spaces: []v1.Space{{Name: "default", Role: "member"}, team}},
+		"GET /v1/agents?space=team-a":                      v1.Agents{Agents: []v1.Agent{reviewer}},
+		"GET /v1/providers?space=team-a":                   v1.Providers{Providers: []v1.Provider{models}},
+		"POST /v1/providers/check":                         v1.Check{Reached: true, Status: 200, Models: []string{"big", "small"}},
+		"POST /v1/mcp-servers/check":                       v1.Check{Reached: true, Status: 200, Tools: []string{"search"}},
+		"GET /v1/mcp-servers?space=team-a":                 v1.McpServers{McpServers: []v1.McpServer{docs}},
+		"GET /v1/agents?space=default":                     v1.Agents{},
+		"GET /v1/providers?space=default":                  v1.Providers{},
+		"GET /v1/mcp-servers?space=default":                v1.McpServers{},
+		"GET /v1/harnesses":                                v1.Harnesses{Harnesses: []v1.Harness{{Name: "codex"}, {Name: "opencode"}}},
+		"GET /v1/agents/a1/sessions?limit=50&order=active": v1.Sessions{},
 		"GET /a2a/agents/a1/.well-known/agent-card.json": map[string]any{
 			"supportedInterfaces": []map[string]string{{"url": "https://aviary.example.com/a2a/agents/a1"}},
 		},
@@ -800,15 +800,15 @@ func TestChangingAnAgent(t *testing.T) {
 // with two turns, and one that ended.
 func sessions(responses map[string]any) {
 	now := time.Now()
-	ongoing := v1.Session{Owner: ada, ID: "s1", AgentID: "a1", Title: "Review the release notes", Sandbox: "awake", CreatedAt: now,
+	ongoing := v1.Session{Owner: ada, ID: "s1", AgentID: "a1", Title: "Review the release notes", Sandbox: "awake", CreatedAt: now, ActiveAt: now,
 		LastTurn: &v1.Turn{ID: "t2", Seq: 2, State: "failed"}}
-	ended := v1.Session{Owner: ada, ID: "s2", AgentID: "a1", Title: "Old talk", CreatedAt: now, EndedAt: &now}
+	ended := v1.Session{Owner: ada, ID: "s2", AgentID: "a1", Title: "Old talk", CreatedAt: now, ActiveAt: now, EndedAt: &now}
 	said := func(text string) json.RawMessage {
 		encoded, _ := json.Marshal(map[string]any{"role": "ROLE_USER", "parts": []map[string]string{{"text": text}}})
 		return encoded
 	}
 	responses["GET /v1/agents/a1"] = reviewer
-	responses["GET /v1/agents/a1/sessions?limit=50"] = v1.Sessions{Sessions: []v1.Session{ongoing, ended}}
+	responses["GET /v1/agents/a1/sessions?limit=50&order=active"] = v1.Sessions{Sessions: []v1.Session{ongoing, ended}}
 	responses["GET /v1/sessions/s1"] = ongoing
 	responses["GET /v1/sessions/s1/turns?limit=50"] = v1.Turns{Turns: []v1.Turn{
 		{ID: "t2", Seq: 2, State: "failed", Message: said("And the docs?"), Sender: &v1.Sender{Name: "mia"},
@@ -878,7 +878,7 @@ func TestFollowersOfTheSpace(t *testing.T) {
 	change(&client.SpaceEvent{Session: &v1.Session{Owner: ada, ID: "s1", AgentID: "a1", Title: "Review the release notes", Sandbox: "asleep",
 		LastTurn: &v1.Turn{ID: "t3", Seq: 3, State: "completed"}}})
 	shows(t, a, "○  Review the release notes", "completed")
-	change(&client.SpaceEvent{Session: &v1.Session{Owner: ada, ID: "s3", AgentID: "a1", Title: "A new talk", Sandbox: "awake", CreatedAt: time.Now()}})
+	change(&client.SpaceEvent{Session: &v1.Session{Owner: ada, ID: "s3", AgentID: "a1", Title: "A new talk", Sandbox: "awake", CreatedAt: time.Now(), ActiveAt: time.Now()}})
 	change(&client.SpaceEvent{Session: &v1.Session{Owner: ada, ID: "s4", AgentID: "a2", Title: "Their talk"}})
 	shown := screenOf(a)
 	if !strings.Contains(shown, "●  A new talk") || strings.Index(shown, "A new talk") > strings.Index(shown, "Review the release notes") ||
@@ -942,11 +942,11 @@ func TestMineOrAllSessions(t *testing.T) {
 	sessions(responses)
 	now := time.Now()
 	carol := &v1.Sender{Issuer: "https://idp.example.com", Subject: "carol", Name: "carol"}
-	responses["GET /v1/agents/a1/sessions?limit=50"] = v1.Sessions{Sessions: []v1.Session{
-		{Owner: ada, ID: "s1", AgentID: "a1", Title: "Mine", Sandbox: "awake", CreatedAt: now},
-		{Owner: carol, ID: "s5", AgentID: "a1", Title: "Hers", Sandbox: "asleep", CreatedAt: now.Add(-time.Hour)}}}
-	responses["GET /v1/agents/a1/sessions?limit=50&mine=true"] = v1.Sessions{Sessions: []v1.Session{
-		{Owner: ada, ID: "s1", AgentID: "a1", Title: "Mine", Sandbox: "awake", CreatedAt: now}}}
+	responses["GET /v1/agents/a1/sessions?limit=50&order=active"] = v1.Sessions{Sessions: []v1.Session{
+		{Owner: ada, ID: "s1", AgentID: "a1", Title: "Mine", Sandbox: "awake", CreatedAt: now, ActiveAt: now},
+		{Owner: carol, ID: "s5", AgentID: "a1", Title: "Hers", Sandbox: "asleep", CreatedAt: now.Add(-time.Hour), ActiveAt: now.Add(-time.Hour)}}}
+	responses["GET /v1/agents/a1/sessions?limit=50&mine=true&order=active"] = v1.Sessions{Sessions: []v1.Session{
+		{Owner: ada, ID: "s1", AgentID: "a1", Title: "Mine", Sandbox: "awake", CreatedAt: now, ActiveAt: now}}}
 	_, api := serve(t, responses)
 	a := open(t, api, "team-a")
 	press(t, a, "a", "enter")

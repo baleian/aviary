@@ -855,7 +855,13 @@ func (s *chatScreen) busyAt() (string, time.Time) {
 	}
 	for _, b := range s.blocks {
 		if b.state == v1.TurnQueued {
-			// Such as for the session's sandbox.
+			switch s.session.Sandbox {
+			case "starting":
+				return "Starting a sandbox…", firstTime(b.created, b.seen)
+			case "waking":
+				return "Waking the sandbox…", firstTime(b.created, b.seen)
+			}
+			// Such as for the turns that go before.
 			return "Waiting to start…", firstTime(b.created, b.seen)
 		}
 	}

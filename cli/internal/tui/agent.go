@@ -10,6 +10,7 @@ import (
 	"charm.land/huh/v2"
 
 	v1 "aviary/api/v1"
+	"aviary/cli/internal/client"
 )
 
 // sessionsShown is how many of an agent's newest sessions its screen lists.
@@ -29,7 +30,10 @@ type agentScreen struct {
 	shown []v1.Session
 	ended bool
 	// mine lists only the sessions that the caller owns.
-	mine       bool
+	mine bool
+	// created lists the sessions by when they began, rather than by when they
+	// were active last.
+	created    bool
 	list       list
 	loaded     bool
 	err        error
@@ -75,21 +79,24 @@ func (s *agentScreen) resume() tea.Cmd {
 }
 
 // fetch returns the sessions of the agent that the screen lists.
-func (s *agentScreen) fetch(agent, before string) ([]v1.Session, error) {
-	if s.mine {
-		return s.env.api.OwnSessions(s.env.ctx, agent, before, sessionsShown)
-	}
-	return s.env.api.Sessions(s.env.ctx, agent, before, sessionsShown)
+func (s *agentScreen) fetch(q client.SessionQuery) ([]v1.Session, error) {
+	return s.env.api.ListSessions(s.env.ctx, q)
+}
+
+// query returns the query for the first page of the sessions that the screen
+// lists.
+func (s *agentScreen) query() client.SessionQuery {
+	return client.SessionQuery{Agent: s.agent.ID, Mine: s.mine, Active: !s.created, Limit: sessionsShown}
 }
 
 func (s *agentScreen) load() tea.Cmd {
-	e, id := s.env, s.agent.ID
+	e, id, query := s.env, s.agent.ID, s.query()
 	return func() tea.Msg {
 		agent, err := e.api.Agent(e.ctx, id)
 		if err != nil {
 			return toMsg{s, agentLoaded{err: err}}
 		}
-		sessions, err := s.fetch(id, "")
+		sessions, err := s.fetch(query)
 		return toMsg{s, agentLoaded{agent, sessions, err}}
 	}
 }
@@ -163,6 +170,9 @@ func (s *agentScreen) update(msg tea.Msg) tea.Cmd {
 		case "a":
 			s.ended = !s.ended
 			s.show()
+		case "o":
+			s.created, s.loaded = !s.created, false
+			return s.load()
 		case "m":
 			if s.env.me.Kind == "person" {
 				s.mine, s.loaded = !s.mine, false
@@ -202,9 +212,9 @@ func (s *agentScreen) next() tea.Cmd {
 		return nil
 	}
 	s.more = true
-	agent, before := s.agent.ID, s.sessions[len(s.sessions)-1].ID
+	query := s.query().Next(s.sessions[len(s.sessions)-1])
 	return func() tea.Msg {
-		sessions, err := s.fetch(agent, before)
+		sessions, err := s.fetch(query)
 		return toMsg{s, moreLoaded{sessions, err}}
 	}
 }
@@ -339,10 +349,14 @@ func (s *agentScreen) which() string {
 			who = "yours, "
 		}
 	}
-	if s.ended {
-		return "  " + who + "ended too, the newest first"
+	order := "the last active first"
+	if s.created {
+		order = "the newest first"
 	}
-	return "  " + who + "those that go on, the newest first"
+	if s.ended {
+		return "  " + who + "ended too, " + order
+	}
+	return "  " + who + "those that go on, " + order
 }
 
 // hero returns the lines that tell what the agent is.
@@ -394,7 +408,7 @@ func (s *agentScreen) hints() []hint {
 	if s.env.me.Kind == "person" {
 		hints = append(hints, hint{"m", "mine or all"})
 	}
-	hints = append(hints, hint{"t", "title"}, hint{"y", "copy ID"})
+	hints = append(hints, hint{"o", "order"}, hint{"t", "title"}, hint{"y", "copy ID"})
 	if edits(s.env.me, s.space) {
 		hints = append(hints, hint{"e", "edit agent"})
 	}
@@ -404,7 +418,7 @@ func (s *agentScreen) hints() []hint {
 func (s *agentScreen) help() []helpSection {
 	return helpOf("Agent", []hint{
 		{"n", "begin a session"}, {"enter", "open the session under the cursor: others' sessions are read-only"}, {"/", "filter by title: enter opens the row, esc clears"}, {"x", "end the session and delete its sandbox"},
-		{"a", "show the sessions that ended too, or hide them"}, {"m", "list only your sessions, or everyone's"}, {"t", "retitle the session"}, {"y", "copy the session's ID"}, {"e", "change the agent, for the space's editors"}, {"r", "reload"},
+		{"a", "show the sessions that ended too, or hide them"}, {"m", "list only your sessions, or everyone's"}, {"o", "order the sessions by when they were active last, or began"}, {"t", "retitle the session"}, {"y", "copy the session's ID"}, {"e", "change the agent, for the space's editors"}, {"r", "reload"},
 	}, true)
 }
 
@@ -444,6 +458,8 @@ func sandboxMark(state string) string {
 		return mutedStyle.Render("○")
 	case "lost":
 		return errorStyle.Render("✕")
+	case "starting", "waking":
+		return warnStyle.Render("◌")
 	}
 	return " "
 }
