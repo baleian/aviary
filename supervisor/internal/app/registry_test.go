@@ -270,6 +270,18 @@ func TestInvalidProvidersAreRefused(t *testing.T) {
 			t.Errorf("%s: code %q", body, code)
 		}
 	}
+	// Sandboxes reach only the hosts that the installation allows: here
+	// those of https URLs at the default port.
+	for _, refused := range []struct{ path, body string }{
+		{"/v1/providers", `{"name": "models", "url": "http://models.example.com/v1"}`},
+		{"/v1/providers", `{"name": "models", "url": "https://models.example.com:8443/v1"}`},
+		{"/v1/providers/check", `{"name": "models", "url": "http://models.example.com/v1"}`},
+		{"/v1/mcp-servers", `{"name": "web", "transport": "http", "url": "http://tools.example.com/mcp"}`},
+	} {
+		if code := s.refused(http.StatusBadRequest, "POST", refused.path, refused.body); code != "host_not_allowed" {
+			t.Errorf("%s %s: code %q, want host_not_allowed", refused.path, refused.body, code)
+		}
+	}
 	var headers []v1.Header
 	for range 16 {
 		headers = append(headers, v1.Header{Name: "x-" + uuid.NewString(), Credential: v1.Credential{Value: "1"}})

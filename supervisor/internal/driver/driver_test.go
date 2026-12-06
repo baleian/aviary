@@ -245,8 +245,8 @@ func TestATurnRunsInTheSandboxOfItsSession(t *testing.T) {
 		t.Errorf("harness env = %v", given.Environment)
 	}
 	made := i.service.Made()[given.Sandbox]
-	// The sandbox reaches the installation's hosts and the provider.
-	reached := []sandbox.Host{{TLS: true, Name: "*", Port: 443}, {TLS: true, Name: "models.example.com", Port: 443}}
+	// The sandbox reaches the installation's hosts, among them the provider's.
+	reached := []sandbox.Host{{TLS: true, Name: "*", Port: 443}}
 	if i.sandbox(session) != given.Sandbox || made.Session != session.ID || made.Harness != "opencode" ||
 		!slices.Equal(made.Egress.Hosts, reached) || len(made.Egress.Secrets) != 0 {
 		t.Errorf("session sandbox = %q, turn sandbox = %q, request = %+v", i.sandbox(session), given.Sandbox, made)
@@ -1493,9 +1493,10 @@ func TestAHarnessThatAnInstallationHas(t *testing.T) {
 }
 
 // MCP servers can share a host, and a path, with each other and with the
-// provider. The gateway reads the requests to every server at a URL, and
-// those to a server with headers name their server for the Supervisor to put
-// its headers into. A server that the harness runs itself gets its command as
+// provider. The gateway reads the requests to every server at a URL that the
+// installation lets sandboxes reach, and those to a server with headers name
+// their server for the Supervisor to put its headers into. A server at another
+// host is left out. A server that the harness runs itself gets its command as
 // it is.
 func TestTheMcpServersOfATurn(t *testing.T) {
 	i := install(t)
@@ -1514,10 +1515,11 @@ func TestTheMcpServersOfATurn(t *testing.T) {
 		{Name: "Token", Transport: store.TransportHTTP, URL: "https://gateway.example.com/mcp", Headers: []store.Header{header("authorization")}},
 		{Name: "Grafana (prod)", Transport: store.TransportHTTP, URL: "https://tools.example.com/grafana", Headers: []store.Header{header("authorization"), header("x-base-url")}},
 		{Name: "Grafana (dev)", Transport: store.TransportHTTP, URL: "https://tools.example.com/grafana", Headers: []store.Header{header("x-base-url")}},
-		{Name: "Open", Transport: store.TransportHTTP, URL: "https://tools.example.com:8443/mcp"},
+		{Name: "Open", Transport: store.TransportHTTP, URL: "https://open.example.com/mcp"},
 		{Name: "Files", Transport: store.TransportStdio, Command: "npx", Args: []string{"-y", "files"}, Env: map[string]string{"ROOT": "/home"}},
 		{Name: "files", Transport: store.TransportStdio, Command: "uvx", Args: []string{"files"}},
 		{Name: "파일", Transport: store.TransportStdio, Command: "files"},
+		{Name: "Elsewhere", Transport: store.TransportHTTP, URL: "https://tools.example.com:8443/mcp"},
 	} {
 		made, err := i.store.CreateMcpServer(ctx, server)
 		if err != nil {
@@ -1563,9 +1565,9 @@ func TestTheMcpServersOfATurn(t *testing.T) {
 		egress.Secrets[0].URI != gateway.ProviderKey(provider.ID, at) || egress.Secrets[1].URI != gateway.ProviderHeader(provider.ID, at, "x-team") {
 		t.Errorf("what the gateway puts into the sandbox's requests = %+v, want the provider's key and header", egress.Secrets)
 	}
-	elsewhere := sandbox.Host{TLS: true, Name: "tools.example.com", Port: 8443}
-	if !slices.Equal(egress.Read, []sandbox.Host{at, tools, tools, elsewhere}) || !slices.Equal(egress.Hosts, i.config.Hosts) {
-		t.Errorf("egress of the sandbox = %+v, want the installation's hosts, and the servers read", egress)
+	open := sandbox.Host{TLS: true, Name: "open.example.com", Port: 443}
+	if !slices.Equal(egress.Read, []sandbox.Host{at, tools, tools, open}) || !slices.Equal(egress.Hosts, i.config.Hosts) {
+		t.Errorf("egress of the sandbox = %+v, want the installation's hosts, and the allowed servers read", egress)
 	}
 }
 
@@ -1650,10 +1652,10 @@ func TestTheEgressOfASandboxHasTheServersOfItsSpace(t *testing.T) {
 			t.Errorf("with web on: %t, the turn has the servers %v and the egress %+v, want that of the first turn", on, names, egress)
 		}
 	}
-	if _, err := i.store.CreateMcpServer(ctx, store.McpServer{Name: "docs", Transport: store.TransportHTTP, URL: "http://docs.example.com/mcp"}); err != nil {
+	if _, err := i.store.CreateMcpServer(ctx, store.McpServer{Name: "docs", Transport: store.TransportHTTP, URL: "https://docs.example.com/mcp"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, egress := run("after docs"); !slices.Equal(egress.Read, []sandbox.Host{webHost, {Name: "docs.example.com", Port: 80}}) {
+	if _, egress := run("after docs"); !slices.Equal(egress.Read, []sandbox.Host{webHost, {TLS: true, Name: "docs.example.com", Port: 443}}) {
 		t.Errorf("the egress after docs was registered = %+v, want web and docs read", egress)
 	}
 }

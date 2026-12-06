@@ -266,6 +266,10 @@ func (d *Driver) attempt(ctx, following context.Context, r *run, given bool) (*s
 		}
 		var err error
 		if set, err = d.setUp(following, turn); err != nil {
+			if errors.Is(err, errHostNotAllowed) {
+				r.giveUp(store.Failure{Reason: store.FailureHostNotAllowed, Message: err.Error()})
+				return nil, nil
+			}
 			return nil, err
 		}
 	}

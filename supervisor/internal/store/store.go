@@ -366,6 +366,9 @@ const (
 	FailureMessageLost = "message_lost"
 	// FailureRunner means that the runner failed in some other way.
 	FailureRunner = "runner_error"
+	// FailureHostNotAllowed means that the agent's model provider is at a
+	// host that the installation does not let sandboxes reach.
+	FailureHostNotAllowed = "host_not_allowed"
 )
 
 // FailureReasons are the failure reasons.

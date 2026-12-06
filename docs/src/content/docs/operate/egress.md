@@ -11,15 +11,8 @@ hosts that its egress policy allows.
 
 ## Allowed hosts
 
-The Supervisor gives each session's sandbox a policy that allows:
-
-- the hosts in `egress.allowedHosts`, which every sandbox may reach;
-- the host of the agent's model provider;
-- the hosts of the MCP servers at a URL in the agent's space, whether the
-  session has them on or not.
-
-Each turn updates the policy if the provider or the space's servers have
-changed, and the sandbox takes the change within seconds.
+Sandboxes reach only the hosts in `egress.allowedHosts`, model providers and
+MCP servers included.
 
 `egress.allowedHosts` lists URLs; their paths are ignored. A host may be `*`
 for any host, or start with `*.` for exactly one more label:

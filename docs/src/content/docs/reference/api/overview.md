@@ -110,6 +110,7 @@ for programs and a `message` for people:
 | Status | Code | Means |
 | --- | --- | --- |
 | 400 | `invalid_request` | The request is not as the API takes it. The message says why. |
+| 400 | `host_not_allowed` | A model provider's or an MCP server's URL is at a host that `egress.allowedHosts` does not allow, so sandboxes would not reach it. |
 | 401 | `unauthenticated` | Where callers sign in, the request has no token that the API takes. The response's `WWW-Authenticate` asks for a bearer token. A request from a sandbox has no valid token from the egress gateway. |
 | 403 | `forbidden` | The caller may not do this: only an editor of the space or the session's owner may, or the request is from a sandbox and is not for an agent, no turn runs in its session, or the token of the person for whom the agent works has expired. |
 | 404 | `not_found` | No such resource, or none that the caller sees. |

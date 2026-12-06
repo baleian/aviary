@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"net/netip"
 	"net/url"
 	"regexp"
@@ -215,6 +216,21 @@ func (a *api) endpoint(address, secrets string) error {
 		return invalid("url must have a host name, not an IP address")
 	case local && a.driver.Localhost() == "":
 		return invalid("url must not be at localhost or a loopback address, which this installation does not reach")
+	}
+	// Sandboxes reach only the hosts that the installation allows, so an
+	// endpoint at another host would never be reached.
+	reached, err := sandbox.Reached(address, a.driver.Localhost())
+	if err != nil {
+		return invalid("url must be a URL")
+	}
+	at, err := sandbox.HostOf(reached)
+	if err != nil {
+		return invalid("url must be a URL that sandboxes reach: " + err.Error())
+	}
+	if !a.driver.Allows(at) {
+		origin, _ := url.Parse(reached)
+		return refusal(http.StatusBadRequest, "host_not_allowed", "this installation does not let sandboxes reach "+
+			origin.Scheme+"://"+origin.Host+": an administrator adds it to egress.allowedHosts")
 	}
 	return nil
 }

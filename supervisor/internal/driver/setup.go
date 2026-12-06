@@ -3,6 +3,7 @@ package driver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -24,13 +25,19 @@ type setup struct {
 	egress      sandbox.Egress
 }
 
+// errHostNotAllowed fails a turn whose agent's model provider is at a host
+// that the installation does not let sandboxes reach.
+var errHostNotAllowed = errors.New("the installation does not let sandboxes reach the model provider at")
+
 // setUp returns what the turn's harness is given: the agent's model at its
 // provider's URL, and the MCP servers on in the turn's session, with
 // placeholders in place of the provider's key and of the values of headers.
-// The sandbox may reach the installation's hosts, the provider, and every
-// server of the agent's space at a URL, so that the session turns servers on
-// and off without changing the sandbox's egress. The egress gateway puts the
-// key and the values into the requests.
+// The sandbox reaches only the installation's hosts, so the provider and the
+// servers must be at hosts that they allow: the turn fails if the provider is
+// not, and leaves out a server that is not. The gateway reads the requests to
+// every server of the agent's space at an allowed host, so that the session
+// turns servers on and off without changing the sandbox's egress. The egress
+// gateway puts the key and the values into the requests.
 //
 // The gateway puts the provider's key and headers into every request to its
 // host that has their headers. Servers can share a host, and a path, with
@@ -55,6 +62,9 @@ func (d *Driver) setUp(ctx context.Context, turn store.FollowedTurn) (setup, err
 	if err != nil {
 		return setup{}, err
 	}
+	if !d.Allows(host) {
+		return setup{}, fmt.Errorf("%w %s: an administrator adds its host to egress.allowedHosts", errHostNotAllowed, address)
+	}
 	set := setup{egress: sandbox.Egress{Hosts: slices.Clone(d.config.Hosts)}}
 	headers := map[string]string{}
 	// The gateway puts the provider's key, or the token of the turn's sender,
@@ -69,9 +79,6 @@ func (d *Driver) setUp(ctx context.Context, turn store.FollowedTurn) (setup, err
 		set.egress.Secrets = append(set.egress.Secrets, sandbox.Secret{
 			Host: host, Header: header.Name, URI: gateway.ProviderHeader(provider.ID, host, header.Name),
 		})
-	}
-	if len(set.egress.Secrets) == 0 {
-		set.egress.Hosts = append(set.egress.Hosts, host)
 	}
 	if d.config.SandboxAPI != "" {
 		api, err := sandbox.HostOf(d.config.SandboxAPI)
@@ -114,9 +121,10 @@ func (d *Driver) setUp(ctx context.Context, turn store.FollowedTurn) (setup, err
 		if server.Transport != store.TransportHTTP {
 			continue
 		}
-		// The gateway reads the requests to every server, whether it is on
-		// or not, to put in the headers of those that are.
-		if _, host, err := d.at(server); err == nil {
+		// The gateway reads the requests to every server that sandboxes may
+		// reach, whether it is on or not, to put in the headers of those that
+		// are.
+		if _, host, err := d.at(server); err == nil && d.Allows(host) {
 			set.egress.Read = append(set.egress.Read, host)
 		}
 	}
@@ -134,9 +142,13 @@ func (d *Driver) setUp(ctx context.Context, turn store.FollowedTurn) (setup, err
 			set.servers = append(set.servers, given)
 			continue
 		}
-		address, _, err := d.at(server)
+		address, host, err := d.at(server)
 		if err != nil {
 			slog.WarnContext(ctx, "MCP server left out of a turn", "server", server.ID, "error", err)
+			continue
+		}
+		if !d.Allows(host) {
+			slog.WarnContext(ctx, "MCP server left out of a turn: the installation does not let sandboxes reach its host", "server", server.ID)
 			continue
 		}
 		given.URL = address
