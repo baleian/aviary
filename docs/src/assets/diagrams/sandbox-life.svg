@@ -1,0 +1,122 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 336" role="img" aria-labelledby="title desc">
+  <title id="title">The life of a session's sandbox</title>
+  <desc id="desc">An awake sandbox holds CPU and memory on a worker. After five minutes without a turn, or when its room is needed, it sleeps: the worker's room is freed, and a snapshot is kept on the node's disk and uploaded to object storage. After detachDelay the node's copy is freed too, and only object storage holds it. The next message wakes it from the node's copy on a worker of the same node, or from object storage on any worker with room. When the session ends, the sandbox and its snapshot are deleted, and the session's record stays.</desc>
+  <style>
+    svg {
+      --bg: #ffffff; --frame: #d9e0ea;
+      --zone: #f5f8fc; --zone-line: #b4c1d3;
+      --box: #ffffff; --box-line: #93a2b8;
+      --ink: #0d1b2e; --note: #55637a; --edge: #5d6b82;
+      --accent: #0b6fe0; --accent-soft: #e8f1ff;
+      --stop: #c2410c;
+      font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    }
+    @media (prefers-color-scheme: dark) {
+      svg {
+        --bg: #0b1526; --frame: #24344f;
+        --zone: #101c31; --zone-line: #3a4c6c;
+        --box: #16243d; --box-line: #4c6085;
+        --ink: #e9eff8; --note: #a3b2c9; --edge: #93a1b9;
+        --accent: #6cb2ff; --accent-soft: #14294b;
+        --stop: #fb923c;
+      }
+    }
+    .bg { fill: var(--bg); stroke: var(--frame); }
+    .zone { fill: var(--zone); stroke: var(--zone-line); stroke-dasharray: 5 4; }
+    .band { fill: var(--accent-soft); }
+    .closed { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 1.5; stroke-dasharray: 6 4; }
+    .box { fill: var(--box); stroke: var(--box-line); }
+    .hub { fill: var(--box); stroke: var(--ink); stroke-width: 1.5; }
+    .out { fill: var(--box); stroke: var(--accent); stroke-width: 1.5; }
+    .chip { fill: var(--bg); }
+    .band .chip, .chip.on { fill: var(--accent-soft); }
+    .rule { stroke: var(--zone-line); }
+    .life { stroke: var(--zone-line); stroke-dasharray: 2 5; }
+    .e { fill: none; stroke: var(--edge); stroke-width: 1.5; }
+    .e.way { stroke: var(--accent); }
+    .e.ret { stroke-dasharray: 5 4; }
+    .e.stop { stroke: var(--stop); }
+    .head { fill: var(--edge); }
+    .head.way { fill: var(--accent); }
+    .head.stop { fill: var(--stop); }
+    .dot, .dot.on { fill: var(--accent); }
+    .dot.off { fill: none; stroke: var(--box-line); stroke-dasharray: 2 2; }
+    .dot.half { fill: var(--accent-soft); stroke: var(--accent); }
+    .faint { font-size: 12.5px; fill: var(--note); opacity: 0.6; }
+    .num { fill: var(--accent); }
+    .tag { fill: var(--accent-soft); }
+    .gone { fill: none; stroke: var(--stop); stroke-dasharray: 4 3; }
+    text { fill: var(--ink); }
+    .t { font-size: 16px; font-weight: 700; }
+    .n { font-size: 13.5px; font-weight: 650; }
+    .d { font-size: 12.5px; fill: var(--note); }
+    .l { font-size: 12.5px; fill: var(--note); }
+    .l.way { fill: var(--accent); }
+    .l.stop { fill: var(--stop); }
+    .z { font-size: 11px; font-weight: 700; letter-spacing: 0.08em; fill: var(--note); }
+    .i { font-size: 12.5px; fill: var(--ink); }
+    .nb { font-size: 13px; font-weight: 700; fill: var(--bg); }
+    .mt { font-size: 11.5px; font-weight: 600; fill: var(--accent); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; }
+    .m { font-size: 11.5px; fill: var(--note); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; }
+    .c { text-anchor: middle; }
+    .r { text-anchor: end; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="head" d="M0 0 10 5 0 10z"/></marker>
+    <marker id="w" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="head way" d="M0 0 10 5 0 10z"/></marker>
+    <marker id="s" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="head stop" d="M0 0 10 5 0 10z"/></marker>
+  </defs>
+
+  <rect class="bg" x="0.5" y="0.5" width="919" height="335" rx="14"/>
+  <rect class="box" x="20" y="24" width="230" height="140" rx="12"/>
+  <text class="t" x="38" y="54">Awake</text>
+  <text class="d" x="38" y="73">holds a worker's room</text>
+  <path class="rule" d="M21 84H249"/>
+  <rect class="dot on" x="38" y="98" width="11" height="11" rx="2"/>
+  <text class="i" x="57" y="108">CPU and memory</text>
+  <rect class="dot off" x="38" y="120" width="11" height="11" rx="2"/>
+  <text class="faint" x="57" y="130">snapshot on the node</text>
+  <rect class="dot off" x="38" y="142" width="11" height="11" rx="2"/>
+  <text class="faint" x="57" y="152">snapshot in storage</text>
+  <rect class="box" x="345" y="24" width="230" height="140" rx="12"/>
+  <text class="t" x="363" y="54">Asleep on the node</text>
+  <text class="d" x="363" y="73">the worker's room is free</text>
+  <path class="rule" d="M346 84H574"/>
+  <rect class="dot off" x="363" y="98" width="11" height="11" rx="2"/>
+  <text class="faint" x="382" y="108">CPU and memory</text>
+  <rect class="dot on" x="363" y="120" width="11" height="11" rx="2"/>
+  <text class="i" x="382" y="130">snapshot on the node</text>
+  <rect class="dot half" x="363" y="142" width="11" height="11" rx="2"/>
+  <text class="i" x="382" y="152">snapshot in storage</text>
+  <rect class="box" x="670" y="24" width="230" height="140" rx="12"/>
+  <text class="t" x="688" y="54">Asleep in storage</text>
+  <text class="d" x="688" y="73">only the bucket holds it</text>
+  <path class="rule" d="M671 84H899"/>
+  <rect class="dot off" x="688" y="98" width="11" height="11" rx="2"/>
+  <text class="faint" x="707" y="108">CPU and memory</text>
+  <rect class="dot off" x="688" y="120" width="11" height="11" rx="2"/>
+  <text class="faint" x="707" y="130">snapshot on the node</text>
+  <rect class="dot on" x="688" y="142" width="11" height="11" rx="2"/>
+  <text class="i" x="707" y="152">snapshot in storage</text>
+  <path class="e" d="M250 94.0H343" marker-end="url(#a)"/>
+  <text class="l c" x="297.5" y="84.0">idle 5 min</text>
+  <text class="m c" x="297.5" y="114.0">idleSeconds</text>
+  <path class="e" d="M575 94.0H668" marker-end="url(#a)"/>
+  <text class="l c" x="622.5" y="84.0">after 30 min</text>
+  <text class="m c" x="622.5" y="114.0">detachDelay</text>
+  <path class="e way" d="M460 164V194H170V166" marker-end="url(#w)"/>
+  <rect class="chip" x="171" y="186" width="288" height="18" rx="9"/>
+  <text class="l way c" x="315" y="199">next message · a worker on the same node</text>
+  <path class="e way" d="M785 164V230H100V166" marker-end="url(#w)"/>
+  <rect class="chip" x="315" y="222" width="254" height="18" rx="9"/>
+  <text class="l way c" x="442" y="235">next message · any worker with room</text>
+  <rect class="zone" x="20" y="254" width="880" height="40" rx="10"/>
+  <text class="n" x="38" y="279">Ended</text>
+  <text class="d" x="94" y="279">The sandbox and its snapshot are deleted; the session's record stays.</text>
+  <rect class="dot on" x="20" y="308" width="11" height="11" rx="2"/>
+  <text class="d" x="38" y="318">held</text>
+  <rect class="dot half" x="89.6" y="308" width="11" height="11" rx="2"/>
+  <text class="d" x="107.6" y="318">being uploaded</text>
+  <rect class="dot off" x="228.20000000000002" y="308" width="11" height="11" rx="2"/>
+  <text class="d" x="246.20000000000002" y="318">freed</text>
+</svg>

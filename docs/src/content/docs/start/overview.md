@@ -1,6 +1,6 @@
 ---
 title: What is Aviary
-description: What Aviary does, what it leaves to you, who it is for and where it stands.
+description: What Aviary does, how you build your service on it, who it is for and where it stands.
 ---
 
 Aviary runs AI agent harnesses, such as OpenCode, Codex and Claude Code, on
@@ -42,23 +42,42 @@ messages.
 [How it works](./how-it-works.md) shows the parts and follows a message from
 a client to its sandbox and back.
 
-## What it leaves to you
+## Build your service on it
 
-Aviary is a core to build on. It has no user accounts, teams or chat UI of
-its own: it knows callers only by their tokens. An application adds these
-around its API: see
+Install Aviary as the platform of your agents, and connect your own
+applications to it. They register agents, model providers and MCP servers
+over `/v1`, call the agents over A2A, and follow each turn as it runs. Around
+that, your application gives its users what they need, such as their
+accounts, their teams and the screens they work in. See
 [Building on the core](../operate/building-on-the-core.md).
 
 ## Who it is for
 
-- **People who give agents work.** They register model providers, MCP
-  servers and agents, and talk to the agents with the `aviary` command or
-  any A2A client. See [Agents](../use/agents.md).
 - **Platform engineers.** They install Aviary on a cluster, connect it to
-  their database and storage, and decide what the sandboxes run and reach.
-  See [Installation](../operate/installation.md).
+  their database, storage and identity provider, and decide what the
+  sandboxes run and reach. See [Installation](../operate/installation.md).
+- **Application developers.** They register agents and call them from their
+  own applications and agents over A2A. See
+  [Agents](../use/agents.md#call-it) and
+  [Building on the core](../operate/building-on-the-core.md).
 - **Contributors.** They build, test and change Aviary. See
   [Contribute](../contribute/overview.md).
+
+The `aviary` command, with its [terminal UI](../use/terminal-ui.md), manages
+an installation and talks to its agents from a terminal.
+
+## Terms
+
+| Term | Means |
+| --- | --- |
+| Space | A group of agents, model providers and MCP servers, with its own editors and members. |
+| Agent | A harness with a model, instructions and MCP servers, served over A2A. |
+| Harness | The agent program, such as OpenCode, Codex or Claude Code, packaged in an image. |
+| Model provider | An endpoint of models, with the key and headers that its requests carry. |
+| Session | A conversation with an agent, in a sandbox of its own. An A2A context. |
+| Turn | One message to a session and the agent's work on it. An A2A task. |
+| Sandbox | Where a session's harness runs: an Agent Substrate actor in gVisor. It sleeps as a snapshot while the session is idle. |
+| Worker | A pod that holds awake sandboxes. |
 
 ## Status
 

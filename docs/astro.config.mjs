@@ -1,6 +1,7 @@
 import { defineConfig } from "astro/config";
 import { satteri } from "@astrojs/markdown-satteri";
 import starlight from "@astrojs/starlight";
+import starlightImageZoom from "starlight-image-zoom";
 import starlightLinksValidator from "starlight-links-validator";
 
 // Pages link to each other by file path, so the links also work when the
@@ -58,7 +59,11 @@ export default defineConfig({
       components: { ThemeSelect: "./src/components/ThemeSelect.astro" },
       // Fails the build on a link to a missing page or heading. Links to
       // localhost are allowed, since pages name the local cluster's addresses.
-      plugins: [starlightLinksValidator({ errorOnLocalLinks: false })],
+      // Images open full size when clicked.
+      plugins: [
+        starlightLinksValidator({ errorOnLocalLinks: false }),
+        starlightImageZoom(),
+      ],
       sidebar: [
         {
           label: "Start here",
@@ -85,6 +90,7 @@ export default defineConfig({
             "operate/storage",
             "operate/capacity",
             "operate/observability",
+            "operate/troubleshooting",
             "operate/harness-images",
             "operate/upgrades",
             "operate/mirrors",

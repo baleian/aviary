@@ -11,6 +11,8 @@ aviary tui
 aviary tui --space team-a
 ```
 
+![The agents of a space in the terminal UI, with the details of the one under the cursor](../../../assets/screens/terminal-ui.png)
+
 The screens follow changes made by any client, so several people can work in
 the same space at once.
 
@@ -19,7 +21,8 @@ the same space at once.
 The first screen lists the spaces that you see, with your role in each.
 `--space` or `$AVIARY_SPACE` opens a space directly. In a space, `a`, `p`,
 `m` and `s` open its agents, model providers, MCP servers and secret store.
-Only editors see providers and MCP servers.
+Only editors see providers and MCP servers. An agent's details include its
+A2A address, at which your applications call it.
 
 ## Register and change
 

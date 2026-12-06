@@ -23,29 +23,29 @@ description: The parts of Aviary, and the path of a message from a client to its
 
 ## The path of a turn
 
-1. A client sends an agent a message over A2A. A message without a context
-   begins a session; one with a context continues that session.
-2. The Supervisor records the message as the session's next turn and queues
-   it. When a worker has room, Substrate creates the session's sandbox, or
-   wakes it if it sleeps. Turns leave the queue in the order they were sent;
-   see [Capacity](../operate/capacity.md).
-3. The Supervisor hands the turn to the runner, with the agent's
-   instructions, model and MCP servers. The runner starts the harness on the
-   first turn, and resumes it on later ones.
-4. The harness works in its home directory, `/home`. It reaches the model
-   provider and MCP servers through the [egress gateway](../operate/egress.md),
-   which replaces the placeholders that the harness sends with the real keys
-   and headers.
-5. The runner reports what the agent says and does, and clients follow it as
-   the stream of the turn's task. If a Supervisor goes away, another one
+![The six steps of a turn, from a client's message to the end of the turn](../../../assets/diagrams/turn.svg)
+
+1. **Send.** A client sends an agent a message over A2A. A message without
+   a context begins a session; one with a context continues that session.
+2. **Queue.** The Supervisor records the message as the session's next turn.
+   The turn waits for the session's earlier turns, and for a worker with
+   room: see [Capacity](../operate/capacity.md).
+3. **Wake.** Agent Substrate creates the session's sandbox, or wakes it from
+   its snapshot.
+4. **Run.** The Supervisor hands the turn to the runner, with the agent's
+   instructions, model and MCP servers, and the runner prompts the harness.
+   The harness works in `/home`, and reaches the model provider and MCP
+   servers through the [egress gateway](../operate/egress.md), which puts in
+   the real keys.
+5. **Stream.** The runner reports what the agent says and does, and clients
+   follow it as the stream of the turn's task. If the harness asks a person
+   for permission, the turn waits, and its sandbox sleeps meanwhile: see
+   [Approvals](../use/approvals.md). If a Supervisor goes away, another one
    continues the turn.
-6. If the harness asks a person for permission, the turn waits for an
-   answer, and its sandbox sleeps meanwhile. See
-   [Approvals](../use/approvals.md).
-7. When the turn ends, the conversation and files stay in the sandbox for the
-   next turn. A session with no running turn is put to sleep after a while:
-   a [snapshot](../operate/storage.md#snapshots) holds its sandbox, and the
-   next message wakes it where it left off.
+6. **End.** The Supervisor stores what was said and done. The conversation
+   and files stay in the sandbox for the next turn, and an idle sandbox is put
+   to sleep as a [snapshot](../operate/storage.md#snapshots); the next message
+   wakes it where it left off.
 
 ## Where things are kept
 

@@ -67,8 +67,9 @@ behind this, and follows a message from a client to the sandbox and back.
   resources. Callers [sign in](docs/src/content/docs/operate/sign-in.md)
   with your identity provider's tokens, whose claims give them roles in
   spaces, and each turn runs as the person who sent it.
-- **A core to build on.** Aviary keeps the conversations, but no accounts
-  or teams: an application adds them around its API. See
+- **A platform to build on.** Install it, and connect your own applications
+  to its API: they call the agents over A2A, and give your users what they
+  need around them. See
   [Building on the core](docs/src/content/docs/operate/building-on-the-core.md).
 
 ## Quick start
@@ -83,7 +84,9 @@ make cluster-up images deploy cli
 `make` creates a kind cluster on your machine, builds the images, installs
 Aviary with Agent Substrate, and builds the `aviary` command. The
 [quick start](docs/src/content/docs/start/quick-start.md) lists the tools
-your machine needs and walks through each step.
+your machine needs and walks through each step. Your applications call the
+agent over A2A, with any A2A SDK: see
+[Call it](docs/src/content/docs/use/agents.md#call-it).
 
 ## Documentation
 
@@ -99,6 +102,8 @@ your machine needs and walks through each step.
   [Approvals](docs/src/content/docs/use/approvals.md)
 - **Operate:**
   [Installation](docs/src/content/docs/operate/installation.md) ·
+  [Sign-in](docs/src/content/docs/operate/sign-in.md) ·
+  [Spaces](docs/src/content/docs/operate/spaces.md) ·
   [Network and egress](docs/src/content/docs/operate/egress.md) ·
   [Storage](docs/src/content/docs/operate/storage.md) ·
   [Harness images](docs/src/content/docs/operate/harness-images.md) ·

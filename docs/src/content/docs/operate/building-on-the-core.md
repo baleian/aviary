@@ -4,9 +4,8 @@ description: How an application adds users, teams and sign-in around Aviary's AP
 ---
 
 Aviary is the core of an agent platform: it runs agents and lets clients
-talk to them, but has no user accounts or teams. An application that serves
-people adds these around it, with a database of its own and Aviary's API
-behind it.
+talk to them. An application that serves people builds on it, with its own
+records of its users and teams, and Aviary's API behind it.
 
 ## Authentication
 

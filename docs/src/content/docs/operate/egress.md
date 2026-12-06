@@ -7,6 +7,8 @@ A sandbox reaches the outside only through the egress gateway of
 [Agent Substrate](https://github.com/agent-substrate/substrate), and only the
 hosts that its egress policy allows.
 
+![What the egress gateway does with each kind of traffic from a sandbox](../../../assets/diagrams/egress.svg)
+
 ## Allowed hosts
 
 For each turn, the Supervisor gives the session's sandbox a policy that

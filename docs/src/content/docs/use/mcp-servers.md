@@ -54,9 +54,9 @@ aviary agents update helper --mcp search --mcp time
 `--mcp` replaces all of the agent's servers. The agent uses them from its
 next turn.
 
-An editor of the space can also turn servers on or off for one session, with
-[`/mcp`](./terminal-ui.md#talk-to-an-agent) in the terminal UI or the
-[API](../reference/api/sessions.md#mcp-servers).
+An editor of the space can also turn servers on or off for one session, over
+the [API](../reference/api/sessions.md#mcp-servers) or with
+[`/mcp`](./terminal-ui.md#talk-to-an-agent) in the terminal UI.
 
 ## Delete a server
 

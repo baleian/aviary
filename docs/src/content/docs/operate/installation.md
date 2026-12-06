@@ -64,6 +64,60 @@ passwords, guarded only by network policies. Use your own for anything else.
   `gs://gvisor`, or from the object storage: see
   [Mirrors](./mirrors.md#the-releases-of-gvisor).
 
+## Values to start from
+
+A values file for an installation that uses its own database, event log and
+bucket, signs callers in, and keeps secrets encrypted:
+
+```yaml
+supervisor:
+  image: registry.example.com/aviary-supervisor:0.1.0
+  replicas: 2
+  url: https://aviary.example.com
+database:
+  external:
+    secret: aviary-database
+events:
+  external:
+    secret: aviary-events
+objectStorage:
+  location: s3://example-bucket/aviary/
+  region: eu-west-1
+substrate:
+  kubernetesIssuer: https://oidc.eks.eu-west-1.amazonaws.com/id/EXAMPLE
+  serviceAccountAnnotations:
+    eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/aviary-snapshots
+  keys:
+    image: registry.example.com/aviary-substrate-keys:0.1.0
+encryption:
+  secret: aviary-encryption
+  key: k1
+auth:
+  issuers:
+    - url: https://idp.example.com/realms/company
+      audiences: [aviary]
+  admins:
+    - claim: groups
+      values: [aviary-admins]
+egress:
+  allowedHosts:
+    - https://registry.npmjs.org
+    - https://pypi.org
+    - https://files.pythonhosted.org
+harnesses:
+  opencode:
+    image: registry.example.com/aviary-harness-opencode@sha256:…
+runner:
+  image: registry.example.com/aviary-runner@sha256:…
+workers:
+  replicas: 4
+```
+
+The sections below describe each part: the Secrets that it names, the
+database, the event log and the bucket, the encryption key and the images.
+[Sign-in](./sign-in.md) and [Network and egress](./egress.md) describe
+`auth` and `egress`.
+
 ## Your own database
 
 `database.external` connects Aviary and Substrate to a PostgreSQL of yours,

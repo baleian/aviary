@@ -1,0 +1,147 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 398" role="img" aria-labelledby="title desc">
+  <title id="title">The path of a turn</title>
+  <desc id="desc">A turn goes through six steps. 1 Send: a client sends a message over A2A; one with no context begins a session. 2 Queue: the Supervisor queues the turn until the session's earlier turns have ended and a worker has room. 3 Wake: over gRPC, Agent Substrate creates the sandbox or wakes it from its snapshot. 4 Run: the runner sends the prompt to the harness over ACP, and the harness works in /home and calls models and tools through the egress gateway. 5 Stream: events go from the runner to the Supervisor and on to clients over SSE; asking a person pauses the turn. Run and Stream repeat until the prompt returns. 6 End: the Supervisor stores what was said and done, and the files stay in the sandbox, which sleeps when idle.</desc>
+  <style>
+    svg {
+      --bg: #ffffff; --frame: #d9e0ea;
+      --zone: #f5f8fc; --zone-line: #b4c1d3;
+      --box: #ffffff; --box-line: #93a2b8;
+      --ink: #0d1b2e; --note: #55637a; --edge: #5d6b82;
+      --accent: #0b6fe0; --accent-soft: #e8f1ff;
+      --stop: #c2410c;
+      font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    }
+    @media (prefers-color-scheme: dark) {
+      svg {
+        --bg: #0b1526; --frame: #24344f;
+        --zone: #101c31; --zone-line: #3a4c6c;
+        --box: #16243d; --box-line: #4c6085;
+        --ink: #e9eff8; --note: #a3b2c9; --edge: #93a1b9;
+        --accent: #6cb2ff; --accent-soft: #14294b;
+        --stop: #fb923c;
+      }
+    }
+    .bg { fill: var(--bg); stroke: var(--frame); }
+    .zone { fill: var(--zone); stroke: var(--zone-line); stroke-dasharray: 5 4; }
+    .band { fill: var(--accent-soft); }
+    .closed { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 1.5; stroke-dasharray: 6 4; }
+    .box { fill: var(--box); stroke: var(--box-line); }
+    .hub { fill: var(--box); stroke: var(--ink); stroke-width: 1.5; }
+    .out { fill: var(--box); stroke: var(--accent); stroke-width: 1.5; }
+    .chip { fill: var(--bg); }
+    .band .chip, .chip.on { fill: var(--accent-soft); }
+    .rule { stroke: var(--zone-line); }
+    .life { stroke: var(--zone-line); stroke-dasharray: 2 5; }
+    .e { fill: none; stroke: var(--edge); stroke-width: 1.5; }
+    .e.way { stroke: var(--accent); }
+    .e.ret { stroke-dasharray: 5 4; }
+    .e.stop { stroke: var(--stop); }
+    .head { fill: var(--edge); }
+    .head.way { fill: var(--accent); }
+    .head.stop { fill: var(--stop); }
+    .dot, .dot.on { fill: var(--accent); }
+    .dot.off { fill: none; stroke: var(--box-line); stroke-dasharray: 2 2; }
+    .dot.half { fill: var(--accent-soft); stroke: var(--accent); }
+    .faint { font-size: 12.5px; fill: var(--note); opacity: 0.6; }
+    .num { fill: var(--accent); }
+    .tag { fill: var(--accent-soft); }
+    .gone { fill: none; stroke: var(--stop); stroke-dasharray: 4 3; }
+    text { fill: var(--ink); }
+    .t { font-size: 16px; font-weight: 700; }
+    .n { font-size: 13.5px; font-weight: 650; }
+    .d { font-size: 12.5px; fill: var(--note); }
+    .l { font-size: 12.5px; fill: var(--note); }
+    .l.way { fill: var(--accent); }
+    .l.stop { fill: var(--stop); }
+    .z { font-size: 11px; font-weight: 700; letter-spacing: 0.08em; fill: var(--note); }
+    .i { font-size: 12.5px; fill: var(--ink); }
+    .nb { font-size: 13px; font-weight: 700; fill: var(--bg); }
+    .mt { font-size: 11.5px; font-weight: 600; fill: var(--accent); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; }
+    .m { font-size: 11.5px; fill: var(--note); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; }
+    .c { text-anchor: middle; }
+    .r { text-anchor: end; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="head" d="M0 0 10 5 0 10z"/></marker>
+    <marker id="w" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="head way" d="M0 0 10 5 0 10z"/></marker>
+    <marker id="s" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="head stop" d="M0 0 10 5 0 10z"/></marker>
+  </defs>
+
+  <rect class="bg" x="0.5" y="0.5" width="899" height="397" rx="14"/>
+  <rect class="box" x="20" y="24" width="270" height="132" rx="12"/>
+  <circle class="num" cx="48" cy="52" r="13"/>
+  <text class="nb c" x="48" y="57">1</text>
+  <text class="t" x="70" y="58">Send</text>
+  <rect class="tag" x="236" y="42" width="38" height="20" rx="10"/>
+  <text class="mt c" x="255" y="56">A2A</text>
+  <text class="d" x="38" y="84">client → Supervisor</text>
+  <text class="i" x="38" y="106">A message with no context</text>
+  <text class="i" x="38" y="123">begins a session.</text>
+  <path class="rule" d="M21 134H289"/>
+  <rect class="dot off" x="38" y="141" width="9" height="9" rx="2"/>
+  <text class="m" x="54" y="149">sandbox: none or asleep</text>
+  <rect class="box" x="315" y="24" width="270" height="132" rx="12"/>
+  <circle class="num" cx="343" cy="52" r="13"/>
+  <text class="nb c" x="343" y="57">2</text>
+  <text class="t" x="365" y="58">Queue</text>
+  <text class="d" x="333" y="84">Supervisor</text>
+  <text class="i" x="333" y="106">After the session's earlier turns,</text>
+  <text class="i" x="333" y="123">when a worker has room.</text>
+  <path class="rule" d="M316 134H584"/>
+  <rect class="dot off" x="333" y="141" width="9" height="9" rx="2"/>
+  <text class="m" x="349" y="149">sandbox: asleep</text>
+  <rect class="box" x="610" y="24" width="270" height="132" rx="12"/>
+  <circle class="num" cx="638" cy="52" r="13"/>
+  <text class="nb c" x="638" y="57">3</text>
+  <text class="t" x="660" y="58">Wake</text>
+  <rect class="tag" x="818" y="42" width="46" height="20" rx="10"/>
+  <text class="mt c" x="841" y="56">gRPC</text>
+  <text class="d" x="628" y="84">Supervisor → Agent Substrate</text>
+  <text class="i" x="628" y="106">Creates the sandbox, or wakes</text>
+  <text class="i" x="628" y="123">it from its snapshot.</text>
+  <path class="rule" d="M611 134H879"/>
+  <rect class="dot half" x="628" y="141" width="9" height="9" rx="2"/>
+  <text class="m" x="644" y="149">sandbox: waking</text>
+  <rect class="box" x="20" y="214" width="270" height="132" rx="12"/>
+  <circle class="num" cx="48" cy="242" r="13"/>
+  <text class="nb c" x="48" y="247">4</text>
+  <text class="t" x="70" y="248">Run</text>
+  <rect class="tag" x="236" y="232" width="38" height="20" rx="10"/>
+  <text class="mt c" x="255" y="246">ACP</text>
+  <text class="d" x="38" y="274">runner → harness</text>
+  <text class="i" x="38" y="296">Works in /home; calls models and</text>
+  <text class="i" x="38" y="313">tools through the egress gateway.</text>
+  <path class="rule" d="M21 324H289"/>
+  <rect class="dot on" x="38" y="331" width="9" height="9" rx="2"/>
+  <text class="m" x="54" y="339">sandbox: awake</text>
+  <rect class="box" x="315" y="214" width="270" height="132" rx="12"/>
+  <circle class="num" cx="343" cy="242" r="13"/>
+  <text class="nb c" x="343" y="247">5</text>
+  <text class="t" x="365" y="248">Stream</text>
+  <rect class="tag" x="530" y="232" width="38" height="20" rx="10"/>
+  <text class="mt c" x="550" y="246">SSE</text>
+  <text class="d" x="333" y="274">runner → Supervisor → client</text>
+  <text class="i" x="333" y="296">Clients follow the task live.</text>
+  <text class="i" x="333" y="313">Asking a person pauses the turn.</text>
+  <path class="rule" d="M316 324H584"/>
+  <rect class="dot on" x="333" y="331" width="9" height="9" rx="2"/>
+  <text class="m" x="349" y="339">sandbox: awake</text>
+  <rect class="box" x="610" y="214" width="270" height="132" rx="12"/>
+  <circle class="num" cx="638" cy="242" r="13"/>
+  <text class="nb c" x="638" y="247">6</text>
+  <text class="t" x="660" y="248">End</text>
+  <text class="d" x="628" y="274">Supervisor</text>
+  <text class="i" x="628" y="296">Stores what was said and done.</text>
+  <text class="i" x="628" y="313">Files stay for the next turn.</text>
+  <path class="rule" d="M611 324H879"/>
+  <rect class="dot on" x="628" y="331" width="9" height="9" rx="2"/>
+  <text class="m" x="644" y="339">sandbox: sleeps when idle</text>
+  <path class="e" d="M290 90.0H313" marker-end="url(#a)"/>
+  <path class="e" d="M585 90.0H608" marker-end="url(#a)"/>
+  <path class="e" d="M290 280.0H313" marker-end="url(#a)"/>
+  <path class="e" d="M585 280.0H608" marker-end="url(#a)"/>
+  <path class="e" d="M745.0 156V185H155.0V212" marker-end="url(#a)"/>
+  <path class="e way" d="M450.0 346V372H155.0V348" marker-end="url(#w)"/>
+  <rect class="chip" x="186" y="364" width="233" height="18" rx="9"/>
+  <text class="l way c" x="302.5" y="377">repeats until the prompt returns</text>
+</svg>

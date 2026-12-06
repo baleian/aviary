@@ -30,6 +30,8 @@ running turns take their events from their runners again.
 
 ## Snapshots
 
+![A sandbox is awake on a worker, sleeps as a snapshot on its node and then in object storage, and wakes on the next message](../../../assets/diagrams/sandbox-life.svg)
+
 A session's sandbox keeps the harness's conversation and the agent's files
 in its home directory, `/home`. When the session sleeps, Substrate takes a
 snapshot of the sandbox: its processes, their memory and its files. The node

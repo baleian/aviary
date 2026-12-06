@@ -77,10 +77,13 @@ first message begins a session in a sandbox of its own and prints its ID;
 stops the agent's turn, and Ctrl-D ends the conversation.
 
 The `aviary` command reaches the API through your current kubeconfig
-context, as `kubectl port-forward` does. Any A2A client can talk to the
-agent too: its Agent Card is at
-`http://localhost:8080/a2a/agents/<ID>/.well-known/agent-card.json`. See
-[A2A](../reference/api/a2a.md).
+context, as `kubectl port-forward` does.
+
+## Call it from your code
+
+Your applications and other agents call the agent over A2A, at
+`http://localhost:8080/a2a/agents/<ID>`, with any A2A client or SDK.
+[Call it](../use/agents.md#call-it) has examples in Python and `curl`.
 
 ## Clean up
 
@@ -92,5 +95,5 @@ make cluster-down
 
 - [How it works](./how-it-works.md): the parts behind a conversation.
 - [MCP servers](../use/mcp-servers.md): give the agent tools.
-- [Installation](../operate/installation.md): install Aviary on another
-  cluster.
+- [Installation](../operate/installation.md): install Aviary on a cluster of
+  your own.

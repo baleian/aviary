@@ -45,9 +45,49 @@ reference, which also lists every field.
 ## Call it
 
 The agent's address is `/a2a/agents/<ID>` on the API, and its Agent Card is
-at `/a2a/agents/<ID>/.well-known/agent-card.json`. Talk to it with
-`aviary chat`, or with any A2A client: see
-[Conversations](./conversations.md) and [A2A](../reference/api/a2a.md).
+at `/a2a/agents/<ID>/.well-known/agent-card.json`. Any A2A client can call
+it, such as the official SDKs for
+[Python](https://github.com/a2aproject/a2a-python) and
+[JavaScript](https://github.com/a2aproject/a2a-js). With the Python SDK:
+
+```python
+import asyncio
+
+import httpx
+from a2a.client import ClientConfig, create_client
+from a2a.helpers import get_stream_response_text, new_text_message
+from a2a.types import Role, SendMessageRequest
+
+AGENT = "http://localhost:8080/a2a/agents/<ID>"
+
+
+async def main():
+    config = ClientConfig(httpx_client=httpx.AsyncClient(timeout=None))
+    async with await create_client(AGENT, config) as agent:
+        message = new_text_message("Review the change in PR 42.", role=Role.ROLE_USER)
+        async for event in agent.send_message(SendMessageRequest(message=message)):
+            print(get_stream_response_text(event), end="", flush=True)
+
+
+asyncio.run(main())
+```
+
+The first message begins a session: the task's `context_id` is its ID. Send
+the next message with the same `context_id` to continue the session. Turns
+can run for minutes, so give the client no timeout.
+
+Without an SDK, a message is one HTTP request, and the answer is in the
+task's artifacts:
+
+```bash
+curl -X POST http://localhost:8080/a2a/agents/<ID>/message:send \
+  -H 'Content-Type: application/json' -H 'A2A-Version: 1.0' \
+  -d '{"message": {"messageId": "1", "role": "ROLE_USER", "parts": [{"text": "Review the change in PR 42."}]}}'
+```
+
+[A2A](../reference/api/a2a.md) describes every operation, and
+[Conversations](./conversations.md) how sessions work. The `aviary chat`
+command talks to an agent from a terminal.
 
 ## Change it
 
