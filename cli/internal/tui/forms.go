@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
@@ -87,6 +88,11 @@ type (
 
 func (f *formScreen) title() string { return f.name }
 
+// changedSince tells that what a form edits was replaced since it was read.
+func changedSince() tea.Msg {
+	return statusMsg{text: "Someone changed it since you opened it. esc, then open it again to see their version.", failed: true}
+}
+
 func (f *formScreen) init() tea.Cmd {
 	f.form = f.build().WithKeyMap(formKeys()).WithTheme(huh.ThemeFunc(theme)).WithShowHelp(false)
 	if f.waiting {
@@ -125,6 +131,9 @@ func (f *formScreen) update(msg tea.Msg) tea.Cmd {
 		return nil
 	case sentMsg:
 		f.sending = false
+		if client.Changed(msg.err) {
+			return tea.Batch(changedSince, f.init())
+		}
 		if msg.err != nil {
 			return tea.Batch(refused(msg.err), f.init())
 		}
@@ -338,6 +347,11 @@ type providerAnswers struct {
 // changes had.
 func providerForm(e *env, space v1.Space, had *v1.Provider) *formScreen {
 	a := &providerAnswers{kept: keptNone}
+	// opened is when the provider was last replaced as the form read it.
+	var opened time.Time
+	if had != nil {
+		opened = had.UpdatedAt
+	}
 	made := new(string)
 	var kept []v1.Header
 	if had != nil {
@@ -424,6 +438,7 @@ func providerForm(e *env, space v1.Space, had *v1.Provider) *formScreen {
 				*made = saved.ID
 				return "Registered the model provider " + provider.Name + ".", err
 			}
+			provider.UpdatedAt = opened
 			_, err = e.api.ReplaceProvider(e.ctx, had.ID, provider)
 			return "Changed the model provider " + provider.Name + ".", err
 		},
@@ -457,6 +472,11 @@ type serverAnswers struct {
 // changes had.
 func serverForm(e *env, space v1.Space, had *v1.McpServer) *formScreen {
 	a := &serverAnswers{transport: v1.TransportHTTP, auth: keptNone}
+	// opened is when the server was last replaced as the form read it.
+	var opened time.Time
+	if had != nil {
+		opened = had.UpdatedAt
+	}
 	made := new(string)
 	var kept []v1.Header
 	if had != nil {
@@ -557,6 +577,7 @@ func serverForm(e *env, space v1.Space, had *v1.McpServer) *formScreen {
 				*made = saved.ID
 				return "Registered the MCP server " + server.Name + ".", err
 			}
+			server.UpdatedAt = opened
 			_, err = e.api.ReplaceMcpServer(e.ctx, had.ID, server)
 			return "Changed the MCP server " + server.Name + ".", err
 		},
@@ -663,6 +684,11 @@ func modelOptions(c *checks, provider, model string) []huh.Option[string] {
 // the installation's.
 func agentForm(e *env, space v1.Space, h held, harnesses []string, had, from *v1.Agent) *formScreen {
 	a := &agentAnswers{}
+	// opened is when the agent was last replaced as the form read it.
+	var opened time.Time
+	if had != nil {
+		opened = had.UpdatedAt
+	}
 	made := new(string)
 	title := "New agent"
 	source := from
@@ -771,7 +797,7 @@ func agentForm(e *env, space v1.Space, h held, harnesses []string, had, from *v1
 				*made = saved.ID
 				return "Registered the agent " + agent.Name + ".", err
 			}
-			agent.Harness = had.Harness
+			agent.Harness, agent.UpdatedAt = had.Harness, opened
 			_, err := e.api.ReplaceAgent(e.ctx, had.ID, agent)
 			return "Changed the agent " + agent.Name + ".", err
 		},
