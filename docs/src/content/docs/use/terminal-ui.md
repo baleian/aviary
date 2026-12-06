@@ -57,9 +57,10 @@ goes on, `shift+tab` goes back, and `esc` leaves without a change.
 
 Before it saves a model provider, or an MCP server at a URL, the form checks
 it: whether it answers, whatever it answers, since some do not list their
-models or tools to everyone, and how many it lists if it lists them. `enter`
-then saves it, also when it does not answer, and `esc` goes back to the
-form.
+models or tools to everyone, and how many it lists if it lists them. One
+that answers but lists none comes with a warning that says why, and what it
+said as it refused. `enter` then saves it, also when it does not answer, and
+`esc` goes back to the form.
 
 In the view of agents, `@` lists the folders and files of the folder in
 which `aviary` runs, to pick a file of an agent in YAML or JSON, as

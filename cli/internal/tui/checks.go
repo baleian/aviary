@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"strings"
 	"time"
 
 	v1 "aviary/api/v1"
@@ -78,7 +80,20 @@ func (c *checks) label(id, item string) string {
 	if listed := listedOf(checked, item); listed != nil {
 		return goodStyle.Render("✓ " + counted(len(listed), item))
 	}
-	return goodStyle.Render("✓ reached") + mutedStyle.Render(", "+item+"s not listed")
+	return goodStyle.Render("✓ reached") + "  " + warnStyle.Render(cut("⚠ no "+item+"s: "+refusalShown(checked), 80))
+}
+
+// refusalShown says in short why an endpoint that answered listed nothing:
+// its status and what it said, or else the reason.
+func refusalShown(checked v1.Check) string {
+	if checked.Status == 0 || checked.Status == http.StatusOK {
+		return checked.Reason
+	}
+	shown := fmt.Sprintf("%d %s", checked.Status, http.StatusText(checked.Status))
+	if checked.Message != "" {
+		shown += ", " + checked.Message
+	}
+	return shown
 }
 
 // listedOf returns what the check listed of the items, models or tools, or
@@ -90,22 +105,28 @@ func listedOf(checked v1.Check, item string) []string {
 	return checked.Models
 }
 
-// said says what a check found, and reports whether the endpoint answered.
-// err is that of the check, of which only a time out is said: other errors
-// are the request's to fix.
+// said shows what a check found, a line each: whether the endpoint answered,
+// in green, or not, in red, and, in amber, that it listed nothing, with what
+// it said as it refused. It reports whether the endpoint answered. err is
+// that of the check, of which only a time out is shown: other errors are the
+// request's to fix.
 func said(checked v1.Check, err error, item string) (string, bool, error) {
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
-		return "Not checked: the check did not end in " + checkWait.String() + ".", false, nil
+		return errorStyle.Render("✗ Not checked: the check did not end in " + checkWait.String() + "."), false, nil
 	case err != nil:
 		return "", false, err
 	case !checked.Reached:
-		return "Not reached: " + checked.Reason + ".", false, nil
+		return errorStyle.Render("✗ Not reached: " + checked.Reason + "."), false, nil
 	}
 	if listed := listedOf(checked, item); listed != nil {
-		return "Reached: it lists " + counted(len(listed), item) + ".", true, nil
+		return goodStyle.Render("✓ Reached: it lists " + counted(len(listed), item) + "."), true, nil
 	}
-	return "Reached, but it lists no " + item + "s: " + checked.Reason + ".", true, nil
+	lines := []string{goodStyle.Render("✓ Reached."), warnStyle.Render("⚠ It lists no " + item + "s: " + checked.Reason + ".")}
+	if checked.Message != "" {
+		lines = append(lines, warnStyle.Render(`  It said: "`+checked.Message+`"`))
+	}
+	return strings.Join(lines, "\n"), true, nil
 }
 
 // counted returns a count of things, such as "1 model" or "no tools".

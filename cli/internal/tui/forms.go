@@ -166,10 +166,12 @@ func (f *formScreen) view(width, height int) string {
 		return " " + mutedStyle.Render("Checking…")
 	case f.sending:
 		return " " + mutedStyle.Render("Sending…")
-	case f.found != nil && f.found.well:
-		return " " + goodStyle.Render("✓") + " " + f.found.said
 	case f.found != nil:
-		return " " + errorStyle.Render("✗") + " " + f.found.said
+		lines := strings.Split(f.found.said, "\n")
+		for i, line := range lines {
+			lines[i] = " " + line
+		}
+		return strings.Join(lines, "\n")
 	}
 	lines := strings.Split(f.form.WithWidth(min(width-2, 100)).WithHeight(height).View(), "\n")
 	for i, line := range lines {
@@ -492,8 +494,10 @@ func modelOptions(c *checks, provider, model string) []huh.Option[string] {
 		other += "  " + mutedStyle.Render("the provider was not checked in "+checkWait.String())
 	case err != nil:
 		other += "  " + mutedStyle.Render("the provider was not checked: "+explain(err))
+	case checked.Models == nil && checked.Reached:
+		other += "  " + warnStyle.Render("⚠ "+refusalShown(checked))
 	case checked.Models == nil:
-		other += "  " + mutedStyle.Render(checked.Reason)
+		other += "  " + errorStyle.Render("✗ "+checked.Reason)
 	case len(checked.Models) == 0:
 		other += "  " + mutedStyle.Render("the provider lists none")
 	}

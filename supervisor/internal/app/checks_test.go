@@ -60,6 +60,7 @@ func TestCheckingAProvider(t *testing.T) {
 			_, _ = w.Write([]byte(`{"object": "list", "data": [{"id": "small"}, {"id": "big"}, {"id": "small"}]}`))
 		case "/refusing/models":
 			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error": {"message": "invalid key", "type": "invalid_request_error"}}`))
 		default:
 			_, _ = w.Write([]byte(`<html>models</html>`))
 		}
@@ -102,7 +103,7 @@ func TestCheckingAProvider(t *testing.T) {
 	asks("sk-1")
 
 	for body, want := range map[string]v1.Check{
-		provider("/refusing"):                       {Reached: true, Status: http.StatusUnauthorized, Reason: "the provider answered 401 Unauthorized to its list of models"},
+		provider("/refusing"):                       {Reached: true, Status: http.StatusUnauthorized, Reason: "the provider answered 401 Unauthorized to its list of models", Message: "invalid key"},
 		provider("/html"):                           {Reached: true, Status: http.StatusOK, Reason: "the provider's answer is not a list of models"},
 		`{"name": "gone", "url": "` + gone() + `"}`: {Reason: "the provider refused the connection"},
 	} {
@@ -131,7 +132,9 @@ func TestCheckingAnMcpServer(t *testing.T) {
 	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return tools }, nil)
 	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer mcp-key" {
+			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error": "missing token"}`))
 			return
 		}
 		handler.ServeHTTP(w, r)
@@ -147,7 +150,7 @@ func TestCheckingAnMcpServer(t *testing.T) {
 		t.Errorf("the check = %+v", checked)
 	}
 	for body, want := range map[string]v1.Check{
-		server(atLocalhost(endpoint), "wrong"): {Reached: true, Status: http.StatusUnauthorized, Reason: "the server answered 401 Unauthorized"},
+		server(atLocalhost(endpoint), "wrong"): {Reached: true, Status: http.StatusUnauthorized, Reason: "the server answered 401 Unauthorized", Message: "missing token"},
 		server(gone(), "mcp-key"):              {Reason: "the server refused the connection"},
 	} {
 		if checked := check(body); !reflect.DeepEqual(checked, want) {

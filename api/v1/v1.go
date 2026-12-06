@@ -164,8 +164,10 @@ type Check struct {
 	Reached bool `json:"reached"`
 	// Status is the HTTP status of the endpoint's answer, if it answered.
 	Status int `json:"status,omitempty"`
-	// Reason says why the endpoint was not reached, or why it listed nothing.
-	Reason string `json:"reason,omitempty"`
+	// Reason says why the endpoint was not reached, or why it listed nothing,
+	// and Message what the endpoint said as it refused, if it said anything.
+	Reason  string `json:"reason,omitempty"`
+	Message string `json:"message,omitempty"`
 	// Models are the names of the provider's models, and Tools those of the
 	// server's tools, sorted, if the endpoint listed them.
 	Models []string `json:"models,omitzero"`

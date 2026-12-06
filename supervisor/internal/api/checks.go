@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"crypto/x509"
 	"encoding/json"
@@ -15,6 +16,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -32,6 +34,10 @@ const (
 	maxListBytes = 1 << 20
 	// maxTools limits the tools of an MCP server that a check lists.
 	maxTools = 1000
+	// maxRefusalBytes limits how much of a refusal is read, and maxSaid how
+	// many characters of what it says are told.
+	maxRefusalBytes = 64 << 10
+	maxSaid         = 200
 )
 
 // checkProvider checks the provider that the request gives, as POST
@@ -118,6 +124,8 @@ func (a *api) reachProvider(r *http.Request, provider store.Provider, space stri
 	checked := v1.Check{Reached: true, Status: answer.StatusCode}
 	if answer.StatusCode != http.StatusOK {
 		checked.Reason = fmt.Sprintf("the provider answered %d %s to its list of models", answer.StatusCode, http.StatusText(answer.StatusCode))
+		refusal, _ := io.ReadAll(io.LimitReader(answer.Body, maxRefusalBytes))
+		checked.Message = refusalOf(refusal)
 		return checked, nil
 	}
 	var listed struct {
@@ -185,8 +193,8 @@ func (a *api) checkMcpServer(w http.ResponseWriter, r *http.Request) error {
 }
 
 // headed puts the server's headers into an MCP client's requests, and keeps
-// whether the server answered, with its first status that was not a
-// success.
+// whether the server answered, with its first status that was not a success
+// and what it said with it.
 type headed struct {
 	headers http.Header
 	next    http.RoundTripper
@@ -194,6 +202,7 @@ type headed struct {
 	mu       sync.Mutex
 	answered bool
 	status   int
+	said     string
 }
 
 func (h *headed) RoundTrip(request *http.Request) (*http.Response, error) {
@@ -209,7 +218,11 @@ func (h *headed) RoundTrip(request *http.Request) (*http.Response, error) {
 	defer h.mu.Unlock()
 	h.answered = true
 	if (answer.StatusCode < 200 || answer.StatusCode > 299) && h.status == 0 {
-		h.status = answer.StatusCode
+		// The client reads the refusal after it.
+		refusal, _ := io.ReadAll(io.LimitReader(answer.Body, maxRefusalBytes))
+		answer.Body.Close()
+		answer.Body = io.NopCloser(bytes.NewReader(refusal))
+		h.status, h.said = answer.StatusCode, refusalOf(refusal)
 	}
 	return answer, nil
 }
@@ -251,7 +264,7 @@ func (a *api) reachMcpServer(r *http.Request, server store.McpServer, space stri
 	case !through.answered:
 		return v1.Check{Reason: unreached(ctx, err, "the server")}, nil
 	case through.status != 0:
-		return v1.Check{Reached: true, Status: through.status,
+		return v1.Check{Reached: true, Status: through.status, Message: through.said,
 			Reason: fmt.Sprintf("the server answered %d %s", through.status, http.StatusText(through.status))}, nil
 	}
 	slog.InfoContext(ctx, "an MCP server did not list its tools", "server", server.ID, "error", err)
@@ -278,6 +291,51 @@ func toolsAt(ctx context.Context, transport mcp.Transport) ([]string, error) {
 	}
 	slices.Sort(tools)
 	return tools, nil
+}
+
+// refusalOf returns what an endpoint said as it refused a request: the
+// message of an error in JSON, as the APIs of models, their gateways and MCP
+// servers give it, or else the first line of a text, cut to maxSaid
+// characters. It is empty for an answer that says nothing, or says it in
+// HTML.
+func refusalOf(refusal []byte) string {
+	text := strings.TrimSpace(string(refusal))
+	var answer struct {
+		Error   json.RawMessage `json:"error"`
+		Message string          `json:"message"`
+		Detail  json.RawMessage `json:"detail"`
+	}
+	if json.Unmarshal(refusal, &answer) == nil {
+		var inner struct {
+			Message string `json:"message"`
+		}
+		var plain string
+		switch {
+		case json.Unmarshal(answer.Error, &inner) == nil && inner.Message != "":
+			text = inner.Message
+		case json.Unmarshal(answer.Error, &plain) == nil && plain != "":
+			text = plain
+		case answer.Message != "":
+			text = answer.Message
+		case json.Unmarshal(answer.Detail, &plain) == nil && plain != "":
+			text = plain
+		default:
+			text = ""
+		}
+	} else if strings.HasPrefix(text, "<") {
+		text = ""
+	}
+	text, _, _ = strings.Cut(strings.TrimSpace(text), "\n")
+	text = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, strings.TrimSpace(text))
+	if runes := []rune(text); len(runes) > maxSaid {
+		text = string(runes[:maxSaid-1]) + "…"
+	}
+	return text
 }
 
 // unreached says why the endpoint, which what names, was not reached.

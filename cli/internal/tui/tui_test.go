@@ -490,6 +490,30 @@ func TestTheHeaderList(t *testing.T) {
 	}
 }
 
+// A server that answers but lists no tools is reached, and the warning that
+// it lists none says why, with what it said, as the agent's form does.
+func TestAServerThatListsNoTools(t *testing.T) {
+	responses := installation()
+	responses["POST /v1/mcp-servers/check"] = v1.Check{Reached: true, Status: http.StatusUnauthorized,
+		Reason: "the server answered 401 Unauthorized", Message: "the token is not valid for this server"}
+	fake, api := serve(t, responses)
+	fake.set("POST /v1/mcp-servers", v1.McpServer{ID: "m2", Name: "web"})
+	a := open(t, api, "team-a")
+	press(t, a, "m", "n")
+	typing(t, a, "web")
+	press(t, a, "enter", "enter")
+	typing(t, a, "https://mcp.example.com/mcp")
+	press(t, a, "enter", "enter", "enter")
+	shows(t, a, "✓ Reached.", "⚠ It lists no tools: the server answered 401 Unauthorized.",
+		`It said: "the token is not valid for this server"`, "save it")
+	press(t, a, "enter")
+	shows(t, a, "Registered the MCP server web.")
+	press(t, a, "esc", "a", "n")
+	typing(t, a, "writer")
+	press(t, a, "enter", "enter", "enter", "enter", "enter")
+	shows(t, a, "MCP servers", "docs", "✓ reached", "⚠ no tools: 401 Unauthorized, the token is not valid for this server")
+}
+
 // An agent's form offers the installation's harnesses, the space's providers
 // and MCP servers, with what their checks found, and takes its instructions
 // on many lines.

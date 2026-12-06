@@ -115,6 +115,7 @@ the users' tokens, and tells what it found:
 | `reached` | Whether the endpoint answered, whatever it answered: some endpoints do not list their models to everyone. |
 | `status` | The HTTP status of the endpoint's answer, if it answered. |
 | `reason` | Why the endpoint was not reached, such as that it did not answer within 10 seconds or refused the connection, or why it listed no models. |
+| `message` | What the endpoint said as it refused to list: the message of its error, in the JSON forms of the APIs of models, their gateways and MCP servers, or else the first line of its text. |
 | `models` | The names of the models that the endpoint listed in the OpenAI API's form, `{"data": [{"id": "…"}]}`, sorted, if it listed them. |
 
 The Supervisor asks the endpoint itself, rather than a sandbox. It does not
