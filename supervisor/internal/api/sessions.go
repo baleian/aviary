@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -58,13 +59,17 @@ func turnShown(turn store.Turn) v1.Turn {
 }
 
 // sessionsShown returns the sessions as a response shows them, each with its
-// newest turn.
+// newest turn and the MCP servers on for its next turns.
 func (a *api) sessionsShown(r *http.Request, sessions ...store.Session) ([]v1.Session, error) {
 	ids := make([]uuid.UUID, len(sessions))
 	for i, session := range sessions {
 		ids[i] = session.ID
 	}
 	last, err := a.store.LastTurns(r.Context(), ids)
+	if err != nil {
+		return nil, err
+	}
+	on, err := a.store.SessionMcpServers(r.Context(), ids)
 	if err != nil {
 		return nil, err
 	}
@@ -75,8 +80,21 @@ func (a *api) sessionsShown(r *http.Request, sessions ...store.Session) ([]v1.Se
 			turn = &found
 		}
 		shown[i] = sessionShown(session, turn)
+		for _, server := range on[session.ID] {
+			shown[i].McpServers = append(shown[i].McpServers, v1.SessionMcpServer{ID: server.ID.String(), Name: server.Name})
+		}
 	}
 	return shown, nil
+}
+
+// respondSession responds with the session as a response shows it.
+func (a *api) respondSession(w http.ResponseWriter, r *http.Request, session store.Session) error {
+	shown, err := a.sessionsShown(r, session)
+	if err != nil {
+		return err
+	}
+	respond(w, http.StatusOK, shown[0])
+	return nil
 }
 
 // listSessions lists the agent's sessions, newest first, a page at a time:
@@ -142,12 +160,7 @@ func (a *api) getSession(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	shown, err := a.sessionsShown(r, session)
-	if err != nil {
-		return err
-	}
-	respond(w, http.StatusOK, shown[0])
-	return nil
+	return a.respondSession(w, r, session)
 }
 
 // maxTitle is the most characters of a session's title.
@@ -171,12 +184,67 @@ func (a *api) replaceSession(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	session.Title = body.Title
-	shown, err := a.sessionsShown(r, session)
+	return a.respondSession(w, r, session)
+}
+
+// sessionToSet returns the session that the path names if the caller may
+// read it, as session does, and may change what its turns use: an editor of
+// its agent's space, or an administrator, since the MCP servers of the space
+// carry the values that its editors gave them.
+func (a *api) sessionToSet(r *http.Request) (store.Session, error) {
+	session, err := a.session(r)
+	if err != nil {
+		return store.Session{}, err
+	}
+	agent, err := a.store.Agent(r.Context(), session.AgentID)
+	if err != nil {
+		return store.Session{}, err
+	}
+	if err := a.mayIn(r.Context(), agent.Space, editorRole); err != nil {
+		return store.Session{}, err
+	}
+	return session, nil
+}
+
+// setSessionMcpServer turns an MCP server of the space on or off for the
+// session's next turns, and returns the session.
+func (a *api) setSessionMcpServer(w http.ResponseWriter, r *http.Request) error {
+	session, err := a.sessionToSet(r)
 	if err != nil {
 		return err
 	}
-	respond(w, http.StatusOK, shown[0])
-	return nil
+	server, err := pathID(r, "server")
+	if err != nil {
+		return err
+	}
+	var body v1.McpServerSwitch
+	if err := decode(w, r, &body); err != nil {
+		return err
+	}
+	if body.Enabled == nil {
+		return invalid("enabled is required")
+	}
+	err = a.store.SetSessionMcpServer(r.Context(), session.ID, server, *body.Enabled)
+	if errors.Is(err, store.ErrNoMcpServer) {
+		return errNotFound
+	}
+	if err != nil {
+		return err
+	}
+	return a.respondSession(w, r, session)
+}
+
+// resetSessionMcpServers gives the session's next turns its agent's MCP
+// servers again, and returns the session.
+func (a *api) resetSessionMcpServers(w http.ResponseWriter, r *http.Request) error {
+	session, err := a.sessionToSet(r)
+	if err != nil {
+		return err
+	}
+	if err := a.store.ResetSessionMcpServers(r.Context(), session.ID); err != nil {
+		return err
+	}
+	return a.respondSession(w, r, session)
 }
 
 // endSession ends the session and deletes its sandbox, and returns the ended
@@ -191,12 +259,7 @@ func (a *api) endSession(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	shown, err := a.sessionsShown(r, session)
-	if err != nil {
-		return err
-	}
-	respond(w, http.StatusOK, shown[0])
-	return nil
+	return a.respondSession(w, r, session)
 }
 
 // listTurns lists the session's turns, newest first, a page at a time: limit

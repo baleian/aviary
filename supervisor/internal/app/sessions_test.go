@@ -91,6 +91,70 @@ func TestSessions(t *testing.T) {
 	s.refused(http.StatusNotFound, "GET", "/v1/sessions/"+uuid.NewString(), "")
 }
 
+// A session turns servers of its agent's space on and off for its next
+// turns, and shows the servers that are on.
+func TestTheMcpServersOfASession(t *testing.T) {
+	t.Parallel()
+	s := install(t).supervisor()
+	server := func(name string) string {
+		return s.create("/v1/mcp-servers", `{"name": "`+name+`", "transport": "stdio", "command": "uvx"}`)
+	}
+	files, web := server("files"), server("web")
+	remote := s.remote(s.agent(`"mcp_servers": ["`+files+`"]`), a2a.TransportProtocolHTTPJSON)
+	run := func(text, contextID string) string {
+		t.Helper()
+		sent := tell(t, remote, saying(contextID, text))
+		given := s.service.TurnWith(t, string(sent.ID))
+		var named []string
+		for _, server := range given.McpServers {
+			named = append(named, server.Name)
+		}
+		given.Tell("started", started)
+		given.Tell("finished", finished)
+		eventually(t, "the task completes", func() bool { return task(t, remote, sent.ID).Status.State == a2a.TaskStateCompleted })
+		return sent.ContextID + " " + strings.Join(named, ",")
+	}
+	session, _, _ := strings.Cut(run("hello", ""), " ")
+	on := func(shown v1.Session) string {
+		var names []string
+		for _, server := range shown.McpServers {
+			names = append(names, server.Name)
+		}
+		return strings.Join(names, ",")
+	}
+	var shown v1.Session
+	if s.request("GET", "/v1/sessions/"+session, "", &shown); on(shown) != "files" {
+		t.Errorf("the servers of a new session = %q, want its agent's", on(shown))
+	}
+	for path, body := range map[string]string{web: `{"enabled": true}`, files: `{"enabled": false}`} {
+		if status := s.request("PUT", "/v1/sessions/"+session+"/mcp-servers/"+path, body, &shown); status != http.StatusOK {
+			t.Fatalf("PUT %s: status %d", body, status)
+		}
+	}
+	if on(shown) != "web" || shown.ID != session {
+		t.Errorf("the session after web is turned on and files off = %+v", shown)
+	}
+	if got := run("again", session); got != session+" web" {
+		t.Errorf("the next turn's session and servers = %q, want web", got)
+	}
+	if status := s.request("DELETE", "/v1/sessions/"+session+"/mcp-servers", "", &shown); status != http.StatusOK || on(shown) != "files" {
+		t.Errorf("the session after DELETE of its servers: %d, %q, want its agent's", status, on(shown))
+	}
+	if code := s.refused(http.StatusBadRequest, "PUT", "/v1/sessions/"+session+"/mcp-servers/"+web, `{}`); code != "invalid_request" {
+		t.Errorf("PUT without enabled: %s, want invalid_request", code)
+	}
+	s.refused(http.StatusNotFound, "PUT", "/v1/sessions/"+session+"/mcp-servers/"+uuid.NewString(), `{"enabled": true}`)
+	s.refused(http.StatusNotFound, "PUT", "/v1/sessions/"+uuid.NewString()+"/mcp-servers/"+web, `{"enabled": true}`)
+	s.request("DELETE", "/v1/sessions/"+session, "", nil)
+	if code := s.refused(http.StatusConflict, "PUT", "/v1/sessions/"+session+"/mcp-servers/"+web, `{"enabled": true}`); code != "session_ended" {
+		t.Errorf("PUT in an ended session: %s, want session_ended", code)
+	}
+	var ended v1.Session
+	if s.request("GET", "/v1/sessions/"+session, "", &ended); ended.EndedAt == nil || len(ended.McpServers) != 0 {
+		t.Errorf("the ended session = %+v, want it without servers", ended)
+	}
+}
+
 // The turns of a session are listed newest first, a page at a time, each
 // with its message as its sender sent it and its items: those that the
 // store has of an ended turn, and those that the event log has so far of

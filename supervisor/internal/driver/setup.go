@@ -3,12 +3,13 @@ package driver
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/google/uuid"
 
 	"aviary/supervisor/internal/gateway"
 	"aviary/supervisor/internal/sandbox"
@@ -24,8 +25,8 @@ type setup struct {
 }
 
 // setUp returns what the turn's harness is given: the agent's model at its
-// provider's URL, and the agent's MCP servers, with placeholders in place of
-// the provider's key and of the values of headers. The sandbox may reach the
+// provider's URL, and the MCP servers on in the turn's session, with
+// placeholders in place of the provider's key and of the values of headers. The sandbox may reach the
 // installation's hosts, the provider and the servers, and the egress gateway
 // puts the key and the values into their requests.
 //
@@ -96,19 +97,27 @@ func (d *Driver) setUp(ctx context.Context, turn store.FollowedTurn) (setup, err
 		set.environment["AVIARY_A2A_URL"] = strings.TrimSuffix(d.config.SandboxAPI, "/") + "/a2a/agents"
 		set.environment["AVIARY_A2A_TOKEN"] = gateway.Placeholder
 	}
-	var servers []store.McpServer
-	for _, id := range agent.McpServers {
-		server, err := d.store.McpServer(ctx, id)
-		if errors.Is(err, store.ErrNotFound) {
+	on, err := d.store.SessionMcpServers(ctx, []uuid.UUID{turn.SessionID})
+	if err != nil {
+		return setup{}, fmt.Errorf("get the MCP servers of the turn's session: %w", err)
+	}
+	// Names come from all of the space's servers, so that a server's tools
+	// keep their names whichever servers a session turns on.
+	spaceServers, err := d.store.McpServers(ctx, agent.Space)
+	if err != nil {
+		return setup{}, fmt.Errorf("get the MCP servers of the agent's space: %w", err)
+	}
+	names := serverNames(spaceServers)
+	of := make(map[uuid.UUID]int, len(spaceServers))
+	for i, server := range spaceServers {
+		of[server.ID] = i
+	}
+	for _, name := range on[turn.SessionID] {
+		i, found := of[name.ID]
+		if !found {
 			continue
 		}
-		if err != nil {
-			return setup{}, fmt.Errorf("get MCP server: %w", err)
-		}
-		servers = append(servers, server)
-	}
-	names := serverNames(servers)
-	for i, server := range servers {
+		server := spaceServers[i]
 		given := sandbox.McpServer{ID: server.ID, Name: names[i], Transport: server.Transport}
 		if server.Transport == store.TransportStdio {
 			given.Command, given.Args, given.Env = server.Command, server.Args, server.Env

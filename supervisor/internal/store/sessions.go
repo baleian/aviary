@@ -88,6 +88,82 @@ func (s *Store) EndSession(ctx context.Context, id uuid.UUID, reason string) (Se
 	return sessionFrom(row), tx.Commit(ctx)
 }
 
+// McpServerName is the ID and the name of an MCP server.
+type McpServerName struct {
+	ID   uuid.UUID
+	Name string
+}
+
+// SessionMcpServers returns, for each of the sessions that has not ended,
+// the MCP servers on for its next turns: those of its agent that it did not
+// turn off, and those that it turned on, in the order of the servers.
+func (s *Store) SessionMcpServers(ctx context.Context, sessionIDs []uuid.UUID) (map[uuid.UUID][]McpServerName, error) {
+	rows, err := s.queries.ListSessionMcpServers(ctx, sessionIDs)
+	if err != nil {
+		return nil, err
+	}
+	on := map[uuid.UUID][]McpServerName{}
+	for _, row := range rows {
+		on[row.SessionID] = append(on[row.SessionID], McpServerName{ID: row.ID, Name: row.Name})
+	}
+	return on, nil
+}
+
+// SetSessionMcpServer turns an MCP server of the space of the session's
+// agent on or off for the session's next turns. A server that the session
+// turns as its agent has it follows the agent again. It returns ErrNotFound
+// if there is no such session, ErrNoMcpServer if the server is not in the
+// agent's space, and ErrSessionEnded if the session has ended.
+func (s *Store) SetSessionMcpServer(ctx context.Context, sessionID, serverID uuid.UUID, enabled bool) error {
+	return s.changeSessionMcpServers(ctx, sessionID, func(queries *db.Queries) error {
+		bound, err := queries.SessionMcpServerBound(ctx, db.SessionMcpServerBoundParams{SessionID: sessionID, McpServerID: serverID})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNoMcpServer
+		}
+		if err != nil {
+			return err
+		}
+		if bound == enabled {
+			return queries.ClearSessionMcpServer(ctx, db.ClearSessionMcpServerParams{SessionID: sessionID, McpServerID: serverID})
+		}
+		return queries.SetSessionMcpServer(ctx, db.SetSessionMcpServerParams{SessionID: sessionID, McpServerID: serverID, Enabled: enabled})
+	})
+}
+
+// ResetSessionMcpServers gives the session's next turns its agent's MCP
+// servers again. It returns ErrNotFound if there is no such session, and
+// ErrSessionEnded if the session has ended.
+func (s *Store) ResetSessionMcpServers(ctx context.Context, sessionID uuid.UUID) error {
+	return s.changeSessionMcpServers(ctx, sessionID, func(queries *db.Queries) error {
+		return queries.ClearSessionMcpServers(ctx, sessionID)
+	})
+}
+
+// changeSessionMcpServers makes the change to the MCP servers of the session
+// while the session is locked, so that it does not end meanwhile.
+func (s *Store) changeSessionMcpServers(ctx context.Context, sessionID uuid.UUID, change func(*db.Queries) error) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	queries := s.queries.WithTx(tx)
+	row, err := queries.LockSession(ctx, sessionID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if row.EndedAt != nil {
+		return ErrSessionEnded
+	}
+	if err := change(queries); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
 // SetSandbox changes the session's sandbox from from to to, where "" means
 // none. A sandbox that is set is recorded asleep, since sandboxes are
 // created asleep. It is a compare-and-swap: it reports false and changes

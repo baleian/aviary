@@ -149,6 +149,50 @@ group by sandbox_state;
 -- would block updates of the session, which could deadlock.
 select id from sessions where id = @id for key share;
 
+-- name: ListSessionMcpServers :many
+-- Returns the MCP servers on for the next turns of the sessions that have not
+-- ended: the servers of each session's agent that the session did not turn
+-- off, and those that it turned on, in the order of the servers.
+select sessions.id as session_id, mcp_servers.id, mcp_servers.name
+from sessions
+join mcp_servers on mcp_servers.id in (
+    select agent_mcp_servers.mcp_server_id from agent_mcp_servers
+    where agent_mcp_servers.agent_id = sessions.agent_id
+    union all
+    select session_mcp_servers.mcp_server_id from session_mcp_servers
+    where session_mcp_servers.session_id = sessions.id and session_mcp_servers.enabled
+)
+where sessions.id = any(@session_ids::uuid[]) and sessions.ended_at is null
+  and not exists (
+    select from session_mcp_servers
+    where session_mcp_servers.session_id = sessions.id and session_mcp_servers.mcp_server_id = mcp_servers.id
+      and not session_mcp_servers.enabled
+  )
+order by sessions.id, mcp_servers.created_at, mcp_servers.id;
+
+-- name: SessionMcpServerBound :one
+-- Returns whether the session's agent uses the MCP server, if the server is
+-- in the agent's space.
+select exists (
+    select from agent_mcp_servers
+    where agent_mcp_servers.agent_id = sessions.agent_id and agent_mcp_servers.mcp_server_id = mcp_servers.id
+) as bound
+from sessions
+join agents on agents.id = sessions.agent_id
+join mcp_servers on mcp_servers.space_id = agents.space_id
+where sessions.id = @session_id and mcp_servers.id = @mcp_server_id;
+
+-- name: SetSessionMcpServer :exec
+insert into session_mcp_servers (session_id, mcp_server_id, enabled)
+values (@session_id, @mcp_server_id, @enabled)
+on conflict (session_id, mcp_server_id) do update set enabled = excluded.enabled;
+
+-- name: ClearSessionMcpServer :exec
+delete from session_mcp_servers where session_id = @session_id and mcp_server_id = @mcp_server_id;
+
+-- name: ClearSessionMcpServers :exec
+delete from session_mcp_servers where session_id = @session_id;
+
 -- name: LockSession :one
 -- Locks the session until the transaction ends, so that no message is
 -- accepted and no other transaction ends it meanwhile.
@@ -355,7 +399,9 @@ where turns.session_id = @session_id and turns.ended_at is null and turns.state 
 
 -- name: RunningMcpServer :one
 -- Returns the session's running turn, its agent and the agent's space, the
--- turn's sender, and the MCP server, if the agent uses the server.
+-- turn's sender, and the MCP server, if the server is on in the session: if
+-- the agent uses it and the session did not turn it off, or the session
+-- turned it on.
 select turns.id as turn_id, sessions.agent_id, coalesce(sessions.sandbox, '')::text as sandbox, spaces.name as space,
        coalesce(turns.sender_issuer, '')::text as sender_issuer, coalesce(turns.sender_subject, '')::text as sender_subject,
        sqlc.embed(mcp_servers)
@@ -363,10 +409,14 @@ from turns
 join sessions on sessions.id = turns.session_id
 join agents on agents.id = sessions.agent_id
 join spaces on spaces.id = agents.space_id
-join agent_mcp_servers on agent_mcp_servers.agent_id = sessions.agent_id
-join mcp_servers on mcp_servers.id = agent_mcp_servers.mcp_server_id
+join mcp_servers on mcp_servers.space_id = agents.space_id
+left join agent_mcp_servers on agent_mcp_servers.agent_id = sessions.agent_id
+  and agent_mcp_servers.mcp_server_id = mcp_servers.id
+left join session_mcp_servers on session_mcp_servers.session_id = sessions.id
+  and session_mcp_servers.mcp_server_id = mcp_servers.id
 where turns.session_id = @session_id and turns.ended_at is null and turns.state = 'running'
-  and mcp_servers.id = @server_id;
+  and mcp_servers.id = @server_id
+  and coalesce(session_mcp_servers.enabled, agent_mcp_servers.agent_id is not null);
 
 -- name: LastDispatchedTurn :one
 -- Returns the session's dispatched turn with the highest number, its agent

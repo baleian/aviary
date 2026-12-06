@@ -14,6 +14,8 @@ a context over [A2A](./a2a.md), and its ID is that context's.
 | `PUT /v1/sessions/{session}` | Gives the session the body's `title`, of at most 200 characters, or takes its title away if it is empty, and returns the session. The body is a session, of which only `title` counts. |
 | `GET /v1/sessions/{session}/turns` | Lists the session's [turns](#turns), newest first, with what was said and done in each: `{"turns": […]}`. |
 | `GET /v1/sessions/{session}/events` | Streams the session's [events](#events) as server-sent events, as its turns are queued and as its harness tells how full its context is. |
+| `PUT /v1/sessions/{session}/mcp-servers/{server}` | Turns an [MCP server](#mcp-servers) of the agent's space on, with the body `{"enabled": true}`, or off, with `{"enabled": false}`, for the session's next turns, and returns the session. |
+| `DELETE /v1/sessions/{session}/mcp-servers` | Gives the session's next turns the agent's [MCP servers](#mcp-servers) again, and returns the session. |
 | `DELETE /v1/sessions/{session}` | Ends the session, deletes its sandbox, and returns it. `409 session_busy` while a turn of it has not ended. Ending a session that has ended deletes its sandbox if that failed before. |
 
 Where callers sign in, a session is its owner's, whose token sent its first
@@ -38,7 +40,8 @@ one.
     "state": "completed",
     "created_at": "2026-12-01T09:00:01Z",
     "ended_at": "2026-12-01T09:00:12Z"
-  }
+  },
+  "mcp_servers": [{"id": "0193a8b0-2d3e-7f40-9b5c-6d7e8f9a0b1c", "name": "search"}]
 }
 ```
 
@@ -50,6 +53,23 @@ one.
 | `sandbox` | The state of the session's sandbox: `awake`, `asleep`, or `lost`, for a sandbox that is gone while the session goes on: its next turn gets a new one. Empty while the session has none. |
 | `parent_session`, `root_session` | For a session that an agent opened over A2A: the session from which the agent called, and the first session of the chain, which a client opened. |
 | `last_turn` | The session's newest [turn](#turns), without `sender`, `message`, `items`, `incomplete` and what the agent forgot. |
+| `mcp_servers` | The [MCP servers](#mcp-servers) on for the session's next turns, each with its `id` and `name`. None once the session has ended. |
+
+## MCP servers
+
+A session's turns use its agent's MCP servers. A session can turn on others
+of the agent's space, and turn off some of the agent's, for itself alone.
+The change applies from the session's next turn: a turn that runs keeps the
+servers that it began with, but the egress gateway puts the values of a
+server's headers into no request once the server is off. A server that the
+session did not turn on or off follows the agent as the agent's servers
+change.
+
+Where callers sign in, only an editor of the agent's space, or an
+administrator, changes a session's servers, since the space's servers carry
+the values that its editors gave them. Whoever may read the session sees
+which are on. A server that is not in the agent's space is `404 not_found`,
+and a session that has ended is `409 session_ended`.
 
 ## Turns
 

@@ -1568,6 +1568,47 @@ func TestTheMcpServersOfATurn(t *testing.T) {
 	}
 }
 
+// A session turns servers of its space on and off for its next turns, and a
+// server's tools keep their names whichever servers a turn has: servers
+// whose names come out the same are numbered in the order of the space's.
+func TestTheMcpServersOfASession(t *testing.T) {
+	i := install(t)
+	driver, _ := i.supervisor()
+	var servers []uuid.UUID
+	for _, name := range []string{"files", "Files", "web"} {
+		made, err := i.store.CreateMcpServer(ctx, store.McpServer{Name: name, Transport: store.TransportStdio, Command: "uvx"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		servers = append(servers, made.ID)
+	}
+	session := i.session(store.Agent{McpServers: servers[1:]})
+	names := func(given *runnertest.Turn) []string {
+		var names []string
+		for _, server := range given.McpServers {
+			names = append(names, server.Name)
+		}
+		return names
+	}
+	first := i.send(driver, session, "first")
+	given := i.service.Turn(t)
+	if got := names(given); !slices.Equal(got, []string{"files-2", "web"}) {
+		t.Errorf("the servers of the agent's turn = %v, want files-2 and web", got)
+	}
+	given.Tell("started", started)
+	given.Tell("finished", finished)
+	i.ended(first.ID)
+	for server, enabled := range map[uuid.UUID]bool{servers[0]: true, servers[2]: false} {
+		if err := i.store.SetSessionMcpServer(ctx, session.ID, server, enabled); err != nil {
+			t.Fatal(err)
+		}
+	}
+	second := i.send(driver, session, "second")
+	if got := names(i.service.TurnWith(t, second.ID.String())); !slices.Equal(got, []string{"files", "files-2"}) {
+		t.Errorf("the servers of the session's next turn = %v, want files and files-2", got)
+	}
+}
+
 // The message of a turn is kept in the store with the turn, where the turn's
 // follower finds it: a turn whose events the event log lost before it ran
 // runs with its message.

@@ -61,6 +61,8 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 	if _, _, err = st.RunningMcpServer(ctx, session, uuid.New()); !errors.Is(err, store.ErrNotFound) {
 		must("RunningMcpServer", err)
 	}
+	_, err = st.SessionMcpServers(ctx, []uuid.UUID{session})
+	must("SessionMcpServers", err)
 	_, err = st.LastDispatchedTurn(ctx, session)
 	must("LastDispatchedTurn", err)
 	must("BeginWaiting", st.BeginWaiting(ctx, turn.ID))

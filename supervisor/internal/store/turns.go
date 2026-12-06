@@ -532,7 +532,7 @@ func (s *Store) RunningProvider(ctx context.Context, sessionID uuid.UUID) (Origi
 
 // RunningMcpServer returns the turn that runs in the session, and the MCP
 // server with the ID. It returns ErrNotFound if no turn runs in the session,
-// or if the turn's agent does not use the server.
+// or if the server is not on in the session, as SessionMcpServers has it.
 func (s *Store) RunningMcpServer(ctx context.Context, sessionID, serverID uuid.UUID) (Origin, McpServer, error) {
 	row, err := s.queries.RunningMcpServer(ctx, db.RunningMcpServerParams{SessionID: sessionID, ServerID: serverID})
 	if errors.Is(err, pgx.ErrNoRows) {

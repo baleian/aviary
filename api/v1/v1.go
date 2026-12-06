@@ -259,6 +259,24 @@ type Session struct {
 	RootSession   string `json:"root_session,omitempty"`
 	// LastTurn is the session's newest turn.
 	LastTurn *Turn `json:"last_turn,omitempty"`
+	// McpServers are the MCP servers on for the session's next turns: its
+	// agent's, but those that the session turned off, and those that it
+	// turned on. A session that has ended has none.
+	McpServers []SessionMcpServer `json:"mcp_servers,omitempty"`
+}
+
+// SessionMcpServer is an MCP server on for a session's next turns: its ID,
+// and its name.
+type SessionMcpServer struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// McpServerSwitch is the body of PUT
+// /v1/sessions/{session}/mcp-servers/{server}: whether the server is on for
+// the session's next turns.
+type McpServerSwitch struct {
+	Enabled *bool `json:"enabled"`
 }
 
 // ContextWindow is how full the context of a session's harness is: Used

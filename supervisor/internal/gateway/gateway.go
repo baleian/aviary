@@ -299,7 +299,7 @@ func (s *Service) mcpHeaders(ctx context.Context, id string, sessionID, serverID
 	origin, server, err := s.store.RunningMcpServer(ctx, sessionID, serverID)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
-		return nil, status.Error(codes.PermissionDenied, "no turn whose agent uses the MCP server runs in the session")
+		return nil, status.Error(codes.PermissionDenied, "no turn runs in the session with the MCP server on")
 	case err != nil:
 		return nil, failed(ctx, "look up an MCP server of the running turn of a session", err)
 	case origin.Sandbox != id:
