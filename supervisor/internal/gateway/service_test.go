@@ -358,8 +358,11 @@ func TestRequestsFromSandboxesAreMarked(t *testing.T) {
 	}
 }
 
-// A request that names an MCP server of the running turn's agent gets the
-// server's headers in place of the name. Any other is refused.
+// A request that names an MCP server on in the session's running turn gets
+// the server's headers in place of the name, as the session turns servers on
+// and off. Any other request that names a server goes out without its
+// headers, unless it is for another host than the server's, which is
+// refused.
 func TestHeadersOfAnMcpServer(t *testing.T) {
 	t.Parallel()
 	in := install(t)
@@ -367,6 +370,34 @@ func TestHeadersOfAnMcpServer(t *testing.T) {
 		return request{
 			actor: in.actor(), chain: mitmChain, host: "mcp.example.com", port: "443",
 			headers: map[string]string{ServerHeader: server.String(), "authorization": Placeholder},
+		}
+	}
+	// given returns the headers that the answer sets, without the sandbox's
+	// mark, and checks that it removes the server's name.
+	given := func(name string, asked request) map[string]string {
+		t.Helper()
+		answer, err := in.process(asked)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		mutation := answer.GetRequestHeaders().GetResponse().GetHeaderMutation()
+		set := map[string]string{}
+		for _, header := range mutation.GetSetHeaders() {
+			set[header.GetHeader().GetKey()] = string(header.GetHeader().GetRawValue())
+			if header.GetAppendAction() != corev3.HeaderValueOption_OVERWRITE_IF_EXISTS_OR_ADD {
+				t.Errorf("%s: the header %s is not set over what the sandbox sent", name, header.GetHeader().GetKey())
+			}
+		}
+		if set[SandboxHeader] != "1" || !slices.Equal(mutation.GetRemoveHeaders(), []string{ServerHeader}) {
+			t.Errorf("%s: mutation = %v, want the sandbox's mark and the server's name removed", name, mutation)
+		}
+		delete(set, SandboxHeader)
+		return set
+	}
+	without := func(name string, asked request) {
+		t.Helper()
+		if set := given(name, asked); len(set) != 0 {
+			t.Errorf("%s: headers set = %v, want none", name, set)
 		}
 	}
 	refused := func(name string, asked request, code typev3.StatusCode) {
@@ -379,31 +410,17 @@ func TestHeadersOfAnMcpServer(t *testing.T) {
 			t.Errorf("%s: %v, want it refused with %s", name, answer, code)
 		}
 	}
-	refused("before the turn runs", to(in.used.ID), typev3.StatusCode_Forbidden)
+	without("before the turn runs", to(in.used.ID))
 	in.run()
 
-	answer, err := in.process(to(in.used.ID))
-	if err != nil {
-		t.Fatal(err)
+	if set := given("a server of the agent", to(in.used.ID)); len(set) != 2 || set["authorization"] != "Bearer used" || set["x-org"] != "aviary" {
+		t.Errorf("headers set = %v, want the server's two headers", set)
 	}
-	mutation := answer.GetRequestHeaders().GetResponse().GetHeaderMutation()
-	set := map[string]string{}
-	for _, header := range mutation.GetSetHeaders() {
-		set[header.GetHeader().GetKey()] = string(header.GetHeader().GetRawValue())
-		if header.GetAppendAction() != corev3.HeaderValueOption_OVERWRITE_IF_EXISTS_OR_ADD {
-			t.Errorf("the header %s is not set over what the sandbox sent", header.GetHeader().GetKey())
-		}
+	if answer, err := in.process(to(in.used.ID)); err != nil || origin(answer)["turn"] != in.turn.String() {
+		t.Errorf("origin = %v, %v, want the turn", origin(answer), err)
 	}
-	if len(set) != 3 || set["authorization"] != "Bearer used" || set["x-org"] != "aviary" || set[SandboxHeader] != "1" ||
-		!slices.Equal(mutation.GetRemoveHeaders(), []string{ServerHeader}) {
-		t.Errorf("mutation = %v, want the server's two headers, the sandbox's mark and the server's name removed", mutation)
-	}
-	if origin(answer)["turn"] != in.turn.String() {
-		t.Errorf("origin = %v, want the turn", origin(answer))
-	}
-
-	refused("a server that the agent does not use", to(in.unused.ID), typev3.StatusCode_Forbidden)
-	refused("a server that does not exist", to(uuid.New()), typev3.StatusCode_Forbidden)
+	without("a server that the agent does not use", to(in.unused.ID))
+	without("a server that does not exist", to(uuid.New()))
 	elsewhere := to(in.used.ID)
 	elsewhere.host = "evil.example.com"
 	refused("another host", elsewhere, typev3.StatusCode_Forbidden)
@@ -420,6 +437,22 @@ func TestHeadersOfAnMcpServer(t *testing.T) {
 	if answer, err := in.process(passing); err != nil || answer.GetImmediateResponse() != nil || answer.GetRequestHeaders().GetResponse() != nil {
 		t.Errorf("on a leg that reads no requests: %v, %v, want the request unchanged", answer, err)
 	}
+
+	// The session turns a server on, and the agent's off, while the turn
+	// runs.
+	for server, on := range map[uuid.UUID]bool{in.unused.ID: true, in.used.ID: false} {
+		if err := in.store.SetSessionMcpServer(ctx, in.session, server, on); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if set := given("a server that the session turned on", to(in.unused.ID)); set["authorization"] != "Bearer unused" {
+		t.Errorf("headers set = %v, want those of the server that the session turned on", set)
+	}
+	without("a server that the session turned off", to(in.used.ID))
+	if _, _, err := in.store.EndTurn(ctx, in.turn, false, store.Failure{Reason: store.FailureRunner}); err != nil {
+		t.Fatal(err)
+	}
+	without("after the turn ended", to(in.unused.ID))
 }
 
 // An endpoint of a user's token gets the token of the turn's sender, while it

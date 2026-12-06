@@ -53,8 +53,8 @@ const SandboxHeader = "x-aviary-sandbox"
 // dynamic metadata: the session of the sandbox, and the turn that runs in it
 // or, between turns, the last turn that ran, with its agent, the agent's
 // space and the turn's sender. A request that names an MCP server gets the
-// server's headers, and every request that the gateway reads gets
-// SandboxHeader. An error refuses the request.
+// server's headers if the server is on in a turn that runs, and every request
+// that the gateway reads gets SandboxHeader. An error refuses the request.
 func (s *Service) Process(stream extprocv3.ExternalProcessor_ProcessServer) error {
 	for {
 		request, err := stream.Recv()
@@ -94,8 +94,9 @@ func (s *Service) Process(stream extprocv3.ExternalProcessor_ProcessServer) erro
 }
 
 // mcp answers a request that names an MCP server: it replaces the name with
-// the server's headers, or refuses the request with the reason. A request on
-// a leg that does not read requests is left as it is.
+// the server's headers, which are none while the server is not on in a turn
+// that runs, or refuses the request with the reason. A request on a leg that
+// does not read requests is left as it is.
 func (s *Service) mcp(ctx context.Context, request *extprocv3.ProcessingRequest, id string, sessionID uuid.UUID, named string, answer *extprocv3.ProcessingResponse) error {
 	to, read, err := destination(request)
 	if !read {

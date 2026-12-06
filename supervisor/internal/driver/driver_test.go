@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -1492,10 +1493,10 @@ func TestAHarnessThatAnInstallationHas(t *testing.T) {
 }
 
 // MCP servers can share a host, and a path, with each other and with the
-// provider. The gateway reads the requests to a server with headers, which
-// name their server for the Supervisor to put its headers into, and passes
-// the TLS of other servers through. A server that the harness runs itself
-// gets its command as it is.
+// provider. The gateway reads the requests to every server at a URL, and
+// those to a server with headers name their server for the Supervisor to put
+// its headers into. A server that the harness runs itself gets its command as
+// it is.
 func TestTheMcpServersOfATurn(t *testing.T) {
 	i := install(t)
 	driver, _ := i.supervisor()
@@ -1562,9 +1563,9 @@ func TestTheMcpServersOfATurn(t *testing.T) {
 		egress.Secrets[0].URI != gateway.ProviderKey(provider.ID, at) || egress.Secrets[1].URI != gateway.ProviderHeader(provider.ID, at, "x-team") {
 		t.Errorf("what the gateway puts into the sandbox's requests = %+v, want the provider's key and header", egress.Secrets)
 	}
-	if !slices.Equal(egress.Read, []sandbox.Host{at, tools, tools}) || !slices.Contains(egress.Hosts, sandbox.Host{TLS: true, Name: "tools.example.com", Port: 8443}) ||
-		slices.Contains(egress.Hosts, at) {
-		t.Errorf("egress of the sandbox = %+v, want the servers with headers read, and the one without passed through", egress)
+	elsewhere := sandbox.Host{TLS: true, Name: "tools.example.com", Port: 8443}
+	if !slices.Equal(egress.Read, []sandbox.Host{at, tools, tools, elsewhere}) || !slices.Equal(egress.Hosts, i.config.Hosts) {
+		t.Errorf("egress of the sandbox = %+v, want the installation's hosts, and the servers read", egress)
 	}
 }
 
@@ -1609,39 +1610,51 @@ func TestTheMcpServersOfASession(t *testing.T) {
 	}
 }
 
-// A turn that opens the egress of an awake sandbox to more hosts waits for
-// the sandbox to take the change before its runner has it, since the harness
-// reaches its MCP servers as it starts again. A turn whose egress opens to
-// nothing more does not wait.
-func TestATurnWaitsForTheEgressThatItOpens(t *testing.T) {
-	const settles = time.Second
-	i := install(t, func(config *Config) { config.EgressSettles = settles })
+// A sandbox may reach every MCP server of its agent's space at a URL, so its
+// egress stays as its session turns servers on and off. A server that is
+// registered in the space joins the egress with the session's next turn.
+func TestTheEgressOfASandboxHasTheServersOfItsSpace(t *testing.T) {
+	i := install(t)
 	driver, _ := i.supervisor()
 	web, err := i.store.CreateMcpServer(ctx, store.McpServer{Name: "web", Transport: store.TransportHTTP, URL: "https://web.example.com/mcp"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	session := i.session(store.Agent{})
-	run := func(text string) time.Duration {
+	// run runs a turn of the session, and returns the servers that its
+	// harness is given and the egress of its sandbox.
+	run := func(text string) ([]string, sandbox.Egress) {
 		t.Helper()
-		began := time.Now()
 		turn := i.send(driver, session, text)
 		given := i.service.TurnWith(t, turn.ID.String())
-		took := time.Since(began)
 		given.Tell("started", started)
 		given.Tell("finished", finished)
 		i.ended(turn.ID)
-		return took
+		var names []string
+		for _, server := range given.McpServers {
+			names = append(names, server.Name)
+		}
+		return names, i.service.Made()[given.Sandbox].Egress
 	}
-	run("first")
-	if err := i.store.SetSessionMcpServer(ctx, session.ID, web.ID, true); err != nil {
+	webHost := sandbox.Host{TLS: true, Name: "web.example.com", Port: 443}
+	names, first := run("first")
+	if len(names) != 0 || !slices.Equal(first.Read, []sandbox.Host{webHost}) {
+		t.Errorf("the first turn has the servers %v and the egress %+v, want none, and web read", names, first)
+	}
+	for _, on := range []bool{true, false} {
+		if err := i.store.SetSessionMcpServer(ctx, session.ID, web.ID, on); err != nil {
+			t.Fatal(err)
+		}
+		names, egress := run(fmt.Sprintf("web on: %t", on))
+		if slices.Equal(names, []string{"web"}) != on || !reflect.DeepEqual(egress, first) {
+			t.Errorf("with web on: %t, the turn has the servers %v and the egress %+v, want that of the first turn", on, names, egress)
+		}
+	}
+	if _, err := i.store.CreateMcpServer(ctx, store.McpServer{Name: "docs", Transport: store.TransportHTTP, URL: "http://docs.example.com/mcp"}); err != nil {
 		t.Fatal(err)
 	}
-	if took := run("with web"); took < settles {
-		t.Errorf("the turn that opens the egress began in %s, want at least %s", took, settles)
-	}
-	if took := run("again"); took >= settles {
-		t.Errorf("the turn with the same egress began in %s, want less than %s", took, settles)
+	if _, egress := run("after docs"); !slices.Equal(egress.Read, []sandbox.Host{webHost, {Name: "docs.example.com", Port: 80}}) {
+		t.Errorf("the egress after docs was registered = %+v, want web and docs read", egress)
 	}
 }
 

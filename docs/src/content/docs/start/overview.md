@@ -29,8 +29,9 @@ messages.
   tokens never reach a sandbox: the egress gateway adds them to requests on
   their way out.
 - **Controlled and traceable egress.** A sandbox reaches only the hosts that
-  the installation and its turn allow, and every connection is logged with
-  the turn, session, agent, space and user that it is for.
+  the installation allows, its model provider and its space's MCP servers.
+  Every connection is logged with the turn, session, agent, space and user
+  that it is for.
 - **A person in the loop.** When a harness asks a person for permission,
   the turn waits for the answer while its sandbox sleeps.
 - **Sign-in with your identity provider.** Callers can
@@ -90,8 +91,8 @@ Aviary is at an early stage and has only run on a local cluster.
   as secrets, or in a space's Vault or OpenBao. Other secret stores are not
   supported.
 - **No inspection of what an agent sends.** The egress gateway reads only
-  the requests to model providers and to MCP servers with headers; other
-  HTTPS passes through unread.
+  the requests to model providers and MCP servers; other HTTPS passes
+  through unread.
 - **No measured token usage.** A turn's usage is what its harness reports.
 - **No copy of an ended session's files.** The sandbox is deleted with its
   snapshot.

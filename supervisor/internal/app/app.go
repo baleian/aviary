@@ -712,8 +712,7 @@ func gatewayTLS() (*tls.Config, error) {
 }
 
 func driverConfig() (driver.Config, error) {
-	// A turn waits a little longer than a sandbox keeps its egress policy.
-	config := driver.Config{EgressSettles: sandbox.EgressPolicyTTL + 500*time.Millisecond}
+	var config driver.Config
 	var err error
 	if config.Harnesses, err = harnessSettings(); err != nil {
 		return config, err

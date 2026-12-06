@@ -49,7 +49,7 @@ const (
 // *sandbox.Client.
 type Sandboxes interface {
 	Create(ctx context.Context, request sandbox.Request) error
-	SetEgress(ctx context.Context, name string, egress sandbox.Egress) (bool, error)
+	SetEgress(ctx context.Context, name string, egress sandbox.Egress) error
 	Sandbox(ctx context.Context, name string) (sandbox.Sandbox, error)
 	Sandboxes(ctx context.Context, atespaces []string) ([]sandbox.Sandbox, error)
 	Resume(ctx context.Context, name string) error
@@ -83,11 +83,6 @@ type Config struct {
 	// the message, which includes waking the sandbox on its worker. Zero means
 	// no limit.
 	MaxStartup time.Duration
-	// EgressSettles is how long a turn waits, in an awake sandbox whose
-	// egress the turn opens to more hosts, for the sandbox to take the
-	// change: the harness reaches the turn's MCP servers as it starts again.
-	// Zero means no wait.
-	EgressSettles time.Duration
 	// MaxTurn limits the time a turn runs after it is dispatched, not
 	// counting the time that it waits for a person.
 	MaxTurn time.Duration

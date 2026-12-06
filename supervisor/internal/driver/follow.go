@@ -347,23 +347,13 @@ func (d *Driver) attempt(ctx, following context.Context, r *run, given bool) (*s
 	}
 	// The sandbox runs although the session does not record it as awake, as
 	// when the dispatcher woke it up.
-	awake := turn.SandboxState == store.SandboxAwake
-	if !awake {
+	if turn.SandboxState != store.SandboxAwake {
 		d.awaken(ctx, r, id)
 	}
-	// The turn's provider or servers may differ from the last turn's.
-	opened, err := d.sandboxes.SetEgress(following, id, set.egress)
-	if err != nil {
+	// The agent's provider or the servers of its space may have changed
+	// since the last turn.
+	if err := d.sandboxes.SetEgress(following, id, set.egress); err != nil {
 		return nil, fmt.Errorf("set the egress of the sandbox: %w", err)
-	}
-	if opened && awake && d.config.EgressSettles > 0 {
-		// A sandbox that was awake can still hold the policy of the turn
-		// before, which a harness that starts again would meet.
-		select {
-		case <-time.After(d.config.EgressSettles):
-		case <-following.Done():
-			return nil, following.Err()
-		}
 	}
 	// The runner may get the turn even if the request fails.
 	r.give()

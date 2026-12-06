@@ -78,8 +78,7 @@ The change applies from the session's next turn: a turn that runs keeps the
 servers that it began with, but the egress gateway puts the values of a
 server's headers into no request once the server is off. A server that the
 session did not turn on or off follows the agent as the agent's servers
-change. The turn after a change that lets the sandbox reach a host that it
-could not begins a few seconds later, while the sandbox takes the change.
+change.
 
 Where callers sign in, only administrators, and the session's owner if an
 editor of the agent's space, change a session's servers, since the space's

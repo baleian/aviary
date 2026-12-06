@@ -413,55 +413,41 @@ func (c *Client) Create(ctx context.Context, request Request) error {
 	if err != nil && status.Code(err) != codes.AlreadyExists {
 		return fmt.Errorf("create actor %s: %w", id, err)
 	}
-	_, err = c.setEgress(ctx, id, request.Egress, false)
-	return err
+	return c.setEgress(ctx, id, request.Egress, false)
 }
 
-// EgressPolicyTTL is how long a sandbox keeps the egress policy that it
-// read before it reads it again: Substrate's tunnel in the sandbox caches
-// it so.
-const EgressPolicyTTL = 5 * time.Second
-
-// SetEgress sets where the sandbox may connect, and reports whether it may
-// now connect where it could not. The sandbox applies the change once its
-// policy expires, within EgressPolicyTTL, and the egress gateway applies it
-// except to TLS connections that it passes through and that are already
-// open.
-func (c *Client) SetEgress(ctx context.Context, name string, egress Egress) (bool, error) {
+// SetEgress sets where the sandbox may connect. The sandbox and the egress
+// gateway apply the change after a short delay, except to TLS connections
+// that the gateway passes through and that are already open.
+func (c *Client) SetEgress(ctx context.Context, name string, egress Egress) error {
 	return c.setEgress(ctx, name, egress, true)
 }
 
 // setEgress gives the sandbox the egress. The sandbox's current egress is
 // replaced only if replace is set.
-// setEgress creates the sandbox's policy, or replaces the one that it has if
-// replace is set, and reports whether the sandbox may now connect where it
-// could not: whether the policy has a rule that it did not have.
-func (c *Client) setEgress(ctx context.Context, name string, egress Egress, replace bool) (bool, error) {
+func (c *Client) setEgress(ctx context.Context, name string, egress Egress, replace bool) error {
 	rules, err := egress.rules()
 	if err != nil {
-		return false, err
+		return err
 	}
 	policy := &ateapi.EgressPolicy{Metadata: &ateapi.ResourceMetadata{Atespace: c.ref(name).GetAtespace(), Name: "default"}, Rules: rules}
 	_, err = c.control.CreateActorEgressPolicy(ctx, &ateapi.CreateActorEgressPolicyRequest{Actor: c.ref(name), EgressPolicy: policy})
 	if status.Code(err) != codes.AlreadyExists {
-		return err == nil && len(rules) > 0, found(name, err)
+		return found(name, err)
 	}
 	if !replace {
-		return false, nil
+		return nil
 	}
 	current, err := c.control.GetActorEgressPolicy(ctx, &ateapi.GetActorEgressPolicyRequest{Actor: c.ref(name), Name: "default"})
 	if err != nil {
-		return false, found(name, err)
+		return found(name, err)
 	}
 	if proto.Equal(&ateapi.EgressPolicy{Rules: current.GetRules()}, &ateapi.EgressPolicy{Rules: rules}) {
-		return false, nil
+		return nil
 	}
-	opened := slices.ContainsFunc(rules, func(rule *ateapi.EgressRule) bool {
-		return !slices.ContainsFunc(current.GetRules(), func(had *ateapi.EgressRule) bool { return proto.Equal(had, rule) })
-	})
 	policy.Metadata.Uid, policy.Metadata.Version = current.GetMetadata().GetUid(), current.GetMetadata().GetVersion()
 	_, err = c.control.UpdateActorEgressPolicy(ctx, &ateapi.UpdateActorEgressPolicyRequest{Actor: c.ref(name), EgressPolicy: policy})
-	return opened && err == nil, found(name, err)
+	return found(name, err)
 }
 
 // found wraps the error of a call about the named sandbox, and reports
