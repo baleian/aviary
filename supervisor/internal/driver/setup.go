@@ -101,23 +101,22 @@ func (d *Driver) setUp(ctx context.Context, turn store.FollowedTurn) (setup, err
 	if err != nil {
 		return setup{}, fmt.Errorf("get the MCP servers of the turn's session: %w", err)
 	}
-	// Names come from all of the space's servers, so that a server's tools
-	// keep their names whichever servers a session turns on.
 	spaceServers, err := d.store.McpServers(ctx, agent.Space)
 	if err != nil {
 		return setup{}, fmt.Errorf("get the MCP servers of the agent's space: %w", err)
 	}
-	names := serverNames(spaceServers)
-	of := make(map[uuid.UUID]int, len(spaceServers))
-	for i, server := range spaceServers {
-		of[server.ID] = i
+	byID := make(map[uuid.UUID]store.McpServer, len(spaceServers))
+	for _, server := range spaceServers {
+		byID[server.ID] = server
 	}
+	var servers []store.McpServer
 	for _, name := range on[turn.SessionID] {
-		i, found := of[name.ID]
-		if !found {
-			continue
+		if server, found := byID[name.ID]; found {
+			servers = append(servers, server)
 		}
-		server := spaceServers[i]
+	}
+	names := serverNames(servers)
+	for i, server := range servers {
 		given := sandbox.McpServer{ID: server.ID, Name: names[i], Transport: server.Transport}
 		if server.Transport == store.TransportStdio {
 			given.Command, given.Args, given.Env = server.Command, server.Args, server.Env
@@ -165,8 +164,8 @@ const maxServerName = 32
 // serverNames returns the name that a harness is given for each of the
 // servers, which also names the server's tools to the agent's model: the
 // server's own name in lowercase letters, digits and hyphens. Servers whose
-// names come out the same are numbered, and one whose name has none of these
-// characters is named after its ID.
+// names come out the same are numbered in their order, and one whose name has
+// none of these characters is named after its ID.
 func serverNames(servers []store.McpServer) []string {
 	names := make([]string, len(servers))
 	for i, server := range servers {

@@ -59,9 +59,8 @@ aviary agents update helper --mcp search --mcp time
 
 `--mcp` replaces all the agent's servers. The agent uses them from its next
 turn. The harness names a server's tools after the server's name, in
-lowercase letters, digits and hyphens. Two servers of a space whose names
-come out the same are numbered in the order in which they were registered,
-so that a server's tools keep their names whichever servers a turn uses.
+lowercase letters, digits and hyphens; two servers of a turn whose names
+come out the same are numbered, in the order in which they were registered.
 
 ## Turn servers on and off in a session
 

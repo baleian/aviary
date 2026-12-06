@@ -1568,9 +1568,9 @@ func TestTheMcpServersOfATurn(t *testing.T) {
 	}
 }
 
-// A session turns servers of its space on and off for its next turns, and a
-// server's tools keep their names whichever servers a turn has: servers
-// whose names come out the same are numbered in the order of the space's.
+// A session turns servers of its space on and off for its next turns. Servers
+// of a turn whose names come out the same are numbered, in the order in which
+// they were registered.
 func TestTheMcpServersOfASession(t *testing.T) {
 	i := install(t)
 	driver, _ := i.supervisor()
@@ -1592,8 +1592,8 @@ func TestTheMcpServersOfASession(t *testing.T) {
 	}
 	first := i.send(driver, session, "first")
 	given := i.service.Turn(t)
-	if got := names(given); !slices.Equal(got, []string{"files-2", "web"}) {
-		t.Errorf("the servers of the agent's turn = %v, want files-2 and web", got)
+	if got := names(given); !slices.Equal(got, []string{"files", "web"}) {
+		t.Errorf("the servers of the agent's turn = %v, want files and web", got)
 	}
 	given.Tell("started", started)
 	given.Tell("finished", finished)
