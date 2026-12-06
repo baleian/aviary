@@ -213,11 +213,20 @@ func (c *Client) ReplaceAgent(ctx context.Context, id string, agent v1.Agent) (v
 	return replaced, c.do(ctx, http.MethodPut, "/v1/agents/"+url.PathEscape(id), agent, &replaced)
 }
 
-// ProviderModels returns the models that the provider's endpoint lists, by
-// name.
-func (c *Client) ProviderModels(ctx context.Context, id string) ([]string, error) {
-	var listed v1.Models
-	return listed.Models, c.do(ctx, http.MethodGet, "/v1/providers/"+url.PathEscape(id)+"/models", nil, &listed)
+// CheckProvider checks the provider, which the API does not keep: whether
+// its endpoint answers, and the models that it lists. A provider with an ID
+// is checked with the values that the API keeps for it.
+func (c *Client) CheckProvider(ctx context.Context, provider v1.Provider) (v1.Check, error) {
+	var checked v1.Check
+	return checked, c.do(ctx, http.MethodPost, "/v1/providers/check", provider, &checked)
+}
+
+// CheckMcpServer checks the MCP server at a URL, which the API does not
+// keep: whether it answers, and the tools that it lists. A server with an ID
+// is checked with the values that the API keeps for it.
+func (c *Client) CheckMcpServer(ctx context.Context, server v1.McpServer) (v1.Check, error) {
+	var checked v1.Check
+	return checked, c.do(ctx, http.MethodPost, "/v1/mcp-servers/check", server, &checked)
 }
 
 func (c *Client) DeleteAgent(ctx context.Context, id string) error {

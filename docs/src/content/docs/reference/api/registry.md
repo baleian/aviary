@@ -50,9 +50,9 @@ an editor, and the agents of those in which it has a role.
 | Request | Does |
 | --- | --- |
 | `POST /v1/providers` | Registers a provider. `201 Created` with the provider. |
+| `POST /v1/providers/check` | [Checks](#check-a-provider) a provider, without keeping it. |
 | `GET /v1/providers` | Lists the providers, oldest first: `{"providers": […]}`. |
 | `GET /v1/providers/{provider}` | Returns the provider. |
-| `GET /v1/providers/{provider}/models` | Lists the provider's [models](#models-of-a-provider): `{"models": […]}`. |
 | `PUT /v1/providers/{provider}` | Replaces the provider's name, URL, headers and key. |
 | `DELETE /v1/providers/{provider}` | Deletes the provider. `204 No Content`, or `409 provider_in_use` while an agent uses it. |
 
@@ -96,29 +96,37 @@ A header has its form beside its name, as in
 `{"name": "x-tenant", "value": "acme"}`. Either way, the egress gateway puts
 the value into the requests, and sandboxes never get it.
 
-### Models of a provider
+### Check a provider
 
-`GET /v1/providers/{provider}/models` asks the provider's endpoint for its
-models, at `GET {url}/models`, with the provider's key and headers, as the
-turns' model requests carry them, or with the caller's token for a provider
-that takes the users' tokens. It lists the models that the endpoint lists
-in the OpenAI API's form, `{"data": [{"id": "…"}]}`, by name, sorted:
+`POST /v1/providers/check` checks a provider without keeping it. The body is
+a provider as `POST /v1/providers` takes it, or, with the `id` of a kept
+one, as `PUT /v1/providers/{provider}` does, to check it with the values
+that it keeps. The Supervisor asks the endpoint for its models, at
+`GET {url}/models`, with the provider's key and headers as the turns' model
+requests carry them, or with the caller's token for a provider that takes
+the users' tokens, and tells what it found:
 
 ```json
-{"models": ["gpt-4o", "gpt-4o-mini"]}
+{"reached": true, "status": 200, "models": ["gpt-4o", "gpt-4o-mini"]}
 ```
+
+| Field | |
+| --- | --- |
+| `reached` | Whether the endpoint answered, whatever it answered: some endpoints do not list their models to everyone. |
+| `status` | The HTTP status of the endpoint's answer, if it answered. |
+| `reason` | Why the endpoint was not reached, such as that it did not answer within 10 seconds or refused the connection, or why it listed no models. |
+| `models` | The names of the models that the endpoint listed in the OpenAI API's form, `{"data": [{"id": "…"}]}`, sorted, if it listed them. |
 
 The Supervisor asks the endpoint itself, rather than a sandbox. It does not
 reach the loopback and link-local addresses of its own host, nor the
-metadata servers of clouds, and it follows no redirect. An endpoint that
-does not answer within 10 seconds, that refuses, or whose answer is not such
-a list gets `502 models_unlisted`, with a message that says why.
+metadata servers of clouds, and it follows no redirect.
 
 ## MCP servers
 
 | Request | Does |
 | --- | --- |
 | `POST /v1/mcp-servers` | Registers a server. `201 Created` with the server. |
+| `POST /v1/mcp-servers/check` | [Checks](#check-an-mcp-server) a server at a URL, without keeping it. |
 | `GET /v1/mcp-servers` | Lists the servers, oldest first: `{"mcp_servers": […]}`. |
 | `GET /v1/mcp-servers/{server}` | Returns the server. |
 | `PUT /v1/mcp-servers/{server}` | Replaces the server. |
@@ -143,6 +151,16 @@ a list gets `502 models_unlisted`, with a message that says why.
 | `transport` | Required. `http` for a server at a URL, over Streamable HTTP, or `stdio` for a command that the harness runs in the sandbox. |
 | `url`, `headers`, `auth` | With `http` only. As a provider's, with at most 20 headers, which may include `authorization` unless `auth` is `user_token`, and with [values](#values) of the same forms. |
 | `command`, `args`, `env` | With `stdio` only. The command, required, its arguments, and its environment variables, as an object of names and values. They reach the sandbox as they are. Names have letters, digits and `_`, and do not begin with a digit; no text has a NUL character. |
+
+### Check an MCP server
+
+`POST /v1/mcp-servers/check` checks a server at a URL as
+[`POST /v1/providers/check`](#check-a-provider) checks a provider: the body
+is a server as `POST /v1/mcp-servers` takes it, or with the `id` of a kept
+one. The Supervisor connects to the server as a harness does, with its
+headers, and asks for its tools: `tools` are their names, sorted, if it
+listed them. A server over `stdio` is not checked, since the harness runs it
+in the sandbox: `400 invalid_request`.
 
 ## Agents
 

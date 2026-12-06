@@ -388,27 +388,39 @@ const modelsWait = 12 * time.Second
 // modelOptions returns the options of an agent's model: the models that the
 // provider lists, after the agent's model if they do not have it, and last
 // the option to type the model, which says why if none loaded.
-func modelOptions(e *env, provider, model string) []huh.Option[string] {
+func modelOptions(e *env, provider v1.Provider, model string) []huh.Option[string] {
 	ctx, cancel := context.WithTimeout(e.ctx, modelsWait)
 	defer cancel()
-	listed, err := e.api.ProviderModels(ctx, provider)
+	checked, err := e.api.CheckProvider(ctx, provider)
 	var options []huh.Option[string]
-	if model != "" && !slices.Contains(listed, model) {
+	if model != "" && !slices.Contains(checked.Models, model) {
 		options = append(options, huh.NewOption(model+"  "+mutedStyle.Render("the agent's"), model))
 	}
-	for _, name := range listed {
+	for _, name := range checked.Models {
 		options = append(options, huh.NewOption(name, name))
 	}
 	other := "Type a model name"
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
-		other += "  " + mutedStyle.Render("the provider's models did not load in "+modelsWait.String())
+		other += "  " + mutedStyle.Render("the provider was not checked in "+modelsWait.String())
 	case err != nil:
-		other += "  " + mutedStyle.Render("the provider's models did not load: "+explain(err))
-	case len(listed) == 0:
+		other += "  " + mutedStyle.Render("the provider was not checked: "+explain(err))
+	case checked.Models == nil:
+		other += "  " + mutedStyle.Render(checked.Reason)
+	case len(checked.Models) == 0:
 		other += "  " + mutedStyle.Render("the provider lists none")
 	}
 	return append(options, huh.NewOption(other, typed))
+}
+
+// providerIn returns the provider with the ID of those that the space holds.
+func (h held) providerIn(id string) v1.Provider {
+	for _, provider := range h.providers {
+		if provider.ID == id {
+			return provider
+		}
+	}
+	return v1.Provider{ID: id}
 }
 
 // agentForm returns the form that registers an agent in the space, from what
@@ -467,7 +479,7 @@ func agentForm(e *env, space v1.Space, h held, harnesses []string, had, from *v1
 				// change while its models load.
 				huh.NewGroup(
 					huh.NewSelect[string]().Title("Model").Description("The models that the provider lists. / filters them.").
-						OptionsFunc(func() []huh.Option[string] { return modelOptions(e, a.provider, model) }, &a.provider).
+						OptionsFunc(func() []huh.Option[string] { return modelOptions(e, h.providerIn(a.provider), model) }, &a.provider).
 						Value(&a.chosen).Height(12),
 				),
 				huh.NewGroup(

@@ -238,7 +238,7 @@ func installation() map[string]any {
 		"GET /v1/spaces":                      v1.Spaces{Spaces: []v1.Space{{Name: "default", Role: "member"}, team}},
 		"GET /v1/agents?space=team-a":         v1.Agents{Agents: []v1.Agent{reviewer}},
 		"GET /v1/providers?space=team-a":      v1.Providers{Providers: []v1.Provider{models}},
-		"GET /v1/providers/p1/models":         v1.Models{Models: []string{"big", "small"}},
+		"POST /v1/providers/check":            v1.Check{Reached: true, Status: 200, Models: []string{"big", "small"}},
 		"GET /v1/mcp-servers?space=team-a":    v1.McpServers{McpServers: []v1.McpServer{docs}},
 		"GET /v1/agents?space=default":        v1.Agents{},
 		"GET /v1/providers?space=default":     v1.Providers{},
@@ -433,15 +433,14 @@ func TestRegisteringAnAgent(t *testing.T) {
 // model that is typed.
 func TestAModelThatIsTyped(t *testing.T) {
 	responses := installation()
-	responses["GET /v1/providers/p1/models"] = refusal{http.StatusBadGateway,
-		v1.Error{Code: "models_unlisted", Message: "the provider answered 401 Unauthorized"}}
+	responses["POST /v1/providers/check"] = v1.Check{Reason: "the provider refused the connection"}
 	fake, api := serve(t, responses)
 	fake.set("POST /v1/agents", v1.Agent{ID: "a2", Name: "writer"})
 	a := open(t, api, "team-a")
 	press(t, a, "a", "n")
 	typing(t, a, "writer")
 	press(t, a, "enter", "enter", "enter", "enter")
-	shows(t, a, "Type a model name", "the provider's models did not load: the provider answered 401 Unauthorized")
+	shows(t, a, "Type a model name", "the provider refused the connection")
 	press(t, a, "enter")
 	typing(t, a, "custom")
 	press(t, a, "enter", "enter", "enter")

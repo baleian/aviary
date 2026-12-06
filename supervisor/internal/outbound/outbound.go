@@ -1,5 +1,5 @@
-// Package outbound connects the Supervisor to the model providers of the
-// spaces, to ask them for their models. It refuses addresses of the
+// Package outbound connects the Supervisor to the model providers and the
+// MCP servers of the spaces, to check them. It refuses addresses of the
 // Supervisor's own host and link, and of clouds' metadata servers, so that a
 // URL that an editor registers cannot reach into the Supervisor or its
 // node's metadata.

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"strings"
 
@@ -29,13 +30,19 @@ func providerShown(provider store.Provider, space string) v1.Provider {
 }
 
 // readProvider decodes and validates a request to create a provider, or to
-// replace the provider had. The provider keeps its stored secrets only while
-// its URL stays the same, so that they go to no other endpoint.
+// replace the provider had.
 func (a *api) readProvider(w http.ResponseWriter, r *http.Request, had *store.Provider) (store.Provider, error) {
 	var request v1.Provider
 	if err := decode(w, r, &request); err != nil {
 		return store.Provider{}, err
 	}
+	return a.providerOf(r.Context(), request, had)
+}
+
+// providerOf validates a provider that a request gives, to create, or to
+// replace the provider had. The provider keeps its stored secrets only while
+// its URL stays the same, so that they go to no other endpoint.
+func (a *api) providerOf(ctx context.Context, request v1.Provider, had *store.Provider) (store.Provider, error) {
 	if strings.TrimSpace(request.Name) == "" {
 		return store.Provider{}, invalid("name is required")
 	}
@@ -54,21 +61,21 @@ func (a *api) readProvider(w http.ResponseWriter, r *http.Request, had *store.Pr
 		}
 		had = &store.Provider{}
 	}
-	if read.Space, err = a.spaceOf(r.Context(), request.Space, read.Space); err != nil {
+	if read.Space, err = a.spaceOf(ctx, request.Space, read.Space); err != nil {
 		return store.Provider{}, err
 	}
-	space, err := a.spaceName(r.Context(), read.Space)
+	space, err := a.spaceName(ctx, read.Space)
 	if err != nil {
 		return store.Provider{}, err
 	}
-	if read.Headers, err = a.headersOf(r.Context(), request.Headers, maxProviderHeaders, false, had.Headers, keeps, read.HeaderPlace, space); err != nil {
+	if read.Headers, err = a.headersOf(ctx, request.Headers, maxProviderHeaders, false, had.Headers, keeps, read.HeaderPlace, space); err != nil {
 		return store.Provider{}, err
 	}
 	switch request.Auth {
 	case "":
 		read.Auth = store.AuthFixed
 		if request.APIKey != nil {
-			if read.APIKey, _, err = a.credentialOf(r.Context(), *request.APIKey, "api_key", read.KeyPlace(), space, had.APIKey, keeps); err != nil {
+			if read.APIKey, _, err = a.credentialOf(ctx, *request.APIKey, "api_key", read.KeyPlace(), space, had.APIKey, keeps); err != nil {
 				return store.Provider{}, err
 			}
 		}

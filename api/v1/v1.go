@@ -156,10 +156,20 @@ const (
 	TransportStdio = "stdio"
 )
 
-// Models is the response that lists the models of a model provider, as its
-// endpoint lists them, by name.
-type Models struct {
-	Models []string `json:"models"`
+// Check is the response that tells what the Supervisor found as it asked a
+// model provider for its models, or an MCP server for its tools, as the
+// turns' requests would: whether the endpoint answered, whatever it answered,
+// and what it listed.
+type Check struct {
+	Reached bool `json:"reached"`
+	// Status is the HTTP status of the endpoint's answer, if it answered.
+	Status int `json:"status,omitempty"`
+	// Reason says why the endpoint was not reached, or why it listed nothing.
+	Reason string `json:"reason,omitempty"`
+	// Models are the names of the provider's models, and Tools those of the
+	// server's tools, sorted, if the endpoint listed them.
+	Models []string `json:"models,omitzero"`
+	Tools  []string `json:"tools,omitzero"`
 }
 
 // McpServer is an MCP server, whose tools agents can use.
