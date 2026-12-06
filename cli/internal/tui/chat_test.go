@@ -193,7 +193,7 @@ func TestANewSession(t *testing.T) {
 	typing(t, a, "What day is it?")
 	press(t, a, "enter")
 	shows(t, a, "reviewer · The date", "● awake", "ada › What day is it?", "∴ The date first.",
-		"⏺ date", "⎿ Sunday", "It is Sunday.")
+		"● date", "└ Sunday", "It is Sunday.")
 	fake.mu.Lock()
 	given := slices.Clone(titles)
 	fake.mu.Unlock()
@@ -385,7 +385,7 @@ func TestTheMcpServersOfTheSessionForAMember(t *testing.T) {
 }
 
 // The conversation follows the turns that others send in the session, and
-// a message of one's own waits in the queue below them, until esc cancels it.
+// a message of one's own waits in the queue below them, until ctrl+x cancels it.
 // The session's events tell how full the context is.
 func TestFollowingOthers(t *testing.T) {
 	responses := installation()
@@ -407,13 +407,13 @@ func TestFollowingOthers(t *testing.T) {
 
 	typing(t, a, "Thanks")
 	press(t, a, "enter")
-	shows(t, a, "ada › Thanks", "◌ queued", "esc: cancel your queued message")
+	shows(t, a, "ada › Thanks", "◌ queued", "ctrl+x: cancel your queued message")
 	shown := screenOf(a)
 	if strings.Index(shown, "mia › And the tests?") > strings.Index(shown, "ada › Thanks") {
 		t.Errorf("the queued message is not below the turn that runs:\n%s", shown)
 	}
 
-	press(t, a, "esc")
+	press(t, a, "ctrl+x")
 	agent.mu.Lock()
 	cancelled := strings.Join(agent.cancelled, ",")
 	agent.mu.Unlock()
@@ -427,8 +427,8 @@ func TestFollowingOthers(t *testing.T) {
 func TestTheContextShown(t *testing.T) {
 	for window, want := range map[v1.ContextWindow]string{
 		{Used: 18342, Size: 258400}: "context 18k/258k (7%)",
-		{Used: 18342}:               "context 18k",
-		{Used: 18}:                  "context 18",
+		{Used: 18342}:               "context 18k tokens",
+		{Used: 18}:                  "context 18 tokens",
 	} {
 		if shown := contextOf(window); shown != want {
 			t.Errorf("contextOf(%+v) = %q, want %q", window, shown, want)

@@ -913,7 +913,7 @@ func TestAnAgentsSessions(t *testing.T) {
 
 	press(t, a, "enter")
 	shows(t, a, "reviewer · Review the release notes", "● awake",
-		"ada › Review the release notes", "∴ The notes first.", "⏺ cat NOTES.md", "⎿ v2: faster", "They say v2 is faster.",
+		"ada › Review the release notes", "∴ The notes first.", "● cat NOTES.md", "└ v2: faster", "They say v2 is faster.",
 		"⚠ the agent no longer remembers this turn", "mia › And the docs?", "✗ failed: the turn ran for longer than 1h")
 	shown := screenOf(a)
 	if strings.Index(shown, "ada ›") > strings.Index(shown, "mia ›") {

@@ -111,3 +111,13 @@ func orDash(text string) string {
 	}
 	return text
 }
+
+// errorView returns why a request failed as lines of a body, wrapped to
+// width cells.
+func errorView(err error, width int) string {
+	lines := strings.Split(ansi.Wrap(explain(err), max(width-2, 10), ""), "\n")
+	for i, line := range lines {
+		lines[i] = " " + errorStyle.Render(line)
+	}
+	return strings.Join(lines, "\n")
+}

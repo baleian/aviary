@@ -2,9 +2,13 @@ package tui
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"regexp"
+	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
@@ -29,6 +33,9 @@ type env struct {
 	a2aKnown bool
 }
 
+// noticeFor is how long a notice stays on the status line.
+const noticeFor = 4 * time.Second
+
 // newLine names the key that begins a new line in a field of many lines, as
 // the hints tell it: shift+enter, where the terminal tells it from enter, or
 // else ctrl+j, which does it in every terminal.
@@ -47,6 +54,11 @@ func shortcut(msg tea.KeyPressMsg) string {
 		return strings.ToLower(name)
 	}
 	return name
+}
+
+// helper is a screen that has a help screen, which the question mark opens.
+type helper interface {
+	help() []helpSection
 }
 
 // screen is a screen of the UI. The app keeps a stack of screens and shows
@@ -106,7 +118,12 @@ type (
 	statusMsg struct {
 		text   string
 		failed bool
+		// asks is set for a question that waits for a key, which stays.
+		asks bool
 	}
+	// statusExpired is the end of the time that the notice of the sequence
+	// stays.
+	statusExpired struct{ seq int }
 	// toMsg is a message for a screen, which reaches it wherever it is in the
 	// stack, and is dropped if it is gone.
 	toMsg struct {
@@ -135,25 +152,68 @@ func told(text string) tea.Cmd {
 	return func() tea.Msg { return statusMsg{text: text} }
 }
 
+// asked returns the command that shows a question that the next key answers.
+func asked(text string) tea.Cmd {
+	return func() tea.Msg { return statusMsg{text: text, asks: true} }
+}
+
 // refused returns the command that shows why a request failed.
 func refused(err error) tea.Cmd {
 	return func() tea.Msg { return statusMsg{text: explain(err), failed: true} }
 }
 
 // explain returns why a request failed, for a person: the API's reason, and
-// what to do about a missing sign-in.
+// what to do about a missing sign-in. It reads the A2A client's errors as
+// well, which carry the status of a refusal in their text.
 func explain(err error) string {
 	var refusal *client.Error
-	if !errors.As(err, &refusal) {
-		return err.Error()
+	if errors.As(err, &refusal) {
+		return refusalText(refusal.Status, refusal.Error())
 	}
-	switch refusal.Status {
+	if found := httpStatus.FindStringSubmatch(err.Error()); found != nil {
+		status, _ := strconv.Atoi(found[1])
+		if status == http.StatusUnauthorized || status == http.StatusForbidden {
+			return refusalText(status, reasonIn(found[2], status))
+		}
+	}
+	return err.Error()
+}
+
+// httpStatus finds the status that the A2A client reports for a response
+// that is not a success, and the body that follows it.
+var httpStatus = regexp.MustCompile(`unexpected HTTP status (\d{3})(?:: (?s:(.*)))?`)
+
+// reasonIn returns the reason that a response's body gives, or what the
+// status is called.
+func reasonIn(body string, status int) string {
+	body = strings.TrimSpace(body)
+	var parsed struct{ Message, Error string }
+	if json.Unmarshal([]byte(body), &parsed) == nil {
+		body = cmpOr(parsed.Message, parsed.Error)
+	}
+	return cmpOr(body, http.StatusText(status))
+}
+
+// cmpOr returns the first of the texts that is not empty.
+func cmpOr(texts ...string) string {
+	for _, text := range texts {
+		if text != "" {
+			return text
+		}
+	}
+	return ""
+}
+
+// refusalText says why a request was refused, and what to do about a missing
+// sign-in.
+func refusalText(status int, reason string) string {
+	switch status {
 	case http.StatusUnauthorized:
-		return "Sign-in required: " + refusal.Error() + ". Pass a token with --token-file or $AVIARY_TOKEN_FILE."
+		return "Sign-in required: " + reason + ". Pass a token with --token-file or $AVIARY_TOKEN_FILE."
 	case http.StatusForbidden:
-		return "Refused: " + refusal.Error()
+		return "Refused: " + reason
 	}
-	return refusal.Error()
+	return reason
 }
 
 // app is the UI: a stack of screens, with the status line.
@@ -163,6 +223,9 @@ type app struct {
 	width  int
 	height int
 	status statusMsg
+	// statusSeq counts the statuses, so that a notice's end takes down only
+	// that notice.
+	statusSeq int
 }
 
 func newApp(e *env, first ...screen) *app {
@@ -191,7 +254,10 @@ func (a *app) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.env.width = msg.Width
 		return a, a.top().update(a.bodySize())
 	case tea.KeyPressMsg:
-		a.status = statusMsg{}
+		if !a.status.failed {
+			// A failure stays until another status replaces it.
+			a.status = statusMsg{}
+		}
 		capturing := false
 		if c, ok := a.top().(capturer); ok {
 			capturing = c.capturing()
@@ -207,6 +273,10 @@ func (a *app) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if !capturing {
 				return a, a.close()
 			}
+		case "?":
+			if h, ok := a.top().(helper); ok && !capturing {
+				return a, push(newHelp(h.help()))
+			}
 		}
 	case pushMsg:
 		a.stack = append(a.stack, msg.to)
@@ -215,6 +285,16 @@ func (a *app) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a, a.close()
 	case statusMsg:
 		a.status = msg
+		a.statusSeq++
+		if msg.text == "" || msg.failed || msg.asks {
+			return a, nil
+		}
+		seq := a.statusSeq
+		return a, tea.Tick(noticeFor, func(time.Time) tea.Msg { return statusExpired{seq} })
+	case statusExpired:
+		if msg.seq == a.statusSeq {
+			a.status = statusMsg{}
+		}
 		return a, nil
 	case toMsg:
 		for _, s := range a.stack {
@@ -303,6 +383,9 @@ func (a *app) hintLine() string {
 		capturing = c.capturing()
 	}
 	if !capturing {
+		if _, ok := a.top().(helper); ok {
+			hints = append(hints, hint{"?", "help"})
+		}
 		if len(a.stack) > 1 {
 			hints = append(hints, hint{"esc", "back"})
 		}

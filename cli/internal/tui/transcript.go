@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"charm.land/lipgloss/v2"
 	"github.com/a2aproject/a2a-go/v2/a2a"
@@ -56,6 +57,10 @@ type turnBlock struct {
 	state  string
 	// why is why the turn failed.
 	why string
+	// created, started and ended are when the turn was queued, began and
+	// ended, where known, and used is the tokens that it used.
+	created, started, ended time.Time
+	used                    int64
 	// forgotten says what of the turn the agent no longer remembers.
 	forgotten string
 	// by is the stream whose task told the turn last: another stream of the
@@ -83,6 +88,16 @@ func blockOf(turn v1.Turn) *turnBlock {
 		if json.Unmarshal(encoded, &it) == nil {
 			b.items = append(b.items, it)
 		}
+	}
+	b.created = turn.CreatedAt
+	if turn.StartedAt != nil {
+		b.started = *turn.StartedAt
+	}
+	if turn.EndedAt != nil {
+		b.ended = *turn.EndedAt
+	}
+	if turn.Usage != nil {
+		b.used = turn.Usage.TotalTokens
 	}
 	if turn.Failure != nil {
 		if b.why = turn.Failure.Message; b.why == "" {
@@ -144,18 +159,20 @@ func (b turnBlock) render(width int) string {
 			lines = append(lines, strings.Repeat(" ", inset)+headingStyle.Render(line))
 		}
 	}
-	saidAny := false
+	// previous is the kind of the item before, which a thought or a message
+	// that follows a tool call or a message is set apart from.
+	previous := ""
 	for _, it := range b.items {
+		if it.Type == "message" && strings.TrimSpace(it.Text) == "" {
+			continue
+		}
+		if (it.Type == "message" || it.Type == "thought") && (previous == "tool_call" || previous == "message") {
+			lines = append(lines, "")
+		}
+		previous = it.Type
 		switch it.Type {
 		case "message":
-			if strings.TrimSpace(it.Text) == "" {
-				continue
-			}
-			if saidAny {
-				lines = append(lines, "")
-			}
 			lines = append(lines, indented(wrap(strings.TrimSpace(it.Text), 2), 2))
-			saidAny = true
 		case "thought":
 			lines = append(lines, "  "+mutedStyle.Italic(true).Render(cut("∴ "+oneLine(it.Text), width-2)))
 		case "tool_call":
@@ -163,9 +180,9 @@ func (b turnBlock) render(width int) string {
 			if title == "" {
 				title = it.Kind
 			}
-			lines = append(lines, "  "+toolMark(it.Status)+" "+cut(title, width-6))
+			lines = append(lines, "  "+toolMark(it.Status, ended(b.state))+" "+cut(title, width-6))
 			if output := outputOf(it.Output); output != "" {
-				lines = append(lines, "    "+mutedStyle.Render(cut("⎿ "+oneLine(output), width-6)))
+				lines = append(lines, "    "+mutedStyle.Render(cut("└ "+oneLine(output), width-6)))
 			}
 		case "plan":
 			done := 0
@@ -196,12 +213,16 @@ func (b turnBlock) render(width int) string {
 	switch b.state {
 	case v1.TurnQueued:
 		lines = append(lines, "  "+mutedStyle.Render("◌ queued"))
+	case v1.TurnCompleted:
+		if took := b.took(); took != "" {
+			lines = append(lines, "  "+mutedStyle.Render("✓ "+took))
+		}
 	case v1.TurnCancelled:
-		lines = append(lines, "  "+warnStyle.Render("■ cancelled"))
+		lines = append(lines, "  "+warnStyle.Render("■ cancelled")+mutedStyle.Render(b.tookAfter()))
 	case v1.TurnFailed:
-		lines = append(lines, "  "+errorStyle.Render(cut("✗ failed: "+b.why, width-2)))
+		lines = append(lines, "  "+errorStyle.Render(cut("✗ failed: "+b.why, width-2))+mutedStyle.Render(b.tookAfter()))
 	case v1.TurnExpired:
-		lines = append(lines, "  "+mutedStyle.Render("expired in the queue"))
+		lines = append(lines, "  "+mutedStyle.Render("expired in the queue"+b.tookAfter()))
 	}
 	if b.forgotten != "" {
 		lines = append(lines, "  "+warnStyle.Render("⚠ "+b.forgotten))
@@ -209,15 +230,55 @@ func (b turnBlock) render(width int) string {
 	return strings.Join(lines, "\n")
 }
 
-// toolMark marks a tool call by its status.
-func toolMark(status string) string {
-	switch status {
-	case "completed":
-		return goodStyle.Render("⏺")
-	case "failed":
-		return errorStyle.Render("⏺")
+// took says when a turn ended, how long it took and how many tokens it used,
+// such as "19:25 · 5s · 18 tokens", as far as it is known.
+func (b turnBlock) took() string {
+	var parts []string
+	if !b.ended.IsZero() {
+		parts = append(parts, clock(b.ended))
+		begun := b.started
+		if begun.IsZero() {
+			begun = b.created
+		}
+		if !begun.IsZero() && !b.ended.Before(begun) {
+			parts = append(parts, b.ended.Sub(begun).Round(time.Second).String())
+		}
 	}
-	return warnStyle.Render("⏺")
+	if b.used > 0 {
+		parts = append(parts, tokens(uint64(b.used))+" tokens")
+	}
+	return strings.Join(parts, " · ")
+}
+
+// tookAfter is took after a separator, or empty if nothing is known.
+func (b turnBlock) tookAfter() string {
+	if took := b.took(); took != "" {
+		return " · " + took
+	}
+	return ""
+}
+
+// clock returns the time of day, with the date if it is not today.
+func clock(t time.Time) string {
+	t = t.Local()
+	if y, m, d := t.Date(); func() bool { ny, nm, nd := time.Now().Date(); return y == ny && m == nm && d == nd }() {
+		return t.Format("15:04")
+	}
+	return t.Format("2006-01-02 15:04")
+}
+
+// toolMark marks a tool call by its status: a call that has not ended with
+// a turn that has is marked as interrupted.
+func toolMark(status string, interrupted bool) string {
+	switch {
+	case status == "completed":
+		return goodStyle.Render("●")
+	case status == "failed":
+		return errorStyle.Render("●")
+	case interrupted:
+		return mutedStyle.Render("●")
+	}
+	return warnStyle.Render("●")
 }
 
 // outputOf returns a tool call's output as text: the text in it, or else

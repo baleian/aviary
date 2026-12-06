@@ -183,11 +183,20 @@ func (b *turnBlock) apply(eventType string, data json.RawMessage) (title string)
 		return session.Title
 	case "turn.started":
 		b.state = v1.TurnRunning
+		if b.started.IsZero() {
+			b.started = time.Now()
+		}
 	case "turn.rewound":
 		// The turn's events follow again, from its start.
 		b.items = nil
 	case "turn.completed":
 		b.state = v1.TurnCompleted
+		var done struct {
+			Usage *v1.Usage `json:"usage"`
+		}
+		if json.Unmarshal(data, &done) == nil && done.Usage != nil {
+			b.used = done.Usage.TotalTokens
+		}
 	case "turn.failed":
 		var failure v1.Failure
 		_ = json.Unmarshal(data, &failure)
@@ -362,6 +371,7 @@ func (s *chatScreen) apply(st *stream, event a2a.Event) tea.Cmd {
 	case *a2a.Task:
 		b := blockOfTask(event)
 		b.by = st
+		released := false
 		if st.task == "" {
 			// The agent took the message.
 			st.task = b.id
@@ -374,9 +384,13 @@ func (s *chatScreen) apply(st *stream, event a2a.Event) tea.Cmd {
 				s.session.ID = event.ContextID
 				cmds = append(cmds, s.listen(), s.retitle(st.text))
 			}
-			cmds = append(cmds, s.release())
+			released = true
 		}
 		s.put(b)
+		if released {
+			// The held events of this task find its turn.
+			cmds = append(cmds, s.release())
+		}
 		s.ask(b, event, event.Status)
 	case *a2a.TaskStatusUpdateEvent:
 		b := s.block(string(event.TaskID))
@@ -389,6 +403,9 @@ func (s *chatScreen) apply(st *stream, event a2a.Event) tea.Cmd {
 			cmds = append(cmds, s.retitle(title))
 		}
 		b.state = stateOf(event.Status.State)
+		if ended(b.state) && b.ended.IsZero() {
+			b.ended = time.Now()
+		}
 		if b.state == v1.TurnFailed && b.why == "" {
 			b.why, _ = textOf(event.Status.Message)
 		}
