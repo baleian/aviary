@@ -84,10 +84,12 @@ deletes its sandbox, and `e` changes the agent.
 
 `n` on an agent begins a session, and `enter` on a session continues it.
 The conversation fills the screen: the agent and the session at the top,
-with the session's sandbox and, once its harness tells it, how full its
-context is, its turns, the oldest at the top, and the input at the bottom.
-The first message of a new session begins it, and titles it until the
-harness gives it a title of its own.
+with the session's MCP servers, the first three by name and the rest
+counted, its sandbox and, once its harness tells it, how full its context
+is, its turns, the oldest at the top, and the input at the bottom. The top
+follows the session as it changes, by any client: its title, its servers,
+and its sandbox as it wakes and sleeps. The first message of a new session
+begins it, and titles it until the harness gives it a title of its own.
 
 `enter` sends the message, and `shift+enter` or `ctrl+j` begins a new line.
 The agent's turn shows as it runs: what the agent thinks, the tools that it
@@ -103,6 +105,11 @@ message that waits in the queue, and otherwise goes back.
 When the agent's harness asks for permission, the request takes the place
 of the input with its options: `↑` `↓` and `enter`, or the option's
 number, send the answer. Anyone in the session may answer.
+
+`/mcp`, sent as a message, changes the session's MCP servers from its next
+message: pick the servers of the space, the agent's marked, or take the
+agent's again. To a member of the space, it names the servers that are on,
+which its editors change.
 
 ## Keys
 

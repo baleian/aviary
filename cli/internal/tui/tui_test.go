@@ -100,6 +100,14 @@ func (f *api) body(route string) string {
 	return f.sent[route]
 }
 
+// called reports whether a request was sent to the route.
+func (f *api) called(route string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	_, sent := f.sent[route]
+	return sent
+}
+
 // open returns the UI over the API, as Run starts it, once it has loaded,
 // which talks to the agent if it is given one.
 func open(t *testing.T, api *client.Client, space string, agent ...Remote) *app {

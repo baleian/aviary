@@ -93,7 +93,8 @@ func TestSessionEvents(t *testing.T) {
 		}
 		resumed = r.Header.Get("Last-Event-ID")
 		w.Header().Set("Content-Type", "text/event-stream")
-		w.Write([]byte(": keep-alive\n\nid: 1-0\nevent: task\ndata: {\"task\": \"t1\", \"seq\": 1}\n\n" +
+		w.Write([]byte("event: session\ndata: {\"id\": \"s1\", \"sandbox\": \"asleep\"}\n\n" +
+			": keep-alive\n\nid: 1-0\nevent: task\ndata: {\"task\": \"t1\", \"seq\": 1}\n\n" +
 			": keep-alive\n\nid: 2-0\nevent: task\ndata: {\"task\": \"t2\", \"seq\": 2, \"sender\": {\"issuer\": \"i\", \"subject\": \"mia\", \"name\": \"Mia\"}}\n\n" +
 			"id: 3-0\nevent: other\ndata: {}\n\nid: 4-0\nevent: context\ndata: {\"used\": 18342, \"size\": 258400}\n\n"))
 	}))
@@ -107,6 +108,10 @@ func TestSessionEvents(t *testing.T) {
 	defer stream.Close()
 	if resumed != "0-1" {
 		t.Errorf("Last-Event-ID = %q, want 0-1", resumed)
+	}
+	// The session as it is comes first, without an ID.
+	if session, err := stream.Next(); err != nil || session.Session == nil || session.Session.Sandbox != "asleep" || stream.Last() != "0-1" {
+		t.Errorf("the session event = %+v after %q, %v", session, stream.Last(), err)
 	}
 	first, err := stream.Next()
 	if err != nil || first.Task == nil || first.Task.Task != "t1" || first.Task.Seq != 1 || stream.Last() != "1-0" {

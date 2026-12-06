@@ -286,6 +286,15 @@ func (s *chatScreen) pull(st *stream) tea.Cmd {
 // told takes an event of the session: that a turn was queued, or how full
 // the context of the session's harness is.
 func (s *chatScreen) told(event client.Event) tea.Cmd {
+	if event.Session != nil {
+		s.session, s.toldSession = *event.Session, true
+		if s.titling {
+			// The request on its way gives the session this title.
+			s.session.Title = s.wanted
+		}
+		s.layout()
+		return nil
+	}
 	if event.Context != nil {
 		s.window = event.Context
 		return nil
@@ -363,7 +372,7 @@ func (s *chatScreen) apply(st *stream, event a2a.Event) tea.Cmd {
 			if s.session.ID == "" {
 				// The screen titles a new session by its first message.
 				s.session.ID = event.ContextID
-				cmds = append(cmds, s.listen(), s.loadSession(), s.retitle(st.text))
+				cmds = append(cmds, s.listen(), s.retitle(st.text))
 			}
 			cmds = append(cmds, s.release())
 		}
@@ -384,10 +393,6 @@ func (s *chatScreen) apply(st *stream, event a2a.Event) tea.Cmd {
 			b.why, _ = textOf(event.Status.Message)
 		}
 		s.ask(b, &a2a.Task{ID: event.TaskID, ContextID: event.ContextID}, event.Status)
-		if eventType == "turn.started" || ended(b.state) {
-			// Turns that begin and end change the session's sandbox.
-			cmds = append(cmds, s.loadSession())
-		}
 	case *a2a.TaskArtifactUpdateEvent:
 		b := s.block(string(event.TaskID))
 		if b == nil || b.by != st {

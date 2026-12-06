@@ -263,6 +263,86 @@ func TestAnApproval(t *testing.T) {
 	}
 }
 
+// sessionSaid returns the events of a session's stream that tell the session.
+func sessionSaid(t *testing.T, session v1.Session) sse {
+	t.Helper()
+	encoded, err := json.Marshal(session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sse("event: session\ndata: " + string(encoded) + "\n\n")
+}
+
+// The head of a conversation follows the session as its events tell it: its
+// sandbox as it sleeps, and its MCP servers, the first three by name and the
+// rest counted.
+func TestTheSessionAsItChanges(t *testing.T) {
+	responses := installation()
+	sessions(responses)
+	responses["GET /v1/sessions/s1/events"] = sessionSaid(t, v1.Session{
+		ID: "s1", AgentID: "a1", Title: "Review the release notes", Sandbox: "asleep", McpServers: []v1.SessionMcpServer{
+			{ID: "m1", Name: "docs"}, {ID: "m2", Name: "web"}, {ID: "m3", Name: "search"}, {ID: "m4", Name: "files"}, {ID: "m5", Name: "time"},
+		},
+	})
+	_, a := atReviewer(t, responses, newFakeAgent(nil))
+	press(t, a, "enter")
+	shows(t, a, "MCP docs, web, search +2 · ○ asleep", "/mcp MCP servers")
+}
+
+// /mcp changes the MCP servers of the session's next turns, for an editor of
+// the space: those of the space that the person picks, or the agent's.
+func TestTheMcpServersOfTheSession(t *testing.T) {
+	responses := installation()
+	sessions(responses)
+	on := v1.Session{ID: "s1", AgentID: "a1", Title: "Review the release notes", Sandbox: "awake",
+		McpServers: []v1.SessionMcpServer{{ID: "m1", Name: "docs"}}}
+	responses["GET /v1/sessions/s1/events"] = sessionSaid(t, on)
+	responses["GET /v1/mcp-servers?space=team-a"] = v1.McpServers{McpServers: []v1.McpServer{docs, {ID: "m2", Name: "web", Transport: v1.TransportHTTP}}}
+	for _, route := range []string{"PUT /v1/sessions/s1/mcp-servers/m1", "PUT /v1/sessions/s1/mcp-servers/m2", "DELETE /v1/sessions/s1/mcp-servers"} {
+		responses[route] = on
+	}
+	fake, a := atReviewer(t, responses, newFakeAgent(nil))
+	press(t, a, "enter")
+	shows(t, a, "MCP docs · ● awake")
+	typing(t, a, "/mcp")
+	press(t, a, "enter")
+	shows(t, a, "MCP servers of the session", "Choose them", "The agent's")
+	press(t, a, "enter")
+	shows(t, a, "docs  the agent's", "web")
+	press(t, a, "x", "down", "x", "enter")
+	shows(t, a, "The session takes these MCP servers from its next message.")
+	off, turnedOn := strings.TrimSpace(fake.body("PUT /v1/sessions/s1/mcp-servers/m1")), strings.TrimSpace(fake.body("PUT /v1/sessions/s1/mcp-servers/m2"))
+	if off != `{"enabled":false}` || turnedOn != `{"enabled":true}` {
+		t.Errorf("the requests sent docs %s and web %s, want docs off and web on", off, turnedOn)
+	}
+	if fake.called("DELETE /v1/sessions/s1/mcp-servers") {
+		t.Error("the session's servers were reset")
+	}
+	typing(t, a, "/mcp")
+	press(t, a, "enter", "down", "enter")
+	shows(t, a, "The session takes its agent's MCP servers from its next message.")
+	if !fake.called("DELETE /v1/sessions/s1/mcp-servers") {
+		t.Error("the session's servers were not reset to the agent's")
+	}
+}
+
+// To a member of the space, /mcp names the MCP servers of the session, which
+// the space's editors change.
+func TestTheMcpServersOfTheSessionForAMember(t *testing.T) {
+	responses := installation()
+	sessions(responses)
+	member := team
+	member.Role = "member"
+	responses["GET /v1/spaces"] = v1.Spaces{Spaces: []v1.Space{{Name: "default", Role: "member"}, member}}
+	responses["GET /v1/sessions/s1/events"] = sessionSaid(t, v1.Session{ID: "s1", AgentID: "a1", Sandbox: "awake",
+		McpServers: []v1.SessionMcpServer{{ID: "m1", Name: "docs"}, {ID: "m2", Name: "web"}}})
+	_, a := atReviewer(t, responses, newFakeAgent(nil))
+	press(t, a, "enter")
+	typing(t, a, "/mcp")
+	press(t, a, "enter")
+	shows(t, a, "MCP servers: docs, web. The space's editors change them.")
+}
+
 // The conversation follows the turns that others send in the session, and
 // a message of one's own waits in the queue below them, until esc cancels it.
 // The session's events tell how full the context is.

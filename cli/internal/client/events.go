@@ -47,9 +47,11 @@ func (c *Client) SessionEvents(ctx context.Context, session, after string) (*Eve
 	return &Events{body: response.Body, scanner: scanner, last: after}, nil
 }
 
-// Event is an event of a session: a turn that was queued, in Task, or how
-// full the context of the session's harness is, in Context.
+// Event is an event of a session: the session as it is now, in Session, a
+// turn that was queued, in Task, or how full the context of the session's
+// harness is, in Context.
 type Event struct {
+	Session *v1.Session
 	Task    *v1.SessionEvent
 	Context *v1.ContextWindow
 }
@@ -72,6 +74,9 @@ func (e *Events) Next() (Event, error) {
 			case kind == "context":
 				event.Context = &v1.ContextWindow{}
 				into = event.Context
+			case kind == "session":
+				event.Session = &v1.Session{}
+				into = event.Session
 			}
 			if into != nil {
 				if err := json.Unmarshal([]byte(strings.Join(data, "\n")), into); err != nil {

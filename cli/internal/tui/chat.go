@@ -37,6 +37,7 @@ const sending = "sending"
 // session with its first message.
 type chatScreen struct {
 	env   *env
+	space v1.Space
 	agent v1.Agent
 	// session is the session, whose ID is empty until the first message of
 	// a new conversation begins it.
@@ -48,6 +49,9 @@ type chatScreen struct {
 	// window is how full the context of the session's harness is, as the
 	// session's events last told it, if they have.
 	window *v1.ContextWindow
+	// toldSession reports that the session's events told the session, which
+	// they keep as it is from then on.
+	toldSession bool
 	// ctx is done when the screen closes, which ends its streams.
 	ctx    context.Context
 	stop   context.CancelFunc
@@ -88,10 +92,6 @@ type (
 		turns   []v1.Turn
 		err     error
 	}
-	sessionLoaded struct {
-		session v1.Session
-		err     error
-	}
 	sessionTitled struct {
 		title   string
 		session v1.Session
@@ -115,7 +115,7 @@ type (
 	cancelled   struct{ err error }
 )
 
-func newChat(e *env, agent v1.Agent, session v1.Session) *chatScreen {
+func newChat(e *env, space v1.Space, agent v1.Agent, session v1.Session) *chatScreen {
 	ctx, stop := context.WithCancel(e.ctx)
 	input := textarea.New()
 	input.ShowLineNumbers = false
@@ -134,7 +134,7 @@ func newChat(e *env, agent v1.Agent, session v1.Session) *chatScreen {
 	styles.Focused.Placeholder = mutedStyle
 	input.SetStyles(styles)
 	return &chatScreen{
-		env: e, agent: agent, session: session, ctx: ctx, stop: stop, followed: map[string]int{},
+		env: e, space: space, agent: agent, session: session, ctx: ctx, stop: stop, followed: map[string]int{},
 		scroll: viewport.New(), input: input,
 		spin: spinner.New(spinner.WithSpinner(spinner.MiniDot), spinner.WithStyle(keyStyle)),
 	}
@@ -208,16 +208,6 @@ func (s *chatScreen) load() tea.Cmd {
 	}
 }
 
-// loadSession returns the command that loads the session again, as its
-// sandbox changes.
-func (s *chatScreen) loadSession() tea.Cmd {
-	e, ctx, id := s.env, s.ctx, s.session.ID
-	return func() tea.Msg {
-		session, err := e.api.Session(ctx, id)
-		return toMsg{s, sessionLoaded{session, err}}
-	}
-}
-
 // retitle gives the session a title from the text, as the screen does with
 // the first message of a new session and with a title that the harness
 // gives the conversation.
@@ -272,7 +262,8 @@ func (s *chatScreen) update(msg tea.Msg) tea.Cmd {
 	case sessionTold:
 		if msg.err != nil {
 			msg.events.Close()
-			if s.ctx.Err() != nil {
+			if s.ctx.Err() != nil || s.session.EndedAt != nil {
+				// The stream of a session that has ended ends with it.
 				return nil
 			}
 			s.lastEvent = msg.events.Last()
@@ -287,7 +278,9 @@ func (s *chatScreen) update(msg tea.Msg) tea.Cmd {
 		if msg.err != nil {
 			return refused(msg.err)
 		}
-		s.session = msg.session
+		if !s.toldSession {
+			s.session = msg.session
+		}
 		for _, turn := range msg.turns {
 			// A turn that a stream told already is as new as the list.
 			if s.block(turn.ID) == nil {
@@ -297,15 +290,6 @@ func (s *chatScreen) update(msg tea.Msg) tea.Cmd {
 		s.layout()
 		s.refresh(true)
 		return s.followAll()
-	case sessionLoaded:
-		if msg.err == nil {
-			s.session = msg.session
-			if s.titling {
-				// The request on its way gives the session this title.
-				s.session.Title = s.wanted
-			}
-			s.layout()
-		}
 	case sessionTitled:
 		s.titling = false
 		switch {
@@ -437,6 +421,11 @@ func (s *chatScreen) send() tea.Cmd {
 	case s.session.ID == "" && len(s.sending) > 0:
 		// Another message would begin another session.
 		return told("The first message begins the session: wait until the agent takes it.")
+	}
+	if text == "/mcp" {
+		s.input.Reset()
+		s.layout()
+		return s.mcpServers()
 	}
 	s.input.Reset()
 	sent := &turnBlock{said: text, issuer: s.env.me.Issuer, subject: s.env.me.Subject, state: sending, changed: true}
@@ -621,6 +610,9 @@ func (s *chatScreen) head(width int) string {
 	right := mutedStyle.Render("new") + " "
 	if s.session.ID != "" {
 		right = sessionState(s.session, s.window) + " "
+		if servers := mcpSummary(s.session.McpServers); servers != "" {
+			right = mutedStyle.Render(servers+" · ") + right
+		}
 	}
 	gap := width - ansi.StringWidth(left) - ansi.StringWidth(right)
 	return left + strings.Repeat(" ", max(gap, 2)) + right
@@ -663,7 +655,28 @@ func (s *chatScreen) hints() []hint {
 	if s.asking != nil {
 		return []hint{{"↑↓", "choose"}, {"enter", "answer"}, {"pgup pgdn", "scroll"}, esc, {"ctrl+c", "quit"}}
 	}
-	return []hint{{"enter", "send"}, {newLine(s.env), "new line"}, {"pgup pgdn", "scroll"}, esc, {"ctrl+c", "quit"}}
+	return []hint{{"enter", "send"}, {newLine(s.env), "new line"}, {"/mcp", "MCP servers"}, {"pgup pgdn", "scroll"}, esc, {"ctrl+c", "quit"}}
+}
+
+// mcpShown is how many MCP servers the head names, before it counts the
+// rest.
+const mcpShown = 3
+
+// mcpSummary names the first of the MCP servers on in a session, and counts
+// the rest, such as "MCP docs, web, search +2", or is empty for none.
+func mcpSummary(servers []v1.SessionMcpServer) string {
+	if len(servers) == 0 {
+		return ""
+	}
+	var names []string
+	for _, server := range servers[:min(len(servers), mcpShown)] {
+		names = append(names, cut(server.Name, 20))
+	}
+	summary := "MCP " + strings.Join(names, ", ")
+	if more := len(servers) - mcpShown; more > 0 {
+		summary += fmt.Sprintf(" +%d", more)
+	}
+	return summary
 }
 
 // sessionState says what state a session is in: its sandbox's, how full its

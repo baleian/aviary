@@ -92,10 +92,10 @@ func (s *agentScreen) update(msg tea.Msg) tea.Cmd {
 		switch shortcut(msg) {
 		case "enter":
 			if len(s.shown) > 0 {
-				return push(newChat(s.env, s.agent, s.shown[s.list.cursor]))
+				return push(newChat(s.env, s.space, s.agent, s.shown[s.list.cursor]))
 			}
 		case "n":
-			return push(newChat(s.env, s.agent, v1.Session{}))
+			return push(newChat(s.env, s.space, s.agent, v1.Session{}))
 		case "a":
 			s.ended = !s.ended
 			s.show()
