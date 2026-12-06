@@ -40,7 +40,10 @@ JSON file, as `aviary agents create -f` takes it.
 ## Talk to an agent
 
 `enter` on an agent lists its sessions. `n` begins a session, and `enter`
-on a session continues it.
+on a session continues it. Where you sign in, you can read every session of the
+agent, and `m` lists only yours. Only a session's owner and administrators
+write in it, answer its requests, cancel its turns, retitle it and end it:
+for others the conversation is read-only.
 
 `enter` sends a message, and `shift+enter` or `ctrl+j` begins a new line.
 The conversation shows every turn of the session, whoever sends it. A
@@ -50,12 +53,13 @@ another person's running turn. `esc` leaves the conversation, and the turn
 goes on.
 
 When the harness asks for permission, pick an option with `↑` `↓` and
-`enter`, or type its number. Anyone in the session may answer. The request
+`enter`, or type its number. The request
 shows the command or file the call is about and a preview of the changes it
 makes. A tool call that changes files lists each file with the lines added and
 removed, and `ctrl+o` shows the changes.
 
-`/mcp` picks the MCP servers that the session uses from its next message, and
+`/mcp` picks the MCP servers that the session uses from its next message,
+for administrators and for the owner if an editor of the space, and
 `/help` lists the keys of a conversation.
 
 ## Keys
@@ -69,6 +73,7 @@ removed, and `ctrl+o` shows the changes.
 | `/` | Filter a list by name. `enter` opens the row, `esc` clears the filter. |
 | `n`, `e`, `d` | Register, change, or delete. On an agent, `n` begins a session. |
 | `x`, `a` | End the session under the cursor, and show ended sessions too. |
+| `m` | On an agent, list only your sessions, or everyone's. |
 | `pgup`, `pgdown` | Scroll a conversation. |
 | `r` | Reload. |
 | `q`, `ctrl+c` | Quit. In a conversation, only `ctrl+c`. |

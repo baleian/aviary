@@ -227,7 +227,7 @@ func (s *spaceScreen) update(msg tea.Msg) tea.Cmd {
 			s.env.me = *msg.me
 		}
 		if msg.err != nil {
-			return nil
+			return lost(msg.err)
 		}
 		if msg.space != nil {
 			s.space, s.named = *msg.space, false

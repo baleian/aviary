@@ -230,7 +230,7 @@ func (l *listing) update(msg tea.Msg) tea.Cmd {
 	case listingLoaded:
 		l.loaded, l.err = true, msg.err
 		if msg.err != nil {
-			return nil
+			return lost(msg.err)
 		}
 		l.held, l.harnesses = msg.held, msg.harnesses
 		if msg.a2a != nil {
@@ -305,7 +305,7 @@ func (l *listing) update(msg tea.Msg) tea.Cmd {
 				return func() tea.Msg { return statusMsg{text: text, failed: true} }
 			}
 			l.confirming = true
-			return asked("Delete " + l.name() + "? y deletes it, any other key keeps it.")
+			return asked("Delete " + l.name() + "?" + l.opens() + " y deletes it, any other key keeps it.")
 		}
 	}
 	return nil
@@ -314,6 +314,21 @@ func (l *listing) update(msg tea.Msg) tea.Cmd {
 // noun names the kind of resource.
 func (l *listing) noun() string {
 	return [...]string{"agent", "model provider", "MCP server"}[l.kind]
+}
+
+// opens tells, for an agent with sessions that go on, that they end with it.
+func (l *listing) opens() string {
+	if l.kind != agentsKind {
+		return ""
+	}
+	switch open := l.held.agents[l.list.index()].OpenSessions; open {
+	case 0:
+		return ""
+	case 1:
+		return " Its 1 open session ends."
+	default:
+		return fmt.Sprintf(" Its %d open sessions end.", open)
+	}
 }
 
 // name names the resource under the cursor.
@@ -437,9 +452,13 @@ func (l *listing) fill() {
 	switch l.kind {
 	case agentsKind:
 		for _, a := range l.held.agents {
-			cells = append(cells, []string{a.Name, a.Harness, a.Model, mutedStyle.Render(l.held.providerName(a.Provider))})
+			open := ""
+			if a.OpenSessions > 0 {
+				open = strconv.Itoa(a.OpenSessions)
+			}
+			cells = append(cells, []string{a.Name, a.Harness, a.Model, mutedStyle.Render(l.held.providerName(a.Provider)), open})
 		}
-		l.list.setTable([]string{"Agent", "Harness", "Model", "Model provider"}, cells, 3)
+		l.list.setTable([]string{"Agent", "Harness", "Model", "Model provider", "Open sessions"}, cells, 3)
 	case providersKind:
 		for _, p := range l.held.providers {
 			cells = append(cells, []string{p.Name, p.URL, mutedStyle.Render(keyBrief(p)), l.statusCell(p.ID)})
@@ -557,18 +576,22 @@ func (h held) modelOf(a v1.Agent) string {
 
 // serverNames returns the names of the MCP servers with the IDs, or how many
 // they are if the caller sees none of them.
-func (h held) serverNames(ids []string) []string {
+func (h held) serverNames(a v1.Agent) []string {
 	var names []string
 	shown := serverNamesShown(h.servers)
-	for _, id := range ids {
+	for _, id := range a.McpServers {
 		for i, s := range h.servers {
 			if s.ID == id {
 				names = append(names, shown[i])
 			}
 		}
 	}
-	if len(names) == 0 && len(ids) > 0 {
-		return []string{strconv.Itoa(len(ids))}
+	if len(names) == 0 && len(a.McpServerNames) > 0 {
+		// The caller cannot list the servers, and the agent tells their names.
+		return a.McpServerNames
+	}
+	if len(names) == 0 && len(a.McpServers) > 0 {
+		return []string{strconv.Itoa(len(a.McpServers))}
 	}
 	return names
 }
@@ -758,7 +781,7 @@ func agentFields(h held, a v1.Agent, a2a string) []field {
 		{"Name", headingStyle.Render(a.Name)}, {"ID", a.ID}, {"A2A address", address},
 		{"Description", orDash(a.Description)},
 		{"Harness", a.Harness}, {"Model", model},
-		{"MCP servers", orDash(strings.Join(h.serverNames(a.McpServers), ", "))},
+		{"MCP servers", orDash(strings.Join(h.serverNames(a), ", "))},
 		{"Instructions", instructions}, {"Created", when(a.CreatedAt)},
 	}
 }

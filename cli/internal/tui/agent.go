@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/huh/v2"
@@ -25,8 +26,10 @@ type agentScreen struct {
 	sessions  []v1.Session
 	// shown are the sessions in the list: those that have not ended, or all
 	// of them with ended.
-	shown      []v1.Session
-	ended      bool
+	shown []v1.Session
+	ended bool
+	// mine lists only the sessions that the caller owns.
+	mine       bool
 	list       list
 	loaded     bool
 	err        error
@@ -71,6 +74,14 @@ func (s *agentScreen) resume() tea.Cmd {
 	return s.load()
 }
 
+// fetch returns the sessions of the agent that the screen lists.
+func (s *agentScreen) fetch(agent, before string) ([]v1.Session, error) {
+	if s.mine {
+		return s.env.api.OwnSessions(s.env.ctx, agent, before, sessionsShown)
+	}
+	return s.env.api.Sessions(s.env.ctx, agent, before, sessionsShown)
+}
+
 func (s *agentScreen) load() tea.Cmd {
 	e, id := s.env, s.agent.ID
 	return func() tea.Msg {
@@ -78,7 +89,7 @@ func (s *agentScreen) load() tea.Cmd {
 		if err != nil {
 			return toMsg{s, agentLoaded{err: err}}
 		}
-		sessions, err := e.api.Sessions(e.ctx, id, "", sessionsShown)
+		sessions, err := s.fetch(id, "")
 		return toMsg{s, agentLoaded{agent, sessions, err}}
 	}
 }
@@ -91,7 +102,7 @@ func (s *agentScreen) update(msg tea.Msg) tea.Cmd {
 		}
 		s.loaded, s.err = true, msg.err
 		if msg.err != nil {
-			return nil
+			return lost(msg.err)
 		}
 		s.agent, s.sessions, s.noMore = msg.agent, msg.sessions, len(msg.sessions) < sessionsShown
 		s.show()
@@ -133,6 +144,9 @@ func (s *agentScreen) update(msg tea.Msg) tea.Cmd {
 		switch shortcut(msg) {
 		case "t":
 			if at := s.list.index(); at >= 0 {
+				if !actsOn(s.env.me, s.shown[at]) {
+					return s.refuse("retitle")
+				}
 				return push(titleForm(s.env, s.shown[at]))
 			}
 		case "y":
@@ -149,8 +163,16 @@ func (s *agentScreen) update(msg tea.Msg) tea.Cmd {
 		case "a":
 			s.ended = !s.ended
 			s.show()
+		case "m":
+			if s.env.me.Kind == "person" {
+				s.mine, s.loaded = !s.mine, false
+				return s.load()
+			}
 		case "x":
 			if at := s.list.index(); at >= 0 && s.shown[at].EndedAt == nil {
+				if !actsOn(s.env.me, s.shown[at]) {
+					return s.refuse("end")
+				}
 				s.confirming = true
 				return asked(`End the session "` + titleOf(s.shown[at]) + `" and delete its sandbox? y ends it, any other key keeps it.`)
 			}
@@ -168,15 +190,21 @@ func (s *agentScreen) update(msg tea.Msg) tea.Cmd {
 	return nil
 }
 
+// refuse says that only the session's owner and administrators do what.
+func (s *agentScreen) refuse(what string) tea.Cmd {
+	text := "Refused: only the session's owner and administrators " + what + " it."
+	return func() tea.Msg { return statusMsg{text: text, failed: true} }
+}
+
 // next loads the sessions after the last that the screen has.
 func (s *agentScreen) next() tea.Cmd {
 	if s.more || s.noMore || len(s.sessions) == 0 {
 		return nil
 	}
 	s.more = true
-	e, agent, before := s.env, s.agent.ID, s.sessions[len(s.sessions)-1].ID
+	agent, before := s.agent.ID, s.sessions[len(s.sessions)-1].ID
 	return func() tea.Msg {
-		sessions, err := e.api.Sessions(e.ctx, agent, before, sessionsShown)
+		sessions, err := s.fetch(agent, before)
 		return toMsg{s, moreLoaded{sessions, err}}
 	}
 }
@@ -202,7 +230,7 @@ func (s *agentScreen) follow(change spaceChange) tea.Cmd {
 		s.agent = *event.Agent
 	case event.Deleted != nil && event.Deleted.Kind == "agent" && event.Deleted.ID == s.agent.ID:
 		s.deleted = true
-	case event.Session != nil && event.Session.AgentID == s.agent.ID:
+	case event.Session != nil && event.Session.AgentID == s.agent.ID && (!s.mine || ownsSession(s.env.me, *event.Session)):
 		// A session that the list does not have is the newest.
 		if i := slices.IndexFunc(s.sessions, func(session v1.Session) bool { return session.ID == event.Session.ID }); i >= 0 {
 			s.sessions = slices.Clone(s.sessions)
@@ -231,9 +259,44 @@ func (s *agentScreen) show() {
 		if session.EndedAt != nil {
 			last = "ended"
 		}
-		cells = append(cells, []string{sandboxMark(session.Sandbox), titleOf(session), last, mutedStyle.Render(when(session.CreatedAt))})
+		cells = append(cells, []string{sandboxMark(session.Sandbox), titleOf(session), s.ownerCell(session), last, mutedStyle.Render(ago(lastActive(session))), mutedStyle.Render(when(session.CreatedAt))})
 	}
-	s.list.setTable([]string{"", "Session", "Last turn", "Created"}, cells, 1)
+	s.list.setTable([]string{"", "Session", "Owner", "Last turn", "Last activity", "Created"}, cells, 1)
+}
+
+// ownerCell says who owns the session: "you" for the caller.
+func (s *agentScreen) ownerCell(session v1.Session) string {
+	switch {
+	case session.Owner == nil:
+		return ""
+	case ownsSession(s.env.me, session):
+		return "you"
+	}
+	return ownerOf(session)
+}
+
+// lastActive returns when the session was last active: when its newest turn
+// last changed, or else when it began.
+func lastActive(session v1.Session) time.Time {
+	at := session.CreatedAt
+	if turn := session.LastTurn; turn != nil {
+		at = latest(at, turn.CreatedAt)
+		if turn.StartedAt != nil {
+			at = latest(at, *turn.StartedAt)
+		}
+		if turn.EndedAt != nil {
+			at = latest(at, *turn.EndedAt)
+		}
+	}
+	return at
+}
+
+// latest returns the later of the times.
+func latest(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+	return a
 }
 
 // end ends the session under the cursor.
@@ -269,10 +332,17 @@ func (s *agentScreen) view(width, height int) string {
 
 // which says which sessions the list shows.
 func (s *agentScreen) which() string {
-	if s.ended {
-		return "  all, the newest first"
+	who := ""
+	if s.env.me.Kind == "person" {
+		who = "everyone's, "
+		if s.mine {
+			who = "yours, "
+		}
 	}
-	return "  those that go on, the newest first"
+	if s.ended {
+		return "  " + who + "ended too, the newest first"
+	}
+	return "  " + who + "those that go on, the newest first"
 }
 
 // hero returns the lines that tell what the agent is.
@@ -284,23 +354,29 @@ func (s *agentScreen) hero(width int) []string {
 	}
 	model := a.Harness + mutedStyle.Render(" · ") + s.held.modelOf(a)
 	if len(a.McpServers) > 0 {
-		model += mutedStyle.Render(" · MCP: ") + strings.Join(s.held.serverNames(a.McpServers), ", ")
+		model += mutedStyle.Render(" · MCP: ") + strings.Join(s.held.serverNames(a), ", ")
 	}
 	lines = append(lines, " "+cut(model, width-2))
-	open, awake := 0, 0
+	open, yours, awake := 0, 0, 0
 	for _, session := range s.sessions {
 		if session.EndedAt == nil {
 			open++
+			if ownsSession(s.env.me, session) {
+				yours++
+			}
 		}
 		if session.Sandbox == "awake" {
 			awake++
 		}
 	}
-	goOn := fmt.Sprintf("%d sessions go on", open)
+	counts := fmt.Sprintf("%d sessions go on", open)
 	if open == 1 {
-		goOn = "1 session goes on"
+		counts = "1 session goes on"
 	}
-	lines = append(lines, " "+mutedStyle.Render(fmt.Sprintf("%s, %d of them awake", goOn, awake)))
+	if s.env.me.Kind == "person" {
+		counts += fmt.Sprintf(", %d yours", yours)
+	}
+	lines = append(lines, " "+mutedStyle.Render(fmt.Sprintf("%s, %d awake", counts, awake)))
 	return lines
 }
 
@@ -314,7 +390,11 @@ func (s *agentScreen) hints() []hint {
 	if s.list.filtering {
 		return filterHints()
 	}
-	hints := []hint{{"n", "new session"}, {"enter", "continue"}, {"/", "filter"}, {"x", "end"}, {"a", "ended too"}, {"t", "title"}, {"y", "copy ID"}}
+	hints := []hint{{"n", "new session"}, {"enter", "open"}, {"/", "filter"}, {"x", "end"}, {"a", "ended too"}}
+	if s.env.me.Kind == "person" {
+		hints = append(hints, hint{"m", "mine or all"})
+	}
+	hints = append(hints, hint{"t", "title"}, hint{"y", "copy ID"})
 	if edits(s.env.me, s.space) {
 		hints = append(hints, hint{"e", "edit agent"})
 	}
@@ -323,8 +403,8 @@ func (s *agentScreen) hints() []hint {
 
 func (s *agentScreen) help() []helpSection {
 	return helpOf("Agent", []hint{
-		{"n", "begin a session"}, {"enter", "continue the session under the cursor"}, {"/", "filter by title: enter opens the row, esc clears"}, {"x", "end the session and delete its sandbox"},
-		{"a", "show the sessions that ended too, or hide them"}, {"t", "retitle the session"}, {"y", "copy the session's ID"}, {"e", "change the agent, for the space's editors"}, {"r", "reload"},
+		{"n", "begin a session"}, {"enter", "open the session under the cursor: others' sessions are read-only"}, {"/", "filter by title: enter opens the row, esc clears"}, {"x", "end the session and delete its sandbox"},
+		{"a", "show the sessions that ended too, or hide them"}, {"m", "list only your sessions, or everyone's"}, {"t", "retitle the session"}, {"y", "copy the session's ID"}, {"e", "change the agent, for the space's editors"}, {"r", "reload"},
 	}, true)
 }
 

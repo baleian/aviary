@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -12,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	v1 "aviary/api/v1"
 	"aviary/cli/internal/client"
@@ -32,6 +34,9 @@ type env struct {
 	a2a      string
 	a2aKnown bool
 }
+
+// failureLines is how many lines a failure takes on the status line.
+const failureLines = 3
 
 // noticeFor is how long a notice stays on the status line.
 const noticeFor = 4 * time.Second
@@ -96,6 +101,11 @@ type fullScreen interface {
 	full() bool
 }
 
+// repainter is a screen that draws again in the palette when it changes.
+type repainter interface {
+	repaint()
+}
+
 // closer is a screen that ends what it runs when it closes, such as its
 // streams.
 type closer interface {
@@ -124,7 +134,13 @@ type (
 		failed bool
 		// asks is set for a question that waits for a key, which stays.
 		asks bool
+		// err is why a request failed, if the status tells it.
+		err error
 	}
+	// accessLost is the end of the caller's access to a space.
+	accessLost struct{ space string }
+	// meKnown is who the API takes the caller for, as it asked again.
+	meKnown struct{ me v1.Me }
 	// statusExpired is the end of the time that the notice of the sequence
 	// stays.
 	statusExpired struct{ seq int }
@@ -163,7 +179,45 @@ func asked(text string) tea.Cmd {
 
 // refused returns the command that shows why a request failed.
 func refused(err error) tea.Cmd {
-	return func() tea.Msg { return statusMsg{text: explain(err), failed: true} }
+	return func() tea.Msg {
+		if lostIt := lost(err); lostIt != nil {
+			return lostIt()
+		}
+		return statusMsg{text: explain(err), failed: true, err: err}
+	}
+}
+
+// spaceGone finds the space that the API refuses as not found where the
+// caller has no role in it.
+var spaceGone = regexp.MustCompile(`^no space named "([^"]*)"`)
+
+// lost returns the command that tells that the caller lost access to a
+// space, if the error is the API's refusal for a space that the caller may
+// not use, or nil.
+func lost(err error) tea.Cmd {
+	var refusal *client.Error
+	if !errors.As(err, &refusal) || refusal.Status != http.StatusNotFound || refusal.Code != "not_found" {
+		return nil
+	}
+	found := spaceGone.FindStringSubmatch(refusal.Message)
+	if found == nil {
+		return nil
+	}
+	return func() tea.Msg { return accessLost{found[1]} }
+}
+
+// forbidden reports whether err is a refusal for what the caller may not
+// do.
+func forbidden(err error) bool {
+	var refusal *client.Error
+	if errors.As(err, &refusal) {
+		return refusal.Status == http.StatusForbidden
+	}
+	if err == nil {
+		return false
+	}
+	found := httpStatus.FindStringSubmatch(err.Error())
+	return found != nil && found[1] == "403"
 }
 
 // explain returns why a request failed, for a person: the API's reason, and
@@ -255,6 +309,11 @@ func (a *app) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a, nil
 	case tea.BackgroundColorMsg:
 		applyPalette(msg.IsDark())
+		for _, s := range a.stack {
+			if r, ok := s.(repainter); ok {
+				r.repaint()
+			}
+		}
 		return a, nil
 	case tea.WindowSizeMsg:
 		a.width, a.height = msg.Width, msg.Height
@@ -290,9 +349,33 @@ func (a *app) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a, tea.Batch(msg.to.init(), msg.to.update(a.bodySize()))
 	case popMsg:
 		return a, a.close()
+	case accessLost:
+		for len(a.stack) > 1 {
+			a.close()
+		}
+		a.status = statusMsg{text: fmt.Sprintf("You no longer have access to %q.", msg.space), failed: true}
+		a.statusSeq++
+		if r, ok := a.top().(resumer); ok {
+			return a, r.resume()
+		}
+		return a, nil
+	case meKnown:
+		a.env.me = msg.me
+		return a, nil
 	case statusMsg:
 		a.status = msg
 		a.statusSeq++
+		if forbidden(msg.err) {
+			// The caller's roles may have changed.
+			e := a.env
+			return a, func() tea.Msg {
+				me, err := e.api.Me(e.ctx)
+				if err != nil {
+					return nil
+				}
+				return meKnown{me}
+			}
+		}
 		if msg.text == "" || msg.failed || msg.asks {
 			return a, nil
 		}
@@ -363,7 +446,18 @@ func (a *app) View() tea.View {
 		if a.status.failed {
 			style = errorStyle
 		}
-		foot = append([]string{" " + style.Render(cut(a.status.text, a.width-2))}, foot...)
+		lines := []string{cut(a.status.text, a.width-2)}
+		if a.status.failed {
+			// A failure that is long wraps, to a few lines.
+			lines = strings.Split(ansi.Wrap(a.status.text, max(a.width-2, 10), ""), "\n")
+			if len(lines) > failureLines {
+				lines = append(lines[:failureLines-1], cut(lines[failureLines-1]+"…", a.width-2))
+			}
+		}
+		for i, line := range lines {
+			lines[i] = " " + style.Render(line)
+		}
+		foot = append(lines, foot...)
 	}
 	header := strings.Join(head, "\n")
 	height := a.height - len(foot)

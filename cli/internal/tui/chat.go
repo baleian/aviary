@@ -75,6 +75,8 @@ type chatScreen struct {
 	// under the cursor.
 	asking *question
 	choice int
+	// gone is set once the space tells that the screen's agent is deleted.
+	gone bool
 	// cancelling is the turn of another person that the screen asks whether
 	// to cancel.
 	cancelling *turnBlock
@@ -150,16 +152,73 @@ func newChat(e *env, space v1.Space, agent v1.Agent, session v1.Session) *chatSc
 		}
 		return "  "
 	})
-	styles := textarea.DefaultStyles(true)
-	styles.Focused.CursorLine = lipgloss.NewStyle()
-	styles.Focused.Prompt = keyStyle
-	styles.Focused.Placeholder = mutedStyle
-	input.SetStyles(styles)
+	input.SetStyles(inputStyles())
 	return &chatScreen{
 		env: e, space: space, agent: agent, session: session, ctx: ctx, stop: stop, followed: map[string]int{}, sticky: true,
 		scroll: viewport.New(), input: input,
 		spin: spinner.New(spinner.WithSpinner(spinner.MiniDot), spinner.WithStyle(keyStyle)),
 	}
+}
+
+// inputStyles returns the styles of the input, from the palette.
+func inputStyles() textarea.Styles {
+	styles := textarea.DefaultStyles(dark)
+	styles.Focused.CursorLine = lipgloss.NewStyle()
+	styles.Focused.Prompt = keyStyle
+	styles.Focused.Placeholder = mutedStyle
+	return styles
+}
+
+// repaint takes the palette again, as it changes while the screen is open.
+func (s *chatScreen) repaint() {
+	s.input.SetStyles(inputStyles())
+	for _, b := range s.blocks {
+		b.changed = true
+	}
+	s.refresh(false)
+}
+
+// acts reports whether the caller may send to the session, answer and
+// cancel its turns, title it and end it: where callers do not sign in, an
+// administrator or the session's owner, or anyone for a session that is not
+// begun.
+func (s *chatScreen) acts() bool {
+	return s.session.ID == "" || actsOn(s.env.me, s.session)
+}
+
+// over reports that the session has ended, or that its agent is gone, which
+// ends it.
+func (s *chatScreen) over() bool {
+	return s.session.EndedAt != nil || s.gone
+}
+
+// ownerOf returns the name of the session's owner, or empty if it is not
+// known.
+func ownerOf(session v1.Session) string {
+	if session.Owner == nil {
+		return ""
+	}
+	return cmpOr(session.Owner.Name, session.Owner.Subject)
+}
+
+// whose returns the owner's name as a possessive, such as "carol's", or
+// "its owner's".
+func whose(session v1.Session) string {
+	if name := ownerOf(session); name != "" {
+		return name + "'s"
+	}
+	return "its owner's"
+}
+
+// endedBecause says why a session ended, from its end reason.
+func endedBecause(session v1.Session, gone bool) string {
+	switch {
+	case session.EndReason == "agent_deleted" || gone:
+		return "its agent was deleted"
+	case session.EndReason == "expired":
+		return "it was idle too long"
+	}
+	return "someone ended it"
 }
 
 func (s *chatScreen) title() string {
@@ -298,7 +357,7 @@ func (s *chatScreen) update(msg tea.Msg) tea.Cmd {
 	case chatLoaded:
 		s.loaded, s.err = true, msg.err
 		if msg.err != nil {
-			return nil
+			return lost(msg.err)
 		}
 		if !s.toldSession {
 			s.session = msg.session
@@ -329,7 +388,7 @@ func (s *chatScreen) update(msg tea.Msg) tea.Cmd {
 		return s.streamed(msg)
 	case followAgain:
 		if b := s.block(msg.task); b != nil && !ended(b.state) && s.followed[msg.task] == 0 {
-			return s.follow(msg.task)
+			return s.followTask(msg.task)
 		}
 	case cancelled:
 		if msg.err != nil {
@@ -371,6 +430,9 @@ func (s *chatScreen) key(msg tea.KeyPressMsg) tea.Cmd {
 	case "esc":
 		return back
 	case "ctrl+x":
+		if !s.acts() {
+			return nil
+		}
 		return s.cancel()
 	case "ctrl+o":
 		s.expanded = !s.expanded
@@ -418,7 +480,7 @@ func (s *chatScreen) key(msg tea.KeyPressMsg) tea.Cmd {
 		}
 		return nil
 	}
-	if s.session.EndedAt != nil {
+	if s.over() || !s.acts() {
 		return nil
 	}
 	switch shortcut(msg) {
@@ -539,7 +601,7 @@ var commands = []command{
 // the beginning of a command.
 func (s *chatScreen) matching() []command {
 	text := s.input.Value()
-	if !strings.HasPrefix(text, "/") || strings.ContainsAny(text, " \n") || s.asking != nil || s.session.EndedAt != nil {
+	if !strings.HasPrefix(text, "/") || strings.ContainsAny(text, " \n") || s.asking != nil || s.over() || !s.acts() {
 		return nil
 	}
 	var matches []command
@@ -556,6 +618,8 @@ func (s *chatScreen) run(text string) (tea.Cmd, bool) {
 	name, arg, _ := strings.Cut(text, " ")
 	arg = strings.TrimSpace(arg)
 	switch {
+	case name == "/title" && !s.acts():
+		return told("Refused: only the session's owner and administrators retitle it."), true
 	case name == "/mcp" && arg == "":
 		return s.mcpServers(), true
 	case name == "/help" && arg == "":
@@ -647,6 +711,12 @@ func (s *chatScreen) cancelable() (*turnBlock, bool) {
 		}
 	}
 	return nil, false
+}
+
+// own reports whether the session is the caller's, or has no owner that is
+// told.
+func (s *chatScreen) ownSession() bool {
+	return s.session.ID == "" || s.env.me.Kind != "person" || s.session.Owner == nil || ownsSession(s.env.me, s.session)
 }
 
 // own reports whether the turn is the person's.
@@ -841,7 +911,7 @@ func (s *chatScreen) refresh(bottom bool) {
 	if bottom {
 		s.sticky = true
 	}
-	content := renderBlocks(s.blocks, view{width: s.width - 3, full: s.expanded, agent: s.agent.Name})
+	content := renderBlocks(s.blocks, view{width: s.width - 3, full: s.expanded, agent: s.agent.Name, reader: s.reader()})
 	if !s.sticky && s.content != "" && content != s.content && s.contentWidth == s.width {
 		s.unseen = true
 	}
@@ -853,12 +923,21 @@ func (s *chatScreen) refresh(bottom bool) {
 	}
 }
 
+// reader returns whose answer the approval requests wait for, in a session
+// that the caller does not act in, or empty.
+func (s *chatScreen) reader() string {
+	if s.acts() {
+		return ""
+	}
+	return whose(s.session)
+}
+
 // bottomHeight returns how many lines the input, or what replaces it, takes.
 func (s *chatScreen) bottomHeight() int {
 	switch {
 	case s.asking != nil:
 		return len(s.asking.options) + 3
-	case s.session.EndedAt != nil:
+	case s.over(), !s.acts():
 		return 1
 	}
 	return s.input.Height() + 2 + len(s.matching())
@@ -912,6 +991,9 @@ func (s *chatScreen) head(width int) string {
 	right := mutedStyle.Render("new") + " "
 	if s.session.ID != "" {
 		right = sessionState(s.session, s.window) + " "
+		if !s.ownSession() {
+			right = mutedStyle.Render(whose(s.session)+" session · ") + right
+		}
 		if servers := mcpSummary(s.session.McpServers); servers != "" {
 			if full := mutedStyle.Render(servers+" · ") + right; width-ansi.StringWidth(left)-ansi.StringWidth(full) >= 16 {
 				right = full
@@ -939,8 +1021,18 @@ func (s *chatScreen) bottom(width int) string {
 			lines = append(lines, mark+fmt.Sprintf("%d. %s", i+1, offered.name))
 		}
 		return box.BorderForeground(amber).Render(strings.Join(lines, "\n"))
-	case s.session.EndedAt != nil:
-		return " " + mutedStyle.Render("The session has ended: begin another with n on the agent's screen.")
+	case s.over():
+		text := "The session has ended: " + endedBecause(s.session, s.gone) + "."
+		if !s.gone && s.session.EndReason != "agent_deleted" {
+			text += " Begin another with n on the agent's screen."
+		}
+		return " " + mutedStyle.Render(text)
+	case !s.acts():
+		lead := "This session"
+		if name := ownerOf(s.session); name != "" {
+			lead = name + "'s session"
+		}
+		return " " + mutedStyle.Render(lead+": only its owner and administrators write here")
 	}
 	var menu []string
 	for _, c := range s.matching() {
@@ -977,10 +1069,13 @@ func (s *chatScreen) hints() []hint {
 		full.does = "short view"
 	}
 	hints := []hint{{"enter", "send"}, {newLine(s.env), "new line"}, {"/mcp", "MCP servers"}, {"/help", "keys"}, {"pgup pgdn", "scroll"}, full}
+	if s.over() || !s.acts() {
+		hints = []hint{{"/help", "keys"}, {"pgup pgdn", "scroll"}, full}
+	}
 	if len(s.matching()) > 0 {
 		hints = append([]hint{{"tab", "complete"}}, hints...)
 	}
-	if does := s.cancels(); does != "" {
+	if does := s.cancels(); does != "" && s.acts() {
 		hints = append(hints, hint{"ctrl+x", does})
 	}
 	return append(hints, esc, hint{"ctrl+c", "quit"})
@@ -997,14 +1092,31 @@ func mcpSummary(servers []v1.SessionMcpServer) string {
 		return ""
 	}
 	var names []string
-	for _, server := range servers[:min(len(servers), mcpShown)] {
-		names = append(names, cut(server.Name, 20))
+	for _, name := range sessionServerNames(servers)[:min(len(servers), mcpShown)] {
+		names = append(names, cut(name, 26))
 	}
 	summary := "MCP " + strings.Join(names, ", ")
 	if more := len(servers) - mcpShown; more > 0 {
 		summary += fmt.Sprintf(" +%d", more)
 	}
 	return summary
+}
+
+// sessionServerNames returns the name of each server, with the end of its ID
+// where another server has its name.
+func sessionServerNames(servers []v1.SessionMcpServer) []string {
+	named := map[string]int{}
+	for _, server := range servers {
+		named[server.Name]++
+	}
+	names := make([]string, len(servers))
+	for i, server := range servers {
+		names[i] = server.Name
+		if named[server.Name] > 1 {
+			names[i] += " #" + server.ID[max(len(server.ID)-6, 0):]
+		}
+	}
+	return names
 }
 
 // sessionState says what state a session is in: its sandbox's, how full its

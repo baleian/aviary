@@ -11,12 +11,14 @@ import (
 	"testing"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/a2aproject/a2a-go/v2/a2aext/structuredinput"
 	"github.com/google/jsonschema-go/jsonschema"
 
 	v1 "aviary/api/v1"
 	"aviary/cli/internal/chat"
+	"aviary/cli/internal/client"
 )
 
 // fakeAgent is a fake of an agent over A2A: a message gets the events of the
@@ -155,7 +157,7 @@ func atReviewer(t *testing.T, responses map[string]any, agent *fakeAgent) (*api,
 func TestANewSession(t *testing.T) {
 	responses := installation()
 	sessions(responses)
-	session := v1.Session{ID: "s9", AgentID: "a1", Sandbox: "awake"}
+	session := v1.Session{Owner: ada, ID: "s9", AgentID: "a1", Sandbox: "awake"}
 	responses["GET /v1/sessions/s9"] = session
 	var titles []string
 	responses["PUT /v1/sessions/s9"] = func(body string) any {
@@ -280,7 +282,7 @@ func TestTheSessionAsItChanges(t *testing.T) {
 	responses := installation()
 	sessions(responses)
 	responses["GET /v1/sessions/s1/events"] = sessionSaid(t, v1.Session{
-		ID: "s1", AgentID: "a1", Title: "Review the release notes", Sandbox: "asleep", McpServers: []v1.SessionMcpServer{
+		Owner: ada, ID: "s1", AgentID: "a1", Title: "Review the release notes", Sandbox: "asleep", McpServers: []v1.SessionMcpServer{
 			{ID: "m1", Name: "docs"}, {ID: "m2", Name: "web"}, {ID: "m3", Name: "search"}, {ID: "m4", Name: "files"}, {ID: "m5", Name: "time"},
 		},
 	})
@@ -294,7 +296,7 @@ func TestTheSessionAsItChanges(t *testing.T) {
 func TestTheMcpServersOfTheSession(t *testing.T) {
 	responses := installation()
 	sessions(responses)
-	on := v1.Session{ID: "s1", AgentID: "a1", Title: "Review the release notes", Sandbox: "awake",
+	on := v1.Session{Owner: ada, ID: "s1", AgentID: "a1", Title: "Review the release notes", Sandbox: "awake",
 		McpServers: []v1.SessionMcpServer{{ID: "m1", Name: "docs"}}}
 	responses["GET /v1/sessions/s1/events"] = sessionSaid(t, on)
 	responses["GET /v1/mcp-servers?space=team-a"] = v1.McpServers{McpServers: []v1.McpServer{docs, {ID: "m2", Name: "web", Transport: v1.TransportHTTP}}}
@@ -339,13 +341,13 @@ func TestServersOfTheSameName(t *testing.T) {
 	first, second := "0193a8b0-aaaa-7000-8000-00000000a111", "0193a8b0-bbbb-7000-8000-00000000b222"
 	responses := installation()
 	sessions(responses)
-	responses["GET /v1/sessions/s1/events"] = sessionSaid(t, v1.Session{ID: "s1", AgentID: "a1", Sandbox: "awake"})
+	responses["GET /v1/sessions/s1/events"] = sessionSaid(t, v1.Session{Owner: ada, ID: "s1", AgentID: "a1", Sandbox: "awake"})
 	responses["GET /v1/mcp-servers?space=team-a"] = v1.McpServers{McpServers: []v1.McpServer{
 		{ID: first, Space: "team-a", Name: "web", Transport: v1.TransportHTTP},
 		{ID: second, Space: "team-a", Name: "web", Transport: v1.TransportHTTP},
 	}}
 	for _, id := range []string{first, second} {
-		responses["PUT /v1/sessions/s1/mcp-servers/"+id] = v1.Session{ID: "s1"}
+		responses["PUT /v1/sessions/s1/mcp-servers/"+id] = v1.Session{Owner: ada, ID: "s1"}
 	}
 	responses["POST /v1/agents"] = v1.Agent{ID: "a2", Name: "writer"}
 	fake, a := atReviewer(t, responses, newFakeAgent(nil))
@@ -378,13 +380,13 @@ func TestTheMcpServersOfTheSessionForAMember(t *testing.T) {
 	member := team
 	member.Role = "member"
 	responses["GET /v1/spaces"] = v1.Spaces{Spaces: []v1.Space{{Name: "default", Role: "member"}, member}}
-	responses["GET /v1/sessions/s1/events"] = sessionSaid(t, v1.Session{ID: "s1", AgentID: "a1", Sandbox: "awake",
+	responses["GET /v1/sessions/s1/events"] = sessionSaid(t, v1.Session{Owner: ada, ID: "s1", AgentID: "a1", Sandbox: "awake",
 		McpServers: []v1.SessionMcpServer{{ID: "m1", Name: "docs"}, {ID: "m2", Name: "web"}}})
 	_, a := atReviewer(t, responses, newFakeAgent(nil))
 	press(t, a, "enter")
 	typing(t, a, "/mcp")
 	press(t, a, "enter")
-	shows(t, a, "MCP servers: docs, web. The space's editors change them.")
+	shows(t, a, "MCP servers: docs, web. Only administrators, and the owner if an editor of the space, change them")
 }
 
 // The conversation follows the turns that others send in the session, and
@@ -461,12 +463,50 @@ func TestAnEndedSession(t *testing.T) {
 	responses := installation()
 	sessions(responses)
 	now := time.Now()
-	responses["GET /v1/sessions/s2"] = v1.Session{ID: "s2", AgentID: "a1", Title: "Old talk", CreatedAt: now, EndedAt: &now}
+	responses["GET /v1/sessions/s2"] = v1.Session{Owner: ada, ID: "s2", AgentID: "a1", Title: "Old talk", CreatedAt: now, EndedAt: &now}
 	responses["GET /v1/sessions/s2/turns?limit=50"] = v1.Turns{}
 	_, a := atReviewer(t, responses, newFakeAgent(nil))
 	press(t, a, "a", "down", "enter")
-	shows(t, a, "Old talk", "ended", "The session has ended: begin another with n on the agent's screen.")
+	shows(t, a, "Old talk", "ended", "The session has ended: someone ended it. Begin another with n on the agent's screen.")
 	if strings.Contains(screenOf(a), "Write a message") {
 		t.Errorf("an ended session takes messages:\n%s", screenOf(a))
+	}
+}
+
+// A session of someone else is read, not written to: the input gives way to a
+// line that says who writes, and an approval request waits for its owner.
+func TestASessionOfSomeoneElse(t *testing.T) {
+	responses := installation()
+	sessions(responses)
+	carol := &v1.Sender{Issuer: "https://idp.example.com", Subject: "carol", Name: "carol"}
+	responses["GET /v1/sessions/s1"] = v1.Session{Owner: carol, ID: "s1", AgentID: "a1", Title: "Review the release notes", Sandbox: "awake"}
+	responses["GET /v1/sessions/s1/events"] = sessionSaid(t, v1.Session{Owner: carol, ID: "s1", AgentID: "a1", Sandbox: "awake"})
+	_, a := atReviewer(t, responses, newFakeAgent(nil))
+	press(t, a, "enter")
+	shows(t, a, "carol's session", "carol's session: only its owner and administrators write here")
+	typing(t, a, "hello")
+	for _, text := range []string{"Write a message", "hello", "ctrl+x", "enter send"} {
+		if strings.Contains(screenOf(a), text) {
+			t.Errorf("a reader sees %q:\n%s", text, screenOf(a))
+		}
+	}
+}
+
+// A session ends with its agent, and the conversation says so at once.
+func TestTheAgentOfTheSessionChanges(t *testing.T) {
+	responses := installation()
+	sessions(responses)
+	_, a := atReviewer(t, responses, newFakeAgent(nil))
+	press(t, a, "enter")
+	change := func(event *client.SpaceEvent) {
+		t.Helper()
+		settle(t, a, func() tea.Msg { return spaceChange{space: "team-a", event: event} })
+	}
+	change(&client.SpaceEvent{Agent: &v1.Agent{ID: "a1", Name: "reviewer"}})
+	shows(t, a, "the agent changed")
+	change(&client.SpaceEvent{Deleted: &v1.Deleted{Kind: "agent", ID: "a1"}})
+	shows(t, a, "the agent was deleted", "The session has ended: its agent was deleted.")
+	if strings.Contains(screenOf(a), "Begin another") {
+		t.Errorf("a session of a deleted agent suggests another:\n%s", screenOf(a))
 	}
 }

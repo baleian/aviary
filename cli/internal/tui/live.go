@@ -267,14 +267,14 @@ func (s *chatScreen) followAll() tea.Cmd {
 	var cmds []tea.Cmd
 	for _, b := range s.blocks {
 		if b.id != "" && !ended(b.state) && s.followed[b.id] == 0 {
-			cmds = append(cmds, s.follow(b.id))
+			cmds = append(cmds, s.followTask(b.id))
 		}
 	}
 	return tea.Batch(cmds...)
 }
 
-// follow reads the stream of the task of a turn that goes on.
-func (s *chatScreen) follow(task string) tea.Cmd {
+// followTask reads the stream of the task of a turn that goes on.
+func (s *chatScreen) followTask(task string) tea.Cmd {
 	if s.remote == nil {
 		return nil
 	}
@@ -335,7 +335,36 @@ func (s *chatScreen) queued(event v1.SessionEvent) tea.Cmd {
 	}
 	s.put(b)
 	s.refresh(false)
-	return s.follow(event.Task)
+	return s.followTask(event.Task)
+}
+
+// follow takes what changes in the space: the screen's agent, which a line
+// of the transcript tells, and the agent's deletion.
+func (s *chatScreen) follow(change spaceChange) tea.Cmd {
+	event := change.event
+	if event == nil || change.space != s.space.Name || s.gone {
+		return nil
+	}
+	switch {
+	case event.Agent != nil && event.Agent.ID == s.agent.ID:
+		s.agent = *event.Agent
+		s.note("the agent changed")
+	case event.Deleted != nil && event.Deleted.Kind == "agent" && event.Deleted.ID == s.agent.ID:
+		s.gone = true
+		s.note("the agent was deleted")
+		s.layout()
+	}
+	return nil
+}
+
+// note adds a line to the transcript, after the turns that it has.
+func (s *chatScreen) note(text string) {
+	seq := 0
+	for _, b := range s.blocks {
+		seq = max(seq, b.seq)
+	}
+	s.put(&turnBlock{seq: seq, note: time.Now().Format("15:04") + " " + text})
+	s.refresh(false)
 }
 
 // release takes the session's events that were held while messages were
@@ -431,6 +460,10 @@ func (s *chatScreen) apply(st *stream, event a2a.Event) tea.Cmd {
 // asks one, and else hides the one that the turn asked.
 func (s *chatScreen) ask(b *turnBlock, task a2a.TaskInfoProvider, status a2a.TaskStatus) {
 	q := questionOf(b, task, status)
+	if !s.acts() {
+		// The owner and administrators answer.
+		return
+	}
 	switch {
 	case q == nil:
 		if s.asking != nil && s.asking.turn.id == b.id {

@@ -59,6 +59,9 @@ type view struct {
 	full bool
 	// agent is the name that heads what the agent does in a turn.
 	agent string
+	// reader, if not empty, is whose answer an approval request waits for,
+	// such as "carol's", as the screen does not answer it.
+	reader string
 }
 
 // fullLines is how many lines of a tool call's input or output the full view
@@ -70,6 +73,9 @@ const fullLines = 12
 type turnBlock struct {
 	id  string
 	seq int
+	// note, if not empty, makes the block a line that the screen adds
+	// between the turns, not a turn.
+	note string
 	// sender is the name of who sent the message, and issuer and subject
 	// who that is, where callers sign in.
 	sender, issuer, subject string
@@ -157,6 +163,9 @@ func textOf(message *a2a.Message) (string, int) {
 
 // render renders the turn as the view says.
 func (b *turnBlock) render(v view) string {
+	if b.note != "" {
+		return mutedStyle.Render(cut(b.note, v.width))
+	}
 	width := v.width
 	wrap := func(text string, indent int) string {
 		return lipgloss.NewStyle().Width(max(width-indent, 10)).Render(text)
@@ -252,7 +261,9 @@ func (b *turnBlock) render(v view) string {
 					answer = option.Name
 				}
 			}
-			if answer == "" {
+			if answer == "" && v.reader != "" {
+				answer = "waits for " + v.reader + " answer"
+			} else if answer == "" {
 				answer = "waits for an answer"
 			}
 			lines = append(lines, "  "+warnStyle.Render("?")+" "+cut(it.ToolCall.Title+mutedStyle.Render(" → "+answer), width-4))
