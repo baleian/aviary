@@ -1609,6 +1609,42 @@ func TestTheMcpServersOfASession(t *testing.T) {
 	}
 }
 
+// A turn that opens the egress of an awake sandbox to more hosts waits for
+// the sandbox to take the change before its runner has it, since the harness
+// reaches its MCP servers as it starts again. A turn whose egress opens to
+// nothing more does not wait.
+func TestATurnWaitsForTheEgressThatItOpens(t *testing.T) {
+	const settles = time.Second
+	i := install(t, func(config *Config) { config.EgressSettles = settles })
+	driver, _ := i.supervisor()
+	web, err := i.store.CreateMcpServer(ctx, store.McpServer{Name: "web", Transport: store.TransportHTTP, URL: "https://web.example.com/mcp"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := i.session(store.Agent{})
+	run := func(text string) time.Duration {
+		t.Helper()
+		began := time.Now()
+		turn := i.send(driver, session, text)
+		given := i.service.TurnWith(t, turn.ID.String())
+		took := time.Since(began)
+		given.Tell("started", started)
+		given.Tell("finished", finished)
+		i.ended(turn.ID)
+		return took
+	}
+	run("first")
+	if err := i.store.SetSessionMcpServer(ctx, session.ID, web.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if took := run("with web"); took < settles {
+		t.Errorf("the turn that opens the egress began in %s, want at least %s", took, settles)
+	}
+	if took := run("again"); took >= settles {
+		t.Errorf("the turn with the same egress began in %s, want less than %s", took, settles)
+	}
+}
+
 // The message of a turn is kept in the store with the turn, where the turn's
 // follower finds it: a turn whose events the event log lost before it ran
 // runs with its message.

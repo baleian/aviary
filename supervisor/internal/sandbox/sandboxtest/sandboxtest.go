@@ -103,8 +103,18 @@ func (s *Service) Create(_ context.Context, request sandbox.Request) error {
 	return nil
 }
 
-func (s *Service) SetEgress(_ context.Context, name string, egress sandbox.Egress) error {
-	return s.change(name, func(m *made) { m.request.Egress = egress })
+// SetEgress sets the sandbox's egress, and reports whether it may now reach
+// a host that it could not.
+func (s *Service) SetEgress(_ context.Context, name string, egress sandbox.Egress) (bool, error) {
+	var opened bool
+	err := s.change(name, func(m *made) {
+		had := m.request.Egress
+		for _, host := range slices.Concat(egress.Hosts, egress.Read) {
+			opened = opened || !slices.Contains(slices.Concat(had.Hosts, had.Read), host)
+		}
+		m.request.Egress = egress
+	})
+	return opened, err
 }
 
 func (s *Service) Sandbox(_ context.Context, name string) (sandbox.Sandbox, error) {
