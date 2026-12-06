@@ -1284,6 +1284,27 @@ func (q *Queries) GetTurnMessage(ctx context.Context, turnID uuid.UUID) ([]byte,
 	return message, err
 }
 
+const getTurnPlace = `-- name: GetTurnPlace :one
+select agents.space_id, turns.session_id
+from turns
+join sessions on sessions.id = turns.session_id
+join agents on agents.id = sessions.agent_id
+where turns.id = $1
+`
+
+type GetTurnPlaceRow struct {
+	SpaceID   uuid.UUID
+	SessionID uuid.UUID
+}
+
+// Returns the space and the session of the turn.
+func (q *Queries) GetTurnPlace(ctx context.Context, id uuid.UUID) (GetTurnPlaceRow, error) {
+	row := q.db.QueryRow(ctx, getTurnPlace, id)
+	var i GetTurnPlaceRow
+	err := row.Scan(&i.SpaceID, &i.SessionID)
+	return i, err
+}
+
 const holdSession = `-- name: HoldSession :one
 select id from sessions where id = $1 for key share
 `

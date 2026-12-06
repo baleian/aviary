@@ -387,6 +387,15 @@ func (s *Store) TurnMessage(ctx context.Context, id uuid.UUID) (json.RawMessage,
 	return message, err
 }
 
+// TurnPlace returns the space and the session of the turn.
+func (s *Store) TurnPlace(ctx context.Context, id uuid.UUID) (space, session uuid.UUID, err error) {
+	place, err := s.queries.GetTurnPlace(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return uuid.Nil, uuid.Nil, ErrNotFound
+	}
+	return place.SpaceID, place.SessionID, err
+}
+
 // TurnItems returns the items of the turn as RecordTurn wrote them.
 func (s *Store) TurnItems(ctx context.Context, id uuid.UUID) ([]json.RawMessage, error) {
 	rows, err := s.queries.ListTurnItems(ctx, id)

@@ -1,10 +1,13 @@
 {{- if and .Values.objectStorage.location (not .Values.objectStorage.secret) .Values.objectStorage.accessKeyId }}
+{{- range list "ate-system" $.Release.Namespace | uniq }}
 apiVersion: v1
 kind: Secret
 metadata:
   name: substrate-object-storage
-  namespace: ate-system
+  namespace: {{ . }}
 stringData:
-  accessKeyId: {{ .Values.objectStorage.accessKeyId | quote }}
-  secretAccessKey: {{ required "objectStorage.secretAccessKey is required with objectStorage.accessKeyId" .Values.objectStorage.secretAccessKey | quote }}
+  accessKeyId: {{ $.Values.objectStorage.accessKeyId | quote }}
+  secretAccessKey: {{ required "objectStorage.secretAccessKey is required with objectStorage.accessKeyId" $.Values.objectStorage.secretAccessKey | quote }}
+---
+{{- end }}
 {{- end }}

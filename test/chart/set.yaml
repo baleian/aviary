@@ -2,6 +2,8 @@
 supervisor:
   replicas: 3
   url: https://api.aviary.example.com
+  serviceAccountAnnotations:
+    eks.amazonaws.com/role-arn: arn:aws:iam::012345678901:role/aviary-supervisor
 auth:
   issuers:
     - url: https://idp.example.com/realms/company

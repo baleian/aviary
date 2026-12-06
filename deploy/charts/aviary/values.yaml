@@ -12,6 +12,9 @@ supervisor:
   # names the address of the request for it, which is not the clients' behind
   # a proxy that changes the host or ends TLS.
   url: ""
+  # Annotations of the Supervisors' service account, which reaches the object
+  # storage without a key: for example, an IRSA role.
+  serviceAccountAnnotations: {}
 
 # How the people and services that call the API sign in. Without issuers,
 # callers do not sign in, and anyone who reaches the API may do everything.
@@ -255,12 +258,32 @@ objectStorage:
   # Whether to address buckets in the path rather than in the host name, as
   # many stores other than Amazon S3 need.
   pathStyle: false
-  # A Secret in ate-system with an access key under the keys accessKeyId and
-  # secretAccessKey. Empty: the chart creates it from the key below, and
-  # without a key Substrate uses its service accounts' identity.
+  # A Secret with an access key under the keys accessKeyId and
+  # secretAccessKey, in ate-system and, unless conversations below has a
+  # location of its own, in the release namespace. Empty: the chart creates
+  # them from the key below, and without a key Substrate and the Supervisors
+  # use their service accounts' identity.
   secret: ""
   accessKeyId: ""
   secretAccessKey: ""
+  # Where the Supervisors keep the sessions' conversations: the original of
+  # each turn that ends. Empty location: the storage above, under aviary/. A
+  # location of its own keeps them apart, such as in a bucket with Object
+  # Lock, which the snapshots cannot share, since they are deleted with their
+  # sessions.
+  conversations:
+    # Such as s3://bucket/ or s3://bucket/prefix/.
+    location: ""
+    region: us-east-1
+    endpoint: ""
+    pathStyle: false
+    # A Secret in the release namespace with an access key under the keys
+    # accessKeyId and secretAccessKey. Empty: the chart creates it from the
+    # key below, and without a key the Supervisors use their service
+    # account's identity.
+    secret: ""
+    accessKeyId: ""
+    secretAccessKey: ""
   # The store when location is empty, in the release namespace: an S3
   # gateway that keeps each object as a file on its volume, which can be any
   # kind of volume, such as a disk or a network file system. Only Substrate

@@ -302,6 +302,14 @@ select name from people where issuer = @issuer and subject = @subject;
 -- name: GetTurnMessage :one
 select message from turn_messages where turn_id = @turn_id;
 
+-- name: GetTurnPlace :one
+-- Returns the space and the session of the turn.
+select agents.space_id, turns.session_id
+from turns
+join sessions on sessions.id = turns.session_id
+join agents on agents.id = sessions.agent_id
+where turns.id = @id;
+
 -- name: RecordTurn :execrows
 -- Records that the items of the ended turn are written, unless they are.
 update turns set recorded_at = now(), record_incomplete = @incomplete

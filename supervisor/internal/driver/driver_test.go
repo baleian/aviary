@@ -18,6 +18,7 @@ import (
 	memorylog "aviary/supervisor/internal/events/memory"
 	"aviary/supervisor/internal/gateway"
 	"aviary/supervisor/internal/metrics"
+	"aviary/supervisor/internal/objects/objectstest"
 	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/sandbox/runnertest"
 	"aviary/supervisor/internal/sandbox/sandboxtest"
@@ -52,6 +53,7 @@ func install(t *testing.T, changes ...func(*Config)) *installation {
 		Hosts:      []sandbox.Host{{TLS: true, Name: "*", Port: 443}},
 		MaxStartup: time.Minute,
 		MaxTurn:    time.Hour,
+		Objects:    objectstest.New(t).Store(t, "s3://aviary/"),
 		Sweep:      50 * time.Millisecond,
 	}
 	for _, change := range changes {
@@ -1231,6 +1233,9 @@ func TestATurnThatWaitsForAPersonGoesOnWhenItIsToldSomething(t *testing.T) {
 
 func TestASandboxThatItsSessionDoesNotHaveIsDeleted(t *testing.T) {
 	i := install(t)
+	// Sessions whose turns ended before the driver could take them, which
+	// would give the sessions sandboxes of their own.
+	leftSession, youngSession := i.idle().ID, i.idle().ID
 	driver, _ := i.supervisor()
 	session := i.session(store.Agent{})
 	turn := i.send(driver, session, "hello")
@@ -1247,7 +1252,7 @@ func TestASandboxThatItsSessionDoesNotHaveIsDeleted(t *testing.T) {
 		}
 		return sandbox.Name(session)
 	}
-	left, young := stray(i.idle().ID), stray(i.idle().ID)
+	left, young := stray(leftSession), stray(youngSession)
 	// The sandbox of a session that the store does not know.
 	foreign := stray(uuid.New())
 	for _, name := range []string{given.Sandbox, left, foreign} {

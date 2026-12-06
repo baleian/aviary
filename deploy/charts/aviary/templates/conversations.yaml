@@ -1,0 +1,14 @@
+{{- $own := .Values.objectStorage.conversations }}
+{{- if and $own.location (not $own.secret) $own.accessKeyId }}
+# The access key of the object storage that keeps the sessions'
+# conversations.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: aviary-conversations
+  labels:
+    {{- include "aviary.labels" (list $ "supervisor") | nindent 4 }}
+stringData:
+  accessKeyId: {{ $own.accessKeyId | quote }}
+  secretAccessKey: {{ required "objectStorage.conversations.secretAccessKey is required with objectStorage.conversations.accessKeyId" $own.secretAccessKey | quote }}
+{{- end }}

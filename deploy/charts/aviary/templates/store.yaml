@@ -29,8 +29,9 @@ spec:
 ---
 {{- end }}
 {{- range list .Release.Namespace "ate-system" | uniq }}
-# Only Substrate's API server and atelet reach the store, as the network
-# policy below admits, so its key does not need to be secret.
+# Only Substrate's API server and atelet, and the Supervisors, reach the
+# store, as the network policy below admits, so its key does not need to be
+# secret.
 apiVersion: v1
 kind: Secret
 metadata:
@@ -172,4 +173,13 @@ spec:
               - {key: app, operator: In, values: [ate-api-server, atelet]}
       ports:
         - {protocol: TCP, port: 7070}
+    {{- if not .Values.objectStorage.conversations.location }}
+    # The Supervisors keep the sessions' conversations in it.
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "aviary.labels" (list $ "supervisor") | nindent 14 }}
+      ports:
+        - {protocol: TCP, port: 7070}
+    {{- end }}
 {{- end }}

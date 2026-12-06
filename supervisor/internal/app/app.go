@@ -46,6 +46,7 @@ import (
 	"aviary/supervisor/internal/events/resp"
 	"aviary/supervisor/internal/gateway"
 	"aviary/supervisor/internal/metrics"
+	"aviary/supervisor/internal/objects"
 	"aviary/supervisor/internal/outbound"
 	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/secret"
@@ -59,6 +60,7 @@ const (
 	databaseURL        = "AVIARY_DATABASE_URL"
 	eventsURL          = "AVIARY_EVENTS_URL"
 	eventsRetention    = "AVIARY_EVENTS_RETENTION_SECONDS"
+	objectsLocation    = "AVIARY_OBJECTS_LOCATION"
 	apiURL             = "AVIARY_API_URL"
 	harnesses          = "AVIARY_HARNESSES"
 	runnerImage        = "AVIARY_RUNNER_IMAGE"
@@ -253,6 +255,15 @@ func serve(ctx context.Context, database string) error {
 	}
 	config, err := driverConfig()
 	if err != nil {
+		return err
+	}
+	// The object storage at the location, such as s3://bucket/prefix/, with
+	// the standard AWS variables for its endpoint and credentials.
+	location, err := env(objectsLocation)
+	if err != nil {
+		return err
+	}
+	if config.Objects, err = objects.Open(ctx, location); err != nil {
 		return err
 	}
 	settings, err := sandboxSettings(config.Harnesses)

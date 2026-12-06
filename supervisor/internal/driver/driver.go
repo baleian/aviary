@@ -18,6 +18,7 @@ import (
 
 	"aviary/supervisor/internal/events"
 	"aviary/supervisor/internal/metrics"
+	"aviary/supervisor/internal/objects"
 	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/store"
 )
@@ -104,6 +105,9 @@ type Config struct {
 	// MaxAgentDepth limits how many agents a chain of agents that call each
 	// other may hold below the session that a client opened.
 	MaxAgentDepth int
+	// Objects is the object storage that keeps the originals of the ended
+	// turns.
+	Objects *objects.Store
 	// Sweep and CancelGrace default to the constants of the same name.
 	Sweep       time.Duration
 	CancelGrace time.Duration
@@ -691,21 +695,26 @@ func (d *Driver) cancellerOf(ctx context.Context, turn store.Turn) string {
 	return name
 }
 
-// write writes the record of the ended turn to the store from the turn's
-// events, and then lets the event log forget the turn. started reports
-// whether the turn's harness had the message: if the log no longer has
-// anything from the turn's runner, the record is incomplete.
+// write writes the original of the ended turn to the object storage and its
+// record to the store, both from the turn's events, and then lets the event
+// log forget the turn. started reports whether the turn's harness had the
+// message: if the log no longer has anything from the turn's runner, the
+// record is incomplete.
 func (d *Driver) write(ctx context.Context, turnID uuid.UUID, started bool) error {
-	record, _, err := d.events.Record(ctx, turnID)
+	all, err := d.events.All(ctx, turnID)
 	if err != nil {
 		return err
 	}
-	items, err := record.Items()
+	items, err := events.RecordOf(ctx, turnID, all).Items()
 	if err != nil {
 		return err
 	}
 	received, err := d.events.Received(ctx, turnID)
 	if err != nil {
+		return err
+	}
+	// The record says that the original is written.
+	if err := d.keep(ctx, turnID, all); err != nil {
 		return err
 	}
 	if _, err := d.store.RecordTurn(ctx, turnID, items, started && received == 0); err != nil {

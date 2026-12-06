@@ -43,28 +43,49 @@ const (
 // Record returns the record of the turn's events so far, and the position of
 // the last of them, after which Read returns the events that follow.
 func (s *Streams) Record(ctx context.Context, turnID uuid.UUID) (*Record, string, error) {
-	turn := NewRecord()
+	all, err := s.All(ctx, turnID)
+	if err != nil {
+		return nil, "", err
+	}
+	after := Start
+	if len(all) > 0 {
+		after = all[len(all)-1].ID
+	}
+	return RecordOf(ctx, turnID, all), after, nil
+}
+
+// All returns the turn's events that the log holds, oldest first.
+func (s *Streams) All(ctx context.Context, turnID uuid.UUID) ([]Event, error) {
+	var all []Event
 	after := Start
 	for {
 		batch, err := s.log.Read(ctx, turnID, after, 0)
 		if err != nil {
-			return nil, "", err
+			return nil, err
 		}
 		if len(batch) == 0 {
-			return turn, after, nil
+			return all, nil
 		}
-		for _, event := range batch {
-			if event.Type == TurnRewound {
-				turn = NewRecord()
-			}
-			// Skip events that cannot be decoded, so that the rest of the
-			// turn can still be read.
-			if _, err := turn.Add(event.Type, event.Data); err != nil {
-				slog.WarnContext(ctx, "skip invalid turn event", "turn", turnID, "event", event.ID, "error", err)
-			}
-		}
+		all = append(all, batch...)
 		after = batch[len(batch)-1].ID
 	}
+}
+
+// RecordOf returns the record that the turn's events amount to. The events
+// after the last TurnRewound make it.
+func RecordOf(ctx context.Context, turnID uuid.UUID, all []Event) *Record {
+	turn := NewRecord()
+	for _, event := range all {
+		if event.Type == TurnRewound {
+			turn = NewRecord()
+		}
+		// Skip events that cannot be decoded, so that the rest of the turn
+		// can still be read.
+		if _, err := turn.Add(event.Type, event.Data); err != nil {
+			slog.WarnContext(ctx, "skip invalid turn event", "turn", turnID, "event", event.ID, "error", err)
+		}
+	}
+	return turn
 }
 
 // Record is what the events of a turn amount to: the turn's items in the

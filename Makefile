@@ -183,6 +183,11 @@ test-chart: $(CHART_SUBSTRATE)
 	$(RENDER) --values test/chart/external.yaml > .out/chart/external.yaml
 	$(RENDER) --set objectStorage.store.volume.existingClaim=objects \
 		--set objectStorage.store.volume.accessMode=ReadWriteMany > .out/chart/claim.yaml
+	$(RENDER) --set objectStorage.conversations.location=s3://records/ --set objectStorage.conversations.region=ap-northeast-2 \
+		--set objectStorage.conversations.accessKeyId=AKIA1111 --set objectStorage.conversations.secretAccessKey=another \
+		> .out/chart/conversations.yaml
+	! $(RENDER) --set objectStorage.conversations.location=gs://records/ > /dev/null 2>&1
+	! $(RENDER) --set objectStorage.conversations.location=s3://records/ --set objectStorage.conversations.accessKeyId=AKIA1111 > /dev/null 2>&1
 	! $(RENDER) --set objectStorage.store.volume.accessMode=ReadOnlyMany > /dev/null 2>&1
 	! $(RENDER) --set harnesses.opencode.image=aviary-harness-opencode:dev > /dev/null 2>&1
 	! $(RENDER) --set harnesses.opencode.image=registry.example.com/opencode@sha256:5555555555555555555555555555555555555555555555555555555555555555 > /dev/null 2>&1

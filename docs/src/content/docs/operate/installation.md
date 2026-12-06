@@ -39,7 +39,7 @@ unnoticed. [Configuration](../reference/configuration.md) lists them all.
 | The state metrics | One pod that serves the installation's state metrics from the database. |
 | PostgreSQL | One database for Substrate and Aviary, unless `database.external` names yours. |
 | Valkey | The event log, unless `events.external` names yours. |
-| The store | An S3 gateway that keeps the snapshots of sleeping sandboxes on a volume, unless `objectStorage.location` names a bucket. |
+| The store | An S3 gateway that keeps the snapshots of sleeping sandboxes and the sessions' conversations on a volume, unless `objectStorage.location` names a bucket. |
 | Agent Substrate | Its API server, controller, router, egress gateway, identity server, and `atelet` on every node. |
 | The workers | `workers.replicas` pods that hold the awake sandboxes. |
 
@@ -163,10 +163,17 @@ use TLS). The event log needs no persistence: see
 [Storage](./storage.md#the-event-log).
 
 `objectStorage.location` names an S3 bucket, such as `s3://bucket/aviary/`,
-for the snapshots. Substrate reaches it with the access key of
-`objectStorage.secret`, or with the identity of its service accounts, to
-which `substrate.serviceAccountAnnotations` can give a role. See
-[Storage](./storage.md#snapshots).
+for the snapshots and, under `aviary/`, the sessions' conversations.
+Substrate and the Supervisors reach it with the access key of
+`objectStorage.secret`, which then has to be in both `ate-system` and the
+release namespace, or with the identity of their service accounts, to which
+`substrate.serviceAccountAnnotations` and
+`supervisor.serviceAccountAnnotations` can give a role.
+
+`objectStorage.conversations` names a bucket of their own for the
+conversations, such as one with Object Lock, which the snapshots cannot
+share since they are deleted with their sessions. See
+[Storage](./storage.md#conversations).
 
 ## Encryption keys
 

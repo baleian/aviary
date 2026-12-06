@@ -104,6 +104,8 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 	st.end(turn.ID, true, store.Failure{})
 	_, err = st.UnrecordedTurns(ctx, time.Now(), 10)
 	must("UnrecordedTurns", err)
+	_, _, err = st.TurnPlace(ctx, turn.ID)
+	must("TurnPlace", err)
 	_, err = st.RecordTurn(ctx, turn.ID, []json.RawMessage{json.RawMessage(`{"type": "message", "text": "Hi!"}`)}, false)
 	must("RecordTurn", err)
 	_, err = st.TurnItems(ctx, turn.ID)

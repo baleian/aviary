@@ -16,6 +16,7 @@ seconds or bytes is a whole number.
 | `supervisor.podAnnotations` | `{}` | Annotations of the Supervisors' pods. |
 | `supervisor.resources` | 100m CPU and 128Mi requested, 1Gi limit | The resources of a Supervisor's container, and of the container that migrates the database before it starts. |
 | `supervisor.url` | `""` | The address at which clients reach the API, such as `https://aviary.example.com`, which the agents' cards name. Empty: a card names the address of the request for it. |
+| `supervisor.serviceAccountAnnotations` | `{}` | Annotations of the Supervisors' service account, which reaches the object storage without a key, such as an IRSA role. |
 | `stateMetrics.enabled` | `true` | Whether a pod serves the installation's [state metrics](./metrics.md#state). |
 | `stateMetrics.podAnnotations`, `stateMetrics.resources` | | Its annotations and resources. |
 
@@ -101,12 +102,16 @@ See [Your own database](../operate/installation.md#your-own-database).
 
 | Value | Default | |
 | --- | --- | --- |
-| `objectStorage.location` | `""` | The S3 location of the snapshots, such as `s3://bucket/` or `s3://bucket/prefix/`. Empty: the chart's store. |
+| `objectStorage.location` | `""` | The S3 location of the snapshots, such as `s3://bucket/` or `s3://bucket/prefix/`, and of the conversations, under `aviary/`, unless `conversations.location` is set. Empty: the chart's store. |
 | `objectStorage.region` | `us-east-1` | Its region. |
 | `objectStorage.endpoint` | `""` | The endpoint of a store other than Amazon S3, such as `http://s3.example.com:9000`. |
 | `objectStorage.pathStyle` | `false` | Whether to address buckets in the path, as many stores other than Amazon S3 need. |
-| `objectStorage.secret` | `""` | A Secret in `ate-system` with an access key under `accessKeyId` and `secretAccessKey`. |
-| `objectStorage.accessKeyId`, `secretAccessKey` | `""` | The access key, of which the chart makes its Secret when `secret` is empty. Without either, Substrate uses its service accounts' identity. |
+| `objectStorage.secret` | `""` | A Secret with an access key under `accessKeyId` and `secretAccessKey`, in `ate-system` and, unless `conversations.location` is set, in the release namespace. |
+| `objectStorage.accessKeyId`, `secretAccessKey` | `""` | The access key, of which the chart makes its Secrets when `secret` is empty. Without either, Substrate and the Supervisors use their service accounts' identity. |
+| `objectStorage.conversations.location` | `""` | The S3 location of the conversations: the original of every turn that ends. Empty: the location above. |
+| `objectStorage.conversations.region`, `endpoint`, `pathStyle` | `us-east-1`, `""`, `false` | As above, for the conversations' location. |
+| `objectStorage.conversations.secret` | `""` | A Secret in the release namespace with the access key of the conversations' location. |
+| `objectStorage.conversations.accessKeyId`, `secretAccessKey` | `""` | The access key, of which the chart makes its Secret when `secret` is empty. Without either, the Supervisors use their service account's identity. |
 | `objectStorage.store.image`, `replicas`, `resources` | versitygw, `1`, `{}` | The chart's store: an S3 gateway that keeps each object as a file on its volume. |
 | `objectStorage.store.volume.size`, `storageClass` | `30Gi`, the default class | The store's volume. |
 | `objectStorage.store.volume.accessMode` | `ReadWriteOnce` | `ReadWriteOnce`: the store's replicas run on the node that mounts the volume. `ReadWriteMany`: on any node. |

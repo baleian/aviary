@@ -28,6 +28,20 @@ record goes to the database, and its events are deleted
 The event log needs no persistence and no replicas. If it loses its data,
 running turns take their events from their runners again.
 
+## Conversations
+
+When a turn ends, the object storage keeps its original: the message that
+began it and every event of the turn, also the parts of a tool's output
+that the turn's record does not keep. Each turn is one gzipped JSON object
+under the storage's location, at
+`aviary/spaces/<space>/sessions/<session>/turns/<turn>.json.gz`, which a
+lifecycle rule can move to a cheaper storage class by its space or its age.
+
+`objectStorage.conversations` keeps them in a bucket of their own, where
+Object Lock can keep them from being changed or deleted. A turn's record is
+written to the database only after its original: while the object storage
+cannot be reached, the event log keeps the events of the turns that end.
+
 ## Snapshots
 
 ![A sandbox is awake on a worker, sleeps as a snapshot on its node and then in object storage, and wakes on the next message](../../../assets/diagrams/sandbox-life.svg)
@@ -42,7 +56,7 @@ a worker on that node has room, and from the object storage otherwise.
 
 The object storage is an S3 bucket at `objectStorage.location`, or by
 default the chart's store: an S3 gateway that keeps objects as files on a
-volume. On a disk, the store runs on one node; on a network file system with
+volume, which holds the conversations too. On a disk, the store runs on one node; on a network file system with
 `accessMode: ReadWriteMany`, on any node. Uninstalling the chart keeps the
 volume's claim.
 
@@ -51,4 +65,5 @@ volume's claim.
 A session ends when a client ends it, when its agent is deleted, or, if
 `sandbox.retentionSeconds` is set, when it has taken no message for that
 long. Its sandbox is deleted with its snapshot and files, which cannot be
-recovered. The session's record and its turns stay in the database.
+recovered. The session's record and its turns stay in the database, and the
+originals of its turns in the object storage.

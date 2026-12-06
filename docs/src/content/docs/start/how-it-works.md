@@ -19,7 +19,8 @@ description: The parts of Aviary, and the path of a message from a client to its
   keys and headers that the Supervisor gives it, and logs every connection.
 - **PostgreSQL** keeps the agents, the sessions and their turns; an
   **event log**, Valkey or Redis, carries what is said in running turns; an
-  **object storage** keeps the snapshots of sleeping sandboxes.
+  **object storage** keeps the snapshots of sleeping sandboxes and the
+  original of every turn that ends.
 
 ## The path of a turn
 
