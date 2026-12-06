@@ -668,21 +668,20 @@ async fn session_continues_from_its_home() {
             "{}: unexpected usage {usage}",
             first.image
         );
-        // A harness that tells how full its context is tells, last, what its
-        // last model request held: mock-llm's 18 tokens.
-        let told: Vec<_> = first
+        // How full the context is ends as what the last model request held,
+        // mock-llm's 18 tokens: as the harness told it, or as the usage of
+        // the turn tells it where the harness told none.
+        let told = first
             .events
             .iter()
-            .filter(|event| event.name == "context.update")
-            .collect();
-        if let Some(last) = told.last() {
-            assert!(
-                last.data["used"] == 18 && last.data["size"].as_u64() > Some(0),
-                "{}: context {}",
-                first.image,
-                last.data
-            );
-        }
+            .rfind(|event| event.name == "context.update")
+            .map(|event| &event.data);
+        let context = told.unwrap_or(&first.events.last().unwrap().data["context"]);
+        assert!(
+            context["used"] == 18 && (told.is_none() || context["size"].as_u64() > Some(0)),
+            "{}: context {context}",
+            first.image
+        );
 
         let second = session.say("recall").await;
         second.completed().says(&write);

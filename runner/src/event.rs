@@ -160,8 +160,16 @@ pub fn resolved(id: &str, outcome: &str, option_id: Option<&str>) -> Value {
 }
 
 /// Returns the data of a finished event: why the harness ended the turn, and
-/// the turn's token usage if the harness reports it.
-pub fn finished(outcome: PromptResponse) -> Value {
+/// the turn's token usage if the harness reports it. Unless the harness told
+/// how full its context is in the turn, as `context_told` says, the usage's
+/// total also stands for the context: it is the context where the harness
+/// reports the usage of its last model request alone.
+pub fn finished(outcome: PromptResponse, context_told: bool) -> Value {
+    let context = outcome
+        .usage
+        .as_ref()
+        .filter(|usage| !context_told && usage.total_tokens > 0)
+        .map(|usage| json!({"used": usage.total_tokens}));
     let usage = outcome.usage.map(|usage| {
         object([
             ("total_tokens", Some(json!(usage.total_tokens))),
@@ -181,6 +189,7 @@ pub fn finished(outcome: PromptResponse) -> Value {
     object([
         ("stop_reason", Some(json!(name(&outcome.stop_reason)))),
         ("usage", usage),
+        ("context", context),
     ])
 }
 
@@ -472,14 +481,17 @@ mod tests {
             serde_json::from_value(json).expect("parse prompt response")
         };
         assert_eq!(
-            finished(outcome(json!({"stopReason": "cancelled"}))),
+            finished(outcome(json!({"stopReason": "cancelled"})), false),
             json!({"stop_reason": "cancelled"})
         );
-        assert_eq!(
-            finished(outcome(json!({
+        let used = || {
+            outcome(json!({
                 "stopReason": "end_turn",
                 "usage": {"totalTokens": 30, "inputTokens": 20, "outputTokens": 10, "cachedReadTokens": 5},
-            }))),
+            }))
+        };
+        assert_eq!(
+            finished(used(), true),
             json!({
                 "stop_reason": "end_turn",
                 "usage": {
@@ -487,5 +499,7 @@ mod tests {
                 },
             })
         );
+        // A harness that told no context: its usage stands for it.
+        assert_eq!(finished(used(), false)["context"], json!({"used": 30}));
     }
 }

@@ -1908,12 +1908,31 @@ func TestTheContextGoesToTheSession(t *testing.T) {
 	given = i.service.Turn(t)
 	given.Tell("started", started)
 	given.Tell("context.update", map[string]int{"used": -1})
-	given.Tell("finished", finished)
+	given.Tell("finished", map[string]any{"stop_reason": "end_turn", "context": map[string]int{"used": -1}})
 	if ended := i.ended(turn.ID); ended.State != store.TurnCompleted {
 		t.Errorf("a turn with a wrong context event = %+v, %+v", ended, ended.Failure)
 	}
 	if held, err := i.events.ReadSession(ctx, session.ID, events.Start, 0); err != nil || held[len(held)-1].Type == events.SessionContext {
 		t.Errorf("the session's stream told the wrong context: %v", err)
+	}
+}
+
+// Where the harness told no context in a turn, the turn's end tells it, from
+// the usage of the turn, with no size.
+func TestTheContextOfATurnsEnd(t *testing.T) {
+	i := install(t)
+	driver, _ := i.supervisor()
+	session := i.session(store.Agent{})
+	turn := i.send(driver, session, "hello")
+	given := i.service.Turn(t)
+	given.Tell("started", started)
+	given.Tell("finished", map[string]any{"stop_reason": "end_turn", "context": map[string]int{"used": 18}})
+	if ended := i.ended(turn.ID); ended.State != store.TurnCompleted {
+		t.Errorf("ended turn = %+v", ended)
+	}
+	held, err := i.events.ReadSession(ctx, session.ID, events.Start, 0)
+	if err != nil || held[len(held)-1].Type != events.SessionContext || held[len(held)-1].Data != `{"used":18}` {
+		t.Errorf("the session's last event = %+v, %v, want the context", held[len(held)-1], err)
 	}
 }
 

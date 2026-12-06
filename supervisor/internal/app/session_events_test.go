@@ -187,5 +187,11 @@ func TestSessionEventsTellTheContext(t *testing.T) {
 			t.Errorf("the event = %+v, want the context", event)
 		}
 	}
-	given.Tell("finished", finished)
+	// A harness that does not tell it: the turn's end does, with no size.
+	given.Tell("finished", map[string]any{"stop_reason": "end_turn", "context": map[string]int{"used": 20}})
+	for _, told := range clients {
+		if event := nextEvent(t, told); event.name != "context" || event.context != (v1.ContextWindow{Used: 20}) {
+			t.Errorf("the event = %+v, want the context of the turn's end", event)
+		}
+	}
 }

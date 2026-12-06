@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::str::FromStr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::ConnectionTo;
@@ -156,6 +157,7 @@ async fn run_harness(
             .ok()
             .and_then(|bytes| bytes.parse::<usize>().ok())
             .filter(|bytes| *bytes > 0),
+        context_told: AtomicBool::new(false),
     });
     // The turn that needs a new harness.
     let mut left = None;
@@ -302,6 +304,7 @@ async fn run_harness(
                     runner.emit(FINISHED, &json!({"stop_reason": "cancelled"}));
                     continue;
                 }
+                report.context_told.store(false, Ordering::Relaxed);
                 let turn = run_turn(
                     &harness,
                     &session_id,
@@ -310,7 +313,9 @@ async fn run_harness(
                     &mut asking,
                     &report,
                 );
-                runner.emit(FINISHED, &event::finished(turn.await?));
+                let outcome = turn.await?;
+                let context_told = report.context_told.load(Ordering::Relaxed);
+                runner.emit(FINISHED, &event::finished(outcome, context_told));
             }
         })
         .await
@@ -428,6 +433,8 @@ struct Report {
     /// Strings in tool calls are cut to this many bytes. `None` means no
     /// limit.
     longest: Option<usize>,
+    /// Whether the harness has told how full its context is in the turn.
+    context_told: AtomicBool,
 }
 
 impl Report {
@@ -445,6 +452,9 @@ impl Report {
                 notice.title
             );
             return;
+        }
+        if matches!(update, SessionUpdate::UsageUpdate(_)) {
+            self.context_told.store(true, Ordering::Relaxed);
         }
         if let Some((name, mut data)) = event::of(update, self.longest) {
             if name == "tool.call" || name == "tool.update" {

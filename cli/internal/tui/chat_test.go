@@ -301,6 +301,20 @@ func TestFollowingOthers(t *testing.T) {
 	}
 }
 
+// How full the context is shows its share of the window, or its tokens if
+// the size of the window is not known.
+func TestTheContextShown(t *testing.T) {
+	for window, want := range map[v1.ContextWindow]string{
+		{Used: 18342, Size: 258400}: "context 18k/258k (7%)",
+		{Used: 18342}:               "context 18k",
+		{Used: 18}:                  "context 18",
+	} {
+		if shown := contextOf(window); shown != want {
+			t.Errorf("contextOf(%+v) = %q, want %q", window, shown, want)
+		}
+	}
+}
+
 // A message that the agent does not take goes back to the input, and the
 // refusal says why.
 func TestARefusedMessage(t *testing.T) {

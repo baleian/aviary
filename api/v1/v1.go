@@ -243,12 +243,12 @@ type Session struct {
 	LastTurn *Turn `json:"last_turn,omitempty"`
 }
 
-// ContextWindow is how full the context of a session's harness is, as the
-// harness told it: Used tokens of a window of Size. It is the data of a
-// context event of GET /v1/sessions/{session}/events.
+// ContextWindow is how full the context of a session's harness is: Used
+// tokens of a window of Size, or 0 if the size is not known. It is the data
+// of a context event of GET /v1/sessions/{session}/events.
 type ContextWindow struct {
 	Used uint64 `json:"used"`
-	Size uint64 `json:"size"`
+	Size uint64 `json:"size,omitempty"`
 }
 
 // SessionEvent is an event of a session, as GET

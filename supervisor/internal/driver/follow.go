@@ -719,9 +719,16 @@ func (d *Driver) record(ctx context.Context, r *run, event sandbox.Event) (*endi
 		var told struct {
 			StopReason string       `json:"stop_reason"`
 			Usage      *store.Usage `json:"usage"`
+			// The context, where the harness told none in the turn.
+			Context json.RawMessage `json:"context"`
 		}
 		if json.Unmarshal(data, &told) != nil || told.StopReason == "" {
 			return wrong, nil
+		}
+		if told.Context != nil {
+			if err := d.tellContext(ctx, turn, told.Context); err != nil {
+				return nil, err
+			}
 		}
 		if err := d.store.SetFinished(ctx, turn.ID, told.StopReason, told.Usage); err != nil {
 			return nil, err
@@ -739,15 +746,7 @@ func (d *Driver) record(ctx context.Context, r *run, event sandbox.Event) (*endi
 		}
 		return &ending{failure: failure}, d.events.Receive(ctx, turn.ID, event.Seq, "", nil)
 	case "context.update":
-		// The session's clients follow its context, rather than the turn's.
-		// What the context is only shows, so a wrong one is dropped and the
-		// turn goes on.
-		var told events.ContextTold
-		if json.Unmarshal(data, &told) != nil {
-			slog.WarnContext(ctx, "drop a context event that is not one", "turn", turn.ID)
-			break
-		}
-		if err := d.events.TellContext(ctx, turn.SessionID, told); err != nil {
+		if err := d.tellContext(ctx, turn, data); err != nil {
 			return nil, err
 		}
 	case "approval.requested", "approval.resolved":
@@ -776,6 +775,19 @@ func (d *Driver) record(ctx context.Context, r *run, event sandbox.Event) (*endi
 		return nil, d.events.Receive(ctx, turn.ID, event.Seq, "", nil)
 	}
 	return nil, d.events.Receive(ctx, turn.ID, event.Seq, event.Name, data)
+}
+
+// tellContext tells the session's clients how full the context of its
+// harness is, as data, from the turn's runner, says. What the context is
+// only shows, so data that does not tell it is dropped, and the turn goes
+// on.
+func (d *Driver) tellContext(ctx context.Context, turn store.FollowedTurn, data json.RawMessage) error {
+	var told events.ContextTold
+	if json.Unmarshal(data, &told) != nil {
+		slog.WarnContext(ctx, "drop a context that is not one", "turn", turn.ID)
+		return nil
+	}
+	return d.events.TellContext(ctx, turn.SessionID, told)
 }
 
 // limit returns the turn's deadline, and the failure to report if the turn

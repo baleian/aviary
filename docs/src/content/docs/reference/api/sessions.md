@@ -140,8 +140,11 @@ A `task` event has:
 
 A `context` event tells how full the context of the session's harness is,
 as the harness tells it while a turn runs: the tokens in the context,
-`used`, of the `size` of the model's context window. Some harnesses never
-tell it, and Aviary keeps none of it: a client knows it from the next event.
+`used`, of the `size` of the model's context window. Where a harness tells
+none in a turn, the event comes as the turn ends, with the tokens of the
+turn's usage and no `size`: that is the context where the harness reports
+the usage of its last model request alone. Aviary keeps none of it: a
+client knows it from the next event.
 
 A new client gets the events that come after it connects. One that comes
 back with the `Last-Event-ID` of the last event that it got gets those that

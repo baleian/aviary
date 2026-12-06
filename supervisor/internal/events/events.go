@@ -88,11 +88,11 @@ type SessionTold struct {
 }
 
 // ContextTold is the data of a SessionContext event: how full the context
-// of the session's harness is, as the harness told it, Used tokens of a
-// window of Size.
+// of the session's harness is, Used tokens of a window of Size, or 0 if the
+// size is not known.
 type ContextTold struct {
 	Used uint64 `json:"used"`
-	Size uint64 `json:"size"`
+	Size uint64 `json:"size,omitempty"`
 }
 
 // TellSession tells the session's stream that the turn was queued.
