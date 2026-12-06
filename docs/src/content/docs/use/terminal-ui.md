@@ -47,7 +47,10 @@ another person's running turn. `esc` leaves the conversation, and the turn
 goes on.
 
 When the harness asks for permission, pick an option with `↑` `↓` and
-`enter`, or type its number. Anyone in the session may answer.
+`enter`, or type its number. Anyone in the session may answer. The request
+shows the command or file the call is about and a preview of the changes it
+makes. A tool call that changes files lists each file with the lines added and
+removed, and `ctrl+o` shows the changes.
 
 `/mcp` picks the MCP servers that the session uses from its next message, and
 `/help` lists the keys of a conversation.

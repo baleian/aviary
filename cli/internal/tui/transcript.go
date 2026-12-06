@@ -24,11 +24,15 @@ type item struct {
 	Kind     string          `json:"kind"`
 	Status   string          `json:"status"`
 	Input    json.RawMessage `json:"input"`
+	Content  []content       `json:"content"`
 	Output   json.RawMessage `json:"output"`
 	Outcome  string          `json:"outcome"`
 	OptionID string          `json:"option_id"`
 	ToolCall struct {
-		Title string `json:"title"`
+		Title   string          `json:"title"`
+		Kind    string          `json:"kind"`
+		Input   json.RawMessage `json:"input"`
+		Content []content       `json:"content"`
 	} `json:"tool_call"`
 	Options []struct {
 		ID   string `json:"id"`
@@ -218,8 +222,13 @@ func (b *turnBlock) render(v view) string {
 			}
 			lines = append(lines, "  "+toolMark(it.Status, ended(b.state))+" "+cut(title, width-6))
 			if v.full {
-				lines = append(lines, detail("in", prettyInput(it.Input), width)...)
+				lines = append(lines, detail("in", inputText(it.Input), width)...)
+				lines = append(lines, contentLines(it.Content, outputOf(it.Output), width)...)
 				lines = append(lines, detail("out", outputOf(it.Output), width)...)
+			} else if diffs := changes(it.Content); len(diffs) > 0 {
+				for _, diff := range diffs {
+					lines = append(lines, "    "+mutedStyle.Render(cut("└ "+diff, width-6)))
+				}
 			} else if output := outputOf(it.Output); output != "" {
 				lines = append(lines, "    "+mutedStyle.Render(cut("└ "+oneLine(output), width-6)))
 			}
@@ -292,6 +301,196 @@ func planMark(status string) string {
 		return warnStyle.Render("◐")
 	}
 	return mutedStyle.Render("○")
+}
+
+// content is an entry of what a tool call does, as the runner tells it: text,
+// a diff, a terminal, or a count of the entries it left out.
+type content struct {
+	Type       string `json:"type"`
+	Text       string `json:"text"`
+	Path       string `json:"path"`
+	OldText    string `json:"old_text"`
+	NewText    string `json:"new_text"`
+	TerminalID string `json:"terminal_id"`
+	Count      int    `json:"count"`
+}
+
+// diffLine is a line of a diff: its sign, - or +, and its text.
+type diffLine struct {
+	sign byte
+	text string
+}
+
+// diffOf returns the lines that a diff removes and adds, with the lines that
+// stay left out. A text too large to compare is taken as replaced whole.
+func diffOf(old, updated string) []diffLine {
+	split := func(text string) []string {
+		if text == "" {
+			return nil
+		}
+		return strings.Split(strings.TrimSuffix(text, "\n"), "\n")
+	}
+	a, b := split(old), split(updated)
+	var out []diffLine
+	if len(a)*len(b) > 1<<22 {
+		for _, line := range a {
+			out = append(out, diffLine{'-', line})
+		}
+		for _, line := range b {
+			out = append(out, diffLine{'+', line})
+		}
+		return out
+	}
+	// same[i][j] is the length of the longest run of lines that a[i:] and
+	// b[j:] share in order.
+	same := make([][]int, len(a)+1)
+	for i := range same {
+		same[i] = make([]int, len(b)+1)
+	}
+	for i := len(a) - 1; i >= 0; i-- {
+		for j := len(b) - 1; j >= 0; j-- {
+			if a[i] == b[j] {
+				same[i][j] = same[i+1][j+1] + 1
+			} else {
+				same[i][j] = max(same[i+1][j], same[i][j+1])
+			}
+		}
+	}
+	i, j := 0, 0
+	for i < len(a) || j < len(b) {
+		switch {
+		case i < len(a) && j < len(b) && a[i] == b[j]:
+			i, j = i+1, j+1
+		case i < len(a) && (j == len(b) || same[i+1][j] >= same[i][j+1]):
+			out = append(out, diffLine{'-', a[i]})
+			i++
+		default:
+			out = append(out, diffLine{'+', b[j]})
+			j++
+		}
+	}
+	return out
+}
+
+// changes returns a line for each diff of the content, such as
+// "main.go  +12 −3".
+func changes(entries []content) []string {
+	var out []string
+	for _, entry := range entries {
+		if entry.Type != "diff" {
+			continue
+		}
+		added, removed := 0, 0
+		for _, line := range diffOf(entry.OldText, entry.NewText) {
+			if line.sign == '+' {
+				added++
+			} else {
+				removed++
+			}
+		}
+		out = append(out, fmt.Sprintf("%s  +%d −%d", entry.Path, added, removed))
+	}
+	return out
+}
+
+// diffPreview returns a diff as lines with the removed in red and the added
+// in green, cut to limit lines and to width cells, after the heading lines
+// if heading is set.
+func diffPreview(entry content, heading bool, limit, width int) []string {
+	var lines []string
+	if heading {
+		lines = append(lines, mutedStyle.Render(cut("--- "+entry.Path, width)), mutedStyle.Render(cut("+++ "+entry.Path, width)))
+	}
+	rows := diffOf(entry.OldText, entry.NewText)
+	for _, row := range rows[:min(len(rows), limit)] {
+		text := cut(string(row.sign)+" "+strings.ReplaceAll(row.text, "\t", "  "), width)
+		if row.sign == '-' {
+			lines = append(lines, errorStyle.Render(text))
+		} else {
+			lines = append(lines, goodStyle.Render(text))
+		}
+	}
+	if more := len(rows) - limit; more > 0 {
+		lines = append(lines, mutedStyle.Render(fmt.Sprintf("… %d more lines", more)))
+	}
+	return lines
+}
+
+// contentLines returns the lines of a tool call's content for the full view.
+// A text that is the call's output is left to the output.
+func contentLines(entries []content, output string, width int) []string {
+	var lines []string
+	for _, entry := range entries {
+		switch entry.Type {
+		case "text":
+			if strings.TrimSpace(entry.Text) != output {
+				lines = append(lines, detail("txt", entry.Text, width)...)
+			}
+		case "diff":
+			for _, line := range diffPreview(entry, true, fullLines*2, width-4) {
+				lines = append(lines, "    "+line)
+			}
+		case "terminal":
+			lines = append(lines, "    "+mutedStyle.Render(cut("terminal "+entry.TerminalID, width-4)))
+		case "omitted":
+			lines = append(lines, "    "+mutedStyle.Render(fmt.Sprintf("%d more entries left out", entry.Count)))
+		}
+	}
+	return lines
+}
+
+// inputText returns a tool call's input for the full view: the command if it
+// has one, else its compact JSON.
+func inputText(input json.RawMessage) string {
+	if command := commandOf(input); command != "" {
+		return command
+	}
+	var out bytes.Buffer
+	if json.Compact(&out, input) != nil {
+		return prettyInput(input)
+	}
+	if out.String() == "null" {
+		return ""
+	}
+	return out.String()
+}
+
+// commandOf returns the command that a tool call's input has, or is empty.
+func commandOf(input json.RawMessage) string {
+	var fields map[string]any
+	if json.Unmarshal(input, &fields) != nil {
+		return ""
+	}
+	for _, name := range []string{"command", "cmd"} {
+		switch command := fields[name].(type) {
+		case string:
+			return command
+		case []any:
+			var words []string
+			for _, word := range command {
+				words = append(words, fmt.Sprint(word))
+			}
+			return strings.Join(words, " ")
+		}
+	}
+	return ""
+}
+
+// summaryOf says what a tool call's input is about, in one line: its
+// command, else its path, else its compact JSON.
+func summaryOf(input json.RawMessage) string {
+	if command := commandOf(input); command != "" {
+		return oneLine(command)
+	}
+	var fields map[string]any
+	if json.Unmarshal(input, &fields) == nil {
+		for _, name := range []string{"path", "file_path", "filePath"} {
+			if path, ok := fields[name].(string); ok && path != "" {
+				return path
+			}
+		}
+	}
+	return oneLine(inputText(input))
 }
 
 // prettyInput returns a tool call's input as indented JSON, or its text.

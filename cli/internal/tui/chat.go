@@ -930,6 +930,7 @@ func (s *chatScreen) bottom(width int) string {
 	case s.asking != nil:
 		q := s.asking
 		lines := []string{warnStyle.Render("? ") + headingStyle.Render(cut("Permission: "+q.what, width-10))}
+		lines = append(lines, q.turn.preview(width-8)...)
 		for i, offered := range q.options {
 			mark := "  "
 			if i == s.choice {
@@ -969,7 +970,7 @@ func (s *chatScreen) hints() []hint {
 	}
 	esc := hint{"esc", "back"}
 	if s.asking != nil {
-		return []hint{{"↑↓", "choose"}, {"1-9", "answer"}, {"enter", "answer"}, {"pgup pgdn", "scroll"}, esc, {"ctrl+c", "quit"}}
+		return []hint{{"↑↓", "choose"}, {"1-9", "answer by number"}, {"enter", "answer"}, {"pgup pgdn", "scroll"}, esc, {"ctrl+c", "quit"}}
 	}
 	full := hint{"ctrl+o", "full view"}
 	if s.expanded {
@@ -1039,4 +1040,42 @@ func tokens(count uint64) string {
 		return fmt.Sprintf("%.1fk", float64(count)/1000)
 	}
 	return fmt.Sprint(count)
+}
+
+// previewLines is how many lines of a diff the approval request shows.
+const previewLines = 8
+
+// preview returns what the approval request that the turn waits on is about:
+// the kind and input of the tool call, and a preview of the changes it
+// makes.
+func (b *turnBlock) preview(width int) []string {
+	var asked *item
+	for i := len(b.items) - 1; i >= 0; i-- {
+		if b.items[i].Type == "approval" {
+			if b.items[i].OptionID == "" && b.items[i].Outcome == "" {
+				asked = &b.items[i]
+			}
+			break
+		}
+	}
+	if asked == nil {
+		return nil
+	}
+	var lines []string
+	about := summaryOf(asked.ToolCall.Input)
+	if kind := asked.ToolCall.Kind; kind != "" {
+		about = strings.TrimSpace(kind + "  " + about)
+	}
+	if about != "" {
+		lines = append(lines, "  "+mutedStyle.Render(cut(about, width)))
+	}
+	for _, entry := range asked.ToolCall.Content {
+		if entry.Type == "diff" {
+			lines = append(lines, "  "+mutedStyle.Render(cut(entry.Path, width)))
+			for _, line := range diffPreview(entry, false, previewLines, width) {
+				lines = append(lines, "  "+line)
+			}
+		}
+	}
+	return lines
 }
