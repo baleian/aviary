@@ -15,11 +15,14 @@ var marked struct {
 	renderer *glamour.TermRenderer
 }
 
-// markdownStyle is Glamour's dark style without what a conversation brings
+// markdownStyle is Glamour's style for the terminal's background without what a conversation brings
 // itself: margins, a color for the text that would be wrong on a light
 // terminal, backgrounds and highlighting of code.
 func markdownStyle() glamouransi.StyleConfig {
 	style := styles.DarkStyleConfig
+	if !dark {
+		style = styles.LightStyleConfig
+	}
 	none := uint(0)
 	style.Document.BlockPrefix, style.Document.BlockSuffix, style.Document.Color, style.Document.Margin = "", "", nil, &none
 	style.H1.Prefix, style.H1.Suffix, style.H1.Color, style.H1.BackgroundColor = "# ", "", nil, nil

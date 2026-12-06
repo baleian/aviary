@@ -108,6 +108,10 @@ type follower interface {
 	follow(change spaceChange) tea.Cmd
 }
 
+// logoRows is the fewest rows of a terminal in which the home screen shows
+// the logo.
+const logoRows = 30
+
 // hint is a key that a screen takes, and what it does.
 type hint struct{ key, does string }
 
@@ -241,13 +245,16 @@ func (a *app) Init() tea.Cmd {
 	for i, s := range a.stack {
 		cmds[i] = s.init()
 	}
-	return tea.Batch(cmds...)
+	return tea.Batch(append(cmds, tea.RequestBackgroundColor)...)
 }
 
 func (a *app) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.KeyboardEnhancementsMsg:
 		a.env.shiftEnter = msg.SupportsKeyDisambiguation()
+		return a, nil
+	case tea.BackgroundColorMsg:
+		applyPalette(msg.IsDark())
 		return a, nil
 	case tea.WindowSizeMsg:
 		a.width, a.height = msg.Width, msg.Height
@@ -341,7 +348,7 @@ func (a *app) View() tea.View {
 	top := a.top()
 	var head []string
 	if f, ok := top.(fullScreen); !ok || !f.full() {
-		if len(a.stack) <= 2 {
+		if _, ok := top.(*home); ok && a.height >= logoRows {
 			head = append(head, logoView(a.width), "")
 		}
 		var path []string
