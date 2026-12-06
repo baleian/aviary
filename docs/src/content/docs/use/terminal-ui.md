@@ -111,10 +111,11 @@ When the agent's harness asks for permission, the request takes the place
 of the input with its options: `↑` `↓` and `enter`, or the option's
 number, send the answer. Anyone in the session may answer.
 
-`/mcp`, sent as a message, changes the session's MCP servers from its next
-message: pick the servers of the space, the agent's marked, or take the
-agent's again. To a member of the space, it names the servers that are on,
-which its editors change.
+`/mcp`, sent as a message, lists the space's MCP servers with what their
+checks found, the agent's marked and the session's picked: the servers that
+you pick are the session's from its next message, and the last line takes
+the agent's again. To a member of the space, it names the servers that are
+on, which its editors change.
 
 ## Keys
 

@@ -40,43 +40,51 @@ func (s *chatScreen) mcpServers() tea.Cmd {
 	})
 }
 
+// agentsServers is the value of the last option of the form of a session's
+// MCP servers, which gives the session its agent's servers again. No server
+// has it as its ID.
+const agentsServers = "agent's servers"
+
 // mcpForm returns the form that sets the MCP servers of the session's next
-// turns: those of the listed servers of the space that the person picks, or
-// its agent's.
+// turns: those of the listed servers of the space that the person picks,
+// each with what its check found, or, with the last option, its agent's.
 func mcpForm(e *env, agent v1.Agent, session v1.Session, listed []v1.McpServer) *formScreen {
 	var on []string
 	for _, server := range session.McpServers {
 		on = append(on, server.ID)
 	}
-	which, chosen := "choose", slices.Clone(on)
-	var options []huh.Option[string]
-	for _, server := range listed {
-		label := server.Name
-		if slices.Contains(agent.McpServers, server.ID) {
-			label += "  " + mutedStyle.Render("the agent's")
+	chosen := slices.Clone(on)
+	checked := checkAll(e, held{servers: listed})
+	options := func() []huh.Option[string] {
+		var options []huh.Option[string]
+		for _, server := range listed {
+			label := server.Name
+			if slices.Contains(agent.McpServers, server.ID) {
+				label += "  " + mutedStyle.Render("the agent's")
+			}
+			status := mutedStyle.Render("stdio, runs in the sandbox")
+			if server.Transport == v1.TransportHTTP {
+				status = checked.label(server.ID, "tool")
+			}
+			// The field's border, the cursor and the mark come before an
+			// option.
+			options = append(options, huh.NewOption(optionIn(label+"  "+status, e.width, 6), server.ID).Selected(slices.Contains(on, server.ID)))
 		}
-		// The field's border, the cursor and the mark come before an option.
-		options = append(options, huh.NewOption(optionIn(label, e.width, 6), server.ID).Selected(slices.Contains(on, server.ID)))
+		return append(options, huh.NewOption(keyStyle.Render("↺")+" Back to the agent's servers", agentsServers))
 	}
 	return &formScreen{
 		env:  e,
 		name: "MCP servers",
 		build: func() *huh.Form {
-			return huh.NewForm(
-				huh.NewGroup(
-					huh.NewSelect[string]().Title("MCP servers of the session").
-						Description("They change from the session's next message.").
-						Options(huh.NewOption("Choose them", "choose"), huh.NewOption("The agent's", "agent")).Value(&which),
-				),
-				huh.NewGroup(
-					// The height holds the title, the description and the options.
-					huh.NewMultiSelect[string]().Title("MCP servers").Description("space or x picks a server.").
-						Options(options...).Value(&chosen).Height(min(len(options), 10)+3),
-				).WithHideFunc(func() bool { return which != "choose" || len(options) == 0 }),
-			)
+			return huh.NewForm(huh.NewGroup(
+				// The height holds the title, the description and the options.
+				huh.NewMultiSelect[string]().Title("MCP servers of the session").
+					Description("From its next message. space or x picks; the last one takes back every change.").
+					OptionsFunc(options, &session.ID).Value(&chosen).Height(min(len(listed)+1, 10) + 3),
+			))
 		},
 		send: func() (string, error) {
-			if which == "agent" {
+			if slices.Contains(chosen, agentsServers) {
 				_, err := e.api.ResetSessionMcpServers(e.ctx, session.ID)
 				return "The session takes its agent's MCP servers from its next message.", err
 			}
