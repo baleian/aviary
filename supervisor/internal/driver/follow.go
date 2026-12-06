@@ -738,6 +738,15 @@ func (d *Driver) record(ctx context.Context, r *run, event sandbox.Event) (*endi
 			failure.Reason = store.FailureRunner
 		}
 		return &ending{failure: failure}, d.events.Receive(ctx, turn.ID, event.Seq, "", nil)
+	case "context.update":
+		// The session's clients follow its context, rather than the turn's.
+		var told events.ContextTold
+		if json.Unmarshal(data, &told) != nil {
+			return wrong, nil
+		}
+		if err := d.events.TellContext(ctx, turn.SessionID, told); err != nil {
+			return nil, err
+		}
 	case "approval.requested", "approval.resolved":
 		var asked struct {
 			ID string `json:"id"`

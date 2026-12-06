@@ -269,9 +269,10 @@ func (a *api) listTurns(w http.ResponseWriter, r *http.Request) error {
 
 // sessionEvents streams the session's events, as server-sent events: a task
 // event as each turn of the session is queued, with its sender where callers
-// sign in. A client that reconnects with Last-Event-ID gets the events after
-// that one, and a new client only those that come after it. The stream ends
-// when the client leaves or the Supervisor stops.
+// sign in, and a context event as the session's harness tells how full its
+// context is. A client that reconnects with Last-Event-ID gets the events
+// after that one, and a new client only those that come after it. The stream
+// ends when the client leaves or the Supervisor stops.
 func (a *api) sessionEvents(w http.ResponseWriter, r *http.Request) error {
 	session, err := a.session(r)
 	if err != nil {
@@ -313,19 +314,40 @@ func (a *api) sessionEvents(w http.ResponseWriter, r *http.Request) error {
 		}
 		for _, event := range batch {
 			after = event.ID
-			var told events.SessionTold
-			if event.Type != events.SessionTurn || json.Unmarshal([]byte(event.Data), &told) != nil {
+			name, shown := sessionEventShown(event)
+			if name == "" {
 				continue
-			}
-			shown := v1.SessionEvent{Task: told.Turn.String(), Seq: told.Seq}
-			if told.Sender != nil {
-				shown.Sender = &v1.Sender{Issuer: told.Sender.Issuer, Subject: told.Sender.Subject, Name: told.SenderName}
 			}
 			data, err := json.Marshal(shown)
 			if err != nil {
 				return nil
 			}
-			fmt.Fprintf(w, "id: %s\nevent: task\ndata: %s\n\n", event.ID, data)
+			fmt.Fprintf(w, "id: %s\nevent: %s\ndata: %s\n\n", event.ID, name, data)
 		}
 	}
+}
+
+// sessionEventShown returns the name and the data of an event of a session's
+// stream as a client is told it, or no name for an event that clients are
+// not told.
+func sessionEventShown(event events.Event) (string, any) {
+	switch event.Type {
+	case events.SessionTurn:
+		var told events.SessionTold
+		if json.Unmarshal([]byte(event.Data), &told) != nil {
+			return "", nil
+		}
+		shown := v1.SessionEvent{Task: told.Turn.String(), Seq: told.Seq}
+		if told.Sender != nil {
+			shown.Sender = &v1.Sender{Issuer: told.Sender.Issuer, Subject: told.Sender.Subject, Name: told.SenderName}
+		}
+		return "task", shown
+	case events.SessionContext:
+		var told events.ContextTold
+		if json.Unmarshal([]byte(event.Data), &told) != nil {
+			return "", nil
+		}
+		return "context", v1.ContextWindow{Used: told.Used, Size: told.Size}
+	}
+	return "", nil
 }

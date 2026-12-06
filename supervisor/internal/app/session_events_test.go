@@ -16,10 +16,12 @@ import (
 	"aviary/supervisor/internal/auth"
 )
 
-// sessionEvent is an event of a session's stream, as a client reads it.
+// sessionEvent is an event of a session's stream, as a client reads it: a
+// task event's data in told, and a context event's in context.
 type sessionEvent struct {
-	id   string
-	told v1.SessionEvent
+	id, name string
+	told     v1.SessionEvent
+	context  v1.ContextWindow
 }
 
 // followSession follows the events of the session with the token, after the
@@ -57,6 +59,10 @@ func (s *supervisor) followSession(token, session, after string) <-chan sessionE
 			switch line := lines.Text(); {
 			case strings.HasPrefix(line, "id: "):
 				event.id = strings.TrimPrefix(line, "id: ")
+			case strings.HasPrefix(line, "event: "):
+				event.name = strings.TrimPrefix(line, "event: ")
+			case strings.HasPrefix(line, "data: ") && event.name == "context":
+				_ = json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &event.context)
 			case strings.HasPrefix(line, "data: "):
 				_ = json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &event.told)
 			case line == "" && event.id != "":
@@ -160,7 +166,26 @@ func TestSessionEventsWithoutSigningIn(t *testing.T) {
 	given.Tell("finished", finished)
 	eventually(t, "the task completes", func() bool { return task(t, remote, first.ID).Status.State == a2a.TaskStateCompleted })
 	next := tell(t, remote, saying(first.ContextID, "again"))
-	if event := nextEvent(t, told); event.told.Task != string(next.ID) || event.told.Seq != 2 || event.told.Sender != nil {
+	if event := nextEvent(t, told); event.name != "task" || event.told.Task != string(next.ID) || event.told.Seq != 2 || event.told.Sender != nil {
 		t.Errorf("the event = %+v, want the next turn without a sender", event)
 	}
+}
+
+// A session's events tell how full the context of its harness is, as the
+// harness tells it, to every client that follows the session.
+func TestSessionEventsTellTheContext(t *testing.T) {
+	t.Parallel()
+	s := install(t).supervisor()
+	remote := s.remote(s.agent(), a2a.TransportProtocolHTTPJSON)
+	sent := tell(t, remote, saying("", "hello"))
+	clients := []<-chan sessionEvent{s.followSession("", sent.ContextID, ""), s.followSession("", sent.ContextID, "")}
+	given := s.service.TurnWith(t, string(sent.ID))
+	given.Tell("started", started)
+	given.Tell("context.update", map[string]int{"used": 18342, "size": 258400})
+	for _, told := range clients {
+		if event := nextEvent(t, told); event.name != "context" || event.context != (v1.ContextWindow{Used: 18342, Size: 258400}) {
+			t.Errorf("the event = %+v, want the context", event)
+		}
+	}
+	given.Tell("finished", finished)
 }

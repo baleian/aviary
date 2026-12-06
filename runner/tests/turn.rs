@@ -70,6 +70,27 @@ async fn turn_events_are_streamed_in_order() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn context_that_the_harness_tells_is_reported() {
+    let home = Home::new();
+    let runner = start(runner(&home)).await;
+    let events = runner
+        .run("t1", "context 30 200 ; say done ; context 45 200")
+        .await;
+    assert_eq!(
+        names(&events),
+        [
+            "started",
+            "context.update",
+            "message.delta",
+            "context.update",
+            "finished"
+        ]
+    );
+    assert_eq!(events[1].data, json!({"used": 30, "size": 200}));
+    assert_eq!(events[3].data, json!({"used": 45, "size": 200}));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn session_title_of_the_harness_is_reported() {
     let home = Home::new();
     let runner = start(runner(&home)).await;

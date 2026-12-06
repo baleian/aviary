@@ -13,7 +13,7 @@ a context over [A2A](./a2a.md), and its ID is that context's.
 | `GET /v1/sessions/{session}` | Returns the session. |
 | `PUT /v1/sessions/{session}` | Gives the session the body's `title`, of at most 200 characters, or takes its title away if it is empty, and returns the session. The body is a session, of which only `title` counts. |
 | `GET /v1/sessions/{session}/turns` | Lists the session's [turns](#turns), newest first, with what was said and done in each: `{"turns": […]}`. |
-| `GET /v1/sessions/{session}/events` | Streams the session's [events](#events) as server-sent events, as its turns are queued. |
+| `GET /v1/sessions/{session}/events` | Streams the session's [events](#events) as server-sent events, as its turns are queued and as its harness tells how full its context is. |
 | `DELETE /v1/sessions/{session}` | Ends the session, deletes its sandbox, and returns it. `409 session_busy` while a turn of it has not ended. Ending a session that has ended deletes its sandbox if that failed before. |
 
 Where callers sign in, a session is its owner's, whose token sent its first
@@ -115,21 +115,33 @@ after it.
 ## Events
 
 `GET /v1/sessions/{session}/events` tells, as server-sent events, each turn
-of the session as it is queued: those that others send too. A client
-follows a turn that it did not send with A2A's `SubscribeToTask`, whose task
-has the turn's message in its `history`.
+of the session as it is queued, those that others send too, and how full
+the context of the session's harness is. A client follows a turn that it
+did not send with A2A's `SubscribeToTask`, whose task has the turn's
+message in its `history`.
 
 ```http
 id: 1733400000000-0
 event: task
 data: {"task": "0193a8b0-5d2e-7c41-9f3a-2b6c8e1d4a70", "seq": 2, "sender": {"issuer": "https://idp.example.com/realms/company", "subject": "5d6b1f0e-8c3a-4e7b-9a21-0f4c6d8e2b13", "name": "ada"}}
+
+id: 1733400004000-0
+event: context
+data: {"used": 18342, "size": 258400}
 ```
+
+A `task` event has:
 
 | Field | |
 | --- | --- |
 | `task` | The ID of the turn's task. |
 | `seq` | The turn's number in the session. The turns run in this order, which the events can miss when messages come at nearly the same time. |
 | `sender` | Where callers [sign in](../../operate/sign-in.md#sessions), who sent the turn's message: the `issuer` of its token, its `subject` there, and its `name`, from the claim that `auth.nameClaim` names, if the token has one. |
+
+A `context` event tells how full the context of the session's harness is,
+as the harness tells it while a turn runs: the tokens in the context,
+`used`, of the `size` of the model's context window. Some harnesses never
+tell it, and Aviary keeps none of it: a client knows it from the next event.
 
 A new client gets the events that come after it connects. One that comes
 back with the `Last-Event-ID` of the last event that it got gets those that

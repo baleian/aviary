@@ -1872,6 +1872,47 @@ func TestTheTitleOfTheHarnessGoesOnToClients(t *testing.T) {
 	}
 }
 
+// How full its context is, as the harness tells it, goes to the session's
+// stream rather than to the turn's. An event that does not tell it fails the
+// turn, as other events from the sandbox do.
+func TestTheContextGoesToTheSession(t *testing.T) {
+	i := install(t)
+	driver, _ := i.supervisor()
+	session := i.session(store.Agent{})
+	turn := i.send(driver, session, "hello")
+	given := i.service.Turn(t)
+	given.Tell("started", started)
+	given.Tell("context.update", map[string]int{"used": 18342, "size": 258400})
+	given.Tell("finished", finished)
+	if ended := i.ended(turn.ID); ended.State != store.TurnCompleted {
+		t.Errorf("ended turn = %+v", ended)
+	}
+	if told := i.toldAll(turn.ID); !slices.Equal(told, []string{events.TurnStarted, events.TurnCompleted}) {
+		t.Errorf("the turn's events = %v", told)
+	}
+	held, err := i.events.ReadSession(ctx, session.ID, events.Start, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var told []string
+	for _, event := range held {
+		if event.Type == events.SessionContext {
+			told = append(told, event.Data)
+		}
+	}
+	if !slices.Equal(told, []string{`{"used":18342,"size":258400}`}) {
+		t.Errorf("the session's context events = %q", told)
+	}
+
+	turn = i.send(driver, session, "again")
+	given = i.service.Turn(t)
+	given.Tell("started", started)
+	given.Tell("context.update", map[string]int{"used": -1})
+	if ended := i.ended(turn.ID); !failed(ended, store.FailureRunner) {
+		t.Errorf("a turn with a wrong context event = %+v, %+v", ended, ended.Failure)
+	}
+}
+
 // Cancel ends a queued turn at once, and tells its readers so. It asks a
 // turn that runs to stop.
 func TestCancel(t *testing.T) {

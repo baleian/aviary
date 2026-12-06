@@ -44,6 +44,11 @@ pub fn of(update: SessionUpdate, longest: Option<usize>) -> Option<(&'static str
             let title = info.title.take().filter(|title| !title.trim().is_empty())?;
             Some(("session.update", json!({"title": title})))
         }
+        // How full the context is: the tokens in it, of its window's size.
+        SessionUpdate::UsageUpdate(usage) => Some((
+            "context.update",
+            json!({"used": usage.used, "size": usage.size}),
+        )),
         SessionUpdate::Plan(plan) => Some((
             "plan.update",
             json!({
@@ -385,6 +390,18 @@ mod tests {
             let made = of(update(kept.clone()), None).unwrap().1;
             assert_eq!(made["output"], kept["rawOutput"], "{kept}");
         }
+    }
+
+    #[test]
+    fn the_context_is_an_event() {
+        let usage = update(json!({
+            "sessionUpdate": "usage_update", "used": 18342, "size": 258400,
+            "cost": {"amount": 0.045, "currency": "USD"},
+        }));
+        assert_eq!(
+            of(usage, None),
+            Some(("context.update", json!({"used": 18342, "size": 258400})))
+        );
     }
 
     #[test]
