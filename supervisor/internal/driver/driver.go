@@ -63,8 +63,9 @@ type Sandboxes interface {
 type Config struct {
 	// Harnesses are the harnesses that agents can use, by name.
 	Harnesses map[string]sandbox.Harness
-	// Hosts are the hosts that sandboxes may reach, the only ones: a model
-	// provider or an MCP server at another host is not reached.
+	// Hosts are the hosts that sandboxes may reach, besides the host that
+	// Localhost names: a model provider or an MCP server at another host is
+	// not reached.
 	Hosts []sandbox.Host
 	// Localhost, if not empty, is the host that sandboxes reach in place of
 	// localhost or a loopback address in a model provider's or an MCP
@@ -167,8 +168,13 @@ func (d *Driver) Localhost() string {
 	return d.config.Localhost
 }
 
-// Allows reports whether the installation lets sandboxes reach the host.
+// Allows reports whether the installation lets sandboxes reach the host: one
+// of its allowed hosts, or the host that it names in place of localhost, at
+// any port.
 func (d *Driver) Allows(host sandbox.Host) bool {
+	if d.config.Localhost != "" && host.Name == d.config.Localhost {
+		return true
+	}
 	return slices.ContainsFunc(d.config.Hosts, func(allowed sandbox.Host) bool { return allowed.Matches(host) })
 }
 

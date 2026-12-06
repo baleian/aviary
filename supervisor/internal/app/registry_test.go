@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	v1 "aviary/api/v1"
+	"aviary/supervisor/internal/driver"
 )
 
 func TestHarnessesAreThoseOfTheInstallation(t *testing.T) {
@@ -448,5 +449,15 @@ func TestAgents(t *testing.T) {
 	s.request("GET", "/v1/agents", "", &listed)
 	if len(listed.Agents) != 0 {
 		t.Errorf("agents after the deletion = %+v", listed.Agents)
+	}
+}
+
+// A provider at localhost reaches the host that the installation names in its
+// place, at any port, whatever hosts the installation allows.
+func TestALocalProviderIsAllowedAtAnyPort(t *testing.T) {
+	t.Parallel()
+	s := install(t, func(c *driver.Config) { c.Localhost = "host.example.com" }).supervisor()
+	if status := s.request("POST", "/v1/providers", `{"name": "local", "url": "http://localhost:47831/v1"}`, nil); status != http.StatusCreated {
+		t.Errorf("POST of a provider at localhost:47831: status %d, want 201", status)
 	}
 }

@@ -12,7 +12,8 @@ hosts that its egress policy allows.
 ## Allowed hosts
 
 Sandboxes reach only the hosts in `egress.allowedHosts`, model providers and
-MCP servers included.
+MCP servers included, and the host that `egress.localhost` names, at any
+port.
 
 `egress.allowedHosts` lists URLs; their paths are ignored. A host may be `*`
 for any host, or start with `*.` for exactly one more label:

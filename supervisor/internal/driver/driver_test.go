@@ -245,8 +245,8 @@ func TestATurnRunsInTheSandboxOfItsSession(t *testing.T) {
 		t.Errorf("harness env = %v", given.Environment)
 	}
 	made := i.service.Made()[given.Sandbox]
-	// The sandbox reaches the installation's hosts, among them the provider's.
-	reached := []sandbox.Host{{TLS: true, Name: "*", Port: 443}}
+	// The sandbox reaches the installation's hosts and the provider.
+	reached := []sandbox.Host{{TLS: true, Name: "*", Port: 443}, {TLS: true, Name: "models.example.com", Port: 443}}
 	if i.sandbox(session) != given.Sandbox || made.Session != session.ID || made.Harness != "opencode" ||
 		!slices.Equal(made.Egress.Hosts, reached) || len(made.Egress.Secrets) != 0 {
 		t.Errorf("session sandbox = %q, turn sandbox = %q, request = %+v", i.sandbox(session), given.Sandbox, made)

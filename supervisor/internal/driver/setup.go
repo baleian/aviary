@@ -80,6 +80,11 @@ func (d *Driver) setUp(ctx context.Context, turn store.FollowedTurn) (setup, err
 			Host: host, Header: header.Name, URI: gateway.ProviderHeader(provider.ID, host, header.Name),
 		})
 	}
+	// A provider without secrets is reached at its host, which the
+	// installation's hosts may not name, as the host in place of localhost.
+	if len(set.egress.Secrets) == 0 {
+		set.egress.Hosts = append(set.egress.Hosts, host)
+	}
 	if d.config.SandboxAPI != "" {
 		api, err := sandbox.HostOf(d.config.SandboxAPI)
 		if err != nil {
