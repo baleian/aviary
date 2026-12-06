@@ -195,7 +195,7 @@ func (a *api) agent(r *http.Request, need role) (store.Agent, error) {
 }
 
 // getAgent returns the agent, with the number of its sessions that have not
-// ended.
+// ended, and the sum of their token usage.
 func (a *api) getAgent(w http.ResponseWriter, r *http.Request) error {
 	agent, err := a.agent(r, memberRole)
 	if err != nil {
@@ -209,8 +209,12 @@ func (a *api) getAgent(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	usage, err := a.store.AgentUsage(r.Context(), agent.ID)
+	if err != nil {
+		return err
+	}
 	shown := agentShown(agent, space)
-	shown.OpenSessions = open[agent.ID]
+	shown.OpenSessions, shown.Usage = open[agent.ID], v1.Usage(usage)
 	w.Header().Set("ETag", v1.ETag(agent.UpdatedAt))
 	respond(w, http.StatusOK, shown)
 	return nil

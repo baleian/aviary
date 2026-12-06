@@ -261,9 +261,12 @@ type Agent struct {
 	McpServerNames []string `json:"mcp_server_names,omitempty"`
 	// OpenSessions is how many of the agent's sessions have not ended. Only
 	// the list of agents and GET /v1/agents/{agent} tell it.
-	OpenSessions int       `json:"open_sessions,omitempty"`
-	CreatedAt    time.Time `json:"created_at"`
-	UpdatedAt    time.Time `json:"updated_at"`
+	OpenSessions int `json:"open_sessions,omitempty"`
+	// Usage is the sum of the usage of the agent's sessions. Only GET
+	// /v1/agents/{agent} tells it.
+	Usage     Usage     `json:"usage,omitzero"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 // Agents is the response that lists the agents.
@@ -306,6 +309,10 @@ type Session struct {
 	// agent's, but those that the session turned off, and those that it
 	// turned on. A session that has ended has none.
 	McpServers []SessionMcpServer `json:"mcp_servers,omitempty"`
+	// Usage is the sum of the token usage that the harness reported for the
+	// session's turns that have ended. ThoughtTokens, CachedReadTokens and
+	// CachedWriteTokens are set once a turn reported them.
+	Usage Usage `json:"usage,omitzero"`
 }
 
 // SessionMcpServer is an MCP server on for a session's next turns: its ID,
@@ -448,9 +455,11 @@ type Failure struct {
 	Message string `json:"message,omitempty"`
 }
 
-// Usage is the token usage that a harness reports for a turn. Harnesses
-// count differently: some report the sum over the turn's model requests,
-// others only the last request.
+// Usage is the token usage that a harness reports for a turn, or the sum of
+// that of turns. Harnesses count differently: some report the sum over the
+// turn's model requests, others only the last request. TotalTokens is the
+// harness's sum of all kinds, since some count the cached tokens in
+// InputTokens and others apart from them.
 type Usage struct {
 	TotalTokens       int64  `json:"total_tokens"`
 	InputTokens       int64  `json:"input_tokens"`

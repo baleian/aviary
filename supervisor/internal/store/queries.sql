@@ -110,6 +110,10 @@ select agent_id, count(*)::integer as sessions from sessions
 where agent_id = any(@agent_ids::uuid[]) and ended_at is null
 group by agent_id;
 
+-- name: GetAgentUsage :one
+select total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens
+from agent_usage where agent_id = @agent_id;
+
 -- name: ClearAgentMcpServers :exec
 delete from agent_mcp_servers where agent_id = @agent_id;
 

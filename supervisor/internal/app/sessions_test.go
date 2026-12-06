@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -192,15 +193,26 @@ func TestTheMcpServersOfASession(t *testing.T) {
 func TestTurnsOfASession(t *testing.T) {
 	t.Parallel()
 	s := install(t).supervisor()
-	remote := s.remote(s.agent(), a2a.TransportProtocolHTTPJSON)
+	agent := s.agent()
+	remote := s.remote(agent, a2a.TransportProtocolHTTPJSON)
 	first := tell(t, remote, saying("", "hello"))
 	given := s.service.TurnWith(t, string(first.ID))
 	given.Tell("started", started)
 	given.Tell("thought.delta", map[string]string{"text": "Greet back."})
 	given.Tell("tool.call", map[string]string{"id": "t1", "title": "ls", "status": "completed"})
 	given.Tell("message.delta", map[string]string{"text": "Hi!"})
-	given.Tell("finished", finished)
+	used := v1.Usage{TotalTokens: 18, InputTokens: 11, OutputTokens: 7, CachedReadTokens: new(int64(4))}
+	given.Tell("finished", map[string]any{"stop_reason": "end_turn", "usage": used})
 	eventually(t, "the first task completes", func() bool { return task(t, remote, first.ID).Status.State == a2a.TaskStateCompleted })
+	// The session and its agent sum up the usage of the turns that ended.
+	var session v1.Session
+	var registered v1.Agent
+	if s.request("GET", "/v1/sessions/"+first.ContextID, "", &session); !reflect.DeepEqual(session.Usage, used) {
+		t.Errorf("the session's usage = %+v, want %+v", session.Usage, used)
+	}
+	if s.request("GET", "/v1/agents/"+agent, "", &registered); !reflect.DeepEqual(registered.Usage, used) {
+		t.Errorf("the agent's usage = %+v, want %+v", registered.Usage, used)
+	}
 	second := tell(t, remote, saying(first.ContextID, "again"))
 	running := s.service.TurnWith(t, string(second.ID))
 	running.Tell("started", started)

@@ -94,6 +94,18 @@ func (s *Store) OpenSessions(ctx context.Context, agentIDs []uuid.UUID) (map[uui
 	return open, nil
 }
 
+// AgentUsage returns the sum of the token usage of the agent's sessions.
+func (s *Store) AgentUsage(ctx context.Context, agentID uuid.UUID) (Usage, error) {
+	row, err := s.queries.GetAgentUsage(ctx, agentID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Usage{}, nil
+	}
+	return Usage{
+		TotalTokens: row.TotalTokens, InputTokens: row.InputTokens, OutputTokens: row.OutputTokens,
+		ThoughtTokens: row.ThoughtTokens, CachedReadTokens: row.CachedReadTokens, CachedWriteTokens: row.CachedWriteTokens,
+	}, err
+}
+
 // ReplaceAgent replaces the name, description, instructions, model and MCP
 // servers of the agent with the same ID. If agent.UpdatedAt is not zero, it
 // replaces the agent only if it was last updated then. It returns

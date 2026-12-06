@@ -52,7 +52,8 @@ first page.
     "created_at": "2026-12-01T09:00:01Z",
     "ended_at": "2026-12-01T09:00:12Z"
   },
-  "mcp_servers": [{"id": "0193a8b0-2d3e-7f40-9b5c-6d7e8f9a0b1c", "name": "search"}]
+  "mcp_servers": [{"id": "0193a8b0-2d3e-7f40-9b5c-6d7e8f9a0b1c", "name": "search"}],
+  "usage": {"total_tokens": 18, "input_tokens": 11, "output_tokens": 7}
 }
 ```
 
@@ -67,6 +68,7 @@ first page.
 | `parent_session`, `root_session` | For a session that an agent opened over A2A: the session from which the agent called, and the first session of the chain, which a client opened. |
 | `last_turn` | The session's newest [turn](#turns), without `sender`, `message`, `items`, `incomplete` and what the agent forgot. |
 | `mcp_servers` | The [MCP servers](#mcp-servers) on for the session's next turns, each with its `id` and `name`. None once the session has ended. |
+| `usage` | The [usage](#turns) of the session's turns that have ended, summed, with `thought_tokens`, `cached_read_tokens` and `cached_write_tokens` once a turn reported them. |
 
 ## MCP servers
 
@@ -126,7 +128,7 @@ one.
 | `created_at`, `started_at`, `ended_at` | When the message came, when the harness was ready for it, and when the turn ended. |
 | `stop_reason` | Why the harness ended the turn, such as `end_turn`. |
 | `failure` | Why a failed turn failed: a `reason`, as the [activity extension](../extensions/activity/v1.md#the-turn-of-a-task) lists them, and a `message`. |
-| `usage` | The token usage that the harness reported: `total_tokens`, `input_tokens`, `output_tokens`, and `thought_tokens`, `cached_read_tokens` and `cached_write_tokens` if it gave them. Harnesses count differently. |
+| `usage` | The token usage that the harness reported: `total_tokens`, `input_tokens`, `output_tokens`, and `thought_tokens`, `cached_read_tokens` and `cached_write_tokens` if it gave them. Harnesses count differently. `total_tokens` is the harness's sum of all kinds, since some harnesses count cached tokens in `input_tokens` and others apart from it. |
 | `sender` | Where callers [sign in](../../operate/sign-in.md#sessions), who sent the turn's message: the `issuer` of its token, its `subject` there, and its `name`, as the claim that `auth.nameClaim` names had it in the sender's latest message, if it had one. |
 | `cancelled_by` | Where callers sign in, who cancelled a `cancelled` turn, as `sender` has it. A turn that stopped because its space was deleted has none. |
 | `message` | The A2A message that began the turn, as its sender sent it, with its parts in order. |

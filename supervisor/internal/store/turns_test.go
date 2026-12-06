@@ -656,6 +656,71 @@ func TestConcurrentEndTurn(t *testing.T) {
 	}
 }
 
+// As a turn with usage ends, its session's usage and its agent's add it up,
+// once. A kind that a turn did not report adds nothing, and is nil until a
+// turn reports it.
+func TestUsage(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	agent := st.agentOf("opencode")
+	// begin returns a new session of the agent, whose first turn runs.
+	begin := func() (uuid.UUID, uuid.UUID) {
+		t.Helper()
+		session, turn, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, 0, nil, store.Person{}, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		st.dispatch()
+		if _, err := st.FollowTurn(ctx, turn.ID); err != nil {
+			t.Fatal(err)
+		}
+		return session.ID, turn.ID
+	}
+	finish := func(turn uuid.UUID, usage *store.Usage) {
+		t.Helper()
+		if err := st.SetFinished(ctx, turn, "end_turn", usage); err != nil {
+			t.Fatal(err)
+		}
+		st.end(turn, true, store.Failure{})
+	}
+	usageOf := func(session uuid.UUID) store.Usage {
+		t.Helper()
+		read, err := st.Session(ctx, session)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return read.Usage
+	}
+
+	session, first := begin()
+	finish(first, &store.Usage{TotalTokens: 30, InputTokens: 10, OutputTokens: 20, ThoughtTokens: new(int64(3)), CachedReadTokens: new(int64(6))})
+	finish(st.running(session).ID, nil)
+	finish(st.running(session).ID, &store.Usage{TotalTokens: 5, InputTokens: 4, OutputTokens: 1, CachedReadTokens: new(int64(2))})
+	if _, changed, err := st.EndTurn(ctx, first, false, store.Failure{Reason: store.FailureRunner}); err != nil || changed {
+		t.Fatalf("EndTurn of an ended turn = %t, %v", changed, err)
+	}
+	want := store.Usage{TotalTokens: 35, InputTokens: 14, OutputTokens: 21, ThoughtTokens: new(int64(3)), CachedReadTokens: new(int64(8))}
+	if used := usageOf(session); !reflect.DeepEqual(used, want) {
+		t.Errorf("the session's usage = %+v, want %+v", used, want)
+	}
+	other, turn := begin()
+	finish(turn, &store.Usage{TotalTokens: 100, InputTokens: 60, OutputTokens: 40, CachedWriteTokens: new(int64(9))})
+	want = store.Usage{TotalTokens: 100, InputTokens: 60, OutputTokens: 40, CachedWriteTokens: new(int64(9))}
+	if used := usageOf(other); !reflect.DeepEqual(used, want) {
+		t.Errorf("the other session's usage = %+v, want %+v", used, want)
+	}
+	want = store.Usage{
+		TotalTokens: 135, InputTokens: 74, OutputTokens: 61,
+		ThoughtTokens: new(int64(3)), CachedReadTokens: new(int64(8)), CachedWriteTokens: new(int64(9)),
+	}
+	if used, err := st.AgentUsage(ctx, agent.ID); err != nil || !reflect.DeepEqual(used, want) {
+		t.Errorf("the agent's usage = %+v, %v, want the sum of its sessions'", used, err)
+	}
+	if none, err := st.AgentUsage(ctx, st.agentOf("opencode").ID); err != nil || !reflect.DeepEqual(none, store.Usage{}) {
+		t.Errorf("the usage of an agent without sessions = %+v, %v, want none", none, err)
+	}
+}
+
 // The time that a turn waits for people adds up over its waits, and a wait
 // that goes on when the turn ends is over.
 func TestWaiting(t *testing.T) {

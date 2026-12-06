@@ -68,5 +68,6 @@ who sent each message name the user.
 ## Metrics
 
 The [metrics](../reference/metrics.md) are by harness, not by agent or
-team. To charge teams for tokens, read each turn's usage from the activity
-extension's turn record, and add it up by your own records.
+team. To charge teams for tokens, read the
+[usage](../reference/api/sessions.md) of each session, which sums its
+turns', and add it up by your own records.

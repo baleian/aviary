@@ -83,6 +83,8 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 	must("Session", err)
 	_, err = st.OpenSessions(ctx, []uuid.UUID{opened.AgentID})
 	must("OpenSessions", err)
+	_, err = st.AgentUsage(ctx, opened.AgentID)
+	must("AgentUsage", err)
 	for _, listing := range []store.Listing{
 		{Limit: 2}, {Owner: ada, Limit: 2}, {Active: true, Limit: 2}, {Owner: ada, Active: true, Limit: 2},
 	} {
@@ -98,7 +100,7 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 	_, err = st.Turn(ctx, turn.ID)
 	must("Turn", err)
 	must("SetSessionTitle", st.SetSessionTitle(ctx, session, "A title"))
-	must("SetFinished", st.SetFinished(ctx, turn.ID, "end_turn", nil))
+	must("SetFinished", st.SetFinished(ctx, turn.ID, "end_turn", &store.Usage{TotalTokens: 3, InputTokens: 2, OutputTokens: 1}))
 	st.end(turn.ID, true, store.Failure{})
 	_, err = st.UnrecordedTurns(ctx, time.Now(), 10)
 	must("UnrecordedTurns", err)

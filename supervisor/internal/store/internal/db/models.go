@@ -54,20 +54,26 @@ type Provider struct {
 }
 
 type Session struct {
-	ID           uuid.UUID
-	AgentID      uuid.UUID
-	Title        string
-	Sandbox      *string
-	SandboxState *string
-	CreatedAt    time.Time
-	EndedAt      *time.Time
-	EndReason    *string
-	ParentID     *uuid.UUID
-	RootID       *uuid.UUID
-	Depth        int32
-	OwnerIssuer  *string
-	OwnerSubject *string
-	ActiveAt     time.Time
+	ID                uuid.UUID
+	AgentID           uuid.UUID
+	Title             string
+	Sandbox           *string
+	SandboxState      *string
+	CreatedAt         time.Time
+	EndedAt           *time.Time
+	EndReason         *string
+	ParentID          *uuid.UUID
+	RootID            *uuid.UUID
+	Depth             int32
+	OwnerIssuer       *string
+	OwnerSubject      *string
+	ActiveAt          time.Time
+	TotalTokens       int64
+	InputTokens       int64
+	OutputTokens      int64
+	ThoughtTokens     *int64
+	CachedReadTokens  *int64
+	CachedWriteTokens *int64
 }
 
 type Space struct {

@@ -25,7 +25,7 @@ func sessionShown(session store.Session, last *store.Turn) v1.Session {
 	shown := v1.Session{
 		ID: session.ID.String(), AgentID: session.AgentID.String(), Title: session.Title,
 		CreatedAt: session.CreatedAt, ActiveAt: session.ActiveAt, EndedAt: session.EndedAt, EndReason: session.EndReason,
-		Sandbox: session.SandboxState,
+		Sandbox: session.SandboxState, Usage: v1.Usage(session.Usage),
 	}
 	if session.Parent != uuid.Nil {
 		shown.ParentSession, shown.RootSession = session.Parent.String(), session.Root.String()

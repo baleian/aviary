@@ -252,6 +252,10 @@ type Session struct {
 	// Owner is the person or service that opened the session where callers
 	// sign in. It is zero for a session opened where they do not.
 	Owner Person
+	// Usage is the sum of the token usage of the session's turns that have
+	// ended. A kind that only some harnesses report is nil until a turn
+	// reports it.
+	Usage Usage
 }
 
 // Person is a person or a service with a token of one of the installation's

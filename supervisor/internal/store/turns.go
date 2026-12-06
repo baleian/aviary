@@ -652,8 +652,9 @@ func (s *Store) CancelTurn(ctx context.Context, id uuid.UUID, by Person, name st
 // EndTurn ends the turn: as completed if succeeded is true and SetFinished
 // recorded a stop reason, and otherwise as failed with failure. A turn whose
 // cancellation was requested ends as cancelled, unless its harness had ended
-// it by itself. The session then accepts its next message. EndTurn reports
-// false if the turn had already ended or does not exist.
+// it by itself. The session then accepts its next message, and its usage and
+// its agent's count the turn's. EndTurn reports false if the turn had already
+// ended or does not exist.
 func (s *Store) EndTurn(ctx context.Context, turnID uuid.UUID, succeeded bool, failure Failure) (Turn, bool, error) {
 	row, err := s.queries.EndTurn(ctx, db.EndTurnParams{
 		ID: turnID, Succeeded: succeeded, Reason: failure.Reason, Message: failure.Message,

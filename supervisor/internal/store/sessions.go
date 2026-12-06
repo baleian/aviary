@@ -269,6 +269,10 @@ func (s *Store) IdleSandboxes(ctx context.Context, limit int) ([]IdleSandbox, er
 func sessionFrom(row db.Session) Session {
 	session := Session{
 		ID: row.ID, AgentID: row.AgentID, Title: row.Title, CreatedAt: row.CreatedAt, ActiveAt: row.ActiveAt, EndedAt: row.EndedAt,
+		Usage: Usage{
+			TotalTokens: row.TotalTokens, InputTokens: row.InputTokens, OutputTokens: row.OutputTokens,
+			ThoughtTokens: row.ThoughtTokens, CachedReadTokens: row.CachedReadTokens, CachedWriteTokens: row.CachedWriteTokens,
+		},
 	}
 	if row.EndReason != nil {
 		session.EndReason = *row.EndReason
