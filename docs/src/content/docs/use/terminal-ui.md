@@ -31,9 +31,9 @@ change here.
 
 ## Register and change
 
-In the views of model providers and MCP servers, an editor of the space
-registers one with `n`, changes the one under the cursor with `e`, and
-deletes it with `d`, then `y`. A form asks one thing after another: `enter`
+In the views of agents, model providers and MCP servers, an editor of the
+space registers one with `n`, changes the one under the cursor with `e`,
+and deletes it with `d`, then `y`. A form asks one thing after another: `enter`
 goes on, `shift+tab` goes back, and `esc` leaves without a change.
 
 - A provider's key is in plain text, kept as a secret, a key of the space's
@@ -45,6 +45,17 @@ goes on, `shift+tab` goes back, and `esc` leaves without a change.
 - An MCP server is at a URL, with headers, or a command that the harness
   runs in the sandbox, with arguments a line each and an environment as
   `NAME=value` lines.
+- An agent's harness is one of the installation's, its model is a
+  provider's of the space, and its MCP servers are the space's: the form
+  offers them to choose from. Its instructions take many lines. Its harness
+  does not change.
+
+In the view of agents, `@` lists the folders and files of the folder in
+which `aviary` runs, to pick a file of an agent in YAML or JSON, as
+`aviary agents create -f` takes it. Typing narrows the list, `enter` opens
+a folder or picks a file, and `backspace` goes up a folder. The form of a
+new agent opens with what the file gives, to be sent as it is or changed
+first.
 
 ## Keys
 
@@ -53,6 +64,7 @@ goes on, `shift+tab` goes back, and `esc` leaves without a change.
 | `↑` `↓`, `enter` | Move, and open. |
 | `esc` | Go back to the screen before. |
 | `n`, `e`, `d` | Register, change, or delete. |
+| `@` | Fill the form of a new agent from a file. |
 | `ctrl+j` | A new line, in a field of many lines. |
 | `r` | Load again. |
 | `q`, `ctrl+c` | Quit. |

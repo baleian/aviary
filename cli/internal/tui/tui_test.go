@@ -7,6 +7,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"runtime"
 	"strings"
@@ -96,8 +98,9 @@ func open(t *testing.T, api *client.Client, space string) *app {
 		first = append(first, newSpaceNamed(e, space))
 	}
 	a := newApp(e, first...)
-	a.width, a.height = 120, 40
 	settle(t, a, a.Init())
+	_, cmd := a.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	settle(t, a, cmd)
 	return a
 }
 
@@ -374,5 +377,97 @@ func TestRegisteringAServer(t *testing.T) {
 	if err := json.Unmarshal([]byte(fake.body("POST /v1/mcp-servers")), &sent); err != nil || sent.Transport != v1.TransportStdio ||
 		sent.Command != "uvx" || strings.Join(sent.Args, " ") != "--with probe" || sent.Env["WORD"] != "plum" {
 		t.Errorf("the server sent = %+v, %v", sent, err)
+	}
+}
+
+// An agent's form offers the installation's harnesses, the space's providers
+// and MCP servers, and takes its instructions on many lines.
+func TestRegisteringAnAgent(t *testing.T) {
+	fake, api := serve(t, installation())
+	fake.set("POST /v1/agents", v1.Agent{ID: "a2", Name: "writer"})
+	a := open(t, api, "team-a")
+	press(t, a, "a", "n")
+	shows(t, a, "New agent", "Harness", "codex", "opencode")
+	typing(t, a, "writer")
+	press(t, a, "enter")
+	typing(t, a, "Writes notes")
+	press(t, a, "enter", "down", "enter")
+	shows(t, a, "Model provider", "models")
+	press(t, a, "enter")
+	typing(t, a, "big")
+	press(t, a, "enter")
+	shows(t, a, "MCP servers", "docs")
+	press(t, a, "space", "enter")
+	typing(t, a, "Write.")
+	press(t, a, "ctrl+j")
+	typing(t, a, "Be brief.")
+	press(t, a, "enter")
+	var sent v1.Agent
+	if err := json.Unmarshal([]byte(fake.body("POST /v1/agents")), &sent); err != nil || sent.Space != "team-a" || sent.Name != "writer" ||
+		sent.Description != "Writes notes" || sent.Harness != "opencode" || sent.Provider != "p1" || sent.Model != "big" ||
+		strings.Join(sent.McpServers, ",") != "m1" || sent.Instructions != "Write.\nBe brief." {
+		t.Errorf("the agent sent = %+v, %v", sent, err)
+	}
+	shows(t, a, "Registered the agent writer.")
+}
+
+// @ picks a file of an agent, as agents create -f takes it, from the folder
+// in which aviary runs, and fills the form with it.
+func TestAnAgentFromAFile(t *testing.T) {
+	folder := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(folder, "agents"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	file := "name: from-file\nharness: opencode\nprovider: models\nmodel: big\nmcp_servers: [docs]\ninstructions: Read the file.\n"
+	if err := os.WriteFile(filepath.Join(folder, "agents", "reader.yaml"), []byte(file), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(folder, "notes.txt"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(folder)
+	fake, api := serve(t, installation())
+	fake.set("POST /v1/agents", v1.Agent{ID: "a3", Name: "from-file"})
+	a := open(t, api, "team-a")
+	press(t, a, "a", "@")
+	shows(t, a, "agents/", "notes.txt")
+	typing(t, a, "age")
+	press(t, a, "enter")
+	shows(t, a, "reader.yaml")
+	press(t, a, "enter")
+	shows(t, a, "New agent", "from-file")
+	press(t, a, "enter", "enter", "enter", "enter", "enter", "enter", "enter")
+	var sent v1.Agent
+	if err := json.Unmarshal([]byte(fake.body("POST /v1/agents")), &sent); err != nil || sent.Name != "from-file" ||
+		sent.Provider != "p1" || strings.Join(sent.McpServers, ",") != "m1" || sent.Instructions != "Read the file." {
+		t.Errorf("the agent sent from the file = %+v, %v", sent, err)
+	}
+
+	// A file that is not an agent says why.
+	if err := os.WriteFile(filepath.Join(folder, "agents", "wrong.yaml"), []byte("nmae: x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	press(t, a, "@")
+	typing(t, a, "agents")
+	press(t, a, "enter")
+	typing(t, a, "wrong")
+	press(t, a, "enter")
+	shows(t, a, `unknown field "nmae"`)
+}
+
+// Changing an agent keeps its harness.
+func TestChangingAnAgent(t *testing.T) {
+	fake, api := serve(t, installation())
+	fake.set("PUT /v1/agents/a1", reviewer)
+	a := open(t, api, "team-a")
+	press(t, a, "a", "e")
+	shows(t, a, "Change reviewer", "opencode, which does not change")
+	for range 8 {
+		press(t, a, "enter")
+	}
+	var sent v1.Agent
+	if err := json.Unmarshal([]byte(fake.body("PUT /v1/agents/a1")), &sent); err != nil || sent.Harness != "opencode" ||
+		sent.Instructions != reviewer.Instructions || strings.Join(sent.McpServers, ",") != "m1" {
+		t.Errorf("the agent sent unchanged = %+v, %v", sent, err)
 	}
 }

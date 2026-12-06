@@ -137,6 +137,7 @@ func (a *app) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		a.width, a.height = msg.Width, msg.Height
+		return a, a.top().update(a.bodySize())
 	case tea.KeyPressMsg:
 		a.status = statusMsg{}
 		capturing := false
@@ -157,7 +158,7 @@ func (a *app) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case pushMsg:
 		a.stack = append(a.stack, msg.to)
-		return a, msg.to.init()
+		return a, tea.Batch(msg.to.init(), msg.to.update(a.bodySize()))
 	case popMsg:
 		return a, a.close()
 	case statusMsg:
@@ -172,6 +173,12 @@ func (a *app) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a, nil
 	}
 	return a, a.top().update(msg)
+}
+
+// bodySize returns the size that a screen has below the path and above the
+// keys, which a screen that sizes what it holds, such as a form, takes.
+func (a *app) bodySize() tea.WindowSizeMsg {
+	return tea.WindowSizeMsg{Width: a.width, Height: max(a.height-4, 5)}
 }
 
 // close closes the top screen, unless it is the only one, and returns what

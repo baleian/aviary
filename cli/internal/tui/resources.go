@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"maps"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -36,11 +37,15 @@ type listing struct {
 	// confirming is set while the listing asks whether to delete the
 	// resource under the cursor.
 	confirming bool
+	// harnesses are the installation's, which a listing of agents loads for
+	// their forms.
+	harnesses []string
 }
 
 type listingLoaded struct {
-	held held
-	err  error
+	held      held
+	harnesses []string
+	err       error
 }
 
 type deletedMsg struct {
@@ -69,10 +74,18 @@ func (l *listing) init() tea.Cmd { return l.load() }
 func (l *listing) resume() tea.Cmd { return l.load() }
 
 func (l *listing) load() tea.Cmd {
-	e, me, space := l.env, l.env.me, l.space
+	e, me, space, agents := l.env, l.env.me, l.space, l.kind == agentsKind
 	return func() tea.Msg {
 		h, err := holdings(e, me, space)
-		return toMsg{l, listingLoaded{h, err}}
+		var harnesses []string
+		if err == nil && agents {
+			var listed []v1.Harness
+			listed, err = e.api.Harnesses(e.ctx)
+			for _, harness := range listed {
+				harnesses = append(harnesses, harness.Name)
+			}
+		}
+		return toMsg{l, listingLoaded{h, harnesses, err}}
 	}
 }
 
@@ -88,7 +101,7 @@ func (l *listing) update(msg tea.Msg) tea.Cmd {
 		if msg.err != nil {
 			return refused(msg.err)
 		}
-		l.held = msg.held
+		l.held, l.harnesses = msg.held, msg.harnesses
 		l.list.set(l.rows())
 	case deletedMsg:
 		if msg.err != nil {
@@ -113,6 +126,10 @@ func (l *listing) update(msg tea.Msg) tea.Cmd {
 			return l.change(false)
 		case "e":
 			return l.change(true)
+		case "@":
+			if l.kind == agentsKind {
+				return l.fromFile()
+			}
 		case "d":
 			if l.count() == 0 {
 				return nil
@@ -174,7 +191,32 @@ func (l *listing) change(existing bool) tea.Cmd {
 		}
 		return push(serverForm(l.env, l.space, nil))
 	}
-	return nil
+	if len(l.held.providers) == 0 {
+		return told("Register a model provider in the space first: an agent's model is a provider's.")
+	}
+	if existing {
+		return push(agentForm(l.env, l.space, l.held, l.harnesses, &l.held.agents[at], nil))
+	}
+	return push(agentForm(l.env, l.space, l.held, l.harnesses, nil, nil))
+}
+
+// fromFile picks a file of an agent, in YAML or JSON as aviary agents create
+// -f takes it, and opens the form of a new agent with what the file gives.
+func (l *listing) fromFile() tea.Cmd {
+	if !edits(l.env.me, l.space) {
+		return l.refuse()
+	}
+	return push(newFilePicker("an agent in YAML or JSON", func(path string) tea.Cmd {
+		var agent v1.Agent
+		if err := decodeFile(path, &agent); err != nil {
+			return refused(fmt.Errorf("%s: %w", filepath.Base(path), err))
+		}
+		agent, err := resolved(l.held, agent)
+		if err != nil {
+			return refused(fmt.Errorf("%s: %w", filepath.Base(path), err))
+		}
+		return tea.Sequence(back, push(agentForm(l.env, l.space, l.held, l.harnesses, nil, &agent)))
+	}))
 }
 
 // delete deletes the resource under the cursor.
@@ -263,7 +305,11 @@ func (l *listing) hints() []hint {
 	if l.confirming {
 		return []hint{{"y", "delete"}, {"any other key", "keep"}}
 	}
-	return []hint{{"↑↓", "move"}, {"n", "new"}, {"e", "edit"}, {"d", "delete"}, {"r", "reload"}}
+	hints := []hint{{"↑↓", "move"}, {"n", "new"}, {"e", "edit"}, {"d", "delete"}}
+	if l.kind == agentsKind {
+		hints = append(hints, hint{"@", "from a file"})
+	}
+	return append(hints, hint{"r", "reload"})
 }
 
 func (l *listing) capturing() bool { return l.confirming }
@@ -466,7 +512,7 @@ func (s *secretStore) init() tea.Cmd {
 	e, me, space := s.env, s.env.me, s.space
 	return func() tea.Msg {
 		h, err := holdings(e, me, space)
-		return toMsg{s, listingLoaded{h, err}}
+		return toMsg{s, listingLoaded{held: h, err: err}}
 	}
 }
 

@@ -11,6 +11,7 @@ import (
 	"charm.land/huh/v2"
 
 	v1 "aviary/api/v1"
+	"aviary/cli/internal/client"
 )
 
 // formScreen is a form that makes a request when the person completes it.
@@ -365,4 +366,111 @@ func envOf(text string) (map[string]string, error) {
 func validEnv(text string) error {
 	_, err := envOf(text)
 	return err
+}
+
+// agentAnswers are the answers of an agent's form.
+type agentAnswers struct {
+	name, description, harness, provider, model, instructions string
+	servers                                                   []string
+}
+
+// agentForm returns the form that registers an agent in the space, from what
+// a file gives if from is not nil, or changes had. h is what the space holds,
+// of which the agent picks its provider and MCP servers, and harnesses are
+// the installation's.
+func agentForm(e *env, space v1.Space, h held, harnesses []string, had, from *v1.Agent) *formScreen {
+	a := &agentAnswers{}
+	title := "New agent"
+	source := from
+	if had != nil {
+		title, source = "Change "+had.Name, had
+	}
+	if source != nil {
+		a.name, a.description, a.harness, a.provider = source.Name, source.Description, source.Harness, source.Provider
+		a.model, a.instructions, a.servers = source.Model, source.Instructions, slices.Clone(source.McpServers)
+	}
+	if a.harness == "" && len(harnesses) > 0 {
+		a.harness = harnesses[0]
+	}
+	if a.provider == "" && len(h.providers) > 0 {
+		a.provider = h.providers[0].ID
+	}
+	var harnessOptions []huh.Option[string]
+	for _, harness := range harnesses {
+		harnessOptions = append(harnessOptions, huh.NewOption(harness, harness))
+	}
+	var providerOptions []huh.Option[string]
+	for _, p := range h.providers {
+		providerOptions = append(providerOptions, huh.NewOption(p.Name+"  "+mutedStyle.Render(p.URL), p.ID))
+	}
+	var serverOptions []huh.Option[string]
+	for _, s := range h.servers {
+		serverOptions = append(serverOptions, huh.NewOption(s.Name, s.ID).Selected(slices.Contains(a.servers, s.ID)))
+	}
+	return &formScreen{
+		name: title,
+		build: func() *huh.Form {
+			var harness huh.Field = huh.NewSelect[string]().Title("Harness").
+				Description("What runs the agent in its sandbox. It does not change.").Options(harnessOptions...).Value(&a.harness)
+			if had != nil {
+				harness = huh.NewNote().Title("Harness").Description(had.Harness + ", which does not change")
+			}
+			return huh.NewForm(
+				huh.NewGroup(
+					huh.NewInput().Title("Name").Value(&a.name).Validate(required("a name")),
+					huh.NewInput().Title("Description").Description("What the agent does, for its A2A card.").Value(&a.description),
+					harness,
+				),
+				huh.NewGroup(
+					huh.NewSelect[string]().Title("Model provider").Options(providerOptions...).Value(&a.provider),
+					huh.NewInput().Title("Model").Description("The provider's name for the model.").Value(&a.model).Validate(required("a model")),
+				),
+				huh.NewGroup(
+					// The height holds the title, the description and the options.
+					huh.NewMultiSelect[string]().Title("MCP servers").Description("space or x picks a server.").
+						Options(serverOptions...).Value(&a.servers).Height(min(len(serverOptions), 10)+3),
+				).WithHideFunc(func() bool { return len(serverOptions) == 0 }),
+				huh.NewGroup(
+					huh.NewText().Title("Instructions").Description("What the agent gets before every turn. ctrl+j starts a new line.").
+						Lines(10).Value(&a.instructions),
+				),
+			)
+		},
+		send: func() (string, error) {
+			agent := v1.Agent{
+				Space: space.Name, Name: strings.TrimSpace(a.name), Description: strings.TrimSpace(a.description),
+				Harness: a.harness, Provider: a.provider, Model: strings.TrimSpace(a.model),
+				Instructions: a.instructions, McpServers: a.servers,
+			}
+			if had == nil {
+				_, err := e.api.CreateAgent(e.ctx, agent)
+				return "Registered the agent " + agent.Name + ".", err
+			}
+			agent.Harness = had.Harness
+			_, err := e.api.ReplaceAgent(e.ctx, had.ID, agent)
+			return "Changed the agent " + agent.Name + ".", err
+		},
+	}
+}
+
+// resolved returns the agent with its provider and MCP servers by their IDs,
+// as the API takes them, where a file may give the beginnings of the IDs or
+// the names, as the CLI takes them.
+func resolved(h held, agent v1.Agent) (v1.Agent, error) {
+	var err error
+	if agent.Provider != "" {
+		agent.Provider, err = client.Find(h.providers, agent.Provider, "model provider",
+			func(p v1.Provider) string { return p.ID }, func(p v1.Provider) string { return p.Name })
+		if err != nil {
+			return agent, err
+		}
+	}
+	for i, ref := range agent.McpServers {
+		agent.McpServers[i], err = client.Find(h.servers, ref, "MCP server",
+			func(s v1.McpServer) string { return s.ID }, func(s v1.McpServer) string { return s.Name })
+		if err != nil {
+			return agent, err
+		}
+	}
+	return agent, nil
 }
