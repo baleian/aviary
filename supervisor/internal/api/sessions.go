@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -23,7 +24,7 @@ import (
 func sessionShown(session store.Session, last *store.Turn) v1.Session {
 	shown := v1.Session{
 		ID: session.ID.String(), AgentID: session.AgentID.String(), Title: session.Title,
-		CreatedAt: session.CreatedAt, EndedAt: session.EndedAt, EndReason: session.EndReason,
+		CreatedAt: session.CreatedAt, ActiveAt: session.ActiveAt, EndedAt: session.EndedAt, EndReason: session.EndReason,
 		Sandbox: session.SandboxState,
 	}
 	if session.Parent != uuid.Nil {
@@ -135,19 +136,46 @@ func (a *api) respondSession(w http.ResponseWriter, r *http.Request, session sto
 	return nil
 }
 
-// listSessions lists the agent's sessions, newest first, a page at a time:
-// limit sessions with IDs below before. Where callers sign in, mine=true
-// lists only the caller's own.
+// listSessions lists the agent's sessions, as respondSessions does.
 func (a *api) listSessions(w http.ResponseWriter, r *http.Request) error {
 	agent, err := a.agent(r, memberRole)
 	if err != nil {
 		return err
 	}
-	limit, err := queryNumber(r, "limit", defaultListed, maxListed)
+	return a.respondSessions(w, r, []uuid.UUID{agent.ID})
+}
+
+// listSpaceSessions lists the sessions of the space's agents, as
+// respondSessions does, to whoever has a role in the space.
+func (a *api) listSpaceSessions(w http.ResponseWriter, r *http.Request) error {
+	space, err := a.store.SpaceNamed(r.Context(), r.PathValue("space"))
+	if errors.Is(err, store.ErrNotFound) {
+		return noSpace(r.PathValue("space"))
+	}
 	if err != nil {
 		return err
 	}
-	before, err := queryID(r, "before", uuid.Max)
+	if err := a.mayInNamed(r.Context(), space.ID, memberRole); err != nil {
+		return err
+	}
+	agents, err := a.store.Agents(r.Context(), space.ID)
+	if err != nil {
+		return err
+	}
+	ids := make([]uuid.UUID, len(agents))
+	for i, agent := range agents {
+		ids[i] = agent.ID
+	}
+	return a.respondSessions(w, r, ids)
+}
+
+// respondSessions responds with the sessions of the agents, newest first, a
+// page at a time: limit sessions after the one that before names. With
+// order=active, the sessions are in the order of when they were active last,
+// and before names a session by its active_at and its ID, joined by a comma.
+// Where callers sign in, mine=true lists only the caller's own.
+func (a *api) respondSessions(w http.ResponseWriter, r *http.Request, agents []uuid.UUID) error {
+	limit, err := queryNumber(r, "limit", defaultListed, maxListed)
 	if err != nil {
 		return err
 	}
@@ -155,12 +183,31 @@ func (a *api) listSessions(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	var sessions []store.Session
+	listing := store.Listing{Limit: limit}
 	if mine && a.signingIn() {
-		sessions, err = a.store.OwnedSessions(r.Context(), agent.ID, personOf(r.Context()), before, limit)
-	} else {
-		sessions, err = a.store.Sessions(r.Context(), agent.ID, before, limit)
+		listing.Owner = personOf(r.Context())
 	}
+	switch order := r.URL.Query().Get("order"); order {
+	case "", "created":
+		if listing.Before, err = queryID(r, "before", uuid.Max); err != nil {
+			return err
+		}
+	case "active":
+		listing.Active = true
+		if before := r.URL.Query().Get("before"); before != "" {
+			at, id, _ := strings.Cut(before, ",")
+			listing.ActiveBefore, err = time.Parse(time.RFC3339Nano, at)
+			if err == nil {
+				listing.Before, err = uuid.Parse(id)
+			}
+			if err != nil {
+				return invalid("before must be the active_at and the id of a session, joined by a comma")
+			}
+		}
+	default:
+		return invalid("order must be created or active")
+	}
+	sessions, err := a.store.Sessions(r.Context(), agents, listing)
 	if err != nil {
 		return err
 	}

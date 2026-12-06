@@ -67,6 +67,7 @@ type Session struct {
 	Depth        int32
 	OwnerIssuer  *string
 	OwnerSubject *string
+	ActiveAt     time.Time
 }
 
 type Space struct {

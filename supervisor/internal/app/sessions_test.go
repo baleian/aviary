@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/google/uuid"
@@ -17,8 +19,9 @@ import (
 	"aviary/supervisor/internal/sandbox"
 )
 
-// The sessions of an agent are listed newest first, a page at a time, each
-// with its last turn.
+// The sessions of an agent are listed newest first, or the latest active
+// first, a page at a time, each with its last turn, and so are those of a
+// space's agents.
 func TestSessions(t *testing.T) {
 	t.Parallel()
 	s := install(t).supervisor()
@@ -51,9 +54,26 @@ func TestSessions(t *testing.T) {
 	if len(page.Sessions) != 1 || page.Sessions[0].ID != contexts[0] {
 		t.Errorf("second page = %+v", page.Sessions)
 	}
-	for _, query := range []string{"?limit=0", "?limit=101", "?before=a"} {
+	for _, query := range []string{"?limit=0", "?limit=101", "?before=a", "?order=newest", "?order=active&before=" + contexts[0]} {
 		s.refused(http.StatusBadRequest, "GET", "/v1/agents/"+agent+"/sessions"+query, "")
 	}
+
+	// A message makes the first session the one that was active last.
+	again := tell(t, remote, saying(contexts[0], "again"))
+	given := s.service.TurnWith(t, string(again.ID))
+	given.Tell("started", started)
+	given.Tell("finished", finished)
+	eventually(t, "the task completes", func() bool { return task(t, remote, again.ID).Status.State == a2a.TaskStateCompleted })
+	s.request("GET", "/v1/agents/"+agent+"/sessions?order=active&limit=2", "", &page)
+	if len(page.Sessions) != 2 || page.Sessions[0].ID != contexts[0] || page.Sessions[1].ID != contexts[2] {
+		t.Fatalf("the sessions by activity = %+v", page.Sessions)
+	}
+	cursor := page.Sessions[1].ActiveAt.Format(time.RFC3339Nano) + "," + page.Sessions[1].ID
+	s.request("GET", "/v1/spaces/default/sessions?order=active&limit=2&before="+url.QueryEscape(cursor), "", &page)
+	if len(page.Sessions) != 1 || page.Sessions[0].ID != contexts[1] {
+		t.Errorf("the sessions of the space by activity after the second = %+v", page.Sessions)
+	}
+	s.refused(http.StatusNotFound, "GET", "/v1/spaces/nowhere/sessions", "")
 
 	// A client gives a session its title, which the harness did not.
 	var titled v1.Session

@@ -59,10 +59,12 @@ func (r *registry) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 		r.sent[request.URL.Path], r.matched = body, request.Header.Get("If-Match")
 		r.mu.Unlock()
 		w.Write(body)
-	case "GET /v1/agents/01a2-4444/sessions":
+	case "GET /v1/agents/01a2-4444/sessions", "GET /v1/spaces/team-a/sessions":
 		json.NewEncoder(w).Encode(v1.Sessions{Sessions: []v1.Session{
 			{ID: "s1", Owner: &v1.Sender{Issuer: "https://idp.example.com", Subject: "ada", Name: "Ada"}},
 		}})
+	case "GET /v1/sessions/s1":
+		json.NewEncoder(w).Encode(v1.Session{ID: "s1", ActiveAt: time.UnixMicro(1733480000123456).UTC()})
 	case "POST /v1/providers", "POST /v1/agents", "POST /v1/mcp-servers":
 		body, _ := io.ReadAll(request.Body)
 		r.mu.Lock()
@@ -223,22 +225,37 @@ func TestUpdatingWhatWasRead(t *testing.T) {
 	}
 }
 
-// sessions list shows whose each session is, and lists only the caller's own
-// with --mine.
+// sessions list shows whose each session is, lists only the caller's own
+// with --mine, those that were active last first with --order active, and
+// those of the space's agents without an agent.
 func TestListingSessions(t *testing.T) {
 	fake := &registry{sent: map[string]json.RawMessage{}, asked: map[string]string{}}
 	server := httptest.NewServer(fake)
 	defer server.Close()
-	query := func() string {
+	t.Setenv("AVIARY_SPACE", "")
+	query := func(path string) string {
 		fake.mu.Lock()
 		defer fake.mu.Unlock()
-		return fake.asked["/v1/agents/01a2-4444/sessions"]
+		return fake.asked[path]
 	}
-	if out, err := run(t, server.URL, "sessions", "list", "reviewer"); err != nil || query() != "limit=20" || !strings.Contains(out, "Ada") {
-		t.Errorf("sessions list: %q, %v, asked for %q", out, err, query())
+	const agent = "/v1/agents/01a2-4444/sessions"
+	if out, err := run(t, server.URL, "sessions", "list", "reviewer"); err != nil || query(agent) != "limit=20" || !strings.Contains(out, "Ada") {
+		t.Errorf("sessions list: %q, %v, asked for %q", out, err, query(agent))
 	}
-	if _, err := run(t, server.URL, "sessions", "list", "reviewer", "--mine"); err != nil || query() != "limit=20&mine=true" {
-		t.Errorf("sessions list --mine: %v, asked for %q", err, query())
+	if _, err := run(t, server.URL, "sessions", "list", "reviewer", "--mine"); err != nil || query(agent) != "limit=20&mine=true" {
+		t.Errorf("sessions list --mine: %v, asked for %q", err, query(agent))
+	}
+	// The page after a session by activity begins where it was active last.
+	if _, err := run(t, server.URL, "sessions", "list", "reviewer", "--order", "active", "--before", "s1"); err != nil ||
+		query(agent) != "before=2024-12-06T10%3A13%3A20.123456Z%2Cs1&limit=20&order=active" {
+		t.Errorf("sessions list --order active --before: %v, asked for %q", err, query(agent))
+	}
+	if _, err := run(t, server.URL, "sessions", "list", "--space", "team-a", "--order", "active"); err != nil ||
+		query("/v1/spaces/team-a/sessions") != "limit=20&order=active" {
+		t.Errorf("sessions list --space: %v, asked for %q", err, query("/v1/spaces/team-a/sessions"))
+	}
+	if _, err := run(t, server.URL, "sessions", "list"); err == nil || !strings.Contains(err.Error(), "--space") {
+		t.Errorf("sessions list without an agent or a space: %v", err)
 	}
 }
 

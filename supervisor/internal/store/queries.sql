@@ -221,16 +221,45 @@ where sessions.id = @id
 returning *;
 
 -- name: ListSessions :many
--- Lists the agent's sessions with IDs below @before, newest first: IDs
--- increase with creation time.
-select * from sessions where agent_id = @agent_id and id < @before order by id desc limit @count;
+-- Lists the sessions of the agents with IDs below @before, newest first: IDs
+-- increase with creation time. The sessions of each agent are read from an
+-- index, no more of them than the page holds.
+select listed.* from unnest(@agent_ids::uuid[]) as agent(id)
+cross join lateral (select * from sessions where sessions.agent_id = agent.id and sessions.id < @before
+                    order by sessions.id desc limit @count) as listed
+order by listed.id desc limit @count;
 
 -- name: ListOwnedSessions :many
--- Lists the agent's sessions of the owner with IDs below @before, newest
--- first.
-select * from sessions
-where agent_id = @agent_id and owner_subject = @owner_subject and owner_issuer = @owner_issuer and id < @before
-order by id desc limit @count;
+-- Lists the owner's sessions of the agents with IDs below @before, newest
+-- first, as ListSessions does.
+select listed.* from unnest(@agent_ids::uuid[]) as agent(id)
+cross join lateral (select * from sessions where sessions.agent_id = agent.id and sessions.owner_subject = @owner_subject
+                    and sessions.owner_issuer = @owner_issuer and sessions.id < @before
+                    order by sessions.id desc limit @count) as listed
+order by listed.id desc limit @count;
+
+-- name: ListActiveSessions :many
+-- Lists the sessions of the agents that come after (@active_before, @before)
+-- in the order of (active_at, id), the latest active first, as ListSessions
+-- does.
+select listed.* from unnest(@agent_ids::uuid[]) as agent(id)
+cross join lateral (select * from sessions where sessions.agent_id = agent.id
+                    and (sessions.active_at, sessions.id) < (@active_before::timestamptz, @before::uuid)
+                    order by sessions.active_at desc, sessions.id desc limit @count) as listed
+order by listed.active_at desc, listed.id desc limit @count;
+
+-- name: ListOwnedActiveSessions :many
+-- Lists the owner's sessions of the agents as ListActiveSessions does.
+select listed.* from unnest(@agent_ids::uuid[]) as agent(id)
+cross join lateral (select * from sessions where sessions.agent_id = agent.id and sessions.owner_subject = @owner_subject
+                    and sessions.owner_issuer = @owner_issuer
+                    and (sessions.active_at, sessions.id) < (@active_before::timestamptz, @before::uuid)
+                    order by sessions.active_at desc, sessions.id desc limit @count) as listed
+order by listed.active_at desc, listed.id desc limit @count;
+
+-- name: SetSessionActive :exec
+-- Records that a message came to the session now.
+update sessions set active_at = greatest(active_at, now()) where id = @id;
 
 -- name: LockSessionTurns :exec
 -- Waits for the advisory lock of the session's turns and holds it until the

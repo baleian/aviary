@@ -10,6 +10,7 @@ a context over [A2A](./a2a.md), and its ID is that context's.
 | Request | Does |
 | --- | --- |
 | `GET /v1/agents/{agent}/sessions` | Lists the agent's sessions, newest first: `{"sessions": […]}`. |
+| `GET /v1/spaces/{space}/sessions` | Lists the sessions of the space's agents, as the list of an agent's sessions does. |
 | `GET /v1/sessions/{session}` | Returns the session. |
 | `PUT /v1/sessions/{session}` | Gives the session the body's `title`, of at most 200 characters, or takes its title away if it is empty, and returns the session. The body is a session, of which only `title` counts. |
 | `GET /v1/sessions/{session}/turns` | Lists the session's [turns](#turns), newest first, with what was said and done in each: `{"turns": […]}`. |
@@ -23,10 +24,17 @@ message, and each turn runs as its sender. The editors and members of the
 agent's space read every session: see
 [Sessions](../../operate/sign-in.md#sessions).
 
-The list takes the query parameters `limit`, from 1 to 100, 20 by default,
+The lists take the query parameters `limit`, from 1 to 100, 20 by default,
 and `before`, the ID of a session: the page lists the sessions older than
 that one. To read the next page, pass the ID of the last session of this
 one. Where callers sign in, `mine=true` lists only the caller's own.
+
+With `order=active`, the lists have the sessions that were active last
+first, by their `active_at`, and `before` takes the `active_at` and the `id`
+of the last session of a page, joined by a comma, as in
+`before=2026-12-01T09:00:12.48Z,0193a8b0-4f1c-7b22-8e6d-91a3c5f7e2b4`. A
+session that gets a message while a client reads the pages moves to the
+first page.
 
 ```json
 {
@@ -34,6 +42,7 @@ one. Where callers sign in, `mine=true` lists only the caller's own.
   "agent_id": "0193a8b0-3e4f-7051-8c6d-7e8f9a0b1c2d",
   "title": "Review the release notes",
   "created_at": "2026-12-01T09:00:01Z",
+  "active_at": "2026-12-01T09:00:01Z",
   "owner": {"issuer": "https://idp.example.com/realms/company", "subject": "5d6b1f0e-8c3a-4e7b-9a21-0f4c6d8e2b13", "name": "ada"},
   "sandbox": "asleep",
   "last_turn": {
@@ -51,6 +60,7 @@ one. Where callers sign in, `mine=true` lists only the caller's own.
 | --- | --- |
 | `title` | The title that a client gave the session, if one gave it. The Supervisor gives none: a client may take the session's first message, or the title that the harness gives the conversation in a [`session.update`](../extensions/activity/v1.md#the-events-of-a-stream) event. |
 | `owner` | Where callers [sign in](../../operate/sign-in.md#sessions), who opened the session: the `issuer` of its token, its `subject` there, and its `name`, as a turn's [`sender`](#turns) has them. |
+| `active_at` | When the newest message to the session came. |
 | `ended_at` | When the session ended, if it has. |
 | `end_reason` | `expired` for a session that ended because it took no message for `sandbox.retentionSeconds`, and `agent_deleted` for one whose agent was deleted, as the agents of a deleted space are. Empty for a session that a client ended. |
 | `sandbox` | The state of the session's sandbox: `awake`, `asleep`, or `lost`, for a sandbox that is gone while the session goes on: its next turn gets a new one. Empty while the session has none. |

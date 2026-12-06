@@ -83,6 +83,12 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 	must("Session", err)
 	_, err = st.OpenSessions(ctx, []uuid.UUID{opened.AgentID})
 	must("OpenSessions", err)
+	for _, listing := range []store.Listing{
+		{Limit: 2}, {Owner: ada, Limit: 2}, {Active: true, Limit: 2}, {Owner: ada, Active: true, Limit: 2},
+	} {
+		_, err = st.Sessions(ctx, []uuid.UUID{opened.AgentID}, listing)
+		must("Sessions", err)
+	}
 	_, err = st.SandboxCounts(ctx)
 	must("SandboxCounts", err)
 	_, err = st.Turns(ctx, session, math.MaxInt32, 1)

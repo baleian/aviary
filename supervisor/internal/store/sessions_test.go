@@ -36,7 +36,7 @@ func TestCreateSession(t *testing.T) {
 	if _, _, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, 1, nil, store.Person{}, ""); !errors.Is(err, store.ErrQueueFull) {
 		t.Errorf("CreateSession beyond the queue limit: %v, want ErrQueueFull", err)
 	}
-	if listed, err := st.Sessions(ctx, agent.ID, uuid.Max, 10); err != nil || len(listed) != 1 {
+	if listed, err := st.Sessions(ctx, []uuid.UUID{agent.ID}, store.Listing{Limit: 10}); err != nil || len(listed) != 1 {
 		t.Errorf("Sessions = %+v, %v, want only the session that was created", listed, err)
 	}
 }
@@ -102,14 +102,26 @@ func TestOwnedSessions(t *testing.T) {
 			hers = append(hers, session.ID)
 		}
 	}
-	owned, err := st.OwnedSessions(ctx, agent.ID, alice, uuid.Max, 10)
+	agents := []uuid.UUID{agent.ID}
+	owned, err := st.Sessions(ctx, agents, store.Listing{Owner: alice, Limit: 10})
 	if err != nil || len(owned) != 2 || owned[0].ID != hers[1] || owned[1].ID != hers[0] {
-		t.Errorf("OwnedSessions = %+v, %v, want the two of alice, newest first", owned, err)
+		t.Errorf("the sessions of alice = %+v, %v, want the two of alice, newest first", owned, err)
 	}
-	if older, err := st.OwnedSessions(ctx, agent.ID, alice, hers[1], 10); err != nil || len(older) != 1 || older[0].ID != hers[0] {
-		t.Errorf("OwnedSessions before the newest = %+v, %v, want the first", older, err)
+	if older, err := st.Sessions(ctx, agents, store.Listing{Owner: alice, Before: hers[1], Limit: 10}); err != nil || len(older) != 1 || older[0].ID != hers[0] {
+		t.Errorf("the sessions of alice before the newest = %+v, %v, want the first", older, err)
 	}
-	if all, err := st.Sessions(ctx, agent.ID, uuid.Max, 10); err != nil || len(all) != 4 {
+	if _, _, err := st.CreateTurn(ctx, uuid.New(), hers[0], nil, alice, "", 0); err != nil {
+		t.Fatal(err)
+	}
+	active, err := st.Sessions(ctx, agents, store.Listing{Owner: alice, Active: true, Limit: 1})
+	if err != nil || len(active) != 1 || active[0].ID != hers[0] {
+		t.Errorf("the session of alice that was active last = %+v, %v, want the one with the newest message", active, err)
+	}
+	if rest, err := st.Sessions(ctx, agents, store.Listing{Owner: alice, Active: true, Before: active[0].ID, ActiveBefore: active[0].ActiveAt, Limit: 10}); err != nil ||
+		len(rest) != 1 || rest[0].ID != hers[1] {
+		t.Errorf("the sessions of alice active before = %+v, %v, want the other", rest, err)
+	}
+	if all, err := st.Sessions(ctx, agents, store.Listing{Limit: 10}); err != nil || len(all) != 4 {
 		t.Errorf("Sessions = %+v, %v, want all four", all, err)
 	}
 }
@@ -122,14 +134,33 @@ func TestSessions(t *testing.T) {
 	for range 3 {
 		ids = append(ids, st.sessionOf(agent.ID))
 	}
-	st.session() // of another agent
-	newest, err := st.Sessions(ctx, agent.ID, uuid.Max, 2)
+	other, err := st.Session(ctx, st.session())
+	if err != nil {
+		t.Fatal(err)
+	}
+	agents := []uuid.UUID{agent.ID}
+	newest, err := st.Sessions(ctx, agents, store.Listing{Limit: 2})
 	if err != nil || len(newest) != 2 || newest[0].ID != ids[2] || newest[1].ID != ids[1] {
 		t.Errorf("Sessions = %+v, %v, want the two newest, newest first", newest, err)
 	}
-	older, err := st.Sessions(ctx, agent.ID, ids[1], 2)
+	older, err := st.Sessions(ctx, agents, store.Listing{Before: ids[1], Limit: 2})
 	if err != nil || len(older) != 1 || older[0].ID != ids[0] {
 		t.Errorf("Sessions before the second = %+v, %v, want the first", older, err)
+	}
+	// A message makes the oldest session the one that was active last.
+	st.queue(ids[0])
+	active, err := st.Sessions(ctx, agents, store.Listing{Active: true, Limit: 2})
+	if err != nil || len(active) != 2 || active[0].ID != ids[0] || active[1].ID != ids[2] {
+		t.Errorf("Sessions by activity = %+v, %v, want the first and the newest", active, err)
+	}
+	last := active[1]
+	if rest, err := st.Sessions(ctx, agents, store.Listing{Active: true, Before: last.ID, ActiveBefore: last.ActiveAt, Limit: 2}); err != nil ||
+		len(rest) != 1 || rest[0].ID != ids[1] {
+		t.Errorf("Sessions by activity after the newest = %+v, %v, want the second", rest, err)
+	}
+	// The sessions of several agents are listed together.
+	if both, err := st.Sessions(ctx, []uuid.UUID{agent.ID, other.AgentID}, store.Listing{Limit: 10}); err != nil || len(both) != 4 || both[0].ID != other.ID {
+		t.Errorf("Sessions of two agents = %+v, %v, want the four, the other agent's first", both, err)
 	}
 	if err := st.SetSessionTitle(ctx, ids[0], "A title"); err != nil {
 		t.Fatal(err)

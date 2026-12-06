@@ -278,9 +278,12 @@ type Session struct {
 	ID      string `json:"id"`
 	AgentID string `json:"agent_id"`
 	// Title is the title that a client gave the session, if one gave it.
-	Title     string     `json:"title,omitempty"`
-	CreatedAt time.Time  `json:"created_at"`
-	EndedAt   *time.Time `json:"ended_at,omitempty"`
+	Title     string    `json:"title,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	// ActiveAt is when the newest message to the session came, by which a
+	// list with order=active orders the sessions.
+	ActiveAt time.Time  `json:"active_at"`
+	EndedAt  *time.Time `json:"ended_at,omitempty"`
 	// EndReason is "expired" for a session that ended because it was not
 	// used for longer than the installation keeps sandboxes, and
 	// "agent_deleted" for one whose agent was deleted.
@@ -369,7 +372,8 @@ type Sender struct {
 	Name    string `json:"name,omitempty"`
 }
 
-// Sessions is the response that lists sessions, newest first.
+// Sessions is the response that lists sessions, newest first: the latest
+// active first with order=active.
 type Sessions struct {
 	Sessions []Session `json:"sessions"`
 }

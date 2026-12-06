@@ -89,6 +89,9 @@ func (s *Store) CreateTurn(ctx context.Context, id, sessionID uuid.UUID, message
 	if err != nil {
 		return Turn{}, 0, err
 	}
+	if err := queries.SetSessionActive(ctx, sessionID); err != nil {
+		return Turn{}, 0, err
+	}
 	return turn, queued, tx.Commit(ctx)
 }
 

@@ -230,7 +230,9 @@ type Session struct {
 	// Title is a display title. It is empty until the session has one.
 	Title     string
 	CreatedAt time.Time
-	EndedAt   *time.Time
+	// ActiveAt is when the newest message to the session came.
+	ActiveAt time.Time
+	EndedAt  *time.Time
 	// EndReason is EndExpired or EndAgentDeleted if the session ended for
 	// that reason. It is empty if a caller ended the session, or the session
 	// has not ended.

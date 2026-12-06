@@ -366,7 +366,7 @@ select $1::uuid, agents.id, $2::uuid, $3::uuid, $4::integer,
 from agents
 where agents.id = $7 and agents.deleted_at is null
 for key share
-returning id, agent_id, title, sandbox, sandbox_state, created_at, ended_at, end_reason, parent_id, root_id, depth, owner_issuer, owner_subject
+returning id, agent_id, title, sandbox, sandbox_state, created_at, ended_at, end_reason, parent_id, root_id, depth, owner_issuer, owner_subject, active_at
 `
 
 type CreateSessionParams struct {
@@ -407,6 +407,7 @@ func (q *Queries) CreateSession(ctx context.Context, arg CreateSessionParams) (S
 		&i.Depth,
 		&i.OwnerIssuer,
 		&i.OwnerSubject,
+		&i.ActiveAt,
 	)
 	return i, err
 }
@@ -670,7 +671,7 @@ func (q *Queries) EmptySpace(ctx context.Context, id uuid.UUID) error {
 const endAgentSessions = `-- name: EndAgentSessions :many
 update sessions set ended_at = now(), end_reason = 'agent_deleted'
 where agent_id = $1 and ended_at is null
-returning id, agent_id, title, sandbox, sandbox_state, created_at, ended_at, end_reason, parent_id, root_id, depth, owner_issuer, owner_subject
+returning id, agent_id, title, sandbox, sandbox_state, created_at, ended_at, end_reason, parent_id, root_id, depth, owner_issuer, owner_subject, active_at
 `
 
 func (q *Queries) EndAgentSessions(ctx context.Context, agentID uuid.UUID) ([]Session, error) {
@@ -696,6 +697,7 @@ func (q *Queries) EndAgentSessions(ctx context.Context, agentID uuid.UUID) ([]Se
 			&i.Depth,
 			&i.OwnerIssuer,
 			&i.OwnerSubject,
+			&i.ActiveAt,
 		); err != nil {
 			return nil, err
 		}
@@ -711,7 +713,7 @@ const endSession = `-- name: EndSession :one
 update sessions set ended_at = now(), end_reason = nullif($1::text, '')
 where sessions.id = $2
   and not exists (select 1 from turns where turns.session_id = sessions.id and turns.ended_at is null)
-returning id, agent_id, title, sandbox, sandbox_state, created_at, ended_at, end_reason, parent_id, root_id, depth, owner_issuer, owner_subject
+returning id, agent_id, title, sandbox, sandbox_state, created_at, ended_at, end_reason, parent_id, root_id, depth, owner_issuer, owner_subject, active_at
 `
 
 type EndSessionParams struct {
@@ -738,6 +740,7 @@ func (q *Queries) EndSession(ctx context.Context, arg EndSessionParams) (Session
 		&i.Depth,
 		&i.OwnerIssuer,
 		&i.OwnerSubject,
+		&i.ActiveAt,
 	)
 	return i, err
 }
@@ -1102,7 +1105,7 @@ func (q *Queries) GetProvider(ctx context.Context, id uuid.UUID) (Provider, erro
 }
 
 const getSession = `-- name: GetSession :one
-select id, agent_id, title, sandbox, sandbox_state, created_at, ended_at, end_reason, parent_id, root_id, depth, owner_issuer, owner_subject from sessions where id = $1
+select id, agent_id, title, sandbox, sandbox_state, created_at, ended_at, end_reason, parent_id, root_id, depth, owner_issuer, owner_subject, active_at from sessions where id = $1
 `
 
 func (q *Queries) GetSession(ctx context.Context, id uuid.UUID) (Session, error) {
@@ -1122,6 +1125,7 @@ func (q *Queries) GetSession(ctx context.Context, id uuid.UUID) (Session, error)
 		&i.Depth,
 		&i.OwnerIssuer,
 		&i.OwnerSubject,
+		&i.ActiveAt,
 	)
 	return i, err
 }
@@ -1337,6 +1341,64 @@ func (q *Queries) LastDispatchedTurn(ctx context.Context, sessionID uuid.UUID) (
 	return i, err
 }
 
+const listActiveSessions = `-- name: ListActiveSessions :many
+select listed.id, listed.agent_id, listed.title, listed.sandbox, listed.sandbox_state, listed.created_at, listed.ended_at, listed.end_reason, listed.parent_id, listed.root_id, listed.depth, listed.owner_issuer, listed.owner_subject, listed.active_at from unnest($1::uuid[]) as agent(id)
+cross join lateral (select id, agent_id, title, sandbox, sandbox_state, created_at, ended_at, end_reason, parent_id, root_id, depth, owner_issuer, owner_subject, active_at from sessions where sessions.agent_id = agent.id
+                    and (sessions.active_at, sessions.id) < ($2::timestamptz, $3::uuid)
+                    order by sessions.active_at desc, sessions.id desc limit $4) as listed
+order by listed.active_at desc, listed.id desc limit $4
+`
+
+type ListActiveSessionsParams struct {
+	AgentIds     []uuid.UUID
+	ActiveBefore time.Time
+	Before       uuid.UUID
+	Count        int32
+}
+
+// Lists the sessions of the agents that come after (@active_before, @before)
+// in the order of (active_at, id), the latest active first, as ListSessions
+// does.
+func (q *Queries) ListActiveSessions(ctx context.Context, arg ListActiveSessionsParams) ([]Session, error) {
+	rows, err := q.db.Query(ctx, listActiveSessions,
+		arg.AgentIds,
+		arg.ActiveBefore,
+		arg.Before,
+		arg.Count,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Session
+	for rows.Next() {
+		var i Session
+		if err := rows.Scan(
+			&i.ID,
+			&i.AgentID,
+			&i.Title,
+			&i.Sandbox,
+			&i.SandboxState,
+			&i.CreatedAt,
+			&i.EndedAt,
+			&i.EndReason,
+			&i.ParentID,
+			&i.RootID,
+			&i.Depth,
+			&i.OwnerIssuer,
+			&i.OwnerSubject,
+			&i.ActiveAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listAgentMcpServers = `-- name: ListAgentMcpServers :many
 select agent_mcp_servers.agent_id, agent_mcp_servers.mcp_server_id, mcp_servers.name
 from agent_mcp_servers join mcp_servers on mcp_servers.id = agent_mcp_servers.mcp_server_id
@@ -1509,25 +1571,88 @@ func (q *Queries) ListMcpServers(ctx context.Context, spaceID *uuid.UUID) ([]Mcp
 	return items, nil
 }
 
+const listOwnedActiveSessions = `-- name: ListOwnedActiveSessions :many
+select listed.id, listed.agent_id, listed.title, listed.sandbox, listed.sandbox_state, listed.created_at, listed.ended_at, listed.end_reason, listed.parent_id, listed.root_id, listed.depth, listed.owner_issuer, listed.owner_subject, listed.active_at from unnest($1::uuid[]) as agent(id)
+cross join lateral (select id, agent_id, title, sandbox, sandbox_state, created_at, ended_at, end_reason, parent_id, root_id, depth, owner_issuer, owner_subject, active_at from sessions where sessions.agent_id = agent.id and sessions.owner_subject = $2
+                    and sessions.owner_issuer = $3
+                    and (sessions.active_at, sessions.id) < ($4::timestamptz, $5::uuid)
+                    order by sessions.active_at desc, sessions.id desc limit $6) as listed
+order by listed.active_at desc, listed.id desc limit $6
+`
+
+type ListOwnedActiveSessionsParams struct {
+	AgentIds     []uuid.UUID
+	OwnerSubject *string
+	OwnerIssuer  *string
+	ActiveBefore time.Time
+	Before       uuid.UUID
+	Count        int32
+}
+
+// Lists the owner's sessions of the agents as ListActiveSessions does.
+func (q *Queries) ListOwnedActiveSessions(ctx context.Context, arg ListOwnedActiveSessionsParams) ([]Session, error) {
+	rows, err := q.db.Query(ctx, listOwnedActiveSessions,
+		arg.AgentIds,
+		arg.OwnerSubject,
+		arg.OwnerIssuer,
+		arg.ActiveBefore,
+		arg.Before,
+		arg.Count,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Session
+	for rows.Next() {
+		var i Session
+		if err := rows.Scan(
+			&i.ID,
+			&i.AgentID,
+			&i.Title,
+			&i.Sandbox,
+			&i.SandboxState,
+			&i.CreatedAt,
+			&i.EndedAt,
+			&i.EndReason,
+			&i.ParentID,
+			&i.RootID,
+			&i.Depth,
+			&i.OwnerIssuer,
+			&i.OwnerSubject,
+			&i.ActiveAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listOwnedSessions = `-- name: ListOwnedSessions :many
-select id, agent_id, title, sandbox, sandbox_state, created_at, ended_at, end_reason, parent_id, root_id, depth, owner_issuer, owner_subject from sessions
-where agent_id = $1 and owner_subject = $2 and owner_issuer = $3 and id < $4
-order by id desc limit $5
+select listed.id, listed.agent_id, listed.title, listed.sandbox, listed.sandbox_state, listed.created_at, listed.ended_at, listed.end_reason, listed.parent_id, listed.root_id, listed.depth, listed.owner_issuer, listed.owner_subject, listed.active_at from unnest($1::uuid[]) as agent(id)
+cross join lateral (select id, agent_id, title, sandbox, sandbox_state, created_at, ended_at, end_reason, parent_id, root_id, depth, owner_issuer, owner_subject, active_at from sessions where sessions.agent_id = agent.id and sessions.owner_subject = $2
+                    and sessions.owner_issuer = $3 and sessions.id < $4
+                    order by sessions.id desc limit $5) as listed
+order by listed.id desc limit $5
 `
 
 type ListOwnedSessionsParams struct {
-	AgentID      uuid.UUID
+	AgentIds     []uuid.UUID
 	OwnerSubject *string
 	OwnerIssuer  *string
 	Before       uuid.UUID
 	Count        int32
 }
 
-// Lists the agent's sessions of the owner with IDs below @before, newest
-// first.
+// Lists the owner's sessions of the agents with IDs below @before, newest
+// first, as ListSessions does.
 func (q *Queries) ListOwnedSessions(ctx context.Context, arg ListOwnedSessionsParams) ([]Session, error) {
 	rows, err := q.db.Query(ctx, listOwnedSessions,
-		arg.AgentID,
+		arg.AgentIds,
 		arg.OwnerSubject,
 		arg.OwnerIssuer,
 		arg.Before,
@@ -1554,6 +1679,7 @@ func (q *Queries) ListOwnedSessions(ctx context.Context, arg ListOwnedSessionsPa
 			&i.Depth,
 			&i.OwnerIssuer,
 			&i.OwnerSubject,
+			&i.ActiveAt,
 		); err != nil {
 			return nil, err
 		}
@@ -1653,19 +1779,23 @@ func (q *Queries) ListSessionMcpServers(ctx context.Context, sessionIds []uuid.U
 }
 
 const listSessions = `-- name: ListSessions :many
-select id, agent_id, title, sandbox, sandbox_state, created_at, ended_at, end_reason, parent_id, root_id, depth, owner_issuer, owner_subject from sessions where agent_id = $1 and id < $2 order by id desc limit $3
+select listed.id, listed.agent_id, listed.title, listed.sandbox, listed.sandbox_state, listed.created_at, listed.ended_at, listed.end_reason, listed.parent_id, listed.root_id, listed.depth, listed.owner_issuer, listed.owner_subject, listed.active_at from unnest($1::uuid[]) as agent(id)
+cross join lateral (select id, agent_id, title, sandbox, sandbox_state, created_at, ended_at, end_reason, parent_id, root_id, depth, owner_issuer, owner_subject, active_at from sessions where sessions.agent_id = agent.id and sessions.id < $2
+                    order by sessions.id desc limit $3) as listed
+order by listed.id desc limit $3
 `
 
 type ListSessionsParams struct {
-	AgentID uuid.UUID
-	Before  uuid.UUID
-	Count   int32
+	AgentIds []uuid.UUID
+	Before   uuid.UUID
+	Count    int32
 }
 
-// Lists the agent's sessions with IDs below @before, newest first: IDs
-// increase with creation time.
+// Lists the sessions of the agents with IDs below @before, newest first: IDs
+// increase with creation time. The sessions of each agent are read from an
+// index, no more of them than the page holds.
 func (q *Queries) ListSessions(ctx context.Context, arg ListSessionsParams) ([]Session, error) {
-	rows, err := q.db.Query(ctx, listSessions, arg.AgentID, arg.Before, arg.Count)
+	rows, err := q.db.Query(ctx, listSessions, arg.AgentIds, arg.Before, arg.Count)
 	if err != nil {
 		return nil, err
 	}
@@ -1687,6 +1817,7 @@ func (q *Queries) ListSessions(ctx context.Context, arg ListSessionsParams) ([]S
 			&i.Depth,
 			&i.OwnerIssuer,
 			&i.OwnerSubject,
+			&i.ActiveAt,
 		); err != nil {
 			return nil, err
 		}
@@ -1699,7 +1830,7 @@ func (q *Queries) ListSessions(ctx context.Context, arg ListSessionsParams) ([]S
 }
 
 const listSessionsWithSandbox = `-- name: ListSessionsWithSandbox :many
-select id, agent_id, title, sandbox, sandbox_state, created_at, ended_at, end_reason, parent_id, root_id, depth, owner_issuer, owner_subject from sessions where sandbox is not null
+select id, agent_id, title, sandbox, sandbox_state, created_at, ended_at, end_reason, parent_id, root_id, depth, owner_issuer, owner_subject, active_at from sessions where sandbox is not null
 `
 
 func (q *Queries) ListSessionsWithSandbox(ctx context.Context) ([]Session, error) {
@@ -1725,6 +1856,7 @@ func (q *Queries) ListSessionsWithSandbox(ctx context.Context) ([]Session, error
 			&i.Depth,
 			&i.OwnerIssuer,
 			&i.OwnerSubject,
+			&i.ActiveAt,
 		); err != nil {
 			return nil, err
 		}
@@ -2051,7 +2183,7 @@ func (q *Queries) LockQueue(ctx context.Context) error {
 }
 
 const lockSession = `-- name: LockSession :one
-select id, agent_id, title, sandbox, sandbox_state, created_at, ended_at, end_reason, parent_id, root_id, depth, owner_issuer, owner_subject from sessions where id = $1 for update
+select id, agent_id, title, sandbox, sandbox_state, created_at, ended_at, end_reason, parent_id, root_id, depth, owner_issuer, owner_subject, active_at from sessions where id = $1 for update
 `
 
 // Locks the session until the transaction ends, so that no message is
@@ -2073,6 +2205,7 @@ func (q *Queries) LockSession(ctx context.Context, id uuid.UUID) (Session, error
 		&i.Depth,
 		&i.OwnerIssuer,
 		&i.OwnerSubject,
+		&i.ActiveAt,
 	)
 	return i, err
 }
@@ -2556,6 +2689,16 @@ type SetSandboxStateParams struct {
 // Changes the state only while the session has the sandbox.
 func (q *Queries) SetSandboxState(ctx context.Context, arg SetSandboxStateParams) error {
 	_, err := q.db.Exec(ctx, setSandboxState, arg.State, arg.ID, arg.Sandbox)
+	return err
+}
+
+const setSessionActive = `-- name: SetSessionActive :exec
+update sessions set active_at = greatest(active_at, now()) where id = $1
+`
+
+// Records that a message came to the session now.
+func (q *Queries) SetSessionActive(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, setSessionActive, id)
 	return err
 }
 

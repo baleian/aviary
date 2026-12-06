@@ -228,6 +228,16 @@ func TestSessionEvents(t *testing.T) {
 	if status, _ := s.requestAs(stranger, "GET", "/v1/sessions/"+first.ContextID+"/events", "", nil); status != http.StatusNotFound {
 		t.Errorf("a stranger follows the session: status %d, want 404", status)
 	}
+	// So the members list the sessions of the space's agents, and their own.
+	for query, want := range map[string]int{"": 1, "?mine=true": 0} {
+		var listed v1.Sessions
+		if status, _ := s.requestAs(member, "GET", "/v1/spaces/default/sessions"+query, "", &listed); status != http.StatusOK || len(listed.Sessions) != want {
+			t.Errorf("a member lists the sessions of the space%s: status %d, %d sessions, want %d", query, status, len(listed.Sessions), want)
+		}
+	}
+	if status, _ := s.requestAs(stranger, "GET", "/v1/spaces/default/sessions", "", nil); status != http.StatusNotFound {
+		t.Errorf("a stranger lists the sessions of the space: status %d, want 404", status)
+	}
 }
 
 // Where callers do not sign in, a session's events have no sender.

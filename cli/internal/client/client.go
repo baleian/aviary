@@ -299,27 +299,60 @@ func (c *Client) DeleteAgent(ctx context.Context, id string) error {
 // Sessions returns up to limit sessions of the agent, newest first, with IDs
 // below before if it is not empty.
 func (c *Client) Sessions(ctx context.Context, agentID, before string, limit int) ([]v1.Session, error) {
-	return c.sessions(ctx, agentID, before, limit, false)
+	return c.ListSessions(ctx, SessionQuery{Agent: agentID, Before: before, Limit: limit})
 }
 
 // OwnSessions returns the sessions of the agent that the caller owns, as
 // Sessions does, where callers sign in.
 func (c *Client) OwnSessions(ctx context.Context, agentID, before string, limit int) ([]v1.Session, error) {
-	return c.sessions(ctx, agentID, before, limit, true)
+	return c.ListSessions(ctx, SessionQuery{Agent: agentID, Mine: true, Before: before, Limit: limit})
 }
 
-func (c *Client) sessions(ctx context.Context, agentID, before string, limit int, mine bool) ([]v1.Session, error) {
+// SessionQuery asks for a page of sessions, the newest first.
+type SessionQuery struct {
+	// Agent is the ID of the agent whose sessions to list. Without one,
+	// Space names the space whose agents' sessions to list.
+	Agent, Space string
+	// Mine lists only the caller's own sessions, where callers sign in.
+	Mine bool
+	// Active lists the sessions that were active last first, rather than
+	// those that began last.
+	Active bool
+	// Before is where the page begins, as Next sets it, or empty for the
+	// first page.
+	Before string
+	// Limit is the most sessions of the page, or 0 for the API's default.
+	Limit int
+}
+
+// Next returns the query for the page after the one that ends with last.
+func (q SessionQuery) Next(last v1.Session) SessionQuery {
+	q.Before = last.ID
+	if q.Active {
+		q.Before = last.ActiveAt.Format(time.RFC3339Nano) + "," + last.ID
+	}
+	return q
+}
+
+// ListSessions returns the page of sessions that the query asks for.
+func (c *Client) ListSessions(ctx context.Context, q SessionQuery) ([]v1.Session, error) {
 	query := url.Values{}
-	if before != "" {
-		query.Set("before", before)
+	if q.Before != "" {
+		query.Set("before", q.Before)
 	}
-	if limit > 0 {
-		query.Set("limit", strconv.Itoa(limit))
+	if q.Limit > 0 {
+		query.Set("limit", strconv.Itoa(q.Limit))
 	}
-	if mine {
+	if q.Mine {
 		query.Set("mine", "true")
 	}
-	path := "/v1/agents/" + url.PathEscape(agentID) + "/sessions"
+	if q.Active {
+		query.Set("order", "active")
+	}
+	path := "/v1/agents/" + url.PathEscape(q.Agent) + "/sessions"
+	if q.Agent == "" {
+		path = "/v1/spaces/" + url.PathEscape(q.Space) + "/sessions"
+	}
 	if len(query) > 0 {
 		path += "?" + query.Encode()
 	}
