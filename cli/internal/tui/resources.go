@@ -120,6 +120,10 @@ func (l *listing) update(msg tea.Msg) tea.Cmd {
 			return nil
 		}
 		switch msg.String() {
+		case "enter":
+			if l.kind == agentsKind && l.count() > 0 {
+				return push(newAgentScreen(l.env, l.space, l.held.agents[l.list.cursor], l.held, l.harnesses))
+			}
 		case "r":
 			return l.load()
 		case "n":
@@ -307,7 +311,7 @@ func (l *listing) hints() []hint {
 	}
 	hints := []hint{{"↑↓", "move"}, {"n", "new"}, {"e", "edit"}, {"d", "delete"}}
 	if l.kind == agentsKind {
-		hints = append(hints, hint{"@", "from a file"})
+		hints = append([]hint{{"enter", "open"}}, append(hints, hint{"@", "from a file"})...)
 	}
 	return append(hints, hint{"r", "reload"})
 }

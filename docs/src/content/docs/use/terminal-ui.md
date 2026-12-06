@@ -57,6 +57,22 @@ a folder or picks a file, and `backspace` goes up a folder. The form of a
 new agent opens with what the file gives, to be sent as it is or changed
 first.
 
+## Agents and their sessions
+
+`enter` on an agent opens it: what it is, how many of its sessions go on
+and are awake, and its sessions, the newest first. A session shows its
+sandbox, `●` awake, `○` asleep or `✕` lost, its title, and the state of
+its last turn. Only the sessions that go on are listed: `a` lists those
+that ended too. `x`, then `y`, ends the session under the cursor and
+deletes its sandbox, and `e` changes the agent.
+
+`enter` on a session shows its conversation, the oldest turn at the top:
+each message with its sender, what the agent thought, the tools that it
+called with the first line of their output, its plan, the approval
+requests of its harness and their answers, and what it said. A turn that
+did not complete says how it ended, and a turn that the agent no longer
+remembers says so.
+
 ## Keys
 
 | Key | Does |
@@ -65,6 +81,8 @@ first.
 | `esc` | Go back to the screen before. |
 | `n`, `e`, `d` | Register, change, or delete. |
 | `@` | Fill the form of a new agent from a file. |
+| `x`, `a` | End a session, and list the sessions that ended too. |
+| `pgup`, `pgdown` | Scroll a conversation. |
 | `ctrl+j` | A new line, in a field of many lines. |
 | `r` | Load again. |
 | `q`, `ctrl+c` | Quit. |

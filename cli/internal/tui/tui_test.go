@@ -471,3 +471,66 @@ func TestChangingAnAgent(t *testing.T) {
 		t.Errorf("the agent sent unchanged = %+v, %v", sent, err)
 	}
 }
+
+// sessions returns the responses of reviewer's sessions: one that goes on,
+// with two turns, and one that ended.
+func sessions(responses map[string]any) {
+	now := time.Now()
+	ongoing := v1.Session{ID: "s1", AgentID: "a1", Title: "Review the release notes", Sandbox: "awake", CreatedAt: now,
+		LastTurn: &v1.Turn{ID: "t2", Seq: 2, State: "failed"}}
+	ended := v1.Session{ID: "s2", AgentID: "a1", Title: "Old talk", CreatedAt: now, EndedAt: &now}
+	said := func(text string) json.RawMessage {
+		encoded, _ := json.Marshal(map[string]any{"role": "ROLE_USER", "parts": []map[string]string{{"text": text}}})
+		return encoded
+	}
+	responses["GET /v1/agents/a1"] = reviewer
+	responses["GET /v1/agents/a1/sessions?limit=50"] = v1.Sessions{Sessions: []v1.Session{ongoing, ended}}
+	responses["GET /v1/sessions/s1"] = ongoing
+	responses["GET /v1/sessions/s1/turns?limit=50"] = v1.Turns{Turns: []v1.Turn{
+		{ID: "t2", Seq: 2, State: "failed", Message: said("And the docs?"), Sender: &v1.Sender{Name: "mia"},
+			Failure: &v1.Failure{Reason: "timed_out", Message: "the turn ran for longer than 1h"}},
+		{ID: "t1", Seq: 1, State: "completed", Message: said("Review the release notes"), Sender: &v1.Sender{Name: "ada"},
+			ForgottenAt: &now, Items: []json.RawMessage{
+				json.RawMessage(`{"type": "thought", "text": "The notes first."}`),
+				json.RawMessage(`{"type": "tool_call", "id": "c1", "title": "cat NOTES.md", "status": "completed",
+					"output": {"output": "v2: faster\n", "metadata": {"exit": 0}}}`),
+				json.RawMessage(`{"type": "message", "text": "They say v2 is faster."}`),
+			}},
+	}}
+	responses["DELETE /v1/sessions/s1"] = ongoing
+}
+
+// An agent's screen tells what the agent is and lists its sessions, and a
+// session shows its conversation.
+func TestAnAgentsSessions(t *testing.T) {
+	responses := installation()
+	sessions(responses)
+	fake, api := serve(t, responses)
+	a := open(t, api, "team-a")
+	press(t, a, "a", "enter")
+	shows(t, a, "reviewer", "opencode · big of models · MCP: docs", "1 sessions go on, 1 of them awake",
+		"● Review the release notes", "failed")
+	if strings.Contains(screenOf(a), "Old talk") {
+		t.Errorf("an ended session is listed:\n%s", screenOf(a))
+	}
+	press(t, a, "a")
+	shows(t, a, "Old talk", "ended")
+	press(t, a, "a")
+
+	press(t, a, "enter")
+	shows(t, a, "reviewer · Review the release notes", "● awake",
+		"ada › Review the release notes", "∴ The notes first.", "⏺ cat NOTES.md", "⎿ v2: faster", "They say v2 is faster.",
+		"⚠ the agent no longer remembers this turn", "mia › And the docs?", "✗ failed: the turn ran for longer than 1h")
+	shown := screenOf(a)
+	if strings.Index(shown, "ada ›") > strings.Index(shown, "mia ›") {
+		t.Errorf("the turns are not in order:\n%s", shown)
+	}
+
+	press(t, a, "esc", "x")
+	shows(t, a, "End the session Review the release notes and delete its sandbox?")
+	press(t, a, "y")
+	shows(t, a, "Ended the session Review the release notes.")
+	if _, sent := fake.sent["DELETE /v1/sessions/s1"]; !sent {
+		t.Error("the session was not ended")
+	}
+}
