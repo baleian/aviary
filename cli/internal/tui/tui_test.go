@@ -239,6 +239,7 @@ func installation() map[string]any {
 		"GET /v1/agents?space=team-a":         v1.Agents{Agents: []v1.Agent{reviewer}},
 		"GET /v1/providers?space=team-a":      v1.Providers{Providers: []v1.Provider{models}},
 		"POST /v1/providers/check":            v1.Check{Reached: true, Status: 200, Models: []string{"big", "small"}},
+		"POST /v1/mcp-servers/check":          v1.Check{Reached: true, Status: 200, Tools: []string{"search"}},
 		"GET /v1/mcp-servers?space=team-a":    v1.McpServers{McpServers: []v1.McpServer{docs}},
 		"GET /v1/agents?space=default":        v1.Agents{},
 		"GET /v1/providers?space=default":     v1.Providers{},
@@ -336,6 +337,9 @@ func TestRegisteringAProvider(t *testing.T) {
 	press(t, a, "enter")
 	typing(t, a, "x-team: a")
 	press(t, a, "enter")
+	// The provider is checked before it is saved.
+	shows(t, a, "✓ Reached: it lists 2 models.", "save it")
+	press(t, a, "enter")
 	var sent v1.Provider
 	if err := json.Unmarshal([]byte(fake.body("POST /v1/providers")), &sent); err != nil {
 		t.Fatalf("the request = %q: %v", fake.body("POST /v1/providers"), err)
@@ -346,10 +350,21 @@ func TestRegisteringAProvider(t *testing.T) {
 	}
 	shows(t, a, "Registered the model provider openai.", "Model providers")
 
-	// The form of a provider has what it has: here, a key of the store.
+	// The form of a provider has what it has: here, a key of the store. One
+	// that is not reached is saved after the person says so, or the person
+	// goes back to the form.
+	fake.set("POST /v1/providers/check", v1.Check{Reason: "the provider refused the connection"})
 	press(t, a, "e")
 	shows(t, a, "Change models", "https://models.example.com/v1")
 	press(t, a, "enter", "enter", "enter", "enter", "enter")
+	shows(t, a, "✗ Not reached: the provider refused the connection.", "save it anyway")
+	var checked v1.Provider
+	if err := json.Unmarshal([]byte(fake.body("POST /v1/providers/check")), &checked); err != nil || checked.ID != "p1" {
+		t.Errorf("the provider checked = %+v, %v, want it with its ID, for the values that it keeps", checked, err)
+	}
+	press(t, a, "esc")
+	shows(t, a, "Change models")
+	press(t, a, "enter", "enter", "enter", "enter", "enter", "enter")
 	if err := json.Unmarshal([]byte(fake.body("PUT /v1/providers/p1")), &sent); err != nil || sent.APIKey == nil ||
 		sent.APIKey.Secret == nil || sent.APIKey.Secret.Key != "openai" || sent.Headers[0].Name != "x-team" {
 		t.Errorf("the provider sent unchanged = %+v, %v", sent, err)
@@ -397,8 +412,29 @@ func TestRegisteringAServer(t *testing.T) {
 	}
 }
 
+// An MCP server at a URL is checked before it is saved, and the form says
+// how many tools it lists.
+func TestRegisteringAServerAtAURL(t *testing.T) {
+	fake, api := serve(t, installation())
+	fake.set("POST /v1/mcp-servers", v1.McpServer{ID: "m2", Name: "web"})
+	a := open(t, api, "team-a")
+	press(t, a, "m", "n")
+	typing(t, a, "web")
+	press(t, a, "enter", "enter")
+	typing(t, a, "https://mcp.example.com/mcp")
+	press(t, a, "enter", "enter", "enter")
+	shows(t, a, "✓ Reached: it lists 1 tool.", "save it")
+	press(t, a, "enter")
+	var sent v1.McpServer
+	if err := json.Unmarshal([]byte(fake.body("POST /v1/mcp-servers")), &sent); err != nil || sent.URL != "https://mcp.example.com/mcp" {
+		t.Errorf("the server sent = %+v, %v", sent, err)
+	}
+	shows(t, a, "Registered the MCP server web.")
+}
+
 // An agent's form offers the installation's harnesses, the space's providers
-// and MCP servers, and takes its instructions on many lines.
+// and MCP servers, with what their checks found, and takes its instructions
+// on many lines.
 func TestRegisteringAnAgent(t *testing.T) {
 	fake, api := serve(t, installation())
 	fake.set("POST /v1/agents", v1.Agent{ID: "a2", Name: "writer"})
@@ -409,12 +445,12 @@ func TestRegisteringAnAgent(t *testing.T) {
 	press(t, a, "enter")
 	typing(t, a, "Writes notes")
 	press(t, a, "enter", "down", "enter")
-	shows(t, a, "Model provider", "models")
+	shows(t, a, "Model provider", "models", "✓ 2 models")
 	press(t, a, "enter")
 	// The provider's models are offered.
 	shows(t, a, "Model", "big", "small", "Type a model name")
 	press(t, a, "enter")
-	shows(t, a, "MCP servers", "docs")
+	shows(t, a, "MCP servers", "docs", "✓ 1 tool")
 	press(t, a, "space", "enter")
 	typing(t, a, "Write.")
 	press(t, a, "ctrl+j")

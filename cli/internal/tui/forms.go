@@ -7,7 +7,6 @@ import (
 	"maps"
 	"slices"
 	"strings"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/huh/v2"
@@ -23,6 +22,13 @@ type formScreen struct {
 	// so that the person can fix what was refused and send it again.
 	build func() *huh.Form
 	form  *huh.Form
+	// check, if not nil, checks what the form gives before it is sent: it
+	// says what it found, or nothing if it checked nothing, and whether all
+	// is well. The person then sends it, or goes back to the form.
+	check    func() (string, bool, error)
+	checking bool
+	// found is what the check said, while the person decides.
+	found *found
 	// send makes the request, and returns what to tell the person when it
 	// is made.
 	send    func() (string, error)
@@ -32,10 +38,23 @@ type formScreen struct {
 	sent bool
 }
 
-type sentMsg struct {
-	notice string
-	err    error
+// found is what a form's check found: what it says, and whether all is well.
+type found struct {
+	said string
+	well bool
 }
+
+type (
+	checkedMsg struct {
+		said string
+		well bool
+		err  error
+	}
+	sentMsg struct {
+		notice string
+		err    error
+	}
+)
 
 func (f *formScreen) title() string { return f.name }
 
@@ -48,6 +67,16 @@ func (f *formScreen) capturing() bool { return true }
 
 func (f *formScreen) update(msg tea.Msg) tea.Cmd {
 	switch msg := msg.(type) {
+	case checkedMsg:
+		f.checking = false
+		switch {
+		case msg.err != nil:
+			return tea.Batch(refused(msg.err), f.init())
+		case msg.said == "":
+			return f.sendIt()
+		}
+		f.found = &found{msg.said, msg.well}
+		return nil
 	case sentMsg:
 		f.sending = false
 		if msg.err != nil {
@@ -56,11 +85,22 @@ func (f *formScreen) update(msg tea.Msg) tea.Cmd {
 		f.sent = true
 		return tea.Sequence(told(msg.notice), back)
 	case tea.KeyPressMsg:
+		if f.found != nil {
+			switch msg.String() {
+			case "enter":
+				f.found = nil
+				return f.sendIt()
+			case "esc":
+				f.found = nil
+				return f.init()
+			}
+			return nil
+		}
 		if msg.String() == "esc" {
 			return back
 		}
 	}
-	if f.sending || f.sent {
+	if f.checking || f.sending || f.sent || f.found != nil {
 		return nil
 	}
 	model, cmd := f.form.Update(msg)
@@ -69,10 +109,13 @@ func (f *formScreen) update(msg tea.Msg) tea.Cmd {
 	}
 	switch f.form.State {
 	case huh.StateCompleted:
-		f.sending = true
+		if f.check == nil {
+			return tea.Batch(cmd, f.sendIt())
+		}
+		f.checking = true
 		return tea.Batch(cmd, func() tea.Msg {
-			notice, err := f.send()
-			return toMsg{f, sentMsg{notice, err}}
+			said, well, err := f.check()
+			return toMsg{f, checkedMsg{said, well, err}}
 		})
 	case huh.StateAborted:
 		return back
@@ -80,9 +123,25 @@ func (f *formScreen) update(msg tea.Msg) tea.Cmd {
 	return cmd
 }
 
+// sendIt returns the command that sends what the form gives.
+func (f *formScreen) sendIt() tea.Cmd {
+	f.sending = true
+	return func() tea.Msg {
+		notice, err := f.send()
+		return toMsg{f, sentMsg{notice, err}}
+	}
+}
+
 func (f *formScreen) view(width, height int) string {
-	if f.sending {
+	switch {
+	case f.checking:
+		return " " + mutedStyle.Render("Checking…")
+	case f.sending:
 		return " " + mutedStyle.Render("Sending…")
+	case f.found != nil && f.found.well:
+		return " " + goodStyle.Render("✓") + " " + f.found.said
+	case f.found != nil:
+		return " " + errorStyle.Render("✗") + " " + f.found.said
 	}
 	lines := strings.Split(f.form.WithWidth(min(width-2, 100)).WithHeight(height).View(), "\n")
 	for i, line := range lines {
@@ -92,6 +151,12 @@ func (f *formScreen) view(width, height int) string {
 }
 
 func (f *formScreen) hints() []hint {
+	switch {
+	case f.found != nil && f.found.well:
+		return []hint{{"enter", "save it"}, {"esc", "back to the form"}}
+	case f.found != nil:
+		return []hint{{"enter", "save it anyway"}, {"esc", "back to the form"}}
+	}
 	return []hint{{"enter", "next"}, {"shift+tab", "back a field"}, {"ctrl+j", "new line"}, {"esc", "cancel"}}
 }
 
@@ -177,6 +242,14 @@ type providerAnswers struct {
 // changes had.
 func providerForm(e *env, space v1.Space, had *v1.Provider) *formScreen {
 	a := &providerAnswers{kept: keptNone}
+	// given returns the provider that the form gives.
+	given := func() (v1.Provider, error) {
+		provider := v1.Provider{Space: space.Name, Name: strings.TrimSpace(a.name), URL: strings.TrimSpace(a.url)}
+		provider.APIKey, provider.Auth = credentialOf(a.kept, a.key, a.storeKey)
+		var err error
+		provider.Headers, err = headersOfText(a.headers)
+		return provider, err
+	}
 	title := "New model provider"
 	if had != nil {
 		title = "Change " + had.Name
@@ -225,11 +298,23 @@ func providerForm(e *env, space v1.Space, had *v1.Provider) *formScreen {
 				),
 			)
 		},
+		check: func() (string, bool, error) {
+			provider, err := given()
+			if err != nil {
+				return "", false, err
+			}
+			if had != nil {
+				// Checked with the values that it keeps.
+				provider.ID = had.ID
+			}
+			ctx, cancel := context.WithTimeout(e.ctx, checkWait)
+			defer cancel()
+			checked, err := e.api.CheckProvider(ctx, provider)
+			return said(checked, err, "model")
+		},
 		send: func() (string, error) {
-			provider := v1.Provider{Space: space.Name, Name: strings.TrimSpace(a.name), URL: strings.TrimSpace(a.url)}
-			provider.APIKey, provider.Auth = credentialOf(a.kept, a.key, a.storeKey)
-			var err error
-			if provider.Headers, err = headersOfText(a.headers); err != nil {
+			provider, err := given()
+			if err != nil {
 				return "", err
 			}
 			if had == nil {
@@ -269,6 +354,23 @@ type serverAnswers struct {
 // changes had.
 func serverForm(e *env, space v1.Space, had *v1.McpServer) *formScreen {
 	a := &serverAnswers{transport: v1.TransportHTTP, auth: keptNone}
+	// given returns the server that the form gives.
+	given := func() (v1.McpServer, error) {
+		server := v1.McpServer{Space: space.Name, Name: strings.TrimSpace(a.name), Transport: a.transport}
+		if a.transport == v1.TransportStdio {
+			server.Command = strings.TrimSpace(a.command)
+			server.Args = linesOf(a.args)
+			server.Env, _ = envOf(a.env)
+			return server, nil
+		}
+		server.URL = strings.TrimSpace(a.url)
+		if a.auth == keptToken {
+			server.Auth = v1.AuthUserToken
+		}
+		var err error
+		server.Headers, err = headersOfText(a.headers)
+		return server, err
+	}
 	title := "New MCP server"
 	if had != nil {
 		title = "Change " + had.Name
@@ -310,23 +412,29 @@ func serverForm(e *env, space v1.Space, had *v1.McpServer) *formScreen {
 				).WithHideFunc(func() bool { return !isStdio() }),
 			)
 		},
-		send: func() (string, error) {
-			server := v1.McpServer{Space: space.Name, Name: strings.TrimSpace(a.name), Transport: a.transport}
+		check: func() (string, bool, error) {
 			if isStdio() {
-				server.Command = strings.TrimSpace(a.command)
-				server.Args = linesOf(a.args)
-				server.Env, _ = envOf(a.env)
-			} else {
-				server.URL = strings.TrimSpace(a.url)
-				var err error
-				if server.Headers, err = headersOfText(a.headers); err != nil {
-					return "", err
-				}
-				if a.auth == keptToken {
-					server.Auth = v1.AuthUserToken
-				}
+				// The harness runs it in the sandbox.
+				return "", true, nil
 			}
-			var err error
+			server, err := given()
+			if err != nil {
+				return "", false, err
+			}
+			if had != nil {
+				// Checked with the values that it keeps.
+				server.ID = had.ID
+			}
+			ctx, cancel := context.WithTimeout(e.ctx, checkWait)
+			defer cancel()
+			checked, err := e.api.CheckMcpServer(ctx, server)
+			return said(checked, err, "tool")
+		},
+		send: func() (string, error) {
+			server, err := given()
+			if err != nil {
+				return "", err
+			}
 			if had == nil {
 				_, err = e.api.CreateMcpServer(e.ctx, server)
 				return "Registered the MCP server " + server.Name + ".", err
@@ -382,16 +490,11 @@ type agentAnswers struct {
 // typed is the option of an agent's model that has the model typed.
 const typed = "\x00typed"
 
-// modelsWait is how long the models of a provider may take to load.
-const modelsWait = 12 * time.Second
-
 // modelOptions returns the options of an agent's model: the models that the
-// provider lists, after the agent's model if they do not have it, and last
-// the option to type the model, which says why if none loaded.
-func modelOptions(e *env, provider v1.Provider, model string) []huh.Option[string] {
-	ctx, cancel := context.WithTimeout(e.ctx, modelsWait)
-	defer cancel()
-	checked, err := e.api.CheckProvider(ctx, provider)
+// check of the provider found, after the agent's model if they do not have
+// it, and last the option to type the model, which says why if none loaded.
+func modelOptions(c *checks, provider, model string) []huh.Option[string] {
+	checked, err, _ := c.result(provider)
 	var options []huh.Option[string]
 	if model != "" && !slices.Contains(checked.Models, model) {
 		options = append(options, huh.NewOption(model+"  "+mutedStyle.Render("the agent's"), model))
@@ -402,7 +505,7 @@ func modelOptions(e *env, provider v1.Provider, model string) []huh.Option[strin
 	other := "Type a model name"
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
-		other += "  " + mutedStyle.Render("the provider was not checked in "+modelsWait.String())
+		other += "  " + mutedStyle.Render("the provider was not checked in "+checkWait.String())
 	case err != nil:
 		other += "  " + mutedStyle.Render("the provider was not checked: "+explain(err))
 	case checked.Models == nil:
@@ -411,16 +514,6 @@ func modelOptions(e *env, provider v1.Provider, model string) []huh.Option[strin
 		other += "  " + mutedStyle.Render("the provider lists none")
 	}
 	return append(options, huh.NewOption(other, typed))
-}
-
-// providerIn returns the provider with the ID of those that the space holds.
-func (h held) providerIn(id string) v1.Provider {
-	for _, provider := range h.providers {
-		if provider.ID == id {
-			return provider
-		}
-	}
-	return v1.Provider{ID: id}
 }
 
 // agentForm returns the form that registers an agent in the space, from what
@@ -450,13 +543,28 @@ func agentForm(e *env, space v1.Space, h held, harnesses []string, had, from *v1
 	for _, harness := range harnesses {
 		harnessOptions = append(harnessOptions, huh.NewOption(harness, harness))
 	}
-	var providerOptions []huh.Option[string]
-	for _, p := range h.providers {
-		providerOptions = append(providerOptions, huh.NewOption(p.Name+"  "+mutedStyle.Render(p.URL), p.ID))
+	// The providers and the servers are checked while the person fills the
+	// form, and the options say what the checks found. The servers that the
+	// agent has are chosen once their options load.
+	checked := checkAll(e, h)
+	servers := slices.Clone(a.servers)
+	providerOptions := func() []huh.Option[string] {
+		var options []huh.Option[string]
+		for _, p := range h.providers {
+			options = append(options, huh.NewOption(p.Name+"  "+mutedStyle.Render(p.URL)+"  "+checked.label(p.ID, "model"), p.ID))
+		}
+		return options
 	}
-	var serverOptions []huh.Option[string]
-	for _, s := range h.servers {
-		serverOptions = append(serverOptions, huh.NewOption(s.Name, s.ID).Selected(slices.Contains(a.servers, s.ID)))
+	serverOptions := func() []huh.Option[string] {
+		var options []huh.Option[string]
+		for _, s := range h.servers {
+			status := mutedStyle.Render("stdio, runs in the sandbox")
+			if s.Transport == v1.TransportHTTP {
+				status = checked.label(s.ID, "tool")
+			}
+			options = append(options, huh.NewOption(s.Name+"  "+status, s.ID).Selected(slices.Contains(servers, s.ID)))
+		}
+		return options
 	}
 	return &formScreen{
 		name: title,
@@ -473,13 +581,14 @@ func agentForm(e *env, space v1.Space, h held, harnesses []string, had, from *v1
 					harness,
 				),
 				huh.NewGroup(
-					huh.NewSelect[string]().Title("Model provider").Options(providerOptions...).Value(&a.provider),
+					// The options load once: the binding does not change.
+					huh.NewSelect[string]().Title("Model provider").OptionsFunc(providerOptions, &space.Name).Value(&a.provider),
 				),
 				// The provider is chosen in the group before, so it does not
 				// change while its models load.
 				huh.NewGroup(
 					huh.NewSelect[string]().Title("Model").Description("The models that the provider lists. / filters them.").
-						OptionsFunc(func() []huh.Option[string] { return modelOptions(e, h.providerIn(a.provider), model) }, &a.provider).
+						OptionsFunc(func() []huh.Option[string] { return modelOptions(checked, a.provider, model) }, &a.provider).
 						Value(&a.chosen).Height(12),
 				),
 				huh.NewGroup(
@@ -488,8 +597,8 @@ func agentForm(e *env, space v1.Space, h held, harnesses []string, had, from *v1
 				huh.NewGroup(
 					// The height holds the title, the description and the options.
 					huh.NewMultiSelect[string]().Title("MCP servers").Description("space or x picks a server.").
-						Options(serverOptions...).Value(&a.servers).Height(min(len(serverOptions), 10)+3),
-				).WithHideFunc(func() bool { return len(serverOptions) == 0 }),
+						OptionsFunc(serverOptions, &space.Name).Value(&a.servers).Height(min(len(h.servers), 10)+3),
+				).WithHideFunc(func() bool { return len(h.servers) == 0 }),
 				huh.NewGroup(
 					huh.NewText().Title("Instructions").Description("What the agent gets before every turn. ctrl+j starts a new line.").
 						Lines(10).Value(&a.instructions),

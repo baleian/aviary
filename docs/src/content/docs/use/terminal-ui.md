@@ -48,9 +48,15 @@ goes on, `shift+tab` goes back, and `esc` leaves without a change.
 - An agent's harness is one of the installation's, its model provider and
   its MCP servers are the space's, and its model is one of those that the
   provider lists: the form offers them to choose from, `/` filtering a long
-  list. Where the provider's models do not load, the form says why, and the
-  model is typed. Its instructions take many lines. Its harness does not
-  change.
+  list, and says of each provider and MCP server what its check found.
+  Where the provider's models do not load, the form says why, and the model
+  is typed. Its instructions take many lines. Its harness does not change.
+
+Before it saves a model provider, or an MCP server at a URL, the form checks
+it: whether it answers, whatever it answers, since some do not list their
+models or tools to everyone, and how many it lists if it lists them. `enter`
+then saves it, also when it does not answer, and `esc` goes back to the
+form.
 
 In the view of agents, `@` lists the folders and files of the folder in
 which `aviary` runs, to pick a file of an agent in YAML or JSON, as
