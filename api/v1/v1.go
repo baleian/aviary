@@ -156,6 +156,12 @@ const (
 	TransportStdio = "stdio"
 )
 
+// Models is the response that lists the models of a model provider, as its
+// endpoint lists them, by name.
+type Models struct {
+	Models []string `json:"models"`
+}
+
 // McpServer is an MCP server, whose tools agents can use.
 type McpServer struct {
 	ID string `json:"id"`

@@ -238,6 +238,7 @@ func installation() map[string]any {
 		"GET /v1/spaces":                      v1.Spaces{Spaces: []v1.Space{{Name: "default", Role: "member"}, team}},
 		"GET /v1/agents?space=team-a":         v1.Agents{Agents: []v1.Agent{reviewer}},
 		"GET /v1/providers?space=team-a":      v1.Providers{Providers: []v1.Provider{models}},
+		"GET /v1/providers/p1/models":         v1.Models{Models: []string{"big", "small"}},
 		"GET /v1/mcp-servers?space=team-a":    v1.McpServers{McpServers: []v1.McpServer{docs}},
 		"GET /v1/agents?space=default":        v1.Agents{},
 		"GET /v1/providers?space=default":     v1.Providers{},
@@ -410,7 +411,8 @@ func TestRegisteringAnAgent(t *testing.T) {
 	press(t, a, "enter", "down", "enter")
 	shows(t, a, "Model provider", "models")
 	press(t, a, "enter")
-	typing(t, a, "big")
+	// The provider's models are offered.
+	shows(t, a, "Model", "big", "small", "Type a model name")
 	press(t, a, "enter")
 	shows(t, a, "MCP servers", "docs")
 	press(t, a, "space", "enter")
@@ -425,6 +427,28 @@ func TestRegisteringAnAgent(t *testing.T) {
 		t.Errorf("the agent sent = %+v, %v", sent, err)
 	}
 	shows(t, a, "Registered the agent writer.")
+}
+
+// Where the provider's models do not load, the form says why, and takes a
+// model that is typed.
+func TestAModelThatIsTyped(t *testing.T) {
+	responses := installation()
+	responses["GET /v1/providers/p1/models"] = refusal{http.StatusBadGateway,
+		v1.Error{Code: "models_unlisted", Message: "the provider answered 401 Unauthorized"}}
+	fake, api := serve(t, responses)
+	fake.set("POST /v1/agents", v1.Agent{ID: "a2", Name: "writer"})
+	a := open(t, api, "team-a")
+	press(t, a, "a", "n")
+	typing(t, a, "writer")
+	press(t, a, "enter", "enter", "enter", "enter")
+	shows(t, a, "Type a model name", "the provider's models did not load: the provider answered 401 Unauthorized")
+	press(t, a, "enter")
+	typing(t, a, "custom")
+	press(t, a, "enter", "enter", "enter")
+	var sent v1.Agent
+	if err := json.Unmarshal([]byte(fake.body("POST /v1/agents")), &sent); err != nil || sent.Model != "custom" {
+		t.Errorf("the agent sent = %+v, %v", sent, err)
+	}
 }
 
 // @ picks a file of an agent, as agents create -f takes it, from the folder

@@ -1,11 +1,13 @@
 package tui
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/huh/v2"
@@ -371,7 +373,42 @@ func validEnv(text string) error {
 // agentAnswers are the answers of an agent's form.
 type agentAnswers struct {
 	name, description, harness, provider, model, instructions string
-	servers                                                   []string
+	// chosen is the model chosen from those that the provider lists, or
+	// typed if the model is typed.
+	chosen  string
+	servers []string
+}
+
+// typed is the option of an agent's model that has the model typed.
+const typed = "\x00typed"
+
+// modelsWait is how long the models of a provider may take to load.
+const modelsWait = 12 * time.Second
+
+// modelOptions returns the options of an agent's model: the models that the
+// provider lists, after the agent's model if they do not have it, and last
+// the option to type the model, which says why if none loaded.
+func modelOptions(e *env, provider, model string) []huh.Option[string] {
+	ctx, cancel := context.WithTimeout(e.ctx, modelsWait)
+	defer cancel()
+	listed, err := e.api.ProviderModels(ctx, provider)
+	var options []huh.Option[string]
+	if model != "" && !slices.Contains(listed, model) {
+		options = append(options, huh.NewOption(model+"  "+mutedStyle.Render("the agent's"), model))
+	}
+	for _, name := range listed {
+		options = append(options, huh.NewOption(name, name))
+	}
+	other := "Type a model name"
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		other += "  " + mutedStyle.Render("the provider's models did not load in "+modelsWait.String())
+	case err != nil:
+		other += "  " + mutedStyle.Render("the provider's models did not load: "+explain(err))
+	case len(listed) == 0:
+		other += "  " + mutedStyle.Render("the provider lists none")
+	}
+	return append(options, huh.NewOption(other, typed))
 }
 
 // agentForm returns the form that registers an agent in the space, from what
@@ -389,6 +426,8 @@ func agentForm(e *env, space v1.Space, h held, harnesses []string, had, from *v1
 		a.name, a.description, a.harness, a.provider = source.Name, source.Description, source.Harness, source.Provider
 		a.model, a.instructions, a.servers = source.Model, source.Instructions, slices.Clone(source.McpServers)
 	}
+	a.chosen = a.model
+	model := a.model
 	if a.harness == "" && len(harnesses) > 0 {
 		a.harness = harnesses[0]
 	}
@@ -423,8 +462,17 @@ func agentForm(e *env, space v1.Space, h held, harnesses []string, had, from *v1
 				),
 				huh.NewGroup(
 					huh.NewSelect[string]().Title("Model provider").Options(providerOptions...).Value(&a.provider),
-					huh.NewInput().Title("Model").Description("The provider's name for the model.").Value(&a.model).Validate(required("a model")),
 				),
+				// The provider is chosen in the group before, so it does not
+				// change while its models load.
+				huh.NewGroup(
+					huh.NewSelect[string]().Title("Model").Description("The models that the provider lists. / filters them.").
+						OptionsFunc(func() []huh.Option[string] { return modelOptions(e, a.provider, model) }, &a.provider).
+						Value(&a.chosen).Height(12),
+				),
+				huh.NewGroup(
+					huh.NewInput().Title("Model").Description("The provider's name for the model.").Value(&a.model).Validate(required("a model")),
+				).WithHideFunc(func() bool { return a.chosen != typed }),
 				huh.NewGroup(
 					// The height holds the title, the description and the options.
 					huh.NewMultiSelect[string]().Title("MCP servers").Description("space or x picks a server.").
@@ -437,9 +485,13 @@ func agentForm(e *env, space v1.Space, h held, harnesses []string, had, from *v1
 			)
 		},
 		send: func() (string, error) {
+			chosen := a.chosen
+			if chosen == typed {
+				chosen = strings.TrimSpace(a.model)
+			}
 			agent := v1.Agent{
 				Space: space.Name, Name: strings.TrimSpace(a.name), Description: strings.TrimSpace(a.description),
-				Harness: a.harness, Provider: a.provider, Model: strings.TrimSpace(a.model),
+				Harness: a.harness, Provider: a.provider, Model: chosen,
 				Instructions: a.instructions, McpServers: a.servers,
 			}
 			if had == nil {

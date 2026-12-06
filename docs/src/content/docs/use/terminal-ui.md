@@ -45,10 +45,12 @@ goes on, `shift+tab` goes back, and `esc` leaves without a change.
 - An MCP server is at a URL, with headers, or a command that the harness
   runs in the sandbox, with arguments a line each and an environment as
   `NAME=value` lines.
-- An agent's harness is one of the installation's, its model is a
-  provider's of the space, and its MCP servers are the space's: the form
-  offers them to choose from. Its instructions take many lines. Its harness
-  does not change.
+- An agent's harness is one of the installation's, its model provider and
+  its MCP servers are the space's, and its model is one of those that the
+  provider lists: the form offers them to choose from, `/` filtering a long
+  list. Where the provider's models do not load, the form says why, and the
+  model is typed. Its instructions take many lines. Its harness does not
+  change.
 
 In the view of agents, `@` lists the folders and files of the folder in
 which `aviary` runs, to pick a file of an agent in YAML or JSON, as

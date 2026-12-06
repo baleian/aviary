@@ -50,6 +50,9 @@ type api struct {
 	address string
 	callers Callers
 	secrets Secrets
+	// reach sends the Supervisor's own requests to the model providers, to
+	// list their models.
+	reach   *http.Client
 	closing <-chan struct{}
 }
 
@@ -90,9 +93,11 @@ var (
 // not before. address is where clients reach the API, such as
 // https://aviary.example.com, or empty: the API then names the address at
 // which each request reached it. callers says how the API knows who calls
-// it, and secrets what it keeps secrets with.
-func New(ctx context.Context, st *store.Store, ev *events.Streams, dr *driver.Driver, address string, callers Callers, secrets Secrets) http.Handler {
-	a := &api{store: st, events: ev, driver: dr, address: address, callers: callers, secrets: secrets, closing: ctx.Done()}
+// it, secrets what it keeps secrets with, and reach sends the Supervisor's
+// own requests to the model providers.
+func New(ctx context.Context, st *store.Store, ev *events.Streams, dr *driver.Driver, address string, callers Callers, secrets Secrets,
+	reach *http.Client) http.Handler {
+	a := &api{store: st, events: ev, driver: dr, address: address, callers: callers, secrets: secrets, reach: reach, closing: ctx.Done()}
 	mux := http.NewServeMux()
 	mux.Handle("GET /healthz", handler(func(w http.ResponseWriter, _ *http.Request) error {
 		w.WriteHeader(http.StatusNoContent)
@@ -104,6 +109,7 @@ func New(ctx context.Context, st *store.Store, ev *events.Streams, dr *driver.Dr
 	mux.Handle("POST /v1/providers", handler(a.createProvider))
 	mux.Handle("GET /v1/providers", handler(a.listProviders))
 	mux.Handle("GET /v1/providers/{provider}", handler(a.getProvider))
+	mux.Handle("GET /v1/providers/{provider}/models", handler(a.providerModels))
 	mux.Handle("PUT /v1/providers/{provider}", handler(a.replaceProvider))
 	mux.Handle("DELETE /v1/providers/{provider}", handler(a.deleteProvider))
 	mux.Handle("POST /v1/mcp-servers", handler(a.createMcpServer))

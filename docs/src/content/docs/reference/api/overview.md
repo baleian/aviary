@@ -82,6 +82,7 @@ for programs and a `message` for people:
 | 409 | `provider_in_use` | An agent uses the provider. |
 | 413 | `too_large` | The request's body is too large. |
 | 415 | `unsupported_media_type` | The request's body is not JSON, or does not say so. |
+| 502 | `models_unlisted` | The model provider did not list its models. The message says why. |
 | 500 | `internal` | The Supervisor failed. Its log says why. |
 
 Over A2A, refusals are the protocol's errors: see

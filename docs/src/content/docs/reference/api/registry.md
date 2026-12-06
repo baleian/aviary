@@ -52,6 +52,7 @@ an editor, and the agents of those in which it has a role.
 | `POST /v1/providers` | Registers a provider. `201 Created` with the provider. |
 | `GET /v1/providers` | Lists the providers, oldest first: `{"providers": […]}`. |
 | `GET /v1/providers/{provider}` | Returns the provider. |
+| `GET /v1/providers/{provider}/models` | Lists the provider's [models](#models-of-a-provider): `{"models": […]}`. |
 | `PUT /v1/providers/{provider}` | Replaces the provider's name, URL, headers and key. |
 | `DELETE /v1/providers/{provider}` | Deletes the provider. `204 No Content`, or `409 provider_in_use` while an agent uses it. |
 
@@ -94,6 +95,24 @@ A key or a header's value is in plain text, or a secret:
 A header has its form beside its name, as in
 `{"name": "x-tenant", "value": "acme"}`. Either way, the egress gateway puts
 the value into the requests, and sandboxes never get it.
+
+### Models of a provider
+
+`GET /v1/providers/{provider}/models` asks the provider's endpoint for its
+models, at `GET {url}/models`, with the provider's key and headers, as the
+turns' model requests carry them, or with the caller's token for a provider
+that takes the users' tokens. It lists the models that the endpoint lists
+in the OpenAI API's form, `{"data": [{"id": "…"}]}`, by name, sorted:
+
+```json
+{"models": ["gpt-4o", "gpt-4o-mini"]}
+```
+
+The Supervisor asks the endpoint itself, rather than a sandbox. It does not
+reach the loopback and link-local addresses of its own host, nor the
+metadata servers of clouds, and it follows no redirect. An endpoint that
+does not answer within 10 seconds, that refuses, or whose answer is not such
+a list gets `502 models_unlisted`, with a message that says why.
 
 ## MCP servers
 

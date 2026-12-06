@@ -26,6 +26,7 @@ import (
 	"aviary/supervisor/internal/driver"
 	"aviary/supervisor/internal/events"
 	memorylog "aviary/supervisor/internal/events/memory"
+	"aviary/supervisor/internal/outbound"
 	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/sandbox/sandboxtest"
 	"aviary/supervisor/internal/secret"
@@ -163,7 +164,10 @@ func (i *installation) supervisor() *supervisor {
 		if i.defaultStore != nil {
 			space.SecretProvider = &spaces.SecretProvider{Vault: i.defaultStore}
 		}
-		stopped <- serveOn(ctx, on, i.store, ev, i.service, i.config, i.address, nil, callers, i.declared, i.keys, space)
+		// The tests' model providers are on the loopback address, which the
+		// installation's client refuses.
+		reach := outbound.Through("", http.DefaultTransport)
+		stopped <- serveOn(ctx, on, i.store, ev, i.service, i.config, i.address, nil, callers, i.declared, i.keys, space, reach)
 	}()
 	s.stop = sync.OnceFunc(func() {
 		stop()

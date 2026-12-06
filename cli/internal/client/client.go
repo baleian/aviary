@@ -213,6 +213,13 @@ func (c *Client) ReplaceAgent(ctx context.Context, id string, agent v1.Agent) (v
 	return replaced, c.do(ctx, http.MethodPut, "/v1/agents/"+url.PathEscape(id), agent, &replaced)
 }
 
+// ProviderModels returns the models that the provider's endpoint lists, by
+// name.
+func (c *Client) ProviderModels(ctx context.Context, id string) ([]string, error) {
+	var listed v1.Models
+	return listed.Models, c.do(ctx, http.MethodGet, "/v1/providers/"+url.PathEscape(id)+"/models", nil, &listed)
+}
+
 func (c *Client) DeleteAgent(ctx context.Context, id string) error {
 	return c.do(ctx, http.MethodDelete, "/v1/agents/"+url.PathEscape(id), nil, nil)
 }
