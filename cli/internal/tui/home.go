@@ -1,11 +1,13 @@
 package tui
 
 import (
+	"errors"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
 
 	v1 "aviary/api/v1"
+	"aviary/cli/internal/client"
 )
 
 // home is the first screen: who calls the API, and the spaces that they see.
@@ -50,14 +52,14 @@ func (h *home) update(msg tea.Msg) tea.Cmd {
 	case homeLoaded:
 		h.loaded, h.err = true, msg.err
 		if msg.err != nil {
-			return refused(msg.err)
+			return nil
 		}
 		h.env.me, h.spaces = msg.me, msg.spaces
-		rows := make([]string, len(h.spaces))
+		cells := make([][]string, len(h.spaces))
 		for i, space := range h.spaces {
-			rows[i] = pad(space.Name, 24) + pad(roleOf(h.env.me, space), 12) + mutedStyle.Render(storeOf(space))
+			cells[i] = []string{space.Name, roleOf(h.env.me, space), mutedStyle.Render(storeOf(space))}
 		}
-		h.list.set(rows)
+		h.list.setTable([]string{"Space", "Role", "Secret store"}, cells, 2)
 	case tea.KeyPressMsg:
 		if h.list.key(msg) {
 			return nil
@@ -76,23 +78,53 @@ func (h *home) update(msg tea.Msg) tea.Cmd {
 
 func (h *home) view(width, height int) string {
 	var lines []string
+	where := ""
+	if connection := h.env.config.Connection; connection != "" {
+		where = " " + mutedStyle.Render(connection)
+	}
 	switch {
 	case h.err != nil:
-		return " " + errorStyle.Render(explain(h.err))
+		return h.unreached(width, where)
 	case !h.loaded:
 		return " " + mutedStyle.Render("Loading…")
 	}
-	lines = append(lines, " "+whoIs(h.env.me), "", " "+headingStyle.Render("Spaces"))
+	lines = append(lines, " "+whoIs(h.env.me))
+	if where != "" {
+		lines = append(lines, where)
+	}
+	lines = append(lines, "", " "+headingStyle.Render("Spaces"))
 	if len(h.spaces) == 0 {
-		lines = append(lines, " "+mutedStyle.Render("You see no spaces. A space's declaration names the claims of its editors and members."))
+		lines = append(lines, " "+mutedStyle.Render("You have no role in any space. Ask an administrator for access."))
 		return strings.Join(lines, "\n")
 	}
 	lines = append(lines, h.list.view(width-1, height-len(lines)))
 	return strings.Join(lines, "\n")
 }
 
+// unreached returns the body for a failed request: why, and, if the API could
+// not be reached, what to check.
+func (h *home) unreached(width int, where string) string {
+	var refusal *client.Error
+	if errors.As(h.err, &refusal) {
+		return errorView(h.err, width)
+	}
+	lines := []string{where, " " + errorStyle.Render("Cannot reach the API."), errorView(h.err, width), "",
+		" " + "Check --server, $AVIARY_SERVER or the kubeconfig, then press r."}
+	if where == "" {
+		lines = lines[1:]
+	}
+	return strings.Join(lines, "\n")
+}
+
 func (h *home) hints() []hint {
+	if h.err != nil || len(h.spaces) == 0 && h.loaded {
+		return []hint{{"r", "reload"}}
+	}
 	return []hint{{"↑↓", "move"}, {"enter", "open"}, {"r", "reload"}}
+}
+
+func (h *home) help() []helpSection {
+	return helpOf("Spaces", []hint{{"enter", "open the space under the cursor"}, {"r", "reload"}}, true)
 }
 
 // whoIs says who the API takes the caller for.

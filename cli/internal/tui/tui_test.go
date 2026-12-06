@@ -280,7 +280,7 @@ func TestGoingThroughASpace(t *testing.T) {
 	press(t, a, "esc", "m")
 	shows(t, a, "docs", "http", "https://docs.example.com/mcp")
 	press(t, a, "esc", "a")
-	shows(t, a, "reviewer", "opencode", "big", "models", "Review the change. …",
+	shows(t, a, "reviewer", "opencode", "big", "models", "Review the change.", "Be brief.",
 		"A2A address", "https://aviary.example.com/a2a/agents/a1")
 	press(t, a, "esc", "s")
 	shows(t, a, "Vault or OpenBao", "https://vault.example.com", "team-a/aviary", "openai", "key of the provider models")
@@ -410,10 +410,14 @@ func TestRegisteringAProvider(t *testing.T) {
 		t.Errorf("the provider sent unchanged = %+v, %v", sent, err)
 	}
 
+	// An agent uses the provider: the UI says so and does not ask.
 	press(t, a, "d")
-	shows(t, a, "Delete the model provider models? y deletes it, any other key keeps it.")
+	shows(t, a, "The agent reviewer uses it: change it first.")
+	fake.set("GET /v1/agents?space=team-a", v1.Agents{})
+	press(t, a, "r", "d")
+	shows(t, a, "Delete the model provider \"models\"? y deletes it, any other key keeps it.")
 	press(t, a, "y")
-	shows(t, a, "Deleted the model provider models.")
+	shows(t, a, "Deleted the model provider \"models\".")
 
 	fake.set("DELETE /v1/providers/p1", refusal{http.StatusConflict, v1.Error{Code: "provider_in_use", Message: "agents use the provider: reviewer"}})
 	press(t, a, "d", "y")
@@ -867,19 +871,19 @@ func TestFollowersOfTheSpace(t *testing.T) {
 	change(&client.SpaceEvent{Agent: &writer})
 	shows(t, a, "reviewer", "writer")
 	press(t, a, "enter")
-	shows(t, a, "● Review the release notes")
+	shows(t, a, "●  Review the release notes")
 	change(&client.SpaceEvent{Session: &v1.Session{ID: "s1", AgentID: "a1", Title: "Review the release notes", Sandbox: "asleep",
 		LastTurn: &v1.Turn{ID: "t3", Seq: 3, State: "completed"}}})
-	shows(t, a, "○ Review the release notes", "completed")
+	shows(t, a, "○  Review the release notes", "completed")
 	change(&client.SpaceEvent{Session: &v1.Session{ID: "s3", AgentID: "a1", Title: "A new talk", Sandbox: "awake", CreatedAt: time.Now()}})
 	change(&client.SpaceEvent{Session: &v1.Session{ID: "s4", AgentID: "a2", Title: "Their talk"}})
 	shown := screenOf(a)
-	if !strings.Contains(shown, "● A new talk") || strings.Index(shown, "A new talk") > strings.Index(shown, "Review the release notes") ||
+	if !strings.Contains(shown, "●  A new talk") || strings.Index(shown, "A new talk") > strings.Index(shown, "Review the release notes") ||
 		strings.Contains(shown, "Their talk") {
 		t.Errorf("the sessions, after a new session of the agent and one of another agent:\n%s", shown)
 	}
 	change(&client.SpaceEvent{Deleted: &v1.Deleted{Kind: "agent", ID: "a1"}})
-	shows(t, a, "the agent was deleted")
+	shows(t, a, "The agent was deleted.")
 	// The list loads again as it shows again, as the API has it now.
 	fake.set("GET /v1/agents?space=team-a", v1.Agents{Agents: []v1.Agent{reviewer, writer}})
 	press(t, a, "esc")
@@ -903,7 +907,7 @@ func TestAnAgentsSessions(t *testing.T) {
 	a := open(t, api, "team-a")
 	press(t, a, "a", "enter")
 	shows(t, a, "reviewer", "opencode · big of models · MCP: docs", "1 session goes on, 1 of them awake",
-		"● Review the release notes", "failed")
+		"●  Review the release notes", "failed")
 	if strings.Contains(screenOf(a), "Old talk") {
 		t.Errorf("an ended session is listed:\n%s", screenOf(a))
 	}
@@ -921,9 +925,9 @@ func TestAnAgentsSessions(t *testing.T) {
 	}
 
 	press(t, a, "esc", "x")
-	shows(t, a, "End the session Review the release notes and delete its sandbox?")
+	shows(t, a, "End the session \"Review the release notes\" and delete its sandbox?")
 	press(t, a, "y")
-	shows(t, a, "Ended the session Review the release notes.")
+	shows(t, a, "Ended the session \"Review the release notes\".")
 	if _, sent := fake.sent["DELETE /v1/sessions/s1"]; !sent {
 		t.Error("the session was not ended")
 	}

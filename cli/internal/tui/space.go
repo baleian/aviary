@@ -204,7 +204,7 @@ func (s *spaceScreen) update(msg tea.Msg) tea.Cmd {
 			s.env.me = *msg.me
 		}
 		if msg.err != nil {
-			return refused(msg.err)
+			return nil
 		}
 		if msg.space != nil {
 			s.space, s.named = *msg.space, false
@@ -319,6 +319,7 @@ func (s *spaceScreen) open(entry int) tea.Cmd {
 
 // entries returns the rows of the menu: each view, with what it holds.
 func (s *spaceScreen) entries() []string {
+	serverNames := serverNamesShown(s.held.servers)
 	names := func(count int, name func(int) string) string {
 		var shown []string
 		for i := 0; i < count && i < 4; i++ {
@@ -335,7 +336,7 @@ func (s *spaceScreen) entries() []string {
 		store = mutedStyle.Render(vault.Address + "  " + vault.Mount + "/" + vault.Path)
 	}
 	providers := pad(strconv.Itoa(len(h.providers)), 5) + names(len(h.providers), func(i int) string { return h.providers[i].Name })
-	servers := pad(strconv.Itoa(len(h.servers)), 5) + names(len(h.servers), func(i int) string { return h.servers[i].Name })
+	servers := pad(strconv.Itoa(len(h.servers)), 5) + names(len(h.servers), func(i int) string { return serverNames[i] })
 	if !edits(s.env.me, s.space) {
 		// The caller does not see them.
 		providers, servers = pad("-", 5), pad("-", 5)
@@ -351,7 +352,7 @@ func (s *spaceScreen) entries() []string {
 func (s *spaceScreen) view(width, height int) string {
 	switch {
 	case s.err != nil:
-		return " " + errorStyle.Render(explain(s.err))
+		return errorView(s.err, width)
 	case !s.loaded:
 		return " " + mutedStyle.Render("Loading…")
 	}
@@ -371,6 +372,12 @@ func (s *spaceScreen) view(width, height int) string {
 
 func (s *spaceScreen) hints() []hint {
 	return []hint{{"↑↓", "move"}, {"enter", "open"}, {"a p m s", "agents, providers, MCP, secrets"}, {"r", "reload"}}
+}
+
+func (s *spaceScreen) help() []helpSection {
+	return helpOf("Space", []hint{
+		{"enter", "open the view under the cursor"}, {"a", "agents"}, {"p", "model providers"}, {"m", "MCP servers"}, {"s", "secret store"}, {"r", "reload"},
+	}, true)
 }
 
 // vaultOf returns the Vault secret that the space's secret store is, if it

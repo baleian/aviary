@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -31,6 +30,9 @@ type agentScreen struct {
 	loaded     bool
 	err        error
 	confirming bool
+	// deleted is set once the space tells that the agent is deleted, after
+	// which the screen has nothing to load.
+	deleted bool
 }
 
 type agentLoaded struct {
@@ -52,7 +54,12 @@ func (s *agentScreen) title() string { return s.agent.Name }
 
 func (s *agentScreen) init() tea.Cmd { return s.load() }
 
-func (s *agentScreen) resume() tea.Cmd { return s.load() }
+func (s *agentScreen) resume() tea.Cmd {
+	if s.deleted {
+		return nil
+	}
+	return s.load()
+}
 
 func (s *agentScreen) load() tea.Cmd {
 	e, id := s.env, s.agent.ID
@@ -69,9 +76,12 @@ func (s *agentScreen) load() tea.Cmd {
 func (s *agentScreen) update(msg tea.Msg) tea.Cmd {
 	switch msg := msg.(type) {
 	case agentLoaded:
+		if s.deleted {
+			return nil
+		}
 		s.loaded, s.err = true, msg.err
 		if msg.err != nil {
-			return refused(msg.err)
+			return nil
 		}
 		s.agent, s.sessions = msg.agent, msg.sessions
 		s.show()
@@ -81,6 +91,9 @@ func (s *agentScreen) update(msg tea.Msg) tea.Cmd {
 		}
 		return tea.Batch(told(msg.notice), s.load())
 	case tea.KeyPressMsg:
+		if s.deleted {
+			return nil
+		}
 		if s.confirming {
 			s.confirming = false
 			if shortcut(msg) == "y" {
@@ -104,7 +117,7 @@ func (s *agentScreen) update(msg tea.Msg) tea.Cmd {
 		case "x":
 			if len(s.shown) > 0 && s.shown[s.list.cursor].EndedAt == nil {
 				s.confirming = true
-				return told("End the session " + titleOf(s.shown[s.list.cursor]) + " and delete its sandbox? y ends it, any other key keeps it.")
+				return asked(`End the session "` + titleOf(s.shown[s.list.cursor]) + `" and delete its sandbox? y ends it, any other key keeps it.`)
 			}
 		case "e":
 			if !edits(s.env.me, s.space) {
@@ -127,6 +140,8 @@ func (s *agentScreen) follow(change spaceChange) tea.Cmd {
 	switch {
 	case change.space != s.space.Name:
 		return nil
+	case s.deleted:
+		return nil
 	case event == nil:
 		return s.load()
 	case event.Space != nil:
@@ -138,7 +153,7 @@ func (s *agentScreen) follow(change spaceChange) tea.Cmd {
 	case event.Agent != nil && event.Agent.ID == s.agent.ID:
 		s.agent = *event.Agent
 	case event.Deleted != nil && event.Deleted.Kind == "agent" && event.Deleted.ID == s.agent.ID:
-		s.err = errors.New("the agent was deleted")
+		s.deleted = true
 	case event.Session != nil && event.Session.AgentID == s.agent.ID:
 		// A session that the list does not have is the newest.
 		if i := slices.IndexFunc(s.sessions, func(session v1.Session) bool { return session.ID == event.Session.ID }); i >= 0 {
@@ -155,7 +170,7 @@ func (s *agentScreen) follow(change spaceChange) tea.Cmd {
 // show lists the sessions that the list shows.
 func (s *agentScreen) show() {
 	s.shown = nil
-	var rows []string
+	var cells [][]string
 	for _, session := range s.sessions {
 		if session.EndedAt != nil && !s.ended {
 			continue
@@ -168,10 +183,9 @@ func (s *agentScreen) show() {
 		if session.EndedAt != nil {
 			last = "ended"
 		}
-		rows = append(rows, sandboxMark(session.Sandbox)+" "+pad(cut(titleOf(session), 44), 46)+pad(last, 11)+
-			mutedStyle.Render(when(session.CreatedAt)))
+		cells = append(cells, []string{sandboxMark(session.Sandbox), titleOf(session), last, mutedStyle.Render(when(session.CreatedAt))})
 	}
-	s.list.set(rows)
+	s.list.setTable([]string{"", "Session", "Last turn", "Created"}, cells, 1)
 }
 
 // end ends the session under the cursor.
@@ -179,14 +193,16 @@ func (s *agentScreen) end() tea.Cmd {
 	e, session := s.env, s.shown[s.list.cursor]
 	return func() tea.Msg {
 		_, err := e.api.EndSession(e.ctx, session.ID)
-		return toMsg{s, endedMsg{"Ended the session " + titleOf(session) + ".", err}}
+		return toMsg{s, endedMsg{`Ended the session "` + titleOf(session) + `".`, err}}
 	}
 }
 
 func (s *agentScreen) view(width, height int) string {
 	switch {
+	case s.deleted:
+		return " " + warnStyle.Render("The agent was deleted.")
 	case s.err != nil:
-		return " " + errorStyle.Render(explain(s.err))
+		return errorView(s.err, width)
 	case !s.loaded:
 		return " " + mutedStyle.Render("Loading…")
 	}
@@ -238,10 +254,24 @@ func (s *agentScreen) hero(width int) []string {
 }
 
 func (s *agentScreen) hints() []hint {
-	if s.confirming {
+	switch {
+	case s.deleted:
+		return nil
+	case s.confirming:
 		return []hint{{"y", "end it"}, {"any other key", "keep"}}
 	}
-	return []hint{{"n", "new session"}, {"enter", "continue"}, {"x", "end"}, {"a", "ended too"}, {"e", "edit agent"}, {"r", "reload"}}
+	hints := []hint{{"n", "new session"}, {"enter", "continue"}, {"x", "end"}, {"a", "ended too"}}
+	if edits(s.env.me, s.space) {
+		hints = append(hints, hint{"e", "edit agent"})
+	}
+	return append(hints, hint{"r", "reload"})
+}
+
+func (s *agentScreen) help() []helpSection {
+	return helpOf("Agent", []hint{
+		{"n", "begin a session"}, {"enter", "continue the session under the cursor"}, {"x", "end the session and delete its sandbox"},
+		{"a", "show the sessions that ended too, or hide them"}, {"e", "change the agent, for the space's editors"}, {"r", "reload"},
+	}, true)
 }
 
 func (s *agentScreen) capturing() bool { return s.confirming }

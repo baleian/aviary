@@ -24,6 +24,9 @@ type Config struct {
 	// Talk returns an A2A client of the agent with the ID, which asks for
 	// the activity extension.
 	Talk func(ctx context.Context, agent string) (Remote, error)
+	// Connection says in a few words where the UI is connected, such as
+	// "API https://aviary.example.com".
+	Connection string
 }
 
 // Remote is what the UI uses of an A2A client of an agent.

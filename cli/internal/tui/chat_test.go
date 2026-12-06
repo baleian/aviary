@@ -307,7 +307,10 @@ func TestTheMcpServersOfTheSession(t *testing.T) {
 	typing(t, a, "/mcp")
 	press(t, a, "enter")
 	// One list, with what each server's check found, and the agent's last.
-	shows(t, a, "MCP servers of the session", "docs  the agent's  ✓ 1 tool", "web  ✓ 1 tool", "↺ Back to the agent's servers")
+	shows(t, a, "MCP servers of the session", "docs  the agent's  ✓ 1 tool", "web  ✓ 1 tool", "ctrl+r the agent's servers")
+	if strings.Contains(screenOf(a), "Back to the agent's servers") {
+		t.Error("the agent's servers are an option of the list")
+	}
 	press(t, a, "x", "down", "x", "enter")
 	shows(t, a, "The session takes these MCP servers from its next message.")
 	off, turnedOn := strings.TrimSpace(fake.body("PUT /v1/sessions/s1/mcp-servers/m1")), strings.TrimSpace(fake.body("PUT /v1/sessions/s1/mcp-servers/m2"))
@@ -317,12 +320,12 @@ func TestTheMcpServersOfTheSession(t *testing.T) {
 	if fake.called("DELETE /v1/sessions/s1/mcp-servers") {
 		t.Error("the session's servers were reset")
 	}
-	// The last line picks the agent's servers in the list, which enter takes.
+	// ctrl+r picks the agent's servers in the list, which enter takes.
 	typing(t, a, "/mcp")
 	press(t, a, "enter", "down", "x")
 	shows(t, a, "✓ web  ✓ 1 tool")
-	press(t, a, "down", "x")
-	shows(t, a, "✓ docs  the agent's", "• web  ✓ 1 tool", "> • ↺ Back to the agent's servers")
+	press(t, a, "ctrl+r")
+	shows(t, a, "✓ docs  the agent's", "• web  ✓ 1 tool")
 	press(t, a, "enter")
 	shows(t, a, "The session takes its agent's MCP servers from its next message.")
 	if !fake.called("DELETE /v1/sessions/s1/mcp-servers") {
