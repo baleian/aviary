@@ -93,6 +93,26 @@ type VaultSecret struct {
 	Path  string `json:"path"`
 }
 
+// SecretStoreCheck is the response that tells what the Supervisor found as it
+// read a space's secret store, as the turns' requests would: whether it read
+// the store, and which of the keys that the values of the space's model
+// providers and MCP servers name the store has. It has no values.
+type SecretStoreCheck struct {
+	Reached bool `json:"reached"`
+	// Reason says why the store was not read.
+	Reason string `json:"reason,omitempty"`
+	// Keys are the keys that the values name, sorted, each with whether the
+	// store has it: none has if the store was not read.
+	Keys []SecretKey `json:"keys"`
+}
+
+// SecretKey is a key of a space's secret store, and whether the store has a
+// value under it.
+type SecretKey struct {
+	Key     string `json:"key"`
+	Present bool   `json:"present"`
+}
+
 // Spaces is the response that lists the spaces, in the order of their names.
 type Spaces struct {
 	Spaces []Space `json:"spaces"`

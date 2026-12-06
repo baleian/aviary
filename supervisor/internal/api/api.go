@@ -134,6 +134,7 @@ func New(ctx context.Context, st *store.Store, ev *events.Streams, dr *driver.Dr
 	mux.Handle("DELETE /v1/agents/{agent}", handler(a.deleteAgent))
 	mux.Handle("GET /v1/agents/{agent}/sessions", handler(a.listSessions))
 	mux.Handle("GET /v1/spaces/{space}/events", handler(a.spaceEvents))
+	mux.Handle("POST /v1/spaces/{space}/secret-store/check", handler(a.checkSecretStore))
 	mux.Handle("GET /v1/sessions/{session}", handler(a.getSession))
 	mux.Handle("PUT /v1/sessions/{session}", handler(a.replaceSession))
 	mux.Handle("GET /v1/sessions/{session}/turns", handler(a.listTurns))

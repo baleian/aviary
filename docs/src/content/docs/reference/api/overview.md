@@ -71,7 +71,7 @@ a role:
 | Request | Who may |
 | --- | --- |
 | `GET /v1/me`, `GET /v1/harnesses`, `GET /v1/spaces` | Anyone who signs in. `GET /v1/spaces` lists the spaces in which the caller has a role. |
-| Model providers and MCP servers, and checking them | The space's editors. |
+| Model providers and MCP servers, checking them, and checking the space's secret store | The space's editors. |
 | Agents: reading and listing | The space's editors and members. |
 | Agents: registering, changing and deleting | The space's editors. |
 | `GET /v1/spaces/{space}/events` | The space's editors and members, each told only what they may see. |

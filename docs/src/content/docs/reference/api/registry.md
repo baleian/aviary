@@ -36,6 +36,24 @@ and the `path` of the secret.
 ]}
 ```
 
+### Check a space's secret store
+
+`POST /v1/spaces/{space}/secret-store/check` reads the space's secret store
+as the egress gateway does, and tells which of the keys that the space's
+providers and MCP servers name it has. It returns no values. Only the
+space's editors may check it, and a space without a store is
+`404 not_found`.
+
+```json
+{"reached": true, "keys": [{"key": "github", "present": true}, {"key": "openai", "present": false}]}
+```
+
+| Field | |
+| --- | --- |
+| `reached` | Whether the store could be read. |
+| `reason` | Why it could not, if it could not. |
+| `keys` | The keys that the values of the space's providers and MCP servers name, sorted, each with whether the store has a value under it: `present` is `false` for each key if the store could not be read. |
+
 ### Events of a space
 
 `GET /v1/spaces/{space}/events` tells, as server-sent events, what changes

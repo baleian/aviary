@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -202,7 +203,8 @@ func condition(t *testing.T, client *dynamicfake.FakeDynamicClient, name, kind s
 // A Space's secret store, with its token in a Secret, gives the values of its
 // space by their keys: the API takes a key of the store that has a value, and
 // the egress gateway puts the value into the requests. The Space reports
-// whether the Supervisors read the store.
+// whether the Supervisors read the store, and a check tells which keys that
+// the space's values name it has.
 func TestSecretStoresOfSpaces(t *testing.T) {
 	t.Parallel()
 	i, client := declaring(t)
@@ -278,5 +280,22 @@ func TestSecretStoresOfSpaces(t *testing.T) {
 	})
 	if err != nil || string(answer.GetOpaqueBytes()) != "sk-from-the-store" {
 		t.Errorf("FetchSecret = %q, %v, want the value in the store", answer.GetOpaqueBytes(), err)
+	}
+
+	check := func(space string, reached bool, keys ...v1.SecretKey) {
+		t.Helper()
+		var checked v1.SecretStoreCheck
+		if status := s.request("POST", "/v1/spaces/"+space+"/secret-store/check", "", &checked); status != http.StatusOK ||
+			checked.Reached != reached || (checked.Reason == "") != reached || !slices.Equal(checked.Keys, keys) {
+			t.Errorf("the check of the store of %s = %d %+v, want reached %t and keys %+v", space, status, checked, reached, keys)
+		}
+	}
+	check("team-a", true, v1.SecretKey{Key: "openai", Present: true})
+	// The check reads the store anew.
+	openbao(t, path, map[string]any{"other": "sk-other"})
+	check("team-a", true, v1.SecretKey{Key: "openai"})
+	check("team-b", false)
+	if code := s.refused(http.StatusNotFound, "POST", "/v1/spaces/default/secret-store/check", ""); code != "not_found" {
+		t.Errorf("check the store of a space without one: %s, want not_found", code)
 	}
 }

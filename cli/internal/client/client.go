@@ -177,6 +177,14 @@ func (c *Client) Spaces(ctx context.Context) ([]v1.Space, error) {
 	return listed.Spaces, c.do(ctx, http.MethodGet, "/v1/spaces", nil, &listed)
 }
 
+// CheckSecretStore reads the secret store of the space by its name: whether
+// it can be read, and which of the keys that the space's values name it has,
+// without the values.
+func (c *Client) CheckSecretStore(ctx context.Context, space string) (v1.SecretStoreCheck, error) {
+	var checked v1.SecretStoreCheck
+	return checked, c.do(ctx, http.MethodPost, "/v1/spaces/"+url.PathEscape(space)+"/secret-store/check", nil, &checked)
+}
+
 // ofSpace returns the path of a list, which asks for the space if it is not
 // empty.
 func ofSpace(path, space string) string {
