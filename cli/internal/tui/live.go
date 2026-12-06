@@ -298,8 +298,9 @@ func (s *chatScreen) pull(st *stream) tea.Cmd {
 	}
 }
 
-// told takes an event of the session: that a turn was queued, or how full
-// the context of the session's harness is.
+// told takes an event of the session: that a turn was queued, how full the
+// context of the session's harness is, or how its sandbox is readied for a
+// turn.
 func (s *chatScreen) told(event client.Event) tea.Cmd {
 	if event.Session != nil {
 		s.session, s.toldSession = *event.Session, true
@@ -312,6 +313,16 @@ func (s *chatScreen) told(event client.Event) tea.Cmd {
 	}
 	if event.Context != nil {
 		s.window = event.Context
+		return nil
+	}
+	if event.Sandbox != nil {
+		switch event.Sandbox.State {
+		case "starting", "waking":
+			s.sandbox = event.Sandbox
+		default:
+			// The turn's harness is ready, or the turn ended.
+			s.sandbox = nil
+		}
 		return nil
 	}
 	if event.Task == nil {
@@ -440,6 +451,9 @@ func (s *chatScreen) apply(st *stream, event a2a.Event) tea.Cmd {
 		if title := b.apply(eventType, data); title != "" {
 			// The screen takes the title that the harness gives.
 			cmds = append(cmds, s.retitle(title))
+		}
+		if eventType == "turn.started" {
+			s.sandbox = nil
 		}
 		b.state = stateOf(event.Status.State)
 		if ended(b.state) && b.ended.IsZero() {

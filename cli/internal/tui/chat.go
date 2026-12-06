@@ -49,6 +49,9 @@ type chatScreen struct {
 	// window is how full the context of the session's harness is, as the
 	// session's events last told it, if they have.
 	window *v1.ContextWindow
+	// sandbox is the session's last sandbox event while its sandbox starts
+	// or wakes for a turn, until the turn's harness is ready.
+	sandbox *v1.SandboxEvent
 	// toldSession reports that the session's events told the session, which
 	// they keep as it is from then on.
 	toldSession bool
@@ -855,7 +858,7 @@ func (s *chatScreen) busyAt() (string, time.Time) {
 	}
 	for _, b := range s.blocks {
 		if b.state == v1.TurnQueued {
-			switch s.session.Sandbox {
+			switch s.sandboxState() {
 			case "starting":
 				return "Starting a sandbox…", firstTime(b.created, b.seen)
 			case "waking":
@@ -996,7 +999,7 @@ func (s *chatScreen) head(width int) string {
 	left := " " + brand() + mutedStyle.Render(" · ") + s.agent.Name + mutedStyle.Render(" · ")
 	right := mutedStyle.Render("new") + " "
 	if s.session.ID != "" {
-		right = sessionState(s.session, s.window) + " "
+		right = sessionState(s.session, s.sandboxState(), s.window) + " "
 		if !s.ownSession() {
 			right = mutedStyle.Render(whose(s.session)+" session · ") + right
 		}
@@ -1125,10 +1128,19 @@ func sessionServerNames(servers []v1.SessionMcpServer) []string {
 	return names
 }
 
+// sandboxState returns the state of the session's sandbox: "starting" or
+// "waking" while it is readied for a turn, and else the session's.
+func (s *chatScreen) sandboxState() string {
+	if s.sandbox != nil {
+		return s.sandbox.State
+	}
+	return s.session.Sandbox
+}
+
 // sessionState says what state a session is in: its sandbox's, how full its
 // harness's context is if the window is known, and whether it has ended.
-func sessionState(session v1.Session, window *v1.ContextWindow) string {
-	state := sandboxMark(session.Sandbox) + " " + mutedStyle.Render(orDash(session.Sandbox))
+func sessionState(session v1.Session, sandbox string, window *v1.ContextWindow) string {
+	state := sandboxMark(sandbox) + " " + mutedStyle.Render(orDash(sandbox))
 	if window != nil {
 		state += mutedStyle.Render(" · " + contextOf(*window))
 	}

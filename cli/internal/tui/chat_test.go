@@ -427,6 +427,41 @@ func TestFollowingOthers(t *testing.T) {
 	}
 }
 
+// A sandbox that starts or wakes for the turn that waits shows as the
+// session's events tell it, until they tell that the turn's harness is
+// ready, or the turn starts.
+func TestTheSandboxAsItIsReadied(t *testing.T) {
+	queued := []a2a.Event{taskOf("t3", "s1", 3, a2a.TaskStateSubmitted, "And the tests?", "mia"), nil}
+	started := []a2a.Event{
+		taskOf("t3", "s1", 3, a2a.TaskStateSubmitted, "And the tests?", "mia"),
+		statusOf("t3", "s1", a2a.TaskStateWorking, "turn.started", nil), nil,
+	}
+	for name, c := range map[string]struct {
+		states []string
+		script []a2a.Event
+		want   []string
+	}{
+		"starting": {[]string{"starting"}, queued, []string{"Starting a sandbox…", "◌ starting"}},
+		"waking":   {[]string{"waking"}, queued, []string{"Waking the sandbox…", "◌ waking"}},
+		"ready":    {[]string{"waking", "ready"}, queued, []string{"Waiting to start…", "● awake"}},
+		"started":  {[]string{"waking"}, started, []string{"mia's turn runs…", "● awake"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			responses := installation()
+			sessions(responses)
+			events := "id: 1-0\nevent: task\n" +
+				`data: {"task": "t3", "seq": 3, "sender": {"issuer": "https://idp.example.com", "subject": "mia", "name": "mia"}}` + "\n\n"
+			for _, state := range c.states {
+				events += "event: sandbox\n" + `data: {"task": "t3", "state": "` + state + `"}` + "\n\n"
+			}
+			responses["GET /v1/sessions/s1/events"] = sse(events)
+			_, a := atReviewer(t, responses, newFakeAgent(map[string][]a2a.Event{"follow t3": c.script}))
+			press(t, a, "enter")
+			shows(t, a, c.want...)
+		})
+	}
+}
+
 // How full the context is shows its share of the window, or its tokens if
 // the size of the window is not known.
 func TestTheContextShown(t *testing.T) {
