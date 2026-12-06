@@ -14,12 +14,18 @@ import (
 
 	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/auth"
+	"aviary/supervisor/internal/driver"
+	"aviary/supervisor/internal/store/storetest"
 )
 
-// sessionEvent is an event of a session's stream, as a client reads it.
+// sessionEvent is an event of a session's stream, as a client reads it: a
+// task event's data in told, a context event's in context, and a session
+// event's in session.
 type sessionEvent struct {
-	id   string
-	told v1.SessionEvent
+	id, name string
+	told     v1.SessionEvent
+	context  v1.ContextWindow
+	session  v1.Session
 }
 
 // followSession follows the events of the session with the token, after the
@@ -57,9 +63,15 @@ func (s *supervisor) followSession(token, session, after string) <-chan sessionE
 			switch line := lines.Text(); {
 			case strings.HasPrefix(line, "id: "):
 				event.id = strings.TrimPrefix(line, "id: ")
+			case strings.HasPrefix(line, "event: "):
+				event.name = strings.TrimPrefix(line, "event: ")
+			case strings.HasPrefix(line, "data: ") && event.name == "context":
+				_ = json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &event.context)
+			case strings.HasPrefix(line, "data: ") && event.name == "session":
+				_ = json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &event.session)
 			case strings.HasPrefix(line, "data: "):
 				_ = json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &event.told)
-			case line == "" && event.id != "":
+			case line == "" && event.name != "":
 				select {
 				case told <- event:
 				case <-ctx.Done():
@@ -72,19 +84,60 @@ func (s *supervisor) followSession(token, session, after string) <-chan sessionE
 	return told
 }
 
-// nextEvent returns the next event of a session's stream.
+// nextEvent returns the next task or context event of a session's stream.
+// The session events, which tell the session as it changes, are skipped.
 func nextEvent(t *testing.T, told <-chan sessionEvent) sessionEvent {
 	t.Helper()
-	select {
-	case event, open := <-told:
-		if !open {
-			t.Fatal("the session's stream ended")
+	deadline := time.After(patience)
+	for {
+		select {
+		case event, open := <-told:
+			if !open {
+				t.Fatal("the session's stream ended")
+			}
+			if event.name != "session" {
+				return event
+			}
+		case <-deadline:
+			t.Fatal("the session's stream told nothing")
 		}
-		return event
-	case <-time.After(patience):
-		t.Fatal("the session's stream told nothing")
 	}
-	return sessionEvent{}
+}
+
+// sessionTold returns the first session event of a session's stream that
+// holds, skipping the other events.
+func sessionTold(t *testing.T, told <-chan sessionEvent, holds func(v1.Session) bool) v1.Session {
+	t.Helper()
+	deadline := time.After(patience)
+	for {
+		select {
+		case event, open := <-told:
+			if !open {
+				t.Fatal("the session's stream ended")
+			}
+			if event.name == "session" && holds(event.session) {
+				return event.session
+			}
+		case <-deadline:
+			t.Fatal("the session's stream did not tell the session as wanted")
+		}
+	}
+}
+
+// ends fails the test unless the session's stream ends.
+func ends(t *testing.T, told <-chan sessionEvent) {
+	t.Helper()
+	deadline := time.After(patience)
+	for {
+		select {
+		case _, open := <-told:
+			if !open {
+				return
+			}
+		case <-deadline:
+			t.Fatal("the session's stream did not end")
+		}
+	}
 }
 
 // A session's events tell each turn as it is queued in the session, with its
@@ -160,7 +213,80 @@ func TestSessionEventsWithoutSigningIn(t *testing.T) {
 	given.Tell("finished", finished)
 	eventually(t, "the task completes", func() bool { return task(t, remote, first.ID).Status.State == a2a.TaskStateCompleted })
 	next := tell(t, remote, saying(first.ContextID, "again"))
-	if event := nextEvent(t, told); event.told.Task != string(next.ID) || event.told.Seq != 2 || event.told.Sender != nil {
+	if event := nextEvent(t, told); event.name != "task" || event.told.Task != string(next.ID) || event.told.Seq != 2 || event.told.Sender != nil {
 		t.Errorf("the event = %+v, want the next turn without a sender", event)
 	}
+}
+
+// A session's events tell how full the context of its harness is, as the
+// harness tells it, to every client that follows the session.
+func TestSessionEventsTellTheContext(t *testing.T) {
+	t.Parallel()
+	s := install(t).supervisor()
+	remote := s.remote(s.agent(), a2a.TransportProtocolHTTPJSON)
+	sent := tell(t, remote, saying("", "hello"))
+	clients := []<-chan sessionEvent{s.followSession("", sent.ContextID, ""), s.followSession("", sent.ContextID, "")}
+	given := s.service.TurnWith(t, string(sent.ID))
+	given.Tell("started", started)
+	given.Tell("context.update", map[string]int{"used": 18342, "size": 258400})
+	for _, told := range clients {
+		if event := nextEvent(t, told); event.name != "context" || event.context != (v1.ContextWindow{Used: 18342, Size: 258400}) {
+			t.Errorf("the event = %+v, want the context", event)
+		}
+	}
+	// A harness that does not tell it: the turn's end does, with no size.
+	given.Tell("finished", map[string]any{"stop_reason": "end_turn", "context": map[string]int{"used": 20}})
+	for _, told := range clients {
+		if event := nextEvent(t, told); event.name != "context" || event.context != (v1.ContextWindow{Used: 20}) {
+			t.Errorf("the event = %+v, want the context of the turn's end", event)
+		}
+	}
+	// A client that comes later gets the newest context that the log has.
+	if event := nextEvent(t, s.followSession("", sent.ContextID, "")); event.name != "context" || event.context != (v1.ContextWindow{Used: 20}) || event.id != "" {
+		t.Errorf("the first event after the session, for a new client = %+v, want the newest context", event)
+	}
+}
+
+// A session's events tell the session first, then each time that it changes
+// to every client that follows it: its newest turn, its sandbox as it wakes
+// and sleeps, its title, its MCP servers and its end, after which the stream
+// ends. A client whose stream ends as changes may have been missed connects
+// again.
+func TestSessionEventsTellTheSession(t *testing.T) {
+	t.Parallel()
+	s := install(t, func(config *driver.Config) { config.Idle = 100 * time.Millisecond }).supervisor()
+	web := s.create("/v1/mcp-servers", `{"name": "web", "transport": "stdio", "command": "uvx"}`)
+	remote := s.remote(s.agent(), a2a.TransportProtocolHTTPJSON)
+	sent := tell(t, remote, saying("", "hello"))
+	told := s.followSession("", sent.ContextID, "")
+	if first := sessionTold(t, told, func(v1.Session) bool { return true }); first.ID != sent.ContextID || first.LastTurn == nil {
+		t.Errorf("the first event = %+v, want the session with its turn", first)
+	}
+	given := s.service.TurnWith(t, string(sent.ID))
+	given.Tell("started", started)
+	sessionTold(t, told, func(session v1.Session) bool { return session.Sandbox == "awake" })
+	given.Tell("finished", finished)
+	sessionTold(t, told, func(session v1.Session) bool { return session.LastTurn != nil && session.LastTurn.State == "completed" })
+	sessionTold(t, told, func(session v1.Session) bool { return session.Sandbox == "asleep" })
+	s.request("PUT", "/v1/sessions/"+sent.ContextID, `{"title": "Greetings"}`, nil)
+	sessionTold(t, told, func(session v1.Session) bool { return session.Title == "Greetings" })
+	s.request("PUT", "/v1/sessions/"+sent.ContextID+"/mcp-servers/"+web, `{"enabled": true}`, nil)
+	sessionTold(t, told, func(session v1.Session) bool { return len(session.McpServers) == 1 && session.McpServers[0].ID == web })
+
+	storetest.Exec(t, s.database, `select pg_terminate_backend(pid) from pg_stat_activity
+		where datname = current_database() and query = 'listen aviary_changes'`)
+	ends(t, told)
+	told = s.followSession("", sent.ContextID, "")
+	if again := sessionTold(t, told, func(v1.Session) bool { return true }); again.Title != "Greetings" {
+		t.Errorf("the session for a client that connects again = %+v", again)
+	}
+
+	s.request("DELETE", "/v1/sessions/"+sent.ContextID, "", nil)
+	sessionTold(t, told, func(session v1.Session) bool { return session.EndedAt != nil })
+	ends(t, told)
+	late := s.followSession("", sent.ContextID, "")
+	if first := sessionTold(t, late, func(v1.Session) bool { return true }); first.EndedAt == nil {
+		t.Errorf("the session for a client of an ended session = %+v", first)
+	}
+	ends(t, late)
 }

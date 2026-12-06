@@ -23,6 +23,9 @@ const (
 	// SessionTurn tells a session's stream that a turn of the session was
 	// queued, and who sent it.
 	SessionTurn = "session.turn"
+	// SessionContext tells a session's stream how full the context of the
+	// session's harness is.
+	SessionContext = "session.context"
 	// TurnStarted reports that the turn's harness is ready for the message.
 	TurnStarted = "turn.started"
 	// TurnRewound reports that the turn's events follow again from the
@@ -84,11 +87,30 @@ type SessionTold struct {
 	SenderName string        `json:"sender_name,omitempty"`
 }
 
-// TellSession tells the session's stream that the turn was queued. The log
-// keeps the stream for as long after its last event as it keeps a turn's
-// events after the turn's record is in the store.
+// ContextTold is the data of a SessionContext event: how full the context
+// of the session's harness is, Used tokens of a window of Size, or 0 if the
+// size is not known.
+type ContextTold struct {
+	Used uint64 `json:"used"`
+	Size uint64 `json:"size,omitempty"`
+}
+
+// TellSession tells the session's stream that the turn was queued.
 func (s *Streams) TellSession(ctx context.Context, sessionID uuid.UUID, told SessionTold) error {
-	if err := s.Append(ctx, sessionID, SessionTurn, told); err != nil {
+	return s.tell(ctx, sessionID, SessionTurn, told)
+}
+
+// TellContext tells the session's stream how full the context of the
+// session's harness is.
+func (s *Streams) TellContext(ctx context.Context, sessionID uuid.UUID, told ContextTold) error {
+	return s.tell(ctx, sessionID, SessionContext, told)
+}
+
+// tell appends an event to the session's stream. The log keeps the stream
+// for as long after its last event as it keeps a turn's events after the
+// turn's record is in the store.
+func (s *Streams) tell(ctx context.Context, sessionID uuid.UUID, eventType string, data any) error {
+	if err := s.Append(ctx, sessionID, eventType, data); err != nil {
 		return err
 	}
 	return s.log.Expire(ctx, sessionID, s.kept)

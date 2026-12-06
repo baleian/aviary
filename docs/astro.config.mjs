@@ -72,6 +72,7 @@ export default defineConfig({
             "use/agents",
             "use/conversations",
             "use/approvals",
+            "use/terminal-ui",
           ],
         },
         {

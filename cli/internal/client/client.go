@@ -213,6 +213,22 @@ func (c *Client) ReplaceAgent(ctx context.Context, id string, agent v1.Agent) (v
 	return replaced, c.do(ctx, http.MethodPut, "/v1/agents/"+url.PathEscape(id), agent, &replaced)
 }
 
+// CheckProvider checks the provider, which the API does not keep: whether
+// its endpoint answers, and the models that it lists. A provider with an ID
+// is checked with the values that the API keeps for it.
+func (c *Client) CheckProvider(ctx context.Context, provider v1.Provider) (v1.Check, error) {
+	var checked v1.Check
+	return checked, c.do(ctx, http.MethodPost, "/v1/providers/check", provider, &checked)
+}
+
+// CheckMcpServer checks the MCP server at a URL, which the API does not
+// keep: whether it answers, and the tools that it lists. A server with an ID
+// is checked with the values that the API keeps for it.
+func (c *Client) CheckMcpServer(ctx context.Context, server v1.McpServer) (v1.Check, error) {
+	var checked v1.Check
+	return checked, c.do(ctx, http.MethodPost, "/v1/mcp-servers/check", server, &checked)
+}
+
 func (c *Client) DeleteAgent(ctx context.Context, id string) error {
 	return c.do(ctx, http.MethodDelete, "/v1/agents/"+url.PathEscape(id), nil, nil)
 }
@@ -257,6 +273,31 @@ func (c *Client) Turns(ctx context.Context, session string, before, limit int) (
 	}
 	var listed v1.Turns
 	return listed.Turns, c.do(ctx, http.MethodGet, path, nil, &listed)
+}
+
+// TitleSession gives the session the title, or takes its title away if the
+// title is empty, and returns the session.
+func (c *Client) TitleSession(ctx context.Context, id, title string) (v1.Session, error) {
+	body := struct {
+		Title string `json:"title"`
+	}{title}
+	var titled v1.Session
+	return titled, c.do(ctx, http.MethodPut, "/v1/sessions/"+url.PathEscape(id), body, &titled)
+}
+
+// SetSessionMcpServer turns an MCP server of the space on or off for the
+// session's next turns, and returns the session.
+func (c *Client) SetSessionMcpServer(ctx context.Context, session, server string, enabled bool) (v1.Session, error) {
+	var set v1.Session
+	return set, c.do(ctx, http.MethodPut, "/v1/sessions/"+url.PathEscape(session)+"/mcp-servers/"+url.PathEscape(server),
+		v1.McpServerSwitch{Enabled: &enabled}, &set)
+}
+
+// ResetSessionMcpServers gives the session's next turns its agent's MCP
+// servers again, and returns the session.
+func (c *Client) ResetSessionMcpServers(ctx context.Context, session string) (v1.Session, error) {
+	var reset v1.Session
+	return reset, c.do(ctx, http.MethodDelete, "/v1/sessions/"+url.PathEscape(session)+"/mcp-servers", nil, &reset)
 }
 
 // EndSession ends the session and returns it.

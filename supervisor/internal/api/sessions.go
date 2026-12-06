@@ -1,11 +1,15 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
 	"net/http"
+	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -57,13 +61,17 @@ func turnShown(turn store.Turn) v1.Turn {
 }
 
 // sessionsShown returns the sessions as a response shows them, each with its
-// newest turn.
-func (a *api) sessionsShown(r *http.Request, sessions ...store.Session) ([]v1.Session, error) {
+// newest turn and the MCP servers on for its next turns.
+func (a *api) sessionsShown(ctx context.Context, sessions ...store.Session) ([]v1.Session, error) {
 	ids := make([]uuid.UUID, len(sessions))
 	for i, session := range sessions {
 		ids[i] = session.ID
 	}
-	last, err := a.store.LastTurns(r.Context(), ids)
+	last, err := a.store.LastTurns(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	on, err := a.store.SessionMcpServers(ctx, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -74,8 +82,21 @@ func (a *api) sessionsShown(r *http.Request, sessions ...store.Session) ([]v1.Se
 			turn = &found
 		}
 		shown[i] = sessionShown(session, turn)
+		for _, server := range on[session.ID] {
+			shown[i].McpServers = append(shown[i].McpServers, v1.SessionMcpServer{ID: server.ID.String(), Name: server.Name})
+		}
 	}
 	return shown, nil
+}
+
+// respondSession responds with the session as a response shows it.
+func (a *api) respondSession(w http.ResponseWriter, r *http.Request, session store.Session) error {
+	shown, err := a.sessionsShown(r.Context(), session)
+	if err != nil {
+		return err
+	}
+	respond(w, http.StatusOK, shown[0])
+	return nil
 }
 
 // listSessions lists the agent's sessions, newest first, a page at a time:
@@ -103,7 +124,7 @@ func (a *api) listSessions(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	shown, err := a.sessionsShown(r, sessions...)
+	shown, err := a.sessionsShown(r.Context(), sessions...)
 	if err != nil {
 		return err
 	}
@@ -141,12 +162,91 @@ func (a *api) getSession(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	shown, err := a.sessionsShown(r, session)
+	return a.respondSession(w, r, session)
+}
+
+// maxTitle is the most characters of a session's title.
+const maxTitle = 200
+
+// replaceSession gives the session the title of the body, which is a
+// session, and returns it. A client changes nothing else of a session.
+func (a *api) replaceSession(w http.ResponseWriter, r *http.Request) error {
+	session, err := a.session(r)
 	if err != nil {
 		return err
 	}
-	respond(w, http.StatusOK, shown[0])
-	return nil
+	var body v1.Session
+	if err := decode(w, r, &body); err != nil {
+		return err
+	}
+	if utf8.RuneCountInString(body.Title) > maxTitle {
+		return invalid(fmt.Sprintf("title must have at most %d characters", maxTitle))
+	}
+	if err := a.store.SetSessionTitle(r.Context(), session.ID, body.Title); err != nil {
+		return err
+	}
+	session.Title = body.Title
+	return a.respondSession(w, r, session)
+}
+
+// sessionToSet returns the session that the path names if the caller may
+// read it, as session does, and may change what its turns use: an editor of
+// its agent's space, or an administrator, since the MCP servers of the space
+// carry the values that its editors gave them.
+func (a *api) sessionToSet(r *http.Request) (store.Session, error) {
+	session, err := a.session(r)
+	if err != nil {
+		return store.Session{}, err
+	}
+	agent, err := a.store.Agent(r.Context(), session.AgentID)
+	if err != nil {
+		return store.Session{}, err
+	}
+	if err := a.mayIn(r.Context(), agent.Space, editorRole); err != nil {
+		return store.Session{}, err
+	}
+	return session, nil
+}
+
+// setSessionMcpServer turns an MCP server of the space on or off for the
+// session's next turns, and returns the session.
+func (a *api) setSessionMcpServer(w http.ResponseWriter, r *http.Request) error {
+	session, err := a.sessionToSet(r)
+	if err != nil {
+		return err
+	}
+	server, err := pathID(r, "server")
+	if err != nil {
+		return err
+	}
+	var body v1.McpServerSwitch
+	if err := decode(w, r, &body); err != nil {
+		return err
+	}
+	if body.Enabled == nil {
+		return invalid("enabled is required")
+	}
+	err = a.store.SetSessionMcpServer(r.Context(), session.ID, server, *body.Enabled)
+	if errors.Is(err, store.ErrNoMcpServer) {
+		return errNotFound
+	}
+	if err != nil {
+		return err
+	}
+	return a.respondSession(w, r, session)
+}
+
+// resetSessionMcpServers gives the session's next turns its agent's MCP
+// servers again, and returns the session.
+func (a *api) resetSessionMcpServers(w http.ResponseWriter, r *http.Request) error {
+	session, err := a.sessionToSet(r)
+	if err != nil {
+		return err
+	}
+	if err := a.store.ResetSessionMcpServers(r.Context(), session.ID); err != nil {
+		return err
+	}
+	return a.respondSession(w, r, session)
 }
 
 // endSession ends the session and deletes its sandbox, and returns the ended
@@ -161,12 +261,7 @@ func (a *api) endSession(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	shown, err := a.sessionsShown(r, session)
-	if err != nil {
-		return err
-	}
-	respond(w, http.StatusOK, shown[0])
-	return nil
+	return a.respondSession(w, r, session)
 }
 
 // listTurns lists the session's turns, newest first, a page at a time: limit
@@ -237,11 +332,15 @@ func (a *api) listTurns(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// sessionEvents streams the session's events, as server-sent events: a task
-// event as each turn of the session is queued, with its sender where callers
-// sign in. A client that reconnects with Last-Event-ID gets the events after
-// that one, and a new client only those that come after it. The stream ends
-// when the client leaves or the Supervisor stops.
+// sessionEvents streams the session's events, as server-sent events: first
+// the session as it is, then a session event each time that it changes, a
+// task event as each turn of the session is queued, with its sender where
+// callers sign in, and a context event as the session's harness tells how
+// full its context is. A client that reconnects with Last-Event-ID gets the
+// task and context events after that one, and a new client those that come
+// after it, with the newest context that the log holds. The stream ends
+// after the session ends, when its life is over, when the client falls
+// behind or changes may have been missed, and when the Supervisor stops.
 func (a *api) sessionEvents(w http.ResponseWriter, r *http.Request) error {
 	session, err := a.session(r)
 	if err != nil {
@@ -249,9 +348,19 @@ func (a *api) sessionEvents(w http.ResponseWriter, r *http.Request) error {
 	}
 	ctx, stop := a.untilStopping(r.Context())
 	defer stop()
+	agent, err := a.store.Agent(ctx, session.AgentID)
+	if err != nil {
+		return err
+	}
+	// The watch begins before the session is read, so that a change after the
+	// read is told.
+	watch := a.watching.addSession(session, agent)
+	defer a.watching.remove(watch)
 	after := r.Header.Get("Last-Event-ID")
+	var newest *told
 	for after == "" {
-		// The events that the log holds already, which a new client skips.
+		// The events that the log holds already, which a new client skips but
+		// for the newest context.
 		held, err := a.events.ReadSession(ctx, session.ID, after, 0)
 		if err != nil {
 			return err
@@ -259,43 +368,122 @@ func (a *api) sessionEvents(w http.ResponseWriter, r *http.Request) error {
 		if len(held) == 0 {
 			break
 		}
+		for _, event := range held {
+			if name, shown := sessionEventShown(event); name == "context" {
+				data, err := json.Marshal(shown)
+				if err != nil {
+					return err
+				}
+				newest = &told{name: name, data: data}
+			}
+		}
 		after = held[len(held)-1].ID
+	}
+	if session, err = a.store.Session(ctx, session.ID); err != nil {
+		return err
+	}
+	first, err := a.sessionTold(ctx, session)
+	if err != nil {
+		return err
 	}
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
 	flusher, _ := w.(http.Flusher)
+	// The status is sent, so errors only end the stream.
+	if writeEvent(w, "", first) != nil || first.last {
+		return nil
+	}
+	if newest != nil && writeEvent(w, "", *newest) != nil {
+		return nil
+	}
+	logged := make(chan []events.Event)
+	go func() {
+		defer close(logged)
+		for from := after; ; {
+			batch, err := a.events.ReadSession(ctx, session.ID, from, keepalive)
+			if err != nil {
+				if ctx.Err() == nil {
+					slog.ErrorContext(ctx, "read the events of a session", "session", session.ID, "error", err)
+				}
+				return
+			}
+			if len(batch) == 0 {
+				continue
+			}
+			from = batch[len(batch)-1].ID
+			select {
+			case logged <- batch:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	ends := time.NewTimer(lifeOfAStream())
+	defer ends.Stop()
+	idle := time.NewTicker(keepalive)
+	defer idle.Stop()
 	for {
 		if flusher != nil {
 			flusher.Flush()
 		}
-		batch, err := a.events.ReadSession(ctx, session.ID, after, keepalive)
-		switch {
-		case ctx.Err() != nil:
-			return nil
-		case err != nil:
-			// The response has begun: the client sees the stream end.
-			slog.ErrorContext(ctx, "read the events of a session", "session", session.ID, "error", err)
-			return nil
-		case len(batch) == 0:
-			fmt.Fprint(w, ": keep-alive\n\n")
-			continue
-		}
-		for _, event := range batch {
-			after = event.ID
-			var told events.SessionTold
-			if event.Type != events.SessionTurn || json.Unmarshal([]byte(event.Data), &told) != nil {
-				continue
-			}
-			shown := v1.SessionEvent{Task: told.Turn.String(), Seq: told.Seq}
-			if told.Sender != nil {
-				shown.Sender = &v1.Sender{Issuer: told.Sender.Issuer, Subject: told.Sender.Subject, Name: told.SenderName}
-			}
-			data, err := json.Marshal(shown)
-			if err != nil {
+		select {
+		case batch, open := <-logged:
+			if !open {
 				return nil
 			}
-			fmt.Fprintf(w, "id: %s\nevent: task\ndata: %s\n\n", event.ID, data)
+			for _, event := range batch {
+				name, shown := sessionEventShown(event)
+				if name == "" {
+					continue
+				}
+				data, err := json.Marshal(shown)
+				if err != nil {
+					return nil
+				}
+				if writeEvent(w, event.ID, told{name: name, data: data}) != nil {
+					return nil
+				}
+			}
+			idle.Reset(keepalive)
+		case event, open := <-watch.events:
+			if !open || writeEvent(w, "", event) != nil || event.last {
+				return nil
+			}
+			idle.Reset(keepalive)
+		case <-idle.C:
+			if _, err := fmt.Fprint(w, ": keep-alive\n\n"); err != nil {
+				return nil
+			}
+		case <-ends.C:
+			return nil
+		case <-ctx.Done():
+			return nil
 		}
 	}
+}
+
+// sessionEventShown returns the name and the data of an event of a session's
+// stream as a client is told it, or no name for an event that clients are
+// not told.
+func sessionEventShown(event events.Event) (string, any) {
+	switch event.Type {
+	case events.SessionTurn:
+		var told events.SessionTold
+		if json.Unmarshal([]byte(event.Data), &told) != nil {
+			return "", nil
+		}
+		shown := v1.SessionEvent{Task: told.Turn.String(), Seq: told.Seq}
+		if told.Sender != nil {
+			shown.Sender = &v1.Sender{Issuer: told.Sender.Issuer, Subject: told.Sender.Subject, Name: told.SenderName}
+		}
+		return "task", shown
+	case events.SessionContext:
+		var told events.ContextTold
+		if json.Unmarshal([]byte(event.Data), &told) != nil {
+			return "", nil
+		}
+		return "context", v1.ContextWindow{Used: told.Used, Size: told.Size}
+	}
+	return "", nil
 }

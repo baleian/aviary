@@ -14,7 +14,8 @@ aviary chat reviewer
 
 Each line is a message. The agent's answer streams back, with a line for
 each tool that it calls, its thoughts and its plan. The first message begins
-a session, whose ID the command shows. To continue the session later:
+a session, whose ID the command shows, and titles it until the agent's
+harness gives a title. To continue the session later:
 
 ```bash
 aviary chat reviewer --session 0193a8b0-4f1c-7b22-8e6d-91a3c5f7e2b4
@@ -57,10 +58,11 @@ it left off. A session also sleeps when another session needs its room.
 aviary sessions list reviewer
 ```
 
-Each session shows its title, which its harness gives it, its sandbox's
-state, and the state of its last turn. A session that was not used for
-longer than the installation keeps sandboxes ends by itself; the default
-keeps them until the session is ended.
+Each session shows its title, its sandbox's state, and the state of its
+last turn. `aviary sessions update <session> --title …` gives a session
+another title. A session that was not used for longer than the installation
+keeps sandboxes ends by itself; the default keeps them until the session is
+ended.
 
 ## End a session
 

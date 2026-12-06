@@ -65,8 +65,32 @@ async fn turn_events_are_streamed_in_order() {
         json!({
             "stop_reason": "end_turn",
             "usage": {"total_tokens": 18, "input_tokens": 11, "output_tokens": 7},
+            "context": {"used": 18},
         })
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn context_that_the_harness_tells_is_reported() {
+    let home = Home::new();
+    let runner = start(runner(&home)).await;
+    let events = runner
+        .run("t1", "context 30 200 ; say done ; context 45 200")
+        .await;
+    assert_eq!(
+        names(&events),
+        [
+            "started",
+            "context.update",
+            "message.delta",
+            "context.update",
+            "finished"
+        ]
+    );
+    assert_eq!(events[1].data, json!({"used": 30, "size": 200}));
+    assert_eq!(events[3].data, json!({"used": 45, "size": 200}));
+    // The harness told it: the usage does not stand for it.
+    assert_eq!(ending(&events).data.get("context"), None);
 }
 
 #[tokio::test(flavor = "multi_thread")]

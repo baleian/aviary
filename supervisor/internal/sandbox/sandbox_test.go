@@ -304,15 +304,23 @@ func TestCreate(t *testing.T) {
 		t.Errorf("Sandbox = %+v, %v; want the session's, asleep", seen, err)
 	}
 
-	changed := Egress{Hosts: []Host{{TLS: true, Name: "other.example.com", Port: 443}}}
-	if err := c.SetEgress(ctx, name, changed); err != nil {
-		t.Fatal(err)
+	// SetEgress reports whether the sandbox may reach a host that it could
+	// not.
+	changed := Egress{Hosts: []Host{{TLS: true, Name: "other.example.com", Port: 443}, {TLS: true, Name: "api.example.com", Port: 443}}}
+	if opened, err := c.SetEgress(ctx, name, changed); err != nil || !opened {
+		t.Fatalf("SetEgress to another host = %t, %v, want it opened", opened, err)
 	}
 	want, _ := changed.rules()
-	if rules := api.policies[name].GetRules(); api.updates != 1 || len(rules) != 1 || !proto.Equal(rules[0], want[0]) {
+	if rules := api.policies[name].GetRules(); api.updates != 1 || len(rules) != 2 || !proto.Equal(rules[0], want[0]) {
 		t.Errorf("policy after SetEgress: %v, %d updates", rules, api.updates)
 	}
-	if err := c.SetEgress(ctx, Name(uuid.New()), changed); !errors.Is(err, ErrNotFound) {
+	if opened, err := c.SetEgress(ctx, name, changed); err != nil || opened || api.updates != 1 {
+		t.Errorf("SetEgress again = %t, %v, after %d updates, want nothing changed", opened, err, api.updates)
+	}
+	if opened, err := c.SetEgress(ctx, name, egress); err != nil || opened || api.updates != 2 {
+		t.Errorf("SetEgress to fewer hosts = %t, %v, after %d updates, want it changed but not opened", opened, err, api.updates)
+	}
+	if _, err := c.SetEgress(ctx, Name(uuid.New()), changed); !errors.Is(err, ErrNotFound) {
 		t.Errorf("SetEgress of no sandbox = %v, want ErrNotFound", err)
 	}
 	if err := c.Create(ctx, Request{Session: uuid.New(), Harness: "codex"}); err == nil {

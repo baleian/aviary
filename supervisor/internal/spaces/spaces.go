@@ -98,6 +98,25 @@ func New(st *store.Store, atespaces Atespaces, agents Agents, client dynamic.Int
 	return r
 }
 
+// Watch calls changed with the name of each Space as it is declared,
+// changes or goes.
+func (r *Reconciler) Watch(changed func(name string)) {
+	named := func(object any) {
+		key, err := cache.DeletionHandlingMetaNamespaceKeyFunc(object)
+		if err != nil {
+			return
+		}
+		if _, name, err := cache.SplitMetaNamespaceKey(key); err == nil {
+			changed(name)
+		}
+	}
+	_, _ = r.informer.AddEventHandler(cache.ResourceEventHandlerFuncs{
+		AddFunc:    named,
+		UpdateFunc: func(_, object any) { named(object) },
+		DeleteFunc: named,
+	})
+}
+
 func (r *Reconciler) enqueue(object any) {
 	key, err := cache.DeletionHandlingMetaNamespaceKeyFunc(object)
 	if err != nil {

@@ -89,6 +89,7 @@ may make is refused with `403 forbidden`.
 | --- | --- |
 | `GET /v1/me`, `GET /v1/harnesses` | Anyone who signs in. |
 | `GET /v1/spaces` | Anyone who signs in, for the spaces in which they have a role. |
+| `GET /v1/spaces/{space}/events` | The space's editors and members, each told what they may see. |
 | Model providers and MCP servers | The space's editors. |
 | Agents: reading and listing | The space's editors and members. |
 | Agents: registering, changing and deleting | The space's editors. |

@@ -11,7 +11,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -345,12 +344,23 @@ func (d *Driver) attempt(ctx, following context.Context, r *run, given bool) (*s
 	}
 	// The sandbox runs although the session does not record it as awake, as
 	// when the dispatcher woke it up.
-	if turn.SandboxState != store.SandboxAwake {
+	awake := turn.SandboxState == store.SandboxAwake
+	if !awake {
 		d.awaken(ctx, r, id)
 	}
 	// The turn's provider or servers may differ from the last turn's.
-	if err := d.sandboxes.SetEgress(following, id, set.egress); err != nil {
+	opened, err := d.sandboxes.SetEgress(following, id, set.egress)
+	if err != nil {
 		return nil, fmt.Errorf("set the egress of the sandbox: %w", err)
+	}
+	if opened && awake && d.config.EgressSettles > 0 {
+		// A sandbox that was awake can still hold the policy of the turn
+		// before, which a harness that starts again would meet.
+		select {
+		case <-time.After(d.config.EgressSettles):
+		case <-following.Done():
+			return nil, following.Err()
+		}
 	}
 	// The runner may get the turn even if the request fails.
 	r.give()
@@ -677,9 +687,6 @@ var passed = map[string]bool{
 	"approval.resolved":  true,
 }
 
-// maxTitle is the most characters of a session's title that are kept.
-const maxTitle = 200
-
 // record records an event of the turn's runner. The event may have been
 // recorded already, by this or another Supervisor. record returns how the
 // turn ended, if the event ends it.
@@ -723,9 +730,16 @@ func (d *Driver) record(ctx context.Context, r *run, event sandbox.Event) (*endi
 		var told struct {
 			StopReason string       `json:"stop_reason"`
 			Usage      *store.Usage `json:"usage"`
+			// The context, where the harness told none in the turn.
+			Context json.RawMessage `json:"context"`
 		}
 		if json.Unmarshal(data, &told) != nil || told.StopReason == "" {
 			return wrong, nil
+		}
+		if told.Context != nil {
+			if err := d.tellContext(ctx, turn, told.Context); err != nil {
+				return nil, err
+			}
 		}
 		if err := d.store.SetFinished(ctx, turn.ID, told.StopReason, told.Usage); err != nil {
 			return nil, err
@@ -742,17 +756,9 @@ func (d *Driver) record(ctx context.Context, r *run, event sandbox.Event) (*endi
 			failure.Reason = store.FailureRunner
 		}
 		return &ending{failure: failure}, d.events.Receive(ctx, turn.ID, event.Seq, "", nil)
-	case "session.update":
-		var told struct {
-			Title string `json:"title"`
-		}
-		if json.Unmarshal(data, &told) != nil {
-			return wrong, nil
-		}
-		if told.Title != "" {
-			if err := d.store.SetSessionTitle(ctx, turn.SessionID, titled(told.Title)); err != nil {
-				return nil, err
-			}
+	case "context.update":
+		if err := d.tellContext(ctx, turn, data); err != nil {
+			return nil, err
 		}
 	case "approval.requested", "approval.resolved":
 		var asked struct {
@@ -782,12 +788,17 @@ func (d *Driver) record(ctx context.Context, r *run, event sandbox.Event) (*endi
 	return nil, d.events.Receive(ctx, turn.ID, event.Seq, event.Name, data)
 }
 
-// titled returns the title cut to maxTitle characters.
-func titled(title string) string {
-	if utf8.RuneCountInString(title) <= maxTitle {
-		return title
+// tellContext tells the session's clients how full the context of its
+// harness is, as data, from the turn's runner, says. What the context is
+// only shows, so data that does not tell it is dropped, and the turn goes
+// on.
+func (d *Driver) tellContext(ctx context.Context, turn store.FollowedTurn, data json.RawMessage) error {
+	var told events.ContextTold
+	if json.Unmarshal(data, &told) != nil {
+		slog.WarnContext(ctx, "drop a context that is not one", "turn", turn.ID)
+		return nil
 	}
-	return string([]rune(title)[:maxTitle])
+	return d.events.TellContext(ctx, turn.SessionID, told)
 }
 
 // limit returns the turn's deadline, and the failure to report if the turn

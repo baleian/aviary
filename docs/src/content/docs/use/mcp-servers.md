@@ -59,8 +59,15 @@ aviary agents update helper --mcp search --mcp time
 
 `--mcp` replaces all the agent's servers. The agent uses them from its next
 turn. The harness names a server's tools after the server's name, in
-lowercase letters, digits and hyphens; two servers of an agent whose names
-come out the same are numbered.
+lowercase letters, digits and hyphens; two servers of a turn whose names
+come out the same are numbered, in the order in which they were registered.
+
+## Turn servers on and off in a session
+
+A session uses its agent's servers, and an editor of the space can turn
+others of the space on for one session, or some of the agent's off, from
+the session's next turn: see
+[Sessions](../reference/api/sessions.md#mcp-servers).
 
 ## Delete a server
 
@@ -68,7 +75,7 @@ come out the same are numbered.
 aviary mcp delete search
 ```
 
-The agents that use a deleted server go on without it.
+The agents and the sessions that use a deleted server go on without it.
 
 [Registry](../reference/api/registry.md#mcp-servers) describes the server's
 fields and rules.

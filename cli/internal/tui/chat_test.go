@@ -1,0 +1,469 @@
+package tui
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"iter"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/a2aproject/a2a-go/v2/a2a"
+	"github.com/a2aproject/a2a-go/v2/a2aext/structuredinput"
+	"github.com/google/jsonschema-go/jsonschema"
+
+	v1 "aviary/api/v1"
+	"aviary/cli/internal/chat"
+)
+
+// fakeAgent is a fake of an agent over A2A: a message gets the events of the
+// script for its text, an answer those for "answer" and its task, and a
+// subscription those for "follow" and its task. A nil event in a script
+// waits until a task is cancelled.
+type fakeAgent struct {
+	mu        sync.Mutex
+	scripts   map[string][]a2a.Event
+	refusals  map[string]error
+	sent      []*a2a.Message
+	cancelled []string
+	// cancel is closed when a task is cancelled.
+	cancel chan struct{}
+}
+
+func newFakeAgent(scripts map[string][]a2a.Event) *fakeAgent {
+	return &fakeAgent{scripts: scripts, refusals: map[string]error{}, cancel: make(chan struct{})}
+}
+
+func (f *fakeAgent) SendStreamingMessage(ctx context.Context, request *a2a.SendMessageRequest) iter.Seq2[a2a.Event, error] {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sent = append(f.sent, request.Message)
+	name, _ := textOf(request.Message)
+	if request.Message.TaskID != "" {
+		name = "answer " + string(request.Message.TaskID)
+	}
+	return f.play(ctx, name)
+}
+
+func (f *fakeAgent) SubscribeToTask(ctx context.Context, request *a2a.SubscribeToTaskRequest) iter.Seq2[a2a.Event, error] {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.play(ctx, "follow "+string(request.ID))
+}
+
+func (f *fakeAgent) CancelTask(_ context.Context, request *a2a.CancelTaskRequest) (*a2a.Task, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.cancelled) == 0 {
+		close(f.cancel)
+	}
+	f.cancelled = append(f.cancelled, string(request.ID))
+	return &a2a.Task{ID: request.ID}, nil
+}
+
+// play returns the events of the script with the name.
+func (f *fakeAgent) play(ctx context.Context, name string) iter.Seq2[a2a.Event, error] {
+	script, refusal := f.scripts[name], f.refusals[name]
+	return func(yield func(a2a.Event, error) bool) {
+		if refusal != nil {
+			yield(nil, refusal)
+			return
+		}
+		for _, event := range script {
+			if event == nil {
+				select {
+				case <-f.cancel:
+				case <-ctx.Done():
+					return
+				}
+				continue
+			}
+			if !yield(event, nil) {
+				return
+			}
+		}
+	}
+}
+
+// messages returns the messages that the agent was sent.
+func (f *fakeAgent) messages() []*a2a.Message {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]*a2a.Message(nil), f.sent...)
+}
+
+// taskOf returns the task of a turn as Aviary streams it: with the message
+// that began it, and its record in the metadata.
+func taskOf(id, session string, seq int, state a2a.TaskState, said, sender string, items ...map[string]any) *a2a.Task {
+	task := &a2a.Task{ID: a2a.TaskID(id), ContextID: session, Status: a2a.TaskStatus{State: state}}
+	task.History = []*a2a.Message{a2a.NewMessage(a2a.MessageRoleUser, a2a.NewTextPart(said))}
+	record := map[string]any{"id": id, "session_id": session, "seq": seq, "state": stateOf(state), "items": items}
+	if sender != "" {
+		record["sender"] = map[string]any{"issuer": "https://idp.example.com", "subject": sender, "name": sender}
+	}
+	task.Metadata = map[string]any{chat.Activity: record}
+	return task
+}
+
+// statusOf returns the status update of a task that tells an event of its
+// turn.
+func statusOf(id, session string, state a2a.TaskState, eventType string, data map[string]any) *a2a.TaskStatusUpdateEvent {
+	event := &a2a.TaskStatusUpdateEvent{TaskID: a2a.TaskID(id), ContextID: session, Status: a2a.TaskStatus{State: state}}
+	event.Metadata = map[string]any{chat.Activity: map[string]any{"type": eventType, "data": data}}
+	return event
+}
+
+// pieceOf returns the artifact update of a task with a piece of what the
+// agent says.
+func pieceOf(id, session, text string, begins bool) *a2a.TaskArtifactUpdateEvent {
+	data := map[string]any{"text": text}
+	if begins {
+		data["begins"] = true
+	}
+	return &a2a.TaskArtifactUpdateEvent{
+		TaskID: a2a.TaskID(id), ContextID: session, Append: !begins,
+		Artifact: &a2a.Artifact{ID: "response", Parts: a2a.ContentParts{a2a.NewTextPart(text)}},
+		Metadata: map[string]any{chat.Activity: map[string]any{"type": "message.delta", "data": data}},
+	}
+}
+
+// permission is what the agent asks before it removes files.
+var permission = &structuredinput.Request{ID: "1", Schema: &jsonschema.Schema{
+	Type: "object", Title: "rm -r build",
+	Properties: map[string]*jsonschema.Schema{"option": {Type: "string", OneOf: []*jsonschema.Schema{
+		{Const: jsonschema.Ptr[any]("once"), Title: "Allow once"},
+		{Const: jsonschema.Ptr[any]("no"), Title: "Reject"},
+	}}},
+	Required: []string{"option"},
+}}
+
+// atReviewer opens the UI at the agent reviewer of team-a, with the agent.
+func atReviewer(t *testing.T, responses map[string]any, agent *fakeAgent) (*api, *app) {
+	t.Helper()
+	fake, api := serve(t, responses)
+	a := open(t, api, "team-a", agent)
+	press(t, a, "a", "enter")
+	return fake, a
+}
+
+// A new session begins with its first message, which titles it until the
+// harness gives a title, and the conversation shows the agent's turn as it
+// streams.
+func TestANewSession(t *testing.T) {
+	responses := installation()
+	sessions(responses)
+	session := v1.Session{ID: "s9", AgentID: "a1", Sandbox: "awake"}
+	responses["GET /v1/sessions/s9"] = session
+	var titles []string
+	responses["PUT /v1/sessions/s9"] = func(body string) any {
+		// As the API does, the session takes the title.
+		var titled struct{ Title string }
+		_ = json.Unmarshal([]byte(body), &titled)
+		titles = append(titles, titled.Title)
+		session.Title = titled.Title
+		responses["GET /v1/sessions/s9"] = session
+		return session
+	}
+	agent := newFakeAgent(map[string][]a2a.Event{
+		"What day is it?": {
+			taskOf("t9", "s9", 1, a2a.TaskStateSubmitted, "What day is it?", "ada"),
+			statusOf("t9", "s9", a2a.TaskStateWorking, "turn.started", nil),
+			statusOf("t9", "s9", a2a.TaskStateWorking, "session.update", map[string]any{"title": "The date"}),
+			statusOf("t9", "s9", a2a.TaskStateWorking, "thought.delta", map[string]any{"text": "The date", "begins": true}),
+			statusOf("t9", "s9", a2a.TaskStateWorking, "thought.delta", map[string]any{"text": " first."}),
+			statusOf("t9", "s9", a2a.TaskStateWorking, "tool.call", map[string]any{"id": "c1", "title": "date", "status": "pending"}),
+			statusOf("t9", "s9", a2a.TaskStateWorking, "tool.update", map[string]any{"id": "c1", "status": "completed",
+				"output": map[string]any{"stdout": "Sunday\n", "exit_code": 0}}),
+			pieceOf("t9", "s9", "It is", true),
+			pieceOf("t9", "s9", " Sunday.", false),
+			statusOf("t9", "s9", a2a.TaskStateCompleted, "turn.completed", map[string]any{"stop_reason": "end_turn"}),
+		},
+		"Thanks": {
+			taskOf("t10", "s9", 2, a2a.TaskStateWorking, "Thanks", "ada"),
+			statusOf("t10", "s9", a2a.TaskStateCompleted, "turn.completed", nil),
+		},
+	})
+	fake, a := atReviewer(t, responses, agent)
+	press(t, a, "n")
+	shows(t, a, "reviewer · New session", "A new session with reviewer: the first message begins it, and titles it.", "› Write a message")
+
+	typing(t, a, "What day is it?")
+	press(t, a, "enter")
+	shows(t, a, "reviewer · The date", "● awake", "ada › What day is it?", "∴ The date first.",
+		"⏺ date", "⎿ Sunday", "It is Sunday.")
+	fake.mu.Lock()
+	given := slices.Clone(titles)
+	fake.mu.Unlock()
+	if !slices.Equal(given, []string{"What day is it?", "The date"}) {
+		t.Errorf("the titles that the screen gave the session = %q, want its first message's, then the harness's", given)
+	}
+	if sent := agent.messages(); len(sent) != 1 || sent[0].ContextID != "" {
+		t.Errorf("the first message continues a session: %+v", sent)
+	}
+
+	typing(t, a, "Thanks")
+	press(t, a, "enter")
+	shows(t, a, "ada › Thanks")
+	if sent := agent.messages(); len(sent) != 2 || sent[1].ContextID != "s9" {
+		t.Errorf("the second message does not continue the session: %+v", sent)
+	}
+	shown := screenOf(a)
+	if strings.Index(shown, "What day is it?\n") > strings.Index(shown, "ada › Thanks") {
+		t.Errorf("the turns are not in order:\n%s", shown)
+	}
+}
+
+// When the agent's harness asks for permission, the conversation shows the
+// options in place of the input, and sends the one chosen.
+func TestAnApproval(t *testing.T) {
+	responses := installation()
+	sessions(responses)
+	asks, err := structuredinput.NewRequestEvent(&a2a.Task{ID: "t3", ContextID: "s1"}, permission,
+		a2a.NewTextPart("Permission required: rm -r build."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	asks.Metadata = map[string]any{chat.Activity: map[string]any{"type": "approval.requested", "data": map[string]any{
+		"id": "1", "tool_call": map[string]any{"title": "rm -r build"},
+		"options": []any{map[string]any{"id": "once", "name": "Allow once"}, map[string]any{"id": "no", "name": "Reject"}},
+	}}}
+	agent := newFakeAgent(map[string][]a2a.Event{
+		"Clean up": {taskOf("t3", "s1", 3, a2a.TaskStateWorking, "Clean up", "ada"), asks},
+		"answer t3": {
+			taskOf("t3", "s1", 3, a2a.TaskStateWorking, "Clean up", "ada", map[string]any{
+				"type": "approval", "id": "1", "tool_call": map[string]any{"title": "rm -r build"},
+				"options": []any{map[string]any{"id": "once", "name": "Allow once"}, map[string]any{"id": "no", "name": "Reject"}},
+				"outcome": "selected", "option_id": "no",
+			}),
+			pieceOf("t3", "s1", "I kept the build.", true),
+			statusOf("t3", "s1", a2a.TaskStateCompleted, "turn.completed", nil),
+		},
+	})
+	_, a := atReviewer(t, responses, agent)
+	press(t, a, "enter")
+	typing(t, a, "Clean up")
+	press(t, a, "enter")
+	shows(t, a, "? Permission: rm -r build", "▸ 1. Allow once", "2. Reject", "? rm -r build → waits for an answer")
+
+	press(t, a, "down", "enter")
+	sent := agent.messages()
+	if len(sent) != 2 || sent[1].TaskID != "t3" {
+		t.Fatalf("the answer was not sent to the task: %+v", sent)
+	}
+	answer, _ := json.Marshal(sent[1])
+	if !strings.Contains(string(answer), `"option":"no"`) {
+		t.Errorf("the answer = %s, want the option no", answer)
+	}
+	shows(t, a, "? rm -r build → Reject", "I kept the build.", "› Write a message")
+	if strings.Contains(screenOf(a), "Permission:") {
+		t.Errorf("the request is still asked:\n%s", screenOf(a))
+	}
+}
+
+// sessionSaid returns the events of a session's stream that tell the session.
+func sessionSaid(t *testing.T, session v1.Session) sse {
+	t.Helper()
+	encoded, err := json.Marshal(session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sse("event: session\ndata: " + string(encoded) + "\n\n")
+}
+
+// The head of a conversation follows the session as its events tell it: its
+// sandbox as it sleeps, and its MCP servers, the first three by name and the
+// rest counted.
+func TestTheSessionAsItChanges(t *testing.T) {
+	responses := installation()
+	sessions(responses)
+	responses["GET /v1/sessions/s1/events"] = sessionSaid(t, v1.Session{
+		ID: "s1", AgentID: "a1", Title: "Review the release notes", Sandbox: "asleep", McpServers: []v1.SessionMcpServer{
+			{ID: "m1", Name: "docs"}, {ID: "m2", Name: "web"}, {ID: "m3", Name: "search"}, {ID: "m4", Name: "files"}, {ID: "m5", Name: "time"},
+		},
+	})
+	_, a := atReviewer(t, responses, newFakeAgent(nil))
+	press(t, a, "enter")
+	shows(t, a, "MCP docs, web, search +2 · ○ asleep", "/mcp MCP servers")
+}
+
+// /mcp changes the MCP servers of the session's next turns, for an editor of
+// the space: those of the space that the person picks, or the agent's.
+func TestTheMcpServersOfTheSession(t *testing.T) {
+	responses := installation()
+	sessions(responses)
+	on := v1.Session{ID: "s1", AgentID: "a1", Title: "Review the release notes", Sandbox: "awake",
+		McpServers: []v1.SessionMcpServer{{ID: "m1", Name: "docs"}}}
+	responses["GET /v1/sessions/s1/events"] = sessionSaid(t, on)
+	responses["GET /v1/mcp-servers?space=team-a"] = v1.McpServers{McpServers: []v1.McpServer{docs, {ID: "m2", Name: "web", Transport: v1.TransportHTTP}}}
+	for _, route := range []string{"PUT /v1/sessions/s1/mcp-servers/m1", "PUT /v1/sessions/s1/mcp-servers/m2", "DELETE /v1/sessions/s1/mcp-servers"} {
+		responses[route] = on
+	}
+	fake, a := atReviewer(t, responses, newFakeAgent(nil))
+	press(t, a, "enter")
+	shows(t, a, "MCP docs · ● awake")
+	typing(t, a, "/mcp")
+	press(t, a, "enter")
+	// One list, with what each server's check found, and the agent's last.
+	shows(t, a, "MCP servers of the session", "docs  the agent's  ✓ 1 tool", "web  ✓ 1 tool", "↺ Back to the agent's servers")
+	press(t, a, "x", "down", "x", "enter")
+	shows(t, a, "The session takes these MCP servers from its next message.")
+	off, turnedOn := strings.TrimSpace(fake.body("PUT /v1/sessions/s1/mcp-servers/m1")), strings.TrimSpace(fake.body("PUT /v1/sessions/s1/mcp-servers/m2"))
+	if off != `{"enabled":false}` || turnedOn != `{"enabled":true}` {
+		t.Errorf("the requests sent docs %s and web %s, want docs off and web on", off, turnedOn)
+	}
+	if fake.called("DELETE /v1/sessions/s1/mcp-servers") {
+		t.Error("the session's servers were reset")
+	}
+	// The last line picks the agent's servers in the list, which enter takes.
+	typing(t, a, "/mcp")
+	press(t, a, "enter", "down", "x")
+	shows(t, a, "✓ web  ✓ 1 tool")
+	press(t, a, "down", "x")
+	shows(t, a, "✓ docs  the agent's", "• web  ✓ 1 tool", "> • ↺ Back to the agent's servers")
+	press(t, a, "enter")
+	shows(t, a, "The session takes its agent's MCP servers from its next message.")
+	if !fake.called("DELETE /v1/sessions/s1/mcp-servers") {
+		t.Error("the session's servers were not reset to the agent's")
+	}
+}
+
+// Servers of the same name are told apart by the end of their IDs, in /mcp
+// and in an agent's form: picking one picks it alone.
+func TestServersOfTheSameName(t *testing.T) {
+	first, second := "0193a8b0-aaaa-7000-8000-00000000a111", "0193a8b0-bbbb-7000-8000-00000000b222"
+	responses := installation()
+	sessions(responses)
+	responses["GET /v1/sessions/s1/events"] = sessionSaid(t, v1.Session{ID: "s1", AgentID: "a1", Sandbox: "awake"})
+	responses["GET /v1/mcp-servers?space=team-a"] = v1.McpServers{McpServers: []v1.McpServer{
+		{ID: first, Space: "team-a", Name: "web", Transport: v1.TransportHTTP},
+		{ID: second, Space: "team-a", Name: "web", Transport: v1.TransportHTTP},
+	}}
+	for _, id := range []string{first, second} {
+		responses["PUT /v1/sessions/s1/mcp-servers/"+id] = v1.Session{ID: "s1"}
+	}
+	responses["POST /v1/agents"] = v1.Agent{ID: "a2", Name: "writer"}
+	fake, a := atReviewer(t, responses, newFakeAgent(nil))
+	press(t, a, "enter")
+	typing(t, a, "/mcp")
+	press(t, a, "enter")
+	shows(t, a, "web #00a111", "web #00b222")
+	press(t, a, "x", "enter")
+	shows(t, a, "The session takes these MCP servers from its next message.")
+	if !fake.called("PUT /v1/sessions/s1/mcp-servers/"+first) || fake.called("PUT /v1/sessions/s1/mcp-servers/"+second) {
+		t.Error("picking the first of the servers named web did not turn on the first alone")
+	}
+
+	press(t, a, "esc", "esc", "n")
+	typing(t, a, "writer")
+	press(t, a, "enter", "enter", "enter", "enter", "enter")
+	shows(t, a, "MCP servers", "web #00a111", "web #00b222")
+	press(t, a, "x", "enter", "enter")
+	var sent v1.Agent
+	if err := json.Unmarshal([]byte(fake.body("POST /v1/agents")), &sent); err != nil || !slices.Equal(sent.McpServers, []string{first}) {
+		t.Errorf("the agent's servers = %v, %v, want the first web alone", sent.McpServers, err)
+	}
+}
+
+// To a member of the space, /mcp names the MCP servers of the session, which
+// the space's editors change.
+func TestTheMcpServersOfTheSessionForAMember(t *testing.T) {
+	responses := installation()
+	sessions(responses)
+	member := team
+	member.Role = "member"
+	responses["GET /v1/spaces"] = v1.Spaces{Spaces: []v1.Space{{Name: "default", Role: "member"}, member}}
+	responses["GET /v1/sessions/s1/events"] = sessionSaid(t, v1.Session{ID: "s1", AgentID: "a1", Sandbox: "awake",
+		McpServers: []v1.SessionMcpServer{{ID: "m1", Name: "docs"}, {ID: "m2", Name: "web"}}})
+	_, a := atReviewer(t, responses, newFakeAgent(nil))
+	press(t, a, "enter")
+	typing(t, a, "/mcp")
+	press(t, a, "enter")
+	shows(t, a, "MCP servers: docs, web. The space's editors change them.")
+}
+
+// The conversation follows the turns that others send in the session, and
+// a message of one's own waits in the queue below them, until esc cancels it.
+// The session's events tell how full the context is.
+func TestFollowingOthers(t *testing.T) {
+	responses := installation()
+	sessions(responses)
+	responses["GET /v1/sessions/s1/events"] = sse("id: 1-0\nevent: task\n" +
+		`data: {"task": "t3", "seq": 3, "sender": {"issuer": "https://idp.example.com", "subject": "mia", "name": "mia"}}` + "\n\n" +
+		"id: 2-0\nevent: context\n" + `data: {"used": 18342, "size": 258400}` + "\n\n")
+	agent := newFakeAgent(map[string][]a2a.Event{
+		"follow t3": {
+			taskOf("t3", "s1", 3, a2a.TaskStateWorking, "And the tests?", "mia"),
+			pieceOf("t3", "s1", "Looking at them.", true),
+			nil,
+		},
+		"Thanks": {taskOf("t4", "s1", 4, a2a.TaskStateSubmitted, "Thanks", "ada")},
+	})
+	_, a := atReviewer(t, responses, agent)
+	press(t, a, "enter")
+	shows(t, a, "mia › And the tests?", "Looking at them.", "mia's turn runs…", "● awake · context 18k/258k (7%)")
+
+	typing(t, a, "Thanks")
+	press(t, a, "enter")
+	shows(t, a, "ada › Thanks", "◌ queued", "esc: cancel your queued message")
+	shown := screenOf(a)
+	if strings.Index(shown, "mia › And the tests?") > strings.Index(shown, "ada › Thanks") {
+		t.Errorf("the queued message is not below the turn that runs:\n%s", shown)
+	}
+
+	press(t, a, "esc")
+	agent.mu.Lock()
+	cancelled := strings.Join(agent.cancelled, ",")
+	agent.mu.Unlock()
+	if cancelled != "t4" {
+		t.Errorf("cancelled %q, want the queued turn t4", cancelled)
+	}
+}
+
+// How full the context is shows its share of the window, or its tokens if
+// the size of the window is not known.
+func TestTheContextShown(t *testing.T) {
+	for window, want := range map[v1.ContextWindow]string{
+		{Used: 18342, Size: 258400}: "context 18k/258k (7%)",
+		{Used: 18342}:               "context 18k",
+		{Used: 18}:                  "context 18",
+	} {
+		if shown := contextOf(window); shown != want {
+			t.Errorf("contextOf(%+v) = %q, want %q", window, shown, want)
+		}
+	}
+}
+
+// A message that the agent does not take goes back to the input, and the
+// refusal says why.
+func TestARefusedMessage(t *testing.T) {
+	responses := installation()
+	sessions(responses)
+	agent := newFakeAgent(nil)
+	agent.refusals["Hello"] = errors.New("the queue is full")
+	_, a := atReviewer(t, responses, agent)
+	press(t, a, "enter")
+	typing(t, a, "Hello")
+	press(t, a, "enter")
+	shows(t, a, "the queue is full", "› Hello")
+	if strings.Contains(screenOf(a), "› Hello\n") && strings.Contains(screenOf(a), "ada › Hello") {
+		t.Errorf("the message is left in the conversation:\n%s", screenOf(a))
+	}
+}
+
+// A session that has ended shows its turns, without the input.
+func TestAnEndedSession(t *testing.T) {
+	responses := installation()
+	sessions(responses)
+	now := time.Now()
+	responses["GET /v1/sessions/s2"] = v1.Session{ID: "s2", AgentID: "a1", Title: "Old talk", CreatedAt: now, EndedAt: &now}
+	responses["GET /v1/sessions/s2/turns?limit=50"] = v1.Turns{}
+	_, a := atReviewer(t, responses, newFakeAgent(nil))
+	press(t, a, "a", "down", "enter")
+	shows(t, a, "Old talk", "ended", "The session has ended: begin another with n on the agent's screen.")
+	if strings.Contains(screenOf(a), "Write a message") {
+		t.Errorf("an ended session takes messages:\n%s", screenOf(a))
+	}
+}

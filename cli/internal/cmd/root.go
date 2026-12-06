@@ -103,7 +103,7 @@ space.`,
 	flags.StringVar(&o.space, "space", "", "the space to create in and to list (default $AVIARY_SPACE)")
 	command.AddCommand(
 		harnessesCommand(o), spacesCommand(o), providersCommand(o), mcpCommand(o), agentsCommand(o), sessionsCommand(o),
-		chatCommand(o), whoamiCommand(o),
+		chatCommand(o), tuiCommand(o), whoamiCommand(o),
 	)
 	return command
 }

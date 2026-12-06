@@ -35,9 +35,10 @@ func TestAviary(t *testing.T) {
 	t.Run("turns", func(t *testing.T) {
 		for _, harness := range harnesses {
 			for name, test := range map[string]func(*testing.T, string){
-				"%s session continues":               continues,
-				"idle %s session sleeps and recalls": sleeps,
-				"%s agent uses MCP servers":          mcpServers,
+				"%s session continues":                    continues,
+				"idle %s session sleeps and recalls":      sleeps,
+				"%s agent uses MCP servers":               mcpServers,
+				"%s session turns MCP servers on and off": sessionMcpServers,
 			} {
 				t.Run(fmt.Sprintf(name, harness), func(t *testing.T) {
 					t.Parallel()
@@ -58,6 +59,7 @@ func TestAviary(t *testing.T) {
 			"an agent calls an agent, and only over A2A":   agentsCall,
 			"a Space makes and deletes a space":            spacesFollowDeclarations,
 			"a space's secret store gives values by key":   secretStore,
+			"a client follows a space and a session":       follows,
 		} {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
@@ -188,6 +190,57 @@ func mcpServers(t *testing.T, harness string) {
 	if !strings.Contains(seen, "AVIARY_LLM_BASE_URL="+mockURL) || strings.Contains(seen, mockKey) || strings.Contains(seen, probe) {
 		t.Errorf("the sandbox's environment = %s, want the provider's URL and neither its key nor a header's value", seen)
 	}
+}
+
+// A session turns an MCP server of its space on, and off, for its next
+// turns, which its harness takes as it starts again, and its events tell the
+// servers that are on.
+func sessionMcpServers(t *testing.T, harness string) {
+	probe := unique("probe")
+	web := create(t, "/v1/mcp-servers", v1.McpServer{
+		Name: "web", Transport: v1.TransportHTTP, URL: "http://" + mcpHost + "/mcp",
+		Headers: []v1.Header{{Name: "authorization", Credential: *secret("Bearer " + mockKey)}, {Name: "x-probe", Credential: v1.Credential{Value: probe}}},
+	})
+	c := talk(t, agentOf(t, harness))
+	use := `use web headers {"names": ["x-probe"]}`
+	if without := c.run(use); strings.Contains(without.said(), probe) {
+		t.Fatalf("the session reached the server before it turned it on: said %q", without.said())
+	}
+	told := follow(t, "/v1/sessions/"+c.session+"/events")
+	turn := func(enabled bool) {
+		t.Helper()
+		if status := request(t, "PUT", "/v1/sessions/"+c.session+"/mcp-servers/"+web, fmt.Sprintf(`{"enabled": %t}`, enabled), nil); status != http.StatusOK {
+			t.Fatalf("PUT of the session's server: status %d", status)
+		}
+	}
+	turn(true)
+	toldOf(t, told, "session", `"id":"`+web+`"`)
+	if with := c.run(use); !strings.Contains(with.said(), "x-probe: "+probe) {
+		t.Errorf("the server that the session turned on did not get its header: said %q", with.said())
+	}
+	turn(false)
+	if off := c.run(use); strings.Contains(off.said(), "x-probe: "+probe) {
+		t.Errorf("the session reached the server that it turned off: said %q", off.said())
+	}
+}
+
+// A client follows a space and a session as they change, by any client: the
+// space's agents and the sessions of its agents, and a session's title.
+func follows(t *testing.T) {
+	space := follow(t, "/v1/spaces/default/events")
+	agent := agentOf(t, harnesses[0])
+	toldOf(t, space, "agent", `"id":"`+agent+`"`)
+	c := talk(t, agent)
+	c.run("say hello")
+	toldOf(t, space, "session", `"id":"`+c.session+`"`)
+	session := follow(t, "/v1/sessions/"+c.session+"/events")
+	toldOf(t, session, "session", `"id":"`+c.session+`"`)
+	title := unique("title")
+	if status := request(t, "PUT", "/v1/sessions/"+c.session, `{"title": "`+title+`"}`, nil); status != http.StatusOK {
+		t.Fatalf("PUT of the session's title: status %d", status)
+	}
+	toldOf(t, session, "session", title)
+	toldOf(t, space, "session", title)
 }
 
 // fetch is the instruction that has the agent get a URL in its sandbox and

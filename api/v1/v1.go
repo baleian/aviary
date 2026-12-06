@@ -59,9 +59,27 @@ type Space struct {
 	// Role is the caller's role in the space where callers sign in: "editor"
 	// or "member", or empty for an administrator without one.
 	Role string `json:"role,omitempty"`
-	// SecretStore reports whether the space declares a secret store, whose
-	// keys the values of its model providers and MCP servers can name.
-	SecretStore bool `json:"secret_store,omitempty"`
+	// SecretProvider is the secret store that the space declares, if it
+	// declares one, whose keys the values of its model providers and MCP
+	// servers can name.
+	SecretProvider *SecretProvider `json:"secret_provider,omitempty"`
+}
+
+// SecretProvider is a space's secret store, as the space declares it.
+type SecretProvider struct {
+	// Vault is a secret of a Vault or OpenBao server, whose keys hold the
+	// values.
+	Vault *VaultSecret `json:"vault,omitempty"`
+}
+
+// VaultSecret is a secret of a Vault or OpenBao server's KV version 2
+// secrets engine.
+type VaultSecret struct {
+	Address string `json:"address"`
+	// Mount is the mount path of the secrets engine, and Path the path of
+	// the secret below it.
+	Mount string `json:"mount"`
+	Path  string `json:"path"`
 }
 
 // Spaces is the response that lists the spaces, in the order of their names.
@@ -138,6 +156,24 @@ const (
 	TransportStdio = "stdio"
 )
 
+// Check is the response that tells what the Supervisor found as it asked a
+// model provider for its models, or an MCP server for its tools, as the
+// turns' requests would: whether the endpoint answered, whatever it answered,
+// and what it listed.
+type Check struct {
+	Reached bool `json:"reached"`
+	// Status is the HTTP status of the endpoint's answer, if it answered.
+	Status int `json:"status,omitempty"`
+	// Reason says why the endpoint was not reached, or why it listed nothing,
+	// and Message what the endpoint said as it refused, if it said anything.
+	Reason  string `json:"reason,omitempty"`
+	Message string `json:"message,omitempty"`
+	// Models are the names of the provider's models, and Tools those of the
+	// server's tools, sorted, if the endpoint listed them.
+	Models []string `json:"models,omitzero"`
+	Tools  []string `json:"tools,omitzero"`
+}
+
 // McpServer is an MCP server, whose tools agents can use.
 type McpServer struct {
 	ID string `json:"id"`
@@ -205,8 +241,7 @@ type Agents struct {
 type Session struct {
 	ID      string `json:"id"`
 	AgentID string `json:"agent_id"`
-	// Title is the title that the harness gave the conversation, if it gave
-	// one.
+	// Title is the title that a client gave the session, if one gave it.
 	Title     string     `json:"title,omitempty"`
 	CreatedAt time.Time  `json:"created_at"`
 	EndedAt   *time.Time `json:"ended_at,omitempty"`
@@ -224,6 +259,40 @@ type Session struct {
 	RootSession   string `json:"root_session,omitempty"`
 	// LastTurn is the session's newest turn.
 	LastTurn *Turn `json:"last_turn,omitempty"`
+	// McpServers are the MCP servers on for the session's next turns: its
+	// agent's, but those that the session turned off, and those that it
+	// turned on. A session that has ended has none.
+	McpServers []SessionMcpServer `json:"mcp_servers,omitempty"`
+}
+
+// SessionMcpServer is an MCP server on for a session's next turns: its ID,
+// and its name.
+type SessionMcpServer struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// Deleted is the data of a deleted event of GET /v1/spaces/{space}/events:
+// the kind of what is gone, "space", "agent", "provider" or "mcp_server",
+// and its ID.
+type Deleted struct {
+	Kind string `json:"kind"`
+	ID   string `json:"id"`
+}
+
+// McpServerSwitch is the body of PUT
+// /v1/sessions/{session}/mcp-servers/{server}: whether the server is on for
+// the session's next turns.
+type McpServerSwitch struct {
+	Enabled *bool `json:"enabled"`
+}
+
+// ContextWindow is how full the context of a session's harness is: Used
+// tokens of a window of Size, or 0 if the size is not known. It is the data
+// of a context event of GET /v1/sessions/{session}/events.
+type ContextWindow struct {
+	Used uint64 `json:"used"`
+	Size uint64 `json:"size,omitempty"`
 }
 
 // SessionEvent is an event of a session, as GET

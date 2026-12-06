@@ -1,0 +1,87 @@
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"log/slog"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+// The kinds of what a Change changed.
+const (
+	KindSpace     = "space"
+	KindAgent     = "agent"
+	KindProvider  = "provider"
+	KindMcpServer = "mcp_server"
+	KindSession   = "session"
+)
+
+// changesChannel is where the database tells the changes, as the triggers of
+// the migrations 00015 and 00016 do.
+const changesChannel = "aviary_changes"
+
+// Change is what a transaction changed: a space, an agent, a provider, an
+// MCP server or a session, by its ID. A change to an agent's MCP servers is
+// the agent's, and a change to a session's turns or MCP servers is the
+// session's. Space is the space of what changed, and uuid.Nil for a session
+// and for the MCP servers of an agent.
+type Change struct {
+	Kind  string    `json:"kind"`
+	ID    uuid.UUID `json:"id"`
+	Space uuid.UUID `json:"space"`
+}
+
+// WatchChanges calls changed for each change that a transaction commits,
+// through this Store or another, until ctx is done. Its connection to the
+// database can break, and changes are missed until it connects again: it
+// then calls lost, before it tells the changes that follow.
+func (s *Store) WatchChanges(ctx context.Context, changed func(Change), lost func()) {
+	for again := false; ; again = true {
+		err := s.watch(ctx, changed, func() {
+			if again {
+				lost()
+			}
+		})
+		if ctx.Err() != nil {
+			return
+		}
+		slog.WarnContext(ctx, "watch the changes in the database", "error", err)
+		select {
+		case <-time.After(time.Second):
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
+// watch listens for the changes on a connection of its own, calls listening
+// once it listens, and calls changed for each change until the connection
+// fails or ctx is done.
+func (s *Store) watch(ctx context.Context, changed func(Change), listening func()) error {
+	acquired, err := s.pool.Acquire(ctx)
+	if err != nil {
+		return err
+	}
+	// The connection waits for notices for as long as it lasts, so it leaves
+	// the pool.
+	conn := acquired.Hijack()
+	defer conn.Close(context.WithoutCancel(ctx))
+	if _, err := conn.Exec(ctx, "listen "+changesChannel); err != nil {
+		return err
+	}
+	listening()
+	for {
+		notice, err := conn.WaitForNotification(ctx)
+		if err != nil {
+			return err
+		}
+		var change Change
+		if err := json.Unmarshal([]byte(notice.Payload), &change); err != nil {
+			slog.ErrorContext(ctx, "read a change in the database", "notice", notice.Payload, "error", err)
+			continue
+		}
+		changed(change)
+	}
+}

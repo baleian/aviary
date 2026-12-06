@@ -243,10 +243,21 @@ func TestSecretStoresOfSpaces(t *testing.T) {
 	}
 	var listed v1.Spaces
 	s.request("GET", "/v1/spaces", "", &listed)
-	for _, space := range listed.Spaces {
-		if want := space.Name != "default"; space.SecretStore != want {
-			t.Errorf("the space %s has a secret store: %t, want %t", space.Name, space.SecretStore, want)
+	vaultOf := func(name string) *v1.VaultSecret {
+		for _, space := range listed.Spaces {
+			if space.Name == name && space.SecretProvider != nil {
+				return space.SecretProvider.Vault
+			}
 		}
+		return nil
+	}
+	for _, name := range []string{"team-a", "team-b"} {
+		if store := vaultOf(name); store == nil || *store != (v1.VaultSecret{Address: address, Mount: "secret", Path: path}) {
+			t.Errorf("the secret store of %s = %+v", name, store)
+		}
+	}
+	if store := vaultOf("default"); store != nil {
+		t.Errorf("the default space has a secret store: %+v", store)
 	}
 	provider := s.create("/v1/providers", `{"space": "team-a", "name": "models", "url": "https://models.example.com/v1",
 		"api_key": {"secret": {"key": "openai"}}}`)

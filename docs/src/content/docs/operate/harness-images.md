@@ -49,8 +49,10 @@ The runner talks to the harness over its standard input and output with the
   the agent finished in a turn, the harness keeps for the next turns as its
   updates told it, also when the turn was cancelled or its model failed.
 - **Events.** From `session/update`, the runner reports the agent's message
-  and thought text, tool calls and their updates, plans, and a title that
-  the harness gives the session. It advertises `session.notices`, so that a
+  and thought text, tool calls and their updates, plans, a title that the
+  harness gives the session, and how full its context is, from
+  `usage_update`, or, for a turn without one, from the usage that
+  `session/prompt` returns. It advertises `session.notices`, so that a
   harness can send warnings as notices rather than in the agent's message.
 - **Cancellation.** To cancel a turn, the runner sends `session/cancel`.
 - **Approval.** The runner passes each `session/request_permission` on to a

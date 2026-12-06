@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -30,14 +31,20 @@ func serverShown(server store.McpServer, space string) v1.McpServer {
 }
 
 // readServer decodes and validates a request to create an MCP server, or to
-// replace the server had. A server over HTTP keeps the stored secrets of its
-// headers only while its URL stays the same, so that they go to no other
-// endpoint.
+// replace the server had.
 func (a *api) readServer(w http.ResponseWriter, r *http.Request, had *store.McpServer) (store.McpServer, error) {
 	var request v1.McpServer
 	if err := decode(w, r, &request); err != nil {
 		return store.McpServer{}, err
 	}
+	return a.serverOf(r.Context(), request, had)
+}
+
+// serverOf validates an MCP server that a request gives, to create, or to
+// replace the server had. A server over HTTP keeps the stored secrets of its
+// headers only while its URL stays the same, so that they go to no other
+// endpoint.
+func (a *api) serverOf(ctx context.Context, request v1.McpServer, had *store.McpServer) (store.McpServer, error) {
 	if strings.TrimSpace(request.Name) == "" {
 		return store.McpServer{}, invalid("name is required")
 	}
@@ -52,7 +59,7 @@ func (a *api) readServer(w http.ResponseWriter, r *http.Request, had *store.McpS
 		}
 		read.ID, had = id, &store.McpServer{}
 	}
-	space, err := a.spaceOf(r.Context(), request.Space, read.Space)
+	space, err := a.spaceOf(ctx, request.Space, read.Space)
 	if err != nil {
 		return store.McpServer{}, err
 	}
@@ -67,11 +74,11 @@ func (a *api) readServer(w http.ResponseWriter, r *http.Request, had *store.McpS
 		}
 		keeps := had.Transport == store.TransportHTTP && had.URL == request.URL
 		var err error
-		name, err := a.spaceName(r.Context(), read.Space)
+		name, err := a.spaceName(ctx, read.Space)
 		if err != nil {
 			return store.McpServer{}, err
 		}
-		if read.Headers, err = a.headersOf(r.Context(), request.Headers, maxServerHeaders, true, had.Headers, keeps, read.HeaderPlace, name); err != nil {
+		if read.Headers, err = a.headersOf(ctx, request.Headers, maxServerHeaders, true, had.Headers, keeps, read.HeaderPlace, name); err != nil {
 			return store.McpServer{}, err
 		}
 		read.URL = request.URL

@@ -1,0 +1,312 @@
+package tui
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"strings"
+	"unicode/utf8"
+
+	tea "charm.land/bubbletea/v2"
+
+	v1 "aviary/api/v1"
+	"aviary/cli/internal/client"
+)
+
+// env is what the screens share: the API, and who calls it.
+type env struct {
+	ctx    context.Context
+	api    *client.Client
+	config Config
+	me     v1.Me
+	// width is the terminal's, in cells.
+	width int
+	// shiftEnter reports that the terminal tells shift+enter from enter.
+	shiftEnter bool
+}
+
+// newLine names the key that begins a new line in a field of many lines, as
+// the hints tell it: shift+enter, where the terminal tells it from enter, or
+// else ctrl+j, which does it in every terminal.
+func newLine(e *env) string {
+	if e != nil && e.shiftEnter {
+		return "shift+enter"
+	}
+	return "ctrl+j"
+}
+
+// shortcut returns the name of the key as the shortcuts take it: a letter in
+// lower case, so that a shortcut works with caps lock or shift as well.
+func shortcut(msg tea.KeyPressMsg) string {
+	name := msg.String()
+	if utf8.RuneCountInString(name) == 1 {
+		return strings.ToLower(name)
+	}
+	return name
+}
+
+// screen is a screen of the UI. The app keeps a stack of screens and shows
+// the one on top: a screen opens another by pushing it, and Esc goes back to
+// the one below.
+type screen interface {
+	// title names the screen in the path at the top.
+	title() string
+	// init returns the command that loads what the screen shows.
+	init() tea.Cmd
+	// update takes a message for the screen: a key, or what one of its
+	// commands brought.
+	update(msg tea.Msg) tea.Cmd
+	// view renders the screen in width by height cells.
+	view(width, height int) string
+	// hints are the keys that the screen takes, for the bottom line.
+	hints() []hint
+}
+
+// capturer is a screen that takes the keys that otherwise go back or quit,
+// such as a screen with a form or an input.
+type capturer interface {
+	capturing() bool
+}
+
+// resumer is a screen that loads again when the screen above it closes, as
+// after a form changed what it shows.
+type resumer interface {
+	resume() tea.Cmd
+}
+
+// fullScreen is a screen that wants all of the window, without the logo and
+// the path.
+type fullScreen interface {
+	full() bool
+}
+
+// closer is a screen that ends what it runs when it closes, such as its
+// streams.
+type closer interface {
+	close()
+}
+
+// follower is a screen that follows what changes in its space, as the screen
+// of the space reads it from the space's events.
+type follower interface {
+	follow(change spaceChange) tea.Cmd
+}
+
+// hint is a key that a screen takes, and what it does.
+type hint struct{ key, does string }
+
+// Messages between the screens and the app.
+type (
+	pushMsg   struct{ to screen }
+	popMsg    struct{}
+	statusMsg struct {
+		text   string
+		failed bool
+	}
+	// toMsg is a message for a screen, which reaches it wherever it is in the
+	// stack, and is dropped if it is gone.
+	toMsg struct {
+		to  screen
+		msg tea.Msg
+	}
+	// spaceChange is what changed in the named space, for every screen that
+	// follows it: an event of the space, or none where the screens may have
+	// missed events, and read what they show again.
+	spaceChange struct {
+		space string
+		event *client.SpaceEvent
+	}
+)
+
+// push returns the command that opens the screen.
+func push(s screen) tea.Cmd {
+	return func() tea.Msg { return pushMsg{s} }
+}
+
+// back returns the command that closes the top screen.
+func back() tea.Msg { return popMsg{} }
+
+// told returns the command that shows the text on the status line.
+func told(text string) tea.Cmd {
+	return func() tea.Msg { return statusMsg{text: text} }
+}
+
+// refused returns the command that shows why a request failed.
+func refused(err error) tea.Cmd {
+	return func() tea.Msg { return statusMsg{text: explain(err), failed: true} }
+}
+
+// explain returns why a request failed, for a person: the API's reason, and
+// what to do about a missing sign-in.
+func explain(err error) string {
+	var refusal *client.Error
+	if !errors.As(err, &refusal) {
+		return err.Error()
+	}
+	switch refusal.Status {
+	case http.StatusUnauthorized:
+		return "Sign-in required: " + refusal.Error() + ". Pass a token with --token-file or $AVIARY_TOKEN_FILE."
+	case http.StatusForbidden:
+		return "Refused: " + refusal.Error()
+	}
+	return refusal.Error()
+}
+
+// app is the UI: a stack of screens, with the status line.
+type app struct {
+	env    *env
+	stack  []screen
+	width  int
+	height int
+	status statusMsg
+}
+
+func newApp(e *env, first ...screen) *app {
+	return &app{env: e, stack: first, width: 80, height: 24}
+}
+
+func (a *app) top() screen {
+	return a.stack[len(a.stack)-1]
+}
+
+func (a *app) Init() tea.Cmd {
+	cmds := make([]tea.Cmd, len(a.stack))
+	for i, s := range a.stack {
+		cmds[i] = s.init()
+	}
+	return tea.Batch(cmds...)
+}
+
+func (a *app) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.KeyboardEnhancementsMsg:
+		a.env.shiftEnter = msg.SupportsKeyDisambiguation()
+		return a, nil
+	case tea.WindowSizeMsg:
+		a.width, a.height = msg.Width, msg.Height
+		a.env.width = msg.Width
+		return a, a.top().update(a.bodySize())
+	case tea.KeyPressMsg:
+		a.status = statusMsg{}
+		capturing := false
+		if c, ok := a.top().(capturer); ok {
+			capturing = c.capturing()
+		}
+		switch shortcut(msg) {
+		case "ctrl+c":
+			return a, tea.Quit
+		case "q":
+			if !capturing {
+				return a, tea.Quit
+			}
+		case "esc":
+			if !capturing {
+				return a, a.close()
+			}
+		}
+	case pushMsg:
+		a.stack = append(a.stack, msg.to)
+		return a, tea.Batch(msg.to.init(), msg.to.update(a.bodySize()))
+	case popMsg:
+		return a, a.close()
+	case statusMsg:
+		a.status = msg
+		return a, nil
+	case toMsg:
+		for _, s := range a.stack {
+			if s == msg.to {
+				return a, s.update(msg.msg)
+			}
+		}
+		return a, nil
+	case spaceChange:
+		var cmds []tea.Cmd
+		for _, s := range a.stack {
+			if f, ok := s.(follower); ok {
+				cmds = append(cmds, f.follow(msg))
+			}
+		}
+		return a, tea.Batch(cmds...)
+	}
+	return a, a.top().update(msg)
+}
+
+// bodySize returns the size that a screen has below the path and above the
+// keys, which a screen that sizes what it holds, such as a form, takes.
+func (a *app) bodySize() tea.WindowSizeMsg {
+	return tea.WindowSizeMsg{Width: a.width, Height: max(a.height-4, 5)}
+}
+
+// close closes the top screen, unless it is the only one, and returns what
+// the screen below does when it shows again.
+func (a *app) close() tea.Cmd {
+	if len(a.stack) == 1 {
+		return nil
+	}
+	if c, ok := a.top().(closer); ok {
+		c.close()
+	}
+	a.stack = a.stack[:len(a.stack)-1]
+	if r, ok := a.top().(resumer); ok {
+		return r.resume()
+	}
+	return nil
+}
+
+func (a *app) View() tea.View {
+	top := a.top()
+	var head []string
+	if f, ok := top.(fullScreen); !ok || !f.full() {
+		if len(a.stack) <= 2 {
+			head = append(head, logoView(a.width), "")
+		}
+		var path []string
+		for _, s := range a.stack {
+			path = append(path, s.title())
+		}
+		head = append(head, " "+brand()+mutedStyle.Render(" › ")+headingStyle.Render(strings.Join(path, " › ")), "")
+	}
+	foot := []string{" " + a.hintLine()}
+	if a.status.text != "" {
+		style := goodStyle
+		if a.status.failed {
+			style = errorStyle
+		}
+		foot = append([]string{" " + style.Render(cut(a.status.text, a.width-2))}, foot...)
+	}
+	header := strings.Join(head, "\n")
+	height := a.height - len(foot)
+	if header != "" {
+		height -= strings.Count(header, "\n") + 1
+	}
+	body := fit(top.view(a.width, max(height, 1)), a.width, max(height, 1))
+	parts := []string{body, strings.Join(foot, "\n")}
+	if header != "" {
+		parts = append([]string{header}, parts...)
+	}
+	view := tea.NewView(strings.Join(parts, "\n"))
+	view.AltScreen = true
+	view.WindowTitle = "Aviary"
+	return view
+}
+
+// hintLine returns the keys of the top screen, and the keys that every
+// screen takes.
+func (a *app) hintLine() string {
+	hints := a.top().hints()
+	capturing := false
+	if c, ok := a.top().(capturer); ok {
+		capturing = c.capturing()
+	}
+	if !capturing {
+		if len(a.stack) > 1 {
+			hints = append(hints, hint{"esc", "back"})
+		}
+		hints = append(hints, hint{"q", "quit"})
+	}
+	var parts []string
+	for _, h := range hints {
+		parts = append(parts, keyStyle.Render(h.key)+" "+mutedStyle.Render(h.does))
+	}
+	return cut(strings.Join(parts, mutedStyle.Render(" · ")), a.width-2)
+}

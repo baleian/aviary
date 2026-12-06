@@ -92,6 +92,29 @@ func (q *Queries) ClearAgentMcpServers(ctx context.Context, agentID uuid.UUID) e
 	return err
 }
 
+const clearSessionMcpServer = `-- name: ClearSessionMcpServer :exec
+delete from session_mcp_servers where session_id = $1 and mcp_server_id = $2
+`
+
+type ClearSessionMcpServerParams struct {
+	SessionID   uuid.UUID
+	McpServerID uuid.UUID
+}
+
+func (q *Queries) ClearSessionMcpServer(ctx context.Context, arg ClearSessionMcpServerParams) error {
+	_, err := q.db.Exec(ctx, clearSessionMcpServer, arg.SessionID, arg.McpServerID)
+	return err
+}
+
+const clearSessionMcpServers = `-- name: ClearSessionMcpServers :exec
+delete from session_mcp_servers where session_id = $1
+`
+
+func (q *Queries) ClearSessionMcpServers(ctx context.Context, sessionID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, clearSessionMcpServers, sessionID)
+	return err
+}
+
 const countQueuedTurns = `-- name: CountQueuedTurns :one
 select count(*) from turns where state = 'queued'
 `
@@ -1517,6 +1540,54 @@ func (q *Queries) ListProviders(ctx context.Context, spaceID *uuid.UUID) ([]Prov
 	return items, nil
 }
 
+const listSessionMcpServers = `-- name: ListSessionMcpServers :many
+select sessions.id as session_id, mcp_servers.id, mcp_servers.name
+from sessions
+join mcp_servers on mcp_servers.id in (
+    select agent_mcp_servers.mcp_server_id from agent_mcp_servers
+    where agent_mcp_servers.agent_id = sessions.agent_id
+    union all
+    select session_mcp_servers.mcp_server_id from session_mcp_servers
+    where session_mcp_servers.session_id = sessions.id and session_mcp_servers.enabled
+)
+where sessions.id = any($1::uuid[]) and sessions.ended_at is null
+  and not exists (
+    select from session_mcp_servers
+    where session_mcp_servers.session_id = sessions.id and session_mcp_servers.mcp_server_id = mcp_servers.id
+      and not session_mcp_servers.enabled
+  )
+order by sessions.id, mcp_servers.created_at, mcp_servers.id
+`
+
+type ListSessionMcpServersRow struct {
+	SessionID uuid.UUID
+	ID        uuid.UUID
+	Name      string
+}
+
+// Returns the MCP servers on for the next turns of the sessions that have not
+// ended: the servers of each session's agent that the session did not turn
+// off, and those that it turned on, in the order of the servers.
+func (q *Queries) ListSessionMcpServers(ctx context.Context, sessionIds []uuid.UUID) ([]ListSessionMcpServersRow, error) {
+	rows, err := q.db.Query(ctx, listSessionMcpServers, sessionIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListSessionMcpServersRow
+	for rows.Next() {
+		var i ListSessionMcpServersRow
+		if err := rows.Scan(&i.SessionID, &i.ID, &i.Name); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listSessions = `-- name: ListSessions :many
 select id, agent_id, title, sandbox, sandbox_state, created_at, ended_at, end_reason, parent_id, root_id, depth, owner_issuer, owner_subject from sessions where agent_id = $1 and id < $2 order by id desc limit $3
 `
@@ -2193,10 +2264,14 @@ from turns
 join sessions on sessions.id = turns.session_id
 join agents on agents.id = sessions.agent_id
 join spaces on spaces.id = agents.space_id
-join agent_mcp_servers on agent_mcp_servers.agent_id = sessions.agent_id
-join mcp_servers on mcp_servers.id = agent_mcp_servers.mcp_server_id
+join mcp_servers on mcp_servers.space_id = agents.space_id
+left join agent_mcp_servers on agent_mcp_servers.agent_id = sessions.agent_id
+  and agent_mcp_servers.mcp_server_id = mcp_servers.id
+left join session_mcp_servers on session_mcp_servers.session_id = sessions.id
+  and session_mcp_servers.mcp_server_id = mcp_servers.id
 where turns.session_id = $1 and turns.ended_at is null and turns.state = 'running'
   and mcp_servers.id = $2
+  and coalesce(session_mcp_servers.enabled, agent_mcp_servers.agent_id is not null)
 `
 
 type RunningMcpServerParams struct {
@@ -2215,7 +2290,9 @@ type RunningMcpServerRow struct {
 }
 
 // Returns the session's running turn, its agent and the agent's space, the
-// turn's sender, and the MCP server, if the agent uses the server.
+// turn's sender, and the MCP server, if the server is on in the session: if
+// the agent uses it and the session did not turn it off, or the session
+// turned it on.
 func (q *Queries) RunningMcpServer(ctx context.Context, arg RunningMcpServerParams) (RunningMcpServerRow, error) {
 	row := q.db.QueryRow(ctx, runningMcpServer, arg.SessionID, arg.ServerID)
 	var i RunningMcpServerRow
@@ -2306,6 +2383,31 @@ func (q *Queries) RunningTurn(ctx context.Context, sessionID uuid.UUID) (uuid.UU
 	return id, err
 }
 
+const sessionMcpServerBound = `-- name: SessionMcpServerBound :one
+select exists (
+    select from agent_mcp_servers
+    where agent_mcp_servers.agent_id = sessions.agent_id and agent_mcp_servers.mcp_server_id = mcp_servers.id
+) as bound
+from sessions
+join agents on agents.id = sessions.agent_id
+join mcp_servers on mcp_servers.space_id = agents.space_id
+where sessions.id = $1 and mcp_servers.id = $2
+`
+
+type SessionMcpServerBoundParams struct {
+	SessionID   uuid.UUID
+	McpServerID uuid.UUID
+}
+
+// Returns whether the session's agent uses the MCP server, if the server is
+// in the agent's space.
+func (q *Queries) SessionMcpServerBound(ctx context.Context, arg SessionMcpServerBoundParams) (bool, error) {
+	row := q.db.QueryRow(ctx, sessionMcpServerBound, arg.SessionID, arg.McpServerID)
+	var bound bool
+	err := row.Scan(&bound)
+	return bound, err
+}
+
 const setFinished = `-- name: SetFinished :exec
 update turns set stop_reason = $1::text, total_tokens = $2, input_tokens = $3,
        output_tokens = $4, thought_tokens = $5,
@@ -2376,6 +2478,23 @@ type SetSandboxStateParams struct {
 // Changes the state only while the session has the sandbox.
 func (q *Queries) SetSandboxState(ctx context.Context, arg SetSandboxStateParams) error {
 	_, err := q.db.Exec(ctx, setSandboxState, arg.State, arg.ID, arg.Sandbox)
+	return err
+}
+
+const setSessionMcpServer = `-- name: SetSessionMcpServer :exec
+insert into session_mcp_servers (session_id, mcp_server_id, enabled)
+values ($1, $2, $3)
+on conflict (session_id, mcp_server_id) do update set enabled = excluded.enabled
+`
+
+type SetSessionMcpServerParams struct {
+	SessionID   uuid.UUID
+	McpServerID uuid.UUID
+	Enabled     bool
+}
+
+func (q *Queries) SetSessionMcpServer(ctx context.Context, arg SetSessionMcpServerParams) error {
+	_, err := q.db.Exec(ctx, setSessionMcpServer, arg.SessionID, arg.McpServerID, arg.Enabled)
 	return err
 }
 

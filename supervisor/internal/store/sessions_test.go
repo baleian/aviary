@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -191,6 +192,103 @@ func TestConcurrentEndSessionAndCreateTurn(t *testing.T) {
 		default:
 			t.Fatalf("EndSession: %v, CreateTurn: %v, want exactly one to succeed", ended, accepted)
 		}
+	}
+}
+
+// A session's turns use its agent's MCP servers but those that the session
+// turns off, and the servers of the space that it turns on. In the rest it
+// follows the agent.
+func TestSessionMcpServers(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	server := func(name string, space uuid.UUID) store.McpServer {
+		t.Helper()
+		made, err := st.CreateMcpServer(ctx, store.McpServer{Space: space, Name: name, Transport: store.TransportStdio, Command: name})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return made
+	}
+	a, b, c := server("a", uuid.Nil), server("b", uuid.Nil), server("c", uuid.Nil)
+	other, err := st.CreateSpace(ctx, "other", "other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	elsewhere := server("elsewhere", other.ID)
+	agent := st.agentOf("codex")
+	uses := func(servers ...store.McpServer) {
+		t.Helper()
+		agent.McpServers = nil
+		for _, server := range servers {
+			agent.McpServers = append(agent.McpServers, server.ID)
+		}
+		if _, err := st.ReplaceAgent(ctx, agent); err != nil {
+			t.Fatal(err)
+		}
+	}
+	uses(a, b)
+	session := st.sessionOf(agent.ID)
+	on := func(want ...string) {
+		t.Helper()
+		servers, err := st.SessionMcpServers(ctx, []uuid.UUID{session})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, server := range servers[session] {
+			names = append(names, server.Name)
+		}
+		if !slices.Equal(names, want) {
+			t.Errorf("the session's servers = %v, want %v", names, want)
+		}
+	}
+	set := func(server store.McpServer, enabled bool) {
+		t.Helper()
+		if err := st.SetSessionMcpServer(ctx, session, server.ID, enabled); err != nil {
+			t.Fatal(err)
+		}
+	}
+	on("a", "b")
+	set(c, true)
+	set(a, false)
+	on("b", "c")
+	// The agent's change reaches the session, but not where the session
+	// chose.
+	uses(a)
+	on("c")
+	// A server that the session turns as its agent has it follows the agent
+	// again.
+	set(a, true)
+	uses()
+	on("c")
+	if err := st.SetSessionMcpServer(ctx, session, elsewhere.ID, true); !errors.Is(err, store.ErrNoMcpServer) {
+		t.Errorf("SetSessionMcpServer of another space's server: %v, want ErrNoMcpServer", err)
+	}
+	if err := st.SetSessionMcpServer(ctx, uuid.New(), c.ID, true); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("SetSessionMcpServer of no session: %v, want ErrNotFound", err)
+	}
+	if err := st.ResetSessionMcpServers(ctx, session); err != nil {
+		t.Fatal(err)
+	}
+	on()
+	// A deleted server is off.
+	set(c, true)
+	if err := st.DeleteMcpServer(ctx, c.ID); err != nil {
+		t.Fatal(err)
+	}
+	on()
+	// A session that has ended has none, and changes none.
+	set(b, true)
+	on("b")
+	if _, err := st.EndSession(ctx, session, ""); err != nil {
+		t.Fatal(err)
+	}
+	on()
+	if err := st.SetSessionMcpServer(ctx, session, b.ID, false); !errors.Is(err, store.ErrSessionEnded) {
+		t.Errorf("SetSessionMcpServer of an ended session: %v, want ErrSessionEnded", err)
+	}
+	if err := st.ResetSessionMcpServers(ctx, session); !errors.Is(err, store.ErrSessionEnded) {
+		t.Errorf("ResetSessionMcpServers of an ended session: %v, want ErrSessionEnded", err)
 	}
 }
 

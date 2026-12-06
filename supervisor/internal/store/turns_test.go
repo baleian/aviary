@@ -843,6 +843,22 @@ func TestOrigins(t *testing.T) {
 	if _, _, err := st.RunningMcpServer(ctx, session.ID, servers[1]); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("RunningMcpServer of a server that the agent does not use: %v, want ErrNotFound", err)
 	}
+	// What the session turns on or off counts at once, in the running turn.
+	if err := st.SetSessionMcpServer(ctx, session.ID, servers[1], true); err != nil {
+		t.Fatal(err)
+	}
+	if _, server, err := st.RunningMcpServer(ctx, session.ID, servers[1]); err != nil || server.ID != servers[1] {
+		t.Errorf("RunningMcpServer of a server that the session turned on = %+v, %v", server, err)
+	}
+	if err := st.SetSessionMcpServer(ctx, session.ID, servers[0], false); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.RunningMcpServer(ctx, session.ID, servers[0]); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("RunningMcpServer of a server that the session turned off: %v, want ErrNotFound", err)
+	}
+	if err := st.ResetSessionMcpServers(ctx, session.ID); err != nil {
+		t.Fatal(err)
+	}
 	st.end(first.ID, true, store.Failure{})
 	if err := running(); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("RunningProvider after the turn ended: %v, want ErrNotFound", err)

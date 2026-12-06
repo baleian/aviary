@@ -1568,6 +1568,83 @@ func TestTheMcpServersOfATurn(t *testing.T) {
 	}
 }
 
+// A session turns servers of its space on and off for its next turns. Servers
+// of a turn whose names come out the same are numbered, in the order in which
+// they were registered.
+func TestTheMcpServersOfASession(t *testing.T) {
+	i := install(t)
+	driver, _ := i.supervisor()
+	var servers []uuid.UUID
+	for _, name := range []string{"files", "Files", "web"} {
+		made, err := i.store.CreateMcpServer(ctx, store.McpServer{Name: name, Transport: store.TransportStdio, Command: "uvx"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		servers = append(servers, made.ID)
+	}
+	session := i.session(store.Agent{McpServers: servers[1:]})
+	names := func(given *runnertest.Turn) []string {
+		var names []string
+		for _, server := range given.McpServers {
+			names = append(names, server.Name)
+		}
+		return names
+	}
+	first := i.send(driver, session, "first")
+	given := i.service.Turn(t)
+	if got := names(given); !slices.Equal(got, []string{"files", "web"}) {
+		t.Errorf("the servers of the agent's turn = %v, want files and web", got)
+	}
+	given.Tell("started", started)
+	given.Tell("finished", finished)
+	i.ended(first.ID)
+	for server, enabled := range map[uuid.UUID]bool{servers[0]: true, servers[2]: false} {
+		if err := i.store.SetSessionMcpServer(ctx, session.ID, server, enabled); err != nil {
+			t.Fatal(err)
+		}
+	}
+	second := i.send(driver, session, "second")
+	if got := names(i.service.TurnWith(t, second.ID.String())); !slices.Equal(got, []string{"files", "files-2"}) {
+		t.Errorf("the servers of the session's next turn = %v, want files and files-2", got)
+	}
+}
+
+// A turn that opens the egress of an awake sandbox to more hosts waits for
+// the sandbox to take the change before its runner has it, since the harness
+// reaches its MCP servers as it starts again. A turn whose egress opens to
+// nothing more does not wait.
+func TestATurnWaitsForTheEgressThatItOpens(t *testing.T) {
+	const settles = time.Second
+	i := install(t, func(config *Config) { config.EgressSettles = settles })
+	driver, _ := i.supervisor()
+	web, err := i.store.CreateMcpServer(ctx, store.McpServer{Name: "web", Transport: store.TransportHTTP, URL: "https://web.example.com/mcp"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := i.session(store.Agent{})
+	run := func(text string) time.Duration {
+		t.Helper()
+		began := time.Now()
+		turn := i.send(driver, session, text)
+		given := i.service.TurnWith(t, turn.ID.String())
+		took := time.Since(began)
+		given.Tell("started", started)
+		given.Tell("finished", finished)
+		i.ended(turn.ID)
+		return took
+	}
+	run("first")
+	if err := i.store.SetSessionMcpServer(ctx, session.ID, web.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if took := run("with web"); took < settles {
+		t.Errorf("the turn that opens the egress began in %s, want at least %s", took, settles)
+	}
+	if took := run("again"); took >= settles {
+		t.Errorf("the turn with the same egress began in %s, want less than %s", took, settles)
+	}
+}
+
 // The message of a turn is kept in the store with the turn, where the turn's
 // follower finds it: a turn whose events the event log lost before it ran
 // runs with its message.
@@ -1852,23 +1929,87 @@ func TestATurnThatWaitsForAPersonSleeps(t *testing.T) {
 	}
 }
 
-// A session takes the title that its harness gives the conversation.
-func TestASessionIsTitledByItsHarness(t *testing.T) {
+// The title that a harness gives the conversation goes on to the clients,
+// and the session does not take it.
+func TestTheTitleOfTheHarnessGoesOnToClients(t *testing.T) {
 	i := install(t)
 	driver, _ := i.supervisor()
 	session := i.session(store.Agent{})
 	turn := i.send(driver, session, "hello")
 	given := i.service.Turn(t)
 	given.Tell("started", started)
-	given.Tell("session.update", map[string]string{"title": "Greetings " + strings.Repeat("é", 300)})
+	given.Tell("session.update", map[string]string{"title": "Greetings"})
 	given.Tell("finished", finished)
 	i.ended(turn.ID)
-	title := i.sessionOf(session.ID).Title
-	if !strings.HasPrefix(title, "Greetings é") || len([]rune(title)) != 200 {
-		t.Errorf("title = %q (%d characters), want the harness's, cut to 200 characters", title, len([]rune(title)))
+	if title := i.sessionOf(session.ID).Title; title != "" {
+		t.Errorf("title = %q, want none", title)
 	}
 	if told := i.toldAll(turn.ID); !slices.Equal(told, []string{events.TurnStarted, "session.update", events.TurnCompleted}) {
 		t.Errorf("events = %v", told)
+	}
+}
+
+// How full its context is, as the harness tells it, goes to the session's
+// stream rather than to the turn's. An event that does not tell it is
+// dropped, and the turn goes on.
+func TestTheContextGoesToTheSession(t *testing.T) {
+	i := install(t)
+	driver, _ := i.supervisor()
+	session := i.session(store.Agent{})
+	turn := i.send(driver, session, "hello")
+	given := i.service.Turn(t)
+	given.Tell("started", started)
+	given.Tell("context.update", map[string]int{"used": 18342, "size": 258400})
+	given.Tell("finished", finished)
+	if ended := i.ended(turn.ID); ended.State != store.TurnCompleted {
+		t.Errorf("ended turn = %+v", ended)
+	}
+	if told := i.toldAll(turn.ID); !slices.Equal(told, []string{events.TurnStarted, events.TurnCompleted}) {
+		t.Errorf("the turn's events = %v", told)
+	}
+	held, err := i.events.ReadSession(ctx, session.ID, events.Start, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var told []string
+	for _, event := range held {
+		if event.Type == events.SessionContext {
+			told = append(told, event.Data)
+		}
+	}
+	if !slices.Equal(told, []string{`{"used":18342,"size":258400}`}) {
+		t.Errorf("the session's context events = %q", told)
+	}
+
+	turn = i.send(driver, session, "again")
+	given = i.service.Turn(t)
+	given.Tell("started", started)
+	given.Tell("context.update", map[string]int{"used": -1})
+	given.Tell("finished", map[string]any{"stop_reason": "end_turn", "context": map[string]int{"used": -1}})
+	if ended := i.ended(turn.ID); ended.State != store.TurnCompleted {
+		t.Errorf("a turn with a wrong context event = %+v, %+v", ended, ended.Failure)
+	}
+	if held, err := i.events.ReadSession(ctx, session.ID, events.Start, 0); err != nil || held[len(held)-1].Type == events.SessionContext {
+		t.Errorf("the session's stream told the wrong context: %v", err)
+	}
+}
+
+// Where the harness told no context in a turn, the turn's end tells it, from
+// the usage of the turn, with no size.
+func TestTheContextOfATurnsEnd(t *testing.T) {
+	i := install(t)
+	driver, _ := i.supervisor()
+	session := i.session(store.Agent{})
+	turn := i.send(driver, session, "hello")
+	given := i.service.Turn(t)
+	given.Tell("started", started)
+	given.Tell("finished", map[string]any{"stop_reason": "end_turn", "context": map[string]int{"used": 18}})
+	if ended := i.ended(turn.ID); ended.State != store.TurnCompleted {
+		t.Errorf("ended turn = %+v", ended)
+	}
+	held, err := i.events.ReadSession(ctx, session.ID, events.Start, 0)
+	if err != nil || held[len(held)-1].Type != events.SessionContext || held[len(held)-1].Data != `{"used":18}` {
+		t.Errorf("the session's last event = %+v, %v, want the context", held[len(held)-1], err)
 	}
 }
 

@@ -675,8 +675,8 @@ for an administrator.`,
 				var rows [][]string
 				for _, space := range spaces {
 					store := "-"
-					if space.SecretStore {
-						store = "yes"
+					if provider := space.SecretProvider; provider != nil && provider.Vault != nil {
+						store = provider.Vault.Address + " " + provider.Vault.Mount + "/" + provider.Vault.Path
 					}
 					rows = append(rows, []string{space.Name, orNone(space.Role), store, space.CreatedAt.Local().Format(time.DateTime)})
 				}

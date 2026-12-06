@@ -52,6 +52,15 @@ func (r *registry) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 		r.mu.Unlock()
 		w.WriteHeader(http.StatusCreated)
 		w.Write(body)
+	case "PUT /v1/sessions/s1":
+		body, _ := io.ReadAll(request.Body)
+		r.mu.Lock()
+		r.sent[request.URL.Path] = body
+		r.mu.Unlock()
+		var session v1.Session
+		json.Unmarshal(body, &session)
+		session.ID = "s1"
+		json.NewEncoder(w).Encode(session)
 	default:
 		w.WriteHeader(http.StatusNotFound)
 		w.Write([]byte(`{"code": "not_found", "message": "no such resource"}`))
@@ -154,6 +163,25 @@ func TestRegistering(t *testing.T) {
 	}
 	if _, err := run(t, server.URL, "providers", "list", "-o", "xml"); err == nil {
 		t.Error("an output format that does not exist was taken")
+	}
+}
+
+// sessions update gives a session the title of --title, which it needs.
+func TestTitlingASession(t *testing.T) {
+	fake := &registry{sent: map[string]json.RawMessage{}}
+	server := httptest.NewServer(fake)
+	defer server.Close()
+	title := func() string {
+		var session v1.Session
+		json.Unmarshal(fake.body("/v1/sessions/s1"), &session)
+		return session.Title
+	}
+	out, err := run(t, server.URL, "sessions", "update", "s1", "--title", "Release notes")
+	if err != nil || title() != "Release notes" || !strings.Contains(out, "Release notes") {
+		t.Errorf("sessions update --title: %q, %v, sent the title %q", out, err, title())
+	}
+	if _, err := run(t, server.URL, "sessions", "update", "s1"); err == nil || !strings.Contains(err.Error(), "--title") {
+		t.Errorf("sessions update without --title: %v", err)
 	}
 }
 

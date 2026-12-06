@@ -22,12 +22,51 @@ The installation declares its [spaces](../../operate/spaces.md) with Space
 resources. `GET /v1/spaces` lists them, in the order of their names: where
 callers [sign in](../../operate/sign-in.md#roles), those in which the caller
 has a `role`, `editor` or `member`, and every space for an administrator.
-`secret_store` is set for a space that declares a
-[secret store](../../operate/spaces.md#a-spaces-secret-store).
+A space that declares a
+[secret store](../../operate/spaces.md#a-spaces-secret-store) has it in
+`secret_provider`: the server's `address`, the `mount` of its secrets engine
+and the `path` of the secret.
 
 ```json
-{"spaces": [{"name": "default", "created_at": "2026-12-01T09:00:00Z", "role": "member"}]}
+{"spaces": [
+  {"name": "default", "created_at": "2026-12-01T09:00:00Z", "role": "member"},
+  {"name": "team-a", "created_at": "2026-12-01T09:00:00Z", "role": "editor", "secret_provider": {"vault": {
+    "address": "https://vault.example.com", "mount": "secret", "path": "team-a/aviary"
+  }}}
+]}
 ```
+
+### Events of a space
+
+`GET /v1/spaces/{space}/events` tells, as server-sent events, what changes
+in the space, by any client or by Aviary, each as it is now:
+
+```http
+event: agent
+data: {"id": "0193a8b0-3e4f-7051-8c6d-7e8f9a0b1c2d", "space": "default", "name": "reviewer", "harness": "opencode", "provider": "0193a8b0-1c2d-7e3f-8a9b-0c1d2e3f4a5b", "model": "gpt-4o", "created_at": "2026-12-01T09:00:00Z", "updated_at": "2026-12-01T09:05:00Z"}
+
+event: deleted
+data: {"kind": "mcp_server", "id": "0193a8b0-2d3e-7f40-9b5c-6d7e8f9a0b1c"}
+```
+
+| Event | |
+| --- | --- |
+| `space` | The space as `GET /v1/spaces` lists it to the caller, as its declaration changes. |
+| `agent` | An agent as `GET /v1/agents/{agent}` returns it, as it is registered or changes. |
+| `provider`, `mcp_server` | For the space's editors, a provider or an MCP server as the requests that read them return it. |
+| `session` | A session of the space's agents that the caller may use, as `GET /v1/sessions/{session}` returns it, as it begins or changes: its title, its sandbox, its MCP servers, its newest turn and its end. |
+| `deleted` | What is gone: its `kind`, `space`, `agent`, `provider` or `mcp_server`, and its `id`. The stream ends after the space is gone. |
+
+The stream tells only what changes after it opens: a client reads what it
+shows after the stream opens, and again whenever it opens another, and takes
+the newest of each. Changes that come at once can come in any order. The
+stream sends a comment when it has been silent for a while, and ends after
+about five minutes, so that the next one checks the caller's token and roles
+again, when the caller loses its role in the space, when the client falls
+behind, when the Supervisor may have missed changes and when it stops:
+connect again.
+
+### Resources in spaces
 
 A request that registers a provider, an MCP server or an agent may name its
 `space`, and without one registers it in the space `default`. A resource
@@ -43,6 +82,7 @@ an editor, and the agents of those in which it has a role.
 | Request | Does |
 | --- | --- |
 | `POST /v1/providers` | Registers a provider. `201 Created` with the provider. |
+| `POST /v1/providers/check` | [Checks](#check-a-provider) a provider, without keeping it. |
 | `GET /v1/providers` | Lists the providers, oldest first: `{"providers": […]}`. |
 | `GET /v1/providers/{provider}` | Returns the provider. |
 | `PUT /v1/providers/{provider}` | Replaces the provider's name, URL, headers and key. |
@@ -88,11 +128,38 @@ A header has its form beside its name, as in
 `{"name": "x-tenant", "value": "acme"}`. Either way, the egress gateway puts
 the value into the requests, and sandboxes never get it.
 
+### Check a provider
+
+`POST /v1/providers/check` checks a provider without keeping it. The body is
+a provider as `POST /v1/providers` takes it, or, with the `id` of a kept
+one, as `PUT /v1/providers/{provider}` does, to check it with the values
+that it keeps. The Supervisor asks the endpoint for its models, at
+`GET {url}/models`, with the provider's key and headers as the turns' model
+requests carry them, or with the caller's token for a provider that takes
+the users' tokens, and tells what it found:
+
+```json
+{"reached": true, "status": 200, "models": ["gpt-4o", "gpt-4o-mini"]}
+```
+
+| Field | |
+| --- | --- |
+| `reached` | Whether the endpoint answered, whatever it answered: some endpoints do not list their models to everyone. |
+| `status` | The HTTP status of the endpoint's answer, if it answered. |
+| `reason` | Why the endpoint was not reached, such as that it did not answer within 10 seconds or refused the connection, or why it listed no models. |
+| `message` | What the endpoint said as it refused to list: the message of its error, in the JSON forms of the APIs of models, their gateways and MCP servers, or else the first line of its text. |
+| `models` | The names of the models that the endpoint listed in the OpenAI API's form, `{"data": [{"id": "…"}]}`, sorted, if it listed them. |
+
+The Supervisor asks the endpoint itself, rather than a sandbox. It does not
+reach the loopback and link-local addresses of its own host, nor the
+metadata servers of clouds, and it follows no redirect.
+
 ## MCP servers
 
 | Request | Does |
 | --- | --- |
 | `POST /v1/mcp-servers` | Registers a server. `201 Created` with the server. |
+| `POST /v1/mcp-servers/check` | [Checks](#check-an-mcp-server) a server at a URL, without keeping it. |
 | `GET /v1/mcp-servers` | Lists the servers, oldest first: `{"mcp_servers": […]}`. |
 | `GET /v1/mcp-servers/{server}` | Returns the server. |
 | `PUT /v1/mcp-servers/{server}` | Replaces the server. |
@@ -117,6 +184,18 @@ the value into the requests, and sandboxes never get it.
 | `transport` | Required. `http` for a server at a URL, over Streamable HTTP, or `stdio` for a command that the harness runs in the sandbox. |
 | `url`, `headers`, `auth` | With `http` only. As a provider's, with at most 20 headers, which may include `authorization` unless `auth` is `user_token`, and with [values](#values) of the same forms. |
 | `command`, `args`, `env` | With `stdio` only. The command, required, its arguments, and its environment variables, as an object of names and values. They reach the sandbox as they are. Names have letters, digits and `_`, and do not begin with a digit; no text has a NUL character. |
+
+### Check an MCP server
+
+`POST /v1/mcp-servers/check` checks a server at a URL as
+[`POST /v1/providers/check`](#check-a-provider) checks a provider: the body
+is a server as `POST /v1/mcp-servers` takes it, or with the `id` of a kept
+one. The Supervisor connects to the server as a harness does, with its
+headers, and asks for its tools: `tools` are their names, sorted, if it
+listed them. Where the server answered with a JSON-RPC error in their place,
+as a gateway may when the servers behind it fail, `message` is the error's.
+A server over `stdio` is not checked, since the harness runs it in the
+sandbox: `400 invalid_request`.
 
 ## Agents
 

@@ -50,7 +50,12 @@ type api struct {
 	address string
 	callers Callers
 	secrets Secrets
+	// reach sends the Supervisor's own requests to the model providers and
+	// the MCP servers, to check them.
+	reach   *http.Client
 	closing <-chan struct{}
+	// watching tells the streams of the clients what changes.
+	watching *watching
 }
 
 // Secrets are what the API keeps the secrets that requests give with.
@@ -90,9 +95,16 @@ var (
 // not before. address is where clients reach the API, such as
 // https://aviary.example.com, or empty: the API then names the address at
 // which each request reached it. callers says how the API knows who calls
-// it, and secrets what it keeps secrets with.
-func New(ctx context.Context, st *store.Store, ev *events.Streams, dr *driver.Driver, address string, callers Callers, secrets Secrets) http.Handler {
-	a := &api{store: st, events: ev, driver: dr, address: address, callers: callers, secrets: secrets, closing: ctx.Done()}
+// it, secrets what it keeps secrets with, and reach sends the Supervisor's
+// own requests to the model providers and the MCP servers.
+func New(ctx context.Context, st *store.Store, ev *events.Streams, dr *driver.Driver, address string, callers Callers, secrets Secrets,
+	reach *http.Client) http.Handler {
+	a := &api{store: st, events: ev, driver: dr, address: address, callers: callers, secrets: secrets, reach: reach, closing: ctx.Done(),
+		watching: newWatching()}
+	go a.tellChanges(ctx)
+	if callers.Spaces != nil {
+		callers.Spaces.Watch(a.spaceDeclared)
+	}
 	mux := http.NewServeMux()
 	mux.Handle("GET /healthz", handler(func(w http.ResponseWriter, _ *http.Request) error {
 		w.WriteHeader(http.StatusNoContent)
@@ -102,11 +114,13 @@ func New(ctx context.Context, st *store.Store, ev *events.Streams, dr *driver.Dr
 	mux.Handle("GET /v1/harnesses", handler(a.listHarnesses))
 	mux.Handle("GET /v1/spaces", handler(a.listSpaces))
 	mux.Handle("POST /v1/providers", handler(a.createProvider))
+	mux.Handle("POST /v1/providers/check", handler(a.checkProvider))
 	mux.Handle("GET /v1/providers", handler(a.listProviders))
 	mux.Handle("GET /v1/providers/{provider}", handler(a.getProvider))
 	mux.Handle("PUT /v1/providers/{provider}", handler(a.replaceProvider))
 	mux.Handle("DELETE /v1/providers/{provider}", handler(a.deleteProvider))
 	mux.Handle("POST /v1/mcp-servers", handler(a.createMcpServer))
+	mux.Handle("POST /v1/mcp-servers/check", handler(a.checkMcpServer))
 	mux.Handle("GET /v1/mcp-servers", handler(a.listMcpServers))
 	mux.Handle("GET /v1/mcp-servers/{server}", handler(a.getMcpServer))
 	mux.Handle("PUT /v1/mcp-servers/{server}", handler(a.replaceMcpServer))
@@ -117,9 +131,13 @@ func New(ctx context.Context, st *store.Store, ev *events.Streams, dr *driver.Dr
 	mux.Handle("PUT /v1/agents/{agent}", handler(a.replaceAgent))
 	mux.Handle("DELETE /v1/agents/{agent}", handler(a.deleteAgent))
 	mux.Handle("GET /v1/agents/{agent}/sessions", handler(a.listSessions))
+	mux.Handle("GET /v1/spaces/{space}/events", handler(a.spaceEvents))
 	mux.Handle("GET /v1/sessions/{session}", handler(a.getSession))
+	mux.Handle("PUT /v1/sessions/{session}", handler(a.replaceSession))
 	mux.Handle("GET /v1/sessions/{session}/turns", handler(a.listTurns))
 	mux.Handle("GET /v1/sessions/{session}/events", handler(a.sessionEvents))
+	mux.Handle("PUT /v1/sessions/{session}/mcp-servers/{server}", handler(a.setSessionMcpServer))
+	mux.Handle("DELETE /v1/sessions/{session}/mcp-servers", handler(a.resetSessionMcpServers))
 	mux.Handle("DELETE /v1/sessions/{session}", handler(a.endSession))
 	a.serveAgents(mux)
 	return a.logged(a.identify(mux))

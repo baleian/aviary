@@ -3,12 +3,13 @@ package driver
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/google/uuid"
 
 	"aviary/supervisor/internal/gateway"
 	"aviary/supervisor/internal/sandbox"
@@ -24,8 +25,8 @@ type setup struct {
 }
 
 // setUp returns what the turn's harness is given: the agent's model at its
-// provider's URL, and the agent's MCP servers, with placeholders in place of
-// the provider's key and of the values of headers. The sandbox may reach the
+// provider's URL, and the MCP servers on in the turn's session, with
+// placeholders in place of the provider's key and of the values of headers. The sandbox may reach the
 // installation's hosts, the provider and the servers, and the egress gateway
 // puts the key and the values into their requests.
 //
@@ -96,16 +97,23 @@ func (d *Driver) setUp(ctx context.Context, turn store.FollowedTurn) (setup, err
 		set.environment["AVIARY_A2A_URL"] = strings.TrimSuffix(d.config.SandboxAPI, "/") + "/a2a/agents"
 		set.environment["AVIARY_A2A_TOKEN"] = gateway.Placeholder
 	}
+	on, err := d.store.SessionMcpServers(ctx, []uuid.UUID{turn.SessionID})
+	if err != nil {
+		return setup{}, fmt.Errorf("get the MCP servers of the turn's session: %w", err)
+	}
+	spaceServers, err := d.store.McpServers(ctx, agent.Space)
+	if err != nil {
+		return setup{}, fmt.Errorf("get the MCP servers of the agent's space: %w", err)
+	}
+	byID := make(map[uuid.UUID]store.McpServer, len(spaceServers))
+	for _, server := range spaceServers {
+		byID[server.ID] = server
+	}
 	var servers []store.McpServer
-	for _, id := range agent.McpServers {
-		server, err := d.store.McpServer(ctx, id)
-		if errors.Is(err, store.ErrNotFound) {
-			continue
+	for _, name := range on[turn.SessionID] {
+		if server, found := byID[name.ID]; found {
+			servers = append(servers, server)
 		}
-		if err != nil {
-			return setup{}, fmt.Errorf("get MCP server: %w", err)
-		}
-		servers = append(servers, server)
 	}
 	names := serverNames(servers)
 	for i, server := range servers {
@@ -156,8 +164,8 @@ const maxServerName = 32
 // serverNames returns the name that a harness is given for each of the
 // servers, which also names the server's tools to the agent's model: the
 // server's own name in lowercase letters, digits and hyphens. Servers whose
-// names come out the same are numbered, and one whose name has none of these
-// characters is named after its ID.
+// names come out the same are numbered in their order, and one whose name has
+// none of these characters is named after its ID.
 func serverNames(servers []store.McpServer) []string {
 	names := make([]string, len(servers))
 	for i, server := range servers {

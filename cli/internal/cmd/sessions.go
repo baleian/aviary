@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -11,7 +12,7 @@ import (
 )
 
 func sessionsCommand(o *options) *cobra.Command {
-	command := &cobra.Command{Use: "sessions", Short: "List and end the sessions of agents"}
+	command := &cobra.Command{Use: "sessions", Short: "List, title and end the sessions of agents"}
 	show := func(command *cobra.Command, value any, sessions ...v1.Session) error {
 		var rows [][]string
 		for _, s := range sessions {
@@ -51,7 +52,26 @@ func sessionsCommand(o *options) *cobra.Command {
 	}
 	list.Flags().IntVar(&limit, "limit", 20, "the most sessions to list, up to 100")
 	list.Flags().StringVar(&before, "before", "", "list the sessions older than the one with this ID")
-	command.AddCommand(list, &cobra.Command{
+	var title string
+	update := &cobra.Command{
+		Use:   "update SESSION",
+		Short: "Give a session by its ID a title, or take its title away with an empty one",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(command *cobra.Command, args []string) error {
+			if !command.Flags().Changed("title") {
+				return errors.New(`update takes --title: the session's title, or "" to take it away`)
+			}
+			return o.run(command, func(ctx context.Context, api *client.Client) error {
+				session, err := api.TitleSession(ctx, args[0], title)
+				if err != nil {
+					return err
+				}
+				return show(command, session, session)
+			})
+		},
+	}
+	update.Flags().StringVar(&title, "title", "", "the session's title, at most 200 characters")
+	command.AddCommand(list, update, &cobra.Command{
 		Use:   "get SESSION",
 		Short: "Show a session by its ID",
 		Args:  cobra.ExactArgs(1),

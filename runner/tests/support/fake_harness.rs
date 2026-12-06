@@ -9,6 +9,8 @@
 //!   tool <command>     calls a tool, then reports the call completed
 //!   big <bytes>        calls a tool that returns that many bytes
 //!   plan <entry>       sends a plan with the entry
+//!   context <n> <size> tells that the context holds n tokens of a window of
+//!                      size tokens
 //!   title [<text>]     gives the session the title, or with no text sends
 //!                      session information without a title
 //!   ask [<n>]          sends n permission requests at once (default 1), then
@@ -395,6 +397,17 @@ impl Harness {
                         json!({
                             "sessionUpdate": "tool_call_update", "toolCallId": call,
                             "status": "completed", "rawOutput": {"output": output},
+                        }),
+                    );
+                }
+                "context" => {
+                    let (used, size) = rest.split_once(' ').unwrap_or((rest, "0"));
+                    self.update(
+                        session,
+                        json!({
+                            "sessionUpdate": "usage_update",
+                            "used": used.parse::<u64>().unwrap_or(0),
+                            "size": size.parse::<u64>().unwrap_or(0),
                         }),
                     );
                 }

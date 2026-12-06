@@ -45,6 +45,10 @@ type Secrets interface {
 	Secret(ctx context.Context, name, key string) (string, error)
 }
 
+// DefaultMount is the mount path of a store's secrets engine that the store
+// does not name.
+const DefaultMount = "secret"
+
 // ErrNoKey means that the store's secret has no value under a key.
 var ErrNoKey = errors.New("the secret store has no such key")
 
@@ -105,7 +109,7 @@ func (r *Reader) Values(ctx context.Context, store Store) (map[string]string, er
 	client.SetToken(token)
 	mount := store.Mount
 	if mount == "" {
-		mount = "secret"
+		mount = DefaultMount
 	}
 	secret, err := client.KVv2(mount).Get(ctx, store.Path)
 	if err != nil {
@@ -163,6 +167,15 @@ type Stores struct {
 // NewStores returns the stores that of tells, which the reader reads.
 func NewStores(reader *Reader, of func(space string) (Store, bool)) *Stores {
 	return &Stores{reader: reader, of: of}
+}
+
+// Of returns the secret store of the space, as the space declares it, if it
+// has one.
+func (s *Stores) Of(space string) (Store, bool) {
+	if s == nil {
+		return Store{}, false
+	}
+	return s.of(space)
 }
 
 // Has reports whether the space has a secret store.

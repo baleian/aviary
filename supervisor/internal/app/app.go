@@ -45,6 +45,7 @@ import (
 	"aviary/supervisor/internal/events/resp"
 	"aviary/supervisor/internal/gateway"
 	"aviary/supervisor/internal/metrics"
+	"aviary/supervisor/internal/outbound"
 	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/secret"
 	"aviary/supervisor/internal/spaces"
@@ -308,7 +309,7 @@ func serve(ctx context.Context, database string) error {
 		Sandboxes: tokens, Atespace: settings.Atespace, People: people, Admins: admins, DefaultSpace: space.Roles,
 		NameClaim: nameClaim, UserTokenHosts: tokenHosts,
 	}
-	return serveOn(ctx, on, st, ev, client, config, address, secured, callers, declared, keys, space)
+	return serveOn(ctx, on, st, ev, client, config, address, secured, callers, declared, keys, space, outbound.Client(config.Localhost))
 }
 
 // encryption reads the keys that seal the secrets that the API takes: the
@@ -419,7 +420,8 @@ type sandboxes interface {
 // nil if the installation has no encryption key, and the default space has
 // the secret store of its spec, if it declares one.
 func serveOn(ctx context.Context, on ports, st *store.Store, ev *events.Streams, sandboxes sandboxes, config driver.Config,
-	address string, secured *tls.Config, callers api.Callers, declared *declared, keys *secret.Keys, defaultSpace spaces.Spec) error {
+	address string, secured *tls.Config, callers api.Callers, declared *declared, keys *secret.Keys, defaultSpace spaces.Spec,
+	reach *http.Client) error {
 	atespace := callers.Atespace
 	m := metrics.New(slices.Sorted(maps.Keys(config.Harnesses)))
 	dr := driver.New(config, sandboxes, st, ev, m)
@@ -442,7 +444,7 @@ func serveOn(ctx context.Context, on ports, st *store.Store, ev *events.Streams,
 		}
 		return vault.Store{}, false
 	})
-	apiServer := &http.Server{Handler: api.New(ctx, st, ev, dr, address, callers, api.Secrets{Keys: keys, Stores: stores}), ReadHeaderTimeout: 10 * time.Second}
+	apiServer := &http.Server{Handler: api.New(ctx, st, ev, dr, address, callers, api.Secrets{Keys: keys, Stores: stores}, reach), ReadHeaderTimeout: 10 * time.Second}
 	// The egress gateway asks on a port of its own. A peer that disappears
 	// does not close its connections, so the server sends keepalive pings
 	// and permits the gateway's.
@@ -673,7 +675,8 @@ func gatewayTLS() (*tls.Config, error) {
 }
 
 func driverConfig() (driver.Config, error) {
-	var config driver.Config
+	// A turn waits a little longer than a sandbox keeps its egress policy.
+	config := driver.Config{EgressSettles: sandbox.EgressPolicyTTL + 500*time.Millisecond}
 	var err error
 	if config.Harnesses, err = harnessSettings(); err != nil {
 		return config, err

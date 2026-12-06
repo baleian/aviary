@@ -2,13 +2,17 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/google/uuid"
 
 	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/store"
+	"aviary/supervisor/internal/vault"
 )
 
 var errNoSpace = invalid("space must name a space: GET /v1/spaces lists them")
@@ -22,16 +26,106 @@ func (a *api) listSpaces(w http.ResponseWriter, r *http.Request) error {
 	}
 	listed := v1.Spaces{Spaces: []v1.Space{}}
 	for _, space := range spaces {
-		role := a.roleIn(r.Context(), space)
-		if role == noRole && !a.everything(r.Context()) {
-			continue
+		if shown, sees := a.spaceShown(r.Context(), space); sees {
+			listed.Spaces = append(listed.Spaces, shown)
 		}
-		listed.Spaces = append(listed.Spaces, v1.Space{
-			Name: space.Name, CreatedAt: space.CreatedAt, Role: role.String(), SecretStore: a.secrets.Stores.Has(space.Name),
-		})
 	}
 	respond(w, http.StatusOK, listed)
 	return nil
+}
+
+// spaceShown returns the space as the caller sees it, with its role in it,
+// and whether the caller sees the space: whether it has a role in it, or may
+// do everything.
+func (a *api) spaceShown(ctx context.Context, space store.Space) (v1.Space, bool) {
+	role := a.roleIn(ctx, space)
+	shown := v1.Space{Name: space.Name, CreatedAt: space.CreatedAt, Role: role.String(), SecretProvider: a.secretProviderOf(space.Name)}
+	return shown, role != noRole || a.everything(ctx)
+}
+
+// spaceEvents streams what changes in the space, as server-sent events, each
+// as it is now: the space as the caller sees it, its agents, its providers
+// and MCP servers to its editors, the sessions of its agents that the caller
+// may use, and what of them is deleted. The stream tells only what changes
+// after it opens, so a client reads what it shows after the stream opens,
+// and again whenever it opens another. The stream ends when the space is
+// deleted or the caller loses its role in it, when its life is over, when
+// the client falls behind or changes may have been missed, and when the
+// Supervisor stops.
+func (a *api) spaceEvents(w http.ResponseWriter, r *http.Request) error {
+	space, err := a.store.SpaceNamed(r.Context(), r.PathValue("space"))
+	if err != nil {
+		return err
+	}
+	if err := a.mayIn(r.Context(), space.ID, memberRole); err != nil {
+		return err
+	}
+	ctx, stop := a.untilStopping(r.Context())
+	defer stop()
+	edits := a.everything(ctx) || a.roleIn(ctx, space) >= editorRole
+	// The watch begins before the response, so that it has every change after
+	// what the client reads next.
+	watch := a.watching.addSpace(space.ID)
+	defer a.watching.remove(watch)
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	flusher, _ := w.(http.Flusher)
+	ends := time.NewTimer(lifeOfAStream())
+	defer ends.Stop()
+	idle := time.NewTicker(keepalive)
+	defer idle.Stop()
+	// The status is sent, so errors only end the stream.
+	for {
+		if flusher != nil {
+			flusher.Flush()
+		}
+		select {
+		case event, open := <-watch.events:
+			if !open {
+				return nil
+			}
+			switch {
+			case event.space != nil:
+				shown, sees := a.spaceShown(ctx, *event.space)
+				if !sees {
+					return nil
+				}
+				edits = a.everything(ctx) || a.roleIn(ctx, *event.space) >= editorRole
+				if event.data, err = json.Marshal(shown); err != nil {
+					return nil
+				}
+			case event.editors && !edits, event.session != nil && !a.mayUseSession(ctx, *event.session):
+				continue
+			}
+			if writeEvent(w, "", event) != nil || event.last {
+				return nil
+			}
+			idle.Reset(keepalive)
+		case <-idle.C:
+			if _, err := fmt.Fprint(w, ": keep-alive\n\n"); err != nil {
+				return nil
+			}
+		case <-ends.C:
+			return nil
+		case <-ctx.Done():
+			return nil
+		}
+	}
+}
+
+// secretProviderOf returns where the secret store that the space declares
+// is, or nil if it declares none.
+func (a *api) secretProviderOf(space string) *v1.SecretProvider {
+	store, found := a.secrets.Stores.Of(space)
+	if !found {
+		return nil
+	}
+	mount := store.Mount
+	if mount == "" {
+		mount = vault.DefaultMount
+	}
+	return &v1.SecretProvider{Vault: &v1.VaultSecret{Address: store.Address, Mount: mount, Path: store.Path}}
 }
 
 // spaceOf returns the space of a resource that a request creates, or
