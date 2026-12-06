@@ -371,6 +371,9 @@ func (s *chatScreen) apply(st *stream, event a2a.Event) tea.Cmd {
 	case *a2a.Task:
 		b := blockOfTask(event)
 		b.by = st
+		if prev := s.block(b.id); ended(b.state) && (prev == nil || !ended(prev.state)) && s.own(b) {
+			cmds = append(cmds, tea.Raw("\a"))
+		}
 		released := false
 		if st.task == "" {
 			// The agent took the message.
@@ -398,6 +401,7 @@ func (s *chatScreen) apply(st *stream, event a2a.Event) tea.Cmd {
 			return nil
 		}
 		eventType, data := activityOf(event.Metadata)
+		wasEnded := ended(b.state)
 		if title := b.apply(eventType, data); title != "" {
 			// The screen takes the title that the harness gives.
 			cmds = append(cmds, s.retitle(title))
@@ -405,6 +409,9 @@ func (s *chatScreen) apply(st *stream, event a2a.Event) tea.Cmd {
 		b.state = stateOf(event.Status.State)
 		if ended(b.state) && b.ended.IsZero() {
 			b.ended = time.Now()
+		}
+		if ended(b.state) && !wasEnded && s.own(b) {
+			cmds = append(cmds, tea.Raw("\a"))
 		}
 		if b.state == v1.TurnFailed && b.why == "" {
 			b.why, _ = textOf(event.Status.Message)

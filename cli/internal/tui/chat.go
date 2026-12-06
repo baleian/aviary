@@ -80,8 +80,17 @@ type chatScreen struct {
 	cancelling *turnBlock
 	// sticky reports that the conversation shows its bottom as it changes,
 	// and unseen that it changed below what is shown while it did not.
-	sticky       bool
-	unseen       bool
+	sticky bool
+	unseen bool
+	// expanded shows every thought, tool call and plan entry in full.
+	expanded bool
+	// older is set while the turns before the oldest load, and noEarlier
+	// once there are none.
+	older, noEarlier bool
+	// recalling is how many of the person's messages back the input has
+	// gone, 0 if it has not, and draft is what the input held before.
+	recalling    int
+	draft        string
 	content      string
 	contentWidth int
 	scroll       viewport.Model
@@ -122,6 +131,10 @@ type (
 	listenAgain struct{}
 	followAgain struct{ task string }
 	cancelled   struct{ err error }
+	olderLoaded struct {
+		turns []v1.Turn
+		err   error
+	}
 )
 
 func newChat(e *env, space v1.Space, agent v1.Agent, session v1.Session) *chatScreen {
@@ -310,6 +323,8 @@ func (s *chatScreen) update(msg tea.Msg) tea.Cmd {
 		}
 		s.session = msg.session
 		s.layout()
+	case olderLoaded:
+		return s.earlier(msg)
 	case streamed:
 		return s.streamed(msg)
 	case followAgain:
@@ -357,7 +372,29 @@ func (s *chatScreen) key(msg tea.KeyPressMsg) tea.Cmd {
 		return back
 	case "ctrl+x":
 		return s.cancel()
+	case "ctrl+o":
+		s.expanded = !s.expanded
+		s.refresh(false)
+		return nil
+	case "home", "end":
+		if s.input.Value() != "" {
+			break
+		}
+		if shortcut(msg) == "home" {
+			s.scroll.GotoTop()
+			s.sticky = s.scroll.AtBottom()
+		} else {
+			s.scroll.GotoBottom()
+			s.sticky = true
+		}
+		if s.sticky {
+			s.unseen = false
+		}
+		return nil
 	case "pgup", "pgdown":
+		if shortcut(msg) == "pgup" && s.scroll.AtTop() {
+			return s.loadOlder()
+		}
 		var cmd tea.Cmd
 		s.scroll, cmd = s.scroll.Update(msg)
 		s.sticky = s.scroll.AtBottom()
@@ -384,13 +421,183 @@ func (s *chatScreen) key(msg tea.KeyPressMsg) tea.Cmd {
 	if s.session.EndedAt != nil {
 		return nil
 	}
-	if msg.String() == "enter" {
+	switch shortcut(msg) {
+	case "enter":
 		return s.send()
+	case "up":
+		if s.input.Line() == 0 && s.input.LineInfo().RowOffset == 0 && s.recall(1) {
+			return nil
+		}
+	case "down":
+		if s.recalling > 0 && s.input.Line() == s.input.LineCount()-1 && s.recall(-1) {
+			return nil
+		}
+	case "tab":
+		if matches := s.matching(); len(matches) > 0 {
+			s.input.SetValue(matches[0].name + matches[0].after)
+			s.layout()
+			return nil
+		}
 	}
 	var cmd tea.Cmd
 	s.input, cmd = s.input.Update(msg)
 	s.layout()
 	return cmd
+}
+
+// recall puts one of the messages that the person sent into the input, by
+// messages further back, or forward again to what the input held before. It
+// reports whether the input has one.
+func (s *chatScreen) recall(by int) bool {
+	var sent []string
+	for _, b := range s.blocks {
+		if b.said != "" && b.issuer == s.env.me.Issuer && b.subject == s.env.me.Subject {
+			sent = append(sent, b.said)
+		}
+	}
+	to := s.recalling + by
+	if len(sent) == 0 || to < 0 {
+		return false
+	}
+	to = min(to, len(sent))
+	if s.recalling == 0 {
+		s.draft = s.input.Value()
+	}
+	s.recalling = to
+	if to == 0 {
+		s.input.SetValue(s.draft)
+	} else {
+		s.input.SetValue(sent[len(sent)-to])
+	}
+	s.layout()
+	return true
+}
+
+// loadOlder loads the turns before the oldest that the conversation shows.
+func (s *chatScreen) loadOlder() tea.Cmd {
+	oldest := 0
+	for _, b := range s.blocks {
+		if b.seq > 0 && (oldest == 0 || b.seq < oldest) {
+			oldest = b.seq
+		}
+	}
+	switch {
+	case s.older:
+		return nil
+	case s.noEarlier || oldest <= 1:
+		return told("No earlier turns.")
+	}
+	s.older = true
+	e, ctx, id := s.env, s.ctx, s.session.ID
+	return func() tea.Msg {
+		turns, err := e.api.Turns(ctx, id, oldest, turnsShown)
+		return toMsg{s, olderLoaded{turns, err}}
+	}
+}
+
+// earlier shows the turns that came before, and keeps the conversation on the
+// line that it showed.
+func (s *chatScreen) earlier(msg olderLoaded) tea.Cmd {
+	s.older = false
+	if msg.err != nil {
+		return refused(msg.err)
+	}
+	if len(msg.turns) < turnsShown {
+		s.noEarlier = true
+	}
+	if len(msg.turns) == 0 {
+		return told("No earlier turns.")
+	}
+	lines, offset, sticky := strings.Count(s.content, "\n"), s.scroll.YOffset(), s.sticky
+	for _, turn := range msg.turns {
+		if s.block(turn.ID) == nil {
+			s.put(blockOf(turn))
+		}
+	}
+	s.refresh(false)
+	if !sticky {
+		s.scroll.SetYOffset(offset + strings.Count(s.content, "\n") - lines)
+		s.unseen = false
+	}
+	return s.followAll()
+}
+
+// command is a slash command of the conversation: what it is called, what it
+// does, and what completing it adds.
+type command struct{ name, does, after string }
+
+// commands are the slash commands of a conversation.
+var commands = []command{
+	{"/copy", "copy the last answer", ""},
+	{"/help", "show the keys", ""},
+	{"/id", "show and copy the session's ID", ""},
+	{"/mcp", "change the session's MCP servers", ""},
+	{"/title", "retitle the session: /title <text>", " "},
+}
+
+// matching returns the commands that the input begins, while it holds only
+// the beginning of a command.
+func (s *chatScreen) matching() []command {
+	text := s.input.Value()
+	if !strings.HasPrefix(text, "/") || strings.ContainsAny(text, " \n") || s.asking != nil || s.session.EndedAt != nil {
+		return nil
+	}
+	var matches []command
+	for _, c := range commands {
+		if strings.HasPrefix(c.name, text) {
+			matches = append(matches, c)
+		}
+	}
+	return matches
+}
+
+// run runs the slash command that the text is, and reports whether it is one.
+func (s *chatScreen) run(text string) (tea.Cmd, bool) {
+	name, arg, _ := strings.Cut(text, " ")
+	arg = strings.TrimSpace(arg)
+	switch {
+	case name == "/mcp" && arg == "":
+		return s.mcpServers(), true
+	case name == "/help" && arg == "":
+		return push(newHelp([]helpSection{chatHelp()})), true
+	case name == "/id" && arg == "":
+		if s.session.ID == "" {
+			return told("The first message begins the session: then it has an ID."), true
+		}
+		return tea.Batch(tea.SetClipboard(s.session.ID), told("Session "+s.session.ID+" (copied)")), true
+	case name == "/copy" && arg == "":
+		if answer := s.lastAnswer(); answer != "" {
+			return tea.Batch(tea.SetClipboard(answer), told("Copied the last answer.")), true
+		}
+		return told("No answer to copy yet."), true
+	case name == "/title":
+		switch {
+		case s.session.ID == "":
+			return told("The first message begins the session: then it can be retitled."), true
+		case arg == "":
+			return told("Usage: /title <text>"), true
+		}
+		s.wanted, s.session.Title = arg, arg
+		return s.sendTitle(), true
+	}
+	return nil, false
+}
+
+// lastAnswer returns the text that the agent said in the newest turn that it
+// said something in.
+func (s *chatScreen) lastAnswer() string {
+	for _, b := range slices.Backward(s.blocks) {
+		var said []string
+		for _, it := range b.items {
+			if it.Type == "message" && strings.TrimSpace(it.Text) != "" {
+				said = append(said, strings.TrimSpace(it.Text))
+			}
+		}
+		if len(said) > 0 {
+			return strings.Join(said, "\n\n")
+		}
+	}
+	return ""
 }
 
 // cancel cancels the person's turn that runs, or else the one that waits in
@@ -442,6 +649,11 @@ func (s *chatScreen) cancelable() (*turnBlock, bool) {
 	return nil, false
 }
 
+// own reports whether the turn is the person's.
+func (s *chatScreen) own(b *turnBlock) bool {
+	return b.issuer == s.env.me.Issuer && b.subject == s.env.me.Subject
+}
+
 // mine returns the person's newest turn that runs, or else the newest one
 // that waits in the queue, or nil.
 func (s *chatScreen) mine() *turnBlock {
@@ -465,6 +677,12 @@ func (s *chatScreen) mine() *turnBlock {
 // send sends what the input holds as a message.
 func (s *chatScreen) send() tea.Cmd {
 	text := strings.TrimSpace(s.input.Value())
+	if cmd, ran := s.run(text); ran {
+		s.input.Reset()
+		s.recalling = 0
+		s.layout()
+		return cmd
+	}
 	switch {
 	case text == "":
 		return nil
@@ -476,17 +694,8 @@ func (s *chatScreen) send() tea.Cmd {
 		// Another message would begin another session.
 		return told("The first message begins the session: wait until the agent takes it.")
 	}
-	switch text {
-	case "/mcp":
-		s.input.Reset()
-		s.layout()
-		return s.mcpServers()
-	case "/help":
-		s.input.Reset()
-		s.layout()
-		return push(newHelp([]helpSection{chatHelp()}))
-	}
 	s.input.Reset()
+	s.recalling = 0
 	sent := &turnBlock{said: text, issuer: s.env.me.Issuer, subject: s.env.me.Subject, state: sending, changed: true}
 	s.put(sent)
 	message := a2a.NewMessage(a2a.MessageRoleUser, a2a.NewTextPart(text))
@@ -530,6 +739,9 @@ func (s *chatScreen) block(task string) *turnBlock {
 // put puts the turn in its place, in place of the turn of the same task.
 func (s *chatScreen) put(b *turnBlock) {
 	b.changed = true
+	if b.seen.IsZero() {
+		b.seen = time.Now()
+	}
 	if i := slices.IndexFunc(s.blocks, func(have *turnBlock) bool { return have == b || b.id != "" && have.id == b.id }); i >= 0 {
 		s.blocks[i] = b
 	} else {
@@ -551,27 +763,43 @@ func (s *chatScreen) remove(b *turnBlock) {
 
 // busy returns what goes on, as the line above the input says it, or empty.
 func (s *chatScreen) busy() string {
+	doing, _ := s.busyAt()
+	return doing
+}
+
+// busyAt returns what busy does, and since when, if it is known.
+func (s *chatScreen) busyAt() (string, time.Time) {
 	if len(s.sending) > 0 {
-		return "Sending…"
+		return "Sending…", time.Time{}
 	}
 	for _, b := range s.blocks {
 		switch {
 		case b.state != v1.TurnRunning || s.asking != nil && s.asking.turn.id == b.id:
 			continue
 		case b.issuer == s.env.me.Issuer && b.subject == s.env.me.Subject:
-			return "Working…"
+			return "Working…", firstTime(b.started, b.created, b.seen)
 		case b.sender == "":
-			return "Another turn runs…"
+			return "Another turn runs…", firstTime(b.started, b.created, b.seen)
 		}
-		return b.sender + "'s turn runs…"
+		return b.sender + "'s turn runs…", firstTime(b.started, b.created, b.seen)
 	}
 	for _, b := range s.blocks {
 		if b.state == v1.TurnQueued {
 			// Such as for the session's sandbox.
-			return "Waiting to start…"
+			return "Waiting to start…", firstTime(b.created, b.seen)
 		}
 	}
-	return ""
+	return "", time.Time{}
+}
+
+// firstTime returns the first of the times that is set.
+func firstTime(times ...time.Time) time.Time {
+	for _, t := range times {
+		if !t.IsZero() {
+			return t
+		}
+	}
+	return time.Time{}
 }
 
 // spinUp returns the command that starts the spinner if something goes on
@@ -613,7 +841,7 @@ func (s *chatScreen) refresh(bottom bool) {
 	if bottom {
 		s.sticky = true
 	}
-	content := renderBlocks(s.blocks, s.width-3)
+	content := renderBlocks(s.blocks, view{width: s.width - 3, full: s.expanded, agent: s.agent.Name})
 	if !s.sticky && s.content != "" && content != s.content && s.contentWidth == s.width {
 		s.unseen = true
 	}
@@ -633,7 +861,7 @@ func (s *chatScreen) bottomHeight() int {
 	case s.session.EndedAt != nil:
 		return 1
 	}
-	return s.input.Height() + 2
+	return s.input.Height() + 2 + len(s.matching())
 }
 
 func (s *chatScreen) view(width, height int) string {
@@ -658,7 +886,10 @@ func (s *chatScreen) view(width, height int) string {
 		body = strings.Join(lines, "\n")
 	}
 	activity := ""
-	if doing := s.busy(); doing != "" {
+	if doing, since := s.busyAt(); doing != "" {
+		if !since.IsZero() {
+			doing += " " + time.Since(since).Round(time.Second).String()
+		}
 		activity = " " + s.spin.View() + " " + warnStyle.Render(doing)
 		if does := s.cancels(); does != "" {
 			activity += mutedStyle.Render("  ctrl+x: " + does)
@@ -710,7 +941,11 @@ func (s *chatScreen) bottom(width int) string {
 	case s.session.EndedAt != nil:
 		return " " + mutedStyle.Render("The session has ended: begin another with n on the agent's screen.")
 	}
-	return box.BorderForeground(grey).Render(s.input.View())
+	var menu []string
+	for _, c := range s.matching() {
+		menu = append(menu, "  "+keyStyle.Render(pad(c.name, 8))+mutedStyle.Render(c.does))
+	}
+	return strings.Join(append(menu, box.BorderForeground(grey).Render(s.input.View())), "\n")
 }
 
 // cancels says what ctrl+x cancels, or is empty if it cancels nothing.
@@ -736,7 +971,14 @@ func (s *chatScreen) hints() []hint {
 	if s.asking != nil {
 		return []hint{{"↑↓", "choose"}, {"1-9", "answer"}, {"enter", "answer"}, {"pgup pgdn", "scroll"}, esc, {"ctrl+c", "quit"}}
 	}
-	hints := []hint{{"enter", "send"}, {newLine(s.env), "new line"}, {"/mcp", "MCP servers"}, {"/help", "keys"}, {"pgup pgdn", "scroll"}}
+	full := hint{"ctrl+o", "full view"}
+	if s.expanded {
+		full.does = "short view"
+	}
+	hints := []hint{{"enter", "send"}, {newLine(s.env), "new line"}, {"/mcp", "MCP servers"}, {"/help", "keys"}, {"pgup pgdn", "scroll"}, full}
+	if len(s.matching()) > 0 {
+		hints = append([]hint{{"tab", "complete"}}, hints...)
+	}
 	if does := s.cancels(); does != "" {
 		hints = append(hints, hint{"ctrl+x", does})
 	}

@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -22,6 +23,7 @@ type item struct {
 	Title    string          `json:"title"`
 	Kind     string          `json:"kind"`
 	Status   string          `json:"status"`
+	Input    json.RawMessage `json:"input"`
 	Output   json.RawMessage `json:"output"`
 	Outcome  string          `json:"outcome"`
 	OptionID string          `json:"option_id"`
@@ -39,7 +41,25 @@ type item struct {
 	Servers []struct {
 		Name string `json:"name"`
 	} `json:"servers"`
+	// marked is the text of a message as Markdown, in markedWidth cells,
+	// for markedText.
+	marked      string
+	markedText  string
+	markedWidth int
 }
+
+// view is how a transcript is drawn.
+type view struct {
+	width int
+	// full shows every thought, tool call and plan entry in full.
+	full bool
+	// agent is the name that heads what the agent does in a turn.
+	agent string
+}
+
+// fullLines is how many lines of a tool call's input or output the full view
+// shows.
+const fullLines = 12
 
 // turnBlock is a turn as a transcript shows it: the message that began it,
 // what the agent said and did, and how it ended.
@@ -63,14 +83,16 @@ type turnBlock struct {
 	used                    int64
 	// forgotten says what of the turn the agent no longer remembers.
 	forgotten string
+	// seen is when the screen first had the turn.
+	seen time.Time
 	// by is the stream whose task told the turn last: another stream of the
 	// same task does not change it, so that no event counts twice.
 	by *stream
-	// shown is the turn as last rendered, in shownWidth cells, until the
-	// turn changes.
-	shown      string
-	shownWidth int
-	changed    bool
+	// shown is the turn as last rendered, as shownView says, until the turn
+	// changes.
+	shown     string
+	shownView view
+	changed   bool
 }
 
 // blockOf returns the turn as a transcript shows it.
@@ -129,8 +151,9 @@ func textOf(message *a2a.Message) (string, int) {
 	return strings.Join(texts, "\n"), others
 }
 
-// render renders the turn in width cells.
-func (b turnBlock) render(width int) string {
+// render renders the turn as the view says.
+func (b *turnBlock) render(v view) string {
+	width := v.width
 	wrap := func(text string, indent int) string {
 		return lipgloss.NewStyle().Width(max(width-indent, 10)).Render(text)
 	}
@@ -162,9 +185,13 @@ func (b turnBlock) render(width int) string {
 	// previous is the kind of the item before, which a thought or a message
 	// that follows a tool call or a message is set apart from.
 	previous := ""
-	for _, it := range b.items {
+	for i := range b.items {
+		it := &b.items[i]
 		if it.Type == "message" && strings.TrimSpace(it.Text) == "" {
 			continue
+		}
+		if previous == "" && v.agent != "" && (it.Type == "message" || it.Type == "thought" || it.Type == "tool_call") {
+			lines = append(lines, "  "+mutedStyle.Render("◆ "+cut(v.agent, width-4)))
 		}
 		if (it.Type == "message" || it.Type == "thought") && (previous == "tool_call" || previous == "message") {
 			lines = append(lines, "")
@@ -172,16 +199,28 @@ func (b turnBlock) render(width int) string {
 		previous = it.Type
 		switch it.Type {
 		case "message":
-			lines = append(lines, indented(wrap(strings.TrimSpace(it.Text), 2), 2))
+			// A message that is still being said is plain until it is whole.
+			if saying := !ended(b.state) && i == len(b.items)-1; saying {
+				lines = append(lines, indented(wrap(strings.TrimSpace(it.Text), 2), 2))
+			} else {
+				lines = append(lines, indented(it.markdown(width-2), 2))
+			}
 		case "thought":
-			lines = append(lines, "  "+mutedStyle.Italic(true).Render(cut("∴ "+oneLine(it.Text), width-2)))
+			if v.full {
+				lines = append(lines, indented(mutedStyle.Italic(true).Render(wrap("∴ "+strings.TrimSpace(it.Text), 2)), 2))
+			} else {
+				lines = append(lines, "  "+mutedStyle.Italic(true).Render(cut("∴ "+oneLine(it.Text), width-2)))
+			}
 		case "tool_call":
 			title := it.Title
 			if title == "" {
 				title = it.Kind
 			}
 			lines = append(lines, "  "+toolMark(it.Status, ended(b.state))+" "+cut(title, width-6))
-			if output := outputOf(it.Output); output != "" {
+			if v.full {
+				lines = append(lines, detail("in", prettyInput(it.Input), width)...)
+				lines = append(lines, detail("out", outputOf(it.Output), width)...)
+			} else if output := outputOf(it.Output); output != "" {
 				lines = append(lines, "    "+mutedStyle.Render(cut("└ "+oneLine(output), width-6)))
 			}
 		case "plan":
@@ -192,6 +231,11 @@ func (b turnBlock) render(width int) string {
 				}
 			}
 			lines = append(lines, "  "+keyStyle.Render("☰")+mutedStyle.Render(fmt.Sprintf(" plan: %d of %d steps done", done, len(it.Entries))))
+			if v.full {
+				for _, entry := range it.Entries {
+					lines = append(lines, "    "+planMark(entry.Status)+" "+cut(oneLine(entry.Content), width-8))
+				}
+			}
 		case "approval":
 			answer := it.Outcome
 			for _, option := range it.Options {
@@ -228,6 +272,61 @@ func (b turnBlock) render(width int) string {
 		lines = append(lines, "  "+warnStyle.Render("⚠ "+b.forgotten))
 	}
 	return strings.Join(lines, "\n")
+}
+
+// markdown returns the message's text as Markdown in width cells, rendered
+// again only when the text or the width changes.
+func (it *item) markdown(width int) string {
+	if it.marked == "" || it.markedText != it.Text || it.markedWidth != width {
+		it.marked, it.markedText, it.markedWidth = markdown(strings.TrimSpace(it.Text), width), it.Text, width
+	}
+	return it.marked
+}
+
+// planMark marks a plan entry by its status.
+func planMark(status string) string {
+	switch status {
+	case "completed":
+		return goodStyle.Render("✓")
+	case "in_progress":
+		return warnStyle.Render("◐")
+	}
+	return mutedStyle.Render("○")
+}
+
+// prettyInput returns a tool call's input as indented JSON, or its text.
+func prettyInput(input json.RawMessage) string {
+	if len(input) == 0 || string(input) == "null" {
+		return ""
+	}
+	var out bytes.Buffer
+	if json.Indent(&out, input, "", "  ") != nil {
+		return strings.TrimSpace(string(input))
+	}
+	return out.String()
+}
+
+// detail returns the lines of a tool call's input or output under a label,
+// cut to fullLines lines and to width cells.
+func detail(label, text string, width int) []string {
+	text = strings.TrimRight(text, " \n\t")
+	if text == "" {
+		return nil
+	}
+	rows := strings.Split(text, "\n")
+	more := len(rows) - fullLines
+	var lines []string
+	for i, row := range rows[:min(len(rows), fullLines)] {
+		head := strings.Repeat(" ", len(label)+2)
+		if i == 0 {
+			head = label + "  "
+		}
+		lines = append(lines, "    "+mutedStyle.Render(head+cut(strings.ReplaceAll(row, "\t", "  "), width-len(label)-8)))
+	}
+	if more > 0 {
+		lines = append(lines, "    "+mutedStyle.Render(strings.Repeat(" ", len(label)+2)+fmt.Sprintf("… %d more lines", more)))
+	}
+	return lines
 }
 
 // took says when a turn ended, how long it took and how many tokens it used,
@@ -321,13 +420,13 @@ func textIn(value any) string {
 	return ""
 }
 
-// renderBlocks renders the turns, oldest first, in width cells. It renders
+// renderBlocks renders the turns, oldest first, as the view says. It renders
 // again only the turns that changed.
-func renderBlocks(blocks []*turnBlock, width int) string {
+func renderBlocks(blocks []*turnBlock, v view) string {
 	rendered := make([]string, len(blocks))
 	for i, b := range blocks {
-		if b.changed || b.shownWidth != width {
-			b.shown, b.shownWidth, b.changed = b.render(width), width, false
+		if b.changed || b.shownView != v {
+			b.shown, b.shownView, b.changed = b.render(v), v, false
 		}
 		rendered[i] = b.shown
 	}
