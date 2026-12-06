@@ -222,9 +222,11 @@ func TestSessionMcpServers(t *testing.T) {
 		for _, server := range servers {
 			agent.McpServers = append(agent.McpServers, server.ID)
 		}
-		if _, err := st.ReplaceAgent(ctx, agent); err != nil {
+		replaced, err := st.ReplaceAgent(ctx, agent)
+		if err != nil {
 			t.Fatal(err)
 		}
+		agent = replaced
 	}
 	uses(a, b)
 	session := st.sessionOf(agent.ID)

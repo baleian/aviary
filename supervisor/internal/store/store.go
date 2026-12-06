@@ -35,6 +35,9 @@ var (
 	// ErrSpaceExists means that a space that is not deleted has the name, or
 	// that a space has had the atespace.
 	ErrSpaceExists = errors.New("space exists")
+	// ErrChanged means that a resource was not replaced because it was
+	// replaced after the time that the replacement names.
+	ErrChanged = errors.New("changed")
 )
 
 // Turn states. A queued turn waits to run, a dispatching turn waits for a

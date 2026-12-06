@@ -61,7 +61,9 @@ func (s *Store) McpServers(ctx context.Context, space uuid.UUID) ([]McpServer, e
 }
 
 // ReplaceMcpServer replaces everything but the ID of the MCP server with the
-// same ID. It returns ErrNotFound if there is no such server.
+// same ID. If server.UpdatedAt is not zero, it replaces the server only if it
+// was last updated then. It returns ErrNotFound if there is no such server,
+// and ErrChanged if it was updated at another time.
 func (s *Store) ReplaceMcpServer(ctx context.Context, server McpServer) (McpServer, error) {
 	columns, err := columnsOf(server)
 	if err != nil {
@@ -70,9 +72,13 @@ func (s *Store) ReplaceMcpServer(ctx context.Context, server McpServer) (McpServ
 	row, err := s.queries.ReplaceMcpServer(ctx, db.ReplaceMcpServerParams{
 		ID: server.ID, Name: server.Name, Transport: server.Transport, Url: columns.url, Headers: columns.headers,
 		Command: columns.command, Args: columns.args, Env: columns.env, Auth: authOr(server.Auth),
+		IfUpdatedAt: optionalTime(server.UpdatedAt),
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return McpServer{}, ErrNotFound
+		if _, err := s.McpServer(ctx, server.ID); err != nil {
+			return McpServer{}, err
+		}
+		return McpServer{}, ErrChanged
 	}
 	if err != nil {
 		return McpServer{}, err

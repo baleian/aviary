@@ -184,7 +184,7 @@ func TestFetchSecret(t *testing.T) {
 	// A provider that moved gives its key only to requests to its new URL.
 	moved := in.provider
 	moved.URL, moved.APIKey, moved.Headers = "https://new.example.com/v1", store.Credential{}, nil
-	if _, err := in.store.ReplaceProvider(ctx, moved); err != nil {
+	if moved, err = in.store.ReplaceProvider(ctx, moved); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := in.fetch(key); status.Code(err) != codes.PermissionDenied {

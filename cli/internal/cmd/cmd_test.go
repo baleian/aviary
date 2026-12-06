@@ -12,16 +12,18 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	v1 "aviary/api/v1"
 )
 
-// registry is a fake API that keeps what it is sent, and the queries of the
-// lists that it is asked for.
+// registry is a fake API that keeps what it is sent, the queries of the
+// lists that it is asked for, and the If-Match of the last replacement.
 type registry struct {
-	mu    sync.Mutex
-	sent  map[string]json.RawMessage
-	asked map[string]string
+	mu      sync.Mutex
+	sent    map[string]json.RawMessage
+	asked   map[string]string
+	matched string
 }
 
 func (r *registry) ServeHTTP(w http.ResponseWriter, request *http.Request) {
@@ -47,6 +49,16 @@ func (r *registry) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 		}})
 	case "GET /v1/agents":
 		json.NewEncoder(w).Encode(v1.Agents{Agents: []v1.Agent{{ID: "01a2-4444", Name: "reviewer"}}})
+	case "GET /v1/agents/01a2-4444":
+		json.NewEncoder(w).Encode(v1.Agent{
+			ID: "01a2-4444", Name: "reviewer", Harness: "opencode", Provider: "01a2-1111", Model: "a-model", UpdatedAt: time.UnixMicro(1733480000123456),
+		})
+	case "PUT /v1/agents/01a2-4444":
+		body, _ := io.ReadAll(request.Body)
+		r.mu.Lock()
+		r.sent[request.URL.Path], r.matched = body, request.Header.Get("If-Match")
+		r.mu.Unlock()
+		w.Write(body)
 	case "GET /v1/agents/01a2-4444/sessions":
 		json.NewEncoder(w).Encode(v1.Sessions{Sessions: []v1.Session{
 			{ID: "s1", Owner: &v1.Sender{Issuer: "https://idp.example.com", Subject: "ada", Name: "Ada"}},
@@ -188,6 +200,26 @@ func TestTitlingASession(t *testing.T) {
 	}
 	if _, err := run(t, server.URL, "sessions", "update", "s1"); err == nil || !strings.Contains(err.Error(), "--title") {
 		t.Errorf("sessions update without --title: %v", err)
+	}
+}
+
+// update reads the resource, and replaces it with what its flags change only
+// if no one replaced it meanwhile.
+func TestUpdatingWhatWasRead(t *testing.T) {
+	fake := &registry{sent: map[string]json.RawMessage{}}
+	server := httptest.NewServer(fake)
+	defer server.Close()
+	if _, err := run(t, server.URL, "agents", "update", "reviewer", "--name", "renamed"); err != nil {
+		t.Fatal(err)
+	}
+	sent := fake.body("/v1/agents/01a2-4444")
+	var agent v1.Agent
+	json.Unmarshal(sent, &agent)
+	fake.mu.Lock()
+	matched := fake.matched
+	fake.mu.Unlock()
+	if agent.Name != "renamed" || agent.Model != "a-model" || matched != `"1733480000123456"` {
+		t.Errorf("agent sent = %s with If-Match %q, want the agent as read, renamed, with its version", sent, matched)
 	}
 }
 

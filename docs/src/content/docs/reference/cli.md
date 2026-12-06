@@ -54,7 +54,9 @@ show the API's fields.
 
 `create` and `update` take a file of the resource's fields, in YAML or JSON,
 with `-f`, or `-` for the standard input. Without `-f`, `update` changes only
-what its flags give.
+what its flags give, and fails if someone else changes the resource
+meanwhile. A file with `updated_at`, as `get -o yaml` writes it, replaces the
+resource only if it has not changed since then.
 
 | Flags of `providers create` and `update` | |
 | --- | --- |

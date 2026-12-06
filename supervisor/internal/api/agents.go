@@ -195,12 +195,17 @@ func (a *api) getAgent(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	w.Header().Set("ETag", v1.ETag(agent.UpdatedAt))
 	respond(w, http.StatusOK, agentShown(agent, space))
 	return nil
 }
 
 func (a *api) replaceAgent(w http.ResponseWriter, r *http.Request) error {
 	had, err := a.agent(r, editorRole)
+	if err != nil {
+		return err
+	}
+	unchanged, err := ifMatch(r, had.UpdatedAt)
 	if err != nil {
 		return err
 	}
@@ -211,6 +216,7 @@ func (a *api) replaceAgent(w http.ResponseWriter, r *http.Request) error {
 	if err := a.inSpace(r.Context(), read); err != nil {
 		return err
 	}
+	read.UpdatedAt = unchanged
 	replaced, err := a.store.ReplaceAgent(r.Context(), read)
 	if errors.Is(err, store.ErrAgentDeleted) {
 		return errNotFound

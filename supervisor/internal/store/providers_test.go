@@ -51,6 +51,18 @@ func TestProviders(t *testing.T) {
 	if _, err := st.ReplaceProvider(ctx, store.Provider{ID: uuid.New(), Name: "x", URL: "https://x.example.com"}); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("ReplaceProvider of none: %v, want ErrNotFound", err)
 	}
+	// A replacement of the provider as it was last updated takes, and one of
+	// it as it was before does not.
+	stale := created
+	stale.Name = "Stale"
+	if _, err := st.ReplaceProvider(ctx, stale); !errors.Is(err, store.ErrChanged) {
+		t.Errorf("ReplaceProvider of the provider as created: %v, want ErrChanged", err)
+	}
+	current := replaced
+	current.Name = "Current"
+	if again, err := st.ReplaceProvider(ctx, current); err != nil || again.Name != "Current" || !again.UpdatedAt.After(replaced.UpdatedAt) {
+		t.Errorf("ReplaceProvider of the provider as replaced = %+v, %v", again, err)
+	}
 	if _, err := st.Provider(ctx, uuid.New()); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("Provider of none: %v, want ErrNotFound", err)
 	}
@@ -114,6 +126,12 @@ func TestMcpServers(t *testing.T) {
 	}
 	if _, err := st.ReplaceMcpServer(ctx, store.McpServer{ID: uuid.New(), Transport: store.TransportStdio, Command: "x"}); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("ReplaceMcpServer of none: %v, want ErrNotFound", err)
+	}
+	if _, err := st.ReplaceMcpServer(ctx, remote); !errors.Is(err, store.ErrChanged) {
+		t.Errorf("ReplaceMcpServer of the server as created: %v, want ErrChanged", err)
+	}
+	if _, err := st.ReplaceMcpServer(ctx, replaced); err != nil {
+		t.Errorf("ReplaceMcpServer of the server as replaced: %v", err)
 	}
 	if _, err := st.McpServer(ctx, uuid.New()); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("McpServer of none: %v, want ErrNotFound", err)

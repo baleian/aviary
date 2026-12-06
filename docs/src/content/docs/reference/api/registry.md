@@ -77,6 +77,15 @@ those of every space without it. Where callers sign in, a list has what the
 caller may see: the providers and MCP servers of the spaces in which it is
 an editor, and the agents of those in which it has a role.
 
+### Changes by others
+
+`GET` of one provider, MCP server or agent sends its version in the `ETag`
+header, which changes with its `updated_at`. A `PUT` that sends the version
+back in `If-Match` replaces the resource only if no one replaced it since,
+and is refused with `412 changed` otherwise: read the resource again and
+redo the change. A `PUT` without `If-Match`, or with `If-Match: *`, replaces
+the resource whatever its version.
+
 ## Model providers
 
 | Request | Does |

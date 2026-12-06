@@ -14,6 +14,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	v1 "aviary/api/v1"
 )
@@ -81,9 +82,33 @@ func NotFound(err error) bool {
 	return errors.As(err, &refusal) && refusal.Status == http.StatusNotFound
 }
 
+// Changed reports whether err refuses to replace a resource because it was
+// replaced after the client read it.
+func Changed(err error) bool {
+	var refusal *Error
+	return errors.As(err, &refusal) && refusal.Status == http.StatusPreconditionFailed
+}
+
 // do sends a request with body as JSON, if it is not nil, and decodes the
 // response's body into into, if it is not nil.
 func (c *Client) do(ctx context.Context, method, path string, body, into any) error {
+	return c.send(ctx, method, path, nil, body, into)
+}
+
+// replace sends a PUT request that replaces the resource at path with body,
+// as do does. If updated, the UpdatedAt of the resource as the client read
+// it, is not zero, the API replaces the resource only if it was not replaced
+// since.
+func (c *Client) replace(ctx context.Context, path string, updated time.Time, body, into any) error {
+	header := http.Header{}
+	if !updated.IsZero() {
+		header.Set("If-Match", v1.ETag(updated))
+	}
+	return c.send(ctx, http.MethodPut, path, header, body, into)
+}
+
+// send sends a request with the header, as do does.
+func (c *Client) send(ctx context.Context, method, path string, header http.Header, body, into any) error {
 	var sent io.Reader
 	if body != nil {
 		encoded, err := json.Marshal(body)
@@ -95,6 +120,9 @@ func (c *Client) do(ctx context.Context, method, path string, body, into any) er
 	request, err := http.NewRequestWithContext(ctx, method, c.address+path, sent)
 	if err != nil {
 		return err
+	}
+	for name, values := range header {
+		request.Header[name] = values
 	}
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
@@ -179,9 +207,11 @@ func (c *Client) CreateProvider(ctx context.Context, provider v1.Provider) (v1.P
 	return created, c.do(ctx, http.MethodPost, "/v1/providers", provider, &created)
 }
 
+// ReplaceProvider replaces the provider, only if it was not replaced since
+// provider.UpdatedAt unless that is zero.
 func (c *Client) ReplaceProvider(ctx context.Context, id string, provider v1.Provider) (v1.Provider, error) {
 	var replaced v1.Provider
-	return replaced, c.do(ctx, http.MethodPut, "/v1/providers/"+url.PathEscape(id), provider, &replaced)
+	return replaced, c.replace(ctx, "/v1/providers/"+url.PathEscape(id), provider.UpdatedAt, provider, &replaced)
 }
 
 func (c *Client) DeleteProvider(ctx context.Context, id string) error {
@@ -204,9 +234,11 @@ func (c *Client) CreateMcpServer(ctx context.Context, server v1.McpServer) (v1.M
 	return created, c.do(ctx, http.MethodPost, "/v1/mcp-servers", server, &created)
 }
 
+// ReplaceMcpServer replaces the server, only if it was not replaced since
+// server.UpdatedAt unless that is zero.
 func (c *Client) ReplaceMcpServer(ctx context.Context, id string, server v1.McpServer) (v1.McpServer, error) {
 	var replaced v1.McpServer
-	return replaced, c.do(ctx, http.MethodPut, "/v1/mcp-servers/"+url.PathEscape(id), server, &replaced)
+	return replaced, c.replace(ctx, "/v1/mcp-servers/"+url.PathEscape(id), server.UpdatedAt, server, &replaced)
 }
 
 func (c *Client) DeleteMcpServer(ctx context.Context, id string) error {
@@ -229,9 +261,11 @@ func (c *Client) CreateAgent(ctx context.Context, agent v1.Agent) (v1.Agent, err
 	return created, c.do(ctx, http.MethodPost, "/v1/agents", agent, &created)
 }
 
+// ReplaceAgent replaces the agent, only if it was not replaced since
+// agent.UpdatedAt unless that is zero.
 func (c *Client) ReplaceAgent(ctx context.Context, id string, agent v1.Agent) (v1.Agent, error) {
 	var replaced v1.Agent
-	return replaced, c.do(ctx, http.MethodPut, "/v1/agents/"+url.PathEscape(id), agent, &replaced)
+	return replaced, c.replace(ctx, "/v1/agents/"+url.PathEscape(id), agent.UpdatedAt, agent, &replaced)
 }
 
 // CheckProvider checks the provider, which the API does not keep: whether

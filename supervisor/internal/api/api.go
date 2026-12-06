@@ -16,6 +16,7 @@ import (
 	"mime"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -89,6 +90,7 @@ var (
 	errInternal    = refusal(http.StatusInternalServerError, "internal", "internal error")
 	errNoBody      = refusal(http.StatusBadRequest, "invalid_request", "request body is required")
 	errNotJSON     = refusal(http.StatusUnsupportedMediaType, "unsupported_media_type", "the request body must be application/json")
+	errChanged     = refusal(http.StatusPreconditionFailed, "changed", "it changed since you read it: read it again")
 )
 
 // New returns the API handler. Its event streams end when ctx is done, if
@@ -177,6 +179,8 @@ func (h handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		failure = errAgentGone
 	case errors.Is(err, store.ErrInUse):
 		failure = errInUse
+	case errors.Is(err, store.ErrChanged):
+		failure = errChanged
 	default:
 		slog.ErrorContext(r.Context(), "request failed", "method", r.Method, "path", r.URL.Path, "error", err)
 		failure = errInternal
@@ -220,6 +224,30 @@ func queryID(r *http.Request, name string, absent uuid.UUID) (uuid.UUID, error) 
 		return uuid.Nil, invalid(name + " must be an ID")
 	}
 	return id, nil
+}
+
+// ifMatch returns when the resource that a PUT request replaces must have
+// been updated last for the request to replace it: updated, its UpdatedAt as
+// the request found it, if the request's If-Match header names its ETag, or
+// the zero time, for any time, if the request has no If-Match or If-Match: *.
+// An If-Match that names another ETag is errChanged.
+func ifMatch(r *http.Request, updated time.Time) (time.Time, error) {
+	values := r.Header.Values("If-Match")
+	if len(values) == 0 {
+		return time.Time{}, nil
+	}
+	current := v1.ETag(updated)
+	for _, value := range values {
+		for tag := range strings.SplitSeq(value, ",") {
+			switch strings.TrimSpace(tag) {
+			case "*":
+				return time.Time{}, nil
+			case current:
+				return updated, nil
+			}
+		}
+	}
+	return time.Time{}, errChanged
 }
 
 // queryBool returns the named query parameter, true or false, or false if it

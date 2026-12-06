@@ -100,6 +100,13 @@ func TestReplaceAgent(t *testing.T) {
 	if _, err := st.ReplaceAgent(ctx, wrong); !errors.Is(err, store.ErrNoProvider) {
 		t.Errorf("ReplaceAgent with an unknown provider: %v, want ErrNoProvider", err)
 	}
+	// A replacement of the agent as it was before it was last replaced is
+	// refused.
+	stale := agent
+	stale.Name = "Stale"
+	if _, err := st.ReplaceAgent(ctx, stale); !errors.Is(err, store.ErrChanged) {
+		t.Errorf("ReplaceAgent of the agent as created: %v, want ErrChanged", err)
+	}
 	if kept, err := st.Agent(ctx, agent.ID); err != nil || kept.Name != "Renamed" || !slices.Equal(kept.McpServers, []uuid.UUID{server.ID}) {
 		t.Errorf("Agent after refused replacements = %+v, %v", kept, err)
 	}

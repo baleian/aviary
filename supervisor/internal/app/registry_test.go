@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -151,6 +152,71 @@ func TestReplacedProvidersKeepTheirSecretsAtTheSameURL(t *testing.T) {
 	}
 	if after, _ = s.store.Provider(t.Context(), uuid.MustParse(id)); !after.APIKey.IsZero() || len(after.Headers) != 0 {
 		t.Errorf("stored provider = %+v, want no key and no headers", after)
+	}
+}
+
+// A GET of a provider, an MCP server or an agent tells its version in ETag,
+// which follows its updated_at. A PUT with the version in If-Match replaces
+// the resource only if no one replaced it meanwhile, and one without a
+// version, or with If-Match: *, replaces it whatever its version.
+func TestReplacingWhatWasRead(t *testing.T) {
+	t.Parallel()
+	s := install(t).supervisor()
+	provider := s.provider()
+	server := s.create("/v1/mcp-servers", `{"name": "web", "transport": "stdio", "command": "uvx"}`)
+	agent := s.agent()
+	send := func(method, path, version, body string) (int, string, refusal) {
+		t.Helper()
+		request, err := http.NewRequest(method, s.api+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if body != "" {
+			request.Header.Set("Content-Type", "application/json")
+		}
+		if version != "" {
+			request.Header.Set("If-Match", version)
+		}
+		response, err := httpClient.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		var answer struct {
+			refusal
+			UpdatedAt time.Time `json:"updated_at"`
+		}
+		if err := json.NewDecoder(response.Body).Decode(&answer); err != nil {
+			t.Fatal(err)
+		}
+		if tag := response.Header.Get("ETag"); method == "GET" && tag != v1.ETag(answer.UpdatedAt) {
+			t.Errorf("GET %s: ETag %q, want %q from its updated_at", path, tag, v1.ETag(answer.UpdatedAt))
+		}
+		return response.StatusCode, response.Header.Get("ETag"), answer.refusal
+	}
+	for path, body := range map[string]string{
+		"/v1/providers/" + provider: `{"name": "renamed", "url": "https://models.example.com/v1"}`,
+		"/v1/mcp-servers/" + server: `{"name": "renamed", "transport": "stdio", "command": "uvx"}`,
+		"/v1/agents/" + agent:       `{"name": "renamed", "harness": "opencode", "model": "a-model", "provider": "` + provider + `"}`,
+	} {
+		status, read, _ := send("GET", path, "", "")
+		if status != http.StatusOK || read == "" {
+			t.Fatalf("GET %s: status %d, ETag %q", path, status, read)
+		}
+		if status, _, _ := send("PUT", path, read, body); status != http.StatusOK {
+			t.Errorf("PUT %s with the version that was read: status %d", path, status)
+		}
+		if status, _, refused := send("PUT", path, read, body); status != http.StatusPreconditionFailed || refused.Code != "changed" {
+			t.Errorf("PUT %s with the version before: %d %+v, want 412 changed", path, status, refused)
+		}
+		if _, now, _ := send("GET", path, "", ""); now == read {
+			t.Errorf("GET %s after PUT: ETag %q, want a new one", path, now)
+		}
+		for _, version := range []string{"", "*"} {
+			if status, _, _ := send("PUT", path, version, body); status != http.StatusOK {
+				t.Errorf("PUT %s with If-Match %q: status %d", path, version, status)
+			}
+		}
 	}
 }
 

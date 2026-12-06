@@ -2122,6 +2122,7 @@ const replaceAgent = `-- name: ReplaceAgent :one
 update agents set name = $1, description = $2, instructions = $3,
        provider_id = $4::uuid, model = $5, updated_at = now()
 where id = $6 and deleted_at is null
+  and ($7::timestamptz is null or updated_at = $7)
 returning id, name, description, harness, instructions, provider_id, model, created_at, updated_at, deleted_at, space_id
 `
 
@@ -2132,9 +2133,11 @@ type ReplaceAgentParams struct {
 	ProviderID   uuid.UUID
 	Model        string
 	ID           uuid.UUID
+	IfUpdatedAt  *time.Time
 }
 
-// Returns no row if the agent does not exist or is deleted.
+// Returns no row if the agent does not exist or is deleted, or if
+// @if_updated_at is not null and the agent was last updated at another time.
 func (q *Queries) ReplaceAgent(ctx context.Context, arg ReplaceAgentParams) (Agent, error) {
 	row := q.db.QueryRow(ctx, replaceAgent,
 		arg.Name,
@@ -2143,6 +2146,7 @@ func (q *Queries) ReplaceAgent(ctx context.Context, arg ReplaceAgentParams) (Age
 		arg.ProviderID,
 		arg.Model,
 		arg.ID,
+		arg.IfUpdatedAt,
 	)
 	var i Agent
 	err := row.Scan(
@@ -2164,22 +2168,25 @@ func (q *Queries) ReplaceAgent(ctx context.Context, arg ReplaceAgentParams) (Age
 const replaceMcpServer = `-- name: ReplaceMcpServer :one
 update mcp_servers set name = $1, transport = $2, url = $3, headers = $4,
        command = $5, args = $6, env = $7, auth = $8, updated_at = now()
-where id = $9
+where id = $9 and ($10::timestamptz is null or updated_at = $10)
 returning id, name, transport, url, headers, command, args, env, created_at, updated_at, space_id, auth
 `
 
 type ReplaceMcpServerParams struct {
-	Name      string
-	Transport string
-	Url       *string
-	Headers   []byte
-	Command   *string
-	Args      []byte
-	Env       []byte
-	Auth      string
-	ID        uuid.UUID
+	Name        string
+	Transport   string
+	Url         *string
+	Headers     []byte
+	Command     *string
+	Args        []byte
+	Env         []byte
+	Auth        string
+	ID          uuid.UUID
+	IfUpdatedAt *time.Time
 }
 
+// Returns no row if the server does not exist, or if @if_updated_at is not
+// null and the server was last updated at another time.
 func (q *Queries) ReplaceMcpServer(ctx context.Context, arg ReplaceMcpServerParams) (McpServer, error) {
 	row := q.db.QueryRow(ctx, replaceMcpServer,
 		arg.Name,
@@ -2191,6 +2198,7 @@ func (q *Queries) ReplaceMcpServer(ctx context.Context, arg ReplaceMcpServerPara
 		arg.Env,
 		arg.Auth,
 		arg.ID,
+		arg.IfUpdatedAt,
 	)
 	var i McpServer
 	err := row.Scan(
@@ -2213,7 +2221,7 @@ func (q *Queries) ReplaceMcpServer(ctx context.Context, arg ReplaceMcpServerPara
 const replaceProvider = `-- name: ReplaceProvider :one
 update providers set name = $1, url = $2, headers = $3, api_key = $4,
        api_key_sealed = $5, api_key_ref = $6, auth = $7, updated_at = now()
-where id = $8
+where id = $8 and ($9::timestamptz is null or updated_at = $9)
 returning id, name, url, headers, api_key, created_at, updated_at, space_id, api_key_sealed, auth, api_key_ref
 `
 
@@ -2226,8 +2234,11 @@ type ReplaceProviderParams struct {
 	ApiKeyRef    *string
 	Auth         string
 	ID           uuid.UUID
+	IfUpdatedAt  *time.Time
 }
 
+// Returns no row if the provider does not exist, or if @if_updated_at is not
+// null and the provider was last updated at another time.
 func (q *Queries) ReplaceProvider(ctx context.Context, arg ReplaceProviderParams) (Provider, error) {
 	row := q.db.QueryRow(ctx, replaceProvider,
 		arg.Name,
@@ -2238,6 +2249,7 @@ func (q *Queries) ReplaceProvider(ctx context.Context, arg ReplaceProviderParams
 		arg.ApiKeyRef,
 		arg.Auth,
 		arg.ID,
+		arg.IfUpdatedAt,
 	)
 	var i Provider
 	err := row.Scan(

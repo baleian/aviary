@@ -13,9 +13,11 @@ where sqlc.narg(space_id)::uuid is null or space_id = sqlc.narg(space_id)
 order by created_at, id;
 
 -- name: ReplaceProvider :one
+-- Returns no row if the provider does not exist, or if @if_updated_at is not
+-- null and the provider was last updated at another time.
 update providers set name = @name, url = @url, headers = sqlc.narg(headers), api_key = sqlc.narg(api_key),
        api_key_sealed = sqlc.narg(api_key_sealed), api_key_ref = sqlc.narg(api_key_ref), auth = @auth, updated_at = now()
-where id = @id
+where id = @id and (sqlc.narg(if_updated_at)::timestamptz is null or updated_at = sqlc.narg(if_updated_at))
 returning *;
 
 -- name: DeleteProvider :execrows
@@ -37,9 +39,11 @@ where sqlc.narg(space_id)::uuid is null or space_id = sqlc.narg(space_id)
 order by created_at, id;
 
 -- name: ReplaceMcpServer :one
+-- Returns no row if the server does not exist, or if @if_updated_at is not
+-- null and the server was last updated at another time.
 update mcp_servers set name = @name, transport = @transport, url = sqlc.narg(url), headers = sqlc.narg(headers),
        command = sqlc.narg(command), args = sqlc.narg(args), env = sqlc.narg(env), auth = @auth, updated_at = now()
-where id = @id
+where id = @id and (sqlc.narg(if_updated_at)::timestamptz is null or updated_at = sqlc.narg(if_updated_at))
 returning *;
 
 -- name: DeleteMcpServer :execrows
@@ -60,10 +64,12 @@ where deleted_at is null and (sqlc.narg(space_id)::uuid is null or space_id = sq
 order by created_at, id;
 
 -- name: ReplaceAgent :one
--- Returns no row if the agent does not exist or is deleted.
+-- Returns no row if the agent does not exist or is deleted, or if
+-- @if_updated_at is not null and the agent was last updated at another time.
 update agents set name = @name, description = @description, instructions = @instructions,
        provider_id = @provider_id::uuid, model = @model, updated_at = now()
 where id = @id and deleted_at is null
+  and (sqlc.narg(if_updated_at)::timestamptz is null or updated_at = sqlc.narg(if_updated_at))
 returning *;
 
 -- name: LockAgent :one

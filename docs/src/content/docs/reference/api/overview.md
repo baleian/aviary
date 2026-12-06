@@ -102,6 +102,7 @@ for programs and a `message` for people:
 | 409 | `session_ended` | The session has ended. |
 | 409 | `agent_deleted` | The agent is deleted. |
 | 409 | `provider_in_use` | An agent uses the provider. |
+| 412 | `changed` | The resource changed since the caller read it: see [Changes by others](./registry.md#changes-by-others). |
 | 413 | `too_large` | The request's body is too large. |
 | 415 | `unsupported_media_type` | The request's body is not JSON, or does not say so. |
 | 500 | `internal` | The Supervisor failed. Its log says why. |

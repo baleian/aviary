@@ -82,8 +82,10 @@ func (s *Store) Agents(ctx context.Context, space uuid.UUID) ([]Agent, error) {
 }
 
 // ReplaceAgent replaces the name, description, instructions, model and MCP
-// servers of the agent with the same ID. It returns ErrNotFound if there is
-// no such agent, ErrAgentDeleted if it is deleted, ErrNoProvider if the
+// servers of the agent with the same ID. If agent.UpdatedAt is not zero, it
+// replaces the agent only if it was last updated then. It returns
+// ErrNotFound if there is no such agent, ErrAgentDeleted if it is deleted,
+// ErrChanged if it was updated at another time, ErrNoProvider if the
 // provider of its model does not exist, and ErrNoMcpServer if one of its MCP
 // servers does not.
 func (s *Store) ReplaceAgent(ctx context.Context, agent Agent) (Agent, error) {
@@ -95,13 +97,17 @@ func (s *Store) ReplaceAgent(ctx context.Context, agent Agent) (Agent, error) {
 	queries := s.queries.WithTx(tx)
 	row, err := queries.ReplaceAgent(ctx, db.ReplaceAgentParams{
 		ID: agent.ID, Name: agent.Name, Description: agent.Description, Instructions: agent.Instructions,
-		ProviderID: agent.Provider, Model: agent.Model,
+		ProviderID: agent.Provider, Model: agent.Model, IfUpdatedAt: optionalTime(agent.UpdatedAt),
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		if _, err := s.Agent(ctx, agent.ID); err != nil {
+		had, err := s.Agent(ctx, agent.ID)
+		switch {
+		case err != nil:
 			return Agent{}, err
+		case had.DeletedAt != nil:
+			return Agent{}, ErrAgentDeleted
 		}
-		return Agent{}, ErrAgentDeleted
+		return Agent{}, ErrChanged
 	}
 	if err != nil {
 		return Agent{}, missing(err)

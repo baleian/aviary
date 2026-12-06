@@ -10,6 +10,7 @@ package v1
 
 import (
 	"encoding/json"
+	"strconv"
 	"time"
 )
 
@@ -22,6 +23,14 @@ type Error struct {
 }
 
 func (e *Error) Error() string { return e.Message }
+
+// ETag returns the entity tag of a provider, an MCP server or an agent that
+// was last updated at updated, its UpdatedAt. A GET request of one of them
+// gets it in the ETag header, and a PUT request that sends it in If-Match
+// replaces the resource only if it has not been replaced since.
+func ETag(updated time.Time) string {
+	return `"` + strconv.FormatInt(updated.UnixMicro(), 10) + `"`
+}
 
 // Harness is a harness that agents can use.
 type Harness struct {
