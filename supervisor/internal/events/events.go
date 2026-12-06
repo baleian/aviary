@@ -26,6 +26,9 @@ const (
 	// SessionContext tells a session's stream how full the context of the
 	// session's harness is.
 	SessionContext = "session.context"
+	// SessionSandbox tells a session's stream how the session's sandbox is
+	// readied for a turn.
+	SessionSandbox = "session.sandbox"
 	// TurnStarted reports that the turn's harness is ready for the message.
 	TurnStarted = "turn.started"
 	// TurnRewound reports that the turn's events follow again from the
@@ -78,6 +81,23 @@ func (s *Streams) Append(ctx context.Context, turnID uuid.UUID, eventType string
 	return s.log.Append(ctx, turnID, eventType, string(encoded))
 }
 
+// Person is a person or a service that did what an event tells, where
+// callers sign in: the issuer of its token, its subject there, and its name
+// if it has one.
+type Person struct {
+	Issuer  string `json:"issuer"`
+	Subject string `json:"subject"`
+	Name    string `json:"name,omitempty"`
+}
+
+// PersonOf returns the person with the name, or nil for no one.
+func PersonOf(person store.Person, name string) *Person {
+	if person.IsZero() {
+		return nil
+	}
+	return &Person{Issuer: person.Issuer, Subject: person.Subject, Name: name}
+}
+
 // SessionTold is the data of a SessionTurn event: the turn and its number in
 // the session, and who sent it where callers sign in.
 type SessionTold struct {
@@ -95,6 +115,23 @@ type ContextTold struct {
 	Size uint64 `json:"size,omitempty"`
 }
 
+// How a session's sandbox is readied for a turn, as SessionSandbox events
+// tell it: a new sandbox starts, or the sandbox wakes from its snapshot, until
+// the turn's harness is ready for the message, or the turn ends before.
+const (
+	SandboxStarting = "starting"
+	SandboxWaking   = "waking"
+	SandboxReady    = "ready"
+	SandboxEnded    = "ended"
+)
+
+// SandboxTold is the data of a SessionSandbox event: how the session's
+// sandbox is readied for the turn.
+type SandboxTold struct {
+	Turn  uuid.UUID `json:"turn"`
+	State string    `json:"state"`
+}
+
 // TellSession tells the session's stream that the turn was queued.
 func (s *Streams) TellSession(ctx context.Context, sessionID uuid.UUID, told SessionTold) error {
 	return s.tell(ctx, sessionID, SessionTurn, told)
@@ -104,6 +141,12 @@ func (s *Streams) TellSession(ctx context.Context, sessionID uuid.UUID, told Ses
 // session's harness is.
 func (s *Streams) TellContext(ctx context.Context, sessionID uuid.UUID, told ContextTold) error {
 	return s.tell(ctx, sessionID, SessionContext, told)
+}
+
+// TellSandbox tells the session's stream how its sandbox is readied for a
+// turn.
+func (s *Streams) TellSandbox(ctx context.Context, sessionID uuid.UUID, told SandboxTold) error {
+	return s.tell(ctx, sessionID, SessionSandbox, told)
 }
 
 // tell appends an event to the session's stream. The log keeps the stream
@@ -216,12 +259,12 @@ func (s *Streams) WatchCancels(ctx context.Context, cancel func(turnID uuid.UUID
 }
 
 // Answer keeps a person's answer to the approval request of the turn's
-// harness that the runner numbered request: the option, and the message
-// that chose it, as its sender sent it. It tells every Supervisor of it,
-// since any of them may follow the turn. The first answer to a request
-// stands.
-func (s *Streams) Answer(ctx context.Context, turnID uuid.UUID, request, optionID string, message json.RawMessage) error {
-	answer := answered{ID: request, OptionID: optionID, Message: message}
+// harness that the runner numbered request: the option, the message that
+// chose it, as its sender sent it, and who sent it, if callers sign in. It
+// tells every Supervisor of it, since any of them may follow the turn. The
+// first answer to a request stands.
+func (s *Streams) Answer(ctx context.Context, turnID uuid.UUID, request, optionID string, message json.RawMessage, by *Person) error {
+	answer := answered{ID: request, OptionID: optionID, Message: message, By: by}
 	if err := s.Append(ctx, turnID, ApprovalAnswered, answer); err != nil {
 		return err
 	}
@@ -235,8 +278,9 @@ func (s *Streams) WatchAnswers(ctx context.Context, answered func(turnID uuid.UU
 	s.log.Watch(ctx, answerChannel, answered)
 }
 
-// Last returns the last event of an ended turn.
-func Last(turn store.Turn) (eventType string, data any) {
+// Last returns the last event of an ended turn. canceller is the name of who
+// cancelled a cancelled turn, if it has one.
+func Last(turn store.Turn, canceller string) (eventType string, data any) {
 	switch turn.State {
 	case store.TurnCompleted:
 		return TurnCompleted, struct {
@@ -244,7 +288,9 @@ func Last(turn store.Turn) (eventType string, data any) {
 			Usage      *store.Usage `json:"usage,omitempty"`
 		}{turn.StopReason, turn.Usage}
 	case store.TurnCancelled:
-		return TurnCancelled, struct{}{}
+		return TurnCancelled, struct {
+			By *Person `json:"by,omitempty"`
+		}{PersonOf(turn.CancelledBy, canceller)}
 	case store.TurnExpired:
 		return TurnExpired, struct{}{}
 	}
@@ -267,10 +313,10 @@ func IsLast(eventType string) bool {
 	return false
 }
 
-// AppendLast appends the turn's last event. The log keeps the turn's data
-// until Retire.
-func (s *Streams) AppendLast(ctx context.Context, turn store.Turn) error {
-	eventType, data := Last(turn)
+// AppendLast appends the turn's last event, as Last returns it. The log
+// keeps the turn's data until Retire.
+func (s *Streams) AppendLast(ctx context.Context, turn store.Turn, canceller string) error {
+	eventType, data := Last(turn, canceller)
 	return s.Append(ctx, turn.ID, eventType, data)
 }
 

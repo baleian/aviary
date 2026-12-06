@@ -19,26 +19,54 @@ func (s *Store) Session(ctx context.Context, id uuid.UUID) (Session, error) {
 	return sessionFrom(row), err
 }
 
-// Sessions returns up to limit sessions of the agent with IDs below before,
-// newest first. IDs increase with creation time.
-func (s *Store) Sessions(ctx context.Context, agentID, before uuid.UUID, limit int) ([]Session, error) {
-	rows, err := s.queries.ListSessions(ctx, db.ListSessionsParams{AgentID: agentID, Before: before, Count: int32(limit)})
-	if err != nil {
-		return nil, err
-	}
-	sessions := make([]Session, len(rows))
-	for i, row := range rows {
-		sessions[i] = sessionFrom(row)
-	}
-	return sessions, nil
+// Listing asks for a page of sessions, the newest first.
+type Listing struct {
+	// Owner, if not zero, lists only the owner's sessions.
+	Owner Person
+	// Active lists the sessions by ActiveAt, the latest active first, rather
+	// than by their IDs, which increase with creation time.
+	Active bool
+	// Before and ActiveBefore are the ID and, if Active, the ActiveAt of the
+	// last session of the page before: the page lists the sessions after it.
+	// Zero values list the first page.
+	Before       uuid.UUID
+	ActiveBefore time.Time
+	Limit        int
 }
 
-// OwnedSessions returns up to limit sessions of the agent that the owner
-// owns, with IDs below before, newest first.
-func (s *Store) OwnedSessions(ctx context.Context, agentID uuid.UUID, owner Person, before uuid.UUID, limit int) ([]Session, error) {
-	params := db.ListOwnedSessionsParams{AgentID: agentID, Before: before, Count: int32(limit)}
-	params.OwnerIssuer, params.OwnerSubject = owner.nullable()
-	rows, err := s.queries.ListOwnedSessions(ctx, params)
+// endOfTime comes after every time that a session was active.
+var endOfTime = time.Date(9999, time.December, 31, 0, 0, 0, 0, time.UTC)
+
+// Sessions returns a page of the sessions of the agents, as listing asks.
+func (s *Store) Sessions(ctx context.Context, agents []uuid.UUID, listing Listing) ([]Session, error) {
+	before := listing.Before
+	if before == uuid.Nil {
+		before = uuid.Max
+	}
+	activeBefore := listing.ActiveBefore
+	if listing.Active && activeBefore.IsZero() {
+		activeBefore, before = endOfTime, uuid.Max
+	}
+	count := int32(listing.Limit)
+	issuer, subject := listing.Owner.nullable()
+	var rows []db.Session
+	var err error
+	switch owned := !listing.Owner.IsZero(); {
+	case listing.Active && owned:
+		rows, err = s.queries.ListOwnedActiveSessions(ctx, db.ListOwnedActiveSessionsParams{
+			AgentIds: agents, OwnerSubject: subject, OwnerIssuer: issuer, ActiveBefore: activeBefore, Before: before, Count: count,
+		})
+	case listing.Active:
+		rows, err = s.queries.ListActiveSessions(ctx, db.ListActiveSessionsParams{
+			AgentIds: agents, ActiveBefore: activeBefore, Before: before, Count: count,
+		})
+	case owned:
+		rows, err = s.queries.ListOwnedSessions(ctx, db.ListOwnedSessionsParams{
+			AgentIds: agents, OwnerSubject: subject, OwnerIssuer: issuer, Before: before, Count: count,
+		})
+	default:
+		rows, err = s.queries.ListSessions(ctx, db.ListSessionsParams{AgentIds: agents, Before: before, Count: count})
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -240,7 +268,11 @@ func (s *Store) IdleSandboxes(ctx context.Context, limit int) ([]IdleSandbox, er
 
 func sessionFrom(row db.Session) Session {
 	session := Session{
-		ID: row.ID, AgentID: row.AgentID, Title: row.Title, CreatedAt: row.CreatedAt, EndedAt: row.EndedAt,
+		ID: row.ID, AgentID: row.AgentID, Title: row.Title, CreatedAt: row.CreatedAt, ActiveAt: row.ActiveAt, EndedAt: row.EndedAt,
+		Usage: Usage{
+			TotalTokens: row.TotalTokens, InputTokens: row.InputTokens, OutputTokens: row.OutputTokens,
+			ThoughtTokens: row.ThoughtTokens, CachedReadTokens: row.CachedReadTokens, CachedWriteTokens: row.CachedWriteTokens,
+		},
 	}
 	if row.EndReason != nil {
 		session.EndReason = *row.EndReason

@@ -9,23 +9,32 @@ a context over [A2A](./a2a.md), and its ID is that context's.
 
 | Request | Does |
 | --- | --- |
-| `GET /v1/agents/{agent}/sessions` | Lists the agent's sessions, newest first: `{"sessions": […]}`. Where callers sign in, the caller's own, and every session to an administrator. |
+| `GET /v1/agents/{agent}/sessions` | Lists the agent's sessions, newest first: `{"sessions": […]}`. |
+| `GET /v1/spaces/{space}/sessions` | Lists the sessions of the space's agents, as the list of an agent's sessions does. |
 | `GET /v1/sessions/{session}` | Returns the session. |
 | `PUT /v1/sessions/{session}` | Gives the session the body's `title`, of at most 200 characters, or takes its title away if it is empty, and returns the session. The body is a session, of which only `title` counts. |
 | `GET /v1/sessions/{session}/turns` | Lists the session's [turns](#turns), newest first, with what was said and done in each: `{"turns": […]}`. |
-| `GET /v1/sessions/{session}/events` | Streams the session's [events](#events) as server-sent events: the session as it changes, its turns as they are queued, and how full its harness's context is. |
+| `GET /v1/sessions/{session}/events` | Streams the session's [events](#events) as server-sent events: the session as it changes, its turns as they are queued, how full its harness's context is, and how its sandbox is readied for a turn. |
 | `PUT /v1/sessions/{session}/mcp-servers/{server}` | Turns an [MCP server](#mcp-servers) of the agent's space on, with the body `{"enabled": true}`, or off, with `{"enabled": false}`, for the session's next turns, and returns the session. |
 | `DELETE /v1/sessions/{session}/mcp-servers` | Gives the session's next turns the agent's [MCP servers](#mcp-servers) again, and returns the session. |
 | `DELETE /v1/sessions/{session}` | Ends the session, deletes its sandbox, and returns it. `409 session_busy` while a turn of it has not ended. Ending a session that has ended deletes its sandbox if that failed before. |
 
 Where callers sign in, a session is its owner's, whose token sent its first
-message, and each turn runs as its sender: see
+message, and each turn runs as its sender. The editors and members of the
+agent's space read every session: see
 [Sessions](../../operate/sign-in.md#sessions).
 
-The list takes the query parameters `limit`, from 1 to 100, 20 by default,
+The lists take the query parameters `limit`, from 1 to 100, 20 by default,
 and `before`, the ID of a session: the page lists the sessions older than
 that one. To read the next page, pass the ID of the last session of this
-one.
+one. Where callers sign in, `mine=true` lists only the caller's own.
+
+With `order=active`, the lists have the sessions that were active last
+first, by their `active_at`, and `before` takes the `active_at` and the `id`
+of the last session of a page, joined by a comma, as in
+`before=2026-12-01T09:00:12.48Z,0193a8b0-4f1c-7b22-8e6d-91a3c5f7e2b4`. A
+session that gets a message while a client reads the pages moves to the
+first page.
 
 ```json
 {
@@ -33,6 +42,8 @@ one.
   "agent_id": "0193a8b0-3e4f-7051-8c6d-7e8f9a0b1c2d",
   "title": "Review the release notes",
   "created_at": "2026-12-01T09:00:01Z",
+  "active_at": "2026-12-01T09:00:01Z",
+  "owner": {"issuer": "https://idp.example.com/realms/company", "subject": "5d6b1f0e-8c3a-4e7b-9a21-0f4c6d8e2b13", "name": "ada"},
   "sandbox": "asleep",
   "last_turn": {
     "id": "0193a8b0-5d2e-7c41-9f3a-2b6c8e1d4a70",
@@ -41,19 +52,23 @@ one.
     "created_at": "2026-12-01T09:00:01Z",
     "ended_at": "2026-12-01T09:00:12Z"
   },
-  "mcp_servers": [{"id": "0193a8b0-2d3e-7f40-9b5c-6d7e8f9a0b1c", "name": "search"}]
+  "mcp_servers": [{"id": "0193a8b0-2d3e-7f40-9b5c-6d7e8f9a0b1c", "name": "search"}],
+  "usage": {"total_tokens": 18, "input_tokens": 11, "output_tokens": 7}
 }
 ```
 
 | Field | |
 | --- | --- |
 | `title` | The title that a client gave the session, if one gave it. The Supervisor gives none: a client may take the session's first message, or the title that the harness gives the conversation in a [`session.update`](../extensions/activity/v1.md#the-events-of-a-stream) event. |
+| `owner` | Where callers [sign in](../../operate/sign-in.md#sessions), who opened the session: the `issuer` of its token, its `subject` there, and its `name`, as a turn's [`sender`](#turns) has them. |
+| `active_at` | When the newest message to the session came. |
 | `ended_at` | When the session ended, if it has. |
 | `end_reason` | `expired` for a session that ended because it took no message for `sandbox.retentionSeconds`, and `agent_deleted` for one whose agent was deleted, as the agents of a deleted space are. Empty for a session that a client ended. |
 | `sandbox` | The state of the session's sandbox: `awake`, `asleep`, or `lost`, for a sandbox that is gone while the session goes on: its next turn gets a new one. Empty while the session has none. |
 | `parent_session`, `root_session` | For a session that an agent opened over A2A: the session from which the agent called, and the first session of the chain, which a client opened. |
 | `last_turn` | The session's newest [turn](#turns), without `sender`, `message`, `items`, `incomplete` and what the agent forgot. |
 | `mcp_servers` | The [MCP servers](#mcp-servers) on for the session's next turns, each with its `id` and `name`. None once the session has ended. |
+| `usage` | The [usage](#turns) of the session's turns that have ended, summed, with `thought_tokens`, `cached_read_tokens` and `cached_write_tokens` once a turn reported them. |
 
 ## MCP servers
 
@@ -63,14 +78,14 @@ The change applies from the session's next turn: a turn that runs keeps the
 servers that it began with, but the egress gateway puts the values of a
 server's headers into no request once the server is off. A server that the
 session did not turn on or off follows the agent as the agent's servers
-change. The turn after a change that lets the sandbox reach a host that it
-could not begins a few seconds later, while the sandbox takes the change.
+change.
 
-Where callers sign in, only an editor of the agent's space, or an
-administrator, changes a session's servers, since the space's servers carry
-the values that its editors gave them. Whoever may read the session sees
-which are on. A server that is not in the agent's space is `404 not_found`,
-and a session that has ended is `409 session_ended`.
+Where callers sign in, only administrators, and the session's owner if an
+editor of the agent's space, change a session's servers, since the space's
+servers carry the values that its editors gave them: the sessions of a
+member use the agent's. Others who read the session see which are on, and
+are refused with `403 forbidden`. A server that is not in the agent's space
+is `404 not_found`, and a session that has ended is `409 session_ended`.
 
 ## Turns
 
@@ -112,10 +127,11 @@ one.
 | `created_at`, `started_at`, `ended_at` | When the message came, when the harness was ready for it, and when the turn ended. |
 | `stop_reason` | Why the harness ended the turn, such as `end_turn`. |
 | `failure` | Why a failed turn failed: a `reason`, as the [activity extension](../extensions/activity/v1.md#the-turn-of-a-task) lists them, and a `message`. |
-| `usage` | The token usage that the harness reported: `total_tokens`, `input_tokens`, `output_tokens`, and `thought_tokens`, `cached_read_tokens` and `cached_write_tokens` if it gave them. Harnesses count differently. |
+| `usage` | The token usage that the harness reported: `total_tokens`, `input_tokens`, `output_tokens`, and `thought_tokens`, `cached_read_tokens` and `cached_write_tokens` if it gave them. Harnesses count differently. `total_tokens` is the harness's sum of all kinds, since some harnesses count cached tokens in `input_tokens` and others apart from it. |
 | `sender` | Where callers [sign in](../../operate/sign-in.md#sessions), who sent the turn's message: the `issuer` of its token, its `subject` there, and its `name`, as the claim that `auth.nameClaim` names had it in the sender's latest message, if it had one. |
+| `cancelled_by` | Where callers sign in, who cancelled a `cancelled` turn, as `sender` has it. A turn that stopped because its space was deleted has none. |
 | `message` | The A2A message that began the turn, as its sender sent it, with its parts in order. |
-| `items` | What the agent said and did in the turn, in the order in which each began, as the [activity extension](../extensions/activity/v1.md#the-turn-of-a-task) describes them: what it said and thought, its tool calls, its plan and the approval requests of its harness. |
+| `items` | What the agent said and did in the turn, in the order in which each began, as the [activity extension](../extensions/activity/v1.md#the-turn-of-a-task) describes them: what it said and thought, its tool calls, its plan and the approval requests of its harness, with who answered each. |
 | `incomplete` | `true` if the event log lost the turn's events after the turn ended, before its record was kept: its `items` are missing. |
 | `forgotten_at`, `forgotten_after` | When Aviary learned that the agent no longer [remembers](#what-the-agent-forgets) the turn, and, if the agent remembers a part of it, the `id` of the approval request up to which it does. |
 
@@ -137,9 +153,10 @@ after it.
 
 `GET /v1/sessions/{session}/events` tells, as server-sent events, the
 session as it is and as it changes, each turn of the session as it is
-queued, those that others send too, and how full the context of the
-session's harness is. A client follows a turn that it did not send with
-A2A's `SubscribeToTask`, whose task has the turn's message in its `history`.
+queued, those that others send too, how full the context of the session's
+harness is, and how the session's sandbox is readied for a turn. A client
+follows a turn that it did not send with A2A's `SubscribeToTask`, whose task
+has the turn's message in its `history`.
 
 ```http
 event: session
@@ -148,6 +165,10 @@ data: {"id": "0193a8b0-4f1c-7b22-8e6d-91a3c5f7e2b4", "agent_id": "0193a8b0-3e4f-
 id: 1733400000000-0
 event: task
 data: {"task": "0193a8b0-5d2e-7c41-9f3a-2b6c8e1d4a70", "seq": 2, "sender": {"issuer": "https://idp.example.com/realms/company", "subject": "5d6b1f0e-8c3a-4e7b-9a21-0f4c6d8e2b13", "name": "ada"}}
+
+id: 1733400001000-0
+event: sandbox
+data: {"task": "0193a8b0-5d2e-7c41-9f3a-2b6c8e1d4a70", "state": "waking"}
 
 id: 1733400004000-0
 event: context
@@ -177,12 +198,19 @@ the usage of its last model request alone. Aviary keeps none of it but in
 the event log, from which a new client gets the newest after the first
 `session` event.
 
+A `sandbox` event tells how the session's sandbox is readied for the turn
+whose `task` it names. Its `state` is `starting` as a new sandbox starts for
+the turn, and `waking` as the sandbox wakes from its snapshot. Each turn
+then has `ready` once its harness is ready for the message, or `ended` if
+the turn ends before. Like the context, a new client gets the newest
+`sandbox` event after the first `session` event.
+
 A new client gets the events that come after it connects. One that comes
-back with the `Last-Event-ID` of the last event that it got gets the `task`
-and `context` events that followed, while the session has had a turn within
-`events.retentionSeconds`, after the session as it is. A turn that the log
-lost shows in the session's `last_turn`: read the turns again. The stream
-sends a comment when it has been silent for a while, and ends after about
-five minutes, so that the next one checks the caller's token again, when
-the client falls behind, when the Supervisor may have missed changes and
-when it stops: connect again.
+back with the `Last-Event-ID` of the last event that it got gets the
+`task`, `context` and `sandbox` events that followed, while the session has
+had a turn within `events.retentionSeconds`, after the session as it is. A
+turn that the log lost shows in the session's `last_turn`: read the turns
+again. The stream sends a comment when it has been silent for a while, and
+ends after about five minutes, so that the next one checks the caller's
+token again, when the client falls behind, when the Supervisor may have
+missed changes and when it stops: connect again.

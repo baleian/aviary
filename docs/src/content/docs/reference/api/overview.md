@@ -42,6 +42,18 @@ The Supervisors serve the API on port 8080, which the chart's Service
 
 ## Who calls
 
+`GET /v1/auth` tells anyone, without a token, how callers sign in: the
+`issuers` whose tokens the API takes, none where callers do not sign in,
+and the client of one of them with which command-line tools sign people in,
+if the installation names one in `auth.cli`.
+
+```json
+{
+  "issuers": ["https://idp.example.com/realms/company"],
+  "cli": {"issuer": "https://idp.example.com/realms/company", "client_id": "aviary-cli", "scopes": ["openid", "offline_access"]}
+}
+```
+
 `GET /v1/me` answers who the API takes the caller for:
 
 ```json
@@ -49,6 +61,7 @@ The Supervisors serve the API on port 8080, which the chart's Service
   "kind": "person",
   "issuer": "https://idp.example.com/realms/company",
   "subject": "f3b1c2d4",
+  "name": "ada",
   "admin": false,
   "roles": {"default": "member", "team-a": "editor"}
 }
@@ -58,6 +71,7 @@ The Supervisors serve the API on port 8080, which the chart's Service
 | --- | --- |
 | `kind` | `person` for a caller with a token of one of the identity providers, a person or a service. `anyone` where callers do not sign in. |
 | `issuer`, `subject` | The caller's identity provider, and its ID there. |
+| `name` | The caller's name, from the claim that `auth.nameClaim` names, if the token has one. |
 | `admin` | Whether the caller may do everything: an administrator, or anyone where callers do not sign in. |
 | `roles` | The caller's roles, `editor` or `member`, by the names of the spaces in which it has one. |
 
@@ -68,18 +82,21 @@ a role:
 
 | Request | Who may |
 | --- | --- |
+| `GET /v1/auth` | Anyone, without a token. |
 | `GET /v1/me`, `GET /v1/harnesses`, `GET /v1/spaces` | Anyone who signs in. `GET /v1/spaces` lists the spaces in which the caller has a role. |
-| Model providers and MCP servers, and checking them | The space's editors. |
+| Model providers and MCP servers, checking them, and checking the space's secret store | The space's editors. |
 | Agents: reading and listing | The space's editors and members. |
 | Agents: registering, changing and deleting | The space's editors. |
 | `GET /v1/spaces/{space}/events` | The space's editors and members, each told only what they may see. |
 | An agent's card, and a message that begins a session | The space's editors and members. |
-| A session: reading it and its tasks, following them, sending to it, answering its approval requests, cancelling its tasks, and ending it | The session's owner. |
+| Sessions: listing and reading them, their turns and tasks, and following them | The space's editors and members. |
+| A session: sending to it, answering its approval requests, cancelling its tasks, titling it and ending it | The session's owner. |
 | A session's MCP servers: turning them on and off | The session's owner, if an editor of the space. |
 
 Administrators may make every request. What is in a space in which the
-caller has no role is not found (`404 not_found`); a request that only an
-editor may make is refused to a member (`403 forbidden`).
+caller has no role is not found (`404 not_found`). A request that only an
+editor or a session's owner may make is refused to the others in the space
+(`403 forbidden`).
 
 ## Errors
 
@@ -93,13 +110,15 @@ for programs and a `message` for people:
 | Status | Code | Means |
 | --- | --- | --- |
 | 400 | `invalid_request` | The request is not as the API takes it. The message says why. |
+| 400 | `host_not_allowed` | A model provider's or an MCP server's URL is at a host that `egress.allowedHosts` does not allow, so sandboxes would not reach it. |
 | 401 | `unauthenticated` | Where callers sign in, the request has no token that the API takes. The response's `WWW-Authenticate` asks for a bearer token. A request from a sandbox has no valid token from the egress gateway. |
-| 403 | `forbidden` | The caller may not do this: only an editor of the space may, or the request is from a sandbox and is not for an agent, no turn runs in its session, or the token of the person for whom the agent works has expired. |
+| 403 | `forbidden` | The caller may not do this: only an editor of the space or the session's owner may, or the request is from a sandbox and is not for an agent, no turn runs in its session, or the token of the person for whom the agent works has expired. |
 | 404 | `not_found` | No such resource, or none that the caller sees. |
 | 409 | `session_busy` | A turn of the session, or of a session of the agent, has not ended. |
 | 409 | `session_ended` | The session has ended. |
 | 409 | `agent_deleted` | The agent is deleted. |
 | 409 | `provider_in_use` | An agent uses the provider. |
+| 412 | `changed` | The resource changed since the caller read it: see [Changes by others](./registry.md#changes-by-others). |
 | 413 | `too_large` | The request's body is too large. |
 | 415 | `unsupported_media_type` | The request's body is not JSON, or does not say so. |
 | 500 | `internal` | The Supervisor failed. Its log says why. |

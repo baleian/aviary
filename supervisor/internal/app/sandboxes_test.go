@@ -201,8 +201,9 @@ func TestAgentsCallAsTheirSenders(t *testing.T) {
 	sent, given, actor := begin(both, "")
 	opened := tell(t, s.sandboxRemote(callee.ID, actor), saying("", "hello from an agent of ali"))
 	var session v1.Session
-	if status, _ := s.requestAs(both, "GET", "/v1/sessions/"+opened.ContextID, "", &session); status != http.StatusOK || session.ParentSession != sent.ContextID {
-		t.Errorf("ali reads the session that ali's agent opened: status %d, %+v, want it, called from %s", status, session, sent.ContextID)
+	if status, _ := s.requestAs(both, "GET", "/v1/sessions/"+opened.ContextID, "", &session); status != http.StatusOK || session.ParentSession != sent.ContextID ||
+		session.Owner == nil || session.Owner.Subject != "ali" {
+		t.Errorf("ali reads the session that ali's agent opened: status %d, %+v, want ali's, called from %s", status, session, sent.ContextID)
 	}
 	if status, _ := s.requestAs(one, "GET", "/v1/sessions/"+opened.ContextID, "", nil); status != http.StatusNotFound {
 		t.Errorf("cal reads the session of ali's agent: status %d, want 404", status)
@@ -217,8 +218,11 @@ func TestAgentsCallAsTheirSenders(t *testing.T) {
 	eventually(t, "ali's task completes", func() bool { return task(t, remote, sent.ID).Status.State == a2a.TaskStateCompleted })
 	_, _, actor = begin(admin, sent.ContextID)
 	opened = tell(t, s.sandboxRemote(callee.ID, actor), saying("", "hello from the administrator's turn"))
-	if status, _ := s.requestAs(both, "GET", "/v1/sessions/"+opened.ContextID, "", nil); status != http.StatusNotFound {
-		t.Errorf("ali reads the session that the agent opened in the administrator's turn: status %d, want 404", status)
+	if status, _ := s.requestAs(both, "GET", "/v1/sessions/"+opened.ContextID, "", &session); status != http.StatusOK || session.Owner == nil || session.Owner.Subject != "ada" {
+		t.Errorf("ali reads the session that the agent opened in the administrator's turn: status %d, owner %+v, want the administrator", status, session.Owner)
+	}
+	if status, _ := s.requestAs(both, "DELETE", "/v1/sessions/"+opened.ContextID, "", nil); status != http.StatusForbidden {
+		t.Errorf("ali ends the session that the agent opened in the administrator's turn: status %d, want 403", status)
 	}
 
 	// cal has no role in team-b, and neither has cal's agent.

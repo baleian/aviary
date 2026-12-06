@@ -193,7 +193,7 @@ error alone does not say why, its `ErrorInfo` has a `code` in its
 | `queue_full` | Server error | Too many turns are queued: retry later. |
 | `turn_ended` | `UnsupportedOperationError`, `TaskNotCancelableError` | The task has ended. |
 | `chain_too_deep` | `UnsupportedOperationError` | The agent that sends the message is in a session as deep in a chain of agents as `limits.maxAgentDepth` allows. |
+| `forbidden` | Permission denied | Where callers [sign in](../../operate/sign-in.md#sessions), the caller is not the context's owner or an administrator, and so does not send to it, answer its tasks or cancel them. It reads them. |
 
-A task that does not exist, is not the agent's, or is in a session that the
-caller may not read, is not found. Neither is such a context: a message to
-it is refused with `InvalidParamsError`.
+A task that does not exist or is not the agent's is not found. Neither is
+such a context: a message to it is refused with `InvalidParamsError`.

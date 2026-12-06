@@ -46,6 +46,18 @@ auth:
   # the users' tokens. For example:
   #   - https://ai-gateway.example.com
   userTokenHosts: []
+  # The client with which aviary login signs people in: a public client of
+  # one of the issuers, by its url, that allows the device authorization
+  # grant, or else the authorization code flow with PKCE to
+  # http://127.0.0.1 at any port. scopes are those that it asks for, which
+  # with offline_access get a refresh token that lasts. Empty: aviary login
+  # is refused. For example:
+  #   issuer: https://idp.example.com/realms/company
+  #   clientId: aviary-cli
+  cli:
+    issuer: ""
+    clientId: ""
+    scopes: [openid, offline_access]
 
 # The space default, which every installation has. Where callers sign in,
 # its editors register its agents, model providers and MCP servers, and talk

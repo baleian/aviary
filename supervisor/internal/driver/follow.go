@@ -266,6 +266,10 @@ func (d *Driver) attempt(ctx, following context.Context, r *run, given bool) (*s
 		}
 		var err error
 		if set, err = d.setUp(following, turn); err != nil {
+			if errors.Is(err, errHostNotAllowed) {
+				r.giveUp(store.Failure{Reason: store.FailureHostNotAllowed, Message: err.Error()})
+				return nil, nil
+			}
 			return nil, err
 		}
 	}
@@ -318,6 +322,9 @@ func (d *Driver) attempt(ctx, following context.Context, r *run, given bool) (*s
 	case seen.State == sandbox.Asleep:
 		// A turn that its runner had goes on if the snapshot kept it, and is
 		// reported lost by the runner otherwise.
+		if !given {
+			d.ready(ctx, turn.SessionID, turn.ID, events.SandboxWaking)
+		}
 		switch err := d.sandboxes.Resume(following, id); {
 		case errors.Is(err, sandbox.ErrNoWorker):
 			// The sandbox lost its place after its turn was dispatched, for
@@ -344,23 +351,13 @@ func (d *Driver) attempt(ctx, following context.Context, r *run, given bool) (*s
 	}
 	// The sandbox runs although the session does not record it as awake, as
 	// when the dispatcher woke it up.
-	awake := turn.SandboxState == store.SandboxAwake
-	if !awake {
+	if turn.SandboxState != store.SandboxAwake {
 		d.awaken(ctx, r, id)
 	}
-	// The turn's provider or servers may differ from the last turn's.
-	opened, err := d.sandboxes.SetEgress(following, id, set.egress)
-	if err != nil {
+	// The agent's provider or the servers of its space may have changed
+	// since the last turn.
+	if err := d.sandboxes.SetEgress(following, id, set.egress); err != nil {
 		return nil, fmt.Errorf("set the egress of the sandbox: %w", err)
-	}
-	if opened && awake && d.config.EgressSettles > 0 {
-		// A sandbox that was awake can still hold the policy of the turn
-		// before, which a harness that starts again would meet.
-		select {
-		case <-time.After(d.config.EgressSettles):
-		case <-following.Done():
-			return nil, following.Err()
-		}
 	}
 	// The runner may get the turn even if the request fails.
 	r.give()
@@ -469,6 +466,7 @@ func (d *Driver) awaken(ctx context.Context, r *run, id string) {
 // provide creates the session's sandbox, which may reach what egress
 // allows, and returns its name.
 func (d *Driver) provide(ctx context.Context, r *run, egress sandbox.Egress) (string, error) {
+	d.ready(ctx, r.turn.SessionID, r.turn.ID, events.SandboxStarting)
 	name, err := d.create(ctx, r.turn.SessionID, r.turn.Atespace, r.turn.Harness, egress)
 	if err != nil {
 		return "", err
@@ -716,6 +714,7 @@ func (d *Driver) record(ctx context.Context, r *run, event sandbox.Event) (*endi
 		}
 		if first {
 			d.metrics.Started(turn.Harness, startup)
+			d.readied(ctx, turn.SessionID, turn.ID, events.SandboxReady)
 		}
 		var remembered *store.Remembered
 		if before := told.Before; before != nil {

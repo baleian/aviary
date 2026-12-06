@@ -27,6 +27,8 @@ seconds or bytes is a whole number.
 | `auth.admins` | `[]` | The installation's administrators, who may do everything: rules of a `claim` and its `values`, which match a caller whose token has one of the values in the claim. |
 | `auth.nameClaim` | `preferred_username` | The claim that holds a caller's name, which is shown with the turns that they send. |
 | `auth.userTokenHosts` | `[]` | The hosts of the model providers and MCP servers that may take the token of a turn's sender, as URLs whose paths are ignored, as `egress.allowedHosts` has them. See [Users' tokens](../operate/sign-in.md#users-tokens). |
+| `auth.cli.issuer`, `auth.cli.clientId` | `""` | The public client with which `aviary login` signs people in: the `url` of one of `auth.issuers`, and the client's ID there. Empty: `aviary login` is refused. See [The aviary command](../operate/sign-in.md#the-aviary-command). |
+| `auth.cli.scopes` | `[openid, offline_access]` | The scopes that `aviary login` asks for. |
 | `spaces.default.editors`, `spaces.default.members` | `[]` | The editors and members of the space `default`, as rules like those of `auth.admins`. The [Space](../operate/spaces.md#who-uses-a-space) of another space names its own. |
 | `spaces.default.secretProvider` | | The [secret store](../operate/spaces.md#a-spaces-secret-store) of the space `default`, as a Space declares one. |
 
@@ -51,7 +53,7 @@ seconds or bytes is a whole number.
 
 | Value | Default | |
 | --- | --- | --- |
-| `egress.allowedHosts` | `["https://*", "http://*"]` | The hosts that every sandbox may reach besides its agent's model provider and MCP servers, as URLs whose paths are ignored. See [Allowed hosts](../operate/egress.md#allowed-hosts). |
+| `egress.allowedHosts` | `["https://*", "http://*"]` | The hosts that every sandbox may reach besides its agent's model provider and the MCP servers of the agent's space, as URLs whose paths are ignored. See [Allowed hosts](../operate/egress.md#allowed-hosts). |
 | `egress.localhost` | `""` | A host name that sandboxes reach in place of `localhost` or a loopback address in the URL of a model provider or an MCP server. Empty: such URLs are refused. |
 
 ## Workers

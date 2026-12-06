@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -65,7 +66,9 @@ func (s *Store) Providers(ctx context.Context, space uuid.UUID) ([]Provider, err
 }
 
 // ReplaceProvider replaces the name, URL, headers and API key of the provider
-// with the same ID. It returns ErrNotFound if there is no such provider.
+// with the same ID. If provider.UpdatedAt is not zero, it replaces the
+// provider only if it was last updated then. It returns ErrNotFound if there
+// is no such provider, and ErrChanged if it was updated at another time.
 func (s *Store) ReplaceProvider(ctx context.Context, provider Provider) (Provider, error) {
 	headers, err := headersIn(provider.Headers)
 	if err != nil {
@@ -74,10 +77,13 @@ func (s *Store) ReplaceProvider(ctx context.Context, provider Provider) (Provide
 	row, err := s.queries.ReplaceProvider(ctx, db.ReplaceProviderParams{
 		ID: provider.ID, Name: provider.Name, Url: provider.URL, Headers: headers,
 		ApiKey: optional(provider.APIKey.Plain), ApiKeySealed: provider.APIKey.Sealed, ApiKeyRef: optional(provider.APIKey.Ref),
-		Auth: authOr(provider.Auth),
+		Auth: authOr(provider.Auth), IfUpdatedAt: optionalTime(provider.UpdatedAt),
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return Provider{}, ErrNotFound
+		if _, err := s.Provider(ctx, provider.ID); err != nil {
+			return Provider{}, err
+		}
+		return Provider{}, ErrChanged
 	}
 	if err != nil {
 		return Provider{}, err
@@ -151,4 +157,12 @@ func optional(text string) *string {
 		return nil
 	}
 	return &text
+}
+
+// optionalTime returns the column value for a time that is null when zero.
+func optionalTime(t time.Time) *time.Time {
+	if t.IsZero() {
+		return nil
+	}
+	return &t
 }

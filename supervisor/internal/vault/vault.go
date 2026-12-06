@@ -89,13 +89,18 @@ func (r *Reader) Value(ctx context.Context, store Store, key string) (string, er
 
 // Values returns the values of the store's secret, by their keys.
 func (r *Reader) Values(ctx context.Context, store Store) (map[string]string, error) {
-	name := r.name(store)
 	r.mu.Lock()
-	kept, found := r.read[name]
+	kept, found := r.read[r.name(store)]
 	r.mu.Unlock()
 	if found && time.Since(kept.at) < r.keep {
 		return kept.values, nil
 	}
+	return r.Read(ctx, store)
+}
+
+// Read reads the values of the store's secret anew, by their keys, and keeps
+// them for Values.
+func (r *Reader) Read(ctx context.Context, store Store) (map[string]string, error) {
 	token, err := r.token(ctx, store.Token)
 	if err != nil {
 		return nil, err
@@ -122,7 +127,7 @@ func (r *Reader) Values(ctx context.Context, store Store) (map[string]string, er
 		}
 	}
 	r.mu.Lock()
-	r.read[name] = read{values: values, at: time.Now()}
+	r.read[r.name(store)] = read{values: values, at: time.Now()}
 	r.mu.Unlock()
 	return values, nil
 }
@@ -197,4 +202,25 @@ func (s *Stores) Value(ctx context.Context, space, key string) (string, error) {
 		return "", ErrNoStore
 	}
 	return s.reader.Value(ctx, store, key)
+}
+
+// Keys reads the space's secret store anew, and returns the keys that it has
+// values under, without the values.
+func (s *Stores) Keys(ctx context.Context, space string) (map[string]bool, error) {
+	if s == nil {
+		return nil, ErrNoStore
+	}
+	store, found := s.of(space)
+	if !found {
+		return nil, ErrNoStore
+	}
+	values, err := s.reader.Read(ctx, store)
+	if err != nil {
+		return nil, err
+	}
+	keys := make(map[string]bool, len(values))
+	for key := range values {
+		keys[key] = true
+	}
+	return keys, nil
 }

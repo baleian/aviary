@@ -12,16 +12,32 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	v1 "aviary/api/v1"
+	"aviary/cli/internal/client"
+	"aviary/cli/internal/client/idptest"
 )
 
-// registry is a fake API that keeps what it is sent, and the queries of the
-// lists that it is asked for.
+// TestMain keeps the commands from the token file of whoever runs the tests.
+func TestMain(m *testing.M) {
+	home, err := os.MkdirTemp("", "aviary-cmd-test-")
+	if err != nil {
+		panic(err)
+	}
+	os.Setenv("HOME", home)
+	status := m.Run()
+	os.RemoveAll(home)
+	os.Exit(status)
+}
+
+// registry is a fake API that keeps what it is sent, the queries of the
+// lists that it is asked for, and the If-Match of the last replacement.
 type registry struct {
-	mu    sync.Mutex
-	sent  map[string]json.RawMessage
-	asked map[string]string
+	mu      sync.Mutex
+	sent    map[string]json.RawMessage
+	asked   map[string]string
+	matched string
 }
 
 func (r *registry) ServeHTTP(w http.ResponseWriter, request *http.Request) {
@@ -45,6 +61,24 @@ func (r *registry) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 			{ID: "01a2-2222", Name: "files", Transport: "stdio", Command: "npx"},
 			{ID: "01a2-3333", Name: "search", Transport: "http", URL: "https://mcp.example.com/mcp"},
 		}})
+	case "GET /v1/agents":
+		json.NewEncoder(w).Encode(v1.Agents{Agents: []v1.Agent{{ID: "01a2-4444", Name: "reviewer"}}})
+	case "GET /v1/agents/01a2-4444":
+		json.NewEncoder(w).Encode(v1.Agent{
+			ID: "01a2-4444", Name: "reviewer", Harness: "opencode", Provider: "01a2-1111", Model: "a-model", UpdatedAt: time.UnixMicro(1733480000123456),
+		})
+	case "PUT /v1/agents/01a2-4444":
+		body, _ := io.ReadAll(request.Body)
+		r.mu.Lock()
+		r.sent[request.URL.Path], r.matched = body, request.Header.Get("If-Match")
+		r.mu.Unlock()
+		w.Write(body)
+	case "GET /v1/agents/01a2-4444/sessions", "GET /v1/spaces/team-a/sessions":
+		json.NewEncoder(w).Encode(v1.Sessions{Sessions: []v1.Session{
+			{ID: "s1", Owner: &v1.Sender{Issuer: "https://idp.example.com", Subject: "ada", Name: "Ada"}},
+		}})
+	case "GET /v1/sessions/s1":
+		json.NewEncoder(w).Encode(v1.Session{ID: "s1", ActiveAt: time.UnixMicro(1733480000123456).UTC()})
 	case "POST /v1/providers", "POST /v1/agents", "POST /v1/mcp-servers":
 		body, _ := io.ReadAll(request.Body)
 		r.mu.Lock()
@@ -185,6 +219,60 @@ func TestTitlingASession(t *testing.T) {
 	}
 }
 
+// update reads the resource, and replaces it with what its flags change only
+// if no one replaced it meanwhile.
+func TestUpdatingWhatWasRead(t *testing.T) {
+	fake := &registry{sent: map[string]json.RawMessage{}}
+	server := httptest.NewServer(fake)
+	defer server.Close()
+	if _, err := run(t, server.URL, "agents", "update", "reviewer", "--name", "renamed"); err != nil {
+		t.Fatal(err)
+	}
+	sent := fake.body("/v1/agents/01a2-4444")
+	var agent v1.Agent
+	json.Unmarshal(sent, &agent)
+	fake.mu.Lock()
+	matched := fake.matched
+	fake.mu.Unlock()
+	if agent.Name != "renamed" || agent.Model != "a-model" || matched != `"1733480000123456"` {
+		t.Errorf("agent sent = %s with If-Match %q, want the agent as read, renamed, with its version", sent, matched)
+	}
+}
+
+// sessions list shows whose each session is, lists only the caller's own
+// with --mine, those that were active last first with --order active, and
+// those of the space's agents without an agent.
+func TestListingSessions(t *testing.T) {
+	fake := &registry{sent: map[string]json.RawMessage{}, asked: map[string]string{}}
+	server := httptest.NewServer(fake)
+	defer server.Close()
+	t.Setenv("AVIARY_SPACE", "")
+	query := func(path string) string {
+		fake.mu.Lock()
+		defer fake.mu.Unlock()
+		return fake.asked[path]
+	}
+	const agent = "/v1/agents/01a2-4444/sessions"
+	if out, err := run(t, server.URL, "sessions", "list", "reviewer"); err != nil || query(agent) != "limit=20" || !strings.Contains(out, "Ada") {
+		t.Errorf("sessions list: %q, %v, asked for %q", out, err, query(agent))
+	}
+	if _, err := run(t, server.URL, "sessions", "list", "reviewer", "--mine"); err != nil || query(agent) != "limit=20&mine=true" {
+		t.Errorf("sessions list --mine: %v, asked for %q", err, query(agent))
+	}
+	// The page after a session by activity begins where it was active last.
+	if _, err := run(t, server.URL, "sessions", "list", "reviewer", "--order", "active", "--before", "s1"); err != nil ||
+		query(agent) != "before=2024-12-06T10%3A13%3A20.123456Z%2Cs1&limit=20&order=active" {
+		t.Errorf("sessions list --order active --before: %v, asked for %q", err, query(agent))
+	}
+	if _, err := run(t, server.URL, "sessions", "list", "--space", "team-a", "--order", "active"); err != nil ||
+		query("/v1/spaces/team-a/sessions") != "limit=20&order=active" {
+		t.Errorf("sessions list --space: %v, asked for %q", err, query("/v1/spaces/team-a/sessions"))
+	}
+	if _, err := run(t, server.URL, "sessions", "list"); err == nil || !strings.Contains(err.Error(), "--space") {
+		t.Errorf("sessions list without an agent or a space: %v", err)
+	}
+}
+
 // --space or $AVIARY_SPACE names the space that commands list and create in.
 // Without either, they list from every space and create in the default one.
 func TestTheSpace(t *testing.T) {
@@ -263,5 +351,69 @@ func TestSigningIn(t *testing.T) {
 	}
 	if _, err := run(t, server.URL, "--token-file", file+".missing", "whoami"); err == nil {
 		t.Error("a token file that does not exist was taken")
+	}
+}
+
+// login signs in to the identity provider that the API names, and keeps the
+// token in the default token file, which the other commands send, and
+// logout deletes it.
+func TestLoggingIn(t *testing.T) {
+	provider := idptest.New(t, true)
+	named := true
+	var mu sync.Mutex
+	var sent []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		mu.Lock()
+		defer mu.Unlock()
+		sent = append(sent, request.Header.Get("Authorization"))
+		switch request.URL.Path {
+		case "/v1/auth":
+			told := v1.Auth{Issuers: []string{provider.URL}}
+			if named {
+				told.CLI = &v1.AuthClient{Issuer: provider.URL, ClientID: idptest.ClientID}
+			}
+			json.NewEncoder(w).Encode(told)
+		case "/v1/me":
+			json.NewEncoder(w).Encode(v1.Me{Kind: "person", Issuer: provider.URL, Subject: "ada", Name: "Ada"})
+		}
+	}))
+	defer server.Close()
+	last := func() string {
+		mu.Lock()
+		defer mu.Unlock()
+		return sent[len(sent)-1]
+	}
+	t.Setenv("AVIARY_TOKEN_FILE", "")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	file := filepath.Join(home, ".config", "aviary", "token")
+
+	out, err := run(t, server.URL, "login")
+	if err != nil || !strings.Contains(out, "WDJB-MJHT") || !strings.Contains(out, "Signed in as Ada.") {
+		t.Fatalf("login: %q, %v", out, err)
+	}
+	if kept, err := os.ReadFile(file); err != nil || strings.TrimSpace(string(kept)) != provider.Token() {
+		t.Errorf("the token file has %q, %v, want the provider's token", kept, err)
+	}
+	if _, err := run(t, server.URL, "whoami"); err != nil || last() != "Bearer "+provider.Token() {
+		t.Errorf("whoami after login: %v, sent %q", err, last())
+	}
+	if _, err := run(t, server.URL, "logout"); err != nil {
+		t.Fatal(err)
+	}
+	for _, each := range []string{file, client.RefreshFile(file)} {
+		if _, err := os.Stat(each); !os.IsNotExist(err) {
+			t.Errorf("%s is left after logout: %v", each, err)
+		}
+	}
+	if _, err := run(t, server.URL, "whoami"); err != nil || last() != "" {
+		t.Errorf("whoami after logout: %v, sent %q", err, last())
+	}
+	mu.Lock()
+	named = false
+	mu.Unlock()
+	if out, err := run(t, server.URL, "login"); err == nil || !strings.Contains(err.Error(), "auth.cli") {
+		t.Errorf("login where the installation names no client: %q, %v", out, err)
 	}
 }

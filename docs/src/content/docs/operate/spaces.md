@@ -79,7 +79,9 @@ as `token: {value: …}`. The space's providers and servers then name a value
 by its key, such as
 `--api-key-ref openai`. The Supervisors cache what they read for 30 seconds,
 so a changed value takes effect within that time. The Space's condition
-`SecretProviderReady` tells whether the store can be read. The chart's
+`SecretProviderReady` tells whether the store can be read, and the space's
+editors can [check](../reference/api/registry.md#check-a-spaces-secret-store)
+which of the keys that its values name the store has. The chart's
 values `spaces.default.secretProvider` declare the store of the space
 `default`.
 

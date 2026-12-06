@@ -27,7 +27,7 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 	}
 	_, first, _, err := st.CreateSession(ctx, st.agentOf("opencode").ID, uuid.New(), nil, 500, nil, store.Person{}, "")
 	must("CreateSession", err)
-	_, _, err = st.CancelTurn(ctx, first.ID)
+	_, _, err = st.CancelTurn(ctx, first.ID, store.Person{}, "")
 	must("CancelTurn", err)
 	turn, _, err := st.CreateTurn(ctx, uuid.New(), session, nil, store.Person{}, "", 500)
 	must("CreateTurn", err)
@@ -78,6 +78,19 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 	must("UnfinishedTurns", err)
 	_, err = st.SessionsWithSandbox(ctx)
 	must("SessionsWithSandbox", err)
+	// The agent of the session has many sessions that have ended.
+	opened, err := st.Session(ctx, session)
+	must("Session", err)
+	_, err = st.OpenSessions(ctx, []uuid.UUID{opened.AgentID})
+	must("OpenSessions", err)
+	_, err = st.AgentUsage(ctx, opened.AgentID)
+	must("AgentUsage", err)
+	for _, listing := range []store.Listing{
+		{Limit: 2}, {Owner: ada, Limit: 2}, {Active: true, Limit: 2}, {Owner: ada, Active: true, Limit: 2},
+	} {
+		_, err = st.Sessions(ctx, []uuid.UUID{opened.AgentID}, listing)
+		must("Sessions", err)
+	}
 	_, err = st.SandboxCounts(ctx)
 	must("SandboxCounts", err)
 	_, err = st.Turns(ctx, session, math.MaxInt32, 1)
@@ -87,7 +100,7 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 	_, err = st.Turn(ctx, turn.ID)
 	must("Turn", err)
 	must("SetSessionTitle", st.SetSessionTitle(ctx, session, "A title"))
-	must("SetFinished", st.SetFinished(ctx, turn.ID, "end_turn", nil))
+	must("SetFinished", st.SetFinished(ctx, turn.ID, "end_turn", &store.Usage{TotalTokens: 3, InputTokens: 2, OutputTokens: 1}))
 	st.end(turn.ID, true, store.Failure{})
 	_, err = st.UnrecordedTurns(ctx, time.Now(), 10)
 	must("UnrecordedTurns", err)
@@ -103,7 +116,7 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 	must("Name", err)
 	_, err = st.TurnHarness(ctx, turn.ID)
 	must("TurnHarness", err)
-	_, _, err = st.CancelTurn(ctx, behind.ID)
+	_, _, err = st.CancelTurn(ctx, behind.ID, store.Person{}, "")
 	must("CancelTurn", err)
 	_, err = st.EndSession(ctx, session, "")
 	must("EndSession", err)

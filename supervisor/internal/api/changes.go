@@ -46,15 +46,13 @@ type change struct {
 }
 
 // told is an event as a stream writes it: its name and its data. A stream
-// ends after an event that is last. A space's stream tells an event that
-// tells a session only to those who may use the session, one for editors
-// only to the editors of the space, and one that tells the space as its
-// caller sees it, from space.
+// ends after an event that is last. A space's stream tells an event for
+// editors only to the editors of the space, and one that tells the space as
+// its caller sees it, from space.
 type told struct {
 	name    string
 	data    []byte
 	last    bool
-	session *store.Session
 	editors bool
 	space   *store.Space
 }
@@ -319,6 +317,18 @@ func (a *api) tellChange(ctx context.Context, c change, space uuid.UUID) error {
 			return err
 		}
 		event.editors = true
+		// The agents that use the server name it.
+		if space != uuid.Nil {
+			agents, err := a.store.Agents(ctx, space)
+			if err != nil {
+				return err
+			}
+			for _, agent := range agents {
+				if slices.Contains(agent.McpServers, c.id) {
+					a.watching.note(store.Change{Kind: store.KindAgent, ID: agent.ID, Space: agent.Space})
+				}
+			}
+		}
 		// The sessions of the space name the servers that are on in them.
 		for _, watch := range a.watching.matching(func(watch *watch) bool { return watch.session != uuid.Nil && watch.space == space }) {
 			if err := a.tellSession(ctx, watch.session); err != nil {
@@ -380,7 +390,7 @@ func (a *api) tellSession(ctx context.Context, id uuid.UUID) error {
 		if watch.session == uuid.Nil {
 			// A space's stream goes on after a session ends.
 			event := event
-			event.last, event.session = false, &session
+			event.last = false
 			a.watching.send(watch, event)
 			continue
 		}

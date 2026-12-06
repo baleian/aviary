@@ -4,7 +4,8 @@
 # For local use only: each user's password is the username. alice is in
 # platform-admins, bob in platform-users, carol in team-a, and dave in no
 # group. The users' IDs are fixed, so that they stay the same subjects after a
-# restart. Get a token of the client aviary with
+# restart. aviary login signs in through the client aviary-cli, which takes
+# device codes, or get a token of the client aviary with
 #   curl -s http://keycloak.localhost:8081/realms/aviary/protocol/openid-connect/token \
 #     -d grant_type=password -d client_id=aviary -d username=alice -d password=alice
 # Tokens last an hour, name the audience aviary, and carry the user's groups
@@ -36,30 +37,46 @@ data:
           "id": "00000000-0000-4000-8000-00000000000a", "username": "alice", "enabled": true,
           "email": "alice@example.com", "emailVerified": true, "firstName": "Alice", "lastName": "Admin",
           "credentials": [{"type": "password", "value": "alice", "temporary": false}],
-          "groups": ["/platform-admins"]
+          "groups": ["/platform-admins"], "realmRoles": ["offline_access"]
         },
         {
           "id": "00000000-0000-4000-8000-00000000000b", "username": "bob", "enabled": true,
           "email": "bob@example.com", "emailVerified": true, "firstName": "Bob", "lastName": "Builder",
           "credentials": [{"type": "password", "value": "bob", "temporary": false}],
-          "groups": ["/platform-users"]
+          "groups": ["/platform-users"], "realmRoles": ["offline_access"]
         },
         {
           "id": "00000000-0000-4000-8000-00000000000c", "username": "carol", "enabled": true,
           "email": "carol@example.com", "emailVerified": true, "firstName": "Carol", "lastName": "Member",
           "credentials": [{"type": "password", "value": "carol", "temporary": false}],
-          "groups": ["/team-a"]
+          "groups": ["/team-a"], "realmRoles": ["offline_access"]
         },
         {
           "id": "00000000-0000-4000-8000-00000000000d", "username": "dave", "enabled": true,
           "email": "dave@example.com", "emailVerified": true, "firstName": "Dave", "lastName": "Stranger",
-          "credentials": [{"type": "password", "value": "dave", "temporary": false}]
+          "credentials": [{"type": "password", "value": "dave", "temporary": false}],
+          "realmRoles": ["offline_access"]
         }
       ],
       "clients": [
         {
           "clientId": "aviary", "publicClient": true,
           "directAccessGrantsEnabled": true, "standardFlowEnabled": false,
+          "protocolMappers": [
+            {
+              "name": "groups", "protocol": "openid-connect", "protocolMapper": "oidc-group-membership-mapper",
+              "config": {"claim.name": "groups", "full.path": "false", "id.token.claim": "true", "access.token.claim": "true"}
+            },
+            {
+              "name": "audience", "protocol": "openid-connect", "protocolMapper": "oidc-audience-mapper",
+              "config": {"included.client.audience": "aviary", "access.token.claim": "true"}
+            }
+          ]
+        },
+        {
+          "clientId": "aviary-cli", "publicClient": true,
+          "standardFlowEnabled": false, "directAccessGrantsEnabled": false,
+          "attributes": {"oauth2.device.authorization.grant.enabled": "true"},
           "protocolMappers": [
             {
               "name": "groups", "protocol": "openid-connect", "protocolMapper": "oidc-group-membership-mapper",

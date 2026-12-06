@@ -43,8 +43,9 @@ token call Aviary as its owner. Set `audiences` if that is not what you
 want.
 
 Aviary does not issue tokens: a person signs in to the identity provider in
-a browser, and a service uses its own credentials, such as the client
-credentials grant. To try sign-in on a local cluster, see
+a browser, as [`aviary login`](#the-aviary-command) has them do, and a
+service uses its own credentials, such as the client credentials grant. To
+try sign-in on a local cluster, see
 [Development](../contribute/development.md#sign-in-with-the-local-keycloak).
 
 ## Roles
@@ -56,9 +57,9 @@ in Keycloak's tokens. To name one person, use the claim `sub`.
 
 | Role | Given by | Can |
 | --- | --- | --- |
-| Administrator | `auth.admins` | Everything, in every space, including every session. |
-| Editor of a space | The Space's `editors` | Register, change and delete the space's agents, model providers and MCP servers, and talk to its agents. |
-| Member of a space | The Space's `members` | See the space's agents and talk to them. |
+| Administrator | `auth.admins` | Everything, in every space and every session. |
+| Editor of a space | The Space's `editors` | Register, change and delete the space's agents, model providers and MCP servers, talk to its agents, and read all their sessions. |
+| Member of a space | The Space's `members` | See the space's agents, talk to them, and read all their sessions. |
 
 A caller without a role in a space does not see it or anything in it. The
 API reference lists which requests each role may make: see
@@ -84,9 +85,11 @@ helps to check that a rule matches as you meant.
 
 ## Sessions
 
-A session belongs to whoever sent its first message. Only its owner and
-administrators can see it, send to it, answer its approval requests and end
-it.
+A session belongs to whoever sent its first message. The editors and
+members of its agent's space read it and follow it, including what each
+turn fetched with its sender's token. Only its owner and administrators can
+send to it, answer its approval requests, cancel its turns and end it. A
+turn's record names who answered and who cancelled.
 
 Each turn runs as the person who sent it: requests that take
 [users' tokens](#users-tokens) carry that person's token, the egress log
@@ -122,14 +125,6 @@ brings a new token.
 
 ## Clients
 
-**The `aviary` command** sends the token in the file at `--token-file` or
-`$AVIARY_TOKEN_FILE`. It reads the file for each request, so a tool that
-renews the token can rewrite it.
-
-```bash
-aviary --token-file ~/.aviary-token whoami
-```
-
 **A2A clients** find the identity providers in each Agent Card's
 `securitySchemes`. Reading the card takes a token too.
 
@@ -137,7 +132,39 @@ aviary --token-file ~/.aviary-token whoami
 the sender's roles. Once the sender's token expires, those calls are refused
 until the sender's next message.
 
-`GET /healthz` and the metrics port take no token.
+`GET /healthz`, `GET /v1/auth` and the metrics port take no token.
+
+### The aviary command
+
+`aviary login` signs a person in through a public client of one of the
+identity providers, which `auth.cli` names:
+
+```yaml
+auth:
+  cli:
+    issuer: https://idp.example.com/realms/company
+    clientId: aviary-cli
+```
+
+Register the client as a public client that allows the device
+authorization grant. The command then shows a page and a code to enter
+there, in a browser on any device, which also works over SSH. Without that
+grant, the client must allow the authorization code flow with PKCE,
+redirecting to `http://127.0.0.1` at any port, and the person opens the
+page in a browser on the same machine. If `audiences` is set, the client's
+tokens must name one of them. The command asks for the scopes `openid` and
+`offline_access`, for a refresh token that outlasts the sign-in session:
+set `auth.cli.scopes` if the identity provider needs others.
+
+```bash
+aviary login
+```
+
+The token goes to `~/.config/aviary/token`, or to the file at
+`--token-file` or `$AVIARY_TOKEN_FILE`, with its refresh token next to it,
+both readable only by you. The command renews the token before it expires.
+`aviary logout` deletes both. A tool that gets tokens in another way can
+write the file instead: the command reads it for each request.
 
 ## Logs
 

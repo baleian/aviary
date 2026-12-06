@@ -11,12 +11,8 @@ hosts that its egress policy allows.
 
 ## Allowed hosts
 
-For each turn, the Supervisor gives the session's sandbox a policy that
-allows:
-
-- the hosts in `egress.allowedHosts`, which every sandbox may reach;
-- the host of the agent's model provider;
-- the hosts of the agent's MCP servers at a URL.
+Sandboxes reach only the hosts in `egress.allowedHosts`, model providers and
+MCP servers included.
 
 `egress.allowedHosts` lists URLs; their paths are ignored. A host may be `*`
 for any host, or start with `*.` for exactly one more label:
@@ -42,10 +38,11 @@ and keeps going even if a later turn's policy no longer allows its host.
 
 A sandbox never holds a provider's key or the header values of a provider
 or an MCP server. The harness sends the placeholder `aviary` in their place.
-The gateway reads the requests to those hosts, with a certificate that the
-sandbox trusts, and puts the real values in. A Supervisor hands a value to
-the gateway only while a turn of an agent that uses it runs in the session,
-and only for its own host.
+The gateway reads the requests to the provider and to the MCP servers, with
+a certificate that the sandbox trusts, and puts the real values in. A
+Supervisor hands a value to the gateway only while a turn runs in the
+session, and only for the host of the value's provider or MCP server. It
+hands a server's values only while the server is on in the session.
 
 HTTPS to other hosts passes through the gateway unread.
 

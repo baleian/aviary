@@ -10,6 +10,7 @@ package v1
 
 import (
 	"encoding/json"
+	"strconv"
 	"time"
 )
 
@@ -22,6 +23,14 @@ type Error struct {
 }
 
 func (e *Error) Error() string { return e.Message }
+
+// ETag returns the entity tag of a provider, an MCP server or an agent that
+// was last updated at updated, its UpdatedAt. A GET request of one of them
+// gets it in the ETag header, and a PUT request that sends it in If-Match
+// replaces the resource only if it has not been replaced since.
+func ETag(updated time.Time) string {
+	return `"` + strconv.FormatInt(updated.UnixMicro(), 10) + `"`
+}
 
 // Harness is a harness that agents can use.
 type Harness struct {
@@ -40,15 +49,35 @@ type Me struct {
 	// sign in.
 	Kind string `json:"kind"`
 	// Issuer and Subject name a caller with a token: its identity provider,
-	// and the caller's ID there.
+	// and the caller's ID there. Name is the caller's name, from the claim
+	// that the installation names, if the token has it.
 	Issuer  string `json:"issuer,omitempty"`
 	Subject string `json:"subject,omitempty"`
+	Name    string `json:"name,omitempty"`
 	// Admin reports whether the caller may do everything: an administrator
 	// of the installation, or anyone where callers do not sign in.
 	Admin bool `json:"admin"`
 	// Roles are the caller's roles in spaces, by the spaces' names: "editor"
 	// or "member". A space in which the caller has none is not named.
 	Roles map[string]string `json:"roles,omitempty"`
+}
+
+// Auth is how callers sign in, as GET /v1/auth tells it to anyone.
+type Auth struct {
+	// Issuers are the URLs of the identity providers whose tokens the API
+	// takes. There are none where callers do not sign in.
+	Issuers []string `json:"issuers"`
+	// CLI is the client of one of the issuers with which command-line tools
+	// sign people in, if the installation names one.
+	CLI *AuthClient `json:"cli,omitempty"`
+}
+
+// AuthClient is a public client of an identity provider: the issuer, the
+// client's ID there, and the scopes that it asks for.
+type AuthClient struct {
+	Issuer   string   `json:"issuer"`
+	ClientID string   `json:"client_id"`
+	Scopes   []string `json:"scopes,omitempty"`
 }
 
 // Space holds agents, model providers and MCP servers, and the sessions of
@@ -80,6 +109,26 @@ type VaultSecret struct {
 	// the secret below it.
 	Mount string `json:"mount"`
 	Path  string `json:"path"`
+}
+
+// SecretStoreCheck is the response that tells what the Supervisor found as it
+// read a space's secret store, as the turns' requests would: whether it read
+// the store, and which of the keys that the values of the space's model
+// providers and MCP servers name the store has. It has no values.
+type SecretStoreCheck struct {
+	Reached bool `json:"reached"`
+	// Reason says why the store was not read.
+	Reason string `json:"reason,omitempty"`
+	// Keys are the keys that the values name, sorted, each with whether the
+	// store has it: none has if the store was not read.
+	Keys []SecretKey `json:"keys"`
+}
+
+// SecretKey is a key of a space's secret store, and whether the store has a
+// value under it.
+type SecretKey struct {
+	Key     string `json:"key"`
+	Present bool   `json:"present"`
 }
 
 // Spaces is the response that lists the spaces, in the order of their names.
@@ -224,10 +273,18 @@ type Agent struct {
 	// the provider's name for the model.
 	Provider string `json:"provider"`
 	Model    string `json:"model"`
-	// McpServers are the IDs of the MCP servers that the agent uses.
-	McpServers []string  `json:"mcp_servers,omitempty"`
-	CreatedAt  time.Time `json:"created_at"`
-	UpdatedAt  time.Time `json:"updated_at"`
+	// McpServers are the IDs of the MCP servers that the agent uses, and
+	// McpServerNames their names, in the same order.
+	McpServers     []string `json:"mcp_servers,omitempty"`
+	McpServerNames []string `json:"mcp_server_names,omitempty"`
+	// OpenSessions is how many of the agent's sessions have not ended. Only
+	// the list of agents and GET /v1/agents/{agent} tell it.
+	OpenSessions int `json:"open_sessions,omitempty"`
+	// Usage is the sum of the usage of the agent's sessions. Only GET
+	// /v1/agents/{agent} tells it.
+	Usage     Usage     `json:"usage,omitzero"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 // Agents is the response that lists the agents.
@@ -242,9 +299,12 @@ type Session struct {
 	ID      string `json:"id"`
 	AgentID string `json:"agent_id"`
 	// Title is the title that a client gave the session, if one gave it.
-	Title     string     `json:"title,omitempty"`
-	CreatedAt time.Time  `json:"created_at"`
-	EndedAt   *time.Time `json:"ended_at,omitempty"`
+	Title     string    `json:"title,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	// ActiveAt is when the newest message to the session came, by which a
+	// list with order=active orders the sessions.
+	ActiveAt time.Time  `json:"active_at"`
+	EndedAt  *time.Time `json:"ended_at,omitempty"`
 	// EndReason is "expired" for a session that ended because it was not
 	// used for longer than the installation keeps sandboxes, and
 	// "agent_deleted" for one whose agent was deleted.
@@ -257,12 +317,20 @@ type Session struct {
 	// opened. Both are empty for a session that a client opened.
 	ParentSession string `json:"parent_session,omitempty"`
 	RootSession   string `json:"root_session,omitempty"`
+	// Owner is who opened the session, where callers sign in. Only the
+	// owner and administrators send to the session, answer and cancel its
+	// turns, title it and end it.
+	Owner *Sender `json:"owner,omitempty"`
 	// LastTurn is the session's newest turn.
 	LastTurn *Turn `json:"last_turn,omitempty"`
 	// McpServers are the MCP servers on for the session's next turns: its
 	// agent's, but those that the session turned off, and those that it
 	// turned on. A session that has ended has none.
 	McpServers []SessionMcpServer `json:"mcp_servers,omitempty"`
+	// Usage is the sum of the token usage that the harness reported for the
+	// session's turns that have ended. ThoughtTokens, CachedReadTokens and
+	// CachedWriteTokens are set once a turn reported them.
+	Usage Usage `json:"usage,omitzero"`
 }
 
 // SessionMcpServer is an MCP server on for a session's next turns: its ID,
@@ -295,6 +363,18 @@ type ContextWindow struct {
 	Size uint64 `json:"size,omitempty"`
 }
 
+// SandboxEvent is the data of a sandbox event of GET
+// /v1/sessions/{session}/events: how a session's sandbox is readied for a
+// turn.
+type SandboxEvent struct {
+	// Task is the ID of the turn's task.
+	Task string `json:"task"`
+	// State is "starting" as a new sandbox starts for the turn, or "waking"
+	// as the sandbox wakes from its snapshot; then "ready" once the turn's
+	// harness is ready for the message, or "ended" if the turn ends before.
+	State string `json:"state"`
+}
+
 // SessionEvent is an event of a session, as GET
 // /v1/sessions/{session}/events tells it: that a turn of the session was
 // queued.
@@ -308,15 +388,17 @@ type SessionEvent struct {
 	Sender *Sender `json:"sender,omitempty"`
 }
 
-// Sender is the person or service that sent a turn's message: the issuer of
-// its token, its subject there, and its name if the token has one.
+// Sender is the person or service that sent a turn's message, that owns a
+// session, or that cancelled a turn: the issuer of its token, its subject
+// there, and its name if the token has one.
 type Sender struct {
 	Issuer  string `json:"issuer"`
 	Subject string `json:"subject"`
 	Name    string `json:"name,omitempty"`
 }
 
-// Sessions is the response that lists sessions, newest first.
+// Sessions is the response that lists sessions, newest first: the latest
+// active first with order=active.
 type Sessions struct {
 	Sessions []Session `json:"sessions"`
 }
@@ -357,6 +439,10 @@ type Turn struct {
 	Usage *Usage `json:"usage,omitempty"`
 	// Sender is who sent the turn's message, where callers sign in.
 	Sender *Sender `json:"sender,omitempty"`
+	// CancelledBy is who cancelled a cancelled turn, where callers sign in.
+	// A turn that was cancelled at no one's request, as when its space was
+	// deleted, has none.
+	CancelledBy *Sender `json:"cancelled_by,omitempty"`
 	// Message is the A2A message that began the turn, as its sender sent it,
 	// if it is kept.
 	Message json.RawMessage `json:"message,omitempty"`
@@ -387,9 +473,11 @@ type Failure struct {
 	Message string `json:"message,omitempty"`
 }
 
-// Usage is the token usage that a harness reports for a turn. Harnesses
-// count differently: some report the sum over the turn's model requests,
-// others only the last request.
+// Usage is the token usage that a harness reports for a turn, or the sum of
+// that of turns. Harnesses count differently: some report the sum over the
+// turn's model requests, others only the last request. TotalTokens is the
+// harness's sum of all kinds, since some count the cached tokens in
+// InputTokens and others apart from them.
 type Usage struct {
 	TotalTokens       int64  `json:"total_tokens"`
 	InputTokens       int64  `json:"input_tokens"`

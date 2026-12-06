@@ -36,6 +36,24 @@ and the `path` of the secret.
 ]}
 ```
 
+### Check a space's secret store
+
+`POST /v1/spaces/{space}/secret-store/check` reads the space's secret store
+as the egress gateway does, and tells which of the keys that the space's
+providers and MCP servers name it has. It returns no values. Only the
+space's editors may check it, and a space without a store is
+`404 not_found`.
+
+```json
+{"reached": true, "keys": [{"key": "github", "present": true}, {"key": "openai", "present": false}]}
+```
+
+| Field | |
+| --- | --- |
+| `reached` | Whether the store could be read. |
+| `reason` | Why it could not, if it could not. |
+| `keys` | The keys that the values of the space's providers and MCP servers name, sorted, each with whether the store has a value under it: `present` is `false` for each key if the store could not be read. |
+
 ### Events of a space
 
 `GET /v1/spaces/{space}/events` tells, as server-sent events, what changes
@@ -52,9 +70,9 @@ data: {"kind": "mcp_server", "id": "0193a8b0-2d3e-7f40-9b5c-6d7e8f9a0b1c"}
 | Event | |
 | --- | --- |
 | `space` | The space as `GET /v1/spaces` lists it to the caller, as its declaration changes. |
-| `agent` | An agent as `GET /v1/agents/{agent}` returns it, as it is registered or changes. |
+| `agent` | An agent as `GET /v1/agents/{agent}` returns it but without `open_sessions` and `usage`, as it is registered or changes, also when one of its MCP servers is renamed. |
 | `provider`, `mcp_server` | For the space's editors, a provider or an MCP server as the requests that read them return it. |
-| `session` | A session of the space's agents that the caller may use, as `GET /v1/sessions/{session}` returns it, as it begins or changes: its title, its sandbox, its MCP servers, its newest turn and its end. |
+| `session` | A session of the space's agents, as `GET /v1/sessions/{session}` returns it, as it begins or changes: its title, its sandbox, its MCP servers, its newest turn and its end. |
 | `deleted` | What is gone: its `kind`, `space`, `agent`, `provider` or `mcp_server`, and its `id`. The stream ends after the space is gone. |
 
 The stream tells only what changes after it opens: a client reads what it
@@ -75,7 +93,18 @@ cannot change it. An agent's provider and MCP servers are in the agent's
 space. The lists take `?space=` for the resources of one space, and list
 those of every space without it. Where callers sign in, a list has what the
 caller may see: the providers and MCP servers of the spaces in which it is
-an editor, and the agents of those in which it has a role.
+an editor, and the agents of those in which it has a role. A request that
+names a space which does not exist, or in which the caller has no role, is
+refused with `404 not_found`.
+
+### Changes by others
+
+`GET` of one provider, MCP server or agent sends its version in the `ETag`
+header, which changes with its `updated_at`. A `PUT` that sends the version
+back in `If-Match` replaces the resource only if no one replaced it since,
+and is refused with `412 changed` otherwise: read the resource again and
+redo the change. A `PUT` without `If-Match`, or with `If-Match: *`, replaces
+the resource whatever its version.
 
 ## Model providers
 
@@ -104,7 +133,7 @@ an editor, and the agents of those in which it has a role.
 | Field | |
 | --- | --- |
 | `name` | Required. Free text. |
-| `url` | Required. The base URL of the model endpoint: `https://` or `http://`, without a user name, query or fragment, at a host name rather than an IP address. A URL at `localhost` or a loopback address is taken only if the installation names its place in `egress.localhost`. |
+| `url` | Required. The base URL of the model endpoint: `https://` or `http://`, without a user name, query or fragment, at a host name rather than an IP address. A URL at `localhost` or a loopback address is taken only if the installation names its place in `egress.localhost`. Its host must be one that `egress.allowedHosts` allows: `400 host_not_allowed` otherwise. |
 | `headers` | Headers that every request to the endpoint carries besides the key, at most 15, each a `name` with a [value](#values). A name has only lowercase letters, digits, `-`, `.`, `_` and `~`, and is not `authorization`, a header that says where a request goes or how it is carried, or one that begins with `x-aviary-`, `x-envoy-` or `mcp-`. Names and values have at most 8192 bytes together. |
 | `api_key` | The key, if the endpoint takes one, as a [value](#values). Every request to the endpoint carries it as `Authorization: Bearer <key>`. |
 | `auth` | `user_token` for a provider whose requests carry the token of the turn's sender as `Authorization: Bearer`, in place of a key, where callers [sign in](../../operate/sign-in.md#users-tokens), the installation has an encryption key, and `auth.userTokenHosts` names the URL's host. Left out for a key, or none. |
@@ -218,6 +247,9 @@ sandbox: `400 invalid_request`.
   "provider": "0193a8b0-1c2d-7e3f-8a4b-5c6d7e8f9a0b",
   "model": "gpt-5.2",
   "mcp_servers": ["0193a8b0-2d3e-7f40-9b5c-6d7e8f9a0b1c"],
+  "mcp_server_names": ["search"],
+  "open_sessions": 3,
+  "usage": {"total_tokens": 51200, "input_tokens": 48100, "output_tokens": 3100},
   "created_at": "2026-12-01T09:00:00Z",
   "updated_at": "2026-12-01T09:00:00Z"
 }
@@ -231,6 +263,9 @@ sandbox: `400 invalid_request`.
 | `instructions` | Given to the agent before every turn. |
 | `provider`, `model` | Required. The ID of the model's provider, and the provider's name for the model. |
 | `mcp_servers` | The IDs of the MCP servers that the agent uses, each once. |
+| `mcp_server_names` | The names of the agent's MCP servers, in the order of `mcp_servers`, which the space's members see without reading the servers. |
+| `open_sessions` | How many of the agent's sessions have not ended. Only the list and `GET /v1/agents/{agent}` have it. |
+| `usage` | The `usage` of the agent's [sessions](./sessions.md), summed. Only `GET /v1/agents/{agent}` has it. |
 
 Changes apply to each session from its next turn. The agent's address over
 A2A is `/a2a/agents/{agent}`: see [A2A](./a2a.md).

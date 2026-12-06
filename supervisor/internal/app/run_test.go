@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"aviary/supervisor/internal/auth"
 	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/store"
 	"aviary/supervisor/internal/store/storetest"
@@ -44,6 +45,39 @@ func setting(t *testing.T, changes map[string]string) {
 	}
 	for name, value := range changes {
 		t.Setenv(name, value)
+	}
+}
+
+// The client of command-line tools is one of an issuer's.
+func TestTheClientOfCommandLineTools(t *testing.T) {
+	people, err := auth.NewPeople([]auth.Issuer{{URL: "https://idp.example.com"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for value, want := range map[string]string{
+		"": "",
+		`{"issuer": "", "clientId": "", "scopes": ["openid"]}`:              "",
+		`{"issuer": "https://idp.example.com", "clientId": "aviary-cli"}`:   "aviary-cli",
+		`{"issuer": "https://other.example.com", "clientId": "aviary-cli"}`: "error",
+		`{"issuer": "https://idp.example.com"}`:                             "error",
+		`{"issuer": "https://idp.example.com", "client_id": "aviary-cli"}`:  "error",
+	} {
+		t.Setenv(authCLI, value)
+		client, err := cliClient(people)
+		switch {
+		case want == "error" && err == nil:
+			t.Errorf("%s: client %+v, want an error", value, client)
+		case want != "error" && err != nil:
+			t.Errorf("%s: %v", value, err)
+		case want != "error" && (client == nil) != (want == ""):
+			t.Errorf("%s: client %+v, want %q", value, client, want)
+		case client != nil && (client.ClientID != want || client.Issuer != "https://idp.example.com"):
+			t.Errorf("%s: client %+v", value, client)
+		}
+	}
+	t.Setenv(authCLI, `{"issuer": "https://idp.example.com", "clientId": "aviary-cli"}`)
+	if client, err := cliClient(nil); err == nil {
+		t.Errorf("a client where callers do not sign in: %+v", client)
 	}
 }
 

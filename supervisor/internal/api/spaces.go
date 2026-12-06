@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -15,7 +17,11 @@ import (
 	"aviary/supervisor/internal/vault"
 )
 
-var errNoSpace = invalid("space must name a space: GET /v1/spaces lists them")
+// noSpace refuses a request that names a space which does not exist, or in
+// which the caller has no role.
+func noSpace(name string) error {
+	return refusal(http.StatusNotFound, "not_found", fmt.Sprintf("no space named %q that you may use", name))
+}
 
 // listSpaces lists the spaces that the caller sees: those in which it has a
 // role, or every space for a caller who may do everything.
@@ -45,8 +51,8 @@ func (a *api) spaceShown(ctx context.Context, space store.Space) (v1.Space, bool
 
 // spaceEvents streams what changes in the space, as server-sent events, each
 // as it is now: the space as the caller sees it, its agents, its providers
-// and MCP servers to its editors, the sessions of its agents that the caller
-// may use, and what of them is deleted. The stream tells only what changes
+// and MCP servers to its editors, the sessions of its agents, and what of
+// them is deleted. The stream tells only what changes
 // after it opens, so a client reads what it shows after the stream opens,
 // and again whenever it opens another. The stream ends when the space is
 // deleted or the caller loses its role in it, when its life is over, when
@@ -54,10 +60,13 @@ func (a *api) spaceShown(ctx context.Context, space store.Space) (v1.Space, bool
 // Supervisor stops.
 func (a *api) spaceEvents(w http.ResponseWriter, r *http.Request) error {
 	space, err := a.store.SpaceNamed(r.Context(), r.PathValue("space"))
+	if errors.Is(err, store.ErrNotFound) {
+		return noSpace(r.PathValue("space"))
+	}
 	if err != nil {
 		return err
 	}
-	if err := a.mayIn(r.Context(), space.ID, memberRole); err != nil {
+	if err := a.mayInNamed(r.Context(), space.ID, memberRole); err != nil {
 		return err
 	}
 	ctx, stop := a.untilStopping(r.Context())
@@ -95,7 +104,7 @@ func (a *api) spaceEvents(w http.ResponseWriter, r *http.Request) error {
 				if event.data, err = json.Marshal(shown); err != nil {
 					return nil
 				}
-			case event.editors && !edits, event.session != nil && !a.mayUseSession(ctx, *event.session):
+			case event.editors && !edits:
 				continue
 			}
 			if writeEvent(w, "", event) != nil || event.last {
@@ -128,6 +137,80 @@ func (a *api) secretProviderOf(space string) *v1.SecretProvider {
 	return &v1.SecretProvider{Vault: &v1.VaultSecret{Address: store.Address, Mount: mount, Path: store.Path}}
 }
 
+// checkSecretStore reads the secret store that the space declares anew, as
+// the egress gateway reads it for values, and tells which of the keys that
+// the values of the space's model providers and MCP servers name it has,
+// without the values. Only the space's editors check it.
+func (a *api) checkSecretStore(w http.ResponseWriter, r *http.Request) error {
+	space, err := a.store.SpaceNamed(r.Context(), r.PathValue("space"))
+	if errors.Is(err, store.ErrNotFound) {
+		return noSpace(r.PathValue("space"))
+	}
+	if err != nil {
+		return err
+	}
+	if err := a.mayInNamed(r.Context(), space.ID, editorRole); err != nil {
+		return err
+	}
+	if !a.secrets.Stores.Has(space.Name) {
+		return refusal(http.StatusNotFound, "not_found", fmt.Sprintf("the space %q declares no secret store", space.Name))
+	}
+	named, err := a.secretKeys(r.Context(), space.ID)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), checkWait)
+	defer cancel()
+	checked := v1.SecretStoreCheck{Keys: []v1.SecretKey{}}
+	held, err := a.secrets.Stores.Keys(ctx, space.Name)
+	switch {
+	case r.Context().Err() != nil:
+		return r.Context().Err()
+	case err != nil:
+		// The store's errors run over several lines.
+		checked.Reason = strings.Join(strings.Fields(err.Error()), " ")
+	default:
+		checked.Reached = true
+	}
+	for _, key := range named {
+		checked.Keys = append(checked.Keys, v1.SecretKey{Key: key, Present: held[key]})
+	}
+	respond(w, http.StatusOK, checked)
+	return nil
+}
+
+// secretKeys returns the keys of the space's secret store that the values of
+// its model providers and MCP servers name, sorted.
+func (a *api) secretKeys(ctx context.Context, space uuid.UUID) ([]string, error) {
+	providers, err := a.store.Providers(ctx, space)
+	if err != nil {
+		return nil, err
+	}
+	servers, err := a.store.McpServers(ctx, space)
+	if err != nil {
+		return nil, err
+	}
+	var keys []string
+	name := func(headers []store.Header) {
+		for _, header := range headers {
+			if header.Ref != "" {
+				keys = append(keys, header.Ref)
+			}
+		}
+	}
+	for _, provider := range providers {
+		if provider.APIKey.Ref != "" {
+			keys = append(keys, provider.APIKey.Ref)
+		}
+		name(provider.Headers)
+	}
+	for _, server := range servers {
+		name(server.Headers)
+	}
+	slices.Sort(keys)
+	return slices.Compact(keys), nil
+}
+
 // spaceOf returns the space of a resource that a request creates, or
 // replaces if had is the resource's space: the space that the request names,
 // or the default space if it names none. A replacement keeps its space,
@@ -151,7 +234,7 @@ func (a *api) spaceOf(ctx context.Context, named string, had uuid.UUID) (uuid.UU
 	if named != "" {
 		found, err := a.store.SpaceNamed(ctx, named)
 		if errors.Is(err, store.ErrNotFound) {
-			return uuid.Nil, errNoSpace
+			return uuid.Nil, noSpace(named)
 		}
 		if err != nil {
 			return uuid.Nil, err
@@ -166,7 +249,11 @@ func (a *api) spaceOf(ctx context.Context, named string, had uuid.UUID) (uuid.UU
 func (a *api) mayInNamed(ctx context.Context, space uuid.UUID, need role) error {
 	err := a.mayIn(ctx, space, need)
 	if err == errNotFound {
-		return errNoSpace
+		name, err := a.spaceName(ctx, space)
+		if err != nil {
+			return err
+		}
+		return noSpace(name)
 	}
 	return err
 }
@@ -181,7 +268,7 @@ func (a *api) listedSpace(r *http.Request, need role) (uuid.UUID, error) {
 	}
 	space, err := a.store.SpaceNamed(r.Context(), named)
 	if errors.Is(err, store.ErrNotFound) {
-		return uuid.Nil, errNoSpace
+		return uuid.Nil, noSpace(named)
 	}
 	if err != nil {
 		return uuid.Nil, err

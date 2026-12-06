@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/google/uuid"
@@ -17,8 +20,9 @@ import (
 	"aviary/supervisor/internal/sandbox"
 )
 
-// The sessions of an agent are listed newest first, a page at a time, each
-// with its last turn.
+// The sessions of an agent are listed newest first, or the latest active
+// first, a page at a time, each with its last turn, and so are those of a
+// space's agents.
 func TestSessions(t *testing.T) {
 	t.Parallel()
 	s := install(t).supervisor()
@@ -51,9 +55,26 @@ func TestSessions(t *testing.T) {
 	if len(page.Sessions) != 1 || page.Sessions[0].ID != contexts[0] {
 		t.Errorf("second page = %+v", page.Sessions)
 	}
-	for _, query := range []string{"?limit=0", "?limit=101", "?before=a"} {
+	for _, query := range []string{"?limit=0", "?limit=101", "?before=a", "?order=newest", "?order=active&before=" + contexts[0]} {
 		s.refused(http.StatusBadRequest, "GET", "/v1/agents/"+agent+"/sessions"+query, "")
 	}
+
+	// A message makes the first session the one that was active last.
+	again := tell(t, remote, saying(contexts[0], "again"))
+	given := s.service.TurnWith(t, string(again.ID))
+	given.Tell("started", started)
+	given.Tell("finished", finished)
+	eventually(t, "the task completes", func() bool { return task(t, remote, again.ID).Status.State == a2a.TaskStateCompleted })
+	s.request("GET", "/v1/agents/"+agent+"/sessions?order=active&limit=2", "", &page)
+	if len(page.Sessions) != 2 || page.Sessions[0].ID != contexts[0] || page.Sessions[1].ID != contexts[2] {
+		t.Fatalf("the sessions by activity = %+v", page.Sessions)
+	}
+	cursor := page.Sessions[1].ActiveAt.Format(time.RFC3339Nano) + "," + page.Sessions[1].ID
+	s.request("GET", "/v1/spaces/default/sessions?order=active&limit=2&before="+url.QueryEscape(cursor), "", &page)
+	if len(page.Sessions) != 1 || page.Sessions[0].ID != contexts[1] {
+		t.Errorf("the sessions of the space by activity after the second = %+v", page.Sessions)
+	}
+	s.refused(http.StatusNotFound, "GET", "/v1/spaces/nowhere/sessions", "")
 
 	// A client gives a session its title, which the harness did not.
 	var titled v1.Session
@@ -89,6 +110,16 @@ func TestSessions(t *testing.T) {
 		t.Errorf("read ended session = %+v", read)
 	}
 	s.refused(http.StatusNotFound, "GET", "/v1/sessions/"+uuid.NewString(), "")
+
+	// The agent counts the sessions that have not ended.
+	var counted v1.Agent
+	if s.request("GET", "/v1/agents/"+agent, "", &counted); counted.OpenSessions != 2 {
+		t.Errorf("the open sessions of the agent = %d, want 2", counted.OpenSessions)
+	}
+	var listed v1.Agents
+	if s.request("GET", "/v1/agents", "", &listed); len(listed.Agents) != 1 || listed.Agents[0].OpenSessions != 2 {
+		t.Errorf("the agents listed = %+v, want the agent with 2 open sessions", listed.Agents)
+	}
 }
 
 // A session turns servers of its agent's space on and off for its next
@@ -162,15 +193,26 @@ func TestTheMcpServersOfASession(t *testing.T) {
 func TestTurnsOfASession(t *testing.T) {
 	t.Parallel()
 	s := install(t).supervisor()
-	remote := s.remote(s.agent(), a2a.TransportProtocolHTTPJSON)
+	agent := s.agent()
+	remote := s.remote(agent, a2a.TransportProtocolHTTPJSON)
 	first := tell(t, remote, saying("", "hello"))
 	given := s.service.TurnWith(t, string(first.ID))
 	given.Tell("started", started)
 	given.Tell("thought.delta", map[string]string{"text": "Greet back."})
 	given.Tell("tool.call", map[string]string{"id": "t1", "title": "ls", "status": "completed"})
 	given.Tell("message.delta", map[string]string{"text": "Hi!"})
-	given.Tell("finished", finished)
+	used := v1.Usage{TotalTokens: 18, InputTokens: 11, OutputTokens: 7, CachedReadTokens: new(int64(4))}
+	given.Tell("finished", map[string]any{"stop_reason": "end_turn", "usage": used})
 	eventually(t, "the first task completes", func() bool { return task(t, remote, first.ID).Status.State == a2a.TaskStateCompleted })
+	// The session and its agent sum up the usage of the turns that ended.
+	var session v1.Session
+	var registered v1.Agent
+	if s.request("GET", "/v1/sessions/"+first.ContextID, "", &session); !reflect.DeepEqual(session.Usage, used) {
+		t.Errorf("the session's usage = %+v, want %+v", session.Usage, used)
+	}
+	if s.request("GET", "/v1/agents/"+agent, "", &registered); !reflect.DeepEqual(registered.Usage, used) {
+		t.Errorf("the agent's usage = %+v, want %+v", registered.Usage, used)
+	}
 	second := tell(t, remote, saying(first.ContextID, "again"))
 	running := s.service.TurnWith(t, string(second.ID))
 	running.Tell("started", started)

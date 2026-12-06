@@ -205,6 +205,7 @@ func (a *api) getMcpServer(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	w.Header().Set("ETag", v1.ETag(server.UpdatedAt))
 	respond(w, http.StatusOK, serverShown(server, space))
 	return nil
 }
@@ -214,10 +215,15 @@ func (a *api) replaceMcpServer(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	unchanged, err := ifMatch(r, had.UpdatedAt)
+	if err != nil {
+		return err
+	}
 	read, err := a.readServer(w, r, &had)
 	if err != nil {
 		return err
 	}
+	read.UpdatedAt = unchanged
 	replaced, err := a.store.ReplaceMcpServer(r.Context(), read)
 	if err != nil {
 		return err

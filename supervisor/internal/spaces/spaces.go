@@ -52,7 +52,7 @@ type Atespaces interface {
 // Agents stops the turns of a deleted space's agents and deletes the
 // agents. It is implemented by *driver.Driver.
 type Agents interface {
-	Cancel(ctx context.Context, turn uuid.UUID) (store.Turn, error)
+	Cancel(ctx context.Context, turn uuid.UUID, by store.Person, name string) (store.Turn, error)
 	DeleteAgent(ctx context.Context, id uuid.UUID) (store.Agent, error)
 }
 
@@ -361,7 +361,7 @@ func (r *Reconciler) empty(ctx context.Context, space store.Space) error {
 		return err
 	}
 	for _, turn := range turns {
-		if _, err := r.agents.Cancel(ctx, turn); err != nil && !errors.Is(err, store.ErrTurnEnded) && !errors.Is(err, store.ErrNotFound) {
+		if _, err := r.agents.Cancel(ctx, turn, store.Person{}, ""); err != nil && !errors.Is(err, store.ErrTurnEnded) && !errors.Is(err, store.ErrNotFound) {
 			slog.WarnContext(ctx, "stop a turn of a deleted space", "space", space.Name, "turn", turn, "error", err)
 		}
 	}

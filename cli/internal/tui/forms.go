@@ -2,11 +2,13 @@ package tui
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
@@ -39,6 +41,24 @@ type formScreen struct {
 	// keys, if not nil, takes a key before the form does, and returns the key
 	// that the form takes in its place, which may be the same.
 	keys func(tea.KeyPressMsg) tea.KeyPressMsg
+	// checks, if not nil, are checks that go on while the form is open: the
+	// form tells the fields when one ends, and waiting is set while it waits
+	// for the next.
+	checks  *checks
+	waiting bool
+	// created is the ID of what the request made, once it is made.
+	created *string
+	// snapshot, if not nil, returns the form's answers as one text, which
+	// tells whether the person changed any since the form opened, at its
+	// first key; and discarding is set while the form asks whether to leave
+	// without them.
+	snapshot   func() string
+	opened     string
+	discarding bool
+	// multiline reports that the form has a field of many lines, and extra
+	// are the keys of its own that its hints tell.
+	multiline bool
+	extra     []hint
 	// send makes the request, and returns what to tell the person when it
 	// is made.
 	send    func() (string, error)
@@ -68,15 +88,37 @@ type (
 
 func (f *formScreen) title() string { return f.name }
 
+// changedSince tells that what a form edits was replaced since it was read.
+func changedSince() tea.Msg {
+	return statusMsg{text: "Someone changed it since you opened it. esc, then open it again to see their version.", failed: true}
+}
+
 func (f *formScreen) init() tea.Cmd {
-	f.form = f.build().WithKeyMap(formKeys()).WithTheme(huh.ThemeFunc(huh.ThemeCharm)).WithShowHelp(false)
-	return f.form.Init()
+	f.form = f.build().WithKeyMap(formKeys()).WithTheme(huh.ThemeFunc(theme)).WithShowHelp(false)
+	if f.waiting {
+		return f.form.Init()
+	}
+	wait := f.checks.wait(f)
+	f.waiting = wait != nil
+	return tea.Batch(f.form.Init(), wait)
 }
 
 func (f *formScreen) capturing() bool { return true }
 
 func (f *formScreen) update(msg tea.Msg) tea.Cmd {
 	switch msg := msg.(type) {
+	case checkEnded:
+		// The form is told, so that its fields load their options again.
+		next := f.checks.took(f)
+		f.waiting = next != nil
+		if f.form == nil || f.editing {
+			return next
+		}
+		model, cmd := f.form.Update(msg)
+		if form, ok := model.(*huh.Form); ok {
+			f.form = form
+		}
+		return tea.Batch(next, cmd)
 	case checkedMsg:
 		f.checking = false
 		switch {
@@ -89,12 +131,25 @@ func (f *formScreen) update(msg tea.Msg) tea.Cmd {
 		return nil
 	case sentMsg:
 		f.sending = false
+		if client.Changed(msg.err) {
+			return tea.Batch(changedSince, f.init())
+		}
 		if msg.err != nil {
 			return tea.Batch(refused(msg.err), f.init())
 		}
 		f.sent = true
 		return tea.Sequence(told(msg.notice), back)
 	case tea.KeyPressMsg:
+		if f.discarding {
+			f.discarding = false
+			if shortcut(msg) == "y" {
+				return back
+			}
+			return func() tea.Msg { return statusMsg{} }
+		}
+		if f.opened == "" && f.snapshot != nil && !f.editing {
+			f.opened = f.snapshot()
+		}
 		if f.found != nil {
 			switch shortcut(msg) {
 			case "enter":
@@ -107,10 +162,14 @@ func (f *formScreen) update(msg tea.Msg) tea.Cmd {
 			return nil
 		}
 		if msg.String() == "esc" && !f.editing {
+			if f.snapshot != nil && f.opened != "" && f.snapshot() != f.opened && !f.checking && !f.sending && !f.sent {
+				f.discarding = true
+				return asked("Discard your changes? y discards, any other key keeps editing")
+			}
 			return back
 		}
 	}
-	if f.checking || f.sending || f.sent || f.found != nil {
+	if f.checking || f.sending || f.sent || f.found != nil || f.discarding {
 		return nil
 	}
 	if f.editing {
@@ -222,6 +281,8 @@ func optionIn(text string, width, before int) string {
 
 func (f *formScreen) hints() []hint {
 	switch {
+	case f.discarding:
+		return []hint{{"y", "discard"}, {"any other key", "keep editing"}}
 	case f.editing:
 		return f.headers.hints()
 	case f.found != nil && f.found.well:
@@ -229,7 +290,24 @@ func (f *formScreen) hints() []hint {
 	case f.found != nil:
 		return []hint{{"enter", "save it anyway"}, {"esc", "back to the form"}}
 	}
-	return []hint{{"enter", "next"}, {"shift+tab", "back a field"}, {newLine(f.env), "new line"}, {"esc", "cancel"}}
+	hints := []hint{{"enter", "next"}, {"shift+tab", "back a field"}}
+	if f.multiline {
+		hints = append(hints, hint{newLine(f.env), "new line"})
+	}
+	return append(append(hints, f.extra...), hint{"esc", "cancel"})
+}
+
+// snapshotOf returns a function that gives the answers, and the headers if
+// there are any, as one text, to tell whether they changed.
+func snapshotOf(answers any, headers *headerList) func() string {
+	return func() string {
+		text := fmt.Sprintf("%+v", answers)
+		if headers != nil {
+			encoded, _ := json.Marshal(headers.headers)
+			text += string(encoded)
+		}
+		return text
+	}
 }
 
 // formKeys are the keys of the forms: Huh's, with shift+enter for a new line
@@ -269,6 +347,12 @@ type providerAnswers struct {
 // changes had.
 func providerForm(e *env, space v1.Space, had *v1.Provider) *formScreen {
 	a := &providerAnswers{kept: keptNone}
+	// opened is when the provider was last replaced as the form read it.
+	var opened time.Time
+	if had != nil {
+		opened = had.UpdatedAt
+	}
+	made := new(string)
 	var kept []v1.Header
 	if had != nil {
 		kept = had.Headers
@@ -327,7 +411,9 @@ func providerForm(e *env, space v1.Space, had *v1.Provider) *formScreen {
 				).WithHideFunc(func() bool { return a.kept != keptStore }),
 			)
 		},
-		headers: headers,
+		headers:  headers,
+		created:  made,
+		snapshot: snapshotOf(a, headers),
 		check: func() (string, bool, error) {
 			provider, err := given()
 			if err != nil {
@@ -337,10 +423,9 @@ func providerForm(e *env, space v1.Space, had *v1.Provider) *formScreen {
 				// Checked with the values that it keeps.
 				provider.ID = had.ID
 			}
-			ctx, cancel := context.WithTimeout(e.ctx, checkWait)
-			defer cancel()
-			checked, err := e.api.CheckProvider(ctx, provider)
-			return said(checked, err, "model", e.width-2)
+			checked, err := checkProvider(e, provider)
+			text, well, err := said(checked, err, "model", e.width-2)
+			return text + saving(provider.Name, provider.URL, "Key", keyOf(provider), provider.Headers, e.width), well, err
 		},
 		send: func() (string, error) {
 			provider, err := given()
@@ -348,9 +433,12 @@ func providerForm(e *env, space v1.Space, had *v1.Provider) *formScreen {
 				return "", err
 			}
 			if had == nil {
-				_, err = e.api.CreateProvider(e.ctx, provider)
+				var saved v1.Provider
+				saved, err = e.api.CreateProvider(e.ctx, provider)
+				*made = saved.ID
 				return "Registered the model provider " + provider.Name + ".", err
 			}
+			provider.UpdatedAt = opened
 			_, err = e.api.ReplaceProvider(e.ctx, had.ID, provider)
 			return "Changed the model provider " + provider.Name + ".", err
 		},
@@ -384,6 +472,12 @@ type serverAnswers struct {
 // changes had.
 func serverForm(e *env, space v1.Space, had *v1.McpServer) *formScreen {
 	a := &serverAnswers{transport: v1.TransportHTTP, auth: keptNone}
+	// opened is when the server was last replaced as the form read it.
+	var opened time.Time
+	if had != nil {
+		opened = had.UpdatedAt
+	}
+	made := new(string)
 	var kept []v1.Header
 	if had != nil {
 		kept = had.Headers
@@ -425,6 +519,9 @@ func serverForm(e *env, space v1.Space, had *v1.McpServer) *formScreen {
 		name:        title,
 		headers:     headers,
 		withHeaders: func() bool { return !isStdio() },
+		created:     made,
+		multiline:   true,
+		snapshot:    snapshotOf(a, headers),
 		build: func() *huh.Form {
 			return huh.NewForm(
 				huh.NewGroup(
@@ -461,10 +558,13 @@ func serverForm(e *env, space v1.Space, had *v1.McpServer) *formScreen {
 				// Checked with the values that it keeps.
 				server.ID = had.ID
 			}
-			ctx, cancel := context.WithTimeout(e.ctx, checkWait)
-			defer cancel()
-			checked, err := e.api.CheckMcpServer(ctx, server)
-			return said(checked, err, "tool", e.width-2)
+			checked, err := checkServer(e, server)
+			text, well, err := said(checked, err, "tool", e.width-2)
+			auth := "the headers"
+			if server.Auth == v1.AuthUserToken {
+				auth = "the sender's token"
+			}
+			return text + saving(server.Name, server.URL, "Authorization", auth, server.Headers, e.width), well, err
 		},
 		send: func() (string, error) {
 			server, err := given()
@@ -472,13 +572,27 @@ func serverForm(e *env, space v1.Space, had *v1.McpServer) *formScreen {
 				return "", err
 			}
 			if had == nil {
-				_, err = e.api.CreateMcpServer(e.ctx, server)
+				var saved v1.McpServer
+				saved, err = e.api.CreateMcpServer(e.ctx, server)
+				*made = saved.ID
 				return "Registered the MCP server " + server.Name + ".", err
 			}
+			server.UpdatedAt = opened
 			_, err = e.api.ReplaceMcpServer(e.ctx, had.ID, server)
 			return "Changed the MCP server " + server.Name + ".", err
 		},
 	}
+}
+
+// saving returns what a check page says will be saved: the name, the URL,
+// how the key or the authorization is kept, and the names of the headers.
+func saving(name, url, how, kept string, headers []v1.Header, width int) string {
+	var names []string
+	for _, h := range headers {
+		names = append(names, h.Name)
+	}
+	fields := []field{{"Name", name}, {"URL", url}, {how, kept}, {"Headers", orDash(strings.Join(names, ", "))}}
+	return "\n\n" + headingStyle.Render("Will save") + "\n" + fieldsView(fields, width-4)
 }
 
 // linesOf returns the lines of the text that are not empty.
@@ -523,6 +637,14 @@ type agentAnswers struct {
 	servers []string
 }
 
+// bound is what a field's options depend on, which Huh hashes to tell
+// whether to load them again: a value that the field's answers hold, and the
+// count of the checks that ended.
+type bound struct {
+	Of    *string
+	Ended *int
+}
+
 // typed is the option of an agent's model that has the model typed.
 const typed = "\x00typed"
 
@@ -530,7 +652,7 @@ const typed = "\x00typed"
 // check of the provider found, after the agent's model if they do not have
 // it, and last the option to type the model, which says why if none loaded.
 func modelOptions(c *checks, provider, model string) []huh.Option[string] {
-	checked, err, _ := c.result(provider)
+	checked, err, found, done := c.result(provider)
 	var options []huh.Option[string]
 	if model != "" && !slices.Contains(checked.Models, model) {
 		options = append(options, huh.NewOption(model+"  "+mutedStyle.Render("the agent's"), model))
@@ -540,6 +662,8 @@ func modelOptions(c *checks, provider, model string) []huh.Option[string] {
 	}
 	other := "Type a model name"
 	switch {
+	case found && !done:
+		other += "  " + mutedStyle.Render("checking…")
 	case errors.Is(err, context.DeadlineExceeded):
 		other += "  " + mutedStyle.Render("the provider was not checked in "+checkWait.String())
 	case err != nil:
@@ -560,6 +684,12 @@ func modelOptions(c *checks, provider, model string) []huh.Option[string] {
 // the installation's.
 func agentForm(e *env, space v1.Space, h held, harnesses []string, had, from *v1.Agent) *formScreen {
 	a := &agentAnswers{}
+	// opened is when the agent was last replaced as the form read it.
+	var opened time.Time
+	if had != nil {
+		opened = had.UpdatedAt
+	}
+	made := new(string)
 	title := "New agent"
 	source := from
 	if had != nil {
@@ -582,8 +712,8 @@ func agentForm(e *env, space v1.Space, h held, harnesses []string, had, from *v1
 		harnessOptions = append(harnessOptions, huh.NewOption(harness, harness))
 	}
 	// The providers and the servers are checked while the person fills the
-	// form, and the options say what the checks found. The servers that the
-	// agent has are chosen once their options load.
+	// form, and the options say what the checks found as each check ends.
+	// The servers that the agent has are chosen once their options load.
 	checked := checkAll(e, h)
 	servers := slices.Clone(a.servers)
 	providerOptions := func() []huh.Option[string] {
@@ -610,8 +740,12 @@ func agentForm(e *env, space v1.Space, h held, harnesses []string, had, from *v1
 		return options
 	}
 	return &formScreen{
-		env:  e,
-		name: title,
+		env:       e,
+		name:      title,
+		created:   made,
+		checks:    checked,
+		multiline: true,
+		snapshot:  snapshotOf(a, nil),
 		build: func() *huh.Form {
 			var harness huh.Field = huh.NewSelect[string]().Title("Harness").
 				Description("What runs the agent in its sandbox. It does not change.").Options(harnessOptions...).Value(&a.harness)
@@ -625,14 +759,13 @@ func agentForm(e *env, space v1.Space, h held, harnesses []string, had, from *v1
 					harness,
 				),
 				huh.NewGroup(
-					// The options load once: the binding does not change.
-					huh.NewSelect[string]().Title("Model provider").OptionsFunc(providerOptions, &space.Name).Value(&a.provider),
+					huh.NewSelect[string]().Title("Model provider").OptionsFunc(providerOptions, &bound{&space.Name, &checked.ended}).Value(&a.provider),
 				),
 				// The provider is chosen in the group before, so it does not
 				// change while its models load.
 				huh.NewGroup(
 					huh.NewSelect[string]().Title("Model").Description("The models that the provider lists. / filters them.").
-						OptionsFunc(func() []huh.Option[string] { return modelOptions(checked, a.provider, model) }, &a.provider).
+						OptionsFunc(func() []huh.Option[string] { return modelOptions(checked, a.provider, model) }, &bound{&a.provider, &checked.ended}).
 						Value(&a.chosen).Height(12),
 				),
 				huh.NewGroup(
@@ -641,10 +774,10 @@ func agentForm(e *env, space v1.Space, h held, harnesses []string, had, from *v1
 				huh.NewGroup(
 					// The height holds the title, the description and the options.
 					huh.NewMultiSelect[string]().Title("MCP servers").Description("space or x picks a server.").
-						OptionsFunc(serverOptions, &space.Name).Value(&a.servers).Height(min(len(h.servers), 10)+3),
+						OptionsFunc(serverOptions, &bound{&space.Name, &checked.ended}).Value(&a.servers).Height(min(len(h.servers), 10)+3),
 				).WithHideFunc(func() bool { return len(h.servers) == 0 }),
 				huh.NewGroup(
-					huh.NewText().Title("Instructions").Description("What the agent gets before every turn. "+newLine(e)+" starts a new line.").
+					huh.NewText().Title("Instructions").Description("What the agent gets before every turn. "+newLine(e)+" starts a new line, ctrl+e opens $EDITOR.").
 						Lines(10).Value(&a.instructions),
 				),
 			)
@@ -660,10 +793,11 @@ func agentForm(e *env, space v1.Space, h held, harnesses []string, had, from *v1
 				Instructions: a.instructions, McpServers: a.servers,
 			}
 			if had == nil {
-				_, err := e.api.CreateAgent(e.ctx, agent)
+				saved, err := e.api.CreateAgent(e.ctx, agent)
+				*made = saved.ID
 				return "Registered the agent " + agent.Name + ".", err
 			}
-			agent.Harness = had.Harness
+			agent.Harness, agent.UpdatedAt = had.Harness, opened
 			_, err := e.api.ReplaceAgent(e.ctx, had.ID, agent)
 			return "Changed the agent " + agent.Name + ".", err
 		},

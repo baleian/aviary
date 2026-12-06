@@ -20,9 +20,14 @@ the same space at once.
 
 The first screen lists the spaces that you see, with your role in each.
 `--space` or `$AVIARY_SPACE` opens a space directly. In a space, `a`, `p`,
-`m` and `s` open its agents, model providers, MCP servers and secret store.
+`m`, `s` and `l` open its agents, model providers, MCP servers, secret store
+and all its sessions, the last active first. The secret store screen, for
+editors, checks that the store is reached and has the keys that the values name.
 Only editors see providers and MCP servers. An agent's details include its
-A2A address, at which your applications call it.
+A2A address, at which your applications call it, and `c` shows a request
+and a Python program that call it.
+
+`/` filters a list by name.
 
 ## Register and change
 
@@ -37,26 +42,42 @@ JSON file, as `aviary agents create -f` takes it.
 ## Talk to an agent
 
 `enter` on an agent lists its sessions. `n` begins a session, and `enter`
-on a session continues it.
+on a session continues it. Where you sign in, you can read every session of the
+agent, and `m` lists only yours. Only a session's owner and administrators
+write in it, answer its requests, cancel its turns, retitle it and end it:
+for others the conversation is read-only.
 
 `enter` sends a message, and `shift+enter` or `ctrl+j` begins a new line.
 The conversation shows every turn of the session, whoever sends it. A
-message sent while a turn runs waits for it. `esc` cancels your running turn
-or waiting message.
+message sent while a turn runs waits for it. `ctrl+x` cancels your running
+turn or waiting message, and for an administrator, with no turn of their own,
+another person's running turn. `esc` leaves the conversation, and the turn
+goes on.
 
 When the harness asks for permission, pick an option with `↑` `↓` and
-`enter`, or type its number. Anyone in the session may answer.
+`enter`, or type its number. The request
+shows the command or file the call is about and a preview of the changes it
+makes. A tool call that changes files lists each file with the lines added and
+removed, and `ctrl+o` shows the changes.
 
-`/mcp` picks the MCP servers that the session uses from its next message.
+`/mcp` picks the MCP servers that the session uses from its next message,
+for administrators and for the owner if an editor of the space, and
+`/usage` shows the session's token usage, and
+`/help` lists the keys of a conversation.
 
 ## Keys
 
 | Key | Does |
 | --- | --- |
 | `↑` `↓`, `enter` | Move, and open. |
-| `esc` | Go back. In a conversation, cancel your turn first. |
+| `esc` | Go back. In a conversation, the turn goes on. |
+| `ctrl+x` | In a conversation, cancel your turn. |
+| `?` | List the keys of the screen. |
+| `/` | Filter a list by name. `enter` opens the row, `esc` clears the filter. |
 | `n`, `e`, `d` | Register, change, or delete. On an agent, `n` begins a session. |
 | `x`, `a` | End the session under the cursor, and show ended sessions too. |
+| `m` | On an agent or the space's sessions, list only your sessions, or everyone's. |
+| `o` | On an agent, order its sessions by last activity or by when they began. |
 | `pgup`, `pgdown` | Scroll a conversation. |
 | `r` | Reload. |
 | `q`, `ctrl+c` | Quit. In a conversation, only `ctrl+c`. |

@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"time"
@@ -26,23 +27,53 @@ func sessionsCommand(o *options) *cobra.Command {
 			if s.EndedAt != nil {
 				ended = s.EndedAt.Local().Format(time.DateTime)
 			}
-			rows = append(rows, []string{s.ID, orNone(s.Title), s.CreatedAt.Local().Format(time.DateTime), last, orNone(s.Sandbox), ended})
+			owner := "-"
+			if s.Owner != nil {
+				owner = cmp.Or(s.Owner.Name, s.Owner.Subject)
+			}
+			rows = append(rows, []string{
+				s.ID, orNone(s.Title), owner, s.CreatedAt.Local().Format(time.DateTime), s.ActiveAt.Local().Format(time.DateTime),
+				last, orNone(s.Sandbox), ended,
+			})
 		}
-		return o.show(command.OutOrStdout(), value, []string{"ID", "TITLE", "CREATED", "LAST TURN", "SANDBOX", "ENDED"}, rows)
+		return o.show(command.OutOrStdout(), value, []string{"ID", "TITLE", "OWNER", "CREATED", "ACTIVE", "LAST TURN", "SANDBOX", "ENDED"}, rows)
 	}
 	var limit int
-	var before string
+	var before, order string
+	var mine bool
 	list := &cobra.Command{
-		Use:   "list AGENT",
-		Short: "List the sessions of an agent, newest first",
-		Args:  cobra.ExactArgs(1),
+		Use:   "list [AGENT]",
+		Short: "List the sessions of an agent, or of the agents of the space that --space names, newest first",
+		Args:  cobra.MaximumNArgs(1),
 		RunE: func(command *cobra.Command, args []string) error {
+			if order != "created" && order != "active" {
+				return errors.New("--order takes created or active")
+			}
+			if len(args) == 0 && o.spaceName() == "" {
+				return errors.New("list takes an agent, or --space for the sessions of the space's agents")
+			}
 			return o.run(command, func(ctx context.Context, api *client.Client) error {
-				agent, err := findAgent(ctx, api, o.spaceName(), args[0])
-				if err != nil {
-					return err
+				query := client.SessionQuery{Space: o.spaceName(), Mine: mine, Active: order == "active", Limit: limit}
+				if len(args) > 0 {
+					agent, err := findAgent(ctx, api, o.spaceName(), args[0])
+					if err != nil {
+						return err
+					}
+					query.Agent = agent
 				}
-				sessions, err := api.Sessions(ctx, agent, before, limit)
+				if before != "" {
+					// The page after a session by activity begins where it
+					// was active last.
+					last := v1.Session{ID: before}
+					if query.Active {
+						var err error
+						if last, err = api.Session(ctx, before); err != nil {
+							return err
+						}
+					}
+					query = query.Next(last)
+				}
+				sessions, err := api.ListSessions(ctx, query)
 				if err != nil {
 					return err
 				}
@@ -51,7 +82,9 @@ func sessionsCommand(o *options) *cobra.Command {
 		},
 	}
 	list.Flags().IntVar(&limit, "limit", 20, "the most sessions to list, up to 100")
-	list.Flags().StringVar(&before, "before", "", "list the sessions older than the one with this ID")
+	list.Flags().StringVar(&before, "before", "", "list the sessions after the one with this ID")
+	list.Flags().StringVar(&order, "order", "created", "created, for the sessions that began last first, or active, for those that were active last first")
+	list.Flags().BoolVar(&mine, "mine", false, "list only the sessions that you opened, where callers sign in")
 	var title string
 	update := &cobra.Command{
 		Use:   "update SESSION",

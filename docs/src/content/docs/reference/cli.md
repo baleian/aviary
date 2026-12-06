@@ -16,9 +16,13 @@ Supervisor of the cluster that the kubeconfig names, as
 `kubectl port-forward` does: `--kubeconfig`, `--context` and `--namespace`
 (`-n`, `aviary-system` by default) say where.
 
-Where callers [sign in](../operate/sign-in.md), the command sends the token
-in the file at `--token-file`, or at `AVIARY_TOKEN_FILE`. It reads the file
-for each request, so that a tool that renews the token can rewrite it.
+Where callers [sign in](../operate/sign-in.md#the-aviary-command), the
+command sends the token in the file at `--token-file`, or at
+`AVIARY_TOKEN_FILE`, or else in `~/.config/aviary/token` if it exists.
+`aviary login` writes the file, with a refresh token next to it, with which
+the command renews the token before it expires and when the API refuses it.
+The command reads the file for each request, so that a tool that renews the
+token can rewrite it.
 
 ## Naming things
 
@@ -47,14 +51,18 @@ show the API's fields.
 | `aviary providers list`, `get`, `create`, `update`, `delete` | Registers [model providers](../use/model-providers.md). |
 | `aviary mcp list`, `get`, `create`, `update`, `delete` | Registers [MCP servers](../use/mcp-servers.md). |
 | `aviary agents list`, `get`, `create`, `update`, `delete` | Registers [agents](../use/agents.md). |
-| `aviary sessions list <agent>`, `get <session>`, `update <session>`, `delete <session>` | Lists an agent's sessions, newest first, shows one, titles one, or ends one. `list` takes `--limit` and `--before`, and `update` takes `--title`. |
+| `aviary sessions list [<agent>]`, `get <session>`, `update <session>`, `delete <session>` | Lists an agent's sessions, or without one those of the agents of the space that `--space` names, newest first, shows one, titles one, or ends one. `list` takes `--limit`, `--before`, `--mine`, for only the sessions that you opened, and `--order active`, for those that were active last first. `update` takes `--title`. |
 | `aviary chat <agent>` | Talks to an agent: see [Conversations](../use/conversations.md). |
 | `aviary tui` | Opens a [terminal UI](../use/terminal-ui.md) over the installation. |
-| `aviary whoami` | Shows who the API takes you for, whether you are an administrator, and your roles in spaces. |
+| `aviary login` | Signs you in to the installation's identity provider and writes the token file. |
+| `aviary logout` | Deletes the token file and its refresh token. |
+| `aviary whoami` | Shows who the API takes you for, with your name, whether you are an administrator, and your roles in spaces. |
 
 `create` and `update` take a file of the resource's fields, in YAML or JSON,
 with `-f`, or `-` for the standard input. Without `-f`, `update` changes only
-what its flags give.
+what its flags give, and fails if someone else changes the resource
+meanwhile. A file with `updated_at`, as `get -o yaml` writes it, replaces the
+resource only if it has not changed since then.
 
 | Flags of `providers create` and `update` | |
 | --- | --- |

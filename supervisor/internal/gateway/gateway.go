@@ -13,7 +13,7 @@
 // connections and requests are for, and writes the answer into its access
 // log lines. A request to an MCP server names the server in [ServerHeader],
 // since servers can share a host and a path, and the answer puts the server's
-// headers into the request.
+// headers into the request while the server is on in a turn that runs.
 package gateway
 
 import (
@@ -119,9 +119,9 @@ func parse(address string) (asked, error) {
 
 // Service answers the egress gateway for the sandboxes of an atespace. It
 // gives a value only to the sandbox of a session with a running turn, only a
-// value of the model provider or of an MCP server of the turn's agent, and
-// only while that provider's or server's URL is at the endpoint of the
-// request.
+// value of the model provider of the turn's agent or of an MCP server on in
+// the session, and only while that provider's or server's URL is at the
+// endpoint of the request.
 type Service struct {
 	credprovider.UnimplementedCredentialProviderServer
 	extprocv3.UnimplementedExternalProcessorServer
@@ -290,16 +290,19 @@ func (s *Service) FetchSecret(ctx context.Context, request *credprovider.FetchSe
 }
 
 // mcpHeaders returns the headers of the MCP server for a request of the
-// session's sandbox to the host, with their values in plain text. A turn
-// must run in the session, the turn's agent must use the server, and the
-// server's URL must be at the host. Its errors are gRPC statuses:
-// PermissionDenied and NotFound refuse the request, and Unavailable means
-// that it may succeed later.
+// session's sandbox to the host, with their values in plain text. It returns
+// none unless a turn runs in the session and the server is on in the session
+// as SessionMcpServers has it then: the request goes out without them. The
+// URL of a server that is on must be at the host. Its errors are gRPC
+// statuses: PermissionDenied and NotFound refuse the request, and Unavailable
+// means that it may succeed later.
 func (s *Service) mcpHeaders(ctx context.Context, id string, sessionID, serverID uuid.UUID, to sandbox.Host) ([]store.Header, error) {
 	origin, server, err := s.store.RunningMcpServer(ctx, sessionID, serverID)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
-		return nil, status.Error(codes.PermissionDenied, "no turn runs in the session with the MCP server on")
+		slog.InfoContext(ctx, "request to an MCP server sent without its headers, since no turn with the server on runs in the session",
+			"session", sessionID, "mcp_server", serverID)
+		return nil, nil
 	case err != nil:
 		return nil, failed(ctx, "look up an MCP server of the running turn of a session", err)
 	case origin.Sandbox != id:

@@ -11,9 +11,9 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	v1 "aviary/api/v1"
 )
@@ -37,29 +37,6 @@ func (c *Client) Address() string {
 	return c.address
 }
 
-// Bearer sends each request with the token in File. It reads the file for
-// each request, so that a token renewed in the file is sent from then on.
-type Bearer struct {
-	File string
-	Next http.RoundTripper
-}
-
-func (b Bearer) RoundTrip(request *http.Request) (*http.Response, error) {
-	token, err := os.ReadFile(b.File)
-	if err == nil && strings.TrimSpace(string(token)) == "" {
-		err = errors.New("the file is empty")
-	}
-	if err != nil {
-		if request.Body != nil {
-			request.Body.Close()
-		}
-		return nil, fmt.Errorf("read the token: %w", err)
-	}
-	request = request.Clone(request.Context())
-	request.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(token)))
-	return b.Next.RoundTrip(request)
-}
-
 // Error is a response of the API that refuses a request: its status, and
 // the code and the message of its body.
 type Error struct {
@@ -81,9 +58,33 @@ func NotFound(err error) bool {
 	return errors.As(err, &refusal) && refusal.Status == http.StatusNotFound
 }
 
+// Changed reports whether err refuses to replace a resource because it was
+// replaced after the client read it.
+func Changed(err error) bool {
+	var refusal *Error
+	return errors.As(err, &refusal) && refusal.Status == http.StatusPreconditionFailed
+}
+
 // do sends a request with body as JSON, if it is not nil, and decodes the
 // response's body into into, if it is not nil.
 func (c *Client) do(ctx context.Context, method, path string, body, into any) error {
+	return c.send(ctx, method, path, nil, body, into)
+}
+
+// replace sends a PUT request that replaces the resource at path with body,
+// as do does. If updated, the UpdatedAt of the resource as the client read
+// it, is not zero, the API replaces the resource only if it was not replaced
+// since.
+func (c *Client) replace(ctx context.Context, path string, updated time.Time, body, into any) error {
+	header := http.Header{}
+	if !updated.IsZero() {
+		header.Set("If-Match", v1.ETag(updated))
+	}
+	return c.send(ctx, http.MethodPut, path, header, body, into)
+}
+
+// send sends a request with the header, as do does.
+func (c *Client) send(ctx context.Context, method, path string, header http.Header, body, into any) error {
 	var sent io.Reader
 	if body != nil {
 		encoded, err := json.Marshal(body)
@@ -95,6 +96,9 @@ func (c *Client) do(ctx context.Context, method, path string, body, into any) er
 	request, err := http.NewRequestWithContext(ctx, method, c.address+path, sent)
 	if err != nil {
 		return err
+	}
+	for name, values := range header {
+		request.Header[name] = values
 	}
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
@@ -138,6 +142,12 @@ func (c *Client) AgentAddress(ctx context.Context, agent string) (string, error)
 	return card.Interfaces[0].URL, nil
 }
 
+// Auth returns how callers sign in, which the API tells without a token.
+func (c *Client) Auth(ctx context.Context) (v1.Auth, error) {
+	var told v1.Auth
+	return told, c.do(ctx, http.MethodGet, "/v1/auth", nil, &told)
+}
+
 // Me returns who the API takes the caller for.
 func (c *Client) Me(ctx context.Context) (v1.Me, error) {
 	var me v1.Me
@@ -147,6 +157,14 @@ func (c *Client) Me(ctx context.Context) (v1.Me, error) {
 func (c *Client) Spaces(ctx context.Context) ([]v1.Space, error) {
 	var listed v1.Spaces
 	return listed.Spaces, c.do(ctx, http.MethodGet, "/v1/spaces", nil, &listed)
+}
+
+// CheckSecretStore reads the secret store of the space by its name: whether
+// it can be read, and which of the keys that the space's values name it has,
+// without the values.
+func (c *Client) CheckSecretStore(ctx context.Context, space string) (v1.SecretStoreCheck, error) {
+	var checked v1.SecretStoreCheck
+	return checked, c.do(ctx, http.MethodPost, "/v1/spaces/"+url.PathEscape(space)+"/secret-store/check", nil, &checked)
 }
 
 // ofSpace returns the path of a list, which asks for the space if it is not
@@ -179,9 +197,11 @@ func (c *Client) CreateProvider(ctx context.Context, provider v1.Provider) (v1.P
 	return created, c.do(ctx, http.MethodPost, "/v1/providers", provider, &created)
 }
 
+// ReplaceProvider replaces the provider, only if it was not replaced since
+// provider.UpdatedAt unless that is zero.
 func (c *Client) ReplaceProvider(ctx context.Context, id string, provider v1.Provider) (v1.Provider, error) {
 	var replaced v1.Provider
-	return replaced, c.do(ctx, http.MethodPut, "/v1/providers/"+url.PathEscape(id), provider, &replaced)
+	return replaced, c.replace(ctx, "/v1/providers/"+url.PathEscape(id), provider.UpdatedAt, provider, &replaced)
 }
 
 func (c *Client) DeleteProvider(ctx context.Context, id string) error {
@@ -204,9 +224,11 @@ func (c *Client) CreateMcpServer(ctx context.Context, server v1.McpServer) (v1.M
 	return created, c.do(ctx, http.MethodPost, "/v1/mcp-servers", server, &created)
 }
 
+// ReplaceMcpServer replaces the server, only if it was not replaced since
+// server.UpdatedAt unless that is zero.
 func (c *Client) ReplaceMcpServer(ctx context.Context, id string, server v1.McpServer) (v1.McpServer, error) {
 	var replaced v1.McpServer
-	return replaced, c.do(ctx, http.MethodPut, "/v1/mcp-servers/"+url.PathEscape(id), server, &replaced)
+	return replaced, c.replace(ctx, "/v1/mcp-servers/"+url.PathEscape(id), server.UpdatedAt, server, &replaced)
 }
 
 func (c *Client) DeleteMcpServer(ctx context.Context, id string) error {
@@ -229,9 +251,11 @@ func (c *Client) CreateAgent(ctx context.Context, agent v1.Agent) (v1.Agent, err
 	return created, c.do(ctx, http.MethodPost, "/v1/agents", agent, &created)
 }
 
+// ReplaceAgent replaces the agent, only if it was not replaced since
+// agent.UpdatedAt unless that is zero.
 func (c *Client) ReplaceAgent(ctx context.Context, id string, agent v1.Agent) (v1.Agent, error) {
 	var replaced v1.Agent
-	return replaced, c.do(ctx, http.MethodPut, "/v1/agents/"+url.PathEscape(id), agent, &replaced)
+	return replaced, c.replace(ctx, "/v1/agents/"+url.PathEscape(id), agent.UpdatedAt, agent, &replaced)
 }
 
 // CheckProvider checks the provider, which the API does not keep: whether
@@ -257,14 +281,60 @@ func (c *Client) DeleteAgent(ctx context.Context, id string) error {
 // Sessions returns up to limit sessions of the agent, newest first, with IDs
 // below before if it is not empty.
 func (c *Client) Sessions(ctx context.Context, agentID, before string, limit int) ([]v1.Session, error) {
+	return c.ListSessions(ctx, SessionQuery{Agent: agentID, Before: before, Limit: limit})
+}
+
+// OwnSessions returns the sessions of the agent that the caller owns, as
+// Sessions does, where callers sign in.
+func (c *Client) OwnSessions(ctx context.Context, agentID, before string, limit int) ([]v1.Session, error) {
+	return c.ListSessions(ctx, SessionQuery{Agent: agentID, Mine: true, Before: before, Limit: limit})
+}
+
+// SessionQuery asks for a page of sessions, the newest first.
+type SessionQuery struct {
+	// Agent is the ID of the agent whose sessions to list. Without one,
+	// Space names the space whose agents' sessions to list.
+	Agent, Space string
+	// Mine lists only the caller's own sessions, where callers sign in.
+	Mine bool
+	// Active lists the sessions that were active last first, rather than
+	// those that began last.
+	Active bool
+	// Before is where the page begins, as Next sets it, or empty for the
+	// first page.
+	Before string
+	// Limit is the most sessions of the page, or 0 for the API's default.
+	Limit int
+}
+
+// Next returns the query for the page after the one that ends with last.
+func (q SessionQuery) Next(last v1.Session) SessionQuery {
+	q.Before = last.ID
+	if q.Active {
+		q.Before = last.ActiveAt.Format(time.RFC3339Nano) + "," + last.ID
+	}
+	return q
+}
+
+// ListSessions returns the page of sessions that the query asks for.
+func (c *Client) ListSessions(ctx context.Context, q SessionQuery) ([]v1.Session, error) {
 	query := url.Values{}
-	if before != "" {
-		query.Set("before", before)
+	if q.Before != "" {
+		query.Set("before", q.Before)
 	}
-	if limit > 0 {
-		query.Set("limit", strconv.Itoa(limit))
+	if q.Limit > 0 {
+		query.Set("limit", strconv.Itoa(q.Limit))
 	}
-	path := "/v1/agents/" + url.PathEscape(agentID) + "/sessions"
+	if q.Mine {
+		query.Set("mine", "true")
+	}
+	if q.Active {
+		query.Set("order", "active")
+	}
+	path := "/v1/agents/" + url.PathEscape(q.Agent) + "/sessions"
+	if q.Agent == "" {
+		path = "/v1/spaces/" + url.PathEscape(q.Space) + "/sessions"
+	}
 	if len(query) > 0 {
 		path += "?" + query.Encode()
 	}

@@ -242,22 +242,25 @@ var (
 		McpServers: []string{"m1"}, Instructions: "Review the change.\nBe brief."}
 )
 
+// ada is the caller of the installation, as the owner of a session names it.
+var ada = &v1.Sender{Issuer: "https://idp.example.com", Subject: "ada", Name: "ada"}
+
 // installation returns the responses of an installation with the space
 // team-a, as an editor of it sees them.
 func installation() map[string]any {
 	return map[string]any{
-		"GET /v1/me":                          v1.Me{Kind: "person", Issuer: "https://idp.example.com", Subject: "ada", Roles: map[string]string{"team-a": "editor"}},
-		"GET /v1/spaces":                      v1.Spaces{Spaces: []v1.Space{{Name: "default", Role: "member"}, team}},
-		"GET /v1/agents?space=team-a":         v1.Agents{Agents: []v1.Agent{reviewer}},
-		"GET /v1/providers?space=team-a":      v1.Providers{Providers: []v1.Provider{models}},
-		"POST /v1/providers/check":            v1.Check{Reached: true, Status: 200, Models: []string{"big", "small"}},
-		"POST /v1/mcp-servers/check":          v1.Check{Reached: true, Status: 200, Tools: []string{"search"}},
-		"GET /v1/mcp-servers?space=team-a":    v1.McpServers{McpServers: []v1.McpServer{docs}},
-		"GET /v1/agents?space=default":        v1.Agents{},
-		"GET /v1/providers?space=default":     v1.Providers{},
-		"GET /v1/mcp-servers?space=default":   v1.McpServers{},
-		"GET /v1/harnesses":                   v1.Harnesses{Harnesses: []v1.Harness{{Name: "codex"}, {Name: "opencode"}}},
-		"GET /v1/agents/a1/sessions?limit=50": v1.Sessions{},
+		"GET /v1/me":                                       v1.Me{Kind: "person", Issuer: "https://idp.example.com", Subject: "ada", Roles: map[string]string{"team-a": "editor"}},
+		"GET /v1/spaces":                                   v1.Spaces{Spaces: []v1.Space{{Name: "default", Role: "member"}, team}},
+		"GET /v1/agents?space=team-a":                      v1.Agents{Agents: []v1.Agent{reviewer}},
+		"GET /v1/providers?space=team-a":                   v1.Providers{Providers: []v1.Provider{models}},
+		"POST /v1/providers/check":                         v1.Check{Reached: true, Status: 200, Models: []string{"big", "small"}},
+		"POST /v1/mcp-servers/check":                       v1.Check{Reached: true, Status: 200, Tools: []string{"search"}},
+		"GET /v1/mcp-servers?space=team-a":                 v1.McpServers{McpServers: []v1.McpServer{docs}},
+		"GET /v1/agents?space=default":                     v1.Agents{},
+		"GET /v1/providers?space=default":                  v1.Providers{},
+		"GET /v1/mcp-servers?space=default":                v1.McpServers{},
+		"GET /v1/harnesses":                                v1.Harnesses{Harnesses: []v1.Harness{{Name: "codex"}, {Name: "opencode"}}},
+		"GET /v1/agents/a1/sessions?limit=50&order=active": v1.Sessions{},
 		"GET /a2a/agents/a1/.well-known/agent-card.json": map[string]any{
 			"supportedInterfaces": []map[string]string{{"url": "https://aviary.example.com/a2a/agents/a1"}},
 		},
@@ -280,7 +283,7 @@ func TestGoingThroughASpace(t *testing.T) {
 	press(t, a, "esc", "m")
 	shows(t, a, "docs", "http", "https://docs.example.com/mcp")
 	press(t, a, "esc", "a")
-	shows(t, a, "reviewer", "opencode", "big", "models", "Review the change. …",
+	shows(t, a, "reviewer", "opencode", "big", "models", "Review the change.", "Be brief.",
 		"A2A address", "https://aviary.example.com/a2a/agents/a1")
 	press(t, a, "esc", "s")
 	shows(t, a, "Vault or OpenBao", "https://vault.example.com", "team-a/aviary", "openai", "key of the provider models")
@@ -348,7 +351,7 @@ func TestSigningInIsRequired(t *testing.T) {
 		"GET /v1/me": refusal{http.StatusUnauthorized, v1.Error{Code: "unauthenticated", Message: "the request has no token"}},
 	})
 	a := open(t, api, "")
-	shows(t, a, "Sign-in required: the request has no token. Pass a token with --token-file or $AVIARY_TOKEN_FILE.")
+	shows(t, a, "Sign-in required: the request has no token. Run aviary login, or pass a token with --token-file or $AVIARY_TOKEN_FILE.")
 }
 
 // An editor registers a model provider, changes it and deletes it, and the
@@ -410,10 +413,14 @@ func TestRegisteringAProvider(t *testing.T) {
 		t.Errorf("the provider sent unchanged = %+v, %v", sent, err)
 	}
 
+	// An agent uses the provider: the UI says so and does not ask.
 	press(t, a, "d")
-	shows(t, a, "Delete the model provider models? y deletes it, any other key keeps it.")
+	shows(t, a, "The agent reviewer uses it: change it first.")
+	fake.set("GET /v1/agents?space=team-a", v1.Agents{})
+	press(t, a, "r", "d")
+	shows(t, a, "Delete the model provider \"models\"? y deletes it, any other key keeps it.")
 	press(t, a, "y")
-	shows(t, a, "Deleted the model provider models.")
+	shows(t, a, "Deleted the model provider \"models\".")
 
 	fake.set("DELETE /v1/providers/p1", refusal{http.StatusConflict, v1.Error{Code: "provider_in_use", Message: "agents use the provider: reviewer"}})
 	press(t, a, "d", "y")
@@ -793,15 +800,15 @@ func TestChangingAnAgent(t *testing.T) {
 // with two turns, and one that ended.
 func sessions(responses map[string]any) {
 	now := time.Now()
-	ongoing := v1.Session{ID: "s1", AgentID: "a1", Title: "Review the release notes", Sandbox: "awake", CreatedAt: now,
+	ongoing := v1.Session{Owner: ada, ID: "s1", AgentID: "a1", Title: "Review the release notes", Sandbox: "awake", CreatedAt: now, ActiveAt: now,
 		LastTurn: &v1.Turn{ID: "t2", Seq: 2, State: "failed"}}
-	ended := v1.Session{ID: "s2", AgentID: "a1", Title: "Old talk", CreatedAt: now, EndedAt: &now}
+	ended := v1.Session{Owner: ada, ID: "s2", AgentID: "a1", Title: "Old talk", CreatedAt: now, ActiveAt: now, EndedAt: &now}
 	said := func(text string) json.RawMessage {
 		encoded, _ := json.Marshal(map[string]any{"role": "ROLE_USER", "parts": []map[string]string{{"text": text}}})
 		return encoded
 	}
 	responses["GET /v1/agents/a1"] = reviewer
-	responses["GET /v1/agents/a1/sessions?limit=50"] = v1.Sessions{Sessions: []v1.Session{ongoing, ended}}
+	responses["GET /v1/agents/a1/sessions?limit=50&order=active"] = v1.Sessions{Sessions: []v1.Session{ongoing, ended}}
 	responses["GET /v1/sessions/s1"] = ongoing
 	responses["GET /v1/sessions/s1/turns?limit=50"] = v1.Turns{Turns: []v1.Turn{
 		{ID: "t2", Seq: 2, State: "failed", Message: said("And the docs?"), Sender: &v1.Sender{Name: "mia"},
@@ -867,19 +874,19 @@ func TestFollowersOfTheSpace(t *testing.T) {
 	change(&client.SpaceEvent{Agent: &writer})
 	shows(t, a, "reviewer", "writer")
 	press(t, a, "enter")
-	shows(t, a, "● Review the release notes")
-	change(&client.SpaceEvent{Session: &v1.Session{ID: "s1", AgentID: "a1", Title: "Review the release notes", Sandbox: "asleep",
+	shows(t, a, "●  Review the release notes")
+	change(&client.SpaceEvent{Session: &v1.Session{Owner: ada, ID: "s1", AgentID: "a1", Title: "Review the release notes", Sandbox: "asleep",
 		LastTurn: &v1.Turn{ID: "t3", Seq: 3, State: "completed"}}})
-	shows(t, a, "○ Review the release notes", "completed")
-	change(&client.SpaceEvent{Session: &v1.Session{ID: "s3", AgentID: "a1", Title: "A new talk", Sandbox: "awake", CreatedAt: time.Now()}})
-	change(&client.SpaceEvent{Session: &v1.Session{ID: "s4", AgentID: "a2", Title: "Their talk"}})
+	shows(t, a, "○  Review the release notes", "completed")
+	change(&client.SpaceEvent{Session: &v1.Session{Owner: ada, ID: "s3", AgentID: "a1", Title: "A new talk", Sandbox: "awake", CreatedAt: time.Now(), ActiveAt: time.Now()}})
+	change(&client.SpaceEvent{Session: &v1.Session{Owner: ada, ID: "s4", AgentID: "a2", Title: "Their talk"}})
 	shown := screenOf(a)
-	if !strings.Contains(shown, "● A new talk") || strings.Index(shown, "A new talk") > strings.Index(shown, "Review the release notes") ||
+	if !strings.Contains(shown, "●  A new talk") || strings.Index(shown, "A new talk") > strings.Index(shown, "Review the release notes") ||
 		strings.Contains(shown, "Their talk") {
 		t.Errorf("the sessions, after a new session of the agent and one of another agent:\n%s", shown)
 	}
 	change(&client.SpaceEvent{Deleted: &v1.Deleted{Kind: "agent", ID: "a1"}})
-	shows(t, a, "the agent was deleted")
+	shows(t, a, "The agent was deleted.")
 	// The list loads again as it shows again, as the API has it now.
 	fake.set("GET /v1/agents?space=team-a", v1.Agents{Agents: []v1.Agent{reviewer, writer}})
 	press(t, a, "esc")
@@ -902,8 +909,8 @@ func TestAnAgentsSessions(t *testing.T) {
 	fake, api := serve(t, responses)
 	a := open(t, api, "team-a")
 	press(t, a, "a", "enter")
-	shows(t, a, "reviewer", "opencode · big of models · MCP: docs", "1 session goes on, 1 of them awake",
-		"● Review the release notes", "failed")
+	shows(t, a, "reviewer", "opencode · big of models · MCP: docs", "1 session goes on, 1 yours, 1 awake",
+		"●  Review the release notes", "failed")
 	if strings.Contains(screenOf(a), "Old talk") {
 		t.Errorf("an ended session is listed:\n%s", screenOf(a))
 	}
@@ -913,7 +920,7 @@ func TestAnAgentsSessions(t *testing.T) {
 
 	press(t, a, "enter")
 	shows(t, a, "reviewer · Review the release notes", "● awake",
-		"ada › Review the release notes", "∴ The notes first.", "⏺ cat NOTES.md", "⎿ v2: faster", "They say v2 is faster.",
+		"ada › Review the release notes", "∴ The notes first.", "● cat NOTES.md", "└ v2: faster", "They say v2 is faster.",
 		"⚠ the agent no longer remembers this turn", "mia › And the docs?", "✗ failed: the turn ran for longer than 1h")
 	shown := screenOf(a)
 	if strings.Index(shown, "ada ›") > strings.Index(shown, "mia ›") {
@@ -921,10 +928,59 @@ func TestAnAgentsSessions(t *testing.T) {
 	}
 
 	press(t, a, "esc", "x")
-	shows(t, a, "End the session Review the release notes and delete its sandbox?")
+	shows(t, a, "End the session \"Review the release notes\" and delete its sandbox?")
 	press(t, a, "y")
-	shows(t, a, "Ended the session Review the release notes.")
+	shows(t, a, "Ended the session \"Review the release notes\".")
 	if _, sent := fake.sent["DELETE /v1/sessions/s1"]; !sent {
 		t.Error("the session was not ended")
 	}
+}
+
+// The agent's sessions show whose they are, and m lists only one's own.
+func TestMineOrAllSessions(t *testing.T) {
+	responses := installation()
+	sessions(responses)
+	now := time.Now()
+	carol := &v1.Sender{Issuer: "https://idp.example.com", Subject: "carol", Name: "carol"}
+	responses["GET /v1/agents/a1/sessions?limit=50&order=active"] = v1.Sessions{Sessions: []v1.Session{
+		{Owner: ada, ID: "s1", AgentID: "a1", Title: "Mine", Sandbox: "awake", CreatedAt: now, ActiveAt: now},
+		{Owner: carol, ID: "s5", AgentID: "a1", Title: "Hers", Sandbox: "asleep", CreatedAt: now.Add(-time.Hour), ActiveAt: now.Add(-time.Hour)}}}
+	responses["GET /v1/agents/a1/sessions?limit=50&mine=true&order=active"] = v1.Sessions{Sessions: []v1.Session{
+		{Owner: ada, ID: "s1", AgentID: "a1", Title: "Mine", Sandbox: "awake", CreatedAt: now, ActiveAt: now}}}
+	_, api := serve(t, responses)
+	a := open(t, api, "team-a")
+	press(t, a, "a", "enter")
+	shows(t, a, "2 sessions go on, 1 yours, 1 awake", "everyone's, those that go on", "you", "carol", "Hers", "just now")
+	press(t, a, "m")
+	shows(t, a, "yours, those that go on")
+	if strings.Contains(screenOf(a), "Hers") {
+		t.Errorf("the sessions of others, listed as one's own:\n%s", screenOf(a))
+	}
+	press(t, a, "m")
+	press(t, a, "down", "x")
+	shows(t, a, "Refused: only the session's owner and administrators end it.")
+}
+
+// A form that edits what was replaced since it was read keeps its answers.
+func TestSomeoneChangedIt(t *testing.T) {
+	fake, api := serve(t, installation())
+	fake.set("PUT /v1/agents/a1", refusal{http.StatusPreconditionFailed, v1.Error{Code: "changed", Message: "changed"}})
+	a := open(t, api, "team-a")
+	press(t, a, "a", "e")
+	for range 8 {
+		press(t, a, "enter")
+	}
+	shows(t, a, "Someone changed it since you opened it. esc, then open it again to see their version.", "Change reviewer")
+}
+
+// A space that the caller lost its role in takes the caller back to the
+// spaces.
+func TestAccessToASpaceIsLost(t *testing.T) {
+	fake, api := serve(t, installation())
+	a := open(t, api, "team-a")
+	press(t, a, "a")
+	fake.set("GET /v1/agents?space=team-a", refusal{http.StatusNotFound, v1.Error{Code: "not_found", Message: `no space named "team-a" that you may use`}})
+	fake.set("GET /v1/spaces", v1.Spaces{})
+	press(t, a, "r")
+	shows(t, a, `You no longer have access to "team-a".`, "You have no role in any space")
 }

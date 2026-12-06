@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -101,7 +102,7 @@ func (i *installation) idle() *store.Session {
 	if err != nil {
 		i.t.Fatal(err)
 	}
-	if _, _, err := i.store.CancelTurn(ctx, turn.ID); err != nil {
+	if _, _, err := i.store.CancelTurn(ctx, turn.ID, store.Person{}, ""); err != nil {
 		i.t.Fatal(err)
 	}
 	return &begun
@@ -244,8 +245,8 @@ func TestATurnRunsInTheSandboxOfItsSession(t *testing.T) {
 		t.Errorf("harness env = %v", given.Environment)
 	}
 	made := i.service.Made()[given.Sandbox]
-	// The sandbox reaches the installation's hosts and the provider.
-	reached := []sandbox.Host{{TLS: true, Name: "*", Port: 443}, {TLS: true, Name: "models.example.com", Port: 443}}
+	// The sandbox reaches the installation's hosts, among them the provider's.
+	reached := []sandbox.Host{{TLS: true, Name: "*", Port: 443}}
 	if i.sandbox(session) != given.Sandbox || made.Session != session.ID || made.Harness != "opencode" ||
 		!slices.Equal(made.Egress.Hosts, reached) || len(made.Egress.Secrets) != 0 {
 		t.Errorf("session sandbox = %q, turn sandbox = %q, request = %+v", i.sandbox(session), given.Sandbox, made)
@@ -456,7 +457,7 @@ func TestATurnThatRunsForTooLongIsGivenUp(t *testing.T) {
 // cancel cancels the turn as the API does, with or without announcing it.
 func (i *installation) cancel(turn uuid.UUID, announce bool) {
 	i.t.Helper()
-	if _, _, err := i.store.CancelTurn(ctx, turn); err != nil {
+	if _, _, err := i.store.CancelTurn(ctx, turn, store.Person{}, ""); err != nil {
 		i.t.Fatal(err)
 	}
 	if announce {
@@ -1200,7 +1201,7 @@ func TestATurnThatWaitsForAPersonGoesOnWhenItIsToldSomething(t *testing.T) {
 		i.eventually("the request is recorded", func() bool { return len(i.told(turn.ID)) == 2 })
 
 		if answered {
-			if err := i.events.Answer(ctx, turn.ID, "1", "once", nil); err != nil {
+			if err := i.events.Answer(ctx, turn.ID, "1", "once", nil, nil); err != nil {
 				t.Fatal(err)
 			}
 			if request, option := given.Answered(t); request != "1" || option != "once" {
@@ -1492,10 +1493,11 @@ func TestAHarnessThatAnInstallationHas(t *testing.T) {
 }
 
 // MCP servers can share a host, and a path, with each other and with the
-// provider. The gateway reads the requests to a server with headers, which
-// name their server for the Supervisor to put its headers into, and passes
-// the TLS of other servers through. A server that the harness runs itself
-// gets its command as it is.
+// provider. The gateway reads the requests to every server at a URL that the
+// installation lets sandboxes reach, and those to a server with headers name
+// their server for the Supervisor to put its headers into. A server at another
+// host is left out. A server that the harness runs itself gets its command as
+// it is.
 func TestTheMcpServersOfATurn(t *testing.T) {
 	i := install(t)
 	driver, _ := i.supervisor()
@@ -1513,10 +1515,11 @@ func TestTheMcpServersOfATurn(t *testing.T) {
 		{Name: "Token", Transport: store.TransportHTTP, URL: "https://gateway.example.com/mcp", Headers: []store.Header{header("authorization")}},
 		{Name: "Grafana (prod)", Transport: store.TransportHTTP, URL: "https://tools.example.com/grafana", Headers: []store.Header{header("authorization"), header("x-base-url")}},
 		{Name: "Grafana (dev)", Transport: store.TransportHTTP, URL: "https://tools.example.com/grafana", Headers: []store.Header{header("x-base-url")}},
-		{Name: "Open", Transport: store.TransportHTTP, URL: "https://tools.example.com:8443/mcp"},
+		{Name: "Open", Transport: store.TransportHTTP, URL: "https://open.example.com/mcp"},
 		{Name: "Files", Transport: store.TransportStdio, Command: "npx", Args: []string{"-y", "files"}, Env: map[string]string{"ROOT": "/home"}},
 		{Name: "files", Transport: store.TransportStdio, Command: "uvx", Args: []string{"files"}},
 		{Name: "파일", Transport: store.TransportStdio, Command: "files"},
+		{Name: "Elsewhere", Transport: store.TransportHTTP, URL: "https://tools.example.com:8443/mcp"},
 	} {
 		made, err := i.store.CreateMcpServer(ctx, server)
 		if err != nil {
@@ -1562,9 +1565,9 @@ func TestTheMcpServersOfATurn(t *testing.T) {
 		egress.Secrets[0].URI != gateway.ProviderKey(provider.ID, at) || egress.Secrets[1].URI != gateway.ProviderHeader(provider.ID, at, "x-team") {
 		t.Errorf("what the gateway puts into the sandbox's requests = %+v, want the provider's key and header", egress.Secrets)
 	}
-	if !slices.Equal(egress.Read, []sandbox.Host{at, tools, tools}) || !slices.Contains(egress.Hosts, sandbox.Host{TLS: true, Name: "tools.example.com", Port: 8443}) ||
-		slices.Contains(egress.Hosts, at) {
-		t.Errorf("egress of the sandbox = %+v, want the servers with headers read, and the one without passed through", egress)
+	open := sandbox.Host{TLS: true, Name: "open.example.com", Port: 443}
+	if !slices.Equal(egress.Read, []sandbox.Host{at, tools, tools, open}) || !slices.Equal(egress.Hosts, i.config.Hosts) {
+		t.Errorf("egress of the sandbox = %+v, want the installation's hosts, and the allowed servers read", egress)
 	}
 }
 
@@ -1609,39 +1612,51 @@ func TestTheMcpServersOfASession(t *testing.T) {
 	}
 }
 
-// A turn that opens the egress of an awake sandbox to more hosts waits for
-// the sandbox to take the change before its runner has it, since the harness
-// reaches its MCP servers as it starts again. A turn whose egress opens to
-// nothing more does not wait.
-func TestATurnWaitsForTheEgressThatItOpens(t *testing.T) {
-	const settles = time.Second
-	i := install(t, func(config *Config) { config.EgressSettles = settles })
+// A sandbox may reach every MCP server of its agent's space at a URL, so its
+// egress stays as its session turns servers on and off. A server that is
+// registered in the space joins the egress with the session's next turn.
+func TestTheEgressOfASandboxHasTheServersOfItsSpace(t *testing.T) {
+	i := install(t)
 	driver, _ := i.supervisor()
 	web, err := i.store.CreateMcpServer(ctx, store.McpServer{Name: "web", Transport: store.TransportHTTP, URL: "https://web.example.com/mcp"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	session := i.session(store.Agent{})
-	run := func(text string) time.Duration {
+	// run runs a turn of the session, and returns the servers that its
+	// harness is given and the egress of its sandbox.
+	run := func(text string) ([]string, sandbox.Egress) {
 		t.Helper()
-		began := time.Now()
 		turn := i.send(driver, session, text)
 		given := i.service.TurnWith(t, turn.ID.String())
-		took := time.Since(began)
 		given.Tell("started", started)
 		given.Tell("finished", finished)
 		i.ended(turn.ID)
-		return took
+		var names []string
+		for _, server := range given.McpServers {
+			names = append(names, server.Name)
+		}
+		return names, i.service.Made()[given.Sandbox].Egress
 	}
-	run("first")
-	if err := i.store.SetSessionMcpServer(ctx, session.ID, web.ID, true); err != nil {
+	webHost := sandbox.Host{TLS: true, Name: "web.example.com", Port: 443}
+	names, first := run("first")
+	if len(names) != 0 || !slices.Equal(first.Read, []sandbox.Host{webHost}) {
+		t.Errorf("the first turn has the servers %v and the egress %+v, want none, and web read", names, first)
+	}
+	for _, on := range []bool{true, false} {
+		if err := i.store.SetSessionMcpServer(ctx, session.ID, web.ID, on); err != nil {
+			t.Fatal(err)
+		}
+		names, egress := run(fmt.Sprintf("web on: %t", on))
+		if slices.Equal(names, []string{"web"}) != on || !reflect.DeepEqual(egress, first) {
+			t.Errorf("with web on: %t, the turn has the servers %v and the egress %+v, want that of the first turn", on, names, egress)
+		}
+	}
+	if _, err := i.store.CreateMcpServer(ctx, store.McpServer{Name: "docs", Transport: store.TransportHTTP, URL: "https://docs.example.com/mcp"}); err != nil {
 		t.Fatal(err)
 	}
-	if took := run("with web"); took < settles {
-		t.Errorf("the turn that opens the egress began in %s, want at least %s", took, settles)
-	}
-	if took := run("again"); took >= settles {
-		t.Errorf("the turn with the same egress began in %s, want less than %s", took, settles)
+	if _, egress := run("after docs"); !slices.Equal(egress.Read, []sandbox.Host{webHost, {TLS: true, Name: "docs.example.com", Port: 443}}) {
+		t.Errorf("the egress after docs was registered = %+v, want web and docs read", egress)
 	}
 }
 
@@ -1909,7 +1924,7 @@ func TestATurnThatWaitsForAPersonSleeps(t *testing.T) {
 		t.Errorf("sandbox state while the turn waits = %s, want Asleep", state)
 	}
 
-	if err := i.events.Answer(ctx, turn.ID, "1", "once", nil); err != nil {
+	if err := i.events.Answer(ctx, turn.ID, "1", "once", nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if request, option := given.Answered(t); request != "1" || option != "once" {
@@ -2024,14 +2039,14 @@ func TestCancel(t *testing.T) {
 	given.Tell("started", started)
 	queued := i.send(driver, i.session(store.Agent{}), "second")
 
-	cancelled, err := driver.Cancel(ctx, queued.ID)
+	cancelled, err := driver.Cancel(ctx, queued.ID, store.Person{}, "")
 	if err != nil || cancelled.State != store.TurnCancelled || cancelled.EndedAt == nil {
 		t.Errorf("Cancel of a queued turn = %+v, %v", cancelled, err)
 	}
 	if told := i.toldAll(queued.ID); !slices.Equal(told, []string{events.TurnCancelled}) {
 		t.Errorf("events of the cancelled turn = %v", told)
 	}
-	asked, err := driver.Cancel(ctx, running.ID)
+	asked, err := driver.Cancel(ctx, running.ID, store.Person{}, "")
 	if err != nil || asked.State != store.TurnRunning || asked.CancelRequestedAt == nil {
 		t.Errorf("Cancel of a running turn = %+v, %v", asked, err)
 	}
@@ -2041,10 +2056,10 @@ func TestCancel(t *testing.T) {
 		t.Errorf("ended turn = %+v", ended)
 	}
 	// Cancelling a turn that has ended changes nothing.
-	if again, err := driver.Cancel(ctx, running.ID); err != nil || again.State != store.TurnCancelled {
+	if again, err := driver.Cancel(ctx, running.ID, store.Person{}, ""); err != nil || again.State != store.TurnCancelled {
 		t.Errorf("Cancel of an ended turn = %+v, %v", again, err)
 	}
-	if _, err := driver.Cancel(ctx, uuid.New()); !errors.Is(err, store.ErrNotFound) {
+	if _, err := driver.Cancel(ctx, uuid.New(), store.Person{}, ""); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("Cancel of no turn: %v, want ErrNotFound", err)
 	}
 }

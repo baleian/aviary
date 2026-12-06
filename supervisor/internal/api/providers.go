@@ -162,6 +162,7 @@ func (a *api) getProvider(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	w.Header().Set("ETag", v1.ETag(provider.UpdatedAt))
 	respond(w, http.StatusOK, providerShown(provider, space))
 	return nil
 }
@@ -171,10 +172,15 @@ func (a *api) replaceProvider(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	unchanged, err := ifMatch(r, had.UpdatedAt)
+	if err != nil {
+		return err
+	}
 	read, err := a.readProvider(w, r, &had)
 	if err != nil {
 		return err
 	}
+	read.UpdatedAt = unchanged
 	replaced, err := a.store.ReplaceProvider(r.Context(), read)
 	if err != nil {
 		return err

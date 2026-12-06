@@ -49,6 +49,9 @@ type turnRecord struct {
 	StopReason *string        `json:"stop_reason,omitempty"`
 	Failure    *store.Failure `json:"failure,omitempty"`
 	Usage      *store.Usage   `json:"usage,omitempty"`
+	// CancelledBy is the person or service that cancelled the turn, if it
+	// ended cancelled at someone's request.
+	CancelledBy *sender `json:"cancelled_by,omitempty"`
 	// Incomplete reports that the event log lost the turn's events before
 	// the store had its record, so that its items are missing.
 	Incomplete bool              `json:"incomplete,omitempty"`
@@ -56,8 +59,8 @@ type turnRecord struct {
 	Approvals  []json.RawMessage `json:"approvals,omitempty"`
 }
 
-// sender is the sender of a turn, as a record shows it, with the name that
-// went with the turn's message while the record has the message.
+// sender is a person whom the record of a turn names, as the sender or the
+// canceller of the turn, with the name that the store keeps for them.
 type sender struct {
 	Issuer  string `json:"issuer"`
 	Subject string `json:"subject"`
@@ -66,15 +69,18 @@ type sender struct {
 
 // recorded returns the metadata of a turn's task for a caller of the
 // activity extension: the turn's record, with its items if withItems, and
-// with the sender's name, if it has one.
-func recorded(turn store.Turn, name string, items []json.RawMessage, record *events.Record, withItems bool) (map[string]any, error) {
+// with the names of the people whom it names.
+func recorded(turn store.Turn, names named, items []json.RawMessage, record *events.Record, withItems bool) (map[string]any, error) {
 	shown := turnRecord{
 		ID: turn.ID.String(), SessionID: turn.SessionID.String(), Seq: turn.Seq, State: turnShown(turn).State,
 		CreatedAt: turn.CreatedAt, StartedAt: turn.StartedAt, EndedAt: turn.EndedAt,
 		StopReason: turn.StopReason, Failure: turn.Failure, Usage: turn.Usage, Incomplete: turn.RecordIncomplete,
 	}
 	if !turn.Sender.IsZero() {
-		shown.Sender = &sender{Issuer: turn.Sender.Issuer, Subject: turn.Sender.Subject, Name: name}
+		shown.Sender = &sender{Issuer: turn.Sender.Issuer, Subject: turn.Sender.Subject, Name: names.sender}
+	}
+	if turn.State == store.TurnCancelled && !turn.CancelledBy.IsZero() {
+		shown.CancelledBy = &sender{Issuer: turn.CancelledBy.Issuer, Subject: turn.CancelledBy.Subject, Name: names.canceller}
 	}
 	if withItems {
 		shown.Items = items
@@ -117,9 +123,10 @@ func telling(told a2a.Event, eventType, data string, begins bool) a2a.Event {
 }
 
 // lastOf returns the last event of the ended turn, which is made of the
-// turn's record, as the event log has it unless it lost the event.
-func lastOf(turn store.Turn) (eventType, data string) {
-	eventType, fields := events.Last(turn)
+// turn's record, as the event log has it unless it lost the event. canceller
+// is the name of who cancelled the turn, if anyone did.
+func lastOf(turn store.Turn, canceller string) (eventType, data string) {
+	eventType, fields := events.Last(turn, canceller)
 	// The fields are plain values.
 	encoded, _ := json.Marshal(fields)
 	return eventType, string(encoded)

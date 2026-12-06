@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"errors"
+	"maps"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -86,7 +87,7 @@ func TestReplaceAgent(t *testing.T) {
 	// The harness of an agent does not change.
 	if replaced.Name != "Renamed" || replaced.Harness != "codex" || replaced.Provider != other.ID ||
 		replaced.Model != "another-model" || !slices.Equal(replaced.McpServers, []uuid.UUID{server.ID}) ||
-		replaced.UpdatedAt.Before(agent.UpdatedAt) {
+		!slices.Equal(replaced.McpServerNames, []string{"one"}) || replaced.UpdatedAt.Before(agent.UpdatedAt) {
 		t.Errorf("replaced = %+v", replaced)
 	}
 	// A refused replacement changes nothing.
@@ -99,6 +100,13 @@ func TestReplaceAgent(t *testing.T) {
 	wrong.Provider = uuid.New()
 	if _, err := st.ReplaceAgent(ctx, wrong); !errors.Is(err, store.ErrNoProvider) {
 		t.Errorf("ReplaceAgent with an unknown provider: %v, want ErrNoProvider", err)
+	}
+	// A replacement of the agent as it was before it was last replaced is
+	// refused.
+	stale := agent
+	stale.Name = "Stale"
+	if _, err := st.ReplaceAgent(ctx, stale); !errors.Is(err, store.ErrChanged) {
+		t.Errorf("ReplaceAgent of the agent as created: %v, want ErrChanged", err)
 	}
 	if kept, err := st.Agent(ctx, agent.ID); err != nil || kept.Name != "Renamed" || !slices.Equal(kept.McpServers, []uuid.UUID{server.ID}) {
 		t.Errorf("Agent after refused replacements = %+v, %v", kept, err)
@@ -115,6 +123,29 @@ func TestReplaceAgent(t *testing.T) {
 	}
 }
 
+func TestOpenSessions(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	agent, idle := st.agentOf("codex"), st.agentOf("codex")
+	var sessions []uuid.UUID
+	for range 3 {
+		session, turn, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, 0, nil, store.Person{}, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := st.CancelTurn(ctx, turn.ID, store.Person{}, ""); err != nil {
+			t.Fatal(err)
+		}
+		sessions = append(sessions, session.ID)
+	}
+	if _, err := st.EndSession(ctx, sessions[0], ""); err != nil {
+		t.Fatal(err)
+	}
+	if open, err := st.OpenSessions(ctx, []uuid.UUID{agent.ID, idle.ID}); err != nil || !maps.Equal(open, map[uuid.UUID]int{agent.ID: 2}) {
+		t.Errorf("OpenSessions = %v, %v, want 2 of the agent, and none of the other", open, err)
+	}
+}
+
 func TestDeleteAgent(t *testing.T) {
 	t.Parallel()
 	st := open(t)
@@ -127,7 +158,7 @@ func TestDeleteAgent(t *testing.T) {
 	if _, _, err := st.DeleteAgent(ctx, agent.ID); !errors.Is(err, store.ErrSessionBusy) {
 		t.Errorf("DeleteAgent with an unfinished turn: %v, want ErrSessionBusy", err)
 	}
-	if _, _, err := st.CancelTurn(ctx, turn.ID); err != nil {
+	if _, _, err := st.CancelTurn(ctx, turn.ID, store.Person{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	already, err := st.EndSession(ctx, st.another().sessionOf(agent.ID), "")
@@ -177,7 +208,7 @@ func (s supervisor) sessionOf(agent uuid.UUID) uuid.UUID {
 	if err != nil {
 		s.t.Fatal(err)
 	}
-	if _, _, err := s.CancelTurn(ctx, turn.ID); err != nil {
+	if _, _, err := s.CancelTurn(ctx, turn.ID, store.Person{}, ""); err != nil {
 		s.t.Fatal(err)
 	}
 	return session.ID

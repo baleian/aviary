@@ -36,7 +36,15 @@ With --space or $AVIARY_SPACE, the UI opens that space.`,
 				talk := func(ctx context.Context, agent string) (tui.Remote, error) {
 					return o.remote(ctx, api, agent)
 				}
-				return tui.Run(ctx, tui.Config{API: api, Space: o.spaceName(), Talk: talk})
+				connection := "API " + api.Address()
+				if api.Forwarded {
+					kubeContext := o.cluster.Context
+					if kubeContext == "" {
+						kubeContext = "(current)"
+					}
+					connection = "kube context " + kubeContext + " · port-forward"
+				}
+				return tui.Run(ctx, tui.Config{API: api, Space: o.spaceName(), Talk: talk, Connection: connection})
 			})
 		},
 	}

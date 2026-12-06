@@ -49,7 +49,7 @@ const (
 // *sandbox.Client.
 type Sandboxes interface {
 	Create(ctx context.Context, request sandbox.Request) error
-	SetEgress(ctx context.Context, name string, egress sandbox.Egress) (bool, error)
+	SetEgress(ctx context.Context, name string, egress sandbox.Egress) error
 	Sandbox(ctx context.Context, name string) (sandbox.Sandbox, error)
 	Sandboxes(ctx context.Context, atespaces []string) ([]sandbox.Sandbox, error)
 	Resume(ctx context.Context, name string) error
@@ -63,8 +63,8 @@ type Sandboxes interface {
 type Config struct {
 	// Harnesses are the harnesses that agents can use, by name.
 	Harnesses map[string]sandbox.Harness
-	// Hosts are the hosts that a sandbox may reach in every turn, besides
-	// the turn's model provider and MCP servers.
+	// Hosts are the hosts that sandboxes may reach, the only ones: a model
+	// provider or an MCP server at another host is not reached.
 	Hosts []sandbox.Host
 	// Localhost, if not empty, is the host that sandboxes reach in place of
 	// localhost or a loopback address in a model provider's or an MCP
@@ -83,11 +83,6 @@ type Config struct {
 	// the message, which includes waking the sandbox on its worker. Zero means
 	// no limit.
 	MaxStartup time.Duration
-	// EgressSettles is how long a turn waits, in an awake sandbox whose
-	// egress the turn opens to more hosts, for the sandbox to take the
-	// change: the harness reaches the turn's MCP servers as it starts again.
-	// Zero means no wait.
-	EgressSettles time.Duration
 	// MaxTurn limits the time a turn runs after it is dispatched, not
 	// counting the time that it waits for a person.
 	MaxTurn time.Duration
@@ -126,6 +121,9 @@ type Driver struct {
 
 	mu        sync.Mutex
 	following map[uuid.UUID]*orders
+	// sandboxTold is how this Supervisor told that the sandbox of each turn
+	// is readied, for the turns that are queued or that it follows.
+	sandboxTold map[uuid.UUID]string
 }
 
 // orders signal the goroutine that follows a turn.
@@ -147,7 +145,7 @@ func New(config Config, sandboxes Sandboxes, st *store.Store, ev *events.Streams
 	}
 	return &Driver{
 		config: config, id: uuid.New(), sandboxes: sandboxes, store: st, events: ev, metrics: m,
-		wake: make(chan struct{}, 1), following: map[uuid.UUID]*orders{},
+		wake: make(chan struct{}, 1), following: map[uuid.UUID]*orders{}, sandboxTold: map[uuid.UUID]string{},
 	}
 }
 
@@ -167,6 +165,11 @@ func (d *Driver) Harnesses() []string {
 // none and sandboxes do not reach such a URL.
 func (d *Driver) Localhost() string {
 	return d.config.Localhost
+}
+
+// Allows reports whether the installation lets sandboxes reach the host.
+func (d *Driver) Allows(host sandbox.Host) bool {
+	return slices.ContainsFunc(d.config.Hosts, func(allowed sandbox.Host) bool { return allowed.Matches(host) })
 }
 
 // MaxMessageBytes returns the limit on the size of a request that sends an
@@ -228,11 +231,12 @@ func (d *Driver) Accept(ctx context.Context, agentID, sessionID uuid.UUID, messa
 	return turn, nil
 }
 
-// Cancel asks the turn to stop: a queued turn ends at once, and a dispatched
-// one when its harness has stopped. It returns the turn, and the errors of
+// Cancel asks the turn to stop at the request of by, who is named name, or
+// at no one's: a queued turn ends at once, and a dispatched one when its
+// harness has stopped. It returns the turn, and the errors of
 // store.CancelTurn.
-func (d *Driver) Cancel(ctx context.Context, id uuid.UUID) (store.Turn, error) {
-	turn, changed, err := d.store.CancelTurn(ctx, id)
+func (d *Driver) Cancel(ctx context.Context, id uuid.UUID, by store.Person, name string) (store.Turn, error) {
+	turn, changed, err := d.store.CancelTurn(ctx, id, by, name)
 	if err != nil || !changed {
 		return turn, err
 	}
@@ -351,6 +355,7 @@ func (d *Driver) dispatch(ctx context.Context) {
 		slog.ErrorContext(ctx, "read queued turns", "error", err)
 		return
 	}
+	d.forgetSandboxTold(next)
 	full := false
 	for _, turn := range next {
 		if turn.SandboxState != store.SandboxAwake {
@@ -379,6 +384,12 @@ func (d *Driver) dispatch(ctx context.Context) {
 // such as a crash, is left to the turn's follower.
 func (d *Driver) place(ctx context.Context, turn store.QueuedTurn) bool {
 	id := turn.Sandbox
+	// The turn's follower replaces a lost sandbox with a new one.
+	state := events.SandboxWaking
+	if id == "" || turn.SandboxState == store.SandboxLost {
+		state = events.SandboxStarting
+	}
+	d.ready(ctx, turn.SessionID, turn.TurnID, state)
 	if id == "" {
 		created, err := d.create(ctx, turn.SessionID, turn.Atespace, turn.Harness, sandbox.Egress{})
 		if err != nil {
@@ -402,6 +413,54 @@ func (d *Driver) place(ctx context.Context, turn store.QueuedTurn) bool {
 		}
 	}
 	return true
+}
+
+// ready tells the session's clients that its sandbox is readied for the turn
+// as state, events.SandboxStarting or events.SandboxWaking, unless this
+// Supervisor told so already. A new sandbox that starts for the turn is
+// starting until the turn's harness is ready, also as it wakes.
+func (d *Driver) ready(ctx context.Context, sessionID, turnID uuid.UUID, state string) {
+	d.mu.Lock()
+	told := d.sandboxTold[turnID]
+	if told == state || told == events.SandboxStarting {
+		d.mu.Unlock()
+		return
+	}
+	d.sandboxTold[turnID] = state
+	d.mu.Unlock()
+	d.tellSandbox(ctx, sessionID, turnID, state)
+}
+
+// readied tells the session's clients that its sandbox is no longer readied
+// for the turn: events.SandboxReady once the turn's harness is ready, or
+// events.SandboxEnded if the turn ended before.
+func (d *Driver) readied(ctx context.Context, sessionID, turnID uuid.UUID, state string) {
+	d.mu.Lock()
+	delete(d.sandboxTold, turnID)
+	d.mu.Unlock()
+	d.tellSandbox(ctx, sessionID, turnID, state)
+}
+
+// forgetSandboxTold forgets what this Supervisor told of the sandboxes of
+// turns that left the queue, of which next holds the head, unless it follows
+// them.
+func (d *Driver) forgetSandboxTold(next []store.QueuedTurn) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for turnID := range d.sandboxTold {
+		_, mine := d.following[turnID]
+		if !mine && !slices.ContainsFunc(next, func(turn store.QueuedTurn) bool { return turn.TurnID == turnID }) {
+			delete(d.sandboxTold, turnID)
+		}
+	}
+}
+
+// tellSandbox tells the session's clients how its sandbox is readied for the
+// turn. That only shows, so a failure is only logged.
+func (d *Driver) tellSandbox(ctx context.Context, sessionID, turnID uuid.UUID, state string) {
+	if err := d.events.TellSandbox(ctx, sessionID, events.SandboxTold{Turn: turnID, State: state}); err != nil {
+		slog.ErrorContext(ctx, "tell how a sandbox is readied", "session", sessionID, "turn", turnID, "state", state, "error", err)
+	}
 }
 
 // wakeUp wakes the sandbox up, and returns the attempt's error, or nil once a
@@ -594,8 +653,11 @@ func (d *Driver) Ended(ctx context.Context, turn store.Turn) {
 	slog.InfoContext(ctx, "turn ended", "turn", turn.ID, "state", turn.State)
 	// The next turn of the session, if one is queued, may leave the queue.
 	d.Wake()
+	if turn.StartedAt == nil {
+		d.readied(ctx, turn.SessionID, turn.ID, events.SandboxEnded)
+	}
 	// If this fails, clients learn how the turn ended from its record.
-	if err := d.events.AppendLast(ctx, turn); err != nil {
+	if err := d.events.AppendLast(ctx, turn, d.cancellerOf(ctx, turn)); err != nil {
 		slog.ErrorContext(ctx, "publish turn event", "turn", turn.ID, "error", err)
 	}
 	// If this fails, a later sweep writes the record.
@@ -608,6 +670,19 @@ func (d *Driver) Ended(ctx context.Context, turn store.Turn) {
 		return
 	}
 	d.metrics.Ended(harness, turn)
+}
+
+// cancellerOf returns the name of who cancelled the turn, if the turn ended
+// cancelled at someone's request and the store has their name.
+func (d *Driver) cancellerOf(ctx context.Context, turn store.Turn) string {
+	if turn.State != store.TurnCancelled || turn.CancelledBy.IsZero() {
+		return ""
+	}
+	name, err := d.store.Name(ctx, turn.CancelledBy)
+	if err != nil {
+		slog.ErrorContext(ctx, "read the name of who cancelled a turn", "turn", turn.ID, "error", err)
+	}
+	return name
 }
 
 // write writes the record of the ended turn to the store from the turn's

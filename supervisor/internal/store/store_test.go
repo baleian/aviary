@@ -81,7 +81,7 @@ func (s supervisor) begin(harness string) (uuid.UUID, store.Turn) {
 func (s supervisor) session() uuid.UUID {
 	s.t.Helper()
 	session, turn := s.begin("opencode")
-	if _, _, err := s.CancelTurn(ctx, turn.ID); err != nil {
+	if _, _, err := s.CancelTurn(ctx, turn.ID, store.Person{}, ""); err != nil {
 		s.t.Fatal(err)
 	}
 	return session

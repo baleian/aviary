@@ -35,6 +35,9 @@ var (
 	// ErrSpaceExists means that a space that is not deleted has the name, or
 	// that a space has had the atespace.
 	ErrSpaceExists = errors.New("space exists")
+	// ErrChanged means that a resource was not replaced because it was
+	// replaced after the time that the replacement names.
+	ErrChanged = errors.New("changed")
 )
 
 // Turn states. A queued turn waits to run, a dispatching turn waits for a
@@ -209,9 +212,11 @@ type Agent struct {
 	Provider uuid.UUID
 	Model    string
 	// McpServers are the MCP servers that the agent uses, in the order of
-	// the servers.
-	McpServers []uuid.UUID
-	CreatedAt  time.Time
+	// the servers, and McpServerNames their names, in the same order. A
+	// request to create or replace the agent gives only McpServers.
+	McpServers     []uuid.UUID
+	McpServerNames []string
+	CreatedAt      time.Time
 	// UpdatedAt is when the agent was last replaced.
 	UpdatedAt time.Time
 	// DeletedAt is set if the agent is deleted: it is no longer listed and
@@ -225,7 +230,9 @@ type Session struct {
 	// Title is a display title. It is empty until the session has one.
 	Title     string
 	CreatedAt time.Time
-	EndedAt   *time.Time
+	// ActiveAt is when the newest message to the session came.
+	ActiveAt time.Time
+	EndedAt  *time.Time
 	// EndReason is EndExpired or EndAgentDeleted if the session ended for
 	// that reason. It is empty if a caller ended the session, or the session
 	// has not ended.
@@ -245,11 +252,15 @@ type Session struct {
 	// Owner is the person or service that opened the session where callers
 	// sign in. It is zero for a session opened where they do not.
 	Owner Person
+	// Usage is the sum of the token usage of the session's turns that have
+	// ended. A kind that only some harnesses report is nil until a turn
+	// reports it.
+	Usage Usage
 }
 
 // Person is a person or a service with a token of one of the installation's
 // identity providers: its issuer, and its subject there. It owns sessions,
-// and sends their turns.
+// sends their turns, and cancels them.
 type Person struct {
 	Issuer, Subject string
 }
@@ -305,6 +316,9 @@ type Turn struct {
 	// Sender is the person or service that sent the turn's message, where
 	// callers sign in.
 	Sender Person
+	// CancelledBy is the person or service that first asked the turn to
+	// stop, where callers sign in. It is zero if no one did.
+	CancelledBy Person
 	// RecordedAt is when the items of the ended turn were written, and
 	// RecordIncomplete reports whether the event log had lost the turn's
 	// events by then, so that its items are missing.
@@ -352,6 +366,9 @@ const (
 	FailureMessageLost = "message_lost"
 	// FailureRunner means that the runner failed in some other way.
 	FailureRunner = "runner_error"
+	// FailureHostNotAllowed means that the agent's model provider is at a
+	// host that the installation does not let sandboxes reach.
+	FailureHostNotAllowed = "host_not_allowed"
 )
 
 // FailureReasons are the failure reasons.

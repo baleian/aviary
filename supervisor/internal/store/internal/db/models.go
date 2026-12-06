@@ -24,11 +24,6 @@ type Agent struct {
 	SpaceID      uuid.UUID
 }
 
-type AgentMcpServer struct {
-	AgentID     uuid.UUID
-	McpServerID uuid.UUID
-}
-
 type McpServer struct {
 	ID        uuid.UUID
 	Name      string
@@ -59,19 +54,26 @@ type Provider struct {
 }
 
 type Session struct {
-	ID           uuid.UUID
-	AgentID      uuid.UUID
-	Title        string
-	Sandbox      *string
-	SandboxState *string
-	CreatedAt    time.Time
-	EndedAt      *time.Time
-	EndReason    *string
-	ParentID     *uuid.UUID
-	RootID       *uuid.UUID
-	Depth        int32
-	OwnerIssuer  *string
-	OwnerSubject *string
+	ID                uuid.UUID
+	AgentID           uuid.UUID
+	Title             string
+	Sandbox           *string
+	SandboxState      *string
+	CreatedAt         time.Time
+	EndedAt           *time.Time
+	EndReason         *string
+	ParentID          *uuid.UUID
+	RootID            *uuid.UUID
+	Depth             int32
+	OwnerIssuer       *string
+	OwnerSubject      *string
+	ActiveAt          time.Time
+	TotalTokens       int64
+	InputTokens       int64
+	OutputTokens      int64
+	ThoughtTokens     *int64
+	CachedReadTokens  *int64
+	CachedWriteTokens *int64
 }
 
 type Space struct {
@@ -84,32 +86,34 @@ type Space struct {
 }
 
 type Turn struct {
-	ID                uuid.UUID
-	SessionID         uuid.UUID
-	Seq               int32
-	State             string
-	CreatedAt         time.Time
-	DispatchedAt      *time.Time
-	StartedAt         *time.Time
-	CancelRequestedAt *time.Time
-	EndedAt           *time.Time
-	WaitingSince      *time.Time
-	Waited            float64
-	StopReason        *string
-	FailureReason     *string
-	FailureMessage    *string
-	TotalTokens       *int64
-	InputTokens       *int64
-	OutputTokens      *int64
-	ThoughtTokens     *int64
-	CachedReadTokens  *int64
-	CachedWriteTokens *int64
-	SenderIssuer      *string
-	SenderSubject     *string
-	RecordedAt        *time.Time
-	RecordIncomplete  bool
-	ForgottenAt       *time.Time
-	ForgottenAfter    *string
+	ID                 uuid.UUID
+	SessionID          uuid.UUID
+	Seq                int32
+	State              string
+	CreatedAt          time.Time
+	DispatchedAt       *time.Time
+	StartedAt          *time.Time
+	CancelRequestedAt  *time.Time
+	EndedAt            *time.Time
+	WaitingSince       *time.Time
+	Waited             float64
+	StopReason         *string
+	FailureReason      *string
+	FailureMessage     *string
+	TotalTokens        *int64
+	InputTokens        *int64
+	OutputTokens       *int64
+	ThoughtTokens      *int64
+	CachedReadTokens   *int64
+	CachedWriteTokens  *int64
+	SenderIssuer       *string
+	SenderSubject      *string
+	RecordedAt         *time.Time
+	RecordIncomplete   bool
+	ForgottenAt        *time.Time
+	ForgottenAfter     *string
+	CancelledByIssuer  *string
+	CancelledBySubject *string
 }
 
 type TurnMessage struct {

@@ -4,32 +4,28 @@ import (
 	"slices"
 	"strings"
 
-	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/huh/v2"
 
 	v1 "aviary/api/v1"
 )
 
-// mcpServers shows the MCP servers of the session's next turns: to an editor
-// of the space, the form that changes them, once the space's servers are
-// listed, and to others which are on.
+// mcpServers shows the MCP servers of the session's next turns: to an
+// administrator, and to the session's owner if an editor of the space, the
+// form that changes them, once the space's servers are listed, and to others
+// which are on.
 func (s *chatScreen) mcpServers() tea.Cmd {
 	switch {
 	case s.session.ID == "":
 		return told("The first message begins the session: then its MCP servers change.")
 	case s.session.EndedAt != nil:
 		return nil
-	case !edits(s.env.me, s.space):
-		var names []string
-		for _, server := range s.session.McpServers {
-			names = append(names, server.Name)
-		}
+	case !s.acts() || !edits(s.env.me, s.space):
 		on := "none"
-		if len(names) > 0 {
-			on = strings.Join(names, ", ")
+		if len(s.session.McpServers) > 0 {
+			on = strings.Join(sessionServerNames(s.session.McpServers), ", ")
 		}
-		return told("MCP servers: " + on + ". The space's editors change them.")
+		return told("MCP servers: " + on + ". Only administrators, and the owner if an editor of the space, change them; members use the agent's.")
 	}
 	e, agent, session, space := s.env, s.agent, s.session, s.space.Name
 	return tea.Batch(told("Listing the space's MCP servers…"), func() tea.Msg {
@@ -41,15 +37,10 @@ func (s *chatScreen) mcpServers() tea.Cmd {
 	})
 }
 
-// agentsServers is the value of the last option of the form of a session's
-// MCP servers, which picks its agent's servers in place of those picked. No
-// server has it as its ID.
-const agentsServers = "agent's servers"
-
 // mcpForm returns the form that sets the MCP servers of the session's next
 // turns: those of the listed servers of the space that the person picks,
-// each with what its check found. The last line picks the agent's in place
-// of those picked, which enter then takes.
+// each with what its check found. ctrl+r picks the agent's in place of those
+// picked.
 func mcpForm(e *env, agent v1.Agent, session v1.Session, listed []v1.McpServer) *formScreen {
 	var on, agents []string
 	for _, server := range session.McpServers {
@@ -61,7 +52,7 @@ func mcpForm(e *env, agent v1.Agent, session v1.Session, listed []v1.McpServer) 
 		}
 	}
 	chosen := slices.Clone(on)
-	// reset is set once the last line picked the agent's servers.
+	// reset is set once ctrl+r picked the agent's servers.
 	reset := false
 	checked := checkAll(e, held{servers: listed})
 	names := serverNamesShown(listed)
@@ -80,33 +71,31 @@ func mcpForm(e *env, agent v1.Agent, session v1.Session, listed []v1.McpServer) 
 			// option.
 			options = append(options, huh.NewOption(optionIn(label+"  "+status, e.width, 6), server.ID).Selected(slices.Contains(picked, server.ID)))
 		}
-		return append(options, huh.NewOption(keyStyle.Render("↺")+" Back to the agent's servers", agentsServers))
+		return options
 	}
 	var field *huh.MultiSelect[string]
-	toggle := formKeys().MultiSelect.Toggle
 	return &formScreen{
-		env:  e,
-		name: "MCP servers",
+		env:      e,
+		name:     "MCP servers",
+		checks:   checked,
+		extra:    []hint{{"ctrl+r", "the agent's servers"}},
+		snapshot: snapshotOf(&chosen, nil),
 		build: func() *huh.Form {
 			// The height holds the title, the description and the options.
 			field = huh.NewMultiSelect[string]().Title("MCP servers of the session").
-				Description("From its next message. space or x picks a server, and on the last line the agent's.").
-				OptionsFunc(func() []huh.Option[string] { return optionsOf(on) }, &session.ID).
-				Value(&chosen).Height(min(len(listed)+1, 10) + 3)
+				Description("From its next message. space or x picks a server, ctrl+r the agent's.").
+				OptionsFunc(func() []huh.Option[string] { return optionsOf(on) }, &bound{&session.ID, &checked.ended}).
+				Value(&chosen).Height(min(len(listed), 10) + 3)
 			return huh.NewForm(huh.NewGroup(field))
 		},
 		keys: func(msg tea.KeyPressMsg) tea.KeyPressMsg {
-			if field == nil || !key.Matches(msg, toggle) {
-				return msg
-			}
-			if hovered, found := field.Hovered(); !found || hovered != agentsServers {
+			if field == nil || msg.String() != "ctrl+r" {
 				return msg
 			}
 			chosen, reset = slices.Clone(agents), true
 			field.Options(optionsOf(chosen)...)
-			// The cursor goes back to the last line, where enter takes them,
-			// and the form shows the change.
-			return tea.KeyPressMsg{Code: tea.KeyEnd}
+			// The form shows the change, and takes no key.
+			return tea.KeyPressMsg{}
 		},
 		send: func() (string, error) {
 			if reset && sameMembers(chosen, agents) {

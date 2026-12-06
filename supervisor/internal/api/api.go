@@ -16,6 +16,7 @@ import (
 	"mime"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -89,6 +90,7 @@ var (
 	errInternal    = refusal(http.StatusInternalServerError, "internal", "internal error")
 	errNoBody      = refusal(http.StatusBadRequest, "invalid_request", "request body is required")
 	errNotJSON     = refusal(http.StatusUnsupportedMediaType, "unsupported_media_type", "the request body must be application/json")
+	errChanged     = refusal(http.StatusPreconditionFailed, "changed", "it changed since you read it: read it again")
 )
 
 // New returns the API handler. Its event streams end when ctx is done, if
@@ -110,6 +112,7 @@ func New(ctx context.Context, st *store.Store, ev *events.Streams, dr *driver.Dr
 		w.WriteHeader(http.StatusNoContent)
 		return nil
 	}))
+	mux.Handle("GET /v1/auth", handler(a.howToSignIn))
 	mux.Handle("GET /v1/me", handler(a.me))
 	mux.Handle("GET /v1/harnesses", handler(a.listHarnesses))
 	mux.Handle("GET /v1/spaces", handler(a.listSpaces))
@@ -132,6 +135,8 @@ func New(ctx context.Context, st *store.Store, ev *events.Streams, dr *driver.Dr
 	mux.Handle("DELETE /v1/agents/{agent}", handler(a.deleteAgent))
 	mux.Handle("GET /v1/agents/{agent}/sessions", handler(a.listSessions))
 	mux.Handle("GET /v1/spaces/{space}/events", handler(a.spaceEvents))
+	mux.Handle("POST /v1/spaces/{space}/secret-store/check", handler(a.checkSecretStore))
+	mux.Handle("GET /v1/spaces/{space}/sessions", handler(a.listSpaceSessions))
 	mux.Handle("GET /v1/sessions/{session}", handler(a.getSession))
 	mux.Handle("PUT /v1/sessions/{session}", handler(a.replaceSession))
 	mux.Handle("GET /v1/sessions/{session}/turns", handler(a.listTurns))
@@ -177,6 +182,8 @@ func (h handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		failure = errAgentGone
 	case errors.Is(err, store.ErrInUse):
 		failure = errInUse
+	case errors.Is(err, store.ErrChanged):
+		failure = errChanged
 	default:
 		slog.ErrorContext(r.Context(), "request failed", "method", r.Method, "path", r.URL.Path, "error", err)
 		failure = errInternal
@@ -220,6 +227,42 @@ func queryID(r *http.Request, name string, absent uuid.UUID) (uuid.UUID, error) 
 		return uuid.Nil, invalid(name + " must be an ID")
 	}
 	return id, nil
+}
+
+// ifMatch returns when the resource that a PUT request replaces must have
+// been updated last for the request to replace it: updated, its UpdatedAt as
+// the request found it, if the request's If-Match header names its ETag, or
+// the zero time, for any time, if the request has no If-Match or If-Match: *.
+// An If-Match that names another ETag is errChanged.
+func ifMatch(r *http.Request, updated time.Time) (time.Time, error) {
+	values := r.Header.Values("If-Match")
+	if len(values) == 0 {
+		return time.Time{}, nil
+	}
+	current := v1.ETag(updated)
+	for _, value := range values {
+		for tag := range strings.SplitSeq(value, ",") {
+			switch strings.TrimSpace(tag) {
+			case "*":
+				return time.Time{}, nil
+			case current:
+				return updated, nil
+			}
+		}
+	}
+	return time.Time{}, errChanged
+}
+
+// queryBool returns the named query parameter, true or false, or false if it
+// is not set.
+func queryBool(r *http.Request, name string) (bool, error) {
+	switch r.URL.Query().Get(name) {
+	case "", "false":
+		return false, nil
+	case "true":
+		return true, nil
+	}
+	return false, invalid(name + " must be true or false")
 }
 
 func invalid(message string) error {

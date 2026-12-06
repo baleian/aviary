@@ -128,10 +128,11 @@ func (a *api) nameOf(ctx context.Context) string {
 	return ""
 }
 
-// mayUseSession reports whether the caller may read a session of an agent
-// that it sees, send to it, and answer and cancel its turns: anyone where
-// callers do not sign in, and otherwise the session's owner and
-// administrators. Each turn runs as its sender.
-func (a *api) mayUseSession(ctx context.Context, session store.Session) bool {
+// mayActIn reports whether the caller may act in a session of an agent that
+// it sees: send to it, answer and cancel its turns, title it and end it.
+// Those are anyone where callers do not sign in, and otherwise the session's
+// owner and administrators. Each turn runs as its sender. Whoever sees the
+// agent reads its sessions.
+func (a *api) mayActIn(ctx context.Context, session store.Session) bool {
 	return !a.signingIn() || callerOf(ctx).admin || (!session.Owner.IsZero() && session.Owner == personOf(ctx))
 }

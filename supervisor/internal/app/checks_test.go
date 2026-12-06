@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -15,6 +17,7 @@ import (
 
 	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/driver"
+	"aviary/supervisor/internal/sandbox"
 )
 
 // atLocalhost returns the URL of a test server at the local host, which the
@@ -31,9 +34,23 @@ func gone() string {
 }
 
 // checking returns a Supervisor whose installation takes URLs at the local
-// host, where the tests' endpoints are, and a function that checks with it.
-func checking(t *testing.T, path string) (*supervisor, func(body string) v1.Check) {
-	s := install(t, func(c *driver.Config) { c.Localhost = "host.example.com" }).supervisor()
+// host, where the tests' endpoints are, and lets sandboxes reach it at the
+// ports of the URLs, and a function that checks with it.
+func checking(t *testing.T, path string, at ...string) (*supervisor, func(body string) v1.Check) {
+	s := install(t, func(c *driver.Config) {
+		c.Localhost = "host.example.com"
+		for _, address := range at {
+			parsed, err := url.Parse(address)
+			if err != nil {
+				t.Fatal(err)
+			}
+			port, err := strconv.Atoi(parsed.Port())
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.Hosts = append(c.Hosts, sandbox.Host{Name: c.Localhost, Port: port})
+		}
+	}).supervisor()
 	return s, func(body string) v1.Check {
 		t.Helper()
 		var checked v1.Check
@@ -67,7 +84,8 @@ func TestCheckingAProvider(t *testing.T) {
 		}
 	}))
 	t.Cleanup(endpoint.Close)
-	s, check := checking(t, "/v1/providers/check")
+	away := gone()
+	s, check := checking(t, "/v1/providers/check", atLocalhost(endpoint), away)
 	provider := func(path string) string {
 		return `{"name": "models", "url": "` + atLocalhost(endpoint) + path + `", "api_key": {"secret": {"value": "sk-1"}},
 			"headers": [{"name": "x-team", "value": "a"}]}`
@@ -104,9 +122,9 @@ func TestCheckingAProvider(t *testing.T) {
 	asks("sk-1")
 
 	for body, want := range map[string]v1.Check{
-		provider("/refusing"):                       {Reached: true, Status: http.StatusUnauthorized, Reason: "the provider answered 401 Unauthorized to its list of models", Message: "invalid key"},
-		provider("/html"):                           {Reached: true, Status: http.StatusOK, Reason: "the provider's answer is not a list of models"},
-		`{"name": "gone", "url": "` + gone() + `"}`: {Reason: "the provider refused the connection"},
+		provider("/refusing"):                     {Reached: true, Status: http.StatusUnauthorized, Reason: "the provider answered 401 Unauthorized to its list of models", Message: "invalid key"},
+		provider("/html"):                         {Reached: true, Status: http.StatusOK, Reason: "the provider's answer is not a list of models"},
+		`{"name": "gone", "url": "` + away + `"}`: {Reason: "the provider refused the connection"},
 	} {
 		if checked := check(body); !reflect.DeepEqual(checked, want) {
 			t.Errorf("the check of %s = %+v, want %+v", body, checked, want)
@@ -153,7 +171,8 @@ func TestCheckingAnMcpServer(t *testing.T) {
 	})
 	gateway := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return failing }, nil))
 	t.Cleanup(gateway.Close)
-	s, check := checking(t, "/v1/mcp-servers/check")
+	away := gone()
+	s, check := checking(t, "/v1/mcp-servers/check", atLocalhost(endpoint), atLocalhost(gateway), away)
 	server := func(url, key string) string {
 		return `{"name": "tools", "transport": "http", "url": "` + url + `",
 			"headers": [{"name": "authorization", "secret": {"value": "Bearer ` + key + `"}}]}`
@@ -164,7 +183,7 @@ func TestCheckingAnMcpServer(t *testing.T) {
 	}
 	for body, want := range map[string]v1.Check{
 		server(atLocalhost(endpoint), "wrong"): {Reached: true, Status: http.StatusUnauthorized, Reason: "the server answered 401 Unauthorized", Message: "missing token"},
-		server(gone(), "mcp-key"):              {Reason: "the server refused the connection"},
+		server(away, "mcp-key"):                {Reason: "the server refused the connection"},
 		server(atLocalhost(gateway), "mcp-key"): {Reached: true, Status: http.StatusOK, Reason: "the server answered with an error",
 			Message: "Every MCP server in scope failed to list tools"},
 	} {

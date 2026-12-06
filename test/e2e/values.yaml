@@ -1,7 +1,7 @@
 # Values for the e2e: replicated components, small sandboxes, and the mock
-# model server as the only host that sandboxes reach besides their turn's
-# provider and MCP servers. make e2e-up adds the harness and runner images,
-# and makes the Secret of the encryption key.
+# model and MCP servers as the only hosts that sandboxes reach. make e2e-up
+# adds the harness and runner images, and makes the Secret of the encryption
+# key.
 supervisor:
   replicas: 2
 sandbox:
@@ -22,6 +22,7 @@ auth:
 egress:
   allowedHosts:
     - http://mock-llm.aviary-e2e.svc.cluster.local
+    - http://mock-mcp.aviary-e2e.svc.cluster.local
   # A provider at localhost reaches the mock model server, as a local model
   # would on an installation that names its own machine.
   localhost: mock-llm.aviary-e2e.svc.cluster.local

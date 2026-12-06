@@ -136,7 +136,7 @@ func (l *headerList) open(at int) tea.Cmd {
 		huh.NewGroup(
 			huh.NewInput().Title("Key of the secret store").Value(&a.value).Validate(required("a key")),
 		).WithHideFunc(func() bool { return a.kept != keptStore }),
-	).WithTheme(huh.ThemeFunc(huh.ThemeCharm)).WithShowHelp(false)
+	).WithTheme(huh.ThemeFunc(theme)).WithShowHelp(false)
 	return l.form.Init()
 }
 

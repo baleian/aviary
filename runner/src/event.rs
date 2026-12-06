@@ -32,6 +32,7 @@ pub fn of(update: SessionUpdate, longest: Option<usize>) -> Option<(&'static str
                         .or_else(|| failure(Some(call.status), Some(&call.content)))
                         .map(cut),
                 ),
+                ("content", content(&call.content, longest)),
                 ("meta", call.meta.map(Value::Object).map(cut)),
             ]),
         )),
@@ -91,8 +92,63 @@ fn tool_update(update: ToolCallUpdate, longest: Option<usize>) -> Value {
                 .or_else(|| failure(update.fields.status, update.fields.content.as_deref()))
                 .map(cut),
         ),
+        (
+            "content",
+            content(update.fields.content.as_deref().unwrap_or(&[]), longest),
+        ),
         ("meta", update.meta.map(Value::Object).map(cut)),
     ])
+}
+
+/// Returns what a tool call shows, one entry per piece of its content: text,
+/// a diff, a terminal, or another block without its binary data. Every text is
+/// cut to `longest`; once the entries reach `longest` bytes in all, the rest
+/// are replaced by one `omitted` entry that counts them.
+fn content(pieces: &[ToolCallContent], longest: Option<usize>) -> Option<Value> {
+    let mut entries = Vec::new();
+    let mut size = 0;
+    for (shown, piece) in pieces.iter().enumerate() {
+        if longest.is_some_and(|longest| size >= longest) {
+            entries.push(json!({"type": "omitted", "count": pieces.len() - shown}));
+            break;
+        }
+        let entry = cut(entry(piece), longest);
+        size += entry.to_string().len();
+        entries.push(entry);
+    }
+    (!entries.is_empty()).then(|| Value::Array(entries))
+}
+
+/// Returns an entry of a tool call's content.
+fn entry(piece: &ToolCallContent) -> Value {
+    match piece {
+        ToolCallContent::Content(piece) => {
+            let mut block = serde_json::to_value(&piece.content).unwrap_or(Value::Null);
+            strip(&mut block);
+            block
+        }
+        ToolCallContent::Diff(diff) => object([
+            ("type", Some(json!("diff"))),
+            ("path", Some(json!(diff.path))),
+            ("old_text", diff.old_text.as_ref().map(|text| json!(text))),
+            ("new_text", Some(json!(diff.new_text))),
+        ]),
+        ToolCallContent::Terminal(terminal) => json!({
+            "type": "terminal",
+            "terminal_id": terminal.terminal_id.to_string(),
+        }),
+        _ => json!({"type": "unknown"}),
+    }
+}
+
+/// Removes the binary data and the extra fields of a content block, which
+/// keeps its type and small fields such as the mime type and the URI.
+fn strip(block: &mut Value) {
+    if let Value::Object(fields) = block {
+        fields
+            .retain(|name, _| !matches!(name.as_str(), "data" | "blob" | "annotations" | "_meta"));
+        fields.values_mut().for_each(strip);
+    }
 }
 
 /// Returns the text content of a failed tool call as its output: a harness
@@ -374,6 +430,7 @@ mod tests {
                 json!({
                     "id": "t1", "title": "start", "kind": "other", "status": "failed",
                     "output": "the server refused",
+                    "content": [{"type": "text", "text": "the server refused"}],
                 })
             ))
         );
@@ -384,7 +441,10 @@ mod tests {
             of(ended, None),
             Some((
                 "tool.update",
-                json!({"id": "t1", "status": "failed", "output": "the server refused"})
+                json!({
+                    "id": "t1", "status": "failed", "output": "the server refused",
+                    "content": [{"type": "text", "text": "the server refused"}],
+                })
             ))
         );
         // The content of a call that has not failed, and the content of one
@@ -399,6 +459,46 @@ mod tests {
             let made = of(update(kept.clone()), None).unwrap().1;
             assert_eq!(made["output"], kept["rawOutput"], "{kept}");
         }
+    }
+
+    #[test]
+    fn the_content_of_a_tool_call_is_sent_and_cut() {
+        let pieces = json!([
+            {"type": "content", "content": {"type": "text", "text": "0123456789"}},
+            {"type": "content", "content": {"type": "image", "data": "AAAA", "mimeType": "image/png", "uri": "file:///a.png"}},
+            {"type": "diff", "path": "/a.txt", "oldText": "old", "newText": "0123456789"},
+            {"type": "terminal", "terminalId": "term1"},
+        ]);
+        let call = update(json!({
+            "sessionUpdate": "tool_call", "toolCallId": "t1", "title": "edit", "content": pieces,
+        }));
+        let made = of(call, None).unwrap().1;
+        assert_eq!(
+            made["content"],
+            json!([
+                {"type": "text", "text": "0123456789"},
+                {"type": "image", "mimeType": "image/png", "uri": "file:///a.png"},
+                {"type": "diff", "path": "/a.txt", "old_text": "old", "new_text": "0123456789"},
+                {"type": "terminal", "terminal_id": "term1"},
+            ])
+        );
+        // Texts are cut, and the entries after the limit are counted.
+        let ended = update(json!({
+            "sessionUpdate": "tool_call_update", "toolCallId": "t1", "content": pieces,
+        }));
+        let made = of(ended, Some(8)).unwrap().1;
+        assert_eq!(
+            made["content"],
+            json!([
+                {"type": "text", "text": "01234567... [2 more bytes cut]"},
+                {"type": "omitted", "count": 3},
+            ])
+        );
+        // An update without content does not have the field.
+        let status = update(
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed"}),
+        );
+        assert!(of(status, None).unwrap().1.get("content").is_none());
     }
 
     #[test]

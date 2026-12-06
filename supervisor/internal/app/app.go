@@ -38,6 +38,7 @@ import (
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
 
+	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/api"
 	"aviary/supervisor/internal/auth"
 	"aviary/supervisor/internal/driver"
@@ -87,6 +88,7 @@ const (
 	namespace          = "AVIARY_NAMESPACE"
 	authIssuers        = "AVIARY_AUTH_ISSUERS"
 	authAdmins         = "AVIARY_AUTH_ADMINS"
+	authCLI            = "AVIARY_AUTH_CLI"
 	defaultSpace       = "AVIARY_DEFAULT_SPACE"
 	userTokenHosts     = "AVIARY_AUTH_USER_TOKEN_HOSTS"
 	authNameClaim      = "AVIARY_AUTH_NAME_CLAIM"
@@ -278,6 +280,10 @@ func serve(ctx context.Context, database string) error {
 	if err != nil {
 		return err
 	}
+	cli, err := cliClient(people)
+	if err != nil {
+		return err
+	}
 	keys, err := encryption()
 	if err != nil {
 		return err
@@ -307,7 +313,7 @@ func serve(ctx context.Context, database string) error {
 	}
 	callers := api.Callers{
 		Sandboxes: tokens, Atespace: settings.Atespace, People: people, Admins: admins, DefaultSpace: space.Roles,
-		NameClaim: nameClaim, UserTokenHosts: tokenHosts,
+		NameClaim: nameClaim, UserTokenHosts: tokenHosts, CLI: cli,
 	}
 	return serveOn(ctx, on, st, ev, client, config, address, secured, callers, declared, keys, space, outbound.Client(config.Localhost))
 }
@@ -355,6 +361,37 @@ func signIn() (*auth.People, []auth.Rule, spaces.Spec, error) {
 		return nil, nil, spaces.Spec{}, fmt.Errorf("%s: %w", authIssuers, err)
 	}
 	return people, admins, space, nil
+}
+
+// cliClient reads the client of one of the issuers of people with which
+// command-line tools sign people in, as a JSON object such as {"issuer":
+// "https://idp.example.com", "clientId": "aviary-cli", "scopes": ["openid"]},
+// or returns nil if it names no client.
+func cliClient(people *auth.People) (*v1.AuthClient, error) {
+	value := os.Getenv(authCLI)
+	if value == "" {
+		return nil, nil
+	}
+	var client struct {
+		Issuer   string   `json:"issuer"`
+		ClientID string   `json:"clientId"`
+		Scopes   []string `json:"scopes"`
+	}
+	decoder := json.NewDecoder(strings.NewReader(value))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&client); err != nil {
+		return nil, fmt.Errorf("%s is not valid: %w", authCLI, err)
+	}
+	issued := func(issuer auth.Issuer) bool { return issuer.URL == client.Issuer }
+	switch {
+	case client.Issuer == "" && client.ClientID == "":
+		return nil, nil
+	case client.Issuer == "" || client.ClientID == "":
+		return nil, fmt.Errorf("%s names an issuer and a client ID together", authCLI)
+	case people == nil || !slices.ContainsFunc(people.Issuers(), issued):
+		return nil, fmt.Errorf("%s names the issuer %s, which %s does not", authCLI, client.Issuer, authIssuers)
+	}
+	return &v1.AuthClient{Issuer: client.Issuer, ClientID: client.ClientID, Scopes: client.Scopes}, nil
 }
 
 // kubeSecrets reads the Secrets of a namespace through the cluster's API,
@@ -675,8 +712,7 @@ func gatewayTLS() (*tls.Config, error) {
 }
 
 func driverConfig() (driver.Config, error) {
-	// A turn waits a little longer than a sandbox keeps its egress policy.
-	config := driver.Config{EgressSettles: sandbox.EgressPolicyTTL + 500*time.Millisecond}
+	var config driver.Config
 	var err error
 	if config.Harnesses, err = harnessSettings(); err != nil {
 		return config, err

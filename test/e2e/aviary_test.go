@@ -247,9 +247,9 @@ func follows(t *testing.T) {
 // print the response's status, or that it failed.
 const fetch = `run node -e "fetch(process.argv[1]).then(r => console.log('status', r.status), () => console.log('failed'))" `
 
-// A sandbox reaches only the hosts that it may: the installation's, and its
-// turn's provider and MCP servers. The egress gateway logs each request with
-// the turn, session and agent that it is for.
+// A sandbox reaches only the hosts that it may: the installation's, its
+// agent's provider and its space's MCP servers. The egress gateway logs each
+// request with the turn, session and agent that it is for.
 func egress(t *testing.T) {
 	agent := agentOf(t, harnesses[0])
 	c := talk(t, agent)

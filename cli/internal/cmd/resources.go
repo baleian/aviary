@@ -498,7 +498,7 @@ func agentsCommand(o *options) *cobra.Command {
 	show := func(command *cobra.Command, value any, agents ...v1.Agent) error {
 		var rows [][]string
 		for _, a := range agents {
-			rows = append(rows, []string{a.ID, a.Space, a.Name, a.Harness, a.Model, a.Provider, orNone(strings.Join(a.McpServers, ","))})
+			rows = append(rows, []string{a.ID, a.Space, a.Name, a.Harness, a.Model, a.Provider, orNone(strings.Join(a.McpServerNames, ","))})
 		}
 		return o.show(command.OutOrStdout(), value, []string{"ID", "SPACE", "NAME", "HARNESS", "MODEL", "PROVIDER", "MCP SERVERS"}, rows)
 	}

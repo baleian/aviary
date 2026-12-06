@@ -13,9 +13,11 @@ where sqlc.narg(space_id)::uuid is null or space_id = sqlc.narg(space_id)
 order by created_at, id;
 
 -- name: ReplaceProvider :one
+-- Returns no row if the provider does not exist, or if @if_updated_at is not
+-- null and the provider was last updated at another time.
 update providers set name = @name, url = @url, headers = sqlc.narg(headers), api_key = sqlc.narg(api_key),
        api_key_sealed = sqlc.narg(api_key_sealed), api_key_ref = sqlc.narg(api_key_ref), auth = @auth, updated_at = now()
-where id = @id
+where id = @id and (sqlc.narg(if_updated_at)::timestamptz is null or updated_at = sqlc.narg(if_updated_at))
 returning *;
 
 -- name: DeleteProvider :execrows
@@ -37,9 +39,11 @@ where sqlc.narg(space_id)::uuid is null or space_id = sqlc.narg(space_id)
 order by created_at, id;
 
 -- name: ReplaceMcpServer :one
+-- Returns no row if the server does not exist, or if @if_updated_at is not
+-- null and the server was last updated at another time.
 update mcp_servers set name = @name, transport = @transport, url = sqlc.narg(url), headers = sqlc.narg(headers),
        command = sqlc.narg(command), args = sqlc.narg(args), env = sqlc.narg(env), auth = @auth, updated_at = now()
-where id = @id
+where id = @id and (sqlc.narg(if_updated_at)::timestamptz is null or updated_at = sqlc.narg(if_updated_at))
 returning *;
 
 -- name: DeleteMcpServer :execrows
@@ -60,10 +64,12 @@ where deleted_at is null and (sqlc.narg(space_id)::uuid is null or space_id = sq
 order by created_at, id;
 
 -- name: ReplaceAgent :one
--- Returns no row if the agent does not exist or is deleted.
+-- Returns no row if the agent does not exist or is deleted, or if
+-- @if_updated_at is not null and the agent was last updated at another time.
 update agents set name = @name, description = @description, instructions = @instructions,
        provider_id = @provider_id::uuid, model = @model, updated_at = now()
 where id = @id and deleted_at is null
+  and (sqlc.narg(if_updated_at)::timestamptz is null or updated_at = sqlc.narg(if_updated_at))
 returning *;
 
 -- name: LockAgent :one
@@ -90,11 +96,23 @@ returning *;
 update agents set deleted_at = now(), provider_id = null where id = @id returning *;
 
 -- name: ListAgentMcpServers :many
--- Returns the MCP servers of the agents, in the order of the servers.
-select agent_mcp_servers.agent_id, agent_mcp_servers.mcp_server_id
+-- Returns the MCP servers of the agents, with their names, in the order of
+-- the servers.
+select agent_mcp_servers.agent_id, agent_mcp_servers.mcp_server_id, mcp_servers.name
 from agent_mcp_servers join mcp_servers on mcp_servers.id = agent_mcp_servers.mcp_server_id
 where agent_mcp_servers.agent_id = any(@agent_ids::uuid[])
 order by mcp_servers.created_at, mcp_servers.id;
+
+-- name: CountOpenSessions :many
+-- Counts the sessions of each of the agents that have not ended. An agent
+-- without such sessions has no row.
+select agent_id, count(*)::integer as sessions from sessions
+where agent_id = any(@agent_ids::uuid[]) and ended_at is null
+group by agent_id;
+
+-- name: GetAgentUsage :one
+select total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens
+from agent_usage where agent_id = @agent_id;
 
 -- name: ClearAgentMcpServers :exec
 delete from agent_mcp_servers where agent_id = @agent_id;
@@ -207,16 +225,45 @@ where sessions.id = @id
 returning *;
 
 -- name: ListSessions :many
--- Lists the agent's sessions with IDs below @before, newest first: IDs
--- increase with creation time.
-select * from sessions where agent_id = @agent_id and id < @before order by id desc limit @count;
+-- Lists the sessions of the agents with IDs below @before, newest first: IDs
+-- increase with creation time. The sessions of each agent are read from an
+-- index, no more of them than the page holds.
+select listed.* from unnest(@agent_ids::uuid[]) as agent(id)
+cross join lateral (select * from sessions where sessions.agent_id = agent.id and sessions.id < @before
+                    order by sessions.id desc limit @count) as listed
+order by listed.id desc limit @count;
 
 -- name: ListOwnedSessions :many
--- Lists the agent's sessions of the owner with IDs below @before, newest
--- first.
-select * from sessions
-where agent_id = @agent_id and owner_subject = @owner_subject and owner_issuer = @owner_issuer and id < @before
-order by id desc limit @count;
+-- Lists the owner's sessions of the agents with IDs below @before, newest
+-- first, as ListSessions does.
+select listed.* from unnest(@agent_ids::uuid[]) as agent(id)
+cross join lateral (select * from sessions where sessions.agent_id = agent.id and sessions.owner_subject = @owner_subject
+                    and sessions.owner_issuer = @owner_issuer and sessions.id < @before
+                    order by sessions.id desc limit @count) as listed
+order by listed.id desc limit @count;
+
+-- name: ListActiveSessions :many
+-- Lists the sessions of the agents that come after (@active_before, @before)
+-- in the order of (active_at, id), the latest active first, as ListSessions
+-- does.
+select listed.* from unnest(@agent_ids::uuid[]) as agent(id)
+cross join lateral (select * from sessions where sessions.agent_id = agent.id
+                    and (sessions.active_at, sessions.id) < (@active_before::timestamptz, @before::uuid)
+                    order by sessions.active_at desc, sessions.id desc limit @count) as listed
+order by listed.active_at desc, listed.id desc limit @count;
+
+-- name: ListOwnedActiveSessions :many
+-- Lists the owner's sessions of the agents as ListActiveSessions does.
+select listed.* from unnest(@agent_ids::uuid[]) as agent(id)
+cross join lateral (select * from sessions where sessions.agent_id = agent.id and sessions.owner_subject = @owner_subject
+                    and sessions.owner_issuer = @owner_issuer
+                    and (sessions.active_at, sessions.id) < (@active_before::timestamptz, @before::uuid)
+                    order by sessions.active_at desc, sessions.id desc limit @count) as listed
+order by listed.active_at desc, listed.id desc limit @count;
+
+-- name: SetSessionActive :exec
+-- Records that a message came to the session now.
+update sessions set active_at = greatest(active_at, now()) where id = @id;
 
 -- name: LockSessionTurns :exec
 -- Waits for the advisory lock of the session's turns and holds it until the
@@ -490,10 +537,14 @@ from turns where id = @id;
 
 -- name: CancelTurn :one
 -- Ends a queued turn at once, and only requests cancellation of a dispatched
--- one.
+-- one. The first request names who made it, if anyone did.
 update turns set
        state = case when state = 'queued' then 'cancelled' else state end,
        ended_at = case when state = 'queued' then now() end,
+       cancelled_by_issuer = case when cancel_requested_at is null then sqlc.narg(by_issuer)::text
+                                  else cancelled_by_issuer end,
+       cancelled_by_subject = case when cancel_requested_at is null then sqlc.narg(by_subject)::text
+                                   else cancelled_by_subject end,
        cancel_requested_at = coalesce(cancel_requested_at, now())
 where id = @id and ended_at is null
 returning *;
