@@ -237,7 +237,12 @@ func (s *agentScreen) follow(change spaceChange) tea.Cmd {
 	s.held.apply(*event)
 	switch {
 	case event.Agent != nil && event.Agent.ID == s.agent.ID:
+		usage := s.agent.Usage
 		s.agent = *event.Agent
+		if s.agent.Usage.TotalTokens == 0 {
+			// Only a fetch of the agent has its usage.
+			s.agent.Usage = usage
+		}
 	case event.Deleted != nil && event.Deleted.Kind == "agent" && event.Deleted.ID == s.agent.ID:
 		s.deleted = true
 	case event.Session != nil && event.Session.AgentID == s.agent.ID && (!s.mine || ownsSession(s.env.me, *event.Session)):
@@ -269,9 +274,17 @@ func (s *agentScreen) show() {
 		if session.EndedAt != nil {
 			last = "ended"
 		}
-		cells = append(cells, []string{sandboxMark(session.Sandbox), titleOf(session), s.ownerCell(session), last, mutedStyle.Render(ago(lastActive(session))), mutedStyle.Render(when(session.CreatedAt))})
+		cells = append(cells, []string{sandboxMark(session.Sandbox), titleOf(session), s.ownerCell(session), last, mutedStyle.Render(ago(lastActive(session))), mutedStyle.Render(when(session.CreatedAt)), mutedStyle.Render(sessionTokens(session))})
 	}
-	s.list.setTable([]string{"", "Session", "Owner", "Last turn", "Last activity", "Created"}, cells, 1)
+	s.list.setTable([]string{"", "Session", "Owner", "Last turn", "Last activity", "Created", "Tokens"}, cells, 1)
+}
+
+// sessionTokens returns the tokens that the session has used in all.
+func sessionTokens(session v1.Session) string {
+	if session.Usage.TotalTokens == 0 {
+		return ""
+	}
+	return tokens(uint64(session.Usage.TotalTokens))
 }
 
 // ownerCell says who owns the session: "you" for the caller.
@@ -390,7 +403,11 @@ func (s *agentScreen) hero(width int) []string {
 	if s.env.me.Kind == "person" {
 		counts += fmt.Sprintf(", %d yours", yours)
 	}
-	lines = append(lines, " "+mutedStyle.Render(fmt.Sprintf("%s, %d awake", counts, awake)))
+	counts = fmt.Sprintf("%s, %d awake", counts, awake)
+	if a.Usage.TotalTokens > 0 {
+		counts += ", " + tokens(uint64(a.Usage.TotalTokens)) + " tokens over its sessions"
+	}
+	lines = append(lines, " "+mutedStyle.Render(counts))
 	return lines
 }
 

@@ -267,7 +267,7 @@ func cmpOr(texts ...string) string {
 func refusalText(status int, reason string) string {
 	switch status {
 	case http.StatusUnauthorized:
-		return "Sign-in required: " + reason + ". Pass a token with --token-file or $AVIARY_TOKEN_FILE."
+		return "Sign-in required: " + reason + ". Run aviary login, or pass a token with --token-file or $AVIARY_TOKEN_FILE."
 	case http.StatusForbidden:
 		return "Refused: " + reason
 	}

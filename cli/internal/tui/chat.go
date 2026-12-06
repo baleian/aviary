@@ -597,6 +597,7 @@ var commands = []command{
 	{"/help", "show the keys", ""},
 	{"/id", "show and copy the session's ID", ""},
 	{"/mcp", "change the session's MCP servers", ""},
+	{"/usage", "show the session's token usage", ""},
 	{"/title", "retitle the session: /title <text>", " "},
 }
 
@@ -625,6 +626,11 @@ func (s *chatScreen) run(text string) (tea.Cmd, bool) {
 		return told("Refused: only the session's owner and administrators retitle it."), true
 	case name == "/mcp" && arg == "":
 		return s.mcpServers(), true
+	case name == "/usage" && arg == "":
+		if s.session.ID == "" {
+			return told("The first message begins the session: then it has usage."), true
+		}
+		return told(usageOf(s.session.Usage)), true
 	case name == "/help" && arg == "":
 		return push(newHelp([]helpSection{chatHelp()})), true
 	case name == "/id" && arg == "":
@@ -994,17 +1000,25 @@ func (s *chatScreen) view(width, height int) string {
 
 // head returns the line that heads the conversation: the agent and the
 // session's title, which gets what the session's state at the right leaves.
-// A narrow screen drops the MCP servers first, and never the sandbox.
+// A narrow screen drops the session's tokens first, then the MCP servers,
+// and never the sandbox.
 func (s *chatScreen) head(width int) string {
 	left := " " + brand() + mutedStyle.Render(" · ") + s.agent.Name + mutedStyle.Render(" · ")
 	right := mutedStyle.Render("new") + " "
 	if s.session.ID != "" {
-		right = sessionState(s.session, s.sandboxState(), s.window) + " "
+		prefix := ""
 		if !s.ownSession() {
-			right = mutedStyle.Render(whose(s.session)+" session · ") + right
+			prefix = mutedStyle.Render(whose(s.session) + " session · ")
 		}
+		right = prefix + sessionState(s.session, s.sandboxState(), s.window, false) + " "
 		if servers := mcpSummary(s.session.McpServers); servers != "" {
 			if full := mutedStyle.Render(servers+" · ") + right; width-ansi.StringWidth(left)-ansi.StringWidth(full) >= 16 {
+				right = full
+				prefix = mutedStyle.Render(servers+" · ") + prefix
+			}
+		}
+		if s.session.Usage.TotalTokens > 0 {
+			if full := prefix + sessionState(s.session, s.sandboxState(), s.window, true) + " "; width-ansi.StringWidth(left)-ansi.StringWidth(full) >= 16 {
 				right = full
 			}
 		}
@@ -1138,11 +1152,15 @@ func (s *chatScreen) sandboxState() string {
 }
 
 // sessionState says what state a session is in: its sandbox's, how full its
-// harness's context is if the window is known, and whether it has ended.
-func sessionState(session v1.Session, sandbox string, window *v1.ContextWindow) string {
+// harness's context is if the window is known, its tokens in all if asked,
+// and whether it has ended.
+func sessionState(session v1.Session, sandbox string, window *v1.ContextWindow, total bool) string {
 	state := sandboxMark(sandbox) + " " + mutedStyle.Render(orDash(sandbox))
 	if window != nil {
 		state += mutedStyle.Render(" · " + contextOf(*window))
+	}
+	if total && session.Usage.TotalTokens > 0 {
+		state += mutedStyle.Render(" · " + tokens(uint64(session.Usage.TotalTokens)) + " tokens")
 	}
 	if session.EndedAt != nil {
 		state += mutedStyle.Render(" · ended")
@@ -1157,6 +1175,35 @@ func contextOf(window v1.ContextWindow) string {
 		return "context " + tokens(window.Used) + " tokens"
 	}
 	return fmt.Sprintf("context %s/%s (%d%%)", tokens(window.Used), tokens(window.Size), window.Used*100/window.Size)
+}
+
+// usageOf says the sums of a session's token usage, such as
+// "total 18k · input 1.1k · output 900", leaving out the kinds that are zero.
+func usageOf(u v1.Usage) string {
+	kinds := []struct {
+		name  string
+		count int64
+	}{
+		{"total", u.TotalTokens}, {"input", u.InputTokens}, {"output", u.OutputTokens},
+		{"cached read", deref(u.CachedReadTokens)}, {"cached write", deref(u.CachedWriteTokens)}, {"thought", deref(u.ThoughtTokens)},
+	}
+	var parts []string
+	for _, k := range kinds {
+		if k.count > 0 {
+			parts = append(parts, k.name+" "+tokens(uint64(k.count)))
+		}
+	}
+	if len(parts) == 0 {
+		return "No usage reported yet."
+	}
+	return strings.Join(parts, " · ")
+}
+
+func deref(n *int64) int64 {
+	if n == nil {
+		return 0
+	}
+	return *n
 }
 
 // tokens returns a count of tokens as a person reads it, such as 1.8k.

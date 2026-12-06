@@ -351,7 +351,7 @@ func TestSigningInIsRequired(t *testing.T) {
 		"GET /v1/me": refusal{http.StatusUnauthorized, v1.Error{Code: "unauthenticated", Message: "the request has no token"}},
 	})
 	a := open(t, api, "")
-	shows(t, a, "Sign-in required: the request has no token. Pass a token with --token-file or $AVIARY_TOKEN_FILE.")
+	shows(t, a, "Sign-in required: the request has no token. Run aviary login, or pass a token with --token-file or $AVIARY_TOKEN_FILE.")
 }
 
 // An editor registers a model provider, changes it and deletes it, and the

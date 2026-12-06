@@ -52,7 +52,7 @@ func TestLeavingAFormWithChanges(t *testing.T) {
 // The A2A client's refusals read as the API's do.
 func TestExplainingAnA2ARefusal(t *testing.T) {
 	err := errors.New(`send message: unexpected HTTP status 401: {"message": "token expired"}`)
-	if got, want := explain(err), "Sign-in required: token expired. Pass a token with --token-file or $AVIARY_TOKEN_FILE."; got != want {
+	if got, want := explain(err), "Sign-in required: token expired. Run aviary login, or pass a token with --token-file or $AVIARY_TOKEN_FILE."; got != want {
 		t.Errorf("explain(%v) = %q, want %q", err, got, want)
 	}
 	if got := explain(errors.New("unexpected HTTP status 403")); got != "Refused: Forbidden" {

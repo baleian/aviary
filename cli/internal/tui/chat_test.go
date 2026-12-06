@@ -545,3 +545,11 @@ func TestTheAgentOfTheSessionChanges(t *testing.T) {
 		t.Errorf("a session of a deleted agent suggests another:\n%s", screenOf(a))
 	}
 }
+
+func TestUsageText(t *testing.T) {
+	read, thought := int64(16000), int64(300)
+	got := usageOf(v1.Usage{TotalTokens: 18200, InputTokens: 1100, OutputTokens: 900, CachedReadTokens: &read, ThoughtTokens: &thought})
+	if want := "total 18k · input 1.1k · output 900 · cached read 16k · thought 300"; got != want {
+		t.Errorf("usageOf = %q, want %q", got, want)
+	}
+}

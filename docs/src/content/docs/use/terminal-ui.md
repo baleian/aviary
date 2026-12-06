@@ -62,6 +62,7 @@ removed, and `ctrl+o` shows the changes.
 
 `/mcp` picks the MCP servers that the session uses from its next message,
 for administrators and for the owner if an editor of the space, and
+`/usage` shows the session's token usage, and
 `/help` lists the keys of a conversation.
 
 ## Keys
