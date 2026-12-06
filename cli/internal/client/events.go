@@ -98,12 +98,14 @@ func (c *Client) SessionEvents(ctx context.Context, session, after string) (*Eve
 }
 
 // Event is an event of a session: the session as it is now, in Session, a
-// turn that was queued, in Task, or how full the context of the session's
-// harness is, in Context.
+// turn that was queued, in Task, how full the context of the session's
+// harness is, in Context, or how the session's sandbox is readied for a
+// turn, in Sandbox.
 type Event struct {
 	Session *v1.Session
 	Task    *v1.SessionEvent
 	Context *v1.ContextWindow
+	Sandbox *v1.SandboxEvent
 }
 
 // Next returns the stream's next event, of those that it knows. It returns
@@ -123,6 +125,9 @@ func (e *Events) Next() (Event, error) {
 		case "context":
 			event.Context = &v1.ContextWindow{}
 			into = event.Context
+		case "sandbox":
+			event.Sandbox = &v1.SandboxEvent{}
+			into = event.Sandbox
 		case "session":
 			event.Session = &v1.Session{}
 			into = event.Session

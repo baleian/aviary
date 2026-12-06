@@ -318,6 +318,9 @@ func (d *Driver) attempt(ctx, following context.Context, r *run, given bool) (*s
 	case seen.State == sandbox.Asleep:
 		// A turn that its runner had goes on if the snapshot kept it, and is
 		// reported lost by the runner otherwise.
+		if !given {
+			d.ready(ctx, turn.SessionID, turn.ID, events.SandboxWaking)
+		}
 		switch err := d.sandboxes.Resume(following, id); {
 		case errors.Is(err, sandbox.ErrNoWorker):
 			// The sandbox lost its place after its turn was dispatched, for
@@ -469,6 +472,7 @@ func (d *Driver) awaken(ctx context.Context, r *run, id string) {
 // provide creates the session's sandbox, which may reach what egress
 // allows, and returns its name.
 func (d *Driver) provide(ctx context.Context, r *run, egress sandbox.Egress) (string, error) {
+	d.ready(ctx, r.turn.SessionID, r.turn.ID, events.SandboxStarting)
 	name, err := d.create(ctx, r.turn.SessionID, r.turn.Atespace, r.turn.Harness, egress)
 	if err != nil {
 		return "", err
@@ -716,6 +720,7 @@ func (d *Driver) record(ctx context.Context, r *run, event sandbox.Event) (*endi
 		}
 		if first {
 			d.metrics.Started(turn.Harness, startup)
+			d.readied(ctx, turn.SessionID, turn.ID, events.SandboxReady)
 		}
 		var remembered *store.Remembered
 		if before := told.Before; before != nil {

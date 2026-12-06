@@ -19,12 +19,13 @@ import (
 )
 
 // sessionEvent is an event of a session's stream, as a client reads it: a
-// task event's data in told, a context event's in context, and a session
-// event's in session.
+// task event's data in told, a context event's in context, a sandbox event's
+// in sandbox, and a session event's in session.
 type sessionEvent struct {
 	id, name string
 	told     v1.SessionEvent
 	context  v1.ContextWindow
+	sandbox  v1.SandboxEvent
 	session  v1.Session
 }
 
@@ -67,6 +68,8 @@ func (s *supervisor) followSession(token, session, after string) <-chan sessionE
 				event.name = strings.TrimPrefix(line, "event: ")
 			case strings.HasPrefix(line, "data: ") && event.name == "context":
 				_ = json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &event.context)
+			case strings.HasPrefix(line, "data: ") && event.name == "sandbox":
+				_ = json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &event.sandbox)
 			case strings.HasPrefix(line, "data: ") && event.name == "session":
 				_ = json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &event.session)
 			case strings.HasPrefix(line, "data: "):
@@ -85,7 +88,8 @@ func (s *supervisor) followSession(token, session, after string) <-chan sessionE
 }
 
 // nextEvent returns the next task or context event of a session's stream.
-// The session events, which tell the session as it changes, are skipped.
+// The session events, which tell the session as it changes, and the sandbox
+// events are skipped.
 func nextEvent(t *testing.T, told <-chan sessionEvent) sessionEvent {
 	t.Helper()
 	deadline := time.After(patience)
@@ -95,11 +99,31 @@ func nextEvent(t *testing.T, told <-chan sessionEvent) sessionEvent {
 			if !open {
 				t.Fatal("the session's stream ended")
 			}
-			if event.name != "session" {
+			if event.name != "session" && event.name != "sandbox" {
 				return event
 			}
 		case <-deadline:
 			t.Fatal("the session's stream told nothing")
+		}
+	}
+}
+
+// nextSandbox returns the data of the next sandbox event of a session's
+// stream, skipping the other events.
+func nextSandbox(t *testing.T, told <-chan sessionEvent) v1.SandboxEvent {
+	t.Helper()
+	deadline := time.After(patience)
+	for {
+		select {
+		case event, open := <-told:
+			if !open {
+				t.Fatal("the session's stream ended")
+			}
+			if event.name == "sandbox" {
+				return event.sandbox
+			}
+		case <-deadline:
+			t.Fatal("the session's stream told no sandbox")
 		}
 	}
 }
@@ -250,6 +274,43 @@ func TestSessionEventsTellTheContext(t *testing.T) {
 	if event := nextEvent(t, s.followSession("", sent.ContextID, "")); event.name != "context" || event.context != (v1.ContextWindow{Used: 20}) || event.id != "" {
 		t.Errorf("the first event after the session, for a new client = %+v, want the newest context", event)
 	}
+}
+
+// A session's events tell how the session's sandbox is readied for each turn
+// until the turn's harness is ready, or the turn ends before: a new sandbox
+// starts, and one that sleeps wakes. A client that comes later gets the
+// newest.
+func TestSessionEventsTellTheSandbox(t *testing.T) {
+	t.Parallel()
+	s := install(t, func(config *driver.Config) { config.Idle = 100 * time.Millisecond }).supervisor()
+	remote := s.remote(s.agent(), a2a.TransportProtocolHTTPJSON)
+	sent := tell(t, remote, saying("", "hello"))
+	told := s.followSession("", sent.ContextID, "")
+	readied := func(task a2a.TaskID, state string) {
+		t.Helper()
+		if event := nextSandbox(t, told); event != (v1.SandboxEvent{Task: string(task), State: state}) {
+			t.Errorf("the sandbox event = %+v, want %s for %s", event, state, task)
+		}
+	}
+	readied(sent.ID, "starting")
+	given := s.service.TurnWith(t, string(sent.ID))
+	given.Tell("started", started)
+	readied(sent.ID, "ready")
+	given.Tell("finished", finished)
+	sessionTold(t, told, func(session v1.Session) bool { return session.Sandbox == "asleep" })
+
+	// The sandbox wakes slowly, and the turn is cancelled before its harness
+	// is ready.
+	s.service.Slow(true)
+	again := tell(t, remote, saying(sent.ContextID, "again"))
+	readied(again.ID, "waking")
+	if event := nextSandbox(t, s.followSession("", sent.ContextID, "")); event != (v1.SandboxEvent{Task: string(again.ID), State: "waking"}) {
+		t.Errorf("the first sandbox event for a new client = %+v, want the waking", event)
+	}
+	if _, err := remote.CancelTask(context.Background(), &a2a.CancelTaskRequest{ID: again.ID}); err != nil {
+		t.Fatal(err)
+	}
+	readied(again.ID, "ended")
 }
 
 // A session's events tell the session first, then each time that it changes

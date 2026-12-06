@@ -335,6 +335,18 @@ type ContextWindow struct {
 	Size uint64 `json:"size,omitempty"`
 }
 
+// SandboxEvent is the data of a sandbox event of GET
+// /v1/sessions/{session}/events: how a session's sandbox is readied for a
+// turn.
+type SandboxEvent struct {
+	// Task is the ID of the turn's task.
+	Task string `json:"task"`
+	// State is "starting" as a new sandbox starts for the turn, or "waking"
+	// as the sandbox wakes from its snapshot; then "ready" once the turn's
+	// harness is ready for the message, or "ended" if the turn ends before.
+	State string `json:"state"`
+}
+
 // SessionEvent is an event of a session, as GET
 // /v1/sessions/{session}/events tells it: that a turn of the session was
 // queued.

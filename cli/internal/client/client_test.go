@@ -137,7 +137,8 @@ func TestSessionEvents(t *testing.T) {
 		w.Write([]byte("event: session\ndata: {\"id\": \"s1\", \"sandbox\": \"asleep\"}\n\n" +
 			": keep-alive\n\nid: 1-0\nevent: task\ndata: {\"task\": \"t1\", \"seq\": 1}\n\n" +
 			": keep-alive\n\nid: 2-0\nevent: task\ndata: {\"task\": \"t2\", \"seq\": 2, \"sender\": {\"issuer\": \"i\", \"subject\": \"mia\", \"name\": \"Mia\"}}\n\n" +
-			"id: 3-0\nevent: other\ndata: {}\n\nid: 4-0\nevent: context\ndata: {\"used\": 18342, \"size\": 258400}\n\n"))
+			"id: 3-0\nevent: other\ndata: {}\n\nid: 4-0\nevent: context\ndata: {\"used\": 18342, \"size\": 258400}\n\n" +
+			"id: 5-0\nevent: sandbox\ndata: {\"task\": \"t3\", \"state\": \"waking\"}\n\n"))
 	}))
 	defer server.Close()
 	api := New(server.URL, server.Client())
@@ -167,6 +168,10 @@ func TestSessionEvents(t *testing.T) {
 	third, err := stream.Next()
 	if err != nil || third.Context == nil || *third.Context != (v1.ContextWindow{Used: 18342, Size: 258400}) || stream.Last() != "4-0" {
 		t.Errorf("the third event = %+v after %q, %v", third, stream.Last(), err)
+	}
+	fourth, err := stream.Next()
+	if err != nil || fourth.Sandbox == nil || *fourth.Sandbox != (v1.SandboxEvent{Task: "t3", State: "waking"}) || stream.Last() != "5-0" {
+		t.Errorf("the fourth event = %+v after %q, %v", fourth, stream.Last(), err)
 	}
 	if _, err := stream.Next(); err != io.EOF {
 		t.Errorf("the end of the stream = %v, want io.EOF", err)

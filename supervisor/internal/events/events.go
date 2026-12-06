@@ -26,6 +26,9 @@ const (
 	// SessionContext tells a session's stream how full the context of the
 	// session's harness is.
 	SessionContext = "session.context"
+	// SessionSandbox tells a session's stream how the session's sandbox is
+	// readied for a turn.
+	SessionSandbox = "session.sandbox"
 	// TurnStarted reports that the turn's harness is ready for the message.
 	TurnStarted = "turn.started"
 	// TurnRewound reports that the turn's events follow again from the
@@ -112,6 +115,23 @@ type ContextTold struct {
 	Size uint64 `json:"size,omitempty"`
 }
 
+// How a session's sandbox is readied for a turn, as SessionSandbox events
+// tell it: a new sandbox starts, or the sandbox wakes from its snapshot, until
+// the turn's harness is ready for the message, or the turn ends before.
+const (
+	SandboxStarting = "starting"
+	SandboxWaking   = "waking"
+	SandboxReady    = "ready"
+	SandboxEnded    = "ended"
+)
+
+// SandboxTold is the data of a SessionSandbox event: how the session's
+// sandbox is readied for the turn.
+type SandboxTold struct {
+	Turn  uuid.UUID `json:"turn"`
+	State string    `json:"state"`
+}
+
 // TellSession tells the session's stream that the turn was queued.
 func (s *Streams) TellSession(ctx context.Context, sessionID uuid.UUID, told SessionTold) error {
 	return s.tell(ctx, sessionID, SessionTurn, told)
@@ -121,6 +141,12 @@ func (s *Streams) TellSession(ctx context.Context, sessionID uuid.UUID, told Ses
 // session's harness is.
 func (s *Streams) TellContext(ctx context.Context, sessionID uuid.UUID, told ContextTold) error {
 	return s.tell(ctx, sessionID, SessionContext, told)
+}
+
+// TellSandbox tells the session's stream how its sandbox is readied for a
+// turn.
+func (s *Streams) TellSandbox(ctx context.Context, sessionID uuid.UUID, told SandboxTold) error {
+	return s.tell(ctx, sessionID, SessionSandbox, told)
 }
 
 // tell appends an event to the session's stream. The log keeps the stream

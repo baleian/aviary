@@ -388,12 +388,14 @@ func (a *api) listTurns(w http.ResponseWriter, r *http.Request) error {
 // sessionEvents streams the session's events, as server-sent events: first
 // the session as it is, then a session event each time that it changes, a
 // task event as each turn of the session is queued, with its sender where
-// callers sign in, and a context event as the session's harness tells how
-// full its context is. A client that reconnects with Last-Event-ID gets the
-// task and context events after that one, and a new client those that come
-// after it, with the newest context that the log holds. The stream ends
-// after the session ends, when its life is over, when the client falls
-// behind or changes may have been missed, and when the Supervisor stops.
+// callers sign in, a context event as the session's harness tells how full
+// its context is, and a sandbox event as the session's sandbox is readied
+// for a turn. A client that reconnects with Last-Event-ID gets the task,
+// context and sandbox events after that one, and a new client those that
+// come after it, with the newest context and sandbox events that the log
+// holds. The stream ends after the session ends, when its life is over, when
+// the client falls behind or changes may have been missed, and when the
+// Supervisor stops.
 func (a *api) sessionEvents(w http.ResponseWriter, r *http.Request) error {
 	session, err := a.session(r)
 	if err != nil {
@@ -410,10 +412,10 @@ func (a *api) sessionEvents(w http.ResponseWriter, r *http.Request) error {
 	watch := a.watching.addSession(session, agent)
 	defer a.watching.remove(watch)
 	after := r.Header.Get("Last-Event-ID")
-	var newest *told
+	newest := map[string]told{}
 	for after == "" {
 		// The events that the log holds already, which a new client skips but
-		// for the newest context.
+		// for the newest context and sandbox events.
 		held, err := a.events.ReadSession(ctx, session.ID, after, 0)
 		if err != nil {
 			return err
@@ -422,12 +424,12 @@ func (a *api) sessionEvents(w http.ResponseWriter, r *http.Request) error {
 			break
 		}
 		for _, event := range held {
-			if name, shown := sessionEventShown(event); name == "context" {
+			if name, shown := sessionEventShown(event); name == "context" || name == "sandbox" {
 				data, err := json.Marshal(shown)
 				if err != nil {
 					return err
 				}
-				newest = &told{name: name, data: data}
+				newest[name] = told{name: name, data: data}
 			}
 		}
 		after = held[len(held)-1].ID
@@ -447,8 +449,10 @@ func (a *api) sessionEvents(w http.ResponseWriter, r *http.Request) error {
 	if writeEvent(w, "", first) != nil || first.last {
 		return nil
 	}
-	if newest != nil && writeEvent(w, "", *newest) != nil {
-		return nil
+	for _, name := range []string{"context", "sandbox"} {
+		if event, ok := newest[name]; ok && writeEvent(w, "", event) != nil {
+			return nil
+		}
 	}
 	logged := make(chan []events.Event)
 	go func() {
@@ -537,6 +541,12 @@ func sessionEventShown(event events.Event) (string, any) {
 			return "", nil
 		}
 		return "context", v1.ContextWindow{Used: told.Used, Size: told.Size}
+	case events.SessionSandbox:
+		var told events.SandboxTold
+		if json.Unmarshal([]byte(event.Data), &told) != nil {
+			return "", nil
+		}
+		return "sandbox", v1.SandboxEvent{Task: told.Turn.String(), State: told.State}
 	}
 	return "", nil
 }

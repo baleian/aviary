@@ -126,6 +126,9 @@ type Driver struct {
 
 	mu        sync.Mutex
 	following map[uuid.UUID]*orders
+	// sandboxTold is how this Supervisor told that the sandbox of each turn
+	// is readied, for the turns that are queued or that it follows.
+	sandboxTold map[uuid.UUID]string
 }
 
 // orders signal the goroutine that follows a turn.
@@ -147,7 +150,7 @@ func New(config Config, sandboxes Sandboxes, st *store.Store, ev *events.Streams
 	}
 	return &Driver{
 		config: config, id: uuid.New(), sandboxes: sandboxes, store: st, events: ev, metrics: m,
-		wake: make(chan struct{}, 1), following: map[uuid.UUID]*orders{},
+		wake: make(chan struct{}, 1), following: map[uuid.UUID]*orders{}, sandboxTold: map[uuid.UUID]string{},
 	}
 }
 
@@ -352,6 +355,7 @@ func (d *Driver) dispatch(ctx context.Context) {
 		slog.ErrorContext(ctx, "read queued turns", "error", err)
 		return
 	}
+	d.forgetSandboxTold(next)
 	full := false
 	for _, turn := range next {
 		if turn.SandboxState != store.SandboxAwake {
@@ -380,6 +384,12 @@ func (d *Driver) dispatch(ctx context.Context) {
 // such as a crash, is left to the turn's follower.
 func (d *Driver) place(ctx context.Context, turn store.QueuedTurn) bool {
 	id := turn.Sandbox
+	// The turn's follower replaces a lost sandbox with a new one.
+	state := events.SandboxWaking
+	if id == "" || turn.SandboxState == store.SandboxLost {
+		state = events.SandboxStarting
+	}
+	d.ready(ctx, turn.SessionID, turn.TurnID, state)
 	if id == "" {
 		created, err := d.create(ctx, turn.SessionID, turn.Atespace, turn.Harness, sandbox.Egress{})
 		if err != nil {
@@ -403,6 +413,54 @@ func (d *Driver) place(ctx context.Context, turn store.QueuedTurn) bool {
 		}
 	}
 	return true
+}
+
+// ready tells the session's clients that its sandbox is readied for the turn
+// as state, events.SandboxStarting or events.SandboxWaking, unless this
+// Supervisor told so already. A new sandbox that starts for the turn is
+// starting until the turn's harness is ready, also as it wakes.
+func (d *Driver) ready(ctx context.Context, sessionID, turnID uuid.UUID, state string) {
+	d.mu.Lock()
+	told := d.sandboxTold[turnID]
+	if told == state || told == events.SandboxStarting {
+		d.mu.Unlock()
+		return
+	}
+	d.sandboxTold[turnID] = state
+	d.mu.Unlock()
+	d.tellSandbox(ctx, sessionID, turnID, state)
+}
+
+// readied tells the session's clients that its sandbox is no longer readied
+// for the turn: events.SandboxReady once the turn's harness is ready, or
+// events.SandboxEnded if the turn ended before.
+func (d *Driver) readied(ctx context.Context, sessionID, turnID uuid.UUID, state string) {
+	d.mu.Lock()
+	delete(d.sandboxTold, turnID)
+	d.mu.Unlock()
+	d.tellSandbox(ctx, sessionID, turnID, state)
+}
+
+// forgetSandboxTold forgets what this Supervisor told of the sandboxes of
+// turns that left the queue, of which next holds the head, unless it follows
+// them.
+func (d *Driver) forgetSandboxTold(next []store.QueuedTurn) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for turnID := range d.sandboxTold {
+		_, mine := d.following[turnID]
+		if !mine && !slices.ContainsFunc(next, func(turn store.QueuedTurn) bool { return turn.TurnID == turnID }) {
+			delete(d.sandboxTold, turnID)
+		}
+	}
+}
+
+// tellSandbox tells the session's clients how its sandbox is readied for the
+// turn. That only shows, so a failure is only logged.
+func (d *Driver) tellSandbox(ctx context.Context, sessionID, turnID uuid.UUID, state string) {
+	if err := d.events.TellSandbox(ctx, sessionID, events.SandboxTold{Turn: turnID, State: state}); err != nil {
+		slog.ErrorContext(ctx, "tell how a sandbox is readied", "session", sessionID, "turn", turnID, "state", state, "error", err)
+	}
 }
 
 // wakeUp wakes the sandbox up, and returns the attempt's error, or nil once a
@@ -595,6 +653,9 @@ func (d *Driver) Ended(ctx context.Context, turn store.Turn) {
 	slog.InfoContext(ctx, "turn ended", "turn", turn.ID, "state", turn.State)
 	// The next turn of the session, if one is queued, may leave the queue.
 	d.Wake()
+	if turn.StartedAt == nil {
+		d.readied(ctx, turn.SessionID, turn.ID, events.SandboxEnded)
+	}
 	// If this fails, clients learn how the turn ended from its record.
 	if err := d.events.AppendLast(ctx, turn, d.cancellerOf(ctx, turn)); err != nil {
 		slog.ErrorContext(ctx, "publish turn event", "turn", turn.ID, "error", err)
