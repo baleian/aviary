@@ -1,0 +1,429 @@
+package tui
+
+import (
+	"fmt"
+	"maps"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
+
+	v1 "aviary/api/v1"
+)
+
+// kind is a kind of resource that a space holds.
+type kind int
+
+const (
+	agentsKind kind = iota
+	providersKind
+	serversKind
+)
+
+// listing is a screen that lists what a space holds of a kind, with the
+// details of the one under the cursor.
+type listing struct {
+	env    *env
+	space  v1.Space
+	kind   kind
+	held   held
+	list   list
+	loaded bool
+	err    error
+}
+
+type listingLoaded struct {
+	held held
+	err  error
+}
+
+func newAgents(e *env, space v1.Space) *listing {
+	return &listing{env: e, space: space, kind: agentsKind}
+}
+
+func newProviders(e *env, space v1.Space) *listing {
+	return &listing{env: e, space: space, kind: providersKind}
+}
+
+func newServers(e *env, space v1.Space) *listing {
+	return &listing{env: e, space: space, kind: serversKind}
+}
+
+func (l *listing) title() string {
+	return [...]string{"Agents", "Model providers", "MCP servers"}[l.kind]
+}
+
+func (l *listing) init() tea.Cmd { return l.load() }
+
+func (l *listing) resume() tea.Cmd { return l.load() }
+
+func (l *listing) load() tea.Cmd {
+	e, me, space := l.env, l.env.me, l.space
+	return func() tea.Msg {
+		h, err := holdings(e, me, space)
+		return toMsg{l, listingLoaded{h, err}}
+	}
+}
+
+// count returns how many of the kind the space holds.
+func (l *listing) count() int {
+	return [...]int{len(l.held.agents), len(l.held.providers), len(l.held.servers)}[l.kind]
+}
+
+func (l *listing) update(msg tea.Msg) tea.Cmd {
+	switch msg := msg.(type) {
+	case listingLoaded:
+		l.loaded, l.err = true, msg.err
+		if msg.err != nil {
+			return refused(msg.err)
+		}
+		l.held = msg.held
+		l.list.set(l.rows())
+	case tea.KeyPressMsg:
+		if l.list.key(msg) {
+			return nil
+		}
+		if msg.String() == "r" {
+			return l.load()
+		}
+	}
+	return nil
+}
+
+// rows returns a row for each of the listed resources.
+func (l *listing) rows() []string {
+	var rows []string
+	switch l.kind {
+	case agentsKind:
+		for _, a := range l.held.agents {
+			rows = append(rows, pad(a.Name, 22)+pad(a.Harness, 13)+pad(a.Model, 22)+mutedStyle.Render(l.held.providerName(a.Provider)))
+		}
+	case providersKind:
+		for _, p := range l.held.providers {
+			rows = append(rows, pad(p.Name, 22)+pad(p.URL, 46)+mutedStyle.Render(keyBrief(p)))
+		}
+	case serversKind:
+		for _, s := range l.held.servers {
+			where := s.URL
+			if s.Transport == v1.TransportStdio {
+				where = strings.Join(append([]string{s.Command}, s.Args...), " ")
+			}
+			rows = append(rows, pad(s.Name, 22)+pad(s.Transport, 7)+mutedStyle.Render(where))
+		}
+	}
+	return rows
+}
+
+// details returns the fields of the resource under the cursor.
+func (l *listing) details() []field {
+	at := l.list.cursor
+	switch l.kind {
+	case agentsKind:
+		return agentFields(l.held, l.held.agents[at])
+	case providersKind:
+		return providerFields(l.held.providers[at])
+	}
+	return serverFields(l.held.servers[at])
+}
+
+func (l *listing) view(width, height int) string {
+	switch {
+	case l.err != nil:
+		return " " + errorStyle.Render(explain(l.err))
+	case !l.loaded:
+		return " " + mutedStyle.Render("Loading…")
+	case l.count() == 0:
+		return " " + mutedStyle.Render(l.empty())
+	}
+	rows := min(l.count(), max(height/2-1, 3))
+	lines := []string{l.list.view(width-1, rows), ""}
+	lines = append(lines, boxed(fieldsView(l.details(), width-6), width-2))
+	return strings.Join(lines, "\n")
+}
+
+// empty says that the space holds none of the kind, and why the caller might
+// not see some.
+func (l *listing) empty() string {
+	none := [...]string{"The space has no agents.", "The space has no model providers.", "The space has no MCP servers."}[l.kind]
+	if l.kind != agentsKind && !edits(l.env.me, l.space) {
+		return "Only the space's editors see its model providers and MCP servers."
+	}
+	return none
+}
+
+func (l *listing) hints() []hint {
+	return []hint{{"↑↓", "move"}, {"r", "reload"}}
+}
+
+// providerName returns the name of the provider with the ID, or empty if
+// the caller does not see it.
+func (h held) providerName(id string) string {
+	for _, p := range h.providers {
+		if p.ID == id {
+			return p.Name
+		}
+	}
+	return ""
+}
+
+// modelOf returns the agent's model, and its provider's name if the caller
+// sees it.
+func (h held) modelOf(a v1.Agent) string {
+	if name := h.providerName(a.Provider); name != "" {
+		return a.Model + mutedStyle.Render(" of ") + name
+	}
+	return a.Model
+}
+
+// serverNames returns the names of the MCP servers with the IDs, or how many
+// they are if the caller sees none of them.
+func (h held) serverNames(ids []string) []string {
+	var names []string
+	for _, id := range ids {
+		for _, s := range h.servers {
+			if s.ID == id {
+				names = append(names, s.Name)
+			}
+		}
+	}
+	if len(names) == 0 && len(ids) > 0 {
+		return []string{strconv.Itoa(len(ids))}
+	}
+	return names
+}
+
+// short returns the beginning of an ID.
+func short(id string) string {
+	if len(id) > 8 {
+		return id[:8]
+	}
+	return id
+}
+
+// field is a labeled value of a resource.
+type field struct{ label, value string }
+
+// fieldsView renders the fields as aligned rows in width cells.
+func fieldsView(fields []field, width int) string {
+	labels := 0
+	for _, f := range fields {
+		labels = max(labels, ansi.StringWidth(f.label))
+	}
+	var lines []string
+	for _, f := range fields {
+		for i, line := range strings.Split(f.value, "\n") {
+			label := ""
+			if i == 0 {
+				label = f.label
+			}
+			lines = append(lines, mutedStyle.Render(pad(label, labels+1))+" "+cut(line, width-labels-2))
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+// boxed draws a box of width cells around the text, a cell in from the
+// left.
+func boxed(text string, width int) string {
+	return boxStyle.MarginLeft(1).Width(max(width, 10)).Render(text)
+}
+
+// when returns a time as a person reads it.
+func when(t time.Time) string {
+	if t.IsZero() {
+		return "-"
+	}
+	return t.Local().Format("2006-01-02 15:04")
+}
+
+// valueOf describes a value that the egress gateway puts into requests: in
+// plain text, a stored secret, or a key of the space's secret store.
+func valueOf(c v1.Credential) string {
+	switch {
+	case c.Secret != nil && c.Secret.Key != "":
+		return "key " + c.Secret.Key + " of the secret store"
+	case c.Secret != nil:
+		return "secret, stored"
+	}
+	return c.Value
+}
+
+// keyOf describes a provider's key without showing one in plain text.
+func keyOf(p v1.Provider) string {
+	switch {
+	case p.Auth == v1.AuthUserToken:
+		return "the sender's token"
+	case p.APIKey == nil:
+		return "no key"
+	case p.APIKey.Secret != nil:
+		return valueOf(*p.APIKey)
+	}
+	return "plain text …" + tail(p.APIKey.Value)
+}
+
+// keyBrief describes a provider's key in a few words.
+func keyBrief(p v1.Provider) string {
+	switch {
+	case p.Auth == v1.AuthUserToken:
+		return "sender's token"
+	case p.APIKey == nil:
+		return "no key"
+	case p.APIKey.Secret != nil && p.APIKey.Secret.Key != "":
+		return "store: " + p.APIKey.Secret.Key
+	case p.APIKey.Secret != nil:
+		return "stored secret"
+	}
+	return "plain …" + tail(p.APIKey.Value)
+}
+
+// tail returns the last four characters of a value.
+func tail(value string) string {
+	runes := []rune(value)
+	return string(runes[max(len(runes)-4, 0):])
+}
+
+// headersOf describes headers, a line each.
+func headersOf(headers []v1.Header) string {
+	if len(headers) == 0 {
+		return "none"
+	}
+	var lines []string
+	for _, h := range headers {
+		lines = append(lines, h.Name+": "+valueOf(h.Credential))
+	}
+	return strings.Join(lines, "\n")
+}
+
+func providerFields(p v1.Provider) []field {
+	return []field{
+		{"Name", headingStyle.Render(p.Name)}, {"ID", p.ID}, {"URL", p.URL}, {"Key", keyOf(p)},
+		{"Headers", headersOf(p.Headers)}, {"Created", when(p.CreatedAt)}, {"Updated", when(p.UpdatedAt)},
+	}
+}
+
+func serverFields(s v1.McpServer) []field {
+	fields := []field{{"Name", headingStyle.Render(s.Name)}, {"ID", s.ID}, {"Transport", s.Transport}}
+	if s.Transport == v1.TransportStdio {
+		var env []string
+		for _, name := range slices.Sorted(maps.Keys(s.Env)) {
+			env = append(env, name+"="+s.Env[name])
+		}
+		fields = append(fields, field{"Command", s.Command}, field{"Arguments", orDash(strings.Join(s.Args, " "))},
+			field{"Environment", orDash(strings.Join(env, "\n"))})
+	} else {
+		auth := "the headers"
+		if s.Auth == v1.AuthUserToken {
+			auth = "the sender's token"
+		}
+		fields = append(fields, field{"URL", s.URL}, field{"Headers", headersOf(s.Headers)}, field{"Authorization", auth})
+	}
+	return append(fields, field{"Created", when(s.CreatedAt)}, field{"Updated", when(s.UpdatedAt)})
+}
+
+func agentFields(h held, a v1.Agent) []field {
+	instructions := mutedStyle.Render("none")
+	if a.Instructions != "" {
+		instructions = oneLine(a.Instructions)
+	}
+	return []field{
+		{"Name", headingStyle.Render(a.Name)}, {"ID", a.ID}, {"Description", orDash(a.Description)},
+		{"Harness", a.Harness}, {"Model", h.modelOf(a)},
+		{"MCP servers", orDash(strings.Join(h.serverNames(a.McpServers), ", "))},
+		{"Instructions", instructions}, {"Created", when(a.CreatedAt)},
+	}
+}
+
+// secretStore is the secret store that a space declares: where it is, and
+// which of its keys the space's providers and MCP servers name.
+type secretStore struct {
+	env    *env
+	space  v1.Space
+	held   held
+	loaded bool
+	err    error
+}
+
+func newSecretStore(e *env, space v1.Space) *secretStore {
+	return &secretStore{env: e, space: space}
+}
+
+func (s *secretStore) title() string { return "Secret store" }
+
+func (s *secretStore) init() tea.Cmd {
+	e, me, space := s.env, s.env.me, s.space
+	return func() tea.Msg {
+		h, err := holdings(e, me, space)
+		return toMsg{s, listingLoaded{h, err}}
+	}
+}
+
+func (s *secretStore) update(msg tea.Msg) tea.Cmd {
+	if loaded, ok := msg.(listingLoaded); ok {
+		s.loaded, s.err, s.held = true, loaded.err, loaded.held
+		if loaded.err != nil {
+			return refused(loaded.err)
+		}
+	}
+	return nil
+}
+
+func (s *secretStore) view(width, height int) string {
+	vault := vaultOf(s.space)
+	if vault == nil {
+		return " " + mutedStyle.Render("The space declares no secret store. Its providers and MCP servers keep their values in plain text or stored as secrets.")
+	}
+	lines := []string{
+		boxed(fieldsView([]field{
+			{"Kind", "Vault or OpenBao, KV version 2"}, {"Address", vault.Address}, {"Mount", vault.Mount}, {"Path", vault.Path},
+		}, width-6), width-2),
+		"", " " + headingStyle.Render("Keys that the space's values name"),
+	}
+	switch {
+	case s.err != nil:
+		lines = append(lines, " "+errorStyle.Render(explain(s.err)))
+	case !s.loaded:
+		lines = append(lines, " "+mutedStyle.Render("Loading…"))
+	default:
+		named := s.held.keysNamed()
+		if len(named) == 0 {
+			lines = append(lines, " "+mutedStyle.Render("None of the values that you see name a key."))
+		}
+		for _, n := range named {
+			lines = append(lines, "  "+pad(n.key, 20)+mutedStyle.Render(n.by))
+		}
+	}
+	lines = append(lines, "", " "+mutedStyle.Render("The space's declaration sets its secret store: change it there."))
+	return strings.Join(lines, "\n")
+}
+
+func (s *secretStore) hints() []hint { return nil }
+
+// keyNamed is a key of the secret store that a value names.
+type keyNamed struct{ key, by string }
+
+// keysNamed returns the keys of the secret store that the providers and MCP
+// servers name, and what names each.
+func (h held) keysNamed() []keyNamed {
+	var named []keyNamed
+	add := func(c *v1.Credential, by string) {
+		if c != nil && c.Secret != nil && c.Secret.Key != "" {
+			named = append(named, keyNamed{c.Secret.Key, by})
+		}
+	}
+	for _, p := range h.providers {
+		add(p.APIKey, fmt.Sprintf("key of the provider %s", p.Name))
+		for _, header := range p.Headers {
+			add(&header.Credential, fmt.Sprintf("header %s of the provider %s", header.Name, p.Name))
+		}
+	}
+	for _, s := range h.servers {
+		for _, header := range s.Headers {
+			add(&header.Credential, fmt.Sprintf("header %s of the MCP server %s", header.Name, s.Name))
+		}
+	}
+	slices.SortStableFunc(named, func(a, b keyNamed) int { return strings.Compare(a.key, b.key) })
+	return named
+}
