@@ -108,6 +108,71 @@ func eventually(t *testing.T, within time.Duration, what string, holds func() bo
 	}
 }
 
+// event is a server-sent event of a stream that a test follows.
+type event struct{ name, data string }
+
+// follow follows the stream of server-sent events at the path of the API,
+// until the test ends.
+func follow(t *testing.T, path string) <-chan event {
+	t.Helper()
+	following, stop := context.WithCancel(ctx)
+	t.Cleanup(stop)
+	sent, err := http.NewRequestWithContext(following, http.MethodGet, apiURL+path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := http.DefaultClient.Do(sent)
+	if err != nil {
+		t.Fatalf("GET %s: %v", path, err)
+	}
+	if response.StatusCode != http.StatusOK {
+		response.Body.Close()
+		t.Fatalf("GET %s: status %d", path, response.StatusCode)
+	}
+	// The streams of a space tell what the other tests change too, which the
+	// buffer holds until the test reads it.
+	told := make(chan event, 10000)
+	go func() {
+		defer close(told)
+		defer response.Body.Close()
+		lines := bufio.NewScanner(response.Body)
+		lines.Buffer(nil, 1<<20)
+		var next event
+		for lines.Scan() {
+			switch line := lines.Text(); {
+			case strings.HasPrefix(line, "event: "):
+				next.name = strings.TrimPrefix(line, "event: ")
+			case strings.HasPrefix(line, "data: "):
+				next.data = strings.TrimPrefix(line, "data: ")
+			case line == "" && next.name != "":
+				told <- next
+				next = event{}
+			}
+		}
+	}()
+	return told
+}
+
+// toldOf waits for an event of the name, of the stream, whose data has the
+// text.
+func toldOf(t *testing.T, told <-chan event, name, text string) {
+	t.Helper()
+	deadline := time.After(time.Minute)
+	for {
+		select {
+		case got, open := <-told:
+			if !open {
+				t.Fatalf("the stream ended before a %s event with %s", name, text)
+			}
+			if got.name == name && strings.Contains(got.data, text) {
+				return
+			}
+		case <-deadline:
+			t.Fatalf("no %s event with %s in a minute", name, text)
+		}
+	}
+}
+
 // The API under /v1.
 
 // request sends a request to the API and returns the status code. If into is
@@ -148,7 +213,7 @@ func requestAs(t *testing.T, token, method, path, body string, into any) int {
 }
 
 // followSession follows the events of the session with the token, and
-// returns them as they come. The stream ends with the test.
+// returns its task events as they come. The stream ends with the test.
 func followSession(t *testing.T, token, session string) <-chan v1.SessionEvent {
 	t.Helper()
 	following, stop := context.WithCancel(ctx)
@@ -171,10 +236,17 @@ func followSession(t *testing.T, token, session string) <-chan v1.SessionEvent {
 		defer close(told)
 		defer response.Body.Close()
 		lines := bufio.NewScanner(response.Body)
+		lines.Buffer(nil, 1<<20)
+		var name string
 		for lines.Scan() {
+			if named, isName := strings.CutPrefix(lines.Text(), "event: "); isName {
+				name = named
+				continue
+			}
 			data, isData := strings.CutPrefix(lines.Text(), "data: ")
 			var event v1.SessionEvent
-			if !isData || json.Unmarshal([]byte(data), &event) != nil {
+			// The session and its context are told too.
+			if !isData || name != "task" || json.Unmarshal([]byte(data), &event) != nil {
 				continue
 			}
 			select {
