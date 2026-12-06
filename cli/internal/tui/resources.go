@@ -206,6 +206,11 @@ func (l *listing) update(msg tea.Msg) tea.Cmd {
 			}
 		case "r":
 			return l.load()
+		case "y":
+			if l.kind == agentsKind && l.count() > 0 {
+				address := l.env.a2a + "/a2a/agents/" + l.held.agents[l.list.cursor].ID
+				return tea.Batch(tea.SetClipboard(address), told("Copied "+address))
+			}
 		case "n":
 			return l.change(false)
 		case "e":
@@ -426,6 +431,7 @@ func (l *listing) hints() []hint {
 	hints := []hint{{"↑↓", "move"}}
 	if l.kind == agentsKind {
 		hints = append([]hint{{"enter", "open"}}, hints...)
+		hints = append(hints, hint{"y", "copy A2A address"})
 	}
 	if edits(l.env.me, l.space) {
 		hints = append(hints, hint{"n", "new"}, hint{"e", "edit"}, hint{"d", "delete"})
@@ -439,7 +445,7 @@ func (l *listing) hints() []hint {
 func (l *listing) help() []helpSection {
 	keys := []hint{{"r", "reload"}}
 	if l.kind == agentsKind {
-		keys = append([]hint{{"enter", "open the agent under the cursor"}}, keys...)
+		keys = append([]hint{{"enter", "open the agent under the cursor"}, {"y", "copy the agent's A2A address"}}, keys...)
 	}
 	if edits(l.env.me, l.space) {
 		keys = append(keys, hint{"n", "register one"}, hint{"e", "change the one under the cursor"}, hint{"d", "delete the one under the cursor"})

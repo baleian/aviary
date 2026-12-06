@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/huh/v2"
 
 	v1 "aviary/api/v1"
 )
@@ -33,10 +34,18 @@ type agentScreen struct {
 	// deleted is set once the space tells that the agent is deleted, after
 	// which the screen has nothing to load.
 	deleted bool
+	// more is set while the next sessions load, and noMore once there are
+	// none.
+	more, noMore bool
 }
 
 type agentLoaded struct {
 	agent    v1.Agent
+	sessions []v1.Session
+	err      error
+}
+
+type moreLoaded struct {
 	sessions []v1.Session
 	err      error
 }
@@ -83,7 +92,19 @@ func (s *agentScreen) update(msg tea.Msg) tea.Cmd {
 		if msg.err != nil {
 			return nil
 		}
-		s.agent, s.sessions = msg.agent, msg.sessions
+		s.agent, s.sessions, s.noMore = msg.agent, msg.sessions, len(msg.sessions) < sessionsShown
+		s.show()
+	case moreLoaded:
+		s.more = false
+		switch {
+		case msg.err != nil:
+			return refused(msg.err)
+		case len(msg.sessions) == 0:
+			s.noMore = true
+			return told("No more sessions.")
+		}
+		s.noMore = len(msg.sessions) < sessionsShown
+		s.sessions = append(slices.Clone(s.sessions), msg.sessions...)
 		s.show()
 	case endedMsg:
 		if msg.err != nil {
@@ -101,10 +122,23 @@ func (s *agentScreen) update(msg tea.Msg) tea.Cmd {
 			}
 			return told("Kept the session.")
 		}
+		last := len(s.shown) > 0 && s.list.cursor == len(s.shown)-1
 		if s.list.key(msg) {
+			if name := shortcut(msg); last && s.list.cursor == len(s.shown)-1 && (name == "down" || name == "j" || name == "pgdown" || name == "end" || msg.String() == "G") {
+				return s.next()
+			}
 			return nil
 		}
 		switch shortcut(msg) {
+		case "t":
+			if len(s.shown) > 0 {
+				return push(titleForm(s.env, s.shown[s.list.cursor]))
+			}
+		case "y":
+			if len(s.shown) > 0 {
+				id := s.shown[s.list.cursor].ID
+				return tea.Batch(tea.SetClipboard(id), told("Copied the session ID "+id+"."))
+			}
 		case "enter":
 			if len(s.shown) > 0 {
 				return push(newChat(s.env, s.space, s.agent, s.shown[s.list.cursor]))
@@ -131,6 +165,19 @@ func (s *agentScreen) update(msg tea.Msg) tea.Cmd {
 		}
 	}
 	return nil
+}
+
+// next loads the sessions after the last that the screen has.
+func (s *agentScreen) next() tea.Cmd {
+	if s.more || s.noMore || len(s.sessions) == 0 {
+		return nil
+	}
+	s.more = true
+	e, agent, before := s.env, s.agent.ID, s.sessions[len(s.sessions)-1].ID
+	return func() tea.Msg {
+		sessions, err := e.api.Sessions(e.ctx, agent, before, sessionsShown)
+		return toMsg{s, moreLoaded{sessions, err}}
+	}
 }
 
 // follow takes what changed in the space: the agent, its sessions, and what
@@ -212,7 +259,8 @@ func (s *agentScreen) view(width, height int) string {
 		lines = append(lines, " "+mutedStyle.Render("None."))
 		return strings.Join(lines, "\n")
 	}
-	lines = append(lines, s.list.view(width-1, height-len(lines)))
+	lines = append(lines, s.list.view(width-1, height-len(lines)-1))
+	lines = append(lines, " "+mutedStyle.Render("Session "+s.shown[s.list.cursor].ID))
 	return strings.Join(lines, "\n")
 }
 
@@ -260,7 +308,7 @@ func (s *agentScreen) hints() []hint {
 	case s.confirming:
 		return []hint{{"y", "end it"}, {"any other key", "keep"}}
 	}
-	hints := []hint{{"n", "new session"}, {"enter", "continue"}, {"x", "end"}, {"a", "ended too"}}
+	hints := []hint{{"n", "new session"}, {"enter", "continue"}, {"x", "end"}, {"a", "ended too"}, {"t", "title"}, {"y", "copy ID"}}
 	if edits(s.env.me, s.space) {
 		hints = append(hints, hint{"e", "edit agent"})
 	}
@@ -270,11 +318,28 @@ func (s *agentScreen) hints() []hint {
 func (s *agentScreen) help() []helpSection {
 	return helpOf("Agent", []hint{
 		{"n", "begin a session"}, {"enter", "continue the session under the cursor"}, {"x", "end the session and delete its sandbox"},
-		{"a", "show the sessions that ended too, or hide them"}, {"e", "change the agent, for the space's editors"}, {"r", "reload"},
+		{"a", "show the sessions that ended too, or hide them"}, {"t", "retitle the session"}, {"y", "copy the session's ID"}, {"e", "change the agent, for the space's editors"}, {"r", "reload"},
 	}, true)
 }
 
 func (s *agentScreen) capturing() bool { return s.confirming }
+
+// titleForm is the form that retitles a session.
+func titleForm(e *env, session v1.Session) *formScreen {
+	title := session.Title
+	return &formScreen{
+		env:      e,
+		name:     "Title",
+		snapshot: func() string { return title },
+		build: func() *huh.Form {
+			return huh.NewForm(huh.NewGroup(huh.NewInput().Title("Title").Description("Empty takes the title away.").Value(&title)))
+		},
+		send: func() (string, error) {
+			_, err := e.api.TitleSession(e.ctx, session.ID, strings.TrimSpace(title))
+			return "Retitled the session.", err
+		},
+	}
+}
 
 // titleOf returns a session's title, or what it is without one.
 func titleOf(session v1.Session) string {
