@@ -175,11 +175,25 @@ func (f *formScreen) view(width, height int) string {
 		}
 		return strings.Join(lines, "\n")
 	}
-	lines := strings.Split(f.form.WithWidth(min(width-2, 100)).WithHeight(height).View(), "\n")
+	lines := strings.Split(f.form.WithWidth(formWidth(width)).WithHeight(height).View(), "\n")
 	for i, line := range lines {
 		lines[i] = " " + line
 	}
 	return strings.Join(lines, "\n")
+}
+
+// formWidth is the width of a form in a body of the width.
+func formWidth(width int) int {
+	return min(width-2, 100)
+}
+
+// optionIn cuts an option to a line of a form in a terminal of the width, less
+// the cells that the field puts before it: Huh would wrap a longer one.
+func optionIn(text string, width, before int) string {
+	if width <= 0 {
+		return text
+	}
+	return cut(text, formWidth(width)-before)
 }
 
 func (f *formScreen) hints() []hint {
@@ -302,7 +316,7 @@ func providerForm(e *env, space v1.Space, had *v1.Provider) *formScreen {
 			ctx, cancel := context.WithTimeout(e.ctx, checkWait)
 			defer cancel()
 			checked, err := e.api.CheckProvider(ctx, provider)
-			return said(checked, err, "model")
+			return said(checked, err, "model", e.width-2)
 		},
 		send: func() (string, error) {
 			provider, err := given()
@@ -426,7 +440,7 @@ func serverForm(e *env, space v1.Space, had *v1.McpServer) *formScreen {
 			ctx, cancel := context.WithTimeout(e.ctx, checkWait)
 			defer cancel()
 			checked, err := e.api.CheckMcpServer(ctx, server)
-			return said(checked, err, "tool")
+			return said(checked, err, "tool", e.width-2)
 		},
 		send: func() (string, error) {
 			server, err := given()
@@ -551,7 +565,9 @@ func agentForm(e *env, space v1.Space, h held, harnesses []string, had, from *v1
 	providerOptions := func() []huh.Option[string] {
 		var options []huh.Option[string]
 		for _, p := range h.providers {
-			options = append(options, huh.NewOption(p.Name+"  "+mutedStyle.Render(p.URL)+"  "+checked.label(p.ID, "model"), p.ID))
+			// The field's border and the cursor come before an option.
+			option := optionIn(p.Name+"  "+mutedStyle.Render(p.URL)+"  "+checked.label(p.ID, "model"), e.width, 4)
+			options = append(options, huh.NewOption(option, p.ID))
 		}
 		return options
 	}
@@ -562,7 +578,9 @@ func agentForm(e *env, space v1.Space, h held, harnesses []string, had, from *v1
 			if s.Transport == v1.TransportHTTP {
 				status = checked.label(s.ID, "tool")
 			}
-			options = append(options, huh.NewOption(s.Name+"  "+status, s.ID).Selected(slices.Contains(servers, s.ID)))
+			// The field's border, the cursor and the mark come before an option.
+			option := optionIn(s.Name+"  "+status, e.width, 6)
+			options = append(options, huh.NewOption(option, s.ID).Selected(slices.Contains(servers, s.ID)))
 		}
 		return options
 	}

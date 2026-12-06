@@ -9,6 +9,7 @@ import (
 	"time"
 
 	v1 "aviary/api/v1"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // checkWait is how long a check of a model provider or an MCP server may
@@ -80,7 +81,7 @@ func (c *checks) label(id, item string) string {
 	if listed := listedOf(checked, item); listed != nil {
 		return goodStyle.Render("✓ " + counted(len(listed), item))
 	}
-	return goodStyle.Render("✓ reached") + "  " + warnStyle.Render(cut("⚠ no "+item+"s: "+refusalShown(checked), 80))
+	return goodStyle.Render("✓ reached") + "  " + warnStyle.Render("⚠ no "+item+"s: "+refusalShown(checked))
 }
 
 // refusalShown says in short why an endpoint that answered listed nothing:
@@ -107,10 +108,10 @@ func listedOf(checked v1.Check, item string) []string {
 
 // said shows what a check found, a line each: whether the endpoint answered,
 // in green, or not, in red, and, in amber, that it listed nothing, with what
-// it said as it refused. It reports whether the endpoint answered. err is
-// that of the check, of which only a time out is shown: other errors are the
-// request's to fix.
-func said(checked v1.Check, err error, item string) (string, bool, error) {
+// it said as it refused, wrapped to width cells. It reports whether the
+// endpoint answered. err is that of the check, of which only a time out is
+// shown: other errors are the request's to fix.
+func said(checked v1.Check, err error, item string, width int) (string, bool, error) {
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
 		return errorStyle.Render("✗ Not checked: the check did not end in " + checkWait.String() + "."), false, nil
@@ -124,7 +125,13 @@ func said(checked v1.Check, err error, item string) (string, bool, error) {
 	}
 	lines := []string{goodStyle.Render("✓ Reached."), warnStyle.Render("⚠ It lists no " + item + "s: " + checked.Reason + ".")}
 	if checked.Message != "" {
-		lines = append(lines, warnStyle.Render(`  It said: "`+checked.Message+`"`))
+		text := `It said: "` + checked.Message + `"`
+		if width > 2 {
+			text = ansi.Wrap(text, width-2, "")
+		}
+		for _, line := range strings.Split(text, "\n") {
+			lines = append(lines, warnStyle.Render("  "+line))
+		}
 	}
 	return strings.Join(lines, "\n"), true, nil
 }

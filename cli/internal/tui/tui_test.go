@@ -555,6 +555,52 @@ func TestAServerThatListsNoTools(t *testing.T) {
 	shows(t, a, "MCP servers", "docs", "✓ reached", "⚠ no tools: 401 Unauthorized, the token is not valid for this server")
 }
 
+// What an endpoint says as it refuses is shown whole as it is checked, on as
+// many lines as it takes, and the agent's form keeps each provider and each
+// server to a line, cut where it is longer.
+func TestALongRefusal(t *testing.T) {
+	long := "the key is not valid here: ask the team that runs the gateway for a key of your own, " +
+		"and send it in every request as the docs of the gateway say, until the end"
+	refused := v1.Check{Reached: true, Status: http.StatusUnauthorized, Reason: "the endpoint answered 401 Unauthorized", Message: long}
+	responses := installation()
+	responses["POST /v1/providers/check"] = refused
+	responses["POST /v1/mcp-servers/check"] = refused
+	fake, api := serve(t, responses)
+	fake.set("POST /v1/mcp-servers", v1.McpServer{ID: "m2", Name: "web"})
+	a := open(t, api, "team-a")
+	lineWith := func(text string) string {
+		for _, line := range strings.Split(screenOf(a), "\n") {
+			if strings.Contains(line, text) {
+				return strings.TrimRight(line, " ")
+			}
+		}
+		return ""
+	}
+	press(t, a, "m", "n")
+	typing(t, a, "web")
+	press(t, a, "enter", "enter")
+	typing(t, a, "https://mcp.example.com/mcp")
+	press(t, a, "enter", "enter", "enter")
+	shows(t, a, `It said: "the key is not valid here`, `until the end"`)
+	if line := lineWith(`until the end"`); !strings.HasPrefix(line, "   ") || strings.Contains(line, "It said") {
+		t.Errorf("what the server said does not go on to an indented line: %q", line)
+	}
+	press(t, a, "enter", "esc", "a", "n")
+	typing(t, a, "writer")
+	press(t, a, "enter", "enter", "enter")
+	shows(t, a, "Model provider", "⚠ no models: 401 Unauthorized, the key")
+	if line := lineWith("https://models.example.com/v1"); !strings.HasSuffix(line, "…") {
+		t.Errorf("the provider is not cut to a line: %q", line)
+	}
+	press(t, a, "enter", "enter")
+	typing(t, a, "custom")
+	press(t, a, "enter")
+	shows(t, a, "MCP servers", "⚠ no tools: 401 Unauthorized, the key is not valid here")
+	if line := lineWith("docs  ✓ reached"); !strings.HasSuffix(line, "…") {
+		t.Errorf("the server is not cut to a line: %q", line)
+	}
+}
+
 // An agent's form offers the installation's harnesses, the space's providers
 // and MCP servers, with what their checks found, and takes its instructions
 // on many lines.

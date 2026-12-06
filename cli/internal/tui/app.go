@@ -19,6 +19,8 @@ type env struct {
 	api    *client.Client
 	config Config
 	me     v1.Me
+	// width is the terminal's, in cells.
+	width int
 	// shiftEnter reports that the terminal tells shift+enter from enter.
 	shiftEnter bool
 }
@@ -169,6 +171,7 @@ func (a *app) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a, nil
 	case tea.WindowSizeMsg:
 		a.width, a.height = msg.Width, msg.Height
+		a.env.width = msg.Width
 		return a, a.top().update(a.bodySize())
 	case tea.KeyPressMsg:
 		a.status = statusMsg{}
