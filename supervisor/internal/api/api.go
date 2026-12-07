@@ -140,6 +140,7 @@ func New(ctx context.Context, st *store.Store, ev *events.Streams, dr *driver.Dr
 	mux.Handle("GET /v1/sessions/{session}", handler(a.getSession))
 	mux.Handle("PUT /v1/sessions/{session}", handler(a.replaceSession))
 	mux.Handle("GET /v1/sessions/{session}/turns", handler(a.listTurns))
+	mux.Handle("GET /v1/sessions/{session}/turns/{turn}", handler(a.getTurn))
 	mux.Handle("GET /v1/sessions/{session}/events", handler(a.sessionEvents))
 	mux.Handle("PUT /v1/sessions/{session}/mcp-servers/{server}", handler(a.setSessionMcpServer))
 	mux.Handle("DELETE /v1/sessions/{session}/mcp-servers", handler(a.resetSessionMcpServers))
@@ -253,11 +254,13 @@ func ifMatch(r *http.Request, updated time.Time) (time.Time, error) {
 	return time.Time{}, errChanged
 }
 
-// queryBool returns the named query parameter, true or false, or false if it
-// is not set.
-func queryBool(r *http.Request, name string) (bool, error) {
+// queryBool returns the named query parameter, true or false, or absent if
+// it is not set.
+func queryBool(r *http.Request, name string, absent bool) (bool, error) {
 	switch r.URL.Query().Get(name) {
-	case "", "false":
+	case "":
+		return absent, nil
+	case "false":
 		return false, nil
 	case "true":
 		return true, nil

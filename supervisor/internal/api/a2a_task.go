@@ -25,19 +25,21 @@ func (h a2aHandler) task(ctx context.Context, turn store.Turn, artifacts bool, h
 	if err != nil {
 		return nil, err
 	}
-	items, err := itemsOf(ctx, h.store, turn, record)
-	if err != nil {
-		return nil, err
+	// The turn's content, whole, unless the task shows none of it.
+	var got content
+	if history == nil || *history > 0 || artifacts || tellsActivity(ctx) {
+		if got, err = h.content(ctx, turn, record, false); err != nil {
+			return nil, err
+		}
 	}
-	message, err := h.messageOf(ctx, turn, history)
-	if err != nil {
-		return nil, err
+	if history != nil && *history <= 0 {
+		got.message = nil
 	}
 	names, err := h.namesOf(ctx, turn)
 	if err != nil {
 		return nil, err
 	}
-	task, err := taskOf(ctx, turn, names, items, record, message, artifacts)
+	task, err := taskOf(ctx, turn, names, got.items, record, got.message, artifacts)
 	return trimmed(task, history), err
 }
 
@@ -66,15 +68,6 @@ func (h a2aHandler) namesOf(ctx context.Context, turn store.Turn) (named, error)
 	return names, err
 }
 
-// messageOf returns the message that began the turn, as the client sent it,
-// unless no history is asked for.
-func (h a2aHandler) messageOf(ctx context.Context, turn store.Turn, history *int) (json.RawMessage, error) {
-	if history != nil && *history <= 0 {
-		return nil, nil
-	}
-	return h.store.TurnMessage(ctx, turn.ID)
-}
-
 // trimmed returns the task with no more than length of the latest messages
 // of its history, as a request's historyLength asks, or with all of them if
 // length is nil.
@@ -92,16 +85,6 @@ func historyLength(request *a2a.SendMessageRequest) *int {
 		return nil
 	}
 	return request.Config.HistoryLength
-}
-
-// itemsOf returns the items of the turn: from the store once the turn's
-// record is written there, and else as the turn's events in the log have
-// them so far.
-func itemsOf(ctx context.Context, st *store.Store, turn store.Turn, record *events.Record) ([]json.RawMessage, error) {
-	if turn.RecordedAt != nil {
-		return st.TurnItems(ctx, turn.ID)
-	}
-	return record.Items()
 }
 
 // taskOf returns the turn as an A2A task in the context of its session, with

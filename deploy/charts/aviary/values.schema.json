@@ -170,6 +170,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "previewBytes": {"type": "integer", "minimum": 0},
         "external": {
           "type": "object",
           "additionalProperties": false,

@@ -78,6 +78,14 @@ func (s *Server) Object(bucket, key string) ([]byte, bool) {
 	return object, found
 }
 
+// Remove removes the object of the key in the bucket, as a lifecycle rule of
+// the bucket does.
+func (s *Server) Remove(bucket, key string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.objects, bucket+"/"+key)
+}
+
 // Down makes the server fail every request, as an unreachable store does,
 // or serve them again.
 func (s *Server) Down(down bool) {

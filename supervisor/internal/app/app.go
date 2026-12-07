@@ -61,6 +61,7 @@ const (
 	eventsURL          = "AVIARY_EVENTS_URL"
 	eventsRetention    = "AVIARY_EVENTS_RETENTION_SECONDS"
 	objectsLocation    = "AVIARY_OBJECTS_LOCATION"
+	previewBytes       = "AVIARY_PREVIEW_BYTES"
 	apiURL             = "AVIARY_API_URL"
 	harnesses          = "AVIARY_HARNESSES"
 	runnerImage        = "AVIARY_RUNNER_IMAGE"
@@ -758,6 +759,11 @@ func driverConfig() (driver.Config, error) {
 	if config.MaxMessageBytes, err = number(maxMessageBytes, 1, "a positive number of bytes"); err != nil {
 		return config, err
 	}
+	preview, err := number(previewBytes, 0, "a number of bytes, or 0 to keep every text whole")
+	if err != nil {
+		return config, err
+	}
+	config.PreviewBytes = int(preview)
 	depth, err := number(maxAgentDepth, 0, "a number of agents, or 0 to let no agent open a session")
 	if err != nil {
 		return config, err

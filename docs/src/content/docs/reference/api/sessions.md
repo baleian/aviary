@@ -13,7 +13,8 @@ a context over [A2A](./a2a.md), and its ID is that context's.
 | `GET /v1/spaces/{space}/sessions` | Lists the sessions of the space's agents, as the list of an agent's sessions does. |
 | `GET /v1/sessions/{session}` | Returns the session. |
 | `PUT /v1/sessions/{session}` | Gives the session the body's `title`, of at most 200 characters, or takes its title away if it is empty, and returns the session. The body is a session, of which only `title` counts. |
-| `GET /v1/sessions/{session}/turns` | Lists the session's [turns](#turns), newest first, with what was said and done in each: `{"turns": […]}`. |
+| `GET /v1/sessions/{session}/turns` | Lists the session's [turns](#turns), newest first, with a preview of what was said and done in each: `{"turns": […]}`. |
+| `GET /v1/sessions/{session}/turns/{turn}` | Returns the session's turn, with all that was said and done in it. |
 | `GET /v1/sessions/{session}/events` | Streams the session's [events](#events) as server-sent events: the session as it changes, its turns as they are queued, how full its harness's context is, and how its sandbox is readied for a turn. |
 | `PUT /v1/sessions/{session}/mcp-servers/{server}` | Turns an [MCP server](#mcp-servers) of the agent's space on, with the body `{"enabled": true}`, or off, with `{"enabled": false}`, for the session's next turns, and returns the session. |
 | `DELETE /v1/sessions/{session}/mcp-servers` | Gives the session's next turns the agent's [MCP servers](#mcp-servers) again, and returns the session. |
@@ -95,6 +96,15 @@ has what it has so far. The list takes `limit`, from 1 to 100, 20 by
 default, and `before`, the `seq` of a turn: the page lists the turns before
 that one. To read the next page, pass the `seq` of the last turn of this
 one.
+
+The list has the preview that the database keeps of each ended turn, read
+from the database alone: each text that the message, the agent and its
+tools said is cut to [`database.previewBytes`](../configuration.md#database),
+and a cut text ends with `... [N more bytes cut]`, where `N` counts the
+bytes that it lacks. Types, IDs and statuses are not cut, and a turn that
+runs is cut the same way. With `preview=false`, the list has the turns
+whole, and a turn is always whole. A client can draw a conversation from
+the previews, and read a turn whole when it needs the rest.
 
 ```json
 {

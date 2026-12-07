@@ -277,7 +277,7 @@ func TestRecordTurn(t *testing.T) {
 		json.RawMessage(`{"type": "thought", "text": "Greet back."}`),
 		json.RawMessage(`{"type": "message", "text": "Hi!"}`),
 	}
-	if recorded, err := st.RecordTurn(ctx, turn.ID, items, false); err != nil || recorded {
+	if recorded, err := st.RecordTurn(ctx, turn.ID, store.Record{Items: items}); err != nil || recorded {
 		t.Errorf("RecordTurn of a running turn = %t, %v, want nothing written", recorded, err)
 	}
 	st.end(turn.ID, true, store.Failure{})
@@ -291,23 +291,23 @@ func TestRecordTurn(t *testing.T) {
 		t.Errorf("UnrecordedTurns that ended a minute ago = %+v, %v, want none", none, err)
 	}
 
-	if recorded, err := st.RecordTurn(ctx, turn.ID, items, false); err != nil || !recorded {
+	if recorded, err := st.RecordTurn(ctx, turn.ID, store.Record{Items: items, Cut: true}); err != nil || !recorded {
 		t.Fatalf("RecordTurn = %t, %v", recorded, err)
 	}
-	if again, err := st.another().RecordTurn(ctx, turn.ID, items[:1], true); err != nil || again {
+	if again, err := st.another().RecordTurn(ctx, turn.ID, store.Record{Items: items[:1], Incomplete: true}); err != nil || again {
 		t.Errorf("RecordTurn of a recorded turn = %t, %v, want nothing written", again, err)
 	}
-	written, err := st.TurnItems(ctx, turn.ID)
-	if err != nil || len(written) != 2 || !strings.Contains(string(written[0]), "Greet back.") || !strings.Contains(string(written[1]), "Hi!") {
-		t.Errorf("TurnItems = %s, %v", written, err)
+	byTurn, err := st.ItemsOf(ctx, []uuid.UUID{turn.ID})
+	if written := byTurn[turn.ID]; err != nil || len(written) != 2 || !strings.Contains(string(written[0]), "Greet back.") || !strings.Contains(string(written[1]), "Hi!") {
+		t.Errorf("ItemsOf = %s, %v", written, err)
 	}
-	if read := st.turn(turn.ID); read.RecordedAt == nil || read.RecordIncomplete {
+	if read := st.turn(turn.ID); read.RecordedAt == nil || read.RecordIncomplete || !read.RecordCut {
 		t.Errorf("the recorded turn = %+v", read)
 	}
-	if recorded, err := st.RecordTurn(ctx, other.ID, nil, true); err != nil || !recorded {
+	if recorded, err := st.RecordTurn(ctx, other.ID, store.Record{Incomplete: true}); err != nil || !recorded {
 		t.Fatalf("RecordTurn without items = %t, %v", recorded, err)
 	}
-	if read := st.turn(other.ID); read.RecordedAt == nil || !read.RecordIncomplete {
+	if read := st.turn(other.ID); read.RecordedAt == nil || !read.RecordIncomplete || read.RecordCut {
 		t.Errorf("the turn recorded as incomplete = %+v", read)
 	}
 	if unrecorded, err := st.UnrecordedTurns(ctx, time.Now().Add(time.Minute), 10); err != nil || len(unrecorded) != 0 {
@@ -331,15 +331,17 @@ func TestMessagesAndItemsOfTurns(t *testing.T) {
 	}
 	st.end(first.ID, false, store.Failure{Reason: store.FailureHarness})
 	items := []json.RawMessage{json.RawMessage(`{"type": "thought", "text": "Greet back."}`), json.RawMessage(`{"type": "message", "text": "Hi!"}`)}
-	if _, err := st.RecordTurn(ctx, first.ID, items, false); err != nil {
+	// The record replaces the message with its preview.
+	preview := json.RawMessage(`{"role": "user", "parts": [{"text": "hel... [2 more bytes cut]"}]}`)
+	if _, err := st.RecordTurn(ctx, first.ID, store.Record{Items: items, Message: preview, Cut: true}); err != nil {
 		t.Fatal(err)
 	}
 	second := st.queue(session)
 	ids := []uuid.UUID{first.ID, second.ID}
 
 	messages, err := st.MessagesOf(ctx, ids)
-	if err != nil || len(messages) != 1 || !sameJSON(messages[first.ID], said) {
-		t.Errorf("MessagesOf = %s, %v, want the first turn's message only", messages, err)
+	if err != nil || len(messages) != 1 || !sameJSON(messages[first.ID], preview) {
+		t.Errorf("MessagesOf = %s, %v, want the preview of the first turn's message only", messages, err)
 	}
 	read, err := st.ItemsOf(ctx, ids)
 	if err != nil || len(read) != 1 || len(read[first.ID]) != 2 || !sameJSON(read[first.ID][0], items[0]) || !sameJSON(read[first.ID][1], items[1]) {

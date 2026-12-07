@@ -158,6 +158,7 @@ func TestSupervisorSettings(t *testing.T) {
 			"AVIARY_MAX_TURN_SECONDS":          "1800",
 			"AVIARY_MAX_TOOL_OUTPUT_BYTES":     "65536",
 			"AVIARY_MAX_MESSAGE_BYTES":         "16777216",
+			"AVIARY_PREVIEW_BYTES":             "2048",
 			"AVIARY_SUBSTRATE_EGRESS_GATEWAY":  "spiffe://cluster.local/ns/ate-system/sa/atenet-egress",
 		}},
 		{values: "set", want: map[string]string{
@@ -190,6 +191,7 @@ func TestSupervisorSettings(t *testing.T) {
 			"AVIARY_MAX_TURN_SECONDS":          "7200",
 			"AVIARY_MAX_TOOL_OUTPUT_BYTES":     "23",
 			"AVIARY_MAX_MESSAGE_BYTES":         "37",
+			"AVIARY_PREVIEW_BYTES":             "0",
 		}},
 		{values: "external", want: map[string]string{
 			"AVIARY_DATABASE_URL": "secret database aviary",

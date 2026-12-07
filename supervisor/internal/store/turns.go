@@ -340,27 +340,44 @@ func (s *Store) FollowTurn(ctx context.Context, turnID uuid.UUID) (FollowedTurn,
 	return followed, nil
 }
 
-// RecordTurn writes the items of the ended turn, what the agent said and did
-// in it in the order in which each item began, unless they are written.
-// incomplete reports that the event log had lost the turn's events, so that
-// items are missing. It reports whether it wrote the items.
-func (s *Store) RecordTurn(ctx context.Context, id uuid.UUID, items []json.RawMessage, incomplete bool) (bool, error) {
+// Record is what the store keeps of an ended turn.
+type Record struct {
+	// Items are what the agent said and did in the turn, in the order in
+	// which each item began.
+	Items []json.RawMessage
+	// Message replaces the message that began the turn, unless it is nil.
+	Message json.RawMessage
+	// Incomplete reports that the event log had lost the turn's events, so
+	// that items are missing.
+	Incomplete bool
+	// Cut reports that a text of the items or the message is cut.
+	Cut bool
+}
+
+// RecordTurn writes the record of the ended turn, unless it is written. It
+// reports whether it wrote the record.
+func (s *Store) RecordTurn(ctx context.Context, id uuid.UUID, record Record) (bool, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return false, err
 	}
 	defer tx.Rollback(ctx)
 	queries := s.queries.WithTx(tx)
-	recorded, err := queries.RecordTurn(ctx, db.RecordTurnParams{ID: id, Incomplete: incomplete})
+	recorded, err := queries.RecordTurn(ctx, db.RecordTurnParams{ID: id, Incomplete: record.Incomplete, Cut: record.Cut})
 	if err != nil || recorded == 0 {
 		return false, err
 	}
-	if len(items) > 0 {
-		encoded := make([][]byte, len(items))
-		for i, item := range items {
+	if len(record.Items) > 0 {
+		encoded := make([][]byte, len(record.Items))
+		for i, item := range record.Items {
 			encoded[i] = item
 		}
 		if err := queries.CreateTurnItems(ctx, db.CreateTurnItemsParams{TurnID: id, Items: encoded}); err != nil {
+			return false, err
+		}
+	}
+	if record.Message != nil {
+		if err := queries.SetTurnMessage(ctx, db.SetTurnMessageParams{TurnID: id, Message: record.Message}); err != nil {
 			return false, err
 		}
 	}
@@ -394,19 +411,6 @@ func (s *Store) TurnPlace(ctx context.Context, id uuid.UUID) (space, session uui
 		return uuid.Nil, uuid.Nil, ErrNotFound
 	}
 	return place.SpaceID, place.SessionID, err
-}
-
-// TurnItems returns the items of the turn as RecordTurn wrote them.
-func (s *Store) TurnItems(ctx context.Context, id uuid.UUID) ([]json.RawMessage, error) {
-	rows, err := s.queries.ListTurnItems(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	items := make([]json.RawMessage, len(rows))
-	for i, row := range rows {
-		items[i] = row
-	}
-	return items, nil
 }
 
 // MessagesOf returns the messages that began the turns, as their senders
@@ -679,7 +683,7 @@ func turnFrom(row db.Turn) Turn {
 		ID: row.ID, SessionID: row.SessionID, Seq: int(row.Seq), State: row.State,
 		CreatedAt: row.CreatedAt, StartedAt: row.StartedAt, CancelRequestedAt: row.CancelRequestedAt,
 		EndedAt: row.EndedAt, WaitingSince: row.WaitingSince, StopReason: row.StopReason,
-		RecordedAt: row.RecordedAt, RecordIncomplete: row.RecordIncomplete,
+		RecordedAt: row.RecordedAt, RecordIncomplete: row.RecordIncomplete, RecordCut: row.RecordCut,
 		ForgottenAt: row.ForgottenAt, ForgottenAfter: row.ForgottenAfter,
 	}
 	if row.FailureReason != nil {

@@ -321,9 +321,11 @@ type Turn struct {
 	CancelledBy Person
 	// RecordedAt is when the items of the ended turn were written, and
 	// RecordIncomplete reports whether the event log had lost the turn's
-	// events by then, so that its items are missing.
+	// events by then, so that its items are missing. RecordCut reports
+	// whether the record cut a text, which the turn's original has whole.
 	RecordedAt       *time.Time
 	RecordIncomplete bool
+	RecordCut        bool
 	// ForgottenAt is when the Supervisor learned that the agent no longer
 	// remembers the turn, as after the session's sandbox went back to an
 	// earlier snapshot. ForgottenAfter is the turn's approval request up to

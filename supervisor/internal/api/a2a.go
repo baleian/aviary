@@ -493,22 +493,20 @@ func (h a2aHandler) stream(ctx context.Context, turn store.Turn, historyLength *
 		yield(nil, err)
 		return
 	}
-	items, err := itemsOf(ctx, h.store, turn, record)
+	got, err := h.content(ctx, turn, record, false)
 	if err != nil {
 		yield(nil, err)
 		return
 	}
-	message, err := h.messageOf(ctx, turn, historyLength)
-	if err != nil {
-		yield(nil, err)
-		return
+	if historyLength != nil && *historyLength <= 0 {
+		got.message = nil
 	}
 	names, err := h.namesOf(ctx, turn)
 	if err != nil {
 		yield(nil, err)
 		return
 	}
-	task, err := taskOf(ctx, turn, names, items, record, message, true)
+	task, err := taskOf(ctx, turn, names, got.items, record, got.message, true)
 	if err != nil {
 		yield(nil, err)
 		return

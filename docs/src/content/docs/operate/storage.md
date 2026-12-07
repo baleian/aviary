@@ -6,10 +6,12 @@ description: Where Aviary keeps its records, what is said in turns, and the snap
 ## The database
 
 PostgreSQL keeps the agents, model providers, MCP servers, sessions and
-turns: each turn's message, how it ran, and, once it has ended, what the
-agent said and did in it. Substrate keeps its records in the same database,
-in a schema of its own. See
-[Installation](./installation.md#your-own-database).
+turns: each turn's message, how it ran, and, once it has ended, a preview
+of what was said and done in it, with each text cut to
+`database.previewBytes`, 2 KiB by default. The turn's
+[original](#conversations) has the rest, which clients read when they ask
+for the turn whole. Substrate keeps its records in the same database, in a
+schema of its own. See [Installation](./installation.md#your-own-database).
 
 Provider keys and header values are stored in plain text, or encrypted if
 they are given as secrets: see

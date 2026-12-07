@@ -1764,10 +1764,11 @@ func (i *installation) recorded(id uuid.UUID) store.Turn {
 // the fields of each item in order.
 func (i *installation) items(id uuid.UUID) string {
 	i.t.Helper()
-	items, err := i.store.TurnItems(ctx, id)
+	byTurn, err := i.store.ItemsOf(ctx, []uuid.UUID{id})
 	if err != nil {
 		i.t.Fatal(err)
 	}
+	items := byTurn[id]
 	decoded := make([]any, len(items))
 	for n, item := range items {
 		if err := json.Unmarshal(item, &decoded[n]); err != nil {

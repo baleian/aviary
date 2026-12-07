@@ -81,6 +81,7 @@ seconds or bytes is a whole number.
 
 | Value | Default | |
 | --- | --- | --- |
+| `database.previewBytes` | `2048` | Bytes of each text of an ended turn, such as a tool's output, that the database keeps as the turn's preview, which a list of turns has. The object storage keeps the turn whole. `0`: every text whole. |
 | `database.external.secret` | `""` | A Secret with the connection strings of Substrate's owner and read-write users and of Aviary's user, under the keys `substrateOwner`, `substrateReadWrite` and `aviary`, in both `ate-system` and the release namespace. |
 | `database.external.substrateOwner`, `substrateReadWrite`, `aviary` | `""` | The connection strings, of which the chart makes its Secrets when `secret` is empty. All three, or none. |
 | `database.postgres.image` | `postgres:18.7` by digest | The chart's PostgreSQL, when `database.external` names none. |

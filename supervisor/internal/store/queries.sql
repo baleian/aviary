@@ -312,16 +312,16 @@ where turns.id = @id;
 
 -- name: RecordTurn :execrows
 -- Records that the items of the ended turn are written, unless they are.
-update turns set recorded_at = now(), record_incomplete = @incomplete
+update turns set recorded_at = now(), record_incomplete = @incomplete, record_cut = @cut
 where id = @id and ended_at is not null and recorded_at is null;
+
+-- name: SetTurnMessage :exec
+update turn_messages set message = @message where turn_id = @turn_id;
 
 -- name: CreateTurnItems :exec
 insert into turn_items (turn_id, seq, item)
 select @turn_id::uuid, item.seq::integer, item.value
 from unnest(@items::jsonb[]) with ordinality as item(value, seq);
-
--- name: ListTurnItems :many
-select item from turn_items where turn_id = @turn_id order by seq;
 
 -- name: ListTurnsMessages :many
 select turn_id, message from turn_messages where turn_id = any(@turn_ids::uuid[]);

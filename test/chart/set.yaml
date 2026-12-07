@@ -66,6 +66,8 @@ limits:
   maxTurnSeconds: 7200
   maxToolOutputBytes: 23
   maxMessageBytes: 37
+database:
+  previewBytes: 0
 events:
   retentionSeconds: 600
 objectStorage:

@@ -179,7 +179,7 @@ func (a *api) respondSessions(w http.ResponseWriter, r *http.Request, agents []u
 	if err != nil {
 		return err
 	}
-	mine, err := queryBool(r, "mine")
+	mine, err := queryBool(r, "mine", false)
 	if err != nil {
 		return err
 	}
@@ -371,8 +371,8 @@ func (a *api) endSession(w http.ResponseWriter, r *http.Request) error {
 
 // listTurns lists the session's turns, newest first, a page at a time: limit
 // turns with numbers below before. Each has its message, as its sender sent
-// it, and its items: from the store once the turn's record is written there,
-// and else as the turn's events in the log have them so far.
+// it, and its items: as the preview that the store keeps of an ended turn,
+// or whole with preview=false.
 func (a *api) listTurns(w http.ResponseWriter, r *http.Request) error {
 	session, err := a.session(r)
 	if err != nil {
@@ -386,50 +386,72 @@ func (a *api) listTurns(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	ctx := r.Context()
-	turns, err := a.store.Turns(ctx, session.ID, before, limit)
+	previews, err := queryBool(r, "preview", true)
 	if err != nil {
 		return err
 	}
-	ids := make([]uuid.UUID, len(turns))
-	for i, turn := range turns {
-		ids[i] = turn.ID
-	}
-	messages, err := a.store.MessagesOf(ctx, ids)
+	turns, err := a.store.Turns(r.Context(), session.ID, before, limit)
 	if err != nil {
 		return err
 	}
-	items, err := a.store.ItemsOf(ctx, ids)
+	shown, err := a.turnsShown(r.Context(), turns, previews)
 	if err != nil {
 		return err
+	}
+	respond(w, http.StatusOK, v1.Turns{Turns: shown})
+	return nil
+}
+
+// getTurn returns the session's turn whole.
+func (a *api) getTurn(w http.ResponseWriter, r *http.Request) error {
+	session, err := a.session(r)
+	if err != nil {
+		return err
+	}
+	id, err := pathID(r, "turn")
+	if err != nil {
+		return err
+	}
+	turn, err := a.store.Turn(r.Context(), id)
+	switch {
+	case errors.Is(err, store.ErrNotFound) || err == nil && turn.SessionID != session.ID:
+		return errNotFound
+	case err != nil:
+		return err
+	}
+	shown, err := a.turnsShown(r.Context(), []store.Turn{turn}, false)
+	if err != nil {
+		return err
+	}
+	respond(w, http.StatusOK, shown[0])
+	return nil
+}
+
+// turnsShown returns the turns as a response shows them, each with its
+// message and its items, as contents returns them.
+func (a *api) turnsShown(ctx context.Context, turns []store.Turn, previews bool) ([]v1.Turn, error) {
+	contents, err := a.contents(ctx, turns, previews)
+	if err != nil {
+		return nil, err
 	}
 	names := map[store.Person]string{}
 	shown := make([]v1.Turn, len(turns))
 	for i, turn := range turns {
 		shown[i] = turnShown(turn)
-		shown[i].Message, shown[i].Items, shown[i].Incomplete = messages[turn.ID], items[turn.ID], turn.RecordIncomplete
+		got := contents[turn.ID]
+		shown[i].Message, shown[i].Items, shown[i].Incomplete = got.message, got.items, turn.RecordIncomplete
 		shown[i].ForgottenAt = turn.ForgottenAt
 		if turn.ForgottenAfter != nil {
 			shown[i].ForgottenAfter = *turn.ForgottenAfter
 		}
-		if turn.RecordedAt == nil {
-			record, _, err := a.events.Record(ctx, turn.ID)
-			if err != nil {
-				return err
-			}
-			if shown[i].Items, err = record.Items(); err != nil {
-				return err
-			}
-		}
 		if shown[i].Sender, err = a.personShown(ctx, turn.Sender, names); err != nil {
-			return err
+			return nil, err
 		}
 		if shown[i].CancelledBy, err = a.cancellerShown(ctx, turn, names); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	respond(w, http.StatusOK, v1.Turns{Turns: shown})
-	return nil
+	return shown, nil
 }
 
 // sessionEvents streams the session's events, as server-sent events: first

@@ -19,6 +19,7 @@ import (
 	"aviary/supervisor/internal/events"
 	"aviary/supervisor/internal/metrics"
 	"aviary/supervisor/internal/objects"
+	"aviary/supervisor/internal/preview"
 	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/store"
 )
@@ -108,6 +109,9 @@ type Config struct {
 	// Objects is the object storage that keeps the originals of the ended
 	// turns.
 	Objects *objects.Store
+	// PreviewBytes is how many bytes of each text of an ended turn the store
+	// keeps: the turn's original has the rest. Zero keeps every text whole.
+	PreviewBytes int
 	// Sweep and CancelGrace default to the constants of the same name.
 	Sweep       time.Duration
 	CancelGrace time.Duration
@@ -195,6 +199,12 @@ func (d *Driver) Wake() {
 	default:
 		// A pending wake-up covers this one.
 	}
+}
+
+// PreviewBytes returns how many bytes of each text of an ended turn the
+// store keeps, or 0 if it keeps every text whole.
+func (d *Driver) PreviewBytes() int {
+	return d.config.PreviewBytes
 }
 
 // MaxAgentDepth returns how many agents a chain of agents may hold below the
@@ -695,9 +705,10 @@ func (d *Driver) cancellerOf(ctx context.Context, turn store.Turn) string {
 	return name
 }
 
-// write writes the original of the ended turn to the object storage and its
-// record to the store, both from the turn's events, and then lets the event
-// log forget the turn. started reports whether the turn's harness had the
+// write writes the original of the ended turn to the object storage, made of
+// its message and its events, and then its record to the store, a preview of
+// the turn with each text cut to PreviewBytes, and then lets the event log
+// forget the turn. started reports whether the turn's harness had the
 // message: if the log no longer has anything from the turn's runner, the
 // record is incomplete.
 func (d *Driver) write(ctx context.Context, turnID uuid.UUID, started bool) error {
@@ -713,11 +724,26 @@ func (d *Driver) write(ctx context.Context, turnID uuid.UUID, started bool) erro
 	if err != nil {
 		return err
 	}
-	// The record says that the original is written.
-	if err := d.keep(ctx, turnID, all); err != nil {
+	message, err := d.store.TurnMessage(ctx, turnID)
+	if err != nil {
 		return err
 	}
-	if _, err := d.store.RecordTurn(ctx, turnID, items, started && received == 0); err != nil {
+	// The record says that the original is written.
+	if err := d.keep(ctx, turnID, message, all); err != nil {
+		return err
+	}
+	record := store.Record{Items: make([]json.RawMessage, len(items)), Incomplete: started && received == 0}
+	var cut bool
+	if record.Message, record.Cut, err = preview.Cut(message, d.config.PreviewBytes); err != nil {
+		return err
+	}
+	for i, item := range items {
+		if record.Items[i], cut, err = preview.Cut(item, d.config.PreviewBytes); err != nil {
+			return err
+		}
+		record.Cut = record.Cut || cut
+	}
+	if _, err := d.store.RecordTurn(ctx, turnID, record); err != nil {
 		return err
 	}
 	return d.events.Retire(ctx, turnID)

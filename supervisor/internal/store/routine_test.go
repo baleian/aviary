@@ -106,10 +106,11 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 	must("UnrecordedTurns", err)
 	_, _, err = st.TurnPlace(ctx, turn.ID)
 	must("TurnPlace", err)
-	_, err = st.RecordTurn(ctx, turn.ID, []json.RawMessage{json.RawMessage(`{"type": "message", "text": "Hi!"}`)}, false)
+	_, err = st.RecordTurn(ctx, turn.ID, store.Record{
+		Items:   []json.RawMessage{json.RawMessage(`{"type": "message", "text": "Hi!"}`)},
+		Message: json.RawMessage(`{"role": "user", "parts": [{"text": "Hello"}]}`),
+	})
 	must("RecordTurn", err)
-	_, err = st.TurnItems(ctx, turn.ID)
-	must("TurnItems", err)
 	_, err = st.ItemsOf(ctx, []uuid.UUID{turn.ID, behind.ID})
 	must("ItemsOf", err)
 	_, err = st.MessagesOf(ctx, []uuid.UUID{turn.ID, behind.ID})

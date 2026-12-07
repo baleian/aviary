@@ -199,9 +199,14 @@ limits:
 
 # One PostgreSQL database for Agent Substrate and Aviary, each with a schema
 # of its own: substrate and aviary. It keeps the registered agents, providers
-# and MCP servers, and the sessions and their turns, but not what is said in
-# them.
+# and MCP servers, the sessions and their turns, and a preview of what was
+# said and done in each turn that ended, whose original the object storage
+# keeps.
 database:
+  # Bytes of each text of a turn that ended that the database keeps, such as
+  # a tool's output: clients read the rest from the turn's original. 0 keeps
+  # every text whole.
+  previewBytes: 2048
   # An existing PostgreSQL, 13 or later, prepared once with the scripts that
   # the chart package has in files/. Empty: the chart's PostgreSQL below.
   external:
