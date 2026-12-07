@@ -20,6 +20,24 @@ func TestDiffSummaryAndPreview(t *testing.T) {
 	}
 }
 
+// What the agent says that is not text shows by its name or its type.
+func TestWhatTheAgentSaysBesidesText(t *testing.T) {
+	b := blockOf(v1.Turn{ID: "t1", State: v1.TurnCompleted})
+	b.apply("message.delta", []byte(`{"text": "Here:", "begins": true}`))
+	b.apply("message.delta", []byte(`{"content": {"type": "image", "data": "AAAA", "mimeType": "image/png"}, "begins": true}`))
+	b.apply("message.delta", []byte(`{"content": {"type": "resource_link", "uri": "file:///a.csv", "name": "a.csv"}}`))
+	b.apply("message.delta", []byte(`{"text": "Done.", "begins": true}`))
+	if len(b.items) != 3 || len(b.items[1].Content) != 2 {
+		t.Fatalf("items = %+v", b.items)
+	}
+	shown := ansi.Strip(b.render(view{width: 80}))
+	for _, want := range []string{"Here:", "[image/png]", "[a.csv]", "Done."} {
+		if !strings.Contains(shown, want) {
+			t.Errorf("the turn does not show %q:\n%s", want, shown)
+		}
+	}
+}
+
 // A turn's end and an approval tell who cancelled and who answered.
 func TestWhoCancelledAndAnswered(t *testing.T) {
 	alice := &v1.Sender{Issuer: "i", Subject: "s", Name: "alice"}

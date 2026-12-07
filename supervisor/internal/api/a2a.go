@@ -575,11 +575,19 @@ func (h a2aHandler) stream(ctx context.Context, turn store.Turn, historyLength *
 			default:
 				delta := add(ctx, record, turn.ID, event)
 				begins = delta.Begins
-				if delta.Text != "" && !delta.Thought {
+				var piece *a2a.Part
+				switch {
+				case delta.Thought:
+				case delta.Block != nil:
+					piece = partOf(delta.Block)
+				case delta.Text != "":
 					if delta.Begins && said {
 						delta.Text = "\n\n" + delta.Text
 					}
-					chunk := a2a.NewArtifactUpdateEvent(task, responseArtifact, a2a.NewTextPart(delta.Text))
+					piece = a2a.NewTextPart(delta.Text)
+				}
+				if piece != nil {
+					chunk := a2a.NewArtifactUpdateEvent(task, responseArtifact, piece)
 					chunk.Artifact.Name, chunk.Append = responseArtifact, said
 					said = true
 					told = chunk

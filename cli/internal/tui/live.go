@@ -139,17 +139,25 @@ func (b *turnBlock) apply(eventType string, data json.RawMessage) (title string)
 	switch eventType {
 	case "message.delta", "thought.delta":
 		var piece struct {
-			Text   string `json:"text"`
-			Begins bool   `json:"begins"`
+			Text    string   `json:"text"`
+			Content *content `json:"content"`
+			Begins  bool     `json:"begins"`
 		}
 		_ = json.Unmarshal(data, &piece)
 		kind := "message"
 		if eventType == "thought.delta" {
 			kind = "thought"
 		}
-		if last := len(b.items) - 1; !piece.Begins && last >= 0 && b.items[last].Type == kind {
+		last := len(b.items) - 1
+		continues := !piece.Begins && last >= 0 && b.items[last].Type == kind && (len(b.items[last].Content) > 0) == (piece.Content != nil)
+		switch {
+		case piece.Content != nil && continues:
+			b.items[last].Content = append(b.items[last].Content, *piece.Content)
+		case piece.Content != nil:
+			b.items = append(b.items, item{Type: kind, Content: []content{*piece.Content}})
+		case continues:
 			b.items[last].Text += piece.Text
-		} else {
+		default:
 			b.items = append(b.items, item{Type: kind, Text: piece.Text})
 		}
 	case "tool.call":

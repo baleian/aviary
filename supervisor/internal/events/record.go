@@ -71,7 +71,8 @@ func (s *Streams) Record(ctx context.Context, turnID uuid.UUID) (*Record, string
 // order in which each item began, and the approval requests of its harness.
 // An item is a JSON object with a type:
 //
-//   - message and thought hold the text of consecutive deltas.
+//   - message and thought hold the text of consecutive deltas, or the
+//     content blocks of consecutive deltas that are not text, in content.
 //   - tool_call holds the fields of the tool.call event, as updated by
 //     tool.update events.
 //   - plan holds the entries of the last plan.update.
@@ -94,9 +95,11 @@ func NewRecord() *Record {
 
 type item struct {
 	kind string
-	// messageID and text are set for messages and thoughts.
+	// messageID is set for messages and thoughts, and either text or blocks,
+	// the content blocks that are not text.
 	messageID string
 	text      strings.Builder
+	blocks    []json.RawMessage
 	// fields is set for all other kinds.
 	fields map[string]json.RawMessage
 }
@@ -125,10 +128,11 @@ type answered struct {
 	By       *Person         `json:"by,omitempty"`
 }
 
-// Delta is the text that an event adds to what the agent says or thinks in
-// a turn.
+// Delta is the text, or the content block that is not text, that an event
+// adds to what the agent says or thinks in a turn.
 type Delta struct {
-	Text string
+	Text  string
+	Block json.RawMessage
 	// Begins reports whether the text begins an item. Otherwise it continues
 	// the turn's last item.
 	Begins bool
@@ -256,9 +260,10 @@ func (r *Record) ask(eventType, data string, fields map[string]json.RawMessage) 
 	return nil
 }
 
-// say adds a message or thought delta, and returns the text that it adds.
-// It extends the last item if that is the same message or thought, and
-// starts a new item otherwise.
+// say adds a message or thought delta, and returns the text or the block
+// that it adds. It extends the last item if that is the same message or
+// thought, of text or of blocks as the delta is, and starts a new item
+// otherwise.
 func (r *Record) say(kind string, fields map[string]json.RawMessage) (Delta, error) {
 	var said Delta
 	if piece, found := fields["text"]; found {
@@ -266,7 +271,10 @@ func (r *Record) say(kind string, fields map[string]json.RawMessage) (Delta, err
 			return Delta{}, err
 		}
 	}
-	if said.Text == "" {
+	if block, found := fields["content"]; found && string(block) != "null" {
+		said.Text, said.Block = "", block
+	}
+	if said.Text == "" && said.Block == nil {
 		return Delta{}, nil
 	}
 	messageID := string(fields["message_id"])
@@ -274,12 +282,16 @@ func (r *Record) say(kind string, fields map[string]json.RawMessage) (Delta, err
 	if len(r.items) > 0 {
 		last = r.items[len(r.items)-1]
 	}
-	if last == nil || last.kind != kind || last.messageID != messageID {
+	if last == nil || last.kind != kind || last.messageID != messageID || (last.blocks != nil) != (said.Block != nil) {
 		last = r.begin(kind)
 		last.messageID = messageID
 		said.Begins = true
 	}
-	last.text.WriteString(said.Text)
+	if said.Block != nil {
+		last.blocks = append(last.blocks, said.Block)
+	} else {
+		last.text.WriteString(said.Text)
+	}
 	said.Thought = kind == itemThought
 	return said, nil
 }
@@ -297,6 +309,13 @@ func (r *Record) Items() ([]json.RawMessage, error) {
 		var object any
 		switch item.kind {
 		case itemMessage, itemThought:
+			if item.blocks != nil {
+				object = struct {
+					Type    string            `json:"type"`
+					Content []json.RawMessage `json:"content"`
+				}{item.kind, item.blocks}
+				break
+			}
 			object = struct {
 				Type string `json:"type"`
 				Text string `json:"text"`

@@ -122,12 +122,14 @@ the turn's session.
 - **`artifacts`** has the artifact `response` once the agent has said
   something: what the agent has said so far, with a text part for each of
   its messages. The parts read as one text: each part after the first
-  begins with a blank line. What else the agent did is in the turn's record,
+  begins with a blank line. What the agent says that is not text, such as
+  a picture, is a part of its own: its bytes as `raw`, a link as `url`, and
+  any other ACP content block as `data`. What else the agent did is in the turn's record,
   which a caller of the [activity extension](../extensions/activity/v1.md)
   gets with the task.
 - **`history`** has the turn's messages, in order: the message that began
   it, as its sender sent it; what the agent said, a message for each of its
-  messages; and for each [approval request](#approvals), the question that
+  messages, with the parts that are not text together; and for each [approval request](#approvals), the question that
   the task's status asked and the answer that was taken, as its sender sent
   it. A request's `historyLength` keeps no more than that many of the
   latest: `0` keeps none.

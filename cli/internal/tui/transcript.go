@@ -207,7 +207,7 @@ func (b *turnBlock) render(v view) string {
 	previous := ""
 	for i := range b.items {
 		it := &b.items[i]
-		if it.Type == "message" && strings.TrimSpace(it.Text) == "" {
+		if it.Type == "message" && strings.TrimSpace(it.Text) == "" && len(it.Content) == 0 {
 			continue
 		}
 		if previous == "" && v.agent != "" && (it.Type == "message" || it.Type == "thought" || it.Type == "tool_call") {
@@ -217,6 +217,10 @@ func (b *turnBlock) render(v view) string {
 			lines = append(lines, "")
 		}
 		previous = it.Type
+		if (it.Type == "message" || it.Type == "thought") && len(it.Content) > 0 {
+			lines = append(lines, blockLines(it.Content, width)...)
+			continue
+		}
 		switch it.Type {
 		case "message":
 			// A message that is still being said is plain until it is whole.
@@ -325,7 +329,8 @@ func planMark(status string) string {
 }
 
 // content is an entry of what a tool call does, as the runner tells it: a
-// content block such as text, a diff, or a terminal.
+// content block such as text, a diff, or a terminal. A message or a thought
+// holds the blocks that are not text as such entries too.
 type content struct {
 	Type       string `json:"type"`
 	Text       string `json:"text"`
@@ -333,6 +338,8 @@ type content struct {
 	OldText    string `json:"old_text"`
 	NewText    string `json:"new_text"`
 	TerminalID string `json:"terminal_id"`
+	Name       string `json:"name"`
+	MimeType   string `json:"mimeType"`
 }
 
 // diffLine is a line of a diff: its sign, - or +, and its text.
@@ -432,6 +439,23 @@ func diffPreview(entry content, heading bool, limit, width int) []string {
 	}
 	if more := len(rows) - limit; more > 0 {
 		lines = append(lines, mutedStyle.Render(fmt.Sprintf("… %d more lines", more)))
+	}
+	return lines
+}
+
+// blockLines returns a line for each block of what the agent says or thinks
+// that is not text, such as a picture: its name or its type.
+func blockLines(entries []content, width int) []string {
+	lines := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		name := entry.Name
+		if name == "" {
+			name = entry.MimeType
+		}
+		if name == "" {
+			name = entry.Type
+		}
+		lines = append(lines, "  "+mutedStyle.Render(cut("["+name+"]", width-2)))
 	}
 	return lines
 }

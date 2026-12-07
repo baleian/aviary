@@ -11,8 +11,8 @@ use serde_json::{Value, json};
 /// event. Returns `None` for updates that are not reported.
 pub fn of(update: SessionUpdate) -> Option<(&'static str, Value)> {
     match update {
-        SessionUpdate::AgentMessageChunk(chunk) => Some(("message.delta", delta(chunk)?)),
-        SessionUpdate::AgentThoughtChunk(chunk) => Some(("thought.delta", delta(chunk)?)),
+        SessionUpdate::AgentMessageChunk(chunk) => Some(("message.delta", delta(chunk))),
+        SessionUpdate::AgentThoughtChunk(chunk) => Some(("thought.delta", delta(chunk))),
         SessionUpdate::ToolCall(call) => Some((
             "tool.call",
             object([
@@ -135,21 +135,25 @@ fn failure(status: Option<ToolCallStatus>, content: Option<&[ToolCallContent]>) 
     (!text.is_empty()).then(|| json!(text.join("\n")))
 }
 
-/// Returns the data of a message or thought chunk. Only text is reported:
-/// other content, such as images, returns `None`.
-fn delta(chunk: ContentChunk) -> Option<Value> {
-    match chunk.content {
-        ContentBlock::Text(content) => Some(object([
-            ("text", Some(json!(content.text))),
-            (
-                "message_id",
-                chunk
-                    .message_id
-                    .map(|message_id| json!(message_id.to_string())),
-            ),
-        ])),
-        _ => None,
-    }
+/// Returns the data of a message or thought chunk: its text, or a content
+/// block that is not text, such as an image, as the harness sent it.
+fn delta(chunk: ContentChunk) -> Value {
+    let (name, piece) = match chunk.content {
+        ContentBlock::Text(content) => ("text", json!(content.text)),
+        block => (
+            "content",
+            serde_json::to_value(&block).unwrap_or(Value::Null),
+        ),
+    };
+    object([
+        (name, Some(piece)),
+        (
+            "message_id",
+            chunk
+                .message_id
+                .map(|message_id| json!(message_id.to_string())),
+        ),
+    ])
 }
 
 /// Returns the data of an approval.requested event.
@@ -262,12 +266,29 @@ mod tests {
     }
 
     #[test]
+    fn message_chunks_that_are_not_text_are_events_with_their_blocks() {
+        let picture = json!({"type": "image", "data": "iVBORw0KGgo=", "mimeType": "image/png"});
+        let said = update(json!({
+            "sessionUpdate": "agent_message_chunk", "content": picture, "messageId": "m1",
+        }));
+        assert_eq!(
+            of(said),
+            Some((
+                "message.delta",
+                json!({"content": picture, "message_id": "m1"})
+            ))
+        );
+        let link = json!({"type": "resource_link", "uri": "file:///home/workspace/a.csv", "name": "a.csv"});
+        let thought = update(json!({"sessionUpdate": "agent_thought_chunk", "content": link}));
+        assert_eq!(
+            of(thought),
+            Some(("thought.delta", json!({"content": link})))
+        );
+    }
+
+    #[test]
     fn unreported_updates_are_dropped() {
         for dropped in [
-            json!({
-                "sessionUpdate": "agent_message_chunk",
-                "content": {"type": "image", "data": "", "mimeType": "image/png"},
-            }),
             json!({
                 "sessionUpdate": "user_message_chunk",
                 "content": {"type": "text", "text": "Hello"},
