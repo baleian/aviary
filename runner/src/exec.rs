@@ -1,6 +1,6 @@
 //! Commands that a person runs in the sandbox, as the agent's user and in its
-//! workspace, over a WebSocket that speaks Kubernetes' exec protocol,
-//! v5.channel.k8s.io:
+//! workspace, confined as crate::confine tells, over a WebSocket that speaks
+//! Kubernetes' exec protocol, v5.channel.k8s.io:
 //!
 //!   GET /exec?command=…&tty=…&stdin=…   runs a command, a login shell by default
 //!
@@ -8,7 +8,8 @@
 //! its output, 2 its error output, 3 the status with which it ended, as JSON,
 //! 4 a new size of its terminal, as JSON, and 255 closes a channel, as
 //! [255, 0] closes the input. With a terminal, the error output is on 1 too.
-//! A connection that closes before the command ends hangs it up.
+//! A connection that closes before the command ends hangs it up, which ends
+//! every process that it started.
 
 use std::env;
 use std::os::unix::process::ExitStatusExt;
@@ -26,6 +27,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Child;
 use tokio::sync::mpsc;
 
+use crate::confine::Confined;
 use crate::harness;
 
 /// The protocol that a client of the exec request speaks.
@@ -45,6 +47,13 @@ const HANG_UP_GRACE: Duration = Duration::from_secs(2);
 /// How long the output of a command that has ended may go on, as that of a
 /// process that it left running.
 const DRAIN: Duration = Duration::from_secs(1);
+
+/// Where the tools that a command runs keep their caches, as the home is
+/// read-only to it.
+const CACHES: [(&str, &str); 2] = [
+    ("XDG_CACHE_HOME", "/tmp/.cache"),
+    ("npm_config_cache", "/tmp/.npm"),
+];
 
 /// What the exec request asks for.
 struct Asked {
@@ -242,13 +251,20 @@ fn start_in_terminal(asked: &Asked, frames: mpsc::Sender<Vec<u8>>) -> Result<Sta
     pty.resize(pty_process::Size::new(24, 80))
         .map_err(|error| format!("size the terminal: {error}"))?;
     let (program, arguments) = program(asked)?;
-    let child = pty_process::Command::new(&program)
-        .args(arguments)
-        .envs(environment(true)?)
-        .current_dir(workspace()?)
-        .kill_on_drop(true)
+    let environment = environment(true)?;
+    located(&program, &environment)?;
+    let workspace = workspace()?;
+    let confined = Confined::new(&program, &arguments, &workspace)?;
+    let command = pty_process::Command::new(&confined.program)
+        .args(&confined.arguments)
+        .envs(environment)
+        .current_dir(workspace)
+        .kill_on_drop(true);
+    // SAFETY: what the child runs before bubblewrap only changes the flags of
+    // descriptors.
+    let child = unsafe { command.pre_exec(confined.inherit()) }
         .spawn(pts)
-        .map_err(|error| format!("start {program}: {error}"))?;
+        .map_err(|error| format!("start {}: {error}", confined.program.display()))?;
     let (output, input) = pty.into_split();
     tokio::spawn(pass(output, OUTPUT, frames));
     Ok(Started {
@@ -263,10 +279,15 @@ fn start_in_terminal(asked: &Asked, frames: mpsc::Sender<Vec<u8>>) -> Result<Sta
 /// channels 1 and 2.
 fn start_with_pipes(asked: &Asked, frames: mpsc::Sender<Vec<u8>>) -> Result<Started, String> {
     let (program, arguments) = program(asked)?;
-    let mut child = tokio::process::Command::new(&program)
-        .args(arguments)
-        .envs(environment(false)?)
-        .current_dir(workspace()?)
+    let environment = environment(false)?;
+    located(&program, &environment)?;
+    let workspace = workspace()?;
+    let confined = Confined::new(&program, &arguments, &workspace)?;
+    let mut command = tokio::process::Command::new(&confined.program);
+    command
+        .args(&confined.arguments)
+        .envs(environment)
+        .current_dir(workspace)
         .stdin(if asked.stdin {
             Stdio::piped()
         } else {
@@ -275,9 +296,12 @@ fn start_with_pipes(asked: &Asked, frames: mpsc::Sender<Vec<u8>>) -> Result<Star
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0)
-        .kill_on_drop(true)
+        .kill_on_drop(true);
+    // SAFETY: as in start_in_terminal.
+    unsafe { command.pre_exec(confined.inherit()) };
+    let mut child = command
         .spawn()
-        .map_err(|error| format!("start {program}: {error}"))?;
+        .map_err(|error| format!("start {}: {error}", confined.program.display()))?;
     let output = child.stdout.take().expect("piped output");
     let errors = child.stderr.take().expect("piped error output");
     tokio::spawn(pass(output, OUTPUT, frames.clone()));
@@ -332,7 +356,31 @@ fn environment(tty: bool) -> Result<Vec<(String, String)>, String> {
     if tty && env::var_os("TERM").is_none() {
         variables.push(("TERM".to_owned(), "xterm-256color".to_owned()));
     }
+    variables.extend(CACHES.map(|(name, value)| (name.to_owned(), value.to_owned())));
     Ok(variables)
+}
+
+/// Checks that the program is a file, as its path or on the PATH of the
+/// environment, so that a command that cannot start fails before bubblewrap
+/// runs it.
+fn located(program: &str, environment: &[(String, String)]) -> Result<(), String> {
+    let found = if program.contains('/') {
+        Path::new(program).is_file()
+    } else {
+        let path = environment
+            .iter()
+            .rev()
+            .find(|(name, _)| name == "PATH")
+            .map(|(_, value)| value.into())
+            .or_else(|| env::var_os("PATH"))
+            .unwrap_or_default();
+        env::split_paths(&path).any(|directory| directory.join(program).is_file())
+    };
+    if found {
+        Ok(())
+    } else {
+        Err(format!("start {program}: No such file or directory"))
+    }
 }
 
 /// Returns the workspace, where the harness works too.

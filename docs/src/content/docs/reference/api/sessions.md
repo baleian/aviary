@@ -223,6 +223,12 @@ the session's sandbox, as the agent's user, in `/home/workspace`, with the
 agent's access to the network. It speaks Kubernetes' exec protocol,
 `v5.channel.k8s.io`, which the request names in `Sec-WebSocket-Protocol`.
 
+The command runs under bubblewrap, in user, PID, IPC and UTS namespaces of
+its own. It can write only to `/home/workspace` and a `/tmp` of its own,
+where tools keep their caches (`XDG_CACHE_HOME`, `npm_config_cache`). It
+does not see the runner or the harness, and it cannot make mounts or
+namespaces.
+
 | Query parameter | |
 | --- | --- |
 | `command` | The program, and then each of its arguments, one parameter each. Without it, a login shell. |
@@ -244,6 +250,5 @@ runs. A command that has no input or output for
 command's status says why in its close frame: with `1000` after that time,
 and with `1001` when the connection to the sandbox is lost or the Supervisor
 stops. When the client closes the WebSocket, the
-command is hung up, as when a terminal closes: what it left running in the
-background goes on. The request is refused with `409 no_sandbox` if the
+command and every process that it started end. The request is refused with `409 no_sandbox` if the
 session has no sandbox, and with `503 no_room` if no worker has room for it.

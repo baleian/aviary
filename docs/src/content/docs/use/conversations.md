@@ -54,7 +54,10 @@ aviary shell 0193a8b0-4f1c-7b22-8e6d-91a3c5f7e2b4
 ```
 
 The shell runs in the session's sandbox as the agent's user, in
-`/home/workspace`, and can do what the agent's commands can. A command after
+`/home/workspace`. It can change the workspace and a `/tmp` of its own,
+which goes when the shell ends. The rest of the sandbox, such as the
+harness's files and the attachments, is read-only to it. It does not see the
+agent's processes, and what it leaves running ends with it. A command after
 `--` runs in place of the shell:
 
 ```bash

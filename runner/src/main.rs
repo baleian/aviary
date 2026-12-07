@@ -66,6 +66,7 @@ use tokio::signal::unix::{SignalKind, signal};
 
 use crate::turn::{Next, Runner, Start, Told};
 
+mod confine;
 mod event;
 mod exec;
 mod files;

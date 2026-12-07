@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -553,6 +554,10 @@ func commandLine(t *testing.T) {
 	if ran := aviary("shell", session, "--", "pwd"); ran != "/home/workspace\n" {
 		t.Errorf("shell -- pwd printed %q", ran)
 	}
+	// It runs confined: the runner is out of sight, and the home read-only.
+	if ran := aviary("shell", session, "--", "sh", "-c", "cat /proc/1/comm; (echo x > /home/.probe) 2>/dev/null || echo home read-only"); ran != "bwrap\nhome read-only\n" {
+		t.Errorf("a confined command printed %q", ran)
+	}
 	shell := exec.CommandContext(context.WithoutCancel(ctx), command, "--server", apiURL, "shell", session, "--", "sh", "-c", "cat; exit 3")
 	shell.Env = append(os.Environ(), "AVIARY_SERVER=")
 	shell.Stdin = strings.NewReader("typed")
@@ -574,14 +579,15 @@ func commandLine(t *testing.T) {
 }
 
 // A command in a terminal wakes up the sandbox of a session that sleeps, and
-// gVisor gives it the terminal.
+// has the terminal under gVisor and bubblewrap.
 func terminal(t *testing.T) {
 	c := talk(t, agentOf(t, harnesses[0]))
 	c.run("say hello")
 	eventually(t, 2*time.Minute, "the idle session's sandbox did not sleep", func() bool {
 		return sessionOf(t, c.session).Sandbox == "asleep"
 	})
-	conn, _, err := websocket.Dial(ctx, apiURL+"/v1/sessions/"+c.session+"/exec?command=tty&tty=true",
+	conn, _, err := websocket.Dial(ctx, apiURL+"/v1/sessions/"+c.session+"/exec?command=sh&command=-c&command="+
+		url.QueryEscape("test -t 0 && test -t 1 && echo terminal")+"&tty=true",
 		&websocket.DialOptions{Subprotocols: []string{"v5.channel.k8s.io"}})
 	if err != nil {
 		t.Fatal(err)
@@ -600,8 +606,8 @@ func terminal(t *testing.T) {
 			status = string(data[1:])
 		}
 	}
-	if !strings.HasPrefix(output, "/dev/pts/") || !strings.Contains(status, `"Success"`) {
-		t.Errorf("tty printed %q and ended with %s; want a terminal", output, status)
+	if !strings.HasPrefix(output, "terminal") || !strings.Contains(status, `"Success"`) {
+		t.Errorf("the command printed %q and ended with %s; want a terminal", output, status)
 	}
 }
 

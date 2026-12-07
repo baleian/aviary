@@ -3,6 +3,7 @@
 mod support;
 
 use std::fs;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use futures::{SinkExt, StreamExt};
@@ -18,11 +19,29 @@ use support::{Home, PATIENCE, Running, Session, runner, start};
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 /// Starts a runner in the home, whose commands find programs as the tests'
-/// do.
-async fn started(home: &Home) -> Running {
+/// do, and run without bubblewrap, or under the one given.
+async fn started_with(home: &Home, bubblewrap: &Path) -> Running {
     let mut command = runner(home);
-    command.env("PATH", std::env::var_os("PATH").unwrap_or_default());
+    command
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("AVIARY_BWRAP", bubblewrap);
     start(command).await
+}
+
+/// Starts a runner in the home whose commands run without bubblewrap.
+async fn started(home: &Home) -> Running {
+    started_with(
+        home,
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/bwrap"),
+    )
+    .await
+}
+
+/// Returns the program on the PATH, if any.
+fn on_path(program: &str) -> Option<PathBuf> {
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .map(|directory| directory.join(program))
+        .find(|path| path.is_file())
 }
 
 /// Opens a command in the runner's sandbox with the query.
@@ -180,4 +199,39 @@ async fn a_client_that_does_not_speak_the_protocol_is_refused() {
     let address = format!("{}/exec", running.url.replacen("http", "ws", 1));
     let refused = tokio_tungstenite::connect_async(address).await;
     assert!(refused.is_err());
+}
+
+/// Under bubblewrap, a command writes only to the workspace and a /tmp of its
+/// own, sees only its own processes, and cannot make namespaces. The test
+/// needs bubblewrap on the PATH.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_runs_confined() {
+    let Some(bubblewrap) = on_path("bwrap") else {
+        eprintln!("skipped: no bwrap on the PATH");
+        return;
+    };
+    let home = Home::new();
+    // Outside /tmp, where the command sees the files as they are, read-only.
+    let outside = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let running = started_with(&home, &bubblewrap).await;
+    let script = format!(
+        "echo x > probe && echo workspace; echo x > /tmp/probe && echo tmp; \
+         (echo x > {}/probe) 2>/dev/null || echo outside read-only; cat /proc/1/comm; \
+         unshare -U true 2>/dev/null || echo no namespaces",
+        outside.path().display()
+    );
+    let query: String = form_urlencoded::Serializer::new(String::new())
+        .append_pair("command", "sh")
+        .append_pair("command", "-c")
+        .append_pair("command", &script)
+        .finish();
+    let mut socket = open(&running, &query).await;
+    let ended = finished(&mut socket).await;
+    assert_eq!(
+        ended.output, "workspace\ntmp\noutside read-only\nbwrap\nno namespaces\n",
+        "{} {}",
+        ended.errors, ended.status
+    );
+    assert!(home.path().join("workspace/probe").is_file());
+    assert!(!outside.path().join("probe").exists());
 }
