@@ -240,7 +240,10 @@ The command can do what the agent can: while a turn runs, it also reaches
 the agent's model provider and MCP servers with their keys. A sleeping
 sandbox wakes up for the command, and does not sleep while the command
 runs. A command that has no input or output for
-`sandbox.idleSeconds` is closed. When the client closes the WebSocket, the
+`sandbox.idleSeconds` is closed. A WebSocket that closes before the
+command's status says why in its close frame: with `1000` after that time,
+and with `1001` when the connection to the sandbox is lost or the Supervisor
+stops. When the client closes the WebSocket, the
 command is hung up, as when a terminal closes: what it left running in the
 background goes on. The request is refused with `409 no_sandbox` if the
 session has no sandbox, and with `503 no_room` if no worker has room for it.

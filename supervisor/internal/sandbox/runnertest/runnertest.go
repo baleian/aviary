@@ -232,7 +232,8 @@ func (rn *Runner) has(r *http.Request) *Turn {
 
 // exec runs a pretend command over a WebSocket of Kubernetes' exec protocol:
 // "echo" says its arguments, "cat" says its input back until the input
-// closes, and any other command fails to start.
+// closes, "drop" drops the connection without a word, as a sandbox that goes
+// away does, and any other command fails to start.
 func exec(w http.ResponseWriter, r *http.Request) {
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{"v5.channel.k8s.io"}})
 	if err != nil {
@@ -265,6 +266,7 @@ func exec(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+	case len(command) > 0 && command[0] == "drop":
 	default:
 		end("Failure")
 	}

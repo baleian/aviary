@@ -95,8 +95,9 @@ func (s *supervisor) idleSandboxes() map[uuid.UUID]bool {
 	return sessions
 }
 
-// A person runs commands in a session's sandbox over a WebSocket. The
-// sandbox is not idle while a command runs in it.
+// A person runs commands in a session's sandbox over a WebSocket, which says
+// why if the sandbox's connection drops first. The sandbox is not idle while
+// a command runs in it.
 func TestRunningCommandsInASandbox(t *testing.T) {
 	t.Parallel()
 	s := install(t, func(config *driver.Config) { config.Idle = time.Hour }).supervisor()
@@ -121,6 +122,14 @@ func TestRunningCommandsInASandbox(t *testing.T) {
 	writeTo(t, cat, 255, "\x00")
 	if got := read(t, cat); got.output != "to do" || got.closed.Code != websocket.StatusNormalClosure {
 		t.Errorf("cat sent %+v", got)
+	}
+
+	drop, err := s.opened(session, "command=drop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := read(t, drop); got.closed.Code != websocket.StatusGoingAway || got.closed.Reason != "the connection to the sandbox was lost" {
+		t.Errorf("a command whose sandbox's connection dropped closed with %+v", got.closed)
 	}
 	eventually(t, "the sandbox is idle again", func() bool { return s.idleSandboxes()[id] })
 }

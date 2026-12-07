@@ -27,6 +27,13 @@ const (
 	// execPing is how often both ends of the WebSocket are pinged, so that
 	// what lies between does not close the connection for being idle.
 	execPing = 30 * time.Second
+	// execStatus is the channel of the message that tells how the command
+	// ended.
+	execStatus = 3
+	// execLost is why a command's WebSocket closes when the runner's does
+	// before the command's status, as when the sandbox or the router between
+	// goes away.
+	execLost = "the connection to the sandbox was lost"
 )
 
 var (
@@ -125,40 +132,49 @@ func relay(ctx context.Context, client, runner *websocket.Conn, idle time.Durati
 	defer cancel()
 	var sent, received, last atomic.Int64
 	last.Store(time.Now().UnixNano())
-	// A side's error ends the relay: the end of the command or the client
-	// going away.
+	// told is set once the runner has passed on the command's status.
+	var told atomic.Bool
+	// A side's error ends the relay: the end of the command, the loss of the
+	// runner's WebSocket, or the client going away.
 	ended := make(chan string, 3)
-	pass := func(from, to *websocket.Conn, count *atomic.Int64, gone string) {
+	pass := func(from, to *websocket.Conn, count *atomic.Int64, gone func() string) {
 		for {
 			kind, data, err := from.Read(ctx)
 			if err != nil {
-				ended <- gone
+				ended <- gone()
 				return
 			}
 			last.Store(time.Now().UnixNano())
 			count.Add(int64(len(data)))
+			if from == runner && len(data) > 0 && data[0] == execStatus {
+				told.Store(true)
+			}
 			if err := to.Write(ctx, kind, data); err != nil {
-				ended <- gone
+				ended <- gone()
 				return
 			}
 		}
 	}
-	go pass(client, runner, &sent, "the client closed the connection")
-	go pass(runner, client, &received, "the command ended")
+	go pass(client, runner, &sent, func() string { return "the client closed the connection" })
+	go pass(runner, client, &received, func() string {
+		if told.Load() {
+			return "the command ended"
+		}
+		return execLost
+	})
 	go func() {
 		pinged := time.NewTicker(execPing)
 		defer pinged.Stop()
 		for {
 			select {
 			case <-pinged.C:
-				for _, conn := range []*websocket.Conn{client, runner} {
-					answered, done := context.WithTimeout(ctx, execPing)
-					err := conn.Ping(answered)
-					done()
-					if err != nil {
-						ended <- "a ping went unanswered"
-						return
-					}
+				if !answers(ctx, client) {
+					ended <- "the client did not answer a ping"
+					return
+				}
+				if !answers(ctx, runner) {
+					ended <- execLost
+					return
 				}
 			case <-ctx.Done():
 				return
@@ -172,8 +188,13 @@ func relay(ctx context.Context, client, runner *websocket.Conn, idle time.Durati
 		select {
 		case why := <-ended:
 			// The command's end reaches the client as it reached the
-			// Supervisor; the client's going away hangs the command up.
-			client.Close(websocket.StatusNormalClosure, "")
+			// Supervisor, and the loss of the runner's WebSocket with why;
+			// the client's going away hangs the command up.
+			if why == execLost {
+				client.Close(websocket.StatusGoingAway, why)
+			} else {
+				client.Close(websocket.StatusNormalClosure, "")
+			}
 			runner.Close(websocket.StatusNormalClosure, "")
 			return relayed{sent.Load(), received.Load(), why}
 		case <-look.C:
@@ -190,4 +211,11 @@ func relay(ctx context.Context, client, runner *websocket.Conn, idle time.Durati
 			return relayed{sent.Load(), received.Load(), why}
 		}
 	}
+}
+
+// answers reports whether the other end of conn answers a ping in time.
+func answers(ctx context.Context, conn *websocket.Conn) bool {
+	answered, done := context.WithTimeout(ctx, execPing)
+	defer done()
+	return conn.Ping(answered) == nil
 }
