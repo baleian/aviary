@@ -25,6 +25,10 @@ import (
 func Execute() int {
 	command := root()
 	if err := command.ExecuteContext(context.Background()); err != nil {
+		var exited exitCode
+		if errors.As(err, &exited) {
+			return int(exited)
+		}
 		fmt.Fprintln(command.ErrOrStderr(), "Error:", err)
 		var refusal *client.Error
 		if errors.As(err, &refusal) && refusal.Status == http.StatusUnauthorized {
@@ -130,7 +134,7 @@ space.`,
 	flags.StringVar(&o.space, "space", "", "the space to create in and to list (default $AVIARY_SPACE)")
 	command.AddCommand(
 		harnessesCommand(o), spacesCommand(o), providersCommand(o), mcpCommand(o), agentsCommand(o), sessionsCommand(o),
-		chatCommand(o), tuiCommand(o), loginCommand(o), logoutCommand(o), whoamiCommand(o),
+		chatCommand(o), shellCommand(o), tuiCommand(o), loginCommand(o), logoutCommand(o), whoamiCommand(o),
 	)
 	return command
 }

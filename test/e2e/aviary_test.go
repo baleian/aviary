@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
+	"github.com/coder/websocket"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -62,6 +64,7 @@ func TestAviary(t *testing.T) {
 			"a space's secret store gives values by key":   secretStore,
 			"a client follows a space and a session":       follows,
 			"a message gives the agent a file":             files,
+			"a terminal wakes a sleeping sandbox":          terminal,
 		} {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
@@ -543,7 +546,52 @@ func commandLine(t *testing.T) {
 	if shown := aviary("chat", name, "--session", sessions.Sessions[0].ID); strings.TrimSpace(shown) != "hello from the CLI" {
 		t.Errorf("continuing the session showed %q", shown)
 	}
-	aviary("sessions", "delete", sessions.Sessions[0].ID)
+	// A command runs in the session's sandbox with the CLI's input, and the
+	// CLI exits with its exit code.
+	session := sessions.Sessions[0].ID
+	if ran := aviary("shell", session, "--", "pwd"); ran != "/home/workspace\n" {
+		t.Errorf("shell -- pwd printed %q", ran)
+	}
+	shell := exec.CommandContext(context.WithoutCancel(ctx), command, "--server", apiURL, "shell", session, "--", "sh", "-c", "cat; exit 3")
+	shell.Env = append(os.Environ(), "AVIARY_SERVER=")
+	shell.Stdin = strings.NewReader("typed")
+	var exited *exec.ExitError
+	if out, err := shell.Output(); string(out) != "typed" || !errors.As(err, &exited) || exited.ExitCode() != 3 {
+		t.Errorf("shell -- sh = %q, %v; want typed, and the exit code 3", out, err)
+	}
+	aviary("sessions", "delete", session)
+}
+
+// A command in a terminal wakes up the sandbox of a session that sleeps, and
+// gVisor gives it the terminal.
+func terminal(t *testing.T) {
+	c := talk(t, agentOf(t, harnesses[0]))
+	c.run("say hello")
+	eventually(t, 2*time.Minute, "the idle session's sandbox did not sleep", func() bool {
+		return sessionOf(t, c.session).Sandbox == "asleep"
+	})
+	conn, _, err := websocket.Dial(ctx, apiURL+"/v1/sessions/"+c.session+"/exec?command=tty&tty=true",
+		&websocket.DialOptions{Subprotocols: []string{"v5.channel.k8s.io"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.CloseNow()
+	var output, status string
+	for {
+		_, data, err := conn.Read(ctx)
+		if err != nil {
+			break
+		}
+		switch data[0] {
+		case 1:
+			output += string(data[1:])
+		case 3:
+			status = string(data[1:])
+		}
+	}
+	if !strings.HasPrefix(output, "/dev/pts/") || !strings.Contains(status, `"Success"`) {
+		t.Errorf("tty printed %q and ended with %s; want a terminal", output, status)
+	}
 }
 
 // space is the resource of the Space resources.

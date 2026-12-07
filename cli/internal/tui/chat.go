@@ -645,6 +645,7 @@ var commands = []command{
 	{"/help", "show the keys", ""},
 	{"/id", "show and copy the session's ID", ""},
 	{"/mcp", "change the session's MCP servers", ""},
+	{"/shell", "open a shell in the session's sandbox", ""},
 	{"/usage", "show the session's token usage", ""},
 	{"/title", "retitle the session: /title <text>", " "},
 }
@@ -672,6 +673,20 @@ func (s *chatScreen) run(text string) (tea.Cmd, bool) {
 	switch {
 	case name == "/title" && !s.acts():
 		return told("Refused: only the session's owner and administrators retitle it."), true
+	case name == "/shell" && arg == "":
+		switch {
+		case !s.acts():
+			return told("Refused: only the session's owner and administrators open a shell in its sandbox."), true
+		case s.session.ID == "":
+			return told("The first message begins the session: then it has a sandbox."), true
+		}
+		opened := &sandboxShell{ctx: s.ctx, api: s.env.api, session: s.session.ID}
+		return tea.Exec(opened, func(err error) tea.Msg {
+			if err != nil {
+				return refused(err)()
+			}
+			return told("The shell ended.")()
+		}), true
 	case name == "/mcp" && arg == "":
 		return s.mcpServers(), true
 	case name == "/usage" && arg == "":

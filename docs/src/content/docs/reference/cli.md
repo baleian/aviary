@@ -53,6 +53,7 @@ show the API's fields.
 | `aviary agents list`, `get`, `create`, `update`, `delete` | Registers [agents](../use/agents.md). |
 | `aviary sessions list [<agent>]`, `get <session>`, `update <session>`, `delete <session>` | Lists an agent's sessions, or without one those of the agents of the space that `--space` names, newest first, shows one, titles one, or ends one. `list` takes `--limit`, `--before`, `--mine`, for only the sessions that you opened, and `--order active`, for those that were active last first. `update` takes `--title`. |
 | `aviary chat <agent>` | Talks to an agent: see [Conversations](../use/conversations.md). |
+| `aviary shell <session> [-- <command>…]` | Opens a shell in the session's sandbox, or runs the command there, and exits with its exit code: see [Open a shell in the sandbox](../use/conversations.md#open-a-shell-in-the-sandbox). |
 | `aviary tui` | Opens a [terminal UI](../use/terminal-ui.md) over the installation. |
 | `aviary login` | Signs you in to the installation's identity provider and writes the token file. |
 | `aviary logout` | Deletes the token file and its refresh token. |

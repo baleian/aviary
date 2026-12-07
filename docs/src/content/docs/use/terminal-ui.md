@@ -66,10 +66,14 @@ shows the command or file the call is about and a preview of the changes it
 makes. A tool call that changes files lists each file with the lines added and
 removed, and `ctrl+o` shows the changes.
 
-`/mcp` picks the MCP servers that the session uses from its next message,
-for administrators and for the owner if an editor of the space, and
-`/usage` shows the session's token usage, and
-`/help` lists the keys of a conversation.
+In a conversation:
+
+- `/mcp` picks the MCP servers that the session uses from its next message,
+  for administrators and for the owner if an editor of the space.
+- `/shell` opens a [shell](./conversations.md#open-a-shell-in-the-sandbox)
+  in the session's sandbox, in place of the conversation until it exits.
+- `/usage` shows the session's token usage.
+- `/help` lists the keys of a conversation.
 
 ## Keys
 
