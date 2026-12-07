@@ -68,6 +68,7 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 	must("BeginWaiting", st.BeginWaiting(ctx, turn.ID))
 	_, err = st.IdleSandboxes(ctx, 10)
 	must("IdleSandboxes", err)
+	must("UseSandbox", st.UseSandbox(ctx, session, "s", time.Second))
 	_, err = st.Waited(ctx, turn.ID)
 	must("Waited", err)
 	_, _, err = st.EndWaiting(ctx, turn.ID)

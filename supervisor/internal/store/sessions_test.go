@@ -429,3 +429,31 @@ func TestIdleSandboxes(t *testing.T) {
 		t.Errorf("IdleSandboxes up to 1 = %+v, %v, want the longest idle", one, err)
 	}
 }
+
+// A sandbox that something other than a turn uses is not idle until its use
+// ends, and is idle from then on.
+func TestASandboxInUseIsNotIdle(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	used := st.session()
+	st.sandbox(used, "used", store.SandboxAwake)
+	last := st.running(used)
+	st.end(last.ID, true, store.Failure{})
+	storetest.Age(t, st.database, time.Hour, last.ID)
+	if err := st.UseSandbox(ctx, used, "used", 300*time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	// The use of another sandbox of the session, which it no longer has,
+	// changes nothing.
+	if err := st.UseSandbox(ctx, used, "earlier", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if idle, err := st.IdleSandboxes(ctx, 10); err != nil || len(idle) != 0 {
+		t.Errorf("IdleSandboxes while the sandbox is used = %+v, %v, want none", idle, err)
+	}
+	time.Sleep(300 * time.Millisecond)
+	idle, err := st.IdleSandboxes(ctx, 10)
+	if err != nil || len(idle) != 1 || idle[0].SessionID != used || idle[0].Idle >= time.Minute {
+		t.Errorf("IdleSandboxes once the use has ended = %+v, %v, want the sandbox, idle since then", idle, err)
+	}
+}

@@ -1,6 +1,6 @@
 ---
 title: Sessions
-description: The requests that list, read and end the sessions of agents, and list their turns.
+description: The requests that list, read and end the sessions of agents, list their turns, and run commands in their sandboxes.
 ---
 
 A session is a conversation with an agent, which runs in a sandbox of its
@@ -17,6 +17,7 @@ a context over [A2A](./a2a.md), and its ID is that context's.
 | `GET /v1/sessions/{session}/events` | Streams the session's [events](#events) as server-sent events: the session as it changes, its turns as they are queued, how full its harness's context is, and how its sandbox is readied for a turn. |
 | `PUT /v1/sessions/{session}/mcp-servers/{server}` | Turns an [MCP server](#mcp-servers) of the agent's space on, with the body `{"enabled": true}`, or off, with `{"enabled": false}`, for the session's next turns, and returns the session. |
 | `DELETE /v1/sessions/{session}/mcp-servers` | Gives the session's next turns the agent's [MCP servers](#mcp-servers) again, and returns the session. |
+| `GET /v1/sessions/{session}/exec` | Runs a [command](#commands) in the session's sandbox over a WebSocket, such as a shell in a terminal. |
 | `DELETE /v1/sessions/{session}` | Ends the session, deletes its sandbox, and returns it. `409 session_busy` while a turn of it has not ended. Ending a session that has ended deletes its sandbox if that failed before. |
 
 Where callers sign in, a session is its owner's, whose token sent its first
@@ -214,3 +215,32 @@ again. The stream sends a comment when it has been silent for a while, and
 ends after about five minutes, so that the next one checks the caller's
 token again, when the client falls behind, when the Supervisor may have
 missed changes and when it stops: connect again.
+
+## Commands
+
+`GET /v1/sessions/{session}/exec` opens a WebSocket that runs a command in
+the session's sandbox, as the agent's user, in `/home/workspace`, with the
+agent's access to the network. It speaks Kubernetes' exec protocol,
+`v5.channel.k8s.io`, which the request names in `Sec-WebSocket-Protocol`.
+
+| Query parameter | |
+| --- | --- |
+| `command` | The program, and then each of its arguments, one parameter each. Without it, a login shell. |
+| `tty` | `true` to run the command in a terminal. |
+| `stdin` | `true` to send the command input. |
+
+Each binary message begins with its channel: `0` is the command's input, `1`
+its output, `2` its error output, `3` the status with which it ended, as
+Kubernetes' `Status`, `4` a new size of its terminal, as
+`{"Width": 120, "Height": 40}`, and `255` closes a channel, as `[255, 0]`
+closes the input. In a terminal, the error output is on `1` too. The
+WebSocket closes once the command has ended.
+
+The command can do what the agent can: while a turn runs, it also reaches
+the agent's model provider and MCP servers with their keys. A sleeping
+sandbox wakes up for the command, and does not sleep while the command
+runs. A command that has no input or output for
+`sandbox.idleSeconds` is closed. When the client closes the WebSocket, the
+command is hung up, as when a terminal closes: what it left running in the
+background goes on. The request is refused with `409 no_sandbox` if the
+session has no sandbox, and with `503 no_room` if no worker has room for it.

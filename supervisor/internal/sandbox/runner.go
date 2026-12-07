@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/google/uuid"
 )
 
@@ -184,6 +185,31 @@ func (r *Runner) PutFile(ctx context.Context, path string, file io.Reader, size 
 		return "", fmt.Errorf("runner: %s answered without the file's URI", asked)
 	}
 	return written.URI, nil
+}
+
+// ExecProtocol is the protocol of the WebSocket of a command in a sandbox:
+// Kubernetes' exec protocol.
+const ExecProtocol = "v5.channel.k8s.io"
+
+// Exec starts a command in the runner's sandbox, as the query of the runner's
+// exec request names it, and returns the WebSocket over which it runs. The
+// caller closes it.
+func (r *Runner) Exec(ctx context.Context, query url.Values) (*websocket.Conn, error) {
+	header := http.Header{}
+	if r.target != "" {
+		header.Set("ate-target-actor", r.target)
+	}
+	conn, _, err := websocket.Dial(ctx, r.address+"/exec?"+query.Encode(), &websocket.DialOptions{
+		HTTPClient: r.http, HTTPHeader: header, Subprotocols: []string{ExecProtocol},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("runner: exec: %w", err)
+	}
+	if conn.Subprotocol() != ExecProtocol {
+		conn.CloseNow()
+		return nil, fmt.Errorf("runner: exec: the runner does not speak %s", ExecProtocol)
+	}
+	return conn, nil
 }
 
 // Events calls each for the events of the turn after the one numbered after,

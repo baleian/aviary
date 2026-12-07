@@ -86,6 +86,7 @@ type Session struct {
 	ThoughtTokens     *int64
 	CachedReadTokens  *int64
 	CachedWriteTokens *int64
+	SandboxUsedUntil  *time.Time
 }
 
 type Space struct {

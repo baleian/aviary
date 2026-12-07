@@ -12,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/coder/websocket"
 )
 
 // patience is how long the wait helpers wait before they fail the test.
@@ -192,6 +194,7 @@ func (rn *Runner) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]string{"uri": "file:///home/.attachments/" + r.PathValue("path")})
 	})
 	mux.HandleFunc("GET /turns/{turn}/events", rn.events)
+	mux.HandleFunc("GET /exec", exec)
 	mux.HandleFunc("POST /turns/{turn}/cancel", func(w http.ResponseWriter, r *http.Request) {
 		rn.tell(w, r, func(turn *Turn) {
 			turn.mu.Lock()
@@ -225,6 +228,46 @@ func (rn *Runner) has(r *http.Request) *Turn {
 		return nil
 	}
 	return rn.turn
+}
+
+// exec runs a pretend command over a WebSocket of Kubernetes' exec protocol:
+// "echo" says its arguments, "cat" says its input back until the input
+// closes, and any other command fails to start.
+func exec(w http.ResponseWriter, r *http.Request) {
+	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{"v5.channel.k8s.io"}})
+	if err != nil {
+		return
+	}
+	defer conn.CloseNow()
+	ctx := r.Context()
+	send := func(channel byte, data []byte) {
+		_ = conn.Write(ctx, websocket.MessageBinary, append([]byte{channel}, data...))
+	}
+	end := func(status string) {
+		send(3, []byte(`{"metadata": {}, "status": "`+status+`"}`))
+		_ = conn.Close(websocket.StatusNormalClosure, "")
+	}
+	command := r.URL.Query()["command"]
+	switch {
+	case len(command) > 0 && command[0] == "echo":
+		send(1, []byte(strings.Join(command[1:], " ")+"\n"))
+		end("Success")
+	case len(command) > 0 && command[0] == "cat":
+		for {
+			_, data, err := conn.Read(ctx)
+			switch {
+			case err != nil:
+				return
+			case len(data) > 1 && data[0] == 0:
+				send(1, data[1:])
+			case len(data) == 2 && data[0] == 255 && data[1] == 0:
+				end("Success")
+				return
+			}
+		}
+	default:
+		end("Failure")
+	}
 }
 
 func (rn *Runner) start(w http.ResponseWriter, r *http.Request) {

@@ -375,7 +375,8 @@ limit @max;
 -- Store.IdleSandboxes describes, the longest idle first; idle is in seconds.
 -- A session's oldest unfinished turn is the one that runs, if any does.
 select sessions.id, coalesce(sessions.sandbox, '') as sandbox,
-       extract(epoch from now() - coalesce(oldest.waiting_since, last.ended_at, sessions.created_at))::float8 as idle
+       extract(epoch from now() - greatest(coalesce(oldest.waiting_since, last.ended_at, sessions.created_at),
+                                           sessions.sandbox_used_until))::float8 as idle
 from sessions
 left join lateral (select turns.id, turns.waiting_since, turns.cancel_requested_at from turns
                    where turns.session_id = sessions.id and turns.ended_at is null
@@ -384,8 +385,16 @@ left join lateral (select turns.ended_at from turns
                    where turns.session_id = sessions.id order by turns.seq desc limit 1) as last on true
 where sessions.sandbox is not null and sessions.sandbox_state = 'awake'
   and (oldest.id is null or (oldest.waiting_since is not null and oldest.cancel_requested_at is null))
+  and (sessions.sandbox_used_until is null or sessions.sandbox_used_until <= now())
 order by idle desc, sessions.id
 limit @max;
+
+-- name: UseSandbox :exec
+-- Records that the session's sandbox is used for at least the seconds from
+-- now, if the session still has it.
+update sessions
+set sandbox_used_until = greatest(coalesce(sandbox_used_until, now()), now() + make_interval(secs => @seconds::float8))
+where id = @id and sandbox = @sandbox;
 
 -- name: DispatchTurn :execrows
 -- Dispatches the turn if it is still queued: it may have been cancelled since
