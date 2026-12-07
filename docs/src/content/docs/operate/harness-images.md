@@ -85,6 +85,9 @@ drives it over the [Agent Client Protocol](https://agentclientprotocol.com)
    an MCP server's tool, with `{server}` and `{tool}`, such as
    `{server}: {tool}`. The runner then reports the server and tool of each
    such call.
+8. **A shell and `tar`**, for people's commands in the sandbox:
+   `aviary shell` opens a login shell, bash if the image has it, and
+   `aviary cp` runs `tar`.
 
 Environment variables that start with `AVIARY_` are reserved for Aviary.
 

@@ -503,7 +503,8 @@ func reported(t *testing.T) {
 	}
 }
 
-// The CLI registers an agent and talks to it.
+// The CLI registers an agent, talks to it, runs commands in its session's
+// sandbox and copies a folder out of it.
 func commandLine(t *testing.T) {
 	command := filepath.Join(t.TempDir(), "aviary")
 	build := exec.Command("go", "build", "-o", command, "aviary/cli")
@@ -558,6 +559,16 @@ func commandLine(t *testing.T) {
 	var exited *exec.ExitError
 	if out, err := shell.Output(); string(out) != "typed" || !errors.As(err, &exited) || exited.ExitCode() != 3 {
 		t.Errorf("shell -- sh = %q, %v; want typed, and the exit code 3", out, err)
+	}
+	// cp copies a folder out of the sandbox, without its links.
+	aviary("shell", session, "--", "sh", "-c", "mkdir -p out/sub && echo one > out/a.txt && echo two > out/sub/b.txt && ln -s /etc/passwd out/link")
+	copied := filepath.Join(t.TempDir(), "copied")
+	aviary("cp", session+":out", copied)
+	a, _ := os.ReadFile(filepath.Join(copied, "a.txt"))
+	b, _ := os.ReadFile(filepath.Join(copied, "sub", "b.txt"))
+	_, link := os.Lstat(filepath.Join(copied, "link"))
+	if string(a) != "one\n" || string(b) != "two\n" || !os.IsNotExist(link) {
+		t.Errorf("cp copied %q and %q, and the link (%v)", a, b, link)
 	}
 	aviary("sessions", "delete", session)
 }

@@ -30,8 +30,9 @@ type Size struct {
 	Height int `json:"Height"`
 }
 
-// Run passes in to the command that runs over conn, and its output and error
-// output to out and errs, until the command ends, and returns its exit code.
+// Run passes in, if it is not nil, to the command that runs over conn, and its
+// output and error output to out and errs, until the command ends, and
+// returns its exit code.
 // It tells the command each size that sizes sends, if it is not nil. It
 // returns an error if the command does not start, or if the WebSocket closes
 // before the command ends, with the reason that it closed for. It closes
@@ -41,7 +42,10 @@ func Run(ctx context.Context, conn *websocket.Conn, in io.Reader, out, errs io.W
 	send := func(channel byte, data []byte) error {
 		return conn.Write(ctx, websocket.MessageBinary, append([]byte{channel}, data...))
 	}
-	stopInput := pass(in, send)
+	stopInput := func() {}
+	if in != nil {
+		stopInput = pass(in, send)
+	}
 	defer func() {
 		cancel()
 		conn.CloseNow()
