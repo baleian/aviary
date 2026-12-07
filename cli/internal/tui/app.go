@@ -34,6 +34,9 @@ type env struct {
 	// call them, once a2aKnown, or empty if no one else reaches it.
 	a2a      string
 	a2aKnown bool
+	// dir is the folder that the paths that a message mentions are relative
+	// to: where aviary runs.
+	dir string
 }
 
 // failureLines is how many lines a failure takes on the status line.
