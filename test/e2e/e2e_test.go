@@ -369,7 +369,7 @@ type turn struct {
 	StartedAt  *time.Time                       `json:"started_at"`
 	EndedAt    *time.Time                       `json:"ended_at"`
 	StopReason string                           `json:"stop_reason"`
-	Failure    map[string]string                `json:"failure"`
+	Failure    map[string]any                   `json:"failure"`
 	Usage      map[string]int64                 `json:"usage"`
 	Items      []json.RawMessage                `json:"items"`
 }
