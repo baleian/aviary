@@ -126,7 +126,7 @@ one.
 | `waiting` | Whether the turn waits for a person's answer to a request of its harness. |
 | `created_at`, `started_at`, `ended_at` | When the message came, when the harness was ready for it, and when the turn ended. |
 | `stop_reason` | Why the harness ended the turn, such as `end_turn`. |
-| `failure` | Why a failed turn failed: a `reason`, as the [activity extension](../extensions/activity/v1.md#the-turn-of-a-task) lists them, and a `message`. |
+| `failure` | Why a failed turn failed: a `reason`, as the [activity extension](../extensions/activity/v1.md#the-turn-of-a-task) lists them, a `message`, and the `data` that the harness gave with its error, if it gave any. |
 | `usage` | The token usage that the harness reported: `total_tokens`, `input_tokens`, `output_tokens`, and `thought_tokens`, `cached_read_tokens` and `cached_write_tokens` if it gave them. Harnesses count differently. `total_tokens` is the harness's sum of all kinds, since some harnesses count cached tokens in `input_tokens` and others apart from it. |
 | `sender` | Where callers [sign in](../../operate/sign-in.md#sessions), who sent the turn's message: the `issuer` of its token, its `subject` there, and its `name`, as the claim that `auth.nameClaim` names had it in the sender's latest message, if it had one. |
 | `cancelled_by` | Where callers sign in, who cancelled a `cancelled` turn, as `sender` has it. A turn that stopped because its space was deleted has none. |

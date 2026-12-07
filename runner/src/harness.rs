@@ -47,6 +47,8 @@ struct Failure {
     /// harness_error, resume_failed or runner_error.
     reason: &'static str,
     message: String,
+    /// What the harness gave with its error, as it gave it.
+    data: Option<Value>,
 }
 
 impl Failure {
@@ -56,19 +58,24 @@ impl Failure {
         Self::new("harness_error", error)
     }
 
-    /// The harness returned an error. Only the message is kept: the error
-    /// data is meant for programs, not people.
+    /// The harness returned an error.
     fn answered(error: agent_client_protocol::Error) -> Self {
-        Self::harness(error.message)
+        Self {
+            data: error.data,
+            ..Self::harness(error.message)
+        }
     }
 
     /// The harness could not resume its session, for example because its
     /// stored state is gone or unreadable.
     fn forgotten(error: agent_client_protocol::Error) -> Self {
-        Self::new(
-            "resume_failed",
-            format!("resume harness session: {}", error.message),
-        )
+        Self {
+            data: error.data,
+            ..Self::new(
+                "resume_failed",
+                format!("resume harness session: {}", error.message),
+            )
+        }
     }
 
     /// An error of the runner itself, such as a missing variable.
@@ -80,11 +87,16 @@ impl Failure {
         Self {
             reason,
             message: error.to_string(),
+            data: None,
         }
     }
 
     fn to_json(&self) -> Value {
-        json!({"reason": self.reason, "message": self.message})
+        let mut failed = json!({"reason": self.reason, "message": self.message});
+        if let Some(data) = &self.data {
+            failed["data"] = data.clone();
+        }
+        failed
     }
 }
 
@@ -565,5 +577,11 @@ mod tests {
         );
         let long = Failure::runner("가".repeat(5000));
         assert_eq!(long.message, "가".repeat(5000));
+        let error =
+            agent_client_protocol::Error::internal_error().data(json!({"details": "quota"}));
+        assert_eq!(
+            Failure::answered(error).to_json(),
+            json!({"reason": "harness_error", "message": "Internal error", "data": {"details": "quota"}})
+        );
     }
 }

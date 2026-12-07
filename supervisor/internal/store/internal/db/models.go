@@ -114,6 +114,7 @@ type Turn struct {
 	ForgottenAfter     *string
 	CancelledByIssuer  *string
 	CancelledBySubject *string
+	FailureData        []byte
 }
 
 type TurnMessage struct {

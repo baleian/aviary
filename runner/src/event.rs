@@ -2,7 +2,7 @@
 
 use agent_client_protocol::v1::schema::{
     ContentBlock, ContentChunk, PromptResponse, RequestPermissionRequest, SessionUpdate,
-    ToolCallContent, ToolCallStatus, ToolCallUpdate,
+    ToolCallContent, ToolCallUpdate,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -21,12 +21,15 @@ pub fn of(update: SessionUpdate) -> Option<(&'static str, Value)> {
                 ("kind", Some(json!(name(&call.kind)))),
                 ("status", Some(json!(name(&call.status)))),
                 ("input", call.raw_input),
+                ("output", call.raw_output),
                 (
-                    "output",
-                    call.raw_output
-                        .or_else(|| failure(Some(call.status), Some(&call.content))),
+                    "content",
+                    (!call.content.is_empty()).then(|| content(&call.content)),
                 ),
-                ("content", content(&call.content)),
+                (
+                    "locations",
+                    (!call.locations.is_empty()).then(|| json!(call.locations)),
+                ),
                 ("meta", call.meta.map(Value::Object)),
             ]),
         )),
@@ -44,17 +47,25 @@ pub fn of(update: SessionUpdate) -> Option<(&'static str, Value)> {
         )),
         SessionUpdate::Plan(plan) => Some((
             "plan.update",
-            json!({
-                "entries": plan
-                    .entries
-                    .into_iter()
-                    .map(|entry| json!({
-                        "content": entry.content,
-                        "priority": name(&entry.priority),
-                        "status": name(&entry.status),
-                    }))
-                    .collect::<Vec<_>>(),
-            }),
+            object([
+                (
+                    "entries",
+                    Some(Value::Array(
+                        plan.entries
+                            .into_iter()
+                            .map(|entry| {
+                                object([
+                                    ("content", Some(json!(entry.content))),
+                                    ("priority", Some(json!(name(&entry.priority)))),
+                                    ("status", Some(json!(name(&entry.status)))),
+                                    ("meta", entry.meta.map(Value::Object)),
+                                ])
+                            })
+                            .collect(),
+                    )),
+                ),
+                ("meta", plan.meta.map(Value::Object)),
+            ]),
         )),
         _ => None,
     }
@@ -75,64 +86,48 @@ fn tool_update(update: ToolCallUpdate) -> Value {
             update.fields.status.as_ref().map(name).map(Value::from),
         ),
         ("input", update.fields.raw_input),
+        ("output", update.fields.raw_output),
+        ("content", update.fields.content.as_deref().map(content)),
         (
-            "output",
-            update
-                .fields
-                .raw_output
-                .or_else(|| failure(update.fields.status, update.fields.content.as_deref())),
-        ),
-        (
-            "content",
-            content(update.fields.content.as_deref().unwrap_or(&[])),
+            "locations",
+            update.fields.locations.map(|locations| json!(locations)),
         ),
         ("meta", update.meta.map(Value::Object)),
     ])
 }
 
 /// Returns what a tool call shows, one entry per piece of its content: a
-/// content block as the harness sent it, a diff, or a terminal.
-fn content(pieces: &[ToolCallContent]) -> Option<Value> {
-    (!pieces.is_empty()).then(|| Value::Array(pieces.iter().map(entry).collect()))
+/// content block as the harness sent it, a diff, or a terminal. The `_meta`
+/// of a piece is its entry's `meta`.
+fn content(pieces: &[ToolCallContent]) -> Value {
+    Value::Array(pieces.iter().map(entry).collect())
 }
 
 /// Returns an entry of a tool call's content.
 fn entry(piece: &ToolCallContent) -> Value {
     match piece {
         ToolCallContent::Content(piece) => {
-            serde_json::to_value(&piece.content).unwrap_or(Value::Null)
+            let mut block = serde_json::to_value(&piece.content).unwrap_or(Value::Null);
+            if let (Value::Object(fields), Some(meta)) = (&mut block, &piece.meta) {
+                fields.insert("meta".to_owned(), Value::Object(meta.clone()));
+            }
+            block
         }
         ToolCallContent::Diff(diff) => object([
             ("type", Some(json!("diff"))),
             ("path", Some(json!(diff.path))),
             ("old_text", diff.old_text.as_ref().map(|text| json!(text))),
             ("new_text", Some(json!(diff.new_text))),
+            ("meta", diff.meta.clone().map(Value::Object)),
         ]),
-        ToolCallContent::Terminal(terminal) => json!({
-            "type": "terminal",
-            "terminal_id": terminal.terminal_id.to_string(),
-        }),
-        _ => json!({"type": "unknown"}),
+        ToolCallContent::Terminal(terminal) => object([
+            ("type", Some(json!("terminal"))),
+            ("terminal_id", Some(json!(terminal.terminal_id.to_string()))),
+            ("meta", terminal.meta.clone().map(Value::Object)),
+        ]),
+        // Content that a later version of ACP adds, as the harness sent it.
+        other => serde_json::to_value(other).unwrap_or(Value::Null),
     }
-}
-
-/// Returns the text content of a failed tool call as its output: a harness
-/// may say why a call failed only there.
-fn failure(status: Option<ToolCallStatus>, content: Option<&[ToolCallContent]>) -> Option<Value> {
-    if status != Some(ToolCallStatus::Failed) {
-        return None;
-    }
-    let text: Vec<&str> = content?
-        .iter()
-        .filter_map(|piece| match piece {
-            ToolCallContent::Content(piece) => match &piece.content {
-                ContentBlock::Text(text) => Some(text.text.as_str()),
-                _ => None,
-            },
-            _ => None,
-        })
-        .collect();
-    (!text.is_empty()).then(|| json!(text.join("\n")))
 }
 
 /// Returns the data of a message or thought chunk: its text, or a content
@@ -343,7 +338,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_tool_call_says_why_in_its_output() {
+    fn the_output_of_a_tool_call_is_its_raw_output() {
         let said =
             json!([{"type": "content", "content": {"type": "text", "text": "the server refused"}}]);
         let failed = update(json!({
@@ -356,36 +351,62 @@ mod tests {
                 "tool.call",
                 json!({
                     "id": "t1", "title": "start", "kind": "other", "status": "failed",
-                    "output": "the server refused",
                     "content": [{"type": "text", "text": "the server refused"}],
                 })
             ))
         );
         let ended = update(json!({
             "sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "failed", "content": said,
+            "rawOutput": {"exit_code": 1},
         }));
         assert_eq!(
             of(ended),
             Some((
                 "tool.update",
                 json!({
-                    "id": "t1", "status": "failed", "output": "the server refused",
+                    "id": "t1", "status": "failed", "output": {"exit_code": 1},
                     "content": [{"type": "text", "text": "the server refused"}],
                 })
             ))
         );
-        // The content of a call that has not failed, and the content of one
-        // with raw output, are not its output.
-        for kept in [
-            json!({"sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "in_progress", "content": said}),
-            json!({
-                "sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "failed", "content": said,
-                "rawOutput": {"exit_code": 1},
-            }),
-        ] {
-            let made = of(update(kept.clone())).unwrap().1;
-            assert_eq!(made["output"], kept["rawOutput"], "{kept}");
-        }
+        // An update that empties the content says so.
+        let emptied =
+            update(json!({"sessionUpdate": "tool_call_update", "toolCallId": "t1", "content": []}));
+        assert_eq!(of(emptied).unwrap().1["content"], json!([]));
+    }
+
+    #[test]
+    fn the_locations_and_the_metas_of_a_tool_call_are_kept() {
+        let call = update(json!({
+            "sessionUpdate": "tool_call", "toolCallId": "t1", "title": "edit", "kind": "edit",
+            "locations": [{"path": "/home/workspace/a.txt", "line": 3}],
+            "content": [
+                {"type": "content", "content": {"type": "text", "text": "x"}, "_meta": {"a": 1}},
+                {"type": "diff", "path": "/a.txt", "newText": "y", "_meta": {"b": 2}},
+                {"type": "terminal", "terminalId": "term1", "_meta": {"c": 3}},
+            ],
+        }));
+        let made = of(call).unwrap().1;
+        assert_eq!(
+            made["locations"],
+            json!([{"path": "/home/workspace/a.txt", "line": 3}])
+        );
+        assert_eq!(
+            made["content"],
+            json!([
+                {"type": "text", "text": "x", "meta": {"a": 1}},
+                {"type": "diff", "path": "/a.txt", "new_text": "y", "meta": {"b": 2}},
+                {"type": "terminal", "terminal_id": "term1", "meta": {"c": 3}},
+            ])
+        );
+        let moved = update(json!({
+            "sessionUpdate": "tool_call_update", "toolCallId": "t1",
+            "locations": [{"path": "/home/workspace/b.txt"}],
+        }));
+        assert_eq!(
+            of(moved).unwrap().1["locations"],
+            json!([{"path": "/home/workspace/b.txt"}])
+        );
     }
 
     #[test]
@@ -439,7 +460,7 @@ mod tests {
         let plan = update(json!({
             "sessionUpdate": "plan",
             "entries": [
-                {"content": "read the notes", "priority": "high", "status": "completed"},
+                {"content": "read the notes", "priority": "high", "status": "completed", "_meta": {"a": 1}},
                 {"content": "answer", "priority": "medium", "status": "pending"},
             ],
         }));
@@ -448,7 +469,7 @@ mod tests {
             Some((
                 "plan.update",
                 json!({"entries": [
-                    {"content": "read the notes", "priority": "high", "status": "completed"},
+                    {"content": "read the notes", "priority": "high", "status": "completed", "meta": {"a": 1}},
                     {"content": "answer", "priority": "medium", "status": "pending"},
                 ]})
             ))

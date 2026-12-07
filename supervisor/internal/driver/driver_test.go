@@ -825,10 +825,11 @@ func TestWhatARunnerTellsIsNotTakenAtItsWord(t *testing.T) {
 	if state := i.turn(turn.ID).State; state != store.TurnRunning {
 		t.Errorf("turn state = %s, want running", state)
 	}
-	// A failure reason that a runner may not report.
-	given.Tell("failed", map[string]string{"reason": "timed_out", "message": "no"})
+	// A failure reason that a runner may not report, with what the harness
+	// gave with its error.
+	given.Tell("failed", map[string]any{"reason": "timed_out", "message": "no", "data": map[string]string{"why": "quota"}})
 	ended := i.ended(turn.ID)
-	if !failed(ended, store.FailureRunner) || ended.Failure.Message != "no" {
+	if !failed(ended, store.FailureRunner) || ended.Failure.Message != "no" || !strings.Contains(string(ended.Failure.Data), "quota") {
 		t.Errorf("ended turn = %+v, failure = %+v", ended, ended.Failure)
 	}
 	if told := i.toldAll(turn.ID); !slices.Equal(told, []string{events.TurnStarted, "message.delta", events.TurnFailed}) {

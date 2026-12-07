@@ -657,7 +657,7 @@ func (s *Store) CancelTurn(ctx context.Context, id uuid.UUID, by Person, name st
 // ended or does not exist.
 func (s *Store) EndTurn(ctx context.Context, turnID uuid.UUID, succeeded bool, failure Failure) (Turn, bool, error) {
 	row, err := s.queries.EndTurn(ctx, db.EndTurnParams{
-		ID: turnID, Succeeded: succeeded, Reason: failure.Reason, Message: failure.Message,
+		ID: turnID, Succeeded: succeeded, Reason: failure.Reason, Message: failure.Message, Data: failure.Data,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Turn{}, false, nil
@@ -674,7 +674,7 @@ func turnFrom(row db.Turn) Turn {
 		ForgottenAt: row.ForgottenAt, ForgottenAfter: row.ForgottenAfter,
 	}
 	if row.FailureReason != nil {
-		turn.Failure = &Failure{Reason: *row.FailureReason}
+		turn.Failure = &Failure{Reason: *row.FailureReason, Data: row.FailureData}
 		if row.FailureMessage != nil {
 			turn.Failure.Message = *row.FailureMessage
 		}

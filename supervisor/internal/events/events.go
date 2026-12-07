@@ -299,9 +299,10 @@ func Last(turn store.Turn, canceller string) (eventType string, data any) {
 		failure = *turn.Failure
 	}
 	return TurnFailed, struct {
-		Reason  string `json:"reason,omitempty"`
-		Message string `json:"message,omitempty"`
-	}{failure.Reason, failure.Message}
+		Reason  string          `json:"reason,omitempty"`
+		Message string          `json:"message,omitempty"`
+		Data    json.RawMessage `json:"data,omitempty"`
+	}{failure.Reason, failure.Message, failure.Data}
 }
 
 // IsLast reports whether an event of this type is the last of its turn.

@@ -52,7 +52,7 @@ func turnShown(turn store.Turn) v1.Turn {
 		shown.StopReason = *turn.StopReason
 	}
 	if turn.Failure != nil {
-		shown.Failure = &v1.Failure{Reason: turn.Failure.Reason, Message: turn.Failure.Message}
+		shown.Failure = &v1.Failure{Reason: turn.Failure.Reason, Message: turn.Failure.Message, Data: turn.Failure.Data}
 	}
 	if turn.Usage != nil {
 		usage := v1.Usage(*turn.Usage)

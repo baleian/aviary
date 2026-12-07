@@ -571,10 +571,21 @@ func TestExpireTurns(t *testing.T) {
 	}
 }
 
+// sameFailure reports whether the failures say the same, with data that is
+// the same JSON.
+func sameFailure(a, b store.Failure) bool {
+	var aData, bData any
+	_ = json.Unmarshal(a.Data, &aData)
+	_ = json.Unmarshal(b.Data, &bData)
+	return a.Reason == b.Reason && a.Message == b.Message && reflect.DeepEqual(aData, bData)
+}
+
 func TestEndTurn(t *testing.T) {
 	t.Parallel()
 	st := open(t)
-	lost := store.Failure{Reason: store.FailureSandboxLost, Message: "the session's sandbox is gone"}
+	lost := store.Failure{
+		Reason: store.FailureSandboxLost, Message: "the session's sandbox is gone", Data: json.RawMessage(`{"worker": "gone"}`),
+	}
 	tests := []struct {
 		name string
 		// Whether cancellation was requested, and the stop reason, if any,
@@ -612,7 +623,7 @@ func TestEndTurn(t *testing.T) {
 			if ended.State != test.state || ended.EndedAt == nil {
 				t.Errorf("state = %s, want %s", ended.State, test.state)
 			}
-			if (ended.Failure == nil) != (test.failure == nil) || ended.Failure != nil && *ended.Failure != *test.failure {
+			if (ended.Failure == nil) != (test.failure == nil) || ended.Failure != nil && !sameFailure(*ended.Failure, *test.failure) {
 				t.Errorf("failure = %+v, want %+v", ended.Failure, test.failure)
 			}
 			// A turn ends once. Later calls change nothing.

@@ -576,6 +576,7 @@ with ending as (
 update turns set ended_at = now(), state = ending.state,
        failure_reason = case when ending.state = 'failed' then @reason::text end,
        failure_message = case when ending.state = 'failed' then nullif(@message::text, '') end,
+       failure_data = case when ending.state = 'failed' then sqlc.narg(data)::jsonb end,
        waited = turns.waited + coalesce(extract(epoch from now() - turns.waiting_since), 0)::float8,
        waiting_since = null
 from ending

@@ -471,6 +471,8 @@ type Turns struct {
 type Failure struct {
 	Reason  string `json:"reason"`
 	Message string `json:"message,omitempty"`
+	// Data is what the harness gave with its error, as it gave it.
+	Data json.RawMessage `json:"data,omitempty"`
 }
 
 // Usage is the token usage that a harness reports for a turn, or the sum of
