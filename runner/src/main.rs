@@ -7,6 +7,7 @@
 //!   POST /turns/{turn}/cancel                cancels the turn
 //!   PUT  /turns/{turn}/approvals/{request}   answers an approval request
 //!   PUT  /files/{path}                       writes a file of a message
+//!   GET  /exec                               runs a command over a WebSocket
 //!   GET  /healthz                            answers once the runner serves
 //!
 //! A turn's prompt is the content blocks of its message, which the harness is
@@ -66,6 +67,7 @@ use tokio::signal::unix::{SignalKind, signal};
 use crate::turn::{Next, Runner, Start, Told};
 
 mod event;
+mod exec;
 mod files;
 mod harness;
 mod mcp;
@@ -124,6 +126,7 @@ async fn serve() -> Result<(), Box<dyn Error>> {
             "/files/{*path}",
             put(files::receive).layer(DefaultBodyLimit::disable()),
         )
+        .route("/exec", get(exec::exec))
         .route("/healthz", get(healthy))
         .with_state(runner.clone());
     // On a loopback address, as in the tests, every caller is local.

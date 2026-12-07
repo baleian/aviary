@@ -1,0 +1,183 @@
+//! Tests of the commands that a person runs in the sandbox over a WebSocket.
+
+mod support;
+
+use std::fs;
+use std::time::Duration;
+
+use futures::{SinkExt, StreamExt};
+use serde_json::{Value, json};
+use tokio::net::TcpStream;
+use tokio::time;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+
+use support::{Home, PATIENCE, Running, Session, runner, start};
+
+type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+/// Starts a runner in the home, whose commands find programs as the tests'
+/// do.
+async fn started(home: &Home) -> Running {
+    let mut command = runner(home);
+    command.env("PATH", std::env::var_os("PATH").unwrap_or_default());
+    start(command).await
+}
+
+/// Opens a command in the runner's sandbox with the query.
+async fn open(runner: &Session, query: &str) -> Socket {
+    let address = format!("{}/exec?{query}", runner.url.replacen("http", "ws", 1));
+    let mut request = address.into_client_request().unwrap();
+    request.headers_mut().insert(
+        "Sec-WebSocket-Protocol",
+        "v5.channel.k8s.io".parse().unwrap(),
+    );
+    let (socket, answer) = tokio_tungstenite::connect_async(request).await.unwrap();
+    assert_eq!(
+        answer.headers()["Sec-WebSocket-Protocol"],
+        "v5.channel.k8s.io"
+    );
+    socket
+}
+
+/// Sends data on the channel.
+async fn send(socket: &mut Socket, channel: u8, data: &[u8]) {
+    let mut framed = vec![channel];
+    framed.extend_from_slice(data);
+    socket.send(Message::Binary(framed.into())).await.unwrap();
+}
+
+/// What a command sent until it ended: its output and error output, and its
+/// status.
+struct Ended {
+    output: String,
+    errors: String,
+    status: Value,
+}
+
+/// Reads what the command sends until the socket closes.
+async fn finished(socket: &mut Socket) -> Ended {
+    let mut ended = Ended {
+        output: String::new(),
+        errors: String::new(),
+        status: Value::Null,
+    };
+    while let Some(message) = time::timeout(PATIENCE, socket.next())
+        .await
+        .expect("timed out waiting for the command")
+    {
+        let Message::Binary(data) = message.unwrap() else {
+            continue;
+        };
+        let text = String::from_utf8_lossy(&data[1..]).into_owned();
+        match data[0] {
+            1 => ended.output += &text,
+            2 => ended.errors += &text,
+            3 => ended.status = serde_json::from_str(&text).unwrap(),
+            other => panic!("the command sent on channel {other}"),
+        }
+    }
+    ended
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_tells_its_outputs_and_how_it_ended() {
+    let home = Home::new();
+    let running = started(&home).await;
+    let mut socket = open(
+        &running,
+        "command=sh&command=-c&command=pwd%3B%20echo%20oops%20%3E%262%3B%20exit%203",
+    )
+    .await;
+    let ended = finished(&mut socket).await;
+    assert_eq!(
+        ended.output,
+        format!("{}\n", home.path().join("workspace").display()),
+        "{}",
+        ended.status
+    );
+    assert_eq!(ended.errors, "oops\n");
+    assert_eq!(ended.status["status"], "Failure");
+    assert_eq!(ended.status["reason"], "NonZeroExitCode");
+    assert_eq!(ended.status["details"]["causes"][0]["message"], "3");
+
+    let mut socket = open(&running, "command=true").await;
+    assert_eq!(
+        finished(&mut socket).await.status,
+        json!({"metadata": {}, "status": "Success"})
+    );
+    // A command that does not start says why.
+    let mut socket = open(&running, "command=/nowhere/command").await;
+    let failed = finished(&mut socket).await.status;
+    assert_eq!(failed["reason"], "InternalError");
+    assert!(
+        failed["message"]
+            .as_str()
+            .unwrap()
+            .contains("/nowhere/command")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_reads_its_input_until_the_client_closes_it() {
+    let home = Home::new();
+    let running = started(&home).await;
+    let mut socket = open(&running, "command=cat&stdin=true").await;
+    send(&mut socket, 0, b"to do\n").await;
+    send(&mut socket, 255, &[0]).await;
+    let ended = finished(&mut socket).await;
+    assert_eq!(ended.output, "to do\n");
+    assert_eq!(ended.status["status"], "Success");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shell_runs_in_a_terminal_of_the_size_that_the_client_tells() {
+    let home = Home::new();
+    let running = started(&home).await;
+    let mut socket = open(&running, "command=sh&tty=true&stdin=true").await;
+    send(&mut socket, 4, br#"{"Width": 123, "Height": 45}"#).await;
+    send(&mut socket, 0, b"stty size; tty; exit 7\n").await;
+    let ended = finished(&mut socket).await;
+    assert!(ended.output.contains("45 123"), "{}", ended.output);
+    assert!(ended.output.contains("/dev/pts/"), "{}", ended.output);
+    assert!(ended.errors.is_empty());
+    assert_eq!(ended.status["details"]["causes"][0]["message"], "7");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_whose_client_goes_away_is_hung_up() {
+    let home = Home::new();
+    let running = started(&home).await;
+    let hung_up = home.path().join("workspace/hung-up");
+    let mut socket = open(&running, "command=sh&tty=true&stdin=true").await;
+    send(
+        &mut socket,
+        0,
+        b"trap 'touch hung-up; exit' HUP; echo ready; while :; do sleep 1; done\n",
+    )
+    .await;
+    while let Some(Ok(message)) = socket.next().await {
+        if let Message::Binary(data) = message
+            && String::from_utf8_lossy(&data).contains("ready\r\n")
+        {
+            break;
+        }
+    }
+    drop(socket);
+    let deadline = time::Instant::now() + PATIENCE;
+    while !hung_up.exists() {
+        assert!(time::Instant::now() < deadline, "the shell was not hung up");
+        time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(fs::metadata(&hung_up).is_ok());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_that_does_not_speak_the_protocol_is_refused() {
+    let home = Home::new();
+    let running = started(&home).await;
+    let address = format!("{}/exec", running.url.replacen("http", "ws", 1));
+    let refused = tokio_tungstenite::connect_async(address).await;
+    assert!(refused.is_err());
+}

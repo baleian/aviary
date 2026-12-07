@@ -43,7 +43,7 @@ const UNSUPPORTED: &str = "mcp.unsupported";
 
 /// The reason a turn failed, as reported in its failed event.
 #[derive(Debug)]
-struct Failure {
+pub(crate) struct Failure {
     /// harness_error, resume_failed or runner_error.
     reason: &'static str,
     message: String,
@@ -506,7 +506,7 @@ fn spawn(start: &Start) -> Result<Child, Failure> {
 /// ~/.local by itself when it cannot write to the system Python, but Debian
 /// allows that outside a virtual environment only with
 /// PIP_BREAK_SYSTEM_PACKAGES.
-fn installing() -> Result<[(&'static str, OsString); 3], Failure> {
+pub(crate) fn installing() -> Result<[(&'static str, OsString); 3], Failure> {
     let local = Path::new(&variable("HOME")?).join(".local");
     let mut paths = vec![local.join("bin")];
     paths.extend(env::split_paths(&env::var_os("PATH").unwrap_or_default()));
