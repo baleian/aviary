@@ -454,6 +454,23 @@ func TestATurnThatRunsForTooLongIsGivenUp(t *testing.T) {
 	}
 }
 
+func TestATurnWithAnEventTooLargeIsGivenUp(t *testing.T) {
+	i := install(t)
+	driver, _ := i.supervisor()
+	session := i.session(store.Agent{})
+	turn := i.send(driver, session, "hello")
+	given := i.service.Turn(t)
+	given.Tell("started", started)
+	given.Tell("tool.update", map[string]string{"id": "t1", "output": strings.Repeat("a", 8<<20)})
+	ended := i.ended(turn.ID)
+	if !failed(ended, store.FailureRunner) || !strings.Contains(ended.Failure.Message, "larger than 8 MiB") {
+		t.Errorf("ended turn = %+v, failure = %+v", ended, ended.Failure)
+	}
+	if told := i.toldAll(turn.ID); !slices.Equal(told, []string{events.TurnStarted, events.TurnFailed}) {
+		t.Errorf("events = %v", told)
+	}
+}
+
 // cancel cancels the turn as the API does, with or without announcing it.
 func (i *installation) cancel(turn uuid.UUID, announce bool) {
 	i.t.Helper()

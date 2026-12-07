@@ -575,6 +575,9 @@ func (d *Driver) read(ctx, following context.Context, r *run, runner *sandbox.Ru
 				Reason: store.FailureRunner, Message: "the session's runner no longer has the turn",
 			})
 			return
+		case errors.Is(err, sandbox.ErrEventTooLarge):
+			r.giveUp(store.Failure{Reason: store.FailureRunner, Message: err.Error()})
+			return
 		case errors.Is(err, events.ErrGap):
 			// Only the Supervisor that holds the lease records the turn
 			// again, so that two of them do not undo each other's work.

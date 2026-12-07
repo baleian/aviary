@@ -324,8 +324,8 @@ func planMark(status string) string {
 	return mutedStyle.Render("○")
 }
 
-// content is an entry of what a tool call does, as the runner tells it: text,
-// a diff, a terminal, or a count of the entries it left out.
+// content is an entry of what a tool call does, as the runner tells it: a
+// content block such as text, a diff, or a terminal.
 type content struct {
 	Type       string `json:"type"`
 	Text       string `json:"text"`
@@ -333,7 +333,6 @@ type content struct {
 	OldText    string `json:"old_text"`
 	NewText    string `json:"new_text"`
 	TerminalID string `json:"terminal_id"`
-	Count      int    `json:"count"`
 }
 
 // diffLine is a line of a diff: its sign, - or +, and its text.
@@ -453,8 +452,6 @@ func contentLines(entries []content, output string, width int) []string {
 			}
 		case "terminal":
 			lines = append(lines, "    "+mutedStyle.Render(cut("terminal "+entry.TerminalID, width-4)))
-		case "omitted":
-			lines = append(lines, "    "+mutedStyle.Render(fmt.Sprintf("%d more entries left out", entry.Count)))
 		}
 	}
 	return lines

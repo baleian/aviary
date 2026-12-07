@@ -253,8 +253,6 @@ impl Bench {
             &format!("type=image,source={},target=/opt/aviary", runner_image()),
             "--env",
             "HOME=/home",
-            "--env",
-            "AVIARY_MAX_TOOL_OUTPUT_BYTES=65536",
             &self.image,
             "/opt/aviary/aviary-runner",
         ])

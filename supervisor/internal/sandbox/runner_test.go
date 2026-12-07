@@ -257,6 +257,9 @@ func TestWhatARunnerTellsWrongIsNotTaken(t *testing.T) {
 		if err == nil || (len(events) != 0 && what != "repeated event") {
 			t.Errorf("%s accepted: %q", what, events)
 		}
+		if tooLarge := errors.Is(err, ErrEventTooLarge); tooLarge != (what == "oversized event") {
+			t.Errorf("%s: error = %v", what, err)
+		}
 	}
 }
 

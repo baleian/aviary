@@ -18,8 +18,9 @@ import (
 )
 
 const (
-	// eventLimit is the maximum length of a line of an event stream.
-	eventLimit = 4 << 20
+	// eventLimit is the most bytes of an event. Clients get each event of a
+	// turn in a line of a stream, and may not read a much longer one.
+	eventLimit = 8 << 20
 	// told is the timeout of requests that the runner answers at once.
 	told = 30 * time.Second
 )
@@ -43,6 +44,10 @@ func (r *Refusal) Is(target error) bool {
 // ErrBusy is returned by Start when the runner is running another turn. The
 // runner then stops that turn.
 var ErrBusy = errors.New("runner is busy with another turn")
+
+// ErrEventTooLarge is returned by Events for an event that is larger than an
+// event may be. Reading the events again returns it again.
+var ErrEventTooLarge = errors.New("the runner sent an event larger than 8 MiB")
 
 // Runner is a client of the runner in a sandbox. Its responses come from the
 // sandbox, which the agent controls, so they are not trusted.
@@ -212,6 +217,9 @@ func (r *Runner) Events(ctx context.Context, turn uuid.UUID, after uint64, each 
 		}
 	}
 	if err := lines.Err(); err != nil {
+		if errors.Is(err, bufio.ErrTooLong) {
+			return ErrEventTooLarge
+		}
 		return r.cut(ctx, err)
 	}
 	return nil
