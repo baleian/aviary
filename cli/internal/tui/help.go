@@ -67,6 +67,7 @@ func formHelp() helpSection {
 func chatHelp() helpSection {
 	return helpSection{"In a conversation", []hint{
 		{"enter", "send the message"}, {"ctrl+j shift+enter", "new line in the message"},
+		{"@", "mention a file to send it with the message: tab opens a folder"},
 		{"pgup pgdn", "scroll the conversation"}, {"ctrl+x", "cancel your running turn, or else your newest queued message"},
 		{"1 2 3 …", "answer an approval request by the option's number"}, {"↑ ↓ enter", "or choose an option and answer"},
 		{"/mcp", "change the MCP servers of the session's next turns"}, {"/help", "show these keys"},

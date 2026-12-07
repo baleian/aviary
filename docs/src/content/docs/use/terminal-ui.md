@@ -54,6 +54,12 @@ turn or waiting message, and for an administrator, with no turn of their own,
 another person's running turn. `esc` leaves the conversation, and the turn
 goes on.
 
+Type `@` to mention a file by its path from the folder where `aviary` runs:
+`tab` opens a folder and takes a file. The message carries each file that
+it mentions right where it mentions it. A small picture or PDF is in the
+message itself, and any other file is uploaded and waits for the agent in
+its sandbox, under `/home/.attachments/`.
+
 When the harness asks for permission, pick an option with `↑` `↓` and
 `enter`, or type its number. The request
 shows the command or file the call is about and a preview of the changes it

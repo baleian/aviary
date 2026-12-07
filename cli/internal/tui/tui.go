@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"iter"
+	"os"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/a2aproject/a2a-go/v2/a2a"
@@ -39,6 +40,8 @@ type Remote interface {
 // Run shows the UI until the person quits or ctx is done.
 func Run(ctx context.Context, config Config) error {
 	e := &env{ctx: ctx, api: config.API, config: config}
+	// Without a working folder, mentions are relative to the process's.
+	e.dir, _ = os.Getwd()
 	first := []screen{newHome(e)}
 	if config.Space != "" {
 		first = append(first, newSpaceNamed(e, config.Space))

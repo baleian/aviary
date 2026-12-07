@@ -159,15 +159,20 @@ func blockOf(turn v1.Turn) *turnBlock {
 	return b
 }
 
-// textOf returns the text of a message's parts, and a name for each of its
-// other parts: the name of the file that it names or carries, or else its
-// media type.
+// textOf returns the text of a message's parts, which follow each other as
+// the sender typed them, and a name for each of its other parts that the
+// text before it does not mention: the name of the file that it names or
+// carries, or else its media type.
 func textOf(message *a2a.Message) (string, []string) {
-	var texts, others []string
+	var said strings.Builder
+	var others []string
 	for _, part := range message.Parts {
 		switch {
 		case part.Text() != "":
-			texts = append(texts, part.Text())
+			said.WriteString(part.Text())
+		case part.Filename != "" && strings.HasSuffix(said.String(), "@"+escaped(part.Filename)) ||
+			part.Filename != "" && strings.HasSuffix(said.String(), "/"+escaped(part.Filename)):
+			// The text mentions the file right before it.
 		case part.Filename != "":
 			others = append(others, part.Filename)
 		case part.MediaType != "":
@@ -176,7 +181,7 @@ func textOf(message *a2a.Message) (string, []string) {
 			others = append(others, "data")
 		}
 	}
-	return strings.Join(texts, "\n"), others
+	return said.String(), others
 }
 
 // render renders the turn as the view says.

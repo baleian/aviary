@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"iter"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/spinner"
@@ -99,8 +102,17 @@ type chatScreen struct {
 	older, noEarlier bool
 	// recalling is how many of the person's messages back the input has
 	// gone, 0 if it has not, and draft is what the input held before.
-	recalling    int
-	draft        string
+	recalling int
+	draft     string
+	// mention is what follows the "@" of the mention that the input's cursor
+	// ends, if inMention; paths are the files and folders that complete it,
+	// and pathAt the one under the cursor. Esc hides the paths until the
+	// mention changes.
+	mention      string
+	inMention    bool
+	paths        []pathChoice
+	pathAt       int
+	pathsHidden  bool
 	content      string
 	contentWidth int
 	scroll       viewport.Model
@@ -471,6 +483,23 @@ func (s *chatScreen) key(msg tea.KeyPressMsg) tea.Cmd {
 			return s.cancelTurn(b)
 		}
 		return told("Kept the turn.")
+	}
+	if choices := s.choices(); len(choices) > 0 {
+		switch shortcut(msg) {
+		case "esc":
+			s.pathsHidden = true
+			s.layout()
+			return nil
+		case "up":
+			s.pathAt = (s.pathAt + len(choices) - 1) % len(choices)
+			return nil
+		case "down":
+			s.pathAt = (s.pathAt + 1) % len(choices)
+			return nil
+		case "tab", "enter":
+			s.choosePath(choices[s.pathAt])
+			return nil
+		}
 	}
 	switch shortcut(msg) {
 	case "esc":
@@ -872,14 +901,87 @@ func (s *chatScreen) send() tea.Cmd {
 	s.recalling = 0
 	sent := &turnBlock{said: text, issuer: s.env.me.Issuer, subject: s.env.me.Subject, state: sending, changed: true}
 	s.put(sent)
-	message := a2a.NewMessage(a2a.MessageRoleUser, a2a.NewTextPart(text))
-	message.ContextID = s.session.ID
-	st := streamOf(s.remote.SendStreamingMessage(s.ctx, &a2a.SendMessageRequest{Message: message}), s.ctx.Done())
+	st := streamOf(s.sendingOf(text), s.ctx.Done())
 	st.sent, st.text = sent, text
 	s.sending = append(s.sending, st)
 	s.layout()
 	s.refresh(true)
 	return tea.Batch(s.pull(st), s.spinUp())
+}
+
+// sendingOf returns the events of a message of the text: it reads the
+// files that the text mentions, and uploads those that the message names,
+// before it sends the message.
+func (s *chatScreen) sendingOf(text string) iter.Seq2[a2a.Event, error] {
+	ctx, remote, api, agent, dir, session := s.ctx, s.remote, s.env.api, s.agent.ID, s.env.dir, s.session.ID
+	upload := func(ctx context.Context, name, mediaType string, file io.Reader, size int64) (string, error) {
+		uploaded, err := api.UploadFile(ctx, agent, name, mediaType, file, size)
+		return uploaded.URL, err
+	}
+	return func(yield func(a2a.Event, error) bool) {
+		parts, err := partsOf(ctx, text, dir, upload)
+		if err != nil {
+			yield(nil, err)
+			return
+		}
+		message := a2a.NewMessage(a2a.MessageRoleUser, parts...)
+		message.ContextID = session
+		for event, err := range remote.SendStreamingMessage(ctx, &a2a.SendMessageRequest{Message: message}) {
+			if !yield(event, err) {
+				return
+			}
+		}
+	}
+}
+
+// complete finds the files and folders that complete the mention that the
+// input's cursor ends, if it ends one.
+func (s *chatScreen) complete() {
+	lines := strings.Split(s.input.Value(), "\n")
+	typed, isMention := "", false
+	if row := s.input.Line(); row < len(lines) {
+		line := []rune(lines[row])
+		typed, isMention = typedMention(string(line[:min(s.input.Column(), len(line))]))
+	}
+	switch {
+	case !isMention || s.asking != nil || s.over() || !s.acts():
+		s.inMention, s.paths, s.pathsHidden = false, nil, false
+	case !s.inMention || typed != s.mention:
+		s.inMention, s.mention, s.pathAt, s.pathsHidden = true, typed, 0, false
+		s.paths = pathChoices(s.env.dir, typed)
+	}
+}
+
+// choices returns the files and folders that the input shows to complete
+// its mention.
+func (s *chatScreen) choices() []pathChoice {
+	if s.pathsHidden {
+		return nil
+	}
+	return s.paths
+}
+
+// choicesShown returns where the choices that the input shows begin and
+// end, with the one under the cursor among them.
+func (s *chatScreen) choicesShown() (int, int) {
+	choices := s.choices()
+	start := max(0, min(s.pathAt-choicesShown/2, len(choices)-choicesShown))
+	return start, min(len(choices), start+choicesShown)
+}
+
+// choosePath completes the mention that the input's cursor ends with the
+// choice: the mention of a folder goes on, with what is in the folder to
+// choose from, and the mention of a file ends.
+func (s *chatScreen) choosePath(choice pathChoice) {
+	for range utf8.RuneCountInString(s.mention) {
+		s.input, _ = s.input.Update(tea.KeyPressMsg{Code: tea.KeyBackspace})
+	}
+	completed := choice.path
+	if !choice.folder {
+		completed += " "
+	}
+	s.input.InsertString(completed)
+	s.layout()
 }
 
 // answer answers the approval request on the screen with its option at i.
@@ -1001,6 +1103,7 @@ func (s *chatScreen) resize(width, height int) {
 
 // layout gives the conversation the lines that the head and the input leave.
 func (s *chatScreen) layout() {
+	s.complete()
 	if s.width == 0 {
 		return
 	}
@@ -1050,7 +1153,8 @@ func (s *chatScreen) bottomHeight() int {
 	case s.over(), !s.acts():
 		return 1
 	}
-	return s.input.Height() + 2 + len(s.matching())
+	start, end := s.choicesShown()
+	return s.input.Height() + 2 + len(s.matching()) + end - start
 }
 
 func (s *chatScreen) view(width, height int) string {
@@ -1156,6 +1260,17 @@ func (s *chatScreen) bottom(width int) string {
 	for _, c := range s.matching() {
 		menu = append(menu, "  "+keyStyle.Render(pad(c.name, 8))+mutedStyle.Render(c.does))
 	}
+	start, end := s.choicesShown()
+	for i, choice := range s.choices()[start:end] {
+		mark, name := "  ", cut(choice.name, width-6)
+		if start+i == s.pathAt {
+			mark = keyStyle.Render("▸ ")
+		}
+		if choice.folder {
+			name = keyStyle.Render(name)
+		}
+		menu = append(menu, " "+mark+name)
+	}
 	return strings.Join(append(menu, box.BorderForeground(grey).Render(s.input.View())), "\n")
 }
 
@@ -1179,6 +1294,9 @@ func (s *chatScreen) hints() []hint {
 		return []hint{{"y", "cancel it"}, {"any other key", "keep"}}
 	}
 	esc := hint{"esc", "back"}
+	if len(s.choices()) > 0 {
+		return []hint{{"tab enter", "open the folder or take the file"}, {"↑↓", "choose"}, {"esc", "close"}}
+	}
 	if s.asking != nil {
 		return []hint{{"↑↓", "choose"}, {"1-9", "answer by number"}, {"enter", "answer"}, {"pgup pgdn", "scroll"}, esc, {"ctrl+c", "quit"}}
 	}
