@@ -1505,11 +1505,13 @@ async fn harness_goes_on_without_a_server_that_it_cannot_reach() {
             .events
             .iter()
             .filter(|event| event.name == "tool.call" && event.data["status"] == "failed");
+        // A failed call says why in its output or in its content.
         for call in failed {
+            let said = |text: &Value| text.as_str().is_some_and(|why| !why.is_empty());
+            let content = call.data["content"].as_array();
             assert!(
-                call.data["output"]
-                    .as_str()
-                    .is_some_and(|why| !why.is_empty()),
+                said(&call.data["output"])
+                    || content.is_some_and(|entries| entries.iter().any(|entry| said(&entry["text"]))),
                 "{}: a failed call without a reason: {}",
                 used.image,
                 call.data
