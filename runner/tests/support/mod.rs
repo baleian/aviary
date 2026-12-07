@@ -151,6 +151,25 @@ impl Session {
         .await
     }
 
+    /// Writes a file of a message at the path below the home's files, and
+    /// returns the status and the URI that the runner answers with.
+    pub async fn file(
+        &self,
+        path: &str,
+        content: impl Into<reqwest::Body>,
+    ) -> (StatusCode, String) {
+        let answer = self
+            .client
+            .put(format!("{}/files/{path}", self.url))
+            .body(content)
+            .send()
+            .await
+            .unwrap();
+        let status = answer.status();
+        let body: Value = answer.json().await.unwrap_or_default();
+        (status, body["uri"].as_str().unwrap_or_default().to_owned())
+    }
+
     /// Asks whether the runner serves.
     pub async fn healthy(&self) -> StatusCode {
         self.sent(self.client.get(format!("{}/healthz", self.url)))

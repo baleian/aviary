@@ -60,9 +60,10 @@ message with a `taskId` is instead the answer to an
   sender.
 - **The content.** The message's parts reach the agent's harness in order,
   as ACP content: a text as text; a file's bytes, `raw`, as an image or a
-  sound by its media type, and else as a resource; a file's `url` as a
-  resource link; and `data` as text of its JSON. Whether the harness takes
-  each kind is up to it. A message without content, no parts or only empty
+  sound by its media type, and else as a resource; a file that a client
+  [uploaded](./files.md) as a resource link to it in the sandbox; another
+  `url` as a resource link; and `data` as text of its JSON. Whether the
+  harness takes each kind is up to it. A message without content, no parts or only empty
   texts, is refused with `InvalidParamsError`.
 - **The response.** By default, the response is the task once the turn has
   ended or waits for a person. With `configuration.returnImmediately`, it

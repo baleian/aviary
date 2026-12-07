@@ -27,7 +27,8 @@ The Supervisors serve the API on port 8080, which the chart's Service
   `Content-Type: application/json`, which a page in a browser cannot send to
   another site without its leave; the API refuses others with
   `415 Unsupported Media Type`. A request to `/v1` has a body of at most
-  1 MiB, and one to an agent at most `limits.maxMessageBytes`.
+  1 MiB, and one to an agent at most `limits.maxMessageBytes`. An
+  [upload of a file](./files.md) is the exception: its body is the file.
 - **IDs.** Every resource is named by an ID that the Supervisor makes: a
   UUID, whose order follows the time of its making. A path with an ID that
   is not a UUID names no resource. Names are free text, and need not be
@@ -88,7 +89,8 @@ a role:
 | Agents: reading and listing | The space's editors and members. |
 | Agents: registering, changing and deleting | The space's editors. |
 | `GET /v1/spaces/{space}/events` | The space's editors and members, each told only what they may see. |
-| An agent's card, and a message that begins a session | The space's editors and members. |
+| An agent's card, a message that begins a session, and uploading a file for a message | The space's editors and members. |
+| `GET /v1/files/{file}` | Who may read the session that named the file, and before a message names it, who uploaded it. |
 | Sessions: listing and reading them, their turns and tasks, and following them | The space's editors and members. |
 | A session: sending to it, answering its approval requests, cancelling its tasks, titling it and ending it | The session's owner. |
 | A session's MCP servers: turning them on and off | The session's owner, if an editor of the space. |

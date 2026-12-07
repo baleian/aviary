@@ -147,6 +147,45 @@ func (r *Runner) Answer(ctx context.Context, turn uuid.UUID, request, option str
 	return r.tell(ctx, http.MethodPut, path, map[string]string{"option_id": option})
 }
 
+// ErrNoRoom is returned by PutFile when the sandbox has no room for the file.
+var ErrNoRoom = errors.New("the sandbox has no room for the file")
+
+// PutFile has the runner write a file of a message, of size bytes, at the
+// path below the home's files, in place of a file there, and returns the
+// file's URI in the sandbox. The path is relative, with slashes between its
+// elements. It returns ErrNoRoom if the sandbox has no room for the file.
+func (r *Runner) PutFile(ctx context.Context, path string, file io.Reader, size int64) (string, error) {
+	elements := strings.Split(path, "/")
+	for i, element := range elements {
+		elements[i] = url.PathEscape(element)
+	}
+	asked := "/files/" + strings.Join(elements, "/")
+	request, err := http.NewRequestWithContext(ctx, http.MethodPut, r.address+asked, file)
+	if err != nil {
+		return "", err
+	}
+	r.name(request)
+	request.ContentLength = size
+	answer, err := r.http.Do(request)
+	if err != nil {
+		return "", fmt.Errorf("runner: %w", err)
+	}
+	defer answer.Body.Close()
+	switch {
+	case answer.StatusCode == http.StatusInsufficientStorage:
+		return "", ErrNoRoom
+	case answer.StatusCode < 200 || answer.StatusCode > 299:
+		return "", refused(answer, http.MethodPut+" "+asked)
+	}
+	var written struct {
+		URI string `json:"uri"`
+	}
+	if err := json.NewDecoder(answer.Body).Decode(&written); err != nil || written.URI == "" {
+		return "", fmt.Errorf("runner: %s answered without the file's URI", asked)
+	}
+	return written.URI, nil
+}
+
 // Events calls each for the events of the turn after the one numbered after,
 // in order, until the stream ends or breaks or each returns an error. The
 // runner ends the stream once the turn has ended. To resume, call Events

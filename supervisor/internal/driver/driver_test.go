@@ -1723,7 +1723,7 @@ func TestATurnWithoutItsMessageFails(t *testing.T) {
 
 // The harness is given a content block for each part of a message, in order:
 // texts as they are, a file's bytes as a picture, a sound or a resource by
-// its media type, a file's URL as a link, and data as its JSON.
+// its media type, a file's URL elsewhere as a link, and data as its JSON.
 func TestThePromptOfAMessage(t *testing.T) {
 	message := json.RawMessage(`{"messageId": "m-1", "role": "ROLE_USER", "parts": [
 		{"text": "look at these"},
@@ -1735,7 +1735,9 @@ func TestThePromptOfAMessage(t *testing.T) {
 		{"url": "https://files.example.com/notes/b.txt", "mediaType": "text/plain"},
 		{"data": {"answer": 42}}
 	]}`)
-	prompt, kept := promptOf(message)
+	i := install(t)
+	driver := New(i.config, i.service, i.store, i.events, metrics.New(nil))
+	pieces, kept, err := driver.plan(ctx, message)
 	want := []string{
 		`{"text":"look at these","type":"text"}`,
 		`{"data":"iVBORw0KGgo=","mimeType":"image/png","type":"image"}`,
@@ -1746,15 +1748,15 @@ func TestThePromptOfAMessage(t *testing.T) {
 		`{"text":"{\"answer\": 42}","type":"text"}`,
 	}
 	var got []string
-	for _, block := range prompt {
-		got = append(got, string(block))
+	for _, each := range pieces {
+		got = append(got, string(each.block))
 	}
-	if !kept || !slices.Equal(got, want) {
-		t.Errorf("promptOf = %t\n%s\nwant\n%s", kept, strings.Join(got, "\n"), strings.Join(want, "\n"))
+	if err != nil || !kept || !slices.Equal(got, want) {
+		t.Errorf("plan = %t, %v\n%s\nwant\n%s", kept, err, strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 	for _, missing := range []json.RawMessage{nil, json.RawMessage("not JSON")} {
-		if _, kept := promptOf(missing); kept {
-			t.Errorf("promptOf(%q) is kept", missing)
+		if _, kept, err := driver.plan(ctx, missing); kept || err != nil {
+			t.Errorf("plan(%q) is kept: %v", missing, err)
 		}
 	}
 }

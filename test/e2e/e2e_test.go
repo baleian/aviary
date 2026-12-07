@@ -442,11 +442,11 @@ func talkAs(t *testing.T, token, agent string) *conversation {
 	return c
 }
 
-// send sends the message without waiting for its turn, and returns the
-// turn's task.
-func (c *conversation) send(text string) *a2a.Task {
+// send sends a message of the text and the parts without waiting for its
+// turn, and returns the turn's task.
+func (c *conversation) send(text string, parts ...*a2a.Part) *a2a.Task {
 	c.t.Helper()
-	message := a2a.NewMessage(a2a.MessageRoleUser, a2a.NewTextPart(text))
+	message := a2a.NewMessage(a2a.MessageRoleUser, append([]*a2a.Part{a2a.NewTextPart(text)}, parts...)...)
 	message.ContextID = c.session
 	result, err := c.remote.SendMessage(ctx, &a2a.SendMessageRequest{Message: message, Config: &a2a.SendMessageConfig{ReturnImmediately: true}})
 	if err != nil {

@@ -46,6 +46,7 @@ import (
 	"aviary/supervisor/internal/events/resp"
 	"aviary/supervisor/internal/gateway"
 	"aviary/supervisor/internal/metrics"
+	"aviary/supervisor/internal/objects"
 	"aviary/supervisor/internal/outbound"
 	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/secret"
@@ -59,6 +60,7 @@ const (
 	databaseURL        = "AVIARY_DATABASE_URL"
 	eventsURL          = "AVIARY_EVENTS_URL"
 	eventsRetention    = "AVIARY_EVENTS_RETENTION_SECONDS"
+	filesLocation      = "AVIARY_FILES_LOCATION"
 	apiURL             = "AVIARY_API_URL"
 	harnesses          = "AVIARY_HARNESSES"
 	runnerImage        = "AVIARY_RUNNER_IMAGE"
@@ -67,6 +69,8 @@ const (
 	maxStartup         = "AVIARY_MAX_STARTUP_SECONDS"
 	maxTurn            = "AVIARY_MAX_TURN_SECONDS"
 	maxMessageBytes    = "AVIARY_MAX_MESSAGE_BYTES"
+	maxFileBytes       = "AVIARY_MAX_FILE_BYTES"
+	unnamedFile        = "AVIARY_UNNAMED_FILE_SECONDS"
 	maxAgentDepth      = "AVIARY_MAX_AGENT_DEPTH"
 	sandboxAtespace    = "AVIARY_SANDBOX_ATESPACE"
 	sandboxPool        = "AVIARY_SANDBOX_POOL"
@@ -252,6 +256,15 @@ func serve(ctx context.Context, database string) error {
 	}
 	config, err := driverConfig()
 	if err != nil {
+		return err
+	}
+	// The object storage at the location, such as s3://bucket/prefix/, with
+	// the standard AWS variables for its endpoint and credentials.
+	location, err := env(filesLocation)
+	if err != nil {
+		return err
+	}
+	if config.Objects, err = objects.Open(ctx, location); err != nil {
 		return err
 	}
 	settings, err := sandboxSettings(config.Harnesses)
@@ -731,6 +744,7 @@ func driverConfig() (driver.Config, error) {
 		{maxQueueWait, &config.MaxQueueWait, 0, "a number of seconds, or 0 for no limit"},
 		{maxStartup, &config.MaxStartup, 0, "a number of seconds, or 0 for no limit"},
 		{maxTurn, &config.MaxTurn, 1, "a positive number of seconds"},
+		{unnamedFile, &config.UnnamedFile, 1, "a positive number of seconds"},
 	} {
 		if *setting.into, err = duration(setting.name, setting.least, setting.what); err != nil {
 			return config, err
@@ -742,6 +756,9 @@ func driverConfig() (driver.Config, error) {
 	}
 	config.MaxQueuedTurns = int(queued)
 	if config.MaxMessageBytes, err = number(maxMessageBytes, 1, "a positive number of bytes"); err != nil {
+		return config, err
+	}
+	if config.MaxFileBytes, err = number(maxFileBytes, 1, "a positive number of bytes"); err != nil {
 		return config, err
 	}
 	depth, err := number(maxAgentDepth, 0, "a number of agents, or 0 to let no agent open a session")

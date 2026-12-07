@@ -18,6 +18,7 @@ import (
 
 	"aviary/supervisor/internal/events"
 	"aviary/supervisor/internal/metrics"
+	"aviary/supervisor/internal/objects"
 	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/store"
 )
@@ -96,6 +97,13 @@ type Config struct {
 	// MaxMessageBytes limits the size of a request that sends an agent a
 	// message.
 	MaxMessageBytes int64
+	// MaxFileBytes limits the size of a file that a client uploads for a
+	// message to name.
+	MaxFileBytes int64
+	// UnnamedFile is how long a file that no message names is kept.
+	UnnamedFile time.Duration
+	// Objects is the object storage that keeps the files of messages.
+	Objects *objects.Store
 	// SandboxAPI is the URL at which sandboxes reach the API, to call other
 	// agents over A2A, or empty if they do not. Substrate's egress gateway
 	// puts a token that it signs for the sandbox into their requests to it,
@@ -204,9 +212,10 @@ func (d *Driver) MaxAgentDepth() int {
 // sessionID is uuid.Nil, which the sender sent, and tells the session's
 // stream of the turn. name is the sender's name, or empty. parent is the
 // session whose agent opens the new session, or nil if a client opens it, and
-// the sender owns a new session. Accept returns the errors of
-// store.CreateSession and store.CreateTurn.
-func (d *Driver) Accept(ctx context.Context, agentID, sessionID uuid.UUID, message json.RawMessage, parent *store.Session, sender store.Person, name string) (store.Turn, error) {
+// the sender owns a new session. files are the uploaded files that the
+// message is the first to name, which the turn takes. Accept returns the
+// errors of store.CreateSession and store.CreateTurn.
+func (d *Driver) Accept(ctx context.Context, agentID, sessionID uuid.UUID, message json.RawMessage, parent *store.Session, sender store.Person, name string, files ...uuid.UUID) (store.Turn, error) {
 	id, err := uuid.NewV7()
 	if err != nil {
 		return store.Turn{}, err
@@ -214,9 +223,9 @@ func (d *Driver) Accept(ctx context.Context, agentID, sessionID uuid.UUID, messa
 	var turn store.Turn
 	var queued int
 	if sessionID == uuid.Nil {
-		_, turn, queued, err = d.store.CreateSession(ctx, agentID, id, message, d.config.MaxQueuedTurns, parent, sender, name)
+		_, turn, queued, err = d.store.CreateSession(ctx, agentID, id, message, d.config.MaxQueuedTurns, parent, sender, name, files...)
 	} else {
-		turn, queued, err = d.store.CreateTurn(ctx, id, sessionID, message, sender, name, d.config.MaxQueuedTurns)
+		turn, queued, err = d.store.CreateTurn(ctx, id, sessionID, message, sender, name, d.config.MaxQueuedTurns, files...)
 	}
 	if errors.Is(err, store.ErrQueueFull) {
 		d.metrics.Refused(metrics.QueueFull)
@@ -551,6 +560,7 @@ func (d *Driver) sweep(ctx context.Context) {
 	if d.sweeps++; d.sweeps%lookEvery == 0 {
 		d.look(ctx)
 		d.rewrite(ctx)
+		d.prune(ctx)
 	}
 	d.mu.Lock()
 	mine := make(map[uuid.UUID]*orders, len(d.following))

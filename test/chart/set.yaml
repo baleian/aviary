@@ -2,6 +2,8 @@
 supervisor:
   replicas: 3
   url: https://api.aviary.example.com
+  serviceAccountAnnotations:
+    eks.amazonaws.com/role-arn: arn:aws:iam::012345678901:role/aviary-supervisor
 auth:
   issuers:
     - url: https://idp.example.com/realms/company
@@ -63,6 +65,8 @@ limits:
   maxStartupSeconds: 17
   maxTurnSeconds: 7200
   maxMessageBytes: 37
+  maxFileBytes: 41
+  unnamedFileSeconds: 43
 events:
   retentionSeconds: 600
 objectStorage:

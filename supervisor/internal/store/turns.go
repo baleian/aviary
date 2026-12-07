@@ -17,11 +17,12 @@ import (
 // turns are then queued. parent is
 // the session from which an agent opens the session, or nil if a client
 // opens it, and owner owns it and sends its first turn. name is the owner's
-// name, which the store keeps as the owner's, or empty. It returns
-// ErrNotFound if the agent does not exist,
-// ErrAgentDeleted if it is deleted, and ErrQueueFull as CreateTurn does. A
-// session that is not created leaves nothing behind.
-func (s *Store) CreateSession(ctx context.Context, agentID, turnID uuid.UUID, message json.RawMessage, maxQueued int, parent *Session, owner Person, name string) (Session, Turn, int, error) {
+// name, which the store keeps as the owner's, or empty. files are the files
+// that the message is the first to name, as CreateTurn has them. It returns
+// ErrNotFound if the agent does not exist, ErrAgentDeleted if it is deleted,
+// and ErrQueueFull and ErrFileTaken as CreateTurn does. A session that is
+// not created leaves nothing behind.
+func (s *Store) CreateSession(ctx context.Context, agentID, turnID uuid.UUID, message json.RawMessage, maxQueued int, parent *Session, owner Person, name string, files ...uuid.UUID) (Session, Turn, int, error) {
 	id, err := uuid.NewV7()
 	if err != nil {
 		return Session{}, Turn{}, 0, err
@@ -51,7 +52,7 @@ func (s *Store) CreateSession(ctx context.Context, agentID, turnID uuid.UUID, me
 	if err != nil {
 		return Session{}, Turn{}, 0, err
 	}
-	turn, queued, err := queue(ctx, queries, turnID, id, message, owner, name, maxQueued)
+	turn, queued, err := queue(ctx, queries, turnID, id, message, owner, name, maxQueued, files)
 	if err != nil {
 		return Session{}, Turn{}, 0, err
 	}
@@ -62,11 +63,14 @@ func (s *Store) CreateSession(ctx context.Context, agentID, turnID uuid.UUID, me
 // that the sender sent, and also returns how many turns are then queued,
 // including the new one. The message is JSON as the client sent it, or nil
 // for a turn without one, which cannot run. name is the sender's name, which
-// the store keeps as the sender's, or empty. The turn leaves the queue only after the session's turns before it
-// have ended. It returns ErrNotFound if the session does not exist,
-// ErrSessionEnded if it has ended, and ErrQueueFull if more than maxQueued
-// turns would be queued. A maxQueued of 0 means no limit.
-func (s *Store) CreateTurn(ctx context.Context, id, sessionID uuid.UUID, message json.RawMessage, sender Person, name string, maxQueued int) (Turn, int, error) {
+// the store keeps as the sender's, or empty. files are the files that the
+// message is the first to name, which the turn takes. The turn leaves the
+// queue only after the session's turns before it have ended. It returns
+// ErrNotFound if the session does not exist, ErrSessionEnded if it has
+// ended, ErrQueueFull if more than maxQueued turns would be queued, and
+// ErrFileTaken if another message named one of the files first. A maxQueued
+// of 0 means no limit.
+func (s *Store) CreateTurn(ctx context.Context, id, sessionID uuid.UUID, message json.RawMessage, sender Person, name string, maxQueued int, files ...uuid.UUID) (Turn, int, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return Turn{}, 0, err
@@ -85,7 +89,7 @@ func (s *Store) CreateTurn(ctx context.Context, id, sessionID uuid.UUID, message
 	if err := queries.LockSessionTurns(ctx, sessionID); err != nil {
 		return Turn{}, 0, err
 	}
-	turn, queued, err := queue(ctx, queries, id, sessionID, message, sender, name, maxQueued)
+	turn, queued, err := queue(ctx, queries, id, sessionID, message, sender, name, maxQueued, files)
 	if err != nil {
 		return Turn{}, 0, err
 	}
@@ -105,8 +109,9 @@ func limiting(ctx context.Context, queries *db.Queries, maxQueued int) error {
 }
 
 // queue adds the turn with its message to the session in the transaction of
-// queries, and returns it with the number of queued turns.
-func queue(ctx context.Context, queries *db.Queries, id, sessionID uuid.UUID, message json.RawMessage, sender Person, name string, maxQueued int) (Turn, int, error) {
+// queries, gives it the files, and returns it with the number of queued
+// turns.
+func queue(ctx context.Context, queries *db.Queries, id, sessionID uuid.UUID, message json.RawMessage, sender Person, name string, maxQueued int, files []uuid.UUID) (Turn, int, error) {
 	params := db.CreateTurnParams{ID: id, SessionID: sessionID}
 	params.SenderIssuer, params.SenderSubject = sender.nullable()
 	row, err := queries.CreateTurn(ctx, params)
@@ -119,6 +124,15 @@ func queue(ctx context.Context, queries *db.Queries, id, sessionID uuid.UUID, me
 	if message != nil {
 		if err := queries.CreateTurnMessage(ctx, db.CreateTurnMessageParams{TurnID: id, Message: message}); err != nil {
 			return Turn{}, 0, err
+		}
+	}
+	if len(files) > 0 {
+		named, err := queries.NameFiles(ctx, db.NameFilesParams{TurnID: &id, Ids: files})
+		if err != nil {
+			return Turn{}, 0, err
+		}
+		if named != int64(len(files)) {
+			return Turn{}, 0, ErrFileTaken
 		}
 	}
 	if !sender.IsZero() && name != "" {

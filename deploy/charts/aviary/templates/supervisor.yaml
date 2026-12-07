@@ -8,6 +8,10 @@ metadata:
   name: aviary-supervisor
   labels:
     {{- include "aviary.labels" (list $ "supervisor") | nindent 4 }}
+  {{- with .Values.supervisor.serviceAccountAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
 automountServiceAccountToken: false
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -82,6 +86,7 @@ spec:
                   key: uri
             - name: AVIARY_EVENTS_RETENTION_SECONDS
               value: {{ .Values.events.retentionSeconds | int64 | quote }}
+            {{- include "aviary.filesEnv" . | nindent 12 }}
             - name: AVIARY_API_URL
               value: {{ .Values.supervisor.url | quote }}
             - name: AVIARY_AUTH_ISSUERS
@@ -130,6 +135,10 @@ spec:
               value: {{ .Values.limits.maxTurnSeconds | int64 | quote }}
             - name: AVIARY_MAX_MESSAGE_BYTES
               value: {{ .Values.limits.maxMessageBytes | int64 | quote }}
+            - name: AVIARY_MAX_FILE_BYTES
+              value: {{ .Values.limits.maxFileBytes | int64 | quote }}
+            - name: AVIARY_UNNAMED_FILE_SECONDS
+              value: {{ .Values.limits.unnamedFileSeconds | int64 | quote }}
             # The namespace of the Space resources.
             - name: AVIARY_NAMESPACE
               valueFrom:

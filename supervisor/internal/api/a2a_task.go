@@ -74,7 +74,11 @@ func (h a2aHandler) messageOf(ctx context.Context, turn store.Turn, history *int
 	if history != nil && *history <= 0 {
 		return nil, nil
 	}
-	return h.store.TurnMessage(ctx, turn.ID)
+	message, err := h.store.TurnMessage(ctx, turn.ID)
+	if err != nil {
+		return nil, err
+	}
+	return addressedFiles(ctx, message)
 }
 
 // trimmed returns the task with no more than length of the latest messages

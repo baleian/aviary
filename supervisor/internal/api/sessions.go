@@ -407,7 +407,10 @@ func (a *api) listTurns(w http.ResponseWriter, r *http.Request) error {
 	shown := make([]v1.Turn, len(turns))
 	for i, turn := range turns {
 		shown[i] = turnShown(turn)
-		shown[i].Message, shown[i].Items, shown[i].Incomplete = messages[turn.ID], items[turn.ID], turn.RecordIncomplete
+		if shown[i].Message, err = addressedFiles(ctx, messages[turn.ID]); err != nil {
+			return err
+		}
+		shown[i].Items, shown[i].Incomplete = items[turn.ID], turn.RecordIncomplete
 		shown[i].ForgottenAt = turn.ForgottenAt
 		if turn.ForgottenAfter != nil {
 			shown[i].ForgottenAfter = *turn.ForgottenAfter

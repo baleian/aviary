@@ -6,10 +6,12 @@
 //!   GET  /turns/{turn}/events                streams the turn's events
 //!   POST /turns/{turn}/cancel                cancels the turn
 //!   PUT  /turns/{turn}/approvals/{request}   answers an approval request
+//!   PUT  /files/{path}                       writes a file of a message
 //!   GET  /healthz                            answers once the runner serves
 //!
 //! A turn's prompt is the content blocks of its message, which the harness is
-//! given as they are.
+//! given as they are. The files that the message names are written into the
+//! home before the turn, and its prompt links them.
 //!
 //! Every request is idempotent, so a caller can retry one whose outcome it
 //! does not know. Requests from the runner's own sandbox are refused, so that
@@ -64,6 +66,7 @@ use tokio::signal::unix::{SignalKind, signal};
 use crate::turn::{Next, Runner, Start, Told};
 
 mod event;
+mod files;
 mod harness;
 mod mcp;
 mod turn;
@@ -115,6 +118,12 @@ async fn serve() -> Result<(), Box<dyn Error>> {
         .route("/turns/{turn}/events", get(events))
         .route("/turns/{turn}/cancel", post(cancel))
         .route("/turns/{turn}/approvals/{request}", put(answer))
+        // No limit here: the Supervisor limits a file before it passes the
+        // file on.
+        .route(
+            "/files/{*path}",
+            put(files::receive).layer(DefaultBodyLimit::disable()),
+        )
         .route("/healthz", get(healthy))
         .with_state(runner.clone());
     // On a loopback address, as in the tests, every caller is local.

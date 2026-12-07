@@ -1,0 +1,13 @@
+{{- $own := .Values.objectStorage.files }}
+{{- if and $own.location (not $own.secret) $own.accessKeyId }}
+# The access key of the object storage that keeps the files of messages.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: aviary-files
+  labels:
+    {{- include "aviary.labels" (list $ "supervisor") | nindent 4 }}
+stringData:
+  accessKeyId: {{ $own.accessKeyId | quote }}
+  secretAccessKey: {{ required "objectStorage.files.secretAccessKey is required with objectStorage.files.accessKeyId" $own.secretAccessKey | quote }}
+{{- end }}
