@@ -293,7 +293,11 @@ func (h a2aHandler) answer(ctx context.Context, message *a2a.Message) (store.Tur
 	if err != nil {
 		return store.Turn{}, nil, err
 	}
-	waiting, err := addressed(turn, record, message)
+	requests, err := h.waiting(ctx, turn, record)
+	if err != nil {
+		return store.Turn{}, nil, err
+	}
+	waiting, err := addressed(turn, requests, message)
 	switch {
 	case err != nil:
 		return store.Turn{}, nil, err
@@ -315,12 +319,12 @@ func (h a2aHandler) answer(ctx context.Context, message *a2a.Message) (store.Tur
 	return turn, nil, nil
 }
 
-// addressed returns the approval request that the message answers, of those
-// that wait: the one with the ID of the message's structured input, or else
-// the oldest. A message that names a request which does not wait is for the
-// oldest, which refuses it. addressed returns nil if no request waits.
-func addressed(turn store.Turn, record *events.Record, message *a2a.Message) (*asked, error) {
-	requests := waitingIn(record)
+// addressed returns the approval request that the message answers, of the
+// requests that wait: the one with the ID of the message's structured input,
+// or else the oldest. A message that names a request which does not wait is
+// for the oldest, which refuses it. addressed returns nil if no request
+// waits.
+func addressed(turn store.Turn, requests []events.Asked, message *a2a.Message) (*asked, error) {
 	for _, part := range message.Parts {
 		input, tagged := structuredinput.GetPartMetadata(part)
 		if !tagged || input.Type != structuredinput.PartTypeStructuredInput || input.ID == "" {
@@ -512,7 +516,12 @@ func (h a2aHandler) stream(ctx context.Context, turn store.Turn, historyLength *
 		yield(nil, err)
 		return
 	}
-	task, err := taskOf(ctx, turn, names, got.items, record, got.message, true)
+	requests, err := h.waiting(ctx, turn, record)
+	if err != nil {
+		yield(nil, err)
+		return
+	}
+	task, err := taskOf(ctx, turn, names, got.items, requests, got.message, true)
 	if err != nil {
 		yield(nil, err)
 		return
@@ -623,7 +632,12 @@ func (h a2aHandler) stream(ctx context.Context, turn store.Turn, historyLength *
 				return
 			}
 		}
-		if requests := waitingIn(record); len(requests) > 0 {
+		requests, err := h.waiting(ctx, turn, record)
+		if err != nil {
+			yield(nil, err)
+			return
+		}
+		if len(requests) > 0 {
 			// The stream of a task ends where the task waits for a person.
 			request, err := asking(requests[0].Request, waitedSince(turn))
 			if err != nil {

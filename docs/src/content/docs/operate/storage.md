@@ -38,6 +38,9 @@ that the turn's record does not keep. Each turn is one gzipped JSON object
 under the storage's location, at
 `aviary/spaces/<space>/sessions/<session>/turns/<turn>.json.gz`, which a
 lifecycle rule can move to a cheaper storage class by its space or its age.
+A long string in a tool's event, such as a command's output, is kept as
+soon as the event arrives, under `.../turns/<turn>/values/`, so that
+clients read it whole while the turn runs.
 
 The files of messages are there too, at
 `aviary/spaces/<space>/files/<file>`: those that clients upload for a

@@ -9,6 +9,7 @@ import (
 	"github.com/a2aproject/a2a-go/v2/a2asrv"
 
 	"aviary/supervisor/internal/events"
+	"aviary/supervisor/internal/preview"
 	"aviary/supervisor/internal/store"
 )
 
@@ -70,7 +71,7 @@ type sender struct {
 // recorded returns the metadata of a turn's task for a caller of the
 // activity extension: the turn's record, with its items if withItems, and
 // with the names of the people whom it names.
-func recorded(turn store.Turn, names named, items []json.RawMessage, record *events.Record, withItems bool) (map[string]any, error) {
+func recorded(turn store.Turn, names named, items []json.RawMessage, waiting []events.Asked, withItems bool) (map[string]any, error) {
 	shown := turnRecord{
 		ID: turn.ID.String(), SessionID: turn.SessionID.String(), Seq: turn.Seq, State: turnShown(turn).State,
 		CreatedAt: turn.CreatedAt, StartedAt: turn.StartedAt, EndedAt: turn.EndedAt,
@@ -85,10 +86,8 @@ func recorded(turn store.Turn, names named, items []json.RawMessage, record *eve
 	if withItems {
 		shown.Items = items
 	}
-	if turn.EndedAt == nil {
-		for _, request := range waitingIn(record) {
-			shown.Approvals = append(shown.Approvals, request.Request)
-		}
+	for _, request := range waiting {
+		shown.Approvals = append(shown.Approvals, request.Request)
 	}
 	encoded, err := json.Marshal(shown)
 	if err != nil {
@@ -106,6 +105,12 @@ func recorded(turn store.Turn, names named, items []json.RawMessage, record *eve
 // in its metadata, for a caller of the activity extension. A piece of text
 // that begins an item, rather than continues the turn's last, says so.
 func telling(told a2a.Event, eventType, data string, begins bool) a2a.Event {
+	// A string that the runner moved out of a tool event is told as its
+	// head.
+	flat, err := preview.Flatten(json.RawMessage(data))
+	if err == nil {
+		data = string(flat)
+	}
 	var fields any
 	// The event is one of the turn's own.
 	_ = json.Unmarshal([]byte(data), &fields)

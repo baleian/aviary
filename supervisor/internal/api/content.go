@@ -85,11 +85,10 @@ func (a *api) contents(ctx context.Context, turns []store.Turn, previews bool) (
 	for i, turn := range originals {
 		contents[turn.ID] = read[i]
 	}
-	for id, got := range contents {
-		if got.message, err = addressedFiles(ctx, got.message); err != nil {
+	for _, turn := range turns {
+		if contents[turn.ID], err = a.shown(ctx, turn, contents[turn.ID], previews); err != nil {
 			return nil, err
 		}
-		contents[id] = got
 	}
 	return contents, nil
 }
@@ -106,14 +105,38 @@ func (a *api) content(ctx context.Context, turn store.Turn, record *events.Recor
 	if err != nil {
 		return content{}, err
 	}
-	if message, err = addressedFiles(ctx, message); err != nil {
-		return content{}, err
-	}
 	got := content{message: message}
 	if got.items, err = record.Items(); err != nil {
 		return content{}, err
 	}
-	return a.previewed(got, previews)
+	if got, err = a.previewed(got, previews); err != nil {
+		return content{}, err
+	}
+	return a.shown(ctx, turn, got, previews)
+}
+
+// shown returns the content as a response shows it: with the address of
+// the API before the path of each file that the message names, and, unless
+// previews, with the strings that the turn's tool events moved out of them
+// whole. A preview has none of those: it has their heads.
+func (a *api) shown(ctx context.Context, turn store.Turn, got content, previews bool) (content, error) {
+	message, err := addressedFiles(ctx, got.message)
+	if err != nil {
+		return content{}, err
+	}
+	got.message = message
+	if previews {
+		return got, nil
+	}
+	fetch := a.driver.MovedValues(ctx, turn.ID)
+	items := make([]json.RawMessage, len(got.items))
+	for i, item := range got.items {
+		if items[i], err = preview.Resolve(item, fetch); err != nil {
+			return content{}, err
+		}
+	}
+	got.items = items
+	return got, nil
 }
 
 // original returns the content of the turn as its original has it.

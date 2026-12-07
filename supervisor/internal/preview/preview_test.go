@@ -51,3 +51,58 @@ func TestCut(t *testing.T) {
 		t.Error("Cut of an invalid value did not fail")
 	}
 }
+
+// A string that the runner moved out of a tool event is its head cut, or
+// whole as fetch returns it, or its head if fetch does not find it.
+func TestMovedStrings(t *testing.T) {
+	t.Parallel()
+	value := json.RawMessage(`{"type":"tool_call","output":{"stdout":{"aviary_value":"7","size":20,"head":"0123456789"},"code":0}}`)
+	if references, err := preview.References(value); err != nil || len(references) != 1 || references[0] != "7" {
+		t.Errorf("References = %v, %v", references, err)
+	}
+	if flat, err := preview.Flatten(value); err != nil ||
+		string(flat) != `{"type":"tool_call","output":{"stdout":"0123456789... [10 more bytes cut]","code":0}}` {
+		t.Errorf("Flatten = %s, %v", flat, err)
+	}
+	// Cut makes it its head, cut too if the head is longer, and counts the
+	// bytes of the whole string.
+	for longest, want := range map[int]string{
+		4:  `{"type":"tool_call","output":{"stdout":"0123... [16 more bytes cut]","code":0}}`,
+		10: `{"type":"tool_call","output":{"stdout":"0123456789... [10 more bytes cut]","code":0}}`,
+		64: `{"type":"tool_call","output":{"stdout":"0123456789... [10 more bytes cut]","code":0}}`,
+	} {
+		if cut, didCut, err := preview.Cut(value, longest); err != nil || !didCut || string(cut) != want {
+			t.Errorf("Cut(%d) = %s, %v, %v; want %s", longest, cut, didCut, err, want)
+		}
+	}
+	whole := "01234567890123456789"
+	fetch := func(found bool) func(string) (string, bool, error) {
+		return func(reference string) (string, bool, error) {
+			if reference != "7" {
+				t.Errorf("fetch of %q", reference)
+			}
+			return whole, found, nil
+		}
+	}
+	if resolved, err := preview.Resolve(value, fetch(true)); err != nil ||
+		string(resolved) != `{"type":"tool_call","output":{"stdout":"01234567890123456789","code":0}}` {
+		t.Errorf("Resolve = %s, %v; want the string whole", resolved, err)
+	}
+	if resolved, err := preview.Resolve(value, fetch(false)); err != nil ||
+		string(resolved) != `{"type":"tool_call","output":{"stdout":"0123456789... [10 more bytes cut]","code":0}}` {
+		t.Errorf("Resolve of a lost string = %s, %v; want its head", resolved, err)
+	}
+	// An object that a runner does not make stays as it is.
+	for _, made := range []string{
+		`{"output":{"aviary_value":"../1","size":20,"head":"0123456789"}}`,
+		`{"output":{"aviary_value":"01","size":20,"head":"0123456789"}}`,
+		`{"output":{"aviary_value":"1","size":2,"head":"0123456789"}}`,
+	} {
+		if references, err := preview.References(json.RawMessage(made)); err != nil || len(references) != 0 {
+			t.Errorf("References(%s) = %v, %v; want none", made, references, err)
+		}
+		if flat, err := preview.Flatten(json.RawMessage(made)); err != nil || string(flat) != made {
+			t.Errorf("Flatten(%s) = %s, %v; want it as it is", made, flat, err)
+		}
+	}
+}

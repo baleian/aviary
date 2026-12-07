@@ -186,9 +186,6 @@ limits:
   # it waits for a person's answer. A turn that runs longer fails. Must be
   # positive.
   maxTurnSeconds: 1800
-  # Bytes of a text in a tool call's input or output that the turn's events
-  # report at most. The agent itself gets all of it. 0 means no limit.
-  maxToolOutputBytes: 65536
   # Bytes of a request that sends an agent a message, at most, with the bytes
   # of the files and pictures in it. Larger files are uploaded for a message
   # to name.

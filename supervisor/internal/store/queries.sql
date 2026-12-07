@@ -421,7 +421,7 @@ where turns.ended_at is null;
 update turns set state = 'running' where id = @id and state in ('dispatching', 'running');
 
 -- name: FollowedTurn :one
-select sqlc.embed(turns), agents.id as agent_id, agents.harness, agents.instructions, agents.model,
+select sqlc.embed(turns), agents.id as agent_id, agents.space_id, agents.harness, agents.instructions, agents.model,
        sessions.sandbox, sessions.sandbox_state, coalesce(spaces.atespace, '')::text as atespace,
        extract(epoch from now() - coalesce(turns.dispatched_at, turns.created_at))::float8 as dispatched,
        turn_messages.message

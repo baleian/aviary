@@ -39,7 +39,11 @@ func (h a2aHandler) task(ctx context.Context, turn store.Turn, artifacts bool, h
 	if err != nil {
 		return nil, err
 	}
-	task, err := taskOf(ctx, turn, names, got.items, record, got.message, artifacts)
+	waiting, err := h.waiting(ctx, turn, record)
+	if err != nil {
+		return nil, err
+	}
+	task, err := taskOf(ctx, turn, names, got.items, waiting, got.message, artifacts)
 	return trimmed(task, history), err
 }
 
@@ -89,23 +93,22 @@ func historyLength(request *a2a.SendMessageRequest) *int {
 
 // taskOf returns the turn as an A2A task in the context of its session, with
 // the names of the people whom its record names, the turn's message, as the
-// client sent it, the turn's items, and its approval requests that wait as
-// the record of its events has them. The
-// task's history is the message, and then a message for each of the agent's
-// messages. What the agent said is also the task's response artifact, if
-// artifacts: a part for each of the agent's messages, which read as one
-// text. For a caller of the activity extension, the task has the turn's
-// record in its metadata.
-func taskOf(ctx context.Context, turn store.Turn, names named, items []json.RawMessage, record *events.Record, message json.RawMessage, artifacts bool) (*a2a.Task, error) {
+// client sent it, the turn's items, and its approval requests that wait, as
+// waiting returns them. The task's history is the message, and then a
+// message for each of the agent's messages. What the agent said is also the
+// task's response artifact, if artifacts: a part for each of the agent's
+// messages, which read as one text. For a caller of the activity extension,
+// the task has the turn's record in its metadata.
+func taskOf(ctx context.Context, turn store.Turn, names named, items []json.RawMessage, waiting []events.Asked, message json.RawMessage, artifacts bool) (*a2a.Task, error) {
 	task := &a2a.Task{ID: a2a.TaskID(turn.ID.String()), ContextID: turn.SessionID.String()}
-	var waiting *asked
-	if requests := waitingIn(record); turn.EndedAt == nil && len(requests) > 0 {
+	var oldest *asked
+	if len(waiting) > 0 {
 		var err error
-		if waiting, err = asking(requests[0].Request, waitedSince(turn)); err != nil {
+		if oldest, err = asking(waiting[0].Request, waitedSince(turn)); err != nil {
 			return nil, err
 		}
 	}
-	task.Status = statusOf(turn, task, waiting)
+	task.Status = statusOf(turn, task, oldest)
 	task.History = historyOf(task, message, items)
 	if artifacts {
 		var said a2a.ContentParts
@@ -127,7 +130,7 @@ func taskOf(ctx context.Context, turn store.Turn, names named, items []json.RawM
 	}
 	if tellsActivity(ctx) {
 		var err error
-		if task.Metadata, err = recorded(turn, names, items, record, artifacts); err != nil {
+		if task.Metadata, err = recorded(turn, names, items, waiting, artifacts); err != nil {
 			return nil, err
 		}
 	}

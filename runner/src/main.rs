@@ -6,6 +6,8 @@
 //!   GET  /turns/{turn}/events                streams the turn's events
 //!   POST /turns/{turn}/cancel                cancels the turn
 //!   PUT  /turns/{turn}/approvals/{request}   answers an approval request
+//!   GET  /turns/{turn}/values/{reference}    returns a string moved out of
+//!                                            a tool event of the turn
 //!   PUT  /files/{path}                       writes a file of a message
 //!   GET  /healthz                            answers once the runner serves
 //!
@@ -118,6 +120,7 @@ async fn serve() -> Result<(), Box<dyn Error>> {
         .route("/turns/{turn}/events", get(events))
         .route("/turns/{turn}/cancel", post(cancel))
         .route("/turns/{turn}/approvals/{request}", put(answer))
+        .route("/turns/{turn}/values/{reference}", get(value))
         // No limit here: the Supervisor limits a file before it passes the
         // file on.
         .route(
@@ -243,6 +246,20 @@ async fn answer(
 ) -> StatusCode {
     let option_id = answer.option_id;
     told(&runner, &id, Told::Answer { request, option_id })
+}
+
+/// Returns a string that a tool event of turn `id` moved out of it, or 404 if
+/// the runner does not have it.
+async fn value(
+    State(runner): State<Arc<Runner>>,
+    Named((id, reference)): Named<(String, String)>,
+) -> Response {
+    match runner.value(&id, &reference) {
+        Some(value) => {
+            ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], value).into_response()
+        }
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 /// Sends `told` to turn `id`, or returns 404 if it is not the current turn.

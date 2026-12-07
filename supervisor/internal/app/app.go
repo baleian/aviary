@@ -71,7 +71,6 @@ const (
 	maxQueueWait       = "AVIARY_MAX_QUEUE_WAIT_SECONDS"
 	maxStartup         = "AVIARY_MAX_STARTUP_SECONDS"
 	maxTurn            = "AVIARY_MAX_TURN_SECONDS"
-	maxToolOutput      = "AVIARY_MAX_TOOL_OUTPUT_BYTES"
 	maxMessageBytes    = "AVIARY_MAX_MESSAGE_BYTES"
 	maxAgentDepth      = "AVIARY_MAX_AGENT_DEPTH"
 	sandboxAtespace    = "AVIARY_SANDBOX_ATESPACE"
@@ -628,9 +627,7 @@ func sandboxSettings(harnesses map[string]sandbox.Harness) (sandbox.Settings, er
 	if err := json.Unmarshal([]byte(pool), &settings.Pool); err != nil {
 		return settings, fmt.Errorf("%s must be a JSON object of labels: %w", sandboxPool, err)
 	}
-	output, err := number(maxToolOutput, 0, "a number of bytes, or 0 for no limit")
-	settings.MaxToolOutputBytes = int(output)
-	return settings, err
+	return settings, nil
 }
 
 // sandboxHostsOf reads the hosts that every sandbox may reach, a JSON list

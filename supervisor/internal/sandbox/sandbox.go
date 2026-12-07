@@ -136,9 +136,6 @@ type Settings struct {
 	Atespace string
 	// Pool selects the sandboxes' workers by the labels of their pool.
 	Pool map[string]string
-	// MaxToolOutputBytes caps each text in a tool call's input and output
-	// that the runner reports. Zero means no limit.
-	MaxToolOutputBytes int
 	// Harnesses are the harnesses that agents can use, by name.
 	Harnesses map[string]Harness
 	// Runner is the runner's image, by digest. Sandboxes mount it, so that
@@ -277,7 +274,6 @@ func (c *Client) template(name string, harness Harness) (*ateapi.ActorTemplate, 
 	env := []*ateapi.EnvVar{
 		{Name: "HOME", Value: "/home"},
 		{Name: "AVIARY_RUNNER_ADDRESS", Value: "0.0.0.0:" + strconv.Itoa(RunnerPort)},
-		{Name: "AVIARY_MAX_TOOL_OUTPUT_BYTES", Value: strconv.Itoa(c.settings.MaxToolOutputBytes)},
 	}
 	// Tools that do not use the system's trust store each read one of these
 	// variables.

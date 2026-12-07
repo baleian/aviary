@@ -298,6 +298,8 @@ func (s *Store) UnfinishedTurns(ctx context.Context) ([]UnfinishedTurn, error) {
 type FollowedTurn struct {
 	Turn
 	AgentID uuid.UUID
+	// SpaceID is the space of the session's agent.
+	SpaceID uuid.UUID
 	// Harness, Instructions and Model come from the session's agent.
 	Harness      string
 	Instructions string
@@ -341,7 +343,7 @@ func (s *Store) FollowTurn(ctx context.Context, turnID uuid.UUID) (FollowedTurn,
 		return FollowedTurn{}, ErrTurnEnded
 	}
 	followed := FollowedTurn{
-		Turn: turn, AgentID: row.AgentID, Harness: row.Harness, Instructions: row.Instructions, Model: row.Model,
+		Turn: turn, AgentID: row.AgentID, SpaceID: row.SpaceID, Harness: row.Harness, Instructions: row.Instructions, Model: row.Model,
 		Atespace: row.Atespace, Dispatched: seconds(row.Dispatched),
 	}
 	if row.Sandbox != nil {

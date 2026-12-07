@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::watch;
 
-use crate::mcp;
+use crate::{event, mcp};
 
 // The events that end a turn.
 pub const FINISHED: &str = "finished";
@@ -92,6 +92,9 @@ pub enum Next {
     Over,
 }
 
+/// The events whose long strings are moved out of them: those of tool calls.
+const LIGHTENED: [&str; 3] = ["tool.call", "tool.update", REQUESTED];
+
 /// The state shared by the HTTP handlers and the harness loop.
 pub struct Runner {
     /// The running turn, or the last one.
@@ -106,6 +109,9 @@ struct Turn {
     id: String,
     /// An event's number is its index plus one.
     events: Vec<Event>,
+    /// The strings moved out of the turn's tool events. A string's reference
+    /// is its index plus one.
+    values: Vec<String>,
     ended: bool,
     /// Sends cancellations and answers to approval requests to the harness
     /// loop, in order.
@@ -168,6 +174,7 @@ impl Runner {
         *current = Some(Turn {
             id,
             events: Vec::new(),
+            values: Vec::new(),
             ended: false,
             tell,
             left: None,
@@ -184,10 +191,18 @@ impl Runner {
     pub fn emit(&self, name: &'static str, data: &Value) {
         let mut turn = self.turn.lock().expect("turn lock poisoned");
         if let Some(turn) = turn.as_mut().filter(|turn| !turn.ended) {
-            turn.events.push(Event {
-                name,
-                data: data.to_string(),
-            });
+            let data = if LIGHTENED.contains(&name) {
+                let mut lighter = data.clone();
+                let values = &mut turn.values;
+                event::lighten(&mut lighter, &mut |value| {
+                    values.push(value);
+                    values.len().to_string()
+                });
+                lighter.to_string()
+            } else {
+                data.to_string()
+            };
+            turn.events.push(Event { name, data });
             turn.ended = name == FINISHED || name == FAILED;
             // The points at which the sandbox may sleep.
             if turn.ended || name == REQUESTED || name == RESOLVED {
@@ -222,6 +237,18 @@ impl Runner {
                 None => Next::Later,
             },
         }
+    }
+
+    /// Returns the string of turn `id` that a tool event moved out of it under
+    /// the reference, or `None` if the runner does not have it.
+    pub fn value(&self, id: &str, reference: &str) -> Option<String> {
+        let turn = self.turn.lock().expect("turn lock poisoned");
+        let index = reference.parse::<usize>().ok()?.checked_sub(1)?;
+        turn.as_ref()
+            .filter(|turn| turn.id == id)?
+            .values
+            .get(index)
+            .cloned()
     }
 
     /// Sends `told` to turn `id`. Returns false if it is not the current turn.

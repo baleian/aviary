@@ -142,6 +142,29 @@ func (r *Runner) Answer(ctx context.Context, turn uuid.UUID, request, option str
 	return r.tell(ctx, http.MethodPut, path, map[string]string{"option_id": option})
 }
 
+// Value returns a string that a tool event of the turn moved out of it, by
+// its reference, and the string's size in bytes. The caller closes it. It
+// returns ErrNotFound if the runner does not have it.
+func (r *Runner) Value(ctx context.Context, turn uuid.UUID, reference string) (io.ReadCloser, int64, error) {
+	asked := "/turns/" + turn.String() + "/values/" + url.PathEscape(reference)
+	request, err := r.request(ctx, http.MethodGet, asked, nil)
+	if err != nil {
+		return nil, 0, err
+	}
+	answer, err := r.http.Do(request)
+	if err != nil {
+		return nil, 0, fmt.Errorf("runner: %w", err)
+	}
+	if answer.StatusCode != http.StatusOK || answer.ContentLength < 0 {
+		defer answer.Body.Close()
+		if answer.StatusCode == http.StatusOK {
+			return nil, 0, fmt.Errorf("runner: %s answered without a length", asked)
+		}
+		return nil, 0, refused(answer, http.MethodGet+" "+asked)
+	}
+	return answer.Body, answer.ContentLength, nil
+}
+
 // ErrNoRoom is returned by PutFile when the sandbox has no room for the file.
 var ErrNoRoom = errors.New("the sandbox has no room for the file")
 

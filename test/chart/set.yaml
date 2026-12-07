@@ -64,7 +64,6 @@ limits:
   maxQueueWaitSeconds: 13
   maxStartupSeconds: 17
   maxTurnSeconds: 7200
-  maxToolOutputBytes: 23
   maxMessageBytes: 37
   maxFileBytes: 41
   unnamedFileSeconds: 43

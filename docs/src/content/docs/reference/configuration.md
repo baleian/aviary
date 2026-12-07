@@ -73,7 +73,6 @@ seconds or bytes is a whole number.
 | `limits.maxQueueWaitSeconds` | `120` | Seconds a turn may wait in the queue before it expires, from its message or from when the turns before it in its session ended. `0`: no limit. |
 | `limits.maxStartupSeconds` | `120` | Seconds a turn may take, after it leaves the queue, to reach its harness, including waking its sandbox and pulling the harness image. `0`: no limit. |
 | `limits.maxTurnSeconds` | `1800` | Seconds a turn may run after it leaves the queue, not counting the time it waits for a person. Must be positive. |
-| `limits.maxToolOutputBytes` | `65536` | Bytes of a text in a tool call's input or output that the turn's events report. The agent gets all of it. `0`: no limit. |
 | `limits.maxMessageBytes` | `67108864` | Bytes of a request that sends an agent a message, with the files and pictures in it. |
 | `limits.maxFileBytes` | `536870912` | Bytes of a file that a client uploads for a message to name. |
 | `limits.unnamedFileSeconds` | `86400` | Seconds that a file that no message names is kept. |

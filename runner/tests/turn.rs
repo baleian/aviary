@@ -799,23 +799,26 @@ async fn calls_of_mcp_tools_name_their_server() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn tool_output_is_cut_at_the_configured_limit() {
+async fn long_tool_output_is_kept_whole_apart_from_its_event() {
     let home = Home::new();
-    let mut command = runner(&home);
-    command.env("AVIARY_MAX_TOOL_OUTPUT_BYTES", "100");
-    let runner = start(command).await;
+    let runner = start(runner(&home)).await;
     let events = runner.run("t1", "big 1000").await;
-    let output = events[2].data["output"]["output"].as_str().unwrap();
-    assert_eq!(
-        output,
-        format!("{}... [900 more bytes cut]", "x".repeat(100))
-    );
+    assert_eq!(events[2].data["output"]["output"], "x".repeat(1000));
 
-    // Unset means no limit.
-    let runner = start(support::runner(&home)).await;
-    let events = runner.run("t1", "big 100000").await;
-    let output = events[2].data["output"]["output"].as_str().unwrap();
-    assert_eq!(output.len(), 100_000);
+    // A string longer than 64 KiB stands in the event as its first 64 KiB
+    // and a reference, by which the runner returns it whole while it has the
+    // turn.
+    let events = runner.run("t2", "big 100000").await;
+    let moved = &events[2].data["output"]["output"];
+    assert_eq!(moved["size"], 100_000);
+    assert_eq!(moved["head"], "x".repeat(64 << 10));
+    let reference = moved["aviary_value"].as_str().unwrap();
+    assert_eq!(
+        runner.value("t2", reference).await,
+        (StatusCode::OK, "x".repeat(100_000))
+    );
+    assert_eq!(runner.value("t2", "99").await.0, StatusCode::NOT_FOUND);
+    assert_eq!(runner.value("t1", reference).await.0, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -147,6 +147,9 @@ type Turn struct {
 	seenAnswers      int
 	// cuts counts the times the event streams were cut off.
 	cuts int
+	// values are the strings that the turn's tool events moved out of them,
+	// by reference.
+	values map[string]string
 	// changed is closed when there is more to read.
 	changed chan struct{}
 }
@@ -177,6 +180,21 @@ type event struct {
 func (rn *Runner) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("PUT /turns/{turn}", rn.start)
+	mux.HandleFunc("GET /turns/{turn}/values/{reference}", func(w http.ResponseWriter, r *http.Request) {
+		turn := rn.has(r)
+		if turn == nil {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		turn.mu.Lock()
+		value, found := turn.values[r.PathValue("reference")]
+		turn.mu.Unlock()
+		if !found {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_, _ = io.WriteString(w, value)
+	})
 	mux.HandleFunc("PUT /files/{path...}", func(w http.ResponseWriter, r *http.Request) {
 		file, err := io.ReadAll(r.Body)
 		if err != nil || int64(len(file)) != r.ContentLength {
@@ -326,6 +344,17 @@ func (t *Turn) over() bool {
 func (t *Turn) change() {
 	close(t.changed)
 	t.changed = make(chan struct{})
+}
+
+// Keep has the runner hold the string under the reference, as a string that
+// a tool event of the turn moved out of it.
+func (t *Turn) Keep(reference, value string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.values == nil {
+		t.values = map[string]string{}
+	}
+	t.values[reference] = value
 }
 
 // Tell adds an event to the turn. A finished or failed event ends the turn,

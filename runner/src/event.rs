@@ -8,13 +8,8 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 /// Converts a session update of the harness into the name and data of a turn
-/// event. Returns `None` for updates that are not reported. Strings longer
-/// than `longest` bytes are cut.
-pub fn of(update: SessionUpdate, longest: Option<usize>) -> Option<(&'static str, Value)> {
-    // Tool input and output can be megabytes, such as a command's output.
-    // The events are for people to read; the harness keeps the full text for
-    // the model.
-    let cut = |json| cut(json, longest);
+/// event. Returns `None` for updates that are not reported.
+pub fn of(update: SessionUpdate) -> Option<(&'static str, Value)> {
     match update {
         SessionUpdate::AgentMessageChunk(chunk) => Some(("message.delta", delta(chunk)?)),
         SessionUpdate::AgentThoughtChunk(chunk) => Some(("thought.delta", delta(chunk)?)),
@@ -25,20 +20,17 @@ pub fn of(update: SessionUpdate, longest: Option<usize>) -> Option<(&'static str
                 ("title", Some(json!(call.title))),
                 ("kind", Some(json!(name(&call.kind)))),
                 ("status", Some(json!(name(&call.status)))),
-                ("input", call.raw_input.map(cut)),
+                ("input", call.raw_input),
                 (
                     "output",
                     call.raw_output
-                        .or_else(|| failure(Some(call.status), Some(&call.content)))
-                        .map(cut),
+                        .or_else(|| failure(Some(call.status), Some(&call.content))),
                 ),
-                ("content", content(&call.content, longest)),
-                ("meta", call.meta.map(Value::Object).map(cut)),
+                ("content", content(&call.content)),
+                ("meta", call.meta.map(Value::Object)),
             ]),
         )),
-        SessionUpdate::ToolCallUpdate(update) => {
-            Some(("tool.update", tool_update(update, longest)))
-        }
+        SessionUpdate::ToolCallUpdate(update) => Some(("tool.update", tool_update(update))),
         // The harness may name its session. An update without a title is
         // about something else.
         SessionUpdate::SessionInfoUpdate(info) => {
@@ -70,8 +62,7 @@ pub fn of(update: SessionUpdate, longest: Option<usize>) -> Option<(&'static str
 
 /// Returns the data of a tool call update, which also describes the tool call
 /// of an approval request. Only the fields that the harness sets are included.
-fn tool_update(update: ToolCallUpdate, longest: Option<usize>) -> Value {
-    let cut = |json| cut(json, longest);
+fn tool_update(update: ToolCallUpdate) -> Value {
     object([
         ("id", Some(json!(update.tool_call_id.to_string()))),
         ("title", update.fields.title.map(Value::from)),
@@ -83,39 +74,26 @@ fn tool_update(update: ToolCallUpdate, longest: Option<usize>) -> Value {
             "status",
             update.fields.status.as_ref().map(name).map(Value::from),
         ),
-        ("input", update.fields.raw_input.map(cut)),
+        ("input", update.fields.raw_input),
         (
             "output",
             update
                 .fields
                 .raw_output
-                .or_else(|| failure(update.fields.status, update.fields.content.as_deref()))
-                .map(cut),
+                .or_else(|| failure(update.fields.status, update.fields.content.as_deref())),
         ),
         (
             "content",
-            content(update.fields.content.as_deref().unwrap_or(&[]), longest),
+            content(update.fields.content.as_deref().unwrap_or(&[])),
         ),
-        ("meta", update.meta.map(Value::Object).map(cut)),
+        ("meta", update.meta.map(Value::Object)),
     ])
 }
 
-/// Returns what a tool call shows, one entry per piece of its content: text,
-/// a diff, a terminal, or another block without its binary data. Every text is
-/// cut to `longest`; once the entries reach `longest` bytes in all, the rest
-/// are replaced by one `omitted` entry that counts them.
-fn content(pieces: &[ToolCallContent], longest: Option<usize>) -> Option<Value> {
-    let mut entries = Vec::new();
-    let mut size = 0;
-    for (shown, piece) in pieces.iter().enumerate() {
-        if longest.is_some_and(|longest| size >= longest) {
-            entries.push(json!({"type": "omitted", "count": pieces.len() - shown}));
-            break;
-        }
-        let entry = cut(entry(piece), longest);
-        size += entry.to_string().len();
-        entries.push(entry);
-    }
+/// Returns what a tool call shows, one entry per piece of its content: a
+/// content block, a diff, or a terminal.
+fn content(pieces: &[ToolCallContent]) -> Option<Value> {
+    let entries: Vec<Value> = pieces.iter().map(entry).collect();
     (!entries.is_empty()).then(|| Value::Array(entries))
 }
 
@@ -123,9 +101,7 @@ fn content(pieces: &[ToolCallContent], longest: Option<usize>) -> Option<Value> 
 fn entry(piece: &ToolCallContent) -> Value {
     match piece {
         ToolCallContent::Content(piece) => {
-            let mut block = serde_json::to_value(&piece.content).unwrap_or(Value::Null);
-            strip(&mut block);
-            block
+            serde_json::to_value(&piece.content).unwrap_or(Value::Null)
         }
         ToolCallContent::Diff(diff) => object([
             ("type", Some(json!("diff"))),
@@ -138,16 +114,6 @@ fn entry(piece: &ToolCallContent) -> Value {
             "terminal_id": terminal.terminal_id.to_string(),
         }),
         _ => json!({"type": "unknown"}),
-    }
-}
-
-/// Removes the binary data and the extra fields of a content block, which
-/// keeps its type and small fields such as the mime type and the URI.
-fn strip(block: &mut Value) {
-    if let Value::Object(fields) = block {
-        fields
-            .retain(|name, _| !matches!(name.as_str(), "data" | "blob" | "annotations" | "_meta"));
-        fields.values_mut().for_each(strip);
     }
 }
 
@@ -188,10 +154,10 @@ fn delta(chunk: ContentChunk) -> Option<Value> {
 }
 
 /// Returns the data of an approval.requested event.
-pub fn requested(id: &str, request: &RequestPermissionRequest, longest: Option<usize>) -> Value {
+pub fn requested(id: &str, request: &RequestPermissionRequest) -> Value {
     json!({
         "id": id,
-        "tool_call": tool_update(request.tool_call.clone(), longest),
+        "tool_call": tool_update(request.tool_call.clone()),
         "options": request
             .options
             .iter()
@@ -267,34 +233,71 @@ fn object<const N: usize>(fields: [(&str, Option<Value>); N]) -> Value {
     )
 }
 
-/// Truncates the strings in `json` that are longer than `longest` bytes, and
-/// appends to each how many bytes were cut. `None` means no limit.
-fn cut(json: Value, longest: Option<usize>) -> Value {
-    let Some(longest) = longest else {
-        return json;
-    };
-    match json {
-        Value::String(text) if text.len() > longest => {
-            let mut end = longest;
-            while !text.is_char_boundary(end) {
-                end -= 1;
-            }
-            let cut = text.len() - end;
-            Value::String(format!("{}... [{cut} more bytes cut]", &text[..end]))
+/// A string of a tool event that is longer than this many bytes is moved out
+/// of the event, which keeps its first MOVED bytes.
+const MOVED: usize = 64 << 10;
+/// More strings of an event are moved, the longest first, until the event is
+/// at most about this many bytes. They keep their first SHORT bytes.
+const BUDGET: usize = 1 << 20;
+const SHORT: usize = 4 << 10;
+
+/// The field of an object that stands for a string moved out of its event.
+pub const MOVED_VALUE: &str = "aviary_value";
+
+/// Moves the long strings of a tool event's data out of it, and passes each
+/// whole to `keep`, which returns a reference to it. An object stands for a
+/// moved string: `{"aviary_value": <reference>, "size": <bytes>, "head":
+/// <its first bytes>}`. Tool input and output can be megabytes, such as a
+/// command's output, and the events that every client reads stay small.
+pub fn lighten(data: &mut Value, keep: &mut dyn FnMut(String) -> String) {
+    let mut found = Vec::new();
+    strings(data, &mut String::new(), &mut found);
+    found.sort_by_key(|&(_, length)| std::cmp::Reverse(length));
+    let mut size = data.to_string().len();
+    for (pointer, length) in found {
+        let head = match length {
+            length if length > MOVED => MOVED,
+            length if size > BUDGET && length > SHORT => SHORT,
+            _ => break,
+        };
+        let Some(slot) = data.pointer_mut(&pointer) else {
+            continue;
+        };
+        let Value::String(text) = slot.take() else {
+            continue;
+        };
+        let mut end = head;
+        while !text.is_char_boundary(end) {
+            end -= 1;
         }
-        Value::Array(values) => Value::Array(
-            values
-                .into_iter()
-                .map(|value| self::cut(value, Some(longest)))
-                .collect(),
-        ),
-        Value::Object(fields) => Value::Object(
-            fields
-                .into_iter()
-                .map(|(name, value)| (name, self::cut(value, Some(longest))))
-                .collect(),
-        ),
-        other => other,
+        let first = text[..end].to_owned();
+        *slot = json!({MOVED_VALUE: keep(text), "size": length, "head": first});
+        size -= length - end;
+    }
+}
+
+/// Adds the JSON pointer and the length of each string in `json` to `found`.
+fn strings(json: &Value, at: &mut String, found: &mut Vec<(String, usize)>) {
+    match json {
+        Value::String(text) => found.push((at.clone(), text.len())),
+        Value::Array(values) => {
+            for (i, value) in values.iter().enumerate() {
+                let before = at.len();
+                at.push_str(&format!("/{i}"));
+                strings(value, at, found);
+                at.truncate(before);
+            }
+        }
+        Value::Object(fields) => {
+            for (name, value) in fields {
+                let before = at.len();
+                at.push('/');
+                at.push_str(&name.replace('~', "~0").replace('/', "~1"));
+                strings(value, at, found);
+                at.truncate(before);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -307,28 +310,42 @@ mod tests {
     }
 
     #[test]
-    fn long_strings_are_cut() {
-        assert_eq!(
-            cut(json!("0123456789"), Some(4)),
-            json!("0123... [6 more bytes cut]")
+    fn long_strings_are_moved_out() {
+        let long = "가".repeat(MOVED / 3 + 1);
+        let mut data =
+            json!({"id": "t1", "output": {"stdout": long, "exit_code": 0}, "input": "ls"});
+        let mut kept = Vec::new();
+        lighten(&mut data, &mut |text| {
+            kept.push(text);
+            kept.len().to_string()
+        });
+        assert_eq!(kept, std::slice::from_ref(&long));
+        let moved = &data["output"]["stdout"];
+        assert_eq!(moved[MOVED_VALUE], "1");
+        assert_eq!(moved["size"], long.len());
+        // At a character's boundary.
+        assert_eq!(moved["head"].as_str().unwrap().len(), MOVED - MOVED % 3);
+        assert_eq!(data["input"], "ls");
+        assert_eq!(data["output"]["exit_code"], 0);
+
+        // Many shorter strings that add up to more than the budget are moved,
+        // the longest first, until the event is within it.
+        let mut data = json!({
+            "content": (0..40).map(|i| json!({"type": "text", "text": "x".repeat(40_000 + i)})).collect::<Vec<_>>(),
+        });
+        let mut moved = 0;
+        lighten(&mut data, &mut |_| {
+            moved += 1;
+            moved.to_string()
+        });
+        assert!(
+            data.to_string().len() <= BUDGET,
+            "{}",
+            data.to_string().len()
         );
-        assert_eq!(cut(json!("0123"), Some(4)), json!("0123"));
-        assert_eq!(cut(json!("0123456789"), None), json!("0123456789"));
-        // At a character boundary.
-        assert_eq!(
-            cut(json!("가나다"), Some(4)),
-            json!("가... [6 more bytes cut]")
-        );
-        assert_eq!(
-            cut(
-                json!({"a": ["0123456789", 7], "b": {"c": "0123456789"}}),
-                Some(4)
-            ),
-            json!({
-                "a": ["0123... [6 more bytes cut]", 7],
-                "b": {"c": "0123... [6 more bytes cut]"},
-            })
-        );
+        assert!(moved > 0 && moved < 40, "{moved}");
+        assert!(data["content"][39]["text"].get(MOVED_VALUE).is_some());
+        assert!(data["content"][0]["text"].is_string());
     }
 
     #[test]
@@ -339,7 +356,7 @@ mod tests {
             "messageId": "m1",
         }));
         assert_eq!(
-            of(said, None),
+            of(said),
             Some((
                 "message.delta",
                 json!({"text": "Hello", "message_id": "m1"})
@@ -349,10 +366,7 @@ mod tests {
             "sessionUpdate": "agent_thought_chunk",
             "content": {"type": "text", "text": "Hm"},
         }));
-        assert_eq!(
-            of(thought, None),
-            Some(("thought.delta", json!({"text": "Hm"})))
-        );
+        assert_eq!(of(thought), Some(("thought.delta", json!({"text": "Hm"}))));
     }
 
     #[test]
@@ -368,13 +382,13 @@ mod tests {
             }),
             json!({"sessionUpdate": "available_commands_update", "availableCommands": []}),
         ] {
-            let made = of(update(dropped.clone()), None);
+            let made = of(update(dropped.clone()));
             assert!(made.is_none(), "of({dropped}) = {made:?}, want None");
         }
     }
 
     #[test]
-    fn tool_calls_are_events_with_their_long_texts_cut() {
+    fn tool_calls_are_events_with_their_texts_whole() {
         let call = update(json!({
             "sessionUpdate": "tool_call",
             "toolCallId": "t1",
@@ -385,7 +399,7 @@ mod tests {
             "_meta": {"terminal": "0123456789"},
         }));
         assert_eq!(
-            of(call, Some(15)),
+            of(call),
             Some((
                 "tool.call",
                 json!({
@@ -404,12 +418,12 @@ mod tests {
             "rawOutput": {"output": output, "exit_code": 0},
         }));
         assert_eq!(
-            of(update, Some(15)),
+            of(update),
             Some((
                 "tool.update",
                 json!({
                     "id": "t1", "status": "completed",
-                    "output": {"output": "012345678901234... [85 more bytes cut]", "exit_code": 0},
+                    "output": {"output": output, "exit_code": 0},
                 })
             ))
         );
@@ -424,7 +438,7 @@ mod tests {
             "status": "failed", "content": said,
         }));
         assert_eq!(
-            of(failed, None),
+            of(failed),
             Some((
                 "tool.call",
                 json!({
@@ -438,7 +452,7 @@ mod tests {
             "sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "failed", "content": said,
         }));
         assert_eq!(
-            of(ended, None),
+            of(ended),
             Some((
                 "tool.update",
                 json!({
@@ -456,13 +470,13 @@ mod tests {
                 "rawOutput": {"exit_code": 1},
             }),
         ] {
-            let made = of(update(kept.clone()), None).unwrap().1;
+            let made = of(update(kept.clone())).unwrap().1;
             assert_eq!(made["output"], kept["rawOutput"], "{kept}");
         }
     }
 
     #[test]
-    fn the_content_of_a_tool_call_is_sent_and_cut() {
+    fn the_content_of_a_tool_call_is_sent_whole() {
         let pieces = json!([
             {"type": "content", "content": {"type": "text", "text": "0123456789"}},
             {"type": "content", "content": {"type": "image", "data": "AAAA", "mimeType": "image/png", "uri": "file:///a.png"}},
@@ -472,33 +486,21 @@ mod tests {
         let call = update(json!({
             "sessionUpdate": "tool_call", "toolCallId": "t1", "title": "edit", "content": pieces,
         }));
-        let made = of(call, None).unwrap().1;
+        let made = of(call).unwrap().1;
         assert_eq!(
             made["content"],
             json!([
                 {"type": "text", "text": "0123456789"},
-                {"type": "image", "mimeType": "image/png", "uri": "file:///a.png"},
+                {"type": "image", "data": "AAAA", "mimeType": "image/png", "uri": "file:///a.png"},
                 {"type": "diff", "path": "/a.txt", "old_text": "old", "new_text": "0123456789"},
                 {"type": "terminal", "terminal_id": "term1"},
-            ])
-        );
-        // Texts are cut, and the entries after the limit are counted.
-        let ended = update(json!({
-            "sessionUpdate": "tool_call_update", "toolCallId": "t1", "content": pieces,
-        }));
-        let made = of(ended, Some(8)).unwrap().1;
-        assert_eq!(
-            made["content"],
-            json!([
-                {"type": "text", "text": "01234567... [2 more bytes cut]"},
-                {"type": "omitted", "count": 3},
             ])
         );
         // An update without content does not have the field.
         let status = update(
             json!({"sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed"}),
         );
-        assert!(of(status, None).unwrap().1.get("content").is_none());
+        assert!(of(status).unwrap().1.get("content").is_none());
     }
 
     #[test]
@@ -508,7 +510,7 @@ mod tests {
             "cost": {"amount": 0.045, "currency": "USD"},
         }));
         assert_eq!(
-            of(usage, None),
+            of(usage),
             Some(("context.update", json!({"used": 18342, "size": 258400})))
         );
     }
@@ -523,7 +525,7 @@ mod tests {
             ],
         }));
         assert_eq!(
-            of(plan, None),
+            of(plan),
             Some((
                 "plan.update",
                 json!({"entries": [
@@ -549,9 +551,9 @@ mod tests {
             ],
         }))
         .expect("parse permission request");
-        let note = format!("{}... [100 more bytes cut]", "x".repeat(100));
+        let note = "x".repeat(200);
         assert_eq!(
-            requested("3", &request, Some(100)),
+            requested("3", &request),
             json!({
                 "id": "3",
                 "tool_call": {

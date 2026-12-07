@@ -510,6 +510,7 @@ func (d *Driver) read(ctx, following context.Context, r *run, runner *sandbox.Ru
 				}
 				rewinding = false
 			}
+			d.keepValues(following, turn, runner, event.Data)
 			how, err := d.record(following, r, event)
 			if err != nil {
 				return err

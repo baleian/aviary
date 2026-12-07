@@ -5,11 +5,17 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 
 	"github.com/google/uuid"
 
 	"aviary/supervisor/internal/events"
+	"aviary/supervisor/internal/objects"
+	"aviary/supervisor/internal/preview"
+	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/store"
 )
 
@@ -99,4 +105,60 @@ func (o Original) Items(ctx context.Context, turnID uuid.UUID) ([]json.RawMessag
 		all[i] = events.Event{Type: event.Type, Data: string(event.Data)}
 	}
 	return events.RecordOf(ctx, turnID, all).Items()
+}
+
+// valueKey returns the key of a string that a tool event of the turn moved
+// out of it, under the turn's original.
+func valueKey(space, session, turn uuid.UUID, reference string) string {
+	return fmt.Sprintf("spaces/%s/sessions/%s/turns/%s/values/%s", space, session, turn, reference)
+}
+
+// keepValues writes the strings that the event moved out of it, which the
+// runner holds, to the object storage before the event is passed on, so
+// that whoever reads the event can read them whole. A string that cannot be
+// kept leaves the head that the event holds.
+func (d *Driver) keepValues(ctx context.Context, turn store.FollowedTurn, runner *sandbox.Runner, data json.RawMessage) {
+	references, err := preview.References(data)
+	if err != nil {
+		return
+	}
+	for _, reference := range references {
+		if err := d.keepValue(ctx, turn, runner, reference); err != nil {
+			slog.ErrorContext(ctx, "keep a string that a tool event moved out of it", "turn", turn.ID, "reference", reference, "error", err)
+		}
+	}
+}
+
+func (d *Driver) keepValue(ctx context.Context, turn store.FollowedTurn, runner *sandbox.Runner, reference string) error {
+	value, size, err := runner.Value(ctx, turn.ID, reference)
+	if err != nil {
+		return err
+	}
+	defer value.Close()
+	return d.config.Objects.Put(ctx, valueKey(turn.SpaceID, turn.SessionID, turn.ID, reference), value, size)
+}
+
+// MovedValues returns a function that returns a string that a tool event of
+// the turn moved out of it, by its reference, and false if the object
+// storage does not have it.
+func (d *Driver) MovedValues(ctx context.Context, turnID uuid.UUID) func(reference string) (string, bool, error) {
+	var space, session uuid.UUID
+	return func(reference string) (string, bool, error) {
+		if space == uuid.Nil {
+			var err error
+			if space, session, err = d.store.TurnPlace(ctx, turnID); err != nil {
+				return "", false, err
+			}
+		}
+		value, _, err := d.config.Objects.Get(ctx, valueKey(space, session, turnID, reference))
+		switch {
+		case errors.Is(err, objects.ErrNotFound):
+			return "", false, nil
+		case err != nil:
+			return "", false, err
+		}
+		defer value.Close()
+		whole, err := io.ReadAll(value)
+		return string(whole), err == nil, err
+	}
 }

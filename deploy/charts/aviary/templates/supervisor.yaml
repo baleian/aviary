@@ -133,8 +133,6 @@ spec:
               value: {{ .Values.limits.maxStartupSeconds | int64 | quote }}
             - name: AVIARY_MAX_TURN_SECONDS
               value: {{ .Values.limits.maxTurnSeconds | int64 | quote }}
-            - name: AVIARY_MAX_TOOL_OUTPUT_BYTES
-              value: {{ .Values.limits.maxToolOutputBytes | int64 | quote }}
             - name: AVIARY_PREVIEW_BYTES
               value: {{ .Values.database.previewBytes | int64 | quote }}
             - name: AVIARY_MAX_MESSAGE_BYTES

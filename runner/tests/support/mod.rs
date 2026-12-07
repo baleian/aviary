@@ -170,6 +170,18 @@ impl Session {
         (status, body["uri"].as_str().unwrap_or_default().to_owned())
     }
 
+    /// Returns the status and the body of a request for a string that a tool
+    /// event of turn `id` moved out of it.
+    pub async fn value(&self, id: &str, reference: &str) -> (StatusCode, String) {
+        let answer = self
+            .client
+            .get(format!("{}/turns/{id}/values/{reference}", self.url))
+            .send()
+            .await
+            .unwrap();
+        (answer.status(), answer.text().await.unwrap_or_default())
+    }
+
     /// Asks whether the runner serves.
     pub async fn healthy(&self) -> StatusCode {
         self.sent(self.client.get(format!("{}/healthz", self.url)))

@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"aviary/supervisor/internal/events"
+	"aviary/supervisor/internal/preview"
 	"aviary/supervisor/internal/store"
 )
 
@@ -44,6 +45,24 @@ func waitingIn(record *events.Record) []events.Asked {
 		}
 	}
 	return waiting
+}
+
+// waiting returns the approval requests of the turn's record that wait for a
+// person's answer, as waitingIn does, with the strings that the runner moved
+// out of them whole. An ended turn has none.
+func (h a2aHandler) waiting(ctx context.Context, turn store.Turn, record *events.Record) ([]events.Asked, error) {
+	if turn.EndedAt != nil {
+		return nil, nil
+	}
+	requests := waitingIn(record)
+	fetch := h.driver.MovedValues(ctx, turn.ID)
+	for i, request := range requests {
+		var err error
+		if requests[i].Request, err = preview.Resolve(request.Request, fetch); err != nil {
+			return nil, err
+		}
+	}
+	return requests, nil
 }
 
 // asking returns the approval request, as its runner reported it, of a turn
