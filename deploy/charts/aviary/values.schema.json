@@ -12,7 +12,8 @@
         "replicas": {"type": "integer", "minimum": 1},
         "podAnnotations": {"$ref": "#/$defs/strings"},
         "resources": {"$ref": "#/$defs/resources"},
-        "url": {"type": "string", "pattern": "^(https?://[^/?#]+(/[^?#]*)?)?$"}
+        "url": {"type": "string", "pattern": "^(https?://[^/?#]+(/[^?#]*)?)?$"},
+        "serviceAccountAnnotations": {"$ref": "#/$defs/strings"}
       }
     },
     "auth": {
@@ -160,8 +161,9 @@
         "maxQueueWaitSeconds": {"type": "integer", "minimum": 0},
         "maxStartupSeconds": {"type": "integer", "minimum": 0},
         "maxTurnSeconds": {"type": "integer", "minimum": 1},
-        "maxToolOutputBytes": {"type": "integer", "minimum": 0},
         "maxMessageBytes": {"type": "integer", "minimum": 1},
+        "maxFileBytes": {"type": "integer", "minimum": 1},
+        "unnamedFileSeconds": {"type": "integer", "minimum": 1},
         "maxAgentDepth": {"type": "integer", "minimum": 0}
       }
     },
@@ -231,6 +233,19 @@
         "secret": {"type": "string"},
         "accessKeyId": {"type": "string"},
         "secretAccessKey": {"type": "string"},
+        "files": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "location": {"type": "string", "pattern": "^(s3://[^/?#]+(/[^?#]*)?)?$"},
+            "region": {"type": "string"},
+            "endpoint": {"type": "string"},
+            "pathStyle": {"type": "boolean"},
+            "secret": {"type": "string"},
+            "accessKeyId": {"type": "string"},
+            "secretAccessKey": {"type": "string"}
+          }
+        },
         "store": {
           "type": "object",
           "additionalProperties": false,

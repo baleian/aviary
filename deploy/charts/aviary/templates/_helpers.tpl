@@ -125,3 +125,50 @@ readOnlyRootFilesystem: true
 capabilities:
   drop: [ALL]
 {{- end }}
+
+{{/* The Secret in the release namespace with the access key of the object
+storage of files, if any. */}}
+{{- define "aviary.filesSecret" -}}
+{{- $own := .Values.objectStorage.files -}}
+{{- if not $own.location -}}
+{{- include "substrate.objectStorageSecret" . -}}
+{{- else if $own.secret -}}
+{{- $own.secret -}}
+{{- else if $own.accessKeyId -}}
+aviary-files
+{{- end -}}
+{{- end }}
+
+{{/* The Supervisors' environment for the object storage that keeps the files
+of messages: objectStorage.files, or the snapshots' storage under aviary/. */}}
+{{- define "aviary.filesEnv" -}}
+{{- $own := .Values.objectStorage.files }}
+{{- if $own.location }}
+- name: AVIARY_FILES_LOCATION
+  value: {{ $own.location | quote }}
+- name: AWS_REGION
+  value: {{ $own.region | quote }}
+{{- with $own.endpoint }}
+- name: AWS_ENDPOINT_URL
+  value: {{ . | quote }}
+{{- end }}
+- name: AWS_S3_USE_PATH_STYLE
+  value: {{ $own.pathStyle | quote }}
+{{- with include "aviary.filesSecret" . }}
+- name: AWS_ACCESS_KEY_ID
+  valueFrom:
+    secretKeyRef:
+      name: {{ . }}
+      key: accessKeyId
+- name: AWS_SECRET_ACCESS_KEY
+  valueFrom:
+    secretKeyRef:
+      name: {{ . }}
+      key: secretAccessKey
+{{- end }}
+{{- else }}
+- name: AVIARY_FILES_LOCATION
+  value: {{ printf "%s/aviary/" (include "substrate.location" . | trimSuffix "/") | quote }}
+{{- include "substrate.objectStorageEnv" . }}
+{{- end }}
+{{- end }}

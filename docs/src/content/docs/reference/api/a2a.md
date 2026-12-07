@@ -60,9 +60,10 @@ message with a `taskId` is instead the answer to an
   sender.
 - **The content.** The message's parts reach the agent's harness in order,
   as ACP content: a text as text; a file's bytes, `raw`, as an image or a
-  sound by its media type, and else as a resource; a file's `url` as a
-  resource link; and `data` as text of its JSON. Whether the harness takes
-  each kind is up to it. A message without content, no parts or only empty
+  sound by its media type, and else as a resource; a file that a client
+  [uploaded](./files.md) as a resource link to it in the sandbox; another
+  `url` as a resource link; and `data` as text of its JSON. Whether the
+  harness takes each kind is up to it. A message without content, no parts or only empty
   texts, is refused with `InvalidParamsError`.
 - **The response.** By default, the response is the task once the turn has
   ended or waits for a person. With `configuration.returnImmediately`, it
@@ -122,12 +123,14 @@ the turn's session.
 - **`artifacts`** has the artifact `response` once the agent has said
   something: what the agent has said so far, with a text part for each of
   its messages. The parts read as one text: each part after the first
-  begins with a blank line. What else the agent did is in the turn's record,
+  begins with a blank line. What the agent says that is not text, such as
+  a picture, is a part of its own: its bytes as `raw`, a link as `url`, and
+  any other ACP content block as `data`. What else the agent did is in the turn's record,
   which a caller of the [activity extension](../extensions/activity/v1.md)
   gets with the task.
 - **`history`** has the turn's messages, in order: the message that began
   it, as its sender sent it; what the agent said, a message for each of its
-  messages; and for each [approval request](#approvals), the question that
+  messages, with the parts that are not text together; and for each [approval request](#approvals), the question that
   the task's status asked and the answer that was taken, as its sender sent
   it. A request's `historyLength` keeps no more than that many of the
   latest: `0` keeps none.

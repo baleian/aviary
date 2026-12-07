@@ -14,12 +14,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/google/uuid"
 )
 
 const (
-	// eventLimit is the maximum length of a line of an event stream.
-	eventLimit = 4 << 20
+	// eventLimit is the most bytes of an event. Clients get each event of a
+	// turn in a line of a stream, and may not read a much longer one.
+	eventLimit = 8 << 20
 	// told is the timeout of requests that the runner answers at once.
 	told = 30 * time.Second
 )
@@ -43,6 +45,10 @@ func (r *Refusal) Is(target error) bool {
 // ErrBusy is returned by Start when the runner is running another turn. The
 // runner then stops that turn.
 var ErrBusy = errors.New("runner is busy with another turn")
+
+// ErrEventTooLarge is returned by Events for an event that is larger than an
+// event may be. Reading the events again returns it again.
+var ErrEventTooLarge = errors.New("the runner sent an event larger than 8 MiB")
 
 // Runner is a client of the runner in a sandbox. Its responses come from the
 // sandbox, which the agent controls, so they are not trusted.
@@ -142,6 +148,70 @@ func (r *Runner) Answer(ctx context.Context, turn uuid.UUID, request, option str
 	return r.tell(ctx, http.MethodPut, path, map[string]string{"option_id": option})
 }
 
+// ErrNoRoom is returned by PutFile when the sandbox has no room for the file.
+var ErrNoRoom = errors.New("the sandbox has no room for the file")
+
+// PutFile has the runner write a file of a message, of size bytes, at the
+// path below the home's files, in place of a file there, and returns the
+// file's URI in the sandbox. The path is relative, with slashes between its
+// elements. It returns ErrNoRoom if the sandbox has no room for the file.
+func (r *Runner) PutFile(ctx context.Context, path string, file io.Reader, size int64) (string, error) {
+	elements := strings.Split(path, "/")
+	for i, element := range elements {
+		elements[i] = url.PathEscape(element)
+	}
+	asked := "/files/" + strings.Join(elements, "/")
+	request, err := http.NewRequestWithContext(ctx, http.MethodPut, r.address+asked, file)
+	if err != nil {
+		return "", err
+	}
+	r.name(request)
+	request.ContentLength = size
+	answer, err := r.http.Do(request)
+	if err != nil {
+		return "", fmt.Errorf("runner: %w", err)
+	}
+	defer answer.Body.Close()
+	switch {
+	case answer.StatusCode == http.StatusInsufficientStorage:
+		return "", ErrNoRoom
+	case answer.StatusCode < 200 || answer.StatusCode > 299:
+		return "", refused(answer, http.MethodPut+" "+asked)
+	}
+	var written struct {
+		URI string `json:"uri"`
+	}
+	if err := json.NewDecoder(answer.Body).Decode(&written); err != nil || written.URI == "" {
+		return "", fmt.Errorf("runner: %s answered without the file's URI", asked)
+	}
+	return written.URI, nil
+}
+
+// ExecProtocol is the protocol of the WebSocket of a command in a sandbox:
+// Kubernetes' exec protocol.
+const ExecProtocol = "v5.channel.k8s.io"
+
+// Exec starts a command in the runner's sandbox, as the query of the runner's
+// exec request names it, and returns the WebSocket over which it runs. The
+// caller closes it.
+func (r *Runner) Exec(ctx context.Context, query url.Values) (*websocket.Conn, error) {
+	header := http.Header{}
+	if r.target != "" {
+		header.Set("ate-target-actor", r.target)
+	}
+	conn, _, err := websocket.Dial(ctx, r.address+"/exec?"+query.Encode(), &websocket.DialOptions{
+		HTTPClient: r.http, HTTPHeader: header, Subprotocols: []string{ExecProtocol},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("runner: exec: %w", err)
+	}
+	if conn.Subprotocol() != ExecProtocol {
+		conn.CloseNow()
+		return nil, fmt.Errorf("runner: exec: the runner does not speak %s", ExecProtocol)
+	}
+	return conn, nil
+}
+
 // Events calls each for the events of the turn after the one numbered after,
 // in order, until the stream ends or breaks or each returns an error. The
 // runner ends the stream once the turn has ended. To resume, call Events
@@ -212,6 +282,9 @@ func (r *Runner) Events(ctx context.Context, turn uuid.UUID, after uint64, each 
 		}
 	}
 	if err := lines.Err(); err != nil {
+		if errors.Is(err, bufio.ErrTooLong) {
+			return ErrEventTooLarge
+		}
 		return r.cut(ctx, err)
 	}
 	return nil

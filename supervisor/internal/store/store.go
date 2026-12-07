@@ -7,6 +7,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -338,6 +339,8 @@ type Failure struct {
 	Reason string `json:"reason"`
 	// Message is a human-readable description of the failure.
 	Message string `json:"message,omitempty"`
+	// Data is what the harness gave with its error, as it gave it.
+	Data json.RawMessage `json:"data,omitempty"`
 }
 
 // Failure reasons.

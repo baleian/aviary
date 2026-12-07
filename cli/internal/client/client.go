@@ -103,6 +103,12 @@ func (c *Client) send(ctx context.Context, method, path string, header http.Head
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}
+	return c.exchange(request, into)
+}
+
+// exchange sends the request, and decodes the response's body into into, if
+// it is not nil.
+func (c *Client) exchange(request *http.Request, into any) error {
 	response, err := c.http.Do(request)
 	if err != nil {
 		return err
@@ -122,6 +128,20 @@ func (c *Client) send(ctx context.Context, method, path string, header http.Head
 		return nil
 	}
 	return json.Unmarshal(answer, into)
+}
+
+// UploadFile uploads the file, of size bytes, under the name and the media
+// type, for a message to the agent to name, and returns it.
+func (c *Client) UploadFile(ctx context.Context, agent, name, mediaType string, file io.Reader, size int64) (v1.File, error) {
+	path := "/v1/agents/" + url.PathEscape(agent) + "/files?" + url.Values{"name": {name}}.Encode()
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, c.address+path, file)
+	if err != nil {
+		return v1.File{}, err
+	}
+	request.ContentLength = size
+	request.Header.Set("Content-Type", mediaType)
+	var uploaded v1.File
+	return uploaded, c.exchange(request, &uploaded)
 }
 
 // AgentAddress returns the address at which the agent's card says that

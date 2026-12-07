@@ -24,6 +24,18 @@ type Agent struct {
 	SpaceID      uuid.UUID
 }
 
+type File struct {
+	ID              uuid.UUID
+	AgentID         uuid.UUID
+	Name            string
+	MediaType       string
+	Size            int64
+	UploaderIssuer  *string
+	UploaderSubject *string
+	CreatedAt       time.Time
+	TurnID          *uuid.UUID
+}
+
 type McpServer struct {
 	ID        uuid.UUID
 	Name      string
@@ -74,6 +86,7 @@ type Session struct {
 	ThoughtTokens     *int64
 	CachedReadTokens  *int64
 	CachedWriteTokens *int64
+	SandboxUsedUntil  *time.Time
 }
 
 type Space struct {
@@ -114,6 +127,7 @@ type Turn struct {
 	ForgottenAfter     *string
 	CancelledByIssuer  *string
 	CancelledBySubject *string
+	FailureData        []byte
 }
 
 type TurnMessage struct {

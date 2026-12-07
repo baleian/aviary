@@ -47,6 +47,38 @@ default, or sooner when another session needs its room. A snapshot holds its
 sandbox, which then uses no CPU or memory. The next message wakes it, and
 the harness continues where it left off.
 
+## Open a shell in the sandbox
+
+```bash
+aviary shell 0193a8b0-4f1c-7b22-8e6d-91a3c5f7e2b4
+```
+
+The shell runs in the session's sandbox as the agent's user, in
+`/home/workspace`. It can change the workspace and a `/tmp` of its own,
+which goes when the shell ends. The rest of the sandbox, such as the
+harness's files and the attachments, is read-only to it. It does not see the
+agent's processes, and what it leaves running ends with it. A command after
+`--` runs in place of the shell:
+
+```bash
+aviary shell 0193a8b0-4f1c-7b22-8e6d-91a3c5f7e2b4 -- ls /home/.attachments
+```
+
+A shell wakes a sleeping session and keeps it awake. A shell with no input or
+output for as long as an idle session stays awake closes: open it again to
+go on. Where callers sign in, only a session's owner and administrators open
+shells in it.
+
+## Copy files out of the sandbox
+
+```bash
+aviary cp 0193a8b0-4f1c-7b22-8e6d-91a3c5f7e2b4:report ./report
+```
+
+`aviary cp` copies a file or a folder as `cp -r` does, from
+`/home/workspace` unless the path is absolute. Only files and folders are
+copied: links and other special files are skipped and named.
+
 ## List and end sessions
 
 ```bash

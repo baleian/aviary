@@ -1,0 +1,8 @@
+#!/bin/sh
+# Stands in for bubblewrap, which most tests do without: runs the command
+# after "--" in the runner's sandbox as it is.
+while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do
+	shift
+done
+shift
+exec "$@"

@@ -471,6 +471,8 @@ type Turns struct {
 type Failure struct {
 	Reason  string `json:"reason"`
 	Message string `json:"message,omitempty"`
+	// Data is what the harness gave with its error, as it gave it.
+	Data json.RawMessage `json:"data,omitempty"`
 }
 
 // Usage is the token usage that a harness reports for a turn, or the sum of
@@ -485,4 +487,16 @@ type Usage struct {
 	ThoughtTokens     *int64 `json:"thought_tokens,omitempty"`
 	CachedReadTokens  *int64 `json:"cached_read_tokens,omitempty"`
 	CachedWriteTokens *int64 `json:"cached_write_tokens,omitempty"`
+}
+
+// File is a file that a client uploads for a message to the agent to name by
+// its URL.
+type File struct {
+	ID string `json:"id"`
+	// URL is where the file is read, which a message's part names.
+	URL       string    `json:"url"`
+	Name      string    `json:"name"`
+	MediaType string    `json:"media_type"`
+	Size      int64     `json:"size"`
+	CreatedAt time.Time `json:"created_at"`
 }

@@ -5,12 +5,15 @@ package runnertest
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/coder/websocket"
 )
 
 // patience is how long the wait helpers wait before they fail the test.
@@ -25,6 +28,8 @@ type Runners struct {
 	// counts those that Turn has returned.
 	given []*Turn
 	taken int
+	// files holds the files written into the sandboxes, by sandbox and path.
+	files map[string][]byte
 }
 
 // New returns an empty set of runners. Open event streams end when the test
@@ -33,6 +38,15 @@ func New(t testing.TB) *Runners {
 	rs := &Runners{closed: make(chan struct{})}
 	t.Cleanup(func() { close(rs.closed) })
 	return rs
+}
+
+// File returns the file written at the path below the home's files of the
+// named sandbox, if one is.
+func (rs *Runners) File(sandbox, path string) ([]byte, bool) {
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	file, found := rs.files[sandbox+"/"+path]
+	return file, found
 }
 
 // Runner returns a new runner for the named sandbox.
@@ -165,7 +179,22 @@ type event struct {
 func (rn *Runner) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("PUT /turns/{turn}", rn.start)
+	mux.HandleFunc("PUT /files/{path...}", func(w http.ResponseWriter, r *http.Request) {
+		file, err := io.ReadAll(r.Body)
+		if err != nil || int64(len(file)) != r.ContentLength {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		rn.runners.mu.Lock()
+		if rn.runners.files == nil {
+			rn.runners.files = map[string][]byte{}
+		}
+		rn.runners.files[rn.sandbox+"/"+r.PathValue("path")] = file
+		rn.runners.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]string{"uri": "file:///home/.attachments/" + r.PathValue("path")})
+	})
 	mux.HandleFunc("GET /turns/{turn}/events", rn.events)
+	mux.HandleFunc("GET /exec", exec)
 	mux.HandleFunc("POST /turns/{turn}/cancel", func(w http.ResponseWriter, r *http.Request) {
 		rn.tell(w, r, func(turn *Turn) {
 			turn.mu.Lock()
@@ -199,6 +228,48 @@ func (rn *Runner) has(r *http.Request) *Turn {
 		return nil
 	}
 	return rn.turn
+}
+
+// exec runs a pretend command over a WebSocket of Kubernetes' exec protocol:
+// "echo" says its arguments, "cat" says its input back until the input
+// closes, "drop" drops the connection without a word, as a sandbox that goes
+// away does, and any other command fails to start.
+func exec(w http.ResponseWriter, r *http.Request) {
+	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{"v5.channel.k8s.io"}})
+	if err != nil {
+		return
+	}
+	defer conn.CloseNow()
+	ctx := r.Context()
+	send := func(channel byte, data []byte) {
+		_ = conn.Write(ctx, websocket.MessageBinary, append([]byte{channel}, data...))
+	}
+	end := func(status string) {
+		send(3, []byte(`{"metadata": {}, "status": "`+status+`"}`))
+		_ = conn.Close(websocket.StatusNormalClosure, "")
+	}
+	command := r.URL.Query()["command"]
+	switch {
+	case len(command) > 0 && command[0] == "echo":
+		send(1, []byte(strings.Join(command[1:], " ")+"\n"))
+		end("Success")
+	case len(command) > 0 && command[0] == "cat":
+		for {
+			_, data, err := conn.Read(ctx)
+			switch {
+			case err != nil:
+				return
+			case len(data) > 1 && data[0] == 0:
+				send(1, data[1:])
+			case len(data) == 2 && data[0] == 255 && data[1] == 0:
+				end("Success")
+				return
+			}
+		}
+	case len(command) > 0 && command[0] == "drop":
+	default:
+		end("Failure")
+	}
 }
 
 func (rn *Runner) start(w http.ResponseWriter, r *http.Request) {

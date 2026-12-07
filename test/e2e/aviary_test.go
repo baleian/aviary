@@ -4,8 +4,11 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +17,7 @@ import (
 	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
+	"github.com/coder/websocket"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -60,6 +64,8 @@ func TestAviary(t *testing.T) {
 			"a Space makes and deletes a space":            spacesFollowDeclarations,
 			"a space's secret store gives values by key":   secretStore,
 			"a client follows a space and a session":       follows,
+			"a message gives the agent a file":             files,
+			"a terminal wakes a sleeping sandbox":          terminal,
 		} {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
@@ -136,6 +142,43 @@ func continues(t *testing.T, harness string) {
 	if err := json.Unmarshal(oldest.Message, &message); err != nil || len(message.Parts) != 1 || message.Parts[0].Text() != write ||
 		oldest.ID != first.ID || len(oldest.Items) == 0 {
 		t.Errorf("the first turn as the session lists it = %+v, message %+v, %v", oldest, message, err)
+	}
+}
+
+// A client uploads a file for a message, which the object storage keeps.
+// The message that names the file has it written into the sandbox of its
+// turn, where the agent reads it, and the client reads the file back at its
+// URL.
+func files(t *testing.T) {
+	agent := agentOf(t, harnesses[0])
+	content := unique("content")
+	upload, err := http.NewRequestWithContext(ctx, "POST", apiURL+"/v1/agents/"+agent+"/files?name=notes.txt", strings.NewReader(content))
+	if err != nil {
+		t.Fatal(err)
+	}
+	upload.Header.Set("Content-Type", "text/plain")
+	uploaded, err := http.DefaultClient.Do(upload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file v1.File
+	err = json.NewDecoder(uploaded.Body).Decode(&file)
+	uploaded.Body.Close()
+	if uploaded.StatusCode != http.StatusCreated || err != nil || file.URL == "" {
+		t.Fatalf("upload: status %d, %+v, %v", uploaded.StatusCode, file, err)
+	}
+	c := talk(t, agent)
+	read := c.end(c.send("run cat /home/.attachments/1/notes.txt", &a2a.Part{Content: a2a.URL(file.URL)}).ID)
+	if read.State != "completed" || !strings.Contains(read.tools(), content) {
+		t.Errorf("the turn that names the file ended as %s %v, with tool calls %s; want the file read", read.State, read.Failure, read.tools())
+	}
+	downloaded, err := http.Get(file.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer downloaded.Body.Close()
+	if body, err := io.ReadAll(downloaded.Body); downloaded.StatusCode != http.StatusOK || err != nil || string(body) != content {
+		t.Errorf("download: status %d, %q, %v; want the file", downloaded.StatusCode, body, err)
 	}
 }
 
@@ -461,7 +504,8 @@ func reported(t *testing.T) {
 	}
 }
 
-// The CLI registers an agent and talks to it.
+// The CLI registers an agent, talks to it, runs commands in its session's
+// sandbox and copies a folder out of it.
 func commandLine(t *testing.T) {
 	command := filepath.Join(t.TempDir(), "aviary")
 	build := exec.Command("go", "build", "-o", command, "aviary/cli")
@@ -504,7 +548,67 @@ func commandLine(t *testing.T) {
 	if shown := aviary("chat", name, "--session", sessions.Sessions[0].ID); strings.TrimSpace(shown) != "hello from the CLI" {
 		t.Errorf("continuing the session showed %q", shown)
 	}
-	aviary("sessions", "delete", sessions.Sessions[0].ID)
+	// A command runs in the session's sandbox with the CLI's input, and the
+	// CLI exits with its exit code.
+	session := sessions.Sessions[0].ID
+	if ran := aviary("shell", session, "--", "pwd"); ran != "/home/workspace\n" {
+		t.Errorf("shell -- pwd printed %q", ran)
+	}
+	// It runs confined: the runner is out of sight, and the home read-only.
+	if ran := aviary("shell", session, "--", "sh", "-c", "cat /proc/1/comm; (echo x > /home/.probe) 2>/dev/null || echo home read-only"); ran != "bwrap\nhome read-only\n" {
+		t.Errorf("a confined command printed %q", ran)
+	}
+	shell := exec.CommandContext(context.WithoutCancel(ctx), command, "--server", apiURL, "shell", session, "--", "sh", "-c", "cat; exit 3")
+	shell.Env = append(os.Environ(), "AVIARY_SERVER=")
+	shell.Stdin = strings.NewReader("typed")
+	var exited *exec.ExitError
+	if out, err := shell.Output(); string(out) != "typed" || !errors.As(err, &exited) || exited.ExitCode() != 3 {
+		t.Errorf("shell -- sh = %q, %v; want typed, and the exit code 3", out, err)
+	}
+	// cp copies a folder out of the sandbox, without its links.
+	aviary("shell", session, "--", "sh", "-c", "mkdir -p out/sub && echo one > out/a.txt && echo two > out/sub/b.txt && ln -s /etc/passwd out/link")
+	copied := filepath.Join(t.TempDir(), "copied")
+	aviary("cp", session+":out", copied)
+	a, _ := os.ReadFile(filepath.Join(copied, "a.txt"))
+	b, _ := os.ReadFile(filepath.Join(copied, "sub", "b.txt"))
+	_, link := os.Lstat(filepath.Join(copied, "link"))
+	if string(a) != "one\n" || string(b) != "two\n" || !os.IsNotExist(link) {
+		t.Errorf("cp copied %q and %q, and the link (%v)", a, b, link)
+	}
+	aviary("sessions", "delete", session)
+}
+
+// A command in a terminal wakes up the sandbox of a session that sleeps, and
+// has the terminal under gVisor and bubblewrap.
+func terminal(t *testing.T) {
+	c := talk(t, agentOf(t, harnesses[0]))
+	c.run("say hello")
+	eventually(t, 2*time.Minute, "the idle session's sandbox did not sleep", func() bool {
+		return sessionOf(t, c.session).Sandbox == "asleep"
+	})
+	conn, _, err := websocket.Dial(ctx, apiURL+"/v1/sessions/"+c.session+"/exec?command=sh&command=-c&command="+
+		url.QueryEscape("test -t 0 && test -t 1 && echo terminal")+"&tty=true",
+		&websocket.DialOptions{Subprotocols: []string{"v5.channel.k8s.io"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.CloseNow()
+	var output, status string
+	for {
+		_, data, err := conn.Read(ctx)
+		if err != nil {
+			break
+		}
+		switch data[0] {
+		case 1:
+			output += string(data[1:])
+		case 3:
+			status = string(data[1:])
+		}
+	}
+	if !strings.HasPrefix(output, "terminal") || !strings.Contains(status, `"Success"`) {
+		t.Errorf("the command printed %q and ended with %s; want a terminal", output, status)
+	}
 }
 
 // space is the resource of the Space resources.

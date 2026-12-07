@@ -18,5 +18,22 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     cargo build --release --locked && \
     cp target/release/aviary-runner /aviary-runner
 
+# Bubblewrap, which confines the commands that people run in the sandbox,
+# built statically from Debian's source package, so that it runs in any
+# harness image.
+FROM ${DOCKER_IO}/library/golang:1.27.4-trixie@sha256:b54b2639de8c1bfe538ec5ffc45f29b1932235ac5f6d63c059853646677112d9 AS bwrap
+# DEB_DEBIAN_ORG replaces the Debian archive with a mirror.
+ARG DEB_DEBIAN_ORG=http://deb.debian.org
+RUN sed --in-place -e "s|http://deb.debian.org|$DEB_DEBIAN_ORG|" -e "s|^Types: deb$|Types: deb deb-src|" \
+        /etc/apt/sources.list.d/debian.sources && \
+    apt-get update && \
+    apt-get install --yes --no-install-recommends meson ninja-build pkgconf libcap-dev dpkg-dev && \
+    cd /tmp && apt-get source bubblewrap && cd bubblewrap-*/ && \
+    meson setup build --prefer-static -Dc_link_args=-static -Dstrip=true -Dselinux=disabled -Dman=disabled \
+        -Dtests=false -Dbash_completion=disabled -Dzsh_completion=disabled && \
+    ninja -C build bwrap && \
+    cp build/bwrap /bwrap
+
 FROM scratch
 COPY --from=build /aviary-runner /aviary-runner
+COPY --from=bwrap /bwrap /bwrap

@@ -246,7 +246,8 @@ type IdleSandbox struct {
 	SessionID uuid.UUID
 	Sandbox   string
 	// Idle is how long ago the session's last turn ended, or its running
-	// turn began to wait for a person.
+	// turn began to wait for a person, or its sandbox's use ended, whichever
+	// is latest.
 	Idle time.Duration
 }
 
@@ -254,6 +255,7 @@ type IdleSandbox struct {
 // awake and that have no unfinished turn, the longest idle first. A session
 // whose running turn waits for a person is idle too, since the turn began to
 // wait, unless the turn is asked to stop: also with turns queued behind it.
+// A sandbox that UseSandbox records in use is not idle until its use ends.
 func (s *Store) IdleSandboxes(ctx context.Context, limit int) ([]IdleSandbox, error) {
 	rows, err := s.queries.IdleSandboxes(ctx, int32(limit))
 	if err != nil {
@@ -294,4 +296,10 @@ func sessionFrom(row db.Session) Session {
 		session.Owner = Person{Issuer: *row.OwnerIssuer, Subject: *row.OwnerSubject}
 	}
 	return session
+}
+
+// UseSandbox records that the session's sandbox, the one with the name, is
+// used for at least the time from now, unless the session no longer has it.
+func (s *Store) UseSandbox(ctx context.Context, sessionID uuid.UUID, sandbox string, used time.Duration) error {
+	return s.queries.UseSandbox(ctx, db.UseSandboxParams{ID: sessionID, Sandbox: &sandbox, Seconds: used.Seconds()})
 }

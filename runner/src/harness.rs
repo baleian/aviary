@@ -34,7 +34,6 @@ use crate::mcp::Titles;
 use crate::turn::{FAILED, FINISHED, Order, REQUESTED, RESOLVED, Runner, Start, Told};
 
 const HARNESS_COMMAND: &str = "AVIARY_HARNESS_COMMAND";
-const MAX_TOOL_OUTPUT: &str = "AVIARY_MAX_TOOL_OUTPUT_BYTES";
 const INSTRUCTIONS_FILE: &str = "AVIARY_INSTRUCTIONS_FILE";
 const MCP_TOOL_TITLE: &str = "AVIARY_MCP_TOOL_TITLE";
 
@@ -44,10 +43,12 @@ const UNSUPPORTED: &str = "mcp.unsupported";
 
 /// The reason a turn failed, as reported in its failed event.
 #[derive(Debug)]
-struct Failure {
+pub(crate) struct Failure {
     /// harness_error, resume_failed or runner_error.
     reason: &'static str,
     message: String,
+    /// What the harness gave with its error, as it gave it.
+    data: Option<Value>,
 }
 
 impl Failure {
@@ -57,19 +58,24 @@ impl Failure {
         Self::new("harness_error", error)
     }
 
-    /// The harness returned an error. Only the message is kept: the error
-    /// data is meant for programs, not people.
+    /// The harness returned an error.
     fn answered(error: agent_client_protocol::Error) -> Self {
-        Self::harness(error.message)
+        Self {
+            data: error.data,
+            ..Self::harness(error.message)
+        }
     }
 
     /// The harness could not resume its session, for example because its
     /// stored state is gone or unreadable.
     fn forgotten(error: agent_client_protocol::Error) -> Self {
-        Self::new(
-            "resume_failed",
-            format!("resume harness session: {}", error.message),
-        )
+        Self {
+            data: error.data,
+            ..Self::new(
+                "resume_failed",
+                format!("resume harness session: {}", error.message),
+            )
+        }
     }
 
     /// An error of the runner itself, such as a missing variable.
@@ -78,13 +84,19 @@ impl Failure {
     }
 
     fn new(reason: &'static str, error: impl Display) -> Self {
-        // Harness errors can be long, and are stored with the turn.
-        let message = error.to_string().chars().take(2000).collect();
-        Self { reason, message }
+        Self {
+            reason,
+            message: error.to_string(),
+            data: None,
+        }
     }
 
     fn to_json(&self) -> Value {
-        json!({"reason": self.reason, "message": self.message})
+        let mut failed = json!({"reason": self.reason, "message": self.message});
+        if let Some(data) = &self.data {
+            failed["data"] = data.clone();
+        }
+        failed
     }
 }
 
@@ -152,11 +164,6 @@ async fn run_harness(
     let report = Arc::new(Report {
         runner: runner.clone(),
         titles: Titles::new(&env::var(MCP_TOOL_TITLE).unwrap_or_default(), &mcp_servers),
-        // Unset or 0 means no limit.
-        longest: env::var(MAX_TOOL_OUTPUT)
-            .ok()
-            .and_then(|bytes| bytes.parse::<usize>().ok())
-            .filter(|bytes| *bytes > 0),
         context_told: AtomicBool::new(false),
     });
     // The turn that needs a new harness.
@@ -430,9 +437,6 @@ impl Asked {
 struct Report {
     runner: Arc<Runner>,
     titles: Titles,
-    /// Strings in tool calls are cut to this many bytes. `None` means no
-    /// limit.
-    longest: Option<usize>,
     /// Whether the harness has told how full its context is in the turn.
     context_told: AtomicBool,
 }
@@ -456,7 +460,7 @@ impl Report {
         if matches!(update, SessionUpdate::UsageUpdate(_)) {
             self.context_told.store(true, Ordering::Relaxed);
         }
-        if let Some((name, mut data)) = event::of(update, self.longest) {
+        if let Some((name, mut data)) = event::of(update) {
             if name == "tool.call" || name == "tool.update" {
                 self.titles.mark(&mut data);
             }
@@ -465,7 +469,7 @@ impl Report {
     }
 
     fn requested(&self, id: &str, request: &RequestPermissionRequest) {
-        let mut data = event::requested(id, request, self.longest);
+        let mut data = event::requested(id, request);
         self.titles.mark(&mut data["tool_call"]);
         self.runner.emit(REQUESTED, &data);
     }
@@ -502,7 +506,7 @@ fn spawn(start: &Start) -> Result<Child, Failure> {
 /// ~/.local by itself when it cannot write to the system Python, but Debian
 /// allows that outside a virtual environment only with
 /// PIP_BREAK_SYSTEM_PACKAGES.
-fn installing() -> Result<[(&'static str, OsString); 3], Failure> {
+pub(crate) fn installing() -> Result<[(&'static str, OsString); 3], Failure> {
     let local = Path::new(&variable("HOME")?).join(".local");
     let mut paths = vec![local.join("bin")];
     paths.extend(env::split_paths(&env::var_os("PATH").unwrap_or_default()));
@@ -566,12 +570,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn failure_reports_reason_and_truncated_message() {
+    fn failure_reports_reason_and_whole_message() {
         assert_eq!(
             Failure::harness("the model is out of order").to_json(),
             json!({"reason": "harness_error", "message": "the model is out of order"})
         );
         let long = Failure::runner("가".repeat(5000));
-        assert_eq!(long.message.chars().count(), 2000);
+        assert_eq!(long.message, "가".repeat(5000));
+        let error =
+            agent_client_protocol::Error::internal_error().data(json!({"details": "quota"}));
+        assert_eq!(
+            Failure::answered(error).to_json(),
+            json!({"reason": "harness_error", "message": "Internal error", "data": {"details": "quota"}})
+        );
     }
 }

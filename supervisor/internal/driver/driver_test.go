@@ -454,6 +454,23 @@ func TestATurnThatRunsForTooLongIsGivenUp(t *testing.T) {
 	}
 }
 
+func TestATurnWithAnEventTooLargeIsGivenUp(t *testing.T) {
+	i := install(t)
+	driver, _ := i.supervisor()
+	session := i.session(store.Agent{})
+	turn := i.send(driver, session, "hello")
+	given := i.service.Turn(t)
+	given.Tell("started", started)
+	given.Tell("tool.update", map[string]string{"id": "t1", "output": strings.Repeat("a", 8<<20)})
+	ended := i.ended(turn.ID)
+	if !failed(ended, store.FailureRunner) || !strings.Contains(ended.Failure.Message, "larger than 8 MiB") {
+		t.Errorf("ended turn = %+v, failure = %+v", ended, ended.Failure)
+	}
+	if told := i.toldAll(turn.ID); !slices.Equal(told, []string{events.TurnStarted, events.TurnFailed}) {
+		t.Errorf("events = %v", told)
+	}
+}
+
 // cancel cancels the turn as the API does, with or without announcing it.
 func (i *installation) cancel(turn uuid.UUID, announce bool) {
 	i.t.Helper()
@@ -808,10 +825,11 @@ func TestWhatARunnerTellsIsNotTakenAtItsWord(t *testing.T) {
 	if state := i.turn(turn.ID).State; state != store.TurnRunning {
 		t.Errorf("turn state = %s, want running", state)
 	}
-	// A failure reason that a runner may not report.
-	given.Tell("failed", map[string]string{"reason": "timed_out", "message": "no"})
+	// A failure reason that a runner may not report, with what the harness
+	// gave with its error.
+	given.Tell("failed", map[string]any{"reason": "timed_out", "message": "no", "data": map[string]string{"why": "quota"}})
 	ended := i.ended(turn.ID)
-	if !failed(ended, store.FailureRunner) || ended.Failure.Message != "no" {
+	if !failed(ended, store.FailureRunner) || ended.Failure.Message != "no" || !strings.Contains(string(ended.Failure.Data), "quota") {
 		t.Errorf("ended turn = %+v, failure = %+v", ended, ended.Failure)
 	}
 	if told := i.toldAll(turn.ID); !slices.Equal(told, []string{events.TurnStarted, "message.delta", events.TurnFailed}) {
@@ -1705,7 +1723,7 @@ func TestATurnWithoutItsMessageFails(t *testing.T) {
 
 // The harness is given a content block for each part of a message, in order:
 // texts as they are, a file's bytes as a picture, a sound or a resource by
-// its media type, a file's URL as a link, and data as its JSON.
+// its media type, a file's URL elsewhere as a link, and data as its JSON.
 func TestThePromptOfAMessage(t *testing.T) {
 	message := json.RawMessage(`{"messageId": "m-1", "role": "ROLE_USER", "parts": [
 		{"text": "look at these"},
@@ -1717,7 +1735,9 @@ func TestThePromptOfAMessage(t *testing.T) {
 		{"url": "https://files.example.com/notes/b.txt", "mediaType": "text/plain"},
 		{"data": {"answer": 42}}
 	]}`)
-	prompt, kept := promptOf(message)
+	i := install(t)
+	driver := New(i.config, i.service, i.store, i.events, metrics.New(nil))
+	pieces, kept, err := driver.plan(ctx, message)
 	want := []string{
 		`{"text":"look at these","type":"text"}`,
 		`{"data":"iVBORw0KGgo=","mimeType":"image/png","type":"image"}`,
@@ -1728,15 +1748,15 @@ func TestThePromptOfAMessage(t *testing.T) {
 		`{"text":"{\"answer\": 42}","type":"text"}`,
 	}
 	var got []string
-	for _, block := range prompt {
-		got = append(got, string(block))
+	for _, each := range pieces {
+		got = append(got, string(each.block))
 	}
-	if !kept || !slices.Equal(got, want) {
-		t.Errorf("promptOf = %t\n%s\nwant\n%s", kept, strings.Join(got, "\n"), strings.Join(want, "\n"))
+	if err != nil || !kept || !slices.Equal(got, want) {
+		t.Errorf("plan = %t, %v\n%s\nwant\n%s", kept, err, strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 	for _, missing := range []json.RawMessage{nil, json.RawMessage("not JSON")} {
-		if _, kept := promptOf(missing); kept {
-			t.Errorf("promptOf(%q) is kept", missing)
+		if _, kept, err := driver.plan(ctx, missing); kept || err != nil {
+			t.Errorf("plan(%q) is kept: %v", missing, err)
 		}
 	}
 }

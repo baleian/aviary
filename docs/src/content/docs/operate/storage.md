@@ -1,6 +1,6 @@
 ---
 title: Storage
-description: Where Aviary keeps its records, what is said in turns, and the snapshots of sleeping sessions.
+description: Where Aviary keeps its records, what is said in turns, the files of messages, and the snapshots of sleeping sessions.
 ---
 
 ## The database
@@ -46,9 +46,19 @@ volume. On a disk, the store runs on one node; on a network file system with
 `accessMode: ReadWriteMany`, on any node. Uninstalling the chart keeps the
 volume's claim.
 
+## Files of messages
+
+The files that clients [upload](../reference/api/files.md) for messages are
+in the object storage: under the snapshots' location at
+`aviary/spaces/<space>/files/<file>`, or below `objectStorage.files.location`
+if it is set, such as in another bucket or below another prefix of the same
+bucket. A file that no message names is deleted after
+`limits.unnamedFileSeconds`.
+
 ## When sessions end
 
 A session ends when a client ends it, when its agent is deleted, or, if
 `sandbox.retentionSeconds` is set, when it has taken no message for that
 long. Its sandbox is deleted with its snapshot and files, which cannot be
-recovered. The session's record and its turns stay in the database.
+recovered. The session's record and its turns stay in the database, and the
+files of its messages in the object storage.

@@ -43,10 +43,11 @@ drives it over the [Agent Client Protocol](https://agentclientprotocol.com)
   `mcpCapabilities` of its `initialize` response.
 - **Turns.** Each turn is a `session/prompt` with the message's content, as
   [Send a message](../reference/api/a2a.md#send-a-message) describes it, and
-  ends when the prompt returns. The harness stays for the next turn. It is
-  started again, and resumes, when it has exited or failed a turn, or when
-  the turn's model, instructions or MCP servers differ from those it started
-  with.
+  ends when the prompt returns. The files that the message names are in
+  `/home/.attachments` before the turn, and the prompt links them. The
+  harness stays for the next turn. It is started again, and resumes, when
+  it has exited or failed a turn, or when the turn's model, instructions or
+  MCP servers differ from those it started with.
 - **Events.** From `session/update`, the runner reports message and thought
   chunks, tool calls and their updates, plans, the session's title, and how
   full the context is (`usage_update`). It records the token usage that
@@ -84,6 +85,9 @@ drives it over the [Agent Client Protocol](https://agentclientprotocol.com)
    an MCP server's tool, with `{server}` and `{tool}`, such as
    `{server}: {tool}`. The runner then reports the server and tool of each
    such call.
+8. **A shell and `tar`**, for people's commands in the sandbox:
+   `aviary shell` opens a login shell, bash if the image has it, and
+   `aviary cp` runs `tar`.
 
 Environment variables that start with `AVIARY_` are reserved for Aviary.
 

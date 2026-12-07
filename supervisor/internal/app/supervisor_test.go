@@ -27,6 +27,7 @@ import (
 	"aviary/supervisor/internal/driver"
 	"aviary/supervisor/internal/events"
 	memorylog "aviary/supervisor/internal/events/memory"
+	"aviary/supervisor/internal/objects/objectstest"
 	"aviary/supervisor/internal/outbound"
 	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/sandbox/sandboxtest"
@@ -66,7 +67,9 @@ type installation struct {
 	store    *store.Store
 	log      events.Log
 	service  *sandboxtest.Service
-	config   driver.Config
+	// objects is the object storage of the installation.
+	objects *objectstest.Server
+	config  driver.Config
 	// address is where clients reach the API, if a test says.
 	address string
 	// tokens checks the tokens of sandboxes, if a test lets sandboxes call
@@ -97,6 +100,7 @@ type installation struct {
 func install(t *testing.T, changes ...func(*driver.Config)) *installation {
 	t.Helper()
 	database := storetest.New(t)
+	kept := objectstest.New(t)
 	config := driver.Config{
 		Harnesses: map[string]sandbox.Harness{
 			"opencode": {Image: "registry.example.com/harness-opencode@sha256:0123"},
@@ -108,6 +112,9 @@ func install(t *testing.T, changes ...func(*driver.Config)) *installation {
 		MaxQueueWait:    time.Minute,
 		MaxQueuedTurns:  100,
 		MaxMessageBytes: 1 << 20,
+		MaxFileBytes:    1 << 20,
+		UnnamedFile:     time.Hour,
+		Objects:         kept.Store(t, "s3://aviary/"),
 		Sweep:           50 * time.Millisecond,
 	}
 	for _, change := range changes {
@@ -115,7 +122,7 @@ func install(t *testing.T, changes ...func(*driver.Config)) *installation {
 	}
 	return &installation{
 		t: t, database: database, store: storetest.Open(t, database), log: memorylog.New(),
-		service: sandboxtest.New(t), config: config, keys: secrettest.Keys(t),
+		service: sandboxtest.New(t), objects: kept, config: config, keys: secrettest.Keys(t),
 	}
 }
 

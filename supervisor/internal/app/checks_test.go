@@ -26,11 +26,11 @@ func atLocalhost(server *httptest.Server) string {
 	return strings.Replace(server.URL, "127.0.0.1", "localhost", 1)
 }
 
-// gone returns a URL at the local host where nothing listens.
+// gone returns a URL at the local host where nothing listens. Port 1 is never
+// handed out as a free port, so no other test's server can take it, as one
+// can take the port of a server that has closed.
 func gone() string {
-	server := httptest.NewServer(http.NotFoundHandler())
-	server.Close()
-	return atLocalhost(server)
+	return "http://localhost:1"
 }
 
 // checking returns a Supervisor whose installation takes URLs at the local

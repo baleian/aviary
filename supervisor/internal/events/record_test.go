@@ -2,6 +2,7 @@ package events
 
 import (
 	"encoding/json"
+	"reflect"
 	"slices"
 	"testing"
 )
@@ -28,6 +29,22 @@ func TestRecord(t *testing.T) {
 				{messageDelta, `{"text": "two", "message_id": "m2"}`},
 			},
 			items: []string{`{"type":"message","text":"one"}`, `{"type":"message","text":"two"}`},
+		},
+		{
+			name: "blocks that are not text are kept apart from the text",
+			events: []event{
+				{messageDelta, `{"text": "Here:", "message_id": "m1"}`},
+				{messageDelta, `{"content": {"type": "image", "data": "AAAA", "mimeType": "image/png"}, "message_id": "m1"}`},
+				{messageDelta, `{"content": {"type": "resource_link", "uri": "file:///a.csv", "name": "a.csv"}, "message_id": "m1"}`},
+				{messageDelta, `{"text": "Done.", "message_id": "m1"}`},
+				{thoughtDelta, `{"content": {"type": "image", "data": "BBBB", "mimeType": "image/png"}}`},
+			},
+			items: []string{
+				`{"type":"message","text":"Here:"}`,
+				`{"type":"message","content":[{"type":"image","data":"AAAA","mimeType":"image/png"},{"type":"resource_link","uri":"file:///a.csv","name":"a.csv"}]}`,
+				`{"type":"message","text":"Done."}`,
+				`{"type":"thought","content":[{"type":"image","data":"BBBB","mimeType":"image/png"}]}`,
+			},
 		},
 		{
 			name: "thoughts are separate from messages",
@@ -173,7 +190,7 @@ func TestRecordLeavesOutWhatItCannotRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, data := range []string{`{"text": `, `{"text": 1}`, `[]`} {
-		if said, err := turn.Add(messageDelta, data); err == nil || said != (Delta{}) {
+		if said, err := turn.Add(messageDelta, data); err == nil || !reflect.DeepEqual(said, Delta{}) {
 			t.Errorf("add(%s) = %+v, %v, want an error", data, said, err)
 		}
 	}
@@ -205,10 +222,12 @@ func TestRecordTellsWhatTheAgentSays(t *testing.T) {
 		{thoughtDelta, `{"text": "m"}`, Delta{Text: "m", Thought: true}},
 		{messageDelta, `{"text": "", "message_id": "m2"}`, Delta{}},
 		{messageDelta, `{"text": "!", "message_id": "m2"}`, Delta{Text: "!", Begins: true}},
+		{messageDelta, `{"content": {"type": "image"}, "message_id": "m2"}`, Delta{Block: json.RawMessage(`{"type": "image"}`), Begins: true}},
+		{messageDelta, `{"content": {"type": "audio"}, "message_id": "m2"}`, Delta{Block: json.RawMessage(`{"type": "audio"}`)}},
 		{TurnCompleted, `{"stop_reason": "end_turn"}`, Delta{}},
 	} {
 		said, err := turn.Add(step.kind, step.data)
-		if err != nil || said != step.said {
+		if err != nil || !reflect.DeepEqual(said, step.said) {
 			t.Errorf("event %d, %s %s: said %+v, %v, want %+v", i, step.kind, step.data, said, err, step.said)
 		}
 	}
@@ -219,11 +238,14 @@ func TestRecordTellsWhatTheAgentSays(t *testing.T) {
 	}
 	var messages []string
 	for _, item := range encoded {
-		var decoded struct{ Type, Text string }
+		var decoded struct {
+			Type, Text string
+			Content    []json.RawMessage
+		}
 		if err := json.Unmarshal(item, &decoded); err != nil {
 			t.Fatal(err)
 		}
-		if decoded.Type == itemMessage {
+		if decoded.Type == itemMessage && decoded.Content == nil {
 			messages = append(messages, decoded.Text)
 		}
 	}

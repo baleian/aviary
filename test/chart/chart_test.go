@@ -156,8 +156,9 @@ func TestSupervisorSettings(t *testing.T) {
 			"AVIARY_MAX_QUEUE_WAIT_SECONDS":    "120",
 			"AVIARY_MAX_STARTUP_SECONDS":       "120",
 			"AVIARY_MAX_TURN_SECONDS":          "1800",
-			"AVIARY_MAX_TOOL_OUTPUT_BYTES":     "65536",
-			"AVIARY_MAX_MESSAGE_BYTES":         "16777216",
+			"AVIARY_MAX_MESSAGE_BYTES":         "8388608",
+			"AVIARY_MAX_FILE_BYTES":            "536870912",
+			"AVIARY_UNNAMED_FILE_SECONDS":      "86400",
 			"AVIARY_SUBSTRATE_EGRESS_GATEWAY":  "spiffe://cluster.local/ns/ate-system/sa/atenet-egress",
 		}},
 		{values: "set", want: map[string]string{
@@ -188,8 +189,9 @@ func TestSupervisorSettings(t *testing.T) {
 			"AVIARY_MAX_QUEUE_WAIT_SECONDS":    "13",
 			"AVIARY_MAX_STARTUP_SECONDS":       "17",
 			"AVIARY_MAX_TURN_SECONDS":          "7200",
-			"AVIARY_MAX_TOOL_OUTPUT_BYTES":     "23",
 			"AVIARY_MAX_MESSAGE_BYTES":         "37",
+			"AVIARY_MAX_FILE_BYTES":            "41",
+			"AVIARY_UNNAMED_FILE_SECONDS":      "43",
 		}},
 		{values: "external", want: map[string]string{
 			"AVIARY_DATABASE_URL": "secret database aviary",
@@ -319,8 +321,8 @@ func count(value any) int {
 }
 
 // Without an object storage location, the chart's store keeps the snapshots
-// in a volume, one that it makes or that the values name. Only Substrate
-// reaches it.
+// in a volume, one that it makes or that the values name. Only Substrate and
+// the Supervisors reach it.
 func TestStore(t *testing.T) {
 	for _, test := range []struct {
 		values, claim  string
@@ -354,6 +356,63 @@ func TestStore(t *testing.T) {
 		if find(chart(t, values), "Deployment", "aviary-store") != nil {
 			t.Errorf("%s: the chart has a store although the values name a location", values)
 		}
+	}
+}
+
+// The Supervisors keep the files of messages in the snapshots' object
+// storage, under aviary/, or in one of their own, with its own key.
+func TestFiles(t *testing.T) {
+	key := func(secret string) map[string]string {
+		return map[string]string{
+			"AWS_ACCESS_KEY_ID":     "secret " + secret + " accessKeyId",
+			"AWS_SECRET_ACCESS_KEY": "secret " + secret + " secretAccessKey",
+		}
+	}
+	for _, test := range []struct {
+		values, location, region, endpoint, pathStyle, secret string
+		// store reports whether the Supervisors reach the chart's store.
+		store bool
+	}{
+		{"default", "s3://aviary/aviary/", "us-east-1", "http://aviary-store.aviary-system.svc:7070", "true", "aviary-store", true},
+		{"set", "s3://bucket/aviary/aviary/", "eu-west-1", "http://s3.example.com:9000", "true", "substrate-object-storage", false},
+		{"external", "s3://bucket/aviary/", "us-east-1", "", "false", "object-storage", false},
+		{"files", "s3://files/", "ap-northeast-2", "", "false", "aviary-files", false},
+	} {
+		objects := chart(t, test.values)
+		env := variables(container(find(objects, "Deployment", "aviary-supervisor"), "supervisor"))
+		want := key(test.secret)
+		want["AVIARY_FILES_LOCATION"], want["AWS_REGION"], want["AWS_S3_USE_PATH_STYLE"] = test.location, test.region, test.pathStyle
+		if test.endpoint != "" {
+			want["AWS_ENDPOINT_URL"] = test.endpoint
+		}
+		for name, value := range want {
+			if env[name] != value {
+				t.Errorf("%s: %s = %q, want %q", test.values, name, env[name], value)
+			}
+		}
+		if _, set := env["AWS_ENDPOINT_URL"]; set && test.endpoint == "" {
+			t.Errorf("%s: AWS_ENDPOINT_URL = %q, want none", test.values, env["AWS_ENDPOINT_URL"])
+		}
+		if store := find(objects, "NetworkPolicy", "aviary-store"); store != nil {
+			from := at(store, "spec", "ingress", 1, "from")
+			reached := count(from) == 1 && at(from, 0, "podSelector", "matchLabels", "app.kubernetes.io/component") == "supervisor"
+			if reached != test.store || (!test.store && count(at(store, "spec", "ingress")) != 1) {
+				t.Errorf("%s: the store's ingress = %v, want the Supervisors in it: %v", test.values, at(store, "spec", "ingress"), test.store)
+			}
+		}
+	}
+	// The keys that the chart makes are where the Supervisors read them.
+	set := chart(t, "set")
+	if find(set, "Secret", "substrate-object-storage", release) == nil || find(set, "Secret", "substrate-object-storage", "ate-system") == nil {
+		t.Error("set: the object storage's key is not in both the release's namespace and ate-system")
+	}
+	if secret := find(chart(t, "files"), "Secret", "aviary-files", release); at(secret, "stringData", "accessKeyId") != "AKIA1111" ||
+		at(secret, "stringData", "secretAccessKey") != "another" {
+		t.Errorf("files: the key of their storage = %v", secret)
+	}
+	account := find(set, "ServiceAccount", "aviary-supervisor")
+	if at(account, "metadata", "annotations", "eks.amazonaws.com/role-arn") != "arn:aws:iam::012345678901:role/aviary-supervisor" {
+		t.Errorf("set: the Supervisors' service account = %v, want the values' annotations", account)
 	}
 }
 

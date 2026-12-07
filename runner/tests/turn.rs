@@ -799,23 +799,12 @@ async fn calls_of_mcp_tools_name_their_server() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn tool_output_is_cut_at_the_configured_limit() {
+async fn tool_output_is_whole() {
     let home = Home::new();
-    let mut command = runner(&home);
-    command.env("AVIARY_MAX_TOOL_OUTPUT_BYTES", "100");
-    let runner = start(command).await;
-    let events = runner.run("t1", "big 1000").await;
+    let runner = start(runner(&home)).await;
+    let events = runner.run("t1", "big 1000000").await;
     let output = events[2].data["output"]["output"].as_str().unwrap();
-    assert_eq!(
-        output,
-        format!("{}... [900 more bytes cut]", "x".repeat(100))
-    );
-
-    // Unset means no limit.
-    let runner = start(support::runner(&home)).await;
-    let events = runner.run("t1", "big 100000").await;
-    let output = events[2].data["output"]["output"].as_str().unwrap();
-    assert_eq!(output.len(), 100_000);
+    assert_eq!(output, "x".repeat(1_000_000));
 }
 
 #[tokio::test(flavor = "multi_thread")]

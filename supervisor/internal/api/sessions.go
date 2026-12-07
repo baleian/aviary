@@ -52,7 +52,7 @@ func turnShown(turn store.Turn) v1.Turn {
 		shown.StopReason = *turn.StopReason
 	}
 	if turn.Failure != nil {
-		shown.Failure = &v1.Failure{Reason: turn.Failure.Reason, Message: turn.Failure.Message}
+		shown.Failure = &v1.Failure{Reason: turn.Failure.Reason, Message: turn.Failure.Message, Data: turn.Failure.Data}
 	}
 	if turn.Usage != nil {
 		usage := v1.Usage(*turn.Usage)
@@ -407,7 +407,10 @@ func (a *api) listTurns(w http.ResponseWriter, r *http.Request) error {
 	shown := make([]v1.Turn, len(turns))
 	for i, turn := range turns {
 		shown[i] = turnShown(turn)
-		shown[i].Message, shown[i].Items, shown[i].Incomplete = messages[turn.ID], items[turn.ID], turn.RecordIncomplete
+		if shown[i].Message, err = addressedFiles(ctx, messages[turn.ID]); err != nil {
+			return err
+		}
+		shown[i].Items, shown[i].Incomplete = items[turn.ID], turn.RecordIncomplete
 		shown[i].ForgottenAt = turn.ForgottenAt
 		if turn.ForgottenAfter != nil {
 			shown[i].ForgottenAfter = *turn.ForgottenAfter

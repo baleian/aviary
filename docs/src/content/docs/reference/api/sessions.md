@@ -1,6 +1,6 @@
 ---
 title: Sessions
-description: The requests that list, read and end the sessions of agents, and list their turns.
+description: The requests that list, read and end the sessions of agents, list their turns, and run commands in their sandboxes.
 ---
 
 A session is a conversation with an agent, which runs in a sandbox of its
@@ -17,6 +17,7 @@ a context over [A2A](./a2a.md), and its ID is that context's.
 | `GET /v1/sessions/{session}/events` | Streams the session's [events](#events) as server-sent events: the session as it changes, its turns as they are queued, how full its harness's context is, and how its sandbox is readied for a turn. |
 | `PUT /v1/sessions/{session}/mcp-servers/{server}` | Turns an [MCP server](#mcp-servers) of the agent's space on, with the body `{"enabled": true}`, or off, with `{"enabled": false}`, for the session's next turns, and returns the session. |
 | `DELETE /v1/sessions/{session}/mcp-servers` | Gives the session's next turns the agent's [MCP servers](#mcp-servers) again, and returns the session. |
+| `GET /v1/sessions/{session}/exec` | Runs a [command](#commands) in the session's sandbox over a WebSocket, such as a shell in a terminal. |
 | `DELETE /v1/sessions/{session}` | Ends the session, deletes its sandbox, and returns it. `409 session_busy` while a turn of it has not ended. Ending a session that has ended deletes its sandbox if that failed before. |
 
 Where callers sign in, a session is its owner's, whose token sent its first
@@ -126,7 +127,7 @@ one.
 | `waiting` | Whether the turn waits for a person's answer to a request of its harness. |
 | `created_at`, `started_at`, `ended_at` | When the message came, when the harness was ready for it, and when the turn ended. |
 | `stop_reason` | Why the harness ended the turn, such as `end_turn`. |
-| `failure` | Why a failed turn failed: a `reason`, as the [activity extension](../extensions/activity/v1.md#the-turn-of-a-task) lists them, and a `message`. |
+| `failure` | Why a failed turn failed: a `reason`, as the [activity extension](../extensions/activity/v1.md#the-turn-of-a-task) lists them, a `message`, and the `data` that the harness gave with its error, if it gave any. |
 | `usage` | The token usage that the harness reported: `total_tokens`, `input_tokens`, `output_tokens`, and `thought_tokens`, `cached_read_tokens` and `cached_write_tokens` if it gave them. Harnesses count differently. `total_tokens` is the harness's sum of all kinds, since some harnesses count cached tokens in `input_tokens` and others apart from it. |
 | `sender` | Where callers [sign in](../../operate/sign-in.md#sessions), who sent the turn's message: the `issuer` of its token, its `subject` there, and its `name`, as the claim that `auth.nameClaim` names had it in the sender's latest message, if it had one. |
 | `cancelled_by` | Where callers sign in, who cancelled a `cancelled` turn, as `sender` has it. A turn that stopped because its space was deleted has none. |
@@ -214,3 +215,40 @@ again. The stream sends a comment when it has been silent for a while, and
 ends after about five minutes, so that the next one checks the caller's
 token again, when the client falls behind, when the Supervisor may have
 missed changes and when it stops: connect again.
+
+## Commands
+
+`GET /v1/sessions/{session}/exec` opens a WebSocket that runs a command in
+the session's sandbox, as the agent's user, in `/home/workspace`, with the
+agent's access to the network. It speaks Kubernetes' exec protocol,
+`v5.channel.k8s.io`, which the request names in `Sec-WebSocket-Protocol`.
+
+The command runs under bubblewrap, in user, PID, IPC and UTS namespaces of
+its own. It can write only to `/home/workspace` and a `/tmp` of its own,
+where tools keep their caches (`XDG_CACHE_HOME`, `npm_config_cache`). It
+does not see the runner or the harness, and it cannot make mounts or
+namespaces.
+
+| Query parameter | |
+| --- | --- |
+| `command` | The program, and then each of its arguments, one parameter each. Without it, a login shell. |
+| `tty` | `true` to run the command in a terminal. |
+| `stdin` | `true` to send the command input. |
+
+Each binary message begins with its channel: `0` is the command's input, `1`
+its output, `2` its error output, `3` the status with which it ended, as
+Kubernetes' `Status`, `4` a new size of its terminal, as
+`{"Width": 120, "Height": 40}`, and `255` closes a channel, as `[255, 0]`
+closes the input. In a terminal, the error output is on `1` too. The
+WebSocket closes once the command has ended.
+
+The command can do what the agent can: while a turn runs, it also reaches
+the agent's model provider and MCP servers with their keys. A sleeping
+sandbox wakes up for the command, and does not sleep while the command
+runs. A command that has no input or output for
+`sandbox.idleSeconds` is closed. A WebSocket that closes before the
+command's status says why in its close frame: with `1000` after that time,
+and with `1001` when the connection to the sandbox is lost or the Supervisor
+stops. When the client closes the WebSocket, the
+command and every process that it started end. The request is refused with `409 no_sandbox` if the
+session has no sandbox, and with `503 no_room` if no worker has room for it.

@@ -134,6 +134,8 @@ func New(ctx context.Context, st *store.Store, ev *events.Streams, dr *driver.Dr
 	mux.Handle("PUT /v1/agents/{agent}", handler(a.replaceAgent))
 	mux.Handle("DELETE /v1/agents/{agent}", handler(a.deleteAgent))
 	mux.Handle("GET /v1/agents/{agent}/sessions", handler(a.listSessions))
+	mux.Handle("POST /v1/agents/{agent}/files", handler(a.uploadFile))
+	mux.Handle("GET /v1/files/{file}", handler(a.downloadFile))
 	mux.Handle("GET /v1/spaces/{space}/events", handler(a.spaceEvents))
 	mux.Handle("POST /v1/spaces/{space}/secret-store/check", handler(a.checkSecretStore))
 	mux.Handle("GET /v1/spaces/{space}/sessions", handler(a.listSpaceSessions))
@@ -141,11 +143,12 @@ func New(ctx context.Context, st *store.Store, ev *events.Streams, dr *driver.Dr
 	mux.Handle("PUT /v1/sessions/{session}", handler(a.replaceSession))
 	mux.Handle("GET /v1/sessions/{session}/turns", handler(a.listTurns))
 	mux.Handle("GET /v1/sessions/{session}/events", handler(a.sessionEvents))
+	mux.Handle("GET /v1/sessions/{session}/exec", handler(a.exec))
 	mux.Handle("PUT /v1/sessions/{session}/mcp-servers/{server}", handler(a.setSessionMcpServer))
 	mux.Handle("DELETE /v1/sessions/{session}/mcp-servers", handler(a.resetSessionMcpServers))
 	mux.Handle("DELETE /v1/sessions/{session}", handler(a.endSession))
 	a.serveAgents(mux)
-	return a.logged(a.identify(mux))
+	return a.logged(a.identify(a.addressed(mux)))
 }
 
 func (a *api) listHarnesses(w http.ResponseWriter, _ *http.Request) error {

@@ -375,7 +375,8 @@ limit @max;
 -- Store.IdleSandboxes describes, the longest idle first; idle is in seconds.
 -- A session's oldest unfinished turn is the one that runs, if any does.
 select sessions.id, coalesce(sessions.sandbox, '') as sandbox,
-       extract(epoch from now() - coalesce(oldest.waiting_since, last.ended_at, sessions.created_at))::float8 as idle
+       extract(epoch from now() - greatest(coalesce(oldest.waiting_since, last.ended_at, sessions.created_at),
+                                           sessions.sandbox_used_until))::float8 as idle
 from sessions
 left join lateral (select turns.id, turns.waiting_since, turns.cancel_requested_at from turns
                    where turns.session_id = sessions.id and turns.ended_at is null
@@ -384,8 +385,16 @@ left join lateral (select turns.ended_at from turns
                    where turns.session_id = sessions.id order by turns.seq desc limit 1) as last on true
 where sessions.sandbox is not null and sessions.sandbox_state = 'awake'
   and (oldest.id is null or (oldest.waiting_since is not null and oldest.cancel_requested_at is null))
+  and (sessions.sandbox_used_until is null or sessions.sandbox_used_until <= now())
 order by idle desc, sessions.id
 limit @max;
+
+-- name: UseSandbox :exec
+-- Records that the session's sandbox is used for at least the seconds from
+-- now, if the session still has it.
+update sessions
+set sandbox_used_until = greatest(coalesce(sandbox_used_until, now()), now() + make_interval(secs => @seconds::float8))
+where id = @id and sandbox = @sandbox;
 
 -- name: DispatchTurn :execrows
 -- Dispatches the turn if it is still queued: it may have been cancelled since
@@ -576,6 +585,7 @@ with ending as (
 update turns set ended_at = now(), state = ending.state,
        failure_reason = case when ending.state = 'failed' then @reason::text end,
        failure_message = case when ending.state = 'failed' then nullif(@message::text, '') end,
+       failure_data = case when ending.state = 'failed' then sqlc.narg(data)::jsonb end,
        waited = turns.waited + coalesce(extract(epoch from now() - turns.waiting_since), 0)::float8,
        waiting_since = null
 from ending
@@ -618,3 +628,32 @@ where agents.space_id = @space_id and turns.ended_at is null;
 select count(*) from sessions
 join agents on agents.id = sessions.agent_id
 where agents.space_id = @space_id and sessions.sandbox is not null;
+
+-- name: CreateFile :exec
+insert into files (id, agent_id, name, media_type, size, uploader_issuer, uploader_subject)
+values (@id, @agent_id, @name, @media_type, @size, sqlc.narg(uploader_issuer), sqlc.narg(uploader_subject));
+
+-- name: GetFiles :many
+-- Returns the files, each with the space of its agent and the session of the
+-- turn whose message named it first, if one did.
+select sqlc.embed(files), agents.space_id, turns.session_id
+from files
+join agents on agents.id = files.agent_id
+left join turns on turns.id = files.turn_id
+where files.id = any(@ids::uuid[]);
+
+-- name: NameFiles :execrows
+-- Gives the files that no message names yet to the turn.
+update files set turn_id = @turn_id where id = any(@ids::uuid[]) and turn_id is null;
+
+-- name: ListUnnamedFiles :many
+-- Lists the files that no message named before the time, the oldest first.
+select files.id, agents.space_id
+from files
+join agents on agents.id = files.agent_id
+where files.turn_id is null and files.created_at < @before
+order by files.created_at
+limit @max;
+
+-- name: DeleteUnnamedFile :execrows
+delete from files where id = @id and turn_id is null;

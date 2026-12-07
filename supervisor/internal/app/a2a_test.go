@@ -1,7 +1,9 @@
 package app
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -274,6 +276,50 @@ func TestSubscribingToATask(t *testing.T) {
 			t.Errorf("subscribe to an ended task: %v", err)
 		}
 		break
+	}
+}
+
+// What the agent says that is not text, such as a picture, reaches the
+// stream, the response and the history as parts of their own.
+func TestWhatTheAgentSaysBesidesText(t *testing.T) {
+	t.Parallel()
+	s := install(t).supervisor()
+	remote := s.remote(s.agent(), a2a.TransportProtocolHTTPJSON)
+	sent := tell(t, remote, saying("", "hello"))
+	given := s.service.TurnWith(t, string(sent.ID))
+	given.Tell("started", started)
+	given.Tell("message.delta", map[string]string{"text": "Here:"})
+	eventually(t, "the agent says something", func() bool { return said(task(t, remote, sent.ID)) == "Here:" })
+
+	stream := receiving(t, remote.SubscribeToTask(context.Background(), &a2a.SubscribeToTaskRequest{ID: sent.ID}))
+	expect[*a2a.Task](stream)
+	picture := map[string]string{"type": "image", "data": base64.StdEncoding.EncodeToString([]byte("png")), "mimeType": "image/png"}
+	link := map[string]string{"type": "resource_link", "uri": "file:///home/workspace/a.csv", "name": "a.csv"}
+	given.Tell("message.delta", map[string]any{"content": picture})
+	given.Tell("message.delta", map[string]any{"content": link})
+	// isPicture and isLink tell the parts of the picture and of the link.
+	isPicture := func(part *a2a.Part) bool {
+		return bytes.Equal(part.Raw(), []byte("png")) && part.MediaType == "image/png"
+	}
+	isLink := func(part *a2a.Part) bool {
+		return part.URL() == "file:///home/workspace/a.csv" && part.Filename == "a.csv"
+	}
+	for _, is := range []func(*a2a.Part) bool{isPicture, isLink} {
+		if chunk := expect[*a2a.TaskArtifactUpdateEvent](stream); !chunk.Append || !is(chunk.Artifact.Parts[0]) {
+			t.Errorf("chunk = %+v", chunk.Artifact.Parts[0])
+		}
+	}
+	given.Tell("finished", finished)
+	expect[*a2a.TaskStatusUpdateEvent](stream)
+	stream.ended()
+
+	done := task(t, remote, sent.ID)
+	if parts := done.Artifacts[0].Parts; len(parts) != 3 || parts[0].Text() != "Here:" || !isPicture(parts[1]) || !isLink(parts[2]) {
+		t.Errorf("response = %+v", parts)
+	}
+	if history := done.History; len(history) != 3 || len(history[2].Parts) != 2 ||
+		!isPicture(history[2].Parts[0]) || !isLink(history[2].Parts[1]) {
+		t.Errorf("history = %+v", history)
 	}
 }
 

@@ -139,6 +139,8 @@ func refused(err error) error {
 		return coded(a2a.ErrUnsupportedOperation, "the agent is deleted", errAgentGone.body.Code)
 	case errors.Is(err, store.ErrQueueFull):
 		return coded(a2a.ErrServerError, "too many tasks are queued; retry later", "queue_full")
+	case errors.Is(err, store.ErrFileTaken):
+		return errNoFile
 	}
 	return err
 }
@@ -238,11 +240,15 @@ func (h a2aHandler) accept(ctx context.Context, request *a2a.SendMessageRequest)
 		}
 		parent = &calling
 	}
+	files, err := h.filesOf(ctx, message, session)
+	if err != nil {
+		return store.Turn{}, nil, err
+	}
 	encoded, err := sentOf(message)
 	if err != nil {
 		return store.Turn{}, nil, err
 	}
-	turn, err := h.driver.Accept(ctx, agentOf(ctx).ID, session, encoded, parent, personOf(ctx), h.nameOf(ctx))
+	turn, err := h.driver.Accept(ctx, agentOf(ctx).ID, session, encoded, parent, personOf(ctx), h.nameOf(ctx), files...)
 	if err != nil {
 		return store.Turn{}, nil, refused(err)
 	}
@@ -575,11 +581,19 @@ func (h a2aHandler) stream(ctx context.Context, turn store.Turn, historyLength *
 			default:
 				delta := add(ctx, record, turn.ID, event)
 				begins = delta.Begins
-				if delta.Text != "" && !delta.Thought {
+				var piece *a2a.Part
+				switch {
+				case delta.Thought:
+				case delta.Block != nil:
+					piece = partOf(delta.Block)
+				case delta.Text != "":
 					if delta.Begins && said {
 						delta.Text = "\n\n" + delta.Text
 					}
-					chunk := a2a.NewArtifactUpdateEvent(task, responseArtifact, a2a.NewTextPart(delta.Text))
+					piece = a2a.NewTextPart(delta.Text)
+				}
+				if piece != nil {
+					chunk := a2a.NewArtifactUpdateEvent(task, responseArtifact, piece)
 					chunk.Artifact.Name, chunk.Append = responseArtifact, said
 					said = true
 					told = chunk

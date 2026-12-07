@@ -2,7 +2,9 @@ package api
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"path"
 	"strconv"
 	"time"
 
@@ -72,7 +74,11 @@ func (h a2aHandler) messageOf(ctx context.Context, turn store.Turn, history *int
 	if history != nil && *history <= 0 {
 		return nil, nil
 	}
-	return h.store.TurnMessage(ctx, turn.ID)
+	message, err := h.store.TurnMessage(ctx, turn.ID)
+	if err != nil {
+		return nil, err
+	}
+	return addressedFiles(ctx, message)
 }
 
 // trimmed returns the task with no more than length of the latest messages
@@ -111,8 +117,8 @@ func itemsOf(ctx context.Context, st *store.Store, turn store.Turn, record *even
 // task's history is the message, and then a message for each of the agent's
 // messages. What the agent said is also the task's response artifact, if
 // artifacts: a part for each of the agent's messages, which read as one
-// text. For a caller of the activity extension, the task has the turn's
-// record in its metadata.
+// text, and one for each block of a message that is not text. For a caller
+// of the activity extension, the task has the turn's record in its metadata.
 func taskOf(ctx context.Context, turn store.Turn, names named, items []json.RawMessage, record *events.Record, message json.RawMessage, artifacts bool) (*a2a.Task, error) {
 	task := &a2a.Task{ID: a2a.TaskID(turn.ID.String()), ContextID: turn.SessionID.String()}
 	var waiting *asked
@@ -127,16 +133,24 @@ func taskOf(ctx context.Context, turn store.Turn, names named, items []json.RawM
 	if artifacts {
 		var said a2a.ContentParts
 		for _, encoded := range items {
-			var item struct{ Type, Text string }
+			var item struct {
+				Type, Text string
+				Content    []json.RawMessage
+			}
 			// The items are the Supervisor's own records.
 			_ = json.Unmarshal(encoded, &item)
-			if item.Type != "message" || item.Text == "" {
-				continue
+			switch {
+			case item.Type != "message":
+			case item.Content != nil:
+				for _, block := range item.Content {
+					said = append(said, partOf(block))
+				}
+			case item.Text != "":
+				if len(said) > 0 {
+					item.Text = "\n\n" + item.Text
+				}
+				said = append(said, a2a.NewTextPart(item.Text))
 			}
-			if len(said) > 0 {
-				item.Text = "\n\n" + item.Text
-			}
-			said = append(said, a2a.NewTextPart(item.Text))
 		}
 		if len(said) > 0 {
 			task.Artifacts = []*a2a.Artifact{{ID: responseArtifact, Name: responseArtifact, Parts: said}}
@@ -173,13 +187,21 @@ func historyOf(task *a2a.Task, message json.RawMessage, items []json.RawMessage)
 	for i, encoded := range items {
 		var item struct {
 			Type, Text string
+			Content    []json.RawMessage
 			Answer     json.RawMessage
 		}
 		// The items are the Supervisor's own records.
 		_ = json.Unmarshal(encoded, &item)
 		switch {
-		case item.Type == "message" && item.Text != "":
-			said := a2a.NewMessageForTask(a2a.MessageRoleAgent, task, a2a.NewTextPart(item.Text))
+		case item.Type == "message" && (item.Text != "" || item.Content != nil):
+			parts := []*a2a.Part{a2a.NewTextPart(item.Text)}
+			if item.Content != nil {
+				parts = parts[:0]
+				for _, block := range item.Content {
+					parts = append(parts, partOf(block))
+				}
+			}
+			said := a2a.NewMessageForTask(a2a.MessageRoleAgent, task, parts...)
 			// The same message has the same ID, however often it is read.
 			said.ID = uuid.NewSHA1(turn.ID, []byte("message "+strconv.Itoa(i))).String()
 			history = append(history, said)
@@ -193,6 +215,47 @@ func historyOf(task *a2a.Task, message json.RawMessage, items []json.RawMessage)
 		}
 	}
 	return history
+}
+
+// partOf returns the part of a message for a content block of the harness
+// that is not text: its bytes as raw, a link as a URL, and another block as
+// data, as the harness sent it.
+func partOf(block json.RawMessage) *a2a.Part {
+	var sent struct {
+		Type     string `json:"type"`
+		Data     string `json:"data"`
+		MimeType string `json:"mimeType"`
+		URI      string `json:"uri"`
+		Name     string `json:"name"`
+		Resource *struct {
+			URI      string  `json:"uri"`
+			MimeType string  `json:"mimeType"`
+			Text     *string `json:"text"`
+			Blob     string  `json:"blob"`
+		} `json:"resource"`
+	}
+	// The block comes from the sandbox: one that does not read as an ACP
+	// block is data.
+	_ = json.Unmarshal(block, &sent)
+	switch {
+	case (sent.Type == "image" || sent.Type == "audio") && sent.Data != "":
+		if raw, err := base64.StdEncoding.DecodeString(sent.Data); err == nil {
+			return &a2a.Part{Content: a2a.Raw(raw), MediaType: sent.MimeType}
+		}
+	case sent.Type == "image" && sent.URI != "", sent.Type == "resource_link" && sent.URI != "":
+		return &a2a.Part{Content: a2a.URL(sent.URI), Filename: sent.Name, MediaType: sent.MimeType}
+	case sent.Type == "resource" && sent.Resource != nil && sent.Resource.Text != nil:
+		return &a2a.Part{
+			Content: a2a.Raw(*sent.Resource.Text), Filename: path.Base(sent.Resource.URI), MediaType: sent.Resource.MimeType,
+		}
+	case sent.Type == "resource" && sent.Resource != nil:
+		if raw, err := base64.StdEncoding.DecodeString(sent.Resource.Blob); err == nil {
+			return &a2a.Part{Content: a2a.Raw(raw), Filename: path.Base(sent.Resource.URI), MediaType: sent.Resource.MimeType}
+		}
+	}
+	var value any
+	_ = json.Unmarshal(block, &value)
+	return a2a.NewDataPart(value)
 }
 
 // statusEvent returns the event that tells a stream the task's status as its
