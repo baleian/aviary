@@ -23,7 +23,7 @@ import (
 // whole in the object storage: the message that began the turn, as its
 // sender sent it, and the turn's events, as the event log had them when the
 // record was written. The record keeps only what each item ended with, but
-// an event may tell a part of an item, such as a piece of a tool's output.
+// an event may tell more, such as metadata that a later update replaced.
 
 // originalFormat is the format of the originals that this Supervisor writes.
 const originalFormat = 1

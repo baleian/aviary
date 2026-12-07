@@ -50,8 +50,10 @@ drives it over the [Agent Client Protocol](https://agentclientprotocol.com)
   with.
 - **Events.** From `session/update`, the runner reports message and thought
   chunks, tool calls and their updates, plans, the session's title, and how
-  full the context is (`usage_update`). It records the token usage that
-  `session/prompt` returns. Notices go to the runner's log, not to the turn.
+  full the context is (`usage_update`). The pieces of a command's output
+  that updates tell in `_meta.terminal_output_delta` make the call's output.
+  The runner records the token usage that `session/prompt` returns. Notices
+  go to the runner's log, not to the turn.
 - **Cancellation.** The runner sends `session/cancel`, and answers the
   harness's open permission requests as cancelled.
 - **Approval.** The runner passes each `session/request_permission` on to a

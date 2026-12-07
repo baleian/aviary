@@ -155,12 +155,19 @@ func (b *turnBlock) apply(eventType string, data json.RawMessage) (title string)
 	case "tool.call":
 		b.add("tool_call", data)
 	case "tool.update":
-		if i := b.find("tool_call", data); i >= 0 {
+		i := b.find("tool_call", data)
+		if i >= 0 {
 			// Only the fields that the update has change.
 			_ = json.Unmarshal(data, &b.items[i])
 		} else {
 			b.add("tool_call", data)
+			i = len(b.items) - 1
 		}
+		var piece struct {
+			OutputDelta string `json:"output_delta"`
+		}
+		_ = json.Unmarshal(data, &piece)
+		b.items[i].pieces += piece.OutputDelta
 	case "plan.update":
 		if i := b.find("plan", nil); i >= 0 {
 			_ = json.Unmarshal(data, &b.items[i])

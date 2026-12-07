@@ -47,6 +47,9 @@ type item struct {
 	Servers []struct {
 		Name string `json:"name"`
 	} `json:"servers"`
+	// pieces is the output of a tool call that the updates of a stream tell
+	// in pieces.
+	pieces string
 	// marked is the text of a message as Markdown, in markedWidth cells,
 	// for markedText.
 	marked      string
@@ -247,13 +250,13 @@ func (b *turnBlock) render(v view) string {
 			lines = append(lines, "  "+toolMark(it.Status, ended(b.state))+" "+cut(title, width-6))
 			if v.full {
 				lines = append(lines, detail("in", inputText(it.Input), width)...)
-				lines = append(lines, contentLines(it.Content, outputOf(it.Output), width)...)
-				lines = append(lines, detail("out", outputOf(it.Output), width)...)
+				lines = append(lines, contentLines(it.Content, it.output(), width)...)
+				lines = append(lines, detail("out", it.output(), width)...)
 			} else if diffs := changes(it.Content); len(diffs) > 0 {
 				for _, diff := range diffs {
 					lines = append(lines, "    "+mutedStyle.Render(cut("└ "+diff, width-6)))
 				}
-			} else if output := outputOf(it.Output); output != "" {
+			} else if output := it.output(); output != "" {
 				lines = append(lines, "    "+mutedStyle.Render(cut("└ "+oneLine(output), width-6)))
 			}
 		case "plan":
@@ -603,6 +606,15 @@ func toolMark(status string, interrupted bool) string {
 		return mutedStyle.Render("●")
 	}
 	return warnStyle.Render("●")
+}
+
+// output returns the tool call's output as text: the output that the
+// harness gave it, or else the pieces of it that a stream told.
+func (it *item) output() string {
+	if len(it.Output) == 0 {
+		return strings.TrimSpace(it.pieces)
+	}
+	return outputOf(it.Output)
 }
 
 // outputOf returns a tool call's output as text: the text in it, or else

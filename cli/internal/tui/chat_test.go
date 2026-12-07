@@ -179,6 +179,9 @@ func TestANewSession(t *testing.T) {
 			statusOf("t9", "s9", a2a.TaskStateWorking, "tool.call", map[string]any{"id": "c1", "title": "date", "status": "pending"}),
 			statusOf("t9", "s9", a2a.TaskStateWorking, "tool.update", map[string]any{"id": "c1", "status": "completed",
 				"output": map[string]any{"stdout": "Sunday\n", "exit_code": 0}}),
+			statusOf("t9", "s9", a2a.TaskStateWorking, "tool.call", map[string]any{"id": "c2", "title": "cal", "status": "in_progress"}),
+			statusOf("t9", "s9", a2a.TaskStateWorking, "tool.update", map[string]any{"id": "c2", "output_delta": "December "}),
+			statusOf("t9", "s9", a2a.TaskStateWorking, "tool.update", map[string]any{"id": "c2", "output_delta": "2026\n", "status": "completed"}),
 			pieceOf("t9", "s9", "It is", true),
 			pieceOf("t9", "s9", " Sunday.", false),
 			statusOf("t9", "s9", a2a.TaskStateCompleted, "turn.completed", map[string]any{"stop_reason": "end_turn"}),
@@ -195,7 +198,7 @@ func TestANewSession(t *testing.T) {
 	typing(t, a, "What day is it?")
 	press(t, a, "enter")
 	shows(t, a, "reviewer · The date", "● awake", "ada › What day is it?", "∴ The date first.",
-		"● date", "└ Sunday", "It is Sunday.")
+		"● date", "└ Sunday", "● cal", "└ December 2026", "It is Sunday.")
 	fake.mu.Lock()
 	given := slices.Clone(titles)
 	fake.mu.Unlock()

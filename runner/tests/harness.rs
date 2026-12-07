@@ -1199,6 +1199,65 @@ async fn message_is_what_the_model_said() {
     .await;
 }
 
+/// Returns the output of each tool call of the turn, as its events make it,
+/// in the order in which the calls began: the output that the harness gives
+/// the call, as JSON, or else the pieces of it that the call's updates tell,
+/// joined.
+fn outputs(events: &[Event]) -> Vec<String> {
+    let mut calls: Vec<(&str, Option<&Value>, String)> = Vec::new();
+    for event in events
+        .iter()
+        .filter(|event| event.name.starts_with("tool."))
+    {
+        let id = event.data["id"].as_str().unwrap_or_default();
+        let at = match calls.iter().position(|(call, ..)| *call == id) {
+            Some(at) => at,
+            None => {
+                calls.push((id, None, String::new()));
+                calls.len() - 1
+            }
+        };
+        if let Some(output) = event.data.get("output") {
+            calls[at].1 = Some(output);
+        }
+        if let Some(piece) = event.data["output_delta"].as_str() {
+            calls[at].2.push_str(piece);
+        }
+    }
+    calls
+        .into_iter()
+        .map(|(_, output, pieces)| output.map_or(pieces, Value::to_string))
+        .collect()
+}
+
+/// What a command prints is the output of its tool call, also when the
+/// harness tells it in pieces as the command prints it.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the harness images"]
+async fn command_output_is_the_output_of_its_tool_call() {
+    each(|bench| async move {
+        let session = bench.session().await;
+        let lines: Vec<String> = (1..=3).map(|line| word(&format!("line{line}"))).collect();
+        // A line a second, the first too: a harness may not tell what a
+        // command prints as it starts.
+        let printing: Vec<String> = lines
+            .iter()
+            .map(|line| format!("sleep 1; echo {line}"))
+            .collect();
+        let turn = session.say(&format!("run {}", printing.join("; "))).await;
+        turn.completed();
+        let outputs = outputs(&turn.events);
+        assert!(
+            outputs
+                .iter()
+                .any(|output| lines.iter().all(|line| output.contains(line))),
+            "{}: no tool call has the output {lines:?}: {outputs:?}",
+            turn.image
+        );
+    })
+    .await;
+}
+
 /// A tool can return any byte. Some storage downstream cannot hold U+0000,
 /// but the runner reports it unchanged, in the tool call or in the agent's
 /// message.

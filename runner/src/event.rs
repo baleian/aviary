@@ -1,7 +1,7 @@
 //! The data of a turn's events, made from what the harness sends over ACP.
 
 use agent_client_protocol::v1::schema::{
-    ContentBlock, ContentChunk, PromptResponse, RequestPermissionRequest, SessionUpdate,
+    ContentBlock, ContentChunk, Meta, PromptResponse, RequestPermissionRequest, SessionUpdate,
     ToolCallContent, ToolCallStatus, ToolCallUpdate,
 };
 use serde::Serialize;
@@ -63,6 +63,7 @@ pub fn of(update: SessionUpdate) -> Option<(&'static str, Value)> {
 /// Returns the data of a tool call update, which also describes the tool call
 /// of an approval request. Only the fields that the harness sets are included.
 fn tool_update(update: ToolCallUpdate) -> Value {
+    let (output_delta, meta) = output_piece(update.meta);
     object([
         ("id", Some(json!(update.tool_call_id.to_string()))),
         ("title", update.fields.title.map(Value::from)),
@@ -86,8 +87,28 @@ fn tool_update(update: ToolCallUpdate) -> Value {
             "content",
             content(update.fields.content.as_deref().unwrap_or(&[])),
         ),
-        ("meta", update.meta.map(Value::Object)),
+        ("output_delta", output_delta),
+        ("meta", meta),
     ])
+}
+
+/// The field of a tool call update's metadata in which a harness may tell the
+/// next piece of a terminal's output: `{"data": "...", "terminal_id": "..."}`.
+const TERMINAL_OUTPUT: &str = "terminal_output_delta";
+
+/// Takes the piece of a terminal's output that a tool call update tells in
+/// its metadata out of it. Returns the piece, and the rest of the metadata
+/// if there is any.
+fn output_piece(meta: Option<Meta>) -> (Option<Value>, Option<Value>) {
+    let mut meta = meta.unwrap_or_default();
+    let mut piece = None;
+    if let Some(Value::Object(told)) = meta.get_mut(TERMINAL_OUTPUT)
+        && told.get("data").is_some_and(Value::is_string)
+    {
+        piece = told.shift_remove("data");
+        meta.shift_remove(TERMINAL_OUTPUT);
+    }
+    (piece, (!meta.is_empty()).then_some(Value::Object(meta)))
 }
 
 /// Returns what a tool call shows, one entry per piece of its content: a
@@ -426,6 +447,48 @@ mod tests {
                     "output": {"output": output, "exit_code": 0},
                 })
             ))
+        );
+    }
+
+    #[test]
+    fn a_piece_of_a_terminals_output_is_an_output_delta() {
+        let exit = json!({"exit_code": 0, "signal": null, "terminal_id": "t1"});
+        let ended = update(json!({
+            "sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed",
+            "_meta": {
+                "terminal_output_delta": {"data": "line 2\n", "terminal_id": "t1"},
+                "terminal_exit": exit,
+            },
+        }));
+        assert_eq!(
+            of(ended),
+            Some((
+                "tool.update",
+                json!({
+                    "id": "t1", "status": "completed", "output_delta": "line 2\n",
+                    "meta": {"terminal_exit": exit},
+                })
+            ))
+        );
+        let piece = update(json!({
+            "sessionUpdate": "tool_call_update", "toolCallId": "t1",
+            "_meta": {"terminal_output_delta": {"data": "line 1\n", "terminal_id": "t1"}},
+        }));
+        assert_eq!(
+            of(piece),
+            Some((
+                "tool.update",
+                json!({"id": "t1", "output_delta": "line 1\n"})
+            ))
+        );
+        // Metadata of another shape stays as it is.
+        let other = json!({"terminal_output_delta": {"bytes": [108, 49]}});
+        let kept = update(json!({
+            "sessionUpdate": "tool_call_update", "toolCallId": "t1", "_meta": other,
+        }));
+        assert_eq!(
+            of(kept),
+            Some(("tool.update", json!({"id": "t1", "meta": other})))
         );
     }
 

@@ -109,6 +109,44 @@ func TestRecord(t *testing.T) {
 			items:  []string{`{"id":"t1","status":"failed","type":"tool_call"}`},
 		},
 		{
+			name: "pieces of a tool's output are joined",
+			events: []event{
+				{toolCall, `{"id": "t1", "title": "make", "status": "in_progress"}`},
+				{toolUpdate, `{"id": "t1", "output_delta": "line 1\n"}`},
+				{toolCall, `{"id": "t2", "title": "ls", "status": "in_progress"}`},
+				{toolUpdate, `{"id": "t1", "output_delta": "line 2\n", "status": "completed", "meta": {"exit_code": 0}}`},
+				{toolUpdate, `{"id": "t2", "output_delta": ""}`},
+			},
+			items: []string{
+				`{"id":"t1","meta":{"exit_code":0},"output":"line 1\nline 2\n","status":"completed","title":"make","type":"tool_call"}`,
+				`{"id":"t2","output":"","status":"in_progress","title":"ls","type":"tool_call"}`,
+			},
+		},
+		{
+			name: "an output that the harness gives stands in place of the pieces",
+			events: []event{
+				{toolCall, `{"id": "t1", "title": "make"}`},
+				{toolUpdate, `{"id": "t1", "output_delta": "line 1\n"}`},
+				{toolUpdate, `{"id": "t1", "output": {"stdout": "line 1\nline 2\n", "exit_code": 0}}`},
+				{toolUpdate, `{"id": "t1", "output_delta": "line 2\n"}`},
+			},
+			items: []string{`{"id":"t1","output":{"stdout":"line 1\nline 2\n","exit_code":0},"title":"make","type":"tool_call"}`},
+		},
+		{
+			name: "a moved piece is joined with the others",
+			events: []event{
+				{toolUpdate, `{"id": "t1", "output_delta": {"aviary_value": "1", "size": 20, "head": "0123"}}`},
+				{toolUpdate, `{"id": "t2", "output_delta": "a"}`},
+				{toolUpdate, `{"id": "t2", "output_delta": "b"}`},
+				{toolUpdate, `{"id": "t2", "output_delta": {"aviary_value": "2", "size": 20, "head": "0123"}}`},
+				{toolUpdate, `{"id": "t2", "output_delta": "c"}`},
+			},
+			items: []string{
+				`{"id":"t1","output":{"aviary_value":"1","size":20,"head":"0123"},"type":"tool_call"}`,
+				`{"id":"t2","output":{"aviary_joined":["ab",{"aviary_value":"2","size":20,"head":"0123"},"c"]},"type":"tool_call"}`,
+			},
+		},
+		{
 			name: "plan keeps its first position and last entries",
 			events: []event{
 				{planUpdate, `{"entries": [{"content": "a", "status": "pending"}]}`},
@@ -175,6 +213,16 @@ func TestRecordLeavesOutWhatItCannotRead(t *testing.T) {
 	for _, data := range []string{`{"text": `, `{"text": 1}`, `[]`} {
 		if said, err := turn.Add(messageDelta, data); err == nil || said != (Delta{}) {
 			t.Errorf("add(%s) = %+v, %v, want an error", data, said, err)
+		}
+	}
+	// An update whose piece of output is neither a string nor a moved
+	// string changes nothing.
+	for _, data := range []string{
+		`{"id": "t1", "title": "ls", "output_delta": 1}`,
+		`{"id": "t1", "title": "ls", "output_delta": {"aviary_value": "0", "size": 1, "head": ""}}`,
+	} {
+		if _, err := turn.Add(toolUpdate, data); err == nil {
+			t.Errorf("add(%s) did not fail", data)
 		}
 	}
 	encoded, err := turn.Items()

@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+
+	"aviary/supervisor/internal/preview"
 )
 
 // Runner events that make up the items of a turn.
@@ -29,6 +31,10 @@ const (
 	ApprovalRequested = approvalRequested
 	ApprovalResolved  = approvalResolved
 )
+
+// outputDelta is the field of a tool.update event with the next piece of the
+// call's output.
+const outputDelta = "output_delta"
 
 // Item types.
 const (
@@ -94,7 +100,8 @@ func RecordOf(ctx context.Context, turnID uuid.UUID, all []Event) *Record {
 //
 //   - message and thought hold the text of consecutive deltas.
 //   - tool_call holds the fields of the tool.call event, as updated by
-//     tool.update events.
+//     tool.update events. Unless the harness gives the call an output, its
+//     output is the output_delta pieces of its updates, joined.
 //   - plan holds the entries of the last plan.update.
 //   - mcp_unsupported holds the fields of an mcp.unsupported event.
 //   - approval holds the fields of approval.requested, the message of the
@@ -120,6 +127,8 @@ type item struct {
 	text      strings.Builder
 	// fields is set for all other kinds.
 	fields map[string]json.RawMessage
+	// pieces is the output of a tool call that its updates tell in pieces.
+	pieces preview.Joined
 }
 
 // Asked is an approval request of a turn's harness.
@@ -225,12 +234,21 @@ func (r *Record) Add(eventType, data string) (Delta, error) {
 	}
 	switch kind {
 	case itemToolCall:
-		// An update holds only the fields that changed.
+		// An update holds only the fields that changed, and the next piece
+		// of the call's output, if the harness tells it in pieces.
 		id := string(fields["id"])
 		call, found := r.tools[id]
 		if !found {
-			call = r.begin(itemToolCall)
-			call.fields = map[string]json.RawMessage{}
+			call = &item{kind: itemToolCall, fields: map[string]json.RawMessage{}}
+		}
+		if piece, told := fields[outputDelta]; told {
+			if err := call.pieces.Add(piece); err != nil {
+				return Delta{}, err
+			}
+			delete(fields, outputDelta)
+		}
+		if !found {
+			r.items = append(r.items, call)
 			r.tools[id] = call
 		}
 		maps.Copy(call.fields, fields)
@@ -325,6 +343,13 @@ func (r *Record) Items() ([]json.RawMessage, error) {
 		default:
 			fields := map[string]json.RawMessage{}
 			maps.Copy(fields, item.fields)
+			// An output that the harness gives stands in place of the
+			// pieces.
+			if _, given := fields["output"]; !given {
+				if output := item.pieces.Value(); output != nil {
+					fields["output"] = output
+				}
+			}
 			fields["type"] = json.RawMessage(`"` + item.kind + `"`)
 			object = fields
 		}

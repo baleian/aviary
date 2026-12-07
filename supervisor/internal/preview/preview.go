@@ -6,8 +6,11 @@ package preview
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"slices"
 	"strconv"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -16,11 +19,79 @@ import (
 // <bytes>, "head": <its first bytes>}.
 const MovedValue = "aviary_value"
 
+// joinedValue is the field of an object that stands for a string joined from
+// pieces, some of which the runner moved out of their events:
+// {"aviary_joined": [<piece>, ...]}, each piece a string or the object of a
+// moved string.
+const joinedValue = "aviary_joined"
+
 // Moved is a string that the runner moved out of a tool event.
 type Moved struct {
 	Reference string `json:"aviary_value"`
 	Size      int    `json:"size"`
 	Head      string `json:"head"`
+}
+
+// Joined is a string that its pieces make, in order, such as a tool's output
+// that a harness tells in pieces. A piece is a string, or the object of a
+// string that the runner moved out of its event. The zero value has no
+// pieces.
+type Joined struct {
+	// pieces holds the pieces up to the last moved one, and text the
+	// strings that follow it.
+	pieces []json.RawMessage
+	text   strings.Builder
+	added  bool
+}
+
+// Add adds the next piece. It returns an error, and adds nothing, if the
+// piece is neither a string nor the object of a moved string.
+func (j *Joined) Add(piece json.RawMessage) error {
+	var text string
+	if json.Unmarshal(piece, &text) == nil {
+		j.text.WriteString(text)
+		j.added = true
+		return nil
+	}
+	var moved Moved
+	if json.Unmarshal(piece, &moved) != nil || !moved.valid() {
+		return errors.New("a piece is neither a string nor a moved string")
+	}
+	j.pieces = append(j.pieces, j.flushed()...)
+	j.pieces = append(j.pieces, piece)
+	j.added = true
+	return nil
+}
+
+// Value returns the JSON value of the string, or nil if it has no pieces:
+// the string, if no piece was moved, and the moved string, if it is the only
+// piece. Otherwise it is an object that stands for the string, which Cut,
+// Resolve and Flatten take as they take a moved string.
+func (j *Joined) Value() json.RawMessage {
+	if !j.added {
+		return nil
+	}
+	pieces := slices.Clip(j.pieces)
+	if j.text.Len() > 0 || len(pieces) == 0 {
+		text, _ := encode(j.text.String())
+		pieces = append(pieces, text)
+	}
+	if len(pieces) == 1 {
+		return pieces[0]
+	}
+	joined, _ := encode(map[string][]json.RawMessage{joinedValue: pieces})
+	return joined
+}
+
+// flushed returns the strings that follow the last moved piece as a piece,
+// and forgets them, or nothing if there are none.
+func (j *Joined) flushed() []json.RawMessage {
+	if j.text.Len() == 0 {
+		return nil
+	}
+	text, _ := encode(j.text.String())
+	j.text.Reset()
+	return []json.RawMessage{text}
 }
 
 // valid reports whether the object is one that a runner makes, which names
@@ -39,15 +110,66 @@ func (m Moved) valid() bool {
 	return true
 }
 
-// cut returns the moved string's head, cut to its first longest bytes if it
-// is longer and longest is above 0, followed by how many bytes of the string
-// it lacks.
-func (m Moved) cut(longest int) string {
-	end := len(m.Head)
-	if longest > 0 && longest < end {
-		end = boundary(m.Head, longest)
+// piece is a piece of a string that an object stands for: a text, or a
+// moved string.
+type piece struct {
+	text  string
+	moved *Moved
+}
+
+// piecesOf returns the pieces of the string that the JSON object stands for,
+// if it is the object of a moved string, or of a string joined from pieces
+// of which at least one is moved.
+func piecesOf(object json.RawMessage) ([]piece, bool) {
+	var moved Moved
+	if json.Unmarshal(object, &moved) == nil && moved.valid() {
+		return []piece{{moved: &moved}}, true
 	}
-	return m.Head[:end] + "... [" + strconv.Itoa(m.Size-end) + " more bytes cut]"
+	var joined struct {
+		Pieces []json.RawMessage `json:"aviary_joined"`
+	}
+	if !bytes.Contains(object, []byte(`"`+joinedValue+`"`)) || json.Unmarshal(object, &joined) != nil {
+		return nil, false
+	}
+	pieces := make([]piece, len(joined.Pieces))
+	found := false
+	for i, each := range joined.Pieces {
+		if json.Unmarshal(each, &pieces[i].text) == nil {
+			continue
+		}
+		var moved Moved
+		if json.Unmarshal(each, &moved) != nil || !moved.valid() {
+			return nil, false
+		}
+		pieces[i].moved, found = &moved, true
+	}
+	return pieces, found
+}
+
+// cut returns the start of the string that the pieces make, up to the end
+// of the head of its first moved piece, cut to its first longest bytes if it
+// is longer and longest is above 0, and followed by how many bytes of the
+// string it lacks.
+func cut(pieces []piece, longest int) string {
+	var head strings.Builder
+	size, known := 0, true
+	for _, each := range pieces {
+		text, length := each.text, len(each.text)
+		if each.moved != nil {
+			text, length = each.moved.Head, each.moved.Size
+		}
+		if known {
+			head.WriteString(text)
+			known = each.moved == nil
+		}
+		size += length
+	}
+	text := head.String()
+	end := len(text)
+	if longest > 0 && longest < end {
+		end = boundary(text, longest)
+	}
+	return text[:end] + "... [" + strconv.Itoa(size-end) + " more bytes cut]"
 }
 
 // held names the fields of a turn's items and messages whose strings hold
@@ -59,63 +181,74 @@ var held = map[string]bool{"text": true, "input": true, "output": true, "content
 // at any depth, cut to its first longest bytes if it is longer, at a
 // character's boundary, and followed by how many bytes were cut, as in
 // "abc... [12 more bytes cut]". A moved string becomes its head, cut so too,
-// and followed by how many bytes of the string it lacks. It reports whether
-// it cut a string. Everything else stays as it was, in the same order. A
-// longest of 0 or less cuts nothing.
+// and followed by how many bytes of the string it lacks. A joined string
+// becomes its start, up to the end of the head of its first moved piece, cut
+// and followed so too. It reports whether it cut a string. Everything else
+// stays as it was, in the same order. A longest of 0 or less cuts nothing.
 func Cut(value json.RawMessage, longest int) (json.RawMessage, bool, error) {
 	if longest <= 0 || len(value) == 0 {
 		return value, false, nil
 	}
-	var cut bool
+	var didCut bool
 	out, err := walk(value, false, visitor{
 		text: func(text string, isHeld bool) string {
 			if !isHeld {
 				return text
 			}
-			cutText, didCut := Text(text, longest)
-			cut = cut || didCut
+			cutText, isCut := Text(text, longest)
+			didCut = didCut || isCut
 			return cutText
 		},
-		moved: func(moved Moved) (any, error) {
-			cut = true
-			return moved.cut(longest), nil
+		moved: func(pieces []piece) (any, error) {
+			didCut = true
+			return cut(pieces, longest), nil
 		},
 	})
 	if err != nil {
 		return nil, false, fmt.Errorf("cut the texts of a value: %w", err)
 	}
-	return out, cut, nil
+	return out, didCut, nil
 }
 
-// Resolve returns the JSON value with each moved string whole, as fetch
-// returns it. A moved string that fetch does not find becomes its head,
-// followed by how many bytes it lacks.
+// Resolve returns the JSON value with each moved or joined string whole,
+// with the moved strings as fetch returns them. A string with a moved piece
+// that fetch does not find becomes its start, up to the end of that piece's
+// head, followed by how many bytes it lacks.
 func Resolve(value json.RawMessage, fetch func(reference string) (string, bool, error)) (json.RawMessage, error) {
 	if !hasMoved(value) {
 		return value, nil
 	}
 	return walk(value, false, visitor{
-		moved: func(moved Moved) (any, error) {
-			whole, found, err := fetch(moved.Reference)
-			switch {
-			case err != nil:
-				return nil, err
-			case !found:
-				return moved.cut(0), nil
+		moved: func(pieces []piece) (any, error) {
+			var whole strings.Builder
+			for i, each := range pieces {
+				if each.moved == nil {
+					whole.WriteString(each.text)
+					continue
+				}
+				text, found, err := fetch(each.moved.Reference)
+				switch {
+				case err != nil:
+					return nil, err
+				case !found:
+					return cut(append([]piece{{text: whole.String()}}, pieces[i:]...), 0), nil
+				}
+				whole.WriteString(text)
 			}
-			return whole, nil
+			return whole.String(), nil
 		},
 	})
 }
 
-// Flatten returns the JSON value with each moved string as its head,
-// followed by how many bytes it lacks.
+// Flatten returns the JSON value with each moved string as its head, and
+// each joined string as its start, up to the end of the head of its first
+// moved piece, followed by how many bytes it lacks.
 func Flatten(value json.RawMessage) (json.RawMessage, error) {
 	if !hasMoved(value) {
 		return value, nil
 	}
 	return walk(value, false, visitor{
-		moved: func(moved Moved) (any, error) { return moved.cut(0), nil },
+		moved: func(pieces []piece) (any, error) { return cut(pieces, 0), nil },
 	})
 }
 
@@ -127,8 +260,12 @@ func References(value json.RawMessage) ([]string, error) {
 	}
 	var references []string
 	_, err := walk(value, false, visitor{
-		moved: func(moved Moved) (any, error) {
-			references = append(references, moved.Reference)
+		moved: func(pieces []piece) (any, error) {
+			for _, each := range pieces {
+				if each.moved != nil {
+					references = append(references, each.moved.Reference)
+				}
+			}
 			return nil, nil
 		},
 	})
@@ -166,9 +303,10 @@ type visitor struct {
 	// text returns a string in place of the string, which is in a field
 	// that held names if isHeld.
 	text func(text string, isHeld bool) string
-	// moved returns a value in place of the object of a moved string, or
-	// nil to leave the object as it is.
-	moved func(moved Moved) (any, error)
+	// moved returns a value in place of the object of a moved or a joined
+	// string, given the string's pieces, or nil to leave the object as it
+	// is.
+	moved func(pieces []piece) (any, error)
 }
 
 // walk returns the JSON value as the visitor has it, with everything else
@@ -183,9 +321,8 @@ func walk(value json.RawMessage, isHeld bool, visit visitor) (json.RawMessage, e
 	switch value[0] {
 	case '{':
 		if visit.moved != nil && hasMoved(value) {
-			var moved Moved
-			if json.Unmarshal(value, &moved) == nil && moved.valid() {
-				instead, err := visit.moved(moved)
+			if pieces, found := piecesOf(value); found {
+				instead, err := visit.moved(pieces)
 				if err != nil || instead == nil {
 					return value, err
 				}

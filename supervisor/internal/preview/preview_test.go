@@ -106,3 +106,77 @@ func TestMovedStrings(t *testing.T) {
 		}
 	}
 }
+
+// A string joined from pieces is the string if no piece was moved, and the
+// moved string if it is the only piece. Otherwise Resolve makes it whole,
+// and Cut and Flatten make it its start, up to the end of the head of its
+// first moved piece.
+func TestJoinedStrings(t *testing.T) {
+	t.Parallel()
+	join := func(pieces ...string) json.RawMessage {
+		t.Helper()
+		var joined preview.Joined
+		for _, piece := range pieces {
+			if err := joined.Add(json.RawMessage(piece)); err != nil {
+				t.Fatalf("Add(%s): %v", piece, err)
+			}
+		}
+		return joined.Value()
+	}
+	moved := `{"aviary_value":"3","size":20,"head":"0123456789"}`
+	for _, test := range []struct {
+		pieces []string
+		want   string
+	}{
+		{nil, ``},
+		{[]string{`""`}, `""`},
+		{[]string{`"a<"`, `"b"`, `"c"`}, `"a<bc"`},
+		{[]string{moved}, moved},
+		{[]string{`"ab"`, moved, `"c"`, `"d"`}, `{"aviary_joined":["ab",` + moved + `,"cd"]}`},
+		{[]string{moved, moved}, `{"aviary_joined":[` + moved + `,` + moved + `]}`},
+	} {
+		if got := join(test.pieces...); string(got) != test.want {
+			t.Errorf("the value of %q = %s, want %s", test.pieces, got, test.want)
+		}
+	}
+	var joined preview.Joined
+	for _, piece := range []string{`1`, `{"aviary_value":"x","size":1,"head":""}`, `{"text":"a"}`} {
+		if err := joined.Add(json.RawMessage(piece)); err == nil {
+			t.Errorf("Add(%s) did not fail", piece)
+		}
+	}
+	if joined.Value() != nil {
+		t.Errorf("the value of no pieces = %s, want none", joined.Value())
+	}
+
+	value := json.RawMessage(`{"type":"tool_call","output":` + string(join(`"ab"`, moved, `"cd"`)) + `}`)
+	if references, err := preview.References(value); err != nil || len(references) != 1 || references[0] != "3" {
+		t.Errorf("References = %v, %v", references, err)
+	}
+	whole := "01234567890123456789"
+	fetch := func(found bool) func(string) (string, bool, error) {
+		return func(string) (string, bool, error) { return whole, found, nil }
+	}
+	for _, test := range []struct {
+		name string
+		got  func() (json.RawMessage, error)
+		want string
+	}{
+		{"Resolve", func() (json.RawMessage, error) { return preview.Resolve(value, fetch(true)) }, "ab" + whole + "cd"},
+		{"Resolve of a lost piece", func() (json.RawMessage, error) { return preview.Resolve(value, fetch(false)) },
+			"ab0123456789... [12 more bytes cut]"},
+		{"Flatten", func() (json.RawMessage, error) { return preview.Flatten(value) }, "ab0123456789... [12 more bytes cut]"},
+		{"Cut", func() (json.RawMessage, error) {
+			cut, didCut, err := preview.Cut(value, 4)
+			if !didCut {
+				t.Error("Cut did not cut")
+			}
+			return cut, err
+		}, "ab01... [20 more bytes cut]"},
+	} {
+		got, err := test.got()
+		if want := `{"type":"tool_call","output":"` + test.want + `"}`; err != nil || string(got) != want {
+			t.Errorf("%s = %s, %v; want %s", test.name, got, err, want)
+		}
+	}
+}
