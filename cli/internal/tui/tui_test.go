@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -810,7 +811,7 @@ func sessions(responses map[string]any) {
 	responses["GET /v1/agents/a1"] = reviewer
 	responses["GET /v1/agents/a1/sessions?limit=50&order=active"] = v1.Sessions{Sessions: []v1.Session{ongoing, ended}}
 	responses["GET /v1/sessions/s1"] = ongoing
-	responses["GET /v1/sessions/s1/turns?limit=50"] = v1.Turns{Turns: []v1.Turn{
+	turns := []v1.Turn{
 		{ID: "t2", Seq: 2, State: "failed", Message: said("And the docs?"), Sender: &v1.Sender{Name: "mia"},
 			Failure: &v1.Failure{Reason: "timed_out", Message: "the turn ran for longer than 1h"}},
 		{ID: "t1", Seq: 1, State: "completed", Message: said("Review the release notes"), Sender: &v1.Sender{Name: "ada"},
@@ -820,7 +821,13 @@ func sessions(responses map[string]any) {
 					"output": {"output": "v2: faster\n", "metadata": {"exit": 0}}}`),
 				json.RawMessage(`{"type": "message", "text": "They say v2 is faster."}`),
 			}},
-	}}
+	}
+	responses["GET /v1/sessions/s1/turns?before=3&limit=2&preview=false"] = v1.Turns{Turns: turns}
+	// The previews cut what the agent said, and the screen reads the turns
+	// whole once it shows them.
+	previews := slices.Clone(turns)
+	previews[1].Items = append(slices.Clone(turns[1].Items[:2]), json.RawMessage(`{"type": "message", "text": "They say... [14 more bytes cut]"}`))
+	responses["GET /v1/sessions/s1/turns?limit=50&preview=true"] = v1.Turns{Turns: previews}
 	responses["DELETE /v1/sessions/s1"] = ongoing
 }
 
@@ -983,4 +990,33 @@ func TestAccessToASpaceIsLost(t *testing.T) {
 	fake.set("GET /v1/spaces", v1.Spaces{})
 	press(t, a, "r")
 	shows(t, a, `You no longer have access to "team-a".`, "You have no role in any space")
+}
+
+// A conversation shows the previews of its turns, reads the newest whole,
+// and the rest when it is expanded.
+func TestPreviewsAreReadWhole(t *testing.T) {
+	responses := installation()
+	sessions(responses)
+	var whole, previews []v1.Turn
+	for seq := 12; seq >= 1; seq-- {
+		turn := v1.Turn{ID: fmt.Sprintf("t%d", seq), Seq: seq, State: "completed", Items: []json.RawMessage{
+			json.RawMessage(fmt.Sprintf(`{"type": "message", "text": "answer %d in full"}`, seq)),
+		}}
+		whole = append(whole, turn)
+		turn.Items = []json.RawMessage{json.RawMessage(fmt.Sprintf(`{"type": "message", "text": "answer %d... [8 more bytes cut]"}`, seq))}
+		previews = append(previews, turn)
+	}
+	responses["GET /v1/sessions/s1/turns?limit=50&preview=true"] = v1.Turns{Turns: previews}
+	responses["GET /v1/sessions/s1/turns?before=13&limit=10&preview=false"] = v1.Turns{Turns: whole[:10]}
+	responses["GET /v1/sessions/s1/turns?before=3&limit=2&preview=false"] = v1.Turns{Turns: whole[10:]}
+	_, api := serve(t, responses)
+	a := open(t, api, "team-a")
+	press(t, a, "a", "enter")
+	press(t, a, "enter")
+	shows(t, a, "answer 12 in full")
+	press(t, a, "home")
+	shows(t, a, "answer 1... [8 more bytes cut]", "answer 3 in full")
+	press(t, a, "ctrl+o")
+	press(t, a, "home")
+	shows(t, a, "answer 1 in full", "answer 2 in full")
 }

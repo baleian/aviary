@@ -499,7 +499,7 @@ func TestAnEndedSession(t *testing.T) {
 	sessions(responses)
 	now := time.Now()
 	responses["GET /v1/sessions/s2"] = v1.Session{Owner: ada, ID: "s2", AgentID: "a1", Title: "Old talk", CreatedAt: now, EndedAt: &now}
-	responses["GET /v1/sessions/s2/turns?limit=50"] = v1.Turns{}
+	responses["GET /v1/sessions/s2/turns?limit=50&preview=true"] = v1.Turns{}
 	_, a := atReviewer(t, responses, newFakeAgent(nil))
 	press(t, a, "a", "down", "enter")
 	shows(t, a, "Old talk", "ended", "The session has ended: someone ended it. Begin another with n on the agent's screen.")

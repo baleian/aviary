@@ -349,8 +349,9 @@ func (c *Client) Session(ctx context.Context, id string) (v1.Session, error) {
 
 // Turns returns up to limit turns of the session, newest first, with
 // numbers below before if it is above 0, each with what was said and done in
-// it.
-func (c *Client) Turns(ctx context.Context, session string, before, limit int) ([]v1.Turn, error) {
+// it: the preview that the API keeps of each ended turn if preview, and else
+// whole.
+func (c *Client) Turns(ctx context.Context, session string, before, limit int, preview bool) ([]v1.Turn, error) {
 	query := url.Values{}
 	if before > 0 {
 		query.Set("before", strconv.Itoa(before))
@@ -358,6 +359,7 @@ func (c *Client) Turns(ctx context.Context, session string, before, limit int) (
 	if limit > 0 {
 		query.Set("limit", strconv.Itoa(limit))
 	}
+	query.Set("preview", strconv.FormatBool(preview))
 	path := "/v1/sessions/" + url.PathEscape(session) + "/turns"
 	if len(query) > 0 {
 		path += "?" + query.Encode()

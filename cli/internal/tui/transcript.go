@@ -81,10 +81,10 @@ type turnBlock struct {
 	// sender is the name of who sent the message, and issuer and subject
 	// who that is, where callers sign in.
 	sender, issuer, subject string
-	// said is the text of the message, and others counts its parts that
-	// are not text.
+	// said is the text of the message, and others names its parts that are
+	// not text.
 	said   string
-	others int
+	others []string
 	items  []item
 	state  string
 	// why is why the turn failed.
@@ -97,6 +97,9 @@ type turnBlock struct {
 	used                    int64
 	// forgotten says what of the turn the agent no longer remembers.
 	forgotten string
+	// previewed reports that the turn is the preview that the API keeps of
+	// it, whose texts may be cut.
+	previewed bool
 	// seen is when the screen first had the turn.
 	seen time.Time
 	// by is the stream whose task told the turn last: another stream of the
@@ -153,16 +156,21 @@ func blockOf(turn v1.Turn) *turnBlock {
 	return b
 }
 
-// textOf returns the text of a message's parts, and how many of its parts
-// are not text.
-func textOf(message *a2a.Message) (string, int) {
-	var texts []string
-	others := 0
+// textOf returns the text of a message's parts, and a name for each of its
+// other parts: the name of the file that it names or carries, or else its
+// media type.
+func textOf(message *a2a.Message) (string, []string) {
+	var texts, others []string
 	for _, part := range message.Parts {
-		if text := part.Text(); text != "" {
-			texts = append(texts, text)
-		} else {
-			others++
+		switch {
+		case part.Text() != "":
+			texts = append(texts, part.Text())
+		case part.Filename != "":
+			others = append(others, part.Filename)
+		case part.MediaType != "":
+			others = append(others, part.MediaType)
+		default:
+			others = append(others, "data")
 		}
 	}
 	return strings.Join(texts, "\n"), others
@@ -190,8 +198,8 @@ func (b *turnBlock) render(v view) string {
 		who = b.sender + " ›"
 	}
 	said := b.said
-	if b.others > 0 {
-		said += mutedStyle.Render(fmt.Sprintf(" [%d more parts]", b.others))
+	if len(b.others) > 0 {
+		said += mutedStyle.Render(" [" + strings.Join(b.others, ", ") + "]")
 	}
 	// The lines of the message line up after who sent it.
 	inset := ansi.StringWidth(who) + 1
@@ -324,8 +332,8 @@ func planMark(status string) string {
 	return mutedStyle.Render("○")
 }
 
-// content is an entry of what a tool call does, as the runner tells it: text,
-// a diff, a terminal, or a count of the entries it left out.
+// content is an entry of what a tool call does, as the runner tells it: a
+// content block such as text, a diff, or a terminal.
 type content struct {
 	Type       string `json:"type"`
 	Text       string `json:"text"`
@@ -333,7 +341,6 @@ type content struct {
 	OldText    string `json:"old_text"`
 	NewText    string `json:"new_text"`
 	TerminalID string `json:"terminal_id"`
-	Count      int    `json:"count"`
 }
 
 // diffLine is a line of a diff: its sign, - or +, and its text.
@@ -453,8 +460,6 @@ func contentLines(entries []content, output string, width int) []string {
 			}
 		case "terminal":
 			lines = append(lines, "    "+mutedStyle.Render(cut("terminal "+entry.TerminalID, width-4)))
-		case "omitted":
-			lines = append(lines, "    "+mutedStyle.Render(fmt.Sprintf("%d more entries left out", entry.Count)))
 		}
 	}
 	return lines

@@ -38,3 +38,14 @@ func TestWhoCancelledAndAnswered(t *testing.T) {
 		}
 	}
 }
+
+// A message's files are shown by name after its text.
+func TestTheFilesOfAMessage(t *testing.T) {
+	message := `{"messageId":"m1","role":"ROLE_USER","parts":[{"text":"read these"},` +
+		`{"url":"https://aviary.example.com/v1/files/f1","filename":"notes.txt","mediaType":"text/plain"},` +
+		`{"raw":"aGk=","mediaType":"image/png"}]}`
+	shown := ansi.Strip(blockOf(v1.Turn{ID: "t1", State: v1.TurnCompleted, Message: []byte(message)}).render(view{width: 80}))
+	if !strings.Contains(shown, "› read these [notes.txt, image/png]") {
+		t.Errorf("the turn shows:\n%s\nwant its files by name", shown)
+	}
+}

@@ -27,6 +27,11 @@ import (
 // turnsShown is how many of a session's newest turns a conversation shows.
 const turnsShown = 50
 
+// wholeShown is how many of the newest turns a conversation reads whole once
+// it shows the previews of its turns. The rest are read whole when the
+// conversation is expanded.
+const wholeShown = 10
+
 // sending is the state of the turn of a message that is being sent, until
 // the agent takes it.
 const sending = "sending"
@@ -137,6 +142,12 @@ type (
 	followAgain struct{ task string }
 	cancelled   struct{ err error }
 	olderLoaded struct {
+		turns []v1.Turn
+		// whole reports that the turns were read whole, not as previews.
+		whole bool
+		err   error
+	}
+	wholeLoaded struct {
 		turns []v1.Turn
 		err   error
 	}
@@ -287,7 +298,7 @@ func (s *chatScreen) load() tea.Cmd {
 		if err != nil {
 			return toMsg{s, chatLoaded{err: err}}
 		}
-		turns, err := e.api.Turns(ctx, id, 0, turnsShown)
+		turns, err := e.api.Turns(ctx, id, 0, turnsShown, true)
 		return toMsg{s, chatLoaded{session, turns, err}}
 	}
 }
@@ -368,12 +379,14 @@ func (s *chatScreen) update(msg tea.Msg) tea.Cmd {
 		for _, turn := range msg.turns {
 			// A turn that a stream told already is as new as the list.
 			if s.block(turn.ID) == nil {
-				s.put(blockOf(turn))
+				b := blockOf(turn)
+				b.previewed = true
+				s.put(b)
 			}
 		}
 		s.layout()
 		s.refresh(true)
-		return s.followAll()
+		return tea.Batch(s.followAll(), s.readPreviews(wholeShown))
 	case sessionTitled:
 		s.titling = false
 		switch {
@@ -387,6 +400,17 @@ func (s *chatScreen) update(msg tea.Msg) tea.Cmd {
 		s.layout()
 	case olderLoaded:
 		return s.earlier(msg)
+	case wholeLoaded:
+		if msg.err != nil {
+			return refused(msg.err)
+		}
+		// The turns are not new: they are shown whole.
+		unseen := s.unseen
+		for _, turn := range msg.turns {
+			s.whole(turn)
+		}
+		s.refresh(false)
+		s.unseen = unseen
 	case streamed:
 		return s.streamed(msg)
 	case followAgain:
@@ -459,6 +483,9 @@ func (s *chatScreen) key(msg tea.KeyPressMsg) tea.Cmd {
 	case "ctrl+o":
 		s.expanded = !s.expanded
 		s.refresh(false)
+		if s.expanded {
+			return s.readPreviews(0)
+		}
 		return nil
 	case "home", "end":
 		if s.input.Value() != "" {
@@ -572,11 +599,58 @@ func (s *chatScreen) loadOlder() tea.Cmd {
 		return told("No earlier turns.")
 	}
 	s.older = true
-	e, ctx, id := s.env, s.ctx, s.session.ID
+	e, ctx, id, whole := s.env, s.ctx, s.session.ID, s.expanded
 	return func() tea.Msg {
-		turns, err := e.api.Turns(ctx, id, oldest, turnsShown)
-		return toMsg{s, olderLoaded{turns, err}}
+		turns, err := e.api.Turns(ctx, id, oldest, turnsShown, !whole)
+		return toMsg{s, olderLoaded{turns, whole, err}}
 	}
+}
+
+// readPreviews returns the command that reads whole the ended turns that
+// the conversation shows as previews, or the most newest of them if most is
+// above 0. It returns nil if there are none.
+func (s *chatScreen) readPreviews(most int) tea.Cmd {
+	var seqs []int
+	for _, b := range s.blocks {
+		if b.previewed && b.seq > 0 && ended(b.state) {
+			seqs = append(seqs, b.seq)
+		}
+	}
+	if len(seqs) == 0 {
+		return nil
+	}
+	slices.Sort(seqs)
+	if most > 0 && len(seqs) > most {
+		seqs = seqs[len(seqs)-most:]
+	}
+	e, ctx, id, from, to := s.env, s.ctx, s.session.ID, seqs[0], seqs[len(seqs)-1]
+	return func() tea.Msg {
+		var whole []v1.Turn
+		for before := to + 1; before > from; {
+			turns, err := e.api.Turns(ctx, id, before, min(before-from, turnsShown), false)
+			if err != nil {
+				return toMsg{s, wholeLoaded{err: err}}
+			}
+			if len(turns) == 0 {
+				break
+			}
+			whole = append(whole, turns...)
+			before = turns[len(turns)-1].Seq
+		}
+		return toMsg{s, wholeLoaded{turns: whole}}
+	}
+}
+
+// whole puts the ended turn, read whole, in place of the preview that the
+// conversation shows of it.
+func (s *chatScreen) whole(turn v1.Turn) {
+	b := s.block(turn.ID)
+	if b == nil || !b.previewed || !ended(b.state) || !ended(turn.State) {
+		return
+	}
+	whole := blockOf(turn)
+	whole.seen = b.seen
+	s.put(whole)
 }
 
 // earlier shows the turns that came before, and keeps the conversation on the
@@ -595,7 +669,9 @@ func (s *chatScreen) earlier(msg olderLoaded) tea.Cmd {
 	lines, offset, sticky := strings.Count(s.content, "\n"), s.scroll.YOffset(), s.sticky
 	for _, turn := range msg.turns {
 		if s.block(turn.ID) == nil {
-			s.put(blockOf(turn))
+			b := blockOf(turn)
+			b.previewed = !msg.whole
+			s.put(b)
 		}
 	}
 	s.refresh(false)
