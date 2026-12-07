@@ -346,7 +346,9 @@ fn program(asked: &Asked) -> Result<(String, Vec<String>), String> {
 }
 
 /// Returns the environment of a command: the harness's, which makes what the
-/// agent installs reachable, and a terminal's type for a command in one.
+/// agent installs reachable, a terminal's type for a command in one, and
+/// UTF-8 text unless the image sets a locale, so that tools such as ls print
+/// names that are not ASCII as they are.
 fn environment(tty: bool) -> Result<Vec<(String, String)>, String> {
     let mut variables: Vec<(String, String)> = harness::installing()
         .map_err(|failure| failure.to_string())?
@@ -355,6 +357,12 @@ fn environment(tty: bool) -> Result<Vec<(String, String)>, String> {
         .collect();
     if tty && env::var_os("TERM").is_none() {
         variables.push(("TERM".to_owned(), "xterm-256color".to_owned()));
+    }
+    if ["LC_ALL", "LC_CTYPE", "LANG"]
+        .iter()
+        .all(|name| env::var_os(name).is_none())
+    {
+        variables.push(("LANG".to_owned(), "C.UTF-8".to_owned()));
     }
     variables.extend(CACHES.map(|(name, value)| (name.to_owned(), value.to_owned())));
     Ok(variables)

@@ -139,6 +139,28 @@ async fn a_command_tells_its_outputs_and_how_it_ended() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_command_reads_utf_8_text_unless_the_image_sets_a_locale() {
+    let query = "command=sh&command=-c&command=echo%20%24LANG";
+    let home = Home::new();
+    let running = started(&home).await;
+    let mut socket = open(&running, query).await;
+    assert_eq!(finished(&mut socket).await.output, "C.UTF-8\n");
+
+    let home = Home::new();
+    let mut command = runner(&home);
+    command
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env(
+            "AVIARY_BWRAP",
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/bwrap"),
+        )
+        .env("LANG", "ko_KR.UTF-8");
+    let running = start(command).await;
+    let mut socket = open(&running, query).await;
+    assert_eq!(finished(&mut socket).await.output, "ko_KR.UTF-8\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_command_reads_its_input_until_the_client_closes_it() {
     let home = Home::new();
     let running = started(&home).await;
