@@ -106,6 +106,10 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 	must("UnrecordedTurns", err)
 	_, _, err = st.TurnPlace(ctx, turn.ID)
 	must("TurnPlace", err)
+	_, err = st.Files(ctx, []uuid.UUID{uuid.New()})
+	must("Files", err)
+	_, err = st.UnnamedFiles(ctx, time.Now(), 10)
+	must("UnnamedFiles", err)
 	_, err = st.RecordTurn(ctx, turn.ID, store.Record{
 		Items:   []json.RawMessage{json.RawMessage(`{"type": "message", "text": "Hi!"}`)},
 		Message: json.RawMessage(`{"role": "user", "parts": [{"text": "Hello"}]}`),

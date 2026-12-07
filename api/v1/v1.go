@@ -486,3 +486,15 @@ type Usage struct {
 	CachedReadTokens  *int64 `json:"cached_read_tokens,omitempty"`
 	CachedWriteTokens *int64 `json:"cached_write_tokens,omitempty"`
 }
+
+// File is a file that a message names or carries. A client uploads a file
+// for a message to the agent to name it by its URL.
+type File struct {
+	ID string `json:"id"`
+	// URL is where the file is read, which a message's part names.
+	URL       string    `json:"url"`
+	Name      string    `json:"name"`
+	MediaType string    `json:"media_type"`
+	Size      int64     `json:"size"`
+	CreatedAt time.Time `json:"created_at"`
+}

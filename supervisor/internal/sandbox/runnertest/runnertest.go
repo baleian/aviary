@@ -5,6 +5,7 @@ package runnertest
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -25,6 +26,8 @@ type Runners struct {
 	// counts those that Turn has returned.
 	given []*Turn
 	taken int
+	// files holds the files written into the sandboxes, by sandbox and path.
+	files map[string][]byte
 }
 
 // New returns an empty set of runners. Open event streams end when the test
@@ -33,6 +36,15 @@ func New(t testing.TB) *Runners {
 	rs := &Runners{closed: make(chan struct{})}
 	t.Cleanup(func() { close(rs.closed) })
 	return rs
+}
+
+// File returns the file written at the path below the home's files of the
+// named sandbox, if one is.
+func (rs *Runners) File(sandbox, path string) ([]byte, bool) {
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	file, found := rs.files[sandbox+"/"+path]
+	return file, found
 }
 
 // Runner returns a new runner for the named sandbox.
@@ -165,6 +177,20 @@ type event struct {
 func (rn *Runner) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("PUT /turns/{turn}", rn.start)
+	mux.HandleFunc("PUT /files/{path...}", func(w http.ResponseWriter, r *http.Request) {
+		file, err := io.ReadAll(r.Body)
+		if err != nil || int64(len(file)) != r.ContentLength {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		rn.runners.mu.Lock()
+		if rn.runners.files == nil {
+			rn.runners.files = map[string][]byte{}
+		}
+		rn.runners.files[rn.sandbox+"/"+r.PathValue("path")] = file
+		rn.runners.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]string{"uri": "file:///home/.attachments/" + r.PathValue("path")})
+	})
 	mux.HandleFunc("GET /turns/{turn}/events", rn.events)
 	mux.HandleFunc("POST /turns/{turn}/cancel", func(w http.ResponseWriter, r *http.Request) {
 		rn.tell(w, r, func(turn *Turn) {

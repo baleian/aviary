@@ -123,10 +123,15 @@ func TestAMessageReachesTheHarnessAsItIs(t *testing.T) {
 	if !slices.Equal(blocks, []string{"text:", "image:image/png", "resource_link:application/pdf"}) || given.Text != "look at these" {
 		t.Errorf("the harness was given %s", given.Prompt)
 	}
-	// The task's history has the message as it was sent.
-	if history := task(t, remote, sent.ID).History; len(history) != 1 || len(history[0].Parts) != 3 ||
-		history[0].Parts[1].Filename != "a.png" || string(history[0].Parts[1].Raw()) != "a picture" {
-		t.Errorf("the task's history = %+v, want the message with its parts", history)
+	// The task's history has the message as it was sent, with the file that
+	// it carried named by its URL.
+	history := task(t, remote, sent.ID).History
+	if len(history) != 1 || len(history[0].Parts) != 3 || history[0].Parts[1].Filename != "a.png" ||
+		history[0].Parts[2].Content != a2a.URL("https://files.example.com/b.pdf") {
+		t.Fatalf("the task's history = %+v, want the message with its parts", history)
+	}
+	if address, isURL := history[0].Parts[1].Content.(a2a.URL); !isURL || !strings.HasPrefix(string(address), s.api+"/v1/files/") {
+		t.Errorf("the carried file in the task's history = %+v, want its URL", history[0].Parts[1])
 	}
 }
 

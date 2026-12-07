@@ -17,10 +17,16 @@ import (
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/smithy-go"
 )
 
-// ErrNotFound means that the key has no object.
-var ErrNotFound = errors.New("no such object")
+var (
+	// ErrNotFound means that the key has no object.
+	ErrNotFound = errors.New("no such object")
+	// ErrRange means that the object has nothing in the range that a read
+	// names.
+	ErrRange = errors.New("the object has nothing in the range")
+)
 
 // Store keeps objects under the prefix of a bucket.
 type Store struct {
@@ -74,26 +80,59 @@ func (s *Store) Put(ctx context.Context, key string, body io.Reader, size int64)
 // Get returns the object of key and its size. The caller closes it. It
 // returns ErrNotFound if the key has no object.
 func (s *Store) Get(ctx context.Context, key string) (io.ReadCloser, int64, error) {
-	object, err := s.client.GetObject(ctx, &s3.GetObjectInput{Bucket: &s.bucket, Key: aws.String(s.prefix + key)})
+	part, err := s.Read(ctx, key, "")
+	return part.Body, part.Size, err
+}
+
+// Part is an object, or a part of it, that a read returns.
+type Part struct {
+	Body io.ReadCloser
+	// Size is the number of bytes of Body.
+	Size int64
+	// Range is the part of the object that Body holds, as a Content-Range
+	// header names it, if the read names a range.
+	Range string
+}
+
+// Read returns the object of key, or the part of it that ranged names as an
+// HTTP Range header does, such as "bytes=0-99", if it is not empty. The
+// caller closes the part's body. It returns ErrNotFound if the key has no
+// object, and ErrRange if the object has nothing in the range.
+func (s *Store) Read(ctx context.Context, key, ranged string) (Part, error) {
+	input := &s3.GetObjectInput{Bucket: &s.bucket, Key: aws.String(s.prefix + key)}
+	if ranged != "" {
+		input.Range = aws.String(ranged)
+	}
+	object, err := s.client.GetObject(ctx, input)
 	if err != nil {
-		return nil, 0, failure(http.MethodGet, key, err)
+		return Part{}, failure(http.MethodGet, key, err)
 	}
 	if object.ContentLength == nil {
 		object.Body.Close()
-		return nil, 0, fmt.Errorf("object storage: GET %s: the answer has no length", key)
+		return Part{}, fmt.Errorf("object storage: GET %s: the answer has no length", key)
 	}
-	return object.Body, *object.ContentLength, nil
+	return Part{Body: object.Body, Size: *object.ContentLength, Range: aws.ToString(object.ContentRange)}, nil
+}
+
+// Delete deletes the object of key. A key without an object is not an error.
+func (s *Store) Delete(ctx context.Context, key string) error {
+	_, err := s.client.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: &s.bucket, Key: aws.String(s.prefix + key)})
+	return failure(http.MethodDelete, key, err)
 }
 
 // failure returns the error of a request for key, if any, as ErrNotFound if
-// the key has no object.
+// the key has no object, or ErrRange if the object has nothing in the range.
 func failure(method, key string, err error) error {
 	if err == nil {
 		return nil
 	}
 	var missing *types.NoSuchKey
-	if errors.As(err, &missing) {
+	var refused smithy.APIError
+	switch {
+	case errors.As(err, &missing):
 		err = ErrNotFound
+	case errors.As(err, &refused) && refused.ErrorCode() == "InvalidRange":
+		err = ErrRange
 	}
 	return fmt.Errorf("object storage: %s %s: %w", method, key, err)
 }

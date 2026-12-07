@@ -39,6 +39,11 @@ under the storage's location, at
 `aviary/spaces/<space>/sessions/<session>/turns/<turn>.json.gz`, which a
 lifecycle rule can move to a cheaper storage class by its space or its age.
 
+The files of messages are there too, at
+`aviary/spaces/<space>/files/<file>`: those that clients upload for a
+message to name, and those that messages carry in a part of their own. A
+file that no message names is deleted after `limits.unnamedFileSeconds`.
+
 `objectStorage.conversations` keeps them in a bucket of their own, where
 Object Lock can keep them from being changed or deleted. A turn's record is
 written to the database only after its original: while the object storage

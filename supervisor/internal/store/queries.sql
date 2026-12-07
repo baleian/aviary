@@ -626,3 +626,32 @@ where agents.space_id = @space_id and turns.ended_at is null;
 select count(*) from sessions
 join agents on agents.id = sessions.agent_id
 where agents.space_id = @space_id and sessions.sandbox is not null;
+
+-- name: CreateFile :exec
+insert into files (id, agent_id, name, media_type, size, carried, uploader_issuer, uploader_subject)
+values (@id, @agent_id, @name, @media_type, @size, @carried, sqlc.narg(uploader_issuer), sqlc.narg(uploader_subject));
+
+-- name: GetFiles :many
+-- Returns the files, each with the space of its agent and the session of the
+-- turn whose message named it first, if one did.
+select sqlc.embed(files), agents.space_id, turns.session_id
+from files
+join agents on agents.id = files.agent_id
+left join turns on turns.id = files.turn_id
+where files.id = any(@ids::uuid[]);
+
+-- name: NameFiles :execrows
+-- Gives the files that no message names yet to the turn.
+update files set turn_id = @turn_id where id = any(@ids::uuid[]) and turn_id is null;
+
+-- name: ListUnnamedFiles :many
+-- Lists the files that no message named before the time, the oldest first.
+select files.id, agents.space_id
+from files
+join agents on agents.id = files.agent_id
+where files.turn_id is null and files.created_at < @before
+order by files.created_at
+limit @max;
+
+-- name: DeleteUnnamedFile :execrows
+delete from files where id = @id and turn_id is null;

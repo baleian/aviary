@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -60,6 +61,7 @@ func TestAviary(t *testing.T) {
 			"a Space makes and deletes a space":            spacesFollowDeclarations,
 			"a space's secret store gives values by key":   secretStore,
 			"a client follows a space and a session":       follows,
+			"a message gives the agent a file":             files,
 		} {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
@@ -136,6 +138,43 @@ func continues(t *testing.T, harness string) {
 	if err := json.Unmarshal(oldest.Message, &message); err != nil || len(message.Parts) != 1 || message.Parts[0].Text() != write ||
 		oldest.ID != first.ID || len(oldest.Items) == 0 {
 		t.Errorf("the first turn as the session lists it = %+v, message %+v, %v", oldest, message, err)
+	}
+}
+
+// A client uploads a file for a message, which the object storage keeps.
+// The message that names the file has it written into the sandbox of its
+// turn, where the agent reads it, and the client reads the file back at its
+// URL.
+func files(t *testing.T) {
+	agent := agentOf(t, harnesses[0])
+	content := unique("content")
+	upload, err := http.NewRequestWithContext(ctx, "POST", apiURL+"/v1/agents/"+agent+"/files?name=notes.txt", strings.NewReader(content))
+	if err != nil {
+		t.Fatal(err)
+	}
+	upload.Header.Set("Content-Type", "text/plain")
+	uploaded, err := http.DefaultClient.Do(upload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file v1.File
+	err = json.NewDecoder(uploaded.Body).Decode(&file)
+	uploaded.Body.Close()
+	if uploaded.StatusCode != http.StatusCreated || err != nil || file.URL == "" {
+		t.Fatalf("upload: status %d, %+v, %v", uploaded.StatusCode, file, err)
+	}
+	c := talk(t, agent)
+	read := c.end(c.send("run cat /home/.attachments/1/notes.txt", &a2a.Part{Content: a2a.URL(file.URL)}).ID)
+	if read.State != "completed" || !strings.Contains(read.tools(), content) {
+		t.Errorf("the turn that names the file ended as %s %v, with tool calls %s; want the file read", read.State, read.Failure, read.tools())
+	}
+	downloaded, err := http.Get(file.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer downloaded.Body.Close()
+	if body, err := io.ReadAll(downloaded.Body); downloaded.StatusCode != http.StatusOK || err != nil || string(body) != content {
+		t.Errorf("download: status %d, %q, %v; want the file", downloaded.StatusCode, body, err)
 	}
 }
 

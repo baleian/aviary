@@ -60,10 +60,11 @@ message with a `taskId` is instead the answer to an
   sender.
 - **The content.** The message's parts reach the agent's harness in order,
   as ACP content: a text as text; a file's bytes, `raw`, as an image or a
-  sound by its media type, and else as a resource; a file's `url` as a
-  resource link; and `data` as text of its JSON. Whether the harness takes
-  each kind is up to it. A message without content, no parts or only empty
-  texts, is refused with `InvalidParamsError`.
+  sound by its media type, and else as a resource; a file that a client
+  [uploaded](./files.md) as a resource link to it in the sandbox; another
+  `url` as a resource link; and `data` as text of its JSON. Whether the
+  harness takes each kind is up to it. A message without content, no parts
+  or only empty texts, is refused with `InvalidParamsError`.
 - **The response.** By default, the response is the task once the turn has
   ended or waits for a person. With `configuration.returnImmediately`, it
   is the task as it is when the message is accepted. A Supervisor that stops
@@ -126,7 +127,8 @@ the turn's session.
   which a caller of the [activity extension](../extensions/activity/v1.md)
   gets with the task.
 - **`history`** has the turn's messages, in order: the message that began
-  it, as its sender sent it; what the agent said, a message for each of its
+  it, as its sender sent it, but with a [file](./files.md) that it carried
+  named by its URL; what the agent said, a message for each of its
   messages; and for each [approval request](#approvals), the question that
   the task's status asked and the answer that was taken, as its sender sent
   it. A request's `historyLength` keeps no more than that many of the

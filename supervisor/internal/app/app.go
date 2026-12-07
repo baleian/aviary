@@ -62,6 +62,8 @@ const (
 	eventsRetention    = "AVIARY_EVENTS_RETENTION_SECONDS"
 	objectsLocation    = "AVIARY_OBJECTS_LOCATION"
 	previewBytes       = "AVIARY_PREVIEW_BYTES"
+	maxFileBytes       = "AVIARY_MAX_FILE_BYTES"
+	unnamedFile        = "AVIARY_UNNAMED_FILE_SECONDS"
 	apiURL             = "AVIARY_API_URL"
 	harnesses          = "AVIARY_HARNESSES"
 	runnerImage        = "AVIARY_RUNNER_IMAGE"
@@ -746,6 +748,7 @@ func driverConfig() (driver.Config, error) {
 		{maxQueueWait, &config.MaxQueueWait, 0, "a number of seconds, or 0 for no limit"},
 		{maxStartup, &config.MaxStartup, 0, "a number of seconds, or 0 for no limit"},
 		{maxTurn, &config.MaxTurn, 1, "a positive number of seconds"},
+		{unnamedFile, &config.UnnamedFile, 1, "a positive number of seconds"},
 	} {
 		if *setting.into, err = duration(setting.name, setting.least, setting.what); err != nil {
 			return config, err
@@ -757,6 +760,9 @@ func driverConfig() (driver.Config, error) {
 	}
 	config.MaxQueuedTurns = int(queued)
 	if config.MaxMessageBytes, err = number(maxMessageBytes, 1, "a positive number of bytes"); err != nil {
+		return config, err
+	}
+	if config.MaxFileBytes, err = number(maxFileBytes, 1, "a positive number of bytes"); err != nil {
 		return config, err
 	}
 	preview, err := number(previewBytes, 0, "a number of bytes, or 0 to keep every text whole")

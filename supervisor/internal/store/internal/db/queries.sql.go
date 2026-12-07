@@ -262,6 +262,36 @@ func (q *Queries) CreateAgent(ctx context.Context, arg CreateAgentParams) (Agent
 	return i, err
 }
 
+const createFile = `-- name: CreateFile :exec
+insert into files (id, agent_id, name, media_type, size, carried, uploader_issuer, uploader_subject)
+values ($1, $2, $3, $4, $5, $6, $7, $8)
+`
+
+type CreateFileParams struct {
+	ID              uuid.UUID
+	AgentID         uuid.UUID
+	Name            string
+	MediaType       string
+	Size            int64
+	Carried         bool
+	UploaderIssuer  *string
+	UploaderSubject *string
+}
+
+func (q *Queries) CreateFile(ctx context.Context, arg CreateFileParams) error {
+	_, err := q.db.Exec(ctx, createFile,
+		arg.ID,
+		arg.AgentID,
+		arg.Name,
+		arg.MediaType,
+		arg.Size,
+		arg.Carried,
+		arg.UploaderIssuer,
+		arg.UploaderSubject,
+	)
+	return err
+}
+
 const createMcpServer = `-- name: CreateMcpServer :one
 insert into mcp_servers (id, space_id, name, transport, url, headers, command, args, env, auth)
 values ($1, $2, $3, $4, $5, $6, $7, $8,
@@ -586,6 +616,18 @@ update spaces set deleted_at = now() where id = $1 and deleted_at is null
 func (q *Queries) DeleteSpace(ctx context.Context, id uuid.UUID) error {
 	_, err := q.db.Exec(ctx, deleteSpace, id)
 	return err
+}
+
+const deleteUnnamedFile = `-- name: DeleteUnnamedFile :execrows
+delete from files where id = $1 and turn_id is null
+`
+
+func (q *Queries) DeleteUnnamedFile(ctx context.Context, id uuid.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteUnnamedFile, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const deletedSpaces = `-- name: DeletedSpaces :many
@@ -1090,6 +1132,55 @@ func (q *Queries) GetAgentUsage(ctx context.Context, agentID uuid.UUID) (GetAgen
 		&i.CachedWriteTokens,
 	)
 	return i, err
+}
+
+const getFiles = `-- name: GetFiles :many
+select files.id, files.agent_id, files.name, files.media_type, files.size, files.carried, files.uploader_issuer, files.uploader_subject, files.created_at, files.turn_id, agents.space_id, turns.session_id
+from files
+join agents on agents.id = files.agent_id
+left join turns on turns.id = files.turn_id
+where files.id = any($1::uuid[])
+`
+
+type GetFilesRow struct {
+	File      File
+	SpaceID   uuid.UUID
+	SessionID *uuid.UUID
+}
+
+// Returns the files, each with the space of its agent and the session of the
+// turn whose message named it first, if one did.
+func (q *Queries) GetFiles(ctx context.Context, ids []uuid.UUID) ([]GetFilesRow, error) {
+	rows, err := q.db.Query(ctx, getFiles, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GetFilesRow
+	for rows.Next() {
+		var i GetFilesRow
+		if err := rows.Scan(
+			&i.File.ID,
+			&i.File.AgentID,
+			&i.File.Name,
+			&i.File.MediaType,
+			&i.File.Size,
+			&i.File.Carried,
+			&i.File.UploaderIssuer,
+			&i.File.UploaderSubject,
+			&i.File.CreatedAt,
+			&i.File.TurnID,
+			&i.SpaceID,
+			&i.SessionID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const getMcpServer = `-- name: GetMcpServer :one
@@ -2168,6 +2259,46 @@ func (q *Queries) ListUnfinishedTurns(ctx context.Context) ([]ListUnfinishedTurn
 	return items, nil
 }
 
+const listUnnamedFiles = `-- name: ListUnnamedFiles :many
+select files.id, agents.space_id
+from files
+join agents on agents.id = files.agent_id
+where files.turn_id is null and files.created_at < $1
+order by files.created_at
+limit $2
+`
+
+type ListUnnamedFilesParams struct {
+	Before time.Time
+	Max    int32
+}
+
+type ListUnnamedFilesRow struct {
+	ID      uuid.UUID
+	SpaceID uuid.UUID
+}
+
+// Lists the files that no message named before the time, the oldest first.
+func (q *Queries) ListUnnamedFiles(ctx context.Context, arg ListUnnamedFilesParams) ([]ListUnnamedFilesRow, error) {
+	rows, err := q.db.Query(ctx, listUnnamedFiles, arg.Before, arg.Max)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListUnnamedFilesRow
+	for rows.Next() {
+		var i ListUnnamedFilesRow
+		if err := rows.Scan(&i.ID, &i.SpaceID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listUnrecordedTurns = `-- name: ListUnrecordedTurns :many
 select id, (started_at is not null)::boolean as started from turns
 where ended_at is not null and recorded_at is null and ended_at < $1::timestamptz
@@ -2313,6 +2444,24 @@ select pg_advisory_xact_lock(hashtextextended('aviary:session:' || ($1::uuid)::t
 func (q *Queries) LockSessionTurns(ctx context.Context, sessionID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, lockSessionTurns, sessionID)
 	return err
+}
+
+const nameFiles = `-- name: NameFiles :execrows
+update files set turn_id = $1 where id = any($2::uuid[]) and turn_id is null
+`
+
+type NameFilesParams struct {
+	TurnID *uuid.UUID
+	Ids    []uuid.UUID
+}
+
+// Gives the files that no message names yet to the turn.
+func (q *Queries) NameFiles(ctx context.Context, arg NameFilesParams) (int64, error) {
+	result, err := q.db.Exec(ctx, nameFiles, arg.TurnID, arg.Ids)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const namePerson = `-- name: NamePerson :exec

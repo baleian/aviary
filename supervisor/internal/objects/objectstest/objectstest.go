@@ -4,6 +4,7 @@ package objectstest
 
 import (
 	"encoding/xml"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -116,11 +117,51 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			fail(w, http.StatusNotFound, "NoSuchKey")
 			return
 		}
+		if ranged := r.Header.Get("Range"); ranged != "" {
+			first, last, fits := within(ranged, len(object))
+			if !fits {
+				fail(w, http.StatusRequestedRangeNotSatisfiable, "InvalidRange")
+				return
+			}
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", first, last, len(object)))
+			w.Header().Set("Content-Length", strconv.Itoa(last-first+1))
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write(object[first : last+1])
+			return
+		}
 		w.Header().Set("Content-Length", strconv.Itoa(len(object)))
 		_, _ = w.Write(object)
+	case r.Method == http.MethodDelete && key != "":
+		delete(s.objects, bucket+"/"+key)
+		w.WriteHeader(http.StatusNoContent)
 	default:
 		fail(w, http.StatusNotImplemented, "NotImplemented")
 	}
+}
+
+// within returns the first and the last byte of a range of an object of
+// size bytes, as a Range header names it, such as bytes=0-99, bytes=100- or
+// bytes=-100, and whether the object has bytes in it.
+func within(ranged string, size int) (first, last int, fits bool) {
+	from, to, found := strings.Cut(strings.TrimPrefix(ranged, "bytes="), "-")
+	if !found {
+		return 0, 0, false
+	}
+	var err error
+	switch {
+	case from == "":
+		last, err = strconv.Atoi(to)
+		first, last = max(size-last, 0), size-1
+	case to == "":
+		first, err = strconv.Atoi(from)
+		last = size - 1
+	default:
+		if first, err = strconv.Atoi(from); err == nil {
+			last, err = strconv.Atoi(to)
+			last = min(last, size-1)
+		}
+	}
+	return first, last, err == nil && first <= last && first < size
 }
 
 // fail answers with an S3 API error.

@@ -76,3 +76,41 @@ func TestLocations(t *testing.T) {
 		}
 	}
 }
+
+// A read takes a range as an HTTP Range header names it, and a delete takes
+// the object away.
+func TestRangesAndDeletes(t *testing.T) {
+	t.Parallel()
+	server := objectstest.New(t)
+	store := server.Store(t, "s3://aviary/")
+	put(t, store, "files/f1", "0123456789")
+	for ranged, want := range map[string]struct{ body, at string }{
+		"":           {"0123456789", ""},
+		"bytes=2-4":  {"234", "bytes 2-4/10"},
+		"bytes=7-":   {"789", "bytes 7-9/10"},
+		"bytes=-2":   {"89", "bytes 8-9/10"},
+		"bytes=8-99": {"89", "bytes 8-9/10"},
+	} {
+		part, err := store.Read(context.Background(), "files/f1", ranged)
+		if err != nil {
+			t.Fatalf("read %q: %v", ranged, err)
+		}
+		read, _ := io.ReadAll(part.Body)
+		part.Body.Close()
+		if string(read) != want.body || part.Size != int64(len(want.body)) || part.Range != want.at {
+			t.Errorf("read %q = %q of %d bytes at %q, want %q at %q", ranged, read, part.Size, part.Range, want.body, want.at)
+		}
+	}
+	if _, err := store.Read(context.Background(), "files/f1", "bytes=10-"); !errors.Is(err, objects.ErrRange) {
+		t.Errorf("read past the end = %v, want ErrRange", err)
+	}
+	if err := store.Delete(context.Background(), "files/f1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := store.Get(context.Background(), "files/f1"); !errors.Is(err, objects.ErrNotFound) {
+		t.Errorf("get after delete = %v, want ErrNotFound", err)
+	}
+	if err := store.Delete(context.Background(), "files/f1"); err != nil {
+		t.Errorf("delete of a key without an object = %v, want no error", err)
+	}
+}

@@ -24,6 +24,19 @@ type Agent struct {
 	SpaceID      uuid.UUID
 }
 
+type File struct {
+	ID              uuid.UUID
+	AgentID         uuid.UUID
+	Name            string
+	MediaType       string
+	Size            int64
+	Carried         bool
+	UploaderIssuer  *string
+	UploaderSubject *string
+	CreatedAt       time.Time
+	TurnID          *uuid.UUID
+}
+
 type McpServer struct {
 	ID        uuid.UUID
 	Name      string

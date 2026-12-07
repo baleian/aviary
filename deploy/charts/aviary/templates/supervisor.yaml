@@ -139,6 +139,10 @@ spec:
               value: {{ .Values.database.previewBytes | int64 | quote }}
             - name: AVIARY_MAX_MESSAGE_BYTES
               value: {{ .Values.limits.maxMessageBytes | int64 | quote }}
+            - name: AVIARY_MAX_FILE_BYTES
+              value: {{ .Values.limits.maxFileBytes | int64 | quote }}
+            - name: AVIARY_UNNAMED_FILE_SECONDS
+              value: {{ .Values.limits.unnamedFileSeconds | int64 | quote }}
             # The namespace of the Space resources.
             - name: AVIARY_NAMESPACE
               valueFrom:

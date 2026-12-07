@@ -117,6 +117,7 @@ export default defineConfig({
                 "reference/api/registry",
                 "reference/api/sessions",
                 "reference/api/a2a",
+                "reference/api/files",
               ],
             },
             "reference/extensions/activity/v1",

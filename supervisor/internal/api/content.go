@@ -85,6 +85,12 @@ func (a *api) contents(ctx context.Context, turns []store.Turn, previews bool) (
 	for i, turn := range originals {
 		contents[turn.ID] = read[i]
 	}
+	for id, got := range contents {
+		if got.message, err = addressedFiles(ctx, got.message); err != nil {
+			return nil, err
+		}
+		contents[id] = got
+	}
 	return contents, nil
 }
 
@@ -98,6 +104,9 @@ func (a *api) content(ctx context.Context, turn store.Turn, record *events.Recor
 	}
 	message, err := a.store.TurnMessage(ctx, turn.ID)
 	if err != nil {
+		return content{}, err
+	}
+	if message, err = addressedFiles(ctx, message); err != nil {
 		return content{}, err
 	}
 	got := content{message: message}

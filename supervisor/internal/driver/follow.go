@@ -6,15 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/url"
-	"path"
-	"strings"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
 
 	"aviary/supervisor/internal/events"
+	"aviary/supervisor/internal/objects"
 	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/store"
 )
@@ -256,15 +254,22 @@ func (d *Driver) attempt(ctx, following context.Context, r *run, given bool) (*s
 		r.lose()
 		return nil, nil
 	}
-	var prompt []json.RawMessage
+	var pieces []piece
 	var set setup
 	if !given {
 		var kept bool
-		if prompt, kept = promptOf(turn.Message); !kept {
+		var err error
+		pieces, kept, err = d.plan(following, turn.Message)
+		switch {
+		case errors.Is(err, objects.ErrNotFound):
+			r.giveUp(store.Failure{Reason: store.FailureMessageLost, Message: "a file that the turn's message names is gone: send it again"})
+			return nil, nil
+		case err != nil:
+			return nil, err
+		case !kept:
 			r.giveUp(store.Failure{Reason: store.FailureMessageLost, Message: "the turn's message is not kept: send it again"})
 			return nil, nil
 		}
-		var err error
 		if set, err = d.setUp(following, turn); err != nil {
 			if errors.Is(err, errHostNotAllowed) {
 				r.giveUp(store.Failure{Reason: store.FailureHostNotAllowed, Message: err.Error()})
@@ -359,6 +364,17 @@ func (d *Driver) attempt(ctx, following context.Context, r *run, given bool) (*s
 	if err := d.sandboxes.SetEgress(following, id, set.egress); err != nil {
 		return nil, fmt.Errorf("set the egress of the sandbox: %w", err)
 	}
+	prompt, err := d.give(following, runner, turn.Seq, pieces)
+	switch {
+	case errors.Is(err, objects.ErrNotFound):
+		r.giveUp(store.Failure{Reason: store.FailureMessageLost, Message: "a file that the turn's message names is gone: send it again"})
+		return nil, nil
+	case errors.Is(err, sandbox.ErrNoRoom):
+		r.giveUp(store.Failure{Reason: store.FailureRunner, Message: "the sandbox has no room for a file that the turn's message names"})
+		return nil, nil
+	case err != nil:
+		return nil, fmt.Errorf("write the files of the turn's message: %w", err)
+	}
 	// The runner may get the turn even if the request fails.
 	r.give()
 	err = runner.Start(following, turn.ID, sandbox.Turn{
@@ -374,67 +390,6 @@ func (d *Driver) attempt(ctx, following context.Context, r *run, given bool) (*s
 		return nil, fmt.Errorf("start turn: %w", err)
 	}
 	return runner, nil
-}
-
-// promptOf returns what the harness is given of the message as the client
-// sent it, A2A's JSON: an ACP content block for each part, in order. A text
-// is a text block; a file's bytes are an image or an audio block by their
-// media type, and else a resource with the bytes; a file's URL is a resource
-// link; and data is a text block of its JSON. It reports false if there is no
-// message.
-func promptOf(message json.RawMessage) ([]json.RawMessage, bool) {
-	var sent struct {
-		Parts []struct {
-			Text      *string         `json:"text"`
-			Raw       *string         `json:"raw"`
-			URL       *string         `json:"url"`
-			Data      json.RawMessage `json:"data"`
-			Filename  string          `json:"filename"`
-			MediaType string          `json:"mediaType"`
-		} `json:"parts"`
-	}
-	if message == nil || json.Unmarshal(message, &sent) != nil {
-		return nil, false
-	}
-	var prompt []json.RawMessage
-	for i, part := range sent.Parts {
-		var block map[string]any
-		switch {
-		case part.Text != nil && *part.Text != "":
-			block = map[string]any{"type": "text", "text": *part.Text}
-		case part.Raw != nil && strings.HasPrefix(part.MediaType, "image/"):
-			block = map[string]any{"type": "image", "data": *part.Raw, "mimeType": part.MediaType}
-		case part.Raw != nil && strings.HasPrefix(part.MediaType, "audio/"):
-			block = map[string]any{"type": "audio", "data": *part.Raw, "mimeType": part.MediaType}
-		case part.Raw != nil:
-			name := part.Filename
-			if name == "" {
-				name = fmt.Sprintf("part-%d", i+1)
-			}
-			resource := map[string]any{"uri": "file:///" + url.PathEscape(name), "blob": *part.Raw}
-			if part.MediaType != "" {
-				resource["mimeType"] = part.MediaType
-			}
-			block = map[string]any{"type": "resource", "resource": resource}
-		case part.URL != nil:
-			name := part.Filename
-			if name == "" {
-				name = path.Base(*part.URL)
-			}
-			block = map[string]any{"type": "resource_link", "uri": *part.URL, "name": name}
-			if part.MediaType != "" {
-				block["mimeType"] = part.MediaType
-			}
-		case part.Data != nil:
-			block = map[string]any{"type": "text", "text": string(part.Data)}
-		default:
-			continue
-		}
-		// The block is made of plain values.
-		encoded, _ := json.Marshal(block)
-		prompt = append(prompt, encoded)
-	}
-	return prompt, true
 }
 
 // expired reports whether the session's previous turn is stale. A missing

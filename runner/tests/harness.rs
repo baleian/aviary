@@ -939,6 +939,38 @@ async fn model_gets_a_picture_in_a_message() {
     .await;
 }
 
+/// A file that a message names is in the sandbox before the turn. The
+/// harness takes a link to it in the message, which reaches the model, and
+/// the agent reads the file.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the harness images"]
+async fn agent_reads_a_file_that_the_message_names() {
+    each(|bench| async move {
+        let session = bench.session().await;
+        let (status, uri) = session
+            .runner
+            .file("1/the%20notes.txt", "file-content-42")
+            .await;
+        assert_eq!(status, StatusCode::OK, "{}", session.image);
+        let link = json!({"type": "resource_link", "uri": uri, "name": "the notes.txt"});
+        let told = |instruction: &str| Message {
+            prompt: Some(json!([{"type": "text", "text": instruction}, link])),
+            ..Message::default()
+        };
+        session
+            .run(told("attached"))
+            .await
+            .completed()
+            .says("the notes.txt");
+        session
+            .run(told("run cat '/home/.attachments/1/the notes.txt'"))
+            .await
+            .completed()
+            .says("file-content-42");
+    })
+    .await;
+}
+
 /// A model that takes no pictures refuses a request with one, and a harness
 /// sends its model the whole conversation every time, so a picture given to
 /// such a model ends the session for good. A model server does not say what
