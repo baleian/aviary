@@ -132,6 +132,9 @@ type Driver struct {
 	metrics   *metrics.Metrics
 	wake      chan struct{}
 	sweeps    int
+	// thumbnailing holds a place for each picture whose thumbnail is being
+	// made.
+	thumbnailing chan struct{}
 
 	mu        sync.Mutex
 	following map[uuid.UUID]*orders
@@ -160,6 +163,7 @@ func New(config Config, sandboxes Sandboxes, st *store.Store, ev *events.Streams
 	return &Driver{
 		config: config, id: uuid.New(), sandboxes: sandboxes, store: st, events: ev, metrics: m,
 		wake: make(chan struct{}, 1), following: map[uuid.UUID]*orders{}, sandboxTold: map[uuid.UUID]string{},
+		thumbnailing: make(chan struct{}, thumbnailsAtOnce),
 	}
 }
 
@@ -713,10 +717,10 @@ func (d *Driver) cancellerOf(ctx context.Context, turn store.Turn) string {
 
 // write writes the original of the ended turn to the object storage, made of
 // its message and its events, and then its record to the store, a preview of
-// the turn with each text cut to PreviewBytes, and then lets the event log
-// forget the turn. started reports whether the turn's harness had the
-// message: if the log no longer has anything from the turn's runner, the
-// record is incomplete.
+// the turn with each text cut to PreviewBytes and a thumbnail of each longer
+// picture, and then lets the event log forget the turn. started reports
+// whether the turn's harness had the message: if the log no longer has
+// anything from the turn's runner, the record is incomplete.
 func (d *Driver) write(ctx context.Context, turnID uuid.UUID, started bool) error {
 	all, err := d.events.All(ctx, turnID)
 	if err != nil {
@@ -743,8 +747,9 @@ func (d *Driver) write(ctx context.Context, turnID uuid.UUID, started bool) erro
 	if record.Message, record.Cut, err = preview.Cut(message, d.config.PreviewBytes); err != nil {
 		return err
 	}
+	fetch := d.MovedValues(ctx, turnID)
 	for i, item := range items {
-		if record.Items[i], cut, err = preview.Cut(item, d.config.PreviewBytes); err != nil {
+		if record.Items[i], cut, err = preview.Preview(item, d.config.PreviewBytes, fetch, d.thumbnail); err != nil {
 			return err
 		}
 		record.Cut = record.Cut || cut
@@ -753,6 +758,18 @@ func (d *Driver) write(ctx context.Context, turnID uuid.UUID, started bool) erro
 		return err
 	}
 	return d.events.Retire(ctx, turnID)
+}
+
+// thumbnailsAtOnce is how many thumbnails a Supervisor makes at once: a
+// picture takes memory for each of its pixels while it is decoded.
+const thumbnailsAtOnce = 2
+
+// thumbnail returns a thumbnail of the picture, as preview.Thumbnail does,
+// once fewer than thumbnailsAtOnce are being made.
+func (d *Driver) thumbnail(picture string) (string, bool) {
+	d.thumbnailing <- struct{}{}
+	defer func() { <-d.thumbnailing }()
+	return preview.Thumbnail(picture)
 }
 
 // rewrite writes the records of the turns that ended over a lease ago and

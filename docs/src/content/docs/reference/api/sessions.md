@@ -102,9 +102,12 @@ from the database alone: each text that the message, the agent and its
 tools said is cut to [`database.previewBytes`](../configuration.md#database),
 and a cut text ends with `... [N more bytes cut]`, where `N` counts the
 bytes that it lacks. Types, IDs and statuses are not cut, and a turn that
-runs is cut the same way. With `preview=false`, the list has the turns
-whole, and a turn is always whole. A client can draw a conversation from
-the previews, and read a turn whole when it needs the rest.
+runs is cut the same way. In the preview of an ended turn, a longer picture
+of an image block, `{"type": "image", "data", "mimeType"}`, is a JPEG
+thumbnail of at most 128 pixels a side instead, marked `"thumbnail": true`.
+With `preview=false`, the list has the turns whole, and a turn is always
+whole. A client can draw a conversation from the previews, and read a turn
+whole when it needs the rest.
 
 ```json
 {

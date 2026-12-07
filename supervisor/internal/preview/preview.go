@@ -210,6 +210,89 @@ func Cut(value json.RawMessage, longest int) (json.RawMessage, bool, error) {
 	return out, didCut, nil
 }
 
+// Preview returns the JSON value as a turn's preview keeps it: with its
+// texts cut as Cut cuts them, except that the picture of each ACP image
+// block, {"type": "image", "data": <base64>, "mimeType"}, that is longer
+// than longest becomes the thumbnail that thumbnail makes of the whole
+// picture, if it makes one: {"type": "image", "mimeType": "image/jpeg",
+// "data": <base64>, "thumbnail": true}. fetch returns the strings that the
+// runner moved out of the turn's events. It reports whether the preview
+// lacks anything of the value. A longest of 0 or less cuts nothing.
+func Preview(value json.RawMessage, longest int, fetch func(reference string) (string, bool, error), thumbnail func(picture string) (string, bool)) (json.RawMessage, bool, error) {
+	if longest <= 0 || len(value) == 0 {
+		return value, false, nil
+	}
+	var didCut bool
+	out, err := walk(value, false, visitor{
+		text: func(text string, isHeld bool) string {
+			if !isHeld {
+				return text
+			}
+			cutText, isCut := Text(text, longest)
+			didCut = didCut || isCut
+			return cutText
+		},
+		moved: func(pieces []piece) (any, error) {
+			didCut = true
+			return cut(pieces, longest), nil
+		},
+		picture: func(data json.RawMessage) (any, error) {
+			picture, found, err := pictureOf(data, longest, fetch)
+			if err != nil || !found {
+				return nil, err
+			}
+			small, made := thumbnail(picture)
+			if !made {
+				return nil, nil
+			}
+			didCut = true
+			return thumbnailBlock{Type: "image", MimeType: "image/jpeg", Data: small, Thumbnail: true}, nil
+		},
+	})
+	if err != nil {
+		return nil, false, fmt.Errorf("make a preview of a value: %w", err)
+	}
+	return out, didCut, nil
+}
+
+// pictureOf returns the picture that an image block's data holds, whole,
+// with its moved pieces as fetch returns them, if it is longer than longest
+// and no longer than maxPictureBytes. It returns false for a picture that
+// is shorter or longer, or of which fetch does not find a moved piece.
+func pictureOf(data json.RawMessage, longest int, fetch func(reference string) (string, bool, error)) (string, bool, error) {
+	var picture string
+	if json.Unmarshal(data, &picture) == nil {
+		return picture, len(picture) > longest && len(picture) <= maxPictureBytes, nil
+	}
+	pieces, found := piecesOf(data)
+	if !found {
+		return "", false, nil
+	}
+	size := 0
+	for _, each := range pieces {
+		size += len(each.text)
+		if each.moved != nil {
+			size += each.moved.Size
+		}
+	}
+	if size <= longest || size > maxPictureBytes {
+		return "", false, nil
+	}
+	var whole strings.Builder
+	for _, each := range pieces {
+		if each.moved == nil {
+			whole.WriteString(each.text)
+			continue
+		}
+		text, found, err := fetch(each.moved.Reference)
+		if err != nil || !found {
+			return "", false, err
+		}
+		whole.WriteString(text)
+	}
+	return whole.String(), true, nil
+}
+
 // Resolve returns the JSON value with each moved or joined string whole,
 // with the moved strings as fetch returns them. A string with a moved piece
 // that fetch does not find becomes its start, up to the end of that piece's
@@ -307,6 +390,9 @@ type visitor struct {
 	// string, given the string's pieces, or nil to leave the object as it
 	// is.
 	moved func(pieces []piece) (any, error)
+	// picture returns a value in place of an ACP image block, given its
+	// data, or nil to walk the block as any other object.
+	picture func(data json.RawMessage) (any, error)
 }
 
 // walk returns the JSON value as the visitor has it, with everything else
@@ -320,6 +406,21 @@ func walk(value json.RawMessage, isHeld bool, visit visitor) (json.RawMessage, e
 	var out bytes.Buffer
 	switch value[0] {
 	case '{':
+		if visit.picture != nil && bytes.Contains(value, []byte(`"image"`)) {
+			var block struct {
+				Type string          `json:"type"`
+				Data json.RawMessage `json:"data"`
+			}
+			if json.Unmarshal(value, &block) == nil && block.Type == "image" && len(block.Data) > 0 {
+				instead, err := visit.picture(block.Data)
+				if err != nil {
+					return nil, err
+				}
+				if instead != nil {
+					return encode(instead)
+				}
+			}
+		}
 		if visit.moved != nil && hasMoved(value) {
 			if pieces, found := piecesOf(value); found {
 				instead, err := visit.moved(pieces)
