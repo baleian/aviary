@@ -67,11 +67,12 @@ async fn send(socket: &mut Socket, channel: u8, data: &[u8]) {
     socket.send(Message::Binary(framed.into())).await.unwrap();
 }
 
-/// What a command sent until it ended: its output and error output, and its
-/// status.
+/// What a command sent until it ended: its output and error output, the
+/// records of its requests, and its status.
 struct Ended {
     output: String,
     errors: String,
+    records: Vec<Value>,
     status: Value,
 }
 
@@ -80,6 +81,7 @@ async fn finished(socket: &mut Socket) -> Ended {
     let mut ended = Ended {
         output: String::new(),
         errors: String::new(),
+        records: Vec::new(),
         status: Value::Null,
     };
     while let Some(message) = time::timeout(PATIENCE, socket.next())
@@ -94,6 +96,7 @@ async fn finished(socket: &mut Socket) -> Ended {
             1 => ended.output += &text,
             2 => ended.errors += &text,
             3 => ended.status = serde_json::from_str(&text).unwrap(),
+            5 => ended.records.push(serde_json::from_str(&text).unwrap()),
             other => panic!("the command sent on channel {other}"),
         }
     }
@@ -260,7 +263,8 @@ async fn a_command_runs_confined() {
 
 /// A command has a network of its own, with only loopback, where the runner
 /// listens as the proxy that the command's environment names, and which does
-/// not connect to the sandbox itself. The test needs bash, for /dev/tcp.
+/// not connect to the sandbox itself. The runner tells the record of each
+/// request. The test needs bash, for /dev/tcp.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_command_reaches_out_only_through_the_runners_proxy() {
     let Some(bash) = on_path("bash") else {
@@ -302,5 +306,16 @@ async fn a_command_reaches_out_only_through_the_runners_proxy() {
             "no runner",
             "HTTP/1.1 403 Forbidden"
         ]
+    );
+    let [record] = ended.records.as_slice() else {
+        panic!("records {:?}, want one", ended.records);
+    };
+    assert_eq!(record["method"], "CONNECT");
+    assert_eq!(record["host"], "localhost");
+    assert_eq!(record["port"], port.parse::<u16>().unwrap());
+    assert_eq!(record["status"], 403);
+    assert!(
+        record["error"].as_str().is_some_and(|why| !why.is_empty()),
+        "{record}"
     );
 }

@@ -581,8 +581,8 @@ func commandLine(t *testing.T) {
 
 // A command in a terminal wakes up the sandbox of a session that sleeps, and
 // has the terminal under gVisor and bubblewrap. A command reaches out through
-// the runner's proxy and not around it, and the sandbox sleeps and wakes
-// again once it is over.
+// the runner's proxy and not around it, and the Supervisor logs its requests.
+// The sandbox sleeps and wakes again once the command is over.
 func terminal(t *testing.T) {
 	c := talk(t, agentOf(t, harnesses[0]))
 	c.run("say hello")
@@ -597,6 +597,20 @@ func terminal(t *testing.T) {
 	output, status = execute(t, c.session, false, "sh", "-c", reach+"; env -u HTTP_PROXY -u http_proxy "+reach)
 	if output != "status 200\nfailed\n" {
 		t.Errorf("the fetches through the proxy and around it printed %q and ended with %s; want status 200, then failed", output, status)
+	}
+	var logged map[string]any
+	eventually(t, soon, "the Supervisor did not log the command's request to "+mockHost, func() bool {
+		for _, line := range supervisorLog(t) {
+			if line["msg"] == "request of a command in a sandbox" && line["session"] == c.session && line["host"] == mockHost {
+				logged = line
+				return true
+			}
+		}
+		return false
+	})
+	if logged["method"] != "GET" || logged["path"] != "/healthz" || logged["status"] != float64(200) ||
+		logged["space"] != "default" || logged["sandbox"] == "" {
+		t.Errorf("the log of the command's request = %v, want a GET of /healthz that the host answered with 200, in the space default", logged)
 	}
 	eventually(t, 2*time.Minute, "the sandbox did not sleep after the command", asleep)
 	c.run("say again")

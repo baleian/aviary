@@ -8,8 +8,10 @@
 //! its output, 2 its error output, 3 the status with which it ended, as JSON,
 //! 4 a new size of its terminal, as JSON, and 255 closes a channel, as
 //! [255, 0] closes the input. With a terminal, the error output is on 1 too.
-//! A connection that closes before the command ends hangs it up, which ends
-//! every process that it started.
+//! On 5, the runner tells the record of each request that the command made
+//! through its proxy, as JSON, for the Supervisor, which does not pass it
+//! on. A connection that closes before the command ends hangs it up, which
+//! ends every process that it started.
 
 use std::env;
 use std::os::unix::process::ExitStatusExt;
@@ -29,7 +31,7 @@ use tokio::sync::mpsc;
 
 use crate::confine::Confined;
 use crate::harness;
-use crate::proxy::{self, Proxy};
+use crate::proxy::{self, Proxy, Record};
 
 /// The protocol that a client of the exec request speaks.
 const PROTOCOL: &str = "v5.channel.k8s.io";
@@ -40,13 +42,14 @@ const OUTPUT: u8 = 1;
 const ERRORS: u8 = 2;
 const STATUS: u8 = 3;
 const RESIZE: u8 = 4;
+const RECORDS: u8 = 5;
 const CLOSE: u8 = 255;
 
 /// How long a command that is hung up has to end before it is killed.
 const HANG_UP_GRACE: Duration = Duration::from_secs(2);
 
-/// How long the output of a command that has ended may go on, as that of a
-/// process that it left running.
+/// How long the output and the records of a command that has ended may go
+/// on, as those of a process that it left running.
 const DRAIN: Duration = Duration::from_secs(1);
 
 /// Where the tools that a command runs keep their caches, as the home is
@@ -114,13 +117,15 @@ pub async fn exec(ws: WebSocketUpgrade, RawQuery(query): RawQuery) -> Response {
     ws.on_upgrade(move |socket| run(socket, asked))
 }
 
-/// Runs the command, and passes its input, output and status over the socket.
+/// Runs the command, and passes its input, output, records and status over
+/// the socket.
 async fn run(mut socket: WebSocket, asked: Asked) {
     let (frames, mut sent) = mpsc::channel::<Vec<u8>>(16);
+    let (records, mut recorded) = mpsc::channel::<Record>(16);
     let started = if asked.tty {
-        start_in_terminal(&asked, frames)
+        start_in_terminal(&asked, frames, records)
     } else {
-        start_with_pipes(&asked, frames)
+        start_with_pipes(&asked, frames, records)
     };
     let mut started = match started {
         Ok(started) => started,
@@ -135,6 +140,7 @@ async fn run(mut socket: WebSocket, asked: Asked) {
     };
     let mut ended = None;
     let mut told = false;
+    let mut all_recorded = false;
     let drained = tokio::time::sleep(Duration::MAX);
     tokio::pin!(drained);
     loop {
@@ -157,13 +163,28 @@ async fn run(mut socket: WebSocket, asked: Asked) {
                 // The command's output has ended.
                 None => told = true,
             },
+            record = recorded.recv(), if !all_recorded => match record {
+                Some(record) => {
+                    let record = serde_json::to_vec(&record).expect("a record is JSON");
+                    if socket.send(frame(RECORDS, &record)).await.is_err() {
+                        started.hang_up().await;
+                        return;
+                    }
+                }
+                // The proxy has closed, and its requests are over.
+                None => all_recorded = true,
+            },
             status = started.child.wait(), if ended.is_none() => {
                 ended = Some(status);
+                started.proxy.close();
                 drained.as_mut().reset(tokio::time::Instant::now() + DRAIN);
             }
-            () = &mut drained, if ended.is_some() && !told => told = true,
+            () = &mut drained, if ended.is_some() && !(told && all_recorded) => {
+                told = true;
+                all_recorded = true;
+            }
         }
-        if let (Some(status), true) = (&ended, told) {
+        if let (Some(status), true, true) = (&ended, told, all_recorded) {
             let status = match status {
                 Ok(status) => ended_with(*status),
                 Err(error) => {
@@ -187,7 +208,7 @@ struct Started {
     /// The signal that hangs the command up: a hangup for a terminal, as when
     /// a terminal closes, and a kill otherwise.
     hang_up: i32,
-    _proxy: Proxy,
+    proxy: Proxy,
 }
 
 /// Where a command's input goes.
@@ -248,8 +269,13 @@ impl Started {
 }
 
 /// Starts the command in a terminal, as the leader of a session of its own,
-/// and passes the terminal's output to frames on channel 1.
-fn start_in_terminal(asked: &Asked, frames: mpsc::Sender<Vec<u8>>) -> Result<Started, String> {
+/// and passes the terminal's output to frames on channel 1, and the records
+/// of its requests to records.
+fn start_in_terminal(
+    asked: &Asked,
+    frames: mpsc::Sender<Vec<u8>>,
+    records: mpsc::Sender<Record>,
+) -> Result<Started, String> {
     let (pty, pts) = pty_process::open().map_err(|error| format!("open a terminal: {error}"))?;
     pty.resize(pty_process::Size::new(24, 80))
         .map_err(|error| format!("size the terminal: {error}"))?;
@@ -267,21 +293,25 @@ fn start_in_terminal(asked: &Asked, frames: mpsc::Sender<Vec<u8>>) -> Result<Sta
     let child = unsafe { command.pre_exec(confined.before()) }
         .spawn(pts)
         .map_err(|error| format!("start {}: {error}", confined.program.display()))?;
-    let proxy = serve(confined)?;
+    let proxy = serve(confined, records)?;
     let (output, input) = pty.into_split();
     tokio::spawn(pass(output, OUTPUT, frames));
     Ok(Started {
         child,
         input: Some(Input::Terminal(input)),
         hang_up: libc::SIGHUP,
-        _proxy: proxy,
+        proxy,
     })
 }
 
 /// Starts the command with pipes for its input and outputs, in a process
 /// group of its own, and passes its output and error output to frames on
-/// channels 1 and 2.
-fn start_with_pipes(asked: &Asked, frames: mpsc::Sender<Vec<u8>>) -> Result<Started, String> {
+/// channels 1 and 2, and the records of its requests to records.
+fn start_with_pipes(
+    asked: &Asked,
+    frames: mpsc::Sender<Vec<u8>>,
+    records: mpsc::Sender<Record>,
+) -> Result<Started, String> {
     let (program, arguments) = program(asked)?;
     let environment = environment(false)?;
     located(&program, &environment)?;
@@ -306,7 +336,7 @@ fn start_with_pipes(asked: &Asked, frames: mpsc::Sender<Vec<u8>>) -> Result<Star
     let mut child = command
         .spawn()
         .map_err(|error| format!("start {}: {error}", confined.program.display()))?;
-    let proxy = serve(confined)?;
+    let proxy = serve(confined, records)?;
     let output = child.stdout.take().expect("piped output");
     let errors = child.stderr.take().expect("piped error output");
     tokio::spawn(pass(output, OUTPUT, frames.clone()));
@@ -316,13 +346,13 @@ fn start_with_pipes(asked: &Asked, frames: mpsc::Sender<Vec<u8>>) -> Result<Star
         child,
         input,
         hang_up: libc::SIGKILL,
-        _proxy: proxy,
+        proxy,
     })
 }
 
 /// Serves the proxy of the network that the confined command's child made.
-fn serve(confined: Confined) -> Result<Proxy, String> {
-    Proxy::serve(confined.listener()?)
+fn serve(confined: Confined, records: mpsc::Sender<Record>) -> Result<Proxy, String> {
+    Proxy::serve(confined.listener()?, records)
         .map_err(|error| format!("serve the proxy of the command's network: {error}"))
 }
 

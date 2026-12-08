@@ -97,6 +97,18 @@ lines go to the standard output of the `envoy` container of the
 Supervisors also log every value that they hand the gateway, with the same
 fields and the provider or MCP server and header that it is for.
 
+A person's command reaches out only through the runner's proxy, and the
+Supervisor that runs it logs each of its requests as
+`request of a command in a sandbox`, with:
+
+- `session`, `agent`, `space` and `sandbox`;
+- `user` and `issuer`: the person who runs the command, where callers
+  [sign in](./sign-in.md#sessions);
+- `method`, `host` and `port`, and the `path` of a plain HTTP request;
+- `address`: where the runner connected;
+- `status`, `sent`, `received` and `duration_ms`, and `error` for a request
+  that the proxy refused or could not pass on.
+
 ## The Supervisors
 
 The Supervisors listen on three ports: the API on 8080, the egress gateway's

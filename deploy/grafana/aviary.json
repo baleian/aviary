@@ -1380,14 +1380,14 @@
     {
       "type": "table",
       "title": "Requests that leave the sandboxes",
-      "description": "What the sandboxes sent out, from the egress gateway's log: each connection that it passed through unread, by host, and each request that it read, by host and path, with the space, user, agent, session and turn that it was for. Requests that the gateway refused are left out.",
+      "description": "What the sandboxes sent out, from the egress gateway's log: each connection that it passed through unread, by host, and each request that it read, by host and path, with the space, user, agent, session and turn that it was for. Between turns, and while a person's command runs in the sandbox, it names no turn and no user. Requests that the gateway refused are left out.",
       "id": 91,
       "gridPos": {"h": 12, "w": 24, "x": 0, "y": 78},
       "datasource": {"type": "loki", "uid": "${logs}"},
       "targets": [
         {
           "datasource": {"type": "loki", "uid": "${logs}"},
-          "expr": "{app=\"atenet-egress\", container=\"envoy\"} | json | leg=~\"passthrough|mitm|cleartext\" | turn!=\"\" | label_format destination=`{{ if .authority }}{{ .authority }}{{ .path }}{{ else }}{{ .sni }}{{ end }}`",
+          "expr": "{app=\"atenet-egress\", container=\"envoy\"} | json | leg=~\"passthrough|mitm|cleartext\" | session!=\"\" | label_format destination=`{{ if .authority }}{{ .authority }}{{ .path }}{{ else }}{{ .sni }}{{ end }}`",
           "queryType": "range",
           "maxLines": 1000,
           "refId": "A"
@@ -1426,10 +1426,59 @@
       }
     },
     {
+      "type": "table",
+      "title": "Requests of people's commands",
+      "description": "What the commands that people run in sandboxes, such as shells, sent out through the runner's proxy, from the Supervisors' log: each request, by host and path, with the space, the person who ran the command, the agent, the session and the sandbox.",
+      "id": 92,
+      "gridPos": {"h": 10, "w": 24, "x": 0, "y": 90},
+      "datasource": {"type": "loki", "uid": "${logs}"},
+      "targets": [
+        {
+          "datasource": {"type": "loki", "uid": "${logs}"},
+          "expr": "{container=\"supervisor\"} |= \"request of a command in a sandbox\" | json | label_format destination=`{{ .host }}:{{ .port }}{{ .path }}`",
+          "queryType": "range",
+          "maxLines": 1000,
+          "refId": "A"
+        }
+      ],
+      "transformations": [
+        {"id": "extractFields", "options": {"source": "labels", "format": "json"}},
+        {"id": "filterFieldsByName", "options": {"include": {"names": ["time", "method", "destination", "status", "duration_ms", "space", "user", "agent", "session", "sandbox"]}}},
+        {"id": "convertFieldType", "options": {"conversions": [{"targetField": "time", "destinationType": "time"}, {"targetField": "duration_ms", "destinationType": "number"}]}},
+        {"id": "sortBy", "options": {"sort": [{"field": "time", "desc": true}]}},
+        {
+          "id": "organize",
+          "options": {
+            "indexByName": {"time": 0, "method": 1, "destination": 2, "status": 3, "duration_ms": 4, "space": 5, "user": 6, "agent": 7, "session": 8, "sandbox": 9},
+            "renameByName": {"duration_ms": "duration"}
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {"align": "auto", "minWidth": 60, "filterable": true, "cellOptions": {"type": "auto"}}
+        },
+        "overrides": [
+          {"matcher": {"id": "byName", "options": "time"}, "properties": [{"id": "custom.width", "value": 170}]},
+          {"matcher": {"id": "byName", "options": "method"}, "properties": [{"id": "custom.width", "value": 90}]},
+          {"matcher": {"id": "byName", "options": "destination"}, "properties": [{"id": "custom.width", "value": 400}]},
+          {"matcher": {"id": "byName", "options": "status"}, "properties": [{"id": "custom.width", "value": 70}]},
+          {"matcher": {"id": "byName", "options": "duration"}, "properties": [{"id": "unit", "value": "ms"}, {"id": "custom.width", "value": 90}]},
+          {"matcher": {"id": "byRegexp", "options": "space|user"}, "properties": [{"id": "custom.width", "value": 140}]},
+          {"matcher": {"id": "byRegexp", "options": "agent|session|sandbox"}, "properties": [{"id": "custom.width", "value": 300}]}
+        ]
+      },
+      "options": {
+        "cellHeight": "sm",
+        "showHeader": true,
+        "footer": {"show": false, "reducer": ["sum"], "fields": ""}
+      }
+    },
+    {
       "type": "row",
       "title": "Supervisor runtime",
       "id": 80,
-      "gridPos": {"h": 1, "w": 24, "x": 0, "y": 90},
+      "gridPos": {"h": 1, "w": 24, "x": 0, "y": 100},
       "collapsed": false,
       "panels": []
     },
@@ -1438,7 +1487,7 @@
       "title": "Supervisor pods",
       "description": "The Supervisor pods now: how long they have run, and their CPU, memory, goroutines and open files.",
       "id": 81,
-      "gridPos": {"h": 6, "w": 12, "x": 0, "y": 91},
+      "gridPos": {"h": 6, "w": 12, "x": 0, "y": 101},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
         {
@@ -1512,7 +1561,7 @@
       "title": "Supervisor pods up",
       "description": "Whether each Supervisor pod answered its scrapes. Replaced pods end and new pods begin.",
       "id": 82,
-      "gridPos": {"h": 6, "w": 12, "x": 12, "y": 91},
+      "gridPos": {"h": 6, "w": 12, "x": 12, "y": 101},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
         {
@@ -1545,7 +1594,7 @@
       "title": "CPU",
       "description": "CPU used by each Supervisor, in cores.",
       "id": 83,
-      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 97},
+      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 107},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
         {
@@ -1574,7 +1623,7 @@
       "title": "Memory",
       "description": "Resident memory of each Supervisor, and the part of it that its Go heap uses.",
       "id": 84,
-      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 97},
+      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 107},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
         {
@@ -1611,7 +1660,7 @@
       "title": "Goroutines",
       "description": "Goroutines of each Supervisor. They grow with the turns that it follows and the event streams that it serves.",
       "id": 85,
-      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 97},
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 107},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
         {
@@ -1641,7 +1690,7 @@
       "title": "Garbage collection",
       "description": "Garbage collections per minute of each Supervisor, and the longest of its recent stop-the-world pauses (dashed, right axis).",
       "id": 86,
-      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 105},
+      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 115},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
         {
@@ -1685,7 +1734,7 @@
       "title": "Open files",
       "description": "File descriptors that each Supervisor has open, its network connections included.",
       "id": 87,
-      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 105},
+      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 115},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
         {
@@ -1715,7 +1764,7 @@
       "title": "Network",
       "description": "Bytes per second that each Supervisor received and sent over the network.",
       "id": 88,
-      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 105},
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 115},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "targets": [
         {
