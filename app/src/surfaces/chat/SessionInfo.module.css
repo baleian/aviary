@@ -25,6 +25,22 @@
   min-height: 0;
   overflow-y: auto;
   padding: 0 8px 16px;
+  container-type: inline-size;
+}
+
+/* Under another panel, where it is wide, its sections are side by side. */
+.columns {
+  @container (min-width: 720px) {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+    align-items: start;
+    column-gap: 16px;
+
+    /* No lines between them then. */
+    & > ::before {
+      display: none;
+    }
+  }
 }
 
 /* A fact in a line: its name at the start, and what it is at the end. */
@@ -53,28 +69,6 @@
     gap: 7px;
     font-weight: 400;
     font-variant-numeric: tabular-nums;
-  }
-}
-
-/* How the sandbox is, as a dot. */
-.sandbox {
-  flex: none;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--ink-4);
-
-  &[data-state="awake"] {
-    background: var(--green);
-  }
-
-  &[data-state="lost"] {
-    background: var(--red);
-  }
-
-  &[data-state="none"] {
-    background: none;
-    box-shadow: inset 0 0 0 1.5px var(--ink-4);
   }
 }
 

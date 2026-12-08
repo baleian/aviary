@@ -54,7 +54,7 @@ export function SessionTitle({
   return (
     <>
       <Menu.Root>
-        <h1>
+        <h1 className={styles.heading}>
           <Menu.Trigger className={styles.title}>
             <span>{title}</span>
             <Icon glyph={ChevronDown} size={14} />

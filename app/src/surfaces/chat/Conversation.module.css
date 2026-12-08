@@ -31,8 +31,9 @@
   color: var(--ink-4);
 }
 
-.ended {
-  color: var(--ink-3);
+/* How the session is, after its title. */
+.state {
+  color: var(--ink-2);
 }
 
 /* What opens the panels beside the conversation, at the end of the head. */

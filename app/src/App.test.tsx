@@ -479,6 +479,8 @@ test("reads a session: what was said, with what was done folded", async () => {
     /^\/s\/platform\/chat\/[0-9a-f-]+$/,
   );
   expect(within(session).getByText("backend-engineer")).toBeTruthy();
+  // How its sandbox is, at its head.
+  expect(within(session).getByText("Awake")).toBeTruthy();
   const turns = within(session).getAllByRole("article");
   expect(turns).toHaveLength(3);
 
@@ -657,6 +659,10 @@ test("writes a line with Shift and Enter, and sends nothing empty", async () => 
   await user.type(field, "첫 줄{Shift>}{Enter}{/Shift}둘째 줄");
   expect(field.value).toBe("첫 줄\n둘째 줄");
   expect(within(session).getAllByRole("article")).toHaveLength(before);
+  // A press beside the field is one on the field.
+  field.blur();
+  await user.click(field.closest("form")!);
+  expect(document.activeElement).toBe(field);
 });
 
 test("lets only its owner write to a session", async () => {

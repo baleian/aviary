@@ -1,6 +1,5 @@
 import { PanelLeftClose, PanelLeftOpen } from "lucide-react";
-import { Icon } from "../ui/Icon.tsx";
-import { Tooltip } from "../ui/Tooltip.tsx";
+import { IconButton } from "../ui/IconButton.tsx";
 import { Back } from "./Back.tsx";
 import { Nav } from "./Nav.tsx";
 import { useInSettings, useSettings } from "./settings.ts";
@@ -22,20 +21,12 @@ export function Sidebar() {
     <aside className={styles.sidebar} data-collapsed={collapsed || undefined}>
       <div className={styles.top}>
         {!collapsed && <Lead />}
-        <Tooltip
+        <IconButton
           label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+          glyph={collapsed ? PanelLeftOpen : PanelLeftClose}
           side={collapsed ? "right" : "bottom"}
-        >
-          <button
-            type="button"
-            className={styles.toggle}
-            onClick={() =>
-              change({ sidebar: collapsed ? "open" : "collapsed" })
-            }
-          >
-            <Icon glyph={collapsed ? PanelLeftOpen : PanelLeftClose} />
-          </button>
-        </Tooltip>
+          onClick={() => change({ sidebar: collapsed ? "open" : "collapsed" })}
+        />
       </div>
       {collapsed && <Lead collapsed />}
       <Nav collapsed={collapsed} />

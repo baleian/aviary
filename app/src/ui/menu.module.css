@@ -43,6 +43,11 @@
   cursor: default;
   user-select: none;
 
+  /* The fill shows where the keyboard is. */
+  &:focus-visible {
+    outline: 0;
+  }
+
   &[data-highlighted] {
     background: var(--fill);
   }

@@ -24,6 +24,7 @@ import { agentsQuery } from "../agents/queries.ts";
 import { Composer } from "./Composer.tsx";
 import styles from "./Conversation.module.css";
 import { sessionQuery, turnsQuery } from "./queries.ts";
+import { SandboxState } from "./SandboxState.tsx";
 import { SessionTitle } from "./SessionTitle.tsx";
 import { TurnView } from "./TurnView.tsx";
 
@@ -146,7 +147,11 @@ export function Conversation() {
           mine={mine}
           busy={shown.some((turn) => !ended(turn))}
         />
-        {session.ended_at && <span className={styles.ended}>Ended</span>}
+        <span className={styles.state}>
+          {session.ended_at
+            ? "Ended"
+            : session.sandbox && <SandboxState session={session} />}
+        </span>
         <span className={styles.tools}>
           <IconButton
             label="Session"

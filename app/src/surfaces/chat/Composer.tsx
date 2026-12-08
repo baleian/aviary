@@ -53,6 +53,15 @@ export function Composer({
         event.preventDefault();
         void send();
       }}
+      // A press beside the field, where no control is, is one on the field.
+      // A press in what the form opens elsewhere, as a menu, is not.
+      onMouseDown={(event) => {
+        const pressed = event.target as Element;
+        if (!event.currentTarget.contains(pressed)) return;
+        if (pressed.closest("button, textarea")) return;
+        event.preventDefault();
+        field.current?.focus();
+      }}
     >
       {refused && <p className={styles.refused}>Not sent: {refused}</p>}
       <textarea
