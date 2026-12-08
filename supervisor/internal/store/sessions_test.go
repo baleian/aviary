@@ -431,7 +431,7 @@ func TestIdleSandboxes(t *testing.T) {
 }
 
 // A sandbox that something other than a turn uses is not idle until its use
-// ends, and is idle from then on.
+// ends, and is idle from then on. The gateway is told of the use.
 func TestASandboxInUseIsNotIdle(t *testing.T) {
 	t.Parallel()
 	st := open(t)
@@ -451,7 +451,13 @@ func TestASandboxInUseIsNotIdle(t *testing.T) {
 	if idle, err := st.IdleSandboxes(ctx, 10); err != nil || len(idle) != 0 {
 		t.Errorf("IdleSandboxes while the sandbox is used = %+v, %v, want none", idle, err)
 	}
+	if _, held, err := st.SandboxOrigin(ctx, used); err != nil || !held {
+		t.Errorf("SandboxOrigin while the sandbox is used: held %t, %v, want held", held, err)
+	}
 	time.Sleep(300 * time.Millisecond)
+	if _, held, err := st.SandboxOrigin(ctx, used); err != nil || held {
+		t.Errorf("SandboxOrigin once the use has ended: held %t, %v, want not held", held, err)
+	}
 	idle, err := st.IdleSandboxes(ctx, 10)
 	if err != nil || len(idle) != 1 || idle[0].SessionID != used || idle[0].Idle >= time.Minute {
 		t.Errorf("IdleSandboxes once the use has ended = %+v, %v, want the sandbox, idle since then", idle, err)

@@ -864,9 +864,9 @@ func TestUnfinishedTurns(t *testing.T) {
 	}
 }
 
-// The gateway asks whose requests a sandbox sends: those of the turn that
-// runs in its session, or of the last one that left the queue. It is given
-// the provider and the MCP servers of the running turn's agent only.
+// The gateway asks whose requests a sandbox sends: its session's, and those
+// of the turn that has left the queue and has not ended. It is given the
+// provider and the MCP servers of the running turn's agent only.
 func TestOrigins(t *testing.T) {
 	t.Parallel()
 	st := open(t)
@@ -899,16 +899,17 @@ func TestOrigins(t *testing.T) {
 	if err := running(); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("RunningProvider while the turn is queued: %v, want ErrNotFound", err)
 	}
-	if _, err := st.LastDispatchedTurn(ctx, session.ID); !errors.Is(err, store.ErrNotFound) {
-		t.Errorf("LastDispatchedTurn while the turn is queued: %v, want ErrNotFound", err)
+	unknown := store.Origin{SessionID: session.ID, AgentID: agent.ID, Space: "default"}
+	if origin, held, err := st.SandboxOrigin(ctx, session.ID); err != nil || origin != unknown || held {
+		t.Errorf("SandboxOrigin while the turn is queued = %+v, %t, %v, want %+v", origin, held, err, unknown)
 	}
 	st.dispatch()
 	if err := running(); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("RunningProvider before the turn is followed: %v, want ErrNotFound", err)
 	}
 	want := store.Origin{TurnID: first.ID, SessionID: session.ID, AgentID: agent.ID, Space: "default"}
-	if last, err := st.LastDispatchedTurn(ctx, session.ID); err != nil || last != want {
-		t.Errorf("LastDispatchedTurn = %+v, %v, want %+v", last, err, want)
+	if origin, held, err := st.SandboxOrigin(ctx, session.ID); err != nil || origin != want || held {
+		t.Errorf("SandboxOrigin = %+v, %t, %v, want %+v", origin, held, err, want)
 	}
 	if _, err := st.FollowTurn(ctx, first.ID); err != nil {
 		t.Fatal(err)
@@ -948,10 +949,13 @@ func TestOrigins(t *testing.T) {
 	if _, _, err := st.RunningMcpServer(ctx, session.ID, servers[0]); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("RunningMcpServer after the turn ended: %v, want ErrNotFound", err)
 	}
-	// A queued turn is not yet the session's last dispatched one.
+	// Neither a turn that has ended nor a queued one is the sandbox's.
 	st.queue(session.ID)
-	if last, err := st.LastDispatchedTurn(ctx, session.ID); err != nil || last != want {
-		t.Errorf("LastDispatchedTurn with a queued turn = %+v, %v, want %+v", last, err, want)
+	if origin, _, err := st.SandboxOrigin(ctx, session.ID); err != nil || origin != unknown {
+		t.Errorf("SandboxOrigin after the turn ended, with a turn queued = %+v, %v, want %+v", origin, err, unknown)
+	}
+	if _, _, err := st.SandboxOrigin(ctx, uuid.New()); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("SandboxOrigin of no session: %v, want ErrNotFound", err)
 	}
 }
 

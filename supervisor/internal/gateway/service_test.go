@@ -6,6 +6,7 @@ import (
 	"maps"
 	"slices"
 	"testing"
+	"time"
 
 	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	extprocv3 "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
@@ -284,8 +285,9 @@ func origin(answer *extprocv3.ProcessingResponse) map[string]string {
 	return fields
 }
 
-// The gateway is told whose a sandbox's connection is: its session, and the
-// turn and the agent once a turn of the session has left the queue.
+// The gateway is told whose a sandbox's connection is: its session, agent and
+// space, and the turn that runs with its sender. Between turns, and while a
+// person's command uses the sandbox, it names no turn and no person.
 func TestOriginOfAConnection(t *testing.T) {
 	t.Parallel()
 	in := install(t)
@@ -294,35 +296,39 @@ func TestOriginOfAConnection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := origin(answer); len(got) != 1 || got["session"] != in.session.String() {
-		t.Errorf("origin before a turn left the queue = %v, want only the session", got)
+	session := map[string]string{"session": in.session.String(), "agent": in.agent.ID.String(), "space": "default"}
+	if got := origin(answer); !maps.Equal(got, session) {
+		t.Errorf("origin before a turn left the queue = %v, want %v", got, session)
 	}
 	in.run()
 	answer, err = in.process(connect)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]string{
-		"session": in.session.String(), "turn": in.turn.String(), "agent": in.agent.ID.String(), "space": "default",
-		"user": "alice", "issuer": "https://idp.example.com",
-	}
+	want := maps.Clone(session)
+	want["turn"], want["user"], want["issuer"] = in.turn.String(), "alice", "https://idp.example.com"
 	if got := origin(answer); !maps.Equal(got, want) {
 		t.Errorf("origin = %v, want %v", got, want)
 	}
 	if answer.GetRequestHeaders().GetResponse() != nil {
 		t.Errorf("a request that names no MCP server was changed: %v", answer)
 	}
-	// The origin stays that of the last turn after it ends.
 	if _, _, err := in.store.EndTurn(ctx, in.turn, false, store.Failure{Reason: store.FailureRunner}); err != nil {
 		t.Fatal(err)
 	}
-	if answer, err = in.process(connect); err != nil || origin(answer)["turn"] != in.turn.String() {
-		t.Errorf("origin after the turn ended = %v, %v, want the turn", origin(answer), err)
+	if answer, err = in.process(connect); err != nil || !maps.Equal(origin(answer), session) {
+		t.Errorf("origin after the turn ended = %v, %v, want %v", origin(answer), err, session)
 	}
 	// Each turn is its sender's.
 	in.next(store.Person{Issuer: "https://idp.example.com", Subject: "bob"})
 	if answer, err = in.process(connect); err != nil || origin(answer)["user"] != "bob" || origin(answer)["turn"] != in.turn.String() {
 		t.Errorf("origin of a turn that bob sent = %v, %v, want bob", origin(answer), err)
+	}
+	if err := in.store.UseSandbox(ctx, in.session, "session-"+in.session.String(), time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if answer, err = in.process(connect); err != nil || !maps.Equal(origin(answer), session) {
+		t.Errorf("origin while a person's command uses the sandbox = %v, %v, want %v", origin(answer), err, session)
 	}
 
 	stranger := connect

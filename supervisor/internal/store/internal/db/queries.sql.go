@@ -1458,44 +1458,6 @@ func (q *Queries) IsAgentBusy(ctx context.Context, agentID uuid.UUID) (bool, err
 	return exists, err
 }
 
-const lastDispatchedTurn = `-- name: LastDispatchedTurn :one
-select turns.id as turn_id, sessions.agent_id, coalesce(sessions.sandbox, '')::text as sandbox, spaces.name as space,
-       coalesce(turns.sender_issuer, '')::text as sender_issuer, coalesce(turns.sender_subject, '')::text as sender_subject
-from turns
-join sessions on sessions.id = turns.session_id
-join agents on agents.id = sessions.agent_id
-join spaces on spaces.id = agents.space_id
-where turns.session_id = $1 and turns.dispatched_at is not null
-order by turns.seq desc
-limit 1
-`
-
-type LastDispatchedTurnRow struct {
-	TurnID        uuid.UUID
-	AgentID       uuid.UUID
-	Sandbox       string
-	Space         string
-	SenderIssuer  string
-	SenderSubject string
-}
-
-// Returns the session's dispatched turn with the highest number, its agent
-// and the agent's space, and the turn's sender; the unique key on
-// (session_id, seq) serves the order.
-func (q *Queries) LastDispatchedTurn(ctx context.Context, sessionID uuid.UUID) (LastDispatchedTurnRow, error) {
-	row := q.db.QueryRow(ctx, lastDispatchedTurn, sessionID)
-	var i LastDispatchedTurnRow
-	err := row.Scan(
-		&i.TurnID,
-		&i.AgentID,
-		&i.Sandbox,
-		&i.Space,
-		&i.SenderIssuer,
-		&i.SenderSubject,
-	)
-	return i, err
-}
-
 const listActiveSessions = `-- name: ListActiveSessions :many
 select listed.id, listed.agent_id, listed.title, listed.sandbox, listed.sandbox_state, listed.created_at, listed.ended_at, listed.end_reason, listed.parent_id, listed.root_id, listed.depth, listed.owner_issuer, listed.owner_subject, listed.active_at, listed.total_tokens, listed.input_tokens, listed.output_tokens, listed.thought_tokens, listed.cached_read_tokens, listed.cached_write_tokens, listed.sandbox_used_until from unnest($1::uuid[]) as agent(id)
 cross join lateral (select id, agent_id, title, sandbox, sandbox_state, created_at, ended_at, end_reason, parent_id, root_id, depth, owner_issuer, owner_subject, active_at, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens, sandbox_used_until from sessions where sessions.agent_id = agent.id
@@ -2849,6 +2811,47 @@ func (q *Queries) RunningTurn(ctx context.Context, sessionID uuid.UUID) (uuid.UU
 	var id uuid.UUID
 	err := row.Scan(&id)
 	return id, err
+}
+
+const sandboxOrigin = `-- name: SandboxOrigin :one
+select coalesce(sessions.sandbox, '')::text as sandbox, sessions.agent_id, spaces.name as space,
+       coalesce(sessions.sandbox_used_until > now(), false)::bool as held,
+       turns.id as turn_id,
+       coalesce(turns.sender_issuer, '')::text as sender_issuer, coalesce(turns.sender_subject, '')::text as sender_subject
+from sessions
+join agents on agents.id = sessions.agent_id
+join spaces on spaces.id = agents.space_id
+left join turns on turns.session_id = sessions.id and turns.ended_at is null and turns.state <> 'queued'
+where sessions.id = $1
+`
+
+type SandboxOriginRow struct {
+	Sandbox       string
+	AgentID       uuid.UUID
+	Space         string
+	Held          bool
+	TurnID        *uuid.UUID
+	SenderIssuer  string
+	SenderSubject string
+}
+
+// Returns the session's sandbox, its agent and the agent's space, whether a
+// person's command uses the sandbox, and the session's turn that has left the
+// queue and has not ended, if there is one, with its sender. The unique index
+// of such turns serves the join.
+func (q *Queries) SandboxOrigin(ctx context.Context, sessionID uuid.UUID) (SandboxOriginRow, error) {
+	row := q.db.QueryRow(ctx, sandboxOrigin, sessionID)
+	var i SandboxOriginRow
+	err := row.Scan(
+		&i.Sandbox,
+		&i.AgentID,
+		&i.Space,
+		&i.Held,
+		&i.TurnID,
+		&i.SenderIssuer,
+		&i.SenderSubject,
+	)
+	return i, err
 }
 
 const sessionMcpServerBound = `-- name: SessionMcpServerBound :one

@@ -78,11 +78,16 @@ as `sni`, and every request that it reads, with its `authority`, `method`,
 `path` and `status`. Each line is JSON, with `time` and `duration_ms`, and
 names whom the traffic is for:
 
-- `turn`: the running turn or, between turns, the last one;
 - `session` and `agent`;
 - `space`: the agent's [space](./spaces.md);
+- `turn`: the running turn;
 - `user` and `issuer`: the turn's sender, where callers
   [sign in](./sign-in.md#sessions).
+
+Between turns, and while a person's command such as a
+[shell](../use/conversations.md#open-a-shell-in-the-sandbox) runs in the
+sandbox and briefly after, lines name no turn and no sender: the traffic may
+not be the turn's.
 
 If no Supervisor can say whom traffic is for, the connection fails. The
 lines go to the standard output of the `envoy` container of the
