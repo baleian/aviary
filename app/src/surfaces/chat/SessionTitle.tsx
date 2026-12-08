@@ -1,7 +1,7 @@
 import { Menu } from "@base-ui/react/menu";
 import { useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, CircleStop, Pencil } from "lucide-react";
-import { useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import type { Session } from "../../client/api.ts";
 import { useApi, useMe } from "../../shell/queries.ts";
 import { Confirm } from "../../ui/Confirm.tsx";
@@ -34,14 +34,21 @@ export function SessionTitle({
   const title = session.title || "Untitled";
   const keep = (changed: Session) =>
     keepSession(queryClient, space, me, changed);
+  // The keyboard goes back to the title once it has left the field.
+  const returns = useRef(false);
+  const button = useCallback((element: HTMLButtonElement | null) => {
+    if (element && returns.current) element.focus();
+    returns.current = false;
+  }, []);
 
   if (!mine) return <h1>{title}</h1>;
   if (renaming) {
     return (
       <Rename
         title={session.title ?? ""}
-        onDone={(next) => {
+        onDone={(next, byKey) => {
           setRenaming(false);
+          returns.current = byKey;
           if (next === undefined || next === (session.title ?? "")) return;
           setRefused(undefined);
           api.retitle(session.id, next).then(keep, (error: unknown) => {
@@ -55,7 +62,7 @@ export function SessionTitle({
     <>
       <Menu.Root>
         <h1 className={styles.heading}>
-          <Menu.Trigger className={styles.title}>
+          <Menu.Trigger ref={button} className={styles.title}>
             <span>{title}</span>
             <Icon glyph={ChevronDown} size={14} />
           </Menu.Trigger>
@@ -103,20 +110,20 @@ export function SessionTitle({
 
 // Where the person writes another title. Enter and leaving the field take
 // it, and Escape leaves the title as it was: onDone is told the title, or
-// nothing.
+// nothing, and whether a key ended it.
 function Rename({
   title,
   onDone,
 }: {
   title: string;
-  onDone: (title?: string) => void;
+  onDone: (title: string | undefined, byKey: boolean) => void;
 }) {
   // The field is left once, however that comes about.
   const done = useRef(false);
-  const finish = (next?: string) => {
+  const finish = (next: string | undefined, byKey: boolean) => {
     if (done.current) return;
     done.current = true;
-    onDone(next);
+    onDone(next, byKey);
   };
   return (
     <input
@@ -126,12 +133,18 @@ function Rename({
       maxLength={200}
       autoFocus
       onFocus={(event) => event.currentTarget.select()}
-      onBlur={(event) => finish(event.currentTarget.value.trim())}
+      onBlur={(event) => finish(event.currentTarget.value.trim(), false)}
       onKeyDown={(event) => {
         // The Enter that ends the composition of a character is not one.
         if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-        if (event.key === "Enter") finish(event.currentTarget.value.trim());
-        if (event.key === "Escape") finish();
+        if (event.key !== "Enter" && event.key !== "Escape") return;
+        // The key is not also pressed on the title, where the keyboard
+        // goes next.
+        event.preventDefault();
+        finish(
+          event.key === "Enter" ? event.currentTarget.value.trim() : undefined,
+          true,
+        );
       }}
     />
   );

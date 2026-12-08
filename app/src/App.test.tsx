@@ -944,7 +944,10 @@ test("gives a session another title at the head of its conversation", async () =
     within(session).getByRole("textbox", { name: "Title" }),
     "Never{Escape}",
   );
-  expect(within(session).getByRole("button", { name: paper })).toBeTruthy();
+  // The keyboard is back on the title.
+  expect(document.activeElement).toBe(
+    within(session).getByRole("button", { name: paper }),
+  );
 
   await fromTitle(user, paper, "Rename");
   const field = within(session).getByRole<HTMLInputElement>("textbox", {
