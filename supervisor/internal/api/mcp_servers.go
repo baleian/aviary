@@ -154,9 +154,9 @@ func (a *api) createMcpServer(w http.ResponseWriter, r *http.Request) error {
 }
 
 // listMcpServers lists the MCP servers of the spaces in which the caller is
-// an editor.
+// a member or an editor.
 func (a *api) listMcpServers(w http.ResponseWriter, r *http.Request) error {
-	space, err := a.listedSpace(r, editorRole)
+	space, err := a.listedSpace(r, memberRole)
 	if err != nil {
 		return err
 	}
@@ -168,13 +168,13 @@ func (a *api) listMcpServers(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	editing, err := a.spacesWith(r.Context(), editorRole)
+	seen, err := a.spacesWith(r.Context(), memberRole)
 	if err != nil {
 		return err
 	}
 	listed := v1.McpServers{McpServers: []v1.McpServer{}}
 	for _, server := range servers {
-		if editing(server.Space) {
+		if seen(server.Space) {
 			listed.McpServers = append(listed.McpServers, serverShown(server, names[server.Space]))
 		}
 	}
@@ -182,9 +182,9 @@ func (a *api) listMcpServers(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// mcpServer returns the MCP server that the path names, if the caller is
-// an editor of its space.
-func (a *api) mcpServer(r *http.Request) (store.McpServer, error) {
+// mcpServer returns the MCP server that the path names, if the caller has
+// the role in its space.
+func (a *api) mcpServer(r *http.Request, need role) (store.McpServer, error) {
 	id, err := pathID(r, "server")
 	if err != nil {
 		return store.McpServer{}, err
@@ -193,11 +193,11 @@ func (a *api) mcpServer(r *http.Request) (store.McpServer, error) {
 	if err != nil {
 		return store.McpServer{}, err
 	}
-	return server, a.mayIn(r.Context(), server.Space, editorRole)
+	return server, a.mayIn(r.Context(), server.Space, need)
 }
 
 func (a *api) getMcpServer(w http.ResponseWriter, r *http.Request) error {
-	server, err := a.mcpServer(r)
+	server, err := a.mcpServer(r, memberRole)
 	if err != nil {
 		return err
 	}
@@ -211,7 +211,7 @@ func (a *api) getMcpServer(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (a *api) replaceMcpServer(w http.ResponseWriter, r *http.Request) error {
-	had, err := a.mcpServer(r)
+	had, err := a.mcpServer(r, editorRole)
 	if err != nil {
 		return err
 	}
@@ -239,7 +239,7 @@ func (a *api) replaceMcpServer(w http.ResponseWriter, r *http.Request) error {
 // deleteMcpServer deletes the MCP server. The agents that use it go on
 // without it.
 func (a *api) deleteMcpServer(w http.ResponseWriter, r *http.Request) error {
-	server, err := a.mcpServer(r)
+	server, err := a.mcpServer(r, editorRole)
 	if err != nil {
 		return err
 	}

@@ -93,28 +93,6 @@ func spaceTold[T any](t *testing.T, told <-chan spaceEvent, name string, holds f
 	}
 }
 
-// spaceEventsUntil returns the names of the events of a space's stream up to
-// the one that the event of the name with the field, as JSON, ends.
-func spaceEventsUntil(t *testing.T, told <-chan spaceEvent, name, field string) []string {
-	t.Helper()
-	deadline := time.After(patience)
-	var names []string
-	for {
-		select {
-		case event, open := <-told:
-			if !open {
-				t.Fatalf("the space's stream ended before a %s event with %s", name, field)
-			}
-			names = append(names, event.name)
-			if event.name == name && strings.Contains(string(event.data), field) {
-				return names
-			}
-		case <-deadline:
-			t.Fatalf("the space's stream did not tell a %s event with %s; it told %v", name, field, names)
-		}
-	}
-}
-
 // spaceToldAll waits until the events of a space's stream hold each of the
 // tests, in any order.
 func spaceToldAll(t *testing.T, told <-chan spaceEvent, tests ...func(spaceEvent) bool) {
@@ -185,8 +163,8 @@ func TestSpaceEvents(t *testing.T) {
 	spaceTold(t, told, "deleted", func(gone v1.Deleted) bool { return gone == v1.Deleted{Kind: "provider", ID: provider} })
 }
 
-// A space's events tell what the caller may see: providers and MCP servers
-// to its editors, and agents and their sessions to its members too.
+// A space's events tell its editors and its members alike what it holds,
+// and the sessions of its agents.
 func TestSpaceEventsByRole(t *testing.T) {
 	t.Parallel()
 	i, issuer := signingIn(t)
@@ -209,15 +187,13 @@ func TestSpaceEventsByRole(t *testing.T) {
 	var agent v1.Agent
 	s.requestAs(lead, "POST", "/v1/agents", `{"name": "an agent", "harness": "opencode", "model": "a-model", "provider": "`+provider.ID+`"}`, &agent)
 	// Changes of a moment are told in any order.
-	spaceToldAll(t, leads, func(event spaceEvent) bool {
-		return event.name == "provider" && strings.Contains(string(event.data), provider.ID)
-	}, func(event spaceEvent) bool {
-		return event.name == "agent" && strings.Contains(string(event.data), agent.ID)
-	})
-	if names := spaceEventsUntil(t, members, "agent", agent.ID); len(names) != 1 {
-		t.Errorf("the events that a member is told = %v, want only the agent", names)
+	for _, told := range []<-chan spaceEvent{leads, members, others} {
+		spaceToldAll(t, told, func(event spaceEvent) bool {
+			return event.name == "provider" && strings.Contains(string(event.data), provider.ID)
+		}, func(event spaceEvent) bool {
+			return event.name == "agent" && strings.Contains(string(event.data), agent.ID)
+		})
 	}
-	spaceEventsUntil(t, others, "agent", agent.ID)
 	sent := tell(t, s.remoteAs(agent.ID, member), saying("", "hello"))
 	spaceTold(t, members, "session", func(session v1.Session) bool { return session.ID == sent.ContextID })
 	spaceTold(t, others, "session", func(session v1.Session) bool {

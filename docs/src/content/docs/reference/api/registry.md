@@ -71,7 +71,7 @@ data: {"kind": "mcp_server", "id": "0193a8b0-2d3e-7f40-9b5c-6d7e8f9a0b1c"}
 | --- | --- |
 | `space` | The space as `GET /v1/spaces` lists it to the caller, as its declaration changes. |
 | `agent` | An agent as `GET /v1/agents/{agent}` returns it but without `open_sessions` and `usage`, as it is registered or changes, also when one of its MCP servers is renamed. |
-| `provider`, `mcp_server` | For the space's editors, a provider or an MCP server as the requests that read them return it. |
+| `provider`, `mcp_server` | A provider or an MCP server as the requests that read them return it. |
 | `session` | A session of the space's agents, as `GET /v1/sessions/{session}` returns it, as it begins or changes: its title, its sandbox, its MCP servers, its newest turn and its end. |
 | `deleted` | What is gone: its `kind`, `space`, `agent`, `provider` or `mcp_server`, and its `id`. The stream ends after the space is gone. |
 
@@ -91,11 +91,10 @@ A request that registers a provider, an MCP server or an agent may name its
 keeps its space: a request that replaces it may leave `space` out, and
 cannot change it. An agent's provider and MCP servers are in the agent's
 space. The lists take `?space=` for the resources of one space, and list
-those of every space without it. Where callers sign in, a list has what the
-caller may see: the providers and MCP servers of the spaces in which it is
-an editor, and the agents of those in which it has a role. A request that
-names a space which does not exist, or in which the caller has no role, is
-refused with `404 not_found`.
+those of every space without it. Where callers sign in, a list has the
+resources of the spaces in which the caller has a role. A request that names
+a space which does not exist, or in which the caller has no role, is refused
+with `404 not_found`.
 
 ### Changes by others
 
@@ -148,7 +147,7 @@ A key or a header's value is in plain text, or a secret:
 
 | Form | Stored | Shown |
 | --- | --- | --- |
-| `{"value": "…"}` | As it is. | As it is. |
+| `{"value": "…"}` | As it is. | As it is, to everyone who can read the resource: the space's editors and members. |
 | `{"secret": {"value": "…"}}` | Encrypted with the installation's [key](../../operate/installation.md#encryption-keys). The API refuses it if the installation has none. | As `{"secret": {"stored": true}}`. |
 | `{"secret": {"stored": true}}` | The secret that is stored, unchanged. Only while the URL stays the same: when the URL changes, the secret's value must be given again, so that it goes to no other endpoint. | |
 | `{"secret": {"key": "…"}}` | The name of a key in the [secret store](../../operate/spaces.md#a-spaces-secret-store) of the resource's space, which the egress gateway reads when it needs the value. The space must declare a store that has the key. | As it is. |
@@ -263,7 +262,7 @@ sandbox: `400 invalid_request`.
 | `instructions` | Given to the agent before every turn. |
 | `provider`, `model` | Required. The ID of the model's provider, and the provider's name for the model. |
 | `mcp_servers` | The IDs of the MCP servers that the agent uses, each once. |
-| `mcp_server_names` | The names of the agent's MCP servers, in the order of `mcp_servers`, which the space's members see without reading the servers. |
+| `mcp_server_names` | The names of the agent's MCP servers, in the order of `mcp_servers`. |
 | `open_sessions` | How many of the agent's sessions have not ended. Only the list and `GET /v1/agents/{agent}` have it. |
 | `usage` | The `usage` of the agent's [sessions](./sessions.md), summed. Only `GET /v1/agents/{agent}` has it. |
 

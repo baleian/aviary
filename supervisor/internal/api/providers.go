@@ -110,10 +110,10 @@ func (a *api) createProvider(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// listProviders lists the providers of the spaces in which the caller is an
-// editor.
+// listProviders lists the providers of the spaces in which the caller is a
+// member or an editor.
 func (a *api) listProviders(w http.ResponseWriter, r *http.Request) error {
-	space, err := a.listedSpace(r, editorRole)
+	space, err := a.listedSpace(r, memberRole)
 	if err != nil {
 		return err
 	}
@@ -125,13 +125,13 @@ func (a *api) listProviders(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	editing, err := a.spacesWith(r.Context(), editorRole)
+	seen, err := a.spacesWith(r.Context(), memberRole)
 	if err != nil {
 		return err
 	}
 	listed := v1.Providers{Providers: []v1.Provider{}}
 	for _, provider := range providers {
-		if editing(provider.Space) {
+		if seen(provider.Space) {
 			listed.Providers = append(listed.Providers, providerShown(provider, names[provider.Space]))
 		}
 	}
@@ -139,9 +139,9 @@ func (a *api) listProviders(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// provider returns the provider that the path names, if the caller is an
-// editor of its space.
-func (a *api) provider(r *http.Request) (store.Provider, error) {
+// provider returns the provider that the path names, if the caller has the
+// role in its space.
+func (a *api) provider(r *http.Request, need role) (store.Provider, error) {
 	id, err := pathID(r, "provider")
 	if err != nil {
 		return store.Provider{}, err
@@ -150,11 +150,11 @@ func (a *api) provider(r *http.Request) (store.Provider, error) {
 	if err != nil {
 		return store.Provider{}, err
 	}
-	return provider, a.mayIn(r.Context(), provider.Space, editorRole)
+	return provider, a.mayIn(r.Context(), provider.Space, need)
 }
 
 func (a *api) getProvider(w http.ResponseWriter, r *http.Request) error {
-	provider, err := a.provider(r)
+	provider, err := a.provider(r, memberRole)
 	if err != nil {
 		return err
 	}
@@ -168,7 +168,7 @@ func (a *api) getProvider(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (a *api) replaceProvider(w http.ResponseWriter, r *http.Request) error {
-	had, err := a.provider(r)
+	had, err := a.provider(r, editorRole)
 	if err != nil {
 		return err
 	}
@@ -194,7 +194,7 @@ func (a *api) replaceProvider(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (a *api) deleteProvider(w http.ResponseWriter, r *http.Request) error {
-	provider, err := a.provider(r)
+	provider, err := a.provider(r, editorRole)
 	if err != nil {
 		return err
 	}
