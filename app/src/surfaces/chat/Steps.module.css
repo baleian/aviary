@@ -1,0 +1,101 @@
+/* A call of a tool in a line. */
+.step {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  height: 30px;
+  margin: 0 -8px;
+  padding: 0 8px;
+  border-radius: var(--r-control);
+  list-style: none;
+  transition: background var(--fast) var(--ease);
+
+  &::-webkit-details-marker {
+    display: none;
+  }
+
+  & b {
+    flex: none;
+    font-weight: 500;
+  }
+
+  & > svg {
+    flex: none;
+    margin-left: -4px;
+    color: var(--ink-4);
+    transition: rotate var(--fast) var(--ease);
+  }
+}
+
+/* A line that opens. */
+summary.step {
+  cursor: default;
+  user-select: none;
+
+  &:hover {
+    background: var(--fill);
+  }
+}
+
+.more[open] > summary > svg {
+  rotate: 90deg;
+}
+
+/* What the call is about. */
+.what {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink-2);
+  font: var(--text-code);
+  letter-spacing: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.result {
+  flex: none;
+  color: var(--red-ink);
+  font: var(--text-small);
+}
+
+/* How a call went. */
+.done,
+.failed,
+.left {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+}
+
+.done {
+  background: var(--fill-2);
+  color: var(--ink-2);
+}
+
+.failed {
+  background: var(--red-wash);
+  color: var(--red-ink);
+}
+
+.left {
+  box-shadow: inset 0 0 0 1.5px var(--ink-4);
+}
+
+/* What the call shows, under its line. */
+.shown {
+  max-height: 320px;
+  margin: 4px 0 10px 24px;
+  padding: 8px 12px;
+  overflow: auto;
+  border-radius: var(--r-control);
+  background: var(--fill);
+  color: var(--ink-2);
+  font: var(--text-code);
+  letter-spacing: 0;
+  white-space: pre;
+  tab-size: 4;
+}

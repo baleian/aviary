@@ -1,6 +1,6 @@
 // The sessions of the example installation, and what was said in them.
 // Their times are counted back from now, so that some are of today.
-import type { Item, Person, Session, Turn } from "../client/api.ts";
+import type { Item, Person, Session, ToolCall, Turn } from "../client/api.ts";
 import { agents, id, me } from "./installation.ts";
 
 const now = Date.now();
@@ -15,17 +15,35 @@ const others: Person[] = ["Jiwoo Han", "Minseo Park", "ci-bot"].map(
   }),
 );
 
+// A command that an agent ran, with what it printed.
+const run = (command: string, printed?: string): ToolCall => ({
+  type: "tool_call",
+  id: "",
+  title: command,
+  kind: "execute",
+  status: "completed",
+  input: { command },
+  ...(printed !== undefined && { content: [{ type: "text", text: printed }] }),
+});
+
+// A file that an agent read.
+const read = (path: string): ToolCall => ({
+  type: "tool_call",
+  id: "",
+  title: `Read ${path}`,
+  kind: "read",
+  status: "completed",
+  locations: [{ path }],
+});
+
 // What an agent did before it answered: what it thought, and the tools
-// that it called, by their titles.
-function work(thought: string, ...calls: string[]): Item[] {
+// that it called. A text is a command that it ran.
+function work(thought: string, ...calls: (string | ToolCall)[]): Item[] {
   return [
     { type: "thought", text: thought },
-    ...calls.map((title, index): Item => ({
-      type: "tool_call",
+    ...calls.map((call, index): Item => ({
+      ...(typeof call === "string" ? run(call) : call),
       id: `call-${index + 1}`,
-      title,
-      kind: "execute",
-      status: "completed",
     })),
   ];
 }
@@ -49,10 +67,16 @@ const webhooks: Said[] = [
     [
       ...work(
         "로그에서 실패한 요청을 시간대별로 모으고, 발송 코드가 실패를 어떻게 다루는지 본다. 수신 쪽 장애인지 우리 쪽 문제인지부터 가른다.",
-        "grep -c ' 5[0-9][0-9] ' logs/webhook-1207.log",
-        "awk '{print $2}' logs/webhook-1207.log | sort | uniq -c",
+        run("grep -c ' 5[0-9][0-9] ' logs/webhook-1207.log", "37"),
+        run(
+          "awk '{print $2}' logs/webhook-1207.log | sort | uniq -c",
+          "     21 23:41\n      9 23:47\n      7 23:52",
+        ),
         "cat webhooks/sender.go",
-        "git log --oneline -5 webhooks/",
+        run(
+          "git log --oneline -5 webhooks/",
+          "3f1c2aa webhooks: sign the payload\n9b07d14 webhooks: add the sender",
+        ),
       ),
       {
         type: "message",
@@ -70,8 +94,11 @@ const webhooks: Said[] = [
     [
       ...work(
         "5xx와 연결 오류만 다시 보낸다. 4xx는 다시 보내도 같으니 뺀다.",
-        "cat webhooks/sender.go",
-        "go test ./webhooks/... -run Retry",
+        read("webhooks/sender.go"),
+        run(
+          "go test ./webhooks/... -run Retry",
+          "ok  \texample.com/shop/webhooks\t2.104s",
+        ),
       ),
       {
         type: "message",
@@ -87,7 +114,10 @@ const webhooks: Said[] = [
     "좋아. retry-backoff 브랜치로 올리고 PR도 열어줘.",
     work(
       "브랜치를 만들고 커밋한 다음 원격에 올린다.",
-      "git checkout -b retry-backoff",
+      run(
+        "git checkout -b retry-backoff",
+        "Switched to a new branch 'retry-backoff'",
+      ),
       'git commit -am "webhooks: retry with backoff"',
     ),
     "running",
@@ -124,7 +154,7 @@ const opened: Record<string, Opened[]> = {
     ["backend-engineer", "Add a /healthz probe to the worker", 273, ada, [said("Add a /healthz probe to the worker.", "Added. It answers 200 once the queue is connected.")]],
     ["incident-scribe", "지난주 장애 타임라인 정리", 300, ada, [said("지난주 장애 타임라인을 정리해줘.", "타임라인을 `incidents/2026-w49.md`에 정리했습니다.")]],
     ["reviewer", "Review: rate limiter for the public API", 1510, others[0]!, [said("Review the rate limiter for the public API.", "The limiter counts per IP, which a shared NAT will trip. Count per API key instead.")]],
-    ["backend-engineer", "Bump the payment SDK to v4", 1570, ada, [["Bump the payment SDK to v4.", work("The changelog first.", "go get example.com/payments/v4"), "failed"]]],
+    ["backend-engineer", "Bump the payment SDK to v4", 1570, ada, [["Bump the payment SDK to v4.", work("The changelog first.", { ...run("go get example.com/payments/v4", "go: example.com/payments/v4@v4.0.0: reading https://proxy.example.com/example.com/payments/v4/@v/v4.0.0.mod: 410 Gone"), status: "failed" }), "failed"]]],
     ["docs-writer", "API 문서의 예제 코드 갱신", 1690, ada, [said("API 문서의 예제 코드를 갱신해줘.", "예제 23개를 v2 클라이언트로 바꿨습니다.")]],
     ["qa-runner", "Triage last night's checkout errors", 1790, ada, [said("Triage last night's checkout errors.", "All 41 errors are one bug: a nil address on guest checkout.")]],
     ["backend-engineer", "로그 수집 파이프라인 지연 원인 분석", 1950, ada, [said("로그 수집이 왜 늦는지 봐줘.", "배치 크기가 1로 설정돼 있었습니다. 500으로 올리니 지연이 사라졌습니다.")]],

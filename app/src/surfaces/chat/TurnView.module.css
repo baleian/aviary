@@ -82,7 +82,7 @@
 }
 
 .work {
-  & summary {
+  & > summary {
     display: inline-flex;
     align-items: center;
     gap: 6px;
@@ -113,7 +113,7 @@
     }
   }
 
-  &[open] summary svg {
+  &[open] > summary svg {
     rotate: 90deg;
   }
 }
@@ -125,36 +125,6 @@
   color: var(--ink-2);
   font: var(--text-prose);
   white-space: pre-wrap;
-}
-
-.step {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  height: 30px;
-  margin: 0;
-  min-width: 0;
-
-  & span {
-    min-width: 0;
-    overflow: hidden;
-    color: var(--ink-2);
-    font: var(--text-code);
-    letter-spacing: 0;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-}
-
-.done {
-  display: grid;
-  flex: none;
-  place-items: center;
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
-  background: var(--fill-2);
-  color: var(--ink-2);
 }
 
 .state,

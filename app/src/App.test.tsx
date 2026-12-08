@@ -496,6 +496,26 @@ test("reads a session: what was said, with what was done folded", async () => {
   const work = first.getByText("4 steps").closest("details")!;
   expect(work.open).toBe(false);
   expect(within(work).getByText("cat webhooks/sender.go")).toBeTruthy();
+  // Each step in a line: what the tool does, and what it was called on. A
+  // line opens to what the call showed.
+  await user.click(first.getByText("4 steps"));
+  expect(within(work).getAllByText("Run")).toHaveLength(4);
+  expect(within(work).getAllByRole("img", { name: "Done" })).toHaveLength(4);
+  const counted = within(work)
+    .getByText("grep -c ' 5[0-9][0-9] ' logs/webhook-1207.log")
+    .closest("details")!;
+  expect(counted.open).toBe(false);
+  await user.click(within(counted).getByText("Run"));
+  expect(counted.open).toBe(true);
+  expect(within(counted).getByText("37")).toBeTruthy();
+  // A call that showed nothing does not open.
+  expect(
+    within(work).getByText("cat webhooks/sender.go").closest("details"),
+  ).toBe(work);
+  // A file that was read, by its path.
+  const second = within(turns[1]!);
+  expect(second.getByText("Read")).toBeTruthy();
+  expect(second.getByText("webhooks/sender.go")).toBeTruthy();
 
   // The turn that runs shows what it does, and that it waits.
   const last = within(turns[2]!);
@@ -531,6 +551,11 @@ test("says how a turn that did not complete is", async () => {
   await user.click(await screen.findByRole("link", { name: /payment SDK/ }));
   expect(
     await screen.findByText("the model endpoint refused the request: 429"),
+  ).toBeTruthy();
+  // The step that failed says so.
+  const failed = screen.getByText("go get example.com/payments/v4");
+  expect(
+    within(failed.closest("summary")!).getByRole("img", { name: "Failed" }),
   ).toBeTruthy();
   await user.click(screen.getByRole("link", { name: /flaky on CI/ }));
   expect(await screen.findByText("Queued")).toBeTruthy();

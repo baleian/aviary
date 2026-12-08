@@ -1,8 +1,9 @@
-import { Check, ChevronRight } from "lucide-react";
+import { ChevronRight } from "lucide-react";
 import type { Item, Turn } from "../../client/api.ts";
 import { Dot } from "../../ui/Dot.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { Prose } from "../../ui/Prose.tsx";
+import { Step } from "./Steps.tsx";
 import styles from "./TurnView.module.css";
 import { amount, lasted } from "./when.ts";
 
@@ -62,6 +63,7 @@ export function TurnView({
               items={block}
               // What a turn is doing now shows as it is done.
               open={!ended && index === all.length - 1}
+              over={ended}
             />
           ),
         )}
@@ -104,7 +106,15 @@ export function TurnView({
 
 // What the agent thought and did between two things that it said, folded
 // into a line that tells how much it was.
-function Work({ items, open }: { items: Item[]; open: boolean }) {
+function Work({
+  items,
+  open,
+  over,
+}: {
+  items: Item[];
+  open: boolean;
+  over: boolean;
+}) {
   const steps = items.filter((item) => item.type === "tool_call").length;
   return (
     <details className={styles.work} open={open}>
@@ -118,18 +128,7 @@ function Work({ items, open }: { items: Item[]; open: boolean }) {
             {item.text}
           </p>
         ) : item.type === "tool_call" ? (
-          <p key={index} className={styles.step}>
-            {item.status === "completed" ? (
-              <i className={styles.done}>
-                <Icon glyph={Check} size={10} />
-              </i>
-            ) : item.status === "failed" ? (
-              <Dot state="failed" />
-            ) : (
-              <Dot state="running" />
-            )}
-            <span>{item.title}</span>
-          </p>
+          <Step key={index} call={item} over={over} />
         ) : null,
       )}
     </details>

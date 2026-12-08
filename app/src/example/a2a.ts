@@ -239,9 +239,22 @@ async function run(turn: string, text: string, before?: Promise<void>) {
     ["thought.delta", { text: " to what they said." }],
     [
       "tool.call",
-      { id: "call-1", title: "echo ok", kind: "execute", status: "pending" },
+      {
+        id: "call-1",
+        title: "echo ok",
+        kind: "execute",
+        status: "pending",
+        input: { command: "echo ok" },
+      },
     ],
-    ["tool.update", { id: "call-1", status: "completed" }],
+    [
+      "tool.update",
+      {
+        id: "call-1",
+        status: "completed",
+        content: [{ type: "text", text: "ok\n" }],
+      },
+    ],
     ...`You said: “${text}”. This is the example installation, so that is all that I do.`
       .split(/(?<= )/)
       .map((piece, index): [string, TurnEvent["data"]] => [

@@ -137,14 +137,40 @@ export interface Part {
 // items too, which have a type of their own.
 export type Item =
   | { type: "message" | "thought"; text?: string }
-  | {
-      type: "tool_call";
-      id: string;
-      title?: string;
-      kind?: string;
-      status?: string;
-    }
+  | ToolCall
   | { type: "plan" | "approval" | "mcp_unsupported" };
+
+// A call of a tool, as the agent's harness tells it. Harnesses fill it
+// differently: what a call is about is in its title, its input or its
+// locations.
+export interface ToolCall {
+  type: "tool_call";
+  id: string;
+  title?: string;
+  // What the tool does: read, edit, delete, move, search, execute, think,
+  // fetch, or other.
+  kind?: string;
+  // pending, in_progress, completed, or failed.
+  status?: string;
+  // What the tool was given.
+  input?: unknown;
+  // What the call shows: texts, and the changes of files.
+  content?: ToolContent[];
+  // The files that the call is about.
+  locations?: { path: string; line?: number }[];
+  // The MCP server, by its ID, and its tool, if the call is of one.
+  mcp?: { server: string; tool: string };
+}
+
+// A piece of what a tool call shows: a text, or with a path the change of
+// a file, from its old text to its new one. Other types have other fields.
+export interface ToolContent {
+  type: string;
+  text?: string;
+  path?: string;
+  old_text?: string | null;
+  new_text?: string;
+}
 
 // What the server tells as something of a space changes: a session of the
 // space's agents as it is now, or what else changed, by its kind, and what
