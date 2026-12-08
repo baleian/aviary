@@ -666,6 +666,27 @@ test("says how a turn that did not complete is", async () => {
   // Who stopped a turn, if it was someone else.
   await user.click(screen.getByRole("link", { name: /legacy export/ }));
   expect(await screen.findByText("Stopped by Jiwoo Han")).toBeTruthy();
+  // A turn that failed with others after it is not sent again from there.
+  expect(screen.queryByRole("button", { name: "Send again" })).toBeNull();
+});
+
+test("says which turns the agent remembers no longer", async () => {
+  const user = userEvent.setup();
+  open("/s/platform/agents");
+  await user.click(await screen.findByRole("link", { name: /로그 수집/ }));
+  const session = await screen.findByRole("region", {
+    name: "로그 수집 파이프라인 지연 원인 분석",
+  });
+  // Once, under the last of the turns that it forgot.
+  const forgot = within(session).getByText(
+    "The agent no longer remembers these 2 turns",
+  );
+  const turns = within(session).getAllByRole("article");
+  expect(turns).toHaveLength(3);
+  expect(turns[1]!.nextElementSibling).toBe(forgot);
+  expect(
+    within(turns[1]!).getByText("the sandbox of the session is gone"),
+  ).toBeTruthy();
 });
 
 test("goes to the newest session of the person's own", async () => {
@@ -1534,4 +1555,31 @@ test("attaches files to a message, and shows them in the conversation", async ()
   ).toBeTruthy();
   await user.click(screen.getByRole("button", { name: "Close" }));
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+});
+
+test("sends the message of the newest turn again, if the turn failed", async () => {
+  const user = userEvent.setup();
+  open("/s/platform/agents");
+  await user.click(await screen.findByRole("link", { name: /payment SDK/ }));
+  const session = await screen.findByRole("region", {
+    name: "Bump the payment SDK to v4",
+  });
+  expect(within(session).getAllByRole("article")).toHaveLength(1);
+  await user.click(within(session).getByRole("button", { name: "Send again" }));
+  // The same message, as the session's next turn.
+  await waitFor(() =>
+    expect(within(session).getAllByRole("article")).toHaveLength(2),
+  );
+  expect(
+    within(session).getAllByText("Bump the payment SDK to v4."),
+  ).toHaveLength(2);
+  expect(
+    await within(session).findByText(
+      /You said: “Bump the payment SDK to v4\.”/,
+    ),
+  ).toBeTruthy();
+  // The turn that failed is the newest no longer.
+  expect(
+    within(session).queryByRole("button", { name: "Send again" }),
+  ).toBeNull();
 });

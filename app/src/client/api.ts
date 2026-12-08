@@ -115,6 +115,11 @@ export interface Turn extends TurnState {
   items?: Item[];
   // Whether the turn's items were lost.
   incomplete?: boolean;
+  // When the server learned that the agent remembers the turn no longer,
+  // as when its sandbox was lost: all of it, or what came after the
+  // request of its harness with this ID.
+  forgotten_at?: string;
+  forgotten_after?: string;
 }
 
 // A message, as A2A has it.

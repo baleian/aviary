@@ -1,5 +1,5 @@
 import { ChevronRight } from "lucide-react";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import type {
   Approval,
   Item,
@@ -27,7 +27,8 @@ import { amount, lasted } from "./when.ts";
 // the person who reads. onCancel takes a message back that still waits for
 // its turn, and
 // onAnswer answers a request of the turn with one of its options: both
-// for those who may act in the session.
+// for those who may act in the session. So is onAgain, which sends the
+// message of a turn that failed or waited too long again.
 export function TurnView({
   turn,
   mine,
@@ -35,6 +36,7 @@ export function TurnView({
   stoppedBy,
   onCancel,
   onAnswer,
+  onAgain,
 }: {
   turn: Turn;
   mine: boolean;
@@ -42,6 +44,7 @@ export function TurnView({
   stoppedBy?: string;
   onCancel?: () => void;
   onAnswer?: (request: string, option: string) => Promise<void>;
+  onAgain?: () => Promise<void>;
 }) {
   const { parts } = turn.message;
   const text = parts.flatMap((part) => part.text ?? []).join("\n");
@@ -136,6 +139,7 @@ export function TurnView({
           <p className={styles.state}>
             <Dot state="failed" />
             {turn.failure?.message ?? turn.failure?.reason ?? "Failed"}
+            {onAgain && <Again onAgain={onAgain} />}
           </p>
         )}
         {turn.state === "cancelled" && (
@@ -144,7 +148,16 @@ export function TurnView({
           </p>
         )}
         {turn.state === "expired" && (
-          <p className={styles.state}>Waited in the queue for too long</p>
+          <p className={styles.state}>
+            Waited in the queue for too long
+            {onAgain && <Again onAgain={onAgain} />}
+          </p>
+        )}
+        {/* The sandbox went back to where the turn asked a person. */}
+        {turn.forgotten_at && turn.forgotten_after && (
+          <p className={styles.state}>
+            The agent remembers this turn only as far as what it asked
+          </p>
         )}
         {turn.state === "completed" && turn.started_at && turn.ended_at && (
           <p className={styles.foot}>
@@ -161,6 +174,35 @@ export function TurnView({
         )}
       </div>
     </article>
+  );
+}
+
+// Sends the message of a turn again, and says why if the server did not
+// take it.
+function Again({ onAgain }: { onAgain: () => Promise<void> }) {
+  const [sending, setSending] = useState(false);
+  const [refused, setRefused] = useState<string>();
+  return (
+    <>
+      <button
+        type="button"
+        disabled={sending}
+        onClick={() => {
+          setSending(true);
+          setRefused(undefined);
+          onAgain()
+            .catch((error: unknown) =>
+              setRefused(
+                error instanceof Error ? error.message : String(error),
+              ),
+            )
+            .finally(() => setSending(false));
+        }}
+      >
+        Send again
+      </button>
+      {refused && <span className={styles.refused}>Not sent: {refused}</span>}
+    </>
   );
 }
 

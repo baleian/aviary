@@ -59,6 +59,24 @@
   padding: 4px 32px 40px;
 }
 
+/* Under the turns that the agent remembers no longer: a line across. */
+.forgotten {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 28px 0 0;
+  color: var(--ink-3);
+  font: var(--text-small);
+
+  &::before,
+  &::after {
+    flex: 1;
+    height: 1px;
+    background: var(--line);
+    content: "";
+  }
+}
+
 .earlier {
   align-self: center;
   height: 28px;

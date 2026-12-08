@@ -143,7 +143,7 @@ function work(thought: string, ...calls: (string | ToolCall)[]): Item[] {
 
 // A message and what the agent said and did for it, and how the turn is if
 // it has not completed.
-type Said = [string, Item[], Turn["state"]?];
+type Said = [string, Item[], Turn["state"]?, Partial<Turn>?];
 
 // A session of a space: the name of its agent, its title, the minutes since
 // its newest message, who opened it, and what was said in it.
@@ -339,7 +339,18 @@ const opened: Record<string, Opened[]> = {
     ["backend-engineer", "Bump the payment SDK to v4", 1570, ada, [["Bump the payment SDK to v4.", [{ type: "mcp_unsupported", servers: [{ id: id(6, 3, 0), name: "issue-tracker", transport: "sse" }] }, ...work("The changelog first.", { ...run("go get example.com/payments/v4", "go: example.com/payments/v4@v4.0.0: reading https://proxy.example.com/example.com/payments/v4/@v/v4.0.0.mod: 410 Gone"), status: "failed" })], "failed"]]],
     ["docs-writer", "API 문서의 예제 코드 갱신", 1690, ada, [updating]],
     ["qa-runner", "Triage last night's checkout errors", 1790, ada, [said("Triage last night's checkout errors.", "All 41 errors are one bug: a nil address on guest checkout.")]],
-    ["backend-engineer", "로그 수집 파이프라인 지연 원인 분석", 1950, ada, [said("로그 수집이 왜 늦는지 봐줘.", "배치 크기가 1로 설정돼 있었습니다. 500으로 올리니 지연이 사라졌습니다.")]],
+    ["backend-engineer", "로그 수집 파이프라인 지연 원인 분석", 1950, ada, [
+      // The sandbox was lost in the second turn: the agent remembers
+      // neither that turn nor the one before it.
+      [
+        "로그 수집이 왜 늦는지 봐줘.",
+        [{ type: "message", text: "수집기가 이벤트를 하나씩 보내고 있습니다. 배치 크기 설정을 보겠습니다." }],
+        "completed",
+        { forgotten_at: ago(1953) },
+      ],
+      ["배치 크기를 500으로 올려줘.", work("설정 파일을 고친다.", "grep -n batch config/collector.yaml"), "failed", { failure: { reason: "sandbox_lost", message: "the sandbox of the session is gone" }, forgotten_at: ago(1953) }],
+      said("처음부터 다시 봐줘. 로그 수집이 늦어.", "배치 크기가 1로 설정돼 있었습니다. 500으로 올리니 지연이 사라졌습니다."),
+    ]],
     ["release-helper", "Migrate cron jobs to the new scheduler", 2050, others[1]!, [["Migrate the cron jobs to the new scheduler.", [...work("Nine of the twelve are plain."), ...asking("kubectl apply -f cron/", "call-1")], "running"]]],
     ["reviewer", "Review: idempotency keys for webhooks", 2110, ada, [said("Review the idempotency keys for webhooks.", "Looks right. One nit: the key should outlive the retry window.")]],
     ["docs-writer", "Onboarding guide for new backend engineers", 4400, ada, [said("Write an onboarding guide for new backend engineers.", "The guide is in `docs/onboarding.md`.")]],
@@ -371,7 +382,7 @@ export const sessions: Session[] = Object.entries(opened).flatMap(
     rows.map(([agent, title, minutes, owner, saids], index): Session => {
       const session = id(4, spaceIndex, index);
       const told = saids.map(
-        ([message, items, state = "completed"], at): Turn => {
+        ([message, items, state = "completed", more], at): Turn => {
           // The turns of a session are a few minutes apart, and the newest is
           // as old as the session's newest message.
           const began = minutes + (saids.length - 1 - at) * 4;
@@ -414,6 +425,7 @@ export const sessions: Session[] = Object.entries(opened).flatMap(
               parts: [{ text: message }],
             },
             items,
+            ...more,
           };
         },
       );

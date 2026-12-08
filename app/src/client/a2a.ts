@@ -29,10 +29,10 @@ const STRUCTURED_INPUT =
   "https://github.com/a2aproject/experimental-ext-structured-input/tree/main/v1";
 
 // What a person sends an agent: a text, files that were uploaded for the
-// agent, or both.
+// agent or that a message of the session named, or both.
 export interface Sent {
   text: string;
-  files?: Uploaded[];
+  files?: Pick<Uploaded, "url" | "name" | "media_type">[];
 }
 
 // The message, as a turn has the one that began it.

@@ -1,7 +1,8 @@
 import { useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { type ErrorComponentProps, useParams } from "@tanstack/react-router";
 import { FileDiff, PanelRight } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef } from "react";
+import type { Sent } from "../../client/a2a.ts";
 import { ended } from "../../client/turn.ts";
 import type { Turn } from "../../client/api.ts";
 import { Notice } from "../../shell/Notice.tsx";
@@ -216,25 +217,48 @@ export function Conversation() {
               Earlier turns
             </button>
           )}
-          {shown.map((turn) => (
-            <TurnView
-              key={turn.id}
-              turn={turn}
-              mine={!turn.sender || turn.sender.subject === me.subject}
-              readying={readying?.turn === turn.id ? readying.state : undefined}
-              stoppedBy={
-                turn.cancelled_by && turn.cancelled_by.subject !== me.subject
-                  ? (turn.cancelled_by.name ?? turn.cancelled_by.subject)
-                  : undefined
-              }
-              onCancel={mine ? () => stop(turn.id) : undefined}
-              onAnswer={
-                mine
-                  ? (request, option) =>
-                      talk.answer(agentId, id, turn.id, request, option)
-                  : undefined
-              }
-            />
+          {shown.map((turn, index) => (
+            <Fragment key={turn.id}>
+              <TurnView
+                turn={turn}
+                mine={!turn.sender || turn.sender.subject === me.subject}
+                readying={
+                  readying?.turn === turn.id ? readying.state : undefined
+                }
+                stoppedBy={
+                  turn.cancelled_by && turn.cancelled_by.subject !== me.subject
+                    ? (turn.cancelled_by.name ?? turn.cancelled_by.subject)
+                    : undefined
+                }
+                onCancel={mine ? () => stop(turn.id) : undefined}
+                onAnswer={
+                  mine
+                    ? (request, option) =>
+                        talk.answer(agentId, id, turn.id, request, option)
+                    : undefined
+                }
+                onAgain={
+                  // The newest turn, if it failed or waited too long.
+                  mine &&
+                  !session.ended_at &&
+                  index === shown.length - 1 &&
+                  (turn.state === "failed" || turn.state === "expired")
+                    ? () => {
+                        atEnd.current = true;
+                        return talk.send(agentId, id, sent(turn));
+                      }
+                    : undefined
+                }
+              />
+              {forgotten(shown, index) > 0 && (
+                <p className={styles.forgotten}>
+                  The agent no longer remembers{" "}
+                  {forgotten(shown, index) === 1
+                    ? "this turn"
+                    : `these ${forgotten(shown, index)} turns`}
+                </p>
+              )}
+            </Fragment>
           ))}
         </div>
       </div>
@@ -254,6 +278,35 @@ export function Conversation() {
       )}
     </section>
   );
+}
+
+// What the turn's message said, to send it again: its text, and the files
+// that it names.
+function sent({ message }: Turn): Sent {
+  return {
+    text: message.parts.flatMap((part) => part.text ?? []).join("\n"),
+    files: message.parts.flatMap((part) =>
+      part.url === undefined
+        ? []
+        : {
+            url: part.url,
+            name: part.filename ?? "",
+            media_type: part.mediaType,
+          },
+    ),
+  };
+}
+
+// How many turns in a row, the last of them the one at the index, the
+// agent remembers no longer: none unless the run ends there. A turn of
+// which it remembers a part says so itself.
+function forgotten(turns: readonly Turn[], index: number): number {
+  const gone = (turn?: Turn) =>
+    turn?.forgotten_at !== undefined && turn.forgotten_after === undefined;
+  if (!gone(turns[index]) || gone(turns[index + 1])) return 0;
+  let run = 1;
+  while (gone(turns[index - run])) run++;
+  return run;
 }
 
 export function NoSuchSession() {
