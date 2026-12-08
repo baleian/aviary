@@ -139,7 +139,30 @@ export type Item =
   | { type: "message" | "thought"; text?: string }
   | ToolCall
   | Plan
-  | { type: "approval" | "mcp_unsupported" };
+  | Approval
+  | { type: "mcp_unsupported" };
+
+// A request of the agent's harness for a person's leave to call a tool,
+// by its ID in its turn: the call, and the answers that the harness
+// takes. Once someone has answered it has who did, and once the harness
+// has the answer, or the turn stopped before one came, the outcome.
+export interface Approval {
+  type: "approval";
+  id: string;
+  tool_call?: Omit<ToolCall, "type">;
+  options?: ApprovalOption[];
+  answered_by?: Person;
+  outcome?: "selected" | "cancelled";
+  // The option that was chosen.
+  option_id?: string;
+}
+
+export interface ApprovalOption {
+  id: string;
+  name?: string;
+  // allow_once, allow_always, reject_once, or reject_always.
+  kind?: string;
+}
 
 // The plan that the agent made for a turn, as it was last: what it means
 // to do, in order, and how far each is.

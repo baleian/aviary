@@ -27,6 +27,36 @@
     opacity: 0.5;
   }
 
+  &[data-tone="primary"] {
+    background: var(--ink-1);
+    box-shadow: none;
+    color: var(--sheet);
+
+    &:hover {
+      background: color-mix(in srgb, var(--ink-1), var(--sheet) 12%);
+    }
+
+    &:active {
+      background: color-mix(in srgb, var(--ink-1), var(--sheet) 22%);
+    }
+  }
+
+  &[data-tone="quiet"] {
+    background: none;
+    box-shadow: none;
+    color: var(--ink-2);
+    font-weight: 400;
+
+    &:hover {
+      background: var(--fill);
+      color: var(--ink-1);
+    }
+
+    &:active {
+      background: var(--fill-2);
+    }
+  }
+
   &[data-tone="danger"] {
     background: var(--red);
     box-shadow: none;

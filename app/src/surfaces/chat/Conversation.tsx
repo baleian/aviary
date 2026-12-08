@@ -206,6 +206,12 @@ export function Conversation() {
               turn={turn}
               mine={!turn.sender || turn.sender.subject === me.subject}
               onCancel={mine ? () => stop(turn.id) : undefined}
+              onAnswer={
+                mine
+                  ? (request, option) =>
+                      talk.answer(agentId, id, turn.id, request, option)
+                  : undefined
+              }
             />
           ))}
         </div>

@@ -549,8 +549,16 @@ test("reads a session: what was said, with what was done folded", async () => {
     ["원격에 푸시", "in_progress"],
     ["PR 열기", "pending"],
   ]);
-  expect(last.getByText("2 steps").closest("details")!.open).toBe(true);
-  expect(last.getByText("Waits for an answer")).toBeTruthy();
+  expect(last.getByText("3 steps").closest("details")!.open).toBe(true);
+  // What it waits for: the command that it means to run, and the answers.
+  const asked = last.getByRole("group", { name: "Waits for an answer" });
+  expect(within(asked).getByText("Run this command?")).toBeTruthy();
+  expect(within(asked).getByText("git push origin retry-backoff")).toBeTruthy();
+  expect(
+    within(asked)
+      .getAllByRole("button")
+      .map((button) => button.textContent),
+  ).toEqual(["Allow once", "Always allow", "Reject"]);
 });
 
 test("reads the earlier turns of a session a page at a time", async () => {
@@ -1161,4 +1169,78 @@ test("keeps what was written with its session until it is sent", async () => {
   await field("PR #482 리뷰: 캐시 무효화");
   await user.click(screen.getByRole("link", { name: /타입 오류/ }));
   expect((await field("결제 모듈 타입 오류 정리")).value).toBe("");
+});
+
+test("answers what a turn asks, and the turn goes on", async () => {
+  const user = userEvent.setup();
+  pacing.ms = 2;
+  open("/s/platform/agents");
+  // A turn that the person lets go on.
+  await user.click(await screen.findByRole("link", { name: /웹훅 발송/ }));
+  const pushed = await screen.findByRole("region", {
+    name: "웹훅 발송에 재시도와 백오프 넣기",
+  });
+  await user.click(within(pushed).getByRole("button", { name: "Allow once" }));
+  expect(await within(pushed).findByText("Done, as you allowed.")).toBeTruthy();
+  expect(
+    within(pushed).queryByRole("group", { name: "Waits for an answer" }),
+  ).toBeNull();
+  // What was asked is a line now, with the answer and who gave it.
+  const line = within(pushed).getByText("Asked").parentElement!;
+  expect(line.textContent).toBe(
+    "Askedgit push origin retry-backoffAllow once · Ada Kim",
+  );
+  expect(within(line).getByRole("img", { name: "Allowed" })).toBeTruthy();
+  await waitFor(() => expect(within(pushed).queryByText("Working")).toBeNull());
+  // The session waits for the person no longer.
+  const waits = () => screen.getByRole("region", { name: "Needs you" });
+  await waitFor(() =>
+    expect(
+      within(waits()).queryByRole("link", { name: /웹훅 발송/ }),
+    ).toBeNull(),
+  );
+
+  // A turn that the person does not let do what it asks.
+  await user.click(within(waits()).getByRole("link", { name: /Rotate/ }));
+  const rotated = await screen.findByRole("region", {
+    name: "Rotate the staging DB credentials",
+  });
+  expect(
+    within(rotated).getByText("vault kv get secret/staging/db", {
+      selector: "pre",
+    }),
+  ).toBeTruthy();
+  await user.click(within(rotated).getByRole("button", { name: "Reject" }));
+  expect(
+    await within(rotated).findByText("I left it, as you said."),
+  ).toBeTruthy();
+  expect(
+    within(within(rotated).getByText("Asked").parentElement!).getByRole("img", {
+      name: "Not allowed",
+    }),
+  ).toBeTruthy();
+});
+
+test("shows what a turn asks to those who may not answer", async () => {
+  const user = userEvent.setup();
+  open("/s/platform/agents");
+  await user.click(await screen.findByRole("radio", { name: "All" }));
+  // The session of someone else waits for them: it is with its day.
+  const theirs = await screen.findByRole("link", { name: /Migrate cron jobs/ });
+  expect(theirs.closest("section")!.getAttribute("aria-label")).not.toBe(
+    "Needs you",
+  );
+  expect(
+    within(theirs).getByRole("img", { name: "Waits for an answer" }),
+  ).toBeTruthy();
+  await user.click(theirs);
+  const session = await screen.findByRole("region", {
+    name: "Migrate cron jobs to the new scheduler",
+  });
+  const asked = within(session).getByRole("group", {
+    name: "Waits for an answer",
+  });
+  expect(within(asked).getByText("kubectl apply -f cron/")).toBeTruthy();
+  expect(within(asked).queryByRole("button")).toBeNull();
+  expect(within(session).getByText("Waits for an answer")).toBeTruthy();
 });

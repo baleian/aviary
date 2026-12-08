@@ -1,25 +1,35 @@
 import { ChevronRight } from "lucide-react";
-import type { Item, Plan as PlanItem, Turn } from "../../client/api.ts";
+import type {
+  Approval,
+  Item,
+  Plan as PlanItem,
+  Turn,
+} from "../../client/api.ts";
 import { Dot } from "../../ui/Dot.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { Prose } from "../../ui/Prose.tsx";
+import { Ask } from "./Ask.tsx";
 import { Plan } from "./Plan.tsx";
-import { Step } from "./Steps.tsx";
+import { Asked, Step } from "./Steps.tsx";
 import styles from "./TurnView.module.css";
 import { amount, lasted } from "./when.ts";
 
 // A turn: the message that began it, and then what the agent said, with
 // what it thought and did before each thing that it said folded into a
-// line. mine tells whether the person who reads sent the message, and
-// onCancel takes a message back that still waits for its turn.
+// line. mine tells whether the person who reads sent the message.
+// onCancel takes a message back that still waits for its turn, and
+// onAnswer answers a request of the turn with one of its options: both
+// for those who may act in the session.
 export function TurnView({
   turn,
   mine,
   onCancel,
+  onAnswer,
 }: {
   turn: Turn;
   mine: boolean;
   onCancel?: () => void;
+  onAnswer?: (request: string, option: string) => Promise<void>;
 }) {
   const text = turn.message.parts.flatMap((part) => part.text ?? []).join("\n");
   const files = turn.message.parts.flatMap((part) => part.filename ?? []);
@@ -63,10 +73,10 @@ export function TurnView({
               key={index}
               items={block}
               // What a turn is doing now shows as it is done.
-              open={!ended && index === all.length - 1}
+              open={!ended && index === all.findLastIndex(Array.isArray)}
               over={ended}
             />
-          ) : (
+          ) : block.type === "plan" ? (
             // The plan of a turn that goes on shows how far the turn is.
             <Plan
               key={index}
@@ -74,12 +84,19 @@ export function TurnView({
               open={!ended}
               over={ended}
             />
+          ) : (
+            <Ask
+              key={index}
+              request={block}
+              onAnswer={onAnswer && ((option) => onAnswer(block.id, option))}
+            />
           ),
         )}
         {turn.incomplete && (
           <p className={styles.state}>The record of this turn was lost.</p>
         )}
-        {turn.state === "running" && (
+        {/* What a turn waits for is above, with the answers to give. */}
+        {turn.state === "running" && !(turn.waiting && onAnswer) && (
           <p className={styles.state}>
             <Dot state={turn.waiting ? "waiting" : "running"} />
             {turn.waiting ? "Waits for an answer" : "Working"}
@@ -138,21 +155,26 @@ function Work({
           </p>
         ) : item.type === "tool_call" ? (
           <Step key={index} call={item} over={over} />
+        ) : item.type === "approval" ? (
+          <Asked key={index} request={item} />
         ) : null,
       )}
     </details>
   );
 }
 
-// The items of a turn as what the agent said, each a text, its plan, and
-// between them what it thought and did, each run of it a list.
-function blocks(items: Item[]): (string | Item[] | PlanItem)[] {
-  const all: (string | Item[] | PlanItem)[] = [];
+// The items of a turn as what the agent said, each a text, its plan, what
+// it asks a person and no one has answered, and between them what it
+// thought and did, each run of it a list.
+function blocks(items: Item[]): (string | Item[] | PlanItem | Approval)[] {
+  const all: (string | Item[] | PlanItem | Approval)[] = [];
   for (const item of items) {
     const last = all.at(-1);
     if (item.type === "message") {
       if (item.text) all.push(item.text);
     } else if (item.type === "plan") {
+      all.push(item);
+    } else if (item.type === "approval" && !item.outcome && !item.answered_by) {
       all.push(item);
     } else if (Array.isArray(last)) {
       last.push(item);

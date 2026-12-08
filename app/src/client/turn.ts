@@ -52,9 +52,26 @@ export function after(turn: Turn, { type, data }: TurnEvent, at: string): Turn {
       };
     }
     case "approval.requested":
-      return { ...turn, waiting: true };
-    case "approval.resolved":
-      return { ...turn, waiting: false };
+      return {
+        ...turn,
+        waiting: true,
+        items: [...items, { ...data, type: "approval" } as Item],
+      };
+    case "approval.resolved": {
+      // The request has its outcome. The turn waits on if another does.
+      const resolved = items.map((item) =>
+        item.type === "approval" && item.id === data.id
+          ? ({ ...item, ...data, type: "approval" } as Item)
+          : item,
+      );
+      return {
+        ...turn,
+        items: resolved,
+        waiting: resolved.some(
+          (item) => item.type === "approval" && !item.outcome,
+        ),
+      };
+    }
     case "turn.completed":
       return {
         ...turn,

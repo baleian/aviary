@@ -101,6 +101,26 @@ const senderTest = [
   "",
 ].join("\n");
 
+// A command that an agent means to run, and its harness's request for a
+// person's leave to.
+const asking = (command: string, call: string): Item[] => {
+  const pending = { ...run(command), id: call, status: "pending" };
+  const { type: _, ...asked } = pending;
+  return [
+    pending,
+    {
+      type: "approval",
+      id: "1",
+      tool_call: asked,
+      options: [
+        { id: "allow", name: "Allow once", kind: "allow_once" },
+        { id: "always", name: "Always allow", kind: "allow_always" },
+        { id: "reject", name: "Reject", kind: "reject_once" },
+      ],
+    },
+  ];
+};
+
 // What an agent did before it answered: what it thought, and the tools
 // that it called. A text is a command that it ran.
 function work(thought: string, ...calls: (string | ToolCall)[]): Item[] {
@@ -144,6 +164,7 @@ const pushing: Item[] = [
     ),
     'git commit -am "webhooks: retry with backoff"',
   ),
+  ...asking("git push origin retry-backoff", "call-3"),
 ];
 
 const webhooks: Said[] = [
@@ -225,7 +246,7 @@ const opened: Record<string, Opened[]> = {
   ],
   platform: [
     ["backend-engineer", "웹훅 발송에 재시도와 백오프 넣기", 2, ada, webhooks],
-    ["reviewer", "Rotate the staging DB credentials", 3, ada, [["Rotate the staging DB credentials.", work("The credentials are in the secret store.", "vault kv get secret/staging/db"), "running"]]],
+    ["reviewer", "Rotate the staging DB credentials", 3, ada, [["Rotate the staging DB credentials.", [...work("The credentials are in the secret store."), ...asking("vault kv get secret/staging/db", "call-1")], "running"]]],
     ["incident-scribe", "Summarize last week's incident reports", 5, ada, incidents],
     ["backend-engineer", "결제 모듈 타입 오류 정리", 46, ada, [said("결제 모듈의 타입 오류를 정리해줘.", "타입 오류 12건을 고쳤습니다. 모두 `Amount`를 `int64`로 다루던 곳입니다.")]],
     ["reviewer", "PR #482 리뷰: 캐시 무효화", 68, ada, [said("PR #482를 리뷰해줘.", "캐시 키에 테넌트 ID가 빠져 있습니다. 다른 테넌트의 값이 나올 수 있어요.")]],
@@ -238,7 +259,7 @@ const opened: Record<string, Opened[]> = {
     ["docs-writer", "API 문서의 예제 코드 갱신", 1690, ada, [said("API 문서의 예제 코드를 갱신해줘.", "예제 23개를 v2 클라이언트로 바꿨습니다.")]],
     ["qa-runner", "Triage last night's checkout errors", 1790, ada, [said("Triage last night's checkout errors.", "All 41 errors are one bug: a nil address on guest checkout.")]],
     ["backend-engineer", "로그 수집 파이프라인 지연 원인 분석", 1950, ada, [said("로그 수집이 왜 늦는지 봐줘.", "배치 크기가 1로 설정돼 있었습니다. 500으로 올리니 지연이 사라졌습니다.")]],
-    ["release-helper", "Migrate cron jobs to the new scheduler", 2050, others[1]!, [said("Migrate the cron jobs to the new scheduler.", "Nine of the twelve jobs are migrated. Three need a secret that I cannot read.")]],
+    ["release-helper", "Migrate cron jobs to the new scheduler", 2050, others[1]!, [["Migrate the cron jobs to the new scheduler.", [...work("Nine of the twelve are plain."), ...asking("kubectl apply -f cron/", "call-1")], "running"]]],
     ["reviewer", "Review: idempotency keys for webhooks", 2110, ada, [said("Review the idempotency keys for webhooks.", "Looks right. One nit: the key should outlive the retry window.")]],
     ["docs-writer", "Onboarding guide for new backend engineers", 4400, ada, [said("Write an onboarding guide for new backend engineers.", "The guide is in `docs/onboarding.md`.")]],
     ["backend-engineer", "세션 만료 버그 재현", 4500, ada, [said("세션 만료 버그를 재현해줘.", "재현했습니다. 시계가 UTC가 아닌 노드에서만 일어납니다.")]],
@@ -278,7 +299,9 @@ export const sessions: Session[] = Object.entries(opened).flatMap(
             id: id(5, spaceIndex, index * 100 + at),
             seq: at + 1,
             state,
-            ...(state === "running" && items.length > 1 && { waiting: true }),
+            ...(items.some((item) => item.type === "approval") && {
+              waiting: true,
+            }),
             created_at: ago(began),
             ...(state !== "queued" && { started_at: ago(began - 0.05) }),
             ...(ended && {

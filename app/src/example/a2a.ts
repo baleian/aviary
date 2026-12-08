@@ -1,7 +1,7 @@
 // The agents of the example installation over the A2A protocol, as the API
 // serves them over HTTP+JSON. An agent thinks for a moment, runs a command
 // and says what it was told: enough to see a turn run.
-import type { Person, Session, Turn } from "../client/api.ts";
+import type { Approval, Person, Session, Turn } from "../client/api.ts";
 import { after, ended, type TurnEvent } from "../client/turn.ts";
 import { changed } from "./events.ts";
 import { agents, id, me } from "./installation.ts";
@@ -62,9 +62,18 @@ export function converse(url: URL, init?: RequestInit): Response | null {
   }
   if (path === "/message:stream" && method === "POST") {
     const { message } = JSON.parse(String(init!.body)) as {
-      message: { contextId?: string; parts: { text?: string }[] };
+      message: {
+        contextId?: string;
+        taskId?: string;
+        parts: { text?: string; data?: { option?: string } }[];
+      };
     };
     const text = message.parts.map((part) => part.text ?? "").join("\n");
+    // A message to a task answers what the task asks.
+    if (message.taskId) {
+      const chosen = message.parts.find((part) => part.data)?.data?.option;
+      return answer(message.taskId, chosen ?? text.trim());
+    }
     const sender = { issuer: me.issuer!, subject: me.subject!, name: me.name };
     return stream(begin(agent.id, message.contextId, text, sender));
   }
@@ -130,7 +139,7 @@ function task(turn: Turn) {
       [ACTIVITY]: {
         ...record,
         session_id: session.id,
-        ...(waiting && { approvals: [{ id: "1" }] }),
+        ...(waiting && { approvals: asked(turn) }),
       },
     },
   };
@@ -194,41 +203,115 @@ function begin(
   return turn;
 }
 
+// Tells the streams of the turn what happens in it, or with null that no
+// more does.
+function tell(turn: string, response: object | null) {
+  for (const told of streams.get(turn) ?? []) told(response);
+  if (response === null) streams.delete(turn);
+}
+
+// Has the event happen in the turn, and tells the turn's streams.
+function happen(turn: string, type: string, data: TurnEvent["data"] = {}) {
+  const { state, waiting } = keep(after(found(turn)!, { type, data }, now()));
+  const event = {
+    taskId: turn,
+    contextId: sessionOf(turn).id,
+    metadata: { [ACTIVITY]: { type, data } },
+  };
+  tell(
+    turn,
+    type === "message.delta"
+      ? {
+          artifactUpdate: {
+            ...event,
+            artifact: {
+              artifactId: "response",
+              name: "response",
+              parts: [{ text: data.text }],
+            },
+            append: true,
+          },
+        }
+      : {
+          statusUpdate: {
+            ...event,
+            status: {
+              state: waiting ? "TASK_STATE_INPUT_REQUIRED" : states[state],
+              timestamp: now(),
+            },
+          },
+        },
+  );
+}
+
+// What the agent says, a word at a time.
+function saying(text: string): [string, TurnEvent["data"]][] {
+  return text
+    .split(/(?<= )/)
+    .map((piece, index) => [
+      "message.delta",
+      { text: piece, ...(index === 0 && { begins: true }) },
+    ]);
+}
+
+// The requests of the turn that wait for a person.
+function asked(turn: Turn): Approval[] {
+  return (turn.items ?? []).filter(
+    (item): item is Approval => item.type === "approval" && !item.outcome,
+  );
+}
+
+// Takes the option as the answer to what the turn asks, and answers with
+// the stream of the turn's task as it goes on: the tool that was asked
+// about is called if the option allows it.
+function answer(id: string, option: string): Response {
+  const turn = found(id);
+  const [request] = turn ? asked(turn) : [];
+  const chosen = request?.options?.find(
+    (other) => other.id === option || other.name === option,
+  );
+  if (!turn || !request || !chosen) {
+    return refused(400, "the task waits for no such answer");
+  }
+  const person = { issuer: me.issuer!, subject: me.subject!, name: me.name };
+  const answered = keep({
+    ...turn,
+    waiting: false,
+    items: turn.items!.map((item) =>
+      item === request ? { ...request, answered_by: person } : item,
+    ),
+  });
+  const allowed = chosen.kind?.startsWith("allow") ?? false;
+  const call = request.tool_call?.id;
+  void (async () => {
+    const steps: [string, TurnEvent["data"]][] = [
+      [
+        "approval.resolved",
+        { id: request.id, outcome: "selected", option_id: chosen.id },
+      ],
+      ...(call
+        ? ([
+            [
+              "tool.update",
+              { id: call, status: allowed ? "completed" : "failed" },
+            ],
+          ] as [string, TurnEvent["data"]][])
+        : []),
+      ...saying(allowed ? "Done, as you allowed." : "I left it, as you said."),
+    ];
+    for (const [type, data] of steps) {
+      await pause(pacing.ms);
+      happen(id, type, data);
+    }
+    happen(id, "turn.completed", { stop_reason: "end_turn" });
+    tell(id, null);
+  })();
+  return stream(answered);
+}
+
 // Runs the turn to its end, once the turn before it in its session has
 // ended, and tells its streams what happens in it.
 async function run(turn: string, text: string, before?: Promise<void>) {
-  const session = sessionOf(turn);
-  const tell = (response: object | null) => {
-    for (const told of streams.get(turn) ?? []) told(response);
-  };
-  const happen = (type: string, data: TurnEvent["data"] = {}) => {
-    const { state } = keep(after(found(turn)!, { type, data }, now()));
-    const event = {
-      taskId: turn,
-      contextId: session.id,
-      metadata: { [ACTIVITY]: { type, data } },
-    };
-    tell(
-      type === "message.delta"
-        ? {
-            artifactUpdate: {
-              ...event,
-              artifact: {
-                artifactId: "response",
-                name: "response",
-                parts: [{ text: data.text }],
-              },
-              append: true,
-            },
-          }
-        : {
-            statusUpdate: {
-              ...event,
-              status: { state: states[state], timestamp: now() },
-            },
-          },
-    );
-  };
   // A turn waits for the one before it, unless it is told to stop.
   let free = before === undefined;
   void before?.then(() => (free = true));
@@ -255,27 +338,23 @@ async function run(turn: string, text: string, before?: Promise<void>) {
         content: [{ type: "text", text: "ok\n" }],
       },
     ],
-    ...`You said: “${text}”. This is the example installation, so that is all that I do.`
-      .split(/(?<= )/)
-      .map((piece, index): [string, TurnEvent["data"]] => [
-        "message.delta",
-        { text: piece, ...(index === 0 && { begins: true }) },
-      ]),
+    ...saying(
+      `You said: “${text}”. This is the example installation, so that is all that I do.`,
+    ),
   ];
   for (const [type, data] of steps) {
     await pause(pacing.ms);
     if (stopped.has(turn)) break;
-    happen(type, data);
+    happen(turn, type, data);
   }
-  if (stopped.has(turn)) happen("turn.cancelled");
+  if (stopped.has(turn)) happen(turn, "turn.cancelled");
   else {
-    happen("turn.completed", {
+    happen(turn, "turn.completed", {
       stop_reason: "end_turn",
       usage: { total_tokens: 1260, input_tokens: 1200, output_tokens: 60 },
     });
   }
-  tell(null);
-  streams.delete(turn);
+  tell(turn, null);
 }
 
 // Answers with the stream of the turn's task: the task as it is, and then

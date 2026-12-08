@@ -1,0 +1,41 @@
+/* What waits for the person stands out from the sheet: a card. */
+.ask {
+  display: grid;
+  gap: 10px;
+  padding: 12px 14px 14px;
+  border-radius: 12px;
+  background: var(--raised);
+  box-shadow: var(--shadow-card);
+
+  & pre {
+    margin: 0;
+    padding: 8px 12px;
+    border-radius: var(--r-control);
+    background: var(--fill);
+    font: 400 12px/20px var(--mono);
+    letter-spacing: 0;
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+  }
+}
+
+.question {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin: 0;
+  font-weight: 500;
+}
+
+.options {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.refused {
+  margin: 0;
+  color: var(--red-ink);
+}

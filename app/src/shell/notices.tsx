@@ -16,9 +16,7 @@ export function Waiting({ title = "Loading" }: { title?: string }) {
   return (
     <Notice>
       <p className={notice.waiting} role="status">
-        <span aria-hidden>
-          <Dot state="running" />
-        </span>
+        <Dot state="running" silent />
         {title}
       </p>
     </Notice>

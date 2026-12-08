@@ -59,7 +59,16 @@ summary.step {
   font: var(--text-small);
 }
 
-/* How a call went. */
+/* What a request was answered, at the end of its line. */
+.answered {
+  flex: none;
+  margin-left: auto;
+  color: var(--ink-3);
+  font: var(--text-small);
+}
+
+/* How a call went: the marks are in boxes of one size. */
+.mark,
 .done,
 .failed,
 .left {

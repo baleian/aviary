@@ -1,6 +1,6 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import type { Session } from "../../client/api.ts";
+import type { Me, Session } from "../../client/api.ts";
 import { useApi, useMe, useSpace } from "../../shell/queries.ts";
 import { useSettings } from "../../shell/settings.ts";
 import { Mark } from "../../ui/Mark.tsx";
@@ -28,7 +28,8 @@ export function SessionList() {
 
 function Sessions({ space }: { space: string }) {
   const api = useApi();
-  const signedIn = useMe().kind === "person";
+  const me = useMe();
+  const signedIn = me.kind === "person";
   const [settings, change] = useSettings();
   const mine = signedIn && settings.sessions === "mine";
   const sessions = useInfiniteQuery(sessionsQuery(api, space, mine));
@@ -69,7 +70,7 @@ function Sessions({ space }: { space: string }) {
       {sessions.isSuccess && listed.length === 0 && (
         <p className={styles.note}>No sessions</p>
       )}
-      {groups(listed).map(([name, group]) => (
+      {groups(listed, me).map(([name, group]) => (
         <section key={name} aria-label={name}>
           <h2>{name}</h2>
           {group.map((session) => (
@@ -106,19 +107,23 @@ function Sessions({ space }: { space: string }) {
   );
 }
 
-// The sessions in groups, in their order: those that wait for the person,
-// today's, yesterday's, and the rest.
-function groups(sessions: Session[]): [string, Session[]][] {
+// The sessions in groups, in their order: those that wait for the person
+// to answer, today's, yesterday's, and the rest.
+function groups(sessions: Session[], me: Me): [string, Session[]][] {
   const named = new Map<string, Session[]>();
   for (const session of sessions) {
     const days = daysAgo(session.active_at);
-    const name = session.last_turn?.waiting
-      ? "Needs you"
-      : days <= 0
-        ? "Today"
-        : days === 1
-          ? "Yesterday"
-          : "Earlier";
+    // A session of someone else waits for them.
+    const answers =
+      me.kind === "anyone" || me.admin || session.owner?.subject === me.subject;
+    const name =
+      session.last_turn?.waiting && answers
+        ? "Needs you"
+        : days <= 0
+          ? "Today"
+          : days === 1
+            ? "Yesterday"
+            : "Earlier";
     named.set(name, [...(named.get(name) ?? []), session]);
   }
   return ["Needs you", "Today", "Yesterday", "Earlier"].flatMap((name) =>
