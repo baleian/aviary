@@ -42,7 +42,9 @@ export const web: Platform = {
         typeof config === "object" &&
         config !== null &&
         "client_id" in config &&
-        typeof config.client_id === "string"
+        typeof config.client_id === "string" &&
+        // What serves the app names no client with an empty one.
+        config.client_id !== ""
       ) {
         return { client_id: config.client_id };
       }

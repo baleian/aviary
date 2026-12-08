@@ -62,6 +62,7 @@ GO_IMAGE := $(DOCKER_IO)/library/golang:1.27.4-trixie@sha256:b54b2639de8c1bfe538
 SQLC_IMAGE := $(DOCKER_IO)/sqlc/sqlc:1.31.1@sha256:70f53171d27b2424e9358869975455a6e955a5aa8e58a998a270a6e34e525537
 
 SUPERVISOR_IMAGE := aviary-supervisor:dev
+APP_IMAGE := aviary-app:dev
 SUBSTRATE_KEYS_IMAGE := aviary-substrate-keys:dev
 MOCK_LLM_IMAGE := aviary-mock-llm:dev
 RUNNER_IMAGE := aviary-runner:dev
@@ -114,7 +115,13 @@ IN_SERVICES := --network aviary-test-supervisor-$(CHECKOUT)_default \
 	--env AVIARY_TEST_REDIS_URL=redis://default:test@events-redis:6379 \
 	--env AVIARY_TEST_OPENBAO_URL=http://secrets-openbao:8200
 
-.PHONY: sqlc lint test test-supervisor test-cli test-mock-llm test-chart test-runner test-harness test-docs docs docs-dev app-dev app-lint app-test cli chart cluster-up cluster-down build images deploy gvisor keycloak openbao headlamp grafana e2e e2e-up e2e-run e2e-down
+# The server of the app's image, which the tests of the server run with the
+# image's configuration, and what joins the tests to it as its API.
+NGINX_IMAGE = $(DOCKER_IO)/$(shell sed -n 's/^FROM [^ ]*\/\(nginxinc[^ ]*\).*/\1/p' images/app/Dockerfile)
+APP_SERVERS = NGINX_IMAGE=$(NGINX_IMAGE) docker compose --file test/app/compose.yaml --project-name aviary-test-app-$(CHECKOUT)
+AMONG_APP_SERVERS := --network aviary-test-app-$(CHECKOUT)_default --env AVIARY_TEST_APP=1 --network-alias api.test
+
+.PHONY: sqlc lint test test-supervisor test-cli test-mock-llm test-chart test-runner test-harness test-docs docs docs-dev app app-dev app-lint app-test app-test-server cli chart cluster-up cluster-down build images deploy gvisor keycloak openbao headlamp grafana e2e e2e-up e2e-run e2e-down
 
 # Generates the Go code of the SQL queries. Run it after changing a query or
 # a migration.
@@ -270,6 +277,33 @@ app-lint: app/node_modules/.package-lock.json
 # Runs the app's tests, on the example installation.
 app-test: app/node_modules/.package-lock.json
 	cd app && npm test
+
+# Tests the server of the app's image: nginx with the image's configuration,
+# in front of an API that the tests serve, and alone.
+app-test-server: TESTS ?= ./test/app/...
+app-test-server:
+	mkdir -p .out/app/assets
+	echo '<!doctype html><title>the app</title>' > .out/app/index.html
+	printf '%4096s' '' > .out/app/assets/app.js
+	$(APP_SERVERS) up --detach --force-recreate
+	$(call GO,$(AMONG_APP_SERVERS)) $(GO_TEST) $(TESTS); \
+		status=$$?; [ $$status = 0 ] || $(APP_SERVERS) logs --no-color --tail 40; \
+		$(APP_SERVERS) down --volumes; exit $$status
+
+# Builds the app and installs it in the local cluster at
+# http://localhost:8082, after make deploy. Its server passes the requests
+# under /v1 and /a2a on to the API. A cluster that was made before the app's
+# port was mapped needs make cluster-down cluster-up for it. The image ID
+# annotation restarts the pod when the image changes.
+app:
+	$(BUILD) --file images/app/Dockerfile --tag $(APP_IMAGE) .
+	kind load docker-image --name $(CLUSTER) $(APP_IMAGE)
+	$(KUBECTL) apply --filename hack/kind/app.yaml
+	image=$$(docker image inspect --format '{{.Id}}' $(APP_IMAGE)) && \
+	$(KUBECTL) --namespace aviary-system patch deployment aviary-app --type merge \
+		--patch '{"spec": {"template": {"metadata": {"annotations": {"aviary.io/image-id": "'$$image'"}}}}}'
+	$(KUBECTL) --namespace aviary-system rollout status deployment/aviary-app --timeout 120s
+	@echo "The app is at http://localhost:8082"
 
 # Packages the chart, with Substrate, as .out/aviary-<version>.tgz.
 chart: $(CHART_SUBSTRATE)

@@ -1,0 +1,26 @@
+# The server of the app's image, run twice with the image's configuration:
+# in front of an API, and alone. `make app-test-server` sets NGINX_IMAGE to
+# the image's server and writes placeholder files of the app to .out/app.
+services:
+  fronting: &server
+    image: ${NGINX_IMAGE}
+    environment:
+      AVIARY_API: http://api.test:8080/
+      AVIARY_CLIENT_ID: aviary-app
+    # nginx does not start until it can resolve the API's host, which the
+    # tests serve.
+    restart: on-failure
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /etc/nginx/conf.d:uid=101,gid=101
+    volumes:
+      - ../../images/app/19-api.envsh:/docker-entrypoint.d/19-api.envsh:ro
+      - ../../images/app/default.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - ../../images/app/config.json.template:/etc/nginx/templates/config.json.template:ro
+      - ../../.out/app:/usr/share/nginx/html:ro
+  alone:
+    <<: *server
+    environment:
+      AVIARY_API: ""
+      AVIARY_CLIENT_ID: ""

@@ -1,0 +1,5 @@
+*
+!images/app
+!app
+app/dist
+app/node_modules
