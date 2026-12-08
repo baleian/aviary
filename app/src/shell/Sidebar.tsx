@@ -6,6 +6,7 @@ import { Nav } from "./Nav.tsx";
 import { useInSettings, useSettings } from "./settings.ts";
 import styles from "./Sidebar.module.css";
 import { SpaceSwitcher } from "./SpaceSwitcher.tsx";
+import { SessionList } from "../surfaces/chat/SessionList.tsx";
 import { Who } from "./Who.tsx";
 
 // The sidebar is on the desk itself, not on a sheet. Collapsed, it is a
@@ -15,7 +16,8 @@ import { Who } from "./Who.tsx";
 export function Sidebar() {
   const [settings, change] = useSettings();
   const collapsed = settings.sidebar === "collapsed";
-  const Lead = useInSettings() ? Back : SpaceSwitcher;
+  const inSettings = useInSettings();
+  const Lead = inSettings ? Back : SpaceSwitcher;
   return (
     <aside className={styles.sidebar} data-collapsed={collapsed || undefined}>
       <div className={styles.top}>
@@ -37,6 +39,7 @@ export function Sidebar() {
       </div>
       {collapsed && <Lead collapsed />}
       <Nav collapsed={collapsed} />
+      {!collapsed && !inSettings && <SessionList />}
       <Who collapsed={collapsed} />
     </aside>
   );

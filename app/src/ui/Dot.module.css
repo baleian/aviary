@@ -1,0 +1,34 @@
+.dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+
+/* An arc that turns. */
+.running {
+  width: 10px;
+  height: 10px;
+  border: 1.5px solid var(--fill-3);
+  border-top-color: var(--sky-deep);
+  animation: turn 0.9s linear infinite;
+}
+
+.waiting {
+  background: var(--canary);
+  box-shadow: 0 0 0 0.5px var(--canary-edge);
+}
+
+.queued {
+  box-shadow: inset 0 0 0 1.5px var(--ink-4);
+}
+
+.failed {
+  background: var(--red);
+}
+
+@keyframes turn {
+  to {
+    rotate: 1turn;
+  }
+}

@@ -55,6 +55,56 @@ test("lists the agents of a space", async () => {
   ]);
 });
 
+test("lists the sessions of a space a page at a time", async () => {
+  const sessions = [
+    {
+      id: "0193a8b0-4f1c-7b22-8e6d-91a3c5f7e2b4",
+      agent_id: "0193a8b0-3e4f-7051-8c6d-7e8f9a0b1c2d",
+      created_at: "2026-12-01T09:00:01Z",
+      active_at: "2026-12-01T09:00:12.48Z",
+    },
+  ];
+  const { send, requests } = answering(() => Response.json({ sessions }));
+  const api = new Api("http://api.test", send);
+  expect(await api.sessions("default")).toEqual(sessions);
+  await api.sessions("default", { before: sessions[0], mine: true });
+  expect(requests.map((request) => new URL(request.url).search)).toEqual([
+    "?order=active&limit=50",
+    "?order=active&limit=50&mine=true&before=2026-12-01T09%3A00%3A12.48Z%2C0193a8b0-4f1c-7b22-8e6d-91a3c5f7e2b4",
+  ]);
+  expect(new URL(requests[0]!.url).pathname).toBe(
+    "/v1/spaces/default/sessions",
+  );
+});
+
+test("lists the turns of a session a page at a time", async () => {
+  const turns = [
+    {
+      id: "0193a8b0-5d2e-7c41-9f3a-2b6c8e1d4a70",
+      seq: 21,
+      state: "completed",
+      created_at: "2026-12-01T09:00:01Z",
+      message: {
+        messageId: "0193a8b0-5c11-7a20-b4d3-6e2f8a9c0d15",
+        role: "ROLE_USER",
+        parts: [{ text: "Clean the build." }],
+      },
+      items: [{ type: "message", text: "Done." }],
+    },
+  ];
+  const { send, requests } = answering(() => Response.json({ turns }));
+  const api = new Api("http://api.test", send);
+  expect(await api.turns("a-session")).toEqual(turns);
+  await api.turns("a-session", 21);
+  expect(requests.map((request) => new URL(request.url).search)).toEqual([
+    "?limit=20",
+    "?limit=20&before=21",
+  ]);
+  expect(new URL(requests[0]!.url).pathname).toBe(
+    "/v1/sessions/a-session/turns",
+  );
+});
+
 test("throws the refusal of the API", async () => {
   const { send } = answering(() =>
     Response.json(

@@ -1,0 +1,68 @@
+.conversation {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+}
+
+.head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  height: 48px;
+  padding: 0 16px;
+  white-space: nowrap;
+
+  & h1 {
+    min-width: 0;
+    margin: 0;
+    overflow: hidden;
+    font: var(--text);
+    font-weight: 500;
+    text-overflow: ellipsis;
+  }
+}
+
+.agent {
+  color: var(--ink-2);
+}
+
+.slash {
+  color: var(--ink-4);
+}
+
+.ended {
+  color: var(--ink-3);
+}
+
+.thread {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+/* What is said reads in a column, however wide the sheet. */
+.column {
+  display: flex;
+  flex-direction: column;
+  max-width: 784px;
+  margin: 0 auto;
+  padding: 4px 32px 40px;
+}
+
+.earlier {
+  align-self: center;
+  height: 28px;
+  margin-top: 8px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--r-control);
+  background: none;
+  color: var(--ink-3);
+  font: var(--text-small);
+
+  &:hover {
+    background: var(--fill);
+    color: var(--ink-1);
+  }
+}

@@ -39,3 +39,14 @@
     font-weight: 500;
   }
 }
+
+.small .choice {
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 5px;
+  font: var(--text-small);
+
+  &[data-checked] {
+    font-weight: 500;
+  }
+}

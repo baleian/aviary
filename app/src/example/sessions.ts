@@ -1,0 +1,224 @@
+// The sessions of the example installation, and what was said in them.
+// Their times are counted back from now, so that some are of today.
+import type { Item, Person, Session, Turn } from "../client/api.ts";
+import { agents, id, me } from "./installation.ts";
+
+const now = Date.now();
+const ago = (minutes: number) => new Date(now - minutes * 60_000).toISOString();
+
+const ada: Person = { issuer: me.issuer!, subject: me.subject!, name: me.name };
+const others: Person[] = ["Jiwoo Han", "Minseo Park", "ci-bot"].map(
+  (name, index) => ({
+    issuer: ada.issuer,
+    subject: `0e7a4c12-5b9d-4f60-8a31-${String(index).padStart(12, "0")}`,
+    name,
+  }),
+);
+
+// What an agent did before it answered: what it thought, and the tools
+// that it called, by their titles.
+function work(thought: string, ...calls: string[]): Item[] {
+  return [
+    { type: "thought", text: thought },
+    ...calls.map((title, index): Item => ({
+      type: "tool_call",
+      id: `call-${index + 1}`,
+      title,
+      kind: "execute",
+      status: "completed",
+    })),
+  ];
+}
+
+// A message and what the agent said and did for it, and how the turn is if
+// it has not completed.
+type Said = [string, Item[], Turn["state"]?];
+
+// A session of a space: the name of its agent, its title, the minutes since
+// its newest message, who opened it, and what was said in it.
+type Opened = [string, string, number, Person, Said[]];
+
+const said = (message: string, answer: string): Said => [
+  message,
+  [{ type: "message", text: answer }],
+];
+
+const webhooks: Said[] = [
+  [
+    "어젯밤 결제 웹훅이 일부 누락됐어. 원인을 찾아줘.",
+    [
+      ...work(
+        "로그에서 실패한 요청을 시간대별로 모으고, 발송 코드가 실패를 어떻게 다루는지 본다. 수신 쪽 장애인지 우리 쪽 문제인지부터 가른다.",
+        "grep -c ' 5[0-9][0-9] ' logs/webhook-1207.log",
+        "awk '{print $2}' logs/webhook-1207.log | sort | uniq -c",
+        "cat webhooks/sender.go",
+        "git log --oneline -5 webhooks/",
+      ),
+      {
+        type: "message",
+        text: [
+          "어젯밤 23:41부터 23:58 사이에 결제 웹훅 **37건**이 전달되지 않았습니다. 수신 서버가 잠깐 503을 돌려줬는데, `webhooks/sender.go`가 실패하면 재시도 없이 바로 포기해서 누락으로 이어졌습니다.",
+          "| 시각 | 수신 서버의 응답 | 건수 |\n| --- | --- | --- |\n| 23:41 – 23:47 | 503 Service Unavailable | 21 |\n| 23:47 – 23:52 | connection reset | 9 |\n| 23:52 – 23:58 | 503 Service Unavailable | 7 |",
+          "- `Send`는 첫 실패에서 오류를 돌려주고 끝납니다. 재시도나 백오프가 없습니다.\n- 같은 시간대에 성공한 요청은 평균 180ms 안에 끝났고, 타임아웃(10초)에 걸린 요청은 없습니다.\n- 누락된 37건의 이벤트 ID는 `missed-events.txt`에 적어 두었습니다.",
+          "재시도를 넣으면 이번처럼 짧은 장애는 넘어갑니다. 고칠까요?",
+        ].join("\n\n"),
+      },
+    ],
+  ],
+  [
+    "응, 지수 백오프로 최대 5번 재시도하게 고쳐줘. 테스트도 같이.",
+    [
+      ...work(
+        "5xx와 연결 오류만 다시 보낸다. 4xx는 다시 보내도 같으니 뺀다.",
+        "cat webhooks/sender.go",
+        "go test ./webhooks/... -run Retry",
+      ),
+      {
+        type: "message",
+        text: [
+          "`Send`가 5xx 응답과 연결 오류를 최대 5번 다시 보냅니다. 간격은 200ms에서 시작해 두 배씩 늘고, ±20%의 지터를 더했습니다. 4xx는 다시 보내지 않습니다.",
+          "```go\nfunc backoff(attempt int) time.Duration {\n\tbase := 200 * time.Millisecond << attempt\n\tjitter := time.Duration(rand.Int63n(int64(base) / 5))\n\treturn base + jitter // 200ms, 400ms, 800ms, 1.6s, 3.2s\n}\n```",
+          "테스트 14개가 모두 통과했습니다.",
+        ].join("\n\n"),
+      },
+    ],
+  ],
+  [
+    "좋아. retry-backoff 브랜치로 올리고 PR도 열어줘.",
+    work(
+      "브랜치를 만들고 커밋한 다음 원격에 올린다.",
+      "git checkout -b retry-backoff",
+      'git commit -am "webhooks: retry with backoff"',
+    ),
+    "running",
+  ],
+];
+
+// A session with more turns than a page of them has.
+const incidents: Said[] = Array.from({ length: 34 }, (_, index) =>
+  said(
+    `Summarize incident ${index + 1} of last week.`,
+    `Incident ${index + 1} began with a spike of 5xx responses from the checkout service, and ended ${10 + index} minutes later when the deploy was rolled back. Nobody was paged twice.`,
+  ),
+);
+
+// prettier-ignore
+const opened: Record<string, Opened[]> = {
+  default: [
+    ["assistant", "점심 메뉴 추천", 12, ada, [said("점심 뭐 먹지?", "비 오는 날이니 칼국수 어떠세요?")]],
+    ["coder", "Fizz buzz in Go", 90, ada, [said("Write fizz buzz in Go.", "```go\nfor i := 1; i <= 100; i++ {\n\tfmt.Println(i)\n}\n```")]],
+  ],
+  growth: [],
+  payments: [
+    ["refund-helper", "환불 요청 #8812 검토", 30, ada, [said("환불 요청 #8812를 검토해줘.", "정책 3.2에 따라 전액 환불 대상입니다.")]],
+    ["ledger-auditor", "Reconcile the ledger for November", 1500, others[0]!, [said("Reconcile the ledger for November.", "The ledger matches the processor's report but for two refunds, which I listed in `diff.csv`.")]],
+  ],
+  platform: [
+    ["backend-engineer", "웹훅 발송에 재시도와 백오프 넣기", 2, ada, webhooks],
+    ["reviewer", "Rotate the staging DB credentials", 3, ada, [["Rotate the staging DB credentials.", work("The credentials are in the secret store.", "vault kv get secret/staging/db"), "running"]]],
+    ["incident-scribe", "Summarize last week's incident reports", 5, ada, incidents],
+    ["backend-engineer", "결제 모듈 타입 오류 정리", 46, ada, [said("결제 모듈의 타입 오류를 정리해줘.", "타입 오류 12건을 고쳤습니다. 모두 `Amount`를 `int64`로 다루던 곳입니다.")]],
+    ["reviewer", "PR #482 리뷰: 캐시 무효화", 68, ada, [said("PR #482를 리뷰해줘.", "캐시 키에 테넌트 ID가 빠져 있습니다. 다른 테넌트의 값이 나올 수 있어요.")]],
+    ["qa-runner", "Why is the checkout test flaky on CI?", 81, ada, [["Why is the checkout test flaky on CI?", [], "queued"]]],
+    ["docs-writer", "Draft the December release notes", 202, ada, [said("Draft the December release notes.", "The draft is in `notes/2026-12.md`: three features, eleven fixes.")]],
+    ["backend-engineer", "Add a /healthz probe to the worker", 273, ada, [said("Add a /healthz probe to the worker.", "Added. It answers 200 once the queue is connected.")]],
+    ["incident-scribe", "지난주 장애 타임라인 정리", 300, ada, [said("지난주 장애 타임라인을 정리해줘.", "타임라인을 `incidents/2026-w49.md`에 정리했습니다.")]],
+    ["reviewer", "Review: rate limiter for the public API", 1510, others[0]!, [said("Review the rate limiter for the public API.", "The limiter counts per IP, which a shared NAT will trip. Count per API key instead.")]],
+    ["backend-engineer", "Bump the payment SDK to v4", 1570, ada, [["Bump the payment SDK to v4.", work("The changelog first.", "go get example.com/payments/v4"), "failed"]]],
+    ["docs-writer", "API 문서의 예제 코드 갱신", 1690, ada, [said("API 문서의 예제 코드를 갱신해줘.", "예제 23개를 v2 클라이언트로 바꿨습니다.")]],
+    ["qa-runner", "Triage last night's checkout errors", 1790, ada, [said("Triage last night's checkout errors.", "All 41 errors are one bug: a nil address on guest checkout.")]],
+    ["backend-engineer", "로그 수집 파이프라인 지연 원인 분석", 1950, ada, [said("로그 수집이 왜 늦는지 봐줘.", "배치 크기가 1로 설정돼 있었습니다. 500으로 올리니 지연이 사라졌습니다.")]],
+    ["release-helper", "Migrate cron jobs to the new scheduler", 2050, others[1]!, [said("Migrate the cron jobs to the new scheduler.", "Nine of the twelve jobs are migrated. Three need a secret that I cannot read.")]],
+    ["reviewer", "Review: idempotency keys for webhooks", 2110, ada, [said("Review the idempotency keys for webhooks.", "Looks right. One nit: the key should outlive the retry window.")]],
+    ["docs-writer", "Onboarding guide for new backend engineers", 4400, ada, [said("Write an onboarding guide for new backend engineers.", "The guide is in `docs/onboarding.md`.")]],
+    ["backend-engineer", "세션 만료 버그 재현", 4500, ada, [said("세션 만료 버그를 재현해줘.", "재현했습니다. 시계가 UTC가 아닌 노드에서만 일어납니다.")]],
+    ["data-analyst", "Compare p95 latency before and after the cache", 5900, ada, [said("Compare p95 latency before and after the cache.", "p95 fell from 420ms to 95ms.")]],
+    ["reviewer", "Review: feature flag cleanup", 6000, others[0]!, [said("Review the feature flag cleanup.", "Two of the removed flags are still read by the mobile app.")]],
+    ["backend-engineer", "Remove the legacy export endpoint", 7400, ada, [said("Remove the legacy export endpoint.", "Removed, with its tests. Nothing called it in 90 days.")]],
+    ["cost-reporter", "11월 비용 리포트 요약", 8800, ada, [said("11월 비용 리포트를 요약해줘.", "지난달보다 8% 늘었습니다. 대부분 로그 저장 비용입니다.")]],
+    ["docs-writer", "Write the ADR for event log retention", 8900, ada, [said("Write the ADR for event log retention.", "ADR 0031 is drafted.")]],
+    ["backend-engineer", "Fix the off-by-one in pagination", 10300, ada, [said("Fix the off-by-one in pagination.", "Fixed: the last page was dropped when it was full.")]],
+    ["translator", "릴리스 노트 한국어 번역", 11700, ada, [said("릴리스 노트를 한국어로 옮겨줘.", "번역을 `notes/2026-11.ko.md`에 두었습니다.")]],
+    ["sql-helper", "Explain the slow query on orders_by_day", 13100, ada, [said("Explain the slow query on orders_by_day.", "It scans the whole table: the index on `day` is not used because of the cast.")]],
+    // What a client opened that gave its sessions no titles.
+    ...Array.from({ length: 40 }, (_, index): Opened => ["qa-runner", "", 14400 + index * 1440, others[2]!, [said("Run the nightly regression suite.", `All ${212 + index} tests passed.`)]]),
+  ],
+  research: [
+    ["paper-reader", "Summarize the retrieval paper", 20, ada, [said("Summarize the retrieval paper.", "It claims a 4% gain from late interaction, on two benchmarks.")]],
+  ],
+  support: [
+    ["ticket-triager", "Sort this morning's tickets", 8, ada, [said("Sort this morning's tickets.", "Sorted 64 tickets: 40 billing, 15 login, 9 other.")]],
+  ],
+};
+
+// The turns of each session, by its ID, oldest first.
+export const turns = new Map<string, Turn[]>();
+
+export const sessions: Session[] = Object.entries(opened).flatMap(
+  ([space, rows], spaceIndex) =>
+    rows.map(([agent, title, minutes, owner, saids], index): Session => {
+      const session = id(4, spaceIndex, index);
+      const told = saids.map(
+        ([message, items, state = "completed"], at): Turn => {
+          // The turns of a session are a few minutes apart, and the newest is
+          // as old as the session's newest message.
+          const began = minutes + (saids.length - 1 - at) * 4;
+          const ended = state === "completed" || state === "failed";
+          return {
+            id: id(5, spaceIndex, index * 100 + at),
+            seq: at + 1,
+            state,
+            ...(state === "running" && items.length > 1 && { waiting: true }),
+            created_at: ago(began),
+            ...(state !== "queued" && { started_at: ago(began - 0.05) }),
+            ...(ended && {
+              ended_at: ago(began - 0.4),
+              stop_reason: "end_turn",
+            }),
+            ...(state === "failed" && {
+              failure: {
+                reason: "harness_error",
+                message: "the model endpoint refused the request: 429",
+              },
+            }),
+            ...(ended && {
+              usage: {
+                total_tokens: 19320,
+                input_tokens: 18400,
+                output_tokens: 920,
+              },
+            }),
+            sender: owner,
+            message: {
+              messageId: id(6, spaceIndex, index * 100 + at),
+              role: "ROLE_USER",
+              parts: [{ text: message }],
+            },
+            items,
+          };
+        },
+      );
+      turns.set(session, told);
+      const last = told.at(-1)!;
+      return {
+        id: session,
+        agent_id: agents.find(
+          (other) => other.space === space && other.name === agent,
+        )!.id,
+        ...(title && { title }),
+        created_at: told[0]!.created_at,
+        active_at: last.created_at,
+        owner,
+        sandbox: last.state === "running" ? "awake" : "asleep",
+        last_turn: {
+          id: last.id,
+          seq: last.seq,
+          state: last.state,
+          ...(last.waiting && { waiting: true }),
+          created_at: last.created_at,
+          ...(last.started_at && { started_at: last.started_at }),
+          ...(last.ended_at && { ended_at: last.ended_at }),
+        },
+      };
+    }),
+);

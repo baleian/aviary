@@ -94,7 +94,7 @@ const registered: Record<string, Registered[]> = {
 };
 
 // An ID of the API's form, with the numbers in it.
-function id(kind: number, space: number, index: number): string {
+export function id(kind: number, space: number, index: number): string {
   const hex = (n: number, width: number) => n.toString(16).padStart(width, "0");
   return `0193a8b0-${hex(kind, 4)}-7000-8000-${hex(space, 4)}${hex(index, 8)}`;
 }

@@ -53,6 +53,100 @@ export interface Agent {
   updated_at: string;
 }
 
+// A person, where callers sign in: who opened a session, or sent a message.
+export interface Person {
+  issuer: string;
+  subject: string;
+  name?: string;
+}
+
+// The tokens that a harness reported, as it counts them.
+export interface Usage {
+  total_tokens?: number;
+  input_tokens?: number;
+  output_tokens?: number;
+  thought_tokens?: number;
+  cached_read_tokens?: number;
+  cached_write_tokens?: number;
+}
+
+// A session: a conversation with an agent, in a sandbox of its own.
+export interface Session {
+  id: string;
+  agent_id: string;
+  // The title that a client gave it, if one did.
+  title?: string;
+  created_at: string;
+  // When the newest message to it came.
+  active_at: string;
+  owner?: Person;
+  ended_at?: string;
+  end_reason?: string;
+  sandbox?: "awake" | "asleep" | "lost";
+  last_turn?: TurnState;
+  usage?: Usage;
+}
+
+// A turn of a session, without what was said and done in it.
+export interface TurnState {
+  id: string;
+  // The turn's number in its session, from 1.
+  seq: number;
+  state:
+    "queued" | "running" | "completed" | "failed" | "cancelled" | "expired";
+  // Whether the turn waits for a person's answer.
+  waiting?: boolean;
+  created_at: string;
+  started_at?: string;
+  ended_at?: string;
+  stop_reason?: string;
+  failure?: { reason: string; message?: string };
+  usage?: Usage;
+}
+
+// A turn, with the message that began it and what the agent said and did.
+export interface Turn extends TurnState {
+  sender?: Person;
+  message: Message;
+  items?: Item[];
+  // Whether the turn's items were lost.
+  incomplete?: boolean;
+}
+
+// A message, as A2A has it.
+export interface Message {
+  messageId: string;
+  role: "ROLE_USER" | "ROLE_AGENT";
+  parts: Part[];
+}
+
+// A part of a message: a text, or a file by its bytes or its address, or
+// data.
+export interface Part {
+  text?: string;
+  raw?: string;
+  url?: string;
+  data?: unknown;
+  filename?: string;
+  mediaType?: string;
+}
+
+// What an agent said, thought or did in a turn. A turn has other kinds of
+// items too, which have a type of their own.
+export type Item =
+  | { type: "message" | "thought"; text?: string }
+  | {
+      type: "tool_call";
+      id: string;
+      title?: string;
+      kind?: string;
+      status?: string;
+    }
+  | { type: "plan" | "approval" | "mcp_unsupported" };
+
+// How many a page of each list has. A page with fewer is the last.
+export const pageSize = { sessions: 50, turns: 20 };
+
 // A request that the API refused, with the code and the message of its
 // answer.
 export class ApiError extends Error {
@@ -100,6 +194,49 @@ export class Api {
       signal,
     );
     return listed.agents;
+  }
+
+  // A page of the sessions of the space's agents, those that got a message
+  // last first: the sessions before the one that the page before ended
+  // with, and only the caller's own with mine.
+  async sessions(
+    space: string,
+    page: { before?: Session; mine?: boolean } = {},
+    signal?: AbortSignal,
+  ): Promise<Session[]> {
+    const query = new URLSearchParams({
+      order: "active",
+      limit: String(pageSize.sessions),
+    });
+    if (page.mine) query.set("mine", "true");
+    if (page.before) {
+      query.set("before", `${page.before.active_at},${page.before.id}`);
+    }
+    const listed = await this.#get<{ sessions: Session[] }>(
+      `/v1/spaces/${encodeURIComponent(space)}/sessions?${query}`,
+      signal,
+    );
+    return listed.sessions;
+  }
+
+  session(id: string, signal?: AbortSignal): Promise<Session> {
+    return this.#get(`/v1/sessions/${encodeURIComponent(id)}`, signal);
+  }
+
+  // A page of the session's turns, newest first: the turns before the one
+  // with the number before.
+  async turns(
+    session: string,
+    before?: number,
+    signal?: AbortSignal,
+  ): Promise<Turn[]> {
+    const query = new URLSearchParams({ limit: String(pageSize.turns) });
+    if (before !== undefined) query.set("before", String(before));
+    const listed = await this.#get<{ turns: Turn[] }>(
+      `/v1/sessions/${encodeURIComponent(session)}/turns?${query}`,
+      signal,
+    );
+    return listed.turns;
   }
 
   async #get<T>(path: string, signal?: AbortSignal): Promise<T> {

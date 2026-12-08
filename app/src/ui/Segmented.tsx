@@ -3,21 +3,26 @@ import { RadioGroup } from "@base-ui/react/radio-group";
 import styles from "./Segmented.module.css";
 
 // One of a few choices, side by side. label names what is chosen, for
-// those who do not see it beside the choices.
+// those who do not see it beside the choices. A small one goes in a line
+// of a list.
 export function Segmented<Value extends string>({
   label,
   value,
   choices,
   onChange,
+  small = false,
 }: {
   label: string;
   value: Value;
   choices: readonly { value: Value; name: string }[];
   onChange: (value: Value) => void;
+  small?: boolean;
 }) {
   return (
     <RadioGroup
-      className={styles.segmented}
+      className={
+        small ? `${styles.segmented} ${styles.small}` : styles.segmented
+      }
       aria-label={label}
       value={value}
       onValueChange={(chosen) => onChange(chosen as Value)}

@@ -1,5 +1,11 @@
 import { createMemoryHistory } from "@tanstack/react-router";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import {
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, test } from "vitest";
 import { App } from "./App.tsx";
@@ -381,4 +387,158 @@ test("has settings, but no account, where callers do not sign in", async () => {
   await waitFor(() =>
     expect(history.location.pathname).toBe("/settings/appearance"),
   );
+});
+
+test("lists the sessions of the space: those that wait first, then by day", async () => {
+  open("/s/platform/agents");
+  const waiting = await screen.findByRole("region", { name: "Needs you" });
+  expect(
+    within(waiting)
+      .getAllByRole("link")
+      // After the mark of its agent.
+      .map((link) => link.textContent?.slice(1)),
+  ).toEqual([
+    "웹훅 발송에 재시도와 백오프 넣기",
+    "Rotate the staging DB credentials",
+  ]);
+  expect(
+    within(waiting).getAllByRole("img", { name: "Waits for an answer" }),
+  ).toHaveLength(2);
+  // The newest message first.
+  const groups = screen
+    .getAllByRole("region")
+    .map((group) => group.getAttribute("aria-label"));
+  expect(groups.slice(0, 2)).toEqual(["Needs you", "Today"]);
+  const sessions = screen.getAllByRole("link").map((link) => link.textContent);
+  expect(
+    sessions.findIndex((text) => text?.includes("incident reports")),
+  ).toBeLessThan(sessions.findIndex((text) => text?.includes("타입 오류")));
+  expect(screen.getByRole("img", { name: "Queued" })).toBeTruthy();
+  expect(screen.getByRole("img", { name: "Failed" })).toBeTruthy();
+});
+
+test("lists the person's own sessions, or everyone's, a page at a time", async () => {
+  const user = userEvent.setup();
+  const on = device();
+  const { close } = open("/s/platform/agents", { on });
+  await screen.findByRole("region", { name: "Needs you" });
+  expect(screen.queryByText(/rate limiter/)).toBeNull();
+  expect(screen.queryByRole("button", { name: "Show older" })).toBeNull();
+  await user.click(screen.getByRole("radio", { name: "All" }));
+  expect(await screen.findByText(/rate limiter/)).toBeTruthy();
+  // What another client opened has no title.
+  const before = screen.getAllByText("Untitled").length;
+  await user.click(screen.getByRole("button", { name: "Show older" }));
+  await waitFor(() =>
+    expect(screen.getAllByText("Untitled").length).toBeGreaterThan(before),
+  );
+  expect(screen.queryByRole("button", { name: "Show older" })).toBeNull();
+
+  // The device keeps whose sessions the person looks at.
+  close();
+  open("/s/platform/agents", { on });
+  expect(await screen.findByText(/rate limiter/)).toBeTruthy();
+});
+
+test("lists everyone's sessions where callers do not sign in", async () => {
+  open("/s/platform/agents", { send: openToAnyone });
+  expect(await screen.findByText(/rate limiter/)).toBeTruthy();
+  expect(screen.queryByRole("radio", { name: "All" })).toBeNull();
+});
+
+test("reads a session: what was said, with what was done folded", async () => {
+  const user = userEvent.setup();
+  const { history } = open("/s/platform/agents");
+  await user.click(await screen.findByRole("link", { name: /웹훅 발송/ }));
+  const session = await screen.findByRole("region", {
+    name: "웹훅 발송에 재시도와 백오프 넣기",
+  });
+  expect(history.location.pathname).toMatch(
+    /^\/s\/platform\/chat\/[0-9a-f-]+$/,
+  );
+  expect(within(session).getByText("backend-engineer")).toBeTruthy();
+  const turns = within(session).getAllByRole("article");
+  expect(turns).toHaveLength(3);
+
+  // The first turn: the message, the work in a line, and the answer.
+  const first = within(turns[0]!);
+  expect(
+    first.getByText("어젯밤 결제 웹훅이 일부 누락됐어. 원인을 찾아줘."),
+  ).toBeTruthy();
+  expect(first.getByText("4 steps")).toBeTruthy();
+  expect(first.getByRole("cell", { name: "connection reset" })).toBeTruthy();
+  expect(first.getByText("webhooks/sender.go").tagName).toBe("CODE");
+  expect(first.getByText("21s · 18.4k in · 920 out")).toBeTruthy();
+  const work = first.getByText("4 steps").closest("details")!;
+  expect(work.open).toBe(false);
+  expect(within(work).getByText("cat webhooks/sender.go")).toBeTruthy();
+
+  // The turn that runs shows what it does, and that it waits.
+  const last = within(turns[2]!);
+  expect(last.getByText("2 steps").closest("details")!.open).toBe(true);
+  expect(last.getByText("Waits for an answer")).toBeTruthy();
+});
+
+test("reads the earlier turns of a session a page at a time", async () => {
+  const user = userEvent.setup();
+  open("/s/platform/agents");
+  await user.click(
+    await screen.findByRole("link", { name: /incident reports/ }),
+  );
+  expect(
+    await screen.findByText("Summarize incident 34 of last week."),
+  ).toBeTruthy();
+  expect(screen.getAllByRole("article")).toHaveLength(20);
+  expect(screen.queryByText("Summarize incident 14 of last week.")).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Earlier turns" }));
+  expect(
+    await screen.findByText("Summarize incident 1 of last week."),
+  ).toBeTruthy();
+  const turns = screen.getAllByRole("article");
+  expect(turns).toHaveLength(34);
+  // The oldest first.
+  expect(turns[0]!.textContent).toContain("Summarize incident 1 of last week.");
+  expect(screen.queryByRole("button", { name: "Earlier turns" })).toBeNull();
+});
+
+test("says how a turn that did not complete is", async () => {
+  const user = userEvent.setup();
+  open("/s/platform/agents");
+  await user.click(await screen.findByRole("link", { name: /payment SDK/ }));
+  expect(
+    await screen.findByText("the model endpoint refused the request: 429"),
+  ).toBeTruthy();
+  await user.click(screen.getByRole("link", { name: /flaky on CI/ }));
+  expect(await screen.findByText("Queued")).toBeTruthy();
+});
+
+test("goes to the newest session of the person's own", async () => {
+  const user = userEvent.setup();
+  const { history } = open("/s/platform/agents");
+  await user.click(await screen.findByRole("link", { name: "Chat" }));
+  expect(
+    await screen.findByRole("region", {
+      name: "웹훅 발송에 재시도와 백오프 넣기",
+    }),
+  ).toBeTruthy();
+  expect(history.location.pathname).toMatch(/^\/s\/platform\/chat\//);
+});
+
+test("says that the space has no sessions, or no such session", async () => {
+  open("/s/growth/chat");
+  // In the sidebar, and where a session would be.
+  await waitFor(() =>
+    expect(screen.getAllByText("No sessions")).toHaveLength(2),
+  );
+  cleanup();
+  open("/s/platform/chat/0193a8b0-0000-7000-8000-000000000000");
+  expect(await screen.findByText("No such session")).toBeTruthy();
+  cleanup();
+  // A session of another space's agent.
+  const { history } = open("/s/default/chat");
+  await screen.findByRole("region", { name: "점심 메뉴 추천" });
+  const session = history.location.pathname.split("/").at(-1);
+  cleanup();
+  open(`/s/platform/chat/${session}`);
+  expect(await screen.findByText("No such session")).toBeTruthy();
 });

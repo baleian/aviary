@@ -8,7 +8,7 @@ import {
   redirect,
   type RouterHistory,
 } from "@tanstack/react-router";
-import type { Api } from "./client/api.ts";
+import { type Api, ApiError } from "./client/api.ts";
 import type { SignIn } from "./client/signin.ts";
 import {
   NoSpaces,
@@ -21,6 +21,13 @@ import { meQuery, spacesQuery } from "./shell/queries.ts";
 import { Window } from "./shell/Window.tsx";
 import { Agents, AgentsFailed } from "./surfaces/agents/Agents.tsx";
 import { agentsQuery } from "./surfaces/agents/queries.ts";
+import {
+  Conversation,
+  ConversationFailed,
+  NoSessions,
+  NoSuchSession,
+} from "./surfaces/chat/Conversation.tsx";
+import { sessionQuery, turnsQuery } from "./surfaces/chat/queries.ts";
 
 // What every route has: the server's API, what was read of it, and the
 // sign-in of the person who reads it.
@@ -106,6 +113,56 @@ const agents = createRoute({
   errorComponent: AgentsFailed,
 });
 
+// The conversations with the space's agents.
+const chat = createRoute({ getParentRoute: () => space, path: "chat" });
+
+// Their address leads to the newest session: of the person's own, where
+// callers sign in.
+const chatIndex = createRoute({
+  getParentRoute: () => chat,
+  path: "/",
+  loader: async ({ context: { api, queryClient }, params }) => {
+    const me = await queryClient.ensureQueryData(meQuery(api));
+    const [newest] = await api.sessions(params.space, {
+      mine: me.kind === "person",
+    });
+    if (newest) {
+      throw redirect({
+        to: "/s/$space/chat/$session",
+        params: { space: params.space, session: newest.id },
+        replace: true,
+      });
+    }
+  },
+  component: NoSessions,
+});
+
+// A session, which is at the address of the space that its agent is in.
+const conversation = createRoute({
+  getParentRoute: () => chat,
+  path: "$session",
+  loader: async ({ context: { api, queryClient }, params }) => {
+    const [session, agents] = await Promise.all([
+      queryClient
+        .ensureQueryData(sessionQuery(api, params.session))
+        .catch((error: unknown) => {
+          if (error instanceof ApiError && error.status === 404) {
+            throw notFound();
+          }
+          throw error;
+        }),
+      queryClient.ensureQueryData(agentsQuery(api, params.space)),
+    ]);
+    if (!agents.some((agent) => agent.id === session.agent_id)) {
+      throw notFound();
+    }
+    await queryClient.ensureInfiniteQueryData(turnsQuery(api, params.session));
+  },
+  component: Conversation,
+  notFoundComponent: NoSuchSession,
+  errorComponent: ConversationFailed,
+});
+
 // The settings of the app on this device, each kind at its address. The
 // app reads them when the person opens them.
 const settings = createRoute({
@@ -157,7 +214,11 @@ const routeTree = root.addChildren([
   callback,
   frame.addChildren([
     index,
-    space.addChildren([spaceIndex, agents]),
+    space.addChildren([
+      spaceIndex,
+      agents,
+      chat.addChildren([chatIndex, conversation]),
+    ]),
     settings.addChildren([settingsIndex, appearance, account]),
     elsewhere,
   ]),

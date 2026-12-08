@@ -1,5 +1,5 @@
 import { Link, linkOptions } from "@tanstack/react-router";
-import { Bird, CircleUser, Palette } from "lucide-react";
+import { Bird, CircleUser, MessageSquare, Palette } from "lucide-react";
 import { Icon } from "../ui/Icon.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
 import styles from "./Nav.module.css";
@@ -37,6 +37,14 @@ export function Nav({ collapsed = false }: { collapsed?: boolean }) {
       ]
     : space
       ? [
+          {
+            name: "Chat",
+            glyph: MessageSquare,
+            to: linkOptions({
+              to: "/s/$space/chat",
+              params: { space: space.name },
+            }),
+          },
           {
             name: "Agents",
             glyph: Bird,

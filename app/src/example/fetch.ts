@@ -1,4 +1,5 @@
 import { agents, me, spaces } from "./installation.ts";
+import { sessions, turns } from "./sessions.ts";
 import { accessToken, issuer, provide } from "./provider.ts";
 
 // The example installation as a fetch: it answers the requests of the app
@@ -38,6 +39,53 @@ export const exampleFetch: typeof fetch = async (input, init) => {
     return Response.json({
       agents: agents.filter((agent) => agent.space === space),
     });
+  }
+  const listed = /^\/v1\/spaces\/([^/]+)\/sessions$/.exec(pathname);
+  if (method === "GET" && listed) {
+    const space = decodeURIComponent(listed[1]!);
+    if (!spaces.some((other) => other.name === space)) {
+      return notFound(`no space named "${space}" that you may use`);
+    }
+    // Those that got a message last first, and a page of them after the
+    // one that the request names.
+    const [at, last] = (searchParams.get("before") ?? "").split(",");
+    const page = sessions
+      .filter((session) =>
+        agents.some(
+          (agent) => agent.id === session.agent_id && agent.space === space,
+        ),
+      )
+      .filter(
+        (session) =>
+          searchParams.get("mine") !== "true" ||
+          session.owner?.subject === me.subject,
+      )
+      .toSorted(
+        (a, b) =>
+          b.active_at.localeCompare(a.active_at) || b.id.localeCompare(a.id),
+      )
+      .filter(
+        (session) =>
+          !at ||
+          session.active_at < at ||
+          (session.active_at === at && session.id < last!),
+      )
+      .slice(0, Number(searchParams.get("limit") ?? 20));
+    return Response.json({ sessions: page });
+  }
+  const asked = /^\/v1\/sessions\/([^/]+)(\/turns)?$/.exec(pathname);
+  if (method === "GET" && asked) {
+    const session = sessions.find((other) => other.id === asked[1]);
+    if (!session) return notFound("no such session");
+    if (!asked[2]) return Response.json(session);
+    // Newest first, and a page of them before the one that the request
+    // names.
+    const before = Number(searchParams.get("before") ?? Infinity);
+    const page = (turns.get(session.id) ?? [])
+      .filter((turn) => turn.seq < before)
+      .toReversed()
+      .slice(0, Number(searchParams.get("limit") ?? 20));
+    return Response.json({ turns: page });
   }
   return notFound("no such resource");
 };

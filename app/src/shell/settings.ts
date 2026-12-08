@@ -10,12 +10,16 @@ export interface Settings {
   theme: "system" | "light" | "dark";
   // The typeface: the app's, or the device's.
   font: "pretendard" | "system";
+  // Whose sessions the list has, where callers sign in: the person's own,
+  // or everyone's.
+  sessions: "mine" | "all";
 }
 
 const defaults: Settings = {
   sidebar: "open",
   theme: "system",
   font: "pretendard",
+  sessions: "mine",
 };
 
 // What each setting may be.
@@ -23,6 +27,7 @@ const choices: { [Key in keyof Settings]: readonly Settings[Key][] } = {
   sidebar: ["open", "collapsed"],
   theme: ["system", "light", "dark"],
   font: ["pretendard", "system"],
+  sessions: ["mine", "all"],
 };
 
 const name = "aviary.settings";
@@ -47,6 +52,7 @@ export function readSettings(platform: Platform): Settings {
     sidebar: setting("sidebar"),
     theme: setting("theme"),
     font: setting("font"),
+    sessions: setting("sessions"),
   };
 }
 

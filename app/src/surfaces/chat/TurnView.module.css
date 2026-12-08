@@ -1,0 +1,159 @@
+.turn {
+  display: flex;
+  flex-direction: column;
+  margin-top: 28px;
+
+  &:first-of-type {
+    margin-top: 12px;
+  }
+}
+
+/* The message that the turn began with, at the end of the line. */
+.sent {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  align-self: flex-end;
+  gap: 6px;
+  max-width: 80%;
+
+  &[data-queued] .bubble {
+    background: none;
+    box-shadow: inset 0 0 0 1px var(--line-2);
+    color: var(--ink-2);
+  }
+}
+
+.from,
+.under {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--ink-3);
+  font: var(--text-small);
+}
+
+.bubble {
+  padding: 7px 14px;
+  border-radius: 14px;
+  background: var(--fill);
+  font: var(--text-prose);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.files {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+
+  & span {
+    display: flex;
+    align-items: center;
+    height: 32px;
+    padding: 0 10px;
+    border-radius: var(--r-control);
+    background: var(--raised);
+    box-shadow: var(--shadow-control);
+  }
+}
+
+.answer {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  margin-top: 14px;
+}
+
+.work {
+  & summary {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 24px;
+    margin-left: -6px;
+    padding: 0 6px;
+    border-radius: var(--r-chip);
+    color: var(--ink-3);
+    list-style: none;
+    cursor: default;
+    user-select: none;
+    transition:
+      background var(--fast) var(--ease),
+      color var(--fast) var(--ease);
+
+    &::-webkit-details-marker {
+      display: none;
+    }
+
+    &:hover {
+      background: var(--fill);
+      color: var(--ink-1);
+    }
+
+    & svg {
+      color: var(--ink-4);
+      transition: rotate var(--fast) var(--ease);
+    }
+  }
+
+  &[open] summary svg {
+    rotate: 90deg;
+  }
+}
+
+.thought {
+  margin: 6px 0 2px 5px;
+  padding: 2px 0 2px 14px;
+  border-left: 1.5px solid var(--line-2);
+  color: var(--ink-2);
+  font: var(--text-prose);
+  white-space: pre-wrap;
+}
+
+.step {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 30px;
+  margin: 0;
+  min-width: 0;
+
+  & span {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--ink-2);
+    font: var(--text-code);
+    letter-spacing: 0;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
+.done {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--fill-2);
+  color: var(--ink-2);
+}
+
+.state,
+.foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  color: var(--ink-2);
+}
+
+.foot {
+  color: var(--ink-3);
+  font: var(--text-small);
+  font-variant-numeric: tabular-nums;
+}
