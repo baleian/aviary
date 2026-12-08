@@ -1,0 +1,52 @@
+.workspace {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* What is in a column or a panel fills it. */
+.pane {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+}
+
+/* The gap between two panels, which resizes them. */
+.gap {
+  position: relative;
+  flex: none;
+  outline: 0;
+
+  &[aria-orientation="vertical"] {
+    width: 8px;
+  }
+
+  &[aria-orientation="horizontal"] {
+    height: 8px;
+  }
+
+  /* A line in the gap while the pointer or the keyboard is on it. */
+  &::after {
+    position: absolute;
+    border-radius: 2px;
+    background: var(--sky);
+    opacity: 0;
+    transition: opacity var(--fast) var(--ease);
+    content: "";
+  }
+
+  &[aria-orientation="vertical"]::after {
+    inset: 14px 3px;
+  }
+
+  &[aria-orientation="horizontal"]::after {
+    inset: 3px 14px;
+  }
+
+  &:hover::after,
+  &:focus-visible::after,
+  &[data-separator="active"]::after {
+    opacity: 0.75;
+  }
+}

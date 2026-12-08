@@ -35,6 +35,14 @@
   color: var(--ink-3);
 }
 
+/* What opens the panels beside the conversation, at the end of the head. */
+.tools {
+  display: flex;
+  flex: 1;
+  justify-content: flex-end;
+  margin-right: -6px;
+}
+
 .thread {
   flex: 1;
   min-height: 0;

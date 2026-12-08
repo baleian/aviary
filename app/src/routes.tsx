@@ -23,12 +23,12 @@ import { Window } from "./shell/Window.tsx";
 import { Agents, AgentsFailed } from "./surfaces/agents/Agents.tsx";
 import { agentsQuery } from "./surfaces/agents/queries.ts";
 import {
-  Conversation,
   ConversationFailed,
   NoSuchSession,
 } from "./surfaces/chat/Conversation.tsx";
 import { NewChat } from "./surfaces/chat/NewChat.tsx";
 import { sessionQuery, turnsQuery } from "./surfaces/chat/queries.ts";
+import { SessionPanels } from "./surfaces/chat/SessionPanels.tsx";
 
 // What every route has: the server's API, what was read of it, the
 // sign-in of the person who reads it, and their talk with the agents.
@@ -167,7 +167,7 @@ const conversation = createRoute({
     }
     await queryClient.ensureInfiniteQueryData(turnsQuery(api, params.session));
   },
-  component: Conversation,
+  component: SessionPanels,
   notFoundComponent: NoSuchSession,
   errorComponent: ConversationFailed,
 });

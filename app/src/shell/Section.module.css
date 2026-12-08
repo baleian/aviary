@@ -1,0 +1,66 @@
+.section {
+  position: relative;
+  padding: 4px 8px;
+
+  /* A line between two sections. */
+  & + &::before {
+    position: absolute;
+    top: 0;
+    right: 8px;
+    left: 8px;
+    height: 1px;
+    background: var(--line);
+    content: "";
+  }
+
+  & summary {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: 36px;
+    margin: 0 -8px;
+    padding: 0 8px;
+    border-radius: var(--r-control);
+    font-weight: 500;
+    white-space: nowrap;
+    list-style: none;
+    cursor: default;
+    user-select: none;
+    transition: background var(--fast) var(--ease);
+
+    &::-webkit-details-marker {
+      display: none;
+    }
+
+    &:hover {
+      background: var(--fill);
+    }
+
+    & svg {
+      color: var(--ink-4);
+      transition: rotate var(--fast) var(--ease);
+    }
+  }
+
+  &[open] summary svg {
+    rotate: 90deg;
+  }
+}
+
+/* What a folded section says of itself, at the end of its line. */
+.summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin-left: auto;
+  overflow: hidden;
+  color: var(--ink-2);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+}
+
+.body {
+  padding: 2px 0 12px;
+}

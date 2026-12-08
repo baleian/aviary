@@ -4,6 +4,7 @@ import {
   useSuspenseQuery,
 } from "@tanstack/react-query";
 import { type ErrorComponentProps, useParams } from "@tanstack/react-router";
+import { PanelRight } from "lucide-react";
 import {
   useEffect,
   useLayoutEffect,
@@ -15,6 +16,8 @@ import type { Turn } from "../../client/api.ts";
 import { Notice } from "../../shell/Notice.tsx";
 import { Failure } from "../../shell/notices.tsx";
 import { useApi, useMe, useTalk } from "../../shell/queries.ts";
+import { usePanel } from "../../shell/arrangement.ts";
+import { IconButton } from "../../ui/IconButton.tsx";
 import { Mark } from "../../ui/Mark.tsx";
 import sheet from "../../ui/sheet.module.css";
 import { agentsQuery } from "../agents/queries.ts";
@@ -97,6 +100,18 @@ export function Conversation() {
   useLayoutEffect(() => {
     atEnd.current = true;
   }, [id]);
+  // It stays at its end too as its size changes, as when a panel opens
+  // under it. height is how tall it was when that was last seen to.
+  const height = useRef(0);
+  useEffect(() => {
+    const scrolled = thread.current!;
+    const sized = new ResizeObserver(() => {
+      height.current = scrolled.clientHeight;
+      if (atEnd.current) scrolled.scrollTop = scrolled.scrollHeight;
+    });
+    sized.observe(scrolled);
+    return () => sized.disconnect();
+  }, []);
   useLayoutEffect(() => {
     const scrolled = thread.current!;
     if (fromEnd.current !== null) {
@@ -112,6 +127,7 @@ export function Conversation() {
   const mine =
     me.kind === "anyone" || me.admin || session.owner?.subject === me.subject;
   const running = shown.find((turn) => turn.state === "running");
+  const [info, toggleInfo] = usePanel("session");
   const stop = (turn: string) => void talk.stop(session.agent_id, id, turn);
 
   return (
@@ -125,11 +141,22 @@ export function Conversation() {
         <span className={styles.slash}>/</span>
         <h1>{session.title || "Untitled"}</h1>
         {session.ended_at && <span className={styles.ended}>Ended</span>}
+        <span className={styles.tools}>
+          <IconButton
+            label="Session"
+            glyph={PanelRight}
+            pressed={info}
+            onClick={toggleInfo}
+          />
+        </span>
       </header>
       <div
         className={styles.thread}
         ref={thread}
         onScroll={({ currentTarget: scrolled }) => {
+          // Not the person's doing if the size changed: the thread is put
+          // where it belongs once that is seen.
+          if (scrolled.clientHeight !== height.current) return;
           atEnd.current =
             scrolled.scrollHeight - scrolled.scrollTop - scrolled.clientHeight <
             40;

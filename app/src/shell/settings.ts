@@ -13,6 +13,19 @@ export interface Settings {
   // Whose sessions the list has, where callers sign in: the person's own,
   // or everyone's.
   sessions: "mine" | "all";
+  // How the panels of a conversation are arranged: the columns from left
+  // to right, and in each the panels from top to bottom, as in
+  // "chat|session" and "chat,session".
+  panels: string;
+  // The sizes that the person gave panels, in pixels: the width of a
+  // column by its first panel, as "w:session", and the height of a panel
+  // under another, as "h:session".
+  sizes: Record<string, number>;
+  // Where the panels that are closed were: each by its name, with the
+  // panel that it was under, or nothing if it had a column of its own.
+  closed: Record<string, string>;
+  // The sections of a panel that are folded, by their names.
+  folded: string[];
 }
 
 const defaults: Settings = {
@@ -20,10 +33,15 @@ const defaults: Settings = {
   theme: "system",
   font: "pretendard",
   sessions: "mine",
+  panels: "chat|session",
+  sizes: {},
+  closed: {},
+  folded: [],
 };
 
-// What each setting may be.
-const choices: { [Key in keyof Settings]: readonly Settings[Key][] } = {
+// What each setting that is a choice may be.
+type Choice = "sidebar" | "theme" | "font" | "sessions";
+const choices: { [Key in Choice]: readonly Settings[Key][] } = {
   sidebar: ["open", "collapsed"],
   theme: ["system", "light", "dark"],
   font: ["pretendard", "system"],
@@ -42,17 +60,34 @@ export function readSettings(platform: Platform): Settings {
   } catch {
     // Not settings.
   }
-  const setting = <Key extends keyof Settings>(key: Key): Settings[Key] => {
+  const setting = <Key extends Choice>(key: Key): Settings[Key] => {
     const known: readonly unknown[] = choices[key];
     return known.includes(kept[key])
       ? (kept[key] as Settings[Key])
       : defaults[key];
   };
+  const { panels, sizes, closed, folded } = kept;
+  // What the device keeps of the kind, by name.
+  const record = <Kind>(
+    kept: unknown,
+    is: (value: unknown) => value is Kind,
+  ): Record<string, Kind> =>
+    Object.fromEntries(
+      Object.entries(
+        typeof kept === "object" && kept !== null ? kept : {},
+      ).filter((entry): entry is [string, Kind] => is(entry[1])),
+    );
   return {
     sidebar: setting("sidebar"),
     theme: setting("theme"),
     font: setting("font"),
     sessions: setting("sessions"),
+    panels: typeof panels === "string" ? panels : defaults.panels,
+    sizes: record(sizes, (size): size is number => Number.isFinite(size)),
+    closed: record(closed, (name) => typeof name === "string"),
+    folded: Array.isArray(folded)
+      ? folded.filter((name) => typeof name === "string")
+      : defaults.folded,
   };
 }
 

@@ -1,0 +1,26 @@
+.button {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-control);
+  background: none;
+  color: var(--ink-2);
+  transition:
+    background var(--fast) var(--ease),
+    color var(--fast) var(--ease);
+
+  &:hover,
+  &[aria-pressed="true"],
+  &[data-popup-open] {
+    background: var(--fill);
+    color: var(--ink-1);
+  }
+
+  &:active {
+    background: var(--fill-2);
+  }
+}

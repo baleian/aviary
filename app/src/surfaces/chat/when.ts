@@ -30,6 +30,15 @@ export function when(time: string, now = new Date()): string {
     : clock.format(new Date(time));
 }
 
+// The day and the time of day: Today 14:17, or Dec 5, 14:17.
+export function dayAndTime(time: string, now = new Date()): string {
+  const ago = daysAgo(time, now);
+  const at = clock.format(new Date(time));
+  if (ago === 0) return `Today ${at}`;
+  if (ago === 1) return `Yesterday ${at}`;
+  return `${date.format(new Date(time))}, ${at}`;
+}
+
 // How long something took: 48s, or 1m 12s.
 export function lasted(from: string, to: string): string {
   const seconds = Math.max(
