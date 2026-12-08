@@ -4,6 +4,7 @@ import type { Session } from "../../client/api.ts";
 import { useApi, useMe, useSpace } from "../../shell/queries.ts";
 import { useSettings } from "../../shell/settings.ts";
 import { Mark } from "../../ui/Mark.tsx";
+import { useSeen } from "../../ui/seen.ts";
 import { Segmented } from "../../ui/Segmented.tsx";
 import { agentsQuery } from "../agents/queries.ts";
 import { sessionsQuery } from "./queries.ts";
@@ -34,6 +35,10 @@ function Sessions({ space }: { space: string }) {
   const agents = useQuery(agentsQuery(api, space));
   const names = new Map(agents.data?.map((agent) => [agent.id, agent.name]));
   const listed = sessions.data?.pages.flatMap((page) => page.sessions) ?? [];
+  // The list reads on when its end comes into view.
+  const older = useSeen(() => {
+    if (!sessions.isFetchingNextPage) void sessions.fetchNextPage();
+  });
   return (
     <div className={styles.list}>
       {signedIn && (
@@ -86,6 +91,9 @@ function Sessions({ space }: { space: string }) {
       ))}
       {sessions.hasNextPage && (
         <button
+          // Seen anew after each page, in case it is still in view.
+          key={sessions.data?.pages.length}
+          ref={older}
           type="button"
           className={styles.more}
           disabled={sessions.isFetchingNextPage}

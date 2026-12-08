@@ -18,6 +18,7 @@ import { Failure } from "../../shell/notices.tsx";
 import { useApi, useMe, useTalk } from "../../shell/queries.ts";
 import { usePanel } from "../../shell/arrangement.ts";
 import { IconButton } from "../../ui/IconButton.tsx";
+import { useSeen } from "../../ui/seen.ts";
 import { Mark } from "../../ui/Mark.tsx";
 import sheet from "../../ui/sheet.module.css";
 import { agentsQuery } from "../agents/queries.ts";
@@ -93,12 +94,22 @@ export function Conversation() {
   // keeps what they were reading where it was: as far from the end.
   const thread = useRef<HTMLDivElement>(null);
   const atEnd = useRef(true);
-  const fromEnd = useRef<number | null>(null);
+  // How far from the end the person was when they asked for earlier turns,
+  // and how many pages of turns there were then.
+  const asked = useRef<{ fromEnd: number; pages: number } | null>(null);
+  const pages = turns.data.pages.length;
   const earlier = () => {
     const scrolled = thread.current!;
-    fromEnd.current = scrolled.scrollHeight - scrolled.scrollTop;
+    asked.current = {
+      fromEnd: scrolled.scrollHeight - scrolled.scrollTop,
+      pages,
+    };
     void turns.fetchNextPage();
   };
+  // The thread reads on when its beginning comes into view.
+  const reached = useSeen(() => {
+    if (!turns.isFetchingNextPage) earlier();
+  });
   useLayoutEffect(() => {
     atEnd.current = true;
   }, [id]);
@@ -116,9 +127,10 @@ export function Conversation() {
   }, []);
   useLayoutEffect(() => {
     const scrolled = thread.current!;
-    if (fromEnd.current !== null) {
-      scrolled.scrollTop = scrolled.scrollHeight - fromEnd.current;
-      fromEnd.current = null;
+    if (asked.current && pages > asked.current.pages) {
+      // The earlier turns are there.
+      scrolled.scrollTop = scrolled.scrollHeight - asked.current.fromEnd;
+      asked.current = null;
     } else if (atEnd.current) {
       scrolled.scrollTop = scrolled.scrollHeight;
     }
@@ -176,6 +188,9 @@ export function Conversation() {
         <div className={styles.column}>
           {turns.hasNextPage && (
             <button
+              // Seen anew after each page, in case it is still in view.
+              key={pages}
+              ref={reached}
               type="button"
               className={styles.earlier}
               disabled={turns.isFetchingNextPage}
