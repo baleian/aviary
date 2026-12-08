@@ -1,4 +1,4 @@
-import type { Uploaded } from "../client/api.ts";
+import type { Session, Uploaded } from "../client/api.ts";
 import type { Fetch } from "../platform/platform.ts";
 import { ended } from "../client/turn.ts";
 import { converse } from "./a2a.ts";
@@ -58,32 +58,20 @@ export const exampleFetch: Fetch = async (input, init) => {
       return notFound(`no space named "${space}" that you may use`);
     }
     if (listed[2] === "events") return watch(space, init?.signal);
-    // Those that got a message last first, and a page of them after the
-    // one that the request names.
-    const [at, last] = (searchParams.get("before") ?? "").split(",");
-    const page = sessions
-      .filter((session) =>
+    // The sessions of the space's agents: of those that the request names,
+    // if it names any.
+    const asked = searchParams.getAll("agent");
+    return paged(
+      sessions.filter((session) =>
         agents.some(
-          (agent) => agent.id === session.agent_id && agent.space === space,
+          (agent) =>
+            agent.id === session.agent_id &&
+            agent.space === space &&
+            (asked.length === 0 || asked.includes(agent.id)),
         ),
-      )
-      .filter(
-        (session) =>
-          searchParams.get("mine") !== "true" ||
-          session.owner?.subject === me.subject,
-      )
-      .toSorted(
-        (a, b) =>
-          b.active_at.localeCompare(a.active_at) || b.id.localeCompare(a.id),
-      )
-      .filter(
-        (session) =>
-          !at ||
-          session.active_at < at ||
-          (session.active_at === at && session.id < last!),
-      )
-      .slice(0, Number(searchParams.get("limit") ?? 20));
-    return Response.json({ sessions: page });
+      ),
+      searchParams,
+    );
   }
   const followed = /^\/v1\/sessions\/([^/]+)\/events$/.exec(pathname);
   if (method === "GET" && followed) {
@@ -140,16 +128,10 @@ export const exampleFetch: Fetch = async (input, init) => {
   }
   const of = /^\/v1\/agents\/([^/]+)\/sessions$/.exec(pathname);
   if (method === "GET" && of) {
-    const page = sessions
-      .filter((session) => session.agent_id === of[1])
-      .filter(
-        (session) =>
-          searchParams.get("mine") !== "true" ||
-          session.owner?.subject === me.subject,
-      )
-      .toSorted((a, b) => b.active_at.localeCompare(a.active_at))
-      .slice(0, Number(searchParams.get("limit") ?? 20));
-    return Response.json({ sessions: page });
+    return paged(
+      sessions.filter((session) => session.agent_id === of[1]),
+      searchParams,
+    );
   }
   const titled = /^\/v1\/sessions\/([^/]+)$/.exec(pathname);
   if (method === "PUT" && titled) {
@@ -194,4 +176,28 @@ export const exampleFetch: Fetch = async (input, init) => {
 
 function notFound(message: string): Response {
   return Response.json({ code: "not_found", message }, { status: 404 });
+}
+
+// Answers with a page of the sessions, those that got a message last
+// first: the caller's own if the request asks for those, and those after
+// the session that it names.
+function paged(of: Session[], asked: URLSearchParams): Response {
+  const [at, last] = (asked.get("before") ?? "").split(",");
+  const page = of
+    .filter(
+      (session) =>
+        asked.get("mine") !== "true" || session.owner?.subject === me.subject,
+    )
+    .toSorted(
+      (a, b) =>
+        b.active_at.localeCompare(a.active_at) || b.id.localeCompare(a.id),
+    )
+    .filter(
+      (session) =>
+        !at ||
+        session.active_at < at ||
+        (session.active_at === at && session.id < last!),
+    )
+    .slice(0, Number(asked.get("limit") ?? 20));
+  return Response.json({ sessions: page });
 }

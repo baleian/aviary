@@ -1,8 +1,8 @@
 // @vitest-environment node
 import { type InfiniteData, QueryClient } from "@tanstack/react-query";
 import { expect, test } from "vitest";
-import type { Me, Session } from "../../client/api.ts";
-import { keepSession } from "./queries.ts";
+import type { Api, Me, Session } from "../../client/api.ts";
+import { keepSession, sessionsQuery } from "./queries.ts";
 
 const me: Me = { kind: "person", subject: "ada", admin: false };
 
@@ -125,4 +125,35 @@ test("keeps the newest sessions of an agent, and a session that was read", () =>
   });
   // What was not read is not kept.
   expect(queryClient.getQueryData(["session", "new"])).toBeUndefined();
+});
+
+test("keeps the sessions of other agents out of a list of the sessions of chosen ones", () => {
+  // The agents of a list are in the order of their IDs, whatever order
+  // they were chosen in.
+  const chosen = {
+    space: "platform",
+    mine: false,
+    agents: ["qa-runner", "reviewer"],
+  };
+  expect(
+    sessionsQuery({} as Api, "platform", false, ["reviewer", "qa-runner"])
+      .queryKey[1],
+  ).toEqual(chosen);
+  const queryClient = read(chosen, false);
+  keepSession(
+    queryClient,
+    "platform",
+    me,
+    session("f", 55, { agent_id: "docs-writer" }),
+  );
+  keepSession(
+    queryClient,
+    "platform",
+    me,
+    session("g", 56, { agent_id: "qa-runner" }),
+  );
+  expect(pages(queryClient, chosen)).toEqual([
+    ["g", "e", "d"],
+    ["c", "b"],
+  ]);
 });

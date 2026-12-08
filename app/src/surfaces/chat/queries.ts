@@ -13,14 +13,26 @@ interface Page {
 }
 
 // The sessions of a space, a page at a time, those that got a message last
-// first.
-export const sessionsQuery = (api: Api, space: string, mine: boolean) =>
+// first: with agents, the sessions of those agents alone.
+export const sessionsQuery = (
+  api: Api,
+  space: string,
+  mine: boolean,
+  agents: readonly string[] = [],
+) =>
   infiniteQueryOptions({
-    queryKey: ["sessions", { space, mine }],
+    // The agents of a list are in the order of their IDs, in whatever
+    // order they were chosen.
+    queryKey: [
+      "sessions",
+      agents.length > 0
+        ? { space, mine, agents: agents.toSorted() }
+        : { space, mine },
+    ],
     queryFn: async ({ pageParam, signal }): Promise<Page> => {
       const sessions = await api.sessions(
         space,
-        { before: pageParam, mine },
+        { before: pageParam, mine, agents },
         signal,
       );
       return { sessions, more: sessions.length === pageSize.sessions };
@@ -69,10 +81,16 @@ export function keepSession(
   for (const { queryKey } of queryClient
     .getQueryCache()
     .findAll({ queryKey: ["sessions"] })) {
-    const of = queryKey[1] as { space?: string; agent?: string; mine: boolean };
+    const of = queryKey[1] as {
+      space?: string;
+      agent?: string;
+      agents?: string[];
+      mine: boolean;
+    };
     if (of.space !== undefined && of.space !== space) continue;
     const listed =
       (of.agent === undefined || of.agent === session.agent_id) &&
+      (of.agents === undefined || of.agents.includes(session.agent_id)) &&
       (!of.mine || own);
     queryClient.setQueryData<InfiniteData<Page> | Session[]>(
       queryKey,

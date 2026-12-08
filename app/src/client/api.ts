@@ -320,10 +320,11 @@ export class Api {
 
   // A page of the sessions of the space's agents, those that got a message
   // last first: the sessions before the one that the page before ended
-  // with, and only the caller's own with mine.
+  // with, only the caller's own with mine, and with agents only those of
+  // the agents with those IDs.
   async sessions(
     space: string,
-    page: { before?: Session; mine?: boolean } = {},
+    page: { before?: Session; mine?: boolean; agents?: readonly string[] } = {},
     signal?: AbortSignal,
   ): Promise<Session[]> {
     const query = new URLSearchParams({
@@ -331,6 +332,7 @@ export class Api {
       limit: String(pageSize.sessions),
     });
     if (page.mine) query.set("mine", "true");
+    for (const agent of page.agents ?? []) query.append("agent", agent);
     if (page.before) {
       query.set("before", `${page.before.active_at},${page.before.id}`);
     }

@@ -68,9 +68,12 @@ test("lists the sessions of a space a page at a time", async () => {
   const api = new Api("http://api.test", send);
   expect(await api.sessions("default")).toEqual(sessions);
   await api.sessions("default", { before: sessions[0], mine: true });
+  // Those of some of the space's agents alone.
+  await api.sessions("default", { agents: ["an-agent", "another"] });
   expect(requests.map((request) => new URL(request.url).search)).toEqual([
     "?order=active&limit=50",
     "?order=active&limit=50&mine=true&before=2026-12-01T09%3A00%3A12.48Z%2C0193a8b0-4f1c-7b22-8e6d-91a3c5f7e2b4",
+    "?order=active&limit=50&agent=an-agent&agent=another",
   ]);
   expect(new URL(requests[0]!.url).pathname).toBe(
     "/v1/spaces/default/sessions",

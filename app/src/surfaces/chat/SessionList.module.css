@@ -29,6 +29,13 @@
   }
 }
 
+/* What the list has: of which agents, and whose. */
+.filters {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
 .row {
   display: flex;
   align-items: center;

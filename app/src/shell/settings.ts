@@ -13,6 +13,9 @@ export interface Settings {
   // Whose sessions the list has, where callers sign in: the person's own,
   // or everyone's.
   sessions: "mine" | "all";
+  // The agents whose sessions the list has, by their IDs, for each space
+  // by its name: of all the space's agents where it names none.
+  agents: Record<string, string[]>;
   // How the person arranged the panels of a conversation: the columns from
   // left to right, and in each the panels from top to bottom, as in
   // "chat|session" and "chat,session". Empty until they arrange them.
@@ -33,6 +36,7 @@ const defaults: Settings = {
   theme: "system",
   font: "pretendard",
   sessions: "mine",
+  agents: {},
   panels: "",
   sizes: {},
   closed: {},
@@ -66,7 +70,7 @@ export function readSettings(platform: Platform): Settings {
       ? (kept[key] as Settings[Key])
       : defaults[key];
   };
-  const { panels, sizes, closed, folded } = kept;
+  const { agents, panels, sizes, closed, folded } = kept;
   // What the device keeps of the kind, by name.
   const record = <Kind>(
     kept: unknown,
@@ -82,6 +86,11 @@ export function readSettings(platform: Platform): Settings {
     theme: setting("theme"),
     font: setting("font"),
     sessions: setting("sessions"),
+    agents: record(
+      agents,
+      (ids): ids is string[] =>
+        Array.isArray(ids) && ids.every((id) => typeof id === "string"),
+    ),
     panels: typeof panels === "string" ? panels : defaults.panels,
     sizes: record(sizes, (size): size is number => Number.isFinite(size)),
     closed: record(closed, (name) => typeof name === "string"),

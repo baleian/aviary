@@ -7,6 +7,7 @@ import { Mark } from "../../ui/Mark.tsx";
 import { useSeen } from "../../ui/seen.ts";
 import { Segmented } from "../../ui/Segmented.tsx";
 import { agentsQuery } from "../agents/queries.ts";
+import { AgentFilter } from "./AgentFilter.tsx";
 import { sessionsQuery } from "./queries.ts";
 import styles from "./SessionList.module.css";
 import { SessionState } from "./SessionState.tsx";
@@ -18,8 +19,9 @@ const whose = [
 ] as const;
 
 // The sessions of the space in the sidebar: those that wait for a person
-// first, and then by the day of their newest message. Where callers sign
-// in it has the person's own, or everyone's.
+// first, and then by the day of their newest message. It has the sessions
+// of the agents that the person chose, or of all, and where callers sign
+// in the person's own, or everyone's.
 export function SessionList() {
   const space = useSpace();
   if (!space) return null;
@@ -32,9 +34,14 @@ function Sessions({ space }: { space: string }) {
   const signedIn = me.kind === "person";
   const [settings, change] = useSettings();
   const mine = signedIn && settings.sessions === "mine";
-  const sessions = useInfiniteQuery(sessionsQuery(api, space, mine));
   const agents = useQuery(agentsQuery(api, space));
   const names = new Map(agents.data?.map((agent) => [agent.id, agent.name]));
+  // The agents whose sessions the list has, of those that the space still
+  // has: of all its agents if none are chosen.
+  const chosen = (settings.agents[space] ?? []).filter(
+    (id) => !agents.data || names.has(id),
+  );
+  const sessions = useInfiniteQuery(sessionsQuery(api, space, mine, chosen));
   const listed = sessions.data?.pages.flatMap((page) => page.sessions) ?? [];
   // The list reads on when its end comes into view.
   const older = useSeen(() => {
@@ -42,18 +49,27 @@ function Sessions({ space }: { space: string }) {
   });
   return (
     <div className={styles.list}>
-      {signedIn && (
-        <div className={styles.head}>
-          Sessions
-          <Segmented
-            small
-            label="Whose sessions"
-            value={settings.sessions}
-            choices={whose}
-            onChange={(sessions) => change({ sessions })}
+      <div className={styles.head}>
+        Sessions
+        <span className={styles.filters}>
+          <AgentFilter
+            agents={agents.data ?? []}
+            chosen={chosen}
+            onChange={(chosen) =>
+              change({ agents: { ...settings.agents, [space]: chosen } })
+            }
           />
-        </div>
-      )}
+          {signedIn && (
+            <Segmented
+              small
+              label="Whose sessions"
+              value={settings.sessions}
+              choices={whose}
+              onChange={(sessions) => change({ sessions })}
+            />
+          )}
+        </span>
+      </div>
       {sessions.isPending && (
         <p className={`${styles.note} ${styles.waiting}`} role="status">
           Loading the sessions

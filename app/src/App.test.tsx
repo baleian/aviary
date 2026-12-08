@@ -463,6 +463,65 @@ test("lists the person's own sessions, or everyone's, a page at a time", async (
   expect(await screen.findByText(/rate limiter/)).toBeTruthy();
 });
 
+test("lists the sessions of the agents that the person chooses, which the device keeps", async () => {
+  const user = userEvent.setup();
+  const on = device();
+  const { close } = open("/s/platform/agents", { on });
+  // The titles of the sessions that the list has.
+  const titles = () =>
+    within(sidebar().getByText("Sessions").parentElement!)
+      .getAllByRole("link")
+      .map((row) => row.textContent);
+  await screen.findByRole("region", { name: "Needs you" });
+  const all = titles().length;
+
+  // The agents of the space, found by their names: any number of them.
+  await user.click(
+    sidebar().getByRole("combobox", { name: "Filter by agent" }),
+  );
+  await user.type(await screen.findByPlaceholderText("Find an agent"), "docs");
+  expect(
+    screen.getAllByRole("option").map((agent) => agent.textContent),
+  ).toEqual(["ddocs-writer"]);
+  await user.click(screen.getByRole("option", { name: /docs-writer/ }));
+  await waitFor(() => expect(titles()).toHaveLength(4));
+  expect(titles().every((title) => title?.startsWith("d"))).toBe(true);
+  // How many are chosen shows where they are chosen.
+  expect(
+    sidebar().getByRole("combobox", { name: "Filter by agent" }).textContent,
+  ).toBe("1");
+  await user.clear(screen.getByPlaceholderText("Find an agent"));
+  await user.click(screen.getByRole("option", { name: /translator/ }));
+  await waitFor(() => expect(titles()).toHaveLength(5));
+  expect(titles().at(-1)).toMatch(/^t릴리스 노트 한국어 번역/);
+  await user.keyboard("{Escape}");
+
+  // The device keeps them, for the space.
+  close();
+  open("/s/platform/agents", { on });
+  await waitFor(() => expect(titles()).toHaveLength(5));
+  expect(
+    sidebar().getByRole("combobox", { name: "Filter by agent" }).textContent,
+  ).toBe("2");
+  // What is chosen is cleared at once where it is chosen: the sessions of
+  // all the agents again.
+  await user.click(
+    sidebar().getByRole("combobox", { name: "Filter by agent" }),
+  );
+  await user.click(await screen.findByRole("button", { name: "Clear" }));
+  await waitFor(() => expect(titles()).toHaveLength(all));
+  expect(screen.queryAllByRole("option", { selected: true })).toEqual([]);
+  // And beside how many are chosen, without opening anything.
+  await user.click(screen.getByRole("option", { name: /translator/ }));
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(titles()).toHaveLength(1));
+  await user.click(sidebar().getByRole("button", { name: "Clear the filter" }));
+  await waitFor(() => expect(titles()).toHaveLength(all));
+  expect(
+    sidebar().queryByRole("button", { name: "Clear the filter" }),
+  ).toBeNull();
+});
+
 test("lists everyone's sessions where callers do not sign in", async () => {
   open("/s/platform/agents", { send: openToAnyone });
   expect(await screen.findByText(/rate limiter/)).toBeTruthy();
