@@ -16,3 +16,13 @@ export const storeCheckQuery = (api: Api, space: string) =>
     queryFn: ({ signal }) => api.checkStore(space, signal),
     gcTime: 0,
   });
+
+// A provider as it is when a form of it opens, with its version. It is not
+// read again while the form is open, and is read anew for the next.
+export const providerQuery = (api: Api, id: string) =>
+  queryOptions({
+    queryKey: ["provider", id],
+    queryFn: ({ signal }) => api.provider(id, signal),
+    staleTime: Infinity,
+    gcTime: 0,
+  });

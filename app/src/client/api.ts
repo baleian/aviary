@@ -66,6 +66,33 @@ export interface Provider {
   updated_at: string;
 }
 
+// A provider as a request registers it, or replaces one.
+export type ProviderDraft = Pick<
+  Provider,
+  "name" | "url" | "headers" | "api_key" | "auth"
+> & { space?: string };
+
+// What a check of an endpoint found: whether it answered, with which HTTP
+// status, why it was not reached or listed nothing, what it said as it
+// refused, and the models of a provider or the tools of an MCP server that
+// it listed.
+export interface Check {
+  reached: boolean;
+  status?: number;
+  reason?: string;
+  message?: string;
+  models?: string[];
+  tools?: string[];
+}
+
+// What was read of the server with the version that it had then: a request
+// that replaces it sends the version back, and is refused if someone has
+// replaced it since.
+export interface Versioned<Kind> {
+  value: Kind;
+  version?: string;
+}
+
 // What a check of a space's secret store found: whether the store was
 // reached, why not if it was not, and which of the keys that the space's
 // providers and MCP servers name it has.
@@ -465,6 +492,44 @@ export class Api {
     return listed.providers;
   }
 
+  // The provider, with its version.
+  provider(id: string, signal?: AbortSignal): Promise<Versioned<Provider>> {
+    return this.#read(`/v1/providers/${encodeURIComponent(id)}`, signal);
+  }
+
+  registerProvider(draft: ProviderDraft): Promise<Provider> {
+    return this.#send("POST", "/v1/providers", draft);
+  }
+
+  // Replaces the provider: only if it still has the version, if one is
+  // given, and else the API refuses with 412.
+  replaceProvider(
+    id: string,
+    draft: ProviderDraft,
+    version?: string,
+  ): Promise<Provider> {
+    return this.#send(
+      "PUT",
+      `/v1/providers/${encodeURIComponent(id)}`,
+      draft,
+      undefined,
+      version,
+    );
+  }
+
+  deleteProvider(id: string): Promise<void> {
+    return this.#send("DELETE", `/v1/providers/${encodeURIComponent(id)}`);
+  }
+
+  // Checks a provider without keeping it: one that is not registered, or
+  // with its ID one that is, with the values that it keeps.
+  checkProvider(
+    draft: ProviderDraft & { id?: string },
+    signal?: AbortSignal,
+  ): Promise<Check> {
+    return this.#send("POST", "/v1/providers/check", draft, signal);
+  }
+
   // Checks the secret store of the space, which declares one: for its
   // editors and for administrators.
   checkStore(space: string, signal?: AbortSignal): Promise<StoreCheck> {
@@ -663,11 +728,15 @@ export class Api {
     })();
   }
 
+  // Sends a request that changes something, and resolves with the answer,
+  // or with nothing if the answer has no content. version is the version
+  // of what the request replaces, if it replaces only that.
   async #send<T>(
     method: string,
     path: string,
     body?: object,
     signal?: AbortSignal,
+    version?: string,
   ): Promise<T> {
     const send = this.#fetch;
     const response = await send(this.#base + path, {
@@ -675,12 +744,27 @@ export class Api {
       headers: {
         accept: "application/json",
         ...(body && { "content-type": "application/json" }),
+        ...(version && { "if-match": version }),
       },
       ...(body && { body: JSON.stringify(body) }),
       signal,
     });
     if (!response.ok) throw await refusal(response);
-    return (await response.json()) as T;
+    return (response.status === 204 ? undefined : await response.json()) as T;
+  }
+
+  // Reads what is at the path, with the version that the answer names.
+  async #read<T>(path: string, signal?: AbortSignal): Promise<Versioned<T>> {
+    const send = this.#fetch;
+    const response = await send(this.#base + path, {
+      headers: { accept: "application/json" },
+      signal,
+    });
+    if (!response.ok) throw await refusal(response);
+    return {
+      value: (await response.json()) as T,
+      version: response.headers.get("etag") ?? undefined,
+    };
   }
 
   async #get<T>(path: string, signal?: AbortSignal): Promise<T> {

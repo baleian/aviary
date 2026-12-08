@@ -22,8 +22,10 @@ import {
   SigningIn,
   Waiting,
 } from "./shell/notices.tsx";
+import { Notice } from "./shell/Notice.tsx";
 import { Failure } from "./shell/notices.tsx";
 import { meQuery, spacesQuery } from "./shell/queries.ts";
+import { editsIn } from "./shell/roles.ts";
 import { Window } from "./shell/Window.tsx";
 import { Agents, AgentsFailed } from "./surfaces/agents/Agents.tsx";
 import { agentsQuery } from "./surfaces/agents/queries.ts";
@@ -35,6 +37,7 @@ import { NewChat } from "./surfaces/chat/NewChat.tsx";
 import { sessionQuery, turnsQuery } from "./surfaces/chat/queries.ts";
 import { SessionPanels } from "./surfaces/chat/SessionPanels.tsx";
 import type { Terminals } from "./surfaces/chat/terminals.ts";
+import { providerQuery, providersQuery } from "./surfaces/space/queries.ts";
 
 // What every route has: the server's API, what was read of it, the
 // sign-in of the person who reads it, their talk with the agents, and the
@@ -145,6 +148,80 @@ const overview = createRoute({
     <Failure title="Could not load the space" error={error} />
   ),
 });
+
+// The space's model providers, which its editors register: the list of
+// them, and beside it a new one or the one of the address.
+const providers = createRoute({
+  getParentRoute: () => manage,
+  path: "providers",
+  loader: async ({ context: { api, queryClient }, params }) => {
+    await editing(queryClient, api, params.space);
+    await Promise.all([
+      queryClient.ensureQueryData(providersQuery(api, params.space)),
+      queryClient.ensureQueryData(agentsQuery(api, params.space)),
+    ]);
+  },
+  component: lazyRouteComponent(
+    () => import("./surfaces/space/Providers.tsx"),
+    "Providers",
+  ),
+  pendingComponent: () => <Waiting title="Loading the model providers" />,
+  errorComponent: ({ error }) => (
+    <Failure title="Could not load the model providers" error={error} />
+  ),
+});
+
+const newProvider = createRoute({
+  getParentRoute: () => providers,
+  path: "new",
+  component: lazyRouteComponent(
+    () => import("./surfaces/space/Providers.tsx"),
+    "NewProvider",
+  ),
+});
+
+const provider = createRoute({
+  getParentRoute: () => providers,
+  path: "$provider",
+  loader: ({ context: { api, queryClient }, params }) =>
+    queryClient
+      .ensureQueryData(providerQuery(api, params.provider))
+      .catch((error: unknown) => {
+        if (error instanceof ApiError && error.status === 404) {
+          throw notFound();
+        }
+        throw error;
+      }),
+  component: lazyRouteComponent(
+    () => import("./surfaces/space/Providers.tsx"),
+    "EditProvider",
+  ),
+  notFoundComponent: () => (
+    <Notice title="No such model provider">
+      <p>It may have been deleted.</p>
+    </Notice>
+  ),
+  errorComponent: ({ error }) => (
+    <Failure title="Could not load the model provider" error={error} />
+  ),
+});
+
+// Only a space's editors, and administrators, read what it has registered
+// besides its agents: the others are led to what the space is.
+async function editing(queryClient: QueryClient, api: Api, space: string) {
+  const [me, spaces] = await Promise.all([
+    queryClient.ensureQueryData(meQuery(api)),
+    queryClient.ensureQueryData(spacesQuery(api)),
+  ]);
+  const found = spaces.find((other) => other.name === space);
+  if (!found || !editsIn(me, found)) {
+    throw redirect({
+      to: "/s/$space/manage",
+      params: { space },
+      replace: true,
+    });
+  }
+}
 
 // The conversations with the space's agents.
 const chat = createRoute({ getParentRoute: () => space, path: "chat" });
@@ -258,7 +335,10 @@ const routeTree = root.addChildren([
     space.addChildren([
       spaceIndex,
       agents,
-      manage.addChildren([overview]),
+      manage.addChildren([
+        overview,
+        providers.addChildren([newProvider, provider]),
+      ]),
       chat.addChildren([chatIndex, newChat, conversation]),
     ]),
     settings.addChildren([settingsIndex, appearance, account]),

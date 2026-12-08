@@ -280,6 +280,85 @@ test("lists the model providers of a space, and checks its secret store", async 
   );
 });
 
+test("reads a provider with its version, and replaces it only if no one has since", async () => {
+  const provider = {
+    id: "0193a8b0-1c2d-7e3f-8a4b-5c6d7e8f9a0b",
+    space: "default",
+    name: "models",
+    url: "https://api.openai.com/v1",
+    created_at: "2026-12-01T09:00:00Z",
+    updated_at: "2026-12-01T09:00:00Z",
+  };
+  const reading = answering(() =>
+    Response.json(provider, { headers: { etag: '"1796115600000000"' } }),
+  );
+  const read = await new Api("http://api.test", reading.send).provider(
+    provider.id,
+  );
+  expect(read).toEqual({ value: provider, version: '"1796115600000000"' });
+
+  const draft = { name: "models", url: "https://api.openai.com/v1" };
+  const replacing = answering(() => Response.json(provider));
+  await new Api("http://api.test", replacing.send).replaceProvider(
+    provider.id,
+    draft,
+    read.version,
+  );
+  const [replaced] = replacing.requests;
+  expect(replaced!.method).toBe("PUT");
+  expect(replaced!.url).toBe(`http://api.test/v1/providers/${provider.id}`);
+  expect(replaced!.headers.get("if-match")).toBe('"1796115600000000"');
+  expect(await replaced!.json()).toEqual(draft);
+
+  const refusing = answering(() =>
+    Response.json(
+      { code: "changed", message: "the provider was changed" },
+      { status: 412 },
+    ),
+  );
+  await expect(
+    new Api("http://api.test", refusing.send).replaceProvider(
+      provider.id,
+      draft,
+      '"1"',
+    ),
+  ).rejects.toMatchObject({ status: 412, code: "changed" });
+});
+
+test("registers, checks and deletes a provider", async () => {
+  const draft = {
+    space: "team-a",
+    name: "models",
+    url: "https://api.openai.com/v1",
+    api_key: { secret: { value: "sk-1" } },
+  };
+  const registering = answering(() =>
+    Response.json({ id: "p", ...draft }, { status: 201 }),
+  );
+  await new Api("http://api.test", registering.send).registerProvider(draft);
+  expect(registering.requests[0]!.method).toBe("POST");
+  expect(registering.requests[0]!.url).toBe("http://api.test/v1/providers");
+  expect(await registering.requests[0]!.json()).toEqual(draft);
+
+  const check = { reached: true, status: 200, models: ["gpt-5.2"] };
+  const checking = answering(() => Response.json(check));
+  expect(
+    await new Api("http://api.test", checking.send).checkProvider({
+      ...draft,
+      id: "p",
+    }),
+  ).toEqual(check);
+  expect(checking.requests[0]!.url).toBe("http://api.test/v1/providers/check");
+  expect(await checking.requests[0]!.json()).toMatchObject({ id: "p" });
+
+  // An answer without content.
+  const deleting = answering(() => new Response(null, { status: 204 }));
+  expect(
+    await new Api("http://api.test", deleting.send).deleteProvider("p"),
+  ).toBeUndefined();
+  expect(deleting.requests[0]!.method).toBe("DELETE");
+});
+
 test("ends a session, or says why the API did not", async () => {
   const session = { id: "a-session", ended_at: "2026-12-01T09:10:00Z" };
   const { send, requests } = answering(() => Response.json(session));

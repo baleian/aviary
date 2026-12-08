@@ -498,6 +498,57 @@ test("shows a member what a space is, without what only its editors read", async
   ).toEqual([]);
 });
 
+test("lists the model providers of a space to its editors, with whether each answers", async () => {
+  const user = userEvent.setup();
+  const { history } = open("/s/platform/manage");
+  await screen.findByRole("region", { name: "platform" });
+  await user.click(sidebar().getByRole("link", { name: "Model providers" }));
+  const list = await screen.findByRole("region", { name: "Model providers" });
+  expect(history.location.pathname).toBe("/s/platform/manage/providers");
+  // In the order of their names: where each is, how its key is kept, how
+  // many agents use it, and what a check of it finds.
+  await waitFor(() =>
+    expect(
+      within(list)
+        .getAllByRole("listitem")
+        .map((row) => row.textContent),
+    ).toEqual([
+      "anthropichttps://api.anthropic.com/v1 · Stored secret9 agents3 models",
+      "gatewayhttps://llm-gateway.example.com/platform/v1 · Sender's tokenNo agents3 models",
+      "localhttp://localhost:8000/v1 · No key7 agents2 models",
+      "openaihttps://api.openai.com/v1 · Store key openai12 agents3 models",
+    ]),
+  );
+
+  // One opens beside the list, as it is kept.
+  await user.click(within(list).getByRole("link", { name: /gateway/ }));
+  const form = await screen.findByRole("region", { name: "gateway" });
+  expect(
+    within(form).getByRole<HTMLInputElement>("textbox", { name: "URL" }).value,
+  ).toBe("https://llm-gateway.example.com/platform/v1");
+  expect(
+    within(form).getByRole("combobox", { name: "How the key is kept" })
+      .textContent,
+  ).toBe("Token of each turn's sender");
+  expect(
+    within(form)
+      .getAllByRole<HTMLInputElement>("textbox", { name: "Header name" })
+      .map((name) => name.value),
+  ).toEqual(["x-team", "x-gateway-key"]);
+  // Nothing to save until something changes.
+  expect(
+    within(form).getByRole<HTMLButtonElement>("button", { name: "Save" })
+      .disabled,
+  ).toBe(true);
+});
+
+test("leads those who do not edit a space from its providers to what the space is", async () => {
+  const { history } = open("/s/default/manage/providers");
+  await screen.findByRole("region", { name: "default" });
+  expect(history.location.pathname).toBe("/s/default/manage");
+  expect(sidebar().queryByRole("link", { name: "Model providers" })).toBeNull();
+});
+
 test("lists the sessions of the space: those that wait first, then by day", async () => {
   open("/s/platform/agents");
   const waiting = await screen.findByRole("region", { name: "Needs you" });
@@ -1927,4 +1978,131 @@ test("sends the message of the newest turn again, if the turn failed", async () 
   expect(
     within(session).queryByRole("button", { name: "Send again" }),
   ).toBeNull();
+});
+
+test("registers a model provider after a check, changes it unless someone else did first, and deletes it", async () => {
+  const user = userEvent.setup();
+  const { history } = open("/s/payments/manage/providers");
+  const list = await screen.findByRole("region", { name: "Model providers" });
+  await user.click(within(list).getByRole("link", { name: "New" }));
+  const form = await screen.findByRole("region", {
+    name: "New model provider",
+  });
+  // What a provider lacks is said once the person tries to keep it.
+  await user.click(within(form).getByRole("button", { name: "Register" }));
+  expect(within(form).getByText("Give a name")).toBeTruthy();
+  expect(within(form).getByText("Give a URL")).toBeTruthy();
+  await user.type(
+    within(form).getByRole("textbox", { name: "Name" }),
+    "staging",
+  );
+  // What was written is not lost without a word.
+  await user.click(within(list).getByRole("link", { name: /openai/ }));
+  const asked = await screen.findByRole("alertdialog");
+  expect(within(asked).getByText("Discard your changes?")).toBeTruthy();
+  await user.click(within(asked).getByRole("button", { name: "Cancel" }));
+
+  await user.type(
+    within(form).getByRole("textbox", { name: "URL" }),
+    "https://unreachable.example.com/v1",
+  );
+  await user.click(
+    within(form).getByRole("combobox", { name: "How the key is kept" }),
+  );
+  await user.click(await screen.findByRole("option", { name: "Secret" }));
+  await user.type(form.querySelector('input[type="password"]')!, "sk-staging");
+  await user.click(within(form).getByRole("button", { name: "Add a header" }));
+  await user.type(
+    within(form).getByRole("textbox", { name: "Header name" }),
+    "X-Team",
+  );
+  await user.type(
+    within(form).getByRole("textbox", { name: "Header value" }),
+    "payments",
+  );
+
+  // A provider that is not well is kept only if the person says so.
+  await user.click(within(form).getByRole("button", { name: "Register" }));
+  expect(
+    await within(form).findByText(
+      "Not reached: the endpoint did not answer within 10 seconds",
+    ),
+  ).toBeTruthy();
+  expect(within(list).queryByText("staging")).toBeNull();
+  await user.click(within(form).getByRole("button", { name: "Save anyway" }));
+  const saved = await screen.findByRole("region", { name: "staging" });
+  const id = history.location.pathname.split("/").at(-1)!;
+  expect(history.location.pathname).toBe(`/s/payments/manage/providers/${id}`);
+  const row = await within(list).findByRole("link", { name: /staging/ });
+  expect(row.textContent).toContain("Stored secret");
+  expect(row.textContent).toContain("No agents");
+  // Its secret is stored, and not shown again.
+  expect(
+    within(saved).getByRole("combobox", { name: "How the key is kept" })
+      .textContent,
+  ).toBe("The stored secret, as it is");
+  expect(
+    within(saved).getByRole<HTMLInputElement>("textbox", {
+      name: "Header name",
+    }).value,
+  ).toBe("x-team");
+
+  // Someone else changes it while the person does.
+  const name = within(saved).getByRole("textbox", { name: "Name" });
+  await user.type(name, "-eu");
+  await exampleFetch(`http://example.invalid/v1/providers/${id}`, {
+    method: "PUT",
+    headers: { authorization: `Bearer ${accessToken}` },
+    body: JSON.stringify({
+      name: "staging-2",
+      url: "http://localhost:8000/v1",
+    }),
+  });
+  await user.click(within(saved).getByRole("button", { name: "Save" }));
+  // As the person has it, it is still not reached.
+  await user.click(
+    await within(saved).findByRole("button", { name: "Save anyway" }),
+  );
+  expect(
+    await within(saved).findByText("Someone changed it since you opened it."),
+  ).toBeTruthy();
+  await user.click(within(saved).getByRole("button", { name: "See theirs" }));
+  const theirs = await screen.findByRole("region", { name: "staging-2" });
+  expect(
+    within(theirs).getByRole<HTMLInputElement>("textbox", { name: "URL" })
+      .value,
+  ).toBe("http://localhost:8000/v1");
+
+  // A change is checked and kept at once if the provider is well.
+  await user.type(within(theirs).getByRole("textbox", { name: "Name" }), "b");
+  await user.click(within(theirs).getByRole("button", { name: "Save" }));
+  const changed = await screen.findByRole("region", { name: "staging-2b" });
+  expect(
+    within(changed).getByRole<HTMLButtonElement>("button", { name: "Save" })
+      .disabled,
+  ).toBe(true);
+  await waitFor(() =>
+    expect(
+      within(list).getByRole("link", { name: /staging-2b/ }).textContent,
+    ).toContain("2 models"),
+  );
+
+  await user.click(within(changed).getByRole("button", { name: "Delete" }));
+  const sure = await screen.findByRole("alertdialog");
+  expect(
+    within(sure).getByText("Delete the model provider “staging-2b”?"),
+  ).toBeTruthy();
+  await user.click(within(sure).getByRole("button", { name: "Delete" }));
+  await waitFor(() =>
+    expect(within(list).queryByText("staging-2b")).toBeNull(),
+  );
+  expect(history.location.pathname).toBe("/s/payments/manage/providers");
+
+  // One that agents use is not deleted.
+  await user.click(within(list).getByRole("link", { name: /openai/ }));
+  const used = await screen.findByRole("region", { name: "openai" });
+  expect(
+    within(used).getByRole<HTMLButtonElement>("button", { name: "Delete" })
+      .disabled,
+  ).toBe(true);
 });

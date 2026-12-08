@@ -62,9 +62,17 @@ export function Overview() {
       </Link>
       {edits && (
         <>
-          <Row name="Model providers">
+          <Link
+            to="/s/$space/manage/providers"
+            params={{ space: name }}
+            replace
+            state={(state) => state}
+            className={styles.to}
+          >
+            <span>Model providers</span>
             <Counted count={providers?.length} />
-          </Row>
+            <Icon glyph={ChevronRight} size={14} />
+          </Link>
           <Row name="MCP servers">
             <Counted count={servers?.length} />
           </Row>

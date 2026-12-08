@@ -22,6 +22,12 @@ export function changed(session: Session) {
   happened(session.id, "session", session);
 }
 
+// Tells those that watch the space of what changed in it: a provider as it
+// is now, or what was deleted.
+export function tell(space: string, name: string, data: object) {
+  for (const told of watching.get(space) ?? []) told(name, data);
+}
+
 // Tells those that follow the session what happened in it: a task that
 // was queued, how its sandbox is readied, how full its context is.
 export function happened(session: string, name: string, data: object) {

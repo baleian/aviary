@@ -14,6 +14,7 @@ import {
 } from "./installation.ts";
 import { sessions, turns } from "./sessions.ts";
 import { accessToken, issuer, provide } from "./provider.ts";
+import { registry } from "./registry.ts";
 
 // The files that were uploaded, and how large one may be.
 const uploaded = new Map<string, { file: Uploaded; bytes: Blob }>();
@@ -45,6 +46,12 @@ export const exampleFetch: Fetch = async (input, init) => {
   }
   const conversed = converse(url, init);
   if (conversed) return conversed;
+  // The list of a space's providers is below: the registry answers the
+  // requests for one of them.
+  if (pathname !== "/v1/providers" || method !== "GET") {
+    const registered = registry(url, init);
+    if (registered) return registered;
+  }
   if (method === "GET" && pathname === "/v1/me") return Response.json(me);
   if (method === "GET" && pathname === "/v1/spaces") {
     return Response.json({ spaces });

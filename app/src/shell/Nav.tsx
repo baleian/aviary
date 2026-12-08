@@ -2,6 +2,7 @@ import { Link, linkOptions } from "@tanstack/react-router";
 import {
   Bird,
   CircleUser,
+  Cpu,
   LayoutDashboard,
   MessageSquare,
   Palette,
@@ -11,6 +12,7 @@ import { Icon } from "../ui/Icon.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
 import styles from "./Nav.module.css";
 import { useMe, useSpace } from "./queries.ts";
+import { editsIn } from "./roles.ts";
 import { useArea } from "./settings.ts";
 
 // Leads to what the space of the address has, or in settings to each kind
@@ -38,6 +40,20 @@ export function Nav({ collapsed = false }: { collapsed?: boolean }) {
               ...among,
             }),
           },
+          // What only the space's editors read.
+          ...(editsIn(me, space)
+            ? [
+                {
+                  name: "Model providers",
+                  glyph: Cpu,
+                  to: linkOptions({
+                    to: "/s/$space/manage/providers",
+                    params: { space: space.name },
+                    ...among,
+                  }),
+                },
+              ]
+            : []),
         ]
       : area === "settings"
         ? [
