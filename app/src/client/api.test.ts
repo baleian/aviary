@@ -122,6 +122,57 @@ test("gives a session the title of its first message", async () => {
   expect(await request!.json()).toEqual({ title: "Clean the build." });
 });
 
+test("uploads a file for a message to an agent, and reads a file back", async () => {
+  const kept = {
+    id: "a-file",
+    url: "https://aviary.example.com/v1/files/a-file",
+    name: "sales report.csv",
+    media_type: "text/csv",
+    size: 8,
+    created_at: "2026-12-01T09:00:01Z",
+  };
+  // The upload is answered with the file, and then the file is read: all
+  // of it, its beginning, and the beginning of a file that is empty.
+  const answers = [
+    Response.json(kept, { status: 201 }),
+    new Response("a,b\n1,2\n"),
+    new Response("a,b", {
+      status: 206,
+      headers: { "content-range": "bytes 0-2/8" },
+    }),
+    Response.json(
+      { code: "invalid_range", message: "the file has nothing in the range" },
+      { status: 416 },
+    ),
+  ];
+  const { send, requests } = answering(() => answers.shift()!);
+  const api = new Api("http://api.test", send);
+  const file = new File(["a,b\n1,2\n"], "sales report.csv", {
+    type: "text/csv",
+  });
+  expect(await api.upload("an-agent", file)).toEqual(kept);
+  const [upload] = requests;
+  expect(upload!.method).toBe("POST");
+  expect(new URL(upload!.url).pathname).toBe("/v1/agents/an-agent/files");
+  expect(new URL(upload!.url).searchParams.get("name")).toBe(
+    "sales report.csv",
+  );
+  expect(upload!.headers.get("content-type")).toBe("text/csv");
+  expect(await upload!.text()).toBe("a,b\n1,2\n");
+  // The file is read at the API's address here, whatever the URL's is.
+  const whole = await api.read(kept.url);
+  expect(await whole.bytes.text()).toBe("a,b\n1,2\n");
+  expect(whole.size).toBe(8);
+  expect(requests[1]!.url).toBe("http://api.test/v1/files/a-file");
+  expect(requests[1]!.headers.get("range")).toBeNull();
+  // Its beginning, with how large all of it is.
+  const begun = await api.read(kept.url, 3);
+  expect(await begun.bytes.text()).toBe("a,b");
+  expect(begun.size).toBe(8);
+  expect(requests[2]!.headers.get("range")).toBe("bytes=0-2");
+  expect(await api.read(kept.url, 3)).toMatchObject({ size: 0 });
+});
+
 test("ends a session, or says why the API did not", async () => {
   const session = { id: "a-session", ended_at: "2026-12-01T09:10:00Z" };
   const { send, requests } = answering(() => Response.json(session));

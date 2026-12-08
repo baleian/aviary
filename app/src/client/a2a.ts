@@ -12,7 +12,7 @@ import {
   withA2AExtensions,
 } from "@a2a-js/sdk/client";
 import type { Fetch } from "../platform/platform.ts";
-import type { Message, Part, Turn } from "./api.ts";
+import type { Message, Part, Turn, Uploaded } from "./api.ts";
 import type { TurnEvent } from "./turn.ts";
 
 // Talks to the server's agents over the A2A protocol, with the protocol's
@@ -27,6 +27,31 @@ const ACTIVITY =
 // here, which of a request's options the person chose.
 const STRUCTURED_INPUT =
   "https://github.com/a2aproject/experimental-ext-structured-input/tree/main/v1";
+
+// What a person sends an agent: a text, files that were uploaded for the
+// agent, or both.
+export interface Sent {
+  text: string;
+  files?: Uploaded[];
+}
+
+// The message, as a turn has the one that began it.
+export function messageOf({
+  text,
+  files = [],
+}: Sent): Omit<Message, "messageId"> {
+  return {
+    role: "ROLE_USER",
+    parts: [
+      ...(text ? [{ text }] : []),
+      ...files.map((file) => ({
+        url: file.url,
+        filename: file.name,
+        ...(file.media_type && { mediaType: file.media_type }),
+      })),
+    ],
+  };
+}
 
 // What a stream tells: first the turn as it is, with its session, and then
 // its events, each with when it came, if the stream told.
@@ -44,16 +69,18 @@ export class A2A {
     this.#fetch = fetch;
   }
 
-  // Sends the text to the agent: to the session, or else as the first
-  // message of a new one. Tells the turn that it begins, until the turn
+  // Sends the message to the agent: to the session, or else as the first
+  // message of a new one. The message is a text, files that were uploaded
+  // for the agent, or both. Tells the turn that it begins, until the turn
   // has ended or waits for a person.
   async *send(
     agent: string,
-    { text, session }: { text: string; session?: string },
+    { text, files = [], session }: Sent & { session?: string },
     signal?: AbortSignal,
   ): AsyncGenerator<Told> {
     const client = await this.#client(agent);
     const messageId = crypto.randomUUID();
+    const part = { metadata: undefined, filename: "", mediaType: "" };
     const stream = client.sendMessageStream(
       {
         tenant: "",
@@ -63,12 +90,16 @@ export class A2A {
           taskId: "",
           role: Role.ROLE_USER,
           parts: [
-            {
-              content: { $case: "text", value: text },
-              metadata: undefined,
-              filename: "",
-              mediaType: "",
-            },
+            ...(text
+              ? [{ ...part, content: { $case: "text" as const, value: text } }]
+              : []),
+            // A file is named by where its upload said that it is.
+            ...files.map((file) => ({
+              ...part,
+              content: { $case: "url" as const, value: file.url },
+              filename: file.name,
+              mediaType: file.media_type ?? "",
+            })),
           ],
           metadata: undefined,
           extensions: [],
@@ -80,11 +111,7 @@ export class A2A {
       { signal, serviceParameters: asked() },
     );
     // The turn's message is the one that was sent.
-    yield* told(stream, {
-      messageId,
-      role: "ROLE_USER",
-      parts: [{ text }],
-    });
+    yield* told(stream, { messageId, ...messageOf({ text, files }) });
   }
 
   // Answers the request of a turn that waits for a person with one of the

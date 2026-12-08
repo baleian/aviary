@@ -1,0 +1,16 @@
+/* The files of a message, at the side of the one who sent it. */
+.files {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  max-width: 100%;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+
+  & li {
+    display: flex;
+    min-width: 0;
+  }
+}

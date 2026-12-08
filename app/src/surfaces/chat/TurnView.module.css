@@ -56,23 +56,6 @@
   white-space: pre-wrap;
 }
 
-.files {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 6px;
-
-  & span {
-    display: flex;
-    align-items: center;
-    height: 32px;
-    padding: 0 10px;
-    border-radius: var(--r-control);
-    background: var(--raised);
-    box-shadow: var(--shadow-control);
-  }
-}
-
 .answer {
   display: flex;
   flex-direction: column;

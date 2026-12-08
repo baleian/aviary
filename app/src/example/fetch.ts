@@ -1,10 +1,15 @@
+import type { Uploaded } from "../client/api.ts";
 import type { Fetch } from "../platform/platform.ts";
 import { ended } from "../client/turn.ts";
 import { converse } from "./a2a.ts";
 import { changed, watch } from "./events.ts";
-import { agents, me, spaces } from "./installation.ts";
+import { agents, id, me, spaces } from "./installation.ts";
 import { sessions, turns } from "./sessions.ts";
 import { accessToken, issuer, provide } from "./provider.ts";
+
+// The files that were uploaded, and how large one may be.
+const uploaded = new Map<string, { file: Uploaded; bytes: Blob }>();
+const maxFileBytes = 1024 * 1024;
 
 // The example installation as a fetch: it answers the requests of the app
 // as the API would, and as the identity provider that its callers sign in
@@ -79,6 +84,53 @@ export const exampleFetch: Fetch = async (input, init) => {
       )
       .slice(0, Number(searchParams.get("limit") ?? 20));
     return Response.json({ sessions: page });
+  }
+  const kept = /^\/v1\/agents\/([^/]+)\/files$/.exec(pathname);
+  if (method === "POST" && kept) {
+    const bytes = init?.body as Blob;
+    if (bytes.size > maxFileBytes) {
+      return Response.json(
+        { code: "file_too_large", message: "the file is larger than 1 MiB" },
+        { status: 413 },
+      );
+    }
+    const file: Uploaded = {
+      id: id(10, 0, uploaded.size),
+      url: "",
+      name: searchParams.get("name") ?? "",
+      media_type: new Headers(init?.headers).get("content-type") ?? undefined,
+      size: bytes.size,
+      created_at: new Date().toISOString(),
+    };
+    file.url = `${url.origin}/v1/files/${file.id}`;
+    uploaded.set(file.id, { file, bytes });
+    return Response.json(file, { status: 201 });
+  }
+  const named = /^\/v1\/files\/([^/]+)$/.exec(pathname);
+  if (method === "GET" && named) {
+    const had = uploaded.get(named[1]!);
+    if (!had) return notFound("no such file");
+    const headers = {
+      "content-type": had.file.media_type ?? "application/octet-stream",
+      "content-disposition": "attachment",
+    };
+    // All of the file, or the beginning that the request asks for.
+    const first = /^bytes=0-(\d+)$/.exec(
+      new Headers(init?.headers).get("range") ?? "",
+    );
+    if (!first) return new Response(had.bytes, { headers });
+    const size = had.bytes.size;
+    if (size === 0) {
+      return Response.json(
+        { code: "invalid_range", message: "the file has nothing in the range" },
+        { status: 416, headers: { "content-range": "bytes */0" } },
+      );
+    }
+    const last = Math.min(Number(first[1]), size - 1);
+    return new Response(had.bytes.slice(0, last + 1), {
+      status: 206,
+      headers: { ...headers, "content-range": `bytes 0-${last}/${size}` },
+    });
   }
   const of = /^\/v1\/agents\/([^/]+)\/sessions$/.exec(pathname);
   if (method === "GET" && of) {

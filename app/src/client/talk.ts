@@ -1,4 +1,4 @@
-import type { A2A, Told } from "./a2a.ts";
+import { type A2A, messageOf, type Sent, type Told } from "./a2a.ts";
 import type { Turn } from "./api.ts";
 import { again, wait } from "./events.ts";
 import { after, ended } from "./turn.ts";
@@ -42,10 +42,10 @@ export class Talk {
     return this.#turns.get(session) ?? none;
   }
 
-  // Sends the text to the agent's session, and follows the turn. It
+  // Sends the message to the agent's session, and follows the turn. It
   // resolves once the server has taken the message, and rejects if the
   // server did not take it.
-  async send(agent: string, session: string, text: string): Promise<void> {
+  async send(agent: string, session: string, message: Sent): Promise<void> {
     // Until the server tells the turn, the message stands for it.
     const sent = `sending:${crypto.randomUUID()}`;
     this.#put(session, sent, {
@@ -53,9 +53,9 @@ export class Talk {
       seq: 0,
       state: "queued",
       created_at: new Date().toISOString(),
-      message: { messageId: "", role: "ROLE_USER", parts: [{ text }] },
+      message: { messageId: "", ...messageOf(message) },
     });
-    const stream = this.#a2a.send(agent, { text, session });
+    const stream = this.#a2a.send(agent, { ...message, session });
     const taken = (async () => {
       const first = await stream.next();
       if (first.done || !("turn" in first.value)) {
@@ -79,11 +79,11 @@ export class Talk {
     }
   }
 
-  // Sends the text to the agent as the first message of a new session,
-  // and follows the turn. It resolves with the session once the server
-  // has opened it, and rejects if the server did not take the message.
-  async open(agent: string, text: string): Promise<string> {
-    const stream = this.#a2a.send(agent, { text });
+  // Sends the message to the agent as the first of a new session, and
+  // follows the turn. It resolves with the session once the server has
+  // opened it, and rejects if the server did not take the message.
+  async open(agent: string, message: Sent): Promise<string> {
+    const stream = this.#a2a.send(agent, message);
     const first = await stream.next();
     if (first.done || !("turn" in first.value)) {
       throw new Error("The agent told no turn for the message.");

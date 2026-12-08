@@ -156,7 +156,7 @@ test("a turn is what its events have told so far", () => {
 test("sends a message to a session, and follows the turn to its end", async () => {
   const { talk, read, seen } = following();
   const before = turns.get(session.id)!.length;
-  await talk.send(session.agent_id, session.id, "Say it again.");
+  await talk.send(session.agent_id, session.id, { text: "Say it again." });
   // The server took the message: the turn is the session's next.
   expect(talk.turns(session.id)).toMatchObject([
     { seq: before + 1, message: { parts: [{ text: "Say it again." }] } },
@@ -184,7 +184,7 @@ test("sends a message to a session, and follows the turn to its end", async () =
 test("stops a turn", async () => {
   pacing.ms = 10;
   const { talk, seen } = following();
-  await talk.send(session.agent_id, session.id, "Take your time.");
+  await talk.send(session.agent_id, session.id, { text: "Take your time." });
   const [turn] = talk.turns(session.id);
   await vi.waitFor(() =>
     expect(talk.turns(session.id)[0]!.items?.length).toBeGreaterThan(0),
@@ -197,8 +197,8 @@ test("stops a turn", async () => {
 test("a message waits for the turn before it in its session", async () => {
   pacing.ms = 5;
   const { talk } = following();
-  await talk.send(session.agent_id, session.id, "First.");
-  await talk.send(session.agent_id, session.id, "Second.");
+  await talk.send(session.agent_id, session.id, { text: "First." });
+  await talk.send(session.agent_id, session.id, { text: "Second." });
   await vi.waitFor(() =>
     expect(talk.turns(session.id)).toMatchObject([
       { state: "running", message: { parts: [{ text: "First." }] } },
@@ -227,7 +227,7 @@ test("says that the server did not take a message", async () => {
     async () => {},
   );
   await expect(
-    talk.send(session.agent_id, session.id, "Hello?"),
+    talk.send(session.agent_id, session.id, { text: "Hello?" }),
   ).rejects.toThrow();
   expect(talk.turns(session.id)).toEqual([]);
 });
@@ -264,7 +264,7 @@ test("follows the turn of a message once: by the stream that sent it", async () 
     return response;
   });
   const before = turns.get(session.id)!.length;
-  const sending = talk.send(session.agent_id, session.id, "Once.");
+  const sending = talk.send(session.agent_id, session.id, { text: "Once." });
   await vi.waitFor(() =>
     expect(turns.get(session.id)).toHaveLength(before + 1),
   );

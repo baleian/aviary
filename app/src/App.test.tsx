@@ -7,7 +7,7 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { App } from "./App.tsx";
 import { pacing, say } from "./example/a2a.ts";
 import { exampleFetch } from "./example/fetch.ts";
@@ -74,6 +74,7 @@ afterEach(() => {
   delete document.documentElement.dataset.theme;
   delete document.documentElement.dataset.font;
   pacing.ms = 0;
+  vi.unstubAllGlobals();
 });
 
 // The example installation, as one whose callers do not sign in.
@@ -1310,4 +1311,129 @@ test("shows what the newest turn changed in a panel beside the conversation: the
       await screen.findByRole("region", { name: "Changes" }),
     ).findByText("No changes"),
   ).toBeTruthy();
+});
+
+// Has all that is on the page in view, where nothing is laid out.
+function inView() {
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      #seen: () => void;
+      constructor(seen: IntersectionObserverCallback) {
+        this.#seen = () =>
+          seen(
+            [{ isIntersecting: true } as IntersectionObserverEntry],
+            this as unknown as IntersectionObserver,
+          );
+      }
+      observe() {
+        queueMicrotask(this.#seen);
+      }
+      disconnect() {}
+    },
+  );
+}
+
+test("attaches files to a message, and shows them in the conversation", async () => {
+  inView();
+  const user = userEvent.setup();
+  open(`/s/default/chat/${fizz.id}`);
+  const session = await screen.findByRole("region", {
+    name: "Fizz buzz in Go",
+  });
+  const picker =
+    within(session).getByLabelText<HTMLInputElement>("Files to attach");
+  const send = within(session).getByRole<HTMLButtonElement>("button", {
+    name: "Send",
+  });
+  // The files of a list, each as its card says it: what kind of file it
+  // is, its name, and how large it is.
+  const cards = (list: string) =>
+    within(within(session).getByRole("list", { name: list }))
+      .getAllByRole("listitem")
+      .map((file) => file.textContent);
+
+  // A file that the server does not take says why, and is not sent.
+  await user.upload(
+    picker,
+    new File([new Uint8Array(1024 * 1024 + 1)], "large.bin"),
+  );
+  await waitFor(() =>
+    expect(cards("Attached")).toEqual([
+      "binlarge.binthe file is larger than 1 MiB",
+    ]),
+  );
+  expect(send.disabled).toBe(true);
+  await user.click(
+    within(session).getByRole("button", { name: "Remove large.bin" }),
+  );
+  expect(within(session).queryByRole("list", { name: "Attached" })).toBeNull();
+
+  // Files alone are a message.
+  await user.upload(picker, [
+    new File(["a,b\n1,2\n"], "numbers.csv", { type: "text/csv" }),
+    new File([new Uint8Array([137, 80, 78, 71])], "dot.png", {
+      type: "image/png",
+    }),
+    new File([new Uint8Array(3)], "old.zip"),
+  ]);
+  await waitFor(() =>
+    expect(cards("Attached")).toEqual([
+      "csvnumbers.csv8 B",
+      "pngdot.png4 B",
+      "zipold.zip3 B",
+    ]),
+  );
+  await waitFor(() => expect(send.disabled).toBe(false));
+  // A file that the app can show opens before it is sent, too.
+  await user.click(
+    within(session).getByRole("button", { name: "Open numbers.csv" }),
+  );
+  expect(
+    await within(
+      await screen.findByRole("dialog", { name: "numbers.csv" }),
+    ).findByText(/a,b\s+1,2/),
+  ).toBeTruthy();
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+  await user.click(send);
+  expect(within(session).queryByRole("list", { name: "Attached" })).toBeNull();
+  expect(
+    await within(session).findByText(
+      /with numbers\.csv and dot\.png and old\.zip\./,
+    ),
+  ).toBeTruthy();
+  // The message has them, each a card, with how large the server says
+  // each is.
+  await waitFor(() =>
+    expect(cards("Files")).toEqual([
+      "csvnumbers.csv8 B",
+      "pngdot.png4 B",
+      "zipold.zip3 B",
+    ]),
+  );
+  // One that the app can show opens over the window, among the others
+  // that it can show.
+  expect(
+    within(session).queryByRole("button", { name: "Open old.zip" }),
+  ).toBeNull();
+  await user.click(
+    within(session).getByRole("button", { name: "Open numbers.csv" }),
+  );
+  const viewer = await screen.findByRole("dialog", { name: "numbers.csv" });
+  expect(await within(viewer).findByText(/a,b\s+1,2/)).toBeTruthy();
+  expect(within(viewer).getByText("1 / 2")).toBeTruthy();
+  await user.click(within(viewer).getByRole("button", { name: "Next" }));
+  expect(
+    within(await screen.findByRole("dialog", { name: "dot.png" })).getByText(
+      "2 / 2",
+    ),
+  ).toBeTruthy();
+  await user.keyboard("{ArrowRight}");
+  expect(
+    await screen.findByRole("dialog", { name: "numbers.csv" }),
+  ).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "Close" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 });

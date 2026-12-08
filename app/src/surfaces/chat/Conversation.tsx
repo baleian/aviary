@@ -211,10 +211,11 @@ export function Conversation() {
           key={id}
           draft={draft}
           agent={agent?.name ?? "the agent"}
-          onSend={(text) => {
+          onSend={(message) => {
             atEnd.current = true;
-            return talk.send(session.agent_id, id, text);
+            return talk.send(session.agent_id, id, message);
           }}
+          onAttach={(file) => api.upload(session.agent_id, file)}
           onStop={running && (() => stop(running.id))}
         />
       )}

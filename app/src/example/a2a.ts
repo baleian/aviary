@@ -1,7 +1,7 @@
 // The agents of the example installation over the A2A protocol, as the API
 // serves them over HTTP+JSON. An agent thinks for a moment, runs a command
 // and says what it was told: enough to see a turn run.
-import type { Approval, Person, Session, Turn } from "../client/api.ts";
+import type { Approval, Part, Person, Session, Turn } from "../client/api.ts";
 import { after, ended, type TurnEvent } from "../client/turn.ts";
 import { changed } from "./events.ts";
 import { agents, id, me } from "./installation.ts";
@@ -65,17 +65,17 @@ export function converse(url: URL, init?: RequestInit): Response | null {
       message: {
         contextId?: string;
         taskId?: string;
-        parts: { text?: string; data?: { option?: string } }[];
+        parts: (Part & { data?: { option?: string } })[];
       };
     };
-    const text = message.parts.map((part) => part.text ?? "").join("\n");
+    const text = message.parts.flatMap((part) => part.text ?? []).join("\n");
     // A message to a task answers what the task asks.
     if (message.taskId) {
       const chosen = message.parts.find((part) => part.data)?.data?.option;
       return answer(message.taskId, chosen ?? text.trim());
     }
     const sender = { issuer: me.issuer!, subject: me.subject!, name: me.name };
-    return stream(begin(agent.id, message.contextId, text, sender));
+    return stream(begin(agent.id, message.contextId, message.parts, sender));
   }
   const of = /^\/tasks\/([^/:]+)(:subscribe|:cancel)?$/.exec(path);
   const turn = of && found(of[1]!);
@@ -104,7 +104,7 @@ export function converse(url: URL, init?: RequestInit): Response | null {
 // and returns the turn that it begins.
 export function say(session: string, text: string, by: Person): Turn {
   const { agent_id } = sessions.find((other) => other.id === session)!;
-  return begin(agent_id, session, text, by);
+  return begin(agent_id, session, [{ text }], by);
 }
 
 // The session of a turn, and the turn as it is now.
@@ -162,12 +162,12 @@ function keep(turn: Turn): Turn {
 }
 
 // Begins a turn of the session, or of a new one of the agent, with the
-// text that the person sent, and returns it. The turn runs whether or not
-// a stream follows it.
+// message that the person sent: its texts, and the files that it names.
+// It returns the turn, which runs whether or not a stream follows it.
 function begin(
   agent: string,
   context: string | undefined,
-  text: string,
+  parts: Part[],
   sender: Person,
 ): Turn {
   let session = sessions.find((other) => other.id === context);
@@ -192,14 +192,28 @@ function begin(
     message: {
       messageId: id(9, 0, opened++),
       role: "ROLE_USER",
-      parts: [{ text }],
+      parts: parts.map(({ text, url, filename, mediaType }) => ({
+        ...(text !== undefined && { text }),
+        ...(url !== undefined && { url }),
+        ...(filename && { filename }),
+        ...(mediaType && { mediaType }),
+      })),
     },
     items: [],
   };
   told.push(turn);
   keep(turn);
+  // The agent says what it was told, and names the files that it got.
+  const text = parts.flatMap((part) => part.text ?? []).join("\n");
+  const files = parts.flatMap((part) =>
+    part.url ? (part.filename ?? "") : [],
+  );
+  const got = files.length > 0 ? `, with ${files.join(" and ")}` : "";
   // The next turn of the session begins once this one has ended.
-  running.set(session.id, run(turn.id, text, running.get(session.id)));
+  running.set(
+    session.id,
+    run(turn.id, `“${text}”${got}`, running.get(session.id)),
+  );
   return turn;
 }
 
@@ -311,7 +325,7 @@ function answer(id: string, option: string): Response {
 
 // Runs the turn to its end, once the turn before it in its session has
 // ended, and tells its streams what happens in it.
-async function run(turn: string, text: string, before?: Promise<void>) {
+async function run(turn: string, said: string, before?: Promise<void>) {
   // A turn waits for the one before it, unless it is told to stop.
   let free = before === undefined;
   void before?.then(() => (free = true));
@@ -339,7 +353,7 @@ async function run(turn: string, text: string, before?: Promise<void>) {
       },
     ],
     ...saying(
-      `You said: “${text}”. This is the example installation, so that is all that I do.`,
+      `You said: ${said}. This is the example installation, so that is all that I do.`,
     ),
   ];
   for (const [type, data] of steps) {

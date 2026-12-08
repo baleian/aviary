@@ -1,0 +1,166 @@
+/* A file over the whole window, dark in both themes. */
+.viewer {
+  position: fixed;
+  display: flex;
+  flex-direction: column;
+  outline: 0;
+  background: rgb(9 13 22 / 94%);
+  color: var(--ink-1);
+  inset: 0;
+  transition: opacity var(--medium) var(--ease);
+
+  &[data-starting-style],
+  &[data-ending-style] {
+    opacity: 0;
+  }
+}
+
+.head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  height: 56px;
+  padding: 0 12px 0 20px;
+}
+
+.title {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+
+  & b {
+    overflow: hidden;
+    font-weight: 500;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  & small {
+    min-height: 16px;
+    color: var(--ink-3);
+    font: var(--text-small);
+    font-variant-numeric: tabular-nums;
+  }
+
+  & .unsaved {
+    color: var(--red-ink);
+  }
+}
+
+/* Which of the files shows. */
+.count {
+  margin-right: 12px;
+  color: var(--ink-3);
+  font: var(--text-small);
+  font-variant-numeric: tabular-nums;
+}
+
+/* The file is in the middle while it fits, and scrolls when it does not. */
+.body {
+  display: grid;
+  flex: 1;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  min-height: 0;
+  padding: 4px 72px 32px;
+  overflow: auto;
+
+  & > * {
+    margin: auto;
+  }
+}
+
+.state {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--ink-2);
+}
+
+.picture {
+  display: block;
+  max-width: 100%;
+  max-height: 100%;
+  border-radius: var(--r-chip);
+  /* What shows through a picture. */
+  background: repeating-conic-gradient(var(--fill-2) 0 25%, transparent 0 50%) 0
+    0 / 16px 16px;
+  /* A dark picture keeps an edge. */
+  box-shadow:
+    0 0 0 1px var(--line),
+    var(--shadow-popover);
+
+  &[data-size="shrunk"] {
+    cursor: zoom-in;
+  }
+
+  &[data-size="whole"] {
+    max-width: none;
+    max-height: none;
+    cursor: zoom-out;
+  }
+}
+
+.text {
+  width: min(960px, 100%);
+  max-height: 100%;
+  overflow: auto;
+  border-radius: var(--r-card);
+  background: var(--sheet);
+  box-shadow: var(--shadow-card);
+
+  & pre {
+    width: max-content;
+    min-width: 100%;
+    margin: 0;
+    padding: 16px 20px;
+    font: var(--text-code);
+    letter-spacing: 0;
+    tab-size: 4;
+  }
+
+  /* How much of the file this is. */
+  & p {
+    position: sticky;
+    bottom: 0;
+    left: 0;
+    margin: 0;
+    padding: 8px 20px;
+    border-top: 1px solid var(--line);
+    background: var(--raised);
+    color: var(--ink-3);
+    font: var(--text-small);
+  }
+}
+
+/* To the file before, and with data-next to the one after. */
+.go {
+  position: absolute;
+  top: 50%;
+  left: 16px;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  margin-top: -18px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--raised);
+  box-shadow: var(--shadow-control);
+  color: var(--ink-2);
+  transition:
+    background var(--fast) var(--ease),
+    color var(--fast) var(--ease);
+
+  &[data-next] {
+    right: 16px;
+    left: auto;
+  }
+
+  &:hover {
+    background: color-mix(in srgb, var(--raised), var(--ink-1) 6%);
+    color: var(--ink-1);
+  }
+}

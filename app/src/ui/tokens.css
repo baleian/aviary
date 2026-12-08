@@ -1,7 +1,10 @@
 /* The design tokens. Everything on a screen is drawn with these: text in the
    four inks, lines and fills in the ink's own transparency, and color only
-   where it means something. Each color is its light value and its dark one. */
-:root {
+   where it means something. Each color is its light value and its dark one.
+   What has a theme of its own, as what shows a file over the window, has
+   the tokens of that theme. */
+:root,
+[data-theme] {
   color-scheme: light dark;
 
   --ink-1: light-dark(#0e1726, #e8ecf3);
@@ -87,11 +90,11 @@
 
 /* What the person chose in the settings: a theme over the device's, and the
    device's typeface over the app's. */
-:root[data-theme="light"] {
+[data-theme="light"] {
   color-scheme: light;
 }
 
-:root[data-theme="dark"] {
+[data-theme="dark"] {
   color-scheme: dark;
 }
 

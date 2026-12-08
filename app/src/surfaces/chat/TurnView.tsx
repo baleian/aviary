@@ -1,15 +1,19 @@
 import { ChevronRight } from "lucide-react";
+import { useMemo } from "react";
 import type {
   Approval,
   Item,
   Plan as PlanItem,
   Turn,
 } from "../../client/api.ts";
+import { useApi } from "../../shell/queries.ts";
 import { Dot } from "../../ui/Dot.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { Prose } from "../../ui/Prose.tsx";
 import { Ask } from "./Ask.tsx";
+import { Carried } from "./Files.tsx";
 import { Plan } from "./Plan.tsx";
+import { carried } from "./shown.ts";
 import { Asked, Step } from "./Steps.tsx";
 import styles from "./TurnView.module.css";
 import { amount, lasted } from "./when.ts";
@@ -31,8 +35,18 @@ export function TurnView({
   onCancel?: () => void;
   onAnswer?: (request: string, option: string) => Promise<void>;
 }) {
-  const text = turn.message.parts.flatMap((part) => part.text ?? []).join("\n");
-  const files = turn.message.parts.flatMap((part) => part.filename ?? []);
+  const { parts } = turn.message;
+  const text = parts.flatMap((part) => part.text ?? []).join("\n");
+  const api = useApi();
+  const files = useMemo(
+    () =>
+      parts.flatMap((part, index) =>
+        part.url === undefined && part.raw === undefined
+          ? []
+          : carried(api, part, `${turn.id}:${index}`),
+      ),
+    [api, parts, turn.id],
+  );
   const ended = turn.state !== "queued" && turn.state !== "running";
   return (
     <article className={styles.turn}>
@@ -43,13 +57,7 @@ export function TurnView({
         {!mine && turn.sender?.name && (
           <span className={styles.from}>{turn.sender.name}</span>
         )}
-        {files.length > 0 && (
-          <div className={styles.files}>
-            {files.map((name, index) => (
-              <span key={index}>{name}</span>
-            ))}
-          </div>
-        )}
+        {files.length > 0 && <Carried files={files} />}
         {text && <div className={styles.bubble}>{text}</div>}
         {turn.state === "queued" && (
           <span className={styles.under}>
