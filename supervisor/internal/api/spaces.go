@@ -50,14 +50,13 @@ func (a *api) spaceShown(ctx context.Context, space store.Space) (v1.Space, bool
 }
 
 // spaceEvents streams what changes in the space, as server-sent events, each
-// as it is now: the space as the caller sees it, its agents, its providers
-// and MCP servers to its editors, the sessions of its agents, and what of
-// them is deleted. The stream tells only what changes
-// after it opens, so a client reads what it shows after the stream opens,
-// and again whenever it opens another. The stream ends when the space is
-// deleted or the caller loses its role in it, when its life is over, when
-// the client falls behind or changes may have been missed, and when the
-// Supervisor stops.
+// as it is now: the space as the caller sees it, its agents, providers and
+// MCP servers, the sessions of its agents, and what of them is deleted. The
+// stream tells only what changes after it opens, so a client reads what it
+// shows after the stream opens, and again whenever it opens another. The
+// stream ends when the space is deleted or the caller loses its role in it,
+// when its life is over, when the client falls behind or changes may have
+// been missed, and when the Supervisor stops.
 func (a *api) spaceEvents(w http.ResponseWriter, r *http.Request) error {
 	space, err := a.store.SpaceNamed(r.Context(), r.PathValue("space"))
 	if errors.Is(err, store.ErrNotFound) {
@@ -71,7 +70,6 @@ func (a *api) spaceEvents(w http.ResponseWriter, r *http.Request) error {
 	}
 	ctx, stop := a.untilStopping(r.Context())
 	defer stop()
-	edits := a.everything(ctx) || a.roleIn(ctx, space) >= editorRole
 	// The watch begins before the response, once the store listens for
 	// changes, so that it has every change after what the client reads next.
 	watch := a.watching.addSpace(space.ID)
@@ -97,18 +95,14 @@ func (a *api) spaceEvents(w http.ResponseWriter, r *http.Request) error {
 			if !open {
 				return nil
 			}
-			switch {
-			case event.space != nil:
+			if event.space != nil {
 				shown, sees := a.spaceShown(ctx, *event.space)
 				if !sees {
 					return nil
 				}
-				edits = a.everything(ctx) || a.roleIn(ctx, *event.space) >= editorRole
 				if event.data, err = json.Marshal(shown); err != nil {
 					return nil
 				}
-			case event.editors && !edits:
-				continue
 			}
 			if writeEvent(w, "", event) != nil || event.last {
 				return nil

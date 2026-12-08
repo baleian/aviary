@@ -46,15 +46,13 @@ type change struct {
 }
 
 // told is an event as a stream writes it: its name and its data. A stream
-// ends after an event that is last. A space's stream tells an event for
-// editors only to the editors of the space, and one that tells the space as
-// its caller sees it, from space.
+// ends after an event that is last. A space's stream tells an event that
+// tells the space as its caller sees it, from space.
 type told struct {
-	name    string
-	data    []byte
-	last    bool
-	editors bool
-	space   *store.Space
+	name  string
+	data  []byte
+	last  bool
+	space *store.Space
 }
 
 // deletedTold returns the event that tells that what changed is gone.
@@ -331,7 +329,6 @@ func (a *api) tellChange(ctx context.Context, c change, space uuid.UUID) error {
 		if err != nil {
 			return err
 		}
-		event.editors = true
 	case store.KindMcpServer:
 		server, err := a.store.McpServer(ctx, c.id)
 		switch {
@@ -344,7 +341,6 @@ func (a *api) tellChange(ctx context.Context, c change, space uuid.UUID) error {
 		if err != nil {
 			return err
 		}
-		event.editors = true
 		// The agents that use the server name it.
 		if space != uuid.Nil {
 			agents, err := a.store.Agents(ctx, space)

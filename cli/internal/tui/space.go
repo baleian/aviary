@@ -163,17 +163,16 @@ func (s *spaceScreen) load() tea.Cmd {
 			}
 			space = *loaded.space
 		}
-		loaded.held, loaded.err = holdings(e, me, space)
+		loaded.held, loaded.err = holdings(e, space)
 		return toMsg{s, loaded}
 	}
 }
 
-// holdings returns what the space holds, as far as the caller sees it: only
-// the space's editors see its model providers and MCP servers.
-func holdings(e *env, me v1.Me, space v1.Space) (held, error) {
+// holdings returns what the space holds.
+func holdings(e *env, space v1.Space) (held, error) {
 	var h held
 	var err error
-	if h.agents, err = e.api.Agents(e.ctx, space.Name); err != nil || !edits(me, space) {
+	if h.agents, err = e.api.Agents(e.ctx, space.Name); err != nil {
 		return h, err
 	}
 	if h.providers, err = e.api.Providers(e.ctx, space.Name); err != nil {
@@ -439,16 +438,10 @@ func (s *spaceScreen) entries() []string {
 	if vault := vaultOf(s.space); vault != nil {
 		store = mutedStyle.Render(vault.Address + "  " + vault.Mount + "/" + vault.Path)
 	}
-	providers := pad(strconv.Itoa(len(h.providers)), 5) + names(len(h.providers), func(i int) string { return h.providers[i].Name })
-	servers := pad(strconv.Itoa(len(h.servers)), 5) + names(len(h.servers), func(i int) string { return serverNames[i] })
-	if !edits(s.env.me, s.space) {
-		// The caller does not see them.
-		providers, servers = pad("-", 5), pad("-", 5)
-	}
 	return []string{
 		pad("Agents", 18) + pad(strconv.Itoa(len(h.agents)), 5) + names(len(h.agents), func(i int) string { return h.agents[i].Name }),
-		pad("Model providers", 18) + providers,
-		pad("MCP servers", 18) + servers,
+		pad("Model providers", 18) + pad(strconv.Itoa(len(h.providers)), 5) + names(len(h.providers), func(i int) string { return h.providers[i].Name }),
+		pad("MCP servers", 18) + pad(strconv.Itoa(len(h.servers)), 5) + names(len(h.servers), func(i int) string { return serverNames[i] }),
 		pad("Secret store", 23) + store,
 		pad("Sessions", 18) + mutedStyle.Render("every agent's, the last active first"),
 	}
@@ -472,9 +465,6 @@ func (s *spaceScreen) view(width, height int) string {
 	}
 	if len(s.recent.rows) > 0 {
 		lines = append(lines, " "+headingStyle.Render("Recent sessions"), s.recent.view(width-1, height-len(lines)-2), "")
-	}
-	if !edits(s.env.me, s.space) {
-		lines = append(lines, " "+mutedStyle.Render("Only the space's editors see and change its model providers and MCP servers."))
 	}
 	return strings.Join(lines, "\n")
 }

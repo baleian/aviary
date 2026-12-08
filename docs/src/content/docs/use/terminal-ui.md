@@ -23,9 +23,8 @@ The first screen lists the spaces that you see, with your role in each.
 `m`, `s` and `l` open its agents, model providers, MCP servers, secret store
 and all its sessions, the last active first. The secret store screen, for
 editors, checks that the store is reached and has the keys that the values name.
-Only editors see providers and MCP servers. An agent's details include its
-A2A address, at which your applications call it, and `c` shows a request
-and a Python program that call it.
+An agent's details include its A2A address, at which your applications call
+it, and `c` shows a request and a Python program that call it.
 
 `/` filters a list by name.
 

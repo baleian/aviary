@@ -212,10 +212,10 @@ func (s *supervisor) sendAs(token, agent string, message *a2a.Message) (*a2a.Tas
 
 // Where callers sign in, a caller's role in a space decides what it may do
 // there: an editor registers the space's agents, model providers and MCP
-// servers, and talks to its agents, a member talks to them, and others do
-// not see the space. Editors and members read every session of the space's
-// agents, but a session is its owner's to act in: an administrator also
-// sends to it, and the turn is the administrator's.
+// servers, and talks to its agents, a member reads them and talks to the
+// agents, and others do not see the space. Editors and members read every
+// session of the space's agents, but a session is its owner's to act in: an
+// administrator also sends to it, and the turn is the administrator's.
 func TestRolesInSpaces(t *testing.T) {
 	t.Parallel()
 	i, client := declaring(t)
@@ -257,7 +257,7 @@ func TestRolesInSpaces(t *testing.T) {
 		t.Errorf("the roles of %s = %v", member.name, me.Roles)
 	}
 
-	// Only editors register, and see what is registered but agents.
+	// Only editors register what members read.
 	registering := `{"space": "team-a", "name": "models", "url": "https://models.example.com/v1"}`
 	var provider v1.Provider
 	if status, _ := s.requestAs(lead.token, "POST", "/v1/providers", registering, &provider); status != http.StatusCreated {
@@ -289,10 +289,11 @@ func TestRolesInSpaces(t *testing.T) {
 	}{
 		{lead, "GET", "/v1/providers/" + provider.ID, http.StatusOK},
 		{admin, "GET", "/v1/providers/" + provider.ID, http.StatusOK},
-		{member, "GET", "/v1/providers/" + provider.ID, http.StatusForbidden},
+		{member, "GET", "/v1/providers/" + provider.ID, http.StatusOK},
 		{stranger, "GET", "/v1/providers/" + provider.ID, http.StatusNotFound},
+		{member, "PUT", "/v1/providers/" + provider.ID, http.StatusForbidden},
 		{member, "DELETE", "/v1/providers/" + provider.ID, http.StatusForbidden},
-		{member, "GET", "/v1/providers?space=team-a", http.StatusForbidden},
+		{member, "GET", "/v1/providers?space=team-a", http.StatusOK},
 		{stranger, "GET", "/v1/providers?space=team-a", http.StatusNotFound},
 		{member, "GET", "/v1/agents/" + agent.ID, http.StatusOK},
 		{stranger, "GET", "/v1/agents/" + agent.ID, http.StatusNotFound},
@@ -309,7 +310,7 @@ func TestRolesInSpaces(t *testing.T) {
 		caller
 		providers, agents int
 	}{
-		{admin, 1, 1}, {lead, 1, 1}, {member, 0, 1}, {stranger, 0, 0},
+		{admin, 1, 1}, {lead, 1, 1}, {member, 1, 1}, {stranger, 0, 0},
 	} {
 		var providers v1.Providers
 		var agents v1.Agents
@@ -411,6 +412,22 @@ func TestRolesInSpaces(t *testing.T) {
 	if status, _ := s.requestAs(lead.token, "POST", "/v1/mcp-servers",
 		`{"space": "team-a", "name": "tools", "transport": "stdio", "command": "uvx"}`, &tools); status != http.StatusCreated {
 		t.Fatalf("%s registers an MCP server: status %d", lead.name, status)
+	}
+	for _, test := range []struct {
+		caller
+		method, path string
+		status       int
+	}{
+		{member, "GET", "/v1/mcp-servers/" + tools.ID, http.StatusOK},
+		{member, "GET", "/v1/mcp-servers?space=team-a", http.StatusOK},
+		{member, "PUT", "/v1/mcp-servers/" + tools.ID, http.StatusForbidden},
+		{member, "DELETE", "/v1/mcp-servers/" + tools.ID, http.StatusForbidden},
+		{stranger, "GET", "/v1/mcp-servers/" + tools.ID, http.StatusNotFound},
+		{stranger, "GET", "/v1/mcp-servers?space=team-a", http.StatusNotFound},
+	} {
+		if status, _ := s.requestAs(test.token, test.method, test.path, "", nil); status != test.status {
+			t.Errorf("%s: %s %s: status %d, want %d", test.name, test.method, test.path, status, test.status)
+		}
 	}
 	turnOn := "/v1/sessions/" + mine.ContextID + "/mcp-servers/" + tools.ID
 	for _, test := range []struct {

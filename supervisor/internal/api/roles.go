@@ -10,8 +10,8 @@ import (
 )
 
 // role is what a caller may do in a space where callers sign in: a member
-// talks to the space's agents, and an editor also registers its agents,
-// model providers and MCP servers.
+// reads what the space holds and talks to its agents, and an editor also
+// registers its agents, model providers and MCP servers.
 type role int
 
 const (

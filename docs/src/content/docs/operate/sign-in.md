@@ -59,7 +59,7 @@ in Keycloak's tokens. To name one person, use the claim `sub`.
 | --- | --- | --- |
 | Administrator | `auth.admins` | Everything, in every space and every session. |
 | Editor of a space | The Space's `editors` | Register, change and delete the space's agents, model providers and MCP servers, talk to its agents, and read all their sessions. |
-| Member of a space | The Space's `members` | See the space's agents, talk to them, and read all their sessions. |
+| Member of a space | The Space's `members` | See the space's agents, model providers and MCP servers, talk to the agents, and read all their sessions. |
 
 A caller without a role in a space does not see it or anything in it. The
 API reference lists which requests each role may make: see
