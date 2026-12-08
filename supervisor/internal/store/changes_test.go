@@ -14,29 +14,25 @@ import (
 // The database tells each change that a transaction commits, through any
 // Store: what changed, by its kind, its ID and its space. A change to a
 // session's turns or MCP servers is the session's, and one to an agent's MCP
-// servers is the agent's. After its connection breaks, a watcher tells that
-// it may have missed changes, and goes on.
+// servers is the agent's. A watcher tells when it listens: at first, and
+// again after its connection breaks, when it may have missed changes.
 func TestWatchChanges(t *testing.T) {
 	t.Parallel()
 	st := open(t)
 	watching, stop := context.WithCancel(ctx)
 	defer stop()
 	changes := make(chan store.Change, 1000)
-	lost := make(chan struct{}, 10)
-	go st.another().WatchChanges(watching, func(c store.Change) { changes <- c }, func() { lost <- struct{}{} })
-	// The watcher tells only what follows its start.
-	for deadline := time.Now().Add(5 * time.Second); ; {
-		st.provider()
+	listening := make(chan struct{}, 10)
+	go st.another().WatchChanges(watching, func(c store.Change) { changes <- c }, func() { listening <- struct{}{} })
+	listens := func(why string) {
+		t.Helper()
 		select {
-		case <-changes:
-		case <-time.After(100 * time.Millisecond):
-			if time.Now().After(deadline) {
-				t.Fatal("the watcher tells no change")
-			}
-			continue
+		case <-listening:
+		case <-time.After(10 * time.Second):
+			t.Fatal(why)
 		}
-		break
 	}
+	listens("the watcher does not listen")
 	told := func(want store.Change) {
 		t.Helper()
 		deadline := time.After(5 * time.Second)
@@ -78,11 +74,7 @@ func TestWatchChanges(t *testing.T) {
 
 	storetest.Exec(t, st.database, `select pg_terminate_backend(pid) from pg_stat_activity
 		where datname = current_database() and query = 'listen aviary_changes'`)
-	select {
-	case <-lost:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the watcher does not tell that it may have missed changes")
-	}
+	listens("the watcher does not listen again")
 	provider = st.provider()
 	told(store.Change{Kind: store.KindProvider, ID: provider.ID, Space: provider.Space})
 }

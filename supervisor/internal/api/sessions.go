@@ -457,10 +457,13 @@ func (a *api) sessionEvents(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	// The watch begins before the session is read, so that a change after the
-	// read is told.
+	// The watch begins before the session is read, once the store listens for
+	// changes, so that a change after the read is told.
 	watch := a.watching.addSession(session, agent)
 	defer a.watching.remove(watch)
+	if err := a.watching.untilListening(ctx); err != nil {
+		return err
+	}
 	after := r.Header.Get("Last-Event-ID")
 	newest := map[string]told{}
 	for after == "" {

@@ -72,10 +72,13 @@ func (a *api) spaceEvents(w http.ResponseWriter, r *http.Request) error {
 	ctx, stop := a.untilStopping(r.Context())
 	defer stop()
 	edits := a.everything(ctx) || a.roleIn(ctx, space) >= editorRole
-	// The watch begins before the response, so that it has every change after
-	// what the client reads next.
+	// The watch begins before the response, once the store listens for
+	// changes, so that it has every change after what the client reads next.
 	watch := a.watching.addSpace(space.ID)
 	defer a.watching.remove(watch)
+	if err := a.watching.untilListening(ctx); err != nil {
+		return err
+	}
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)

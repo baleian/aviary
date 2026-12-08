@@ -78,6 +78,9 @@ func writeEvent(w io.Writer, id string, event told) error {
 type watching struct {
 	// wake signals that there are changes to tell.
 	wake chan struct{}
+	// listened is closed once the store listens for changes. A stream opens
+	// only then, so that it misses none.
+	listened chan struct{}
 
 	mu      sync.Mutex
 	watches map[*watch]struct{}
@@ -97,7 +100,32 @@ type watch struct {
 }
 
 func newWatching() *watching {
-	return &watching{wake: make(chan struct{}, 1), watches: map[*watch]struct{}{}, changed: map[change]uuid.UUID{}}
+	return &watching{
+		wake: make(chan struct{}, 1), listened: make(chan struct{}),
+		watches: map[*watch]struct{}{}, changed: map[change]uuid.UUID{},
+	}
+}
+
+// listening notes that the store listens for changes: at first, when streams
+// may open, and again after it missed changes, when every watch ends. Only
+// the store's watch calls it.
+func (w *watching) listening() {
+	select {
+	case <-w.listened:
+		w.lose()
+	default:
+		close(w.listened)
+	}
+}
+
+// untilListening waits until the store listens for changes, or ctx is done.
+func (w *watching) untilListening(ctx context.Context) error {
+	select {
+	case <-w.listened:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // addSpace begins a watch of the space.
@@ -222,7 +250,7 @@ func (w *watching) endAll() {
 // tellChanges tells the changes that the store tells, in this Supervisor or
 // another, to the streams that watch them, until ctx is done.
 func (a *api) tellChanges(ctx context.Context) {
-	go a.store.WatchChanges(ctx, a.watching.note, a.watching.lose)
+	go a.store.WatchChanges(ctx, a.watching.note, a.watching.listening)
 	for {
 		select {
 		case <-a.watching.wake:
