@@ -1,5 +1,6 @@
 // A client of an installation's API under /v1. The types are the API's
 // responses, as its reference describes them.
+import { parseSseStream } from "@a2a-js/sdk";
 
 // How callers sign in to the API.
 export interface Auth {
@@ -144,6 +145,14 @@ export type Item =
     }
   | { type: "plan" | "approval" | "mcp_unsupported" };
 
+// What the server tells as something of a space changes: a session of the
+// space's agents as it is now, or what else changed, by its kind, and what
+// is gone.
+export type SpaceEvent =
+  | { type: "session"; session: Session }
+  | { type: "space" | "agent" | "provider" | "mcp_server" }
+  | { type: "deleted"; kind: string; id: string };
+
 // The title that a session gets from the text of its first message, as the
 // aviary command gives it: the first line that is not blank, of at most
 // 200 characters.
@@ -152,8 +161,9 @@ export function titleOf(text: string): string {
   return [...line.trim()].slice(0, 200).join("");
 }
 
-// How many a page of each list has. A page with fewer is the last.
-export const pageSize = { sessions: 50, turns: 20 };
+// How many a page of each list has, and the list of an agent's newest
+// sessions. A page with fewer is the last.
+export const pageSize = { sessions: 50, turns: 20, recent: 5 };
 
 // A request that the API refused, with the code and the message of its
 // answer.
@@ -238,7 +248,10 @@ export class Api {
     mine: boolean,
     signal?: AbortSignal,
   ): Promise<Session[]> {
-    const query = new URLSearchParams({ order: "active", limit: "5" });
+    const query = new URLSearchParams({
+      order: "active",
+      limit: String(pageSize.recent),
+    });
     if (mine) query.set("mine", "true");
     const listed = await this.#get<{ sessions: Session[] }>(
       `/v1/agents/${encodeURIComponent(agent)}/sessions?${query}`,
@@ -279,6 +292,37 @@ export class Api {
       signal,
     );
     return listed.turns;
+  }
+
+  // Opens the stream of what changes in the space, and resolves once it
+  // is open, with the changes as the server tells them until the stream
+  // ends. The stream tells only what changes after it opens.
+  async spaceEvents(
+    space: string,
+    signal: AbortSignal,
+  ): Promise<AsyncGenerator<SpaceEvent>> {
+    const send = this.#fetch;
+    const response = await send(
+      `${this.#base}/v1/spaces/${encodeURIComponent(space)}/events`,
+      { headers: { accept: "text/event-stream" }, signal },
+    );
+    if (!response.ok) throw await refusal(response);
+    return (async function* () {
+      for await (const { type, data } of parseSseStream(response)) {
+        const told = JSON.parse(data) as object;
+        if (type === "session") yield { type, session: told as Session };
+        else if (type === "deleted") {
+          yield { type, ...(told as { kind: string; id: string }) };
+        } else if (
+          type === "space" ||
+          type === "agent" ||
+          type === "provider" ||
+          type === "mcp_server"
+        ) {
+          yield { type };
+        }
+      }
+    })();
   }
 
   async #get<T>(path: string, signal?: AbortSignal): Promise<T> {

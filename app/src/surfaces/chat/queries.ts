@@ -1,22 +1,39 @@
-import { infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
-import { type Api, pageSize, type Session } from "../../client/api.ts";
+import {
+  type InfiniteData,
+  infiniteQueryOptions,
+  type QueryClient,
+  queryOptions,
+} from "@tanstack/react-query";
+import { type Api, type Me, pageSize, type Session } from "../../client/api.ts";
+
+// A page of a list of sessions, and whether the list has more after it.
+interface Page {
+  sessions: Session[];
+  more: boolean;
+}
 
 // The sessions of a space, a page at a time, those that got a message last
 // first.
 export const sessionsQuery = (api: Api, space: string, mine: boolean) =>
   infiniteQueryOptions({
-    queryKey: ["sessions", space, { mine }],
-    queryFn: ({ pageParam, signal }) =>
-      api.sessions(space, { before: pageParam, mine }, signal),
+    queryKey: ["sessions", { space, mine }],
+    queryFn: async ({ pageParam, signal }): Promise<Page> => {
+      const sessions = await api.sessions(
+        space,
+        { before: pageParam, mine },
+        signal,
+      );
+      return { sessions, more: sessions.length === pageSize.sessions };
+    },
     initialPageParam: undefined as Session | undefined,
-    getNextPageParam: (page) =>
-      page.length < pageSize.sessions ? undefined : page.at(-1),
+    getNextPageParam: (page, pages) =>
+      page.more ? pages.flatMap((other) => other.sessions).at(-1) : undefined,
   });
 
 // The few sessions of an agent that got a message last.
 export const recentQuery = (api: Api, agent: string, mine: boolean) =>
   queryOptions({
-    queryKey: ["sessions", "of", agent, { mine }],
+    queryKey: ["sessions", { agent, mine }],
     queryFn: ({ signal }) => api.recent(agent, mine, signal),
   });
 
@@ -35,3 +52,80 @@ export const turnsQuery = (api: Api, session: string) =>
     getNextPageParam: (page) =>
       page.length < pageSize.turns ? undefined : page.at(-1)?.seq,
   });
+
+// Keeps a session of the space as the server tells that it is now: in
+// what was read of it, and in the lists that were read, where it belongs
+// in each.
+export function keepSession(
+  queryClient: QueryClient,
+  space: string,
+  me: Me,
+  session: Session,
+) {
+  if (queryClient.getQueryState(["session", session.id])) {
+    queryClient.setQueryData(["session", session.id], session);
+  }
+  const own = session.owner?.subject === me.subject;
+  for (const { queryKey } of queryClient
+    .getQueryCache()
+    .findAll({ queryKey: ["sessions"] })) {
+    const of = queryKey[1] as { space?: string; agent?: string; mine: boolean };
+    if (of.space !== undefined && of.space !== space) continue;
+    const listed =
+      (of.agent === undefined || of.agent === session.agent_id) &&
+      (!of.mine || own);
+    queryClient.setQueryData<InfiniteData<Page> | Session[]>(
+      queryKey,
+      (read) => {
+        if (!read) return read;
+        if (Array.isArray(read)) {
+          return among(read, session, listed, false).slice(0, pageSize.recent);
+        }
+        return { ...read, pages: paged(read.pages, session, listed) };
+      },
+    );
+  }
+}
+
+// Whether a comes before b in a list: the one that got a message later.
+function before(a: Session, b: Session): boolean {
+  return a.active_at === b.active_at ? a.id > b.id : a.active_at > b.active_at;
+}
+
+// The sessions with the session where it belongs, if it is listed, and
+// else without it. A session that comes after all of a list with more to
+// read is on a page that was not read.
+function among(
+  sessions: Session[],
+  session: Session,
+  listed: boolean,
+  more: boolean,
+): Session[] {
+  const rest = sessions.filter((other) => other.id !== session.id);
+  const at = rest.findIndex((other) => before(session, other));
+  if (!listed || (at === -1 && more && rest.length > 0)) return rest;
+  return rest.toSpliced(at === -1 ? rest.length : at, 0, session);
+}
+
+// The pages with the session where it belongs. Each page after the first
+// keeps as many sessions as it had.
+function paged(pages: Page[], session: Session, listed: boolean): Page[] {
+  const more = pages.at(-1)?.more ?? false;
+  const all = among(
+    pages.flatMap((page) => page.sessions),
+    session,
+    listed,
+    more,
+  );
+  let end = all.length;
+  return pages
+    .toReversed()
+    .map((page, index) => {
+      const size = index === pages.length - 1 ? end : page.sessions.length;
+      const start = Math.max(end - size, 0);
+      const sessions = all.slice(start, end);
+      end = start;
+      return { ...page, sessions };
+    })
+    .toReversed();
+}

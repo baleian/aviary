@@ -1,9 +1,17 @@
 import {
+  useQueryClient,
   useSuspenseInfiniteQuery,
   useSuspenseQuery,
 } from "@tanstack/react-query";
 import { type ErrorComponentProps, useParams } from "@tanstack/react-router";
-import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useSyncExternalStore,
+} from "react";
+import { ended } from "../../client/turn.ts";
+import type { Turn } from "../../client/api.ts";
 import { Notice } from "../../shell/Notice.tsx";
 import { Failure } from "../../shell/notices.tsx";
 import { useApi, useMe, useTalk } from "../../shell/queries.ts";
@@ -33,12 +41,47 @@ export function Conversation() {
   const talk = useTalk();
   const followed = useSyncExternalStore(talk.subscribe, () => talk.turns(id));
   const read = turns.data.pages.flat().toReversed();
-  const told = [
+  const shown = [
     ...read.map(
       (turn) => followed.find((other) => other.id === turn.id) ?? turn,
     ),
     ...followed.filter((turn) => !read.some((other) => other.id === turn.id)),
   ];
+
+  // The turns that go on are followed, those of other clients too.
+  const agentId = session.agent_id;
+  const going = read
+    .filter((turn) => !ended(turn) && !turn.waiting)
+    .map((turn) => turn.id)
+    .join(" ");
+  useEffect(() => {
+    for (const turn of going ? going.split(" ") : []) {
+      void talk.follow(agentId, id, turn);
+    }
+  }, [talk, agentId, id, going]);
+
+  // The session's newest turn, as the server tells it, may not be as the
+  // turns were read: another client sent it or answered what it waited
+  // for, or it ended while no stream told it. The turns are read again
+  // then, unless a stream tells the turn, or a message is on its way.
+  const queryClient = useQueryClient();
+  const newest = session.last_turn;
+  const told = newest
+    ? `${newest.id} ${newest.state} ${Boolean(newest.waiting)}`
+    : "";
+  useEffect(() => {
+    const [turn, state, waiting] = told.split(" ");
+    const sent = (other: Turn) =>
+      other.id === turn || other.id.startsWith("sending:");
+    if (!turn || talk.turns(id).some(sent)) return;
+    const had = queryClient
+      .getQueryData(turnsQuery(api, id).queryKey)
+      ?.pages.flat()
+      .find((other) => other.id === turn);
+    if (had?.state !== state || String(Boolean(had?.waiting)) !== waiting) {
+      void queryClient.invalidateQueries({ queryKey: ["turns", id] });
+    }
+  }, [api, queryClient, talk, id, told]);
 
   // The thread stays at its end while the person is there, as more is
   // said, and where they are once they have gone up. Reading earlier turns
@@ -68,7 +111,7 @@ export function Conversation() {
   // it. No one sends to a session that has ended.
   const mine =
     me.kind === "anyone" || me.admin || session.owner?.subject === me.subject;
-  const running = told.find((turn) => turn.state === "running");
+  const running = shown.find((turn) => turn.state === "running");
   const stop = (turn: string) => void talk.stop(session.agent_id, id, turn);
 
   return (
@@ -103,7 +146,7 @@ export function Conversation() {
               Earlier turns
             </button>
           )}
-          {told.map((turn) => (
+          {shown.map((turn) => (
             <TurnView
               key={turn.id}
               turn={turn}

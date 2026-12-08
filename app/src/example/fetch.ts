@@ -1,4 +1,5 @@
 import { converse } from "./a2a.ts";
+import { changed, watch } from "./events.ts";
 import { agents, me, spaces } from "./installation.ts";
 import { sessions, turns } from "./sessions.ts";
 import { accessToken, issuer, provide } from "./provider.ts";
@@ -43,12 +44,13 @@ export const exampleFetch: typeof fetch = async (input, init) => {
       agents: agents.filter((agent) => agent.space === space),
     });
   }
-  const listed = /^\/v1\/spaces\/([^/]+)\/sessions$/.exec(pathname);
+  const listed = /^\/v1\/spaces\/([^/]+)\/(sessions|events)$/.exec(pathname);
   if (method === "GET" && listed) {
     const space = decodeURIComponent(listed[1]!);
     if (!spaces.some((other) => other.name === space)) {
       return notFound(`no space named "${space}" that you may use`);
     }
+    if (listed[2] === "events") return watch(space, init?.signal);
     // Those that got a message last first, and a page of them after the
     // one that the request names.
     const [at, last] = (searchParams.get("before") ?? "").split(",");
@@ -96,6 +98,7 @@ export const exampleFetch: typeof fetch = async (input, init) => {
     const { title } = JSON.parse(String(init?.body)) as { title?: string };
     if (title) session.title = title;
     else delete session.title;
+    changed(session);
     return Response.json(session);
   }
   const asked = /^\/v1\/sessions\/([^/]+)(\/turns)?$/.exec(pathname);

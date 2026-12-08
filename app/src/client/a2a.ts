@@ -1,4 +1,9 @@
-import { Role } from "@a2a-js/sdk";
+import {
+  Role,
+  type Part as SentPart,
+  type StreamResponse,
+  type Task,
+} from "@a2a-js/sdk";
 import {
   Client,
   DefaultAgentCardResolver,
@@ -6,7 +11,7 @@ import {
   ServiceParameters,
   withA2AExtensions,
 } from "@a2a-js/sdk/client";
-import type { Turn } from "./api.ts";
+import type { Message, Part, Turn } from "./api.ts";
 import type { TurnEvent } from "./turn.ts";
 
 // Talks to the server's agents over the A2A protocol, with the protocol's
@@ -68,33 +73,38 @@ export class A2A {
       },
       { signal, serviceParameters: asked() },
     );
-    for await (const { payload } of stream) {
-      if (payload?.$case === "task") {
-        // The turn's record has no message: it is the one that was sent.
-        const record: unknown = payload.value.metadata?.[ACTIVITY];
-        if (typeof record === "object" && record !== null) {
-          yield {
-            turn: {
-              ...(record as Omit<Turn, "message">),
-              message: { messageId, role: "ROLE_USER", parts: [{ text }] },
-            },
-            session: payload.value.contextId,
-          };
-        }
-      } else if (
-        payload?.$case === "statusUpdate" ||
-        payload?.$case === "artifactUpdate"
-      ) {
-        const event: unknown = payload.value.metadata?.[ACTIVITY];
-        if (typeof event === "object" && event !== null && "type" in event) {
-          const at =
-            payload.$case === "statusUpdate"
-              ? payload.value.status?.timestamp
-              : undefined;
-          yield { event: event as TurnEvent, at };
-        }
-      }
-    }
+    // The turn's message is the one that was sent.
+    yield* told(stream, {
+      messageId,
+      role: "ROLE_USER",
+      parts: [{ text }],
+    });
+  }
+
+  // Tells a turn that goes on, which another stream began: as it is, and
+  // then as send does. The server refuses a turn that has ended.
+  async *follow(
+    agent: string,
+    turn: string,
+    signal?: AbortSignal,
+  ): AsyncGenerator<Told> {
+    const client = await this.#client(agent);
+    yield* told(
+      client.resubscribeTask(
+        { tenant: "", id: turn },
+        { signal, serviceParameters: asked() },
+      ),
+    );
+  }
+
+  // The turn as it is now.
+  async turn(agent: string, id: string): Promise<Turn | undefined> {
+    const client = await this.#client(agent);
+    const task = await client.getTask(
+      { tenant: "", id },
+      { serviceParameters: asked() },
+    );
+    return turnOf(task)?.turn;
   }
 
   // Cancels the turn. It resolves once the turn has ended.
@@ -129,6 +139,71 @@ export class A2A {
     }
     return client;
   }
+}
+
+// What a stream of the protocol tells, as the app has it. sent is the
+// message that began the turn, if this window sent it.
+async function* told(
+  stream: AsyncGenerator<StreamResponse>,
+  sent?: Message,
+): AsyncGenerator<Told> {
+  for await (const { payload } of stream) {
+    if (payload?.$case === "task") {
+      const turn = turnOf(payload.value, sent);
+      if (turn) yield turn;
+    } else if (
+      payload?.$case === "statusUpdate" ||
+      payload?.$case === "artifactUpdate"
+    ) {
+      const event: unknown = payload.value.metadata?.[ACTIVITY];
+      if (typeof event === "object" && event !== null && "type" in event) {
+        const at =
+          payload.$case === "statusUpdate"
+            ? payload.value.status?.timestamp
+            : undefined;
+        yield { event: event as TurnEvent, at };
+      }
+    }
+  }
+}
+
+// The turn of a task, which the task has in its metadata, with its
+// session. The record has no message: it is the one that was sent, or else
+// the first of the task's history.
+function turnOf(
+  task: Task,
+  sent?: Message,
+): { turn: Turn; session: string } | undefined {
+  const record: unknown = task.metadata?.[ACTIVITY];
+  if (typeof record !== "object" || record === null) return undefined;
+  const { approvals, ...turn } = record as Omit<Turn, "message"> & {
+    approvals?: unknown[];
+  };
+  const began = task.history.find(({ role }) => role === Role.ROLE_USER);
+  return {
+    turn: {
+      ...turn,
+      // The record lists the requests that wait for a person.
+      ...(approvals?.length && { waiting: true }),
+      message: sent ?? {
+        messageId: began?.messageId ?? "",
+        role: "ROLE_USER",
+        parts: (began?.parts ?? []).map(partOf),
+      },
+    },
+    session: task.contextId,
+  };
+}
+
+// A part of a message of the protocol, without the bytes of a file.
+function partOf({ content, filename, mediaType }: SentPart): Part {
+  return {
+    ...(content?.$case === "text" && { text: content.value }),
+    ...(content?.$case === "url" && { url: content.value }),
+    ...(content?.$case === "data" && { data: content.value as unknown }),
+    ...(filename && { filename }),
+    ...(mediaType && { mediaType }),
+  };
 }
 
 // What every request asks for: the activity extension.

@@ -9,9 +9,10 @@ import {
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, test } from "vitest";
 import { App } from "./App.tsx";
-import { pacing } from "./example/a2a.ts";
+import { pacing, say } from "./example/a2a.ts";
 import { exampleFetch } from "./example/fetch.ts";
 import { accessToken, approve } from "./example/provider.ts";
+import { sessions } from "./example/sessions.ts";
 import type { Platform, Store } from "./platform/platform.ts";
 
 function store(): Store {
@@ -417,7 +418,12 @@ test("lists the sessions of the space: those that wait first, then by day", asyn
   const groups = screen
     .getAllByRole("region")
     .map((group) => group.getAttribute("aria-label"));
-  expect(groups.slice(0, 2)).toEqual(["Needs you", "Today"]);
+  expect(groups[0]).toBe("Needs you");
+  // Which days there are depends on the time of day.
+  const days = ["Today", "Yesterday", "Earlier"];
+  expect(groups.filter((group) => days.includes(group!))).toEqual(
+    days.filter((day) => groups.includes(day)),
+  );
   const sessions = screen.getAllByRole("link").map((link) => link.textContent);
   expect(
     sessions.findIndex((text) => text?.includes("incident reports")),
@@ -726,4 +732,88 @@ test("opens a space without sessions at a new chat", async () => {
     within(chat).getByRole("textbox", { name: "Message assistant" }),
   ).toBeTruthy();
   expect(within(chat).queryByText(/^Recent with/)).toBeNull();
+});
+
+// Someone else, who sends from another client.
+const jiwoo = {
+  issuer: "https://idp.example.invalid",
+  subject: "0e7a4c12-5b9d-4f60-8a31-000000000000",
+  name: "Jiwoo Han",
+};
+
+// A session of the person's own.
+const fizz = sessions.find((other) => other.title === "Fizz buzz in Go")!;
+
+test("keeps the list of sessions as other clients change them", async () => {
+  pacing.ms = 15;
+  open("/s/default/agents");
+  await screen.findByRole("link", { name: /Fizz buzz in Go/ });
+  // A message from elsewhere: the session comes first, and runs.
+  say(fizz.id, "And in Rust?", jiwoo);
+  await waitFor(() => {
+    const today = screen.getByRole("region", { name: "Today" });
+    const [first] = within(today).getAllByRole("link");
+    expect(first!.textContent).toContain("Fizz buzz in Go");
+    expect(within(first!).getByRole("img", { name: "Running" })).toBeTruthy();
+  });
+  const link = screen.getByRole("link", { name: /Fizz buzz in Go/ });
+  await waitFor(() => expect(within(link).queryByRole("img")).toBeNull());
+  // Another title.
+  const retitle = (title: string) =>
+    exampleFetch(`http://example.invalid/v1/sessions/${fizz.id}`, {
+      method: "PUT",
+      headers: { authorization: `Bearer ${accessToken}` },
+      body: JSON.stringify({ title }),
+    });
+  await retitle("Fizz buzz in Rust");
+  expect(
+    await screen.findByRole("link", { name: /Fizz buzz in Rust/ }),
+  ).toBeTruthy();
+  await retitle("Fizz buzz in Go");
+});
+
+test("shows what another client sends to the open session, as the agent answers", async () => {
+  pacing.ms = 5;
+  open(`/s/default/chat/${fizz.id}`);
+  const session = await screen.findByRole("region", {
+    name: "Fizz buzz in Go",
+  });
+  const before = within(session).getAllByRole("article").length;
+  say(fizz.id, "And in Zig?", jiwoo);
+  // The message, with who sent it, and the answer as the agent gives it.
+  expect(await within(session).findByText("And in Zig?")).toBeTruthy();
+  const turn = within(session).getAllByRole("article").at(-1)!;
+  expect(within(turn).getByText("Jiwoo Han")).toBeTruthy();
+  expect(
+    await within(session).findByRole("button", { name: "Stop" }),
+  ).toBeTruthy();
+  expect(
+    await within(session).findByText(
+      "You said: “And in Zig?”. This is the example installation, so that is all that I do.",
+    ),
+  ).toBeTruthy();
+  await waitFor(() =>
+    expect(within(session).queryByRole("button", { name: "Stop" })).toBeNull(),
+  );
+  expect(within(session).getAllByRole("article")).toHaveLength(before + 1);
+});
+
+test("follows a turn that runs already when its session opens", async () => {
+  pacing.ms = 10;
+  say(fizz.id, "And in Odin?", jiwoo);
+  open(`/s/default/chat/${fizz.id}`);
+  const session = await screen.findByRole("region", {
+    name: "Fizz buzz in Go",
+  });
+  // What the agent says comes piece by piece.
+  await waitFor(() => {
+    const turn = within(session).getAllByRole("article").at(-1)!;
+    expect(turn.textContent).toContain("You said: “And in Odin?”.");
+    expect(turn.textContent).not.toContain("all that I do.");
+  });
+  expect(
+    await within(session).findByText(
+      "You said: “And in Odin?”. This is the example installation, so that is all that I do.",
+    ),
+  ).toBeTruthy();
 });

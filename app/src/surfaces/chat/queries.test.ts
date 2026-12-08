@@ -1,0 +1,128 @@
+// @vitest-environment node
+import { type InfiniteData, QueryClient } from "@tanstack/react-query";
+import { expect, test } from "vitest";
+import type { Me, Session } from "../../client/api.ts";
+import { keepSession } from "./queries.ts";
+
+const me: Me = { kind: "person", subject: "ada", admin: false };
+
+// A session that got its newest message at the minute, by its ID.
+function session(id: string, minute: number, more?: Partial<Session>): Session {
+  const at = `2026-12-01T09:${String(minute).padStart(2, "0")}:00Z`;
+  return {
+    id,
+    agent_id: "reviewer",
+    created_at: at,
+    active_at: at,
+    owner: { issuer: "idp", subject: "ada" },
+    ...more,
+  };
+}
+
+// The IDs of the sessions on each page of a list that was read.
+function pages(queryClient: QueryClient, of: object): string[][] {
+  return queryClient
+    .getQueryData<InfiniteData<{ sessions: Session[] }>>(["sessions", of])!
+    .pages.map((page) => page.sessions.map((other) => other.id));
+}
+
+// A list of the space that was read: two pages, and more after them
+// unless it was read to its end.
+function read(of: object, more: boolean) {
+  const queryClient = new QueryClient();
+  queryClient.setQueryData(["sessions", of], {
+    pages: [
+      { sessions: [session("e", 50), session("d", 40)], more: true },
+      { sessions: [session("c", 30), session("b", 20)], more },
+    ],
+    pageParams: [undefined, session("d", 40)],
+  });
+  return queryClient;
+}
+
+test("puts a session where it belongs in a list: the newest message first", () => {
+  const all = { space: "platform", mine: false };
+  const queryClient = read(all, true);
+  // One of the list that got a message: each page after the first keeps
+  // as many as it had.
+  keepSession(queryClient, "platform", me, session("b", 55, { title: "B" }));
+  expect(pages(queryClient, all)).toEqual([
+    ["b", "e"],
+    ["d", "c"],
+  ]);
+  // A new one, and one whose title alone changed.
+  keepSession(queryClient, "platform", me, session("f", 45));
+  keepSession(queryClient, "platform", me, session("d", 40, { title: "D" }));
+  expect(pages(queryClient, all)).toEqual([
+    ["b", "e", "f"],
+    ["d", "c"],
+  ]);
+  expect(
+    queryClient.getQueryData<InfiniteData<{ sessions: Session[] }>>([
+      "sessions",
+      all,
+    ])!.pages[1]!.sessions[0],
+  ).toMatchObject({ title: "D" });
+  // Sessions that got their messages at the same time are in the order
+  // of the server's list.
+  keepSession(queryClient, "platform", me, session("g", 45));
+  expect(pages(queryClient, all)[0]).toEqual(["b", "e", "g", "f"]);
+});
+
+test("leaves a session that is older than a list has read to the page that has it", () => {
+  const all = { space: "platform", mine: false };
+  const more = read(all, true);
+  keepSession(more, "platform", me, session("a", 10));
+  expect(pages(more, all)).toEqual([
+    ["e", "d"],
+    ["c", "b"],
+  ]);
+  // One of the list that falls behind what was read leaves it.
+  keepSession(more, "platform", me, session("d", 5));
+  expect(pages(more, all)).toEqual([["e"], ["c", "b"]]);
+  // A list that was read to its end has every session.
+  const whole = read(all, false);
+  keepSession(whole, "platform", me, session("a", 10));
+  expect(pages(whole, all)).toEqual([
+    ["e", "d", "c"],
+    ["b", "a"],
+  ]);
+});
+
+test("keeps the sessions of others out of the lists of the person's own, and of other spaces", () => {
+  const mine = { space: "platform", mine: true };
+  const queryClient = read(mine, false);
+  const theirs = { owner: { issuer: "idp", subject: "jiwoo" } };
+  keepSession(queryClient, "platform", me, session("f", 55, theirs));
+  keepSession(queryClient, "payments", me, session("g", 56));
+  expect(pages(queryClient, mine)).toEqual([
+    ["e", "d"],
+    ["c", "b"],
+  ]);
+});
+
+test("keeps the newest sessions of an agent, and a session that was read", () => {
+  const queryClient = new QueryClient();
+  const recent = ["sessions", { agent: "reviewer", mine: false }];
+  queryClient.setQueryData(
+    recent,
+    [50, 40, 30, 20, 10].map((minute) => session(`at-${minute}`, minute)),
+  );
+  queryClient.setQueryData(["session", "at-30"], session("at-30", 30));
+  keepSession(queryClient, "platform", me, session("at-30", 55));
+  keepSession(queryClient, "platform", me, session("new", 45));
+  keepSession(
+    queryClient,
+    "platform",
+    me,
+    session("other", 58, { agent_id: "qa-runner" }),
+  );
+  expect(
+    queryClient.getQueryData<Session[]>(recent)!.map((other) => other.id),
+  ).toEqual(["at-30", "at-50", "new", "at-40", "at-20"]);
+  expect(queryClient.getQueryData(["session", "at-30"])).toMatchObject({
+    active_at: "2026-12-01T09:55:00Z",
+  });
+  // What was not read is not kept.
+  expect(queryClient.getQueryData(["session", "new"])).toBeUndefined();
+});

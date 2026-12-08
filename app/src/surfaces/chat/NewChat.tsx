@@ -41,7 +41,7 @@ export function NewChat() {
     (a, b) => names.compare(a.name, b.name),
   );
   const newest = useInfiniteQuery(sessionsQuery(api, space, mine)).data
-    ?.pages[0]?.[0];
+    ?.pages[0]?.sessions[0];
   const [chosen, setChosen] = useState<Agent>();
   const agent =
     chosen ??

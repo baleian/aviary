@@ -33,7 +33,7 @@ function Sessions({ space }: { space: string }) {
   const sessions = useInfiniteQuery(sessionsQuery(api, space, mine));
   const agents = useQuery(agentsQuery(api, space));
   const names = new Map(agents.data?.map((agent) => [agent.id, agent.name]));
-  const listed = sessions.data?.pages.flat() ?? [];
+  const listed = sessions.data?.pages.flatMap((page) => page.sessions) ?? [];
   return (
     <div className={styles.list}>
       {signedIn && (
