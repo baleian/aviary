@@ -1,10 +1,13 @@
+// How requests are made: as the browser's fetch makes them.
+export type Fetch = typeof fetch;
+
 // What the app needs of where it runs: a browser, or a desktop shell.
 export interface Platform {
   // The address of the server's API. In a browser it is the app's own:
   // what serves the app passes requests on.
   server: string;
   // Sends a request, to the server or to an identity provider.
-  fetch: typeof fetch;
+  fetch: Fetch;
   // The settings of the app on this device.
   settings: Store;
   // What a sign-in leaves, such as tokens. A browser holds it for as long

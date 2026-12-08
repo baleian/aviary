@@ -11,6 +11,7 @@ import {
   ServiceParameters,
   withA2AExtensions,
 } from "@a2a-js/sdk/client";
+import type { Fetch } from "../platform/platform.ts";
 import type { Message, Part, Turn } from "./api.ts";
 import type { TurnEvent } from "./turn.ts";
 
@@ -29,11 +30,11 @@ export type Told =
 
 export class A2A {
   readonly #server: string;
-  readonly #fetch: typeof fetch;
+  readonly #fetch: Fetch;
   readonly #clients = new Map<string, Promise<Client>>();
 
   // The server is at the address, and fetch is how requests reach it.
-  constructor(server: string, fetch: typeof globalThis.fetch) {
+  constructor(server: string, fetch: Fetch) {
     this.#server = server;
     this.#fetch = fetch;
   }

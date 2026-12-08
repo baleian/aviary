@@ -1,3 +1,4 @@
+import type { Fetch } from "../platform/platform.ts";
 import { ended } from "../client/turn.ts";
 import { converse } from "./a2a.ts";
 import { changed, watch } from "./events.ts";
@@ -8,7 +9,7 @@ import { accessToken, issuer, provide } from "./provider.ts";
 // The example installation as a fetch: it answers the requests of the app
 // as the API would, and as the identity provider that its callers sign in
 // with.
-export const exampleFetch: typeof fetch = async (input, init) => {
+export const exampleFetch: Fetch = async (input, init) => {
   const address = input instanceof Request ? input.url : String(input);
   const url = new URL(address, "http://example.invalid");
   const provided = await provide(url, init);

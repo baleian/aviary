@@ -1,5 +1,5 @@
 import type * as OAuth from "oauth4webapi";
-import type { Platform } from "../platform/platform.ts";
+import type { Fetch, Platform } from "../platform/platform.ts";
 import { Api, type Auth } from "./api.ts";
 
 // Signs a person in to the server with an OpenID Connect identity provider:
@@ -55,7 +55,7 @@ interface Provider {
   // How requests reach the provider: by the platform, and without TLS only
   // to a provider that the server itself reaches so.
   options: {
-    [OAuth.customFetch]: typeof fetch;
+    [OAuth.customFetch]: Fetch;
     [OAuth.allowInsecureRequests]: boolean;
   };
 }
@@ -189,7 +189,7 @@ export class SignIn {
   // Sends a request to the server as the person who signed in: with their
   // token, which it renews when it expired or the server refuses it. Where
   // no one is signed in it sends the request as it is.
-  readonly fetch: typeof fetch = async (input, init) => {
+  readonly fetch: Fetch = async (input, init) => {
     let tokens = this.#tokens();
     if (tokens && expired(tokens)) {
       tokens = (await this.#renew()) ? this.#tokens() : null;

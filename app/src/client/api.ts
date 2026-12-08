@@ -1,5 +1,6 @@
 // A client of an installation's API under /v1. The types are the API's
 // responses, as its reference describes them.
+import type { Fetch } from "../platform/platform.ts";
 import { parseSseStream } from "@a2a-js/sdk";
 
 // How callers sign in to the API.
@@ -181,10 +182,10 @@ export class ApiError extends Error {
 
 export class Api {
   readonly #base: string;
-  readonly #fetch: typeof fetch;
+  readonly #fetch: Fetch;
 
   // The API is at base, and send is how requests reach it.
-  constructor(base: string, send: typeof fetch) {
+  constructor(base: string, send: Fetch) {
     this.#base = base;
     this.#fetch = send;
   }

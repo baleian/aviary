@@ -3,7 +3,35 @@
   "plugins": ["react", "typescript", "oxc"],
   "rules": {
     "react/rules-of-hooks": "error",
-    "react/only-export-components": ["warn", { "allowConstantExport": true }]
+    "react/only-export-components": [
+      "warn",
+      {
+        "allowConstantExport": true
+      }
+    ],
+    "no-restricted-globals": [
+      "error",
+      {
+        "name": "fetch",
+        "message": "Requests go through the platform's fetch, which the clients are given."
+      },
+      {
+        "name": "localStorage",
+        "message": "What the device keeps goes through the platform's stores."
+      },
+      {
+        "name": "sessionStorage",
+        "message": "What the device keeps goes through the platform's stores."
+      }
+    ]
   },
-  "ignorePatterns": ["dist", "node_modules"]
+  "ignorePatterns": ["dist", "node_modules"],
+  "overrides": [
+    {
+      "files": ["src/platform/**", "**/*.test.ts", "**/*.test.tsx"],
+      "rules": {
+        "no-restricted-globals": "off"
+      }
+    }
+  ]
 }
