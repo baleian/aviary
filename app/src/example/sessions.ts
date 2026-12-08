@@ -36,6 +36,71 @@ const read = (path: string): ToolCall => ({
   locations: [{ path }],
 });
 
+// A file that an agent changed, from its old text to its new one, or
+// wrote anew.
+const edit = (
+  path: string,
+  old_text: string | null,
+  new_text: string,
+): ToolCall => ({
+  type: "tool_call",
+  id: "",
+  title: `Edit ${path}`,
+  kind: "edit",
+  status: "completed",
+  locations: [{ path }],
+  content: [{ type: "diff", path, old_text, new_text }],
+});
+
+// A file of the example's code, with the function that sends.
+const sender = (send: string) =>
+  [
+    "package webhooks",
+    "",
+    "import (",
+    '\t"context"',
+    '\t"net/http"',
+    ")",
+    "",
+    "// Sender posts events to the endpoints that subscribed to them.",
+    "type Sender struct {",
+    "\tclient *http.Client",
+    "}",
+    "",
+    "// Send posts the event.",
+    "func (s *Sender) Send(ctx context.Context, event Event) error {",
+    send,
+    "}",
+    "",
+    "func (s *Sender) post(ctx context.Context, event Event) error {",
+    "\treturn nil",
+    "}",
+    "",
+  ].join("\n");
+
+const retrying = [
+  "\tfor attempt := 0; ; attempt++ {",
+  "\t\terr := s.post(ctx, event)",
+  "\t\tif err == nil || !retryable(err) || attempt == maxRetries {",
+  "\t\t\treturn err",
+  "\t\t}",
+  "\t\tif err := sleep(ctx, backoff(attempt)); err != nil {",
+  "\t\t\treturn err",
+  "\t\t}",
+  "\t}",
+].join("\n");
+
+const senderTest = [
+  "package webhooks",
+  "",
+  'import "testing"',
+  "",
+  "func TestSendRetries(t *testing.T) {",
+  "\tt.Parallel()",
+  "}",
+  "",
+].join("\n");
+
 // What an agent did before it answered: what it thought, and the tools
 // that it called. A text is a command that it ran.
 function work(thought: string, ...calls: (string | ToolCall)[]): Item[] {
@@ -95,6 +160,12 @@ const webhooks: Said[] = [
       ...work(
         "5xx와 연결 오류만 다시 보낸다. 4xx는 다시 보내도 같으니 뺀다.",
         read("webhooks/sender.go"),
+        edit(
+          "webhooks/sender.go",
+          sender("\treturn s.post(ctx, event)"),
+          sender(retrying),
+        ),
+        edit("webhooks/sender_test.go", null, senderTest),
         run(
           "go test ./webhooks/... -run Retry",
           "ok  \texample.com/shop/webhooks\t2.104s",

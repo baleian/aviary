@@ -515,7 +515,25 @@ test("reads a session: what was said, with what was done folded", async () => {
   // A file that was read, by its path.
   const second = within(turns[1]!);
   expect(second.getByText("Read")).toBeTruthy();
-  expect(second.getByText("webhooks/sender.go")).toBeTruthy();
+  // Files that were changed, with how many lines were put in and taken
+  // out, and under each line the change.
+  const changed = second
+    .getAllByText("Edit")
+    .map((verb) => verb.closest("details")!);
+  expect(
+    changed.map((line) => line.querySelector("summary")!.textContent),
+  ).toEqual([
+    "Editwebhooks/sender.go+9 −1",
+    "Editwebhooks/sender_test.go+7 −0",
+  ]);
+  await user.click(second.getAllByText("Edit")[0]!);
+  expect(changed[0]!.open).toBe(true);
+  const put = within(changed[0]!).getByText(
+    /for attempt := 0; ; attempt\+\+ \{/,
+  );
+  expect(put.parentElement!.textContent).toMatch(/^15\+/);
+  const taken = within(changed[0]!).getByText(/return s\.post\(ctx, event\)/);
+  expect(taken.parentElement!.textContent).toMatch(/^15−/);
 
   // The turn that runs shows what it does, and that it waits.
   const last = within(turns[2]!);

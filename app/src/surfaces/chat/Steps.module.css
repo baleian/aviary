@@ -86,9 +86,23 @@ summary.step {
 }
 
 /* What the call shows, under its line. */
+.under {
+  display: grid;
+  gap: 8px;
+  margin: 4px 0 10px 24px;
+}
+
+/* The file of a change, where a call changed several. */
+.path {
+  margin: 0 0 4px;
+  color: var(--ink-2);
+  font: var(--text-code);
+  letter-spacing: 0;
+}
+
 .shown {
   max-height: 320px;
-  margin: 4px 0 10px 24px;
+  margin: 0;
   padding: 8px 12px;
   overflow: auto;
   border-radius: var(--r-control);
