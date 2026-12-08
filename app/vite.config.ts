@@ -18,9 +18,30 @@ export default defineConfig(({ command, mode }) => {
   return {
     plugins: [react(), config(env.AVIARY_CLIENT_ID)],
     define: { __EXAMPLE__: JSON.stringify(example) },
-    // Most licenses of the bundled packages, the typefaces included, must
-    // accompany every copy.
-    build: { license: { fileName: "licenses.md" } },
+    build: {
+      // Most licenses of the bundled packages, the typefaces included, must
+      // accompany every copy.
+      license: { fileName: "licenses.md" },
+      // The libraries are apart from the app, which changes more often: a
+      // browser keeps them from one release of the app to the next. What
+      // the app reads only when it is needed stays apart from both.
+      rolldownOptions: {
+        output: {
+          codeSplitting: {
+            groups: [
+              {
+                name: "react",
+                test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/,
+              },
+              {
+                name: "libraries",
+                test: /node_modules[\\/](?!oauth4webapi[\\/])/,
+              },
+            ],
+          },
+        },
+      },
+    },
     server: { proxy: api ? { "/v1": passOn, "/a2a": passOn } : undefined },
     test: { environment: "happy-dom", setupFiles: ["src/test.setup.ts"] },
   };

@@ -1,3 +1,4 @@
+import { useRouterState } from "@tanstack/react-router";
 import { createContext, useContext } from "react";
 import type { Platform } from "../platform/platform.ts";
 
@@ -5,7 +6,24 @@ import type { Platform } from "../platform/platform.ts";
 export interface Settings {
   // Whether the sidebar shows its names, or is collapsed into a rail.
   sidebar: "open" | "collapsed";
+  // The theme: the device's, or the person's choice over it.
+  theme: "system" | "light" | "dark";
+  // The typeface: the app's, or the device's.
+  font: "pretendard" | "system";
 }
+
+const defaults: Settings = {
+  sidebar: "open",
+  theme: "system",
+  font: "pretendard",
+};
+
+// What each setting may be.
+const choices: { [Key in keyof Settings]: readonly Settings[Key][] } = {
+  sidebar: ["open", "collapsed"],
+  theme: ["system", "light", "dark"],
+  font: ["pretendard", "system"],
+};
 
 const name = "aviary.settings";
 
@@ -19,7 +37,17 @@ export function readSettings(platform: Platform): Settings {
   } catch {
     // Not settings.
   }
-  return { sidebar: kept.sidebar === "collapsed" ? "collapsed" : "open" };
+  const setting = <Key extends keyof Settings>(key: Key): Settings[Key] => {
+    const known: readonly unknown[] = choices[key];
+    return known.includes(kept[key])
+      ? (kept[key] as Settings[Key])
+      : defaults[key];
+  };
+  return {
+    sidebar: setting("sidebar"),
+    theme: setting("theme"),
+    font: setting("font"),
+  };
 }
 
 export function writeSettings(platform: Platform, settings: Settings) {
@@ -35,4 +63,11 @@ export function useSettings() {
   const settings = useContext(SettingsContext);
   if (!settings) throw new Error("no settings above this component");
   return settings;
+}
+
+// Whether the window shows the settings, in place of a space.
+export function useInSettings(): boolean {
+  return useRouterState({
+    select: (state) => state.location.pathname.startsWith("/settings"),
+  });
 }

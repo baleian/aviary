@@ -3,6 +3,7 @@ import {
   createRootRouteWithContext,
   createRoute,
   createRouter,
+  lazyRouteComponent,
   notFound,
   redirect,
   type RouterHistory,
@@ -105,6 +106,46 @@ const agents = createRoute({
   errorComponent: AgentsFailed,
 });
 
+// The settings of the app on this device, each kind at its address. The
+// app reads them when the person opens them.
+const settings = createRoute({
+  getParentRoute: () => frame,
+  path: "/settings",
+});
+
+const settingsIndex = createRoute({
+  getParentRoute: () => settings,
+  path: "/",
+  beforeLoad: () => {
+    throw redirect({ to: "/settings/appearance", replace: true });
+  },
+});
+
+const appearance = createRoute({
+  getParentRoute: () => settings,
+  path: "appearance",
+  component: lazyRouteComponent(
+    () => import("./surfaces/settings/Appearance.tsx"),
+    "Appearance",
+  ),
+});
+
+// Where callers do not sign in, there is no account.
+const account = createRoute({
+  getParentRoute: () => settings,
+  path: "account",
+  loader: async ({ context: { api, queryClient } }) => {
+    const me = await queryClient.ensureQueryData(meQuery(api));
+    if (me.kind !== "person") {
+      throw redirect({ to: "/settings/appearance", replace: true });
+    }
+  },
+  component: lazyRouteComponent(
+    () => import("./surfaces/settings/Account.tsx"),
+    "Account",
+  ),
+});
+
 // Any other address, in the window.
 const elsewhere = createRoute({
   getParentRoute: () => frame,
@@ -117,6 +158,7 @@ const routeTree = root.addChildren([
   frame.addChildren([
     index,
     space.addChildren([spaceIndex, agents]),
+    settings.addChildren([settingsIndex, appearance, account]),
     elsewhere,
   ]),
 ]);
@@ -130,5 +172,11 @@ export function createAppRouter(context: Context, history?: RouterHistory) {
 declare module "@tanstack/react-router" {
   interface Register {
     router: ReturnType<typeof createAppRouter>;
+  }
+  // What an entry of the history remembers.
+  interface HistoryState {
+    // Whether the person came to the settings from the app, and so goes
+    // back to where they were.
+    fromApp?: boolean;
   }
 }

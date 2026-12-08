@@ -84,3 +84,17 @@
   --medium: 180ms;
   --slow: 240ms;
 }
+
+/* What the person chose in the settings: a theme over the device's, and the
+   device's typeface over the app's. */
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+}
+
+:root[data-font="system"] {
+  --sans: system-ui, -apple-system, "Segoe UI", sans-serif;
+}

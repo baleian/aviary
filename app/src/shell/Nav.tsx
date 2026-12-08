@@ -1,36 +1,68 @@
-import { Link } from "@tanstack/react-router";
-import { Bird } from "lucide-react";
+import { Link, linkOptions } from "@tanstack/react-router";
+import { Bird, CircleUser, Palette } from "lucide-react";
 import { Icon } from "../ui/Icon.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
 import styles from "./Nav.module.css";
-import { useSpace } from "./queries.ts";
+import { useMe, useSpace } from "./queries.ts";
+import { useInSettings } from "./settings.ts";
 
-// What a space has, each at its address.
-const surfaces = [
-  { name: "Agents", to: "/s/$space/agents", glyph: Bird },
-] as const;
-
-// Leads to what the space of the address has. Collapsed, it shows the
-// icons alone.
+// Leads to what the space of the address has, or in the settings to each
+// kind of them. Collapsed, it shows the icons alone.
 export function Nav({ collapsed = false }: { collapsed?: boolean }) {
   const space = useSpace();
-  if (!space) return null;
-  const params = { space: space.name };
+  const me = useMe();
+  const inSettings = useInSettings();
+  // One kind of settings takes the place of another, so that the address
+  // before them stays the one that the person came from.
+  const among = {
+    replace: true,
+    state: (state: { fromApp?: boolean }) => state,
+  };
+  const links = inSettings
+    ? [
+        {
+          name: "Appearance",
+          glyph: Palette,
+          to: linkOptions({ to: "/settings/appearance", ...among }),
+        },
+        ...(me.kind === "person"
+          ? [
+              {
+                name: "Account",
+                glyph: CircleUser,
+                to: linkOptions({ to: "/settings/account", ...among }),
+              },
+            ]
+          : []),
+      ]
+    : space
+      ? [
+          {
+            name: "Agents",
+            glyph: Bird,
+            to: linkOptions({
+              to: "/s/$space/agents",
+              params: { space: space.name },
+            }),
+          },
+        ]
+      : [];
+  if (links.length === 0) return null;
   return (
     <nav
       className={styles.nav}
       data-collapsed={collapsed || undefined}
-      aria-label="Main"
+      aria-label={inSettings ? "Settings" : "Main"}
     >
-      {surfaces.map(({ name, to, glyph }) =>
+      {links.map(({ name, glyph, to }) =>
         collapsed ? (
-          <Tooltip key={to} label={name} side="right">
-            <Link to={to} params={params}>
+          <Tooltip key={name} label={name} side="right">
+            <Link {...to}>
               <Icon glyph={glyph} />
             </Link>
           </Tooltip>
         ) : (
-          <Link key={to} to={to} params={params}>
+          <Link key={name} {...to}>
             <Icon glyph={glyph} />
             {name}
           </Link>

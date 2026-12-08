@@ -1,7 +1,7 @@
 import { createMemoryHistory } from "@tanstack/react-router";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { expect, test } from "vitest";
+import { afterEach, expect, test } from "vitest";
 import { App } from "./App.tsx";
 import { exampleFetch } from "./example/fetch.ts";
 import { accessToken, approve } from "./example/provider.ts";
@@ -56,6 +56,12 @@ function open(
   const app = render(<App platform={platform} history={history} />);
   return { history, left, close: app.unmount };
 }
+
+// The settings are set on the document, which the tests share.
+afterEach(() => {
+  delete document.documentElement.dataset.theme;
+  delete document.documentElement.dataset.font;
+});
 
 // The example installation, as one whose callers do not sign in.
 const openToAnyone: typeof fetch = async (input, init) => {
@@ -309,4 +315,70 @@ test("says that the installation is not reached, and tries again", async () => {
   down = false;
   await user.click(screen.getByRole("button", { name: "Try again" }));
   expect(await screen.findByText("Ada Kim")).toBeTruthy();
+});
+
+test("sets the theme and the typeface, which the device keeps", async () => {
+  const user = userEvent.setup();
+  const on = device();
+  const { history, close } = open("/s/payments/agents", { on });
+  await user.click(await screen.findByRole("button", { name: "Ada Kim" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Settings" }));
+  const theme = await screen.findByRole("radiogroup", { name: "Theme" });
+  expect(history.location.pathname).toBe("/settings/appearance");
+  expect(document.documentElement.dataset.theme).toBe("system");
+  await user.click(within(theme).getByRole("radio", { name: "Dark" }));
+  expect(document.documentElement.dataset.theme).toBe("dark");
+  const font = screen.getByRole("radiogroup", { name: "Font" });
+  await user.click(within(font).getByRole("radio", { name: "System" }));
+  expect(document.documentElement.dataset.font).toBe("system");
+
+  close();
+  open("/settings", { on });
+  const kept = await screen.findByRole("radiogroup", { name: "Theme" });
+  expect(document.documentElement.dataset.theme).toBe("dark");
+  const dark = within(kept).getByRole("radio", { name: "Dark" });
+  expect(dark.getAttribute("aria-checked")).toBe("true");
+  expect(document.documentElement.dataset.font).toBe("system");
+});
+
+test("goes back from the settings to where the person was", async () => {
+  const user = userEvent.setup();
+  const { history } = open("/s/payments/agents");
+  await user.click(await screen.findByRole("button", { name: "Ada Kim" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Settings" }));
+  await user.click(await screen.findByRole("link", { name: "Account" }));
+  expect(await screen.findByText("idp.example.com")).toBeTruthy();
+  expect(history.location.pathname).toBe("/settings/account");
+  await user.click(screen.getByRole("button", { name: "Back to the app" }));
+  expect(await screen.findByText("ledger-auditor")).toBeTruthy();
+  expect(history.location.pathname).toBe("/s/payments/agents");
+});
+
+test("goes from settings that were opened by their address to the app", async () => {
+  const user = userEvent.setup();
+  const { history } = open("/settings/account");
+  await user.click(
+    await screen.findByRole("button", { name: "Back to the app" }),
+  );
+  expect(await screen.findByText("researcher")).toBeTruthy();
+  expect(history.location.pathname).toBe("/s/default/agents");
+});
+
+test("signs out from the account in the settings", async () => {
+  const user = userEvent.setup();
+  open("/settings/account");
+  await user.click(await screen.findByRole("button", { name: "Sign out" }));
+  expect(await screen.findByText("Signed out")).toBeTruthy();
+});
+
+test("has settings, but no account, where callers do not sign in", async () => {
+  const user = userEvent.setup();
+  const { history } = open("/s/default/agents", { send: openToAnyone });
+  await user.click(await screen.findByRole("link", { name: "Settings" }));
+  expect(await screen.findByRole("radiogroup", { name: "Theme" })).toBeTruthy();
+  expect(screen.queryByRole("link", { name: "Account" })).toBeNull();
+  history.push("/settings/account");
+  await waitFor(() =>
+    expect(history.location.pathname).toBe("/settings/appearance"),
+  );
 });

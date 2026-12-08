@@ -1,5 +1,9 @@
-import { queryOptions, useSuspenseQuery } from "@tanstack/react-query";
-import { useParams, useRouteContext } from "@tanstack/react-router";
+import {
+  queryOptions,
+  useQueryClient,
+  useSuspenseQuery,
+} from "@tanstack/react-query";
+import { useParams, useRouteContext, useRouter } from "@tanstack/react-router";
 import type { Api } from "../client/api.ts";
 import type { SignIn } from "../client/signin.ts";
 
@@ -29,6 +33,19 @@ export function useSignIn(): SignIn {
     from: "__root__",
     select: (context) => context.signIn,
   });
+}
+
+// Signs the person out. What was read as them goes once the window has
+// closed on them.
+export function useSignOut() {
+  const signIn = useSignIn();
+  const router = useRouter();
+  const queryClient = useQueryClient();
+  return async () => {
+    signIn.signOut();
+    await router.invalidate();
+    queryClient.clear();
+  };
 }
 
 export function useMe() {

@@ -13,13 +13,6 @@
   min-width: 0;
   height: 40px;
   padding: 0 8px 0 6px;
-
-  &.collapsed {
-    width: 36px;
-  }
-}
-
-.trigger {
   border: 0;
   border-radius: var(--r-control);
   background: none;
@@ -27,26 +20,26 @@
   font: inherit;
   letter-spacing: inherit;
   text-align: left;
+  text-decoration: none;
   transition: background var(--fast) var(--ease);
 
   &:hover,
   &[data-popup-open] {
     background: var(--fill);
   }
+
+  &.collapsed {
+    width: 36px;
+  }
 }
 
-.avatar {
-  display: grid;
-  flex: none;
-  place-items: center;
-  width: 24px;
-  height: 24px;
-  border-radius: 50%;
-  background: var(--ink-1);
-  color: var(--sheet);
-  font: var(--text-small);
-  font-weight: 500;
-  letter-spacing: 0;
+/* The gear is on the line too. */
+.settings {
+  padding-left: 10px;
+
+  & svg {
+    color: var(--ink-2);
+  }
 }
 
 .text {
