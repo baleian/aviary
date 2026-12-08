@@ -1,10 +1,14 @@
+.diff,
+.flat {
+  font: 400 12px/20px var(--mono);
+  letter-spacing: 0;
+}
+
 .diff {
   max-height: 420px;
   overflow: auto;
   border-radius: var(--r-card);
   box-shadow: inset 0 0 0 1px var(--line);
-  font: 400 12px/20px var(--mono);
-  letter-spacing: 0;
 }
 
 /* The lines are as wide as the longest of them. */

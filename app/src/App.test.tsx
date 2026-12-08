@@ -1244,3 +1244,45 @@ test("shows what a turn asks to those who may not answer", async () => {
   expect(within(asked).queryByRole("button")).toBeNull();
   expect(within(session).getByText("Waits for an answer")).toBeTruthy();
 });
+
+test("gathers the files that a session changed in a panel beside the conversation", async () => {
+  const user = userEvent.setup();
+  const on = device();
+  open("/s/platform/agents", { on });
+  await user.click(await screen.findByRole("link", { name: /웹훅 발송/ }));
+  const session = await screen.findByRole("region", {
+    name: "웹훅 발송에 재시도와 백오프 넣기",
+  });
+  expect(screen.queryByRole("region", { name: "Changes" })).toBeNull();
+  await user.click(within(session).getByRole("button", { name: "Changes" }));
+  const changes = await screen.findByRole("region", { name: "Changes" });
+  // It opens beside the conversation, before the session's panel.
+  expect(JSON.parse(on.settings.read("aviary.settings")!).panels).toBe(
+    "chat|changes|session",
+  );
+  // The files, with how many lines were put in and taken out of each.
+  expect(
+    within(changes)
+      .getAllByRole("tab")
+      .map((tab) => [tab.textContent, tab.getAttribute("aria-selected")]),
+  ).toEqual([
+    ["webhooks/sender.go+9 −1", "true"],
+    ["webhooks/sender_test.go+7 −0", "false"],
+  ]);
+  const lines = () => within(changes).getByRole("tabpanel");
+  expect(lines().getAttribute("aria-label")).toBe("webhooks/sender.go");
+  expect(within(lines()).getByText(/for attempt := 0/)).toBeTruthy();
+  await user.click(within(changes).getByRole("tab", { name: /sender_test/ }));
+  expect(
+    within(lines()).getByText("func TestSendRetries(t *testing.T) {"),
+  ).toBeTruthy();
+  expect(within(lines()).queryByText(/for attempt := 0/)).toBeNull();
+
+  // A session that changed no file.
+  await user.click(screen.getByRole("link", { name: /PR #482/ }));
+  expect(
+    await within(
+      await screen.findByRole("region", { name: "Changes" }),
+    ).findByText("No changes"),
+  ).toBeTruthy();
+});

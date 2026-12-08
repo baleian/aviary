@@ -42,6 +42,14 @@ export function beside(layout: Layout, name: string): Layout {
   return [...closed(layout, name), [name]];
 }
 
+// The arrangement with the panel in a column of its own, next after the
+// column of another.
+export function after(layout: Layout, name: string, other: string): Layout {
+  const rest = closed(layout, name);
+  const at = rest.findIndex((column) => column.includes(other));
+  return rest.toSpliced(at + 1, 0, [name]);
+}
+
 // The arrangement with the panel under another.
 export function under(layout: Layout, name: string, other: string): Layout {
   return closed(layout, name).map((column) =>

@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { expect, test } from "vitest";
-import { arranged, beside, closed, under, written } from "./layout.ts";
+import { after, arranged, beside, closed, under, written } from "./layout.ts";
 
 const panels = ["chat", "session", "terminal"];
 
@@ -28,6 +28,10 @@ test("closes and moves panels", () => {
   expect(written(under(layout, "session", "chat"))).toBe("chat,session");
   expect(written(beside(under(layout, "session", "chat"), "session"))).toBe(
     "chat|session",
+  );
+  // Next after the column of another panel.
+  expect(written(after(layout, "terminal", "chat"))).toBe(
+    "chat|terminal|session",
   );
   // A panel that opens goes where it is put.
   expect(written(beside(closed(layout, "session"), "terminal"))).toBe(

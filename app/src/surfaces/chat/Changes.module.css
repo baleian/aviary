@@ -1,0 +1,100 @@
+.changes {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+}
+
+.head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  height: 48px;
+  padding: 0 10px 0 16px;
+
+  & h2 {
+    margin: 0;
+    font: var(--text);
+    font-weight: 500;
+    white-space: nowrap;
+  }
+}
+
+.count {
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.tools {
+  display: flex;
+  flex: 1;
+  justify-content: flex-end;
+}
+
+/* The files, side by side: the one whose change shows is filled. */
+.files {
+  display: flex;
+  flex: none;
+  gap: 2px;
+  padding: 0 10px 8px;
+  overflow-x: auto;
+
+  & button {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 8px;
+    height: 28px;
+    padding: 0 10px 0 8px;
+    border: 0;
+    border-radius: var(--r-control);
+    background: none;
+    color: var(--ink-3);
+    font: var(--text);
+    letter-spacing: inherit;
+    white-space: nowrap;
+    transition:
+      background var(--fast) var(--ease),
+      color var(--fast) var(--ease);
+
+    &:hover {
+      color: var(--ink-1);
+    }
+
+    &[aria-selected="true"] {
+      background: var(--fill);
+      color: var(--ink-1);
+    }
+  }
+}
+
+.path {
+  font: var(--text-code);
+  letter-spacing: 0;
+}
+
+/* The change of the file, which scrolls both ways. */
+.lines {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 4px 0 12px;
+  border-top: 1px solid var(--line);
+}
+
+.none,
+.note {
+  margin: 0;
+  color: var(--ink-3);
+}
+
+.none {
+  padding: 4px 16px;
+}
+
+.note {
+  flex: none;
+  padding: 8px 16px;
+  border-top: 1px solid var(--line);
+  font: var(--text-small);
+}

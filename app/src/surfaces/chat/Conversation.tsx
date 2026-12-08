@@ -1,16 +1,7 @@
-import {
-  useQueryClient,
-  useSuspenseInfiniteQuery,
-  useSuspenseQuery,
-} from "@tanstack/react-query";
+import { useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { type ErrorComponentProps, useParams } from "@tanstack/react-router";
-import { PanelRight } from "lucide-react";
-import {
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useSyncExternalStore,
-} from "react";
+import { FileDiff, PanelRight } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { ended } from "../../client/turn.ts";
 import type { Turn } from "../../client/api.ts";
 import { Notice } from "../../shell/Notice.tsx";
@@ -27,6 +18,7 @@ import styles from "./Conversation.module.css";
 import { sessionQuery, turnsQuery } from "./queries.ts";
 import { SandboxState } from "./SandboxState.tsx";
 import { SessionTitle } from "./SessionTitle.tsx";
+import { useTurns } from "./turns.ts";
 import { TurnView } from "./TurnView.tsx";
 
 // A session: its agent and its title, over what was said in it, the oldest
@@ -41,18 +33,8 @@ export function Conversation() {
   const session = useSuspenseQuery(sessionQuery(api, id)).data;
   const agents = useSuspenseQuery(agentsQuery(api, space)).data;
   const agent = agents.find((other) => other.id === session.agent_id);
-  const turns = useSuspenseInfiniteQuery(turnsQuery(api, id));
-  // What the server has of the turns, and in its place what their streams
-  // tell of those that this window follows.
   const talk = useTalk();
-  const followed = useSyncExternalStore(talk.subscribe, () => talk.turns(id));
-  const read = turns.data.pages.flat().toReversed();
-  const shown = [
-    ...read.map(
-      (turn) => followed.find((other) => other.id === turn.id) ?? turn,
-    ),
-    ...followed.filter((turn) => !read.some((other) => other.id === turn.id)),
-  ];
+  const { turns, read, shown } = useTurns(id);
 
   // The turns that go on are followed, those of other clients too.
   const agentId = session.agent_id;
@@ -142,6 +124,7 @@ export function Conversation() {
     me.kind === "anyone" || me.admin || session.owner?.subject === me.subject;
   const running = shown.find((turn) => turn.state === "running");
   const [info, toggleInfo] = usePanel("session");
+  const [changes, toggleChanges] = usePanel("changes");
   const draft = useDraft(id);
   const stop = (turn: string) => void talk.stop(session.agent_id, id, turn);
 
@@ -166,6 +149,12 @@ export function Conversation() {
             : session.sandbox && <SandboxState session={session} />}
         </span>
         <span className={styles.tools}>
+          <IconButton
+            label="Changes"
+            glyph={FileDiff}
+            pressed={changes}
+            onClick={toggleChanges}
+          />
           <IconButton
             label="Session"
             glyph={PanelRight}

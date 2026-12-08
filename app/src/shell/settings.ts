@@ -13,9 +13,9 @@ export interface Settings {
   // Whose sessions the list has, where callers sign in: the person's own,
   // or everyone's.
   sessions: "mine" | "all";
-  // How the panels of a conversation are arranged: the columns from left
-  // to right, and in each the panels from top to bottom, as in
-  // "chat|session" and "chat,session".
+  // How the person arranged the panels of a conversation: the columns from
+  // left to right, and in each the panels from top to bottom, as in
+  // "chat|session" and "chat,session". Empty until they arrange them.
   panels: string;
   // The sizes that the person gave panels, in pixels: the width of a
   // column by its first panel, as "w:session", and the height of a panel
@@ -33,7 +33,7 @@ const defaults: Settings = {
   theme: "system",
   font: "pretendard",
   sessions: "mine",
-  panels: "chat|session",
+  panels: "",
   sizes: {},
   closed: {},
   folded: [],

@@ -1,6 +1,6 @@
 import { Menu } from "@base-ui/react/menu";
 import { ArrowDownToLine, ArrowRightToLine, Ellipsis, X } from "lucide-react";
-import { Fragment, type ReactNode, useRef } from "react";
+import { Fragment, type ReactNode, useRef, useSyncExternalStore } from "react";
 import {
   Group,
   type LayoutChangedMeta,
@@ -12,6 +12,7 @@ import { IconButton } from "../ui/IconButton.tsx";
 import menu from "../ui/menu.module.css";
 import { ArrangementContext, useArrangement } from "./arrangement.ts";
 import {
+  after,
   arranged,
   beside,
   closed,
@@ -24,11 +25,21 @@ import styles from "./Workspace.module.css";
 
 // A panel that a surface can show: the title that names it to the person,
 // and what it is. One that is not the main panel is as wide as width, in
-// pixels, when it opens in a column of its own.
+// pixels, when it opens in a column of its own: next after the main panel
+// if it is beside it, and else after every other.
 export interface Shown {
   title: string;
   panel: ReactNode;
   width?: number;
+  beside?: boolean;
+}
+
+// A window with room for a panel more than usual.
+const room = matchMedia("(min-width: 2200px)");
+
+function watchRoom(changed: () => void) {
+  room.addEventListener("change", changed);
+  return () => room.removeEventListener("change", changed);
 }
 
 // How small a panel gets, in pixels: the main one stays wide enough to
@@ -45,16 +56,26 @@ const visible = { overflow: "visible" };
 // columns side by side, and in a column one under another. The main panel
 // is always there, and takes the room that the others leave. The gaps
 // between panels resize them. The device keeps the arrangement and the
-// sizes.
+// sizes. Until the person arranges the panels they are as usual says, or
+// as wide says in a window with room for more.
 export function Workspace({
   main,
   panels,
+  usual,
+  wide,
 }: {
   main: string;
   panels: Record<string, Shown>;
+  usual: string;
+  wide: string;
 }) {
   const [settings, change] = useSettings();
-  const layout = arranged(settings.panels, Object.keys(panels), main);
+  const roomy = useSyncExternalStore(watchRoom, () => room.matches);
+  const layout = arranged(
+    settings.panels || (roomy ? wide : usual),
+    Object.keys(panels),
+    main,
+  );
   const titles = Object.fromEntries(
     Object.entries(panels).map(([name, { title }]) => [name, title]),
   );
@@ -74,7 +95,9 @@ export function Workspace({
     arrange(
       above && layout.flat().includes(above)
         ? under(layout, name, above)
-        : beside(layout, name),
+        : panels[name]?.beside
+          ? after(layout, name, main)
+          : beside(layout, name),
     );
   };
   // The sizes of the panels as they are. They are kept once the person

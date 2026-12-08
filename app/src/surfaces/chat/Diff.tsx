@@ -12,10 +12,14 @@ export function Counts({ added, removed }: { added: number; removed: number }) {
 }
 
 // The change of a file: the lines that it takes out and puts in, with the
-// lines around them.
-export function Diff({ parts }: Pick<Change, "parts">) {
+// lines around them. In a box that scrolls, or flat for what holds it to
+// scroll.
+export function Diff({
+  parts,
+  flat = false,
+}: Pick<Change, "parts"> & { flat?: boolean }) {
   return (
-    <div className={styles.diff}>
+    <div className={flat ? styles.flat : styles.diff}>
       {parts.map((part, index) => (
         <div key={part.at} className={styles.part}>
           {index > 0 && <div className={styles.gap} />}
