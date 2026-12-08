@@ -991,16 +991,30 @@ test("turns the MCP servers of a session's next turns on and off, and gives it i
     ).length,
   ).toBeGreaterThan(10);
   expect(within(list).getByText("From the next message")).toBeTruthy();
+  // Each says how many tools it lists, and is found by a tool too.
+  await waitFor(() => expect(on.textContent).toContain("githubAgent6 tools"));
+  const find = within(list).getByPlaceholderText("Find a server or a tool");
+  await user.type(find, "sentry_2");
+  await waitFor(() =>
+    expect(within(list).getAllByRole("switch")).toHaveLength(1),
+  );
+  expect(within(list).getByRole("switch", { name: "sentry" })).toBeTruthy();
+  await user.clear(find);
   // One is found by its name, and turned on. It stays where it was in the
   // list while the list is open.
-  await user.type(within(list).getByPlaceholderText("Find a server"), "sla");
+  await user.type(
+    within(list).getByPlaceholderText("Find a server or a tool"),
+    "sla",
+  );
   expect(within(list).getAllByRole("switch")).toHaveLength(1);
   await user.click(within(list).getByRole("switch", { name: "slack" }));
   await waitFor(() => expect(servers.textContent).toBe("4"));
   expect(within(list).getByRole("region", { name: "Off" })).toBeTruthy();
   expect(named()).toContain("slack");
   // One of the agent's is turned off.
-  await user.clear(within(list).getByPlaceholderText("Find a server"));
+  await user.clear(
+    within(list).getByPlaceholderText("Find a server or a tool"),
+  );
   await user.click(within(list).getByRole("switch", { name: "github" }));
   await waitFor(() => expect(named()).toEqual(["postgres", "sentry", "slack"]));
   // The agent's again, at once.

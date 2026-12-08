@@ -1,5 +1,5 @@
 import { Popover } from "@base-ui/react/popover";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, Plug, Search } from "lucide-react";
 import { useRef, useState } from "react";
 import type { Agent, McpServer, Session } from "../../client/api.ts";
@@ -8,6 +8,7 @@ import { Icon } from "../../ui/Icon.tsx";
 import menu from "../../ui/menu.module.css";
 import { Switch } from "../../ui/Switch.tsx";
 import { Tooltip } from "../../ui/Tooltip.tsx";
+import { serverCheckQuery } from "../space/checks.ts";
 import { keepSession, serversQuery } from "./queries.ts";
 import styles from "./Servers.module.css";
 
@@ -52,8 +53,28 @@ export function Servers({
         setRefused(error instanceof Error ? error.message : String(error)),
     );
   };
-  const named = (servers.data ?? []).filter((server) =>
-    server.name.toLowerCase().includes(find.trim().toLowerCase()),
+  // The tools of each server at a URL, as a check of it lists them, while
+  // the list is open: a server is found by its tools too.
+  const checks = useQueries({
+    queries: (servers.data ?? []).map((server) => ({
+      ...serverCheckQuery(api, server),
+      enabled: open && server.transport !== "stdio",
+    })),
+  });
+  const tools = new Map(
+    (servers.data ?? []).map((server, at) => [
+      server.id,
+      checks[at]?.data?.tools,
+    ]),
+  );
+  const sought = find.trim().toLowerCase();
+  const named = (servers.data ?? []).filter(
+    (server) =>
+      server.name.toLowerCase().includes(sought) ||
+      (sought !== "" &&
+        tools
+          .get(server.id)
+          ?.some((tool) => tool.toLowerCase().includes(sought))),
   );
   const groups: [string, McpServer[]][] = [
     ["On", named.filter((server) => first.includes(server.id))],
@@ -98,7 +119,7 @@ export function Servers({
                   <input
                     ref={field}
                     value={find}
-                    placeholder="Find a server"
+                    placeholder="Find a server or a tool"
                     onChange={(event) => setFind(event.target.value)}
                   />
                 </label>
@@ -124,6 +145,13 @@ export function Servers({
                               <span className={styles.name}>{server.name}</span>
                               {agents.includes(server.id) && (
                                 <span className={styles.of}>Agent</span>
+                              )}
+                              {tools.get(server.id) && (
+                                <span className={styles.tools}>
+                                  {tools.get(server.id)!.length === 1
+                                    ? "1 tool"
+                                    : `${tools.get(server.id)!.length} tools`}
+                                </span>
                               )}
                               <Switch
                                 label={server.name}
