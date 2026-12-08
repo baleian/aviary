@@ -15,6 +15,7 @@ const tries = 6;
 export class Talk {
   readonly #a2a: A2A;
   readonly #read: (session: string) => Promise<unknown>;
+  readonly #titled?: (session: string, title: string) => void;
   readonly #turns = new Map<string, readonly Turn[]>();
   readonly #listeners = new Set<() => void>();
   // The messages on their way to each session, until the server has told
@@ -24,10 +25,18 @@ export class Talk {
 
   // read reads again what the server has of a session: it is called when
   // the server has taken a message to the session, and awaited when a turn
-  // that was followed is followed no longer.
-  constructor(a2a: A2A, read: (session: string) => Promise<unknown>) {
+  // that was followed is followed no longer. titled is called with the
+  // title that the harness of a turn that is followed gives the
+  // conversation, which the server leaves to its clients to give the
+  // session.
+  constructor(
+    a2a: A2A,
+    read: (session: string) => Promise<unknown>,
+    titled?: (session: string, title: string) => void,
+  ) {
     this.#a2a = a2a;
     this.#read = read;
+    this.#titled = titled;
   }
 
   // Calls the listener whenever a turn that is followed changes.
@@ -150,7 +159,12 @@ export class Talk {
         for await (const told of stream ?? this.#a2a.follow(agent, id)) {
           const turn = this.#turn(session, id);
           if ("turn" in told) this.#put(session, id, told.turn);
-          else if (turn) {
+          else if (told.event.type === "session.update") {
+            const { title } = told.event.data;
+            if (typeof title === "string" && title) {
+              this.#titled?.(session, title);
+            }
+          } else if (turn) {
             const at = told.at ?? new Date().toISOString();
             this.#put(session, id, after(turn, told.event, at));
           }

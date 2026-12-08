@@ -107,6 +107,11 @@ export function say(session: string, text: string, by: Person): Turn {
   return begin(agent_id, session, [{ text }], by);
 }
 
+// Answers what the turn asks with the option, as another client would.
+export function decide(turn: string, option: string) {
+  void answer(turn, option);
+}
+
 // The session of a turn, and the turn as it is now.
 function sessionOf(turn: string): Session {
   return sessions.find((session) =>
@@ -375,8 +380,12 @@ async function run(turn: string, said: string, before?: Promise<void>) {
     if (stopped.has(turn)) break;
     happen(turn, type, data);
   }
-  if (stopped.has(turn)) happen(turn, "turn.cancelled");
-  else {
+  // The example's one caller is who stops a turn.
+  if (stopped.has(turn)) {
+    happen(turn, "turn.cancelled", {
+      by: { issuer: me.issuer!, subject: me.subject!, name: me.name },
+    });
+  } else {
     happen(turn, "turn.completed", {
       stop_reason: "end_turn",
       usage: { total_tokens: 1260, input_tokens: 1200, output_tokens: 60 },

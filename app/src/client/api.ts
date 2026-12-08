@@ -109,6 +109,8 @@ export interface TurnState {
 // A turn, with the message that began it and what the agent said and did.
 export interface Turn extends TurnState {
   sender?: Person;
+  // Who stopped a turn that was cancelled, where callers sign in.
+  cancelled_by?: Person;
   message: Message;
   items?: Item[];
   // Whether the turn's items were lost.
@@ -178,10 +180,18 @@ export interface Read {
 // items too, which have a type of their own.
 export type Item =
   | { type: "message" | "thought"; text?: string }
+  | Unsupported
   | ToolCall
   | Plan
   | Approval
   | { type: "mcp_unsupported" };
+
+// The MCP servers of the agent that its harness cannot use, as their
+// transport is not one that it has: the turn runs without them.
+export interface Unsupported {
+  type: "mcp_unsupported";
+  servers?: { id?: string; name: string; transport?: string }[];
+}
 
 // A request of the agent's harness for a person's leave to call a tool,
 // by its ID in its turn: the call, and the answers that the harness

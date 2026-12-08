@@ -9,10 +9,10 @@ import {
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, test, vi } from "vitest";
 import { App } from "./App.tsx";
-import { pacing, say } from "./example/a2a.ts";
+import { decide, pacing, say } from "./example/a2a.ts";
 import { exampleFetch } from "./example/fetch.ts";
 import { accessToken, approve } from "./example/provider.ts";
-import { sessions } from "./example/sessions.ts";
+import { sessions, turns } from "./example/sessions.ts";
 import type { Platform, Store } from "./platform/platform.ts";
 
 function store(): Store {
@@ -657,8 +657,15 @@ test("says how a turn that did not complete is", async () => {
   expect(
     within(failed.closest("summary")!).getByRole("img", { name: "Failed" }),
   ).toBeTruthy();
+  // The MCP server that the agent's harness cannot use.
+  expect(
+    screen.getByText("The harness cannot use the MCP server issue-tracker"),
+  ).toBeTruthy();
   await user.click(screen.getByRole("link", { name: /flaky on CI/ }));
   expect(await screen.findByText("Queued")).toBeTruthy();
+  // Who stopped a turn, if it was someone else.
+  await user.click(screen.getByRole("link", { name: /legacy export/ }));
+  expect(await screen.findByText("Stopped by Jiwoo Han")).toBeTruthy();
 });
 
 test("goes to the newest session of the person's own", async () => {
@@ -1315,6 +1322,28 @@ test("shows what a turn asks to those who may not answer", async () => {
   expect(within(asked).getByText("kubectl apply -f cron/")).toBeTruthy();
   expect(within(asked).queryByRole("button")).toBeNull();
   expect(within(session).getByText("Waits for an answer")).toBeTruthy();
+
+  // A message of another client comes after the turn that waits, so that
+  // the turn is the session's newest no longer. Then its owner answers,
+  // elsewhere: the turn goes on here too.
+  const migrated = sessions.find(
+    (other) => other.title === "Migrate cron jobs to the new scheduler",
+  )!;
+  const waited = turns.get(migrated.id)!.at(-1)!;
+  say(migrated.id, "And then the alerts.", jiwoo);
+  expect(
+    await within(session).findByText(/You said: “And then the alerts\.”/),
+  ).toBeTruthy();
+  expect(
+    within(session).getByRole("group", { name: "Waits for an answer" }),
+  ).toBeTruthy();
+  decide(waited.id, "allow");
+  expect(
+    await within(session).findByText("Done, as you allowed."),
+  ).toBeTruthy();
+  expect(
+    within(session).queryByRole("group", { name: "Waits for an answer" }),
+  ).toBeNull();
 });
 
 test("shows what the newest turn changed in a panel beside the conversation: the files, and their changes", async () => {

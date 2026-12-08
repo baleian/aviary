@@ -5,6 +5,7 @@ import type {
   Item,
   Plan as PlanItem,
   Turn,
+  Unsupported,
 } from "../../client/api.ts";
 import { useApi } from "../../shell/queries.ts";
 import { Dot } from "../../ui/Dot.tsx";
@@ -22,19 +23,23 @@ import { amount, lasted } from "./when.ts";
 // what it thought and did before each thing that it said folded into a
 // line. mine tells whether the person who reads sent the message.
 // readying tells how the session's sandbox is readied for the turn, while
-// it is. onCancel takes a message back that still waits for its turn, and
+// it is, and stoppedBy who stopped the turn, if it was someone else than
+// the person who reads. onCancel takes a message back that still waits for
+// its turn, and
 // onAnswer answers a request of the turn with one of its options: both
 // for those who may act in the session.
 export function TurnView({
   turn,
   mine,
   readying,
+  stoppedBy,
   onCancel,
   onAnswer,
 }: {
   turn: Turn;
   mine: boolean;
   readying?: "starting" | "waking";
+  stoppedBy?: string;
   onCancel?: () => void;
   onAnswer?: (request: string, option: string) => Promise<void>;
 }) {
@@ -94,6 +99,13 @@ export function TurnView({
               open={!ended && index === all.findLastIndex(Array.isArray)}
               over={ended}
             />
+          ) : block.type === "mcp_unsupported" ? (
+            // The turn runs without them.
+            (block.servers ?? []).map((server) => (
+              <p key={`${index}:${server.name}`} className={styles.state}>
+                The harness cannot use the MCP server {server.name}
+              </p>
+            ))
           ) : block.type === "plan" ? (
             // The plan of a turn that goes on shows how far the turn is.
             <Plan
@@ -126,7 +138,11 @@ export function TurnView({
             {turn.failure?.message ?? turn.failure?.reason ?? "Failed"}
           </p>
         )}
-        {turn.state === "cancelled" && <p className={styles.state}>Stopped</p>}
+        {turn.state === "cancelled" && (
+          <p className={styles.state}>
+            Stopped{stoppedBy && ` by ${stoppedBy}`}
+          </p>
+        )}
         {turn.state === "expired" && (
           <p className={styles.state}>Waited in the queue for too long</p>
         )}
@@ -182,15 +198,18 @@ function Work({
 }
 
 // The items of a turn as what the agent said, each a text, its plan, what
-// it asks a person and no one has answered, and between them what it
-// thought and did, each run of it a list.
-function blocks(items: Item[]): (string | Item[] | PlanItem | Approval)[] {
-  const all: (string | Item[] | PlanItem | Approval)[] = [];
+// it asks a person and no one has answered, the MCP servers that its
+// harness cannot use, and between them what it thought and did, each run
+// of it a list.
+type Block = string | Item[] | PlanItem | Approval | Unsupported;
+
+function blocks(items: Item[]): Block[] {
+  const all: Block[] = [];
   for (const item of items) {
     const last = all.at(-1);
     if (item.type === "message") {
       if (item.text) all.push(item.text);
-    } else if (item.type === "plan") {
+    } else if (item.type === "plan" || item.type === "mcp_unsupported") {
       all.push(item);
     } else if (item.type === "approval" && !item.outcome && !item.answered_by) {
       all.push(item);

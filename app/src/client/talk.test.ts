@@ -138,6 +138,26 @@ test("a turn is what its events have told so far", () => {
   // The log lost the turn's events: they come again.
   tell("turn.rewound");
   expect(turn.items).toEqual([]);
+  // A call that is told first as it changes, and the MCP servers that the
+  // harness cannot use.
+  tell("tool.update", { id: "t9", status: "completed" });
+  tell("mcp.unsupported", { servers: [{ name: "search", transport: "sse" }] });
+  expect(turn.items).toEqual([
+    { type: "tool_call", id: "t9", status: "completed" },
+    {
+      type: "mcp_unsupported",
+      servers: [{ name: "search", transport: "sse" }],
+    },
+  ]);
+  // The title that the harness gives the conversation is not of the turn.
+  expect(
+    after(turn, { type: "session.update", data: { title: "T" } }, "t"),
+  ).toBe(turn);
+  // Who stopped a turn.
+  const by = { issuer: "idp", subject: "jiwoo", name: "Jiwoo Han" };
+  expect(
+    after(turn, { type: "turn.cancelled", data: { by } }, "t"),
+  ).toMatchObject({ state: "cancelled", cancelled_by: by });
   expect(
     after(
       turn,
@@ -151,6 +171,29 @@ test("a turn is what its events have told so far", () => {
     state: "failed",
     failure: { reason: "timed_out", message: "too long" },
   });
+});
+
+test("tells the title that the harness of a turn gives the conversation", async () => {
+  const turn: Turn = {
+    id: "a-turn",
+    seq: 1,
+    state: "running",
+    created_at: "2026-12-01T09:00:01Z",
+    message: { messageId: "m", role: "ROLE_USER", parts: [{ text: "Hi" }] },
+  };
+  // An agent whose turn tells a title, and one that is empty, and ends.
+  const a2a = {
+    async *follow() {
+      yield { turn };
+      yield { event: { type: "session.update", data: { title: "Greetings" } } };
+      yield { event: { type: "session.update", data: { title: "" } } };
+      yield { event: { type: "turn.completed", data: {} } };
+    },
+  } as unknown as A2A;
+  const titled = vi.fn();
+  const talk = new Talk(a2a, async () => {}, titled);
+  await talk.follow("an-agent", "a-session", "a-turn");
+  expect(titled.mock.calls).toEqual([["a-session", "Greetings"]]);
 });
 
 test("sends a message to a session, and follows the turn to its end", async () => {

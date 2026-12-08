@@ -8,7 +8,8 @@ export interface TurnEvent {
 
 // The turn after the event: a turn that runs is what its events have told
 // so far. at is when the event came. The events that tell nothing of what
-// a turn has here leave it as it is.
+// a turn has here leave it as it is: such is the title that the harness
+// gives the conversation, which is the session's to take.
 export function after(turn: Turn, { type, data }: TurnEvent, at: string): Turn {
   const items = turn.items ?? [];
   switch (type) {
@@ -34,13 +35,23 @@ export function after(turn: Turn, { type, data }: TurnEvent, at: string): Turn {
         items: [...items, { ...data, type: "tool_call" } as Item],
       };
     case "tool.update":
+      // A call that was not told before is told now.
       return {
         ...turn,
-        items: items.map((item) =>
-          item.type === "tool_call" && item.id === data.id
-            ? { ...item, ...data, type: "tool_call" }
-            : item,
-        ),
+        items: items.some(
+          (item) => item.type === "tool_call" && item.id === data.id,
+        )
+          ? items.map((item) =>
+              item.type === "tool_call" && item.id === data.id
+                ? { ...item, ...data, type: "tool_call" }
+                : item,
+            )
+          : [...items, { ...data, type: "tool_call" } as Item],
+      };
+    case "mcp.unsupported":
+      return {
+        ...turn,
+        items: [...items, { ...data, type: "mcp_unsupported" } as Item],
       };
     case "plan.update": {
       // A turn has one plan, where it was first told: the last one told.
@@ -97,7 +108,15 @@ export function after(turn: Turn, { type, data }: TurnEvent, at: string): Turn {
         },
       };
     case "turn.cancelled":
-      return { ...turn, state: "cancelled", waiting: false, ended_at: at };
+      return {
+        ...turn,
+        state: "cancelled",
+        waiting: false,
+        ended_at: at,
+        // Who stopped it, if someone did.
+        ...(typeof data.by === "object" &&
+          data.by !== null && { cancelled_by: data.by as Turn["sender"] }),
+      };
     case "turn.expired":
       return { ...turn, state: "expired", ended_at: at };
     default:

@@ -74,6 +74,28 @@ export function Conversation() {
     }
   }, [api, queryClient, talk, id, told]);
 
+  // A turn that waits for a person has no stream. That it goes on, as when
+  // someone else answers, the server tells as a change of the session,
+  // which says nothing new of the session's newest turn if the turn that
+  // waited is not that one. So the turns are read again whenever the
+  // session is told anew while a turn waits that no stream tells.
+  const known = useRef(session);
+  useEffect(() => {
+    const was = known.current;
+    known.current = session;
+    if (was === session || was.id !== session.id) return;
+    const waits = queryClient
+      .getQueryData(turnsQuery(api, id).queryKey)
+      ?.pages.flat()
+      .some(
+        (turn) =>
+          !ended(turn) &&
+          turn.waiting &&
+          !talk.turns(id).some((other) => other.id === turn.id),
+      );
+    if (waits) void queryClient.invalidateQueries({ queryKey: ["turns", id] });
+  }, [api, queryClient, talk, id, session]);
+
   // The thread stays at its end while the person is there, as more is
   // said, and where they are once they have gone up. Reading earlier turns
   // keeps what they were reading where it was: as far from the end.
@@ -200,6 +222,11 @@ export function Conversation() {
               turn={turn}
               mine={!turn.sender || turn.sender.subject === me.subject}
               readying={readying?.turn === turn.id ? readying.state : undefined}
+              stoppedBy={
+                turn.cancelled_by && turn.cancelled_by.subject !== me.subject
+                  ? (turn.cancelled_by.name ?? turn.cancelled_by.subject)
+                  : undefined
+              }
               onCancel={mine ? () => stop(turn.id) : undefined}
               onAnswer={
                 mine

@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { type RouterHistory, RouterProvider } from "@tanstack/react-router";
 import { useState } from "react";
 import { A2A } from "./client/a2a.ts";
-import { Api } from "./client/api.ts";
+import { Api, titleOf } from "./client/api.ts";
 import { SignIn } from "./client/signin.ts";
 import { Talk } from "./client/talk.ts";
 import type { Platform } from "./platform/platform.ts";
@@ -28,12 +28,20 @@ export function App({
     const api = new Api(platform.server, signIn.fetch);
     // What a turn changes of its session is read again: its turns, the
     // session, and where it is in the lists of sessions.
-    const talk = new Talk(new A2A(platform.server, signIn.fetch), (session) =>
-      Promise.all(
-        [["turns", session], ["session", session], ["sessions"]].map(
-          (queryKey) => queryClient.invalidateQueries({ queryKey }),
+    const talk = new Talk(
+      new A2A(platform.server, signIn.fetch),
+      (session) =>
+        Promise.all(
+          [["turns", session], ["session", session], ["sessions"]].map(
+            (queryKey) => queryClient.invalidateQueries({ queryKey }),
+          ),
         ),
-      ),
+      // The session takes the title that the harness gives the
+      // conversation, as it takes its first message. The server refuses
+      // those who may not act in the session, and tells the others of the
+      // change.
+      (session, title) =>
+        void api.retitle(session, titleOf(title)).catch(() => {}),
     );
     const router = createAppRouter(
       { api, queryClient, signIn, talk, drafts: platform.drafts },

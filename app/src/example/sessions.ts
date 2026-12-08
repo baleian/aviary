@@ -336,7 +336,7 @@ const opened: Record<string, Opened[]> = {
     ["backend-engineer", "Add a /healthz probe to the worker", 273, ada, [said("Add a /healthz probe to the worker.", "Added. It answers 200 once the queue is connected.")]],
     ["incident-scribe", "지난주 장애 타임라인 정리", 300, ada, [said("지난주 장애 타임라인을 정리해줘.", "타임라인을 `incidents/2026-w49.md`에 정리했습니다.")]],
     ["reviewer", "Review: rate limiter for the public API", 1510, others[0]!, [said("Review the rate limiter for the public API.", "The limiter counts per IP, which a shared NAT will trip. Count per API key instead.")]],
-    ["backend-engineer", "Bump the payment SDK to v4", 1570, ada, [["Bump the payment SDK to v4.", work("The changelog first.", { ...run("go get example.com/payments/v4", "go: example.com/payments/v4@v4.0.0: reading https://proxy.example.com/example.com/payments/v4/@v/v4.0.0.mod: 410 Gone"), status: "failed" }), "failed"]]],
+    ["backend-engineer", "Bump the payment SDK to v4", 1570, ada, [["Bump the payment SDK to v4.", [{ type: "mcp_unsupported", servers: [{ id: id(6, 3, 0), name: "issue-tracker", transport: "sse" }] }, ...work("The changelog first.", { ...run("go get example.com/payments/v4", "go: example.com/payments/v4@v4.0.0: reading https://proxy.example.com/example.com/payments/v4/@v/v4.0.0.mod: 410 Gone"), status: "failed" })], "failed"]]],
     ["docs-writer", "API 문서의 예제 코드 갱신", 1690, ada, [updating]],
     ["qa-runner", "Triage last night's checkout errors", 1790, ada, [said("Triage last night's checkout errors.", "All 41 errors are one bug: a nil address on guest checkout.")]],
     ["backend-engineer", "로그 수집 파이프라인 지연 원인 분석", 1950, ada, [said("로그 수집이 왜 늦는지 봐줘.", "배치 크기가 1로 설정돼 있었습니다. 500으로 올리니 지연이 사라졌습니다.")]],
@@ -346,7 +346,7 @@ const opened: Record<string, Opened[]> = {
     ["backend-engineer", "세션 만료 버그 재현", 4500, ada, [said("세션 만료 버그를 재현해줘.", "재현했습니다. 시계가 UTC가 아닌 노드에서만 일어납니다.")]],
     ["data-analyst", "Compare p95 latency before and after the cache", 5900, ada, [said("Compare p95 latency before and after the cache.", "p95 fell from 420ms to 95ms.")]],
     ["reviewer", "Review: feature flag cleanup", 6000, others[0]!, [said("Review the feature flag cleanup.", "Two of the removed flags are still read by the mobile app.")]],
-    ["backend-engineer", "Remove the legacy export endpoint", 7400, ada, [said("Remove the legacy export endpoint.", "Removed, with its tests. Nothing called it in 90 days.")]],
+    ["backend-engineer", "Remove the legacy export endpoint", 7400, ada, [["Remove the legacy export endpoint, and its clients.", work("Its clients first.", "git grep -l export_legacy"), "cancelled"], said("Remove the legacy export endpoint.", "Removed, with its tests. Nothing called it in 90 days.")]],
     ["cost-reporter", "11월 비용 리포트 요약", 8800, ada, [said("11월 비용 리포트를 요약해줘.", "지난달보다 8% 늘었습니다. 대부분 로그 저장 비용입니다.")]],
     ["docs-writer", "Write the ADR for event log retention", 8900, ada, [said("Write the ADR for event log retention.", "ADR 0031 is drafted.")]],
     ["backend-engineer", "Fix the off-by-one in pagination", 10300, ada, [said("Fix the off-by-one in pagination.", "Fixed: the last page was dropped when it was full.")]],
@@ -388,6 +388,11 @@ export const sessions: Session[] = Object.entries(opened).flatMap(
             ...(ended && {
               ended_at: ago(began - 0.4),
               stop_reason: "end_turn",
+            }),
+            // Someone else stopped a turn that was stopped.
+            ...(state === "cancelled" && {
+              ended_at: ago(began - 0.2),
+              cancelled_by: others[0],
             }),
             ...(state === "failed" && {
               failure: {
