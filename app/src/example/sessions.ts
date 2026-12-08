@@ -470,12 +470,21 @@ export const sessions: Session[] = Object.entries(opened).flatMap(
       );
       turns.set(session, told);
       const last = told.at(-1)!;
+      const its = agents.find(
+        (other) => other.space === space && other.name === agent,
+      )!;
       return {
         id: session,
-        agent_id: agents.find(
-          (other) => other.space === space && other.name === agent,
-        )!.id,
+        agent_id: its.id,
         ...(title && { title }),
+        // A session uses its agent's MCP servers, until it turns others on
+        // or some of those off.
+        ...(its.mcp_servers && {
+          mcp_servers: its.mcp_servers.map((server, nth) => ({
+            id: server,
+            name: its.mcp_server_names![nth]!,
+          })),
+        }),
         created_at: told[0]!.created_at,
         active_at: last.created_at,
         owner,

@@ -55,6 +55,16 @@ export interface Agent {
   updated_at: string;
 }
 
+// An MCP server that a space registered for its agents: a server at a URL,
+// or with the transport stdio a command that runs in the sandbox.
+export interface McpServer {
+  id: string;
+  space: string;
+  name: string;
+  transport?: string;
+  url?: string;
+}
+
 // A person, where callers sign in: who opened a session, or sent a message.
 export interface Person {
   issuer: string;
@@ -86,6 +96,9 @@ export interface Session {
   end_reason?: string;
   sandbox?: "awake" | "asleep" | "lost";
   last_turn?: TurnState;
+  // The MCP servers that the session's next turns use: its agent's, but
+  // for those that the session turned on or off for itself.
+  mcp_servers?: { id: string; name: string }[];
   usage?: Usage;
 }
 
@@ -394,6 +407,36 @@ export class Api {
       signal,
     );
     return listed.sessions;
+  }
+
+  // The MCP servers of the space, the oldest first: to its editors and to
+  // administrators.
+  async mcpServers(space: string, signal?: AbortSignal): Promise<McpServer[]> {
+    const query = new URLSearchParams({ space });
+    const listed = await this.#get<{ mcp_servers: McpServer[] }>(
+      `/v1/mcp-servers?${query}`,
+      signal,
+    );
+    return listed.mcp_servers;
+  }
+
+  // Turns an MCP server of the agent's space on or off for the session's
+  // next turns, and resolves with the session.
+  serve(session: string, server: string, enabled: boolean): Promise<Session> {
+    return this.#send(
+      "PUT",
+      `/v1/sessions/${encodeURIComponent(session)}/mcp-servers/${encodeURIComponent(server)}`,
+      { enabled },
+    );
+  }
+
+  // Gives the session's next turns its agent's MCP servers again, and
+  // resolves with the session.
+  serveAgents(session: string): Promise<Session> {
+    return this.#send(
+      "DELETE",
+      `/v1/sessions/${encodeURIComponent(session)}/mcp-servers`,
+    );
   }
 
   // Gives the session the title, or takes its title away if that is empty.

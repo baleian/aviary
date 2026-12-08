@@ -1,5 +1,5 @@
 // An example of an installation, for development without one and for tests.
-import type { Agent, Me, Space } from "../client/api.ts";
+import type { Agent, McpServer, Me, Space } from "../client/api.ts";
 import { issuer } from "./provider.ts";
 
 export const me: Me = {
@@ -93,6 +93,23 @@ const registered: Record<string, Registered[]> = {
   ],
 };
 
+// The MCP servers that a space has besides those of its agents, so that a
+// space has many to choose among.
+const more = [
+  "calendar",
+  "design-files",
+  "docs-search",
+  "email",
+  "error-tracker",
+  "feature-flags",
+  "metrics",
+  "on-call",
+  "package-registry",
+  "spreadsheets",
+  "status-page",
+  "wiki",
+];
+
 // An ID of the API's form, with the numbers in it.
 export function id(kind: number, space: number, index: number): string {
   const hex = (n: number, width: number) => n.toString(16).padStart(width, "0");
@@ -126,4 +143,25 @@ export const agents: Agent[] = Object.entries(registered).flatMap(
       },
     );
   },
+);
+
+// The MCP servers of each space: those that its agents use, in the order in
+// which the agents name them, and then the others, in the space that has
+// many agents.
+export const mcpServers: McpServer[] = Object.entries(registered).flatMap(
+  ([space, rows], spaceIndex) =>
+    [
+      ...new Set([
+        ...rows.flatMap((row) => row[4]),
+        ...(space === "platform" ? more : []),
+      ]),
+    ].map((name, index): McpServer => ({
+      id: id(3, spaceIndex, index),
+      space,
+      name,
+      // One runs in the sandbox.
+      ...(name === "browser"
+        ? { transport: "stdio" }
+        : { transport: "http", url: `https://mcp.example.com/${name}` }),
+    })),
 );

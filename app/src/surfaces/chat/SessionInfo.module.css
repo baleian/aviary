@@ -101,6 +101,33 @@
   }
 }
 
+/* The servers of the session's next turns, a line each. */
+.servers {
+  margin: 0;
+  padding: 0 2px;
+  list-style: none;
+
+  & li {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    height: 28px;
+
+    & svg {
+      flex: none;
+      color: var(--ink-3);
+    }
+
+    & span {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+  }
+}
+
 .id {
   font: var(--text-code);
 }

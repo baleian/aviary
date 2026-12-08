@@ -1,0 +1,42 @@
+.switch {
+  position: relative;
+  flex: none;
+  width: 26px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: var(--fill-3);
+  transition: background var(--fast) var(--ease);
+
+  &[data-checked] {
+    background: var(--ink-1);
+  }
+
+  &[data-disabled] {
+    opacity: 0.5;
+  }
+}
+
+.thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: light-dark(#fff, var(--sheet));
+  box-shadow:
+    0 0 0 0.5px rgb(13 27 46 / 18%),
+    0 1px 1px rgb(13 27 46 / 20%);
+  transition: translate var(--fast) var(--ease);
+
+  [data-checked] > & {
+    translate: 10px;
+  }
+
+  /* On a track that is off, in the dark, it is light. */
+  :not([data-checked]) > & {
+    background: #fff;
+  }
+}

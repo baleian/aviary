@@ -731,6 +731,78 @@ test("shows what an agent gives that is not text: a picture, and where something
   ).toBeTruthy();
 });
 
+test("turns the MCP servers of a session's next turns on and off, and gives it its agent's again", async () => {
+  const user = userEvent.setup();
+  open("/s/platform/agents");
+  await user.click(await screen.findByRole("link", { name: /웹훅 발송/ }));
+  const session = await screen.findByRole("region", {
+    name: "웹훅 발송에 재시도와 백오프 넣기",
+  });
+  // How many are on, where the person writes: the agent's.
+  const servers = within(session).getByRole("button", { name: "MCP servers" });
+  expect(servers.textContent).toBe("3");
+  // The session's panel names them.
+  const named = () =>
+    within(
+      within(screen.getByRole("region", { name: "Session" }))
+        .getByText("MCP servers")
+        .closest("details")!,
+    )
+      .getAllByRole("listitem")
+      .map((server) => server.textContent);
+  expect(named()).toEqual(["github", "postgres", "sentry"]);
+
+  // The servers of the space: those that are on, and the others.
+  await user.click(servers);
+  const list = await screen.findByRole("dialog", { name: "MCP servers" });
+  const on = await within(list).findByRole("region", { name: "On" });
+  expect(within(on).getAllByRole("switch")).toHaveLength(3);
+  expect(on.textContent).toContain("githubAgent");
+  expect(
+    within(within(list).getByRole("region", { name: "Off" })).getAllByRole(
+      "switch",
+    ).length,
+  ).toBeGreaterThan(10);
+  expect(within(list).getByText("From the next message")).toBeTruthy();
+  // One is found by its name, and turned on. It stays where it was in the
+  // list while the list is open.
+  await user.type(within(list).getByPlaceholderText("Find a server"), "sla");
+  expect(within(list).getAllByRole("switch")).toHaveLength(1);
+  await user.click(within(list).getByRole("switch", { name: "slack" }));
+  await waitFor(() => expect(servers.textContent).toBe("4"));
+  expect(within(list).getByRole("region", { name: "Off" })).toBeTruthy();
+  expect(named()).toContain("slack");
+  // One of the agent's is turned off.
+  await user.clear(within(list).getByPlaceholderText("Find a server"));
+  await user.click(within(list).getByRole("switch", { name: "github" }));
+  await waitFor(() => expect(named()).toEqual(["postgres", "sentry", "slack"]));
+  // The agent's again, at once.
+  await user.click(
+    within(list).getByRole("button", { name: "Reset to the agent's" }),
+  );
+  await waitFor(() =>
+    expect(named()).toEqual(["github", "postgres", "sentry"]),
+  );
+  expect(
+    within(list).queryByRole("button", { name: "Reset to the agent's" }),
+  ).toBeNull();
+});
+
+test("shows which MCP servers are on to those who may not change them", async () => {
+  const user = userEvent.setup();
+  // A space of which the person is a member.
+  open(`/s/default/chat/${fizz.id}`);
+  await screen.findByRole("region", { name: "Fizz buzz in Go" });
+  await user.click(await sidebar().findByRole("link", { name: /점심 메뉴/ }));
+  const session = await screen.findByRole("region", { name: "점심 메뉴 추천" });
+  await user.click(
+    within(session).getByRole("button", { name: "MCP servers" }),
+  );
+  const list = await screen.findByRole("dialog", { name: "MCP servers" });
+  expect(list.textContent).toBe("searchThe editors of the space change these");
+  expect(within(list).queryByRole("switch")).toBeNull();
+});
+
 test("says which turns the agent remembers no longer", async () => {
   const user = userEvent.setup();
   open("/s/platform/agents");

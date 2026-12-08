@@ -7,7 +7,13 @@ import { ended } from "../../client/turn.ts";
 import type { Turn } from "../../client/api.ts";
 import { Notice } from "../../shell/Notice.tsx";
 import { Failure } from "../../shell/notices.tsx";
-import { useApi, useDraft, useMe, useTalk } from "../../shell/queries.ts";
+import {
+  useApi,
+  useDraft,
+  useMe,
+  useSpace,
+  useTalk,
+} from "../../shell/queries.ts";
 import { usePanel } from "../../shell/arrangement.ts";
 import { IconButton } from "../../ui/IconButton.tsx";
 import { useSeen } from "../../ui/seen.ts";
@@ -19,6 +25,7 @@ import styles from "./Conversation.module.css";
 import { useReadying, useSessionEvents } from "./events.ts";
 import { sessionQuery, turnsQuery } from "./queries.ts";
 import { SandboxState } from "./SandboxState.tsx";
+import { Servers } from "./Servers.tsx";
 import { SessionTitle } from "./SessionTitle.tsx";
 import { useTurns } from "./turns.ts";
 import { TurnView } from "./TurnView.tsx";
@@ -36,6 +43,7 @@ export function Conversation() {
   const agents = useSuspenseQuery(agentsQuery(api, space)).data;
   const agent = agents.find((other) => other.id === session.agent_id);
   const talk = useTalk();
+  const role = useSpace()?.role;
   const { turns, read, shown } = useTurns(id);
   useSessionEvents(space, session);
   const readying = useReadying(id);
@@ -274,6 +282,20 @@ export function Conversation() {
           }}
           onAttach={(file) => api.upload(session.agent_id, file)}
           onStop={running && (() => stop(running.id))}
+          lead={
+            <Servers
+              space={space}
+              session={session}
+              agent={agent}
+              // Where callers sign in, administrators change a session's
+              // servers, and its owner if an editor of the space.
+              changes={
+                me.kind === "anyone" ||
+                me.admin ||
+                (session.owner?.subject === me.subject && role === "editor")
+              }
+            />
+          }
         />
       )}
     </section>

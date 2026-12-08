@@ -49,6 +49,13 @@ export const recentQuery = (api: Api, agent: string, mine: boolean) =>
     queryFn: ({ signal }) => api.recent(agent, mine, signal),
   });
 
+// The MCP servers of a space, which its editors read.
+export const serversQuery = (api: Api, space: string) =>
+  queryOptions({
+    queryKey: ["mcp-servers", space],
+    queryFn: ({ signal }) => api.mcpServers(space, signal),
+  });
+
 export const sessionQuery = (api: Api, id: string) =>
   queryOptions({
     queryKey: ["session", id],

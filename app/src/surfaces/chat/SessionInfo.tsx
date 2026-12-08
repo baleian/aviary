@@ -1,11 +1,12 @@
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { useParams } from "@tanstack/react-router";
-import { Check, Copy } from "lucide-react";
+import { Check, Copy, Plug } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import { useApi } from "../../shell/queries.ts";
 import { Section } from "../../shell/Section.tsx";
 import { PanelTools } from "../../shell/Workspace.tsx";
 import { Avatar } from "../../ui/Avatar.tsx";
+import { Icon } from "../../ui/Icon.tsx";
 import { IconButton } from "../../ui/IconButton.tsx";
 import { Mark } from "../../ui/Mark.tsx";
 import sheet from "../../ui/sheet.module.css";
@@ -28,6 +29,8 @@ export function SessionInfo() {
   const agents = useSuspenseQuery(agentsQuery(api, space)).data;
   const agent = agents.find((other) => other.id === session.agent_id);
   const { usage, owner } = session;
+  // The servers that its next turns use.
+  const servers = session.mcp_servers ?? [];
   const context = useContext(id);
   const sandbox = <SandboxState session={session} readying={useReadying(id)} />;
   return (
@@ -81,6 +84,22 @@ export function SessionInfo() {
                   )}
                 </>
               )}
+            </Section>
+          )}
+          {servers.length > 0 && (
+            <Section
+              name="session:servers"
+              title="MCP servers"
+              summary={String(servers.length)}
+            >
+              <ul className={styles.servers}>
+                {servers.map((server) => (
+                  <li key={server.id}>
+                    <Icon glyph={Plug} />
+                    <span>{server.name}</span>
+                  </li>
+                ))}
+              </ul>
             </Section>
           )}
           <Section name="session:details" title="Details" summary={agent?.name}>

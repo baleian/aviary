@@ -1,0 +1,159 @@
+/* In the row under what the person writes. */
+.trigger {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 6px 0 7px;
+  border: 0;
+  border-radius: var(--r-control);
+  background: none;
+  color: var(--ink-2);
+  font: var(--text);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: inherit;
+  transition:
+    background var(--fast) var(--ease),
+    color var(--fast) var(--ease);
+
+  & > svg:last-child {
+    margin-left: -2px;
+    color: var(--ink-4);
+  }
+
+  &:hover,
+  &[data-popup-open] {
+    background: var(--fill);
+    color: var(--ink-1);
+  }
+}
+
+.popup {
+  display: flex;
+  flex-direction: column;
+  width: 320px;
+  padding: 0;
+  overflow: hidden;
+}
+
+.find {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  height: 40px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--line);
+  color: var(--ink-3);
+
+  & input {
+    flex: 1;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    outline: 0;
+    background: none;
+    color: var(--ink-1);
+    font: var(--text);
+    letter-spacing: inherit;
+
+    &::placeholder {
+      color: var(--ink-4);
+    }
+  }
+}
+
+/* The servers: those that were on when the list opened, and the others. */
+.list {
+  min-height: 0;
+  max-height: 304px;
+  padding: 4px;
+  overflow-y: auto;
+
+  & h3 {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: 28px;
+    margin: 0;
+    padding: 0 8px;
+    color: var(--ink-3);
+    font: var(--text-small);
+
+    & span {
+      color: var(--ink-4);
+      font-variant-numeric: tabular-nums;
+    }
+  }
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 32px;
+  padding: 0 8px;
+  border-radius: var(--r-control);
+
+  &:hover {
+    background: var(--fill);
+  }
+}
+
+.name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* One of the agent's own. */
+.of {
+  flex: none;
+  color: var(--ink-3);
+  font: var(--text-small);
+}
+
+.note {
+  margin: 0;
+  padding: 8px;
+  color: var(--ink-3);
+}
+
+/* When the change counts, or why the server refused it, and the way back
+   to the agent's servers. */
+.foot {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 36px;
+  margin: 0;
+  padding: 4px 6px 4px 12px;
+  border-top: 1px solid var(--line);
+  color: var(--ink-3);
+  font: var(--text-small);
+
+  &[data-refused] {
+    color: var(--red-ink);
+  }
+
+  & button {
+    flex: none;
+    height: 24px;
+    padding: 0 8px;
+    border: 0;
+    border-radius: var(--r-chip);
+    background: none;
+    color: var(--ink-2);
+    font: inherit;
+    letter-spacing: inherit;
+
+    &:hover {
+      background: var(--fill);
+      color: var(--ink-1);
+    }
+  }
+}

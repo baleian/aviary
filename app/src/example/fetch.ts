@@ -3,7 +3,7 @@ import type { Fetch } from "../platform/platform.ts";
 import { ended } from "../client/turn.ts";
 import { converse } from "./a2a.ts";
 import { changed, follow, watch } from "./events.ts";
-import { agents, id, me, spaces } from "./installation.ts";
+import { agents, id, mcpServers, me, spaces } from "./installation.ts";
 import { sessions, turns } from "./sessions.ts";
 import { accessToken, issuer, provide } from "./provider.ts";
 
@@ -133,6 +133,54 @@ export const exampleFetch: Fetch = async (input, init) => {
       searchParams,
     );
   }
+  if (method === "GET" && pathname === "/v1/mcp-servers") {
+    const space = searchParams.get("space");
+    // Those who do not edit a space do not read its servers.
+    if (space && me.roles?.[space] !== "editor") return forbidden();
+    return Response.json({
+      mcp_servers: mcpServers.filter((server) => server.space === space),
+    });
+  }
+  const served = /^\/v1\/sessions\/([^/]+)\/mcp-servers(?:\/([^/]+))?$/.exec(
+    pathname,
+  );
+  if (served && (method === "PUT" || method === "DELETE")) {
+    const session = sessions.find((other) => other.id === served[1]);
+    const agent = agents.find((other) => other.id === session?.agent_id);
+    if (!session || !agent) return notFound("no such session");
+    if (me.roles?.[agent.space] !== "editor") return forbidden();
+    if (session.ended_at) {
+      return Response.json(
+        { code: "session_ended", message: "the session has ended" },
+        { status: 409 },
+      );
+    }
+    const named = (ids: string[]) =>
+      mcpServers
+        .filter((server) => ids.includes(server.id))
+        .map(({ id, name }) => ({ id, name }));
+    if (method === "DELETE" && !served[2]) {
+      // The agent's again.
+      session.mcp_servers = named(agent.mcp_servers ?? []);
+    } else if (method === "PUT" && served[2]) {
+      const server = mcpServers.find(
+        (other) => other.id === served[2] && other.space === agent.space,
+      );
+      if (!server) return notFound("no such MCP server in the agent's space");
+      const { enabled } = JSON.parse(String(init?.body)) as {
+        enabled: boolean;
+      };
+      const on = (session.mcp_servers ?? []).map((other) => other.id);
+      session.mcp_servers = named(
+        enabled ? [...on, server.id] : on.filter((id) => id !== server.id),
+      );
+    } else {
+      return notFound("no such resource");
+    }
+    if (session.mcp_servers.length === 0) delete session.mcp_servers;
+    changed(session);
+    return Response.json(session);
+  }
   const titled = /^\/v1\/sessions\/([^/]+)$/.exec(pathname);
   if (method === "PUT" && titled) {
     const session = sessions.find((other) => other.id === titled[1]);
@@ -176,6 +224,16 @@ export const exampleFetch: Fetch = async (input, init) => {
 
 function notFound(message: string): Response {
   return Response.json({ code: "not_found", message }, { status: 404 });
+}
+
+function forbidden(): Response {
+  return Response.json(
+    {
+      code: "forbidden",
+      message: "your role in the space does not allow this",
+    },
+    { status: 403 },
+  );
 }
 
 // Answers with a page of the sessions, those that got a message last

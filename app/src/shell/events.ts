@@ -28,7 +28,10 @@ export function useSpaceEvents() {
         if (event.type === "session") {
           keepSession(queryClient, space, me, event.session);
         } else if (event.type === "agent") read(["agents", space]);
-        else if (event.type === "space") read(["spaces"], ["me"]);
+        else if (event.type === "mcp_server") {
+          // The agents name the servers that they use.
+          read(["mcp-servers", space], ["agents", space]);
+        } else if (event.type === "space") read(["spaces"], ["me"]);
         else if (event.type === "deleted" && event.kind === "agent") {
           // The agent's sessions ended with it.
           read(["agents", space], ["sessions"], ["session"]);

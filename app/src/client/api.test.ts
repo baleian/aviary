@@ -215,6 +215,38 @@ test("follows the events of a session, from the last that a stream before told",
   expect(requests[1]!.headers.has("last-event-id")).toBe(false);
 });
 
+test("lists the MCP servers of a space, and turns them on and off for a session", async () => {
+  const servers = [{ id: "a-server", space: "team a", name: "search" }];
+  const session = { id: "a-session", agent_id: "an-agent" };
+  const answers = [
+    Response.json({ mcp_servers: servers }),
+    Response.json({
+      ...session,
+      mcp_servers: [{ id: "a-server", name: "search" }],
+    }),
+    Response.json(session),
+  ];
+  const { send, requests } = answering(() => answers.shift()!);
+  const api = new Api("http://api.test", send);
+  expect(await api.mcpServers("team a")).toEqual(servers);
+  expect(await api.serve("a-session", "a-server", true)).toMatchObject({
+    mcp_servers: [{ id: "a-server", name: "search" }],
+  });
+  // Its agent's again.
+  expect(await api.serveAgents("a-session")).toEqual(session);
+  expect(
+    requests.map(({ method, url }) => [
+      method,
+      new URL(url).pathname + new URL(url).search,
+    ]),
+  ).toEqual([
+    ["GET", "/v1/mcp-servers?space=team+a"],
+    ["PUT", "/v1/sessions/a-session/mcp-servers/a-server"],
+    ["DELETE", "/v1/sessions/a-session/mcp-servers"],
+  ]);
+  expect(await requests[1]!.json()).toEqual({ enabled: true });
+});
+
 test("ends a session, or says why the API did not", async () => {
   const session = { id: "a-session", ended_at: "2026-12-01T09:10:00Z" };
   const { send, requests } = answering(() => Response.json(session));
