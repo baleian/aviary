@@ -111,7 +111,6 @@ export function useThumbnail(file: Shown, near: boolean): string | undefined {
       (file.size ?? 0) <= largest,
     // A file does not change.
     staleTime: Infinity,
-    gcTime: Infinity,
     retry: false,
   });
   return data ?? undefined;

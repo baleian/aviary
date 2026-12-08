@@ -18,6 +18,11 @@ import { FileCard } from "./FileCard.tsx";
 import { chosen } from "./shown.ts";
 import { Viewer } from "./Viewer.tsx";
 
+// How many files were attached in the window so far, which is the key of
+// the next: what the app keeps of a file by its key, such as its
+// thumbnail, is of no other file, in whichever field it was attached.
+let attachedSoFar = 0;
+
 // A file that the person attached: once it is uploaded, the file as the
 // server keeps it, or else why the server did not take it.
 interface Attached {
@@ -65,11 +70,10 @@ export function Composer({
   }, [text]);
 
   const [attached, setAttached] = useState<Attached[]>([]);
-  const keys = useRef(0);
   const picker = useRef<HTMLInputElement>(null);
   const attach = (files: Iterable<File>) => {
     for (const file of files) {
-      const key = keys.current++;
+      const key = attachedSoFar++;
       const became = (what: Partial<Attached>) =>
         setAttached((all) =>
           all.map((one) => (one.key === key ? { ...one, ...what } : one)),

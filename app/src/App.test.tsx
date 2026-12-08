@@ -670,6 +670,36 @@ test("says how a turn that did not complete is", async () => {
   expect(screen.queryByRole("button", { name: "Send again" })).toBeNull();
 });
 
+test("tells a file that is attached in one place from one that was attached in another", async () => {
+  const user = userEvent.setup();
+  // Attaches a file of the text to the session that shows, opens it, and
+  // returns what the app shows of it.
+  const shown = async (title: string, text: string) => {
+    const session = await screen.findByRole("region", { name: title });
+    await user.upload(
+      within(session).getByLabelText<HTMLInputElement>("Files to attach"),
+      new File([text], "notes.txt", { type: "text/plain" }),
+    );
+    await user.click(
+      await within(session).findByRole("button", { name: "Open notes.txt" }),
+    );
+    const viewer = await screen.findByRole("dialog", { name: "notes.txt" });
+    const read = (await within(viewer).findByText(/^the notes of/)).textContent;
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    return read;
+  };
+  open(`/s/default/chat/${fizz.id}`);
+  expect(await shown("Fizz buzz in Go", "the notes of one session")).toBe(
+    "the notes of one session",
+  );
+  // Another session has a field of its own, with files of its own.
+  await user.click(sidebar().getByRole("link", { name: /점심 메뉴 추천/ }));
+  expect(await shown("점심 메뉴 추천", "the notes of another")).toBe(
+    "the notes of another",
+  );
+});
+
 test("shows what an agent gives that is not text: a picture, and where something is", async () => {
   inView();
   const user = userEvent.setup();
