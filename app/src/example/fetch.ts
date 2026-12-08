@@ -46,9 +46,12 @@ export const exampleFetch: Fetch = async (input, init) => {
   }
   const conversed = converse(url, init);
   if (conversed) return conversed;
-  // The list of a space's providers is below: the registry answers the
-  // requests for one of them.
-  if (pathname !== "/v1/providers" || method !== "GET") {
+  // The lists of a space's providers and MCP servers are below: the
+  // registry answers the requests for one of them.
+  if (
+    method !== "GET" ||
+    !["/v1/providers", "/v1/mcp-servers"].includes(pathname)
+  ) {
     const registered = registry(url, init);
     if (registered) return registered;
   }

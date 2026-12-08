@@ -6,6 +6,7 @@ import {
   LayoutDashboard,
   MessageSquare,
   Palette,
+  Plug,
   Plus,
 } from "lucide-react";
 import { Icon } from "../ui/Icon.tsx";
@@ -48,6 +49,15 @@ export function Nav({ collapsed = false }: { collapsed?: boolean }) {
                   glyph: Cpu,
                   to: linkOptions({
                     to: "/s/$space/manage/providers",
+                    params: { space: space.name },
+                    ...among,
+                  }),
+                },
+                {
+                  name: "MCP servers",
+                  glyph: Plug,
+                  to: linkOptions({
+                    to: "/s/$space/manage/mcp-servers",
                     params: { space: space.name },
                     ...among,
                   }),

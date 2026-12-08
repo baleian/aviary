@@ -181,6 +181,8 @@ export const mcpServers: McpServer[] = Object.entries(registered).flatMap(
       id: id(3, spaceIndex, index),
       space,
       name,
+      created_at: "2026-12-01T09:00:00Z",
+      updated_at: "2026-12-01T09:00:00Z",
       // One runs in the sandbox, and the others are at a gateway, which
       // takes a token for each: a key of the space's secret store where the
       // space has one.

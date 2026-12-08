@@ -63,3 +63,12 @@
     box-shadow: 0 0 0 1px var(--red);
   }
 }
+
+/* Lines of it, which the person makes taller. */
+.area {
+  display: block;
+  height: auto;
+  min-height: 36px;
+  padding: 8px 10px;
+  resize: vertical;
+}

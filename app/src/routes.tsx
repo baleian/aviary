@@ -34,10 +34,18 @@ import {
   NoSuchSession,
 } from "./surfaces/chat/Conversation.tsx";
 import { NewChat } from "./surfaces/chat/NewChat.tsx";
-import { sessionQuery, turnsQuery } from "./surfaces/chat/queries.ts";
+import {
+  serversQuery,
+  sessionQuery,
+  turnsQuery,
+} from "./surfaces/chat/queries.ts";
 import { SessionPanels } from "./surfaces/chat/SessionPanels.tsx";
 import type { Terminals } from "./surfaces/chat/terminals.ts";
-import { providerQuery, providersQuery } from "./surfaces/space/queries.ts";
+import {
+  providerQuery,
+  providersQuery,
+  serverQuery,
+} from "./surfaces/space/queries.ts";
 
 // What every route has: the server's API, what was read of it, the
 // sign-in of the person who reads it, their talk with the agents, and the
@@ -206,6 +214,62 @@ const provider = createRoute({
   ),
 });
 
+// The space's MCP servers, likewise.
+const mcpServers = createRoute({
+  getParentRoute: () => manage,
+  path: "mcp-servers",
+  loader: async ({ context: { api, queryClient }, params }) => {
+    await editing(queryClient, api, params.space);
+    await Promise.all([
+      queryClient.ensureQueryData(serversQuery(api, params.space)),
+      queryClient.ensureQueryData(agentsQuery(api, params.space)),
+    ]);
+  },
+  component: lazyRouteComponent(
+    () => import("./surfaces/space/McpServers.tsx"),
+    "McpServers",
+  ),
+  pendingComponent: () => <Waiting title="Loading the MCP servers" />,
+  errorComponent: ({ error }) => (
+    <Failure title="Could not load the MCP servers" error={error} />
+  ),
+});
+
+const newMcpServer = createRoute({
+  getParentRoute: () => mcpServers,
+  path: "new",
+  component: lazyRouteComponent(
+    () => import("./surfaces/space/McpServers.tsx"),
+    "NewMcpServer",
+  ),
+});
+
+const mcpServer = createRoute({
+  getParentRoute: () => mcpServers,
+  path: "$server",
+  loader: ({ context: { api, queryClient }, params }) =>
+    queryClient
+      .ensureQueryData(serverQuery(api, params.server))
+      .catch((error: unknown) => {
+        if (error instanceof ApiError && error.status === 404) {
+          throw notFound();
+        }
+        throw error;
+      }),
+  component: lazyRouteComponent(
+    () => import("./surfaces/space/McpServers.tsx"),
+    "EditMcpServer",
+  ),
+  notFoundComponent: () => (
+    <Notice title="No such MCP server">
+      <p>It may have been deleted.</p>
+    </Notice>
+  ),
+  errorComponent: ({ error }) => (
+    <Failure title="Could not load the MCP server" error={error} />
+  ),
+});
+
 // Only a space's editors, and administrators, read what it has registered
 // besides its agents: the others are led to what the space is.
 async function editing(queryClient: QueryClient, api: Api, space: string) {
@@ -338,6 +402,7 @@ const routeTree = root.addChildren([
       manage.addChildren([
         overview,
         providers.addChildren([newProvider, provider]),
+        mcpServers.addChildren([newMcpServer, mcpServer]),
       ]),
       chat.addChildren([chatIndex, newChat, conversation]),
     ]),

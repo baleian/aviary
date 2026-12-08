@@ -359,6 +359,46 @@ test("registers, checks and deletes a provider", async () => {
   expect(deleting.requests[0]!.method).toBe("DELETE");
 });
 
+test("reads, registers, replaces, checks and deletes an MCP server", async () => {
+  const server = {
+    id: "0193a8b0-2d3e-7f40-9b5c-6d7e8f9a0b1c",
+    space: "default",
+    name: "search",
+    transport: "http",
+    url: "https://mcp.example.com/mcp",
+  };
+  const reading = answering(() =>
+    Response.json(server, { headers: { etag: '"7"' } }),
+  );
+  expect(
+    await new Api("http://api.test", reading.send).mcpServer(server.id),
+  ).toEqual({ value: server, version: '"7"' });
+  expect(reading.requests[0]!.url).toBe(
+    `http://api.test/v1/mcp-servers/${server.id}`,
+  );
+
+  const draft = { name: "shell", transport: "stdio", command: "uvx" };
+  const sending = answering(() => Response.json({ id: "s", ...draft }));
+  const api = new Api("http://api.test", sending.send);
+  await api.registerMcpServer(draft);
+  await api.replaceMcpServer("s", draft, '"7"');
+  await api.checkMcpServer({ ...server, id: server.id });
+  expect(
+    sending.requests.map(
+      ({ method, url }) => `${method} ${new URL(url).pathname}`,
+    ),
+  ).toEqual([
+    "POST /v1/mcp-servers",
+    "PUT /v1/mcp-servers/s",
+    "POST /v1/mcp-servers/check",
+  ]);
+  expect(sending.requests[1]!.headers.get("if-match")).toBe('"7"');
+
+  const deleting = answering(() => new Response(null, { status: 204 }));
+  await new Api("http://api.test", deleting.send).deleteMcpServer("s");
+  expect(deleting.requests[0]!.method).toBe("DELETE");
+});
+
 test("ends a session, or says why the API did not", async () => {
   const session = { id: "a-session", ended_at: "2026-12-01T09:10:00Z" };
   const { send, requests } = answering(() => Response.json(session));

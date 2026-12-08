@@ -542,6 +542,41 @@ test("lists the model providers of a space to its editors, with whether each ans
   ).toBe(true);
 });
 
+test("lists the MCP servers of a space, with how many tools each lists or that it runs in the sandbox", async () => {
+  const user = userEvent.setup();
+  open("/s/platform/manage/mcp-servers");
+  const list = await screen.findByRole("region", { name: "MCP servers" });
+  const rows = () =>
+    within(list)
+      .getAllByRole("listitem")
+      .map((row) => row.textContent);
+  expect(rows()).toHaveLength(24);
+  await waitFor(() => {
+    expect(rows()).toContain(
+      "githubhttps://mcp.example.com/github · 1 header18 agents6 tools",
+    );
+    // A command is not checked.
+    expect(rows()).toContain(
+      "browsernpx @example/browser2 agentsRuns in the sandbox",
+    );
+    expect(rows()).toContain(
+      "status-pagehttps://mcp.example.com/status-page · 1 headerNo agentsNot reached",
+    );
+    expect(rows()).toContain(
+      "wikihttps://mcp.example.com/wiki · 1 headerNo agentsNo tools",
+    );
+  });
+  // A space with many has what finds one.
+  await user.type(
+    within(list).getByRole("textbox", { name: "Find a server" }),
+    "SEARCH",
+  );
+  expect(rows().map((row) => row!.split("https")[0])).toEqual([
+    "docs-search",
+    "search",
+  ]);
+});
+
 test("leads those who do not edit a space from its providers to what the space is", async () => {
   const { history } = open("/s/default/manage/providers");
   await screen.findByRole("region", { name: "default" });
@@ -2105,4 +2140,116 @@ test("registers a model provider after a check, changes it unless someone else d
     within(used).getByRole<HTMLButtonElement>("button", { name: "Delete" })
       .disabled,
   ).toBe(true);
+});
+
+test("registers an MCP server at a URL or as a command, and deletes one, which its agents lose", async () => {
+  const user = userEvent.setup();
+  const { history } = open("/s/payments/manage/mcp-servers");
+  const list = await screen.findByRole("region", { name: "MCP servers" });
+  await user.click(within(list).getByRole("link", { name: "New" }));
+  const form = await screen.findByRole("region", { name: "New MCP server" });
+  await user.type(within(form).getByRole("textbox", { name: "Name" }), "notes");
+  await user.type(
+    within(form).getByRole("textbox", { name: "URL" }),
+    "https://mcp.example.com/notes",
+  );
+  // The sender's token is what authorizes the requests, and no header.
+  await user.click(within(form).getByRole("button", { name: "Add a header" }));
+  await user.type(
+    within(form).getByRole("textbox", { name: "Header name" }),
+    "Authorization",
+  );
+  await user.type(
+    within(form).getByRole("textbox", { name: "Header value" }),
+    "Bearer x",
+  );
+  await user.click(
+    within(form).getByRole("combobox", {
+      name: "What authorizes the requests",
+    }),
+  );
+  await user.click(
+    await screen.findByRole("option", { name: "Token of each turn's sender" }),
+  );
+  await user.click(within(form).getByRole("button", { name: "Register" }));
+  expect(
+    within(form).getByText(
+      "The sender's token takes the place of the authorization header",
+    ),
+  ).toBeTruthy();
+  await user.click(
+    within(form).getByRole("button", { name: "Remove the header" }),
+  );
+  // One that lists its tools is kept at once.
+  await user.click(within(form).getByRole("button", { name: "Register" }));
+  const saved = await screen.findByRole("region", { name: "notes" });
+  expect(history.location.pathname).toMatch(/mcp-servers\/0193a8b0-0003/);
+  await waitFor(() =>
+    expect(within(list).getByRole("link", { name: /notes/ }).textContent).toBe(
+      "noteshttps://mcp.example.com/notes · Sender's tokenNo agents5 tools",
+    ),
+  );
+  await user.click(within(saved).getByRole("button", { name: "Delete" }));
+  const sure = await screen.findByRole("alertdialog");
+  expect(within(sure).getByText("Delete the MCP server “notes”?")).toBeTruthy();
+  expect(within(sure).getByText("No agent uses it.")).toBeTruthy();
+  await user.click(within(sure).getByRole("button", { name: "Delete" }));
+  await waitFor(() => expect(within(list).queryByText("notes")).toBeNull());
+
+  // A command, which the harness runs in the sandbox, is not checked.
+  await user.click(within(list).getByRole("link", { name: "New" }));
+  const command = await screen.findByRole("region", {
+    name: "New MCP server",
+  });
+  await user.type(
+    within(command).getByRole("textbox", { name: "Name" }),
+    "shell-tools",
+  );
+  await user.click(
+    within(command).getByRole("radio", { name: "A command in the sandbox" }),
+  );
+  expect(within(command).queryByRole("button", { name: "Check" })).toBeNull();
+  await user.type(
+    within(command).getByRole("textbox", { name: "Command" }),
+    "uvx",
+  );
+  await user.type(
+    within(command).getByRole("textbox", { name: "Arguments" }),
+    "mcp-shell{Enter}--safe",
+  );
+  const env = within(command).getByRole("textbox", { name: "Environment" });
+  await user.type(env, "LEVEL");
+  await user.click(within(command).getByRole("button", { name: "Register" }));
+  expect(within(command).getByText("“LEVEL” is not NAME=value")).toBeTruthy();
+  await user.type(env, "=2");
+  await user.click(within(command).getByRole("button", { name: "Register" }));
+  const kept = await screen.findByRole("region", { name: "shell-tools" });
+  expect(
+    (await within(list).findByRole("link", { name: /shell-tools/ }))
+      .textContent,
+  ).toBe("shell-toolsuvx mcp-shell --safeNo agentsRuns in the sandbox");
+  expect(
+    within(kept).getByRole<HTMLTextAreaElement>("textbox", {
+      name: "Environment",
+    }).value,
+  ).toBe("LEVEL=2");
+  await user.click(within(kept).getByRole("button", { name: "Delete" }));
+  await user.click(
+    within(await screen.findByRole("alertdialog")).getByRole("button", {
+      name: "Delete",
+    }),
+  );
+  await waitFor(() =>
+    expect(within(list).queryByText("shell-tools")).toBeNull(),
+  );
+
+  // Deleting one that agents use says who loses it.
+  await user.click(within(list).getByRole("link", { name: /zendesk/ }));
+  const used = await screen.findByRole("region", { name: "zendesk" });
+  await user.click(within(used).getByRole("button", { name: "Delete" }));
+  const asked = await screen.findByRole("alertdialog");
+  expect(
+    within(asked).getByText("The agent refund-helper loses it."),
+  ).toBeTruthy();
+  await user.click(within(asked).getByRole("button", { name: "Cancel" }));
 });

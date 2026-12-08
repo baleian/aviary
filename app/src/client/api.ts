@@ -135,7 +135,15 @@ export interface McpServer {
   command?: string;
   args?: string[];
   env?: Record<string, string>;
+  created_at?: string;
+  updated_at?: string;
 }
+
+// An MCP server as a request registers it, or replaces one.
+export type McpServerDraft = Pick<
+  McpServer,
+  "name" | "transport" | "url" | "headers" | "auth" | "command" | "args" | "env"
+> & { space?: string };
 
 // A person, where callers sign in: who opened a session, or sent a message.
 export interface Person {
@@ -550,6 +558,45 @@ export class Api {
       signal,
     );
     return listed.mcp_servers;
+  }
+
+  // The MCP server, with its version.
+  mcpServer(id: string, signal?: AbortSignal): Promise<Versioned<McpServer>> {
+    return this.#read(`/v1/mcp-servers/${encodeURIComponent(id)}`, signal);
+  }
+
+  registerMcpServer(draft: McpServerDraft): Promise<McpServer> {
+    return this.#send("POST", "/v1/mcp-servers", draft);
+  }
+
+  // Replaces the server: only if it still has the version, if one is
+  // given, and else the API refuses with 412.
+  replaceMcpServer(
+    id: string,
+    draft: McpServerDraft,
+    version?: string,
+  ): Promise<McpServer> {
+    return this.#send(
+      "PUT",
+      `/v1/mcp-servers/${encodeURIComponent(id)}`,
+      draft,
+      undefined,
+      version,
+    );
+  }
+
+  // Deletes the server, which the agents that use it lose.
+  deleteMcpServer(id: string): Promise<void> {
+    return this.#send("DELETE", `/v1/mcp-servers/${encodeURIComponent(id)}`);
+  }
+
+  // Checks a server at a URL without keeping it: one that is not
+  // registered, or with its ID one that is, with the values that it keeps.
+  checkMcpServer(
+    draft: McpServerDraft & { id?: string },
+    signal?: AbortSignal,
+  ): Promise<Check> {
+    return this.#send("POST", "/v1/mcp-servers/check", draft, signal);
   }
 
   // Turns an MCP server of the agent's space on or off for the session's

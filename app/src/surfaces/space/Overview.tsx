@@ -73,9 +73,17 @@ export function Overview() {
             <Counted count={providers?.length} />
             <Icon glyph={ChevronRight} size={14} />
           </Link>
-          <Row name="MCP servers">
+          <Link
+            to="/s/$space/manage/mcp-servers"
+            params={{ space: name }}
+            replace
+            state={(state) => state}
+            className={styles.to}
+          >
+            <span>MCP servers</span>
             <Counted count={servers?.length} />
-          </Row>
+            <Icon glyph={ChevronRight} size={14} />
+          </Link>
         </>
       )}
       <Store

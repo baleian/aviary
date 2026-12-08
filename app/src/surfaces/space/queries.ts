@@ -26,3 +26,12 @@ export const providerQuery = (api: Api, id: string) =>
     staleTime: Infinity,
     gcTime: 0,
   });
+
+// An MCP server as it is when a form of it opens, likewise.
+export const serverQuery = (api: Api, id: string) =>
+  queryOptions({
+    queryKey: ["mcp-server", id],
+    queryFn: ({ signal }) => api.mcpServer(id, signal),
+    staleTime: Infinity,
+    gcTime: 0,
+  });

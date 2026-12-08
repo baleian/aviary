@@ -54,3 +54,16 @@ export function TextInput(props: Omit<ComponentProps<"input">, "className">) {
     />
   );
 }
+
+// Lines of text that the person writes, as tall as rows of them.
+export function TextArea(props: Omit<ComponentProps<"textarea">, "className">) {
+  return (
+    <textarea
+      rows={3}
+      autoComplete="off"
+      spellCheck={false}
+      {...props}
+      className={`${styles.input} ${styles.area}`}
+    />
+  );
+}
