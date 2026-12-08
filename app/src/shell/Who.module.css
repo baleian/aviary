@@ -1,0 +1,42 @@
+.who {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  height: 48px;
+  margin-top: auto;
+  padding: 0 8px 0 12px;
+}
+
+.avatar {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--ink-1);
+  color: var(--sheet);
+  font: var(--text-small);
+  font-weight: 500;
+  letter-spacing: 0;
+}
+
+.text {
+  display: grid;
+  min-width: 0;
+}
+
+.name {
+  overflow: hidden;
+  font-weight: 500;
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.role {
+  color: var(--ink-3);
+  font: var(--text-small);
+}

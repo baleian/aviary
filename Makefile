@@ -114,7 +114,7 @@ IN_SERVICES := --network aviary-test-supervisor-$(CHECKOUT)_default \
 	--env AVIARY_TEST_REDIS_URL=redis://default:test@events-redis:6379 \
 	--env AVIARY_TEST_OPENBAO_URL=http://secrets-openbao:8200
 
-.PHONY: sqlc lint test test-supervisor test-cli test-mock-llm test-chart test-runner test-harness test-docs docs docs-dev app-dev app-lint cli chart cluster-up cluster-down build images deploy gvisor keycloak openbao headlamp grafana e2e e2e-up e2e-run e2e-down
+.PHONY: sqlc lint test test-supervisor test-cli test-mock-llm test-chart test-runner test-harness test-docs docs docs-dev app-dev app-lint app-test cli chart cluster-up cluster-down build images deploy gvisor keycloak openbao headlamp grafana e2e e2e-up e2e-run e2e-down
 
 # Generates the Go code of the SQL queries. Run it after changing a query or
 # a migration.
@@ -255,7 +255,8 @@ app/node_modules/.package-lock.json: app/package-lock.json
 	cd app && npm ci
 
 # Serves the app from app/ at http://localhost:5173, reloading it when a file
-# is saved.
+# is saved. The app is on an example installation, or on the one whose API
+# is at AVIARY_API.
 app-dev: app/node_modules/.package-lock.json
 	cd app && npm run dev
 
@@ -264,6 +265,10 @@ app-dev: app/node_modules/.package-lock.json
 # in the repository depends on it.
 app-lint: app/node_modules/.package-lock.json
 	cd app && npm run lint
+
+# Runs the app's tests, on the example installation.
+app-test: app/node_modules/.package-lock.json
+	cd app && npm test
 
 # Packages the chart, with Substrate, as .out/aviary-<version>.tgz.
 chart: $(CHART_SUBSTRATE)

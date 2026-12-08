@@ -1,0 +1,37 @@
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  height: 32px;
+  padding: 0 6px 0 4px;
+  font-weight: 500;
+}
+
+.trigger {
+  border: 0;
+  border-radius: var(--r-control);
+  background: none;
+  color: var(--ink-1);
+  font: var(--text);
+  font-weight: 500;
+  letter-spacing: inherit;
+  transition: background var(--fast) var(--ease);
+
+  &:hover,
+  &[data-popup-open] {
+    background: var(--fill);
+  }
+}
+
+.name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.caret {
+  display: grid;
+  color: var(--ink-3);
+}

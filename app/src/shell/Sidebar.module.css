@@ -1,0 +1,20 @@
+.sidebar {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  width: 256px;
+  min-height: 0;
+
+  /* A wide window gives the sidebar more room. */
+  @media (min-width: 2200px) {
+    width: 296px;
+  }
+}
+
+.top {
+  display: flex;
+  flex: none;
+  align-items: center;
+  height: 40px;
+  padding-left: 4px;
+}

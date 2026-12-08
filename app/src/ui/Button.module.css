@@ -1,0 +1,25 @@
+.button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--r-control);
+  background: var(--raised);
+  box-shadow: var(--shadow-control);
+  color: var(--ink-1);
+  font: var(--text);
+  font-weight: 500;
+  letter-spacing: inherit;
+  white-space: nowrap;
+  transition: background var(--fast) var(--ease);
+
+  &:hover {
+    background: color-mix(in srgb, var(--raised), var(--ink-1) 4%);
+  }
+
+  &:active {
+    background: color-mix(in srgb, var(--raised), var(--ink-1) 8%);
+  }
+}

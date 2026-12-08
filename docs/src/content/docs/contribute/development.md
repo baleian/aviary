@@ -95,8 +95,16 @@ make app-dev
 ```
 
 This serves the app from `app/` at http://localhost:5173, and reloads it
-when a file is saved. `make app-lint` checks the app's formatting, lints it
-and checks its types; `npm run format` in `app/` fixes the formatting.
+when a file is saved. The app shows an example installation, so it needs no
+cluster. To use the local cluster, give the address of its API:
+
+```bash
+make app-dev AVIARY_API=http://localhost:8080
+```
+
+`make app-lint` checks the app's formatting, lints it and checks its types,
+and `make app-test` runs its tests. `npm run format` in `app/` fixes the
+formatting.
 
 ## The code
 

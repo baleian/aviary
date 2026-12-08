@@ -1,0 +1,94 @@
+// A client of an installation's API under /v1. The types are the API's
+// responses, as its reference describes them.
+
+// Who the API takes the caller for.
+export interface Me {
+  // "anyone" where callers do not sign in.
+  kind: "person" | "anyone";
+  issuer?: string;
+  subject?: string;
+  name?: string;
+  // Whether the caller may do everything.
+  admin: boolean;
+  // The caller's roles, by the names of the spaces in which it has one.
+  roles?: Record<string, Role>;
+}
+
+export type Role = "editor" | "member";
+
+export interface Space {
+  name: string;
+  created_at: string;
+  // The caller's role in the space. An administrator may have none.
+  role?: Role;
+}
+
+// A request that the API refused, with the code and the message of its
+// answer.
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code: string;
+
+  constructor(status: number, code: string, message: string) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = code;
+  }
+}
+
+export class Api {
+  readonly #base: string;
+  readonly #fetch: typeof fetch;
+
+  // The API is at base, and send is how requests reach it.
+  constructor(base: string, send: typeof fetch) {
+    this.#base = base;
+    this.#fetch = send;
+  }
+
+  me(signal?: AbortSignal): Promise<Me> {
+    return this.#get("/v1/me", signal);
+  }
+
+  // The spaces that the caller sees, in the order of their names.
+  async spaces(signal?: AbortSignal): Promise<Space[]> {
+    const listed = await this.#get<{ spaces: Space[] }>("/v1/spaces", signal);
+    return listed.spaces;
+  }
+
+  async #get<T>(path: string, signal?: AbortSignal): Promise<T> {
+    // Called on its own: a browser's fetch refuses to be another object's
+    // method.
+    const send = this.#fetch;
+    const response = await send(this.#base + path, {
+      headers: { accept: "application/json" },
+      signal,
+    });
+    if (!response.ok) throw await refusal(response);
+    return (await response.json()) as T;
+  }
+}
+
+// What stands in front of the API may refuse a request too, and not as the
+// API does.
+async function refusal(response: Response): Promise<ApiError> {
+  const text = await response.text();
+  try {
+    const body: unknown = JSON.parse(text);
+    if (
+      typeof body === "object" &&
+      body !== null &&
+      "code" in body &&
+      typeof body.code === "string" &&
+      "message" in body &&
+      typeof body.message === "string"
+    ) {
+      return new ApiError(response.status, body.code, body.message);
+    }
+  } catch {
+    // Not JSON.
+  }
+  const said = text.trim().split("\n", 1)[0] || response.statusText;
+  return new ApiError(response.status, "", said || `HTTP ${response.status}`);
+}
