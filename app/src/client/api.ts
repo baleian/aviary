@@ -118,9 +118,18 @@ export interface Agent {
   mcp_server_names?: string[];
   // How many of the agent's sessions have not ended, if any.
   open_sessions?: number;
+  // What its sessions used, summed, where the agent is read alone.
+  usage?: Usage;
   created_at: string;
   updated_at: string;
 }
+
+// An agent as a request registers it, or replaces one. A request that
+// replaces one does not change its harness.
+export type AgentDraft = Pick<
+  Agent,
+  "name" | "description" | "instructions" | "provider" | "model" | "mcp_servers"
+> & { space?: string; harness?: string };
 
 // An MCP server that a space registered for its agents: a server at a URL,
 // or with the transport stdio a command that runs in the sandbox.
@@ -439,6 +448,50 @@ export class Api {
       signal,
     );
     return listed.agents;
+  }
+
+  // The names of the harnesses that agents can use.
+  async harnesses(signal?: AbortSignal): Promise<string[]> {
+    const listed = await this.#get<{ harnesses: { name: string }[] }>(
+      "/v1/harnesses",
+      signal,
+    );
+    return listed.harnesses.map((harness) => harness.name);
+  }
+
+  // The agent, with what its sessions used and its version.
+  agent(id: string, signal?: AbortSignal): Promise<Versioned<Agent>> {
+    return this.#read(`/v1/agents/${encodeURIComponent(id)}`, signal);
+  }
+
+  registerAgent(draft: AgentDraft): Promise<Agent> {
+    return this.#send("POST", "/v1/agents", draft);
+  }
+
+  // Replaces the agent: only if it still has the version, if one is given,
+  // and else the API refuses with 412.
+  replaceAgent(
+    id: string,
+    draft: AgentDraft,
+    version?: string,
+  ): Promise<Agent> {
+    return this.#send(
+      "PUT",
+      `/v1/agents/${encodeURIComponent(id)}`,
+      draft,
+      undefined,
+      version,
+    );
+  }
+
+  // Deletes the agent, which ends its sessions.
+  deleteAgent(id: string): Promise<void> {
+    return this.#send("DELETE", `/v1/agents/${encodeURIComponent(id)}`);
+  }
+
+  // The address at which the agent is called over A2A.
+  agentAddress(id: string): string {
+    return `${this.#base}/a2a/agents/${encodeURIComponent(id)}`;
   }
 
   // A page of the sessions of the space's agents, those that got a message

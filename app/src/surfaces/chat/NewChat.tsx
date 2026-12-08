@@ -4,7 +4,12 @@ import {
   useQueryClient,
   useSuspenseQuery,
 } from "@tanstack/react-query";
-import { Link, useNavigate, useParams } from "@tanstack/react-router";
+import {
+  Link,
+  useNavigate,
+  useParams,
+  useRouterState,
+} from "@tanstack/react-router";
 import { useState } from "react";
 import type { Sent } from "../../client/a2a.ts";
 import { type Agent, titleOf } from "../../client/api.ts";
@@ -44,10 +49,15 @@ export function NewChat() {
   const newest = useInfiniteQuery(sessionsQuery(api, space, mine)).data
     ?.pages[0]?.sessions[0];
   const [chosen, setChosen] = useState<Agent>();
+  // The agent that the person came from, if they came from one.
+  const asked = useRouterState({
+    select: (state) => state.location.state.agent,
+  });
   // What is written stays as the person chooses another agent.
   const draft = useDraft(`new.${space}`);
   const agent =
     chosen ??
+    agents.find((other) => other.id === asked) ??
     agents.find((other) => other.id === newest?.agent_id) ??
     agents[0];
   if (!agent) return <Notice title="No agents" />;

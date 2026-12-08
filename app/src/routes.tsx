@@ -27,8 +27,16 @@ import { Failure } from "./shell/notices.tsx";
 import { meQuery, spacesQuery } from "./shell/queries.ts";
 import { editsIn } from "./shell/roles.ts";
 import { Window } from "./shell/Window.tsx";
-import { Agents, AgentsFailed } from "./surfaces/agents/Agents.tsx";
-import { agentsQuery } from "./surfaces/agents/queries.ts";
+import {
+  Agents,
+  AgentsFailed,
+  NoSuchAgent,
+} from "./surfaces/agents/Agents.tsx";
+import {
+  agentQuery,
+  agentsQuery,
+  harnessesQuery,
+} from "./surfaces/agents/queries.ts";
 import {
   ConversationFailed,
   NoSuchSession,
@@ -136,6 +144,83 @@ const agents = createRoute({
   component: Agents,
   pendingComponent: () => <Waiting title="Loading the agents" />,
   errorComponent: AgentsFailed,
+});
+
+// What the form of an agent reads: the space's providers, among which the
+// agent's is, its MCP servers, and the harnesses. Only the space's editors
+// register and change agents: the others are led to the agents.
+async function forAgent(
+  queryClient: QueryClient,
+  api: Api,
+  space: string,
+): Promise<void> {
+  await editing(queryClient, api, space, "/s/$space/agents");
+  await Promise.all([
+    queryClient.ensureQueryData(providersQuery(api, space)),
+    queryClient.ensureQueryData(serversQuery(api, space)),
+    queryClient.ensureQueryData(harnessesQuery(api)),
+  ]);
+}
+
+// The agent of an address, or that there is none.
+const agentRead = ({
+  context: { api, queryClient },
+  params,
+}: {
+  context: Context;
+  params: { agent: string };
+}) =>
+  queryClient
+    .ensureQueryData(agentQuery(api, params.agent))
+    .catch((error: unknown) => {
+      if (error instanceof ApiError && error.status === 404) throw notFound();
+      throw error;
+    });
+
+const newAgent = createRoute({
+  getParentRoute: () => agents,
+  path: "new",
+  loader: ({ context: { api, queryClient }, params }) =>
+    forAgent(queryClient, api, params.space),
+  component: lazyRouteComponent(
+    () => import("./surfaces/agents/AgentForm.tsx"),
+    "NewAgent",
+  ),
+});
+
+const agent = createRoute({
+  getParentRoute: () => agents,
+  path: "$agent",
+  loader: agentRead,
+  component: lazyRouteComponent(
+    () => import("./surfaces/agents/AgentView.tsx"),
+    "AgentView",
+  ),
+  notFoundComponent: NoSuchAgent,
+  errorComponent: ({ error }) => (
+    <Failure title="Could not load the agent" error={error} />
+  ),
+});
+
+const editAgent = createRoute({
+  getParentRoute: () => agents,
+  path: "$agent/edit",
+  loader: async (found) => {
+    await forAgent(
+      found.context.queryClient,
+      found.context.api,
+      found.params.space,
+    );
+    await agentRead(found);
+  },
+  component: lazyRouteComponent(
+    () => import("./surfaces/agents/AgentForm.tsx"),
+    "EditAgent",
+  ),
+  notFoundComponent: NoSuchAgent,
+  errorComponent: ({ error }) => (
+    <Failure title="Could not load the agent" error={error} />
+  ),
 });
 
 // The settings of a space: what it is, and what it has registered. The app
@@ -271,19 +356,21 @@ const mcpServer = createRoute({
 });
 
 // Only a space's editors, and administrators, read what it has registered
-// besides its agents: the others are led to what the space is.
-async function editing(queryClient: QueryClient, api: Api, space: string) {
+// besides its agents: the others are led to what the space is, or to
+// where to says.
+async function editing(
+  queryClient: QueryClient,
+  api: Api,
+  space: string,
+  to: "/s/$space/manage" | "/s/$space/agents" = "/s/$space/manage",
+) {
   const [me, spaces] = await Promise.all([
     queryClient.ensureQueryData(meQuery(api)),
     queryClient.ensureQueryData(spacesQuery(api)),
   ]);
   const found = spaces.find((other) => other.name === space);
   if (!found || !editsIn(me, found)) {
-    throw redirect({
-      to: "/s/$space/manage",
-      params: { space },
-      replace: true,
-    });
+    throw redirect({ to, params: { space }, replace: true });
   }
 }
 
@@ -398,7 +485,7 @@ const routeTree = root.addChildren([
     index,
     space.addChildren([
       spaceIndex,
-      agents,
+      agents.addChildren([newAgent, agent, editAgent]),
       manage.addChildren([
         overview,
         providers.addChildren([newProvider, provider]),
@@ -434,5 +521,8 @@ declare module "@tanstack/react-router" {
     // Whether the person came to the settings from the app, and so goes
     // back to where they were.
     fromApp?: boolean;
+    // The agent with which a new chat begins, by its ID, if the person
+    // came from the agent.
+    agent?: string;
   }
 }

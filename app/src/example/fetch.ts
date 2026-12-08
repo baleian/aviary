@@ -50,7 +50,7 @@ export const exampleFetch: Fetch = async (input, init) => {
   // registry answers the requests for one of them.
   if (
     method !== "GET" ||
-    !["/v1/providers", "/v1/mcp-servers"].includes(pathname)
+    !["/v1/providers", "/v1/mcp-servers", "/v1/agents"].includes(pathname)
   ) {
     const registered = registry(url, init);
     if (registered) return registered;

@@ -399,6 +399,55 @@ test("reads, registers, replaces, checks and deletes an MCP server", async () =>
   expect(deleting.requests[0]!.method).toBe("DELETE");
 });
 
+test("lists the harnesses, and reads, registers, replaces and deletes an agent", async () => {
+  const listing = answering(() =>
+    Response.json({ harnesses: [{ name: "codex" }, { name: "opencode" }] }),
+  );
+  expect(await new Api("http://api.test", listing.send).harnesses()).toEqual([
+    "codex",
+    "opencode",
+  ]);
+
+  const agent = {
+    id: "0193a8b0-3e4f-7051-8c6d-7e8f9a0b1c2d",
+    space: "default",
+    name: "reviewer",
+    harness: "codex",
+    provider: "p",
+    model: "gpt-5.2",
+    usage: { total_tokens: 51200 },
+    created_at: "2026-12-01T09:00:00Z",
+    updated_at: "2026-12-01T09:00:00Z",
+  };
+  const reading = answering(() =>
+    Response.json(agent, { headers: { etag: '"9"' } }),
+  );
+  expect(
+    await new Api("http://api.test", reading.send).agent(agent.id),
+  ).toEqual({ value: agent, version: '"9"' });
+
+  const draft = { name: "reviewer", provider: "p", model: "gpt-5.2" };
+  const sending = answering(() => Response.json(agent));
+  const api = new Api("http://api.test", sending.send);
+  await api.registerAgent({ ...draft, space: "default", harness: "codex" });
+  await api.replaceAgent(agent.id, draft, '"9"');
+  expect(
+    sending.requests.map(
+      ({ method, url }) => `${method} ${new URL(url).pathname}`,
+    ),
+  ).toEqual(["POST /v1/agents", `PUT /v1/agents/${agent.id}`]);
+  expect(sending.requests[1]!.headers.get("if-match")).toBe('"9"');
+  expect(await sending.requests[1]!.json()).toEqual(draft);
+
+  const deleting = answering(() => new Response(null, { status: 204 }));
+  await new Api("http://api.test", deleting.send).deleteAgent(agent.id);
+  expect(deleting.requests[0]!.method).toBe("DELETE");
+  // Where the agent is called over A2A.
+  expect(api.agentAddress(agent.id)).toBe(
+    `http://api.test/a2a/agents/${agent.id}`,
+  );
+});
+
 test("ends a session, or says why the API did not", async () => {
   const session = { id: "a-session", ended_at: "2026-12-01T09:10:00Z" };
   const { send, requests } = answering(() => Response.json(session));

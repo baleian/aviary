@@ -1,59 +1,98 @@
 import { useSuspenseQuery } from "@tanstack/react-query";
-import { type ErrorComponentProps, useParams } from "@tanstack/react-router";
+import {
+  type ErrorComponentProps,
+  Link,
+  Outlet,
+  useParams,
+} from "@tanstack/react-router";
+import { Plus } from "lucide-react";
 import type { Agent } from "../../client/api.ts";
+import { Notice } from "../../shell/Notice.tsx";
 import { Failure } from "../../shell/notices.tsx";
 import { Panel } from "../../shell/Panel.tsx";
-import { useApi } from "../../shell/queries.ts";
+import { useApi, useMe, useSpace } from "../../shell/queries.ts";
+import { editsIn } from "../../shell/roles.ts";
+import { Icon } from "../../ui/Icon.tsx";
 import { Mark } from "../../ui/Mark.tsx";
+import registry from "../space/Registry.module.css";
 import styles from "./Agents.module.css";
 import { agentsQuery } from "./queries.ts";
 
 // The agents of a space, in the order of their names. A wide panel shows
-// them in as many columns as fit.
+// them in as many columns as fit. The one that is chosen, or a new one, is
+// beside the list. The space's editors register them.
 export function Agents() {
   const { space } = useParams({ from: "/window/s/$space/agents" });
+  const { agent: chosen } = useParams({ strict: false });
   const agents = useSuspenseQuery(agentsQuery(useApi(), space)).data;
-  if (agents.length === 0) {
-    return (
-      <Panel title="Agents">
-        <p className={styles.none}>No agents</p>
-      </Panel>
-    );
-  }
+  const me = useMe();
+  const found = useSpace();
+  const tools = found && editsIn(me, found) && (
+    <Link to="/s/$space/agents/new" params={{ space }} className={registry.new}>
+      <Icon glyph={Plus} />
+      New
+    </Link>
+  );
   return (
-    <Panel title="Agents" count={agents.length}>
-      <ul className={styles.agents}>
-        {agents.toSorted(byName).map((agent) => (
-          <Row key={agent.id} agent={agent} />
-        ))}
-      </ul>
-    </Panel>
+    <div className={styles.both}>
+      {agents.length === 0 ? (
+        <Panel title="Agents" tools={tools}>
+          <p className={styles.none}>No agents</p>
+        </Panel>
+      ) : (
+        <Panel title="Agents" count={agents.length} tools={tools}>
+          <ul className={styles.agents}>
+            {agents.toSorted(byName).map((agent) => (
+              <Row key={agent.id} agent={agent} chosen={agent.id === chosen} />
+            ))}
+          </ul>
+        </Panel>
+      )}
+      <Outlet />
+    </div>
   );
 }
 
-function Row({ agent }: { agent: Agent }) {
+function Row({ agent, chosen }: { agent: Agent; chosen: boolean }) {
   const open = agent.open_sessions ?? 0;
   return (
     <li>
-      <Mark name={agent.name} />
-      <div className={styles.what}>
-        <b>{agent.name}</b>
-        {agent.description && <span>{agent.description}</span>}
-      </div>
-      <div className={styles.how}>
-        <span>
-          {agent.harness} · {agent.model}
-        </span>
-        {open > 0 && (
-          <span>{open === 1 ? "1 open session" : `${open} open sessions`}</span>
-        )}
-      </div>
+      <Link
+        to="/s/$space/agents/$agent"
+        params={{ space: agent.space, agent: agent.id }}
+        aria-current={chosen ? "true" : undefined}
+      >
+        <Mark name={agent.name} />
+        <div className={styles.what}>
+          <b>{agent.name}</b>
+          {agent.description && <span>{agent.description}</span>}
+        </div>
+        <div className={styles.how}>
+          <span>
+            {agent.harness} · {agent.model}
+          </span>
+          {open > 0 && (
+            <span>
+              {open === 1 ? "1 open session" : `${open} open sessions`}
+            </span>
+          )}
+        </div>
+      </Link>
     </li>
   );
 }
 
 export function AgentsFailed({ error }: ErrorComponentProps) {
   return <Failure title="Could not load the agents" error={error} />;
+}
+
+// The address names an agent that the space does not have.
+export function NoSuchAgent() {
+  return (
+    <Notice title="No such agent">
+      <p>It may have been deleted.</p>
+    </Notice>
+  );
 }
 
 const names = new Intl.Collator(undefined, {

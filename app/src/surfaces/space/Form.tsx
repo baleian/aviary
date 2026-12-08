@@ -29,6 +29,7 @@ export function Form({
   reread,
   toList,
   toOne,
+  close,
   users,
   blocked,
   removing,
@@ -52,9 +53,11 @@ export function Form({
   remove?: () => Promise<void>;
   // Reads anew what the form changes, for the form to open again on it.
   reread?: () => Promise<unknown>;
-  // Goes to the list, and to the form of something that is kept.
+  // Goes to the list, and to something that is kept. close is where what
+  // closes the form goes, if not to the list.
   toList: () => Promise<void>;
   toOne: (id: string) => Promise<void>;
+  close?: () => Promise<void>;
   // The agents that use what the form changes, whether that keeps it from
   // being deleted, and what deleting it does.
   users: Agent[];
@@ -132,7 +135,11 @@ export function Form({
       <header className={styles.head}>
         <h2>{title}</h2>
         <span className={styles.tools}>
-          <IconButton label="Close" glyph={X} onClick={() => void toList()} />
+          <IconButton
+            label="Close"
+            glyph={X}
+            onClick={() => void (close ?? toList)()}
+          />
         </span>
       </header>
       <form

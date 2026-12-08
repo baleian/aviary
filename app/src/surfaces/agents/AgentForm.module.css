@@ -1,0 +1,44 @@
+/* The servers to choose among, a line each, as many as seven at once. */
+.servers {
+  max-height: 224px;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+
+  & label {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    height: 32px;
+    padding: 0 8px;
+    border-radius: var(--r-control);
+    transition: background var(--fast) var(--ease);
+
+    &:hover {
+      background: var(--fill);
+    }
+  }
+
+  & input {
+    flex: none;
+    width: 14px;
+    height: 14px;
+    margin: 0;
+    accent-color: var(--ink-1);
+  }
+
+  & span {
+    flex: none;
+  }
+
+  & code {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--ink-3);
+    font: var(--text-code);
+    letter-spacing: 0;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}

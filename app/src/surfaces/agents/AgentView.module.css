@@ -1,0 +1,80 @@
+.does {
+  margin: 0;
+  color: var(--ink-2);
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr);
+  align-items: baseline;
+  row-gap: 8px;
+  margin: 0;
+
+  & dt {
+    color: var(--ink-3);
+  }
+
+  & dd {
+    min-width: 0;
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+}
+
+/* A part under its name, with what copies it at the end of the name. */
+.part {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+
+  & header {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 28px;
+  }
+
+  & h3 {
+    margin: 0;
+    font: var(--text);
+    font-weight: 500;
+  }
+
+  & header span {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--ink-3);
+    font: var(--text-small);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  & header button {
+    margin-left: auto;
+  }
+}
+
+.code,
+.instructions {
+  margin: 0;
+  padding: 10px 12px;
+  overflow: auto;
+  border-radius: var(--r-control);
+  background: var(--fill);
+}
+
+.code {
+  font: var(--text-code);
+  letter-spacing: 0;
+  white-space: pre;
+}
+
+/* What the agent is told, as it was written. */
+.instructions {
+  max-height: 240px;
+  font: var(--text);
+  letter-spacing: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

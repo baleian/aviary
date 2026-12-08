@@ -2,12 +2,14 @@
 // servers, as the API registers, replaces, deletes and checks them for a
 // space's editors.
 import type {
+  AgentDraft,
   Check,
   Header,
   McpServerDraft,
   ProviderDraft,
   Value,
 } from "../client/api.ts";
+import { ended } from "../client/turn.ts";
 import { tell } from "./events.ts";
 import {
   agents,
@@ -17,6 +19,7 @@ import {
   providers,
   spaces,
 } from "./installation.ts";
+import { sessions, turns } from "./sessions.ts";
 
 // What the registry keeps of a kind, under a path of the API.
 interface Kept {
@@ -47,7 +50,10 @@ interface Kind<Draft> {
   checked: (draft: Draft) => Check | Response;
 }
 
-const kinds: Record<string, Kind<ProviderDraft> | Kind<McpServerDraft>> = {
+const kinds: Record<
+  string,
+  Kind<ProviderDraft> | Kind<McpServerDraft> | Kind<AgentDraft>
+> = {
   providers: {
     all: providers,
     event: "provider",
@@ -113,19 +119,89 @@ const kinds: Record<string, Kind<ProviderDraft> | Kind<McpServerDraft>> = {
   } satisfies Kind<McpServerDraft>,
 };
 
+// The harnesses of the example installation.
+export const harnesses = ["claude-code", "codex", "opencode"];
+
+kinds.agents = {
+  all: agents,
+  event: "agent",
+  named: "agent",
+  number: 1,
+  taken: (draft: AgentDraft, space: string) => {
+    const invalid = (message: string) => refused(400, "invalid", message);
+    if (!draft.name?.trim()) return invalid("an agent needs a name");
+    if (draft.harness && !harnesses.includes(draft.harness)) {
+      return invalid(`no harness named "${draft.harness}"`);
+    }
+    if (!draft.model?.trim()) return invalid("an agent needs a model");
+    if (
+      !providers.some(
+        (other) => other.id === draft.provider && other.space === space,
+      )
+    ) {
+      return invalid("the provider is not one of the agent's space");
+    }
+    const used = (draft.mcp_servers ?? []).map((id) =>
+      mcpServers.find((other) => other.id === id && other.space === space),
+    );
+    if (used.includes(undefined)) {
+      return invalid("an MCP server is not one of the agent's space");
+    }
+    return {
+      name: draft.name.trim(),
+      ...(draft.description && { description: draft.description }),
+      harness: draft.harness,
+      ...(draft.instructions && { instructions: draft.instructions }),
+      provider: draft.provider,
+      model: draft.model.trim(),
+      ...(used.length > 0 && {
+        mcp_servers: draft.mcp_servers,
+        mcp_server_names: used.map((server) => server!.name),
+      }),
+    };
+  },
+  // Its sessions end with it, unless a turn of one goes on.
+  gone: (agent: Kept) => {
+    const its = sessions.filter((session) => session.agent_id === agent.id);
+    if (
+      its.some((session) =>
+        (turns.get(session.id) ?? []).some((turn) => !ended(turn)),
+      )
+    ) {
+      return refused(
+        409,
+        "session_busy",
+        "a turn of one of the agent's sessions has not ended",
+      );
+    }
+    for (const session of its) {
+      session.ended_at ??= new Date().toISOString();
+      delete session.sandbox;
+    }
+  },
+  checked: () => refused(404, "not_found", "no such resource"),
+} as unknown as Kind<ProviderDraft>;
+
 // Answers a request of the registry, or returns nothing if the request is
 // for something else.
 export function registry(url: URL, init?: RequestInit): Response | null {
   const method = init?.method ?? "GET";
-  const asked = /^\/v1\/(providers|mcp-servers)(?:\/([^/]+))?$/.exec(
+  if (method === "GET" && url.pathname === "/v1/harnesses") {
+    return Response.json({
+      harnesses: harnesses.map((name) => ({ name })),
+    });
+  }
+  const asked = /^\/v1\/(providers|mcp-servers|agents)(?:\/([^/]+))?$/.exec(
     url.pathname,
   );
   if (!asked) return null;
+  // Whoever has a role in a space reads its agents.
+  const agent = asked[1] === "agents";
   const kind = kinds[asked[1]!] as Kind<ProviderDraft & McpServerDraft>;
   const body = () =>
     JSON.parse(String(init?.body)) as ProviderDraft &
-      McpServerDraft & { id?: string };
-  if (method === "POST" && asked[2] === "check") {
+      McpServerDraft & { id?: string; harness?: string };
+  if (method === "POST" && asked[2] === "check" && !agent) {
     const draft = body();
     const space = kind.all.find((other) => other.id === draft.id)?.space;
     if (!edits(draft.space ?? space ?? "default")) return forbidden();
@@ -160,6 +236,16 @@ export function registry(url: URL, init?: RequestInit): Response | null {
   const at = kind.all.findIndex((other) => other.id === asked[2]);
   const had = kind.all[at];
   if (!had) return refused(404, "not_found", `no such ${kind.named}`);
+  if (method === "GET" && agent && me.roles?.[had.space]) {
+    // What its sessions used, summed.
+    const total = sessions
+      .filter((session) => session.agent_id === had.id)
+      .reduce((sum, session) => sum + (session.usage?.total_tokens ?? 0), 0);
+    return Response.json(
+      { ...had, ...(total > 0 && { usage: { total_tokens: total } }) },
+      { headers: { etag: version(had) } },
+    );
+  }
   if (!edits(had.space)) return forbidden();
   if (method === "GET") {
     return Response.json(had, { headers: { etag: version(had) } });
@@ -188,10 +274,19 @@ export function registry(url: URL, init?: RequestInit): Response | null {
     }
     const kept = kind.taken(draft, had.space);
     if (kept instanceof Response) return kept;
+    const kept_ = had as Kept & { harness?: string; open_sessions?: number };
+    if (agent && draft.harness && draft.harness !== kept_.harness) {
+      return refused(400, "invalid", "an agent's harness does not change");
+    }
     const replaced: Kept = {
       id: had.id,
       space: had.space,
       ...kept,
+      // An agent keeps its harness, and what the API counts of it.
+      ...(agent && {
+        harness: kept_.harness,
+        ...(kept_.open_sessions && { open_sessions: kept_.open_sessions }),
+      }),
       created_at: had.created_at,
       updated_at: new Date().toISOString(),
     };
