@@ -146,6 +146,20 @@ const agents = createRoute({
   errorComponent: AgentsFailed,
 });
 
+// What goes on in the space: its agents, with their sessions.
+const overviewOf = createRoute({
+  getParentRoute: () => space,
+  path: "overview",
+  loader: ({ context: { api, queryClient }, params }) =>
+    queryClient.ensureQueryData(agentsQuery(api, params.space)),
+  component: lazyRouteComponent(
+    () => import("./surfaces/overview/Overview.tsx"),
+    "Overview",
+  ),
+  pendingComponent: () => <Waiting title="Loading the overview" />,
+  errorComponent: AgentsFailed,
+});
+
 // What the form of an agent reads: the space's providers, among which the
 // agent's is, its MCP servers, and the harnesses. Only the space's editors
 // register and change agents: the others are led to the agents.
@@ -485,6 +499,7 @@ const routeTree = root.addChildren([
     index,
     space.addChildren([
       spaceIndex,
+      overviewOf,
       agents.addChildren([newAgent, agent, editAgent]),
       manage.addChildren([
         overview,

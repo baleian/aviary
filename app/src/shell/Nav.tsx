@@ -3,6 +3,7 @@ import {
   Bird,
   CircleUser,
   Cpu,
+  Info,
   LayoutDashboard,
   MessageSquare,
   Palette,
@@ -33,7 +34,7 @@ export function Nav({ collapsed = false }: { collapsed?: boolean }) {
       ? [
           {
             name: "Overview",
-            glyph: LayoutDashboard,
+            glyph: Info,
             to: linkOptions({
               to: "/s/$space/manage",
               params: { space: space.name },
@@ -89,6 +90,14 @@ export function Nav({ collapsed = false }: { collapsed?: boolean }) {
                 glyph: MessageSquare,
                 to: linkOptions({
                   to: "/s/$space/chat",
+                  params: { space: space.name },
+                }),
+              },
+              {
+                name: "Overview",
+                glyph: LayoutDashboard,
+                to: linkOptions({
+                  to: "/s/$space/overview",
                   params: { space: space.name },
                 }),
               },

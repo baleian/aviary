@@ -1,0 +1,401 @@
+.overview {
+  padding: 0 24px 32px;
+  container-type: inline-size;
+}
+
+/* The numbers: each over what it counts, with a line between two. */
+.stats {
+  display: flex;
+  margin: 0;
+  padding: 4px 0 24px;
+
+  & > div {
+    min-width: 120px;
+    padding: 0 28px;
+    border-left: 1px solid var(--line);
+
+    &:first-child {
+      padding-left: 0;
+      border-left: 0;
+    }
+  }
+
+  & dd {
+    margin: 0;
+    font: var(--text-number);
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.03em;
+  }
+
+  & dt {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    margin-top: 2px;
+    color: var(--ink-2);
+    font: var(--text-small);
+    white-space: nowrap;
+  }
+}
+
+/* The agents, and beside them what happened where there is room. */
+.grid {
+  display: grid;
+  gap: 36px 56px;
+  align-items: start;
+
+  @container (min-width: 1280px) {
+    grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+  }
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  margin-bottom: 4px;
+
+  & h2 {
+    margin: 0;
+    font: var(--text);
+    font-weight: 500;
+  }
+
+  & > span:not(.tools) {
+    color: var(--ink-3);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.tools {
+  display: flex;
+  flex: 1;
+  justify-content: flex-end;
+}
+
+.none {
+  margin: 0;
+  color: var(--ink-3);
+}
+
+.agents {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+
+  & li + li a::before {
+    position: absolute;
+    top: -0.5px;
+    right: 10px;
+    left: 10px;
+    height: 1px;
+    background: var(--line);
+    content: "";
+  }
+
+  & a {
+    position: relative;
+    display: grid;
+    grid-template-columns:
+      minmax(150px, 230px) minmax(80px, 1fr) 64px minmax(96px, 132px)
+      32px;
+    align-items: center;
+    column-gap: 20px;
+    height: 52px;
+    margin: 0 -10px;
+    padding: 0 10px;
+    border-radius: var(--r-card);
+    color: inherit;
+    text-decoration: none;
+    transition: background var(--fast) var(--ease);
+
+    &:hover {
+      background: var(--fill);
+    }
+  }
+
+  & li a:hover::before,
+  & li:hover + li a::before {
+    background: none;
+  }
+}
+
+.who {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+
+  & > span {
+    display: grid;
+    min-width: 0;
+  }
+
+  & b,
+  & span span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  & b {
+    font-weight: 500;
+    line-height: 18px;
+  }
+
+  & span span {
+    color: var(--ink-3);
+    font: var(--text-small);
+  }
+}
+
+/* A tick a session, as it is. */
+.ticks {
+  display: flex;
+  gap: 2px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.ticks i,
+.legend i {
+  flex: none;
+  width: 4px;
+  height: 14px;
+  border-radius: 1.5px;
+  background: color-mix(in srgb, var(--ink-2) 88%, transparent);
+
+  &[data-state="idle"] {
+    background: var(--fill-3);
+  }
+
+  &[data-state="queued"] {
+    background: none;
+    box-shadow: inset 0 0 0 1px var(--ink-4);
+  }
+
+  &[data-state="running"] {
+    background: var(--green);
+  }
+
+  &[data-state="needs"] {
+    background: var(--canary);
+    box-shadow: inset 0 0 0 0.5px var(--canary-edge);
+  }
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin: 10px 0 0;
+  color: var(--ink-3);
+  font: var(--text-small);
+
+  & span {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  & i {
+    height: 10px;
+  }
+}
+
+.open {
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+
+  & b {
+    color: var(--ink-1);
+    font-weight: 500;
+  }
+}
+
+.goes {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink-2);
+  font: var(--text-small);
+  white-space: nowrap;
+}
+
+/* The one badge: the person is waited for. */
+.badge {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  height: 20px;
+  padding: 0 8px 0 7px;
+  border-radius: 999px;
+  background: var(--canary-wash);
+  color: var(--canary-ink);
+}
+
+.time {
+  color: var(--ink-3);
+  font: var(--text-small);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+/* What happened, a line each, on a line down their marks. */
+.activity {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+
+  & li {
+    position: relative;
+    display: grid;
+    grid-template-columns: 14px minmax(96px, 180px) minmax(0, 1fr) 32px;
+    align-items: start;
+    column-gap: 14px;
+    padding: 7px 0;
+
+    &:not(:last-child)::after {
+      position: absolute;
+      top: 24px;
+      bottom: -4px;
+      left: 6.5px;
+      width: 1px;
+      background: var(--line);
+      content: "";
+    }
+  }
+}
+
+.glyph {
+  display: grid;
+  height: 20px;
+  place-items: center;
+
+  /* Nothing goes on: a turn ended, or the session did. */
+  & i[data-state] {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--ink-4);
+  }
+}
+
+/* It runs: a dot that does not turn, beside a count. */
+.runs {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--green);
+}
+
+.agent {
+  overflow: hidden;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.what {
+  min-width: 0;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+
+  & a {
+    color: var(--ink-1);
+    text-decoration: none;
+
+    &:hover {
+      text-decoration: underline;
+    }
+  }
+
+  & b {
+    font-weight: 500;
+  }
+}
+
+.sub {
+  display: block;
+  color: var(--ink-3);
+  font: var(--text-small);
+}
+
+/* What leads to the session that waits. */
+a.review {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 24px;
+  margin: 4px 0 0;
+  padding: 0 4px 0 8px;
+  border-radius: var(--r-control);
+  background: var(--raised);
+  box-shadow: var(--shadow-control);
+  font: var(--text-small);
+  font-weight: 500;
+
+  &:hover {
+    text-decoration: none;
+    background: color-mix(in srgb, var(--raised), var(--ink-1) 4%);
+  }
+}
+
+.what:has(.review) {
+  display: grid;
+  justify-items: start;
+}
+
+.fold span:nth-child(3) {
+  color: var(--ink-3);
+}
+
+/* Beside the agents: what waits for the person, over what happened. */
+.beside {
+  display: grid;
+  gap: 28px;
+  min-width: 0;
+}
+
+/* A session that waits: its agent and its title, over what its turn asks. */
+.needs {
+  display: grid;
+  gap: 16px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+
+  & > li > p {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    margin: 0 0 6px;
+
+    & b {
+      flex: none;
+      font-weight: 500;
+    }
+
+    & a {
+      flex: 1;
+      min-width: 0;
+      overflow: hidden;
+      color: var(--ink-2);
+      text-decoration: none;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+
+      &:hover {
+        text-decoration: underline;
+      }
+    }
+  }
+}
