@@ -28,7 +28,9 @@ agent's space read every session: see
 The lists take the query parameters `limit`, from 1 to 100, 20 by default,
 and `before`, the ID of a session: the page lists the sessions older than
 that one. To read the next page, pass the ID of the last session of this
-one. Where callers sign in, `mine=true` lists only the caller's own.
+one. Where callers sign in, `mine=true` lists only the caller's own. The list
+of a space's sessions also takes `agent`, the ID of one of the space's
+agents, and lists only that agent's sessions. Repeat it for more agents.
 
 With `order=active`, the lists have the sessions that were active last
 first, by their `active_at`, and `before` takes the `active_at` and the `id`

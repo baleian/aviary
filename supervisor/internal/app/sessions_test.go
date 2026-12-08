@@ -122,6 +122,48 @@ func TestSessions(t *testing.T) {
 	}
 }
 
+// The sessions of a space are listed for the agents that the request names,
+// if it names any.
+func TestTheSessionsOfASpaceByAgent(t *testing.T) {
+	t.Parallel()
+	s := install(t).supervisor()
+	agents := []string{s.agent(), s.agent(`"name": "another agent"`), s.agent(`"name": "a third agent"`)}
+	opened := make([]string, len(agents))
+	for i, agent := range agents {
+		remote := s.remote(agent, a2a.TransportProtocolHTTPJSON)
+		sent := tell(t, remote, saying("", "hello"))
+		given := s.service.TurnWith(t, string(sent.ID))
+		given.Tell("started", started)
+		given.Tell("finished", finished)
+		eventually(t, "the task completes", func() bool { return task(t, remote, sent.ID).Status.State == a2a.TaskStateCompleted })
+		opened[i] = sent.ContextID
+	}
+	listed := func(query string) []string {
+		t.Helper()
+		var page v1.Sessions
+		if status := s.request("GET", "/v1/spaces/default/sessions"+query, "", &page); status != http.StatusOK {
+			t.Fatalf("GET %s: status %d", query, status)
+		}
+		ids := make([]string, len(page.Sessions))
+		for i, session := range page.Sessions {
+			ids[i] = session.ID
+		}
+		return ids
+	}
+	for query, want := range map[string][]string{
+		"":                    {opened[2], opened[1], opened[0]},
+		"?agent=" + agents[1]: {opened[1]},
+		"?order=active&agent=" + agents[2] + "&agent=" + agents[0]: {opened[2], opened[0]},
+		// An agent that is not of the space has no sessions in its list.
+		"?agent=" + uuid.NewString(): {},
+	} {
+		if got := listed(query); !reflect.DeepEqual(got, want) {
+			t.Errorf("the sessions of the space with %q = %v, want %v", query, got, want)
+		}
+	}
+	s.refused(http.StatusBadRequest, "GET", "/v1/spaces/default/sessions?agent=an-agent", "")
+}
+
 // A session turns servers of its agent's space on and off for its next
 // turns, and shows the servers that are on.
 func TestTheMcpServersOfASession(t *testing.T) {

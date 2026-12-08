@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -146,7 +147,9 @@ func (a *api) listSessions(w http.ResponseWriter, r *http.Request) error {
 }
 
 // listSpaceSessions lists the sessions of the space's agents, as
-// respondSessions does, to whoever has a role in the space.
+// respondSessions does, to whoever has a role in the space. With the query
+// parameter agent, which a request may repeat, it lists the sessions of
+// those agents alone.
 func (a *api) listSpaceSessions(w http.ResponseWriter, r *http.Request) error {
 	space, err := a.store.SpaceNamed(r.Context(), r.PathValue("space"))
 	if errors.Is(err, store.ErrNotFound) {
@@ -162,9 +165,17 @@ func (a *api) listSpaceSessions(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	ids := make([]uuid.UUID, len(agents))
-	for i, agent := range agents {
-		ids[i] = agent.ID
+	asked, err := queryIDs(r, "agent")
+	if err != nil {
+		return err
+	}
+	ids := make([]uuid.UUID, 0, len(agents))
+	for _, agent := range agents {
+		// The agents that the request names are of the space, or have no
+		// sessions in its list.
+		if asked == nil || slices.Contains(asked, agent.ID) {
+			ids = append(ids, agent.ID)
+		}
 	}
 	return a.respondSessions(w, r, ids)
 }

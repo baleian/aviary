@@ -232,6 +232,20 @@ func queryID(r *http.Request, name string, absent uuid.UUID) (uuid.UUID, error) 
 	return id, nil
 }
 
+// queryIDs returns the values of the named query parameter, which a request
+// may repeat, as UUIDs, or nil if it is not set.
+func queryIDs(r *http.Request, name string) ([]uuid.UUID, error) {
+	var ids []uuid.UUID
+	for _, value := range r.URL.Query()[name] {
+		id, err := uuid.Parse(value)
+		if err != nil {
+			return nil, invalid(name + " must be an ID")
+		}
+		ids = append(ids, id)
+	}
+	return ids, nil
+}
+
 // ifMatch returns when the resource that a PUT request replaces must have
 // been updated last for the request to replace it: updated, its UpdatedAt as
 // the request found it, if the request's If-Match header names its ETag, or
