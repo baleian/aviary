@@ -2,11 +2,47 @@ import { type ErrorComponentProps, useRouter } from "@tanstack/react-router";
 import { useState } from "react";
 import { SignedOut, SignInError } from "../client/signin.ts";
 import { Button } from "../ui/Button.tsx";
+import { Dot } from "../ui/Dot.tsx";
 import { Notice } from "./Notice.tsx";
+import notice from "./Notice.module.css";
 import { useSignIn } from "./queries.ts";
 import frame from "./Window.module.css";
 
 // What the window says where an address has nothing to show.
+
+// What a sheet says while the window waits for what it is about to show:
+// the name of what it waits for.
+export function Waiting({ title = "Loading" }: { title?: string }) {
+  return (
+    <Notice>
+      <p className={notice.waiting} role="status">
+        <span aria-hidden>
+          <Dot state="running" />
+        </span>
+        {title}
+      </p>
+    </Notice>
+  );
+}
+
+// The window waits for the server, before it knows whom it opens for.
+export function Connecting() {
+  return (
+    <div className={frame.window}>
+      <Waiting title="Connecting to the server" />
+    </div>
+  );
+}
+
+// The window waits for the server to take the sign-in of the person whom
+// the identity provider sent back.
+export function SigningIn() {
+  return (
+    <div className={frame.window}>
+      <Waiting title="Signing in" />
+    </div>
+  );
+}
 
 // What could not be read, why, and a way to read it again.
 export function Failure({ title, error }: { title: string; error: unknown }) {

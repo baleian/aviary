@@ -95,3 +95,14 @@
     color: var(--ink-1);
   }
 }
+
+/* Said once the list has been waited for a while, not for a blink. */
+.waiting {
+  animation: appear var(--fast) var(--ease) 400ms both;
+}
+
+@keyframes appear {
+  from {
+    opacity: 0;
+  }
+}

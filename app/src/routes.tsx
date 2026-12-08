@@ -12,11 +12,14 @@ import { type Api, ApiError } from "./client/api.ts";
 import type { SignIn } from "./client/signin.ts";
 import type { Talk } from "./client/talk.ts";
 import {
+  Connecting,
   NoSpaces,
   NoSuchPage,
   NoSuchSpace,
   NotOpened,
   NotSignedIn,
+  SigningIn,
+  Waiting,
 } from "./shell/notices.tsx";
 import { meQuery, spacesQuery } from "./shell/queries.ts";
 import { Window } from "./shell/Window.tsx";
@@ -50,6 +53,7 @@ const callback = createRoute({
     const back = await signIn.finish(new URLSearchParams(location.searchStr));
     throw redirect({ href: back, replace: true });
   },
+  pendingComponent: SigningIn,
   errorComponent: NotSignedIn,
 });
 
@@ -67,6 +71,7 @@ const frame = createRoute({
       queryClient.ensureQueryData(spacesQuery(api)),
     ]),
   component: Window,
+  pendingComponent: Connecting,
   errorComponent: NotOpened,
 });
 
@@ -112,6 +117,7 @@ const agents = createRoute({
   loader: ({ context: { api, queryClient }, params }) =>
     queryClient.ensureQueryData(agentsQuery(api, params.space)),
   component: Agents,
+  pendingComponent: () => <Waiting title="Loading the agents" />,
   errorComponent: AgentsFailed,
 });
 
@@ -168,6 +174,7 @@ const conversation = createRoute({
     await queryClient.ensureInfiniteQueryData(turnsQuery(api, params.session));
   },
   component: SessionPanels,
+  pendingComponent: () => <Waiting title="Loading the conversation" />,
   notFoundComponent: NoSuchSession,
   errorComponent: ConversationFailed,
 });
@@ -236,7 +243,15 @@ const routeTree = root.addChildren([
 // history is where the router keeps the address: the browser's, unless a
 // test gives one of its own.
 export function createAppRouter(context: Context, history?: RouterHistory) {
-  return createRouter({ routeTree, context, history });
+  return createRouter({
+    routeTree,
+    context,
+    history,
+    // What takes a while to load says that it loads, and not for a blink.
+    defaultPendingComponent: Waiting,
+    defaultPendingMs: 300,
+    defaultPendingMinMs: 300,
+  });
 }
 
 declare module "@tanstack/react-router" {

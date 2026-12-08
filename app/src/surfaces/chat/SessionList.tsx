@@ -48,6 +48,11 @@ function Sessions({ space }: { space: string }) {
           />
         </div>
       )}
+      {sessions.isPending && (
+        <p className={`${styles.note} ${styles.waiting}`} role="status">
+          Loading the sessions
+        </p>
+      )}
       {sessions.isError && (
         <p className={styles.note}>
           Could not load the sessions.{" "}

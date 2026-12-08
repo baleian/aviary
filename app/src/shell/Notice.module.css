@@ -23,3 +23,10 @@
     margin-top: 12px;
   }
 }
+
+/* What the window waits for, by name. */
+.waiting {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}

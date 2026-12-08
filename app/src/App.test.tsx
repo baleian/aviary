@@ -1031,3 +1031,42 @@ test("says why a session did not end, and ends none while a turn of it goes on",
     ),
   ).toBe("true");
 });
+
+// The example installation, as one that takes a while to answer requests
+// for the paths that slowly matches.
+const slow =
+  (slowly: RegExp): typeof fetch =>
+  async (input, init) => {
+    if (slowly.test(new URL(String(input)).pathname)) {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+    return exampleFetch(input, init);
+  };
+
+test("says what it waits for while the server takes a while", async () => {
+  const user = userEvent.setup();
+  open("/s/default/agents", { send: slow(/\/v1\/me$/) });
+  expect(await screen.findByText("Connecting to the server")).toBeTruthy();
+  expect(await screen.findByText("researcher")).toBeTruthy();
+  expect(screen.queryByText("Connecting to the server")).toBeNull();
+  cleanup();
+
+  open("/s/default/agents", { send: slow(/\/turns$/) });
+  await user.click(
+    await screen.findByRole("link", { name: /Fizz buzz in Go/ }),
+  );
+  expect(await screen.findByText("Loading the conversation")).toBeTruthy();
+  expect(
+    await screen.findByRole("region", { name: "Fizz buzz in Go" }),
+  ).toBeTruthy();
+  expect(screen.queryByText("Loading the conversation")).toBeNull();
+  cleanup();
+
+  // The list of sessions says so too.
+  open("/s/default/agents", { send: slow(/\/sessions$/) });
+  expect(await screen.findByText("Loading the sessions")).toBeTruthy();
+  expect(
+    await screen.findByRole("link", { name: /Fizz buzz in Go/ }),
+  ).toBeTruthy();
+  expect(screen.queryByText("Loading the sessions")).toBeNull();
+});

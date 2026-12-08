@@ -7,12 +7,12 @@ export function Notice({
   title,
   children,
 }: {
-  title: string;
+  title?: string;
   children?: ReactNode;
 }) {
   return (
     <div className={`${sheet.sheet} ${styles.notice}`}>
-      <h1>{title}</h1>
+      {title && <h1>{title}</h1>}
       {children}
     </div>
   );
