@@ -257,3 +257,50 @@ async fn a_command_runs_confined() {
     assert!(home.path().join("workspace/probe").is_file());
     assert!(!outside.path().join("probe").exists());
 }
+
+/// A command has a network of its own, with only loopback, where the runner
+/// listens as the proxy that the command's environment names, and which does
+/// not connect to the sandbox itself. The test needs bash, for /dev/tcp.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_reaches_out_only_through_the_runners_proxy() {
+    let Some(bash) = on_path("bash") else {
+        eprintln!("skipped: no bash on the PATH");
+        return;
+    };
+    let home = Home::new();
+    let running = started(&home).await;
+    let port = running.url.rsplit(':').next().unwrap();
+    let script = format!(
+        "readlink /proc/self/ns/net; echo \"$HTTPS_PROXY\"; \
+         (exec 4<>/dev/tcp/127.0.0.1/{port}) 2>/dev/null || echo no runner; \
+         exec 3<>/dev/tcp/127.0.0.1/3128 && \
+         printf 'CONNECT localhost:{port} HTTP/1.1\\r\\nHost: localhost:{port}\\r\\n\\r\\n' >&3 && \
+         head -n 1 <&3"
+    );
+    let query: String = form_urlencoded::Serializer::new(String::new())
+        .append_pair("command", bash.to_str().unwrap())
+        .append_pair("command", "-c")
+        .append_pair("command", &script)
+        .finish();
+    let mut socket = open(&running, &query).await;
+    let ended = finished(&mut socket).await;
+    let own = fs::read_link("/proc/self/ns/net").unwrap();
+    let lines: Vec<&str> = ended.output.lines().collect();
+    assert_eq!(
+        lines.len(),
+        4,
+        "{} {} {}",
+        ended.output,
+        ended.errors,
+        ended.status
+    );
+    assert_ne!(lines[0], own.to_str().unwrap());
+    assert_eq!(
+        &lines[1..],
+        [
+            "http://127.0.0.1:3128",
+            "no runner",
+            "HTTP/1.1 403 Forbidden"
+        ]
+    );
+}

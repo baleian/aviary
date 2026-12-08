@@ -29,6 +29,7 @@ use tokio::sync::mpsc;
 
 use crate::confine::Confined;
 use crate::harness;
+use crate::proxy::{self, Proxy};
 
 /// The protocol that a client of the exec request speaks.
 const PROTOCOL: &str = "v5.channel.k8s.io";
@@ -178,13 +179,15 @@ async fn run(mut socket: WebSocket, asked: Asked) {
     }
 }
 
-/// A command that runs, and where its input goes.
+/// A command that runs, where its input goes, and the proxy of its network,
+/// which stops when the command is over.
 struct Started {
     child: Child,
     input: Option<Input>,
     /// The signal that hangs the command up: a hangup for a terminal, as when
     /// a terminal closes, and a kill otherwise.
     hang_up: i32,
+    _proxy: Proxy,
 }
 
 /// Where a command's input goes.
@@ -260,17 +263,18 @@ fn start_in_terminal(asked: &Asked, frames: mpsc::Sender<Vec<u8>>) -> Result<Sta
         .envs(environment)
         .current_dir(workspace)
         .kill_on_drop(true);
-    // SAFETY: what the child runs before bubblewrap only changes the flags of
-    // descriptors.
-    let child = unsafe { command.pre_exec(confined.inherit()) }
+    // SAFETY: what the child runs before bubblewrap only makes system calls.
+    let child = unsafe { command.pre_exec(confined.before()) }
         .spawn(pts)
         .map_err(|error| format!("start {}: {error}", confined.program.display()))?;
+    let proxy = serve(confined)?;
     let (output, input) = pty.into_split();
     tokio::spawn(pass(output, OUTPUT, frames));
     Ok(Started {
         child,
         input: Some(Input::Terminal(input)),
         hang_up: libc::SIGHUP,
+        _proxy: proxy,
     })
 }
 
@@ -298,10 +302,11 @@ fn start_with_pipes(asked: &Asked, frames: mpsc::Sender<Vec<u8>>) -> Result<Star
         .process_group(0)
         .kill_on_drop(true);
     // SAFETY: as in start_in_terminal.
-    unsafe { command.pre_exec(confined.inherit()) };
+    unsafe { command.pre_exec(confined.before()) };
     let mut child = command
         .spawn()
         .map_err(|error| format!("start {}: {error}", confined.program.display()))?;
+    let proxy = serve(confined)?;
     let output = child.stdout.take().expect("piped output");
     let errors = child.stderr.take().expect("piped error output");
     tokio::spawn(pass(output, OUTPUT, frames.clone()));
@@ -311,7 +316,14 @@ fn start_with_pipes(asked: &Asked, frames: mpsc::Sender<Vec<u8>>) -> Result<Star
         child,
         input,
         hang_up: libc::SIGKILL,
+        _proxy: proxy,
     })
+}
+
+/// Serves the proxy of the network that the confined command's child made.
+fn serve(confined: Confined) -> Result<Proxy, String> {
+    Proxy::serve(confined.listener()?)
+        .map_err(|error| format!("serve the proxy of the command's network: {error}"))
 }
 
 /// Passes what is read from the output to frames on the channel, until the
@@ -346,9 +358,9 @@ fn program(asked: &Asked) -> Result<(String, Vec<String>), String> {
 }
 
 /// Returns the environment of a command: the harness's, which makes what the
-/// agent installs reachable, a terminal's type for a command in one, and
-/// UTF-8 text unless the image sets a locale, so that tools such as ls print
-/// names that are not ASCII as they are.
+/// agent installs reachable, a terminal's type for a command in one, UTF-8
+/// text unless the image sets a locale, so that tools such as ls print names
+/// that are not ASCII as they are, and the proxy of its network.
 fn environment(tty: bool) -> Result<Vec<(String, String)>, String> {
     let mut variables: Vec<(String, String)> = harness::installing()
         .map_err(|failure| failure.to_string())?
@@ -365,6 +377,7 @@ fn environment(tty: bool) -> Result<Vec<(String, String)>, String> {
         variables.push(("LANG".to_owned(), "C.UTF-8".to_owned()));
     }
     variables.extend(CACHES.map(|(name, value)| (name.to_owned(), value.to_owned())));
+    variables.extend(proxy::environment());
     Ok(variables)
 }
 
