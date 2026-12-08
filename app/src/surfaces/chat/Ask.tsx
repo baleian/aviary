@@ -3,7 +3,7 @@ import type { Approval } from "../../client/api.ts";
 import { Button } from "../../ui/Button.tsx";
 import { Dot } from "../../ui/Dot.tsx";
 import styles from "./Ask.module.css";
-import { changeOf } from "./change.ts";
+import { changeOf, shownBy } from "./change.ts";
 import { Diff } from "./Diff.tsx";
 import { about } from "./tool.ts";
 
@@ -32,9 +32,7 @@ export function Ask({
   const [answering, setAnswering] = useState(false);
   const [refused, setRefused] = useState<string>();
   const call = request.tool_call ?? { id: "" };
-  const changes = (call.content ?? []).filter(
-    (piece) => piece.type === "diff" && piece.path,
-  );
+  const changes = shownBy(call);
   const answer = async (option: string) => {
     setAnswering(true);
     setRefused(undefined);
@@ -55,8 +53,8 @@ export function Ask({
         {questions[call.kind ?? ""] ?? "Allow this?"}
       </p>
       <pre>{about(call)}</pre>
-      {changes.map((piece) => (
-        <Diff key={piece.path} parts={changeOf(piece).parts} />
+      {changes.map(({ content, line }, index) => (
+        <Diff key={index} parts={changeOf(content, line).parts} />
       ))}
       {onAnswer && (
         <div className={styles.options}>

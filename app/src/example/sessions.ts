@@ -36,47 +36,40 @@ const read = (path: string): ToolCall => ({
   locations: [{ path }],
 });
 
-// A file that an agent changed, from its old text to its new one, or
-// wrote anew.
+// A file that an agent changed, as its harness tells: lines of the file
+// before and after with the line at which they begin, or with no old text
+// the whole file, written anew.
 const edit = (
   path: string,
   old_text: string | null,
   new_text: string,
+  line?: number,
 ): ToolCall => ({
   type: "tool_call",
   id: "",
   title: `Edit ${path}`,
   kind: "edit",
   status: "completed",
-  locations: [{ path }],
+  locations: [line === undefined ? { path } : { path, line }],
   content: [{ type: "diff", path, old_text, new_text }],
 });
 
-// A file of the example's code, with the function that sends.
-const sender = (send: string) =>
+// The lines of a file of the example's code around the function that
+// sends, from the twelfth, with what the function does.
+const sending = (does: string) =>
   [
-    "package webhooks",
-    "",
-    "import (",
-    '\t"context"',
-    '\t"net/http"',
-    ")",
-    "",
-    "// Sender posts events to the endpoints that subscribed to them.",
-    "type Sender struct {",
-    "\tclient *http.Client",
-    "}",
     "",
     "// Send posts the event.",
     "func (s *Sender) Send(ctx context.Context, event Event) error {",
-    send,
+    does,
     "}",
     "",
     "func (s *Sender) post(ctx context.Context, event Event) error {",
-    "\treturn nil",
-    "}",
-    "",
   ].join("\n");
+
+// What the file imports, from its third line, with more or without.
+const importing = (...more: string[]) =>
+  ["import (", '\t"context"', '\t"net/http"', ...more, ")"].join("\n");
 
 const retrying = [
   "\tfor attempt := 0; ; attempt++ {",
@@ -100,6 +93,21 @@ const senderTest = [
   "}",
   "",
 ].join("\n");
+
+// The test of the file, from its fifth line, with what it tries.
+const trying = (...tries: string[]) =>
+  [
+    "func TestSendRetries(t *testing.T) {",
+    "\tt.Parallel()",
+    ...tries,
+    "}",
+  ].join("\n");
+
+// The events that were not delivered, a line each.
+const missed = Array.from(
+  { length: 37 },
+  (_, nth) => `evt_${(1_207_000 + nth * 613).toString(36)}\n`,
+).join("");
 
 // A command that an agent means to run, and its harness's request for a
 // person's leave to.
@@ -167,6 +175,65 @@ const pushing: Item[] = [
   ...asking("git push origin retry-backoff", "call-3"),
 ];
 
+// The examples in the documents of the example's API, a file each.
+const examples = [
+  "orders/create",
+  "orders/get",
+  "orders/list",
+  "orders/cancel",
+  "orders/refund",
+  "payments/authorize",
+  "payments/capture",
+  "payments/void",
+  "payments/list",
+  "customers/create",
+  "customers/get",
+  "customers/update",
+  "customers/delete",
+  "webhooks/subscribe",
+  "webhooks/verify",
+  "webhooks/replay",
+  "catalog/list",
+  "catalog/search",
+  "catalog/get",
+  "inventory/reserve",
+  "inventory/release",
+  "shipping/quote",
+  "shipping/track",
+];
+
+// The lines of an example that make the client that it calls.
+const calling = (client: string) =>
+  [
+    "```go",
+    `client := ${client}.New(os.Getenv("SHOP_API_KEY"))`,
+    "defer client.Close()",
+    "```",
+  ].join("\n");
+
+// A turn that changed many files: the client of each example.
+const updating: Said = [
+  "API 문서의 예제 코드를 갱신해줘.",
+  [
+    ...work(
+      "예제마다 클라이언트를 만드는 줄이 바뀐다.",
+      run("grep -rl shopv1 docs/api | wc -l", String(examples.length)),
+      ...examples.map((example, nth) =>
+        edit(
+          `docs/api/${example}.md`,
+          calling("shopv1"),
+          calling("shopv2"),
+          8 + ((nth * 7) % 30),
+        ),
+      ),
+    ),
+    {
+      type: "message",
+      text: `예제 ${examples.length}개를 v2 클라이언트로 바꿨습니다.`,
+    },
+  ],
+];
+
 const webhooks: Said[] = [
   [
     "어젯밤 결제 웹훅이 일부 누락됐어. 원인을 찾아줘.",
@@ -183,6 +250,7 @@ const webhooks: Said[] = [
           "git log --oneline -5 webhooks/",
           "3f1c2aa webhooks: sign the payload\n9b07d14 webhooks: add the sender",
         ),
+        edit("missed-events.txt", null, missed),
       ),
       {
         type: "message",
@@ -203,10 +271,23 @@ const webhooks: Said[] = [
         read("webhooks/sender.go"),
         edit(
           "webhooks/sender.go",
-          sender("\treturn s.post(ctx, event)"),
-          sender(retrying),
+          sending("\treturn s.post(ctx, event)"),
+          sending(retrying),
+          12,
         ),
+        edit("webhooks/sender.go", importing(), importing('\t"time"'), 3),
         edit("webhooks/sender_test.go", null, senderTest),
+        edit(
+          "webhooks/sender_test.go",
+          trying(),
+          trying(
+            "\tsender := newSender(failing(2))",
+            "\tif err := sender.Send(t.Context(), Event{}); err != nil {",
+            "\t\tt.Fatal(err)",
+            "\t}",
+          ),
+          5,
+        ),
         run(
           "go test ./webhooks/... -run Retry",
           "ok  \texample.com/shop/webhooks\t2.104s",
@@ -256,7 +337,7 @@ const opened: Record<string, Opened[]> = {
     ["incident-scribe", "지난주 장애 타임라인 정리", 300, ada, [said("지난주 장애 타임라인을 정리해줘.", "타임라인을 `incidents/2026-w49.md`에 정리했습니다.")]],
     ["reviewer", "Review: rate limiter for the public API", 1510, others[0]!, [said("Review the rate limiter for the public API.", "The limiter counts per IP, which a shared NAT will trip. Count per API key instead.")]],
     ["backend-engineer", "Bump the payment SDK to v4", 1570, ada, [["Bump the payment SDK to v4.", work("The changelog first.", { ...run("go get example.com/payments/v4", "go: example.com/payments/v4@v4.0.0: reading https://proxy.example.com/example.com/payments/v4/@v/v4.0.0.mod: 410 Gone"), status: "failed" }), "failed"]]],
-    ["docs-writer", "API 문서의 예제 코드 갱신", 1690, ada, [said("API 문서의 예제 코드를 갱신해줘.", "예제 23개를 v2 클라이언트로 바꿨습니다.")]],
+    ["docs-writer", "API 문서의 예제 코드 갱신", 1690, ada, [updating]],
     ["qa-runner", "Triage last night's checkout errors", 1790, ada, [said("Triage last night's checkout errors.", "All 41 errors are one bug: a nil address on guest checkout.")]],
     ["backend-engineer", "로그 수집 파이프라인 지연 원인 분석", 1950, ada, [said("로그 수집이 왜 늦는지 봐줘.", "배치 크기가 1로 설정돼 있었습니다. 500으로 올리니 지연이 사라졌습니다.")]],
     ["release-helper", "Migrate cron jobs to the new scheduler", 2050, others[1]!, [["Migrate the cron jobs to the new scheduler.", [...work("Nine of the twelve are plain."), ...asking("kubectl apply -f cron/", "call-1")], "running"]]],

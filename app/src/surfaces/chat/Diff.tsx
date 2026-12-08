@@ -12,20 +12,29 @@ export function Counts({ added, removed }: { added: number; removed: number }) {
 }
 
 // The change of a file: the lines that it takes out and puts in, with the
-// lines around them. In a box that scrolls, or flat for what holds it to
+// lines around them, and their numbers if the place of the change in the
+// file is known. In a box that scrolls, or flat for what holds it to
 // scroll.
 export function Diff({
   parts,
   flat = false,
 }: Pick<Change, "parts"> & { flat?: boolean }) {
+  const numbered = parts.some((part) => part.at !== undefined);
   return (
-    <div className={flat ? styles.flat : styles.diff}>
+    <div
+      className={flat ? styles.flat : styles.diff}
+      data-numbered={numbered || undefined}
+    >
       {parts.map((part, index) => (
-        <div key={part.at} className={styles.part}>
-          {index > 0 && <div className={styles.gap} />}
+        <div key={index} className={styles.part}>
+          {index > 0 && (
+            <div className={styles.gap} aria-hidden>
+              ⋯
+            </div>
+          )}
           {part.lines.map(({ sign, number, text }, at) => (
             <div key={at} className={styles.line} data-sign={sign}>
-              <span className={styles.number}>{number}</span>
+              {numbered && <span className={styles.number}>{number}</span>}
               <span className={styles.sign}>{sign === "-" ? "−" : sign}</span>
               <span>{text}</span>
             </div>

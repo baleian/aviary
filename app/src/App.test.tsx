@@ -489,18 +489,18 @@ test("reads a session: what was said, with what was done folded", async () => {
   expect(
     first.getByText("어젯밤 결제 웹훅이 일부 누락됐어. 원인을 찾아줘."),
   ).toBeTruthy();
-  expect(first.getByText("4 steps")).toBeTruthy();
+  expect(first.getByText("5 steps")).toBeTruthy();
   expect(first.getByRole("cell", { name: "connection reset" })).toBeTruthy();
   expect(first.getByText("webhooks/sender.go").tagName).toBe("CODE");
   expect(first.getByText("21s · 18.4k in · 920 out")).toBeTruthy();
-  const work = first.getByText("4 steps").closest("details")!;
+  const work = first.getByText("5 steps").closest("details")!;
   expect(work.open).toBe(false);
   expect(within(work).getByText("cat webhooks/sender.go")).toBeTruthy();
   // Each step in a line: what the tool does, and what it was called on. A
   // line opens to what the call showed.
-  await user.click(first.getByText("4 steps"));
+  await user.click(first.getByText("5 steps"));
   expect(within(work).getAllByText("Run")).toHaveLength(4);
-  expect(within(work).getAllByRole("img", { name: "Done" })).toHaveLength(4);
+  expect(within(work).getAllByRole("img", { name: "Done" })).toHaveLength(5);
   const counted = within(work)
     .getByText("grep -c ' 5[0-9][0-9] ' logs/webhook-1207.log")
     .closest("details")!;
@@ -524,7 +524,9 @@ test("reads a session: what was said, with what was done folded", async () => {
     changed.map((line) => line.querySelector("summary")!.textContent),
   ).toEqual([
     "Editwebhooks/sender.go+9 −1",
+    "Editwebhooks/sender.go+1 −0",
     "Editwebhooks/sender_test.go+7 −0",
+    "Editwebhooks/sender_test.go+4 −0",
   ]);
   await user.click(second.getAllByText("Edit")[0]!);
   expect(changed[0]!.open).toBe(true);
@@ -1245,7 +1247,7 @@ test("shows what a turn asks to those who may not answer", async () => {
   expect(within(session).getByText("Waits for an answer")).toBeTruthy();
 });
 
-test("gathers the files that a session changed in a panel beside the conversation", async () => {
+test("shows what the newest turn changed in a panel beside the conversation: the files, and their changes", async () => {
   const user = userEvent.setup();
   const on = device();
   open("/s/platform/agents", { on });
@@ -1260,23 +1262,46 @@ test("gathers the files that a session changed in a panel beside the conversatio
   expect(JSON.parse(on.settings.read("aviary.settings")!).panels).toBe(
     "chat|changes|session",
   );
-  // The files, with how many lines were put in and taken out of each.
+  // The files that the turn changed, in a list, each with how many lines
+  // the turn put in and took out of it in all: not the file that a turn
+  // before it wrote. The list marks the file whose change is at the top.
+  const files = within(changes).getByRole("navigation", { name: "Files" });
   expect(
-    within(changes)
-      .getAllByRole("tab")
-      .map((tab) => [tab.textContent, tab.getAttribute("aria-selected")]),
+    within(files)
+      .getAllByRole("button")
+      .map((file) => [file.textContent, file.getAttribute("aria-current")]),
   ).toEqual([
-    ["webhooks/sender.go+9 −1", "true"],
-    ["webhooks/sender_test.go+7 −0", "false"],
+    ["sender.gowebhooks+10 −1", "true"],
+    ["sender_test.gowebhooks+11 −0", null],
   ]);
-  const lines = () => within(changes).getByRole("tabpanel");
-  expect(lines().getAttribute("aria-label")).toBe("webhooks/sender.go");
-  expect(within(lines()).getByText(/for attempt := 0/)).toBeTruthy();
-  await user.click(within(changes).getByRole("tab", { name: /sender_test/ }));
-  expect(
-    within(lines()).getByText("func TestSendRetries(t *testing.T) {"),
-  ).toBeTruthy();
-  expect(within(lines()).queryByText(/for attempt := 0/)).toBeNull();
+  // The changes of the files, one under another, each under its name. The
+  // two changes of a file are one, in the order of the file, with the
+  // numbers that the lines have after both.
+  const [sender, tests] = within(changes).getAllByRole(
+    "group",
+  ) as HTMLDetailsElement[];
+  const numbered = (file: HTMLElement, text: RegExp) =>
+    within(file).getByText(text).parentElement!.textContent;
+  expect(numbered(sender!, /"time"/)).toMatch(/^6\+/);
+  expect(numbered(sender!, /for attempt := 0/)).toMatch(/^16\+/);
+  expect(numbered(sender!, /return s\.post\(ctx, event\)/)).toMatch(/^15−/);
+  // A file that the turn wrote and then changed, as the turn left it.
+  expect(numbered(tests!, /func TestSendRetries/)).toMatch(/^5\+/);
+  expect(numbered(tests!, /newSender\(failing\(2\)\)/)).toMatch(/^7\+/);
+
+  // A change folds under the name of its file, and the list shows it
+  // again.
+  await user.click(within(sender!).getByText("sender.go"));
+  await waitFor(() => expect(sender!.open).toBe(false));
+  expect(within(sender!).queryByText(/for attempt := 0/)).toBeNull();
+  await user.click(within(files).getByRole("button", { name: /sender\.go/ }));
+  await waitFor(() => expect(sender!.open).toBe(true));
+  // The list is put away, which the device keeps.
+  await user.click(within(changes).getByRole("button", { name: "Files" }));
+  expect(within(changes).queryByRole("navigation")).toBeNull();
+  expect(JSON.parse(on.settings.read("aviary.settings")!).folded).toContain(
+    "changes.files",
+  );
 
   // A session that changed no file.
   await user.click(screen.getByRole("link", { name: /PR #482/ }));

@@ -17,18 +17,24 @@
   min-width: 100%;
 }
 
-/* Between two parts of the file. */
+/* Between two parts of the file: the lines that are not shown. */
 .gap {
-  height: 1px;
-  margin: 4px 0;
-  background: var(--line);
+  margin: 2px 0;
+  padding-left: 8px;
+  background: var(--fill);
+  color: var(--ink-4);
+  user-select: none;
 }
 
 .line {
   display: grid;
-  grid-template-columns: 44px 24px minmax(0, 1fr);
+  grid-template-columns: 24px minmax(0, 1fr);
   white-space: pre;
   tab-size: 4;
+
+  [data-numbered] & {
+    grid-template-columns: 44px 24px minmax(0, 1fr);
+  }
 
   &[data-sign="+"] {
     background: var(--green-wash);

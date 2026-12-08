@@ -2,7 +2,7 @@ import { Check, ChevronRight, X } from "lucide-react";
 import type { Approval, ToolCall } from "../../client/api.ts";
 import { Dot } from "../../ui/Dot.tsx";
 import { Icon } from "../../ui/Icon.tsx";
-import { changeOf } from "./change.ts";
+import { changeOf, shownBy } from "./change.ts";
 import { Counts, Diff } from "./Diff.tsx";
 import styles from "./Steps.module.css";
 import { about, textOf, verbOf } from "./tool.ts";
@@ -14,9 +14,10 @@ import { about, textOf, verbOf } from "./tool.ts";
 export function Step({ call, over }: { call: ToolCall; over: boolean }) {
   const shown = textOf(call);
   // The files that the call changed, each with its change.
-  const changes = (call.content ?? [])
-    .filter((piece) => piece.type === "diff" && piece.path)
-    .map((piece) => ({ path: piece.path!, ...changeOf(piece) }));
+  const changes = shownBy(call).map(({ content, line }) => ({
+    path: content.path!,
+    ...changeOf(content, line),
+  }));
   const line = (
     <>
       <State status={call.status} over={over} />
@@ -43,8 +44,8 @@ export function Step({ call, over }: { call: ToolCall; over: boolean }) {
         <Icon glyph={ChevronRight} size={14} />
       </summary>
       <div className={styles.under}>
-        {changes.map(({ path, parts }) => (
-          <div key={path}>
+        {changes.map(({ path, parts }, index) => (
+          <div key={index}>
             {/* The line names the file of a call that changed one. */}
             {changes.length > 1 && <p className={styles.path}>{path}</p>}
             <Diff parts={parts} />
