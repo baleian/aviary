@@ -42,6 +42,10 @@ export default defineConfig(({ command, mode }) => {
                 test: /node_modules[\\/]react-resizable-panels[\\/]/,
               },
               {
+                name: "markdown",
+                test: /node_modules[\\/](react-markdown|remark-[^\\/]+|micromark[^\\/]*|mdast-[^\\/]+|hast-[^\\/]+|unist-[^\\/]+|unified|vfile[^\\/]*)[\\/]/,
+              },
+              {
                 name: "libraries",
                 test: /node_modules[\\/](?!oauth4webapi[\\/])/,
               },
