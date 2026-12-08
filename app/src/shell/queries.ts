@@ -8,6 +8,7 @@ import { useMemo } from "react";
 import type { Api } from "../client/api.ts";
 import type { SignIn } from "../client/signin.ts";
 import type { Talk } from "../client/talk.ts";
+import type { Terminals } from "../surfaces/chat/terminals.ts";
 
 // What the window's frame reads of the installation. The routes read it
 // before they draw, so the hooks have it at once.
@@ -65,14 +66,24 @@ export function useTalk(): Talk {
   });
 }
 
-// Signs the person out. What was read as them goes once the window has
-// closed on them.
+// The terminals of the sessions' sandboxes that the window holds.
+export function useTerminals(): Terminals {
+  return useRouteContext({
+    from: "__root__",
+    select: (context) => context.terminals,
+  });
+}
+
+// Signs the person out. Their shells close, and what was read as them goes
+// once the window has closed on them.
 export function useSignOut() {
   const signIn = useSignIn();
+  const terminals = useTerminals();
   const router = useRouter();
   const queryClient = useQueryClient();
   return async () => {
     signIn.signOut();
+    terminals.closeAll();
     await router.invalidate();
     queryClient.clear();
   };

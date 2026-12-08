@@ -26,12 +26,16 @@ import styles from "./Workspace.module.css";
 // A panel that a surface can show: the title that names it to the person,
 // and what it is. One that is not the main panel is as wide as width, in
 // pixels, when it opens in a column of its own: next after the main panel
-// if it is beside it, and else after every other.
+// if it is beside it, and else after every other. One that names a panel
+// to open under opens there instead while that panel shows: usual names
+// the panel in most windows, and wide the one in a window with room for
+// more.
 export interface Shown {
   title: string;
   panel: ReactNode;
   width?: number;
   beside?: boolean;
+  under?: { usual?: string; wide?: string };
 }
 
 // A window with room for a panel more than usual.
@@ -91,9 +95,19 @@ export function Workspace({
     });
   };
   const open = (name: string) => {
-    const above = settings.closed[name];
+    const shows = (other?: string) =>
+      other !== undefined && layout.flat().includes(other);
+    const was = settings.closed[name];
+    // Until the person has put it somewhere, the panel opens where it
+    // says. One that had a column of its own gets one again.
+    const usually = panels[name]?.under?.[roomy ? "wide" : "usual"];
+    const above = shows(was || undefined)
+      ? was
+      : was !== "" && shows(usually)
+        ? usually
+        : undefined;
     arrange(
-      above && layout.flat().includes(above)
+      above
         ? under(layout, name, above)
         : panels[name]?.beside
           ? after(layout, name, main)

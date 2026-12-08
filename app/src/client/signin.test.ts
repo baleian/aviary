@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { afterEach, expect, test, vi } from "vitest";
-import type { Platform, Store } from "../platform/platform.ts";
+import type { Platform, Socket, Store } from "../platform/platform.ts";
 import { SignedOut, SignIn, SignInError } from "./signin.ts";
 
 const issuer = "https://idp.test/realms/company";
@@ -30,6 +30,7 @@ function world({
   let given = 0;
   const grants: URLSearchParams[] = [];
   const sent: (string | null)[] = [];
+  const sockets: string[][] = [];
   const left: URL[] = [];
   let lost = 0;
   const grant = () =>
@@ -73,6 +74,11 @@ function world({
   const platform: Platform = {
     server,
     fetch,
+    // The protocols that each socket offered.
+    socket: (_address, protocols) => {
+      sockets.push(protocols);
+      return {} as Socket;
+    },
     settings: store(),
     secrets: store(),
     drafts: store(),
@@ -87,7 +93,16 @@ function world({
       code: "the-code",
       state: left.at(-1)!.searchParams.get("state")!,
     });
-  return { platform, signIn, grants, sent, left, returned, lost: () => lost };
+  return {
+    platform,
+    signIn,
+    grants,
+    sent,
+    sockets,
+    left,
+    returned,
+    lost: () => lost,
+  };
 }
 
 // Signs the person in, as the app does across the provider's page.
@@ -183,6 +198,27 @@ test("renews a token that has expired", async () => {
     "refresh_token",
   ]);
   expect(w.grants[1]!.get("refresh_token")).toBe("refresh-1");
+});
+
+test("offers the person's token among the protocols of a socket, which has no header for it", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const w = world({ lifetime: 60 });
+  const signIn = await signedIn(w);
+  const address = "wss://aviary.test/v1/sessions/s/exec";
+  await signIn.socket(address, ["v5.channel.k8s.io"]);
+  // In base64url without padding, as Kubernetes' clients offer theirs.
+  const offered = (token: string) =>
+    `base64url.bearer.authorization.k8s.io.${btoa(token).replace(/=+$/, "")}`;
+  expect(w.sockets).toEqual([["v5.channel.k8s.io", offered("access-1")]]);
+  // A token that has expired is renewed first.
+  vi.advanceTimersByTime(45_000);
+  await signIn.socket(address, ["v5.channel.k8s.io"]);
+  expect(w.sockets[1]).toEqual(["v5.channel.k8s.io", offered("access-2")]);
+
+  // Where no one signs in, a socket offers its protocols alone.
+  const open = world({ auth: { issuers: [] } });
+  await open.signIn().socket(address, ["v5.channel.k8s.io"]);
+  expect(open.sockets).toEqual([["v5.channel.k8s.io"]]);
 });
 
 test("renews a token that the server refuses", async () => {

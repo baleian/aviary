@@ -13,7 +13,13 @@ import { decide, pacing, say } from "./example/a2a.ts";
 import { exampleFetch } from "./example/fetch.ts";
 import { accessToken, approve } from "./example/provider.ts";
 import { sessions, turns } from "./example/sessions.ts";
-import type { Platform, Store } from "./platform/platform.ts";
+import { exampleShell } from "./example/shell.ts";
+import type { Platform, Socket, Store } from "./platform/platform.ts";
+import { screens } from "./surfaces/chat/__mocks__/screen.ts";
+
+// No terminal draws in a test: its screen is one that a test reads and
+// types on.
+vi.mock("./surfaces/chat/screen.ts");
 
 function store(): Store {
   const kept = new Map<string, string>();
@@ -34,7 +40,8 @@ function device() {
 // is another, and on a device of its own unless on is one. A person who
 // leaves to sign in comes back at once, signed in, unless sent tells where
 // the provider sends them back to instead: left has the pages that they
-// left for.
+// left for, and sockets the sockets that were opened, each with the
+// protocols that it offered.
 function open(
   path: string,
   {
@@ -49,10 +56,16 @@ function open(
 ) {
   const history = createMemoryHistory({ initialEntries: [path] });
   const left: URL[] = [];
+  const sockets: { socket: Socket; protocols: string[] }[] = [];
   const platform: Platform = {
     ...on,
     server: "http://example.invalid",
     fetch: send,
+    socket(_address, protocols) {
+      const socket = exampleShell();
+      sockets.push({ socket, protocols });
+      return socket;
+    },
     client: async () => null,
     redirectUri: "http://app.example.invalid/callback",
     leave(page) {
@@ -62,7 +75,7 @@ function open(
     },
   };
   const app = render(<App platform={platform} history={history} />);
-  return { history, left, close: app.unmount };
+  return { history, left, sockets, close: app.unmount };
 }
 
 // The sidebar, which names who is signed in.
@@ -74,6 +87,7 @@ afterEach(() => {
   delete document.documentElement.dataset.theme;
   delete document.documentElement.dataset.font;
   pacing.ms = 0;
+  screens.length = 0;
   vi.unstubAllGlobals();
 });
 
@@ -1193,6 +1207,127 @@ test("moves a panel under the conversation and back, and the device keeps where 
   await waitFor(() => expect(gap()).toBe("horizontal"));
   await move("Move to a new column");
   await waitFor(() => expect(gap()).toBe("vertical"));
+});
+
+const lunch = sessions.find((other) => other.title === "점심 메뉴 추천")!;
+
+test("opens a terminal in the session's sandbox under the conversation, and again once its shell has ended", async () => {
+  const user = userEvent.setup();
+  const { sockets } = open(`/s/default/chat/${lunch.id}`);
+  const session = await screen.findByRole("region", { name: "점심 메뉴 추천" });
+  // No shell opens until the person opens a terminal.
+  expect(screen.queryByRole("region", { name: "Terminal" })).toBeNull();
+  const toggle = within(session).getByRole("button", { name: "Terminal" });
+  await user.click(toggle);
+  const terminal = await screen.findByRole("region", { name: "Terminal" });
+  expect(await within(terminal).findByText("Connected")).toBeTruthy();
+  expect(toggle.getAttribute("aria-pressed")).toBe("true");
+  // Under the conversation, which the session's panel is beside.
+  expect(
+    screen
+      .getAllByRole("separator")
+      .map((gap) => gap.getAttribute("aria-orientation")),
+  ).toContain("horizontal");
+  // The socket speaks the protocol of commands, and tells the person's
+  // token.
+  expect(sockets).toHaveLength(1);
+  expect(sockets[0]!.protocols[0]).toBe("v5.channel.k8s.io");
+  expect(sockets[0]!.protocols[1]).toMatch(
+    /^base64url\.bearer\.authorization\.k8s\.io\.[\w-]+$/,
+  );
+
+  // The person types on it at once, and it shows what the shell prints.
+  await waitFor(() => expect(terminal.textContent).toContain("~/workspace"));
+  expect(screens[0]!.focused).toBe(true);
+  screens[0]!.type("pwd\r");
+  await waitFor(() =>
+    expect(terminal.textContent).toContain("/home/workspace"),
+  );
+
+  // What a shell that has ended printed stays, until another opens.
+  screens[0]!.type("exit\r");
+  expect(await within(terminal).findByText("The shell ended")).toBeTruthy();
+  expect(within(terminal).queryByText("Connected")).toBeNull();
+  expect(terminal.textContent).toContain("/home/workspace");
+  await user.click(
+    within(terminal).getByRole("button", { name: "Open again" }),
+  );
+  expect(await within(terminal).findByText("Connected")).toBeTruthy();
+  expect(within(terminal).queryByText("The shell ended")).toBeNull();
+  expect(terminal.textContent).not.toContain("/home/workspace");
+  expect(sockets).toHaveLength(2);
+
+  // The panel closes as the others do, and the shell goes on.
+  await user.click(within(terminal).getByRole("button", { name: "Close" }));
+  expect(screen.queryByRole("region", { name: "Terminal" })).toBeNull();
+  expect(sockets[1]!.socket.readyState).toBe(1);
+  await user.click(toggle);
+  expect(
+    await within(
+      await screen.findByRole("region", { name: "Terminal" }),
+    ).findByText("Connected"),
+  ).toBeTruthy();
+  expect(sockets).toHaveLength(2);
+});
+
+test("keeps a session's shell while another session shows, where no terminal opens by itself", async () => {
+  const user = userEvent.setup();
+  const { sockets } = open(`/s/default/chat/${lunch.id}`);
+  const session = await screen.findByRole("region", { name: "점심 메뉴 추천" });
+  await user.click(within(session).getByRole("button", { name: "Terminal" }));
+  const terminal = () => screen.findByRole("region", { name: "Terminal" });
+  expect(await within(await terminal()).findByText("Connected")).toBeTruthy();
+  screens[0]!.type("echo kept\r");
+  await waitFor(async () =>
+    expect((await terminal()).textContent).toContain("kept\r\n"),
+  );
+
+  // Another session has no shell: the panel offers to open one.
+  await user.click(sidebar().getByRole("link", { name: /Fizz buzz in Go/ }));
+  await screen.findByRole("region", { name: "Fizz buzz in Go" });
+  await waitFor(async () =>
+    expect(
+      within(await terminal()).getByRole("button", {
+        name: "Open a terminal",
+      }),
+    ).toBeTruthy(),
+  );
+  expect(within(await terminal()).queryByText("Connected")).toBeNull();
+  expect((await terminal()).textContent).not.toContain("kept");
+  expect(sockets).toHaveLength(1);
+
+  // Back at the first, its shell runs as it was left.
+  await user.click(sidebar().getByRole("link", { name: /점심 메뉴 추천/ }));
+  await screen.findByRole("region", { name: "점심 메뉴 추천" });
+  await waitFor(async () =>
+    expect((await terminal()).textContent).toContain("kept\r\n"),
+  );
+  expect(within(await terminal()).getByText("Connected")).toBeTruthy();
+  expect(sockets[0]!.socket.readyState).toBe(1);
+
+  // Signing out closes it.
+  await user.click(await screen.findByRole("button", { name: "Ada Kim" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Sign out" }));
+  expect(await screen.findByText("Signed out")).toBeTruthy();
+  expect(sockets[0]!.socket.readyState).toBe(3);
+});
+
+test("opens no terminal for those who do not act in a session", async () => {
+  const on = device();
+  // The panel is open, as the person left it at a session of their own.
+  on.settings.write(
+    "aviary.settings",
+    JSON.stringify({ panels: "chat,terminal|session" }),
+  );
+  const { sockets } = open(ledger, { on });
+  const terminal = await screen.findByRole("region", { name: "Terminal" });
+  expect(
+    within(terminal).getByText(
+      "Only the session's owner and administrators open a terminal",
+    ),
+  ).toBeTruthy();
+  expect(within(terminal).queryByRole("button", { name: /Open/ })).toBeNull();
+  expect(sockets).toHaveLength(0);
 });
 
 test("folds a section of a panel into a line, which the device keeps", async () => {

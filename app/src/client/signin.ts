@@ -1,5 +1,5 @@
 import type * as OAuth from "oauth4webapi";
-import type { Fetch, Platform } from "../platform/platform.ts";
+import type { Fetch, Platform, Socket } from "../platform/platform.ts";
 import { Api, type Auth } from "./api.ts";
 
 // Signs a person in to the server with an OpenID Connect identity provider:
@@ -213,6 +213,27 @@ export class SignIn {
     return response;
   };
 
+  // Opens a socket to the server as the person who signed in. A socket
+  // has no header for their token, so the token, renewed if it expired, is
+  // among the protocols that the socket offers, as Kubernetes' clients
+  // offer theirs. Where no one is signed in the socket offers only the
+  // protocols.
+  readonly socket = async (
+    address: string,
+    protocols: string[],
+  ): Promise<Socket> => {
+    let tokens = this.#tokens();
+    if (tokens && expired(tokens)) {
+      tokens = (await this.#renew()) ? this.#tokens() : null;
+    }
+    return this.#platform.socket(
+      address,
+      tokens
+        ? [...protocols, bearerProtocol + base64url(tokens.access)]
+        : protocols,
+    );
+  };
+
   #send(
     input: RequestInfo | URL,
     init: RequestInit | undefined,
@@ -330,6 +351,18 @@ export class SignIn {
     this.#platform.secrets.write(TOKENS, null);
     return false;
   }
+}
+
+// What begins the protocol that a socket offers to tell its token.
+const bearerProtocol = "base64url.bearer.authorization.k8s.io.";
+
+// The text in base64url, without padding.
+function base64url(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  return btoa(String.fromCodePoint(...bytes))
+    .replaceAll("+", "-")
+    .replaceAll("/", "_")
+    .replace(/=+$/, "");
 }
 
 // A little before the token expires, for the time that a request takes.

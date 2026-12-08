@@ -33,14 +33,17 @@ import {
 import { NewChat } from "./surfaces/chat/NewChat.tsx";
 import { sessionQuery, turnsQuery } from "./surfaces/chat/queries.ts";
 import { SessionPanels } from "./surfaces/chat/SessionPanels.tsx";
+import type { Terminals } from "./surfaces/chat/terminals.ts";
 
 // What every route has: the server's API, what was read of it, the
-// sign-in of the person who reads it, and their talk with the agents.
+// sign-in of the person who reads it, their talk with the agents, and the
+// terminals that they opened in the sessions' sandboxes.
 export interface Context {
   api: Api;
   queryClient: QueryClient;
   signIn: SignIn;
   talk: Talk;
+  terminals: Terminals;
   drafts: Store;
 }
 

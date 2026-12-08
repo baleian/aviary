@@ -1,6 +1,6 @@
 import { useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { type ErrorComponentProps, useParams } from "@tanstack/react-router";
-import { FileDiff, PanelRight } from "lucide-react";
+import { FileDiff, PanelRight, SquareTerminal } from "lucide-react";
 import { Fragment, useEffect, useLayoutEffect, useRef } from "react";
 import type { Sent } from "../../client/a2a.ts";
 import { ended } from "../../client/turn.ts";
@@ -13,7 +13,9 @@ import {
   useMe,
   useSpace,
   useTalk,
+  useTerminals,
 } from "../../shell/queries.ts";
+import { actsIn } from "../../shell/roles.ts";
 import { usePanel } from "../../shell/arrangement.ts";
 import { IconButton } from "../../ui/IconButton.tsx";
 import { useSeen } from "../../ui/seen.ts";
@@ -152,13 +154,20 @@ export function Conversation() {
     }
   });
 
-  // Where callers sign in, the session's owner and administrators send to
-  // it. No one sends to a session that has ended.
-  const mine =
-    me.kind === "anyone" || me.admin || session.owner?.subject === me.subject;
+  // Those who act in the session send to it. No one sends to a session
+  // that has ended.
+  const mine = actsIn(me, session);
   const running = shown.find((turn) => turn.state === "running");
   const [info, toggleInfo] = usePanel("session");
   const [changes, toggleChanges] = usePanel("changes");
+  const [terminal, toggleTerminal] = usePanel("terminal");
+  const terminals = useTerminals();
+  // Whether a terminal opens in the session's sandbox.
+  const shell =
+    mine &&
+    !session.ended_at &&
+    session.sandbox !== undefined &&
+    session.sandbox !== "lost";
   const draft = useDraft(id);
   const stop = (turn: string) => void talk.stop(session.agent_id, id, turn);
 
@@ -191,6 +200,19 @@ export function Conversation() {
             pressed={changes}
             onClick={toggleChanges}
           />
+          {(shell || terminal) && (
+            <IconButton
+              label="Terminal"
+              glyph={SquareTerminal}
+              pressed={terminal}
+              onClick={() => {
+                // Opening the panel opens the session's terminal too, if
+                // one opens there.
+                if (!terminal && shell) terminals.open(id);
+                toggleTerminal();
+              }}
+            />
+          )}
           <IconButton
             label="Session"
             glyph={PanelRight}

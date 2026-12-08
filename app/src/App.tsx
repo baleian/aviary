@@ -4,11 +4,13 @@ import { type RouterHistory, RouterProvider } from "@tanstack/react-router";
 import { useState } from "react";
 import { A2A } from "./client/a2a.ts";
 import { Api, titleOf } from "./client/api.ts";
+import { execProtocol, shellAddress } from "./client/shell.ts";
 import { SignIn } from "./client/signin.ts";
 import { Talk } from "./client/talk.ts";
 import type { Platform } from "./platform/platform.ts";
 import { createAppRouter } from "./routes.tsx";
 import { SettingsProvider } from "./shell/SettingsProvider.tsx";
+import { Terminals } from "./surfaces/chat/terminals.ts";
 
 // The app, where platform runs it, on the server that platform reaches.
 export function App({
@@ -19,8 +21,12 @@ export function App({
   history?: RouterHistory;
 }) {
   const [{ queryClient, router }] = useState(() => {
-    // A person whose sign-in is lost signs in again where they are.
-    const signIn = new SignIn(platform, () => void router.invalidate());
+    // A person whose sign-in is lost signs in again where they are, and
+    // the shells that they opened close.
+    const signIn = new SignIn(platform, () => {
+      terminals.closeAll();
+      void router.invalidate();
+    });
     // A request that fails shows at once, with a way to try again.
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
@@ -43,8 +49,12 @@ export function App({
       (session, title) =>
         void api.retitle(session, titleOf(title)).catch(() => {}),
     );
+    // A shell in a session's sandbox, as the person who signed in.
+    const terminals = new Terminals((session) =>
+      signIn.socket(shellAddress(platform.server, session), [execProtocol]),
+    );
     const router = createAppRouter(
-      { api, queryClient, signIn, talk, drafts: platform.drafts },
+      { api, queryClient, signIn, talk, terminals, drafts: platform.drafts },
       history,
     );
     return { queryClient, router };
