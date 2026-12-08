@@ -117,9 +117,9 @@ func (l *listing) focusOn(id string) {
 }
 
 func (l *listing) load() tea.Cmd {
-	e, me, space, agents, known := l.env, l.env.me, l.space, l.kind == agentsKind, l.env.a2aKnown
+	e, space, agents, known := l.env, l.space, l.kind == agentsKind, l.env.a2aKnown
 	return func() tea.Msg {
-		h, err := holdings(e, me, space)
+		h, err := holdings(e, space)
 		var harnesses []string
 		var a2a *string
 		if err == nil && agents {
@@ -182,9 +182,13 @@ func (l *listing) follow(change spaceChange) tea.Cmd {
 }
 
 // checkNew returns the commands that check the providers or MCP servers that
-// the listing has not checked, each telling its end as it comes.
+// the listing has not checked, each telling its end as it comes. Only the
+// space's editors check them.
 func (l *listing) checkNew() tea.Cmd {
 	e := l.env
+	if !edits(e.me, l.space) {
+		return nil
+	}
 	if l.begun == nil {
 		l.begun, l.status = map[string]bool{}, map[string]string{}
 	}
@@ -452,32 +456,21 @@ func (l *listing) fill() {
 	var ids []string
 	switch l.kind {
 	case agentsKind:
-		// Only the editors list the providers, whose names the column shows.
-		named := edits(l.env.me, l.space)
-		heads := []string{"Agent", "Harness", "Model", "Model provider", "Open sessions"}
 		for _, a := range l.held.agents {
 			open := ""
 			if a.OpenSessions > 0 {
 				open = strconv.Itoa(a.OpenSessions)
 			}
 			ids = append(ids, a.ID)
-			if named {
-				cells = append(cells, []string{a.Name, a.Harness, a.Model, mutedStyle.Render(l.held.providerName(a.Provider)), open})
-			} else {
-				cells = append(cells, []string{a.Name, a.Harness, a.Model, open})
-			}
+			cells = append(cells, []string{a.Name, a.Harness, a.Model, mutedStyle.Render(l.held.providerName(a.Provider)), open})
 		}
-		flex := 3
-		if !named {
-			heads, flex = append(heads[:3:3], heads[4]), 2
-		}
-		l.list.setTable(heads, cells, flex, ids)
+		l.list.setTable([]string{"Agent", "Harness", "Model", "Model provider", "Open sessions"}, cells, 3, ids)
 	case providersKind:
 		for _, p := range l.held.providers {
 			ids = append(ids, p.ID)
 			cells = append(cells, []string{p.Name, p.URL, mutedStyle.Render(keyBrief(p)), l.statusCell(p.ID)})
 		}
-		l.list.setTable([]string{"Model provider", "URL", "Key", "Status"}, cells, 1, ids)
+		l.setChecked([]string{"Model provider", "URL", "Key", "Status"}, cells, 1, ids)
 	case serversKind:
 		names := serverNamesShown(l.held.servers)
 		for i, s := range l.held.servers {
@@ -488,8 +481,21 @@ func (l *listing) fill() {
 			ids = append(ids, s.ID)
 			cells = append(cells, []string{names[i], s.Transport, mutedStyle.Render(where), status})
 		}
-		l.list.setTable([]string{"MCP server", "Transport", "Where", "Status"}, cells, 2, ids)
+		l.setChecked([]string{"MCP server", "Transport", "Where", "Status"}, cells, 2, ids)
 	}
+}
+
+// setChecked sets the table of providers or MCP servers, whose last column
+// is the status of each one's check: without it for a caller who does not
+// check them.
+func (l *listing) setChecked(heads []string, cells [][]string, flex int, ids []string) {
+	if !edits(l.env.me, l.space) {
+		heads = heads[:len(heads)-1]
+		for i, row := range cells {
+			cells[i] = row[:len(row)-1]
+		}
+	}
+	l.list.setTable(heads, cells, flex, ids)
 }
 
 // details returns the fields of the resource under the cursor.
@@ -522,14 +528,9 @@ func (l *listing) view(width, height int) string {
 	return strings.Join([]string{l.list.view(width-1, rows), "", box}, "\n")
 }
 
-// empty says that the space holds none of the kind, and why the caller might
-// not see some.
+// empty says that the space holds none of the kind.
 func (l *listing) empty() string {
-	none := [...]string{"The space has no agents.", "The space has no model providers.", "The space has no MCP servers."}[l.kind]
-	if l.kind != agentsKind && !edits(l.env.me, l.space) {
-		return "Only the space's editors see its model providers and MCP servers."
-	}
-	return none
+	return [...]string{"The space has no agents.", "The space has no model providers.", "The space has no MCP servers."}[l.kind]
 }
 
 func (l *listing) hints() []hint {
@@ -570,7 +571,7 @@ func (l *listing) help() []helpSection {
 func (l *listing) capturing() bool { return l.confirming || l.list.filtering }
 
 // providerName returns the name of the provider with the ID, or empty if
-// the caller does not see it.
+// it is not read yet.
 func (h held) providerName(id string) string {
 	for _, p := range h.providers {
 		if p.ID == id {
@@ -580,8 +581,7 @@ func (h held) providerName(id string) string {
 	return ""
 }
 
-// modelOf returns the agent's model, and its provider's name if the caller
-// sees it.
+// modelOf returns the agent's model, and its provider's name if it is read.
 func (h held) modelOf(a v1.Agent) string {
 	if name := h.providerName(a.Provider); name != "" {
 		return a.Model + mutedStyle.Render(" of ") + name
@@ -589,8 +589,8 @@ func (h held) modelOf(a v1.Agent) string {
 	return a.Model
 }
 
-// serverNames returns the names of the MCP servers with the IDs, or how many
-// they are if the caller sees none of them.
+// serverNames returns the names of the agent's MCP servers, as the space's
+// list shows them.
 func (h held) serverNames(a v1.Agent) []string {
 	var names []string
 	shown := serverNamesShown(h.servers)
@@ -601,12 +601,9 @@ func (h held) serverNames(a v1.Agent) []string {
 			}
 		}
 	}
-	if len(names) == 0 && len(a.McpServerNames) > 0 {
-		// The caller cannot list the servers, and the agent tells their names.
+	if len(names) == 0 {
+		// The servers are not read yet, and the agent tells their names.
 		return a.McpServerNames
-	}
-	if len(names) == 0 && len(a.McpServers) > 0 {
-		return []string{strconv.Itoa(len(a.McpServers))}
 	}
 	return names
 }
@@ -828,9 +825,9 @@ func newSecretStore(e *env, space v1.Space) *secretStore {
 func (s *secretStore) title() string { return "Secret store" }
 
 func (s *secretStore) init() tea.Cmd {
-	e, me, space := s.env, s.env.me, s.space
+	e, space := s.env, s.space
 	load := func() tea.Msg {
-		h, err := holdings(e, me, space)
+		h, err := holdings(e, space)
 		return toMsg{s, listingLoaded{held: h, err: err}}
 	}
 	return tea.Batch(load, s.verify())
@@ -894,7 +891,7 @@ func (s *secretStore) view(width, height int) string {
 	default:
 		named := s.held.keysNamed()
 		if len(named) == 0 {
-			lines = append(lines, " "+mutedStyle.Render("None of the values that you see name a key."))
+			lines = append(lines, " "+mutedStyle.Render("None of the space's values names a key."))
 		}
 		for _, n := range named {
 			mark := "  "

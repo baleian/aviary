@@ -322,27 +322,27 @@ func TestOpeningASpaceByName(t *testing.T) {
 	shows(t, a, `you see no space named "team-b"`)
 }
 
-// A member of a space sees its agents, but not its providers, and is told
-// why.
-func TestAMemberSeesAgents(t *testing.T) {
+// A member of a space sees what it holds, without the checks that only its
+// editors make.
+func TestAMemberSeesWhatASpaceHolds(t *testing.T) {
 	responses := installation()
-	forbidden := refusal{http.StatusForbidden, v1.Error{Code: "forbidden", Message: "the caller may not do this"}}
-	responses["GET /v1/providers?space=default"] = forbidden
-	responses["GET /v1/mcp-servers?space=default"] = forbidden
-	helper := reviewer
-	helper.Space = "default"
+	helper, provider, server := reviewer, models, docs
+	helper.Space, provider.Space, server.Space = "default", "default", "default"
 	responses["GET /v1/agents?space=default"] = v1.Agents{Agents: []v1.Agent{helper}}
-	_, api := serve(t, responses)
+	responses["GET /v1/providers?space=default"] = v1.Providers{Providers: []v1.Provider{provider}}
+	responses["GET /v1/mcp-servers?space=default"] = v1.McpServers{McpServers: []v1.McpServer{server}}
+	fake, api := serve(t, responses)
 	a := open(t, api, "default")
-	shows(t, a, "your role: member", "Agents            1    reviewer", "Model providers   -", "MCP servers       -",
-		"Only the space's editors see and change its model providers and MCP servers.")
+	shows(t, a, "your role: member", "Agents            1    reviewer", "Model providers   1    models", "MCP servers       1    docs")
 	press(t, a, "a")
-	shows(t, a, "opencode", "big", "MCP servers   1")
-	if strings.Contains(screenOf(a), "big of") || strings.Contains(screenOf(a), "Refused") {
-		t.Errorf("the agent names a provider that the member does not see:\n%s", screenOf(a))
-	}
+	shows(t, a, "opencode", "big", "provider models", "docs")
 	press(t, a, "esc", "p")
-	shows(t, a, "Only the space's editors see its model providers and MCP servers.")
+	shows(t, a, "https://models.example.com/v1", "key openai of the secret store", "x-team: a")
+	press(t, a, "esc", "m")
+	shows(t, a, "https://docs.example.com/mcp")
+	if strings.Contains(screenOf(a), "Status") || fake.called("POST /v1/providers/check") || fake.called("POST /v1/mcp-servers/check") {
+		t.Errorf("a member checks what only the space's editors check:\n%s", screenOf(a))
+	}
 }
 
 // A caller without a token is told how to sign in.
