@@ -1,7 +1,7 @@
 // A client of an installation's API under /v1. The types are the API's
 // responses, as its reference describes them.
 import type { Fetch } from "../platform/platform.ts";
-import { parseSseStream } from "@a2a-js/sdk";
+import { EventSourceParserStream } from "eventsource-parser/stream";
 
 // How callers sign in to the API.
 export interface Auth {
@@ -142,6 +142,30 @@ export interface Uploaded {
   size: number;
   created_at: string;
 }
+
+// How full the context of a session's harness is: the tokens in it, of the
+// size of the model's window, if the harness tells that.
+export interface Context {
+  used: number;
+  size?: number;
+}
+
+// What the server tells of a session that is followed: the session as it
+// is and as it changes, a turn that was queued, by its task, with its
+// number in the session and who sent it, how full the context of the
+// session's harness is, and how the session's sandbox is readied for a
+// turn: it starts or wakes, and then it is ready, or the turn has ended
+// before. id is the event's, from which a later stream goes on.
+export type SessionEvent = { id?: string } & (
+  | { type: "session"; session: Session }
+  | { type: "task"; task: string; seq: number; sender?: Person }
+  | { type: "context"; context: Context }
+  | {
+      type: "sandbox";
+      task: string;
+      state: "starting" | "waking" | "ready" | "ended";
+    }
+);
 
 // What was read of a file: its bytes, or the first of them, and how large
 // the whole file is, unless the API's answer did not show it.
@@ -429,7 +453,7 @@ export class Api {
     );
     if (!response.ok) throw await refusal(response);
     return (async function* () {
-      for await (const { type, data } of parseSseStream(response)) {
+      for await (const { event: type, data } of events(response)) {
         const told = JSON.parse(data) as object;
         if (type === "session") yield { type, session: told as Session };
         else if (type === "deleted") {
@@ -441,6 +465,57 @@ export class Api {
           type === "mcp_server"
         ) {
           yield { type };
+        }
+      }
+    })();
+  }
+
+  // Opens the stream of the session's events, and resolves once it is
+  // open, with the events as the server tells them until the stream ends.
+  // after is the ID of the last event that a stream before told, from
+  // which this one goes on: without it, the stream tells what happens
+  // from now.
+  async sessionEvents(
+    session: string,
+    after: string | undefined,
+    signal: AbortSignal,
+  ): Promise<AsyncGenerator<SessionEvent>> {
+    const send = this.#fetch;
+    const response = await send(
+      `${this.#base}/v1/sessions/${encodeURIComponent(session)}/events`,
+      {
+        headers: {
+          accept: "text/event-stream",
+          ...(after && { "last-event-id": after }),
+        },
+        signal,
+      },
+    );
+    if (!response.ok) throw await refusal(response);
+    return (async function* (): AsyncGenerator<SessionEvent> {
+      for await (const { event: type, id, data } of events(response)) {
+        const told = JSON.parse(data) as object;
+        if (type === "session") yield { type, session: told as Session };
+        else if (type === "context") {
+          yield { type, id, context: told as Context };
+        } else if (type === "sandbox") {
+          yield {
+            type,
+            id,
+            ...(told as Pick<
+              SessionEvent & { type: "sandbox" },
+              "task" | "state"
+            >),
+          };
+        } else if (type === undefined || type === "task") {
+          yield {
+            type: "task",
+            id,
+            ...(told as Pick<
+              SessionEvent & { type: "task" },
+              "task" | "seq" | "sender"
+            >),
+          };
         }
       }
     })();
@@ -494,4 +569,21 @@ async function refusal(response: Response): Promise<ApiError> {
   }
   const said = text.trim().split("\n", 1)[0] || response.statusText;
   return new ApiError(response.status, "", said || `HTTP ${response.status}`);
+}
+
+// The events of a response that streams them, as the server sends each.
+async function* events(response: Response) {
+  const reader = response
+    .body!.pipeThrough(new TextDecoderStream())
+    .pipeThrough(new EventSourceParserStream())
+    .getReader();
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return;
+      yield value;
+    }
+  } finally {
+    reader.releaseLock();
+  }
 }

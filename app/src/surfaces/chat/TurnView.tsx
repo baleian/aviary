@@ -21,17 +21,20 @@ import { amount, lasted } from "./when.ts";
 // A turn: the message that began it, and then what the agent said, with
 // what it thought and did before each thing that it said folded into a
 // line. mine tells whether the person who reads sent the message.
-// onCancel takes a message back that still waits for its turn, and
+// readying tells how the session's sandbox is readied for the turn, while
+// it is. onCancel takes a message back that still waits for its turn, and
 // onAnswer answers a request of the turn with one of its options: both
 // for those who may act in the session.
 export function TurnView({
   turn,
   mine,
+  readying,
   onCancel,
   onAnswer,
 }: {
   turn: Turn;
   mine: boolean;
+  readying?: "starting" | "waking";
   onCancel?: () => void;
   onAnswer?: (request: string, option: string) => Promise<void>;
 }) {
@@ -61,9 +64,16 @@ export function TurnView({
         {text && <div className={styles.bubble}>{text}</div>}
         {turn.state === "queued" && (
           <span className={styles.under}>
-            <Dot state="queued" />
-            {/* The server has not told the turn of the message yet. */}
-            {turn.seq === 0 ? "Sending" : "Queued"}
+            <Dot state={readying ? "running" : "queued"} silent={!!readying} />
+            {/* The server has not told the turn of the message yet, or its
+                sandbox is readied for it, or it waits for its turn. */}
+            {turn.seq === 0
+              ? "Sending"
+              : readying === "starting"
+                ? "Starting a sandbox"
+                : readying === "waking"
+                  ? "Waking the sandbox"
+                  : "Queued"}
             {turn.seq > 0 && onCancel && (
               <button type="button" onClick={onCancel}>
                 Cancel

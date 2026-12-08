@@ -2,7 +2,7 @@ import type { Uploaded } from "../client/api.ts";
 import type { Fetch } from "../platform/platform.ts";
 import { ended } from "../client/turn.ts";
 import { converse } from "./a2a.ts";
-import { changed, watch } from "./events.ts";
+import { changed, follow, watch } from "./events.ts";
 import { agents, id, me, spaces } from "./installation.ts";
 import { sessions, turns } from "./sessions.ts";
 import { accessToken, issuer, provide } from "./provider.ts";
@@ -84,6 +84,12 @@ export const exampleFetch: Fetch = async (input, init) => {
       )
       .slice(0, Number(searchParams.get("limit") ?? 20));
     return Response.json({ sessions: page });
+  }
+  const followed = /^\/v1\/sessions\/([^/]+)\/events$/.exec(pathname);
+  if (method === "GET" && followed) {
+    const session = sessions.find((other) => other.id === followed[1]);
+    if (!session) return notFound("no such session");
+    return follow(session, init?.signal);
   }
   const kept = /^\/v1\/agents\/([^/]+)\/files$/.exec(pathname);
   if (method === "POST" && kept) {

@@ -173,6 +173,45 @@ test("uploads a file for a message to an agent, and reads a file back", async ()
   expect(await api.read(kept.url, 3)).toMatchObject({ size: 0 });
 });
 
+test("follows the events of a session, from the last that a stream before told", async () => {
+  const session = { id: "a-session", agent_id: "an-agent", sandbox: "awake" };
+  const { send, requests } = answering(
+    () =>
+      new Response(
+        [
+          `event: session\ndata: ${JSON.stringify(session)}\n\n`,
+          `id: 7-0\nevent: task\ndata: {"task": "a-task", "seq": 2}\n\n`,
+          // What the server sends to keep the stream open.
+          `: still here\n\n`,
+          `id: 8-0\nevent: sandbox\ndata: {"task": "a-task", "state": "waking"}\n\n`,
+          `id: 9-0\nevent: context\ndata: {"used": 18342, "size": 258400}\n\n`,
+          // An event of a kind that the app does not know.
+          `id: 10-0\nevent: later\ndata: {}\n\n`,
+        ].join(""),
+        { headers: { "content-type": "text/event-stream" } },
+      ),
+  );
+  const api = new Api("http://api.test", send);
+  const events = await api.sessionEvents(
+    "a-session",
+    "6-0",
+    new AbortController().signal,
+  );
+  expect(requests[0]!.url).toBe("http://api.test/v1/sessions/a-session/events");
+  expect(requests[0]!.headers.get("last-event-id")).toBe("6-0");
+  const told = [];
+  for await (const event of events) told.push(event);
+  expect(told).toEqual([
+    { type: "session", session },
+    { type: "task", id: "7-0", task: "a-task", seq: 2 },
+    { type: "sandbox", id: "8-0", task: "a-task", state: "waking" },
+    { type: "context", id: "9-0", context: { used: 18342, size: 258400 } },
+  ]);
+  // A stream that does not go on from another names no event.
+  await api.sessionEvents("a-session", undefined, new AbortController().signal);
+  expect(requests[1]!.headers.has("last-event-id")).toBe(false);
+});
+
 test("ends a session, or says why the API did not", async () => {
   const session = { id: "a-session", ended_at: "2026-12-01T09:10:00Z" };
   const { send, requests } = answering(() => Response.json(session));

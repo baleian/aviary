@@ -15,6 +15,7 @@ import sheet from "../../ui/sheet.module.css";
 import { agentsQuery } from "../agents/queries.ts";
 import { Composer } from "./Composer.tsx";
 import styles from "./Conversation.module.css";
+import { useReadying, useSessionEvents } from "./events.ts";
 import { sessionQuery, turnsQuery } from "./queries.ts";
 import { SandboxState } from "./SandboxState.tsx";
 import { SessionTitle } from "./SessionTitle.tsx";
@@ -35,6 +36,8 @@ export function Conversation() {
   const agent = agents.find((other) => other.id === session.agent_id);
   const talk = useTalk();
   const { turns, read, shown } = useTurns(id);
+  useSessionEvents(space, session);
+  const readying = useReadying(id);
 
   // The turns that go on are followed, those of other clients too.
   const agentId = session.agent_id;
@@ -146,7 +149,9 @@ export function Conversation() {
         <span className={styles.state}>
           {session.ended_at
             ? "Ended"
-            : session.sandbox && <SandboxState session={session} />}
+            : (session.sandbox || readying) && (
+                <SandboxState session={session} readying={readying} />
+              )}
         </span>
         <span className={styles.tools}>
           <IconButton
@@ -194,6 +199,7 @@ export function Conversation() {
               key={turn.id}
               turn={turn}
               mine={!turn.sender || turn.sender.subject === me.subject}
+              readying={readying?.turn === turn.id ? readying.state : undefined}
               onCancel={mine ? () => stop(turn.id) : undefined}
               onAnswer={
                 mine

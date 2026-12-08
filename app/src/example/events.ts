@@ -1,17 +1,64 @@
-// What changes in the example installation's spaces, as the API streams it
-// to those that watch a space.
+// What changes in the example installation's spaces and what happens in
+// its sessions, as the API streams it to those that watch a space or
+// follow a session.
 import type { Session } from "../client/api.ts";
 import { agents } from "./installation.ts";
 
 // The streams that are open, by the space that each watches.
 const watching = new Map<string, Set<(name: string, data: object) => void>>();
 
-// Tells those that watch the session's space the session as it is now.
+// The streams that are open of each session's events, and how many
+// events they were told, which numbers the next.
+const following = new Map<string, Set<(name: string, data: object) => void>>();
+let numbered = 0;
+
+// Tells those that watch the session's space, and those that follow the
+// session, the session as it is now.
 export function changed(session: Session) {
   const agent = agents.find((other) => other.id === session.agent_id);
   for (const tell of watching.get(agent?.space ?? "") ?? []) {
     tell("session", session);
   }
+  happened(session.id, "session", session);
+}
+
+// Tells those that follow the session what happened in it: a task that
+// was queued, how its sandbox is readied, how full its context is.
+export function happened(session: string, name: string, data: object) {
+  for (const tell of following.get(session) ?? []) tell(name, data);
+}
+
+// Answers with the stream of the session's events: the session as it is,
+// and then what happens in it until the signal of its request aborts.
+export function follow(
+  session: Session,
+  signal?: AbortSignal | null,
+): Response {
+  const streams = following.get(session.id) ?? new Set();
+  following.set(session.id, streams);
+  const encoder = new TextEncoder();
+  const body = new ReadableStream<Uint8Array>({
+    start(stream) {
+      // The session as it is has no number: a stream does not go on from
+      // it.
+      const tell = (name: string, data: object) =>
+        stream.enqueue(
+          encoder.encode(
+            (name === "session" ? "" : `id: ${++numbered}\n`) +
+              `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`,
+          ),
+        );
+      tell("session", session);
+      streams.add(tell);
+      signal?.addEventListener("abort", () => {
+        streams.delete(tell);
+        stream.error(signal.reason);
+      });
+    },
+  });
+  return new Response(body, {
+    headers: { "content-type": "text/event-stream" },
+  });
 }
 
 // Answers with the stream of what changes in the space, which is open

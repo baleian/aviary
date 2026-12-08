@@ -10,6 +10,7 @@ import { IconButton } from "../../ui/IconButton.tsx";
 import { Mark } from "../../ui/Mark.tsx";
 import sheet from "../../ui/sheet.module.css";
 import { agentsQuery } from "../agents/queries.ts";
+import { useContext, useReadying } from "./events.ts";
 import { sessionQuery } from "./queries.ts";
 import { SandboxState } from "./SandboxState.tsx";
 import styles from "./SessionInfo.module.css";
@@ -27,7 +28,8 @@ export function SessionInfo() {
   const agents = useSuspenseQuery(agentsQuery(api, space)).data;
   const agent = agents.find((other) => other.id === session.agent_id);
   const { usage, owner } = session;
-  const sandbox = <SandboxState session={session} />;
+  const context = useContext(id);
+  const sandbox = <SandboxState session={session} readying={useReadying(id)} />;
   return (
     <section className={`${sheet.sheet} ${styles.info}`} aria-label="Session">
       <header className={styles.head}>
@@ -39,26 +41,45 @@ export function SessionInfo() {
           <Section name="session:sandbox" title="Sandbox" summary={sandbox}>
             <Row name="State">{sandbox}</Row>
           </Section>
-          {usage && (
+          {(usage || context) && (
             <Section
               name="session:usage"
               title="Usage"
-              summary={amount(usage.total_tokens ?? 0)}
+              summary={amount(usage?.total_tokens ?? 0)}
             >
-              <Row name="Tokens in">{amount(usage.input_tokens ?? 0)}</Row>
-              <Row name="Tokens out">{amount(usage.output_tokens ?? 0)}</Row>
-              {usage.thought_tokens !== undefined && (
-                <Row name="Thought">{amount(usage.thought_tokens)}</Row>
-              )}
-              {usage.cached_read_tokens !== undefined && (
-                <Row name="Read from cache">
-                  {amount(usage.cached_read_tokens)}
+              {context && (
+                // How full the context is, as how much of the line is
+                // filled.
+                <Row
+                  name="Context"
+                  filled={
+                    context.size ? context.used / context.size : undefined
+                  }
+                >
+                  {amount(context.used)}
+                  {context.size ? ` / ${amount(context.size)}` : ""}
                 </Row>
               )}
-              {usage.cached_write_tokens !== undefined && (
-                <Row name="Written to cache">
-                  {amount(usage.cached_write_tokens)}
-                </Row>
+              {usage && (
+                <>
+                  <Row name="Tokens in">{amount(usage.input_tokens ?? 0)}</Row>
+                  <Row name="Tokens out">
+                    {amount(usage.output_tokens ?? 0)}
+                  </Row>
+                  {usage.thought_tokens !== undefined && (
+                    <Row name="Thought">{amount(usage.thought_tokens)}</Row>
+                  )}
+                  {usage.cached_read_tokens !== undefined && (
+                    <Row name="Read from cache">
+                      {amount(usage.cached_read_tokens)}
+                    </Row>
+                  )}
+                  {usage.cached_write_tokens !== undefined && (
+                    <Row name="Written to cache">
+                      {amount(usage.cached_write_tokens)}
+                    </Row>
+                  )}
+                </>
               )}
             </Section>
           )}
@@ -109,10 +130,30 @@ export function SessionInfo() {
   );
 }
 
-// A fact of the session in a line: its name, and what it is.
-function Row({ name, children }: { name: string; children: ReactNode }) {
+// A fact of the session in a line: its name, and what it is. filled is
+// how much of something the fact is, from nothing to all of it, which the
+// line shows as how much of it is filled.
+function Row({
+  name,
+  filled,
+  children,
+}: {
+  name: string;
+  filled?: number;
+  children: ReactNode;
+}) {
+  const part = `${Math.min(Math.max(filled ?? 0, 0), 1) * 100}%`;
   return (
-    <div className={styles.row}>
+    <div
+      className={styles.row}
+      style={
+        filled === undefined
+          ? undefined
+          : {
+              background: `linear-gradient(to right, var(--fill-2) ${part}, var(--fill) ${part})`,
+            }
+      }
+    >
       <span>{name}</span>
       <b>{children}</b>
     </div>

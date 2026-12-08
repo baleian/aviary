@@ -665,6 +665,14 @@ test("sends a message, and reads the answer as the agent gives it", async () => 
   expect(
     within(session).getByText("1.2k in · 60 out", { exact: false }),
   ).toBeTruthy();
+  // How full the context of the session's harness is, as the harness told
+  // when the turn ended.
+  const context = await within(
+    screen.getByRole("region", { name: "Session" }),
+  ).findByText("Context");
+  expect(context.parentElement!.textContent).toMatch(
+    /^Context\d+\.\dk \/ 200\.0k$/,
+  );
 });
 
 test("stops a turn, and takes back a message that waits", async () => {
@@ -674,7 +682,9 @@ test("stops a turn, and takes back a message that waits", async () => {
   const session = await screen.findByRole("region", { name: "점심 메뉴 추천" });
   const field = within(session).getByRole("textbox");
   await user.type(field, "하나{Enter}");
-  await within(session).findByText("echo ok");
+  // The session's sandbox wakes for the turn, and then the turn runs.
+  expect(await within(session).findByText("Waking the sandbox")).toBeTruthy();
+  await within(session).findByRole("button", { name: "Stop" });
   // A message to a session whose turn runs waits for that turn.
   await user.type(field, "둘{Enter}");
   expect(await within(session).findByText("Queued")).toBeTruthy();

@@ -3,7 +3,7 @@
 // and says what it was told: enough to see a turn run.
 import type { Approval, Part, Person, Session, Turn } from "../client/api.ts";
 import { after, ended, type TurnEvent } from "../client/turn.ts";
-import { changed } from "./events.ts";
+import { changed, happened } from "./events.ts";
 import { agents, id, me } from "./installation.ts";
 import { sessions, turns } from "./sessions.ts";
 
@@ -203,6 +203,7 @@ function begin(
   };
   told.push(turn);
   keep(turn);
+  happened(session.id, "task", { task: turn.id, seq: turn.seq, sender });
   // The agent says what it was told, and names the files that it got.
   const text = parts.flatMap((part) => part.text ?? []).join("\n");
   const files = parts.flatMap((part) =>
@@ -330,6 +331,19 @@ async function run(turn: string, said: string, before?: Promise<void>) {
   let free = before === undefined;
   void before?.then(() => (free = true));
   while (!free && !stopped.has(turn)) await pause(5);
+  // The session's sandbox wakes for the turn, and for its first turn a
+  // new one starts.
+  const session = sessionOf(turn);
+  const first = turns.get(session.id)![0]!.id === turn;
+  happened(session.id, "sandbox", {
+    task: turn,
+    state: first ? "starting" : "waking",
+  });
+  await pause(pacing.ms * 6);
+  happened(session.id, "sandbox", {
+    task: turn,
+    state: stopped.has(turn) ? "ended" : "ready",
+  });
   const steps: [string, TurnEvent["data"]][] = [
     ["turn.started", {}],
     ["thought.delta", { text: "The person wants an answer", begins: true }],
@@ -366,6 +380,11 @@ async function run(turn: string, said: string, before?: Promise<void>) {
     happen(turn, "turn.completed", {
       stop_reason: "end_turn",
       usage: { total_tokens: 1260, input_tokens: 1200, output_tokens: 60 },
+    });
+    // The harness tells how full its context is as the turn ends.
+    happened(session.id, "context", {
+      used: 18_400 + 1_260 * found(turn)!.seq,
+      size: 200_000,
     });
   }
   tell(turn, null);

@@ -1,9 +1,10 @@
 // @vitest-environment node
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { say } from "../example/a2a.ts";
 import { exampleFetch } from "../example/fetch.ts";
 import { accessToken } from "../example/provider.ts";
 import { sessions } from "../example/sessions.ts";
-import { Api, ApiError } from "./api.ts";
+import { Api, ApiError, type SessionEvent } from "./api.ts";
 import { again, follow } from "./events.ts";
 
 beforeEach(() => void (again.ms = 1));
@@ -98,5 +99,43 @@ test("tells what changes in a space", async () => {
   aborter.abort();
   await expect(
     api.spaceEvents("nowhere", new AbortController().signal),
+  ).rejects.toMatchObject({ status: 404 });
+});
+
+test("tells what happens in a session: the turns that are queued, how its sandbox is readied, how full its context is", async () => {
+  const send: typeof fetch = (input, init) => {
+    const headers = new Headers(init?.headers);
+    headers.set("authorization", `Bearer ${accessToken}`);
+    return exampleFetch(input, { ...init, headers });
+  };
+  const api = new Api("http://example.invalid", send);
+  const aborter = new AbortController();
+  const session = sessions.find((other) => other.title === "Fizz buzz in Go")!;
+  const events = await api.sessionEvents(session.id, undefined, aborter.signal);
+  // The session as it is, first.
+  expect((await events.next()).value).toEqual({ type: "session", session });
+  const by = { issuer: "idp", subject: "jiwoo", name: "Jiwoo Han" };
+  const turn = say(session.id, "And in Rust?", by);
+  const told: SessionEvent[] = [];
+  for await (const event of events) {
+    // The session is told again as it changes.
+    if (event.type !== "session") told.push(event);
+    if (event.type === "context") break;
+  }
+  aborter.abort();
+  expect(told).toEqual([
+    { type: "task", id: told[0]!.id, task: turn.id, seq: turn.seq, sender: by },
+    { type: "sandbox", id: told[1]!.id, task: turn.id, state: "waking" },
+    { type: "sandbox", id: told[2]!.id, task: turn.id, state: "ready" },
+    {
+      type: "context",
+      id: told[3]!.id,
+      context: { used: 18_400 + 1_260 * turn.seq, size: 200_000 },
+    },
+  ]);
+  // Each has an ID, from which a later stream goes on.
+  expect(new Set(told.map((event) => event.id)).size).toBe(4);
+  await expect(
+    api.sessionEvents("no-session", undefined, new AbortController().signal),
   ).rejects.toMatchObject({ status: 404 });
 });
