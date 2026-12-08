@@ -1,0 +1,86 @@
+/* The design tokens. Everything on a screen is drawn with these: text in the
+   four inks, lines and fills in the ink's own transparency, and color only
+   where it means something. Each color is its light value and its dark one. */
+:root {
+  color-scheme: light dark;
+
+  --ink-1: light-dark(#0e1726, #e8ecf3);
+  --ink-2: light-dark(#4b566b, #aeb7c7);
+  --ink-3: light-dark(#5f697c, #8b95a9);
+  /* Too faint to read by: for placeholders and what is disabled. */
+  --ink-4: light-dark(#9aa3b4, #5a6478);
+  --line: light-dark(rgb(13 27 46 / 9%), rgb(255 255 255 / 7%));
+  --line-2: light-dark(rgb(13 27 46 / 16%), rgb(255 255 255 / 13%));
+  --fill: light-dark(rgb(13 27 46 / 4.5%), rgb(255 255 255 / 5%));
+  --fill-2: light-dark(rgb(13 27 46 / 8%), rgb(255 255 255 / 9%));
+  --fill-3: light-dark(rgb(13 27 46 / 12%), rgb(255 255 255 / 14%));
+
+  /* The desk, the sheets on it, and what floats above them. */
+  --desk: light-dark(#e9eef6, #090d16);
+  --desk-sky: light-dark(#dce9fd, #11233f);
+  --desk-warm: light-dark(#fbf2df, #14120e);
+  --sheet: light-dark(#fff, #111826);
+  --raised: light-dark(#fff, #19212f);
+  --on-desk: light-dark(rgb(255 255 255 / 62%), rgb(255 255 255 / 8%));
+  --term: light-dark(#f6f8fb, #0c121d);
+
+  /* Sky: what is chosen, and where one can go. */
+  --sky: light-dark(#2e90fa, #4aa3ff);
+  --sky-deep: light-dark(#0b6fe0, #6cb4ff);
+  --sky-wash: light-dark(#e9f2ff, rgb(74 163 255 / 13%));
+  --ring: light-dark(rgb(46 144 250 / 50%), rgb(74 163 255 / 60%));
+  /* Canary: a person is waited for. */
+  --canary: #ffc53d;
+  --canary-edge: light-dark(rgb(122 82 0 / 45%), rgb(0 0 0 / 30%));
+  --canary-wash: light-dark(#fff4d6, rgb(255 197 61 / 14%));
+  --canary-ink: light-dark(#5c3f00, #ffd877);
+  /* Green: running, and well. */
+  --green: light-dark(#17a673, #2fbf8a);
+  --green-ink: light-dark(#0b7350, #58d3a4);
+  --green-wash: light-dark(#e6f6ee, rgb(47 191 138 / 13%));
+  /* Red: failed. */
+  --red: light-dark(#e0453f, #f0625c);
+  --red-ink: light-dark(#b02a25, #ff8d87);
+  --red-wash: light-dark(#fdecea, rgb(240 98 92 / 14%));
+
+  --r-sheet: 14px;
+  --r-card: 10px;
+  --r-control: 8px;
+  --r-chip: 6px;
+
+  /* A shadow for each layer: a hairline, a little depth, and what the layer
+     casts below itself. */
+  --shadow-sheet:
+    0 0 0 0.5px light-dark(rgb(13 27 46 / 10%), rgb(255 255 255 / 9%)),
+    0 1px 1px light-dark(rgb(13 27 46 / 3%), transparent),
+    0 16px 40px -22px light-dark(rgb(20 60 140 / 22%), rgb(0 0 0 / 70%));
+  --shadow-control:
+    0 0 0 0.5px light-dark(rgb(13 27 46 / 14%), rgb(255 255 255 / 13%)),
+    0 1px 1.5px light-dark(rgb(13 27 46 / 6%), rgb(0 0 0 / 40%));
+  --shadow-card:
+    0 0 0 0.5px light-dark(rgb(13 27 46 / 14%), rgb(255 255 255 / 13%)),
+    0 1px 2px light-dark(rgb(13 27 46 / 5%), transparent),
+    0 10px 24px -14px light-dark(rgb(20 60 140 / 22%), rgb(0 0 0 / 70%));
+  --shadow-popover:
+    0 0 0 0.5px light-dark(rgb(13 27 46 / 14%), rgb(255 255 255 / 14%)),
+    0 2px 6px light-dark(rgb(13 27 46 / 6%), transparent),
+    0 20px 44px -12px light-dark(rgb(13 27 46 / 26%), rgb(0 0 0 / 80%));
+
+  --sans:
+    "Pretendard Variable", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono:
+    "Geist Mono Variable", "Pretendard Variable", ui-monospace, "SF Mono",
+    Menlo, Consolas, monospace;
+
+  /* Text has three sizes, and what is said in a conversation a fourth. */
+  --text: 400 14px/20px var(--sans);
+  --text-small: 400 12px/16px var(--sans);
+  --text-number: 500 24px/30px var(--sans);
+  --text-prose: 400 15px/24px var(--sans);
+  --text-code: 400 12px/18px var(--mono);
+
+  --ease: cubic-bezier(0.3, 0.7, 0.2, 1);
+  --fast: 120ms;
+  --medium: 180ms;
+  --slow: 240ms;
+}

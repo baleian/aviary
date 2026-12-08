@@ -114,7 +114,7 @@ IN_SERVICES := --network aviary-test-supervisor-$(CHECKOUT)_default \
 	--env AVIARY_TEST_REDIS_URL=redis://default:test@events-redis:6379 \
 	--env AVIARY_TEST_OPENBAO_URL=http://secrets-openbao:8200
 
-.PHONY: sqlc lint test test-supervisor test-cli test-mock-llm test-chart test-runner test-harness test-docs docs docs-dev cli chart cluster-up cluster-down build images deploy gvisor keycloak openbao headlamp grafana e2e e2e-up e2e-run e2e-down
+.PHONY: sqlc lint test test-supervisor test-cli test-mock-llm test-chart test-runner test-harness test-docs docs docs-dev app-dev app-lint cli chart cluster-up cluster-down build images deploy gvisor keycloak openbao headlamp grafana e2e e2e-up e2e-run e2e-down
 
 # Generates the Go code of the SQL queries. Run it after changing a query or
 # a migration.
@@ -249,6 +249,21 @@ docs: docs/node_modules/.package-lock.json
 # page when its file is saved.
 docs-dev: docs/node_modules/.package-lock.json
 	cd docs && ASTRO_TELEMETRY_DISABLED=1 npm run dev
+
+# Installs the app's packages at the versions in app/package-lock.json.
+app/node_modules/.package-lock.json: app/package-lock.json
+	cd app && npm ci
+
+# Serves the app from app/ at http://localhost:5173, reloading it when a file
+# is saved.
+app-dev: app/node_modules/.package-lock.json
+	cd app && npm run dev
+
+# Checks the app's formatting, lints it and checks its types. The app is not
+# a part of make lint and make test: it uses only the API, and nothing else
+# in the repository depends on it.
+app-lint: app/node_modules/.package-lock.json
+	cd app && npm run lint
 
 # Packages the chart, with Substrate, as .out/aviary-<version>.tgz.
 chart: $(CHART_SUBSTRATE)

@@ -1,0 +1,53 @@
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+/* The desk: light from the sky at one corner, and a little warmth at the
+   other. */
+body {
+  margin: 0;
+  overflow: hidden;
+  background:
+    radial-gradient(1200px 800px at 0% 0%, var(--desk-sky) 0%, transparent 62%),
+    radial-gradient(
+      1000px 760px at 100% 100%,
+      var(--desk-warm) 0%,
+      transparent 56%
+    ),
+    var(--desk);
+  color: var(--ink-1);
+  font: var(--text);
+  letter-spacing: -0.006em;
+  -webkit-font-smoothing: antialiased;
+}
+
+::selection {
+  background: color-mix(in srgb, var(--sky) 24%, transparent);
+}
+
+:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--fill-3) transparent;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}

@@ -9,7 +9,8 @@ You need the tools that the
 [quick start](../start/quick-start.md#before-you-start) lists. Go runs in a
 container, so the host needs no Go toolchain. `make lint`, `make test` and
 `make test-harness` also need Rust, which rustup installs at the version in
-`runner/rust-toolchain.toml`, and the documentation needs Node.js.
+`runner/rust-toolchain.toml`, and the documentation and the app need
+Node.js.
 
 In a network that does not reach the public registries, see
 [Mirrors](../operate/mirrors.md).
@@ -86,6 +87,16 @@ DATA=/home/me/aviary-data
 directory, and a new cluster created with it has the agents and sessions of
 the last one. A turn that is running when the cluster stops does not
 continue. A cluster created without `DATA` cannot be given it later.
+
+## The app
+
+```bash
+make app-dev
+```
+
+This serves the app from `app/` at http://localhost:5173, and reloads it
+when a file is saved. `make app-lint` checks the app's formatting, lints it
+and checks its types; `npm run format` in `app/` fixes the formatting.
 
 ## The code
 
