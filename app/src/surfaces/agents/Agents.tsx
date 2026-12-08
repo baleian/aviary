@@ -11,7 +11,7 @@ import { agentsQuery } from "./queries.ts";
 // The agents of a space, in the order of their names. A wide panel shows
 // them in as many columns as fit.
 export function Agents() {
-  const { space } = useParams({ from: "/s/$space/agents" });
+  const { space } = useParams({ from: "/window/s/$space/agents" });
   const agents = useSuspenseQuery(agentsQuery(useApi(), space)).data;
   if (agents.length === 0) {
     return (

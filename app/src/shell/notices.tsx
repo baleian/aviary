@@ -1,6 +1,9 @@
 import { type ErrorComponentProps, useRouter } from "@tanstack/react-router";
+import { useState } from "react";
+import { SignedOut, SignInError } from "../client/signin.ts";
 import { Button } from "../ui/Button.tsx";
 import { Notice } from "./Notice.tsx";
+import { useSignIn } from "./queries.ts";
 import frame from "./Window.module.css";
 
 // What the window says where an address has nothing to show.
@@ -16,10 +19,44 @@ export function Failure({ title, error }: { title: string; error: unknown }) {
   );
 }
 
-export function Unreachable({ error }: ErrorComponentProps) {
+// The window did not open: the person signed out, could not sign in, or
+// the server was not reached.
+export function NotOpened({ error }: ErrorComponentProps) {
+  const signIn = useSignIn();
+  // Why the person could not go to the identity provider to sign in again.
+  const [stopped, setStopped] = useState<unknown>();
+  const failed = stopped ?? error;
   return (
     <div className={frame.window}>
-      <Failure title="Could not reach the server" error={error} />
+      {failed instanceof SignedOut ? (
+        <Notice title="Signed out">
+          <Button onClick={() => signIn.begin("/", true).catch(setStopped)}>
+            Sign in
+          </Button>
+        </Notice>
+      ) : (
+        <Failure
+          title={
+            failed instanceof SignInError
+              ? "Could not sign in"
+              : "Could not reach the server"
+          }
+          error={failed}
+        />
+      )}
+    </div>
+  );
+}
+
+// The identity provider sent the person back, but not signed in.
+export function NotSignedIn({ error }: ErrorComponentProps) {
+  const router = useRouter();
+  return (
+    <div className={frame.window}>
+      <Notice title="Could not sign in">
+        <p>{error instanceof Error ? error.message : String(error)}</p>
+        <Button onClick={() => router.navigate({ to: "/" })}>Try again</Button>
+      </Notice>
     </div>
   );
 }

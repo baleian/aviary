@@ -1,20 +1,56 @@
-import type { Platform } from "./platform.ts";
+import type { Platform, Store } from "./platform.ts";
 
-// The app in a browser. What it keeps is in the browser's storage for the
-// app's address, and it keeps nothing where the browser gives it none.
+// The app in a browser.
+
+// A storage of the browser for the app's address. Where the browser gives
+// none, nothing is kept.
+function store(storage: () => Storage): Store {
+  return {
+    read(name) {
+      try {
+        return storage().getItem(name);
+      } catch {
+        return null;
+      }
+    },
+    write(name, text) {
+      try {
+        if (text === null) storage().removeItem(name);
+        else storage().setItem(name, text);
+      } catch {
+        // Not kept.
+      }
+    },
+  };
+}
+
 export const web: Platform = {
-  read(name) {
+  server: "",
+  fetch: (input, init) => fetch(input, init),
+  settings: store(() => localStorage),
+  secrets: store(() => sessionStorage),
+  // What serves the app may name the client in config.json, beside the app.
+  async client() {
     try {
-      return localStorage.getItem(name);
+      const response = await fetch("/config.json");
+      const config: unknown = response.ok ? await response.json() : null;
+      if (
+        typeof config === "object" &&
+        config !== null &&
+        "client_id" in config &&
+        typeof config.client_id === "string"
+      ) {
+        return { client_id: config.client_id };
+      }
     } catch {
-      return null;
+      // No such file, or not JSON.
     }
+    return null;
   },
-  write(name, text) {
-    try {
-      localStorage.setItem(name, text);
-    } catch {
-      // Not kept.
-    }
+  get redirectUri() {
+    return new URL("/callback", location.origin).href;
+  },
+  leave(url) {
+    location.assign(url);
   },
 };

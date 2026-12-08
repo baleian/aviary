@@ -14,7 +14,7 @@ const name = "aviary.settings";
 export function readSettings(platform: Platform): Settings {
   let kept: Partial<Record<keyof Settings, unknown>> = {};
   try {
-    const parsed: unknown = JSON.parse(platform.read(name) ?? "{}");
+    const parsed: unknown = JSON.parse(platform.settings.read(name) ?? "{}");
     if (typeof parsed === "object" && parsed !== null) kept = parsed;
   } catch {
     // Not settings.
@@ -23,7 +23,7 @@ export function readSettings(platform: Platform): Settings {
 }
 
 export function writeSettings(platform: Platform, settings: Settings) {
-  platform.write(name, JSON.stringify(settings));
+  platform.settings.write(name, JSON.stringify(settings));
 }
 
 export const SettingsContext = createContext<

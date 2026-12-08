@@ -1,6 +1,7 @@
 import { queryOptions, useSuspenseQuery } from "@tanstack/react-query";
 import { useParams, useRouteContext } from "@tanstack/react-router";
 import type { Api } from "../client/api.ts";
+import type { SignIn } from "../client/signin.ts";
 
 // What the window's frame reads of the installation. The routes read it
 // before they draw, so the hooks have it at once.
@@ -20,6 +21,13 @@ export function useApi(): Api {
   return useRouteContext({
     from: "__root__",
     select: (context) => context.api,
+  });
+}
+
+export function useSignIn(): SignIn {
+  return useRouteContext({
+    from: "__root__",
+    select: (context) => context.signIn,
   });
 }
 

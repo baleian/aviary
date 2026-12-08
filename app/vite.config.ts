@@ -1,17 +1,22 @@
 /// <reference types="vitest/config" />
 import react from "@vitejs/plugin-react";
-import { defineConfig, loadEnv } from "vite";
+import { type Connect, defineConfig, loadEnv, type Plugin } from "vite";
 
 // AVIARY_API is the API that the development server passes /v1 and /a2a on
 // to, such as http://localhost:8080. Without it, the development server
 // serves the app on the example installation in the browser.
+//
+// AVIARY_CLIENT_ID is the client of the identity provider with which people
+// sign in to the app, if it is not the one that the API names for
+// command-line tools.
 export default defineConfig(({ command, mode }) => {
-  const api = loadEnv(mode, process.cwd(), "AVIARY_").AVIARY_API;
+  const env = loadEnv(mode, process.cwd(), "AVIARY_");
+  const api = env.AVIARY_API;
   // Tests use the example installation too. A build never does.
   const example = mode === "test" || (command === "serve" && !api);
   const passOn = { target: api, changeOrigin: true };
   return {
-    plugins: [react()],
+    plugins: [react(), config(env.AVIARY_CLIENT_ID)],
     define: { __EXAMPLE__: JSON.stringify(example) },
     // Most licenses of the bundled packages, the typefaces included, must
     // accompany every copy.
@@ -20,3 +25,18 @@ export default defineConfig(({ command, mode }) => {
     test: { environment: "happy-dom", setupFiles: ["src/test.setup.ts"] },
   };
 });
+
+// Serves config.json, in which what serves the app names the client.
+function config(clientId: string | undefined): Plugin {
+  const serve: Connect.NextHandleFunction = (_request, response) => {
+    response.setHeader("content-type", "application/json");
+    response.end(JSON.stringify(clientId ? { client_id: clientId } : {}));
+  };
+  return {
+    name: "aviary-config",
+    configureServer: (server) =>
+      void server.middlewares.use("/config.json", serve),
+    configurePreviewServer: (server) =>
+      void server.middlewares.use("/config.json", serve),
+  };
+}

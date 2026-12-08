@@ -1,6 +1,16 @@
 // A client of an installation's API under /v1. The types are the API's
 // responses, as its reference describes them.
 
+// How callers sign in to the API.
+export interface Auth {
+  // The identity providers whose tokens the API takes: none where callers
+  // do not sign in.
+  issuers: string[];
+  // The client of one of them with which command-line tools sign people
+  // in, if the installation names one.
+  cli?: { issuer: string; client_id: string; scopes?: string[] };
+}
+
 // Who the API takes the caller for.
 export interface Me {
   // "anyone" where callers do not sign in.
@@ -65,6 +75,11 @@ export class Api {
   constructor(base: string, send: typeof fetch) {
     this.#base = base;
     this.#fetch = send;
+  }
+
+  // Answered without a token.
+  auth(signal?: AbortSignal): Promise<Auth> {
+    return this.#get("/v1/auth", signal);
   }
 
   me(signal?: AbortSignal): Promise<Me> {

@@ -1,0 +1,361 @@
+import type * as OAuth from "oauth4webapi";
+import type { Platform } from "../platform/platform.ts";
+import { Api, type Auth } from "./api.ts";
+
+// Signs a person in to the server with an OpenID Connect identity provider:
+// the authorization code flow with PKCE, as a public client. The server's
+// GET /v1/auth tells whether callers sign in, and with which provider.
+
+// The person signed out, and did not sign in again.
+export class SignedOut extends Error {
+  constructor() {
+    super("signed out");
+    this.name = "SignedOut";
+  }
+}
+
+// Signing in failed, with why.
+export class SignInError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "SignInError";
+  }
+}
+
+// What the identity provider gave for a sign-in.
+interface Tokens {
+  access: string;
+  refresh?: string;
+  // When the access token expires, in milliseconds since 1970, if the
+  // provider told.
+  expires?: number;
+  // Whether the server took the access token, or one before it.
+  taken: boolean;
+}
+
+// A sign-in that the person has left for the provider's page to complete.
+interface Begun {
+  state: string;
+  verifier: string;
+  // The address in the app that the person was going to.
+  back: string;
+}
+
+// The OpenID Connect library. The app reads it when a sign-in needs it, and
+// does without it where callers do not sign in.
+type Library = typeof OAuth;
+const library = (): Promise<Library> => import("oauth4webapi");
+
+// The provider, the app as its client, and what the app asks of it.
+interface Provider {
+  oauth: Library;
+  server: OAuth.AuthorizationServer;
+  client: OAuth.Client;
+  scope: string;
+  // How requests reach the provider: by the platform, and without TLS only
+  // to a provider that the server itself reaches so.
+  options: {
+    [OAuth.customFetch]: typeof fetch;
+    [OAuth.allowInsecureRequests]: boolean;
+  };
+}
+
+// The names under which the platform holds a sign-in.
+const TOKENS = "aviary.tokens";
+const BEGUN = "aviary.signin";
+const SIGNED_OUT = "aviary.signed-out";
+const REFUSED = "aviary.refused";
+
+export class SignIn {
+  readonly #platform: Platform;
+  readonly #lost: () => void;
+  #asked?: Promise<Auth>;
+  #found?: Promise<Provider>;
+  #finishing?: Promise<string>;
+  #renewing?: Promise<boolean>;
+
+  // lost is called when the server refuses the person's token and it cannot
+  // be renewed: the person is then no longer signed in.
+  constructor(platform: Platform, lost: () => void) {
+    this.#platform = platform;
+    this.#lost = lost;
+  }
+
+  // Whether a person is signed in.
+  get signedIn(): boolean {
+    return this.#tokens() !== null;
+  }
+
+  // Resolves once requests reach the server as the caller: at once where
+  // callers do not sign in, or where the person has signed in. Otherwise the
+  // person signs in at the identity provider, to come back to the address
+  // back in the app: the app leaves for the provider's page, and this does
+  // not resolve. After a person signed out it rejects with SignedOut, until
+  // begin has them sign in again.
+  async ready(back: string): Promise<void> {
+    const auth = await this.#ask();
+    if (auth.issuers.length === 0) return;
+    const tokens = this.#tokens();
+    if (tokens && !expired(tokens)) return;
+    if (tokens && (await this.#renew())) return;
+    const secrets = this.#platform.secrets;
+    if (secrets.read(REFUSED)) {
+      secrets.write(REFUSED, null);
+      throw new SignInError(
+        "The server did not take the token of the identity provider.",
+      );
+    }
+    if (secrets.read(SIGNED_OUT)) throw new SignedOut();
+    return this.begin(back);
+  }
+
+  // Has the person sign in at the identity provider, again even if the
+  // provider still knows them, to come back to the address back in the app.
+  // The app leaves for the provider's page, so this does not resolve.
+  async begin(back: string, again = false): Promise<never> {
+    const { oauth, server, client, scope } = await this.#find();
+    if (!server.authorization_endpoint) {
+      throw new SignInError("The identity provider has no page to sign in at.");
+    }
+    const begun: Begun = {
+      state: oauth.generateRandomState(),
+      verifier: oauth.generateRandomCodeVerifier(),
+      back,
+    };
+    const url = new URL(server.authorization_endpoint);
+    url.searchParams.set("response_type", "code");
+    url.searchParams.set("client_id", client.client_id);
+    url.searchParams.set("redirect_uri", this.#platform.redirectUri);
+    url.searchParams.set("scope", scope);
+    url.searchParams.set("state", begun.state);
+    url.searchParams.set("code_challenge_method", "S256");
+    url.searchParams.set(
+      "code_challenge",
+      await oauth.calculatePKCECodeChallenge(begun.verifier),
+    );
+    if (again) url.searchParams.set("prompt", "login");
+    const secrets = this.#platform.secrets;
+    secrets.write(BEGUN, JSON.stringify(begun));
+    secrets.write(SIGNED_OUT, null);
+    this.#platform.leave(url);
+    return new Promise<never>(() => {});
+  }
+
+  // Completes the sign-in with what the identity provider sent the person
+  // back with, and resolves with the address in the app that they were
+  // going to. Those who ask while it completes get the one answer: the
+  // provider takes a code once.
+  finish(returned: URLSearchParams): Promise<string> {
+    return (this.#finishing ??= this.#finish(returned).finally(() => {
+      this.#finishing = undefined;
+    }));
+  }
+
+  async #finish(returned: URLSearchParams): Promise<string> {
+    const secrets = this.#platform.secrets;
+    const begun = parse<Begun>(secrets.read(BEGUN));
+    if (typeof begun?.state !== "string") {
+      throw new SignInError("No sign-in was begun in this window.");
+    }
+    secrets.write(BEGUN, null);
+    const { oauth, server, client, options } = await this.#find();
+    try {
+      const response = await oauth.authorizationCodeGrantRequest(
+        server,
+        client,
+        oauth.None(),
+        oauth.validateAuthResponse(server, client, returned, begun.state),
+        this.#platform.redirectUri,
+        begun.verifier,
+        options,
+      );
+      this.#keep(
+        await oauth.processAuthorizationCodeResponse(server, client, response),
+        { taken: false },
+      );
+    } catch (error) {
+      throw refusal(oauth, error);
+    }
+    // Only to an address in the app.
+    return /^\/(?!\/)/.test(begun.back) ? begun.back : "/";
+  }
+
+  // Forgets the sign-in.
+  signOut() {
+    this.#platform.secrets.write(TOKENS, null);
+    this.#platform.secrets.write(SIGNED_OUT, "1");
+  }
+
+  // Sends a request to the server as the person who signed in: with their
+  // token, which it renews when it expired or the server refuses it. Where
+  // no one is signed in it sends the request as it is.
+  readonly fetch: typeof fetch = async (input, init) => {
+    let tokens = this.#tokens();
+    if (tokens && expired(tokens)) {
+      tokens = (await this.#renew()) ? this.#tokens() : null;
+    }
+    if (!tokens) return this.#platform.fetch(input, init);
+    let response = await this.#send(input, init, tokens);
+    if (response.status === 401 && (await this.#renew())) {
+      tokens = this.#tokens() ?? tokens;
+      response = await this.#send(input, init, tokens);
+    }
+    const secrets = this.#platform.secrets;
+    if (response.status === 401) {
+      // A token that the server never took would be refused again after
+      // another sign-in: ready says so in place of signing in again.
+      secrets.write(TOKENS, null);
+      if (!tokens.taken) secrets.write(REFUSED, "1");
+      this.#lost();
+    } else if (!tokens.taken) {
+      secrets.write(TOKENS, JSON.stringify({ ...tokens, taken: true }));
+    }
+    return response;
+  };
+
+  #send(
+    input: RequestInfo | URL,
+    init: RequestInit | undefined,
+    tokens: Tokens,
+  ) {
+    const headers = new Headers(init?.headers);
+    headers.set("authorization", `Bearer ${tokens.access}`);
+    return this.#platform.fetch(input, { ...init, headers });
+  }
+
+  #tokens(): Tokens | null {
+    const tokens = parse<Tokens>(this.#platform.secrets.read(TOKENS));
+    return typeof tokens?.access === "string" ? tokens : null;
+  }
+
+  #keep(
+    granted: OAuth.TokenEndpointResponse,
+    { taken, refresh }: { taken: boolean; refresh?: string },
+  ) {
+    const tokens: Tokens = {
+      access: granted.access_token,
+      refresh: granted.refresh_token ?? refresh,
+      expires:
+        granted.expires_in === undefined
+          ? undefined
+          : Date.now() + granted.expires_in * 1000,
+      taken,
+    };
+    this.#platform.secrets.write(TOKENS, JSON.stringify(tokens));
+  }
+
+  // How callers sign in, as the server tells. A failure is asked again.
+  #ask(): Promise<Auth> {
+    return (this.#asked ??= new Api(this.#platform.server, this.#platform.fetch)
+      .auth()
+      .catch((error: unknown) => {
+        this.#asked = undefined;
+        throw error;
+      }));
+  }
+
+  #find(): Promise<Provider> {
+    return (this.#found ??= this.#discover().catch((error: unknown) => {
+      this.#found = undefined;
+      throw error;
+    }));
+  }
+
+  // The provider is that of the client which the server names for
+  // command-line tools, or the first that it takes tokens of. The app asks
+  // for the scopes of that client, but not for a token that outlives the
+  // person's session with the provider.
+  async #discover(): Promise<Provider> {
+    const auth = await this.#ask();
+    const named = await this.#platform.client();
+    const issuer = auth.cli?.issuer ?? auth.issuers[0];
+    const id = named?.client_id ?? auth.cli?.client_id;
+    if (!issuer || !id) {
+      throw new SignInError("The server names no client to sign in with.");
+    }
+    const url = new URL(issuer);
+    const oauth = await library();
+    const options = {
+      [oauth.customFetch]: this.#platform.fetch,
+      [oauth.allowInsecureRequests]: url.protocol === "http:",
+    };
+    try {
+      const response = await oauth.discoveryRequest(url, options);
+      return {
+        oauth,
+        server: await oauth.processDiscoveryResponse(url, response),
+        client: { client_id: id },
+        scope: (auth.cli?.scopes ?? ["openid"])
+          .filter((scope) => scope !== "offline_access")
+          .join(" "),
+        options,
+      };
+    } catch (error) {
+      throw refusal(oauth, error);
+    }
+  }
+
+  // Renews the access token with the refresh token, and tells whether it
+  // did. Requests that find the token expired at once renew it once.
+  #renew(): Promise<boolean> {
+    return (this.#renewing ??= this.#refresh().finally(() => {
+      this.#renewing = undefined;
+    }));
+  }
+
+  async #refresh(): Promise<boolean> {
+    const tokens = this.#tokens();
+    if (tokens?.refresh) {
+      const { oauth, server, client, options } = await this.#find();
+      try {
+        const response = await oauth.refreshTokenGrantRequest(
+          server,
+          client,
+          oauth.None(),
+          tokens.refresh,
+          options,
+        );
+        this.#keep(
+          await oauth.processRefreshTokenResponse(server, client, response),
+          tokens,
+        );
+        return true;
+      } catch (error) {
+        // The provider not being reached leaves the sign-in as it is.
+        if (!(error instanceof oauth.ResponseBodyError)) {
+          throw refusal(oauth, error);
+        }
+      }
+    }
+    this.#platform.secrets.write(TOKENS, null);
+    return false;
+  }
+}
+
+// A little before the token expires, for the time that a request takes.
+function expired(tokens: Tokens): boolean {
+  return tokens.expires !== undefined && Date.now() > tokens.expires - 30_000;
+}
+
+function parse<T>(text: string | null): T | null {
+  if (text === null) return null;
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    return null;
+  }
+}
+
+// Why the identity provider did not sign the person in, for them to read.
+function refusal(oauth: Library, error: unknown): SignInError {
+  if (error instanceof SignInError) return error;
+  if (
+    error instanceof oauth.AuthorizationResponseError ||
+    error instanceof oauth.ResponseBodyError
+  ) {
+    const said = error.error_description ?? error.error;
+    return new SignInError(`The identity provider refused: ${said}`);
+  }
+  const why = error instanceof Error ? error.message : String(error);
+  return new SignInError(`The identity provider was not reached: ${why}`);
+}

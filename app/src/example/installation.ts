@@ -1,9 +1,10 @@
 // An example of an installation, for development without one and for tests.
 import type { Agent, Me, Space } from "../client/api.ts";
+import { issuer } from "./provider.ts";
 
 export const me: Me = {
   kind: "person",
-  issuer: "https://idp.example.com/realms/company",
+  issuer,
   subject: "5d6b1f0e-8c3a-4e7b-9a21-0f4c6d8e2b13",
   name: "Ada Kim",
   admin: false,

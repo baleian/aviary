@@ -1,11 +1,30 @@
 import { agents, me, spaces } from "./installation.ts";
+import { accessToken, issuer, provide } from "./provider.ts";
 
 // The example installation as a fetch: it answers the requests of the app
-// as the API would.
+// as the API would, and as the identity provider that its callers sign in
+// with.
 export const exampleFetch: typeof fetch = async (input, init) => {
   const address = input instanceof Request ? input.url : String(input);
-  const { pathname, searchParams } = new URL(address, "http://example.invalid");
+  const url = new URL(address, "http://example.invalid");
+  const provided = await provide(url, init);
+  if (provided) return provided;
+
+  const { pathname, searchParams } = url;
   const method = init?.method ?? "GET";
+  if (method === "GET" && pathname === "/v1/auth") {
+    return Response.json({
+      issuers: [issuer],
+      cli: { issuer, client_id: "aviary-cli" },
+    });
+  }
+  const token = new Headers(init?.headers).get("authorization");
+  if (token !== `Bearer ${accessToken}`) {
+    return Response.json(
+      { code: "unauthenticated", message: "the request needs a bearer token" },
+      { status: 401 },
+    );
+  }
   if (method === "GET" && pathname === "/v1/me") return Response.json(me);
   if (method === "GET" && pathname === "/v1/spaces") {
     return Response.json({ spaces });

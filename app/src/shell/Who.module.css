@@ -1,12 +1,38 @@
+/* The initials are on the line of the sidebar's icons. */
 .who {
-  display: flex;
   flex: none;
+  margin-top: auto;
+  padding: 4px 0 4px 4px;
+}
+
+.row {
+  display: flex;
   align-items: center;
   gap: 10px;
+  width: 100%;
   min-width: 0;
-  height: 48px;
-  margin-top: auto;
-  padding: 0 8px 0 10px;
+  height: 40px;
+  padding: 0 8px 0 6px;
+
+  &.collapsed {
+    width: 36px;
+  }
+}
+
+.trigger {
+  border: 0;
+  border-radius: var(--r-control);
+  background: none;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-align: left;
+  transition: background var(--fast) var(--ease);
+
+  &:hover,
+  &[data-popup-open] {
+    background: var(--fill);
+  }
 }
 
 .avatar {

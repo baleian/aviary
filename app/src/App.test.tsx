@@ -3,36 +3,71 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, test } from "vitest";
 import { App } from "./App.tsx";
-import { Api } from "./client/api.ts";
 import { exampleFetch } from "./example/fetch.ts";
-import type { Platform } from "./platform/platform.ts";
+import { accessToken, approve } from "./example/provider.ts";
+import type { Platform, Store } from "./platform/platform.ts";
 
-// A device that keeps what the app writes for as long as the test runs.
-function device(): Platform {
+function store(): Store {
   const kept = new Map<string, string>();
   return {
     read: (name) => kept.get(name) ?? null,
-    write: (name, text) => void kept.set(name, text),
+    write: (name, text) =>
+      void (text === null ? kept.delete(name) : kept.set(name, text)),
   };
 }
 
+// A device that keeps the app's settings, and a sign-in, for as long as the
+// test runs.
+function device() {
+  return { settings: store(), secrets: store() };
+}
+
 // open renders the app at the path, on the example installation unless send
-// is another, and on a device of its own unless platform is one.
+// is another, and on a device of its own unless on is one. A person who
+// leaves to sign in comes back at once, signed in, unless sent tells where
+// the provider sends them back to instead: left has the pages that they
+// left for.
 function open(
   path: string,
-  send: typeof fetch = exampleFetch,
-  platform: Platform = device(),
+  {
+    send = exampleFetch,
+    on = device(),
+    sent = approve,
+  }: {
+    send?: typeof fetch;
+    on?: ReturnType<typeof device>;
+    sent?: (page: URL) => URL | null;
+  } = {},
 ) {
   const history = createMemoryHistory({ initialEntries: [path] });
-  const app = render(
-    <App
-      api={new Api("http://example.invalid", send)}
-      platform={platform}
-      history={history}
-    />,
-  );
-  return { history, close: app.unmount };
+  const left: URL[] = [];
+  const platform: Platform = {
+    ...on,
+    server: "http://example.invalid",
+    fetch: send,
+    client: async () => null,
+    redirectUri: "http://app.example.invalid/callback",
+    leave(page) {
+      left.push(page);
+      const back = sent(page);
+      if (back) history.replace(back.pathname + back.search);
+    },
+  };
+  const app = render(<App platform={platform} history={history} />);
+  return { history, left, close: app.unmount };
 }
+
+// The example installation, as one whose callers do not sign in.
+const openToAnyone: typeof fetch = async (input, init) => {
+  const { pathname } = new URL(String(input));
+  if (pathname === "/v1/auth") return Response.json({ issuers: [] });
+  if (pathname === "/v1/me") {
+    return Response.json({ kind: "anyone", admin: true });
+  }
+  const headers = new Headers(init?.headers);
+  headers.set("authorization", `Bearer ${accessToken}`);
+  return exampleFetch(input, { ...init, headers });
+};
 
 test("opens the first space, and names who is signed in", async () => {
   const { history } = open("/");
@@ -57,8 +92,8 @@ test("goes to another space", async () => {
 
 test("collapses the sidebar into a rail, which the device keeps", async () => {
   const user = userEvent.setup();
-  const platform = device();
-  const { close } = open("/s/platform/agents", undefined, platform);
+  const on = device();
+  const { close } = open("/s/platform/agents", { on });
   await user.click(
     await screen.findByRole("button", { name: "Collapse sidebar" }),
   );
@@ -66,7 +101,7 @@ test("collapses the sidebar into a rail, which the device keeps", async () => {
     screen.getByRole("button", { name: "Expand sidebar" }),
   );
   expect(screen.queryByText("Ada Kim")).toBeNull();
-  expect(screen.getByRole("img", { name: "Ada Kim" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Ada Kim" })).toBeTruthy();
   const link = screen.getByRole("link", { name: "Agents" });
   expect(link.textContent).toBe("");
   expect(link.getAttribute("aria-current")).toBe("page");
@@ -80,7 +115,7 @@ test("collapses the sidebar into a rail, which the device keeps", async () => {
   expect(await screen.findByText("ticket-triager")).toBeTruthy();
 
   close();
-  open("/s/platform/agents", undefined, platform);
+  open("/s/platform/agents", { on });
   await user.click(
     await screen.findByRole("button", { name: "Expand sidebar" }),
   );
@@ -129,7 +164,7 @@ test("says that the agents were not read, and tries again", async () => {
           { status: 503 },
         )
       : exampleFetch(input, init);
-  open("/s/default/agents", send);
+  open("/s/default/agents", { send });
   expect(await screen.findByText("Could not load the agents")).toBeTruthy();
   expect(screen.getByText("the store is not reached")).toBeTruthy();
   expect(screen.getByText("Ada Kim")).toBeTruthy();
@@ -155,19 +190,110 @@ test("says that the caller has no space", async () => {
     String(input).endsWith("/v1/spaces")
       ? Response.json({ spaces: [] })
       : exampleFetch(input, init);
-  open("/", send);
+  open("/", { send });
   expect(await screen.findByText("No spaces")).toBeTruthy();
   expect(screen.queryByRole("button", { name: /Aviary/ })).toBeNull();
 });
 
-test("names no one where callers do not sign in", async () => {
-  const send: typeof fetch = async (input, init) =>
-    String(input).endsWith("/v1/me")
-      ? Response.json({ kind: "anyone", admin: true })
-      : exampleFetch(input, init);
-  open("/s/default/agents", send);
+test("opens to anyone where callers do not sign in, and names no one", async () => {
+  const { left } = open("/s/default/agents", { send: openToAnyone });
   await screen.findByRole("button", { name: /default/ });
+  expect(await screen.findByText("researcher")).toBeTruthy();
   expect(screen.queryByText("Administrator")).toBeNull();
+  expect(left).toEqual([]);
+});
+
+test("has the person sign in at the identity provider first", async () => {
+  // The provider keeps the person at its page.
+  const { history, left } = open("/s/payments/agents", { sent: () => null });
+  await waitFor(() => expect(left).toHaveLength(1));
+  const page = left[0]!;
+  expect(page.origin + page.pathname).toBe(
+    "https://idp.example.com/realms/company/protocol/openid-connect/auth",
+  );
+  expect(page.searchParams.get("client_id")).toBe("aviary-cli");
+  expect(screen.queryByText("Ada Kim")).toBeNull();
+
+  // It sends them back, and they are where they were going.
+  const back = approve(page);
+  history.replace(back.pathname + back.search);
+  expect(await screen.findByText("ledger-auditor")).toBeTruthy();
+  expect(history.location.pathname).toBe("/s/payments/agents");
+  expect(screen.getByText("Ada Kim")).toBeTruthy();
+});
+
+test("signs out, and in again as whom the provider asks for", async () => {
+  const user = userEvent.setup();
+  const on = device();
+  const { left, close } = open("/s/payments/agents", { on });
+  await user.click(await screen.findByRole("button", { name: "Ada Kim" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Sign out" }));
+  expect(await screen.findByText("Signed out")).toBeTruthy();
+  expect(screen.queryByText("Ada Kim")).toBeNull();
+  expect(left).toHaveLength(1);
+
+  // Another window on the device is signed out too.
+  close();
+  const again = open("/s/payments/agents", { on });
+  await user.click(await screen.findByRole("button", { name: "Sign in" }));
+  expect(await screen.findByText("Ada Kim")).toBeTruthy();
+  expect(again.left).toHaveLength(1);
+  expect(again.left[0]!.searchParams.get("prompt")).toBe("login");
+  expect(again.history.location.pathname).toBe("/s/default/agents");
+});
+
+test("says why the provider did not sign the person in, and tries again", async () => {
+  const user = userEvent.setup();
+  let allowed = false;
+  const { left } = open("/s/payments/agents", {
+    sent(page) {
+      if (allowed) return approve(page);
+      const state = page.searchParams.get("state");
+      return new URL(
+        `http://app.example.invalid/callback?error=access_denied&state=${state}`,
+      );
+    },
+  });
+  expect(await screen.findByText("Could not sign in")).toBeTruthy();
+  expect(
+    screen.getByText("The identity provider refused: access_denied"),
+  ).toBeTruthy();
+  allowed = true;
+  await user.click(screen.getByRole("button", { name: "Try again" }));
+  expect(await screen.findByText("Ada Kim")).toBeTruthy();
+  expect(left).toHaveLength(2);
+});
+
+test("has the person sign in again when the server takes their token no longer", async () => {
+  const user = userEvent.setup();
+  let revoked = false;
+  const send: typeof fetch = async (input, init) => {
+    const { pathname } = new URL(String(input));
+    return revoked && pathname.startsWith("/v1/") && pathname !== "/v1/auth"
+      ? Response.json(
+          { code: "unauthenticated", message: "the token has expired" },
+          { status: 401 },
+        )
+      : exampleFetch(input, init);
+  };
+  const { history, left } = open("/s/default/agents", {
+    send,
+    // By the time the provider sends them back, the server takes its tokens.
+    sent(page) {
+      revoked = false;
+      return approve(page);
+    },
+  });
+  await screen.findByText("researcher");
+  expect(left).toHaveLength(1);
+  revoked = true;
+  await user.click(screen.getByRole("button", { name: /default/ }));
+  await user.click(
+    await screen.findByRole("menuitemradio", { name: /support/ }),
+  );
+  expect(await screen.findByText("ticket-triager")).toBeTruthy();
+  expect(left).toHaveLength(2);
+  expect(history.location.pathname).toBe("/s/support/agents");
 });
 
 test("says that the installation is not reached, and tries again", async () => {
@@ -177,7 +303,7 @@ test("says that the installation is not reached, and tries again", async () => {
     if (down) throw new TypeError("Failed to fetch");
     return exampleFetch(input, init);
   };
-  open("/", send);
+  open("/", { send });
   expect(await screen.findByText("Could not reach the server")).toBeTruthy();
   expect(screen.getByText("Failed to fetch")).toBeTruthy();
   down = false;

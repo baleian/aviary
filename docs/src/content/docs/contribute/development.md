@@ -102,6 +102,16 @@ cluster. To use the local cluster, give the address of its API:
 make app-dev AVIARY_API=http://localhost:8080
 ```
 
+After `make keycloak`, the app has you sign in. Name the client that the
+local Keycloak has for it:
+
+```bash
+make app-dev AVIARY_API=http://localhost:8080 AVIARY_CLIENT_ID=aviary-app
+```
+
+Without `AVIARY_CLIENT_ID`, the app signs people in with the client of
+`auth.cli`.
+
 `make app-lint` checks the app's formatting, lints it and checks its types,
 and `make app-test` runs its tests. `npm run format` in `app/` fixes the
 formatting.

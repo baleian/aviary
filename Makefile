@@ -256,7 +256,8 @@ app/node_modules/.package-lock.json: app/package-lock.json
 
 # Serves the app from app/ at http://localhost:5173, reloading it when a file
 # is saved. The app is on an example installation, or on the one whose API
-# is at AVIARY_API.
+# is at AVIARY_API. Where its callers sign in, AVIARY_CLIENT_ID names the
+# app's client of the identity provider.
 app-dev: app/node_modules/.package-lock.json
 	cd app && npm run dev
 
