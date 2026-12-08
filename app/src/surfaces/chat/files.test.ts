@@ -9,6 +9,8 @@ test("tells what a file is by its name, or else by its media type", () => {
     type: "image/png",
   });
   expect(kindOf("notes.md")).toEqual({ ext: "md", view: "text" });
+  expect(kindOf("Report.PDF")).toEqual({ ext: "pdf", view: "pdf" });
+  expect(kindOf("scan", "application/pdf").view).toBe("pdf");
   // The name tells, whatever type the file came with.
   expect(kindOf("sales.csv", "application/vnd.ms-excel").view).toBe("text");
   // A name that tells nothing.

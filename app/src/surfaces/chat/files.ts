@@ -1,5 +1,6 @@
-// How the app shows a file over the window: as a picture, or as text.
-export type View = "image" | "text";
+// How the app shows a file over the window: as a picture, as the pages of
+// a PDF, or as text.
+export type View = "image" | "pdf" | "text";
 
 // What a file is, by its name: its extension in small letters, without the
 // dot, how the app shows the file if it can, and for a picture the media
@@ -40,10 +41,12 @@ export function kindOf(name: string, mediaType = ""): Kind {
   const ext = dot > 0 ? name.slice(dot + 1).toLowerCase() : "";
   const type = mediaType.split(";")[0]!.trim().toLowerCase();
   if (pictures[ext]) return { ext, view: "image", type: pictures[ext] };
+  if (ext === "pdf") return { ext, view: "pdf" };
   if (texts.has(ext)) return { ext, view: "text" };
   if (Object.values(pictures).includes(type)) {
     return { ext, view: "image", type };
   }
+  if (type === "application/pdf") return { ext, view: "pdf" };
   if (type.startsWith("text/") || type === "application/json") {
     return { ext, view: "text" };
   }

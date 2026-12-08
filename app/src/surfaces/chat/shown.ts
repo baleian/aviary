@@ -96,7 +96,7 @@ function held(bytes: Blob): Pick<Shown, "size" | "read"> {
 const largest = 16 * 1024 * 1024;
 
 // The address of a thumbnail of the file, once it is made, if the file is
-// a picture. The file is read only once near is true.
+// a picture or a PDF. The file is read only once near is true.
 export function useThumbnail(file: Shown, near: boolean): string | undefined {
   const { data } = useQuery({
     queryKey: ["thumbnail", file.key],
@@ -105,7 +105,10 @@ export function useThumbnail(file: Shown, near: boolean): string | undefined {
       if ((size ?? bytes.size) > largest) return null;
       return thumbnail(bytes, file.kind);
     },
-    enabled: near && file.kind.view === "image" && (file.size ?? 0) <= largest,
+    enabled:
+      near &&
+      (file.kind.view === "image" || file.kind.view === "pdf") &&
+      (file.size ?? 0) <= largest,
     // A file does not change.
     staleTime: Infinity,
     gcTime: Infinity,

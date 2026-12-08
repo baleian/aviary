@@ -1,10 +1,17 @@
 import { Dialog } from "@base-ui/react/dialog";
 import { useQuery } from "@tanstack/react-query";
 import { ChevronLeft, ChevronRight, Download, X } from "lucide-react";
-import { useCallback, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+} from "react";
 import { Dot } from "../../ui/Dot.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { IconButton } from "../../ui/IconButton.tsx";
+import type { Pages } from "./pdf.ts";
 import { save, type Shown } from "./shown.ts";
 import styles from "./Viewer.module.css";
 import { bytes } from "./when.ts";
@@ -12,9 +19,9 @@ import { bytes } from "./when.ts";
 // How much of a file that is text is read and shown, in bytes.
 const first = 1024 * 1024;
 
-// A file over the window: a picture, or a text. Its arrows go through the
-// files, of which the one at shows. saves tells that the file can be saved
-// on the device.
+// A file over the window: a picture, the pages of a PDF, or a text. Its
+// arrows go through the files, of which the one at shows. saves tells that
+// the file can be saved on the device.
 export function Viewer({
   files,
   at,
@@ -138,6 +145,12 @@ export function Viewer({
               <p className={styles.state}>
                 {read.error?.message ?? "This file cannot be shown."}
               </p>
+            ) : file.kind.view === "pdf" ? (
+              <Document
+                bytes={read.data.bytes}
+                onFact={(says) => setFact({ of: file.key, says })}
+                onBroken={() => setBroken(file.key)}
+              />
             ) : read.data.text === undefined ? (
               <Picture
                 file={file}
@@ -221,6 +234,90 @@ function Picture({
       onClick={() => (shrunk || whole) && setWhole(!whole)}
     />
   );
+}
+
+// The pages of a PDF, one under another, each drawn when it comes near
+// what shows.
+function Document({
+  bytes,
+  onFact,
+  onBroken,
+}: {
+  bytes: Blob;
+  onFact: (says: string) => void;
+  onBroken: () => void;
+}) {
+  const [pages, setPages] = useState<Pages>();
+  const tell = useEffectEvent(onFact);
+  const broke = useEffectEvent(onBroken);
+  useEffect(() => {
+    let opened: Pages | undefined;
+    let gone = false;
+    import("./pdf.ts")
+      .then(({ open }) => open(bytes))
+      .then((read) => {
+        if (gone) return read.close();
+        opened = read;
+        setPages(read);
+        tell(read.count === 1 ? "1 page" : `${read.count} pages`);
+      })
+      .catch(() => gone || broke());
+    return () => {
+      gone = true;
+      opened?.close();
+    };
+  }, [bytes]);
+  if (!pages) {
+    return (
+      <p className={styles.state}>
+        <Dot state="running" silent />
+        Loading
+      </p>
+    );
+  }
+  return (
+    <div className={styles.pages}>
+      {Array.from({ length: pages.count }, (_, index) => (
+        <Sheet key={index} pages={pages} number={index + 1} />
+      ))}
+    </div>
+  );
+}
+
+// A page of a PDF, drawn only while it is near what shows: a page that is
+// drawn takes much memory.
+function Sheet({ pages, number }: { pages: Pages; number: number }) {
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const [near, setNear] = useState(typeof IntersectionObserver === "undefined");
+  useEffect(() => {
+    const node = canvas.current;
+    if (!node || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(
+      (entries) => setNear(entries.at(-1)!.isIntersecting),
+      { rootMargin: "400px" },
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+  // How wide the page is for its height: as the first page, until this one
+  // is drawn.
+  const [ratio, setRatio] = useState(pages.ratio);
+  useEffect(() => {
+    const node = canvas.current;
+    if (!near || !node) return;
+    // As dense as the screen, up to twice.
+    const dense = Math.min(window.devicePixelRatio || 1, 2);
+    const drawing = pages.draw(number, node, node.clientWidth * dense);
+    drawing.done.then(
+      () => setRatio(node.width / node.height),
+      () => {},
+    );
+    return () => {
+      drawing.cancel();
+      node.width = node.height = 0;
+    };
+  }, [pages, number, near]);
+  return <canvas ref={canvas} style={{ aspectRatio: ratio }} />;
 }
 
 // What was read of a file that is text, and under it how much that is of

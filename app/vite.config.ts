@@ -1,6 +1,7 @@
 /// <reference types="vitest/config" />
 import react from "@vitejs/plugin-react";
 import { type Connect, defineConfig, loadEnv, type Plugin } from "vite";
+import { viteStaticCopy } from "vite-plugin-static-copy";
 
 // AVIARY_API is the API that the development server passes /v1 and /a2a on
 // to, such as http://localhost:8080. Without it, the development server
@@ -16,7 +17,7 @@ export default defineConfig(({ command, mode }) => {
   const example = mode === "test" || (command === "serve" && !api);
   const passOn = { target: api, changeOrigin: true };
   return {
-    plugins: [react(), config(env.AVIARY_CLIENT_ID)],
+    plugins: [react(), config(env.AVIARY_CLIENT_ID), pdfData()],
     define: { __EXAMPLE__: JSON.stringify(example) },
     build: {
       // Most licenses of the bundled packages, the typefaces included, must
@@ -46,6 +47,10 @@ export default defineConfig(({ command, mode }) => {
                 test: /node_modules[\\/](react-markdown|remark-[^\\/]+|micromark[^\\/]*|mdast-[^\\/]+|hast-[^\\/]+|unist-[^\\/]+|unified|vfile[^\\/]*)[\\/]/,
               },
               {
+                name: "pdf",
+                test: /node_modules[\\/]pdfjs-dist[\\/]/,
+              },
+              {
                 name: "libraries",
                 test: /node_modules[\\/](?!oauth4webapi[\\/])/,
               },
@@ -58,6 +63,25 @@ export default defineConfig(({ command, mode }) => {
     test: { environment: "happy-dom", setupFiles: ["src/test.setup.ts"] },
   };
 });
+
+// Serves what PDF.js reads as it needs it at /pdfjs, with its licenses:
+// the typefaces and character maps that a PDF may leave out, and the
+// decoders of pictures that browsers lack.
+function pdfData() {
+  const from = "node_modules/pdfjs-dist/";
+  const data = [
+    "cmaps/*",
+    "standard_fonts/*",
+    "wasm/*{_nowasm_fallback.js,JBIG2,OPENJPEG}",
+  ];
+  return viteStaticCopy({
+    targets: data.map((files) => ({
+      src: from + files,
+      dest: "pdfjs",
+      rename: { stripBase: 2 },
+    })),
+  });
+}
 
 // Serves config.json, in which what serves the app names the client.
 function config(clientId: string | undefined): Plugin {
