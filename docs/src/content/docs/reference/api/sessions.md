@@ -223,7 +223,8 @@ missed changes and when it stops: connect again.
 `GET /v1/sessions/{session}/exec` opens a WebSocket that runs a command in
 the session's sandbox, as the agent's user, in `/home/workspace`. It speaks
 Kubernetes' exec protocol, `v5.channel.k8s.io`, which the request names in
-`Sec-WebSocket-Protocol`.
+`Sec-WebSocket-Protocol`. A browser sends its token there too: see
+[Conventions](./overview.md#conventions).
 
 The command runs under bubblewrap, in user, PID, IPC and UTS namespaces of
 its own. It changes what the agent's user may, but not `/home/.aviary`,

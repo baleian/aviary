@@ -3,6 +3,7 @@ package api
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
 	"log/slog"
 	"net"
 	"net/http"
@@ -211,8 +212,8 @@ func (a *api) identify(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return nil
 		}
-		token, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if !bearer || token == "" {
+		token := bearer(r)
+		if token == "" {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="aviary"`)
 			return errNoToken
 		}
@@ -226,6 +227,33 @@ func (a *api) identify(next http.Handler) http.Handler {
 		next.ServeHTTP(w, r)
 		return nil
 	})
+}
+
+// bearerProtocol begins the subprotocol in which a request that opens a
+// WebSocket offers its caller's token, in base64url without padding, as
+// Kubernetes' clients do: a page in a browser cannot give a WebSocket an
+// Authorization header.
+const bearerProtocol = "base64url.bearer.authorization.k8s.io."
+
+// bearer returns the token of the request's caller, or nothing if it has
+// none: the bearer token of its Authorization header, or else, if it opens a
+// WebSocket, the one among the subprotocols that it offers.
+func bearer(r *http.Request) string {
+	if token, found := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); found {
+		return token
+	}
+	if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+		return ""
+	}
+	for _, offered := range r.Header.Values("Sec-WebSocket-Protocol") {
+		for name := range strings.SplitSeq(offered, ",") {
+			if encoded, found := strings.CutPrefix(strings.TrimSpace(name), bearerProtocol); found {
+				token, _ := base64.RawURLEncoding.DecodeString(encoded)
+				return string(token)
+			}
+		}
+	}
+	return ""
 }
 
 // onBehalfOf returns the person or service for whom an agent works: the
