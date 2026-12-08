@@ -23,6 +23,11 @@ The Supervisors serve the API on port 8080, which the chart's Service
   API serves whoever reaches it. Either way, an agent in a sandbox may call
   only agents, over A2A: see
   [Agents that call agents](../../operate/egress.md#agents-that-call-agents).
+  A page in a browser cannot set the header of a WebSocket. A request that
+  opens one may carry the token in `Sec-WebSocket-Protocol` instead, as
+  Kubernetes' clients do: `base64url.bearer.authorization.k8s.io.` and then
+  the token in base64url without padding, beside the protocol that the
+  WebSocket speaks.
 - **JSON.** A request with a body must say that it is JSON, with
   `Content-Type: application/json`, which a page in a browser cannot send to
   another site without its leave; the API refuses others with

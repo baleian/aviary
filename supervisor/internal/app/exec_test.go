@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"net/http"
 	"testing"
@@ -11,6 +12,8 @@ import (
 	"github.com/coder/websocket"
 	"github.com/google/uuid"
 
+	v1 "aviary/api/v1"
+	"aviary/supervisor/internal/auth"
 	"aviary/supervisor/internal/driver"
 )
 
@@ -195,5 +198,91 @@ func TestRefusedCommands(t *testing.T) {
 	}
 	if _, err := s.opened(uuid.NewString(), "command=echo"); err == nil {
 		t.Error("a command in a session that does not exist was opened")
+	}
+}
+
+// Where callers sign in, a command takes its caller's token in the
+// Authorization header, or among the subprotocols that its WebSocket offers,
+// as a page in a browser sends it. Only the session's owner and
+// administrators run commands in it.
+func TestCommandsWhereCallersSignIn(t *testing.T) {
+	t.Parallel()
+	i, issuer := signingIn(t)
+	i.defaultSpace = auth.Roles{Members: []auth.Rule{{Claim: "groups", Values: []string{"team-a"}}}}
+	s := i.supervisor()
+	admin := issuer.TokenWith(t, map[string]any{"sub": "ada", "groups": []string{"aviary-admins"}})
+	owner := issuer.TokenWith(t, map[string]any{"sub": "mia", "groups": []string{"team-a"}})
+	reader := issuer.TokenWith(t, map[string]any{"sub": "max", "groups": []string{"team-a"}})
+	var provider v1.Provider
+	var agent v1.Agent
+	s.requestAs(admin, "POST", "/v1/providers", `{"name": "models", "url": "https://models.example.com/v1"}`, &provider)
+	s.requestAs(admin, "POST", "/v1/agents", `{"name": "an agent", "harness": "opencode", "model": "a-model", "provider": "`+provider.ID+`"}`, &agent)
+	owning := s.remoteAs(agent.ID, owner)
+	sent := tell(t, owning, saying("", "hello"))
+	given := s.service.TurnWith(t, string(sent.ID))
+	given.Tell("started", started)
+	given.Tell("finished", finished)
+	eventually(t, "the task completes", func() bool { return task(t, owning, sent.ID).Status.State == a2a.TaskStateCompleted })
+
+	// echoes opens a command that echoes in the session, with the header
+	// and the subprotocols besides the command's, and returns the status of
+	// the answer if the command was not opened.
+	echoes := func(header http.Header, offered ...string) int {
+		t.Helper()
+		conn, answer, err := websocket.Dial(context.Background(), s.api+"/v1/sessions/"+sent.ContextID+"/exec?command=echo&command=hello",
+			&websocket.DialOptions{HTTPHeader: header, Subprotocols: append(offered, execProtocol)})
+		if answer != nil && answer.Body != nil {
+			answer.Body.Close()
+		}
+		if err != nil {
+			if answer == nil {
+				t.Fatal(err)
+			}
+			return answer.StatusCode
+		}
+		if conn.Subprotocol() != execProtocol {
+			t.Errorf("the command speaks %q, want %s", conn.Subprotocol(), execProtocol)
+		}
+		if got := read(t, conn); got.output != "hello\n" {
+			t.Errorf("echo sent %+v", got)
+		}
+		return http.StatusSwitchingProtocols
+	}
+	offering := func(token string) string {
+		return "base64url.bearer.authorization.k8s.io." + base64.RawURLEncoding.EncodeToString([]byte(token))
+	}
+
+	if status := echoes(http.Header{"Authorization": {"Bearer " + owner}}); status != http.StatusSwitchingProtocols {
+		t.Errorf("the owner's command, with the token in the header: status %d", status)
+	}
+	if status := echoes(nil, offering(owner)); status != http.StatusSwitchingProtocols {
+		t.Errorf("the owner's command, with the token among the subprotocols: status %d", status)
+	}
+	if status := echoes(nil, offering(admin)); status != http.StatusSwitchingProtocols {
+		t.Errorf("an administrator's command: status %d", status)
+	}
+	if status := echoes(nil, offering(reader)); status != http.StatusForbidden {
+		t.Errorf("the command of another member of the space: status %d, want 403", status)
+	}
+	if status := echoes(nil); status != http.StatusUnauthorized {
+		t.Errorf("a command without a token: status %d, want 401", status)
+	}
+	if status := echoes(nil, "base64url.bearer.authorization.k8s.io.not+a/token"); status != http.StatusUnauthorized {
+		t.Errorf("a command with what is not a token: status %d, want 401", status)
+	}
+
+	// Only a request that opens a WebSocket has its token there.
+	request, err := http.NewRequest("GET", s.api+"/v1/me", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Sec-WebSocket-Protocol", offering(owner))
+	answer, err := httpClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer.Body.Close()
+	if answer.StatusCode != http.StatusUnauthorized {
+		t.Errorf("a request that opens no WebSocket, with a token among subprotocols: status %d, want 401", answer.StatusCode)
 	}
 }
