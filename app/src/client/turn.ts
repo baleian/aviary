@@ -1,0 +1,85 @@
+import type { Item, Turn } from "./api.ts";
+
+// An event of a turn, as the activity extension has it over A2A.
+export interface TurnEvent {
+  type: string;
+  data: Record<string, unknown>;
+}
+
+// The turn after the event: a turn that runs is what its events have told
+// so far. at is when the event came. The events that tell nothing of what
+// a turn has here leave it as it is.
+export function after(turn: Turn, { type, data }: TurnEvent, at: string): Turn {
+  const items = turn.items ?? [];
+  switch (type) {
+    case "turn.started":
+      return { ...turn, state: "running", started_at: turn.started_at ?? at };
+    case "turn.rewound":
+      return { ...turn, items: [] };
+    case "message.delta":
+    case "thought.delta": {
+      const kind = type === "message.delta" ? "message" : "thought";
+      const text = typeof data.text === "string" ? data.text : "";
+      const last = items.at(-1);
+      // A piece continues the item before it, unless it begins one.
+      if (!data.begins && last?.type === kind) {
+        const more = { ...last, text: (last.text ?? "") + text };
+        return { ...turn, items: [...items.slice(0, -1), more] };
+      }
+      return { ...turn, items: [...items, { type: kind, text }] };
+    }
+    case "tool.call":
+      return {
+        ...turn,
+        items: [...items, { ...data, type: "tool_call" } as Item],
+      };
+    case "tool.update":
+      return {
+        ...turn,
+        items: items.map((item) =>
+          item.type === "tool_call" && item.id === data.id
+            ? { ...item, ...data, type: "tool_call" }
+            : item,
+        ),
+      };
+    case "approval.requested":
+      return { ...turn, waiting: true };
+    case "approval.resolved":
+      return { ...turn, waiting: false };
+    case "turn.completed":
+      return {
+        ...turn,
+        state: "completed",
+        waiting: false,
+        ended_at: at,
+        ...(typeof data.stop_reason === "string" && {
+          stop_reason: data.stop_reason,
+        }),
+        ...(typeof data.usage === "object" && {
+          usage: data.usage as Turn["usage"],
+        }),
+      };
+    case "turn.failed":
+      return {
+        ...turn,
+        state: "failed",
+        waiting: false,
+        ended_at: at,
+        failure: {
+          reason: String(data.reason ?? ""),
+          ...(typeof data.message === "string" && { message: data.message }),
+        },
+      };
+    case "turn.cancelled":
+      return { ...turn, state: "cancelled", waiting: false, ended_at: at };
+    case "turn.expired":
+      return { ...turn, state: "expired", ended_at: at };
+    default:
+      return turn;
+  }
+}
+
+// Whether the turn has ended, in any way.
+export function ended(turn: Turn): boolean {
+  return turn.state !== "queued" && turn.state !== "running";
+}

@@ -25,7 +25,9 @@ function store(storage: () => Storage): Store {
 }
 
 export const web: Platform = {
-  server: "",
+  get server() {
+    return location.origin;
+  },
   fetch: (input, init) => fetch(input, init),
   settings: store(() => localStorage),
   secrets: store(() => sessionStorage),

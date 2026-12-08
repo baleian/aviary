@@ -8,8 +8,17 @@ import { amount, lasted } from "./when.ts";
 
 // A turn: the message that began it, and then what the agent said, with
 // what it thought and did before each thing that it said folded into a
-// line. mine tells whether the person who reads sent the message.
-export function TurnView({ turn, mine }: { turn: Turn; mine: boolean }) {
+// line. mine tells whether the person who reads sent the message, and
+// onCancel takes a message back that still waits for its turn.
+export function TurnView({
+  turn,
+  mine,
+  onCancel,
+}: {
+  turn: Turn;
+  mine: boolean;
+  onCancel?: () => void;
+}) {
   const text = turn.message.parts.flatMap((part) => part.text ?? []).join("\n");
   const files = turn.message.parts.flatMap((part) => part.filename ?? []);
   const ended = turn.state !== "queued" && turn.state !== "running";
@@ -33,7 +42,13 @@ export function TurnView({ turn, mine }: { turn: Turn; mine: boolean }) {
         {turn.state === "queued" && (
           <span className={styles.under}>
             <Dot state="queued" />
-            Queued
+            {/* The server has not told the turn of the message yet. */}
+            {turn.seq === 0 ? "Sending" : "Queued"}
+            {turn.seq > 0 && onCancel && (
+              <button type="button" onClick={onCancel}>
+                Cancel
+              </button>
+            )}
           </span>
         )}
       </div>

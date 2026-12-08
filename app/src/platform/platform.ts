@@ -1,7 +1,7 @@
 // What the app needs of where it runs: a browser, or a desktop shell.
 export interface Platform {
-  // The address of the server's API. It is empty in a browser, where the
-  // API is at the app's own address: what serves the app passes requests on.
+  // The address of the server's API. In a browser it is the app's own:
+  // what serves the app passes requests on.
   server: string;
   // Sends a request, to the server or to an identity provider.
   fetch: typeof fetch;

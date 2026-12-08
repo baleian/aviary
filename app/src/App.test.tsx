@@ -9,6 +9,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, test } from "vitest";
 import { App } from "./App.tsx";
+import { pacing } from "./example/a2a.ts";
 import { exampleFetch } from "./example/fetch.ts";
 import { accessToken, approve } from "./example/provider.ts";
 import type { Platform, Store } from "./platform/platform.ts";
@@ -63,10 +64,12 @@ function open(
   return { history, left, close: app.unmount };
 }
 
-// The settings are set on the document, which the tests share.
+// The settings are set on the document, which the tests share, and so is
+// how long the example's agents take.
 afterEach(() => {
   delete document.documentElement.dataset.theme;
   delete document.documentElement.dataset.font;
+  pacing.ms = 0;
 });
 
 // The example installation, as one whose callers do not sign in.
@@ -541,4 +544,105 @@ test("says that the space has no sessions, or no such session", async () => {
   cleanup();
   open(`/s/platform/chat/${session}`);
   expect(await screen.findByText("No such session")).toBeTruthy();
+});
+
+test("sends a message, and reads the answer as the agent gives it", async () => {
+  const user = userEvent.setup();
+  pacing.ms = 4;
+  open("/s/default/chat");
+  const session = await screen.findByRole("region", { name: "점심 메뉴 추천" });
+  const before = within(session).getAllByRole("article").length;
+  await user.type(
+    within(session).getByRole("textbox", { name: "Message assistant" }),
+    "저녁은 뭐 먹지?{Enter}",
+  );
+  // The message is there at once, and the field is empty for the next.
+  expect(await within(session).findByText("저녁은 뭐 먹지?")).toBeTruthy();
+  expect(within(session).getByRole<HTMLTextAreaElement>("textbox").value).toBe(
+    "",
+  );
+  // While the turn runs it shows what the agent does, and can be stopped.
+  expect(await within(session).findByText("echo ok")).toBeTruthy();
+  expect(within(session).getByRole("button", { name: "Stop" })).toBeTruthy();
+  // The answer, and then the turn as the server recorded it.
+  expect(
+    await within(session).findByText(
+      "You said: “저녁은 뭐 먹지?”. This is the example installation, so that is all that I do.",
+    ),
+  ).toBeTruthy();
+  await waitFor(() =>
+    expect(within(session).queryByRole("button", { name: "Stop" })).toBeNull(),
+  );
+  expect(within(session).getAllByRole("article")).toHaveLength(before + 1);
+  expect(
+    within(session).getByText("1.2k in · 60 out", { exact: false }),
+  ).toBeTruthy();
+});
+
+test("stops a turn, and takes back a message that waits", async () => {
+  const user = userEvent.setup();
+  pacing.ms = 15;
+  open("/s/default/chat");
+  const session = await screen.findByRole("region", { name: "점심 메뉴 추천" });
+  const field = within(session).getByRole("textbox");
+  await user.type(field, "하나{Enter}");
+  await within(session).findByText("echo ok");
+  // A message to a session whose turn runs waits for that turn.
+  await user.type(field, "둘{Enter}");
+  expect(await within(session).findByText("Queued")).toBeTruthy();
+  await user.click(within(session).getByRole("button", { name: "Cancel" }));
+  await user.click(within(session).getByRole("button", { name: "Stop" }));
+  await waitFor(() =>
+    expect(within(session).getAllByText("Stopped")).toHaveLength(2),
+  );
+  expect(within(session).queryByRole("button", { name: "Stop" })).toBeNull();
+});
+
+test("gives a message back that the server did not take, with why", async () => {
+  const user = userEvent.setup();
+  const send: typeof fetch = async (input, init) =>
+    String(input).endsWith("/message:stream")
+      ? Response.json(
+          {
+            error: {
+              code: 400,
+              status: "FAILED_PRECONDITION",
+              message: "the session has ended",
+            },
+          },
+          { status: 400 },
+        )
+      : exampleFetch(input, init);
+  open("/s/default/chat", { send });
+  const session = await screen.findByRole("region", { name: "점심 메뉴 추천" });
+  const field = within(session).getByRole<HTMLTextAreaElement>("textbox");
+  await user.type(field, "들리나요?{Enter}");
+  expect(await within(session).findByText(/^Not sent: /)).toBeTruthy();
+  expect(field.value).toBe("들리나요?");
+  expect(within(session).queryByText("Sending")).toBeNull();
+});
+
+test("writes a line with Shift and Enter, and sends nothing empty", async () => {
+  const user = userEvent.setup();
+  open("/s/default/chat");
+  const session = await screen.findByRole("region", { name: "점심 메뉴 추천" });
+  const field = within(session).getByRole<HTMLTextAreaElement>("textbox");
+  const before = within(session).getAllByRole("article").length;
+  expect(
+    within(session).getByRole<HTMLButtonElement>("button", { name: "Send" })
+      .disabled,
+  ).toBe(true);
+  await user.type(field, "  {Enter}");
+  await user.clear(field);
+  await user.type(field, "첫 줄{Shift>}{Enter}{/Shift}둘째 줄");
+  expect(field.value).toBe("첫 줄\n둘째 줄");
+  expect(within(session).getAllByRole("article")).toHaveLength(before);
+});
+
+test("lets only its owner write to a session", async () => {
+  open("/s/payments/chat/" + "0193a8b0-0004-7000-8000-000200000001");
+  const session = await screen.findByRole("region", {
+    name: "Reconcile the ledger for November",
+  });
+  expect(within(session).queryByRole("textbox")).toBeNull();
 });

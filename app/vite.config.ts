@@ -34,6 +34,10 @@ export default defineConfig(({ command, mode }) => {
                 test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/,
               },
               {
+                name: "a2a",
+                test: /node_modules[\\/](@a2a-js|jose)[\\/]/,
+              },
+              {
                 name: "libraries",
                 test: /node_modules[\\/](?!oauth4webapi[\\/])/,
               },

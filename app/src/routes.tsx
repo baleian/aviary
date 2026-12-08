@@ -10,6 +10,7 @@ import {
 } from "@tanstack/react-router";
 import { type Api, ApiError } from "./client/api.ts";
 import type { SignIn } from "./client/signin.ts";
+import type { Talk } from "./client/talk.ts";
 import {
   NoSpaces,
   NoSuchPage,
@@ -29,12 +30,13 @@ import {
 } from "./surfaces/chat/Conversation.tsx";
 import { sessionQuery, turnsQuery } from "./surfaces/chat/queries.ts";
 
-// What every route has: the server's API, what was read of it, and the
-// sign-in of the person who reads it.
+// What every route has: the server's API, what was read of it, the
+// sign-in of the person who reads it, and their talk with the agents.
 export interface Context {
   api: Api;
   queryClient: QueryClient;
   signIn: SignIn;
+  talk: Talk;
 }
 
 const root = createRootRouteWithContext<Context>()();

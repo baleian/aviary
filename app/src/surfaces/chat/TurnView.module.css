@@ -33,6 +33,20 @@
   font: var(--text-small);
 }
 
+.under button {
+  padding: 0 3px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--ink-2);
+  font: inherit;
+
+  &:hover {
+    background: var(--fill);
+    color: var(--ink-1);
+  }
+}
+
 .bubble {
   padding: 7px 14px;
   border-radius: 14px;

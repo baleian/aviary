@@ -1,3 +1,4 @@
+import { converse } from "./a2a.ts";
 import { agents, me, spaces } from "./installation.ts";
 import { sessions, turns } from "./sessions.ts";
 import { accessToken, issuer, provide } from "./provider.ts";
@@ -26,6 +27,8 @@ export const exampleFetch: typeof fetch = async (input, init) => {
       { status: 401 },
     );
   }
+  const conversed = converse(url, init);
+  if (conversed) return conversed;
   if (method === "GET" && pathname === "/v1/me") return Response.json(me);
   if (method === "GET" && pathname === "/v1/spaces") {
     return Response.json({ spaces });

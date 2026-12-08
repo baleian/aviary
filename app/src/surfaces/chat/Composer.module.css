@@ -1,0 +1,84 @@
+.composer {
+  flex: none;
+  width: calc(100% - 64px);
+  max-width: 720px;
+  margin: 0 auto 16px;
+  padding: 10px 10px 8px 14px;
+  border-radius: var(--r-sheet);
+  background: var(--raised);
+  box-shadow: var(--shadow-card);
+
+  & textarea {
+    display: block;
+    width: 100%;
+    max-height: 240px;
+    padding: 0;
+    border: 0;
+    outline: 0;
+    background: none;
+    color: inherit;
+    font: var(--text-prose);
+    letter-spacing: inherit;
+    resize: none;
+
+    &::placeholder {
+      color: var(--ink-4);
+    }
+  }
+}
+
+.refused {
+  margin: 0 0 6px;
+  color: var(--red-ink);
+  font: var(--text-small);
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.stop,
+.send {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  transition:
+    background var(--fast) var(--ease),
+    opacity var(--fast) var(--ease);
+}
+
+.stop {
+  background: var(--raised);
+  box-shadow: var(--shadow-control);
+  color: var(--ink-1);
+
+  & svg {
+    fill: currentColor;
+  }
+
+  &:hover {
+    background: color-mix(in srgb, var(--raised), var(--ink-1) 5%);
+  }
+}
+
+.send {
+  background: var(--ink-1);
+  color: var(--sheet);
+
+  &:hover {
+    background: color-mix(in srgb, var(--ink-1), var(--sheet) 14%);
+  }
+
+  &:disabled {
+    opacity: 0.3;
+  }
+}

@@ -2,8 +2,10 @@ import { Tooltip } from "@base-ui/react/tooltip";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { type RouterHistory, RouterProvider } from "@tanstack/react-router";
 import { useState } from "react";
+import { A2A } from "./client/a2a.ts";
 import { Api } from "./client/api.ts";
 import { SignIn } from "./client/signin.ts";
+import { Talk } from "./client/talk.ts";
 import type { Platform } from "./platform/platform.ts";
 import { createAppRouter } from "./routes.tsx";
 import { SettingsProvider } from "./shell/SettingsProvider.tsx";
@@ -24,7 +26,16 @@ export function App({
       defaultOptions: { queries: { retry: false } },
     });
     const api = new Api(platform.server, signIn.fetch);
-    const router = createAppRouter({ api, queryClient, signIn }, history);
+    // What a turn changes of its session is read again: its turns, the
+    // session, and where it is in the lists of sessions.
+    const talk = new Talk(new A2A(platform.server, signIn.fetch), (session) =>
+      Promise.all(
+        [["turns", session], ["session", session], ["sessions"]].map(
+          (queryKey) => queryClient.invalidateQueries({ queryKey }),
+        ),
+      ),
+    );
+    const router = createAppRouter({ api, queryClient, signIn, talk }, history);
     return { queryClient, router };
   });
   return (
