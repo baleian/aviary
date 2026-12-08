@@ -95,6 +95,14 @@ test("a turn is what its events have told so far", () => {
     { type: "message", text: "Done." },
     { type: "message", text: "And more." },
   ]);
+  // A plan is where it was first told, as it was last told.
+  tell("plan.update", { entries: [{ content: "Test", status: "pending" }] });
+  tell("message.delta", { text: "Testing.", begins: true });
+  tell("plan.update", { entries: [{ content: "Test", status: "completed" }] });
+  expect(turn.items!.slice(-2)).toEqual([
+    { type: "plan", entries: [{ content: "Test", status: "completed" }] },
+    { type: "message", text: "Testing." },
+  ]);
   tell("approval.requested", { id: 1 });
   expect(turn.waiting).toBe(true);
   tell("approval.resolved", { id: 1 });

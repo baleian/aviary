@@ -42,6 +42,15 @@ export function after(turn: Turn, { type, data }: TurnEvent, at: string): Turn {
             : item,
         ),
       };
+    case "plan.update": {
+      // A turn has one plan, where it was first told: the last one told.
+      const plan = { type: "plan", entries: data.entries } as Item;
+      const at = items.findIndex((item) => item.type === "plan");
+      return {
+        ...turn,
+        items: at === -1 ? [...items, plan] : items.with(at, plan),
+      };
+    }
     case "approval.requested":
       return { ...turn, waiting: true };
     case "approval.resolved":

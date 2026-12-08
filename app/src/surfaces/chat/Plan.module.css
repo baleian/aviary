@@ -1,0 +1,94 @@
+.plan {
+  & > summary {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 24px;
+    margin-left: -6px;
+    padding: 0 6px;
+    border-radius: var(--r-chip);
+    color: var(--ink-3);
+    font-variant-numeric: tabular-nums;
+    list-style: none;
+    cursor: default;
+    user-select: none;
+    transition:
+      background var(--fast) var(--ease),
+      color var(--fast) var(--ease);
+
+    &::-webkit-details-marker {
+      display: none;
+    }
+
+    &:hover {
+      background: var(--fill);
+      color: var(--ink-1);
+    }
+
+    & svg {
+      color: var(--ink-4);
+      transition: rotate var(--fast) var(--ease);
+    }
+  }
+
+  &[open] > summary svg {
+    rotate: 90deg;
+  }
+
+  & ol {
+    margin: 4px 0 2px;
+    padding: 0;
+    list-style: none;
+  }
+
+  & li {
+    position: relative;
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 3px 0;
+
+    /* A line from each mark to the next. */
+    &:not(:last-child)::after {
+      position: absolute;
+      top: 20px;
+      bottom: -4px;
+      left: 6.5px;
+      width: 1px;
+      background: var(--line-2);
+      content: "";
+    }
+
+    &[data-status="pending"] {
+      color: var(--ink-3);
+    }
+  }
+}
+
+/* The marks are in boxes of one size, whatever they are. */
+.mark {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  margin-top: 3px;
+}
+
+.done,
+.left {
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+}
+
+.done {
+  background: var(--fill-2);
+  color: var(--ink-2);
+}
+
+.left {
+  box-shadow: inset 0 0 0 1.5px var(--ink-4);
+}

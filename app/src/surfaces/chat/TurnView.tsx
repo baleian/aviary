@@ -1,8 +1,9 @@
 import { ChevronRight } from "lucide-react";
-import type { Item, Turn } from "../../client/api.ts";
+import type { Item, Plan as PlanItem, Turn } from "../../client/api.ts";
 import { Dot } from "../../ui/Dot.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { Prose } from "../../ui/Prose.tsx";
+import { Plan } from "./Plan.tsx";
 import { Step } from "./Steps.tsx";
 import styles from "./TurnView.module.css";
 import { amount, lasted } from "./when.ts";
@@ -57,12 +58,20 @@ export function TurnView({
         {blocks(turn.items ?? []).map((block, index, all) =>
           typeof block === "string" ? (
             <Prose key={index} text={block} />
-          ) : (
+          ) : Array.isArray(block) ? (
             <Work
               key={index}
               items={block}
               // What a turn is doing now shows as it is done.
               open={!ended && index === all.length - 1}
+              over={ended}
+            />
+          ) : (
+            // The plan of a turn that goes on shows how far the turn is.
+            <Plan
+              key={index}
+              entries={block.entries ?? []}
+              open={!ended}
               over={ended}
             />
           ),
@@ -135,14 +144,16 @@ function Work({
   );
 }
 
-// The items of a turn as what the agent said, each a text, and between
-// them what it thought and did, each run of it a list.
-function blocks(items: Item[]): (string | Item[])[] {
-  const all: (string | Item[])[] = [];
+// The items of a turn as what the agent said, each a text, its plan, and
+// between them what it thought and did, each run of it a list.
+function blocks(items: Item[]): (string | Item[] | PlanItem)[] {
+  const all: (string | Item[] | PlanItem)[] = [];
   for (const item of items) {
     const last = all.at(-1);
     if (item.type === "message") {
       if (item.text) all.push(item.text);
+    } else if (item.type === "plan") {
+      all.push(item);
     } else if (Array.isArray(last)) {
       last.push(item);
     } else {

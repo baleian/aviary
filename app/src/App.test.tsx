@@ -535,8 +535,20 @@ test("reads a session: what was said, with what was done folded", async () => {
   const taken = within(changed[0]!).getByText(/return s\.post\(ctx, event\)/);
   expect(taken.parentElement!.textContent).toMatch(/^15−/);
 
-  // The turn that runs shows what it does, and that it waits.
+  // The turn that runs shows its plan, how far it is, what it does, and
+  // that it waits.
   const last = within(turns[2]!);
+  const plan = last.getByText("Plan · 1 of 3").closest("details")!;
+  expect(plan.open).toBe(true);
+  expect(
+    within(plan)
+      .getAllByRole("listitem")
+      .map((entry) => [entry.textContent, entry.dataset.status]),
+  ).toEqual([
+    ["브랜치를 만들고 커밋", "completed"],
+    ["원격에 푸시", "in_progress"],
+    ["PR 열기", "pending"],
+  ]);
   expect(last.getByText("2 steps").closest("details")!.open).toBe(true);
   expect(last.getByText("Waits for an answer")).toBeTruthy();
 });

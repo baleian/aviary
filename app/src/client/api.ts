@@ -138,7 +138,20 @@ export interface Part {
 export type Item =
   | { type: "message" | "thought"; text?: string }
   | ToolCall
-  | { type: "plan" | "approval" | "mcp_unsupported" };
+  | Plan
+  | { type: "approval" | "mcp_unsupported" };
+
+// The plan that the agent made for a turn, as it was last: what it means
+// to do, in order, and how far each is.
+export interface Plan {
+  type: "plan";
+  entries?: PlanEntry[];
+}
+
+export interface PlanEntry {
+  content: string;
+  status?: "pending" | "in_progress" | "completed";
+}
 
 // A call of a tool, as the agent's harness tells it. Harnesses fill it
 // differently: what a call is about is in its title, its input or its

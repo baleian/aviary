@@ -126,6 +126,26 @@ const said = (message: string, answer: string): Said => [
   [{ type: "message", text: answer }],
 ];
 
+// What the agent means to do for the last message, and how far it is.
+const pushing: Item[] = [
+  {
+    type: "plan",
+    entries: [
+      { content: "브랜치를 만들고 커밋", status: "completed" },
+      { content: "원격에 푸시", status: "in_progress" },
+      { content: "PR 열기", status: "pending" },
+    ],
+  },
+  ...work(
+    "브랜치를 만들고 커밋한 다음 원격에 올린다.",
+    run(
+      "git checkout -b retry-backoff",
+      "Switched to a new branch 'retry-backoff'",
+    ),
+    'git commit -am "webhooks: retry with backoff"',
+  ),
+];
+
 const webhooks: Said[] = [
   [
     "어젯밤 결제 웹훅이 일부 누락됐어. 원인을 찾아줘.",
@@ -181,18 +201,7 @@ const webhooks: Said[] = [
       },
     ],
   ],
-  [
-    "좋아. retry-backoff 브랜치로 올리고 PR도 열어줘.",
-    work(
-      "브랜치를 만들고 커밋한 다음 원격에 올린다.",
-      run(
-        "git checkout -b retry-backoff",
-        "Switched to a new branch 'retry-backoff'",
-      ),
-      'git commit -am "webhooks: retry with backoff"',
-    ),
-    "running",
-  ],
+  ["좋아. retry-backoff 브랜치로 올리고 PR도 열어줘.", pushing, "running"],
 ];
 
 // A session with more turns than a page of them has.
