@@ -1,8 +1,8 @@
 import { useMe, useSignIn, useSignOut } from "../../shell/queries.ts";
 import { Avatar } from "../../ui/Avatar.tsx";
 import { Button } from "../../ui/Button.tsx";
-import { Page } from "./Page.tsx";
-import styles from "./Page.module.css";
+import { Page } from "../../shell/Page.tsx";
+import styles from "../../shell/Page.module.css";
 
 // Who is signed in, with which identity provider, and a way to sign out.
 export function Account() {

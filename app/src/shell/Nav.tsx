@@ -1,68 +1,89 @@
 import { Link, linkOptions } from "@tanstack/react-router";
-import { Bird, CircleUser, MessageSquare, Palette, Plus } from "lucide-react";
+import {
+  Bird,
+  CircleUser,
+  LayoutDashboard,
+  MessageSquare,
+  Palette,
+  Plus,
+} from "lucide-react";
 import { Icon } from "../ui/Icon.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
 import styles from "./Nav.module.css";
 import { useMe, useSpace } from "./queries.ts";
-import { useInSettings } from "./settings.ts";
+import { useArea } from "./settings.ts";
 
-// Leads to what the space of the address has, or in the settings to each
-// kind of them. Collapsed, it shows the icons alone.
+// Leads to what the space of the address has, or in settings to each kind
+// of them: the app's, or the space's. Collapsed, it shows the icons alone.
 export function Nav({ collapsed = false }: { collapsed?: boolean }) {
   const space = useSpace();
   const me = useMe();
-  const inSettings = useInSettings();
+  const area = useArea();
   // One kind of settings takes the place of another, so that the address
   // before them stays the one that the person came from.
   const among = {
     replace: true,
     state: (state: { fromApp?: boolean }) => state,
   };
-  const links = inSettings
-    ? [
-        {
-          name: "Appearance",
-          glyph: Palette,
-          to: linkOptions({ to: "/settings/appearance", ...among }),
-        },
-        ...(me.kind === "person"
-          ? [
-              {
-                name: "Account",
-                glyph: CircleUser,
-                to: linkOptions({ to: "/settings/account", ...among }),
-              },
-            ]
-          : []),
-      ]
-    : space
+  const links =
+    area === "space" && space
       ? [
           {
-            name: "Chat",
-            glyph: MessageSquare,
+            name: "Overview",
+            glyph: LayoutDashboard,
             to: linkOptions({
-              to: "/s/$space/chat",
+              to: "/s/$space/manage",
               params: { space: space.name },
-            }),
-          },
-          {
-            name: "Agents",
-            glyph: Bird,
-            to: linkOptions({
-              to: "/s/$space/agents",
-              params: { space: space.name },
+              activeOptions: { exact: true },
+              ...among,
             }),
           },
         ]
-      : [];
+      : area === "settings"
+        ? [
+            {
+              name: "Appearance",
+              glyph: Palette,
+              to: linkOptions({ to: "/settings/appearance", ...among }),
+            },
+            ...(me.kind === "person"
+              ? [
+                  {
+                    name: "Account",
+                    glyph: CircleUser,
+                    to: linkOptions({ to: "/settings/account", ...among }),
+                  },
+                ]
+              : []),
+          ]
+        : space
+          ? [
+              {
+                name: "Chat",
+                glyph: MessageSquare,
+                to: linkOptions({
+                  to: "/s/$space/chat",
+                  params: { space: space.name },
+                }),
+              },
+              {
+                name: "Agents",
+                glyph: Bird,
+                to: linkOptions({
+                  to: "/s/$space/agents",
+                  params: { space: space.name },
+                }),
+              },
+            ]
+          : [];
   if (links.length === 0) return null;
   return (
     <nav
       className={styles.nav}
       data-collapsed={collapsed || undefined}
-      aria-label={inSettings ? "Settings" : "Main"}
+      aria-label={area === "app" ? "Main" : "Settings"}
     >
-      {space && !inSettings && (
+      {space && area === "app" && (
         <Compose space={space.name} collapsed={collapsed} />
       )}
       {links.map(({ name, glyph, to }) =>

@@ -421,6 +421,83 @@ test("has settings, but no account, where callers do not sign in", async () => {
   );
 });
 
+test("opens the settings of a space beside its name: what it is, and what its secret store lacks", async () => {
+  const user = userEvent.setup();
+  const { history } = open("/s/platform/agents");
+  await user.click(await screen.findByRole("link", { name: "Space settings" }));
+  const page = await screen.findByRole("region", { name: "platform" });
+  expect(history.location.pathname).toBe("/s/platform/manage");
+  const row = (name: string) => within(page).getByText(name).parentElement!;
+  expect(row("Your role").textContent).toBe("Your roleEditor");
+  expect(row("Created").textContent).toBe("CreatedDec 1, 2026");
+  expect(within(page).getByRole("link", { name: /Agents/ }).textContent).toBe(
+    "Agents28",
+  );
+  // An editor of the space sees how much it has registered.
+  await waitFor(() =>
+    expect(row("Model providers").textContent).toBe("Model providers4"),
+  );
+  expect(row("MCP servers").textContent).toBe("MCP servers24");
+
+  // The store that the space declares, and whether it has the keys that
+  // the space's values name: those that it lacks first, with what names
+  // them.
+  const store = within(page).getByRole("region", { name: "Secret store" });
+  expect(within(store).getByText("https://vault.example.com")).toBeTruthy();
+  expect(within(store).getByText("platform/aviary")).toBeTruthy();
+  expect(await within(store).findByText("Reached")).toBeTruthy();
+  expect(within(store).getByText("25 keys, 1 missing")).toBeTruthy();
+  const keys = within(within(store).getByRole("list", { name: "Keys" }))
+    .getAllByRole("listitem")
+    .map((key) => key.textContent);
+  expect(keys[0]).toBe("pagerdutypagerduty (authorization)Missing");
+  expect(keys).toContain("gatewaygateway (x-gateway-key)");
+  expect(keys).toContain("openaiopenai");
+
+  // The sidebar names the space and leads back to where the person was.
+  expect(sidebar().queryByRole("link", { name: "Chat" })).toBeNull();
+  expect(
+    sidebar()
+      .getByRole("link", { name: "Overview" })
+      .getAttribute("aria-current"),
+  ).toBe("page");
+  await user.click(sidebar().getByRole("button", { name: "Back to the app" }));
+  expect(await screen.findByText("backend-engineer")).toBeTruthy();
+  expect(history.location.pathname).toBe("/s/platform/agents");
+});
+
+test("shows a member what a space is, without what only its editors read", async () => {
+  const requests: string[] = [];
+  const send: typeof fetch = (input, init) => {
+    requests.push(new URL(String(input)).pathname);
+    return exampleFetch(input, init);
+  };
+  const first = open("/s/default/manage", { send });
+  const page = await screen.findByRole("region", { name: "default" });
+  expect(within(page).getByText("Member")).toBeTruthy();
+  expect(within(page).getByRole("link", { name: /Agents/ }).textContent).toBe(
+    "Agents3",
+  );
+  expect(within(page).queryByText("Model providers")).toBeNull();
+  expect(within(page).queryByText("MCP servers")).toBeNull();
+  expect(
+    within(page).getByText("Secret store").parentElement!.textContent,
+  ).toBe("Secret storeNone");
+
+  // Where the space declares a store, a member sees where it is, and does
+  // not check it.
+  first.close();
+  open("/s/support/manage", { send });
+  const store = await screen.findByRole("region", { name: "Secret store" });
+  expect(within(store).getByText("support/aviary")).toBeTruthy();
+  expect(within(store).queryByRole("button")).toBeNull();
+  expect(within(store).queryByRole("list")).toBeNull();
+  // The app asks for nothing that the server would refuse.
+  expect(
+    requests.filter((path) => /providers|mcp-servers|check/.test(path)),
+  ).toEqual([]);
+});
+
 test("lists the sessions of the space: those that wait first, then by day", async () => {
   open("/s/platform/agents");
   const waiting = await screen.findByRole("region", { name: "Needs you" });

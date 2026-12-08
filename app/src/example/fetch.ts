@@ -3,7 +3,15 @@ import type { Fetch } from "../platform/platform.ts";
 import { ended } from "../client/turn.ts";
 import { converse } from "./a2a.ts";
 import { changed, follow, watch } from "./events.ts";
-import { agents, id, mcpServers, me, spaces } from "./installation.ts";
+import {
+  agents,
+  id,
+  mcpServers,
+  me,
+  missingKeys,
+  providers,
+  spaces,
+} from "./installation.ts";
 import { sessions, turns } from "./sessions.ts";
 import { accessToken, issuer, provide } from "./provider.ts";
 
@@ -132,6 +140,46 @@ export const exampleFetch: Fetch = async (input, init) => {
       sessions.filter((session) => session.agent_id === of[1]),
       searchParams,
     );
+  }
+  if (method === "GET" && pathname === "/v1/providers") {
+    const space = searchParams.get("space");
+    // Those who do not edit a space do not read its providers.
+    if (space && me.roles?.[space] !== "editor") return forbidden();
+    return Response.json({
+      providers: providers.filter((provider) => provider.space === space),
+    });
+  }
+  const store = /^\/v1\/spaces\/([^/]+)\/secret-store\/check$/.exec(pathname);
+  if (method === "POST" && store) {
+    const space = spaces.find(
+      (other) => other.name === decodeURIComponent(store[1]!),
+    );
+    if (!space) return notFound("no such space");
+    if (space.role !== "editor") return forbidden();
+    if (!space.secret_provider) {
+      return notFound("the space declares no secret store");
+    }
+    // The keys that the values of the space's providers and MCP servers
+    // name.
+    const named = [
+      ...providers.filter((provider) => provider.space === space.name),
+      ...mcpServers.filter((server) => server.space === space.name),
+    ].flatMap((resource) =>
+      [
+        ...("api_key" in resource && resource.api_key
+          ? [resource.api_key]
+          : []),
+        ...(resource.headers ?? []),
+      ].flatMap((value) =>
+        "secret" in value && "key" in value.secret ? value.secret.key : [],
+      ),
+    );
+    return Response.json({
+      reached: true,
+      keys: [...new Set(named)]
+        .toSorted()
+        .map((key) => ({ key, present: !missingKeys.includes(key) })),
+    });
   }
   if (method === "GET" && pathname === "/v1/mcp-servers") {
     const space = searchParams.get("space");

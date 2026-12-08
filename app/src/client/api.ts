@@ -33,6 +33,46 @@ export interface Space {
   created_at: string;
   // The caller's role in the space. An administrator may have none.
   role?: Role;
+  // The secret store that the space declares, if it declares one: where
+  // the server is, the mount of its secrets engine, and the path of the
+  // secret.
+  secret_provider?: {
+    vault?: { address: string; mount: string; path: string };
+  };
+}
+
+// The value of a key or of a header: in plain text, a secret that is
+// stored and not shown again, or the name of a key in the secret store of
+// the space. A request gives a secret its value to store it.
+export type Value =
+  | { value: string }
+  | { secret: { stored: true } | { value: string } | { key: string } };
+
+// A header that every request to an endpoint carries.
+export type Header = { name: string } & Value;
+
+// A model provider that a space registered for its agents: an endpoint
+// with its key, or with auth "user_token" one that takes the token of
+// each turn's sender.
+export interface Provider {
+  id: string;
+  space: string;
+  name: string;
+  url: string;
+  headers?: Header[];
+  api_key?: Value;
+  auth?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+// What a check of a space's secret store found: whether the store was
+// reached, why not if it was not, and which of the keys that the space's
+// providers and MCP servers name it has.
+export interface StoreCheck {
+  reached: boolean;
+  reason?: string;
+  keys?: { key: string; present: boolean }[];
 }
 
 // An agent: a harness with a model, instructions and MCP servers.
@@ -63,6 +103,11 @@ export interface McpServer {
   name: string;
   transport?: string;
   url?: string;
+  headers?: Header[];
+  auth?: string;
+  command?: string;
+  args?: string[];
+  env?: Record<string, string>;
 }
 
 // A person, where callers sign in: who opened a session, or sent a message.
@@ -409,6 +454,28 @@ export class Api {
     return listed.sessions;
   }
 
+  // The model providers of the space, the oldest first: to its editors and
+  // to administrators.
+  async providers(space: string, signal?: AbortSignal): Promise<Provider[]> {
+    const query = new URLSearchParams({ space });
+    const listed = await this.#get<{ providers: Provider[] }>(
+      `/v1/providers?${query}`,
+      signal,
+    );
+    return listed.providers;
+  }
+
+  // Checks the secret store of the space, which declares one: for its
+  // editors and for administrators.
+  checkStore(space: string, signal?: AbortSignal): Promise<StoreCheck> {
+    return this.#send(
+      "POST",
+      `/v1/spaces/${encodeURIComponent(space)}/secret-store/check`,
+      undefined,
+      signal,
+    );
+  }
+
   // The MCP servers of the space, the oldest first: to its editors and to
   // administrators.
   async mcpServers(space: string, signal?: AbortSignal): Promise<McpServer[]> {
@@ -596,7 +663,12 @@ export class Api {
     })();
   }
 
-  async #send<T>(method: string, path: string, body?: object): Promise<T> {
+  async #send<T>(
+    method: string,
+    path: string,
+    body?: object,
+    signal?: AbortSignal,
+  ): Promise<T> {
     const send = this.#fetch;
     const response = await send(this.#base + path, {
       method,
@@ -605,6 +677,7 @@ export class Api {
         ...(body && { "content-type": "application/json" }),
       },
       ...(body && { body: JSON.stringify(body) }),
+      signal,
     });
     if (!response.ok) throw await refusal(response);
     return (await response.json()) as T;

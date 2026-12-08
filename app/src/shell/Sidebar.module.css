@@ -34,3 +34,9 @@
     padding-left: 8px;
   }
 }
+
+/* The buttons at the end of the top. */
+.tools {
+  display: flex;
+  flex: none;
+}

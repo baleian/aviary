@@ -1,0 +1,144 @@
+/* A row that leads somewhere: as a row of the page, with how many there
+   are and an arrow at its end. */
+.to {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 52px;
+  margin: 0 -8px;
+  padding: 0 8px;
+  border-top: 1px solid var(--line);
+  color: inherit;
+  text-decoration: none;
+  transition: background var(--fast) var(--ease);
+
+  &:hover {
+    background: var(--fill);
+  }
+
+  & span:first-child {
+    flex: 1;
+  }
+
+  & svg {
+    color: var(--ink-4);
+  }
+}
+
+.count {
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.store {
+  padding: 16px 0 0;
+  border-top: 1px solid var(--line);
+
+  & h2 {
+    margin: 0 0 8px;
+    font: var(--text);
+    font-weight: 500;
+  }
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: 84px minmax(0, 1fr);
+  align-items: center;
+  row-gap: 4px;
+  margin: 0;
+
+  & dt {
+    color: var(--ink-3);
+  }
+
+  & dd {
+    min-width: 0;
+    min-height: 28px;
+    margin: 0;
+    overflow: hidden;
+    font: var(--text-code);
+    line-height: 28px;
+    letter-spacing: 0;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+
+    /* The kind is a name, not an address. */
+    &:first-of-type {
+      font: var(--text);
+      line-height: 28px;
+      letter-spacing: inherit;
+    }
+  }
+}
+
+/* How the check went, and what checks again. */
+.check {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 44px;
+  margin-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.state {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.aside {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink-3);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.well {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--green);
+}
+
+/* The keys, a line each: the key, what names it, and that it is missing
+   if it is. */
+.keys {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+
+  & li {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 32px;
+    border-top: 1px solid var(--line);
+  }
+
+  & code {
+    flex: none;
+    font: var(--text-code);
+    letter-spacing: 0;
+  }
+
+  & b {
+    flex: none;
+    color: var(--red-ink);
+    font-weight: 400;
+  }
+}
+
+.users {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink-3);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

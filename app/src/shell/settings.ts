@@ -115,9 +115,15 @@ export function useSettings() {
   return settings;
 }
 
-// Whether the window shows the settings, in place of a space.
-export function useInSettings(): boolean {
+// What the window shows: the app, or in its place the settings of the app
+// or those of the space of the address.
+export function useArea(): "app" | "settings" | "space" {
   return useRouterState({
-    select: (state) => state.location.pathname.startsWith("/settings"),
+    select: ({ location: { pathname } }) =>
+      pathname.startsWith("/settings")
+        ? "settings"
+        : /^\/s\/[^/]+\/manage(\/|$)/.test(pathname)
+          ? "space"
+          : "app",
   });
 }

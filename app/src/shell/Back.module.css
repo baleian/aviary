@@ -1,8 +1,9 @@
 /* The arrow is on the line of the sidebar's icons. */
 .back {
   display: flex;
-  flex: none;
+  flex: 0 1 auto;
   align-items: center;
+  min-width: 0;
   gap: 10px;
   height: 32px;
   padding: 0 8px 0 10px;
@@ -16,7 +17,15 @@
   transition: background var(--fast) var(--ease);
 
   & svg {
+    flex: none;
     color: var(--ink-2);
+  }
+
+  & span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   &:hover {

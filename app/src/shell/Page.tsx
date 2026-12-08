@@ -1,8 +1,8 @@
 import { type ReactNode, useId } from "react";
-import sheet from "../../ui/sheet.module.css";
+import sheet from "../ui/sheet.module.css";
 import styles from "./Page.module.css";
 
-// One kind of settings: a column of them on a sheet, under its name.
+// A page of settings: a column of them on a sheet, under its name.
 export function Page({
   title,
   children,

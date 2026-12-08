@@ -1,6 +1,6 @@
 import { useSettings } from "../../shell/settings.ts";
 import { Segmented } from "../../ui/Segmented.tsx";
-import { Page, Row } from "./Page.tsx";
+import { Page, Row } from "../../shell/Page.tsx";
 
 const themes = [
   { value: "system", name: "System" },

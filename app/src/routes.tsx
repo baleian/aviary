@@ -22,6 +22,7 @@ import {
   SigningIn,
   Waiting,
 } from "./shell/notices.tsx";
+import { Failure } from "./shell/notices.tsx";
 import { meQuery, spacesQuery } from "./shell/queries.ts";
 import { Window } from "./shell/Window.tsx";
 import { Agents, AgentsFailed } from "./surfaces/agents/Agents.tsx";
@@ -124,6 +125,25 @@ const agents = createRoute({
   component: Agents,
   pendingComponent: () => <Waiting title="Loading the agents" />,
   errorComponent: AgentsFailed,
+});
+
+// The settings of a space: what it is, and what it has registered. The app
+// reads them when the person opens them.
+const manage = createRoute({ getParentRoute: () => space, path: "manage" });
+
+const overview = createRoute({
+  getParentRoute: () => manage,
+  path: "/",
+  loader: ({ context: { api, queryClient }, params }) =>
+    queryClient.ensureQueryData(agentsQuery(api, params.space)),
+  component: lazyRouteComponent(
+    () => import("./surfaces/space/Overview.tsx"),
+    "Overview",
+  ),
+  pendingComponent: () => <Waiting title="Loading the space" />,
+  errorComponent: ({ error }) => (
+    <Failure title="Could not load the space" error={error} />
+  ),
 });
 
 // The conversations with the space's agents.
@@ -238,6 +258,7 @@ const routeTree = root.addChildren([
     space.addChildren([
       spaceIndex,
       agents,
+      manage.addChildren([overview]),
       chat.addChildren([chatIndex, newChat, conversation]),
     ]),
     settings.addChildren([settingsIndex, appearance, account]),

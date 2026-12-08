@@ -53,6 +53,13 @@
   }
 }
 
+/* A line between two groups of items. */
+.line {
+  height: 1px;
+  margin: 4px 8px;
+  background: var(--line);
+}
+
 /* What an item says besides its name, at its end. */
 .aside {
   margin-left: auto;

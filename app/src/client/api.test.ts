@@ -247,6 +247,39 @@ test("lists the MCP servers of a space, and turns them on and off for a session"
   expect(await requests[1]!.json()).toEqual({ enabled: true });
 });
 
+test("lists the model providers of a space, and checks its secret store", async () => {
+  const providers = [
+    {
+      id: "0193a8b0-1c2d-7e3f-8a4b-5c6d7e8f9a0b",
+      space: "team a",
+      name: "models",
+      url: "https://api.openai.com/v1",
+      headers: [{ name: "x-team", value: "a" }],
+      api_key: { secret: { key: "openai" } },
+      created_at: "2026-12-01T09:00:00Z",
+      updated_at: "2026-12-01T09:00:00Z",
+    },
+  ];
+  const listing = answering(() => Response.json({ providers }));
+  expect(
+    await new Api("http://api.test", listing.send).providers("team a"),
+  ).toEqual(providers);
+  expect(listing.requests[0]!.url).toBe(
+    "http://api.test/v1/providers?space=team+a",
+  );
+
+  const check = { reached: true, keys: [{ key: "openai", present: false }] };
+  const checking = answering(() => Response.json(check));
+  expect(
+    await new Api("http://api.test", checking.send).checkStore("team a"),
+  ).toEqual(check);
+  const [request] = checking.requests;
+  expect(request!.method).toBe("POST");
+  expect(request!.url).toBe(
+    "http://api.test/v1/spaces/team%20a/secret-store/check",
+  );
+});
+
 test("ends a session, or says why the API did not", async () => {
   const session = { id: "a-session", ended_at: "2026-12-01T09:10:00Z" };
   const { send, requests } = answering(() => Response.json(session));

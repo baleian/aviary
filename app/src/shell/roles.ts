@@ -1,4 +1,4 @@
-import type { Me, Role, Session } from "../client/api.ts";
+import type { Me, Role, Session, Space } from "../client/api.ts";
 
 export function roleName(role: Role): string {
   return role === "editor" ? "Editor" : "Member";
@@ -11,4 +11,10 @@ export function actsIn(me: Me, session: Session): boolean {
   return (
     me.kind === "anyone" || me.admin || session.owner?.subject === me.subject
   );
+}
+
+// Whether the caller registers and changes what the space has, and reads
+// its model providers and MCP servers: its editors, and administrators.
+export function editsIn(me: Me, space: Space): boolean {
+  return me.admin || space.role === "editor";
 }
