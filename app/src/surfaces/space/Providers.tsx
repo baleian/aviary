@@ -3,7 +3,13 @@ import {
   useQueryClient,
   useSuspenseQuery,
 } from "@tanstack/react-query";
-import { Link, Outlet, useNavigate, useParams } from "@tanstack/react-router";
+import {
+  Link,
+  notFound,
+  Outlet,
+  useNavigate,
+  useParams,
+} from "@tanstack/react-router";
 import { Plus, Search } from "lucide-react";
 import { useState } from "react";
 import type {
@@ -12,7 +18,8 @@ import type {
   ProviderDraft,
   Versioned,
 } from "../../client/api.ts";
-import { useApi, useSpace } from "../../shell/queries.ts";
+import { useApi, useMe, useSpace } from "../../shell/queries.ts";
+import { editsIn } from "../../shell/roles.ts";
 import { Field, TextInput } from "../../ui/Field.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import sheet from "../../ui/sheet.module.css";
@@ -20,9 +27,10 @@ import { agentsQuery } from "../agents/queries.ts";
 import { providerCheckQuery } from "./checks.ts";
 import { among } from "./among.ts";
 import { Answers, Form, Used } from "./Form.tsx";
-import { providerQuery, providersQuery } from "./queries.ts";
+import { latest, providerQuery, providersQuery } from "./queries.ts";
 import styles from "./Registry.module.css";
 import { Facts, Headers, KeyField } from "./Values.tsx";
+import { Carried, Kept, View } from "./View.tsx";
 import {
   brief,
   filledOf,
@@ -40,12 +48,15 @@ const names = new Intl.Collator(undefined, {
 });
 
 // The model providers of a space, in the order of their names: each with
-// where it is, how its key is kept, how many agents use it, and whether it
-// answers. The one that is chosen, or a new one, is beside the list.
+// where it is, how its key is kept, how many agents use it, and for the
+// space's editors, who check it, whether it answers. The one that is
+// chosen, or a new one, is beside the list.
 export function Providers() {
   const { space } = useParams({ from: "/window/s/$space/manage/providers" });
   const { provider: chosen } = useParams({ strict: false });
   const api = useApi();
+  // The route found the space.
+  const edits = editsIn(useMe(), useSpace()!);
   const providers = useSuspenseQuery(providersQuery(api, space)).data;
   const agents = useSuspenseQuery(agentsQuery(api, space)).data;
   const [sought, setSought] = useState("");
@@ -69,17 +80,19 @@ export function Providers() {
           {providers.length > 0 && (
             <span className={styles.count}>{providers.length}</span>
           )}
-          <span className={styles.tools}>
-            <Link
-              to="/s/$space/manage/providers/new"
-              params={{ space }}
-              {...among}
-              className={styles.new}
-            >
-              <Icon glyph={Plus} />
-              New
-            </Link>
-          </span>
+          {edits && (
+            <span className={styles.tools}>
+              <Link
+                to="/s/$space/manage/providers/new"
+                params={{ space }}
+                {...among}
+                className={styles.new}
+              >
+                <Icon glyph={Plus} />
+                New
+              </Link>
+            </span>
+          )}
         </header>
         {/* A space with a few needs nothing to find one with. */}
         {providers.length > 7 && (
@@ -116,7 +129,7 @@ export function Providers() {
                   </span>
                   <span className={styles.how}>
                     <Used agents={usersOf(provider, agents)} />
-                    <Answering provider={provider} />
+                    {edits && <Answering provider={provider} />}
                   </span>
                 </Link>
               </li>
@@ -148,15 +161,62 @@ export function NewProvider() {
   return <ProviderForm key="new" />;
 }
 
-// The provider of the address, for the person to change. It is as it was
+// The provider of the address. The space's editors change it, as it was
 // read when the form opened: what others change of it since is found when
-// the person saves.
-export function EditProvider() {
-  const { provider } = useParams({
+// the person saves. The others read it as it is now.
+export function OneProvider() {
+  const { space, provider } = useParams({
     from: "/window/s/$space/manage/providers/$provider",
   });
-  const read = useSuspenseQuery(providerQuery(useApi(), provider)).data;
-  return <ProviderForm key={`${provider}:${read.version}`} read={read} />;
+  const api = useApi();
+  const read = useSuspenseQuery(providerQuery(api, provider));
+  const listed = useSuspenseQuery(providersQuery(api, space));
+  // The route found the space.
+  const edits = editsIn(useMe(), useSpace()!);
+  if (edits) {
+    return (
+      <ProviderForm key={`${provider}:${read.data.version}`} read={read.data} />
+    );
+  }
+  const now = latest(listed, read);
+  // It was deleted while it was read.
+  if (!now) throw notFound();
+  return <ProviderView provider={now} />;
+}
+
+// A provider for those who read it: where it is, and what the requests to
+// it carry.
+function ProviderView({ provider }: { provider: Provider }) {
+  const navigate = useNavigate();
+  const agents = useSuspenseQuery(agentsQuery(useApi(), provider.space)).data;
+  return (
+    <View
+      title={provider.name}
+      close={() =>
+        void navigate({
+          to: "/s/$space/manage/providers",
+          params: { space: provider.space },
+          ...among,
+        })
+      }
+      users={usersOf(provider, agents)}
+      id={provider.id}
+      at={provider.updated_at}
+    >
+      <dt>URL</dt>
+      <dd>
+        <code>{provider.url}</code>
+      </dd>
+      <dt>Key</dt>
+      <dd>
+        <Kept value={provider.api_key} auth={provider.auth} />
+      </dd>
+      <dt>Headers</dt>
+      <dd>
+        <Carried headers={provider.headers} />
+      </dd>
+    </View>
+  );
 }
 
 // The form of a provider: its name, where it is, its key and its headers.

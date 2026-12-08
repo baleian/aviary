@@ -26,22 +26,18 @@ const day = new Intl.DateTimeFormat("en-US", {
 });
 
 // What a space is: the caller's role in it, how much it has registered,
-// and the secret store that it declares. Its editors see its model
-// providers and MCP servers, and whether the store has the keys that their
-// values name.
+// and the secret store that it declares. Its editors see whether the store
+// has the keys that the values of its model providers and MCP servers
+// name.
 export function Overview() {
   const { space: name } = useParams({ from: "/window/s/$space/manage/" });
   // The route found the space.
   const space = useSpace()!;
   const me = useMe();
   const api = useApi();
-  const edits = editsIn(me, space);
   const agents = useSuspenseQuery(agentsQuery(api, name)).data;
-  const providers = useQuery({
-    ...providersQuery(api, name),
-    enabled: edits,
-  }).data;
-  const servers = useQuery({ ...serversQuery(api, name), enabled: edits }).data;
+  const providers = useQuery(providersQuery(api, name)).data;
+  const servers = useQuery(serversQuery(api, name)).data;
   const role = me.admin
     ? "Administrator"
     : space.role
@@ -60,37 +56,33 @@ export function Overview() {
         <Counted count={agents.length} />
         <Icon glyph={ChevronRight} size={14} />
       </Link>
-      {edits && (
-        <>
-          <Link
-            to="/s/$space/manage/providers"
-            params={{ space: name }}
-            replace
-            state={(state) => state}
-            className={styles.to}
-          >
-            <span>Model providers</span>
-            <Counted count={providers?.length} />
-            <Icon glyph={ChevronRight} size={14} />
-          </Link>
-          <Link
-            to="/s/$space/manage/mcp-servers"
-            params={{ space: name }}
-            replace
-            state={(state) => state}
-            className={styles.to}
-          >
-            <span>MCP servers</span>
-            <Counted count={servers?.length} />
-            <Icon glyph={ChevronRight} size={14} />
-          </Link>
-        </>
-      )}
+      <Link
+        to="/s/$space/manage/providers"
+        params={{ space: name }}
+        replace
+        state={(state) => state}
+        className={styles.to}
+      >
+        <span>Model providers</span>
+        <Counted count={providers?.length} />
+        <Icon glyph={ChevronRight} size={14} />
+      </Link>
+      <Link
+        to="/s/$space/manage/mcp-servers"
+        params={{ space: name }}
+        replace
+        state={(state) => state}
+        className={styles.to}
+      >
+        <span>MCP servers</span>
+        <Counted count={servers?.length} />
+        <Icon glyph={ChevronRight} size={14} />
+      </Link>
       <Store
         space={space}
         // Who names a key is known once both are read.
-        named={edits && providers && servers ? { providers, servers } : null}
-        checks={edits}
+        named={providers && servers ? { providers, servers } : null}
+        checks={editsIn(me, space)}
       />
     </Page>
   );

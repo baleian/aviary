@@ -256,18 +256,16 @@ const overview = createRoute({
   ),
 });
 
-// The space's model providers, which its editors register: the list of
-// them, and beside it a new one or the one of the address.
+// The space's model providers: the list of them, and beside it the one of
+// the address, or a new one, which only the space's editors register.
 const providers = createRoute({
   getParentRoute: () => manage,
   path: "providers",
-  loader: async ({ context: { api, queryClient }, params }) => {
-    await editing(queryClient, api, params.space);
-    await Promise.all([
+  loader: ({ context: { api, queryClient }, params }) =>
+    Promise.all([
       queryClient.ensureQueryData(providersQuery(api, params.space)),
       queryClient.ensureQueryData(agentsQuery(api, params.space)),
-    ]);
-  },
+    ]),
   component: lazyRouteComponent(
     () => import("./surfaces/space/Providers.tsx"),
     "Providers",
@@ -281,6 +279,8 @@ const providers = createRoute({
 const newProvider = createRoute({
   getParentRoute: () => providers,
   path: "new",
+  loader: ({ context: { api, queryClient }, params }) =>
+    editing(queryClient, api, params.space, "/s/$space/manage/providers"),
   component: lazyRouteComponent(
     () => import("./surfaces/space/Providers.tsx"),
     "NewProvider",
@@ -301,7 +301,7 @@ const provider = createRoute({
       }),
   component: lazyRouteComponent(
     () => import("./surfaces/space/Providers.tsx"),
-    "EditProvider",
+    "OneProvider",
   ),
   notFoundComponent: () => (
     <Notice title="No such model provider">
@@ -317,13 +317,11 @@ const provider = createRoute({
 const mcpServers = createRoute({
   getParentRoute: () => manage,
   path: "mcp-servers",
-  loader: async ({ context: { api, queryClient }, params }) => {
-    await editing(queryClient, api, params.space);
-    await Promise.all([
+  loader: ({ context: { api, queryClient }, params }) =>
+    Promise.all([
       queryClient.ensureQueryData(serversQuery(api, params.space)),
       queryClient.ensureQueryData(agentsQuery(api, params.space)),
-    ]);
-  },
+    ]),
   component: lazyRouteComponent(
     () => import("./surfaces/space/McpServers.tsx"),
     "McpServers",
@@ -337,6 +335,8 @@ const mcpServers = createRoute({
 const newMcpServer = createRoute({
   getParentRoute: () => mcpServers,
   path: "new",
+  loader: ({ context: { api, queryClient }, params }) =>
+    editing(queryClient, api, params.space, "/s/$space/manage/mcp-servers"),
   component: lazyRouteComponent(
     () => import("./surfaces/space/McpServers.tsx"),
     "NewMcpServer",
@@ -357,7 +357,7 @@ const mcpServer = createRoute({
       }),
   component: lazyRouteComponent(
     () => import("./surfaces/space/McpServers.tsx"),
-    "EditMcpServer",
+    "OneMcpServer",
   ),
   notFoundComponent: () => (
     <Notice title="No such MCP server">
@@ -369,14 +369,16 @@ const mcpServer = createRoute({
   ),
 });
 
-// Only a space's editors, and administrators, read what it has registered
-// besides its agents: the others are led to what the space is, or to
-// where to says.
+// Only a space's editors, and administrators, register what it has: the
+// others are led to where to says, which lists it.
 async function editing(
   queryClient: QueryClient,
   api: Api,
   space: string,
-  to: "/s/$space/manage" | "/s/$space/agents" = "/s/$space/manage",
+  to:
+    | "/s/$space/agents"
+    | "/s/$space/manage/providers"
+    | "/s/$space/manage/mcp-servers",
 ) {
   const [me, spaces] = await Promise.all([
     queryClient.ensureQueryData(meQuery(api)),

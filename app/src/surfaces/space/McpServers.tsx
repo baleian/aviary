@@ -3,7 +3,13 @@ import {
   useQueryClient,
   useSuspenseQuery,
 } from "@tanstack/react-query";
-import { Link, Outlet, useNavigate, useParams } from "@tanstack/react-router";
+import {
+  Link,
+  notFound,
+  Outlet,
+  useNavigate,
+  useParams,
+} from "@tanstack/react-router";
 import { Plus, Search } from "lucide-react";
 import { useState } from "react";
 import type {
@@ -12,7 +18,8 @@ import type {
   McpServerDraft,
   Versioned,
 } from "../../client/api.ts";
-import { useApi, useSpace } from "../../shell/queries.ts";
+import { useApi, useMe, useSpace } from "../../shell/queries.ts";
+import { editsIn } from "../../shell/roles.ts";
 import { Field, TextArea, TextInput } from "../../ui/Field.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { Segmented } from "../../ui/Segmented.tsx";
@@ -23,9 +30,10 @@ import { serversQuery } from "../chat/queries.ts";
 import { among } from "./among.ts";
 import { serverCheckQuery } from "./checks.ts";
 import { Answers, Form, Used } from "./Form.tsx";
-import { serverQuery } from "./queries.ts";
+import { latest, serverQuery } from "./queries.ts";
 import styles from "./Registry.module.css";
 import { Facts, Headers } from "./Values.tsx";
+import { Carried, Pairs, View } from "./View.tsx";
 import {
   headersFrom,
   headersOf,
@@ -50,13 +58,15 @@ const auths = [
 ] as const;
 
 // The MCP servers of a space, in the order of their names: each with where
-// it is or what runs it, how many agents use it, and for one at a URL
-// whether it answers. The one that is chosen, or a new one, is beside the
-// list.
+// it is or what runs it, how many agents use it, and for the space's
+// editors, who check it, whether one at a URL answers. The one that is
+// chosen, or a new one, is beside the list.
 export function McpServers() {
   const { space } = useParams({ from: "/window/s/$space/manage/mcp-servers" });
   const { server: chosen } = useParams({ strict: false });
   const api = useApi();
+  // The route found the space.
+  const edits = editsIn(useMe(), useSpace()!);
   const servers = useSuspenseQuery(serversQuery(api, space)).data;
   const agents = useSuspenseQuery(agentsQuery(api, space)).data;
   const [sought, setSought] = useState("");
@@ -80,17 +90,19 @@ export function McpServers() {
           {servers.length > 0 && (
             <span className={styles.count}>{servers.length}</span>
           )}
-          <span className={styles.tools}>
-            <Link
-              to="/s/$space/manage/mcp-servers/new"
-              params={{ space }}
-              {...among}
-              className={styles.new}
-            >
-              <Icon glyph={Plus} />
-              New
-            </Link>
-          </span>
+          {edits && (
+            <span className={styles.tools}>
+              <Link
+                to="/s/$space/manage/mcp-servers/new"
+                params={{ space }}
+                {...among}
+                className={styles.new}
+              >
+                <Icon glyph={Plus} />
+                New
+              </Link>
+            </span>
+          )}
         </header>
         {/* A space with a few needs nothing to find one with. */}
         {servers.length > 7 && (
@@ -137,7 +149,7 @@ export function McpServers() {
                     {server.transport === "stdio" ? (
                       <span className={styles.state}>Runs in the sandbox</span>
                     ) : (
-                      <Answering server={server} />
+                      edits && <Answering server={server} />
                     )}
                   </span>
                 </Link>
@@ -180,14 +192,107 @@ export function NewMcpServer() {
   return <ServerForm key="new" />;
 }
 
-// The server of the address, for the person to change, as it was read
-// when the form opened.
-export function EditMcpServer() {
-  const { server } = useParams({
+// The server of the address. The space's editors change it, as it was read
+// when the form opened, and the others read it as it is now.
+export function OneMcpServer() {
+  const { space, server } = useParams({
     from: "/window/s/$space/manage/mcp-servers/$server",
   });
-  const read = useSuspenseQuery(serverQuery(useApi(), server)).data;
-  return <ServerForm key={`${server}:${read.version}`} read={read} />;
+  const api = useApi();
+  const read = useSuspenseQuery(serverQuery(api, server));
+  const listed = useSuspenseQuery(serversQuery(api, space));
+  // The route found the space.
+  const edits = editsIn(useMe(), useSpace()!);
+  if (edits) {
+    return (
+      <ServerForm key={`${server}:${read.data.version}`} read={read.data} />
+    );
+  }
+  const now = latest(listed, read);
+  // It was deleted while it was read.
+  if (!now) throw notFound();
+  return <ServerView server={now} />;
+}
+
+// A server for those who read it: where it is with what the requests to it
+// carry, or the command that runs it in the sandbox.
+function ServerView({ server }: { server: McpServer }) {
+  const navigate = useNavigate();
+  const agents = useSuspenseQuery(agentsQuery(useApi(), server.space)).data;
+  const command = server.transport === "stdio";
+  return (
+    <View
+      title={server.name}
+      close={() =>
+        void navigate({
+          to: "/s/$space/manage/mcp-servers",
+          params: { space: server.space },
+          ...among,
+        })
+      }
+      users={usersOf(server, agents)}
+      id={server.id}
+      at={server.updated_at ?? ""}
+    >
+      <dt>Transport</dt>
+      <dd>
+        {transports.find(({ value }) => value === server.transport)?.name}
+      </dd>
+      {command ? (
+        <>
+          <dt>Command</dt>
+          <dd>
+            <code>{server.command}</code>
+          </dd>
+          <dt>Arguments</dt>
+          <dd>
+            {server.args?.length ? (
+              <ul className={styles.lines}>
+                {server.args.map((arg, at) => (
+                  // Arguments have their places, and may be alike.
+                  <li key={at}>
+                    <code>{arg}</code>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              "None"
+            )}
+          </dd>
+          <dt>Environment</dt>
+          <dd>
+            <Pairs
+              pairs={Object.entries(server.env ?? {}).map(([name, value]) => ({
+                name,
+                has: <code>{value}</code>,
+              }))}
+            />
+          </dd>
+        </>
+      ) : (
+        <>
+          <dt>URL</dt>
+          <dd>
+            <code>{server.url}</code>
+          </dd>
+          <dt>Authorization</dt>
+          <dd>
+            {
+              auths.find(
+                ({ value }) =>
+                  value ===
+                  (server.auth === "user_token" ? "sender" : "headers"),
+              )?.name
+            }
+          </dd>
+          <dt>Headers</dt>
+          <dd>
+            <Carried headers={server.headers} />
+          </dd>
+        </>
+      )}
+    </View>
+  );
 }
 
 // The lines of a text that are not blank.

@@ -13,8 +13,8 @@ export function actsIn(me: Me, session: Session): boolean {
   );
 }
 
-// Whether the caller registers and changes what the space has, and reads
-// its model providers and MCP servers: its editors, and administrators.
+// Whether the caller registers and changes what the space has, and checks
+// it: its editors, and administrators. Its members read it.
 export function editsIn(me: Me, space: Space): boolean {
   return me.admin || space.role === "editor";
 }

@@ -153,8 +153,6 @@ export const exampleFetch: Fetch = async (input, init) => {
   }
   if (method === "GET" && pathname === "/v1/providers") {
     const space = searchParams.get("space");
-    // Those who do not edit a space do not read its providers.
-    if (space && me.roles?.[space] !== "editor") return forbidden();
     return Response.json({
       providers: providers.filter((provider) => provider.space === space),
     });
@@ -193,8 +191,6 @@ export const exampleFetch: Fetch = async (input, init) => {
   }
   if (method === "GET" && pathname === "/v1/mcp-servers") {
     const space = searchParams.get("space");
-    // Those who do not edit a space do not read its servers.
-    if (space && me.roles?.[space] !== "editor") return forbidden();
     return Response.json({
       mcp_servers: mcpServers.filter((server) => server.space === space),
     });

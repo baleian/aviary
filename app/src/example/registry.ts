@@ -195,7 +195,6 @@ export function registry(url: URL, init?: RequestInit): Response | null {
     url.pathname,
   );
   if (!asked) return null;
-  // Whoever has a role in a space reads its agents.
   const agent = asked[1] === "agents";
   const kind = kinds[asked[1]!] as Kind<ProviderDraft & McpServerDraft>;
   const body = () =>
@@ -236,20 +235,20 @@ export function registry(url: URL, init?: RequestInit): Response | null {
   const at = kind.all.findIndex((other) => other.id === asked[2]);
   const had = kind.all[at];
   if (!had) return refused(404, "not_found", `no such ${kind.named}`);
-  if (method === "GET" && agent && me.roles?.[had.space]) {
-    // What its sessions used, summed.
-    const total = sessions
-      .filter((session) => session.agent_id === had.id)
-      .reduce((sum, session) => sum + (session.usage?.total_tokens ?? 0), 0);
+  // Whoever has a role in a space reads what it has registered.
+  if (method === "GET") {
+    // What an agent's sessions used, summed.
+    const total = agent
+      ? sessions
+          .filter((session) => session.agent_id === had.id)
+          .reduce((sum, session) => sum + (session.usage?.total_tokens ?? 0), 0)
+      : 0;
     return Response.json(
       { ...had, ...(total > 0 && { usage: { total_tokens: total } }) },
       { headers: { etag: version(had) } },
     );
   }
   if (!edits(had.space)) return forbidden();
-  if (method === "GET") {
-    return Response.json(had, { headers: { etag: version(had) } });
-  }
   if (method === "PUT") {
     const match = new Headers(init?.headers).get("if-match");
     if (match && match !== "*" && match !== version(had)) {
