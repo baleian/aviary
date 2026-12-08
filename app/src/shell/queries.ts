@@ -16,7 +16,7 @@ export const spacesQuery = (api: Api) =>
     queryFn: ({ signal }) => api.spaces(signal),
   });
 
-function useApi(): Api {
+export function useApi(): Api {
   return useRouteContext({
     from: "__root__",
     select: (context) => context.api,

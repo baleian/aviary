@@ -1,5 +1,5 @@
 import { createMemoryHistory } from "@tanstack/react-router";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, test } from "vitest";
 import { App } from "./App.tsx";
@@ -19,22 +19,70 @@ function open(path: string, send: typeof fetch = exampleFetch) {
 test("opens the first space, and names who is signed in", async () => {
   const history = open("/");
   await screen.findByRole("button", { name: /default/ });
-  expect(history.location.pathname).toBe("/s/default");
+  expect(history.location.pathname).toBe("/s/default/agents");
   expect(screen.getByText("Ada Kim")).toBeTruthy();
   expect(screen.getByText("Member")).toBeTruthy();
 });
 
 test("goes to another space", async () => {
   const user = userEvent.setup();
-  const history = open("/s/default");
+  const history = open("/s/default/agents");
   await user.click(await screen.findByRole("button", { name: /default/ }));
   await user.click(
     await screen.findByRole("menuitemradio", { name: /platform/ }),
   );
   await screen.findByRole("button", { name: /platform/ });
-  expect(history.location.pathname).toBe("/s/platform");
+  expect(history.location.pathname).toBe("/s/platform/agents");
   await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
   expect(screen.getByText("Editor")).toBeTruthy();
+});
+
+test("lists the agents of the space by their names", async () => {
+  open("/s/payments/agents");
+  const agents = within(await screen.findByRole("list")).getAllByRole(
+    "listitem",
+  );
+  expect(agents.map((agent) => agent.querySelector("b")?.textContent)).toEqual([
+    "chargeback-writer",
+    "fraud-analyst",
+    "invoice-checker",
+    "ledger-auditor",
+    "payments-engineer",
+    "refund-helper",
+  ]);
+  const auditor = within(agents[3]!);
+  expect(
+    auditor.getByText("Checks the ledger against the processor's reports"),
+  ).toBeTruthy();
+  expect(auditor.getByText("codex · gpt-5.2")).toBeTruthy();
+  expect(auditor.getByText("1 open session")).toBeTruthy();
+  expect(within(agents[0]!).queryByText(/open session/)).toBeNull();
+  const link = screen.getByRole("link", { name: "Agents" });
+  expect(link.getAttribute("aria-current")).toBe("page");
+});
+
+test("says that the space has no agents", async () => {
+  open("/s/growth/agents");
+  expect(await screen.findByText("No agents")).toBeTruthy();
+});
+
+test("says that the agents were not read, and tries again", async () => {
+  const user = userEvent.setup();
+  let down = true;
+  const send: typeof fetch = async (input, init) =>
+    down && String(input).includes("/v1/agents")
+      ? Response.json(
+          { code: "unavailable", message: "the store is not reached" },
+          { status: 503 },
+        )
+      : exampleFetch(input, init);
+  open("/s/default/agents", send);
+  expect(await screen.findByText("Could not load the agents")).toBeTruthy();
+  expect(screen.getByText("the store is not reached")).toBeTruthy();
+  expect(screen.getByText("Ada Kim")).toBeTruthy();
+  down = false;
+  await user.click(screen.getByRole("button", { name: "Try again" }));
+  expect(await screen.findByText("researcher")).toBeTruthy();
 });
 
 test("says that the address names no space of the caller's", async () => {
@@ -64,7 +112,7 @@ test("names no one where callers do not sign in", async () => {
     String(input).endsWith("/v1/me")
       ? Response.json({ kind: "anyone", admin: true })
       : exampleFetch(input, init);
-  open("/s/default", send);
+  open("/s/default/agents", send);
   await screen.findByRole("button", { name: /default/ });
   expect(screen.queryByText("Administrator")).toBeNull();
 });
@@ -77,9 +125,7 @@ test("says that the installation is not reached, and tries again", async () => {
     return exampleFetch(input, init);
   };
   open("/", send);
-  expect(
-    await screen.findByText("Could not reach the installation"),
-  ).toBeTruthy();
+  expect(await screen.findByText("Could not reach the server")).toBeTruthy();
   expect(screen.getByText("Failed to fetch")).toBeTruthy();
   down = false;
   await user.click(screen.getByRole("button", { name: "Try again" }));

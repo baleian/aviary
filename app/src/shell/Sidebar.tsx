@@ -1,3 +1,4 @@
+import { Nav } from "./Nav.tsx";
 import styles from "./Sidebar.module.css";
 import { SpaceSwitcher } from "./SpaceSwitcher.tsx";
 import { Who } from "./Who.tsx";
@@ -9,6 +10,7 @@ export function Sidebar() {
       <div className={styles.top}>
         <SpaceSwitcher />
       </div>
+      <Nav />
       <Who />
     </aside>
   );

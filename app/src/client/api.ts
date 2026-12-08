@@ -23,6 +23,26 @@ export interface Space {
   role?: Role;
 }
 
+// An agent: a harness with a model, instructions and MCP servers.
+export interface Agent {
+  id: string;
+  space: string;
+  name: string;
+  description?: string;
+  harness: string;
+  instructions?: string;
+  // The ID of the model's provider, and the provider's name for the model.
+  provider: string;
+  model: string;
+  // The IDs of the agent's MCP servers, and their names in the same order.
+  mcp_servers?: string[];
+  mcp_server_names?: string[];
+  // How many of the agent's sessions have not ended, if any.
+  open_sessions?: number;
+  created_at: string;
+  updated_at: string;
+}
+
 // A request that the API refused, with the code and the message of its
 // answer.
 export class ApiError extends Error {
@@ -55,6 +75,16 @@ export class Api {
   async spaces(signal?: AbortSignal): Promise<Space[]> {
     const listed = await this.#get<{ spaces: Space[] }>("/v1/spaces", signal);
     return listed.spaces;
+  }
+
+  // The agents of the space, oldest first.
+  async agents(space: string, signal?: AbortSignal): Promise<Agent[]> {
+    const query = new URLSearchParams({ space });
+    const listed = await this.#get<{ agents: Agent[] }>(
+      `/v1/agents?${query}`,
+      signal,
+    );
+    return listed.agents;
   }
 
   async #get<T>(path: string, signal?: AbortSignal): Promise<T> {

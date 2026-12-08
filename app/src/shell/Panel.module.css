@@ -1,0 +1,39 @@
+.panel {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+}
+
+.head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  height: 48px;
+  padding: 0 10px 0 16px;
+  border-bottom: 1px solid transparent;
+  transition: border-color var(--medium) var(--ease);
+
+  /* A line under the head once the body has scrolled under it. */
+  &[data-scrolled] {
+    border-color: var(--line);
+  }
+
+  & h1 {
+    margin: 0;
+    font: var(--text);
+    font-weight: 500;
+    white-space: nowrap;
+  }
+}
+
+.count {
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}

@@ -16,6 +16,8 @@ import {
 } from "./shell/notices.tsx";
 import { meQuery, spacesQuery } from "./shell/queries.ts";
 import { Window } from "./shell/Window.tsx";
+import { Agents, AgentsFailed } from "./surfaces/agents/Agents.tsx";
+import { agentsQuery } from "./surfaces/agents/queries.ts";
 
 // What every route has: the installation's API, and what was read of it.
 export interface Context {
@@ -62,7 +64,28 @@ const space = createRoute({
   notFoundComponent: NoSuchSpace,
 });
 
-const routeTree = root.addChildren([index, space]);
+// The address of a space leads to its agents.
+const spaceIndex = createRoute({
+  getParentRoute: () => space,
+  path: "/",
+  beforeLoad: ({ params }) => {
+    throw redirect({ to: "/s/$space/agents", params, replace: true });
+  },
+});
+
+const agents = createRoute({
+  getParentRoute: () => space,
+  path: "agents",
+  loader: ({ context: { api, queryClient }, params }) =>
+    queryClient.ensureQueryData(agentsQuery(api, params.space)),
+  component: Agents,
+  errorComponent: AgentsFailed,
+});
+
+const routeTree = root.addChildren([
+  index,
+  space.addChildren([spaceIndex, agents]),
+]);
 
 // history is where the router keeps the address: the browser's, unless a
 // test gives one of its own.

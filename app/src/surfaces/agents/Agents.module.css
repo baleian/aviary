@@ -1,0 +1,65 @@
+.agents {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 500px), 1fr));
+  column-gap: 24px;
+  margin: 0;
+  padding: 0 6px 6px;
+  list-style: none;
+
+  /* An agent: its name over what it does, beside what runs it. */
+  & li {
+    display: flex;
+    gap: 12px;
+    min-width: 0;
+    min-height: 52px;
+    padding: 8px 10px;
+  }
+}
+
+.what {
+  display: grid;
+  flex: 1;
+  align-content: start;
+  min-width: 0;
+
+  & b,
+  & span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  & b {
+    font-weight: 500;
+  }
+
+  & span {
+    color: var(--ink-3);
+    font: var(--text-small);
+  }
+}
+
+.how {
+  display: grid;
+  flex: none;
+  align-content: start;
+  justify-items: end;
+  color: var(--ink-3);
+  font: var(--text-small);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+
+  & span:first-child {
+    color: var(--ink-2);
+    line-height: 20px;
+  }
+}
+
+.none {
+  display: grid;
+  height: 100%;
+  margin: 0;
+  place-content: center;
+  padding-bottom: 48px;
+  color: var(--ink-3);
+}

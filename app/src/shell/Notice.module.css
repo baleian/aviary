@@ -5,9 +5,6 @@
   justify-items: center;
   gap: 4px;
   padding: 24px;
-  border-radius: var(--r-sheet);
-  background: var(--sheet);
-  box-shadow: var(--shadow-sheet);
   text-align: center;
 
   & h1 {

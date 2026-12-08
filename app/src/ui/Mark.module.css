@@ -1,0 +1,14 @@
+.mark {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--r-control);
+  background: var(--fill-2);
+  color: var(--ink-2);
+  font: var(--text-small);
+  font-weight: 500;
+  letter-spacing: 0;
+  text-transform: uppercase;
+}

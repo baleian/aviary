@@ -33,6 +33,28 @@ test("lists the spaces", async () => {
   expect(await new Api("http://api.test", send).spaces()).toEqual(spaces);
 });
 
+test("lists the agents of a space", async () => {
+  const agents = [
+    {
+      id: "0193a8b0-3e4f-7051-8c6d-7e8f9a0b1c2d",
+      space: "team a",
+      name: "reviewer",
+      harness: "codex",
+      provider: "0193a8b0-1c2d-7e3f-8a4b-5c6d7e8f9a0b",
+      model: "gpt-5.2",
+      created_at: "2026-12-01T09:00:00Z",
+      updated_at: "2026-12-01T09:00:00Z",
+    },
+  ];
+  const { send, requests } = answering(() => Response.json({ agents }));
+  expect(await new Api("http://api.test", send).agents("team a")).toEqual(
+    agents,
+  );
+  expect(requests.map((request) => request.url)).toEqual([
+    "http://api.test/v1/agents?space=team+a",
+  ]);
+});
+
 test("throws the refusal of the API", async () => {
   const { send } = answering(() =>
     Response.json(
