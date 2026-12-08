@@ -24,6 +24,7 @@ import { agentsQuery } from "../agents/queries.ts";
 import { Composer } from "./Composer.tsx";
 import styles from "./Conversation.module.css";
 import { sessionQuery, turnsQuery } from "./queries.ts";
+import { SessionTitle } from "./SessionTitle.tsx";
 import { TurnView } from "./TurnView.tsx";
 
 // A session: its agent and its title, over what was said in it, the oldest
@@ -139,7 +140,12 @@ export function Conversation() {
         <Mark small name={agent?.name ?? "?"} />
         <span className={styles.agent}>{agent?.name}</span>
         <span className={styles.slash}>/</span>
-        <h1>{session.title || "Untitled"}</h1>
+        <SessionTitle
+          session={session}
+          space={space}
+          mine={mine}
+          busy={shown.some((turn) => !ended(turn))}
+        />
         {session.ended_at && <span className={styles.ended}>Ended</span>}
         <span className={styles.tools}>
           <IconButton

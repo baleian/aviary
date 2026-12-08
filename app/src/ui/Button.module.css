@@ -22,4 +22,22 @@
   &:active {
     background: color-mix(in srgb, var(--raised), var(--ink-1) 8%);
   }
+
+  &:disabled {
+    opacity: 0.5;
+  }
+
+  &[data-tone="danger"] {
+    background: var(--red);
+    box-shadow: none;
+    color: #fff;
+
+    &:hover {
+      background: color-mix(in srgb, var(--red), #000 8%);
+    }
+
+    &:active {
+      background: color-mix(in srgb, var(--red), #000 16%);
+    }
+  }
 }

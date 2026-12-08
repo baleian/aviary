@@ -1,3 +1,4 @@
+import { ended } from "../client/turn.ts";
 import { converse } from "./a2a.ts";
 import { changed, watch } from "./events.ts";
 import { agents, me, spaces } from "./installation.ts";
@@ -98,6 +99,20 @@ export const exampleFetch: typeof fetch = async (input, init) => {
     const { title } = JSON.parse(String(init?.body)) as { title?: string };
     if (title) session.title = title;
     else delete session.title;
+    changed(session);
+    return Response.json(session);
+  }
+  if (method === "DELETE" && titled) {
+    const session = sessions.find((other) => other.id === titled[1]);
+    if (!session) return notFound("no such session");
+    if ((turns.get(session.id) ?? []).some((turn) => !ended(turn))) {
+      return Response.json(
+        { code: "session_busy", message: "a turn of the session runs" },
+        { status: 409 },
+      );
+    }
+    session.ended_at ??= new Date().toISOString();
+    delete session.sandbox;
     changed(session);
     return Response.json(session);
   }

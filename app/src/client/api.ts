@@ -260,22 +260,17 @@ export class Api {
     return listed.sessions;
   }
 
-  // Gives the session the title.
-  async retitle(id: string, title: string): Promise<Session> {
-    const send = this.#fetch;
-    const response = await send(
-      `${this.#base}/v1/sessions/${encodeURIComponent(id)}`,
-      {
-        method: "PUT",
-        headers: {
-          accept: "application/json",
-          "content-type": "application/json",
-        },
-        body: JSON.stringify({ title }),
-      },
-    );
-    if (!response.ok) throw await refusal(response);
-    return (await response.json()) as Session;
+  // Gives the session the title, or takes its title away if that is empty.
+  retitle(id: string, title: string): Promise<Session> {
+    return this.#send("PUT", `/v1/sessions/${encodeURIComponent(id)}`, {
+      title,
+    });
+  }
+
+  // Ends the session, which deletes its sandbox. The API refuses while a
+  // turn of the session has not ended.
+  end(id: string): Promise<Session> {
+    return this.#send("DELETE", `/v1/sessions/${encodeURIComponent(id)}`);
   }
 
   // A page of the session's turns, newest first: the turns before the one
@@ -323,6 +318,20 @@ export class Api {
         }
       }
     })();
+  }
+
+  async #send<T>(method: string, path: string, body?: object): Promise<T> {
+    const send = this.#fetch;
+    const response = await send(this.#base + path, {
+      method,
+      headers: {
+        accept: "application/json",
+        ...(body && { "content-type": "application/json" }),
+      },
+      ...(body && { body: JSON.stringify(body) }),
+    });
+    if (!response.ok) throw await refusal(response);
+    return (await response.json()) as T;
   }
 
   async #get<T>(path: string, signal?: AbortSignal): Promise<T> {

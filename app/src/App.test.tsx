@@ -665,6 +665,17 @@ test("lets only its owner write to a session", async () => {
     name: "Reconcile the ledger for November",
   });
   expect(within(session).queryByRole("textbox")).toBeNull();
+  // Nor do others give it another title, or end it.
+  expect(
+    within(session).getByRole("heading", {
+      name: "Reconcile the ledger for November",
+    }),
+  ).toBeTruthy();
+  expect(
+    within(session).queryByRole("button", {
+      name: "Reconcile the ledger for November",
+    }),
+  ).toBeNull();
 });
 
 test("begins a new chat with an agent, and names the session after the message", async () => {
@@ -901,4 +912,116 @@ test("folds a section of a panel into a line, which the device keeps", async () 
   close();
   open(ledger, { on });
   expect((await sandbox()).open).toBe(false);
+});
+
+// A session of the person's own, which no test above looks at.
+const paper = "Summarize the retrieval paper";
+
+// Chooses from the menu of the title at the head of the conversation.
+async function fromTitle(
+  user: ReturnType<typeof userEvent.setup>,
+  title: string,
+  item: string,
+) {
+  const session = await screen.findByRole("region", { name: title });
+  await user.click(within(session).getByRole("button", { name: title }));
+  await user.click(await screen.findByRole("menuitem", { name: item }));
+  return session;
+}
+
+test("gives a session another title at the head of its conversation", async () => {
+  const user = userEvent.setup();
+  open("/s/research/chat");
+  const session = await fromTitle(user, paper, "Rename");
+  // Escape leaves the title as it was.
+  await user.type(
+    within(session).getByRole("textbox", { name: "Title" }),
+    "Never{Escape}",
+  );
+  expect(within(session).getByRole("button", { name: paper })).toBeTruthy();
+
+  await fromTitle(user, paper, "Rename");
+  const field = within(session).getByRole<HTMLInputElement>("textbox", {
+    name: "Title",
+  });
+  expect(field.value).toBe(paper);
+  await user.clear(field);
+  await user.type(field, "  Retrieval, in short  {Enter}");
+  // The head has it, and the list of sessions.
+  expect(
+    await screen.findByRole("region", { name: "Retrieval, in short" }),
+  ).toBeTruthy();
+  expect(
+    await screen.findByRole("link", { name: /Retrieval, in short/ }),
+  ).toBeTruthy();
+
+  // Without a title, the session is untitled. Leaving the field takes
+  // what it has, too.
+  await fromTitle(user, "Retrieval, in short", "Rename");
+  await user.clear(within(session).getByRole("textbox", { name: "Title" }));
+  await user.click(within(session).getByRole("textbox", { name: /^Message/ }));
+  expect(await screen.findByRole("region", { name: "Untitled" })).toBeTruthy();
+  await fromTitle(user, "Untitled", "Rename");
+  await user.type(
+    within(session).getByRole("textbox", { name: "Title" }),
+    `${paper}{Enter}`,
+  );
+  expect(await screen.findByRole("region", { name: paper })).toBeTruthy();
+});
+
+test("ends a session once the person has said that they mean it", async () => {
+  const user = userEvent.setup();
+  open("/s/research/chat");
+  const session = await fromTitle(user, paper, "End session");
+  const asked = await screen.findByRole("alertdialog", {
+    name: "End this session?",
+  });
+  await user.click(within(asked).getByRole("button", { name: "Cancel" }));
+  await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+  expect(within(session).getByRole("textbox")).toBeTruthy();
+
+  await fromTitle(user, paper, "End session");
+  await user.click(
+    within(await screen.findByRole("alertdialog")).getByRole("button", {
+      name: "End session",
+    }),
+  );
+  expect(await within(session).findByText("Ended")).toBeTruthy();
+  await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+  // No one writes to a session that has ended, or ends it again.
+  expect(within(session).queryByRole("textbox")).toBeNull();
+  await user.click(within(session).getByRole("button", { name: paper }));
+  expect(await screen.findByRole("menuitem", { name: "Rename" })).toBeTruthy();
+  expect(screen.queryByRole("menuitem", { name: "End session" })).toBeNull();
+});
+
+test("says why a session did not end, and ends none while a turn of it goes on", async () => {
+  const user = userEvent.setup();
+  const send: typeof fetch = async (input, init) =>
+    init?.method === "DELETE"
+      ? Response.json(
+          { code: "unavailable", message: "the sandbox is not reached" },
+          { status: 503 },
+        )
+      : exampleFetch(input, init);
+  open(`/s/default/chat/${fizz.id}`, { send });
+  await fromTitle(user, "Fizz buzz in Go", "End session");
+  const asked = await screen.findByRole("alertdialog");
+  await user.click(within(asked).getByRole("button", { name: "End session" }));
+  expect(
+    await within(asked).findByText("Not ended: the sandbox is not reached"),
+  ).toBeTruthy();
+  cleanup();
+
+  // A turn of this session waits for an answer.
+  const title = "Rotate the staging DB credentials";
+  const waits = sessions.find((other) => other.title === title)!;
+  open(`/s/platform/chat/${waits.id}`);
+  const session = await screen.findByRole("region", { name: title });
+  await user.click(within(session).getByRole("button", { name: title }));
+  expect(
+    (await screen.findByRole("menuitem", { name: "End session" })).getAttribute(
+      "aria-disabled",
+    ),
+  ).toBe("true");
 });

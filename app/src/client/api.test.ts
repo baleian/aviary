@@ -122,6 +122,26 @@ test("gives a session the title of its first message", async () => {
   expect(await request!.json()).toEqual({ title: "Clean the build." });
 });
 
+test("ends a session, or says why the API did not", async () => {
+  const session = { id: "a-session", ended_at: "2026-12-01T09:10:00Z" };
+  const { send, requests } = answering(() => Response.json(session));
+  expect(await new Api("http://api.test", send).end("a-session")).toEqual(
+    session,
+  );
+  expect(requests[0]!.method).toBe("DELETE");
+  expect(new URL(requests[0]!.url).pathname).toBe("/v1/sessions/a-session");
+
+  const busy = answering(() =>
+    Response.json(
+      { code: "session_busy", message: "a turn of the session runs" },
+      { status: 409 },
+    ),
+  );
+  await expect(
+    new Api("http://api.test", busy.send).end("a-session"),
+  ).rejects.toMatchObject({ status: 409, code: "session_busy" });
+});
+
 test("lists the sessions of an agent that were active last", async () => {
   const { send, requests } = answering(() => Response.json({ sessions: [] }));
   const api = new Api("http://api.test", send);
