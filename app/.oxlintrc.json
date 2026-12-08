@@ -28,7 +28,12 @@
   "ignorePatterns": ["dist", "node_modules"],
   "overrides": [
     {
-      "files": ["src/platform/**", "**/*.test.ts", "**/*.test.tsx"],
+      "files": [
+        "src/platform/**",
+        "public/**",
+        "**/*.test.ts",
+        "**/*.test.tsx"
+      ],
       "rules": {
         "no-restricted-globals": "off"
       }
