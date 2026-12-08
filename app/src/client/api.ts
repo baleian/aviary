@@ -144,6 +144,14 @@ export type Item =
     }
   | { type: "plan" | "approval" | "mcp_unsupported" };
 
+// The title that a session gets from the text of its first message, as the
+// aviary command gives it: the first line that is not blank, of at most
+// 200 characters.
+export function titleOf(text: string): string {
+  const line = text.split("\n").find((line) => line.trim()) ?? "";
+  return [...line.trim()].slice(0, 200).join("");
+}
+
 // How many a page of each list has. A page with fewer is the last.
 export const pageSize = { sessions: 50, turns: 20 };
 
@@ -221,6 +229,40 @@ export class Api {
 
   session(id: string, signal?: AbortSignal): Promise<Session> {
     return this.#get(`/v1/sessions/${encodeURIComponent(id)}`, signal);
+  }
+
+  // The few sessions of the agent that got a message last: only the
+  // caller's own with mine.
+  async recent(
+    agent: string,
+    mine: boolean,
+    signal?: AbortSignal,
+  ): Promise<Session[]> {
+    const query = new URLSearchParams({ order: "active", limit: "5" });
+    if (mine) query.set("mine", "true");
+    const listed = await this.#get<{ sessions: Session[] }>(
+      `/v1/agents/${encodeURIComponent(agent)}/sessions?${query}`,
+      signal,
+    );
+    return listed.sessions;
+  }
+
+  // Gives the session the title.
+  async retitle(id: string, title: string): Promise<Session> {
+    const send = this.#fetch;
+    const response = await send(
+      `${this.#base}/v1/sessions/${encodeURIComponent(id)}`,
+      {
+        method: "PUT",
+        headers: {
+          accept: "application/json",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ title }),
+      },
+    );
+    if (!response.ok) throw await refusal(response);
+    return (await response.json()) as Session;
   }
 
   // A page of the session's turns, newest first: the turns before the one

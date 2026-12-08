@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { expect, test } from "vitest";
-import { Api, ApiError } from "./api.ts";
+import { Api, ApiError, titleOf } from "./api.ts";
 
 // answering is a fetch that answers every request with the response, and
 // keeps the requests that it got.
@@ -102,6 +102,33 @@ test("lists the turns of a session a page at a time", async () => {
   ]);
   expect(new URL(requests[0]!.url).pathname).toBe(
     "/v1/sessions/a-session/turns",
+  );
+});
+
+test("gives a session the title of its first message", async () => {
+  expect(titleOf("\n  \n  Clean the build.  \nAnd test it.")).toBe(
+    "Clean the build.",
+  );
+  expect(titleOf("  ")).toBe("");
+  expect([...titleOf("가".repeat(300))]).toHaveLength(200);
+
+  const session = { id: "a-session", title: "Clean the build." };
+  const { send, requests } = answering(() => Response.json(session));
+  const api = new Api("http://api.test", send);
+  expect(await api.retitle("a-session", "Clean the build.")).toEqual(session);
+  const [request] = requests;
+  expect(request!.method).toBe("PUT");
+  expect(new URL(request!.url).pathname).toBe("/v1/sessions/a-session");
+  expect(await request!.json()).toEqual({ title: "Clean the build." });
+});
+
+test("lists the sessions of an agent that were active last", async () => {
+  const { send, requests } = answering(() => Response.json({ sessions: [] }));
+  const api = new Api("http://api.test", send);
+  expect(await api.recent("an-agent", true)).toEqual([]);
+  const url = new URL(requests[0]!.url);
+  expect(url.pathname + url.search).toBe(
+    "/v1/agents/an-agent/sessions?order=active&limit=5&mine=true",
   );
 });
 

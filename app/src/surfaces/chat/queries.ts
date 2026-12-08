@@ -13,6 +13,13 @@ export const sessionsQuery = (api: Api, space: string, mine: boolean) =>
       page.length < pageSize.sessions ? undefined : page.at(-1),
   });
 
+// The few sessions of an agent that got a message last.
+export const recentQuery = (api: Api, agent: string, mine: boolean) =>
+  queryOptions({
+    queryKey: ["sessions", "of", agent, { mine }],
+    queryFn: ({ signal }) => api.recent(agent, mine, signal),
+  });
+
 export const sessionQuery = (api: Api, id: string) =>
   queryOptions({
     queryKey: ["session", id],

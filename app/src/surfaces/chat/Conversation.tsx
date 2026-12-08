@@ -116,12 +116,11 @@ export function Conversation() {
       {mine && !session.ended_at && (
         <Composer
           agent={agent?.name ?? "the agent"}
-          running={running !== undefined}
           onSend={(text) => {
             atEnd.current = true;
             return talk.send(session.agent_id, id, text);
           }}
-          onStop={() => running && stop(running.id)}
+          onStop={running && (() => stop(running.id))}
         />
       )}
     </section>
@@ -134,10 +133,6 @@ export function NoSuchSession() {
       <p>It does not exist, or it is not of this space.</p>
     </Notice>
   );
-}
-
-export function NoSessions() {
-  return <Notice title="No sessions" />;
 }
 
 export function ConversationFailed({ error }: ErrorComponentProps) {

@@ -1,5 +1,5 @@
 import { Link, linkOptions } from "@tanstack/react-router";
-import { Bird, CircleUser, MessageSquare, Palette } from "lucide-react";
+import { Bird, CircleUser, MessageSquare, Palette, Plus } from "lucide-react";
 import { Icon } from "../ui/Icon.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
 import styles from "./Nav.module.css";
@@ -62,6 +62,9 @@ export function Nav({ collapsed = false }: { collapsed?: boolean }) {
       data-collapsed={collapsed || undefined}
       aria-label={inSettings ? "Settings" : "Main"}
     >
+      {space && !inSettings && (
+        <Compose space={space.name} collapsed={collapsed} />
+      )}
       {links.map(({ name, glyph, to }) =>
         collapsed ? (
           <Tooltip key={name} label={name} side="right">
@@ -77,5 +80,28 @@ export function Nav({ collapsed = false }: { collapsed?: boolean }) {
         ),
       )}
     </nav>
+  );
+}
+
+// Begins a new chat with an agent of the space.
+function Compose({ space, collapsed }: { space: string; collapsed: boolean }) {
+  const link = (
+    <Link
+      to="/s/$space/chat/new"
+      params={{ space }}
+      className={styles.compose}
+      // A session is not a new chat, though its address is beside it.
+      activeOptions={{ exact: true }}
+    >
+      <Icon glyph={Plus} />
+      {!collapsed && "New chat"}
+    </Link>
+  );
+  return collapsed ? (
+    <Tooltip label="New chat" side="right">
+      {link}
+    </Tooltip>
+  ) : (
+    link
   );
 }

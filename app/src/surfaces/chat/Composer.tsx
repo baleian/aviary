@@ -1,22 +1,26 @@
 import { ArrowUp, Square } from "lucide-react";
-import { useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { Icon } from "../../ui/Icon.tsx";
 import { Tooltip } from "../../ui/Tooltip.tsx";
 import styles from "./Composer.module.css";
 
 // Where the person writes to the agent. Enter sends, and with Shift it
 // begins a line. A message that was not taken comes back to be sent again,
-// with why. running is whether a turn can be stopped.
+// with why. onStop stops the turn that runs, if one does. lead is what the
+// row under the field begins with, and rows how many lines the field has
+// before anything is written.
 export function Composer({
   agent,
-  running,
   onSend,
   onStop,
+  lead,
+  rows = 1,
 }: {
   agent: string;
-  running: boolean;
   onSend: (text: string) => Promise<void>;
-  onStop: () => void;
+  onStop?: () => void;
+  lead?: ReactNode;
+  rows?: number;
 }) {
   const [text, setText] = useState("");
   const [refused, setRefused] = useState<string>();
@@ -53,7 +57,7 @@ export function Composer({
       {refused && <p className={styles.refused}>Not sent: {refused}</p>}
       <textarea
         ref={field}
-        rows={1}
+        rows={rows}
         value={text}
         placeholder={`Message ${agent}`}
         aria-label={`Message ${agent}`}
@@ -69,7 +73,9 @@ export function Composer({
         }}
       />
       <div className={styles.row}>
-        {running && (
+        {lead}
+        <span className={styles.space} />
+        {onStop && (
           <Tooltip label="Stop">
             <button type="button" className={styles.stop} onClick={onStop}>
               <Icon glyph={Square} size={10} />

@@ -63,13 +63,6 @@
   white-space: nowrap;
 }
 
-.when {
-  flex: none;
-  color: var(--ink-3);
-  font: var(--text-small);
-  font-variant-numeric: tabular-nums;
-}
-
 .note {
   margin: 0;
   padding: 6px 8px;

@@ -3,13 +3,13 @@ import { Link } from "@tanstack/react-router";
 import type { Session } from "../../client/api.ts";
 import { useApi, useMe, useSpace } from "../../shell/queries.ts";
 import { useSettings } from "../../shell/settings.ts";
-import { Dot } from "../../ui/Dot.tsx";
 import { Mark } from "../../ui/Mark.tsx";
 import { Segmented } from "../../ui/Segmented.tsx";
 import { agentsQuery } from "../agents/queries.ts";
 import { sessionsQuery } from "./queries.ts";
 import styles from "./SessionList.module.css";
-import { daysAgo, when } from "./when.ts";
+import { SessionState } from "./SessionState.tsx";
+import { daysAgo } from "./when.ts";
 
 const whose = [
   { value: "mine", name: "Mine" },
@@ -74,7 +74,7 @@ function Sessions({ space }: { space: string }) {
               <span className={styles.title}>
                 {session.title || "Untitled"}
               </span>
-              <State session={session} />
+              <SessionState session={session} />
             </Link>
           ))}
         </section>
@@ -91,17 +91,6 @@ function Sessions({ space }: { space: string }) {
       )}
     </div>
   );
-}
-
-// At the end of a line: how the session's newest turn is, if it has not
-// ended well, or else when its newest message came.
-function State({ session }: { session: Session }) {
-  const turn = session.last_turn;
-  if (turn?.waiting) return <Dot state="waiting" />;
-  if (turn?.state === "running") return <Dot state="running" />;
-  if (turn?.state === "queued") return <Dot state="queued" />;
-  if (turn?.state === "failed") return <Dot state="failed" />;
-  return <span className={styles.when}>{when(session.active_at)}</span>;
 }
 
 // The sessions in groups, in their order: those that wait for the person,

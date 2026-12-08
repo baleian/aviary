@@ -61,6 +61,22 @@ export class Talk {
     void this.#follow(session, id, stream);
   }
 
+  // Sends the text to the agent as the first message of a new session,
+  // and follows the turn. It resolves with the session once the server
+  // has opened it, and rejects if the server did not take the message.
+  async open(agent: string, text: string): Promise<string> {
+    const stream = this.#a2a.send(agent, { text });
+    const first = await stream.next();
+    if (first.done || !("turn" in first.value)) {
+      throw new Error("The agent told no turn for the message.");
+    }
+    const { turn, session } = first.value;
+    this.#put(session, turn.id, turn);
+    void this.#read(session).catch(() => {});
+    void this.#follow(session, turn.id, stream);
+    return session;
+  }
+
   // Has the agent stop the turn of the session. A turn that this window
   // does not follow is read again once it has stopped.
   async stop(agent: string, session: string, turn: string): Promise<void> {

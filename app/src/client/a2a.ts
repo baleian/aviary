@@ -17,9 +17,10 @@ import type { TurnEvent } from "./turn.ts";
 const ACTIVITY =
   "https://github.com/baleian/aviary/blob/main/docs/src/content/docs/reference/extensions/activity/v1.md";
 
-// What a stream tells: first the turn as it is, and then its events, each
-// with when it came, if the stream told.
-export type Told = { turn: Turn } | { event: TurnEvent; at?: string };
+// What a stream tells: first the turn as it is, with its session, and then
+// its events, each with when it came, if the stream told.
+export type Told =
+  { turn: Turn; session: string } | { event: TurnEvent; at?: string };
 
 export class A2A {
   readonly #server: string;
@@ -77,6 +78,7 @@ export class A2A {
               ...(record as Omit<Turn, "message">),
               message: { messageId, role: "ROLE_USER", parts: [{ text }] },
             },
+            session: payload.value.contextId,
           };
         }
       } else if (

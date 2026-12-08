@@ -87,7 +87,11 @@ const openToAnyone: typeof fetch = async (input, init) => {
 test("opens the first space, and names who is signed in", async () => {
   const { history } = open("/");
   await screen.findByRole("button", { name: /default/ });
-  expect(history.location.pathname).toBe("/s/default/agents");
+  // The newest of the person's sessions in it.
+  expect(
+    await screen.findByRole("region", { name: "점심 메뉴 추천" }),
+  ).toBeTruthy();
+  expect(history.location.pathname).toMatch(/^\/s\/default\/chat\/[0-9a-f-]+$/);
   expect(screen.getByText("Ada Kim")).toBeTruthy();
   expect(screen.getByText("Member")).toBeTruthy();
 });
@@ -100,7 +104,7 @@ test("goes to another space", async () => {
     await screen.findByRole("menuitemradio", { name: /platform/ }),
   );
   await screen.findByRole("button", { name: /platform/ });
-  expect(history.location.pathname).toBe("/s/platform/agents");
+  expect(history.location.pathname).toMatch(/^\/s\/platform\/chat\//);
   await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
   expect(screen.getByText("Editor")).toBeTruthy();
 });
@@ -254,7 +258,7 @@ test("signs out, and in again as whom the provider asks for", async () => {
   expect(await screen.findByText("Ada Kim")).toBeTruthy();
   expect(again.left).toHaveLength(1);
   expect(again.left[0]!.searchParams.get("prompt")).toBe("login");
-  expect(again.history.location.pathname).toBe("/s/default/agents");
+  expect(again.history.location.pathname).toMatch(/^\/s\/default\/chat\//);
 });
 
 test("says why the provider did not sign the person in, and tries again", async () => {
@@ -308,7 +312,7 @@ test("has the person sign in again when the server takes their token no longer",
   );
   expect(await screen.findByText("ticket-triager")).toBeTruthy();
   expect(left).toHaveLength(2);
-  expect(history.location.pathname).toBe("/s/support/agents");
+  expect(history.location.pathname).toMatch(/^\/s\/support\/chat\//);
 });
 
 test("says that the installation is not reached, and tries again", async () => {
@@ -369,8 +373,10 @@ test("goes from settings that were opened by their address to the app", async ()
   await user.click(
     await screen.findByRole("button", { name: "Back to the app" }),
   );
-  expect(await screen.findByText("researcher")).toBeTruthy();
-  expect(history.location.pathname).toBe("/s/default/agents");
+  expect(
+    await screen.findByRole("region", { name: "점심 메뉴 추천" }),
+  ).toBeTruthy();
+  expect(history.location.pathname).toMatch(/^\/s\/default\/chat\//);
 });
 
 test("signs out from the account in the settings", async () => {
@@ -528,19 +534,20 @@ test("goes to the newest session of the person's own", async () => {
 });
 
 test("says that the space has no sessions, or no such session", async () => {
-  open("/s/growth/chat");
-  // In the sidebar, and where a session would be.
-  await waitFor(() =>
-    expect(screen.getAllByText("No sessions")).toHaveLength(2),
-  );
+  // A space without sessions opens at a new chat, and this one has no
+  // agent to begin one with.
+  const { history } = open("/s/growth");
+  expect(await screen.findByText("No agents")).toBeTruthy();
+  expect(await screen.findByText("No sessions")).toBeTruthy();
+  expect(history.location.pathname).toBe("/s/growth/chat/new");
   cleanup();
   open("/s/platform/chat/0193a8b0-0000-7000-8000-000000000000");
   expect(await screen.findByText("No such session")).toBeTruthy();
   cleanup();
   // A session of another space's agent.
-  const { history } = open("/s/default/chat");
+  const other = open("/s/default/chat");
   await screen.findByRole("region", { name: "점심 메뉴 추천" });
-  const session = history.location.pathname.split("/").at(-1);
+  const session = other.history.location.pathname.split("/").at(-1);
   cleanup();
   open(`/s/platform/chat/${session}`);
   expect(await screen.findByText("No such session")).toBeTruthy();
@@ -645,4 +652,78 @@ test("lets only its owner write to a session", async () => {
     name: "Reconcile the ledger for November",
   });
   expect(within(session).queryByRole("textbox")).toBeNull();
+});
+
+test("begins a new chat with an agent, and names the session after the message", async () => {
+  const user = userEvent.setup();
+  pacing.ms = 2;
+  const { history } = open("/s/default/agents");
+  await user.click(await screen.findByRole("link", { name: "New chat" }));
+  const chat = await screen.findByRole("region", { name: "New chat" });
+  expect(history.location.pathname).toBe("/s/default/chat/new");
+  // It begins with the agent that the person talked to last.
+  expect(
+    within(chat).getByRole("textbox", { name: "Message assistant" }),
+  ).toBeTruthy();
+
+  // Another agent, found by its name.
+  await user.click(within(chat).getByRole("combobox", { name: "Agent" }));
+  await user.type(await screen.findByPlaceholderText("Find an agent"), "cod");
+  expect(screen.queryByRole("option", { name: /researcher/ })).toBeNull();
+  await user.click(screen.getByRole("option", { name: /coder/ }));
+  expect(within(chat).getByText("Writes and runs code")).toBeTruthy();
+
+  await user.type(
+    within(chat).getByRole("textbox", { name: "Message coder" }),
+    "피보나치를 Go로 써 줘.{Shift>}{Enter}{/Shift}재귀 없이.{Enter}",
+  );
+  // The session opens, with the answer as the agent gives it, under the
+  // first line of the message for a title.
+  const session = await screen.findByRole("region", {
+    name: "피보나치를 Go로 써 줘.",
+  });
+  expect(history.location.pathname).toMatch(/^\/s\/default\/chat\/[0-9a-f-]+$/);
+  expect(within(session).getByText("coder")).toBeTruthy();
+  expect(
+    await within(session).findByText(/^You said: “피보나치를/),
+  ).toBeTruthy();
+  expect(
+    await screen.findByRole("link", { name: /피보나치를 Go로 써 줘\./ }),
+  ).toBeTruthy();
+});
+
+test("has the newest sessions with the agent of a new chat to go back to", async () => {
+  const user = userEvent.setup();
+  const { history } = open("/s/platform/chat/new");
+  const chat = await screen.findByRole("region", { name: "New chat" });
+  const recent = await within(chat).findByRole("region", {
+    name: "Recent with backend-engineer",
+  });
+  expect(
+    within(recent)
+      .getAllByRole("link")
+      .map((link) => link.textContent),
+  ).toHaveLength(5);
+  await user.click(within(recent).getByRole("link", { name: /타입 오류/ }));
+  expect(
+    await screen.findByRole("region", { name: "결제 모듈 타입 오류 정리" }),
+  ).toBeTruthy();
+  expect(history.location.pathname).toMatch(
+    /^\/s\/platform\/chat\/[0-9a-f-]+$/,
+  );
+});
+
+test("opens a space without sessions at a new chat", async () => {
+  const send: typeof fetch = async (input, init) =>
+    new URL(String(input)).pathname.endsWith("/sessions")
+      ? Response.json({ sessions: [] })
+      : exampleFetch(input, init);
+  const { history } = open("/s/default", { send });
+  const chat = await screen.findByRole("region", { name: "New chat" });
+  expect(history.location.pathname).toBe("/s/default/chat/new");
+  // No session tells which agent: the first by name.
+  expect(
+    within(chat).getByRole("textbox", { name: "Message assistant" }),
+  ).toBeTruthy();
+  expect(within(chat).queryByText(/^Recent with/)).toBeNull();
 });

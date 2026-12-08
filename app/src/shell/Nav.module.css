@@ -36,4 +36,16 @@
     margin-left: 2px;
     padding: 0 8px;
   }
+
+  /* What begins a new chat stands out from where the window can go. */
+  & .compose {
+    margin-bottom: 11px;
+    background: var(--on-desk);
+    box-shadow: var(--shadow-control);
+    font-weight: 500;
+
+    &:hover {
+      background: color-mix(in srgb, var(--on-desk), var(--raised) 60%);
+    }
+  }
 }

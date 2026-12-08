@@ -25,9 +25,9 @@ import { agentsQuery } from "./surfaces/agents/queries.ts";
 import {
   Conversation,
   ConversationFailed,
-  NoSessions,
   NoSuchSession,
 } from "./surfaces/chat/Conversation.tsx";
+import { NewChat } from "./surfaces/chat/NewChat.tsx";
 import { sessionQuery, turnsQuery } from "./surfaces/chat/queries.ts";
 
 // What every route has: the server's API, what was read of it, the
@@ -97,12 +97,12 @@ const space = createRoute({
   notFoundComponent: NoSuchSpace,
 });
 
-// The address of a space leads to its agents.
+// The address of a space leads to its conversations.
 const spaceIndex = createRoute({
   getParentRoute: () => space,
   path: "/",
   beforeLoad: ({ params }) => {
-    throw redirect({ to: "/s/$space/agents", params, replace: true });
+    throw redirect({ to: "/s/$space/chat", params, replace: true });
   },
 });
 
@@ -118,8 +118,8 @@ const agents = createRoute({
 // The conversations with the space's agents.
 const chat = createRoute({ getParentRoute: () => space, path: "chat" });
 
-// Their address leads to the newest session: of the person's own, where
-// callers sign in.
+// Their address leads to the newest session, of the person's own where
+// callers sign in, or to a new chat if there is none.
 const chatIndex = createRoute({
   getParentRoute: () => chat,
   path: "/",
@@ -128,15 +128,22 @@ const chatIndex = createRoute({
     const [newest] = await api.sessions(params.space, {
       mine: me.kind === "person",
     });
-    if (newest) {
-      throw redirect({
-        to: "/s/$space/chat/$session",
-        params: { space: params.space, session: newest.id },
-        replace: true,
-      });
-    }
+    throw newest
+      ? redirect({
+          to: "/s/$space/chat/$session",
+          params: { space: params.space, session: newest.id },
+          replace: true,
+        })
+      : redirect({ to: "/s/$space/chat/new", params, replace: true });
   },
-  component: NoSessions,
+});
+
+const newChat = createRoute({
+  getParentRoute: () => chat,
+  path: "new",
+  loader: ({ context: { api, queryClient }, params }) =>
+    queryClient.ensureQueryData(agentsQuery(api, params.space)),
+  component: NewChat,
 });
 
 // A session, which is at the address of the space that its agent is in.
@@ -219,7 +226,7 @@ const routeTree = root.addChildren([
     space.addChildren([
       spaceIndex,
       agents,
-      chat.addChildren([chatIndex, conversation]),
+      chat.addChildren([chatIndex, newChat, conversation]),
     ]),
     settings.addChildren([settingsIndex, appearance, account]),
     elsewhere,

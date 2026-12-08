@@ -76,6 +76,28 @@ export const exampleFetch: typeof fetch = async (input, init) => {
       .slice(0, Number(searchParams.get("limit") ?? 20));
     return Response.json({ sessions: page });
   }
+  const of = /^\/v1\/agents\/([^/]+)\/sessions$/.exec(pathname);
+  if (method === "GET" && of) {
+    const page = sessions
+      .filter((session) => session.agent_id === of[1])
+      .filter(
+        (session) =>
+          searchParams.get("mine") !== "true" ||
+          session.owner?.subject === me.subject,
+      )
+      .toSorted((a, b) => b.active_at.localeCompare(a.active_at))
+      .slice(0, Number(searchParams.get("limit") ?? 20));
+    return Response.json({ sessions: page });
+  }
+  const titled = /^\/v1\/sessions\/([^/]+)$/.exec(pathname);
+  if (method === "PUT" && titled) {
+    const session = sessions.find((other) => other.id === titled[1]);
+    if (!session) return notFound("no such session");
+    const { title } = JSON.parse(String(init?.body)) as { title?: string };
+    if (title) session.title = title;
+    else delete session.title;
+    return Response.json(session);
+  }
   const asked = /^\/v1\/sessions\/([^/]+)(\/turns)?$/.exec(pathname);
   if (method === "GET" && asked) {
     const session = sessions.find((other) => other.id === asked[1]);
