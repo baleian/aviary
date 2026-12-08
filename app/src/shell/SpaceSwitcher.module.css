@@ -1,11 +1,24 @@
+/* The logo is where the icons of the sidebar are, and the name where their
+   names are. */
 .brand {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   min-width: 0;
   height: 32px;
-  padding: 0 6px 0 4px;
+  padding: 0 6px 0 7px;
   font-weight: 500;
+}
+
+/* In the rail: the logo alone, on the line of the icons. */
+.collapsed {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  margin: 2px 0 0 6px;
+  padding: 0;
 }
 
 .trigger {
@@ -33,5 +46,6 @@
 
 .caret {
   display: grid;
+  flex: none;
   color: var(--ink-3);
 }

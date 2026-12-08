@@ -1,0 +1,23 @@
+.tooltip {
+  padding: 4px 8px;
+  border-radius: var(--r-chip);
+  background: var(--ink-1);
+  color: var(--sheet);
+  font: var(--text-small);
+  white-space: nowrap;
+  transform-origin: var(--transform-origin);
+  transition:
+    opacity var(--fast) var(--ease),
+    scale var(--fast) var(--ease);
+
+  &[data-starting-style],
+  &[data-ending-style] {
+    opacity: 0;
+    scale: 0.98;
+  }
+
+  /* The next one of a row of controls is there at once. */
+  &[data-instant] {
+    transition: none;
+  }
+}

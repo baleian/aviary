@@ -5,19 +5,37 @@ import { expect, test } from "vitest";
 import { App } from "./App.tsx";
 import { Api } from "./client/api.ts";
 import { exampleFetch } from "./example/fetch.ts";
+import type { Platform } from "./platform/platform.ts";
+
+// A device that keeps what the app writes for as long as the test runs.
+function device(): Platform {
+  const kept = new Map<string, string>();
+  return {
+    read: (name) => kept.get(name) ?? null,
+    write: (name, text) => void kept.set(name, text),
+  };
+}
 
 // open renders the app at the path, on the example installation unless send
-// is another.
-function open(path: string, send: typeof fetch = exampleFetch) {
+// is another, and on a device of its own unless platform is one.
+function open(
+  path: string,
+  send: typeof fetch = exampleFetch,
+  platform: Platform = device(),
+) {
   const history = createMemoryHistory({ initialEntries: [path] });
-  render(
-    <App api={new Api("http://example.invalid", send)} history={history} />,
+  const app = render(
+    <App
+      api={new Api("http://example.invalid", send)}
+      platform={platform}
+      history={history}
+    />,
   );
-  return history;
+  return { history, close: app.unmount };
 }
 
 test("opens the first space, and names who is signed in", async () => {
-  const history = open("/");
+  const { history } = open("/");
   await screen.findByRole("button", { name: /default/ });
   expect(history.location.pathname).toBe("/s/default/agents");
   expect(screen.getByText("Ada Kim")).toBeTruthy();
@@ -26,7 +44,7 @@ test("opens the first space, and names who is signed in", async () => {
 
 test("goes to another space", async () => {
   const user = userEvent.setup();
-  const history = open("/s/default/agents");
+  const { history } = open("/s/default/agents");
   await user.click(await screen.findByRole("button", { name: /default/ }));
   await user.click(
     await screen.findByRole("menuitemradio", { name: /platform/ }),
@@ -35,6 +53,41 @@ test("goes to another space", async () => {
   expect(history.location.pathname).toBe("/s/platform/agents");
   await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
   expect(screen.getByText("Editor")).toBeTruthy();
+});
+
+test("collapses the sidebar into a rail, which the device keeps", async () => {
+  const user = userEvent.setup();
+  const platform = device();
+  const { close } = open("/s/platform/agents", undefined, platform);
+  await user.click(
+    await screen.findByRole("button", { name: "Collapse sidebar" }),
+  );
+  expect(document.activeElement).toBe(
+    screen.getByRole("button", { name: "Expand sidebar" }),
+  );
+  expect(screen.queryByText("Ada Kim")).toBeNull();
+  expect(screen.getByRole("img", { name: "Ada Kim" })).toBeTruthy();
+  const link = screen.getByRole("link", { name: "Agents" });
+  expect(link.textContent).toBe("");
+  expect(link.getAttribute("aria-current")).toBe("page");
+
+  // The rail still goes to another space.
+  await user.click(screen.getByRole("button", { name: "platform" }));
+  await user.click(
+    await screen.findByRole("menuitemradio", { name: /support/ }),
+  );
+  await screen.findByRole("button", { name: "support" });
+  expect(await screen.findByText("ticket-triager")).toBeTruthy();
+
+  close();
+  open("/s/platform/agents", undefined, platform);
+  await user.click(
+    await screen.findByRole("button", { name: "Expand sidebar" }),
+  );
+  expect(screen.getByText("Ada Kim")).toBeTruthy();
+  expect(screen.getByRole("link", { name: "Agents" }).textContent).toBe(
+    "Agents",
+  );
 });
 
 test("lists the agents of the space by their names", async () => {
@@ -104,7 +157,7 @@ test("says that the caller has no space", async () => {
       : exampleFetch(input, init);
   open("/", send);
   expect(await screen.findByText("No spaces")).toBeTruthy();
-  expect(screen.queryByRole("button")).toBeNull();
+  expect(screen.queryByRole("button", { name: /Aviary/ })).toBeNull();
 });
 
 test("names no one where callers do not sign in", async () => {

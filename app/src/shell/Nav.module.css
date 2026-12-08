@@ -10,7 +10,7 @@
     align-items: center;
     gap: 10px;
     height: 30px;
-    padding: 0 8px;
+    padding: 0 8px 0 10px;
     border-radius: var(--r-control);
     color: inherit;
     text-decoration: none;
@@ -29,5 +29,11 @@
       background: var(--on-desk);
       box-shadow: var(--shadow-control);
     }
+  }
+
+  &[data-collapsed] a {
+    width: 32px;
+    margin-left: 2px;
+    padding: 0 8px;
   }
 }

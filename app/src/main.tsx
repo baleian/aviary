@@ -4,6 +4,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App.tsx";
 import { Api } from "./client/api.ts";
+import { web } from "./platform/web.ts";
 import "./ui/tokens.css";
 import "./ui/base.css";
 
@@ -16,6 +17,6 @@ const reach = __EXAMPLE__
 // /a2a on to it.
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <App api={new Api("", reach)} />
+    <App api={new Api("", reach)} platform={web} />
   </StrictMode>,
 );

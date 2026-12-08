@@ -1,3 +1,6 @@
+/* The icons of the sidebar are on one line down the window, 22px from its
+   left, which is the middle of the rail. Collapsing the sidebar moves none
+   of them sideways. */
 .sidebar {
   display: flex;
   flex: none;
@@ -9,12 +12,50 @@
   @media (min-width: 2200px) {
     width: 296px;
   }
+
+  &[data-collapsed] {
+    width: 44px;
+  }
 }
 
+/* The space at the left, and the button that collapses the sidebar at the
+   right. In the rail the button is alone, on the line of the icons, and
+   the space is under it. */
 .top {
   display: flex;
   flex: none;
   align-items: center;
+  justify-content: space-between;
+  gap: 2px;
   height: 40px;
   padding-left: 4px;
+
+  [data-collapsed] > & {
+    padding-left: 8px;
+  }
+}
+
+.toggle {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-control);
+  background: none;
+  color: var(--ink-2);
+  transition:
+    background var(--fast) var(--ease),
+    color var(--fast) var(--ease);
+
+  &:hover {
+    background: var(--fill);
+    color: var(--ink-1);
+  }
+
+  &:active {
+    background: var(--fill-2);
+  }
 }
