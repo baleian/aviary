@@ -11,7 +11,9 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::time;
 
-use support::{Event, Home, PATIENCE, Session, ending, names, prompt, runner, said, start};
+use support::{
+    Event, Home, PATIENCE, Session, ending, names, on_path, prompt, runner, said, start,
+};
 
 #[tokio::test(flavor = "multi_thread")]
 async fn turn_events_are_streamed_in_order() {
@@ -990,4 +992,39 @@ fn cpu(process: u32) -> f64 {
     let fields: Vec<&str> = stat[stat.rfind(')').unwrap() + 2..].split(' ').collect();
     let ticks: f64 = fields[11].parse::<f64>().unwrap() + fields[12].parse::<f64>().unwrap();
     ticks / 100.0
+}
+
+/// Under bubblewrap, the harness changes what its user may, but not the
+/// runner's state, the files of messages or the runner itself, and it does
+/// not see the runner. The test needs bubblewrap on the PATH.
+#[tokio::test(flavor = "multi_thread")]
+async fn harness_runs_confined() {
+    let Some(bubblewrap) = on_path("bwrap") else {
+        eprintln!("skipped: no bwrap on the PATH");
+        return;
+    };
+    let home = Home::new();
+    let own = std::path::Path::new(env!("CARGO_BIN_EXE_aviary-runner"))
+        .parent()
+        .unwrap();
+    let mut command = runner(&home);
+    command.env("AVIARY_BWRAP", bubblewrap);
+    let runner = start(command).await;
+    let script = format!(
+        "write probe ; say | ; write {home}/notes ; say | ; write {home}/.aviary/probe ; say | ; \
+         write {home}/.attachments/probe ; say | ; write {own}/probe ; say | ; pid1",
+        home = home.path().display(),
+        own = own.display(),
+    );
+    let events = runner.run("t1", &script).await;
+    let read_only = std::io::ErrorKind::ReadOnlyFilesystem.to_string();
+    assert_eq!(
+        said(&events),
+        format!("wrote|wrote|{read_only}|{read_only}|{read_only}|bwrap"),
+        "{:?}",
+        ending(&events)
+    );
+    assert!(home.path().join("workspace/probe").is_file());
+    assert!(home.path().join("notes").is_file());
+    assert!(!own.join("probe").exists());
 }

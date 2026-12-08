@@ -226,7 +226,8 @@ impl Bench {
 
     /// Starts a session container on the `home` volume, run as a sandbox runs
     /// its image: as the agent's user, who cannot become root, in /, with the
-    /// runner from its own image.
+    /// runner from its own image, which can make the namespaces that confine
+    /// the harness, as in gVisor.
     async fn sitting(&self, home: String) -> Sitting {
         let label = self.label();
         let harness = self.next("harness");
@@ -245,6 +246,12 @@ impl Bench {
             "ALL",
             "--security-opt",
             "no-new-privileges",
+            "--security-opt",
+            "seccomp=unconfined",
+            "--security-opt",
+            "apparmor=unconfined",
+            "--security-opt",
+            "systempaths=unconfined",
             "--workdir",
             "/",
             "--volume",

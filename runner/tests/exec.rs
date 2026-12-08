@@ -3,7 +3,7 @@
 mod support;
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use futures::{SinkExt, StreamExt};
@@ -14,7 +14,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
-use support::{Home, PATIENCE, Running, Session, runner, start};
+use support::{Home, PATIENCE, Running, Session, on_path, runner, start};
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
@@ -35,13 +35,6 @@ async fn started(home: &Home) -> Running {
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/bwrap"),
     )
     .await
-}
-
-/// Returns the program on the PATH, if any.
-fn on_path(program: &str) -> Option<PathBuf> {
-    std::env::split_paths(&std::env::var_os("PATH")?)
-        .map(|directory| directory.join(program))
-        .find(|path| path.is_file())
 }
 
 /// Opens a command in the runner's sandbox with the query.

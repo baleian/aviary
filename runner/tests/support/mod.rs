@@ -39,7 +39,7 @@ impl Home {
 }
 
 /// Returns a command that runs the runner with the fake harness in `home`,
-/// on a free loopback port.
+/// on a free loopback port, with the stand-in for bubblewrap.
 pub fn runner(home: &Home) -> Command {
     let runner = Path::new(env!("CARGO_BIN_EXE_aviary-runner"));
     let harness = runner.with_file_name("examples").join("fake-harness");
@@ -54,6 +54,10 @@ pub fn runner(home: &Home) -> Command {
         .env("HOME", home.path())
         .env("AVIARY_RUNNER_ADDRESS", "127.0.0.1:0")
         .env("AVIARY_HARNESS_COMMAND", harness)
+        .env(
+            "AVIARY_BWRAP",
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/bwrap"),
+        )
         .current_dir(home.path().join("workspace"))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -88,6 +92,13 @@ impl Session {
         let client = reqwest::Client::new();
         Self { url, client }
     }
+}
+
+/// Returns the program on the PATH, if any.
+pub fn on_path(program: &str) -> Option<PathBuf> {
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .map(|directory| directory.join(program))
+        .find(|path| path.is_file())
 }
 
 /// Returns a prompt of one text block, as a turn's start request has it.

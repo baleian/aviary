@@ -29,7 +29,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Child;
 use tokio::sync::mpsc;
 
-use crate::confine::Confined;
+use crate::confine::{self, Confined};
 use crate::harness;
 use crate::proxy::{self, Proxy, Record};
 
@@ -412,26 +412,16 @@ fn environment(tty: bool) -> Result<Vec<(String, String)>, String> {
 }
 
 /// Checks that the program is a file, as its path or on the PATH of the
-/// environment, so that a command that cannot start fails before bubblewrap
-/// runs it.
+/// environment.
 fn located(program: &str, environment: &[(String, String)]) -> Result<(), String> {
-    let found = if program.contains('/') {
-        Path::new(program).is_file()
-    } else {
-        let path = environment
-            .iter()
-            .rev()
-            .find(|(name, _)| name == "PATH")
-            .map(|(_, value)| value.into())
-            .or_else(|| env::var_os("PATH"))
-            .unwrap_or_default();
-        env::split_paths(&path).any(|directory| directory.join(program).is_file())
-    };
-    if found {
-        Ok(())
-    } else {
-        Err(format!("start {program}: No such file or directory"))
-    }
+    let path = environment
+        .iter()
+        .rev()
+        .find(|(name, _)| name == "PATH")
+        .map(|(_, value)| value.into())
+        .or_else(|| env::var_os("PATH"))
+        .unwrap_or_default();
+    confine::located(program, &path)
 }
 
 /// Returns the workspace, where the harness works too.

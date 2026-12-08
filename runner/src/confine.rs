@@ -8,10 +8,18 @@
 //! It also has a network of its own, which the runner makes before bubblewrap
 //! runs, as bubblewrap cannot in gVisor: only loopback, where the runner
 //! listens as crate::proxy, its way out.
+//!
+//! The harness runs under bubblewrap too, in user, PID, IPC and UTS
+//! namespaces of its own, with the sandbox's files and network: it changes
+//! what the agent's user may, but not the runner's state, the files of
+//! messages or the runner itself, and it does not see the runner or people's
+//! commands. The stdio MCP servers and the tools that it starts run there
+//! with it.
 
 use std::collections::BTreeMap;
 use std::env;
 use std::ffi::{CStr, OsStr, OsString};
+use std::fs;
 use std::io;
 use std::mem;
 use std::net::{SocketAddrV4, TcpListener};
@@ -25,7 +33,11 @@ use seccompiler::{
     SeccompRule,
 };
 
-use crate::proxy;
+use crate::{files, proxy};
+
+/// The directories in the home that the harness reads but does not change:
+/// the runner's state, and the files of messages.
+const KEPT: [&str; 2] = [".aviary", files::DIRECTORY];
 
 /// The calls that change mounts or namespaces, which fail with EPERM.
 const REFUSED: [libc::c_long; 12] = [
@@ -325,6 +337,67 @@ fn received(socket: &UnixDatagram) -> io::Result<OwnedFd> {
     Ok(unsafe {
         OwnedFd::from_raw_fd(ptr::read_unaligned(libc::CMSG_DATA(header).cast::<RawFd>()))
     })
+}
+
+/// Returns bubblewrap and its arguments that run the harness's program with
+/// the arguments in the workspace. It makes the directories in the home that
+/// the harness does not change, so that bubblewrap can bind them read-only,
+/// with the runner's own directory.
+pub(crate) fn harness(
+    program: &Path,
+    arguments: &[String],
+    home: &Path,
+    workspace: &Path,
+) -> Result<(PathBuf, Vec<OsString>), String> {
+    let mut confined: Vec<OsString> = [
+        "--unshare-user",
+        "--unshare-pid",
+        "--unshare-ipc",
+        "--unshare-uts",
+        "--die-with-parent",
+        "--bind",
+        "/",
+        "/",
+        "--proc",
+        "/proc",
+        "--dev",
+        "/dev",
+    ]
+    .map(OsString::from)
+    .to_vec();
+    let mut kept = Vec::new();
+    for directory in KEPT {
+        let directory = home.join(directory);
+        fs::create_dir_all(&directory)
+            .map_err(|error| format!("make {}: {error}", directory.display()))?;
+        kept.push(directory);
+    }
+    let runner = env::current_exe().map_err(|error| format!("find the runner: {error}"))?;
+    kept.extend(runner.parent().map(Path::to_path_buf));
+    for directory in &kept {
+        let directory = directory.as_os_str();
+        confined.extend([OsStr::new("--ro-bind"), directory, directory].map(OsString::from));
+    }
+    confined.extend([OsStr::new("--chdir"), workspace.as_os_str()].map(OsString::from));
+    confined.push("--".into());
+    confined.push(program.into());
+    confined.extend(arguments.iter().map(OsString::from));
+    Ok((bubblewrap()?, confined))
+}
+
+/// Checks that the program is a file, as its path or on the path, so that a
+/// program that cannot start fails before bubblewrap runs it.
+pub(crate) fn located(program: &str, path: &OsStr) -> Result<(), String> {
+    let found = if program.contains('/') {
+        Path::new(program).is_file()
+    } else {
+        env::split_paths(path).any(|directory| directory.join(program).is_file())
+    };
+    if found {
+        Ok(())
+    } else {
+        Err(format!("start {program}: No such file or directory"))
+    }
 }
 
 /// Returns bubblewrap, which is next to the runner, or at AVIARY_BWRAP.

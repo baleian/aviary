@@ -24,6 +24,8 @@
 //!   deaf               ignores cancellation for the rest of the turn
 //!   fail <text>        fails the prompt with the text as the error
 //!   env <name>         says the value of the environment variable
+//!   write <path>       writes a file at the path, and says "wrote" or why not
+//!   pid1               says the name of the process with the ID 1
 //!   mcp                says the MCP servers that the session was started or
 //!                      resumed with, a line each: the transport, the name,
 //!                      and the URL and the headers, or the command, its
@@ -463,6 +465,14 @@ impl Harness {
                 "deaf" => self.deaf = true,
                 "fail" => return Ending::Failed(rest.to_owned()),
                 "env" => self.say(session, &env::var(rest).unwrap_or_else(|_| "not set".to_owned())),
+                "write" => match std::fs::write(rest, "x") {
+                    Ok(()) => self.say(session, "wrote"),
+                    Err(error) => self.say(session, &error.kind().to_string()),
+                },
+                "pid1" => {
+                    let name = std::fs::read_to_string("/proc/1/comm").unwrap_or_default();
+                    self.say(session, name.trim())
+                }
                 "mcp" if self.mcp.is_empty() => self.say(session, "none"),
                 "mcp" => self.say(session, &self.mcp.join("\n")),
                 "size" => self.say(session, &text.len().to_string()),

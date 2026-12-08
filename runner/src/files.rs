@@ -22,7 +22,7 @@ use tokio::task;
 use tokio_util::io::{StreamReader, SyncIoBridge};
 
 /// The directory of the files, relative to the home.
-const DIRECTORY: &str = ".attachments";
+pub(crate) const DIRECTORY: &str = ".attachments";
 
 /// Returns the directory of the files, or `None` if HOME is not set.
 fn directory() -> Option<PathBuf> {
