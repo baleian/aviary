@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import type { Api, Part, Read } from "../../client/api.ts";
+import type { Api, Block, Part, Read } from "../../client/api.ts";
 import { useSeen } from "../../ui/seen.ts";
 import { type Kind, kindOf } from "./files.ts";
 import { thumbnail } from "./thumbnail.ts";
@@ -28,11 +28,46 @@ export function carried(api: Api, part: Part, key: string): Shown {
     const { url } = part;
     return { key: url, name, kind, read: (first) => api.read(url, first) };
   }
-  const bytes = new Blob(
-    [Uint8Array.from(atob(part.raw ?? ""), (byte) => byte.charCodeAt(0))],
-    { type: part.mediaType },
-  );
-  return { key, name, kind, ...held(bytes) };
+  return { key, name, kind, ...held(decoded(part.raw ?? "", part.mediaType)) };
+}
+
+// The bytes that the text has in base64, of the media type.
+function decoded(text: string, type?: string): Blob {
+  return new Blob([Uint8Array.from(atob(text), (byte) => byte.charCodeAt(0))], {
+    type,
+  });
+}
+
+// The file that a piece of content is, if the piece has it whole: a
+// picture or a sound with its bytes, or a file with its text or its
+// bytes. A piece that only says where something is is no file here. key
+// tells the file from the others that are shown.
+export function given(block: Block, key: string): Shown | undefined {
+  const { resource } = block;
+  const bytes =
+    block.data !== undefined
+      ? decoded(block.data, block.mimeType)
+      : resource?.blob !== undefined
+        ? decoded(resource.blob, resource.mimeType)
+        : resource?.text !== undefined
+          ? new Blob([resource.text], {
+              type: resource.mimeType ?? "text/plain",
+            })
+          : undefined;
+  if (!bytes) return undefined;
+  // Named as it is, or by the end of where it is, or by what it is.
+  const name =
+    block.name ||
+    (block.uri ?? resource?.uri)?.split(/[\\/]/).at(-1) ||
+    `${block.type === "resource" ? "file" : block.type}${extensionOf(bytes.type)}`;
+  return { key, name, kind: kindOf(name, bytes.type), ...held(bytes) };
+}
+
+// The extension that files of the media type have, with its dot, if the
+// type tells one: ".png" for image/png, ".svg" for image/svg+xml.
+function extensionOf(type: string): string {
+  const named = /^[a-z]+\/(?:x-)?([a-z0-9]+)/.exec(type)?.[1];
+  return named ? `.${named === "jpeg" ? "jpg" : named}` : "";
 }
 
 // A file that the person chose on the device. key tells it from the others

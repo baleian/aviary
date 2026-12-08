@@ -9,7 +9,15 @@ import { Viewer } from "./Viewer.tsx";
 // The files of a message, in order, a card each. A file that the app can
 // show opens over the window when its card is pressed, among the others
 // of the message that it can show, and any file is saved on the device.
-export function Carried({ files }: { files: Shown[] }) {
+// They are at the side of who sent them: the end for a person, and the
+// start for the agent.
+export function Carried({
+  files,
+  side = "end",
+}: {
+  files: Shown[];
+  side?: "start" | "end";
+}) {
   const viewed = files.filter((file) => file.kind.view);
   // The file that is open, by its key, and why a file was not saved.
   const [open, setOpen] = useState<string>();
@@ -33,7 +41,7 @@ export function Carried({ files }: { files: Shown[] }) {
   };
   return (
     <>
-      <ul className={styles.files} aria-label="Files">
+      <ul className={styles.files} data-side={side} aria-label="Files">
         {files.map((file) => (
           <li key={file.key}>
             <FileCard

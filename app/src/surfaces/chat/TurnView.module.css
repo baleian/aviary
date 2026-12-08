@@ -125,6 +125,14 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* Where something that the agent names is, as what it says has its links. */
+.state a {
+  color: var(--sky-deep);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--sky-deep) 40%, transparent);
+  text-underline-offset: 3px;
+}
+
 /* What is done about how a turn ended, beside how it did. */
 .state button {
   height: 24px;

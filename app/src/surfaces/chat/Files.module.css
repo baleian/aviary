@@ -3,6 +3,11 @@
   display: flex;
   flex-wrap: wrap;
   justify-content: flex-end;
+
+  &[data-side="start"] {
+    justify-content: flex-start;
+  }
+
   gap: 6px;
   max-width: 100%;
   margin: 0;

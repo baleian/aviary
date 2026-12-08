@@ -1,18 +1,37 @@
 import { Check, ChevronRight, X } from "lucide-react";
+import { useMemo } from "react";
 import type { Approval, ToolCall } from "../../client/api.ts";
 import { Dot } from "../../ui/Dot.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { changeOf, shownBy } from "./change.ts";
 import { Counts, Diff } from "./Diff.tsx";
+import { Carried } from "./Files.tsx";
+import { given } from "./shown.ts";
 import styles from "./Steps.module.css";
 import { about, textOf, verbOf } from "./tool.ts";
 
 // A call of a tool in a line: how it went, what the tool does, and what it
 // was called on. A line whose call shows something opens to show it. over
 // tells that the turn has ended, when a call that did not end is not going
-// on.
-export function Step({ call, over }: { call: ToolCall; over: boolean }) {
+// on, and of tells the call from those of other turns.
+export function Step({
+  call,
+  of,
+  over,
+}: {
+  call: ToolCall;
+  of: string;
+  over: boolean;
+}) {
   const shown = textOf(call);
+  // What the call shows that is not text, as a picture that a tool took.
+  const files = useMemo(
+    () =>
+      (call.content ?? []).flatMap(
+        (piece, index) => given(piece, `${of}:${index}`) ?? [],
+      ),
+    [call.content, of],
+  );
   // The files that the call changed, each with its change.
   const changes = shownBy(call).map(({ content, line }) => ({
     path: content.path!,
@@ -34,7 +53,7 @@ export function Step({ call, over }: { call: ToolCall; over: boolean }) {
       )}
     </>
   );
-  if (!shown && changes.length === 0) {
+  if (!shown && changes.length === 0 && files.length === 0) {
     return <div className={styles.step}>{line}</div>;
   }
   return (
@@ -52,6 +71,7 @@ export function Step({ call, over }: { call: ToolCall; over: boolean }) {
           </div>
         ))}
         {shown && <pre className={styles.shown}>{shown}</pre>}
+        {files.length > 0 && <Carried files={files} side="start" />}
       </div>
     </details>
   );

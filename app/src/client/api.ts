@@ -181,10 +181,11 @@ export interface Read {
   size?: number;
 }
 
-// What an agent said, thought or did in a turn. A turn has other kinds of
-// items too, which have a type of their own.
+// What an agent said, thought or did in a turn: what it said or thought
+// is a text, or pieces of content that are not text. A turn has other
+// kinds of items too, which have a type of their own.
 export type Item =
-  | { type: "message" | "thought"; text?: string }
+  | { type: "message" | "thought"; text?: string; content?: Block[] }
   | Unsupported
   | ToolCall
   | Plan
@@ -254,10 +255,24 @@ export interface ToolCall {
   mcp?: { server: string; tool: string };
 }
 
-// A piece of what a tool call shows: a text, or with a path the change of
-// a file, from its old text to its new one. Other types have other fields.
-export interface ToolContent {
+// A piece of content that is not text, as the agent's harness sent it: a
+// picture or a sound with its bytes, in base64, what a file is named and
+// where it is, or a file with its text or its bytes.
+export interface Block {
+  // image, audio, resource_link, or resource.
   type: string;
+  data?: string;
+  mimeType?: string;
+  uri?: string;
+  name?: string;
+  title?: string;
+  resource?: { uri?: string; mimeType?: string; text?: string; blob?: string };
+}
+
+// A piece of what a tool call shows: a text, with a path the change of a
+// file, from its old text to its new one, or a piece of content that is
+// not text. Other types have other fields.
+export interface ToolContent extends Block {
   text?: string;
   path?: string;
   old_text?: string | null;

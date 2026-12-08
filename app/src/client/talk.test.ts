@@ -95,6 +95,18 @@ test("a turn is what its events have told so far", () => {
     { type: "message", text: "Done." },
     { type: "message", text: "And more." },
   ]);
+  // What the agent says that is not text is of an item of its own: pieces
+  // of it go on, and text after it begins another.
+  const picture = { type: "image", data: "aGk=", mimeType: "image/png" };
+  const link = { type: "resource_link", uri: "file:///a.md", name: "a.md" };
+  tell("message.delta", { content: picture });
+  tell("message.delta", { content: link });
+  tell("message.delta", { text: "See them." });
+  expect(turn.items!.slice(-3)).toEqual([
+    { type: "message", text: "And more." },
+    { type: "message", content: [picture, link] },
+    { type: "message", text: "See them." },
+  ]);
   // A plan is where it was first told, as it was last told.
   tell("plan.update", { entries: [{ content: "Test", status: "pending" }] });
   tell("message.delta", { text: "Testing.", begins: true });

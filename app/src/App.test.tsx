@@ -670,6 +670,37 @@ test("says how a turn that did not complete is", async () => {
   expect(screen.queryByRole("button", { name: "Send again" })).toBeNull();
 });
 
+test("shows what an agent gives that is not text: a picture, and where something is", async () => {
+  inView();
+  const user = userEvent.setup();
+  open("/s/platform/agents");
+  await user.click(await screen.findByRole("link", { name: /p95 latency/ }));
+  const session = await screen.findByRole("region", {
+    name: "Compare p95 latency before and after the cache",
+  });
+  // The picture that the agent said, as a card that opens, and what it
+  // only names, as a link.
+  const [said] = within(session).getAllByRole("list", { name: "Files" });
+  expect(said!.textContent).toBe("svgimage.svg409 B");
+  expect(
+    within(session)
+      .getByRole("link", { name: "latency dashboard" })
+      .getAttribute("href"),
+  ).toBe("https://grafana.example.com/d/latency");
+  await user.click(
+    within(said!).getByRole("button", { name: "Open image.svg" }),
+  );
+  expect(await screen.findByRole("dialog", { name: "image.svg" })).toBeTruthy();
+  await user.keyboard("{Escape}");
+  // The picture that a tool showed is under the line of its call.
+  await user.click(within(session).getByText("1 step"));
+  const call = within(session).getByText("render_chart").closest("details")!;
+  await user.click(within(call).getByText("Call"));
+  expect(
+    within(call).getByRole("button", { name: "Open image.svg" }),
+  ).toBeTruthy();
+});
+
 test("says which turns the agent remembers no longer", async () => {
   const user = userEvent.setup();
   open("/s/platform/agents");

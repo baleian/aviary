@@ -234,6 +234,45 @@ const updating: Said = [
   ],
 ];
 
+// A chart that an agent drew, as a picture in base64.
+const chart = btoa(
+  [
+    '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="320" viewBox="0 0 320 160">',
+    '<rect width="320" height="160" fill="#fff"/>',
+    '<rect x="60" y="20" width="70" height="120" fill="#9aa3b4"/>',
+    '<rect x="190" y="112" width="70" height="28" fill="#2e90fa"/>',
+    '<text x="95" y="154" font-size="10" text-anchor="middle">before 420ms</text>',
+    '<text x="225" y="154" font-size="10" text-anchor="middle">after 95ms</text>',
+    "</svg>",
+  ].join(""),
+);
+
+// What an agent said with a picture: the picture that its tool drew, and
+// where the numbers are from.
+const charted: Item[] = [
+  ...work("캐시를 켜기 전과 후의 지연을 모아 그림으로 그린다.", {
+    type: "tool_call",
+    id: "",
+    title: "render_chart",
+    kind: "other",
+    status: "completed",
+    mcp: { server: id(6, 3, 1), tool: "render_chart" },
+    content: [{ type: "image", data: chart, mimeType: "image/svg+xml" }],
+  }),
+  { type: "message", text: "p95 fell from 420ms to 95ms." },
+  {
+    type: "message",
+    content: [
+      { type: "image", data: chart, mimeType: "image/svg+xml" },
+      {
+        type: "resource_link",
+        uri: "https://grafana.example.com/d/latency",
+        name: "latency dashboard",
+      },
+    ],
+  },
+];
+
 const webhooks: Said[] = [
   [
     "어젯밤 결제 웹훅이 일부 누락됐어. 원인을 찾아줘.",
@@ -355,7 +394,7 @@ const opened: Record<string, Opened[]> = {
     ["reviewer", "Review: idempotency keys for webhooks", 2110, ada, [said("Review the idempotency keys for webhooks.", "Looks right. One nit: the key should outlive the retry window.")]],
     ["docs-writer", "Onboarding guide for new backend engineers", 4400, ada, [said("Write an onboarding guide for new backend engineers.", "The guide is in `docs/onboarding.md`.")]],
     ["backend-engineer", "세션 만료 버그 재현", 4500, ada, [said("세션 만료 버그를 재현해줘.", "재현했습니다. 시계가 UTC가 아닌 노드에서만 일어납니다.")]],
-    ["data-analyst", "Compare p95 latency before and after the cache", 5900, ada, [said("Compare p95 latency before and after the cache.", "p95 fell from 420ms to 95ms.")]],
+    ["data-analyst", "Compare p95 latency before and after the cache", 5900, ada, [["Compare p95 latency before and after the cache.", charted]]],
     ["reviewer", "Review: feature flag cleanup", 6000, others[0]!, [said("Review the feature flag cleanup.", "Two of the removed flags are still read by the mobile app.")]],
     ["backend-engineer", "Remove the legacy export endpoint", 7400, ada, [["Remove the legacy export endpoint, and its clients.", work("Its clients first.", "git grep -l export_legacy"), "cancelled"], said("Remove the legacy export endpoint.", "Removed, with its tests. Nothing called it in 90 days.")]],
     ["cost-reporter", "11월 비용 리포트 요약", 8800, ada, [said("11월 비용 리포트를 요약해줘.", "지난달보다 8% 늘었습니다. 대부분 로그 저장 비용입니다.")]],

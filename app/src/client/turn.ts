@@ -1,4 +1,4 @@
-import type { Item, Turn } from "./api.ts";
+import type { Block, Item, Turn } from "./api.ts";
 
 // An event of a turn, as the activity extension has it over A2A.
 export interface TurnEvent {
@@ -21,13 +21,28 @@ export function after(turn: Turn, { type, data }: TurnEvent, at: string): Turn {
     case "thought.delta": {
       const kind = type === "message.delta" ? "message" : "thought";
       const text = typeof data.text === "string" ? data.text : "";
+      // A piece that is not text, such as a picture.
+      const block =
+        typeof data.content === "object" && data.content !== null
+          ? (data.content as Block)
+          : undefined;
       const last = items.at(-1);
-      // A piece continues the item before it, unless it begins one.
-      if (!data.begins && last?.type === kind) {
-        const more = { ...last, text: (last.text ?? "") + text };
-        return { ...turn, items: [...items.slice(0, -1), more] };
-      }
-      return { ...turn, items: [...items, { type: kind, text }] };
+      // A piece continues the item before it, unless it begins one, or is
+      // text after what is not, or the other way.
+      const continues =
+        !data.begins &&
+        last?.type === kind &&
+        (last.content !== undefined) === (block !== undefined);
+      const item = block
+        ? {
+            type: kind,
+            content: [...((continues && last.content) || []), block],
+          }
+        : { type: kind, text: (continues ? (last.text ?? "") : "") + text };
+      return {
+        ...turn,
+        items: [...(continues ? items.slice(0, -1) : items), item as Item],
+      };
     }
     case "tool.call":
       return {

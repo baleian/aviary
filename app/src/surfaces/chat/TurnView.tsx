@@ -2,6 +2,7 @@ import { ChevronRight } from "lucide-react";
 import { useMemo, useState } from "react";
 import type {
   Approval,
+  Block,
   Item,
   Plan as PlanItem,
   Turn,
@@ -14,7 +15,7 @@ import { Prose } from "../../ui/Prose.tsx";
 import { Ask } from "./Ask.tsx";
 import { Carried } from "./Files.tsx";
 import { Plan } from "./Plan.tsx";
-import { carried } from "./shown.ts";
+import { carried, given } from "./shown.ts";
 import { Asked, Step } from "./Steps.tsx";
 import styles from "./TurnView.module.css";
 import { amount, lasted } from "./when.ts";
@@ -97,10 +98,17 @@ export function TurnView({
           ) : Array.isArray(block) ? (
             <Work
               key={index}
+              of={`${turn.id}:${index}`}
               items={block}
               // What a turn is doing now shows as it is done.
               open={!ended && index === all.findLastIndex(Array.isArray)}
               over={ended}
+            />
+          ) : block.type === "message" ? (
+            <Given
+              key={index}
+              of={`${turn.id}:${index}`}
+              pieces={block.content}
             />
           ) : block.type === "mcp_unsupported" ? (
             // The turn runs without them.
@@ -206,14 +214,48 @@ function Again({ onAgain }: { onAgain: () => Promise<void> }) {
   );
 }
 
+// What the agent gave that is not text: what it gave whole, as a picture,
+// a card each, and what it only says the place of, by its name. of tells
+// the pieces from those of other items.
+function Given({ pieces, of }: { pieces: Block[]; of: string }) {
+  const files = useMemo(
+    () =>
+      pieces.flatMap((piece, index) => given(piece, `${of}:${index}`) ?? []),
+    [pieces, of],
+  );
+  const named = pieces.filter((piece) => !given(piece, ""));
+  return (
+    <>
+      {files.length > 0 && <Carried files={files} side="start" />}
+      {named.map((piece, index) => {
+        const name = piece.title || piece.name || piece.uri || piece.type;
+        return (
+          <p key={index} className={styles.state}>
+            {piece.uri && /^https?:/.test(piece.uri) ? (
+              <a href={piece.uri} target="_blank" rel="noreferrer">
+                {name}
+              </a>
+            ) : (
+              name
+            )}
+          </p>
+        );
+      })}
+    </>
+  );
+}
+
 // What the agent thought and did between two things that it said, folded
-// into a line that tells how much it was.
+// into a line that tells how much it was. of tells its calls from those of
+// other turns.
 function Work({
   items,
+  of,
   open,
   over,
 }: {
   items: Item[];
+  of: string;
   open: boolean;
   over: boolean;
 }) {
@@ -230,7 +272,7 @@ function Work({
             {item.text}
           </p>
         ) : item.type === "tool_call" ? (
-          <Step key={index} call={item} over={over} />
+          <Step key={index} call={item} of={`${of}:${index}`} over={over} />
         ) : item.type === "approval" ? (
           <Asked key={index} request={item} />
         ) : null,
@@ -239,18 +281,27 @@ function Work({
   );
 }
 
-// The items of a turn as what the agent said, each a text, its plan, what
-// it asks a person and no one has answered, the MCP servers that its
-// harness cannot use, and between them what it thought and did, each run
-// of it a list.
-type Block = string | Item[] | PlanItem | Approval | Unsupported;
+// The items of a turn as what the agent said, each a text or what it gave
+// that is not text, its plan, what it asks a person and no one has
+// answered, the MCP servers that its harness cannot use, and between them
+// what it thought and did, each run of it a list.
+type Said =
+  | string
+  | Item[]
+  | { type: "message"; content: Block[] }
+  | PlanItem
+  | Approval
+  | Unsupported;
 
-function blocks(items: Item[]): Block[] {
-  const all: Block[] = [];
+function blocks(items: Item[]): Said[] {
+  const all: Said[] = [];
   for (const item of items) {
     const last = all.at(-1);
     if (item.type === "message") {
       if (item.text) all.push(item.text);
+      else if (item.content?.length) {
+        all.push({ type: "message", content: item.content });
+      }
     } else if (item.type === "plan" || item.type === "mcp_unsupported") {
       all.push(item);
     } else if (item.type === "approval" && !item.outcome && !item.answered_by) {
