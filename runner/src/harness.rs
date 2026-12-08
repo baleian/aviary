@@ -29,6 +29,7 @@ use serde_json::{Value, json};
 use tokio::process::{Child, Command};
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
+use crate::confine;
 use crate::event;
 use crate::mcp::Titles;
 use crate::turn::{FAILED, FINISHED, Order, REQUESTED, RESOLVED, Runner, Start, Told};
@@ -480,24 +481,35 @@ impl Report {
     }
 }
 
-/// Starts the image's harness with the environment of the turn.
+/// Starts the image's harness with the environment of the turn, confined as
+/// crate::confine tells.
 fn spawn(start: &Start) -> Result<Child, Failure> {
     let command = variable(HARNESS_COMMAND)?;
     let command = AcpAgent::from_str(&command)
         .map_err(Failure::harness)?
         .into_config();
-    Command::new(command.command())
-        .args(command.arguments())
-        .envs(installing()?)
+    let installing = installing()?;
+    let path = &installing
+        .iter()
+        .find(|(name, _)| *name == "PATH")
+        .expect("a PATH")
+        .1;
+    confine::located(&command.command().to_string_lossy(), path).map_err(Failure::harness)?;
+    let home = PathBuf::from(variable("HOME")?);
+    let workspace = env::current_dir().map_err(Failure::runner)?;
+    let (program, arguments) =
+        confine::harness(command.command(), command.arguments(), &home, &workspace)
+            .map_err(Failure::runner)?;
+    Command::new(&program)
+        .args(arguments)
+        .envs(installing)
         .envs(command.environment())
         .envs(&start.environment)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
-        .map_err(|error| {
-            Failure::harness(format!("start {}: {error}", command.command().display()))
-        })
+        .map_err(|error| Failure::harness(format!("start {}: {error}", program.display())))
 }
 
 /// Returns the environment that makes what the agent installs go into the

@@ -507,8 +507,8 @@ func (s *Store) UnrecordedTurns(ctx context.Context, before time.Time, limit int
 }
 
 // Origin identifies the source of a request from a sandbox: a turn of the
-// sandbox's session, and the session's agent, the agent's space and the
-// session's sandbox.
+// sandbox's session, unless TurnID is zero, and the session's agent, the
+// agent's space and the session's sandbox.
 type Origin struct {
 	TurnID    uuid.UUID
 	SessionID uuid.UUID
@@ -565,18 +565,25 @@ func (s *Store) RunningMcpServer(ctx context.Context, sessionID, serverID uuid.U
 	}, server, err
 }
 
-// LastDispatchedTurn returns the session's dispatched turn with the highest
-// number, which may have ended, or ErrNotFound if no turn of the session has
-// been dispatched.
-func (s *Store) LastDispatchedTurn(ctx context.Context, sessionID uuid.UUID) (Origin, error) {
-	row, err := s.queries.LastDispatchedTurn(ctx, sessionID)
+// SandboxOrigin returns the session's sandbox, its agent and the agent's
+// space, and the session's turn that has left the queue and has not ended, if
+// there is one, with its sender. held reports whether a person's command uses
+// the sandbox, as UseSandbox records. It returns ErrNotFound if there is no
+// such session.
+func (s *Store) SandboxOrigin(ctx context.Context, sessionID uuid.UUID) (origin Origin, held bool, err error) {
+	row, err := s.queries.SandboxOrigin(ctx, sessionID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return Origin{}, ErrNotFound
+		return Origin{}, false, ErrNotFound
 	}
-	return Origin{
-		TurnID: row.TurnID, SessionID: sessionID, AgentID: row.AgentID, Space: row.Space, Sandbox: row.Sandbox,
-		Sender: Person{Issuer: row.SenderIssuer, Subject: row.SenderSubject},
-	}, err
+	if err != nil {
+		return Origin{}, false, err
+	}
+	origin = Origin{SessionID: sessionID, AgentID: row.AgentID, Space: row.Space, Sandbox: row.Sandbox}
+	if row.TurnID != nil {
+		origin.TurnID = *row.TurnID
+		origin.Sender = Person{Issuer: row.SenderIssuer, Subject: row.SenderSubject}
+	}
+	return origin, row.Held, nil
 }
 
 // StartTurn records that the turn's harness is ready for the message, and

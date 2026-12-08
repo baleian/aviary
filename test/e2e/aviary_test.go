@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -579,25 +580,57 @@ func commandLine(t *testing.T) {
 }
 
 // A command in a terminal wakes up the sandbox of a session that sleeps, and
-// has the terminal under gVisor and bubblewrap.
+// has the terminal under gVisor and bubblewrap. A command reaches out through
+// the runner's proxy and not around it, and the Supervisor logs its requests.
+// The sandbox sleeps and wakes again once the command is over.
 func terminal(t *testing.T) {
 	c := talk(t, agentOf(t, harnesses[0]))
 	c.run("say hello")
-	eventually(t, 2*time.Minute, "the idle session's sandbox did not sleep", func() bool {
-		return sessionOf(t, c.session).Sandbox == "asleep"
+	asleep := func() bool { return sessionOf(t, c.session).Sandbox == "asleep" }
+	eventually(t, 2*time.Minute, "the idle session's sandbox did not sleep", asleep)
+	output, status := execute(t, c.session, true, "sh", "-c", "test -t 0 && test -t 1 && echo terminal")
+	if !strings.HasPrefix(output, "terminal") || !strings.Contains(status, `"Success"`) {
+		t.Errorf("the command printed %q and ended with %s; want a terminal", output, status)
+	}
+	reach := `node -e "fetch(process.argv[1]).then(r => console.log('status', r.status), () => console.log('failed'))" ` +
+		"http://" + mockHost + "/healthz"
+	output, status = execute(t, c.session, false, "sh", "-c", reach+"; env -u HTTP_PROXY -u http_proxy "+reach)
+	if output != "status 200\nfailed\n" {
+		t.Errorf("the fetches through the proxy and around it printed %q and ended with %s; want status 200, then failed", output, status)
+	}
+	var logged map[string]any
+	eventually(t, soon, "the Supervisor did not log the command's request to "+mockHost, func() bool {
+		for _, line := range supervisorLog(t) {
+			if line["msg"] == "request of a command in a sandbox" && line["session"] == c.session && line["host"] == mockHost {
+				logged = line
+				return true
+			}
+		}
+		return false
 	})
-	conn, _, err := websocket.Dial(ctx, apiURL+"/v1/sessions/"+c.session+"/exec?command=sh&command=-c&command="+
-		url.QueryEscape("test -t 0 && test -t 1 && echo terminal")+"&tty=true",
+	if logged["method"] != "GET" || logged["path"] != "/healthz" || logged["status"] != float64(200) ||
+		logged["space"] != "default" || logged["sandbox"] == "" {
+		t.Errorf("the log of the command's request = %v, want a GET of /healthz that the host answered with 200, in the space default", logged)
+	}
+	eventually(t, 2*time.Minute, "the sandbox did not sleep after the command", asleep)
+	c.run("say again")
+}
+
+// execute runs the command in the session's sandbox, in a terminal if tty,
+// and returns its output and the status with which it ended.
+func execute(t *testing.T, session string, tty bool, command ...string) (output, status string) {
+	t.Helper()
+	query := url.Values{"command": command, "tty": {strconv.FormatBool(tty)}}
+	conn, _, err := websocket.Dial(ctx, apiURL+"/v1/sessions/"+session+"/exec?"+query.Encode(),
 		&websocket.DialOptions{Subprotocols: []string{"v5.channel.k8s.io"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer conn.CloseNow()
-	var output, status string
 	for {
 		_, data, err := conn.Read(ctx)
 		if err != nil {
-			break
+			return output, status
 		}
 		switch data[0] {
 		case 1:
@@ -605,9 +638,6 @@ func terminal(t *testing.T) {
 		case 3:
 			status = string(data[1:])
 		}
-	}
-	if !strings.HasPrefix(output, "terminal") || !strings.Contains(status, `"Success"`) {
-		t.Errorf("the command printed %q and ended with %s; want a terminal", output, status)
 	}
 }
 

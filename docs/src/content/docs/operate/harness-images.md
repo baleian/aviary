@@ -25,6 +25,7 @@ drives it over the [Agent Client Protocol](https://agentclientprotocol.com)
 | User | The image's user, which cannot become root: the sandbox runs in gVisor, without capabilities. |
 | Home | `/home`, also in `HOME`, which the snapshot keeps while the session sleeps. npm and pip install under `/home/.local`, whose `bin` comes first on the `PATH`. |
 | Working directory | `/home/workspace`, the directory of the ACP session. |
+| Files | The harness runs under bubblewrap, in user, PID, IPC and UTS namespaces of its own, with the stdio MCP servers and the tools that it starts. It changes what the image's user may, but not `/home/.aviary`, `/home/.attachments` or `/opt/aviary`, and it does not see the runner or people's commands. |
 | Model | `AVIARY_LLM_BASE_URL`, `AVIARY_LLM_MODEL`, `AVIARY_LLM_API_KEY`, and `AVIARY_LLM_HEADERS`, the provider's headers as a JSON object. The key and header values are the placeholder `aviary`, which the egress gateway replaces. |
 | Agents | `AVIARY_A2A_URL`, the address of the agents over A2A, at `/<agent ID>` below it, and `AVIARY_A2A_TOKEN`, the bearer token to send there: see [Agents that call agents](./egress.md#agents-that-call-agents). |
 | Network | The allowed hosts, through the egress gateway, without a proxy setting. The gateway's authority is in `/etc/aviary/trust/ca.pem` with the public ones, and `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `GIT_SSL_CAINFO` and `PIP_CERT` name that file. A harness with a list of authorities of its own must be told to trust it. |

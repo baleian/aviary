@@ -50,11 +50,11 @@ const decided = "dev.ate.egress"
 const SandboxHeader = "x-aviary-sandbox"
 
 // Process answers each request's headers with the request's origin as
-// dynamic metadata: the session of the sandbox, and the turn that runs in it
-// or, between turns, the last turn that ran, with its agent, the agent's
-// space and the turn's sender. A request that names an MCP server gets the
-// server's headers if the server is on in a turn that runs, and every request
-// that the gateway reads gets SandboxHeader. An error refuses the request.
+// dynamic metadata: the sandbox's session, the session's agent and the
+// agent's space, and the turn that runs in the session with its sender. A
+// request that names an MCP server gets the server's headers if the server is
+// on in a turn that runs, and every request that the gateway reads gets
+// SandboxHeader. An error refuses the request.
 func (s *Service) Process(stream extprocv3.ExternalProcessor_ProcessServer) error {
 	for {
 		request, err := stream.Recv()
@@ -183,25 +183,22 @@ func destination(request *extprocv3.ProcessingRequest) (to sandbox.Host, read bo
 }
 
 // origin returns the dynamic metadata for the requests of the session's
-// sandbox, which has the ID.
+// sandbox, which has the ID. It names no turn, and no person, while none runs
+// or while a person's command uses the sandbox, since the requests may then
+// be the command's.
 func (s *Service) origin(ctx context.Context, id string, sessionID uuid.UUID) (*structpb.Struct, error) {
-	fields := map[string]any{"session": sessionID.String()}
-	origin, err := s.store.LastDispatchedTurn(ctx, sessionID)
+	origin, held, err := s.store.SandboxOrigin(ctx, sessionID)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
-		// A sandbox connects out only once its runner has a turn, so this
-		// happens only if the session's records are gone.
-		if session, err := s.store.Session(ctx, sessionID); err != nil || session.Sandbox != id {
-			return nil, errNotTheSandbox
-		}
+		return nil, errNotTheSandbox
 	case err != nil:
-		return nil, failed(ctx, "look up the last turn of a session", err)
+		return nil, failed(ctx, "look up whose a session's sandbox is", err)
 	case origin.Sandbox != id:
 		return nil, errNotTheSandbox
-	default:
+	}
+	fields := map[string]any{"session": sessionID.String(), "agent": origin.AgentID.String(), "space": origin.Space}
+	if origin.TurnID != uuid.Nil && !held {
 		fields["turn"] = origin.TurnID.String()
-		fields["agent"] = origin.AgentID.String()
-		fields["space"] = origin.Space
 		if !origin.Sender.IsZero() {
 			fields["user"], fields["issuer"] = origin.Sender.Subject, origin.Sender.Issuer
 		}

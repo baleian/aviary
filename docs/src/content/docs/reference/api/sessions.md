@@ -219,15 +219,23 @@ missed changes and when it stops: connect again.
 ## Commands
 
 `GET /v1/sessions/{session}/exec` opens a WebSocket that runs a command in
-the session's sandbox, as the agent's user, in `/home/workspace`, with the
-agent's access to the network. It speaks Kubernetes' exec protocol,
-`v5.channel.k8s.io`, which the request names in `Sec-WebSocket-Protocol`.
+the session's sandbox, as the agent's user, in `/home/workspace`. It speaks
+Kubernetes' exec protocol, `v5.channel.k8s.io`, which the request names in
+`Sec-WebSocket-Protocol`.
 
 The command runs under bubblewrap, in user, PID, IPC and UTS namespaces of
 its own. It can write only to `/home/workspace` and a `/tmp` of its own,
 where tools keep their caches (`XDG_CACHE_HOME`, `npm_config_cache`). It
 does not see the runner or the harness, and it cannot make mounts or
 namespaces.
+
+The command also has a network of its own, with only loopback, where the
+runner listens as an HTTP proxy at `127.0.0.1:3128`. `HTTP_PROXY` and
+`HTTPS_PROXY` name it, in capitals and in lowercase, `NO_PROXY` leaves out
+loopback, and `NODE_USE_ENV_PROXY` makes Node.js use it. The proxy takes
+`CONNECT` and plain requests for `http://` URLs, and connects from the
+sandbox as the agent does, but not to the sandbox itself. A tool that does
+not use the proxy does not reach out.
 
 | Query parameter | |
 | --- | --- |
@@ -242,8 +250,8 @@ Kubernetes' `Status`, `4` a new size of its terminal, as
 closes the input. In a terminal, the error output is on `1` too. The
 WebSocket closes once the command has ended.
 
-The command can do what the agent can: while a turn runs, it also reaches
-the agent's model provider and MCP servers with their keys. A sleeping
+Through the proxy, the command reaches what the agent can: while a turn
+runs, also the agent's model provider and MCP servers, with their keys. A sleeping
 sandbox wakes up for the command, and does not sleep while the command
 runs. A command that has no input or output for
 `sandbox.idleSeconds` is closed. A WebSocket that closes before the

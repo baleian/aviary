@@ -474,19 +474,20 @@ where turns.session_id = @session_id and turns.ended_at is null and turns.state 
   and mcp_servers.id = @server_id
   and coalesce(session_mcp_servers.enabled, agent_mcp_servers.agent_id is not null);
 
--- name: LastDispatchedTurn :one
--- Returns the session's dispatched turn with the highest number, its agent
--- and the agent's space, and the turn's sender; the unique key on
--- (session_id, seq) serves the order.
-select turns.id as turn_id, sessions.agent_id, coalesce(sessions.sandbox, '')::text as sandbox, spaces.name as space,
+-- name: SandboxOrigin :one
+-- Returns the session's sandbox, its agent and the agent's space, whether a
+-- person's command uses the sandbox, and the session's turn that has left the
+-- queue and has not ended, if there is one, with its sender. The unique index
+-- of such turns serves the join.
+select coalesce(sessions.sandbox, '')::text as sandbox, sessions.agent_id, spaces.name as space,
+       coalesce(sessions.sandbox_used_until > now(), false)::bool as held,
+       turns.id as turn_id,
        coalesce(turns.sender_issuer, '')::text as sender_issuer, coalesce(turns.sender_subject, '')::text as sender_subject
-from turns
-join sessions on sessions.id = turns.session_id
+from sessions
 join agents on agents.id = sessions.agent_id
 join spaces on spaces.id = agents.space_id
-where turns.session_id = @session_id and turns.dispatched_at is not null
-order by turns.seq desc
-limit 1;
+left join turns on turns.session_id = sessions.id and turns.ended_at is null and turns.state <> 'queued'
+where sessions.id = @session_id;
 
 -- name: StartTurn :one
 -- Records that the harness is ready for the message, and returns the seconds

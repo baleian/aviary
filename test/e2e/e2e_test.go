@@ -548,9 +548,22 @@ func total(metrics, series string) float64 {
 // objects.
 func egressLog(t *testing.T) []map[string]any {
 	t.Helper()
+	return logOf(t, "ate-system", "app=atenet-egress", "envoy")
+}
+
+// supervisorLog returns the lines of the Supervisors' logs, as JSON objects.
+func supervisorLog(t *testing.T) []map[string]any {
+	t.Helper()
+	return logOf(t, system, "app.kubernetes.io/name=aviary,app.kubernetes.io/component=supervisor", "supervisor")
+}
+
+// logOf returns the JSON lines of the container's log, in the pods of the
+// namespace that match the selector.
+func logOf(t *testing.T, namespace, selector, container string) []map[string]any {
+	t.Helper()
 	var lines []map[string]any
-	for _, pod := range pods(t, "ate-system", "app=atenet-egress") {
-		raw, err := cluster.CoreV1().Pods("ate-system").GetLogs(pod.Name, &corev1.PodLogOptions{Container: "envoy"}).Do(ctx).Raw()
+	for _, pod := range pods(t, namespace, selector) {
+		raw, err := cluster.CoreV1().Pods(namespace).GetLogs(pod.Name, &corev1.PodLogOptions{Container: container}).Do(ctx).Raw()
 		if err != nil {
 			t.Fatalf("get the log of %s: %v", pod.Name, err)
 		}

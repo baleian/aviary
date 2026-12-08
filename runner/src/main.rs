@@ -72,6 +72,7 @@ mod exec;
 mod files;
 mod harness;
 mod mcp;
+mod proxy;
 mod turn;
 
 const ADDRESS: &str = "AVIARY_RUNNER_ADDRESS";

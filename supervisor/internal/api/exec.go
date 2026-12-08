@@ -2,10 +2,12 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -19,7 +21,9 @@ import (
 // A person runs commands in a session's sandbox, as its agent's user, over a
 // WebSocket that speaks Kubernetes' exec protocol, which the Supervisor
 // passes on to the sandbox's runner: a terminal, or a command such as the tar
-// that copies files out.
+// that copies files out. A command reaches out only through a proxy in the
+// runner, and the Supervisor logs the runner's record of each request
+// instead of passing it on.
 
 const (
 	// execReadLimit is the most bytes of a message of the WebSocket.
@@ -30,6 +34,9 @@ const (
 	// execStatus is the channel of the message that tells how the command
 	// ended.
 	execStatus = 3
+	// execRecords is the channel on which the runner tells the record of each
+	// request that the command made through the proxy of its network.
+	execRecords = 5
 	// execLost is why a command's WebSocket closes when the runner's does
 	// before the command's status, as when the sandbox or the router between
 	// goes away.
@@ -59,6 +66,10 @@ func (a *api) exec(w http.ResponseWriter, r *http.Request) error {
 		return errNotExec
 	}
 	ctx := r.Context()
+	origin, _, err := a.store.SandboxOrigin(ctx, session.ID)
+	if err != nil {
+		return err
+	}
 	workspace, err := a.driver.Workspace(ctx, session.ID)
 	switch {
 	case errors.Is(err, driver.ErrNoSandbox):
@@ -93,13 +104,17 @@ func (a *api) exec(w http.ResponseWriter, r *http.Request) error {
 
 	began := time.Now()
 	attributes := []any{"session", session.ID, "command", asked["command"], "tty", asked.Get("tty") == "true"}
+	// Each request of the command is logged with its session, agent, space
+	// and sandbox, and the person who runs the command.
+	whose := []any{"session", session.ID, "agent", origin.AgentID, "space", origin.Space, "sandbox", origin.Sandbox}
 	if person := callerOf(ctx).person; person != nil {
 		attributes = append(attributes, "user", person.Subject, "issuer", person.Issuer)
+		whose = append(whose, "user", person.Subject, "issuer", person.Issuer)
 	}
 	slog.InfoContext(ctx, "command opened in a sandbox", attributes...)
 	running, stop := a.untilStopping(ctx)
 	defer stop()
-	passed := relay(running, client, runner, a.driver.Idle())
+	passed := relay(running, client, runner, a.driver.Idle(), func(record []byte) { logRequest(ctx, whose, record) })
 	attributes = append(attributes, "duration", time.Since(began), "sent", passed.sent, "received", passed.received, "ended", passed.ended)
 	slog.InfoContext(ctx, "command closed in a sandbox", attributes...)
 	return nil
@@ -124,10 +139,48 @@ type relayed struct {
 	ended          string
 }
 
+// execRecord is the runner's record of a request that a command made through
+// the proxy of its network.
+type execRecord struct {
+	Method     string `json:"method"`
+	Host       string `json:"host"`
+	Port       int    `json:"port"`
+	Path       string `json:"path"`
+	Address    string `json:"address"`
+	Status     int    `json:"status"`
+	Sent       int64  `json:"sent"`
+	Received   int64  `json:"received"`
+	DurationMs int64  `json:"duration_ms"`
+	Error      string `json:"error"`
+}
+
+// logRequest logs the runner's record of a request that a command made, with
+// whose the command is.
+func logRequest(ctx context.Context, whose []any, data []byte) {
+	var record execRecord
+	if err := json.Unmarshal(data, &record); err != nil {
+		slog.WarnContext(ctx, "the record of a command's request is not JSON", append(slices.Clone(whose), "error", err)...)
+		return
+	}
+	attributes := append(slices.Clone(whose), "method", record.Method, "host", record.Host, "port", record.Port)
+	if record.Path != "" {
+		attributes = append(attributes, "path", record.Path)
+	}
+	if record.Address != "" {
+		attributes = append(attributes, "address", record.Address)
+	}
+	attributes = append(attributes, "status", record.Status, "sent", record.Sent, "received", record.Received, "duration_ms", record.DurationMs)
+	if record.Error != "" {
+		attributes = append(attributes, "error", record.Error)
+	}
+	slog.InfoContext(ctx, "request of a command in a sandbox", attributes...)
+}
+
 // relay passes the messages of the client's WebSocket to the runner's and
-// back, until either closes, and then closes the other. It closes both if no
-// message passes for idle, unless idle is zero, and when ctx is done.
-func relay(ctx context.Context, client, runner *websocket.Conn, idle time.Duration) relayed {
+// back, until either closes, and then closes the other, but gives the
+// runner's records of the command's requests to record. It closes both if
+// no message passes for idle, unless idle is zero, and when ctx is done.
+func relay(ctx context.Context, client, runner *websocket.Conn, idle time.Duration, record func([]byte)) relayed {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var sent, received, last atomic.Int64
@@ -143,6 +196,10 @@ func relay(ctx context.Context, client, runner *websocket.Conn, idle time.Durati
 			if err != nil {
 				ended <- gone()
 				return
+			}
+			if from == runner && len(data) > 0 && data[0] == execRecords {
+				record(data[1:])
+				continue
 			}
 			last.Store(time.Now().UnixNano())
 			count.Add(int64(len(data)))

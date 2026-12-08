@@ -63,8 +63,8 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 	}
 	_, err = st.SessionMcpServers(ctx, []uuid.UUID{session})
 	must("SessionMcpServers", err)
-	_, err = st.LastDispatchedTurn(ctx, session)
-	must("LastDispatchedTurn", err)
+	_, _, err = st.SandboxOrigin(ctx, session)
+	must("SandboxOrigin", err)
 	must("BeginWaiting", st.BeginWaiting(ctx, turn.ID))
 	_, err = st.IdleSandboxes(ctx, 10)
 	must("IdleSandboxes", err)

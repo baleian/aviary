@@ -3,7 +3,7 @@
 mod support;
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use futures::{SinkExt, StreamExt};
@@ -14,7 +14,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
-use support::{Home, PATIENCE, Running, Session, runner, start};
+use support::{Home, PATIENCE, Running, Session, on_path, runner, start};
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
@@ -35,13 +35,6 @@ async fn started(home: &Home) -> Running {
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/bwrap"),
     )
     .await
-}
-
-/// Returns the program on the PATH, if any.
-fn on_path(program: &str) -> Option<PathBuf> {
-    std::env::split_paths(&std::env::var_os("PATH")?)
-        .map(|directory| directory.join(program))
-        .find(|path| path.is_file())
 }
 
 /// Opens a command in the runner's sandbox with the query.
@@ -67,11 +60,12 @@ async fn send(socket: &mut Socket, channel: u8, data: &[u8]) {
     socket.send(Message::Binary(framed.into())).await.unwrap();
 }
 
-/// What a command sent until it ended: its output and error output, and its
-/// status.
+/// What a command sent until it ended: its output and error output, the
+/// records of its requests, and its status.
 struct Ended {
     output: String,
     errors: String,
+    records: Vec<Value>,
     status: Value,
 }
 
@@ -80,6 +74,7 @@ async fn finished(socket: &mut Socket) -> Ended {
     let mut ended = Ended {
         output: String::new(),
         errors: String::new(),
+        records: Vec::new(),
         status: Value::Null,
     };
     while let Some(message) = time::timeout(PATIENCE, socket.next())
@@ -94,6 +89,7 @@ async fn finished(socket: &mut Socket) -> Ended {
             1 => ended.output += &text,
             2 => ended.errors += &text,
             3 => ended.status = serde_json::from_str(&text).unwrap(),
+            5 => ended.records.push(serde_json::from_str(&text).unwrap()),
             other => panic!("the command sent on channel {other}"),
         }
     }
@@ -256,4 +252,63 @@ async fn a_command_runs_confined() {
     );
     assert!(home.path().join("workspace/probe").is_file());
     assert!(!outside.path().join("probe").exists());
+}
+
+/// A command has a network of its own, with only loopback, where the runner
+/// listens as the proxy that the command's environment names, and which does
+/// not connect to the sandbox itself. The runner tells the record of each
+/// request. The test needs bash, for /dev/tcp.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_reaches_out_only_through_the_runners_proxy() {
+    let Some(bash) = on_path("bash") else {
+        eprintln!("skipped: no bash on the PATH");
+        return;
+    };
+    let home = Home::new();
+    let running = started(&home).await;
+    let port = running.url.rsplit(':').next().unwrap();
+    let script = format!(
+        "readlink /proc/self/ns/net; echo \"$HTTPS_PROXY\"; \
+         (exec 4<>/dev/tcp/127.0.0.1/{port}) 2>/dev/null || echo no runner; \
+         exec 3<>/dev/tcp/127.0.0.1/3128 && \
+         printf 'CONNECT localhost:{port} HTTP/1.1\\r\\nHost: localhost:{port}\\r\\n\\r\\n' >&3 && \
+         head -n 1 <&3"
+    );
+    let query: String = form_urlencoded::Serializer::new(String::new())
+        .append_pair("command", bash.to_str().unwrap())
+        .append_pair("command", "-c")
+        .append_pair("command", &script)
+        .finish();
+    let mut socket = open(&running, &query).await;
+    let ended = finished(&mut socket).await;
+    let own = fs::read_link("/proc/self/ns/net").unwrap();
+    let lines: Vec<&str> = ended.output.lines().collect();
+    assert_eq!(
+        lines.len(),
+        4,
+        "{} {} {}",
+        ended.output,
+        ended.errors,
+        ended.status
+    );
+    assert_ne!(lines[0], own.to_str().unwrap());
+    assert_eq!(
+        &lines[1..],
+        [
+            "http://127.0.0.1:3128",
+            "no runner",
+            "HTTP/1.1 403 Forbidden"
+        ]
+    );
+    let [record] = ended.records.as_slice() else {
+        panic!("records {:?}, want one", ended.records);
+    };
+    assert_eq!(record["method"], "CONNECT");
+    assert_eq!(record["host"], "localhost");
+    assert_eq!(record["port"], port.parse::<u16>().unwrap());
+    assert_eq!(record["status"], 403);
+    assert!(
+        record["error"].as_str().is_some_and(|why| !why.is_empty()),
+        "{record}"
+    );
 }

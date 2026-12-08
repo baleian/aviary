@@ -29,9 +29,10 @@ func (s *supervisor) opened(session, query string) (*websocket.Conn, error) {
 }
 
 // sent is what a command sent until its WebSocket closed: its output, its
-// status and how the WebSocket closed.
+// status, the channels of its other messages, and how the WebSocket closed.
 type sent struct {
 	output, status string
+	others         []byte
 	closed         websocket.CloseError
 }
 
@@ -54,6 +55,8 @@ func read(t *testing.T, conn *websocket.Conn) sent {
 			got.output += string(data[1:])
 		case 3:
 			got.status = string(data[1:])
+		default:
+			got.others = append(got.others, data[0])
 		}
 	}
 }
@@ -96,8 +99,9 @@ func (s *supervisor) idleSandboxes() map[uuid.UUID]bool {
 }
 
 // A person runs commands in a session's sandbox over a WebSocket, which says
-// why if the sandbox's connection drops first. The sandbox is not idle while
-// a command runs in it.
+// why if the sandbox's connection drops first, and which does not pass on the
+// records of the command's requests. The sandbox is not idle while a command
+// runs in it.
 func TestRunningCommandsInASandbox(t *testing.T) {
 	t.Parallel()
 	s := install(t, func(config *driver.Config) { config.Idle = time.Hour }).supervisor()
@@ -122,6 +126,15 @@ func TestRunningCommandsInASandbox(t *testing.T) {
 	writeTo(t, cat, 255, "\x00")
 	if got := read(t, cat); got.output != "to do" || got.closed.Code != websocket.StatusNormalClosure {
 		t.Errorf("cat sent %+v", got)
+	}
+
+	// The runner's records of the command's requests are the Supervisor's.
+	fetch, err := s.opened(session, "command=fetch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := read(t, fetch); got.output != "fetched\n" || len(got.others) > 0 {
+		t.Errorf("fetch sent %+v, want only its output and its status", got)
 	}
 
 	drop, err := s.opened(session, "command=drop")

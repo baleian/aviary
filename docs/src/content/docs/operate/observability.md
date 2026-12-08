@@ -30,16 +30,17 @@ http://localhost:3000.
 ## The egress log
 
 Substrate's egress gateway logs every connection and request that leaves a
-sandbox: see [The log](./egress.md#the-log). The Aviary dashboard shows
-these lines in a table, from a Loki data source whose lines carry the pod's
-`app` label and the `container` name, as Alloy labels them in the local
-cluster.
+sandbox, and the Supervisors log the requests of people's commands: see
+[The log](./egress.md#the-log). The Aviary dashboard shows both in tables,
+from a Loki data source whose lines carry the pod's `app` label and the
+`container` name, as Alloy labels them in the local cluster.
 
 ## Logs
 
 The Supervisors log JSON lines on their standard output: failed turns and
-why, sandboxes that sleep, are lost or are deleted, and the values that they
-give the egress gateway.
+why, sandboxes that sleep, are lost or are deleted, the values that they
+give the egress gateway, and the commands that people run in sandboxes, with
+their requests.
 
 ## The cluster
 

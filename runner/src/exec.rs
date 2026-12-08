@@ -8,8 +8,10 @@
 //! its output, 2 its error output, 3 the status with which it ended, as JSON,
 //! 4 a new size of its terminal, as JSON, and 255 closes a channel, as
 //! [255, 0] closes the input. With a terminal, the error output is on 1 too.
-//! A connection that closes before the command ends hangs it up, which ends
-//! every process that it started.
+//! On 5, the runner tells the record of each request that the command made
+//! through its proxy, as JSON, for the Supervisor, which does not pass it
+//! on. A connection that closes before the command ends hangs it up, which
+//! ends every process that it started.
 
 use std::env;
 use std::os::unix::process::ExitStatusExt;
@@ -27,8 +29,9 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Child;
 use tokio::sync::mpsc;
 
-use crate::confine::Confined;
+use crate::confine::{self, Confined};
 use crate::harness;
+use crate::proxy::{self, Proxy, Record};
 
 /// The protocol that a client of the exec request speaks.
 const PROTOCOL: &str = "v5.channel.k8s.io";
@@ -39,13 +42,14 @@ const OUTPUT: u8 = 1;
 const ERRORS: u8 = 2;
 const STATUS: u8 = 3;
 const RESIZE: u8 = 4;
+const RECORDS: u8 = 5;
 const CLOSE: u8 = 255;
 
 /// How long a command that is hung up has to end before it is killed.
 const HANG_UP_GRACE: Duration = Duration::from_secs(2);
 
-/// How long the output of a command that has ended may go on, as that of a
-/// process that it left running.
+/// How long the output and the records of a command that has ended may go
+/// on, as those of a process that it left running.
 const DRAIN: Duration = Duration::from_secs(1);
 
 /// Where the tools that a command runs keep their caches, as the home is
@@ -113,13 +117,15 @@ pub async fn exec(ws: WebSocketUpgrade, RawQuery(query): RawQuery) -> Response {
     ws.on_upgrade(move |socket| run(socket, asked))
 }
 
-/// Runs the command, and passes its input, output and status over the socket.
+/// Runs the command, and passes its input, output, records and status over
+/// the socket.
 async fn run(mut socket: WebSocket, asked: Asked) {
     let (frames, mut sent) = mpsc::channel::<Vec<u8>>(16);
+    let (records, mut recorded) = mpsc::channel::<Record>(16);
     let started = if asked.tty {
-        start_in_terminal(&asked, frames)
+        start_in_terminal(&asked, frames, records)
     } else {
-        start_with_pipes(&asked, frames)
+        start_with_pipes(&asked, frames, records)
     };
     let mut started = match started {
         Ok(started) => started,
@@ -134,6 +140,7 @@ async fn run(mut socket: WebSocket, asked: Asked) {
     };
     let mut ended = None;
     let mut told = false;
+    let mut all_recorded = false;
     let drained = tokio::time::sleep(Duration::MAX);
     tokio::pin!(drained);
     loop {
@@ -156,13 +163,28 @@ async fn run(mut socket: WebSocket, asked: Asked) {
                 // The command's output has ended.
                 None => told = true,
             },
+            record = recorded.recv(), if !all_recorded => match record {
+                Some(record) => {
+                    let record = serde_json::to_vec(&record).expect("a record is JSON");
+                    if socket.send(frame(RECORDS, &record)).await.is_err() {
+                        started.hang_up().await;
+                        return;
+                    }
+                }
+                // The proxy has closed, and its requests are over.
+                None => all_recorded = true,
+            },
             status = started.child.wait(), if ended.is_none() => {
                 ended = Some(status);
+                started.proxy.close();
                 drained.as_mut().reset(tokio::time::Instant::now() + DRAIN);
             }
-            () = &mut drained, if ended.is_some() && !told => told = true,
+            () = &mut drained, if ended.is_some() && !(told && all_recorded) => {
+                told = true;
+                all_recorded = true;
+            }
         }
-        if let (Some(status), true) = (&ended, told) {
+        if let (Some(status), true, true) = (&ended, told, all_recorded) {
             let status = match status {
                 Ok(status) => ended_with(*status),
                 Err(error) => {
@@ -178,13 +200,15 @@ async fn run(mut socket: WebSocket, asked: Asked) {
     }
 }
 
-/// A command that runs, and where its input goes.
+/// A command that runs, where its input goes, and the proxy of its network,
+/// which stops when the command is over.
 struct Started {
     child: Child,
     input: Option<Input>,
     /// The signal that hangs the command up: a hangup for a terminal, as when
     /// a terminal closes, and a kill otherwise.
     hang_up: i32,
+    proxy: Proxy,
 }
 
 /// Where a command's input goes.
@@ -245,8 +269,13 @@ impl Started {
 }
 
 /// Starts the command in a terminal, as the leader of a session of its own,
-/// and passes the terminal's output to frames on channel 1.
-fn start_in_terminal(asked: &Asked, frames: mpsc::Sender<Vec<u8>>) -> Result<Started, String> {
+/// and passes the terminal's output to frames on channel 1, and the records
+/// of its requests to records.
+fn start_in_terminal(
+    asked: &Asked,
+    frames: mpsc::Sender<Vec<u8>>,
+    records: mpsc::Sender<Record>,
+) -> Result<Started, String> {
     let (pty, pts) = pty_process::open().map_err(|error| format!("open a terminal: {error}"))?;
     pty.resize(pty_process::Size::new(24, 80))
         .map_err(|error| format!("size the terminal: {error}"))?;
@@ -260,24 +289,29 @@ fn start_in_terminal(asked: &Asked, frames: mpsc::Sender<Vec<u8>>) -> Result<Sta
         .envs(environment)
         .current_dir(workspace)
         .kill_on_drop(true);
-    // SAFETY: what the child runs before bubblewrap only changes the flags of
-    // descriptors.
-    let child = unsafe { command.pre_exec(confined.inherit()) }
+    // SAFETY: what the child runs before bubblewrap only makes system calls.
+    let child = unsafe { command.pre_exec(confined.before()) }
         .spawn(pts)
         .map_err(|error| format!("start {}: {error}", confined.program.display()))?;
+    let proxy = serve(confined, records)?;
     let (output, input) = pty.into_split();
     tokio::spawn(pass(output, OUTPUT, frames));
     Ok(Started {
         child,
         input: Some(Input::Terminal(input)),
         hang_up: libc::SIGHUP,
+        proxy,
     })
 }
 
 /// Starts the command with pipes for its input and outputs, in a process
 /// group of its own, and passes its output and error output to frames on
-/// channels 1 and 2.
-fn start_with_pipes(asked: &Asked, frames: mpsc::Sender<Vec<u8>>) -> Result<Started, String> {
+/// channels 1 and 2, and the records of its requests to records.
+fn start_with_pipes(
+    asked: &Asked,
+    frames: mpsc::Sender<Vec<u8>>,
+    records: mpsc::Sender<Record>,
+) -> Result<Started, String> {
     let (program, arguments) = program(asked)?;
     let environment = environment(false)?;
     located(&program, &environment)?;
@@ -298,10 +332,11 @@ fn start_with_pipes(asked: &Asked, frames: mpsc::Sender<Vec<u8>>) -> Result<Star
         .process_group(0)
         .kill_on_drop(true);
     // SAFETY: as in start_in_terminal.
-    unsafe { command.pre_exec(confined.inherit()) };
+    unsafe { command.pre_exec(confined.before()) };
     let mut child = command
         .spawn()
         .map_err(|error| format!("start {}: {error}", confined.program.display()))?;
+    let proxy = serve(confined, records)?;
     let output = child.stdout.take().expect("piped output");
     let errors = child.stderr.take().expect("piped error output");
     tokio::spawn(pass(output, OUTPUT, frames.clone()));
@@ -311,7 +346,14 @@ fn start_with_pipes(asked: &Asked, frames: mpsc::Sender<Vec<u8>>) -> Result<Star
         child,
         input,
         hang_up: libc::SIGKILL,
+        proxy,
     })
+}
+
+/// Serves the proxy of the network that the confined command's child made.
+fn serve(confined: Confined, records: mpsc::Sender<Record>) -> Result<Proxy, String> {
+    Proxy::serve(confined.listener()?, records)
+        .map_err(|error| format!("serve the proxy of the command's network: {error}"))
 }
 
 /// Passes what is read from the output to frames on the channel, until the
@@ -346,9 +388,9 @@ fn program(asked: &Asked) -> Result<(String, Vec<String>), String> {
 }
 
 /// Returns the environment of a command: the harness's, which makes what the
-/// agent installs reachable, a terminal's type for a command in one, and
-/// UTF-8 text unless the image sets a locale, so that tools such as ls print
-/// names that are not ASCII as they are.
+/// agent installs reachable, a terminal's type for a command in one, UTF-8
+/// text unless the image sets a locale, so that tools such as ls print names
+/// that are not ASCII as they are, and the proxy of its network.
 fn environment(tty: bool) -> Result<Vec<(String, String)>, String> {
     let mut variables: Vec<(String, String)> = harness::installing()
         .map_err(|failure| failure.to_string())?
@@ -365,30 +407,21 @@ fn environment(tty: bool) -> Result<Vec<(String, String)>, String> {
         variables.push(("LANG".to_owned(), "C.UTF-8".to_owned()));
     }
     variables.extend(CACHES.map(|(name, value)| (name.to_owned(), value.to_owned())));
+    variables.extend(proxy::environment());
     Ok(variables)
 }
 
 /// Checks that the program is a file, as its path or on the PATH of the
-/// environment, so that a command that cannot start fails before bubblewrap
-/// runs it.
+/// environment.
 fn located(program: &str, environment: &[(String, String)]) -> Result<(), String> {
-    let found = if program.contains('/') {
-        Path::new(program).is_file()
-    } else {
-        let path = environment
-            .iter()
-            .rev()
-            .find(|(name, _)| name == "PATH")
-            .map(|(_, value)| value.into())
-            .or_else(|| env::var_os("PATH"))
-            .unwrap_or_default();
-        env::split_paths(&path).any(|directory| directory.join(program).is_file())
-    };
-    if found {
-        Ok(())
-    } else {
-        Err(format!("start {program}: No such file or directory"))
-    }
+    let path = environment
+        .iter()
+        .rev()
+        .find(|(name, _)| name == "PATH")
+        .map(|(_, value)| value.into())
+        .or_else(|| env::var_os("PATH"))
+        .unwrap_or_default();
+    confine::located(program, &path)
 }
 
 /// Returns the workspace, where the harness works too.
