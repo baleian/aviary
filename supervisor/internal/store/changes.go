@@ -34,16 +34,13 @@ type Change struct {
 }
 
 // WatchChanges calls changed for each change that a transaction commits,
-// through this Store or another, until ctx is done. Its connection to the
-// database can break, and changes are missed until it connects again: it
-// then calls lost, before it tells the changes that follow.
-func (s *Store) WatchChanges(ctx context.Context, changed func(Change), lost func()) {
-	for again := false; ; again = true {
-		err := s.watch(ctx, changed, func() {
-			if again {
-				lost()
-			}
-		})
+// through this Store or another, until ctx is done. It calls listening each
+// time it begins to listen, before it tells the changes that follow: at
+// first, and again after its connection to the database broke, when changes
+// were missed meanwhile.
+func (s *Store) WatchChanges(ctx context.Context, changed func(Change), listening func()) {
+	for {
+		err := s.watch(ctx, changed, listening)
 		if ctx.Err() != nil {
 			return
 		}
