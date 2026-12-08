@@ -35,7 +35,10 @@ export function App({
         ),
       ),
     );
-    const router = createAppRouter({ api, queryClient, signIn, talk }, history);
+    const router = createAppRouter(
+      { api, queryClient, signIn, talk, drafts: platform.drafts },
+      history,
+    );
     return { queryClient, router };
   });
   return (

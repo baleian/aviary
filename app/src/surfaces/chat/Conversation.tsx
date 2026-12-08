@@ -15,7 +15,7 @@ import { ended } from "../../client/turn.ts";
 import type { Turn } from "../../client/api.ts";
 import { Notice } from "../../shell/Notice.tsx";
 import { Failure } from "../../shell/notices.tsx";
-import { useApi, useMe, useTalk } from "../../shell/queries.ts";
+import { useApi, useDraft, useMe, useTalk } from "../../shell/queries.ts";
 import { usePanel } from "../../shell/arrangement.ts";
 import { IconButton } from "../../ui/IconButton.tsx";
 import { useSeen } from "../../ui/seen.ts";
@@ -142,6 +142,7 @@ export function Conversation() {
     me.kind === "anyone" || me.admin || session.owner?.subject === me.subject;
   const running = shown.find((turn) => turn.state === "running");
   const [info, toggleInfo] = usePanel("session");
+  const draft = useDraft(id);
   const stop = (turn: string) => void talk.stop(session.agent_id, id, turn);
 
   return (
@@ -211,6 +212,9 @@ export function Conversation() {
       </div>
       {mine && !session.ended_at && (
         <Composer
+          // What is written to a session stays with the session.
+          key={id}
+          draft={draft}
           agent={agent?.name ?? "the agent"}
           onSend={(text) => {
             atEnd.current = true;

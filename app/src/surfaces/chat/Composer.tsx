@@ -1,5 +1,12 @@
 import { ArrowUp, Square } from "lucide-react";
-import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
+import {
+  type ReactNode,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import type { Draft } from "../../shell/queries.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { Tooltip } from "../../ui/Tooltip.tsx";
 import styles from "./Composer.module.css";
@@ -8,21 +15,25 @@ import styles from "./Composer.module.css";
 // begins a line. A message that was not taken comes back to be sent again,
 // with why. onStop stops the turn that runs, if one does. lead is what the
 // row under the field begins with, and rows how many lines the field has
-// before anything is written.
+// before anything is written. The field begins with what draft has, and
+// draft keeps what is written until it is sent.
 export function Composer({
   agent,
   onSend,
   onStop,
   lead,
   rows = 1,
+  draft,
 }: {
   agent: string;
   onSend: (text: string) => Promise<void>;
   onStop?: () => void;
   lead?: ReactNode;
   rows?: number;
+  draft: Draft;
 }) {
-  const [text, setText] = useState("");
+  const [text, setText] = useState(draft.read);
+  useEffect(() => draft.write(text), [draft, text]);
   const [refused, setRefused] = useState<string>();
   const field = useRef<HTMLTextAreaElement>(null);
 

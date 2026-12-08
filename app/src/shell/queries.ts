@@ -4,6 +4,7 @@ import {
   useSuspenseQuery,
 } from "@tanstack/react-query";
 import { useParams, useRouteContext, useRouter } from "@tanstack/react-router";
+import { useMemo } from "react";
 import type { Api } from "../client/api.ts";
 import type { SignIn } from "../client/signin.ts";
 import type { Talk } from "../client/talk.ts";
@@ -34,6 +35,27 @@ export function useSignIn(): SignIn {
     from: "__root__",
     select: (context) => context.signIn,
   });
+}
+
+// What the person has written under the name and not sent, as the window
+// keeps it: for a field to begin with, and to keep as it is written.
+export function useDraft(name: string): Draft {
+  const drafts = useRouteContext({
+    from: "__root__",
+    select: (context) => context.drafts,
+  });
+  return useMemo(
+    () => ({
+      read: () => drafts.read(`aviary.draft.${name}`) ?? "",
+      write: (text) => drafts.write(`aviary.draft.${name}`, text || null),
+    }),
+    [drafts, name],
+  );
+}
+
+export interface Draft {
+  read: () => string;
+  write: (text: string) => void;
 }
 
 export function useTalk(): Talk {

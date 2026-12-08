@@ -11,6 +11,7 @@ import {
 import { type Api, ApiError } from "./client/api.ts";
 import type { SignIn } from "./client/signin.ts";
 import type { Talk } from "./client/talk.ts";
+import type { Store } from "./platform/platform.ts";
 import {
   Connecting,
   NoSpaces,
@@ -40,6 +41,7 @@ export interface Context {
   queryClient: QueryClient;
   signIn: SignIn;
   talk: Talk;
+  drafts: Store;
 }
 
 const root = createRootRouteWithContext<Context>()();

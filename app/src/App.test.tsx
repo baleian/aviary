@@ -27,7 +27,7 @@ function store(): Store {
 // A device that keeps the app's settings, and a sign-in, for as long as the
 // test runs.
 function device() {
-  return { settings: store(), secrets: store() };
+  return { settings: store(), secrets: store(), drafts: store() };
 }
 
 // open renders the app at the path, on the example installation unless send
@@ -1069,4 +1069,38 @@ test("says what it waits for while the server takes a while", async () => {
     await screen.findByRole("link", { name: /Fizz buzz in Go/ }),
   ).toBeTruthy();
   expect(screen.queryByText("Loading the sessions")).toBeNull();
+});
+
+test("keeps what was written with its session until it is sent", async () => {
+  const user = userEvent.setup();
+  const on = device();
+  const { close } = open("/s/platform/agents", { on });
+  const field = async (title: string) =>
+    within(
+      await screen.findByRole("region", { name: title }),
+    ).getByRole<HTMLTextAreaElement>("textbox");
+  await user.click(await screen.findByRole("link", { name: /타입 오류/ }));
+  await user.type(
+    await field("결제 모듈 타입 오류 정리"),
+    "아직 보내지 않은 글",
+  );
+  // Another session has a field of its own.
+  await user.click(screen.getByRole("link", { name: /PR #482/ }));
+  expect((await field("PR #482 리뷰: 캐시 무효화")).value).toBe("");
+  await user.click(screen.getByRole("link", { name: /타입 오류/ }));
+  expect((await field("결제 모듈 타입 오류 정리")).value).toBe(
+    "아직 보내지 않은 글",
+  );
+  // The window keeps it while it is away, as when the person signs in again.
+  close();
+  open("/s/platform/agents", { on });
+  await user.click(await screen.findByRole("link", { name: /타입 오류/ }));
+  const written = await field("결제 모듈 타입 오류 정리");
+  expect(written.value).toBe("아직 보내지 않은 글");
+  await user.type(written, "{Enter}");
+  await waitFor(() => expect(written.value).toBe(""));
+  await user.click(screen.getByRole("link", { name: /PR #482/ }));
+  await field("PR #482 리뷰: 캐시 무효화");
+  await user.click(screen.getByRole("link", { name: /타입 오류/ }));
+  expect((await field("결제 모듈 타입 오류 정리")).value).toBe("");
 });

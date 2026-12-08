@@ -13,6 +13,9 @@ export interface Platform {
   // What a sign-in leaves, such as tokens. A browser holds it for as long
   // as its tab.
   secrets: Store;
+  // What the person has written and not sent. A browser holds it for as
+  // long as its tab, so that it is there after a sign-in.
+  drafts: Store;
   // The client of the identity provider with which people sign in here, if
   // it is not the one that the server names.
   client(): Promise<{ client_id: string } | null>;

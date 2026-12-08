@@ -9,7 +9,7 @@ import { useState } from "react";
 import { type Agent, titleOf } from "../../client/api.ts";
 import { Notice } from "../../shell/Notice.tsx";
 import { Panel } from "../../shell/Panel.tsx";
-import { useApi, useMe, useTalk } from "../../shell/queries.ts";
+import { useApi, useDraft, useMe, useTalk } from "../../shell/queries.ts";
 import { useSettings } from "../../shell/settings.ts";
 import { Mark } from "../../ui/Mark.tsx";
 import { agentsQuery } from "../agents/queries.ts";
@@ -43,6 +43,8 @@ export function NewChat() {
   const newest = useInfiniteQuery(sessionsQuery(api, space, mine)).data
     ?.pages[0]?.sessions[0];
   const [chosen, setChosen] = useState<Agent>();
+  // What is written stays as the person chooses another agent.
+  const draft = useDraft(`new.${space}`);
   const agent =
     chosen ??
     agents.find((other) => other.id === newest?.agent_id) ??
@@ -77,6 +79,7 @@ export function NewChat() {
         </div>
         <Composer
           key={agent.id}
+          draft={draft}
           agent={agent.name}
           rows={3}
           onSend={send}
