@@ -219,9 +219,10 @@ async fn a_client_that_does_not_speak_the_protocol_is_refused() {
     assert!(refused.is_err());
 }
 
-/// Under bubblewrap, a command writes only to the workspace and a /tmp of its
-/// own, sees only its own processes, and cannot make namespaces. The test
-/// needs bubblewrap on the PATH.
+/// Under bubblewrap, a command changes what the user may, such as the home,
+/// but not the runner's state, the files of messages or the runner itself,
+/// has a /tmp of its own, sees only its own processes, and cannot make
+/// namespaces. The test needs bubblewrap on the PATH.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_command_runs_confined() {
     let Some(bubblewrap) = on_path("bwrap") else {
@@ -229,14 +230,21 @@ async fn a_command_runs_confined() {
         return;
     };
     let home = Home::new();
-    // Outside /tmp, where the command sees the files as they are, read-only.
-    let outside = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let own = Path::new(env!("CARGO_BIN_EXE_aviary-runner"))
+        .parent()
+        .unwrap();
+    let temporary = Path::new("/tmp").join(home.path().file_name().unwrap());
     let running = started_with(&home, &bubblewrap).await;
     let script = format!(
-        "echo x > probe && echo workspace; echo x > /tmp/probe && echo tmp; \
-         (echo x > {}/probe) 2>/dev/null || echo outside read-only; cat /proc/1/comm; \
-         unshare -U true 2>/dev/null || echo no namespaces",
-        outside.path().display()
+        "echo x > probe && echo workspace; \
+         mkdir -p {home}/.local/bin && echo x > {home}/.local/bin/probe && echo home; \
+         echo x > {temporary} && echo tmp; \
+         for kept in {home}/.aviary {home}/.attachments {own}; do \
+         (echo x > $kept/probe) 2>/dev/null || echo read-only; done; \
+         cat /proc/1/comm; unshare -U true 2>/dev/null || echo no namespaces",
+        home = home.path().display(),
+        temporary = temporary.display(),
+        own = own.display(),
     );
     let query: String = form_urlencoded::Serializer::new(String::new())
         .append_pair("command", "sh")
@@ -246,12 +254,16 @@ async fn a_command_runs_confined() {
     let mut socket = open(&running, &query).await;
     let ended = finished(&mut socket).await;
     assert_eq!(
-        ended.output, "workspace\ntmp\noutside read-only\nbwrap\nno namespaces\n",
+        ended.output,
+        "workspace\nhome\ntmp\nread-only\nread-only\nread-only\nbwrap\nno namespaces\n",
         "{} {}",
-        ended.errors, ended.status
+        ended.errors,
+        ended.status
     );
     assert!(home.path().join("workspace/probe").is_file());
-    assert!(!outside.path().join("probe").exists());
+    assert!(home.path().join(".local/bin/probe").is_file());
+    assert!(!temporary.exists());
+    assert!(!own.join("probe").exists());
 }
 
 /// A command has a network of its own, with only loopback, where the runner

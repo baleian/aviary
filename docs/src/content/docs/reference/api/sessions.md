@@ -224,10 +224,9 @@ Kubernetes' exec protocol, `v5.channel.k8s.io`, which the request names in
 `Sec-WebSocket-Protocol`.
 
 The command runs under bubblewrap, in user, PID, IPC and UTS namespaces of
-its own. It can write only to `/home/workspace` and a `/tmp` of its own,
-where tools keep their caches (`XDG_CACHE_HOME`, `npm_config_cache`). It
-does not see the runner or the harness, and it cannot make mounts or
-namespaces.
+its own. It changes what the agent's user may, but not `/home/.aviary`,
+`/home/.attachments` or `/opt/aviary`. Its `/tmp` is its own. It does not
+see the runner or the harness, and it cannot make mounts or namespaces.
 
 The command also has a network of its own, with only loopback, where the
 runner listens as an HTTP proxy at `127.0.0.1:3128`. `HTTP_PROXY` and

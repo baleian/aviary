@@ -555,8 +555,9 @@ func commandLine(t *testing.T) {
 	if ran := aviary("shell", session, "--", "pwd"); ran != "/home/workspace\n" {
 		t.Errorf("shell -- pwd printed %q", ran)
 	}
-	// It runs confined: the runner is out of sight, and the home read-only.
-	if ran := aviary("shell", session, "--", "sh", "-c", "cat /proc/1/comm; (echo x > /home/.probe) 2>/dev/null || echo home read-only"); ran != "bwrap\nhome read-only\n" {
+	// It runs confined: the runner is out of sight, and its state read-only,
+	// but the home is the agent's, where pip installs.
+	if ran := aviary("shell", session, "--", "sh", "-c", "cat /proc/1/comm; (echo x > /home/.aviary/probe) 2>/dev/null || echo state read-only; mkdir -p /home/.local && echo x > /home/.local/probe && echo home"); ran != "bwrap\nstate read-only\nhome\n" {
 		t.Errorf("a confined command printed %q", ran)
 	}
 	shell := exec.CommandContext(context.WithoutCancel(ctx), command, "--server", apiURL, "shell", session, "--", "sh", "-c", "cat; exit 3")

@@ -18,12 +18,13 @@ use tokio::time;
 /// How long a test waits for the runner.
 pub const PATIENCE: Duration = Duration::from_secs(20);
 
-/// A temporary session home, laid out as in a sandbox.
+/// A temporary session home, laid out as in a sandbox: outside /tmp, which
+/// a confined command has of its own.
 pub struct Home(TempDir);
 
 impl Home {
     pub fn new() -> Self {
-        let home = TempDir::new().unwrap();
+        let home = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
         std::fs::create_dir(home.path().join("workspace")).unwrap();
         Self(home)
     }

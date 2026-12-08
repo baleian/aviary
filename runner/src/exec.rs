@@ -15,7 +15,7 @@
 
 use std::env;
 use std::os::unix::process::ExitStatusExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
@@ -51,13 +51,6 @@ const HANG_UP_GRACE: Duration = Duration::from_secs(2);
 /// How long the output and the records of a command that has ended may go
 /// on, as those of a process that it left running.
 const DRAIN: Duration = Duration::from_secs(1);
-
-/// Where the tools that a command runs keep their caches, as the home is
-/// read-only to it.
-const CACHES: [(&str, &str); 2] = [
-    ("XDG_CACHE_HOME", "/tmp/.cache"),
-    ("npm_config_cache", "/tmp/.npm"),
-];
 
 /// What the exec request asks for.
 struct Asked {
@@ -283,7 +276,7 @@ fn start_in_terminal(
     let environment = environment(true)?;
     located(&program, &environment)?;
     let workspace = workspace()?;
-    let confined = Confined::new(&program, &arguments, &workspace)?;
+    let confined = Confined::new(&program, &arguments, &home()?, &workspace)?;
     let command = pty_process::Command::new(&confined.program)
         .args(&confined.arguments)
         .envs(environment)
@@ -316,7 +309,7 @@ fn start_with_pipes(
     let environment = environment(false)?;
     located(&program, &environment)?;
     let workspace = workspace()?;
-    let confined = Confined::new(&program, &arguments, &workspace)?;
+    let confined = Confined::new(&program, &arguments, &home()?, &workspace)?;
     let mut command = tokio::process::Command::new(&confined.program);
     command
         .args(&confined.arguments)
@@ -406,7 +399,6 @@ fn environment(tty: bool) -> Result<Vec<(String, String)>, String> {
     {
         variables.push(("LANG".to_owned(), "C.UTF-8".to_owned()));
     }
-    variables.extend(CACHES.map(|(name, value)| (name.to_owned(), value.to_owned())));
     variables.extend(proxy::environment());
     Ok(variables)
 }
@@ -425,8 +417,15 @@ fn located(program: &str, environment: &[(String, String)]) -> Result<(), String
 }
 
 /// Returns the workspace, where the harness works too.
-fn workspace() -> Result<std::path::PathBuf, String> {
+fn workspace() -> Result<PathBuf, String> {
     env::current_dir().map_err(|error| format!("find the workspace: {error}"))
+}
+
+/// Returns the agent's home.
+fn home() -> Result<PathBuf, String> {
+    env::var_os("HOME")
+        .map(PathBuf::from)
+        .ok_or_else(|| "find the home: HOME is not set".to_owned())
 }
 
 /// Returns the status of a command that ended, as Kubernetes tells it: a

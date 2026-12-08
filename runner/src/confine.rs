@@ -1,9 +1,10 @@
 //! The confinement of the commands that a person runs in the sandbox. Each
 //! runs under bubblewrap, which comes with the runner, in user, PID, IPC and
-//! UTS namespaces of its own: it sees the sandbox's files read-only but for
-//! the workspace and a /tmp of its own, does not see the runner and the
-//! harness, and its processes end with it. Seccomp filters refuse the calls
-//! that change mounts or namespaces, which the namespaces deny already.
+//! UTS namespaces of its own: it changes what the agent's user may, but not
+//! the runner's state, the files of messages or the runner itself, has a
+//! /tmp of its own, does not see the runner and the harness, and its
+//! processes end with it. Seccomp filters refuse the calls that change mounts
+//! or namespaces, which the namespaces deny already.
 //!
 //! It also has a network of its own, which the runner makes before bubblewrap
 //! runs, as bubblewrap cannot in gVisor: only loopback, where the runner
@@ -35,8 +36,8 @@ use seccompiler::{
 
 use crate::{files, proxy};
 
-/// The directories in the home that the harness reads but does not change:
-/// the runner's state, and the files of messages.
+/// The directories in the home that the harness and people's commands read
+/// but do not change: the runner's state, and the files of messages.
 const KEPT: [&str; 2] = [".aviary", files::DIRECTORY];
 
 /// The calls that change mounts or namespaces, which fail with EPERM.
@@ -83,6 +84,7 @@ impl Confined {
     pub(crate) fn new(
         program: &str,
         arguments: &[String],
+        home: &Path,
         workspace: &Path,
     ) -> Result<Self, String> {
         let filters = filters()?
@@ -97,7 +99,7 @@ impl Confined {
             "--unshare-uts",
             "--disable-userns",
             "--die-with-parent",
-            "--ro-bind",
+            "--bind",
             "/",
             "/",
             "--tmpfs",
@@ -109,9 +111,8 @@ impl Confined {
         ]
         .map(OsString::from)
         .to_vec();
-        let workspace = workspace.as_os_str();
-        confined.extend([OsStr::new("--bind"), workspace, workspace].map(OsString::from));
-        confined.extend([OsStr::new("--chdir"), workspace].map(OsString::from));
+        confined.extend(kept(home)?);
+        confined.extend([OsStr::new("--chdir"), workspace.as_os_str()].map(OsString::from));
         for filter in &filters {
             confined.push("--add-seccomp-fd".into());
             confined.push(filter.as_raw_fd().to_string().into());
@@ -340,9 +341,7 @@ fn received(socket: &UnixDatagram) -> io::Result<OwnedFd> {
 }
 
 /// Returns bubblewrap and its arguments that run the harness's program with
-/// the arguments in the workspace. It makes the directories in the home that
-/// the harness does not change, so that bubblewrap can bind them read-only,
-/// with the runner's own directory.
+/// the arguments in the workspace.
 pub(crate) fn harness(
     program: &Path,
     arguments: &[String],
@@ -365,6 +364,18 @@ pub(crate) fn harness(
     ]
     .map(OsString::from)
     .to_vec();
+    confined.extend(kept(home)?);
+    confined.extend([OsStr::new("--chdir"), workspace.as_os_str()].map(OsString::from));
+    confined.push("--".into());
+    confined.push(program.into());
+    confined.extend(arguments.iter().map(OsString::from));
+    Ok((bubblewrap()?, confined))
+}
+
+/// Returns the arguments of bubblewrap that bind the directories in the home
+/// that are kept, and the runner's own directory, read-only. It makes the
+/// kept directories, so that bubblewrap can bind them.
+fn kept(home: &Path) -> Result<Vec<OsString>, String> {
     let mut kept = Vec::new();
     for directory in KEPT {
         let directory = home.join(directory);
@@ -374,15 +385,13 @@ pub(crate) fn harness(
     }
     let runner = env::current_exe().map_err(|error| format!("find the runner: {error}"))?;
     kept.extend(runner.parent().map(Path::to_path_buf));
-    for directory in &kept {
-        let directory = directory.as_os_str();
-        confined.extend([OsStr::new("--ro-bind"), directory, directory].map(OsString::from));
-    }
-    confined.extend([OsStr::new("--chdir"), workspace.as_os_str()].map(OsString::from));
-    confined.push("--".into());
-    confined.push(program.into());
-    confined.extend(arguments.iter().map(OsString::from));
-    Ok((bubblewrap()?, confined))
+    Ok(kept
+        .iter()
+        .flat_map(|directory| {
+            let directory = directory.as_os_str();
+            [OsStr::new("--ro-bind"), directory, directory].map(OsString::from)
+        })
+        .collect())
 }
 
 /// Checks that the program is a file, as its path or on the path, so that a
@@ -504,23 +513,28 @@ mod tests {
 
     #[test]
     fn a_command_runs_confined_in_the_workspace() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let workspace = home.join("workspace");
         let command = ["-c".to_owned(), "ls".to_owned()];
-        let confined = Confined::new("sh", &command, Path::new("/home/workspace")).unwrap();
+        let confined = Confined::new("sh", &command, home, &workspace).unwrap();
         let arguments: Vec<&str> = confined
             .arguments
             .iter()
             .map(|argument| argument.to_str().unwrap())
             .collect();
         let joined = arguments.join(" ");
+        let home = home.display();
         for expected in [
-            "--unshare-user --unshare-pid",
-            "--disable-userns --die-with-parent",
-            "--ro-bind / /",
-            "--tmpfs /tmp",
-            "--bind /home/workspace /home/workspace --chdir /home/workspace",
-            "-- sh -c ls",
+            "--unshare-user --unshare-pid".to_owned(),
+            "--disable-userns --die-with-parent".to_owned(),
+            "--bind / / --tmpfs /tmp".to_owned(),
+            format!("--ro-bind {home}/.aviary {home}/.aviary"),
+            format!("--ro-bind {home}/.attachments {home}/.attachments"),
+            format!("--chdir {home}/workspace"),
+            "-- sh -c ls".to_owned(),
         ] {
-            assert!(joined.contains(expected), "{joined} lacks {expected}");
+            assert!(joined.contains(&expected), "{joined} lacks {expected}");
         }
         assert_eq!(
             arguments
