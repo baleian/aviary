@@ -97,7 +97,7 @@ a role:
 | An agent's card, a message that begins a session, and uploading a file for a message | The space's editors and members. |
 | `GET /v1/files/{file}` | Who may read the session that named the file, and before a message names it, who uploaded it. |
 | Sessions: listing and reading them, their turns and tasks, and following them | The space's editors and members. |
-| A session: sending to it, answering its approval requests, cancelling its tasks, titling it, running commands in its sandbox and ending it | The session's owner. |
+| A session: sending to it, answering its approval requests, cancelling its tasks, titling it, running commands in its sandbox, ending it and deleting its record | The session's owner. |
 | A session's MCP servers: turning them on and off | The session's owner, if an editor of the space. |
 
 Administrators may make every request. What is in a space in which the
@@ -123,6 +123,7 @@ for programs and a `message` for people:
 | 404 | `not_found` | No such resource, or none that the caller sees. |
 | 409 | `session_busy` | A turn of the session, or of a session of the agent, has not ended. |
 | 409 | `session_ended` | The session has ended. |
+| 409 | `session_not_ended` | The session has not ended: only the record of one that has is deleted. |
 | 409 | `agent_deleted` | The agent is deleted. |
 | 409 | `provider_in_use` | An agent uses the provider. |
 | 412 | `changed` | The resource changed since the caller read it: see [Changes by others](./registry.md#changes-by-others). |

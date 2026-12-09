@@ -200,6 +200,148 @@ func TestEndSession(t *testing.T) {
 	}
 }
 
+// The sessions that have ended and those that have not are listed apart,
+// in either order, and an owner's alone.
+func TestSessionsEndedOrNot(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	agent := st.agentOf("opencode")
+	ada := store.Person{Issuer: "https://idp.example.com", Subject: "ada"}
+	begin := func(owner store.Person) uuid.UUID {
+		t.Helper()
+		session, turn, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, 0, nil, owner, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := st.CancelTurn(ctx, turn.ID, store.Person{}, ""); err != nil {
+			t.Fatal(err)
+		}
+		return session.ID
+	}
+	// Four sessions, the second and the fourth of which are Ada's: the first
+	// two end.
+	ids := []uuid.UUID{begin(store.Person{}), begin(ada), begin(store.Person{}), begin(ada)}
+	for _, id := range ids[:2] {
+		if _, err := st.EndSession(ctx, id, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	yes, no := true, false
+	for _, test := range []struct {
+		name    string
+		listing store.Listing
+		want    []uuid.UUID
+	}{
+		{"all", store.Listing{}, []uuid.UUID{ids[3], ids[2], ids[1], ids[0]}},
+		{"not ended", store.Listing{Ended: &no}, []uuid.UUID{ids[3], ids[2]}},
+		{"ended", store.Listing{Ended: &yes}, []uuid.UUID{ids[1], ids[0]}},
+		{"Ada's that have not ended", store.Listing{Ended: &no, Owner: ada}, []uuid.UUID{ids[3]}},
+		{"Ada's that have ended", store.Listing{Ended: &yes, Owner: ada}, []uuid.UUID{ids[1]}},
+		{"not ended before the newest", store.Listing{Ended: &no, Before: ids[3]}, []uuid.UUID{ids[2]}},
+		{"ended before the newest of them", store.Listing{Ended: &yes, Before: ids[1]}, []uuid.UUID{ids[0]}},
+	} {
+		for _, active := range []bool{false, true} {
+			listing := test.listing
+			listing.Limit, listing.Active = 10, active
+			if active && listing.Before != uuid.Nil {
+				// By activity, a page follows a session's time and ID.
+				before, err := st.Session(ctx, listing.Before)
+				if err != nil {
+					t.Fatal(err)
+				}
+				listing.ActiveBefore = before.ActiveAt
+			}
+			listed, err := st.Sessions(ctx, []uuid.UUID{agent.ID}, listing)
+			if err != nil {
+				t.Fatalf("Sessions %s: %v", test.name, err)
+			}
+			var got []uuid.UUID
+			for _, session := range listed {
+				got = append(got, session.ID)
+			}
+			if !slices.Equal(got, test.want) {
+				t.Errorf("Sessions %s, by activity %t = %v, want %v", test.name, active, got, test.want)
+			}
+		}
+	}
+}
+
+// A session that has ended is deleted with its turns, what was said in
+// them and the files that its messages named. The sessions that its agent
+// opened stay.
+func TestDeleteSession(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	agent := st.agentOf("opencode")
+	file := uuid.New()
+	if err := st.CreateFile(ctx, store.File{ID: file, AgentID: agent.ID, Name: "notes.txt", MediaType: "text/plain", Size: 5}); err != nil {
+		t.Fatal(err)
+	}
+	session, turn, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), []byte(`{"parts": []}`), 0, nil, store.Person{}, "", file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Its agent opened a session, whose agent opened another.
+	child, first, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, 0, &session, store.Person{}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	grandchild, second, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, 0, &child, store.Person{}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	none := func([]store.SessionFile) error { return nil }
+	if err := st.DeleteSession(ctx, session.ID, none); !errors.Is(err, store.ErrSessionOpen) {
+		t.Errorf("DeleteSession of a session that has not ended: %v, want ErrSessionOpen", err)
+	}
+	for _, queued := range []store.Turn{turn, first, second} {
+		if _, _, err := st.CancelTurn(ctx, queued.ID, store.Person{}, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := st.EndSession(ctx, session.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	// The session stays while the bytes of its files are not deleted.
+	failed := errors.New("the bytes are still there")
+	if err := st.DeleteSession(ctx, session.ID, func([]store.SessionFile) error { return failed }); !errors.Is(err, failed) {
+		t.Errorf("DeleteSession whose files stay: %v, want the error", err)
+	}
+	if kept, err := st.Turns(ctx, session.ID, 10, 10); err != nil || len(kept) != 1 {
+		t.Errorf("Turns after a deletion that failed = %+v, %v, want the turn", kept, err)
+	}
+	var deleted []store.SessionFile
+	if err := st.DeleteSession(ctx, session.ID, func(files []store.SessionFile) error { deleted = files; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(deleted, []store.SessionFile{{ID: file, SpaceID: agent.Space}}) {
+		t.Errorf("the files whose bytes are deleted = %+v, want the session's file", deleted)
+	}
+	if _, err := st.Session(ctx, session.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("Session after its deletion: %v, want ErrNotFound", err)
+	}
+	if _, err := st.Turn(ctx, turn.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("Turn of a deleted session: %v, want ErrNotFound", err)
+	}
+	if files, err := st.Files(ctx, []uuid.UUID{file}); err != nil || len(files) != 0 {
+		t.Errorf("Files of a deleted session = %+v, %v, want none", files, err)
+	}
+	if count := rows(t, st.database, "select count(*) from turn_messages"); count[0] != "0" {
+		t.Errorf("%s messages are left of the deleted session's turns", count[0])
+	}
+	// What its agent opened has neither it as a parent nor it as the first
+	// of a chain.
+	if kept, err := st.Session(ctx, child.ID); err != nil || kept.Parent != uuid.Nil || kept.Root != uuid.Nil {
+		t.Errorf("the session that the deleted one's agent opened = %+v, %v, want it without a chain", kept, err)
+	}
+	if kept, err := st.Session(ctx, grandchild.ID); err != nil || kept.Parent != child.ID || kept.Root != uuid.Nil {
+		t.Errorf("the session below it = %+v, %v, want its parent alone", kept, err)
+	}
+	if err := st.DeleteSession(ctx, session.ID, none); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("DeleteSession of none: %v, want ErrNotFound", err)
+	}
+}
+
 // A message and the end of its session at the same time: either the session
 // ends and the message is refused, or the message is accepted and the session
 // stays.

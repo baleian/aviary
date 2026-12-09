@@ -341,8 +341,8 @@ type SessionMcpServer struct {
 }
 
 // Deleted is the data of a deleted event of GET /v1/spaces/{space}/events:
-// the kind of what is gone, "space", "agent", "provider" or "mcp_server",
-// and its ID.
+// the kind of what is gone, "space", "agent", "provider", "mcp_server" or
+// "session", and its ID.
 type Deleted struct {
 	Kind string `json:"kind"`
 	ID   string `json:"id"`

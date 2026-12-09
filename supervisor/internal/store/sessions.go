@@ -23,6 +23,9 @@ func (s *Store) Session(ctx context.Context, id uuid.UUID) (Session, error) {
 type Listing struct {
 	// Owner, if not zero, lists only the owner's sessions.
 	Owner Person
+	// Ended, if not nil, lists only the sessions that have ended, or only
+	// those that have not.
+	Ended *bool
 	// Active lists the sessions by ActiveAt, the latest active first, rather
 	// than by their IDs, which increase with creation time.
 	Active bool
@@ -52,6 +55,28 @@ func (s *Store) Sessions(ctx context.Context, agents []uuid.UUID, listing Listin
 	var rows []db.Session
 	var err error
 	switch owned := !listing.Owner.IsZero(); {
+	case listing.Ended != nil && !*listing.Ended && listing.Active:
+		rows, err = s.queries.ListOpenActiveSessions(ctx, db.ListOpenActiveSessionsParams{
+			AgentIds: agents, OwnerSubject: subject, OwnerIssuer: issuer, ActiveBefore: activeBefore, Before: before, Count: count,
+		})
+	case listing.Ended != nil && !*listing.Ended:
+		rows, err = s.queries.ListOpenSessions(ctx, db.ListOpenSessionsParams{
+			AgentIds: agents, OwnerSubject: subject, OwnerIssuer: issuer, Before: before, Count: count,
+		})
+	case listing.Ended != nil && listing.Active && owned:
+		rows, err = s.queries.ListOwnedEndedActiveSessions(ctx, db.ListOwnedEndedActiveSessionsParams{
+			AgentIds: agents, OwnerSubject: subject, OwnerIssuer: issuer, ActiveBefore: activeBefore, Before: before, Count: count,
+		})
+	case listing.Ended != nil && listing.Active:
+		rows, err = s.queries.ListEndedActiveSessions(ctx, db.ListEndedActiveSessionsParams{
+			AgentIds: agents, ActiveBefore: activeBefore, Before: before, Count: count,
+		})
+	case listing.Ended != nil && owned:
+		rows, err = s.queries.ListOwnedEndedSessions(ctx, db.ListOwnedEndedSessionsParams{
+			AgentIds: agents, OwnerSubject: subject, OwnerIssuer: issuer, Before: before, Count: count,
+		})
+	case listing.Ended != nil:
+		rows, err = s.queries.ListEndedSessions(ctx, db.ListEndedSessionsParams{AgentIds: agents, Before: before, Count: count})
 	case listing.Active && owned:
 		rows, err = s.queries.ListOwnedActiveSessions(ctx, db.ListOwnedActiveSessionsParams{
 			AgentIds: agents, OwnerSubject: subject, OwnerIssuer: issuer, ActiveBefore: activeBefore, Before: before, Count: count,
@@ -114,6 +139,61 @@ func (s *Store) EndSession(ctx context.Context, id uuid.UUID, reason string) (Se
 		return Session{}, err
 	}
 	return sessionFrom(row), tx.Commit(ctx)
+}
+
+// SessionFile is a file that a message of a session named, and the space of
+// its agent.
+type SessionFile struct {
+	ID      uuid.UUID
+	SpaceID uuid.UUID
+}
+
+// DeleteSession deletes a session that has ended, with its turns, what was
+// said in them, and the files that its messages named. deleteBytes deletes
+// the bytes of the files before their records are gone: the session stays if
+// it fails. The sessions that the session's agent opened stay, without it as
+// their parent or as the first of their chain. DeleteSession returns
+// ErrNotFound if there is no such session, and ErrSessionOpen if it has not
+// ended.
+func (s *Store) DeleteSession(ctx context.Context, id uuid.UUID, deleteBytes func([]SessionFile) error) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	queries := s.queries.WithTx(tx)
+	row, err := queries.LockSession(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if row.EndedAt == nil {
+		return ErrSessionOpen
+	}
+	named, err := queries.ListSessionFiles(ctx, id)
+	if err != nil {
+		return err
+	}
+	files := make([]SessionFile, len(named))
+	for i, file := range named {
+		files[i] = SessionFile{ID: file.ID, SpaceID: file.SpaceID}
+	}
+	for _, remove := range []func(context.Context, uuid.UUID) error{
+		queries.DeleteSessionFiles, queries.DeleteSessionItems, queries.DeleteSessionMessages, queries.DeleteSessionTurns,
+		func(ctx context.Context, id uuid.UUID) error { return queries.OrphanSessions(ctx, &id) },
+		func(ctx context.Context, id uuid.UUID) error { return queries.UprootSessions(ctx, &id) },
+		queries.DeleteSession,
+	} {
+		if err := remove(ctx, id); err != nil {
+			return err
+		}
+	}
+	if err := deleteBytes(files); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // McpServerName is the ID and the name of an MCP server.

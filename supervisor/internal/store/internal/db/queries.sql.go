@@ -608,6 +608,51 @@ func (q *Queries) DeleteProvider(ctx context.Context, id uuid.UUID) (int64, erro
 	return result.RowsAffected(), nil
 }
 
+const deleteSession = `-- name: DeleteSession :exec
+delete from sessions where id = $1
+`
+
+func (q *Queries) DeleteSession(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deleteSession, id)
+	return err
+}
+
+const deleteSessionFiles = `-- name: DeleteSessionFiles :exec
+delete from files using turns where files.turn_id = turns.id and turns.session_id = $1
+`
+
+func (q *Queries) DeleteSessionFiles(ctx context.Context, sessionID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deleteSessionFiles, sessionID)
+	return err
+}
+
+const deleteSessionItems = `-- name: DeleteSessionItems :exec
+delete from turn_items using turns where turn_items.turn_id = turns.id and turns.session_id = $1
+`
+
+func (q *Queries) DeleteSessionItems(ctx context.Context, sessionID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deleteSessionItems, sessionID)
+	return err
+}
+
+const deleteSessionMessages = `-- name: DeleteSessionMessages :exec
+delete from turn_messages using turns where turn_messages.turn_id = turns.id and turns.session_id = $1
+`
+
+func (q *Queries) DeleteSessionMessages(ctx context.Context, sessionID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deleteSessionMessages, sessionID)
+	return err
+}
+
+const deleteSessionTurns = `-- name: DeleteSessionTurns :exec
+delete from turns where session_id = $1
+`
+
+func (q *Queries) DeleteSessionTurns(ctx context.Context, sessionID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deleteSessionTurns, sessionID)
+	return err
+}
+
 const deleteSpace = `-- name: DeleteSpace :exec
 update spaces set deleted_at = now() where id = $1 and deleted_at is null
 `
@@ -1597,6 +1642,127 @@ func (q *Queries) ListAgents(ctx context.Context, spaceID *uuid.UUID) ([]Agent, 
 	return items, nil
 }
 
+const listEndedActiveSessions = `-- name: ListEndedActiveSessions :many
+select listed.id, listed.agent_id, listed.title, listed.sandbox, listed.sandbox_state, listed.created_at, listed.ended_at, listed.end_reason, listed.parent_id, listed.root_id, listed.depth, listed.owner_issuer, listed.owner_subject, listed.active_at, listed.total_tokens, listed.input_tokens, listed.output_tokens, listed.thought_tokens, listed.cached_read_tokens, listed.cached_write_tokens, listed.sandbox_used_until from unnest($1::uuid[]) as agent(id)
+cross join lateral (select id, agent_id, title, sandbox, sandbox_state, created_at, ended_at, end_reason, parent_id, root_id, depth, owner_issuer, owner_subject, active_at, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens, sandbox_used_until from sessions where sessions.agent_id = agent.id and sessions.ended_at is not null
+                    and (sessions.active_at, sessions.id) < ($2::timestamptz, $3::uuid)
+                    order by sessions.active_at desc, sessions.id desc limit $4) as listed
+order by listed.active_at desc, listed.id desc limit $4
+`
+
+type ListEndedActiveSessionsParams struct {
+	AgentIds     []uuid.UUID
+	ActiveBefore time.Time
+	Before       uuid.UUID
+	Count        int32
+}
+
+// Lists the sessions of the agents that have ended, as ListActiveSessions
+// does.
+func (q *Queries) ListEndedActiveSessions(ctx context.Context, arg ListEndedActiveSessionsParams) ([]Session, error) {
+	rows, err := q.db.Query(ctx, listEndedActiveSessions,
+		arg.AgentIds,
+		arg.ActiveBefore,
+		arg.Before,
+		arg.Count,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Session
+	for rows.Next() {
+		var i Session
+		if err := rows.Scan(
+			&i.ID,
+			&i.AgentID,
+			&i.Title,
+			&i.Sandbox,
+			&i.SandboxState,
+			&i.CreatedAt,
+			&i.EndedAt,
+			&i.EndReason,
+			&i.ParentID,
+			&i.RootID,
+			&i.Depth,
+			&i.OwnerIssuer,
+			&i.OwnerSubject,
+			&i.ActiveAt,
+			&i.TotalTokens,
+			&i.InputTokens,
+			&i.OutputTokens,
+			&i.ThoughtTokens,
+			&i.CachedReadTokens,
+			&i.CachedWriteTokens,
+			&i.SandboxUsedUntil,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listEndedSessions = `-- name: ListEndedSessions :many
+select listed.id, listed.agent_id, listed.title, listed.sandbox, listed.sandbox_state, listed.created_at, listed.ended_at, listed.end_reason, listed.parent_id, listed.root_id, listed.depth, listed.owner_issuer, listed.owner_subject, listed.active_at, listed.total_tokens, listed.input_tokens, listed.output_tokens, listed.thought_tokens, listed.cached_read_tokens, listed.cached_write_tokens, listed.sandbox_used_until from unnest($1::uuid[]) as agent(id)
+cross join lateral (select id, agent_id, title, sandbox, sandbox_state, created_at, ended_at, end_reason, parent_id, root_id, depth, owner_issuer, owner_subject, active_at, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens, sandbox_used_until from sessions where sessions.agent_id = agent.id and sessions.ended_at is not null
+                    and sessions.id < $2
+                    order by sessions.id desc limit $3) as listed
+order by listed.id desc limit $3
+`
+
+type ListEndedSessionsParams struct {
+	AgentIds []uuid.UUID
+	Before   uuid.UUID
+	Count    int32
+}
+
+// Lists the sessions of the agents that have ended, as ListSessions does.
+func (q *Queries) ListEndedSessions(ctx context.Context, arg ListEndedSessionsParams) ([]Session, error) {
+	rows, err := q.db.Query(ctx, listEndedSessions, arg.AgentIds, arg.Before, arg.Count)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Session
+	for rows.Next() {
+		var i Session
+		if err := rows.Scan(
+			&i.ID,
+			&i.AgentID,
+			&i.Title,
+			&i.Sandbox,
+			&i.SandboxState,
+			&i.CreatedAt,
+			&i.EndedAt,
+			&i.EndReason,
+			&i.ParentID,
+			&i.RootID,
+			&i.Depth,
+			&i.OwnerIssuer,
+			&i.OwnerSubject,
+			&i.ActiveAt,
+			&i.TotalTokens,
+			&i.InputTokens,
+			&i.OutputTokens,
+			&i.ThoughtTokens,
+			&i.CachedReadTokens,
+			&i.CachedWriteTokens,
+			&i.SandboxUsedUntil,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listLastTurns = `-- name: ListLastTurns :many
 select last.id, last.session_id, last.seq, last.state, last.created_at, last.dispatched_at, last.started_at, last.cancel_requested_at, last.ended_at, last.waiting_since, last.waited, last.stop_reason, last.failure_reason, last.failure_message, last.total_tokens, last.input_tokens, last.output_tokens, last.thought_tokens, last.cached_read_tokens, last.cached_write_tokens, last.sender_issuer, last.sender_subject, last.recorded_at, last.record_incomplete, last.forgotten_at, last.forgotten_after, last.cancelled_by_issuer, last.cancelled_by_subject, last.failure_data
 from unnest($1::uuid[]) as listed(session_id)
@@ -1696,6 +1862,145 @@ func (q *Queries) ListMcpServers(ctx context.Context, spaceID *uuid.UUID) ([]Mcp
 	return items, nil
 }
 
+const listOpenActiveSessions = `-- name: ListOpenActiveSessions :many
+select listed.id, listed.agent_id, listed.title, listed.sandbox, listed.sandbox_state, listed.created_at, listed.ended_at, listed.end_reason, listed.parent_id, listed.root_id, listed.depth, listed.owner_issuer, listed.owner_subject, listed.active_at, listed.total_tokens, listed.input_tokens, listed.output_tokens, listed.thought_tokens, listed.cached_read_tokens, listed.cached_write_tokens, listed.sandbox_used_until from unnest($1::uuid[]) as agent(id)
+cross join lateral (select id, agent_id, title, sandbox, sandbox_state, created_at, ended_at, end_reason, parent_id, root_id, depth, owner_issuer, owner_subject, active_at, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens, sandbox_used_until from sessions where sessions.agent_id = agent.id and sessions.ended_at is null
+                    and (sessions.active_at, sessions.id) < ($2::timestamptz, $3::uuid)
+                    and ($4::text is null
+                         or (sessions.owner_subject = $4 and sessions.owner_issuer = $5))
+                    order by sessions.active_at desc, sessions.id desc limit $6) as listed
+order by listed.active_at desc, listed.id desc limit $6
+`
+
+type ListOpenActiveSessionsParams struct {
+	AgentIds     []uuid.UUID
+	ActiveBefore time.Time
+	Before       uuid.UUID
+	OwnerSubject *string
+	OwnerIssuer  *string
+	Count        int32
+}
+
+// Lists the sessions of the agents that have not ended, as
+// ListActiveSessions does, and only the owner's if one is given.
+func (q *Queries) ListOpenActiveSessions(ctx context.Context, arg ListOpenActiveSessionsParams) ([]Session, error) {
+	rows, err := q.db.Query(ctx, listOpenActiveSessions,
+		arg.AgentIds,
+		arg.ActiveBefore,
+		arg.Before,
+		arg.OwnerSubject,
+		arg.OwnerIssuer,
+		arg.Count,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Session
+	for rows.Next() {
+		var i Session
+		if err := rows.Scan(
+			&i.ID,
+			&i.AgentID,
+			&i.Title,
+			&i.Sandbox,
+			&i.SandboxState,
+			&i.CreatedAt,
+			&i.EndedAt,
+			&i.EndReason,
+			&i.ParentID,
+			&i.RootID,
+			&i.Depth,
+			&i.OwnerIssuer,
+			&i.OwnerSubject,
+			&i.ActiveAt,
+			&i.TotalTokens,
+			&i.InputTokens,
+			&i.OutputTokens,
+			&i.ThoughtTokens,
+			&i.CachedReadTokens,
+			&i.CachedWriteTokens,
+			&i.SandboxUsedUntil,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listOpenSessions = `-- name: ListOpenSessions :many
+select listed.id, listed.agent_id, listed.title, listed.sandbox, listed.sandbox_state, listed.created_at, listed.ended_at, listed.end_reason, listed.parent_id, listed.root_id, listed.depth, listed.owner_issuer, listed.owner_subject, listed.active_at, listed.total_tokens, listed.input_tokens, listed.output_tokens, listed.thought_tokens, listed.cached_read_tokens, listed.cached_write_tokens, listed.sandbox_used_until from unnest($1::uuid[]) as agent(id)
+cross join lateral (select id, agent_id, title, sandbox, sandbox_state, created_at, ended_at, end_reason, parent_id, root_id, depth, owner_issuer, owner_subject, active_at, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens, sandbox_used_until from sessions where sessions.agent_id = agent.id and sessions.ended_at is null
+                    and sessions.id < $2
+                    and ($3::text is null
+                         or (sessions.owner_subject = $3 and sessions.owner_issuer = $4))
+                    order by sessions.id desc limit $5) as listed
+order by listed.id desc limit $5
+`
+
+type ListOpenSessionsParams struct {
+	AgentIds     []uuid.UUID
+	Before       uuid.UUID
+	OwnerSubject *string
+	OwnerIssuer  *string
+	Count        int32
+}
+
+// Lists the sessions of the agents that have not ended, as ListSessions
+// does, and only the owner's if one is given. They are read from an index of
+// the sessions that have not ended, however many have.
+func (q *Queries) ListOpenSessions(ctx context.Context, arg ListOpenSessionsParams) ([]Session, error) {
+	rows, err := q.db.Query(ctx, listOpenSessions,
+		arg.AgentIds,
+		arg.Before,
+		arg.OwnerSubject,
+		arg.OwnerIssuer,
+		arg.Count,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Session
+	for rows.Next() {
+		var i Session
+		if err := rows.Scan(
+			&i.ID,
+			&i.AgentID,
+			&i.Title,
+			&i.Sandbox,
+			&i.SandboxState,
+			&i.CreatedAt,
+			&i.EndedAt,
+			&i.EndReason,
+			&i.ParentID,
+			&i.RootID,
+			&i.Depth,
+			&i.OwnerIssuer,
+			&i.OwnerSubject,
+			&i.ActiveAt,
+			&i.TotalTokens,
+			&i.InputTokens,
+			&i.OutputTokens,
+			&i.ThoughtTokens,
+			&i.CachedReadTokens,
+			&i.CachedWriteTokens,
+			&i.SandboxUsedUntil,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listOwnedActiveSessions = `-- name: ListOwnedActiveSessions :many
 select listed.id, listed.agent_id, listed.title, listed.sandbox, listed.sandbox_state, listed.created_at, listed.ended_at, listed.end_reason, listed.parent_id, listed.root_id, listed.depth, listed.owner_issuer, listed.owner_subject, listed.active_at, listed.total_tokens, listed.input_tokens, listed.output_tokens, listed.thought_tokens, listed.cached_read_tokens, listed.cached_write_tokens, listed.sandbox_used_until from unnest($1::uuid[]) as agent(id)
 cross join lateral (select id, agent_id, title, sandbox, sandbox_state, created_at, ended_at, end_reason, parent_id, root_id, depth, owner_issuer, owner_subject, active_at, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens, sandbox_used_until from sessions where sessions.agent_id = agent.id and sessions.owner_subject = $2
@@ -1721,6 +2026,141 @@ func (q *Queries) ListOwnedActiveSessions(ctx context.Context, arg ListOwnedActi
 		arg.OwnerSubject,
 		arg.OwnerIssuer,
 		arg.ActiveBefore,
+		arg.Before,
+		arg.Count,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Session
+	for rows.Next() {
+		var i Session
+		if err := rows.Scan(
+			&i.ID,
+			&i.AgentID,
+			&i.Title,
+			&i.Sandbox,
+			&i.SandboxState,
+			&i.CreatedAt,
+			&i.EndedAt,
+			&i.EndReason,
+			&i.ParentID,
+			&i.RootID,
+			&i.Depth,
+			&i.OwnerIssuer,
+			&i.OwnerSubject,
+			&i.ActiveAt,
+			&i.TotalTokens,
+			&i.InputTokens,
+			&i.OutputTokens,
+			&i.ThoughtTokens,
+			&i.CachedReadTokens,
+			&i.CachedWriteTokens,
+			&i.SandboxUsedUntil,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listOwnedEndedActiveSessions = `-- name: ListOwnedEndedActiveSessions :many
+select listed.id, listed.agent_id, listed.title, listed.sandbox, listed.sandbox_state, listed.created_at, listed.ended_at, listed.end_reason, listed.parent_id, listed.root_id, listed.depth, listed.owner_issuer, listed.owner_subject, listed.active_at, listed.total_tokens, listed.input_tokens, listed.output_tokens, listed.thought_tokens, listed.cached_read_tokens, listed.cached_write_tokens, listed.sandbox_used_until from unnest($1::uuid[]) as agent(id)
+cross join lateral (select id, agent_id, title, sandbox, sandbox_state, created_at, ended_at, end_reason, parent_id, root_id, depth, owner_issuer, owner_subject, active_at, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens, sandbox_used_until from sessions where sessions.agent_id = agent.id and sessions.owner_subject = $2
+                    and sessions.owner_issuer = $3 and sessions.ended_at is not null
+                    and (sessions.active_at, sessions.id) < ($4::timestamptz, $5::uuid)
+                    order by sessions.active_at desc, sessions.id desc limit $6) as listed
+order by listed.active_at desc, listed.id desc limit $6
+`
+
+type ListOwnedEndedActiveSessionsParams struct {
+	AgentIds     []uuid.UUID
+	OwnerSubject *string
+	OwnerIssuer  *string
+	ActiveBefore time.Time
+	Before       uuid.UUID
+	Count        int32
+}
+
+// Lists the owner's sessions of the agents that have ended, as
+// ListOwnedActiveSessions does.
+func (q *Queries) ListOwnedEndedActiveSessions(ctx context.Context, arg ListOwnedEndedActiveSessionsParams) ([]Session, error) {
+	rows, err := q.db.Query(ctx, listOwnedEndedActiveSessions,
+		arg.AgentIds,
+		arg.OwnerSubject,
+		arg.OwnerIssuer,
+		arg.ActiveBefore,
+		arg.Before,
+		arg.Count,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Session
+	for rows.Next() {
+		var i Session
+		if err := rows.Scan(
+			&i.ID,
+			&i.AgentID,
+			&i.Title,
+			&i.Sandbox,
+			&i.SandboxState,
+			&i.CreatedAt,
+			&i.EndedAt,
+			&i.EndReason,
+			&i.ParentID,
+			&i.RootID,
+			&i.Depth,
+			&i.OwnerIssuer,
+			&i.OwnerSubject,
+			&i.ActiveAt,
+			&i.TotalTokens,
+			&i.InputTokens,
+			&i.OutputTokens,
+			&i.ThoughtTokens,
+			&i.CachedReadTokens,
+			&i.CachedWriteTokens,
+			&i.SandboxUsedUntil,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listOwnedEndedSessions = `-- name: ListOwnedEndedSessions :many
+select listed.id, listed.agent_id, listed.title, listed.sandbox, listed.sandbox_state, listed.created_at, listed.ended_at, listed.end_reason, listed.parent_id, listed.root_id, listed.depth, listed.owner_issuer, listed.owner_subject, listed.active_at, listed.total_tokens, listed.input_tokens, listed.output_tokens, listed.thought_tokens, listed.cached_read_tokens, listed.cached_write_tokens, listed.sandbox_used_until from unnest($1::uuid[]) as agent(id)
+cross join lateral (select id, agent_id, title, sandbox, sandbox_state, created_at, ended_at, end_reason, parent_id, root_id, depth, owner_issuer, owner_subject, active_at, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens, sandbox_used_until from sessions where sessions.agent_id = agent.id and sessions.owner_subject = $2
+                    and sessions.owner_issuer = $3 and sessions.ended_at is not null and sessions.id < $4
+                    order by sessions.id desc limit $5) as listed
+order by listed.id desc limit $5
+`
+
+type ListOwnedEndedSessionsParams struct {
+	AgentIds     []uuid.UUID
+	OwnerSubject *string
+	OwnerIssuer  *string
+	Before       uuid.UUID
+	Count        int32
+}
+
+// Lists the owner's sessions of the agents that have ended, as
+// ListOwnedSessions does.
+func (q *Queries) ListOwnedEndedSessions(ctx context.Context, arg ListOwnedEndedSessionsParams) ([]Session, error) {
+	rows, err := q.db.Query(ctx, listOwnedEndedSessions,
+		arg.AgentIds,
+		arg.OwnerSubject,
+		arg.OwnerIssuer,
 		arg.Before,
 		arg.Count,
 	)
@@ -1859,6 +2299,41 @@ func (q *Queries) ListProviders(ctx context.Context, spaceID *uuid.UUID) ([]Prov
 			&i.Auth,
 			&i.ApiKeyRef,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSessionFiles = `-- name: ListSessionFiles :many
+select files.id, agents.space_id
+from turns
+join files on files.turn_id = turns.id
+join agents on agents.id = files.agent_id
+where turns.session_id = $1
+`
+
+type ListSessionFilesRow struct {
+	ID      uuid.UUID
+	SpaceID uuid.UUID
+}
+
+// Lists the files that the messages of the session's turns named, each with
+// the space of its agent.
+func (q *Queries) ListSessionFiles(ctx context.Context, sessionID uuid.UUID) ([]ListSessionFilesRow, error) {
+	rows, err := q.db.Query(ctx, listSessionFiles, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListSessionFilesRow
+	for rows.Next() {
+		var i ListSessionFilesRow
+		if err := rows.Scan(&i.ID, &i.SpaceID); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -2517,6 +2992,17 @@ func (q *Queries) NextTurns(ctx context.Context, max int32) ([]NextTurnsRow, err
 	return items, nil
 }
 
+const orphanSessions = `-- name: OrphanSessions :exec
+update sessions set parent_id = null where parent_id = $1
+`
+
+// Leaves the sessions that the session's agent opened without it as their
+// parent.
+func (q *Queries) OrphanSessions(ctx context.Context, id *uuid.UUID) error {
+	_, err := q.db.Exec(ctx, orphanSessions, id)
+	return err
+}
+
 const recordTurn = `-- name: RecordTurn :execrows
 update turns set recorded_at = now(), record_incomplete = $1
 where id = $2 and ended_at is not null and recorded_at is null
@@ -3075,6 +3561,16 @@ func (q *Queries) UnfinishedTurnsOfSpace(ctx context.Context, spaceID uuid.UUID)
 		return nil, err
 	}
 	return items, nil
+}
+
+const uprootSessions = `-- name: UprootSessions :exec
+update sessions set root_id = null where root_id = $1
+`
+
+// Leaves the sessions of the session's chain without it as their first.
+func (q *Queries) UprootSessions(ctx context.Context, id *uuid.UUID) error {
+	_, err := q.db.Exec(ctx, uprootSessions, id)
+	return err
 }
 
 const useSandbox = `-- name: UseSandbox :exec

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -111,6 +112,26 @@ func TestSessions(t *testing.T) {
 	}
 	s.refused(http.StatusNotFound, "GET", "/v1/sessions/"+uuid.NewString(), "")
 
+	// The sessions that have ended and those that have not are listed apart.
+	for query, want := range map[string][]string{
+		"?ended=true":               {contexts[0]},
+		"?ended=false":              {contexts[2], contexts[1]},
+		"?ended=false&order=active": {contexts[2], contexts[1]},
+		"?ended=true&order=active":  {contexts[0]},
+	} {
+		for _, path := range []string{"/v1/agents/" + agent + "/sessions", "/v1/spaces/default/sessions"} {
+			s.request("GET", path+query, "", &page)
+			var ids []string
+			for _, session := range page.Sessions {
+				ids = append(ids, session.ID)
+			}
+			if !slices.Equal(ids, want) {
+				t.Errorf("GET %s%s = %v, want %v", path, query, ids, want)
+			}
+		}
+	}
+	s.refused(http.StatusBadRequest, "GET", "/v1/agents/"+agent+"/sessions?ended=maybe", "")
+
 	// The agent counts the sessions that have not ended.
 	var counted v1.Agent
 	if s.request("GET", "/v1/agents/"+agent, "", &counted); counted.OpenSessions != 2 {
@@ -119,6 +140,47 @@ func TestSessions(t *testing.T) {
 	var listed v1.Agents
 	if s.request("GET", "/v1/agents", "", &listed); len(listed.Agents) != 1 || listed.Agents[0].OpenSessions != 2 {
 		t.Errorf("the agents listed = %+v, want the agent with 2 open sessions", listed.Agents)
+	}
+}
+
+// The record of a session that has ended is deleted: the session, its turns
+// and the files that its messages named, with their bytes. The events of its
+// space tell that it is gone.
+func TestTheRecordOfASession(t *testing.T) {
+	t.Parallel()
+	s := install(t).supervisor()
+	agent := s.agent()
+	_, file := s.upload(agent, "notes.txt", "text/plain", strings.NewReader("to do"), 5)
+	remote := s.remote(agent, a2a.TransportProtocolHTTPJSON)
+	sent := tell(t, remote, naming("", "read the file", file.URL))
+	given := s.service.TurnWith(t, string(sent.ID))
+	given.Tell("started", started)
+	given.Tell("finished", finished)
+	eventually(t, "the turn is recorded", func() bool { return s.recorded(sent.ID) })
+	other := tell(t, remote, saying("", "hello"))
+
+	record := "/v1/sessions/" + sent.ContextID + "/record"
+	if code := s.refused(http.StatusConflict, "DELETE", record, ""); code != "session_not_ended" {
+		t.Errorf("the record of a session that has not ended is deleted: %s, want session_not_ended", code)
+	}
+	if status := s.request("DELETE", "/v1/sessions/"+sent.ContextID, "", nil); status != http.StatusOK {
+		t.Fatalf("end: status %d", status)
+	}
+	told := s.followSpace("", "default")
+	if status := s.request("DELETE", record, "", nil); status != http.StatusNoContent {
+		t.Fatalf("the record of the session is deleted: status %d, want 204", status)
+	}
+	spaceTold(t, told, "deleted", func(gone v1.Deleted) bool { return gone == v1.Deleted{Kind: "session", ID: sent.ContextID} })
+	for _, path := range []string{"/v1/sessions/" + sent.ContextID, "/v1/sessions/" + sent.ContextID + "/turns"} {
+		s.refused(http.StatusNotFound, "GET", path, "")
+	}
+	s.refused(http.StatusNotFound, "DELETE", record, "")
+	if read, _ := s.download(file.URL, ""); read.StatusCode != http.StatusNotFound || len(s.objects.Keys("aviary", "spaces/")) != 0 {
+		t.Errorf("the file of the deleted session: status %d, %v in the object storage, want neither", read.StatusCode, s.objects.Keys("aviary", "spaces/"))
+	}
+	var listed v1.Sessions
+	if s.request("GET", "/v1/agents/"+agent+"/sessions", "", &listed); len(listed.Sessions) != 1 || listed.Sessions[0].ID != other.ContextID {
+		t.Errorf("the sessions after the deletion = %+v, want the other alone", listed.Sessions)
 	}
 }
 

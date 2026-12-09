@@ -294,7 +294,7 @@ func (a *api) spaceDeclared(name string) {
 func (a *api) tellChange(ctx context.Context, c change, space uuid.UUID) error {
 	switch c.kind {
 	case store.KindSession:
-		return a.tellSession(ctx, c.id)
+		return a.tellSession(ctx, c.id, space)
 	case store.KindSpace:
 		return a.tellSpace(ctx, c.id)
 	}
@@ -313,7 +313,7 @@ func (a *api) tellChange(ctx context.Context, c change, space uuid.UUID) error {
 		}
 		// The MCP servers of the agent's sessions follow the agent's.
 		for _, watch := range a.watching.matching(func(watch *watch) bool { return watch.agent == c.id }) {
-			if err := a.tellSession(ctx, watch.session); err != nil {
+			if err := a.tellSession(ctx, watch.session, uuid.Nil); err != nil {
 				return err
 			}
 		}
@@ -355,7 +355,7 @@ func (a *api) tellChange(ctx context.Context, c change, space uuid.UUID) error {
 		}
 		// The sessions of the space name the servers that are on in them.
 		for _, watch := range a.watching.matching(func(watch *watch) bool { return watch.session != uuid.Nil && watch.space == space }) {
-			if err := a.tellSession(ctx, watch.session); err != nil {
+			if err := a.tellSession(ctx, watch.session, uuid.Nil); err != nil {
 				return err
 			}
 		}
@@ -383,13 +383,24 @@ func (a *api) recordTold(ctx context.Context, name string, space uuid.UUID, show
 }
 
 // tellSession reads the session and tells it to the streams of the session
-// and of its space.
-func (a *api) tellSession(ctx context.Context, id uuid.UUID) error {
+// and of its space. A session that is gone ends its streams, and the
+// streams of the space that it was in, if the store told it, are told so.
+func (a *api) tellSession(ctx context.Context, id, space uuid.UUID) error {
 	watches := a.watching.matching(func(watch *watch) bool { return watch.session == id })
 	session, err := a.store.Session(ctx, id)
 	if errors.Is(err, store.ErrNotFound) {
 		for _, watch := range watches {
 			a.watching.end(watch)
+		}
+		if space == uuid.Nil {
+			return nil
+		}
+		gone, err := deletedTold(store.KindSession, id)
+		if err != nil {
+			return err
+		}
+		for _, watch := range a.watching.matching(func(watch *watch) bool { return watch.session == uuid.Nil && watch.space == space }) {
+			a.watching.send(watch, gone)
 		}
 		return nil
 	}

@@ -261,6 +261,98 @@ cross join lateral (select * from sessions where sessions.agent_id = agent.id an
                     order by sessions.active_at desc, sessions.id desc limit @count) as listed
 order by listed.active_at desc, listed.id desc limit @count;
 
+-- name: ListOpenSessions :many
+-- Lists the sessions of the agents that have not ended, as ListSessions
+-- does, and only the owner's if one is given. They are read from an index of
+-- the sessions that have not ended, however many have.
+select listed.* from unnest(@agent_ids::uuid[]) as agent(id)
+cross join lateral (select * from sessions where sessions.agent_id = agent.id and sessions.ended_at is null
+                    and sessions.id < @before
+                    and (sqlc.narg(owner_subject)::text is null
+                         or (sessions.owner_subject = sqlc.narg(owner_subject) and sessions.owner_issuer = sqlc.narg(owner_issuer)))
+                    order by sessions.id desc limit @count) as listed
+order by listed.id desc limit @count;
+
+-- name: ListOpenActiveSessions :many
+-- Lists the sessions of the agents that have not ended, as
+-- ListActiveSessions does, and only the owner's if one is given.
+select listed.* from unnest(@agent_ids::uuid[]) as agent(id)
+cross join lateral (select * from sessions where sessions.agent_id = agent.id and sessions.ended_at is null
+                    and (sessions.active_at, sessions.id) < (@active_before::timestamptz, @before::uuid)
+                    and (sqlc.narg(owner_subject)::text is null
+                         or (sessions.owner_subject = sqlc.narg(owner_subject) and sessions.owner_issuer = sqlc.narg(owner_issuer)))
+                    order by sessions.active_at desc, sessions.id desc limit @count) as listed
+order by listed.active_at desc, listed.id desc limit @count;
+
+-- name: ListEndedSessions :many
+-- Lists the sessions of the agents that have ended, as ListSessions does.
+select listed.* from unnest(@agent_ids::uuid[]) as agent(id)
+cross join lateral (select * from sessions where sessions.agent_id = agent.id and sessions.ended_at is not null
+                    and sessions.id < @before
+                    order by sessions.id desc limit @count) as listed
+order by listed.id desc limit @count;
+
+-- name: ListOwnedEndedSessions :many
+-- Lists the owner's sessions of the agents that have ended, as
+-- ListOwnedSessions does.
+select listed.* from unnest(@agent_ids::uuid[]) as agent(id)
+cross join lateral (select * from sessions where sessions.agent_id = agent.id and sessions.owner_subject = @owner_subject
+                    and sessions.owner_issuer = @owner_issuer and sessions.ended_at is not null and sessions.id < @before
+                    order by sessions.id desc limit @count) as listed
+order by listed.id desc limit @count;
+
+-- name: ListEndedActiveSessions :many
+-- Lists the sessions of the agents that have ended, as ListActiveSessions
+-- does.
+select listed.* from unnest(@agent_ids::uuid[]) as agent(id)
+cross join lateral (select * from sessions where sessions.agent_id = agent.id and sessions.ended_at is not null
+                    and (sessions.active_at, sessions.id) < (@active_before::timestamptz, @before::uuid)
+                    order by sessions.active_at desc, sessions.id desc limit @count) as listed
+order by listed.active_at desc, listed.id desc limit @count;
+
+-- name: ListOwnedEndedActiveSessions :many
+-- Lists the owner's sessions of the agents that have ended, as
+-- ListOwnedActiveSessions does.
+select listed.* from unnest(@agent_ids::uuid[]) as agent(id)
+cross join lateral (select * from sessions where sessions.agent_id = agent.id and sessions.owner_subject = @owner_subject
+                    and sessions.owner_issuer = @owner_issuer and sessions.ended_at is not null
+                    and (sessions.active_at, sessions.id) < (@active_before::timestamptz, @before::uuid)
+                    order by sessions.active_at desc, sessions.id desc limit @count) as listed
+order by listed.active_at desc, listed.id desc limit @count;
+
+-- name: ListSessionFiles :many
+-- Lists the files that the messages of the session's turns named, each with
+-- the space of its agent.
+select files.id, agents.space_id
+from turns
+join files on files.turn_id = turns.id
+join agents on agents.id = files.agent_id
+where turns.session_id = @session_id;
+
+-- name: DeleteSessionFiles :exec
+delete from files using turns where files.turn_id = turns.id and turns.session_id = @session_id;
+
+-- name: DeleteSessionItems :exec
+delete from turn_items using turns where turn_items.turn_id = turns.id and turns.session_id = @session_id;
+
+-- name: DeleteSessionMessages :exec
+delete from turn_messages using turns where turn_messages.turn_id = turns.id and turns.session_id = @session_id;
+
+-- name: DeleteSessionTurns :exec
+delete from turns where session_id = @session_id;
+
+-- name: OrphanSessions :exec
+-- Leaves the sessions that the session's agent opened without it as their
+-- parent.
+update sessions set parent_id = null where parent_id = @id;
+
+-- name: UprootSessions :exec
+-- Leaves the sessions of the session's chain without it as their first.
+update sessions set root_id = null where root_id = @id;
+
+-- name: DeleteSession :exec
+delete from sessions where id = @id;
+
 -- name: SetSessionActive :exec
 -- Records that a message came to the session now.
 update sessions set active_at = greatest(active_at, now()) where id = @id;

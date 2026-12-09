@@ -23,6 +23,7 @@ var (
 	ErrNotFound     = errors.New("not found")
 	ErrSessionBusy  = errors.New("session has an unfinished turn")
 	ErrSessionEnded = errors.New("session has ended")
+	ErrSessionOpen  = errors.New("session has not ended")
 	ErrQueueFull    = errors.New("turn queue is full")
 	ErrTurnEnded    = errors.New("turn has ended")
 	ErrAgentDeleted = errors.New("agent is deleted")
