@@ -62,12 +62,12 @@
   }
 }
 
-/* A session's line, with what deletes it over its end. */
+/* A session's line, with what ends or deletes it over its end. */
 .line {
   position: relative;
 }
 
-.delete {
+.act {
   position: absolute;
   top: 3px;
   right: 4px;
@@ -92,13 +92,17 @@
 
   &:hover {
     background: var(--fill-2);
+    color: var(--ink-1);
+  }
+
+  &[data-deletes]:hover {
     color: var(--red-ink);
   }
 }
 
 /* When the newest message came makes room for it. */
-.line:hover:has(.delete) .row > :last-child,
-.line:has(.delete:focus-visible) .row > :last-child {
+.line:hover:has(.act) .row > :last-child,
+.line:has(.act:focus-visible) .row > :last-child {
   visibility: hidden;
 }
 

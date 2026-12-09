@@ -2772,3 +2772,39 @@ test("keeps the sessions that have ended out of the list, and turns the list to 
   );
   expect(sidebar().getByText("Sessions")).toBeTruthy();
 });
+
+test("ends a session from its line in the list, unless a turn of it goes on", async () => {
+  const user = userEvent.setup();
+  open("/s/support/agents");
+  const title = "Sort this morning's tickets";
+  const line = within((await screen.findByText(title)).closest("div")!);
+  await user.click(line.getByRole("button", { name: "End session" }));
+  const asked = await screen.findByRole("alertdialog", {
+    name: `End “${title}”?`,
+  });
+  expect(within(asked).getByText(/Its sandbox is deleted/)).toBeTruthy();
+  await user.click(within(asked).getByRole("button", { name: "End session" }));
+  // It leaves the list for the sessions that have ended.
+  await waitFor(() => expect(sidebar().queryByText(title)).toBeNull());
+  expect(
+    sessions.find((session) => session.title === title)!.ended_at,
+  ).toBeTruthy();
+  await user.click(sidebar().getByRole("button", { name: "Archived" }));
+  expect(await sidebar().findByText(title)).toBeTruthy();
+  cleanup();
+
+  // A session whose turn goes on has nothing that ends it there.
+  const busy = sessions.find(
+    (session) =>
+      session.owner?.subject === me.subject &&
+      !session.ended_at &&
+      session.last_turn !== undefined &&
+      !session.last_turn.ended_at &&
+      agents.some(
+        (agent) => agent.id === session.agent_id && agent.space === "platform",
+      ),
+  )!;
+  open("/s/platform/agents");
+  const going = (await screen.findByText(busy.title!)).closest("div")!;
+  expect(within(going).queryByRole("button")).toBeNull();
+});

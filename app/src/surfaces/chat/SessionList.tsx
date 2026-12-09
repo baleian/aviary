@@ -18,7 +18,7 @@ import { Segmented } from "../../ui/Segmented.tsx";
 import { Tooltip } from "../../ui/Tooltip.tsx";
 import { agentsQuery } from "../agents/queries.ts";
 import { AgentFilter } from "./AgentFilter.tsx";
-import { dropSession, sessionsQuery } from "./queries.ts";
+import { dropSession, keepSession, sessionsQuery } from "./queries.ts";
 import styles from "./SessionList.module.css";
 import { SessionState } from "./SessionState.tsx";
 import { daysAgo } from "./when.ts";
@@ -32,7 +32,8 @@ const whose = [
 // wait for a person first, and then by the day of their newest message. It
 // has the sessions of the agents that the person chose, or of all, and
 // where callers sign in the person's own, or everyone's. The list turns to
-// those that have ended, which those who may act in them delete there.
+// those that have ended. Those who may act in a session end it from its
+// line, and delete what is kept of one that has ended.
 export function SessionList() {
   const space = useSpace();
   if (!space) return null;
@@ -59,8 +60,17 @@ function Sessions({ space }: { space: string }) {
     sessionsQuery(api, space, mine, chosen, archived ? "ended" : "open"),
   );
   const listed = sessions.data?.pages.flatMap((page) => page.sessions) ?? [];
-  // The session that the person is asked about before it is deleted.
-  const [deleting, setDeleting] = useState<Session>();
+  // The session that the person is asked about before it is ended or
+  // deleted. What was asked stays as the question closes.
+  const [asked, setAsked] = useState<{
+    session: Session;
+    to: "end" | "delete";
+  }>();
+  const [asking, setAsking] = useState(false);
+  const ask = (session: Session, to: "end" | "delete") => {
+    setAsked({ session, to });
+    setAsking(true);
+  };
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const shown = useParams({ strict: false }).session;
@@ -136,19 +146,34 @@ function Sessions({ space }: { space: string }) {
                 </span>
                 <SessionState session={session} />
               </Link>
-              {/* What deletes a session that has ended shows as the pointer
-                  or the keyboard comes to its line. */}
-              {session.ended_at && actsIn(me, session) && (
-                <Tooltip label="Delete">
-                  <button
-                    type="button"
-                    className={styles.delete}
-                    onClick={() => setDeleting(session)}
-                  >
-                    <Icon glyph={Trash2} size={14} />
-                  </button>
-                </Tooltip>
-              )}
+              {/* What ends a session, or deletes one that has ended, shows
+                  as the pointer or the keyboard comes to its line. A
+                  session does not end while a turn of it goes on. */}
+              {actsIn(me, session) &&
+                (session.ended_at ? (
+                  <Tooltip label="Delete">
+                    <button
+                      type="button"
+                      className={styles.act}
+                      data-deletes=""
+                      onClick={() => ask(session, "delete")}
+                    >
+                      <Icon glyph={Trash2} size={14} />
+                    </button>
+                  </Tooltip>
+                ) : (
+                  (!session.last_turn || session.last_turn.ended_at) && (
+                    <Tooltip label="End session">
+                      <button
+                        type="button"
+                        className={styles.act}
+                        onClick={() => ask(session, "end")}
+                      >
+                        <Icon glyph={Archive} size={14} />
+                      </button>
+                    </Tooltip>
+                  )
+                ))}
             </div>
           ))}
         </section>
@@ -167,22 +192,29 @@ function Sessions({ space }: { space: string }) {
         </button>
       )}
       <Confirm
-        open={deleting !== undefined}
-        onClose={() => setDeleting(undefined)}
-        title={`Delete “${deleting?.title || "Untitled"}”?`}
-        action="Delete"
-        failed="Not deleted"
+        open={asking}
+        onClose={() => setAsking(false)}
+        title={`${asked?.to === "end" ? "End" : "Delete"} “${asked?.session.title || "Untitled"}”?`}
+        action={asked?.to === "end" ? "End session" : "Delete"}
+        failed={asked?.to === "end" ? "Not ended" : "Not deleted"}
         onConfirm={async () => {
-          if (!deleting) return;
-          await api.deleteRecord(deleting.id);
+          if (!asked) return;
+          const { session, to } = asked;
+          if (to === "end") {
+            keepSession(queryClient, space, me, await api.end(session.id));
+            return;
+          }
+          await api.deleteRecord(session.id);
           // The window leaves the session before what was read of it goes.
-          if (shown === deleting.id) {
+          if (shown === session.id) {
             await navigate({ to: "/s/$space/chat/new", params: { space } });
           }
-          dropSession(queryClient, deleting.id);
+          dropSession(queryClient, session.id);
         }}
       >
-        Its messages and files are deleted, and cannot be read again.
+        {asked?.to === "end"
+          ? "Its sandbox is deleted, with everything in it."
+          : "Its messages and files are deleted, and cannot be read again."}
       </Confirm>
     </div>
   );
