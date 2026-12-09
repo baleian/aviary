@@ -1,9 +1,10 @@
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useParams } from "@tanstack/react-router";
-import { Check, Copy, MessageSquarePlus, Pencil, X } from "lucide-react";
-import { type ReactNode, useEffect, useState } from "react";
+import { MessageSquarePlus, Pencil, X } from "lucide-react";
+import type { ReactNode } from "react";
 import { useApi, useMe, useSpace } from "../../shell/queries.ts";
 import { editsIn } from "../../shell/roles.ts";
+import { CopyButton } from "../../ui/CopyButton.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { IconButton } from "../../ui/IconButton.tsx";
 import { Mark } from "../../ui/Mark.tsx";
@@ -138,25 +139,6 @@ function Part({
       </header>
       {children}
     </section>
-  );
-}
-
-// Copies the text, and says for a moment that it did.
-function CopyButton({ text, what }: { text: string; what: string }) {
-  const [copied, setCopied] = useState(false);
-  useEffect(() => {
-    if (!copied) return;
-    const timer = setTimeout(() => setCopied(false), 1500);
-    return () => clearTimeout(timer);
-  }, [copied]);
-  return (
-    <IconButton
-      label={copied ? "Copied" : `Copy the ${what}`}
-      glyph={copied ? Check : Copy}
-      onClick={() =>
-        void navigator.clipboard.writeText(text).then(() => setCopied(true))
-      }
-    />
   );
 }
 

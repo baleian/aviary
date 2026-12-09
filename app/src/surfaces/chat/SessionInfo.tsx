@@ -1,13 +1,13 @@
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { useParams } from "@tanstack/react-router";
-import { Check, Copy, Plug } from "lucide-react";
-import { type ReactNode, useEffect, useState } from "react";
+import { Plug } from "lucide-react";
+import type { ReactNode } from "react";
 import { useApi } from "../../shell/queries.ts";
 import { Section } from "../../shell/Section.tsx";
 import { PanelTools } from "../../shell/Workspace.tsx";
 import { Avatar } from "../../ui/Avatar.tsx";
+import { CopyButton } from "../../ui/CopyButton.tsx";
 import { Icon } from "../../ui/Icon.tsx";
-import { IconButton } from "../../ui/IconButton.tsx";
 import { Mark } from "../../ui/Mark.tsx";
 import sheet from "../../ui/sheet.module.css";
 import { agentsQuery } from "../agents/queries.ts";
@@ -176,24 +176,5 @@ function Row({
       <span>{name}</span>
       <b>{children}</b>
     </div>
-  );
-}
-
-// Copies the text, and says for a moment that it did.
-function CopyButton({ text }: { text: string }) {
-  const [copied, setCopied] = useState(false);
-  useEffect(() => {
-    if (!copied) return;
-    const timer = setTimeout(() => setCopied(false), 1500);
-    return () => clearTimeout(timer);
-  }, [copied]);
-  return (
-    <IconButton
-      label={copied ? "Copied" : "Copy"}
-      glyph={copied ? Check : Copy}
-      onClick={() =>
-        void navigator.clipboard.writeText(text).then(() => setCopied(true))
-      }
-    />
   );
 }

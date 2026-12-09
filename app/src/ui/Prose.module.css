@@ -68,10 +68,9 @@
   }
 
   & pre {
-    padding: 12px;
+    margin: 0;
+    padding: 0 12px 12px;
     overflow-x: auto;
-    border-radius: var(--r-card);
-    background: var(--fill);
     color: var(--ink-2);
     tab-size: 4;
 
@@ -110,4 +109,22 @@
     max-width: 100%;
     border-radius: var(--r-control);
   }
+}
+
+/* A block of code: the language that it is in and what copies it, over
+   the code. */
+.code {
+  overflow: hidden;
+  border-radius: var(--r-card);
+  background: var(--fill);
+}
+
+.named {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 32px;
+  padding: 0 2px 0 12px;
+  color: var(--ink-3);
+  font: var(--text-small);
 }
