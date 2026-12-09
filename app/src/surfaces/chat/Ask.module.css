@@ -3,7 +3,7 @@
   display: grid;
   gap: 10px;
   padding: 12px 14px 14px;
-  border-radius: 12px;
+  border-radius: var(--r-card);
   background: var(--raised);
   box-shadow: var(--shadow-card);
 

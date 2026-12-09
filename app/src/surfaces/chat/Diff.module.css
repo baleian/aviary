@@ -54,7 +54,7 @@
 }
 
 .number {
-  color: var(--ink-4);
+  color: var(--ink-3);
   text-align: right;
   user-select: none;
 }
