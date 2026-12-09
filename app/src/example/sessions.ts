@@ -485,6 +485,10 @@ export const sessions: Session[] = Object.entries(opened).flatMap(
       );
       turns.set(session, told);
       const last = told.at(-1)!;
+      // What its turns that have ended used, summed.
+      const used = told.flatMap((turn) => turn.usage ?? []);
+      const sum = (of: "total_tokens" | "input_tokens" | "output_tokens") =>
+        used.reduce((total, usage) => total + (usage[of] ?? 0), 0);
       const its = agents.find(
         (other) => other.space === space && other.name === agent,
       )!;
@@ -520,6 +524,13 @@ export const sessions: Session[] = Object.entries(opened).flatMap(
           ...(last.started_at && { started_at: last.started_at }),
           ...(last.ended_at && { ended_at: last.ended_at }),
         },
+        ...(used.length > 0 && {
+          usage: {
+            total_tokens: sum("total_tokens"),
+            input_tokens: sum("input_tokens"),
+            output_tokens: sum("output_tokens"),
+          },
+        }),
       };
     }),
 );

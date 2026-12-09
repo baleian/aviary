@@ -55,6 +55,10 @@ export function follow(
           ),
         );
       tell("session", session);
+      // The harness of a turn that runs has told how full its context is.
+      if (session.last_turn?.state === "running") {
+        tell("context", { used: 98_200, size: 258_000 });
+      }
       streams.add(tell);
       signal?.addEventListener("abort", () => {
         streams.delete(tell);

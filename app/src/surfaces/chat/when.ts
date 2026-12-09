@@ -50,9 +50,12 @@ export function lasted(from: string, to: string): string {
     : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
 }
 
-// A number of tokens: 920, or 18.4k.
+// A number of tokens: 920, 18.4k, 258k, or 1.2M.
 export function amount(tokens: number): string {
-  return tokens < 1000 ? String(tokens) : `${(tokens / 1000).toFixed(1)}k`;
+  if (tokens < 1000) return String(tokens);
+  const [value, unit] =
+    tokens < 999_950 ? [tokens / 1000, "k"] : [tokens / 1_000_000, "M"];
+  return `${value.toFixed(1).replace(/\.0$/, "")}${unit}`;
 }
 
 // The size of a file: 640 B, 182 KB, or 1.2 MB.

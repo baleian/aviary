@@ -1277,7 +1277,7 @@ test("sends a message, and reads the answer as the agent gives it", async () => 
     screen.getByRole("region", { name: "Session" }),
   ).findByText("Context");
   expect(context.parentElement!.textContent).toMatch(
-    /^Context\d+\.\dk \/ 200\.0k$/,
+    /^Context\d+(\.\d)?k \/ 200k$/,
   );
 });
 
