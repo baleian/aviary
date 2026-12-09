@@ -128,3 +128,39 @@
   color: var(--ink-3);
   font: var(--text-small);
 }
+
+/* The parts of code, in three tones: what the language gives, what is
+   written out, and what is said beside the code. What a change adds and
+   removes has the colors of a change. */
+.code :global(.hljs-keyword),
+.code :global(.hljs-built_in),
+.code :global(.hljs-type),
+.code :global(.hljs-literal),
+.code :global(.hljs-selector-tag),
+.code :global(.hljs-name),
+.code :global(.hljs-section) {
+  color: var(--ink-1);
+  font-weight: 500;
+}
+
+.code :global(.hljs-string),
+.code :global(.hljs-number),
+.code :global(.hljs-regexp),
+.code :global(.hljs-symbol),
+.code :global(.hljs-link) {
+  color: var(--sky-deep);
+}
+
+.code :global(.hljs-comment),
+.code :global(.hljs-quote),
+.code :global(.hljs-meta) {
+  color: var(--ink-3);
+}
+
+.code :global(.hljs-addition) {
+  color: var(--green-ink);
+}
+
+.code :global(.hljs-deletion) {
+  color: var(--red-ink);
+}

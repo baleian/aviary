@@ -1,5 +1,6 @@
 import { isValidElement, type ReactNode, useRef } from "react";
 import Markdown from "react-markdown";
+import rehypeHighlight from "rehype-highlight";
 import remarkGfm from "remark-gfm";
 import { CopyButton } from "./CopyButton.tsx";
 import styles from "./Prose.module.css";
@@ -10,6 +11,9 @@ export function Prose({ text }: { text: string }) {
     <div className={styles.prose}>
       <Markdown
         remarkPlugins={[remarkGfm]}
+        // The code of a language that the agent named is told apart by its
+        // parts, which the styles color.
+        rehypePlugins={[rehypeHighlight]}
         components={{
           a: ({ href, title, children }) => (
             <a href={href} title={title} target="_blank" rel="noreferrer">
