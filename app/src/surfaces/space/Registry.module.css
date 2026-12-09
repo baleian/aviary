@@ -1,7 +1,8 @@
-/* What a space has registered of a kind: the list of them on a sheet, and
-   beside it the one that is chosen. Neither is wider than reads well, so
-   a wide window leaves the desk bare beside them. In a window too narrow
-   for both, the one that is chosen takes the place of the list. */
+/* What a space has registered of a kind: the list of them on a sheet that
+   takes what room the window has, in as many columns as fit, and beside
+   it the one that is chosen, on a sheet no wider than reads well. In a
+   window too narrow for both, the one that is chosen takes the place of
+   the list. */
 .both {
   display: flex;
   flex: 1;
@@ -16,12 +17,19 @@
   flex: 1 1 0;
   flex-direction: column;
   min-width: 0;
-  max-width: 720px;
+}
+
+.one {
+  flex: 0 1 clamp(480px, 55%, 720px);
 }
 
 @media (max-width: 1180px) {
   .list:has(+ .one) {
     display: none;
+  }
+
+  .one {
+    flex: 1 1 0;
   }
 }
 
@@ -116,12 +124,20 @@
 
 /* One in two lines: what it is at the start, and how it is at the end. */
 .rows {
+  display: grid;
   flex: 1;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 480px), 1fr));
+  align-content: start;
+  column-gap: 16px;
   min-height: 0;
   margin: 0;
   padding: 0 8px 8px;
   overflow-y: auto;
   list-style: none;
+
+  & li {
+    min-width: 0;
+  }
 
   & a {
     display: flex;

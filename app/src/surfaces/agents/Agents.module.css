@@ -1,6 +1,5 @@
-/* The agents on a sheet, and beside it the one that is chosen: then the
-   list is no wider than reads well, and in a window too narrow for both
-   the agent takes its place. */
+/* The agents on a sheet, and beside it the one that is chosen. In a
+   window too narrow for both, the agent takes the place of the list. */
 .both {
   display: flex;
   flex: 1;
@@ -8,10 +7,8 @@
   min-width: 0;
   min-height: 0;
 
-  & > :first-child:has(+ section) {
-    max-width: 720px;
-
-    @media (max-width: 1180px) {
+  @media (max-width: 1180px) {
+    & > :first-child:has(+ section) {
       display: none;
     }
   }
