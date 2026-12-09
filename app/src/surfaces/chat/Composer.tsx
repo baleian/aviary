@@ -32,6 +32,12 @@ interface Attached {
   refused?: string;
 }
 
+// Makes the field as tall as what it holds.
+function fit(area: HTMLTextAreaElement) {
+  area.style.height = "auto";
+  area.style.height = `${area.scrollHeight}px`;
+}
+
 // Where the person writes to the agent. Enter sends, and with Shift it
 // begins a line. A message that was not taken comes back to be sent again,
 // with why. onStop stops the turn that runs, if one does. lead is what the
@@ -62,12 +68,21 @@ export function Composer({
   const [refused, setRefused] = useState<string>();
   const field = useRef<HTMLTextAreaElement>(null);
 
-  // As tall as what is written, up to where the field scrolls.
-  useLayoutEffect(() => {
+  // As tall as what is written, up to where the field scrolls. Its lines
+  // wrap anew when its width changes, as when a panel opens beside the
+  // conversation, so it is measured again then.
+  useLayoutEffect(() => fit(field.current!), [text]);
+  useEffect(() => {
     const area = field.current!;
-    area.style.height = "auto";
-    area.style.height = `${area.scrollHeight}px`;
-  }, [text]);
+    let width = area.clientWidth;
+    const sized = new ResizeObserver(() => {
+      if (area.clientWidth === width) return;
+      width = area.clientWidth;
+      fit(area);
+    });
+    sized.observe(area);
+    return () => sized.disconnect();
+  }, []);
 
   const [attached, setAttached] = useState<Attached[]>([]);
   const picker = useRef<HTMLInputElement>(null);
