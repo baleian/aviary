@@ -86,11 +86,15 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 	must("OpenSessions", err)
 	_, err = st.AgentUsage(ctx, opened.AgentID)
 	must("AgentUsage", err)
-	for _, listing := range []store.Listing{
-		{Limit: 2}, {Owner: ada, Limit: 2}, {Active: true, Limit: 2}, {Owner: ada, Active: true, Limit: 2},
-	} {
-		_, err = st.Sessions(ctx, []uuid.UUID{opened.AgentID}, listing)
-		must("Sessions", err)
+	yes, no := true, false
+	for _, ended := range []*bool{nil, &no, &yes} {
+		for _, listing := range []store.Listing{
+			{Limit: 2}, {Owner: ada, Limit: 2}, {Active: true, Limit: 2}, {Owner: ada, Active: true, Limit: 2},
+		} {
+			listing.Ended = ended
+			_, err = st.Sessions(ctx, []uuid.UUID{opened.AgentID}, listing)
+			must("Sessions", err)
+		}
 	}
 	_, err = st.SandboxCounts(ctx)
 	must("SandboxCounts", err)
@@ -125,6 +129,10 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 	must("CancelTurn", err)
 	_, err = st.EndSession(ctx, session, "")
 	must("EndSession", err)
+	// A session that has ended is deleted, with what it has.
+	_, err = st.EndSession(ctx, first.SessionID, "")
+	must("EndSession", err)
+	must("DeleteSession", st.DeleteSession(ctx, first.SessionID, func([]store.SessionFile) error { return nil }))
 }
 
 // What the Supervisors do for every message, request and sweep finds the

@@ -289,6 +289,35 @@ func (d *Driver) endSession(ctx context.Context, id uuid.UUID, reason string) (s
 	return session, nil
 }
 
+// DeleteSession deletes a session that has ended, with what is kept of it:
+// its turns, what was said in them, and the files that its messages named,
+// with their bytes. A sandbox that the session still has is deleted first.
+// It returns the errors of store.DeleteSession.
+func (d *Driver) DeleteSession(ctx context.Context, id uuid.UUID) error {
+	session, err := d.store.Session(ctx, id)
+	if err != nil {
+		return err
+	}
+	if session.EndedAt == nil {
+		return store.ErrSessionOpen
+	}
+	// A look at the sandboxes finds the one of an ended session by the
+	// session, so the sandbox goes before it.
+	if session.Sandbox != "" {
+		if err := d.discard(ctx, session); err != nil {
+			return err
+		}
+	}
+	return d.store.DeleteSession(ctx, id, func(files []store.SessionFile) error {
+		for _, file := range files {
+			if err := d.config.Objects.Delete(ctx, fileKey(file.SpaceID, file.ID)); err != nil {
+				return fmt.Errorf("delete a file of session %s: %w", id, err)
+			}
+		}
+		return nil
+	})
+}
+
 // DeleteAgent deletes the agent, which ends its sessions, and deletes their
 // sandboxes. It returns the errors of store.DeleteAgent. What cannot be
 // deleted is deleted at a later look at the sandboxes.

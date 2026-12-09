@@ -25,8 +25,8 @@ const changesChannel = "aviary_changes"
 // Change is what a transaction changed: a space, an agent, a provider, an
 // MCP server or a session, by its ID. A change to an agent's MCP servers is
 // the agent's, and a change to a session's turns or MCP servers is the
-// session's. Space is the space of what changed, and uuid.Nil for a session
-// and for the MCP servers of an agent.
+// session's. Space is the space of what changed, and uuid.Nil for the MCP
+// servers of an agent and for a session, unless the session is gone.
 type Change struct {
 	Kind  string    `json:"kind"`
 	ID    uuid.UUID `json:"id"`

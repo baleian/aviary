@@ -184,7 +184,9 @@ func (a *api) listSpaceSessions(w http.ResponseWriter, r *http.Request) error {
 // page at a time: limit sessions after the one that before names. With
 // order=active, the sessions are in the order of when they were active last,
 // and before names a session by its active_at and its ID, joined by a comma.
-// Where callers sign in, mine=true lists only the caller's own.
+// Where callers sign in, mine=true lists only the caller's own. ended=true
+// lists only the sessions that have ended, and ended=false only those that
+// have not.
 func (a *api) respondSessions(w http.ResponseWriter, r *http.Request, agents []uuid.UUID) error {
 	limit, err := queryNumber(r, "limit", defaultListed, maxListed)
 	if err != nil {
@@ -194,7 +196,11 @@ func (a *api) respondSessions(w http.ResponseWriter, r *http.Request, agents []u
 	if err != nil {
 		return err
 	}
-	listing := store.Listing{Limit: limit}
+	ended, err := queryChoice(r, "ended")
+	if err != nil {
+		return err
+	}
+	listing := store.Listing{Limit: limit, Ended: ended}
 	if mine && a.signingIn() {
 		listing.Owner = personOf(r.Context())
 	}
@@ -378,6 +384,21 @@ func (a *api) endSession(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	return a.respondSession(w, r, session)
+}
+
+// deleteSession deletes the record of a session that has ended: the session,
+// its turns with what was said in them, and the files that its messages
+// named. Whoever may end the session may delete its record.
+func (a *api) deleteSession(w http.ResponseWriter, r *http.Request) error {
+	session, err := a.sessionToAct(r)
+	if err != nil {
+		return err
+	}
+	if err := a.driver.DeleteSession(r.Context(), session.ID); err != nil {
+		return err
+	}
+	w.WriteHeader(http.StatusNoContent)
+	return nil
 }
 
 // listTurns lists the session's turns, newest first, a page at a time: limit

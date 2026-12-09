@@ -85,6 +85,7 @@ var (
 	errNotFound    = refusal(http.StatusNotFound, "not_found", "no such resource")
 	errSessionBusy = refusal(http.StatusConflict, "session_busy", "the session has an unfinished turn")
 	errSessionOver = refusal(http.StatusConflict, "session_ended", "the session has ended")
+	errSessionOpen = refusal(http.StatusConflict, "session_not_ended", "the session has not ended: end it first")
 	errAgentGone   = refusal(http.StatusConflict, "agent_deleted", "the agent is deleted")
 	errInUse       = refusal(http.StatusConflict, "provider_in_use", "an agent uses the provider")
 	errInternal    = refusal(http.StatusInternalServerError, "internal", "internal error")
@@ -147,6 +148,7 @@ func New(ctx context.Context, st *store.Store, ev *events.Streams, dr *driver.Dr
 	mux.Handle("PUT /v1/sessions/{session}/mcp-servers/{server}", handler(a.setSessionMcpServer))
 	mux.Handle("DELETE /v1/sessions/{session}/mcp-servers", handler(a.resetSessionMcpServers))
 	mux.Handle("DELETE /v1/sessions/{session}", handler(a.endSession))
+	mux.Handle("DELETE /v1/sessions/{session}/record", handler(a.deleteSession))
 	a.serveAgents(mux)
 	return a.logged(a.identify(a.addressed(mux)))
 }
@@ -181,6 +183,8 @@ func (h handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		failure = errSessionBusy
 	case errors.Is(err, store.ErrSessionEnded):
 		failure = errSessionOver
+	case errors.Is(err, store.ErrSessionOpen):
+		failure = errSessionOpen
 	case errors.Is(err, store.ErrAgentDeleted):
 		failure = errAgentGone
 	case errors.Is(err, store.ErrInUse):
@@ -272,6 +276,16 @@ func ifMatch(r *http.Request, updated time.Time) (time.Time, error) {
 
 // queryBool returns the named query parameter, true or false, or false if it
 // is not set.
+// queryChoice returns the query parameter that says true or false, or nil
+// if the request has none.
+func queryChoice(r *http.Request, name string) (*bool, error) {
+	if !r.URL.Query().Has(name) {
+		return nil, nil
+	}
+	chosen, err := queryBool(r, name)
+	return &chosen, err
+}
+
 func queryBool(r *http.Request, name string) (bool, error) {
 	switch r.URL.Query().Get(name) {
 	case "", "false":

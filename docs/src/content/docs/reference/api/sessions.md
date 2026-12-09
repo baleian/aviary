@@ -19,6 +19,7 @@ a context over [A2A](./a2a.md), and its ID is that context's.
 | `DELETE /v1/sessions/{session}/mcp-servers` | Gives the session's next turns the agent's [MCP servers](#mcp-servers) again, and returns the session. |
 | `GET /v1/sessions/{session}/exec` | Runs a [command](#commands) in the session's sandbox over a WebSocket, such as a shell in a terminal. |
 | `DELETE /v1/sessions/{session}` | Ends the session, deletes its sandbox, and returns it. `409 session_busy` while a turn of it has not ended. Ending a session that has ended deletes its sandbox if that failed before. |
+| `DELETE /v1/sessions/{session}/record` | Deletes what is kept of a session that has ended: the session, its turns with what was said in them, and the files that its messages named. `204 No Content`, or `409 session_not_ended` for a session that has not ended. A deleted record cannot be read again. |
 
 Where callers sign in, a session is its owner's, whose token sent its first
 message, and each turn runs as its sender. The editors and members of the
@@ -28,9 +29,11 @@ agent's space read every session: see
 The lists take the query parameters `limit`, from 1 to 100, 20 by default,
 and `before`, the ID of a session: the page lists the sessions older than
 that one. To read the next page, pass the ID of the last session of this
-one. Where callers sign in, `mine=true` lists only the caller's own. The list
-of a space's sessions also takes `agent`, the ID of one of the space's
-agents, and lists only that agent's sessions. Repeat it for more agents.
+one. Where callers sign in, `mine=true` lists only the caller's own.
+`ended=false` lists only the sessions that have not ended, and `ended=true`
+only those that have. The list of a space's sessions also takes `agent`, the
+ID of one of the space's agents, and lists only that agent's sessions. Repeat
+it for more agents.
 
 With `order=active`, the lists have the sessions that were active last
 first, by their `active_at`, and `before` takes the `active_at` and the `id`

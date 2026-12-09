@@ -490,6 +490,16 @@ func TestRolesInSpaces(t *testing.T) {
 	if status, _ := s.requestAs(admin.token, "DELETE", "/v1/sessions/"+mine.ContextID, "", nil); status != http.StatusOK {
 		t.Errorf("the administrator ends the session of %s: status %d", member.name, status)
 	}
+	// Whoever may end a session may delete its record once it has ended.
+	if status, _ := s.requestAs(other.token, "DELETE", "/v1/sessions/"+mine.ContextID+"/record", "", nil); status != http.StatusForbidden {
+		t.Errorf("%s deletes the record of the session of %s: status %d, want 403", other.name, member.name, status)
+	}
+	if status, _ := s.requestAs(other.token, "DELETE", "/v1/sessions/"+theirs.ContextID+"/record", "", nil); status != http.StatusNoContent {
+		t.Errorf("%s deletes the record of its session: status %d, want 204", other.name, status)
+	}
+	if status, _ := s.requestAs(member.token, "DELETE", "/v1/sessions/"+mine.ContextID+"/record", "", nil); status != http.StatusNoContent {
+		t.Errorf("%s deletes the record of its session: status %d, want 204", member.name, status)
+	}
 }
 
 // Where callers sign in, a turn is its sender's, as its task's record tells.

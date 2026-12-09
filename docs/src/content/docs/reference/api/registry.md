@@ -73,7 +73,7 @@ data: {"kind": "mcp_server", "id": "0193a8b0-2d3e-7f40-9b5c-6d7e8f9a0b1c"}
 | `agent` | An agent as `GET /v1/agents/{agent}` returns it but without `open_sessions` and `usage`, as it is registered or changes, also when one of its MCP servers is renamed. |
 | `provider`, `mcp_server` | A provider or an MCP server as the requests that read them return it. |
 | `session` | A session of the space's agents, as `GET /v1/sessions/{session}` returns it, as it begins or changes: its title, its sandbox, its MCP servers, its newest turn and its end. |
-| `deleted` | What is gone: its `kind`, `space`, `agent`, `provider` or `mcp_server`, and its `id`. The stream ends after the space is gone. |
+| `deleted` | What is gone: its `kind`, `space`, `agent`, `provider`, `mcp_server` or `session`, and its `id`. A session is gone once its [record](./sessions.md) is deleted. The stream ends after the space is gone. |
 
 The stream tells only what changes after it opens: a client reads what it
 shows after the stream opens, and again whenever it opens another, and takes
