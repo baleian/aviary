@@ -19,6 +19,18 @@
     margin: 0;
     overflow-wrap: anywhere;
   }
+
+  /* What leads to something that the space has registered. */
+  & dd a {
+    color: inherit;
+    text-decoration: underline;
+    text-decoration-color: var(--line-2);
+    text-underline-offset: 3px;
+
+    &:hover {
+      text-decoration-color: currentcolor;
+    }
+  }
 }
 
 /* A part under its name, with what copies it at the end of the name. */

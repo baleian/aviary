@@ -1,4 +1,4 @@
-import { useSuspenseQuery } from "@tanstack/react-query";
+import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useParams } from "@tanstack/react-router";
 import { MessageSquarePlus, Pencil, X } from "lucide-react";
 import type { ReactNode } from "react";
@@ -10,13 +10,15 @@ import { IconButton } from "../../ui/IconButton.tsx";
 import { Mark } from "../../ui/Mark.tsx";
 import sheet from "../../ui/sheet.module.css";
 import { amount, dayAndTime } from "../chat/when.ts";
+import { providersQuery } from "../space/queries.ts";
 import registry from "../space/Registry.module.css";
 import styles from "./AgentView.module.css";
 import { agentQuery } from "./queries.ts";
 
 // An agent of a space: what it is, what runs it, and how to call it over
-// A2A from outside the app. From here a chat with it begins, and the
-// space's editors change it.
+// A2A from outside the app. Its provider and its MCP servers lead to what
+// the space has registered of them. From here a chat with it begins, and
+// the space's editors change it.
 export function AgentView() {
   const { space, agent: id } = useParams({
     from: "/window/s/$space/agents/$agent",
@@ -26,6 +28,10 @@ export function AgentView() {
   const found = useSpace();
   const navigate = useNavigate();
   const agent = useSuspenseQuery(agentQuery(api, id)).data.value;
+  // The provider's name, once the space's are read.
+  const provider = useQuery(providersQuery(api, space)).data?.find(
+    (other) => other.id === agent.provider,
+  );
   const address = api.agentAddress(agent.id);
   const signedIn = me.kind === "person";
   const open = agent.open_sessions ?? 0;
@@ -76,9 +82,36 @@ export function AgentView() {
           <dt>Harness</dt>
           <dd>{agent.harness}</dd>
           <dt>Model</dt>
-          <dd>{agent.model}</dd>
+          <dd>
+            {agent.model}
+            {provider && (
+              <>
+                {" · "}
+                <Link
+                  to="/s/$space/manage/providers/$provider"
+                  params={{ space, provider: provider.id }}
+                >
+                  {provider.name}
+                </Link>
+              </>
+            )}
+          </dd>
           <dt>MCP servers</dt>
-          <dd>{agent.mcp_server_names?.join(", ") || "None"}</dd>
+          <dd>
+            {agent.mcp_servers?.length
+              ? agent.mcp_servers.map((server, nth) => (
+                  <span key={server}>
+                    {nth > 0 && ", "}
+                    <Link
+                      to="/s/$space/manage/mcp-servers/$server"
+                      params={{ space, server }}
+                    >
+                      {agent.mcp_server_names?.[nth] ?? server}
+                    </Link>
+                  </span>
+                ))
+              : "None"}
+          </dd>
           <dt>Sessions</dt>
           <dd>{open === 0 ? "None open" : `${open} open`}</dd>
           {agent.usage?.total_tokens !== undefined && (

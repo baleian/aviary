@@ -736,7 +736,8 @@ test("shows the MCP servers of a space to its members: where each is with what i
     within(within_).getByText(term).nextElementSibling!.textContent;
   expect(has(at, "Transport")).toBe("At a URL");
   expect(has(at, "URL")).toBe("https://mcp.example.com/github");
-  expect(has(at, "Authorization")).toBe("The headers");
+  // What authorizes its requests is told only where it is not its headers.
+  expect(within(at).queryByText("Authorization")).toBeNull();
   expect(has(at, "Headers")).toBe("authorizationStore key github");
   expect(has(at, "Used by")).toBe("bug-reproducer");
   expect(within(at).queryByRole("textbox")).toBeNull();
@@ -2532,7 +2533,13 @@ test("registers an agent with a model of a provider of its space, changes it and
   const id = history.location.pathname.split("/").at(-1)!;
   expect(history.location.pathname).toBe(`/s/payments/agents/${id}`);
   expect(within(agent).getByText("opencode")).toBeTruthy();
-  expect(within(agent).getByText("qwen3-coder")).toBeTruthy();
+  // Its model, with the provider that has it, which leads to the provider.
+  expect(within(agent).getByText("Model").nextElementSibling!.textContent).toBe(
+    "qwen3-coder · local",
+  );
+  expect(
+    within(agent).getByRole("link", { name: "local" }).getAttribute("href"),
+  ).toMatch(/^\/s\/payments\/manage\/providers\/[0-9a-f-]{36}$/);
   expect(within(agent).getByText("stripe")).toBeTruthy();
   expect(within(agent).getByText("Be brief.")).toBeTruthy();
   expect(

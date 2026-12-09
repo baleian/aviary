@@ -275,16 +275,12 @@ function ServerView({ server }: { server: McpServer }) {
           <dd>
             <code>{server.url}</code>
           </dd>
-          <dt>Authorization</dt>
-          <dd>
-            {
-              auths.find(
-                ({ value }) =>
-                  value ===
-                  (server.auth === "user_token" ? "sender" : "headers"),
-              )?.name
-            }
-          </dd>
+          {server.auth === "user_token" && (
+            <>
+              <dt>Authorization</dt>
+              <dd>Token of each turn's sender</dd>
+            </>
+          )}
           <dt>Headers</dt>
           <dd>
             <Carried headers={server.headers} />
