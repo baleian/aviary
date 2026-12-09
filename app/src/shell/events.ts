@@ -1,7 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 import { follow } from "../client/events.ts";
-import { keepSession } from "../surfaces/chat/queries.ts";
+import { dropSession, keepSession } from "../surfaces/chat/queries.ts";
 import { useApi, useMe, useSpace } from "./queries.ts";
 
 // Keeps what the window has read of the open space as it changes there,
@@ -49,6 +49,8 @@ export function useSpaceEvents() {
           read(["store-check", space]);
         } else if (event.type === "deleted" && event.kind === "space") {
           read(["spaces"], ["me"]);
+        } else if (event.type === "deleted" && event.kind === "session") {
+          dropSession(queryClient, event.id);
         }
       },
       signal: aborter.signal,

@@ -474,7 +474,32 @@ test("lists the sessions of an agent that were active last", async () => {
   expect(await api.recent("an-agent", true)).toEqual([]);
   const url = new URL(requests[0]!.url);
   expect(url.pathname + url.search).toBe(
-    "/v1/agents/an-agent/sessions?order=active&limit=5&mine=true",
+    "/v1/agents/an-agent/sessions?order=active&limit=5&ended=false&mine=true",
+  );
+});
+
+test("lists the sessions that have ended, or those that have not, apart", async () => {
+  const { send, requests } = answering(() => Response.json({ sessions: [] }));
+  const api = new Api("http://api.test", send);
+  await api.sessions("platform", { ended: false });
+  await api.sessions("platform", { ended: true, mine: true });
+  await api.sessions("platform");
+  expect(requests.map((request) => new URL(request.url).search)).toEqual([
+    "?order=active&limit=50&ended=false",
+    "?order=active&limit=50&mine=true&ended=true",
+    "?order=active&limit=50",
+  ]);
+});
+
+test("deletes what the server keeps of a session that has ended", async () => {
+  const { send, requests } = answering(
+    () => new Response(null, { status: 204 }),
+  );
+  const api = new Api("http://api.test", send);
+  await api.deleteRecord("a-session");
+  expect(requests[0]!.method).toBe("DELETE");
+  expect(new URL(requests[0]!.url).pathname).toBe(
+    "/v1/sessions/a-session/record",
   );
 });
 

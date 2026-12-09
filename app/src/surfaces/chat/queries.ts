@@ -12,13 +12,19 @@ interface Page {
   more: boolean;
 }
 
+// Which sessions a list has: those that have not ended, those that have,
+// or both.
+export type Which = "open" | "ended" | "both";
+
 // The sessions of a space, a page at a time, those that got a message last
-// first: with agents, the sessions of those agents alone.
+// first: with agents, the sessions of those agents alone. A list has the
+// sessions that have not ended unless which says otherwise.
 export const sessionsQuery = (
   api: Api,
   space: string,
   mine: boolean,
   agents: readonly string[] = [],
+  which: Which = "open",
 ) =>
   infiniteQueryOptions({
     // The agents of a list are in the order of their IDs, in whatever
@@ -26,13 +32,18 @@ export const sessionsQuery = (
     queryKey: [
       "sessions",
       agents.length > 0
-        ? { space, mine, agents: agents.toSorted() }
-        : { space, mine },
+        ? { space, mine, which, agents: agents.toSorted() }
+        : { space, mine, which },
     ],
     queryFn: async ({ pageParam, signal }): Promise<Page> => {
       const sessions = await api.sessions(
         space,
-        { before: pageParam, mine, agents },
+        {
+          before: pageParam,
+          mine,
+          agents,
+          ...(which !== "both" && { ended: which === "ended" }),
+        },
         signal,
       );
       return { sessions, more: sessions.length === pageSize.sessions };
@@ -42,10 +53,11 @@ export const sessionsQuery = (
       page.more ? pages.flatMap((other) => other.sessions).at(-1) : undefined,
   });
 
-// The few sessions of an agent that got a message last.
+// The few sessions of an agent that got a message last, of those that
+// have not ended.
 export const recentQuery = (api: Api, agent: string, mine: boolean) =>
   queryOptions({
-    queryKey: ["sessions", { agent, mine }],
+    queryKey: ["sessions", { agent, mine, which: "open" }],
     queryFn: ({ signal }) => api.recent(agent, mine, signal),
   });
 
@@ -93,12 +105,15 @@ export function keepSession(
       agent?: string;
       agents?: string[];
       mine: boolean;
+      which: Which;
     };
     if (of.space !== undefined && of.space !== space) continue;
     const listed =
       (of.agent === undefined || of.agent === session.agent_id) &&
       (of.agents === undefined || of.agents.includes(session.agent_id)) &&
-      (!of.mine || own);
+      (!of.mine || own) &&
+      (of.which === "both" ||
+        (of.which === "ended") === (session.ended_at !== undefined));
     queryClient.setQueryData<InfiniteData<Page> | Session[]>(
       queryKey,
       (read) => {
@@ -110,6 +125,29 @@ export function keepSession(
       },
     );
   }
+}
+
+// Forgets a session whose record is deleted: in the lists that were read,
+// and what was read of it.
+export function dropSession(queryClient: QueryClient, id: string) {
+  queryClient.setQueriesData<InfiniteData<Page> | Session[]>(
+    { queryKey: ["sessions"] },
+    (read) => {
+      if (!read) return read;
+      const without = (sessions: Session[]) =>
+        sessions.filter((session) => session.id !== id);
+      if (Array.isArray(read)) return without(read);
+      return {
+        ...read,
+        pages: read.pages.map((page) => ({
+          ...page,
+          sessions: without(page.sessions),
+        })),
+      };
+    },
+  );
+  queryClient.removeQueries({ queryKey: ["session", id] });
+  queryClient.removeQueries({ queryKey: ["turns", id] });
 }
 
 // Whether a comes before b in a list: the one that got a message later.

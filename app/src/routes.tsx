@@ -393,8 +393,8 @@ async function editing(
 // The conversations with the space's agents.
 const chat = createRoute({ getParentRoute: () => space, path: "chat" });
 
-// Their address leads to the newest session, of the person's own where
-// callers sign in, or to a new chat if there is none.
+// Their address leads to the newest session that has not ended, of the
+// person's own where callers sign in, or to a new chat if there is none.
 const chatIndex = createRoute({
   getParentRoute: () => chat,
   path: "/",
@@ -402,6 +402,7 @@ const chatIndex = createRoute({
     const me = await queryClient.ensureQueryData(meQuery(api));
     const [newest] = await api.sessions(params.space, {
       mine: me.kind === "person",
+      ended: false,
     });
     throw newest
       ? redirect({
@@ -411,6 +412,16 @@ const chatIndex = createRoute({
         })
       : redirect({ to: "/s/$space/chat/new", params, replace: true });
   },
+});
+
+// The sessions of the space that have ended.
+const archived = createRoute({
+  getParentRoute: () => chat,
+  path: "archived",
+  component: lazyRouteComponent(
+    () => import("./surfaces/chat/Archived.tsx"),
+    "Archived",
+  ),
 });
 
 const newChat = createRoute({
@@ -508,7 +519,7 @@ const routeTree = root.addChildren([
         providers.addChildren([newProvider, provider]),
         mcpServers.addChildren([newMcpServer, mcpServer]),
       ]),
-      chat.addChildren([chatIndex, newChat, conversation]),
+      chat.addChildren([chatIndex, newChat, archived, conversation]),
     ]),
     settings.addChildren([settingsIndex, appearance, account]),
     elsewhere,

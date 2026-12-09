@@ -1,11 +1,14 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
+import { Archive } from "lucide-react";
 import type { Me, Session } from "../../client/api.ts";
 import { useApi, useMe, useSpace } from "../../shell/queries.ts";
 import { useSettings } from "../../shell/settings.ts";
+import { Icon } from "../../ui/Icon.tsx";
 import { Mark } from "../../ui/Mark.tsx";
 import { useSeen } from "../../ui/seen.ts";
 import { Segmented } from "../../ui/Segmented.tsx";
+import { Tooltip } from "../../ui/Tooltip.tsx";
 import { agentsQuery } from "../agents/queries.ts";
 import { AgentFilter } from "./AgentFilter.tsx";
 import { sessionsQuery } from "./queries.ts";
@@ -18,10 +21,11 @@ const whose = [
   { value: "all", name: "All" },
 ] as const;
 
-// The sessions of the space in the sidebar: those that wait for a person
-// first, and then by the day of their newest message. It has the sessions
-// of the agents that the person chose, or of all, and where callers sign
-// in the person's own, or everyone's.
+// The sessions of the space in the sidebar that have not ended: those that
+// wait for a person first, and then by the day of their newest message. It
+// has the sessions of the agents that the person chose, or of all, and
+// where callers sign in the person's own, or everyone's. Those that have
+// ended are a step away.
 export function SessionList() {
   const space = useSpace();
   if (!space) return null;
@@ -52,6 +56,15 @@ function Sessions({ space }: { space: string }) {
       <div className={styles.head}>
         Sessions
         <span className={styles.filters}>
+          <Tooltip label="Archived">
+            <Link
+              to="/s/$space/chat/archived"
+              params={{ space }}
+              className={styles.archived}
+            >
+              <Icon glyph={Archive} size={14} />
+            </Link>
+          </Tooltip>
           <AgentFilter
             agents={agents.data ?? []}
             chosen={chosen}
@@ -95,7 +108,6 @@ function Sessions({ space }: { space: string }) {
               to="/s/$space/chat/$session"
               params={{ space, session: session.id }}
               className={styles.row}
-              data-ended={session.ended_at ? "" : undefined}
             >
               <Mark small name={names.get(session.agent_id) ?? "?"} />
               <span className={styles.title}>

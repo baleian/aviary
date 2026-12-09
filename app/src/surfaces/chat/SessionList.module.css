@@ -36,6 +36,25 @@
   gap: 4px;
 }
 
+/* What leads to the sessions that have ended. */
+.archived {
+  display: grid;
+  width: 24px;
+  height: 24px;
+  place-items: center;
+  border-radius: var(--r-chip);
+  color: var(--ink-3);
+  transition:
+    background var(--fast) var(--ease),
+    color var(--fast) var(--ease);
+
+  &:hover,
+  &[aria-current="page"] {
+    background: var(--fill);
+    color: var(--ink-1);
+  }
+}
+
 .row {
   display: flex;
   align-items: center;
@@ -55,10 +74,6 @@
   &[aria-current="page"] {
     background: var(--on-desk);
     box-shadow: var(--shadow-control);
-  }
-
-  &[data-ended] .title {
-    color: var(--ink-3);
   }
 }
 

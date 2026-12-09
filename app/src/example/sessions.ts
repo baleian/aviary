@@ -146,8 +146,16 @@ function work(thought: string, ...calls: (string | ToolCall)[]): Item[] {
 type Said = [string, Item[], Turn["state"]?, Partial<Turn>?];
 
 // A session of a space: the name of its agent, its title, the minutes since
-// its newest message, who opened it, and what was said in it.
-type Opened = [string, string, number, Person, Said[]];
+// its newest message, who opened it, and what was said in it. One that has
+// ended tells how many minutes ago, and why if no one ended it.
+type Opened = [
+  string,
+  string,
+  number,
+  Person,
+  Said[],
+  { ended: number; reason?: string }?,
+];
 
 const said = (message: string, answer: string): Said => [
   message,
@@ -402,6 +410,13 @@ const opened: Record<string, Opened[]> = {
     ["backend-engineer", "Fix the off-by-one in pagination", 10300, ada, [said("Fix the off-by-one in pagination.", "Fixed: the last page was dropped when it was full.")]],
     ["translator", "릴리스 노트 한국어 번역", 11700, ada, [said("릴리스 노트를 한국어로 옮겨줘.", "번역을 `notes/2026-11.ko.md`에 두었습니다.")]],
     ["sql-helper", "Explain the slow query on orders_by_day", 13100, ada, [said("Explain the slow query on orders_by_day.", "It scans the whole table: the index on `day` is not used because of the cast.")]],
+    // Those that have ended: the person's own, and others', one of which no
+    // one ended.
+    ["backend-engineer", "Move the cron jobs off the old host", 20200, ada, [said("Move the cron jobs off the old host.", "All nine jobs run on the new host. The old crontab is empty.")], { ended: 20100 }],
+    ["reviewer", "Review: retry budget for the mailer", 21500, ada, [said("Review the retry budget for the mailer.", "The budget resets per message, so a burst still retries without bound.")], { ended: 21400 }],
+    ["docs-writer", "10월 릴리스 노트 초안", 30200, ada, [said("10월 릴리스 노트 초안을 써줘.", "초안을 `notes/2026-10.md`에 두었습니다.")], { ended: 30100 }],
+    ["incident-scribe", "Postmortem: checkout outage", 41000, others[0]!, [said("Write the postmortem of the checkout outage.", "The postmortem is in `incidents/2026-11-02.md`.")], { ended: 40900 }],
+    ["qa-runner", "Nightly regression, Nov 12", 38000, others[2]!, [said("Run the nightly regression suite.", "All 187 tests passed.")], { ended: 36500, reason: "expired" }],
     // What a client opened that gave its sessions no titles.
     ...Array.from({ length: 40 }, (_, index): Opened => ["qa-runner", "", 14400 + index * 1440, others[2]!, [said("Run the nightly regression suite.", `All ${212 + index} tests passed.`)]]),
   ],
@@ -418,7 +433,7 @@ export const turns = new Map<string, Turn[]>();
 
 export const sessions: Session[] = Object.entries(opened).flatMap(
   ([space, rows], spaceIndex) =>
-    rows.map(([agent, title, minutes, owner, saids], index): Session => {
+    rows.map(([agent, title, minutes, owner, saids, over], index): Session => {
       const session = id(4, spaceIndex, index);
       const told = saids.map(
         ([message, items, state = "completed", more], at): Turn => {
@@ -478,17 +493,24 @@ export const sessions: Session[] = Object.entries(opened).flatMap(
         agent_id: its.id,
         ...(title && { title }),
         // A session uses its agent's MCP servers, until it turns others on
-        // or some of those off.
-        ...(its.mcp_servers && {
-          mcp_servers: its.mcp_servers.map((server, nth) => ({
-            id: server,
-            name: its.mcp_server_names![nth]!,
-          })),
-        }),
+        // or some of those off, while it has not ended.
+        ...(its.mcp_servers &&
+          !over && {
+            mcp_servers: its.mcp_servers.map((server, nth) => ({
+              id: server,
+              name: its.mcp_server_names![nth]!,
+            })),
+          }),
         created_at: told[0]!.created_at,
         active_at: last.created_at,
         owner,
-        sandbox: last.state === "running" ? "awake" : "asleep",
+        // A session that has ended has no sandbox.
+        ...(over
+          ? {
+              ended_at: ago(over.ended),
+              ...(over.reason && { end_reason: over.reason }),
+            }
+          : { sandbox: last.state === "running" ? "awake" : "asleep" }),
         last_turn: {
           id: last.id,
           seq: last.seq,

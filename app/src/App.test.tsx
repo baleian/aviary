@@ -842,6 +842,7 @@ test("lists the sessions of the agents that the person chooses, which the device
   const titles = () =>
     within(sidebar().getByText("Sessions").parentElement!)
       .getAllByRole("link")
+      .filter((row) => row.getAttribute("aria-label") !== "Archived")
       .map((row) => row.textContent);
   await screen.findByRole("region", { name: "Needs you" });
   const all = titles().length;
@@ -2646,4 +2647,100 @@ test("follows a model provider that a member reads as the space's editors change
     // The other tests have the provider as it was.
     providers.splice(at, providers[at]?.id === kept.id ? 1 : 0, kept);
   }
+});
+
+test("keeps the sessions that have ended out of the list, and gathers them where what is kept of each is deleted", async () => {
+  const user = userEvent.setup();
+  const { history } = open("/s/platform/agents");
+  await screen.findByText(/incident reports/);
+  const cron = "Move the cron jobs off the old host";
+  expect(sidebar().queryByText(cron)).toBeNull();
+
+  await user.click(sidebar().getByRole("link", { name: "Archived" }));
+  const archived = await screen.findByRole("region", { name: "Archived" });
+  expect(history.location.pathname).toBe("/s/platform/chat/archived");
+  const titles = () =>
+    within(archived)
+      .queryAllByRole("listitem")
+      .map((row) => row.querySelector("b")!.textContent);
+  // The person's own, those that got a message last first.
+  await waitFor(() =>
+    expect(titles()).toEqual([
+      cron,
+      "Review: retry budget for the mailer",
+      "10월 릴리스 노트 초안",
+    ]),
+  );
+  // Everyone's: one that no one ended tells so, and only the person's own
+  // are theirs to delete.
+  await user.click(within(archived).getByRole("radio", { name: "All" }));
+  await waitFor(() => expect(titles()).toHaveLength(5));
+  expect(titles().slice(3)).toEqual([
+    "Nightly regression, Nov 12",
+    "Postmortem: checkout outage",
+  ]);
+  expect(within(archived).getByText(/^qa-runner · Expired .* · ci-bot$/));
+  expect(
+    within(archived).getAllByRole("button", { name: "Delete" }),
+  ).toHaveLength(3);
+
+  // What is kept of one is deleted once the person has said that they mean
+  // it.
+  const first = within(archived).getAllByRole("listitem")[0]!;
+  await user.click(within(first).getByRole("button", { name: "Delete" }));
+  const asked = await screen.findByRole("alertdialog", {
+    name: `Delete “${cron}”?`,
+  });
+  await user.click(within(asked).getByRole("button", { name: "Cancel" }));
+  await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+  expect(titles()).toContain(cron);
+  await user.click(within(first).getByRole("button", { name: "Delete" }));
+  await user.click(
+    within(await screen.findByRole("alertdialog")).getByRole("button", {
+      name: "Delete",
+    }),
+  );
+  await waitFor(() => expect(titles()).not.toContain(cron));
+  expect(sessions.some((session) => session.title === cron)).toBe(false);
+
+  // One that ended opens to be read, and is deleted there too: the window
+  // goes back to those that are left.
+  const review = "Review: retry budget for the mailer";
+  await user.click(
+    within(archived).getByRole("link", { name: new RegExp(review) }),
+  );
+  const session = await screen.findByRole("region", { name: review });
+  expect(await within(session).findByText("Ended")).toBeTruthy();
+  expect(within(session).queryByRole("textbox")).toBeNull();
+  await user.click(within(session).getByRole("button", { name: review }));
+  await user.click(await screen.findByRole("menuitem", { name: "Delete" }));
+  await user.click(
+    within(
+      await screen.findByRole("alertdialog", { name: "Delete this session?" }),
+    ).getByRole("button", { name: "Delete" }),
+  );
+  const left = await screen.findByRole("region", { name: "Archived" });
+  await waitFor(() =>
+    expect(
+      within(left)
+        .getAllByRole("listitem")
+        .map((row) => row.querySelector("b")!.textContent),
+    ).toEqual([
+      "10월 릴리스 노트 초안",
+      "Nightly regression, Nov 12",
+      "Postmortem: checkout outage",
+    ]),
+  );
+
+  // What another client deletes goes from the list as the server tells.
+  const notes = sessions.find(
+    (other) => other.title === "10월 릴리스 노트 초안",
+  )!;
+  await exampleFetch(`http://example.invalid/v1/sessions/${notes.id}/record`, {
+    method: "DELETE",
+    headers: { authorization: `Bearer ${accessToken}` },
+  });
+  await waitFor(() =>
+    expect(within(left).getAllByRole("listitem")).toHaveLength(2),
+  );
 });

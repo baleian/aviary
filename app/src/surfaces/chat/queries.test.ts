@@ -2,7 +2,7 @@
 import { type InfiniteData, QueryClient } from "@tanstack/react-query";
 import { expect, test } from "vitest";
 import type { Api, Me, Session } from "../../client/api.ts";
-import { keepSession, sessionsQuery } from "./queries.ts";
+import { dropSession, keepSession, sessionsQuery } from "./queries.ts";
 
 const me: Me = { kind: "person", subject: "ada", admin: false };
 
@@ -133,6 +133,7 @@ test("keeps the sessions of other agents out of a list of the sessions of chosen
   const chosen = {
     space: "platform",
     mine: false,
+    which: "open",
     agents: ["qa-runner", "reviewer"],
   };
   expect(
@@ -156,4 +157,40 @@ test("keeps the sessions of other agents out of a list of the sessions of chosen
     ["g", "e", "d"],
     ["c", "b"],
   ]);
+});
+
+test("moves a session that ends from the lists of those that have not to the lists of those that have", () => {
+  const open = { space: "platform", mine: false, which: "open" };
+  const ended = { space: "platform", mine: false, which: "ended" };
+  const both = { space: "platform", mine: false, which: "both" };
+  const queryClient = read(open, false);
+  const over = { ended_at: "2026-12-01T09:59:00Z" };
+  for (const of of [ended, both]) {
+    queryClient.setQueryData(["sessions", of], {
+      pages: [{ sessions: [session("a", 10, over)], more: false }],
+      pageParams: [undefined],
+    });
+  }
+  keepSession(queryClient, "platform", me, session("d", 40, over));
+  expect(pages(queryClient, open)).toEqual([["e"], ["c", "b"]]);
+  expect(pages(queryClient, ended)).toEqual([["d", "a"]]);
+  expect(pages(queryClient, both)).toEqual([["d", "a"]]);
+  // One that has not ended is in no list of those that have.
+  keepSession(queryClient, "platform", me, session("f", 55));
+  expect(pages(queryClient, open)).toEqual([
+    ["f", "e"],
+    ["c", "b"],
+  ]);
+  expect(pages(queryClient, ended)).toEqual([["d", "a"]]);
+});
+
+test("forgets a session whose record is deleted", () => {
+  const ended = { space: "platform", mine: false, which: "ended" };
+  const queryClient = read(ended, false);
+  queryClient.setQueryData(["session", "c"], session("c", 30));
+  queryClient.setQueryData(["turns", "c"], { pages: [[]], pageParams: [0] });
+  dropSession(queryClient, "c");
+  expect(pages(queryClient, ended)).toEqual([["e", "d"], ["b"]]);
+  expect(queryClient.getQueryData(["session", "c"])).toBeUndefined();
+  expect(queryClient.getQueryData(["turns", "c"])).toBeUndefined();
 });

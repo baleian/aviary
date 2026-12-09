@@ -1,19 +1,21 @@
 import { Menu } from "@base-ui/react/menu";
 import { useQueryClient } from "@tanstack/react-query";
-import { ChevronDown, CircleStop, Pencil } from "lucide-react";
+import { useNavigate } from "@tanstack/react-router";
+import { ChevronDown, CircleStop, Pencil, Trash2 } from "lucide-react";
 import { useCallback, useRef, useState } from "react";
 import type { Session } from "../../client/api.ts";
 import { useApi, useMe } from "../../shell/queries.ts";
 import { Confirm } from "../../ui/Confirm.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import menu from "../../ui/menu.module.css";
-import { keepSession } from "./queries.ts";
+import { dropSession, keepSession } from "./queries.ts";
 import styles from "./SessionTitle.module.css";
 
 // The title of a session, at the head of its conversation. Those who may
 // act in the session have a menu there, which gives the session another
-// title and ends it. busy tells that a turn of the session goes on: the
-// session does not end until then.
+// title and ends it, or deletes what is kept of it once it has ended. busy
+// tells that a turn of the session goes on: the session does not end until
+// then.
 export function SessionTitle({
   session,
   space,
@@ -28,8 +30,10 @@ export function SessionTitle({
   const api = useApi();
   const me = useMe();
   const queryClient = useQueryClient();
+  const navigate = useNavigate();
   const [renaming, setRenaming] = useState(false);
   const [ending, setEnding] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [refused, setRefused] = useState<string>();
   const title = session.title || "Untitled";
   const keep = (changed: Session) =>
@@ -87,6 +91,15 @@ export function SessionTitle({
                   End session
                 </Menu.Item>
               )}
+              {session.ended_at && (
+                <Menu.Item
+                  className={menu.item}
+                  onClick={() => setDeleting(true)}
+                >
+                  <Icon glyph={Trash2} />
+                  Delete
+                </Menu.Item>
+              )}
             </Menu.Popup>
           </Menu.Positioner>
         </Menu.Portal>
@@ -103,6 +116,21 @@ export function SessionTitle({
         onConfirm={() => api.end(session.id).then(keep)}
       >
         Its sandbox is deleted, with everything in it.
+      </Confirm>
+      <Confirm
+        open={deleting}
+        onClose={() => setDeleting(false)}
+        title="Delete this session?"
+        action="Delete"
+        failed="Not deleted"
+        onConfirm={async () => {
+          await api.deleteRecord(session.id);
+          // The window leaves the session before what was read of it goes.
+          await navigate({ to: "/s/$space/chat/archived", params: { space } });
+          dropSession(queryClient, session.id);
+        }}
+      >
+        Its messages and files are deleted, and cannot be read again.
       </Confirm>
     </>
   );

@@ -2,7 +2,7 @@ import type { Session, Uploaded } from "../client/api.ts";
 import type { Fetch } from "../platform/platform.ts";
 import { ended } from "../client/turn.ts";
 import { converse } from "./a2a.ts";
-import { changed, follow, watch } from "./events.ts";
+import { changed, follow, tell, watch } from "./events.ts";
 import {
   agents,
   id,
@@ -245,6 +245,25 @@ export const exampleFetch: Fetch = async (input, init) => {
     changed(session);
     return Response.json(session);
   }
+  const record = /^\/v1\/sessions\/([^/]+)\/record$/.exec(pathname);
+  if (method === "DELETE" && record) {
+    const at = sessions.findIndex((other) => other.id === record[1]);
+    const session = sessions[at];
+    if (!session) return notFound("no such session");
+    if (!me.admin && session.owner?.subject !== me.subject) return forbidden();
+    if (!session.ended_at) {
+      return Response.json(
+        { code: "session_not_ended", message: "the session has not ended" },
+        { status: 409 },
+      );
+    }
+    sessions.splice(at, 1);
+    turns.delete(session.id);
+    const agent = agents.find((other) => other.id === session.agent_id);
+    if (agent)
+      tell(agent.space, "deleted", { kind: "session", id: session.id });
+    return new Response(null, { status: 204 });
+  }
   if (method === "DELETE" && titled) {
     const session = sessions.find((other) => other.id === titled[1]);
     if (!session) return notFound("no such session");
@@ -291,14 +310,20 @@ function forbidden(): Response {
 }
 
 // Answers with a page of the sessions, those that got a message last
-// first: the caller's own if the request asks for those, and those after
-// the session that it names.
+// first: the caller's own if the request asks for those, those that have
+// ended or have not if it asks for either, and those after the session
+// that it names.
 function paged(of: Session[], asked: URLSearchParams): Response {
   const [at, last] = (asked.get("before") ?? "").split(",");
   const page = of
     .filter(
       (session) =>
         asked.get("mine") !== "true" || session.owner?.subject === me.subject,
+    )
+    .filter(
+      (session) =>
+        !asked.has("ended") ||
+        (asked.get("ended") === "true") === (session.ended_at !== undefined),
     )
     .toSorted(
       (a, b) =>

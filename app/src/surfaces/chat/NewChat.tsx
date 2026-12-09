@@ -130,7 +130,6 @@ function Recent({
           key={session.id}
           to="/s/$space/chat/$session"
           params={{ space, session: session.id }}
-          data-ended={session.ended_at ? "" : undefined}
         >
           <span>{session.title || "Untitled"}</span>
           <SessionState session={session} />

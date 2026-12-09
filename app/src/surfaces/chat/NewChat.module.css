@@ -67,10 +67,5 @@
       text-overflow: ellipsis;
       white-space: nowrap;
     }
-
-    /* A session that has ended. */
-    &[data-ended] span:first-child {
-      color: var(--ink-3);
-    }
   }
 }

@@ -49,7 +49,7 @@ export function Overview() {
   const api = useApi();
   const me = useMe();
   const agents = useSuspenseQuery(agentsQuery(api, space)).data;
-  const read = useInfiniteQuery(sessionsQuery(api, space, false));
+  const read = useInfiniteQuery(sessionsQuery(api, space, false, [], "both"));
   const sessions = (read.data?.pages ?? []).flatMap((page) => page.sessions);
   // More of them are read until they reach back a day.
   const { hasNextPage, isFetchingNextPage, fetchNextPage } = read;

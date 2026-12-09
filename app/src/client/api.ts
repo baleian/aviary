@@ -496,11 +496,17 @@ export class Api {
 
   // A page of the sessions of the space's agents, those that got a message
   // last first: the sessions before the one that the page before ended
-  // with, only the caller's own with mine, and with agents only those of
-  // the agents with those IDs.
+  // with, only the caller's own with mine, with agents only those of the
+  // agents with those IDs, and with ended only those that have ended, or
+  // only those that have not.
   async sessions(
     space: string,
-    page: { before?: Session; mine?: boolean; agents?: readonly string[] } = {},
+    page: {
+      before?: Session;
+      mine?: boolean;
+      agents?: readonly string[];
+      ended?: boolean;
+    } = {},
     signal?: AbortSignal,
   ): Promise<Session[]> {
     const query = new URLSearchParams({
@@ -508,6 +514,7 @@ export class Api {
       limit: String(pageSize.sessions),
     });
     if (page.mine) query.set("mine", "true");
+    if (page.ended !== undefined) query.set("ended", String(page.ended));
     for (const agent of page.agents ?? []) query.append("agent", agent);
     if (page.before) {
       query.set("before", `${page.before.active_at},${page.before.id}`);
@@ -523,8 +530,8 @@ export class Api {
     return this.#get(`/v1/sessions/${encodeURIComponent(id)}`, signal);
   }
 
-  // The few sessions of the agent that got a message last: only the
-  // caller's own with mine.
+  // The few sessions of the agent that got a message last, of those that
+  // have not ended: only the caller's own with mine.
   async recent(
     agent: string,
     mine: boolean,
@@ -533,6 +540,7 @@ export class Api {
     const query = new URLSearchParams({
       order: "active",
       limit: String(pageSize.recent),
+      ended: "false",
     });
     if (mine) query.set("mine", "true");
     const listed = await this.#get<{ sessions: Session[] }>(
@@ -682,6 +690,15 @@ export class Api {
   // turn of the session has not ended.
   end(id: string): Promise<Session> {
     return this.#send("DELETE", `/v1/sessions/${encodeURIComponent(id)}`);
+  }
+
+  // Deletes what the server keeps of a session that has ended: the session,
+  // its turns and the files of its messages. It cannot be read again.
+  deleteRecord(id: string): Promise<void> {
+    return this.#send(
+      "DELETE",
+      `/v1/sessions/${encodeURIComponent(id)}/record`,
+    );
   }
 
   // Keeps the file for a message to the agent to name. The API refuses a
