@@ -36,23 +36,70 @@
   gap: 4px;
 }
 
-/* What leads to the sessions that have ended. */
+/* What turns the list to the sessions that have ended, and back. */
 .archived {
   display: grid;
   width: 24px;
   height: 24px;
+  padding: 0;
   place-items: center;
+  border: 0;
   border-radius: var(--r-chip);
+  background: none;
   color: var(--ink-3);
   transition:
     background var(--fast) var(--ease),
     color var(--fast) var(--ease);
 
-  &:hover,
-  &[aria-current="page"] {
+  &:hover {
     background: var(--fill);
     color: var(--ink-1);
   }
+
+  &[aria-pressed="true"] {
+    background: var(--sky-wash);
+    color: var(--sky-deep);
+  }
+}
+
+/* A session's line, with what deletes it over its end. */
+.line {
+  position: relative;
+}
+
+.delete {
+  position: absolute;
+  top: 3px;
+  right: 4px;
+  display: grid;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  place-items: center;
+  border: 0;
+  border-radius: var(--r-chip);
+  background: none;
+  color: var(--ink-2);
+  opacity: 0;
+  transition:
+    background var(--fast) var(--ease),
+    color var(--fast) var(--ease);
+
+  .line:hover &,
+  &:focus-visible {
+    opacity: 1;
+  }
+
+  &:hover {
+    background: var(--fill-2);
+    color: var(--red-ink);
+  }
+}
+
+/* When the newest message came makes room for it. */
+.line:hover:has(.delete) .row > :last-child,
+.line:has(.delete:focus-visible) .row > :last-child {
+  visibility: hidden;
 }
 
 .row {
@@ -74,6 +121,11 @@
   &[aria-current="page"] {
     background: var(--on-desk);
     box-shadow: var(--shadow-control);
+  }
+
+  /* A session that has ended. */
+  &[data-ended] .title {
+    color: var(--ink-3);
   }
 }
 

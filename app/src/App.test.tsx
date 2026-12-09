@@ -2674,52 +2674,48 @@ test("follows a model provider that a member reads as the space's editors change
   }
 });
 
-test("keeps the sessions that have ended out of the list, and gathers them where what is kept of each is deleted", async () => {
+test("keeps the sessions that have ended out of the list, and turns the list to them, where what is kept of each is deleted", async () => {
   const user = userEvent.setup();
   const { history } = open("/s/platform/agents");
   await screen.findByText(/incident reports/);
   const cron = "Move the cron jobs off the old host";
+  const review = "Review: retry budget for the mailer";
   expect(sidebar().queryByText(cron)).toBeNull();
-
-  await user.click(sidebar().getByRole("link", { name: "Archived" }));
-  const archived = await screen.findByRole("region", { name: "Archived" });
-  expect(history.location.pathname).toBe("/s/platform/chat/archived");
+  // The titles of the sessions that the list has.
   const titles = () =>
-    within(archived)
-      .queryAllByRole("listitem")
-      .map((row) => row.querySelector("b")!.textContent);
-  // The person's own, those that got a message last first.
+    sidebar()
+      .queryAllByRole("link")
+      .filter((row) => /\/chat\/[0-9a-f-]{36}$/.test(row.getAttribute("href")!))
+      .map((row) => row.children[1]!.textContent);
+
+  // The list turns to those that have ended, where the window stays: the
+  // person's own, those that got a message last first.
+  await user.click(sidebar().getByRole("button", { name: "Archived" }));
   await waitFor(() =>
-    expect(titles()).toEqual([
-      cron,
-      "Review: retry budget for the mailer",
-      "10월 릴리스 노트 초안",
-    ]),
+    expect(titles()).toEqual([cron, review, "10월 릴리스 노트 초안"]),
   );
-  // Everyone's: one that no one ended tells so, and only the person's own
-  // are theirs to delete.
-  await user.click(within(archived).getByRole("radio", { name: "All" }));
+  expect(history.location.pathname).toBe("/s/platform/agents");
+  expect(sidebar().getByText("Archived")).toBeTruthy();
+  // Everyone's: only the person's own are theirs to delete.
+  await user.click(sidebar().getByRole("radio", { name: "All" }));
   await waitFor(() => expect(titles()).toHaveLength(5));
   expect(titles().slice(3)).toEqual([
     "Nightly regression, Nov 12",
     "Postmortem: checkout outage",
   ]);
-  expect(within(archived).getByText(/^qa-runner · Expired .* · ci-bot$/));
-  expect(
-    within(archived).getAllByRole("button", { name: "Delete" }),
-  ).toHaveLength(3);
+  expect(sidebar().getAllByRole("button", { name: "Delete" })).toHaveLength(3);
 
   // What is kept of one is deleted once the person has said that they mean
   // it.
-  const first = within(archived).getAllByRole("listitem")[0]!;
-  await user.click(within(first).getByRole("button", { name: "Delete" }));
+  const line = within(sidebar().getByText(cron).closest("div")!);
+  await user.click(line.getByRole("button", { name: "Delete" }));
   const asked = await screen.findByRole("alertdialog", {
     name: `Delete “${cron}”?`,
   });
   await user.click(within(asked).getByRole("button", { name: "Cancel" }));
   await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
   expect(titles()).toContain(cron);
-  await user.click(within(first).getByRole("button", { name: "Delete" }));
+  await user.click(line.getByRole("button", { name: "Delete" }));
   await user.click(
     within(await screen.findByRole("alertdialog")).getByRole("button", {
       name: "Delete",
@@ -2728,12 +2724,9 @@ test("keeps the sessions that have ended out of the list, and gathers them where
   await waitFor(() => expect(titles()).not.toContain(cron));
   expect(sessions.some((session) => session.title === cron)).toBe(false);
 
-  // One that ended opens to be read, and is deleted there too: the window
-  // goes back to those that are left.
-  const review = "Review: retry budget for the mailer";
-  await user.click(
-    within(archived).getByRole("link", { name: new RegExp(review) }),
-  );
+  // One that ended opens to be read, and is deleted at its head too: the
+  // window goes to a new chat.
+  await user.click(sidebar().getByText(review));
   const session = await screen.findByRole("region", { name: review });
   expect(await within(session).findByText("Ended")).toBeTruthy();
   expect(within(session).queryByRole("textbox")).toBeNull();
@@ -2744,13 +2737,11 @@ test("keeps the sessions that have ended out of the list, and gathers them where
       await screen.findByRole("alertdialog", { name: "Delete this session?" }),
     ).getByRole("button", { name: "Delete" }),
   );
-  const left = await screen.findByRole("region", { name: "Archived" });
   await waitFor(() =>
-    expect(
-      within(left)
-        .getAllByRole("listitem")
-        .map((row) => row.querySelector("b")!.textContent),
-    ).toEqual([
+    expect(history.location.pathname).toBe("/s/platform/chat/new"),
+  );
+  await waitFor(() =>
+    expect(titles()).toEqual([
       "10월 릴리스 노트 초안",
       "Nightly regression, Nov 12",
       "Postmortem: checkout outage",
@@ -2765,7 +2756,12 @@ test("keeps the sessions that have ended out of the list, and gathers them where
     method: "DELETE",
     headers: { authorization: `Bearer ${accessToken}` },
   });
+  await waitFor(() => expect(titles()).toHaveLength(2));
+
+  // The list turns back to those that have not ended.
+  await user.click(sidebar().getByRole("button", { name: "Archived" }));
   await waitFor(() =>
-    expect(within(left).getAllByRole("listitem")).toHaveLength(2),
+    expect(titles()).not.toContain("Postmortem: checkout outage"),
   );
+  expect(sidebar().getByText("Sessions")).toBeTruthy();
 });

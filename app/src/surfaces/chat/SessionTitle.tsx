@@ -126,7 +126,7 @@ export function SessionTitle({
         onConfirm={async () => {
           await api.deleteRecord(session.id);
           // The window leaves the session before what was read of it goes.
-          await navigate({ to: "/s/$space/chat/archived", params: { space } });
+          await navigate({ to: "/s/$space/chat/new", params: { space } });
           dropSession(queryClient, session.id);
         }}
       >

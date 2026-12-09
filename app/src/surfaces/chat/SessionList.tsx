@@ -1,9 +1,16 @@
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
-import { Archive } from "lucide-react";
+import {
+  useInfiniteQuery,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
+import { Link, useNavigate, useParams } from "@tanstack/react-router";
+import { Archive, Trash2 } from "lucide-react";
+import { useState } from "react";
 import type { Me, Session } from "../../client/api.ts";
 import { useApi, useMe, useSpace } from "../../shell/queries.ts";
+import { actsIn } from "../../shell/roles.ts";
 import { useSettings } from "../../shell/settings.ts";
+import { Confirm } from "../../ui/Confirm.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { Mark } from "../../ui/Mark.tsx";
 import { useSeen } from "../../ui/seen.ts";
@@ -11,7 +18,7 @@ import { Segmented } from "../../ui/Segmented.tsx";
 import { Tooltip } from "../../ui/Tooltip.tsx";
 import { agentsQuery } from "../agents/queries.ts";
 import { AgentFilter } from "./AgentFilter.tsx";
-import { sessionsQuery } from "./queries.ts";
+import { dropSession, sessionsQuery } from "./queries.ts";
 import styles from "./SessionList.module.css";
 import { SessionState } from "./SessionState.tsx";
 import { daysAgo } from "./when.ts";
@@ -24,8 +31,8 @@ const whose = [
 // The sessions of the space in the sidebar that have not ended: those that
 // wait for a person first, and then by the day of their newest message. It
 // has the sessions of the agents that the person chose, or of all, and
-// where callers sign in the person's own, or everyone's. Those that have
-// ended are a step away.
+// where callers sign in the person's own, or everyone's. The list turns to
+// those that have ended, which those who may act in them delete there.
 export function SessionList() {
   const space = useSpace();
   if (!space) return null;
@@ -45,8 +52,18 @@ function Sessions({ space }: { space: string }) {
   const chosen = (settings.agents[space] ?? []).filter(
     (id) => !agents.data || names.has(id),
   );
-  const sessions = useInfiniteQuery(sessionsQuery(api, space, mine, chosen));
+  // Whether the list has the sessions that have ended, in place of those
+  // that have not.
+  const [archived, setArchived] = useState(false);
+  const sessions = useInfiniteQuery(
+    sessionsQuery(api, space, mine, chosen, archived ? "ended" : "open"),
+  );
   const listed = sessions.data?.pages.flatMap((page) => page.sessions) ?? [];
+  // The session that the person is asked about before it is deleted.
+  const [deleting, setDeleting] = useState<Session>();
+  const queryClient = useQueryClient();
+  const navigate = useNavigate();
+  const shown = useParams({ strict: false }).session;
   // The list reads on when its end comes into view.
   const older = useSeen(() => {
     if (!sessions.isFetchingNextPage) void sessions.fetchNextPage();
@@ -54,16 +71,17 @@ function Sessions({ space }: { space: string }) {
   return (
     <div className={styles.list}>
       <div className={styles.head}>
-        Sessions
+        {archived ? "Archived" : "Sessions"}
         <span className={styles.filters}>
           <Tooltip label="Archived">
-            <Link
-              to="/s/$space/chat/archived"
-              params={{ space }}
+            <button
+              type="button"
               className={styles.archived}
+              aria-pressed={archived}
+              onClick={() => setArchived(!archived)}
             >
               <Icon glyph={Archive} size={14} />
-            </Link>
+            </button>
           </Tooltip>
           <AgentFilter
             agents={agents.data ?? []}
@@ -97,24 +115,41 @@ function Sessions({ space }: { space: string }) {
         </p>
       )}
       {sessions.isSuccess && listed.length === 0 && (
-        <p className={styles.note}>No sessions</p>
+        <p className={styles.note}>
+          {archived ? "No archived sessions" : "No sessions"}
+        </p>
       )}
       {groups(listed, me).map(([name, group]) => (
         <section key={name} aria-label={name}>
           <h2>{name}</h2>
           {group.map((session) => (
-            <Link
-              key={session.id}
-              to="/s/$space/chat/$session"
-              params={{ space, session: session.id }}
-              className={styles.row}
-            >
-              <Mark small name={names.get(session.agent_id) ?? "?"} />
-              <span className={styles.title}>
-                {session.title || "Untitled"}
-              </span>
-              <SessionState session={session} />
-            </Link>
+            <div key={session.id} className={styles.line}>
+              <Link
+                to="/s/$space/chat/$session"
+                params={{ space, session: session.id }}
+                className={styles.row}
+                data-ended={session.ended_at ? "" : undefined}
+              >
+                <Mark small name={names.get(session.agent_id) ?? "?"} />
+                <span className={styles.title}>
+                  {session.title || "Untitled"}
+                </span>
+                <SessionState session={session} />
+              </Link>
+              {/* What deletes a session that has ended shows as the pointer
+                  or the keyboard comes to its line. */}
+              {session.ended_at && actsIn(me, session) && (
+                <Tooltip label="Delete">
+                  <button
+                    type="button"
+                    className={styles.delete}
+                    onClick={() => setDeleting(session)}
+                  >
+                    <Icon glyph={Trash2} size={14} />
+                  </button>
+                </Tooltip>
+              )}
+            </div>
           ))}
         </section>
       ))}
@@ -131,6 +166,24 @@ function Sessions({ space }: { space: string }) {
           Show older
         </button>
       )}
+      <Confirm
+        open={deleting !== undefined}
+        onClose={() => setDeleting(undefined)}
+        title={`Delete “${deleting?.title || "Untitled"}”?`}
+        action="Delete"
+        failed="Not deleted"
+        onConfirm={async () => {
+          if (!deleting) return;
+          await api.deleteRecord(deleting.id);
+          // The window leaves the session before what was read of it goes.
+          if (shown === deleting.id) {
+            await navigate({ to: "/s/$space/chat/new", params: { space } });
+          }
+          dropSession(queryClient, deleting.id);
+        }}
+      >
+        Its messages and files are deleted, and cannot be read again.
+      </Confirm>
     </div>
   );
 }

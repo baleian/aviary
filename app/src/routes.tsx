@@ -414,16 +414,6 @@ const chatIndex = createRoute({
   },
 });
 
-// The sessions of the space that have ended.
-const archived = createRoute({
-  getParentRoute: () => chat,
-  path: "archived",
-  component: lazyRouteComponent(
-    () => import("./surfaces/chat/Archived.tsx"),
-    "Archived",
-  ),
-});
-
 const newChat = createRoute({
   getParentRoute: () => chat,
   path: "new",
@@ -519,7 +509,7 @@ const routeTree = root.addChildren([
         providers.addChildren([newProvider, provider]),
         mcpServers.addChildren([newMcpServer, mcpServer]),
       ]),
-      chat.addChildren([chatIndex, newChat, archived, conversation]),
+      chat.addChildren([chatIndex, newChat, conversation]),
     ]),
     settings.addChildren([settingsIndex, appearance, account]),
     elsewhere,
