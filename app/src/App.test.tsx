@@ -191,6 +191,31 @@ test("lists the agents of the space by their names", async () => {
   expect(link.getAttribute("aria-current")).toBe("page");
 });
 
+test("finds an agent of a space with many by its name, by what it does, or by what runs it", async () => {
+  const user = userEvent.setup();
+  open("/s/platform/agents");
+  const list = await screen.findByRole("region", { name: "Agents" });
+  const names = () =>
+    within(list)
+      .queryAllByRole("listitem")
+      .map((row) => row.querySelector("b")!.textContent);
+  expect(names()).toHaveLength(28);
+  const find = within(list).getByRole("textbox", { name: "Find an agent" });
+  await user.type(find, "TRANSLAT");
+  expect(names()).toEqual(["translator"]);
+  await user.clear(find);
+  await user.type(find, "haiku");
+  expect(names()).toEqual([
+    "oncall-assistant",
+    "support-triager",
+    "translator",
+  ]);
+  await user.clear(find);
+  await user.type(find, "no such agent");
+  expect(names()).toEqual([]);
+  expect(within(list).getByText("None found")).toBeTruthy();
+});
+
 test("says that the space has no agents", async () => {
   open("/s/growth/agents");
   expect(await screen.findByText("No agents")).toBeTruthy();

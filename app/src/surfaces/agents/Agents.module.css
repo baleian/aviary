@@ -14,6 +14,19 @@
   }
 }
 
+/* What finds an agent stays at the top as the list scrolls under it. */
+.finding {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding-bottom: 4px;
+  background: var(--sheet);
+
+  & > label {
+    margin: 0 8px;
+  }
+}
+
 .agents {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 500px), 1fr));
