@@ -38,14 +38,19 @@
   }
 }
 
-/* The agents, and beside them what happened where there is room. */
+/* The agents, and beside them what waits for the person and what happened
+   where there is room. Where there is none, what waits comes first. */
 .grid {
   display: grid;
-  gap: 36px 56px;
+  gap: 32px 40px;
   align-items: start;
 
-  @container (min-width: 1280px) {
+  @container (min-width: 1040px) {
     grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+  }
+
+  @container (min-width: 1600px) {
+    column-gap: 56px;
   }
 }
 
@@ -79,15 +84,23 @@
   color: var(--ink-3);
 }
 
+/* The agents, a line each, in as many columns as have room: in a wide
+   window their lines do not stretch, and more of them show at once. */
 .agents {
   margin: 0;
   padding: 0;
+  column-width: 560px;
+  column-gap: 40px;
   list-style: none;
 
-  & li + li a::before {
+  & li {
+    break-inside: avoid;
+  }
+
+  & li a::after {
     position: absolute;
-    top: -0.5px;
     right: 10px;
+    bottom: -0.5px;
     left: 10px;
     height: 1px;
     background: var(--line);
@@ -97,9 +110,7 @@
   & a {
     position: relative;
     display: grid;
-    grid-template-columns:
-      minmax(150px, 230px) minmax(80px, 1fr) 64px minmax(96px, 132px)
-      32px;
+    grid-template-columns: minmax(150px, 1fr) 96px 64px 124px 32px;
     align-items: center;
     column-gap: 20px;
     height: 52px;
@@ -115,8 +126,9 @@
     }
   }
 
-  & li a:hover::before,
-  & li:hover + li a::before {
+  /* A line that is pointed at has no rule under it, nor over it. */
+  & li a:hover::after,
+  & li:has(+ li a:hover) a::after {
     background: none;
   }
 }
@@ -167,7 +179,7 @@
   background: color-mix(in srgb, var(--ink-2) 88%, transparent);
 
   &[data-state="idle"] {
-    background: var(--fill-3);
+    background: color-mix(in srgb, var(--ink-4) 60%, transparent);
   }
 
   &[data-state="queued"] {
@@ -185,11 +197,14 @@
   }
 }
 
+/* What the ticks mean, at the end of the agents' head. */
 .legend {
   display: flex;
+  flex: 1;
   flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 4px 14px;
-  margin: 10px 0 0;
+  margin: 0;
   color: var(--ink-3);
   font: var(--text-small);
 
@@ -360,9 +375,23 @@ a.review {
 
 /* Beside the agents: what waits for the person, over what happened. */
 .beside {
-  display: grid;
-  gap: 28px;
-  min-width: 0;
+  display: contents;
+}
+
+.needing {
+  order: -1;
+}
+
+@container (min-width: 1040px) {
+  .beside {
+    display: grid;
+    gap: 28px;
+    min-width: 0;
+  }
+
+  .needing {
+    order: 0;
+  }
 }
 
 /* A session that waits: its agent and its title, over what its turn asks. */

@@ -103,6 +103,30 @@ export function Overview() {
             <header className={styles.head}>
               <h2>Agents</h2>
               <span>{agents.length}</span>
+              {rows.length > 0 && (
+                <p className={styles.legend} aria-hidden>
+                  <span>
+                    <i data-state="ended" />
+                    Ended today
+                  </span>
+                  <span>
+                    <i data-state="idle" />
+                    Open
+                  </span>
+                  <span>
+                    <i data-state="queued" />
+                    Waits
+                  </span>
+                  <span>
+                    <i data-state="running" />
+                    Running
+                  </span>
+                  <span>
+                    <i data-state="needs" />
+                    Needs you
+                  </span>
+                </p>
+              )}
             </header>
             {rows.length === 0 ? (
               <p className={styles.none}>No agents</p>
@@ -113,32 +137,10 @@ export function Overview() {
                 ))}
               </ul>
             )}
-            <p className={styles.legend} aria-hidden>
-              <span>
-                <i data-state="ended" />
-                Ended today
-              </span>
-              <span>
-                <i data-state="idle" />
-                Open
-              </span>
-              <span>
-                <i data-state="queued" />
-                Waits
-              </span>
-              <span>
-                <i data-state="running" />
-                Running
-              </span>
-              <span>
-                <i data-state="needs" />
-                Needs you
-              </span>
-            </p>
           </section>
           <div className={styles.beside}>
             {needing.length > 0 && (
-              <section aria-label="Needs you">
+              <section aria-label="Needs you" className={styles.needing}>
                 <header className={styles.head}>
                   <h2>Needs you</h2>
                   <span>{needing.length}</span>
