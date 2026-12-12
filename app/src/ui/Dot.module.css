@@ -27,6 +27,10 @@
   background: var(--red);
 }
 
+.well {
+  background: var(--green);
+}
+
 @keyframes turn {
   to {
     rotate: 1turn;

@@ -19,3 +19,11 @@ export function refused(
 export function notFound(message: string): Response {
   return refused(404, "not_found", message);
 }
+
+export function forbidden(): Response {
+  return refused(
+    403,
+    "forbidden",
+    "your role in the space does not allow this",
+  );
+}

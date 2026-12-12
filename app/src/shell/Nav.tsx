@@ -1,8 +1,17 @@
 import { Link, linkOptions, type LinkOptions } from "@tanstack/react-router";
-import { Bird, CircleUser, type LucideIcon, Palette } from "lucide-react";
+import {
+  Bird,
+  CircleUser,
+  Cpu,
+  Info,
+  type LucideIcon,
+  Palette,
+  Plug,
+} from "lucide-react";
 import type { Me } from "../client/api.ts";
 import { Icon } from "../ui/Icon.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
+import { among } from "./among.ts";
 import styles from "./Nav.module.css";
 import { useMe, useSpace } from "./queries.ts";
 import { useArea } from "./settings.ts";
@@ -25,12 +34,39 @@ function inSpace(space: string): Place[] {
   ];
 }
 
-// One kind of settings takes the place of another, so that the address
-// before them stays the one that the person came from.
-const among = {
-  replace: true,
-  state: (state: { fromApp?: boolean }) => state,
-};
+// The kinds of the settings of the space.
+function inManage(space: string): Place[] {
+  return [
+    {
+      name: "Overview",
+      glyph: Info,
+      to: linkOptions({
+        to: "/s/$space/manage",
+        params: { space },
+        activeOptions: { exact: true },
+        ...among,
+      }),
+    },
+    {
+      name: "Model providers",
+      glyph: Cpu,
+      to: linkOptions({
+        to: "/s/$space/manage/providers",
+        params: { space },
+        ...among,
+      }),
+    },
+    {
+      name: "MCP servers",
+      glyph: Plug,
+      to: linkOptions({
+        to: "/s/$space/manage/mcp-servers",
+        params: { space },
+        ...among,
+      }),
+    },
+  ];
+}
 
 // The kinds of the app's settings. Where callers do not sign in, there is
 // no account.
@@ -54,13 +90,19 @@ function inSettings(me: Me): Place[] {
 }
 
 // Leads to what the space of the address has, or in settings to each kind
-// of them. Collapsed, it shows the icons alone.
+// of them: the app's, or the space's. Collapsed, it shows the icons alone.
 export function Nav({ collapsed = false }: { collapsed?: boolean }) {
   const space = useSpace();
   const me = useMe();
   const area = useArea();
   const places =
-    area === "settings" ? inSettings(me) : space ? inSpace(space.name) : [];
+    area === "settings"
+      ? inSettings(me)
+      : !space
+        ? []
+        : area === "space"
+          ? inManage(space.name)
+          : inSpace(space.name);
   if (places.length === 0) return null;
   return (
     <nav

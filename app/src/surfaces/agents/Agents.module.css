@@ -1,3 +1,19 @@
+/* The agents on a sheet, and beside it the one that is chosen. In a
+   window too narrow for both, the agent takes the place of the list. */
+.both {
+  display: flex;
+  flex: 1;
+  gap: 8px;
+  min-width: 0;
+  min-height: 0;
+
+  @media (max-width: 1180px) {
+    & > :first-child:has(+ section) {
+      display: none;
+    }
+  }
+}
+
 /* What finds an agent stays at the top as the list scrolls under it. */
 .finding {
   position: sticky;
@@ -30,6 +46,16 @@
   border-radius: var(--r-control);
   color: inherit;
   text-decoration: none;
+  transition: background var(--fast) var(--ease);
+
+  &:hover {
+    background: var(--fill);
+  }
+
+  /* The one that is open beside the list. */
+  &[aria-current] {
+    background: var(--fill-2);
+  }
 }
 
 .what {

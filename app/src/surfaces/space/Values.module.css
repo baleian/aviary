@@ -1,0 +1,29 @@
+/* How the key is kept, and beside that the key. */
+.key {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px;
+}
+
+/* A header in a line: its name, how its value is kept, the value, and
+   what removes it. What is wrong with it is under the line. */
+.headers {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+
+  & li {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 132px minmax(0, 1.2fr) 28px;
+    align-items: center;
+    gap: 8px;
+  }
+}
+
+.wrong {
+  grid-column: 1 / -1;
+  color: var(--red-ink);
+  font: var(--text-small);
+}

@@ -8,10 +8,12 @@ import {
   redirect,
   type RouterHistory,
 } from "@tanstack/react-router";
-import type { Api } from "./client/api.ts";
+import { type Api, ApiError } from "./client/api.ts";
 import type { SignIn } from "./client/signin.ts";
+import { Notice } from "./shell/Notice.tsx";
 import {
   Connecting,
+  Failure,
   NoSpaces,
   NoSuchPage,
   NoSuchSpace,
@@ -21,9 +23,24 @@ import {
   Waiting,
 } from "./shell/notices.tsx";
 import { meQuery, spacesQuery } from "./shell/queries.ts";
+import { editsIn } from "./shell/roles.ts";
 import { Window } from "./shell/Window.tsx";
-import { Agents, AgentsFailed } from "./surfaces/agents/Agents.tsx";
-import { agentsQuery } from "./surfaces/agents/queries.ts";
+import {
+  Agents,
+  AgentsFailed,
+  NoSuchAgent,
+} from "./surfaces/agents/Agents.tsx";
+import {
+  agentQuery,
+  agentsQuery,
+  harnessesQuery,
+} from "./surfaces/agents/queries.ts";
+import {
+  providerQuery,
+  providersQuery,
+  serverQuery,
+  serversQuery,
+} from "./surfaces/space/queries.ts";
 
 // What every route has: the server's API, what was read of it, and the
 // sign-in of the person who reads it.
@@ -34,6 +51,29 @@ export interface Context {
 }
 
 const root = createRootRouteWithContext<Context>()();
+
+// What a route reads, or that there is no such thing where the API says
+// so.
+async function found<T>(reading: Promise<T>): Promise<T> {
+  try {
+    return await reading;
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) throw notFound();
+    throw error;
+  }
+}
+
+// What a route shows when what it reads could not be read.
+const failed =
+  (title: string) =>
+  ({ error }: { error: unknown }) => <Failure title={title} error={error} />;
+
+// What a route shows when the address names something that is not there.
+const none = (title: string) => () => (
+  <Notice title={title}>
+    <p>It may have been deleted.</p>
+  </Notice>
+);
 
 // Where an identity provider sends a person back to. It completes their
 // sign-in, and goes on to where they were going.
@@ -112,6 +152,182 @@ const agents = createRoute({
   errorComponent: AgentsFailed,
 });
 
+// What the form of an agent reads: the space's providers, among which the
+// agent's is, its MCP servers, and the harnesses. Only the space's editors
+// register and change agents: the others are led to the agents.
+async function forAgent(
+  queryClient: QueryClient,
+  api: Api,
+  space: string,
+): Promise<void> {
+  await editing(queryClient, api, space, "/s/$space/agents");
+  await Promise.all([
+    queryClient.ensureQueryData(providersQuery(api, space)),
+    queryClient.ensureQueryData(serversQuery(api, space)),
+    queryClient.ensureQueryData(harnessesQuery(api)),
+  ]);
+}
+
+const newAgent = createRoute({
+  getParentRoute: () => agents,
+  path: "new",
+  loader: ({ context: { api, queryClient }, params }) =>
+    forAgent(queryClient, api, params.space),
+  component: lazyRouteComponent(
+    () => import("./surfaces/agents/AgentForm.tsx"),
+    "NewAgent",
+  ),
+});
+
+const agent = createRoute({
+  getParentRoute: () => agents,
+  path: "$agent",
+  loader: ({ context: { api, queryClient }, params }) =>
+    found(queryClient.ensureQueryData(agentQuery(api, params.agent))),
+  component: lazyRouteComponent(
+    () => import("./surfaces/agents/AgentView.tsx"),
+    "AgentView",
+  ),
+  notFoundComponent: NoSuchAgent,
+  errorComponent: failed("Could not load the agent"),
+});
+
+const editAgent = createRoute({
+  getParentRoute: () => agents,
+  path: "$agent/edit",
+  loader: async ({ context: { api, queryClient }, params }) => {
+    await forAgent(queryClient, api, params.space);
+    await found(queryClient.ensureQueryData(agentQuery(api, params.agent)));
+  },
+  component: lazyRouteComponent(
+    () => import("./surfaces/agents/AgentForm.tsx"),
+    "EditAgent",
+  ),
+  notFoundComponent: NoSuchAgent,
+  errorComponent: failed("Could not load the agent"),
+});
+
+// The settings of a space: what it is, and what it has registered. The app
+// reads them when the person opens them.
+const manage = createRoute({ getParentRoute: () => space, path: "manage" });
+
+const overview = createRoute({
+  getParentRoute: () => manage,
+  path: "/",
+  loader: ({ context: { api, queryClient }, params }) =>
+    queryClient.ensureQueryData(agentsQuery(api, params.space)),
+  component: lazyRouteComponent(
+    () => import("./surfaces/space/Overview.tsx"),
+    "Overview",
+  ),
+  pendingComponent: () => <Waiting title="Loading the space" />,
+  errorComponent: failed("Could not load the space"),
+});
+
+// The space's model providers: the list of them, and beside it the one of
+// the address, or a new one, which only the space's editors register.
+const providers = createRoute({
+  getParentRoute: () => manage,
+  path: "providers",
+  loader: ({ context: { api, queryClient }, params }) =>
+    Promise.all([
+      queryClient.ensureQueryData(providersQuery(api, params.space)),
+      queryClient.ensureQueryData(agentsQuery(api, params.space)),
+    ]),
+  component: lazyRouteComponent(
+    () => import("./surfaces/space/Providers.tsx"),
+    "Providers",
+  ),
+  pendingComponent: () => <Waiting title="Loading the model providers" />,
+  errorComponent: failed("Could not load the model providers"),
+});
+
+const newProvider = createRoute({
+  getParentRoute: () => providers,
+  path: "new",
+  loader: ({ context: { api, queryClient }, params }) =>
+    editing(queryClient, api, params.space, "/s/$space/manage/providers"),
+  component: lazyRouteComponent(
+    () => import("./surfaces/space/Providers.tsx"),
+    "NewProvider",
+  ),
+});
+
+const provider = createRoute({
+  getParentRoute: () => providers,
+  path: "$provider",
+  loader: ({ context: { api, queryClient }, params }) =>
+    found(queryClient.ensureQueryData(providerQuery(api, params.provider))),
+  component: lazyRouteComponent(
+    () => import("./surfaces/space/Providers.tsx"),
+    "OneProvider",
+  ),
+  notFoundComponent: none("No such model provider"),
+  errorComponent: failed("Could not load the model provider"),
+});
+
+// The space's MCP servers, likewise.
+const mcpServers = createRoute({
+  getParentRoute: () => manage,
+  path: "mcp-servers",
+  loader: ({ context: { api, queryClient }, params }) =>
+    Promise.all([
+      queryClient.ensureQueryData(serversQuery(api, params.space)),
+      queryClient.ensureQueryData(agentsQuery(api, params.space)),
+    ]),
+  component: lazyRouteComponent(
+    () => import("./surfaces/space/McpServers.tsx"),
+    "McpServers",
+  ),
+  pendingComponent: () => <Waiting title="Loading the MCP servers" />,
+  errorComponent: failed("Could not load the MCP servers"),
+});
+
+const newMcpServer = createRoute({
+  getParentRoute: () => mcpServers,
+  path: "new",
+  loader: ({ context: { api, queryClient }, params }) =>
+    editing(queryClient, api, params.space, "/s/$space/manage/mcp-servers"),
+  component: lazyRouteComponent(
+    () => import("./surfaces/space/McpServers.tsx"),
+    "NewMcpServer",
+  ),
+});
+
+const mcpServer = createRoute({
+  getParentRoute: () => mcpServers,
+  path: "$server",
+  loader: ({ context: { api, queryClient }, params }) =>
+    found(queryClient.ensureQueryData(serverQuery(api, params.server))),
+  component: lazyRouteComponent(
+    () => import("./surfaces/space/McpServers.tsx"),
+    "OneMcpServer",
+  ),
+  notFoundComponent: none("No such MCP server"),
+  errorComponent: failed("Could not load the MCP server"),
+});
+
+// Only a space's editors, and administrators, register what it has: the
+// others are led to where to says, which lists it.
+async function editing(
+  queryClient: QueryClient,
+  api: Api,
+  space: string,
+  to:
+    | "/s/$space/agents"
+    | "/s/$space/manage/providers"
+    | "/s/$space/manage/mcp-servers",
+) {
+  const [me, spaces] = await Promise.all([
+    queryClient.ensureQueryData(meQuery(api)),
+    queryClient.ensureQueryData(spacesQuery(api)),
+  ]);
+  const found = spaces.find((other) => other.name === space);
+  if (!found || !editsIn(me, found)) {
+    throw redirect({ to, params: { space }, replace: true });
+  }
+}
+
 // The settings of the app on this device, each kind at its address. The
 // app reads them when the person opens them.
 const settings = createRoute({
@@ -163,7 +379,15 @@ const routeTree = root.addChildren([
   callback,
   frame.addChildren([
     index,
-    space.addChildren([spaceIndex, agents]),
+    space.addChildren([
+      spaceIndex,
+      agents.addChildren([newAgent, agent, editAgent]),
+      manage.addChildren([
+        overview,
+        providers.addChildren([newProvider, provider]),
+        mcpServers.addChildren([newMcpServer, mcpServer]),
+      ]),
+    ]),
     settings.addChildren([settingsIndex, appearance, account]),
     elsewhere,
   ]),

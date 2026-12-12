@@ -1,5 +1,5 @@
 // An example of an installation, for development without one and for tests.
-import type { Agent, Me, Space } from "../client/api.ts";
+import type { Agent, McpServer, Me, Provider, Space } from "../client/api.ts";
 import { type Handler, notFound } from "./answer.ts";
 import { issuer } from "./provider.ts";
 
@@ -19,8 +19,24 @@ export const me: Me = {
   },
 };
 
+// The spaces that declare a secret store: the person edits two of them.
+const withStore = ["payments", "platform", "support"];
+
 export const spaces: Space[] = Object.entries(me.roles ?? {}).map(
-  ([name, role]) => ({ name, created_at: "2026-12-01T09:00:00Z", role }),
+  ([name, role]) => ({
+    name,
+    created_at: "2026-12-01T09:00:00Z",
+    role,
+    ...(withStore.includes(name) && {
+      secret_provider: {
+        vault: {
+          address: "https://vault.example.com",
+          mount: "secret",
+          path: `${name}/aviary`,
+        },
+      },
+    }),
+  }),
 );
 
 // An agent's name, description, harness, model, MCP servers and open
@@ -94,6 +110,23 @@ const registered: Record<string, Registered[]> = {
   ],
 };
 
+// The MCP servers that a space has besides those of its agents, so that a
+// space has many to choose among.
+const more = [
+  "calendar",
+  "design-files",
+  "docs-search",
+  "email",
+  "error-tracker",
+  "feature-flags",
+  "metrics",
+  "on-call",
+  "package-registry",
+  "spreadsheets",
+  "status-page",
+  "wiki",
+];
+
 // Which of a space's providers has the model: the first has OpenAI's, the
 // second Anthropic's, and the third those that run nearby.
 function providerOf(model: string): number {
@@ -134,6 +167,94 @@ export const agents: Agent[] = Object.entries(registered).flatMap(
     );
   },
 );
+
+// The MCP servers of each space: those that its agents use, in the order in
+// which the agents name them, and then the others, in the space that has
+// many agents.
+export const mcpServers: McpServer[] = Object.entries(registered).flatMap(
+  ([space, rows], spaceIndex) =>
+    [
+      ...new Set([
+        ...rows.flatMap((row) => row[4]),
+        ...(space === "platform" ? more : []),
+      ]),
+    ].map((name, index): McpServer => ({
+      id: id(3, spaceIndex, index),
+      space,
+      name,
+      created_at: "2026-12-01T09:00:00Z",
+      updated_at: "2026-12-01T09:00:00Z",
+      // One runs in the sandbox, and the others are at a gateway, which
+      // takes a token for each: a key of the space's secret store where the
+      // space has one.
+      ...(name === "browser"
+        ? { transport: "stdio", command: "npx", args: ["@example/browser"] }
+        : {
+            transport: "http",
+            url: `https://mcp.example.com/${name}`,
+            headers: [
+              {
+                name: "authorization",
+                secret: withStore.includes(space)
+                  ? { key: name }
+                  : { stored: true as const },
+              },
+            ],
+          }),
+    })),
+);
+
+// The model providers of each space that has agents: OpenAI's and
+// Anthropic's endpoints with their keys, one that runs nearby without a
+// key, and in one space a gateway that takes the token of each turn's
+// sender.
+export const providers: Provider[] = Object.entries(registered).flatMap(
+  ([space, rows], spaceIndex) => {
+    if (rows.length === 0) return [];
+    const stored = withStore.includes(space);
+    const at = { created_at: "2026-12-01T09:00:00Z" };
+    const listed: Omit<Provider, "id" | "space" | "updated_at">[] = [
+      {
+        name: "openai",
+        url: "https://api.openai.com/v1",
+        api_key: { secret: stored ? { key: "openai" } : { stored: true } },
+        ...at,
+      },
+      {
+        name: "anthropic",
+        url: "https://api.anthropic.com/v1",
+        headers: [{ name: "anthropic-version", value: "2023-06-01" }],
+        api_key: { secret: { stored: true } },
+        ...at,
+      },
+      { name: "local", url: "http://localhost:8000/v1", ...at },
+      ...(space === "platform"
+        ? [
+            {
+              name: "gateway",
+              url: "https://llm-gateway.example.com/platform/v1",
+              headers: [
+                { name: "x-team", value: "platform" },
+                { name: "x-gateway-key", secret: { key: "gateway" } },
+              ],
+              auth: "user_token",
+              ...at,
+            },
+          ]
+        : []),
+    ];
+    return listed.map((provider, index) => ({
+      id: id(2, spaceIndex, index),
+      space,
+      ...provider,
+      updated_at: provider.created_at,
+    }));
+  },
+);
+
+// The keys that the secret stores lack, of those that the spaces' values
+// name.
+export const missingKeys = ["pagerduty"];
 
 // Answers who the caller is, the spaces that they see, and the agents of a
 // space.

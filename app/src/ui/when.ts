@@ -1,0 +1,41 @@
+// How the app writes times and amounts, briefly.
+
+const clock = new Intl.DateTimeFormat("en-GB", {
+  hour: "2-digit",
+  minute: "2-digit",
+});
+const date = new Intl.DateTimeFormat("en-US", {
+  month: "short",
+  day: "numeric",
+});
+
+// The midnight that began the day of the time, on this device.
+function day(time: Date): number {
+  return new Date(
+    time.getFullYear(),
+    time.getMonth(),
+    time.getDate(),
+  ).getTime();
+}
+
+// How many days ago the time was: 0 for today.
+export function daysAgo(time: string, now = new Date()): number {
+  return Math.round((day(now) - day(new Date(time))) / 86_400_000);
+}
+
+// The day and the time of day: Today 14:17, or Dec 5, 14:17.
+export function dayAndTime(time: string, now = new Date()): string {
+  const ago = daysAgo(time, now);
+  const at = clock.format(new Date(time));
+  if (ago === 0) return `Today ${at}`;
+  if (ago === 1) return `Yesterday ${at}`;
+  return `${date.format(new Date(time))}, ${at}`;
+}
+
+// A number of tokens: 920, 18.4k, 258k, or 1.2M.
+export function amount(tokens: number): string {
+  if (tokens < 1000) return String(tokens);
+  const [value, unit] =
+    tokens < 999_950 ? [tokens / 1000, "k"] : [tokens / 1_000_000, "M"];
+  return `${value.toFixed(1).replace(/\.0$/, "")}${unit}`;
+}

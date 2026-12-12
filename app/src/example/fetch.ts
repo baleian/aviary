@@ -1,11 +1,13 @@
 import type { Fetch } from "../platform/platform.ts";
 import { type Handler, notFound, refused } from "./answer.ts";
+import { listen } from "./events.ts";
 import { introduce } from "./installation.ts";
 import { accessToken, issuer, provide } from "./provider.ts";
+import { register } from "./registry.ts";
 
 // The areas of the API that the example installation answers, asked in
 // turn.
-const areas: Handler[] = [introduce];
+const areas: Handler[] = [introduce, register, listen];
 
 // The example installation as a fetch: it answers the requests of the app
 // as the API would, and as the identity provider that its callers sign in

@@ -66,10 +66,15 @@ export function useSettings() {
   return settings;
 }
 
-// What the window shows: the app, or in its place the settings of the app.
-export function useArea(): "app" | "settings" {
+// What the window shows: the app, or in its place the settings of the app
+// or those of the space of the address.
+export function useArea(): "app" | "settings" | "space" {
   return useRouterState({
     select: ({ location: { pathname } }) =>
-      pathname.startsWith("/settings") ? "settings" : "app",
+      pathname.startsWith("/settings")
+        ? "settings"
+        : /^\/s\/[^/]+\/manage(\/|$)/.test(pathname)
+          ? "space"
+          : "app",
   });
 }

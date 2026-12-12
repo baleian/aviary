@@ -1,6 +1,6 @@
 import { Menu } from "@base-ui/react/menu";
-import { useNavigate } from "@tanstack/react-router";
-import { Check, ChevronsUpDown } from "lucide-react";
+import { Link, useNavigate } from "@tanstack/react-router";
+import { Check, ChevronsUpDown, Settings } from "lucide-react";
 import { Icon } from "../ui/Icon.tsx";
 import { Logo } from "../ui/Logo.tsx";
 import menu from "../ui/menu.module.css";
@@ -9,8 +9,9 @@ import { useSpace, useSpaces } from "./queries.ts";
 import { roleName } from "./roles.ts";
 import styles from "./SpaceSwitcher.module.css";
 
-// Names the space that the window shows, and goes to another. Without a
-// space to go to, it names the app. Collapsed, it shows the logo alone.
+// Names the space that the window shows, and goes to another, or to the
+// settings of the one that it shows. Without a space to go to, it names
+// the app. Collapsed, it shows the logo alone.
 export function SpaceSwitcher({ collapsed = false }: { collapsed?: boolean }) {
   const spaces = useSpaces();
   const space = useSpace();
@@ -75,6 +76,26 @@ export function SpaceSwitcher({ collapsed = false }: { collapsed?: boolean }) {
                 </Menu.RadioItem>
               ))}
             </Menu.RadioGroup>
+            {space && (
+              <>
+                <Menu.Separator className={menu.line} />
+                <Menu.Item
+                  className={menu.item}
+                  render={
+                    <Link
+                      to="/s/$space/manage"
+                      params={{ space: space.name }}
+                      state={{ fromApp: true }}
+                    />
+                  }
+                >
+                  <span className={menu.check}>
+                    <Icon glyph={Settings} />
+                  </span>
+                  Space settings
+                </Menu.Item>
+              </>
+            )}
           </Menu.Popup>
         </Menu.Positioner>
       </Menu.Portal>
