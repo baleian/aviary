@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/google/uuid"
@@ -97,7 +98,83 @@ func TestForkASession(t *testing.T) {
 	if status := s.request("DELETE", "/v1/sessions/"+forked.ID, "", nil); status != http.StatusOK {
 		t.Fatalf("end the fork: status %d", status)
 	}
-	if code := s.refused(http.StatusConflict, "POST", "/v1/sessions/"+forked.ID+"/fork", ""); code != "session_ended" {
-		t.Errorf("fork of a session that has ended: %s, want session_ended", code)
+	if code := s.refused(http.StatusConflict, "POST", "/v1/sessions/"+forked.ID+"/fork", ""); code != "no_snapshot" {
+		t.Errorf("fork of a session that has ended without its snapshot kept: %s, want no_snapshot", code)
+	}
+}
+
+// ended runs a turn in a new session of the agent and ends the session. It
+// returns the session as the end returns it, and the session's sandbox.
+func (s *supervisor) ended(agent string) (v1.Session, string) {
+	s.t.Helper()
+	remote := s.remote(agent, a2a.TransportProtocolHTTPJSON)
+	sent := tell(s.t, remote, saying("", "hello"))
+	given := s.service.TurnWith(s.t, string(sent.ID))
+	given.Tell("started", started)
+	given.Tell("finished", finished)
+	eventually(s.t, "the turn is recorded", func() bool { return s.recorded(sent.ID) })
+	var session v1.Session
+	if status := s.request("DELETE", "/v1/sessions/"+sent.ContextID, "", &session); status != http.StatusOK {
+		s.t.Fatalf("end: status %d", status)
+	}
+	return session, given.Sandbox
+}
+
+// An ended session's snapshot is kept, from which the session forks. The
+// snapshot goes with the session's record, and with its agent.
+func TestForkAnEndedSession(t *testing.T) {
+	t.Parallel()
+	s := install(t, func(config *driver.Config) { config.SnapshotRetention = time.Hour }).supervisor()
+	agent := s.agent()
+	session, made := s.ended(agent)
+	if session.Sandbox != "" || session.SnapshotUntil == nil || time.Until(*session.SnapshotUntil) < 50*time.Minute {
+		t.Errorf("ended session = %+v, want its sandbox gone and its snapshot kept for an hour", session)
+	}
+	// The snapshot is tagged by the name of the sandbox, where it was.
+	if s.service.State(made) != "" || s.service.Tags()[made] != made {
+		t.Errorf("after the end, the sandbox is %q and the tags are %v; want the sandbox gone and its snapshot tagged", s.service.State(made), s.service.Tags())
+	}
+	var forked v1.Session
+	if status := s.request("POST", "/v1/sessions/"+session.ID+"/fork", "", &forked); status != http.StatusCreated ||
+		forked.ForkedFrom != session.ID || forked.EndedAt != nil || forked.SnapshotUntil != nil {
+		t.Fatalf("fork of the ended session = %d, %+v", status, forked)
+	}
+	copied := sandbox.ID(sandbox.AtespaceOf(made), uuid.MustParse(forked.ID))
+	if s.service.From(copied) != made || s.service.Woken(copied) != 1 || len(s.service.Tags()) != 1 {
+		t.Errorf("the fork's sandbox is from %q and was woken %d times; tags %v; want it from the kept snapshot, which stays",
+			s.service.From(copied), s.service.Woken(copied), s.service.Tags())
+	}
+	if status := s.request("DELETE", "/v1/sessions/"+session.ID+"/record", "", nil); status != http.StatusNoContent {
+		t.Fatalf("delete the record: status %d", status)
+	}
+	if tags := s.service.Tags(); len(tags) != 0 {
+		t.Errorf("tags after the record's deletion: %v, want none", tags)
+	}
+
+	other := s.agent()
+	session, made = s.ended(other)
+	if status := s.request("DELETE", "/v1/agents/"+other, "", nil); status != http.StatusNoContent {
+		t.Fatalf("delete the agent: status %d", status)
+	}
+	eventually(t, "the snapshot of the deleted agent's session goes", func() bool {
+		var read v1.Session
+		s.request("GET", "/v1/sessions/"+session.ID, "", &read)
+		_, tagged := s.service.Tags()[made]
+		return read.SnapshotUntil == nil && !tagged
+	})
+}
+
+// A kept snapshot goes once its time is up, and the session no longer forks.
+func TestKeptSnapshotsExpire(t *testing.T) {
+	t.Parallel()
+	s := install(t, func(config *driver.Config) { config.SnapshotRetention = 100 * time.Millisecond }).supervisor()
+	session, _ := s.ended(s.agent())
+	eventually(t, "the snapshot goes", func() bool {
+		var read v1.Session
+		s.request("GET", "/v1/sessions/"+session.ID, "", &read)
+		return read.SnapshotUntil == nil && len(s.service.Tags()) == 0
+	})
+	if code := s.refused(http.StatusConflict, "POST", "/v1/sessions/"+session.ID+"/fork", ""); code != "no_snapshot" {
+		t.Errorf("fork of a session whose snapshot is gone: %s, want no_snapshot", code)
 	}
 }

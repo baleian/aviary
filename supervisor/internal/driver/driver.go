@@ -29,8 +29,10 @@ const (
 	recheck = 5 * time.Second
 	// nextTurns is the number of queued turns that a dispatch looks at.
 	nextTurns = 1000
-	// lulled caps the number of idle sandboxes that one look puts to sleep.
-	lulled = 1000
+	// lulled caps the number of idle sandboxes that one look puts to sleep,
+	// and dropped the number of snapshots that it deletes.
+	lulled  = 1000
+	dropped = 100
 	// placing is how long a dispatch waits to learn whether a worker took a
 	// waking sandbox. Substrate assigns the sandbox to a worker before it
 	// restores it there, and reports at once that no worker has room, so a
@@ -84,6 +86,10 @@ type Config struct {
 	// that its sandbox is deleted, and the session ends. Zero keeps it until
 	// the session is ended.
 	Retention time.Duration
+	// SnapshotRetention is how long the snapshot of an ended session's sandbox
+	// is kept after the sandbox is deleted, from which the session can be
+	// forked. Zero deletes the snapshot with the sandbox.
+	SnapshotRetention time.Duration
 	// MaxStartup limits the time from dispatch until the harness is ready for
 	// the message, which includes waking the sandbox on its worker. Zero means
 	// no limit.
@@ -273,10 +279,11 @@ func (d *Driver) Cancel(ctx context.Context, id uuid.UUID, by store.Person, name
 	return turn, nil
 }
 
-// EndSession ends the session and deletes its sandbox with its snapshot. It
-// returns the errors of store.EndSession. If the sandbox cannot be deleted,
-// the session still ends and the error is returned. The deletion is retried
-// when the session is ended again, and at every look at the sandboxes.
+// EndSession ends the session and deletes its sandbox, whose snapshot is kept
+// for SnapshotRetention. It returns the errors of store.EndSession. If the
+// sandbox cannot be deleted, the session still ends and the error is
+// returned. The deletion is retried when the session is ended again, and at
+// every look at the sandboxes.
 func (d *Driver) EndSession(ctx context.Context, id uuid.UUID) (store.Session, error) {
 	return d.endSession(ctx, id, "")
 }
@@ -288,18 +295,17 @@ func (d *Driver) endSession(ctx context.Context, id uuid.UUID, reason string) (s
 		return session, err
 	}
 	if session.Sandbox != "" {
-		if err := d.discard(ctx, session); err != nil {
+		if err := d.discard(ctx, session, true); err != nil {
 			return session, err
 		}
 	}
-	session.Sandbox, session.SandboxState = "", ""
-	return session, nil
+	return d.store.Session(ctx, id)
 }
 
 // DeleteSession deletes a session that has ended, with what is kept of it:
 // its turns, what was said in them, and the files that its messages named,
-// with their bytes. A sandbox that the session still has is deleted first.
-// It returns the errors of store.DeleteSession.
+// with their bytes. A sandbox or a snapshot that the session still has is
+// deleted first. It returns the errors of store.DeleteSession.
 func (d *Driver) DeleteSession(ctx context.Context, id uuid.UUID) error {
 	session, err := d.store.Session(ctx, id)
 	if err != nil {
@@ -311,8 +317,13 @@ func (d *Driver) DeleteSession(ctx context.Context, id uuid.UUID) error {
 	// A look at the sandboxes finds the one of an ended session by the
 	// session, so the sandbox goes before it.
 	if session.Sandbox != "" {
-		if err := d.discard(ctx, session); err != nil {
+		if err := d.discard(ctx, session, false); err != nil {
 			return err
+		}
+	}
+	if session.Snapshot != "" {
+		if err := d.sandboxes.DeleteTag(ctx, session.Snapshot); err != nil {
+			return fmt.Errorf("delete the snapshot of session %s: %w", id, err)
 		}
 	}
 	return d.store.DeleteSession(ctx, id, func(files []store.SessionFile) error {
@@ -326,8 +337,9 @@ func (d *Driver) DeleteSession(ctx context.Context, id uuid.UUID) error {
 }
 
 // DeleteAgent deletes the agent, which ends its sessions, and deletes their
-// sandboxes. It returns the errors of store.DeleteAgent. What cannot be
-// deleted is deleted at a later look at the sandboxes.
+// sandboxes and snapshots, since they can no longer be forked. It returns the
+// errors of store.DeleteAgent. What cannot be deleted is deleted at a later
+// look at the sandboxes.
 func (d *Driver) DeleteAgent(ctx context.Context, id uuid.UUID) (store.Agent, error) {
 	agent, ended, err := d.store.DeleteAgent(ctx, id)
 	if err != nil {
@@ -335,7 +347,7 @@ func (d *Driver) DeleteAgent(ctx context.Context, id uuid.UUID) (store.Agent, er
 	}
 	for _, session := range ended {
 		if session.Sandbox != "" {
-			if err := d.discard(ctx, session); err != nil {
+			if err := d.discard(ctx, session, false); err != nil {
 				slog.ErrorContext(ctx, "delete sandbox of ended session", "session", session.ID, "sandbox", session.Sandbox, "error", err)
 			}
 		}
@@ -343,9 +355,15 @@ func (d *Driver) DeleteAgent(ctx context.Context, id uuid.UUID) (store.Agent, er
 	return agent, nil
 }
 
-// discard deletes an ended session's sandbox, with its snapshot, and removes
-// it from the session.
-func (d *Driver) discard(ctx context.Context, session store.Session) error {
+// discard deletes an ended session's sandbox and removes it from the
+// session. If keep is set, the sandbox's snapshot is kept for
+// SnapshotRetention first, unless that is zero.
+func (d *Driver) discard(ctx context.Context, session store.Session, keep bool) error {
+	if keep && d.config.SnapshotRetention > 0 && session.Snapshot == "" {
+		if err := d.keep(ctx, session); err != nil {
+			return fmt.Errorf("keep the snapshot of session %s: %w", session.ID, err)
+		}
+	}
 	if err := d.sandboxes.Delete(ctx, session.Sandbox, ""); err != nil {
 		return fmt.Errorf("delete sandbox of session %s: %w", session.ID, err)
 	}

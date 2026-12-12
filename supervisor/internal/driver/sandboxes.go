@@ -25,8 +25,9 @@ func (d *Driver) orphaned() time.Duration {
 // have ended or expired, puts idle sandboxes to sleep, and reverts crashed
 // sandboxes. It also corrects the recorded state of a sandbox that something
 // else has put to sleep, woken or deleted, and puts to sleep the sandboxes
-// whose workers go away. Sandboxes of sessions that the store does not know
-// are left alone.
+// whose workers go away, and deletes the snapshots of ended sessions that are
+// no longer kept. Sandboxes of sessions that the store does not know are left
+// alone.
 func (d *Driver) look(ctx context.Context) {
 	d.evacuate(ctx)
 	// The sessions are read first, so that a sandbox that is not listed is
@@ -40,6 +41,7 @@ func (d *Driver) look(ctx context.Context) {
 	if d.config.Idle > 0 {
 		d.lull(ctx)
 	}
+	d.drop(ctx)
 }
 
 // compare brings the sandboxes in line with sessions, the sessions that had
@@ -116,7 +118,7 @@ func (d *Driver) evacuate(ctx context.Context) {
 func (d *Driver) tend(ctx context.Context, session store.Session, made sandbox.Sandbox) {
 	switch {
 	case session.EndedAt != nil:
-		if err := d.discard(ctx, session); err != nil {
+		if err := d.discard(ctx, session, true); err != nil {
 			slog.ErrorContext(ctx, "delete sandbox of ended session", "session", session.ID, "sandbox", made.Name, "error", err)
 			return
 		}

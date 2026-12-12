@@ -36,6 +36,9 @@ func sessionShown(session store.Session, last *store.Turn) v1.Session {
 	if session.ForkedFrom != uuid.Nil {
 		shown.ForkedFrom = session.ForkedFrom.String()
 	}
+	if session.Snapshot != "" {
+		shown.SnapshotUntil = session.SnapshotUntil
+	}
 	if last != nil {
 		turn := turnShown(*last)
 		shown.LastTurn = &turn
@@ -391,6 +394,9 @@ func (a *api) endSession(w http.ResponseWriter, r *http.Request) error {
 	return a.respondSession(w, r, session)
 }
 
+// errNoSnapshot refuses to fork an ended session whose snapshot is gone.
+var errNoSnapshot = refusal(http.StatusConflict, "no_snapshot", "the session's snapshot is no longer kept, so it cannot be forked")
+
 // forkSession opens a session that goes on from the session's last turn,
 // owned by the caller, and returns it. Whoever may read the session may fork
 // it.
@@ -403,6 +409,8 @@ func (a *api) forkSession(w http.ResponseWriter, r *http.Request) error {
 	switch {
 	case errors.Is(err, driver.ErrNoSandbox):
 		return errNoSandbox
+	case errors.Is(err, driver.ErrNoSnapshot):
+		return errNoSnapshot
 	case errors.Is(err, sandbox.ErrNoWorker):
 		return errNoRoom
 	case errors.Is(err, sandbox.ErrCrashed), errors.Is(err, sandbox.ErrOperating):

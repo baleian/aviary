@@ -27,8 +27,8 @@ a context over [A2A](./a2a.md), and its ID is that context's.
 | `DELETE /v1/sessions/{session}/workspace` | Deletes a file of the workspace, or a directory with everything in it. |
 | `GET /v1/sessions/{session}/workspace/archive` | Sends a directory of the workspace as a ZIP file. |
 | `POST /v1/sessions/{session}/fork` | Opens a [fork](#forks) of the session, which goes on from its last turn, and returns it: `201 Created`. |
-| `DELETE /v1/sessions/{session}` | Ends the session, deletes its sandbox, and returns it. `409 session_busy` while a turn of it has not ended. Ending a session that has ended deletes its sandbox if that failed before. |
-| `DELETE /v1/sessions/{session}/record` | Deletes what is kept of a session that has ended: the session, its turns with what was said in them, and the files that its messages named. `204 No Content`, or `409 session_not_ended` for a session that has not ended. A deleted record cannot be read again. |
+| `DELETE /v1/sessions/{session}` | Ends the session, deletes its sandbox, whose snapshot is kept for `sandbox.snapshotRetentionSeconds` to [fork](#forks) the session from, and returns it. `409 session_busy` while a turn of it has not ended. Ending a session that has ended deletes its sandbox if that failed before. |
+| `DELETE /v1/sessions/{session}/record` | Deletes what is kept of a session that has ended: the session, its turns with what was said in them, the files that its messages named, and its snapshot. `204 No Content`, or `409 session_not_ended` for a session that has not ended. A deleted record cannot be read again. |
 
 Where callers sign in, a session is its owner's, whose token sent its first
 message, and each turn runs as its sender. The editors and members of the
@@ -82,6 +82,7 @@ first page.
 | `sandbox` | The state of the session's sandbox: `awake`, `asleep`, or `lost`, for a sandbox that is gone while the session goes on: its next turn gets a new one. Empty while the session has none. |
 | `parent_session`, `root_session` | For a session that an agent opened over A2A: the session from which the agent called, and the first session of the chain, which a client opened. |
 | `forked_from` | For a [fork](#forks): the session that it was forked from, until that session's record is deleted. |
+| `snapshot_until` | For a session that has ended: until when the snapshot of its sandbox is kept, from which the session can be [forked](#forks). |
 | `last_turn` | The session's newest [turn](#turns), without `sender`, `message`, `items`, `incomplete` and what the agent forgot. |
 | `mcp_servers` | The [MCP servers](#mcp-servers) on for the session's next turns, each with its `id` and `name`. None once the session has ended. |
 | `usage` | The [usage](#turns) of the session's turns that have ended, summed, with `thought_tokens`, `cached_read_tokens` and `cached_write_tokens` once a turn reported them. |
@@ -93,11 +94,13 @@ a session. It has copies of the session's turns, with what was said and done
 in them, of the files that their messages named, and of the MCP servers that
 the session turned on or off. Its sandbox is made from a snapshot of the
 session's: the agent remembers the conversation and finds the files as they
-were. From then on, the two sessions go their own ways. The session's
+were. From then on, the two sessions go their own ways. An open session's
 sandbox is put to sleep, and the fork's sleeps until its first message.
 
 A session forks only from its last turn, while none of its turns runs or
-waits. Who may read a session may fork it, and the fork is theirs. A fork of
+waits. A session that has ended forks while its snapshot is kept, until its
+`snapshot_until`. Who may read a session may fork it, and the fork is
+theirs. A fork of
 a session whose sandbox was made before the agent's harness changed starts
 the new harness with the files alone, from which the harness reads the
 conversation back.
@@ -105,10 +108,10 @@ conversation back.
 | Status | Code | Means |
 | --- | --- | --- |
 | 409 | `session_busy` | A turn of the session has not ended. |
-| 409 | `session_ended` | The session has ended. |
 | 409 | `no_sandbox` | The session has no sandbox. |
+| 409 | `no_snapshot` | The session has ended, and its snapshot is no longer kept. |
 | 503 | `no_room` | No worker has room to make the fork's sandbox. |
-| 503 | `sandbox_busy` | The session's sandbox cannot be put to sleep now. |
+| 503 | `sandbox_busy` | The session's sandbox cannot be put to sleep now, or the snapshot of an ended session is still being kept. |
 
 ## MCP servers
 

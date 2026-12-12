@@ -95,6 +95,12 @@ returning *;
 -- name: DeleteAgent :one
 update agents set deleted_at = now(), provider_id = null where id = @id returning *;
 
+-- name: ExpireAgentSnapshots :exec
+-- Has the kept snapshots of the agent's sessions deleted, since the sessions
+-- can no longer be forked.
+update sessions set snapshot_until = now()
+where agent_id = @agent_id and snapshot is not null and snapshot_until > now();
+
 -- name: ListAgentMcpServers :many
 -- Returns the MCP servers of the agents, with their names, in the order of
 -- the servers.
@@ -352,6 +358,23 @@ update sessions set root_id = null where root_id = @id;
 
 -- name: DeleteSession :exec
 delete from sessions where id = @id;
+
+-- name: KeepSnapshot :exec
+-- Records the tag that keeps the snapshot of the session's sandbox, for the
+-- seconds from now.
+update sessions set snapshot = @snapshot::text, snapshot_until = now() + make_interval(secs => @seconds::float8)
+where id = @id;
+
+-- name: ListExpiredSnapshots :many
+-- Lists the sessions whose snapshots are no longer kept, the longest expired
+-- first.
+select id, snapshot::text as snapshot from sessions
+where snapshot is not null and snapshot_until <= now()
+order by snapshot_until limit @max;
+
+-- name: ForgetSnapshot :exec
+-- Removes the snapshot from the session if it is still the one.
+update sessions set snapshot = null, snapshot_until = null where id = @id and snapshot = @snapshot::text;
 
 -- name: ForkPoint :one
 -- Returns the seq of the session's last turn, how many of its turns have not
@@ -795,9 +818,11 @@ join agents on agents.id = sessions.agent_id
 where agents.space_id = @space_id and turns.ended_at is null;
 
 -- name: CountSandboxesOfSpace :one
+-- Counts the sessions of the space's agents that have a sandbox or a kept
+-- snapshot.
 select count(*) from sessions
 join agents on agents.id = sessions.agent_id
-where agents.space_id = @space_id and sessions.sandbox is not null;
+where agents.space_id = @space_id and (sessions.sandbox is not null or sessions.snapshot is not null);
 
 -- name: CreateFile :exec
 insert into files (id, agent_id, name, media_type, size, uploader_issuer, uploader_subject)

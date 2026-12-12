@@ -134,7 +134,8 @@
       "properties": {
         "resources": {"$ref": "#/$defs/resources"},
         "idleSeconds": {"type": "integer", "minimum": 0},
-        "retentionSeconds": {"type": "integer", "minimum": 0}
+        "retentionSeconds": {"type": "integer", "minimum": 0},
+        "snapshotRetentionSeconds": {"type": "integer", "minimum": 0}
       }
     },
     "egress": {

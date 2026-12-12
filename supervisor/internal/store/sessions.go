@@ -192,6 +192,39 @@ func (s *Store) DeleteSession(ctx context.Context, id uuid.UUID, deleteBytes fun
 	return tx.Commit(ctx)
 }
 
+// KeepSnapshot records that the tag with the ID keeps the snapshot of the
+// ended session's sandbox, for kept from now.
+func (s *Store) KeepSnapshot(ctx context.Context, id uuid.UUID, tag string, kept time.Duration) error {
+	return s.queries.KeepSnapshot(ctx, db.KeepSnapshotParams{ID: id, Snapshot: tag, Seconds: kept.Seconds()})
+}
+
+// KeptSnapshot is the snapshot of a session's sandbox that is kept, as the
+// ID of the tag that holds it.
+type KeptSnapshot struct {
+	SessionID uuid.UUID
+	Snapshot  string
+}
+
+// ExpiredSnapshots returns up to limit snapshots that are no longer kept, the
+// longest expired first.
+func (s *Store) ExpiredSnapshots(ctx context.Context, limit int) ([]KeptSnapshot, error) {
+	rows, err := s.queries.ListExpiredSnapshots(ctx, int32(limit))
+	if err != nil {
+		return nil, err
+	}
+	expired := make([]KeptSnapshot, len(rows))
+	for i, row := range rows {
+		expired[i] = KeptSnapshot{SessionID: row.ID, Snapshot: row.Snapshot}
+	}
+	return expired, nil
+}
+
+// ForgetSnapshot removes the snapshot from the session, unless the session
+// has another one by now.
+func (s *Store) ForgetSnapshot(ctx context.Context, kept KeptSnapshot) error {
+	return s.queries.ForgetSnapshot(ctx, db.ForgetSnapshotParams{ID: kept.SessionID, Snapshot: kept.Snapshot})
+}
+
 // SessionFiles returns the files that the messages of the session's turns
 // named.
 func (s *Store) SessionFiles(ctx context.Context, id uuid.UUID) ([]SessionFile, error) {
@@ -224,17 +257,13 @@ type Fork struct {
 	Files map[uuid.UUID]uuid.UUID
 }
 
-// ForkPoint returns the seq of the last turn of a session that can be forked
-// now. It returns ErrNotFound if there is no such session, ErrSessionEnded if
-// it has ended, ErrSessionBusy if one of its turns has not ended, and
+// ForkPoint returns the seq of the last turn of a session, from which the
+// session can be forked now. It returns ErrNotFound if there is no such
+// session, ErrSessionBusy if one of its turns has not ended, and
 // ErrUnrecorded if one has no record yet.
 func (s *Store) ForkPoint(ctx context.Context, id uuid.UUID) (int, error) {
-	session, err := s.Session(ctx, id)
-	if err != nil {
+	if _, err := s.Session(ctx, id); err != nil {
 		return 0, err
-	}
-	if session.EndedAt != nil {
-		return 0, ErrSessionEnded
 	}
 	return forkPoint(ctx, s.queries, id)
 }
@@ -256,8 +285,8 @@ func forkPoint(ctx context.Context, queries *db.Queries, id uuid.UUID) (int, err
 // ForkSession opens the fork of the session with the ID: a session of its
 // agent, with its title and its usage, copies of its turns with what was said
 // in them, and the MCP servers that it turned on or off. It returns
-// ErrNotFound if there is no such session, ErrSessionEnded if it has ended,
-// and ErrSessionBusy if it has had a turn since fork.Seq.
+// ErrNotFound if there is no such session, and ErrSessionBusy if it has had a
+// turn since fork.Seq.
 func (s *Store) ForkSession(ctx context.Context, id uuid.UUID, fork Fork) (Session, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -265,16 +294,12 @@ func (s *Store) ForkSession(ctx context.Context, id uuid.UUID, fork Fork) (Sessi
 	}
 	defer tx.Rollback(ctx)
 	queries := s.queries.WithTx(tx)
-	// The lock keeps messages out of the session until the fork is open.
-	row, err := queries.LockSession(ctx, id)
-	if errors.Is(err, pgx.ErrNoRows) {
+	// The lock keeps messages out of the session, and the session's record in
+	// place, until the fork is open.
+	if _, err := queries.LockSession(ctx, id); errors.Is(err, pgx.ErrNoRows) {
 		return Session{}, ErrNotFound
-	}
-	if err != nil {
+	} else if err != nil {
 		return Session{}, err
-	}
-	if row.EndedAt != nil {
-		return Session{}, ErrSessionEnded
 	}
 	seq, err := forkPoint(ctx, queries, id)
 	if errors.Is(err, ErrUnrecorded) || err == nil && seq != fork.Seq {
@@ -506,6 +531,9 @@ func sessionFrom(row db.Session) Session {
 	}
 	if row.ForkedFrom != nil {
 		session.ForkedFrom = *row.ForkedFrom
+	}
+	if row.Snapshot != nil {
+		session.Snapshot, session.SnapshotUntil = *row.Snapshot, row.SnapshotUntil
 	}
 	session.Depth = int(row.Depth)
 	if row.OwnerIssuer != nil && row.OwnerSubject != nil {

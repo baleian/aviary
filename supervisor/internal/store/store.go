@@ -257,6 +257,11 @@ type Session struct {
 	// ForkedFrom is the session that this one was forked from, or uuid.Nil
 	// if it was not, or if that session is deleted.
 	ForkedFrom uuid.UUID
+	// Snapshot is the ID of the tag that keeps the snapshot of an ended
+	// session's sandbox until SnapshotUntil, from which the session can be
+	// forked. It is empty if no snapshot is kept.
+	Snapshot      string
+	SnapshotUntil *time.Time
 	// Owner is the person or service that opened the session where callers
 	// sign in. It is zero for a session opened where they do not.
 	Owner Person

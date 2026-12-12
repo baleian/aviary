@@ -113,6 +113,8 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 	must("Files", err)
 	_, err = st.UnnamedFiles(ctx, time.Now(), 10)
 	must("UnnamedFiles", err)
+	_, err = st.ExpiredSnapshots(ctx, 10)
+	must("ExpiredSnapshots", err)
 	_, err = st.RecordTurn(ctx, turn.ID, []json.RawMessage{json.RawMessage(`{"type": "message", "text": "Hi!"}`)}, false)
 	must("RecordTurn", err)
 	_, err = st.TurnItems(ctx, turn.ID)

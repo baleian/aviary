@@ -98,7 +98,7 @@ Aviary is at an early stage and has only run on a local cluster.
   earlier message. That may come once ACP lets a client fork a harness's
   session at a given point: see its
   [session fork RFD](https://agentclientprotocol.com/rfds/session-fork).
-- **No copy of an ended session's files.** The sandbox is deleted with its
-  snapshot.
+- **An ended session's files last as long as its snapshot.** They are
+  deleted with the snapshot, after `sandbox.snapshotRetentionSeconds`.
 - **Tested only on a local cluster.** Aviary has not run on a cloud
   provider's Kubernetes or under load.

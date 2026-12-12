@@ -50,6 +50,7 @@ seconds or bytes is a whole number.
 | `sandbox.resources` | `limits: {cpu: "2", memory: 2Gi}` | The size of a sandbox on its worker, by its CPU and memory limits, both required. |
 | `sandbox.idleSeconds` | `300` | Seconds without a running turn after which a session is put to sleep. A turn that has waited this long for a person's answer sleeps too. `0`: a session sleeps only when another needs its room. |
 | `sandbox.retentionSeconds` | `0` | Seconds after its last message after which a session ends, and its sandbox is deleted. `0`: sessions end only when they are ended. |
+| `sandbox.snapshotRetentionSeconds` | `2592000` | Seconds that the snapshot of an ended session's sandbox is kept after the sandbox is deleted, while the session can be [forked](./api/sessions.md#forks). `0`: the snapshot is deleted with the sandbox. |
 
 ## Egress
 

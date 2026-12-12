@@ -145,8 +145,9 @@ func (s *Store) ReplaceAgent(ctx context.Context, agent Agent) (Agent, error) {
 }
 
 // DeleteAgent marks the agent as deleted and ends its sessions that have not
-// ended, with the reason EndAgentDeleted. It returns the agent and the
-// sessions that it ended, including their sandboxes. An agent that is
+// ended, with the reason EndAgentDeleted. The snapshots kept of its sessions
+// expire at once. It returns the agent and the sessions that it ended,
+// including their sandboxes. An agent that is
 // already deleted is returned unchanged, without sessions. DeleteAgent
 // returns ErrNotFound if there is no such agent, and ErrSessionBusy if a turn
 // of one of its sessions has not ended.
@@ -189,6 +190,9 @@ func (s *Store) DeleteAgent(ctx context.Context, id uuid.UUID) (Agent, []Session
 		return Agent{}, nil, err
 	}
 	if row, err = queries.DeleteAgent(ctx, id); err != nil {
+		return Agent{}, nil, err
+	}
+	if err := queries.ExpireAgentSnapshots(ctx, id); err != nil {
 		return Agent{}, nil, err
 	}
 	ended := make([]Session, len(rows))

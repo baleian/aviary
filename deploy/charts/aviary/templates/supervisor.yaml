@@ -123,6 +123,8 @@ spec:
               value: {{ .Values.sandbox.idleSeconds | int64 | quote }}
             - name: AVIARY_SANDBOX_RETENTION_SECONDS
               value: {{ .Values.sandbox.retentionSeconds | int64 | quote }}
+            - name: AVIARY_SANDBOX_SNAPSHOT_RETENTION_SECONDS
+              value: {{ .Values.sandbox.snapshotRetentionSeconds | int64 | quote }}
             - name: AVIARY_SANDBOX_HOSTS
               value: {{ .Values.egress.allowedHosts | toJson | quote }}
             - name: AVIARY_SANDBOX_LOCALHOST

@@ -434,8 +434,8 @@ func TestForkSession(t *testing.T) {
 	if _, err := st.EndSession(ctx, session.ID, ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.ForkPoint(ctx, session.ID); !errors.Is(err, store.ErrSessionEnded) {
-		t.Errorf("ForkPoint of a session that has ended = %v, want ErrSessionEnded", err)
+	if seq, err := st.ForkPoint(ctx, session.ID); err != nil || seq != 1 {
+		t.Errorf("ForkPoint of a session that has ended = %d, %v; want its last turn", seq, err)
 	}
 	var deleted []store.SessionFile
 	if err := st.DeleteSession(ctx, session.ID, func(files []store.SessionFile) error { deleted = files; return nil }); err != nil {
@@ -449,6 +449,63 @@ func TestForkSession(t *testing.T) {
 	}
 	if files, err := st.Files(ctx, []uuid.UUID{copied}); err != nil || len(files) != 1 {
 		t.Errorf("copy of the file after the session's deletion = %+v, %v; want it kept", files, err)
+	}
+}
+
+// The snapshot of an ended session's sandbox is kept until a time, after
+// which it is listed to be deleted. The snapshots of a deleted agent's
+// sessions are listed at once, and a space waits for its snapshots to go.
+func TestKeptSnapshots(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	ended := func() store.Session {
+		t.Helper()
+		session, err := st.EndSession(ctx, st.session(), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return session
+	}
+	kept, gone := ended(), ended()
+	if err := st.KeepSnapshot(ctx, kept.ID, "session-kept", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.KeepSnapshot(ctx, gone.ID, "session-gone", -time.Second); err != nil {
+		t.Fatal(err)
+	}
+	read, err := st.Session(ctx, kept.ID)
+	if err != nil || read.Snapshot != "session-kept" || read.SnapshotUntil == nil || time.Until(*read.SnapshotUntil) < 50*time.Minute {
+		t.Errorf("session with a kept snapshot = %+v, %v; want it kept for an hour", read, err)
+	}
+	expired, err := st.ExpiredSnapshots(ctx, 10)
+	if err != nil || !slices.Equal(expired, []store.KeptSnapshot{{SessionID: gone.ID, Snapshot: "session-gone"}}) {
+		t.Fatalf("ExpiredSnapshots = %+v, %v; want the snapshot whose time is up", expired, err)
+	}
+	if err := st.ForgetSnapshot(ctx, store.KeptSnapshot{SessionID: gone.ID, Snapshot: "another"}); err != nil {
+		t.Fatal(err)
+	}
+	if again, err := st.ExpiredSnapshots(ctx, 10); err != nil || len(again) != 1 {
+		t.Errorf("ExpiredSnapshots after forgetting another snapshot = %+v, %v; want the session's still", again, err)
+	}
+	if err := st.ForgetSnapshot(ctx, expired[0]); err != nil {
+		t.Fatal(err)
+	}
+	if read, err := st.Session(ctx, gone.ID); err != nil || read.Snapshot != "" || read.SnapshotUntil != nil {
+		t.Errorf("session whose snapshot is forgotten = %+v, %v", read, err)
+	}
+
+	agent, err := st.Agent(ctx, kept.AgentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if count, err := st.SandboxesOfSpace(ctx, agent.Space); err != nil || count != 1 {
+		t.Errorf("SandboxesOfSpace = %d, %v; want the session whose snapshot is kept", count, err)
+	}
+	if _, _, err := st.DeleteAgent(ctx, agent.ID); err != nil {
+		t.Fatal(err)
+	}
+	if expired, err := st.ExpiredSnapshots(ctx, 10); err != nil || len(expired) != 1 || expired[0].SessionID != kept.ID {
+		t.Errorf("ExpiredSnapshots after the agent's deletion = %+v, %v; want its session's", expired, err)
 	}
 }
 

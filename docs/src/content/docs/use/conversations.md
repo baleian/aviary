@@ -52,7 +52,8 @@ the harness continues where it left off.
 A fork is a new session that goes on from the last turn of another, with
 its conversation, the agent's memory and the files in its sandbox. From
 then on the two go their own ways: fork a session to try another direction
-and keep the first. A session forks while none of its turns runs. See
+and keep the first. A session forks while none of its turns runs, and once
+it has ended, for as long as its snapshot is kept. See
 [Forks](../reference/api/sessions.md#forks) in the API reference.
 
 ## Open a shell in the sandbox
@@ -99,9 +100,10 @@ aviary sessions delete 0193a8b0-4f1c-7b22-8e6d-91a3c5f7e2b4
 Where callers [sign in](../operate/sign-in.md#sessions), the list has the
 sessions of everyone in the agent's space, and `--mine` only yours.
 
-Ending a session deletes its sandbox, files and snapshot, which cannot be
-recovered. An installation can also end sessions that have been idle for
-too long: see
+Ending a session deletes its sandbox. The sandbox's snapshot, with the
+agent's memory and the files, is kept for 30 days by default, while the
+session can be forked, and then deleted. An installation can also end
+sessions that have been idle for too long: see
 [When sessions end](../operate/storage.md#when-sessions-end).
 
 What is said in each turn, including the agent's thoughts and tool calls, is

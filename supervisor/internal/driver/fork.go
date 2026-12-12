@@ -21,16 +21,21 @@ const (
 	recorded  = 50 * time.Millisecond
 )
 
+// ErrNoSnapshot means that an ended session's snapshot is no longer kept.
+var ErrNoSnapshot = errors.New("the session's snapshot is not kept")
+
 // Fork opens a session that goes on from the last turn of the session with
 // the ID: a session of the same agent, owned by owner where callers sign in,
 // with copies of the session's turns, of the files that their messages named,
-// and of its sandbox, with the agent's memory and the files there. The
-// session's sandbox is put to sleep. Fork returns the errors of
-// store.ForkPoint and store.ForkSession, ErrNoSandbox if the session has no
-// sandbox, sandbox.ErrCrashed if its sandbox has crashed,
-// sandbox.ErrOperating if its sandbox is busy with another operation or wakes
-// up meanwhile, and sandbox.ErrNoWorker if no worker has room for the new
-// sandbox.
+// and of its sandbox, with the agent's memory and the files there. An open
+// session's sandbox is put to sleep, and an ended session's kept snapshot is
+// copied. Fork returns the errors of store.ForkPoint and store.ForkSession,
+// store.ErrAgentDeleted if the session's agent is deleted, ErrNoSandbox if
+// an open session has no sandbox, ErrNoSnapshot if an ended session's
+// snapshot is not kept, sandbox.ErrCrashed if the sandbox has crashed,
+// sandbox.ErrOperating if it is busy with another operation, as while it
+// wakes up or the snapshot of its ended session is being kept, and
+// sandbox.ErrNoWorker if no worker has room for the new sandbox.
 func (d *Driver) Fork(ctx context.Context, id uuid.UUID, owner store.Person) (store.Session, error) {
 	session, err := d.store.Session(ctx, id)
 	if err != nil {
@@ -40,46 +45,32 @@ func (d *Driver) Fork(ctx context.Context, id uuid.UUID, owner store.Person) (st
 	if err != nil {
 		return store.Session{}, err
 	}
-	if session.Sandbox == "" || session.SandboxState == store.SandboxLost {
-		return store.Session{}, ErrNoSandbox
-	}
-	seen, err := d.sandboxes.Sandbox(ctx, session.Sandbox)
-	switch {
-	case errors.Is(err, sandbox.ErrNotFound), err == nil && seen.State == sandbox.Lost:
-		return store.Session{}, ErrNoSandbox
-	case err != nil:
-		return store.Session{}, err
-	case seen.State == sandbox.Crashed:
-		return store.Session{}, fmt.Errorf("sandbox %s: %w", session.Sandbox, sandbox.ErrCrashed)
-	}
 	agent, err := d.store.Agent(ctx, session.AgentID)
 	if err != nil {
 		return store.Session{}, err
+	}
+	if agent.DeletedAt != nil {
+		return store.Session{}, store.ErrAgentDeleted
 	}
 	fork := store.Fork{Seq: seq, Owner: owner, Files: map[uuid.UUID]uuid.UUID{}}
 	if fork.ID, err = uuid.NewV7(); err != nil {
 		return store.Session{}, err
 	}
-	request := sandbox.Request{Session: fork.ID, Atespace: sandbox.AtespaceOf(session.Sandbox), Harness: agent.Harness}
-	fork.Sandbox = sandbox.ID(request.Atespace, fork.ID)
-
 	// What a fork that fails has made goes, even if the request is cancelled.
 	undo := context.WithoutCancel(ctx)
-	if err := d.sandboxes.Suspend(ctx, session.Sandbox, true); err != nil {
-		return store.Session{}, err
-	}
-	if err := d.store.SetSandboxState(ctx, id, session.Sandbox, store.SandboxAsleep); err != nil {
-		return store.Session{}, err
-	}
-	tag, err := d.sandboxes.Tag(ctx, session.Sandbox, "fork-"+fork.ID.String())
+	tag, made, err := d.snapshotOf(ctx, session, fork.ID)
 	if err != nil {
 		return store.Session{}, err
 	}
-	defer func() {
-		if err := d.sandboxes.DeleteTag(undo, tag); err != nil {
-			slog.ErrorContext(ctx, "delete the tag of a fork", "session", fork.ID, "tag", tag, "error", err)
-		}
-	}()
+	if made {
+		defer func() {
+			if err := d.sandboxes.DeleteTag(undo, tag); err != nil {
+				slog.ErrorContext(ctx, "delete the tag of a fork", "session", fork.ID, "tag", tag, "error", err)
+			}
+		}()
+	}
+	request := sandbox.Request{Session: fork.ID, Atespace: sandbox.AtespaceOf(tag), Harness: agent.Harness}
+	fork.Sandbox = sandbox.ID(request.Atespace, fork.ID)
 	var copied []string
 	fail := func(err error) (store.Session, error) {
 		if err := d.sandboxes.Delete(undo, fork.Sandbox, ""); err != nil {
@@ -123,6 +114,43 @@ func (d *Driver) Fork(ctx context.Context, id uuid.UUID, owner store.Person) (st
 	}
 	slog.InfoContext(ctx, "session forked", "session", forked.ID, "from", id, "sandbox", fork.Sandbox)
 	return forked, nil
+}
+
+// snapshotOf returns the tag of the snapshot from which to fork the session,
+// and whether it made the tag for the fork. An ended session has the tag that
+// keeps its snapshot. An open session's sandbox is put to sleep, and its
+// snapshot is copied into a new tag.
+func (d *Driver) snapshotOf(ctx context.Context, session store.Session, fork uuid.UUID) (string, bool, error) {
+	if session.EndedAt != nil {
+		switch {
+		case session.Snapshot != "":
+			return session.Snapshot, false, nil
+		case session.Sandbox != "":
+			// The snapshot of its sandbox is being kept.
+			return "", false, fmt.Errorf("sandbox %s: %w", session.Sandbox, sandbox.ErrOperating)
+		}
+		return "", false, ErrNoSnapshot
+	}
+	if session.Sandbox == "" || session.SandboxState == store.SandboxLost {
+		return "", false, ErrNoSandbox
+	}
+	seen, err := d.sandboxes.Sandbox(ctx, session.Sandbox)
+	switch {
+	case errors.Is(err, sandbox.ErrNotFound), err == nil && seen.State == sandbox.Lost:
+		return "", false, ErrNoSandbox
+	case err != nil:
+		return "", false, err
+	case seen.State == sandbox.Crashed:
+		return "", false, fmt.Errorf("sandbox %s: %w", session.Sandbox, sandbox.ErrCrashed)
+	}
+	if err := d.sandboxes.Suspend(ctx, session.Sandbox, true); err != nil {
+		return "", false, err
+	}
+	if err := d.store.SetSandboxState(ctx, session.ID, session.Sandbox, store.SandboxAsleep); err != nil {
+		return "", false, err
+	}
+	tag, err := d.sandboxes.Tag(ctx, session.Sandbox, "fork-"+fork.String())
+	return tag, err == nil, err
 }
 
 // forkPoint returns the session's last turn as store.ForkPoint does. A turn

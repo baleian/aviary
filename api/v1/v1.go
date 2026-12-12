@@ -320,6 +320,9 @@ type Session struct {
 	// ForkedFrom is the session that this one was forked from, unless that
 	// session's record is deleted.
 	ForkedFrom string `json:"forked_from,omitempty"`
+	// SnapshotUntil is, for a session that has ended, until when the
+	// snapshot of its sandbox is kept, from which it can be forked.
+	SnapshotUntil *time.Time `json:"snapshot_until,omitempty"`
 	// Owner is who opened the session, where callers sign in. Only the
 	// owner and administrators send to the session, answer and cancel its
 	// turns, title it and end it.
