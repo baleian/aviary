@@ -62,7 +62,7 @@
   }
 }
 
-/* A session's line, with what ends or deletes it over its end. */
+/* A session's line, with its menu over its end. */
 .line {
   position: relative;
 }
@@ -86,23 +86,22 @@
     color var(--fast) var(--ease);
 
   .line:hover &,
-  &:focus-visible {
+  &:focus-visible,
+  &[data-popup-open] {
     opacity: 1;
   }
 
-  &:hover {
+  &:hover,
+  &[data-popup-open] {
     background: var(--fill-2);
     color: var(--ink-1);
-  }
-
-  &[data-deletes]:hover {
-    color: var(--red-ink);
   }
 }
 
 /* When the newest message came makes room for it. */
 .line:hover:has(.act) .row > :last-child,
-.line:has(.act:focus-visible) .row > :last-child {
+.line:has(.act:focus-visible) .row > :last-child,
+.line:has(.act[data-popup-open]) .row > :last-child {
   visibility: hidden;
 }
 

@@ -443,7 +443,7 @@ const opened: Record<string, Opened[]> = {
     ["backend-engineer", "Move the cron jobs off the old host", 20200, ada, [said("Move the cron jobs off the old host.", "All nine jobs run on the new host. The old crontab is empty.")], { ended: 20100 }],
     ["reviewer", "Review: retry budget for the mailer", 21500, ada, [said("Review the retry budget for the mailer.", "The budget resets per message, so a burst still retries without bound.")], { ended: 21400 }],
     ["docs-writer", "10월 릴리스 노트 초안", 30200, ada, [said("10월 릴리스 노트 초안을 써줘.", "초안을 `notes/2026-10.md`에 두었습니다.")], { ended: 30100 }],
-    ["incident-scribe", "Postmortem: checkout outage", 41000, others[0]!, [said("Write the postmortem of the checkout outage.", "The postmortem is in `incidents/2026-11-02.md`.")], { ended: 40900 }],
+    ["incident-scribe", "Postmortem: checkout outage", 45000, others[0]!, [said("Write the postmortem of the checkout outage.", "The postmortem is in `incidents/2026-11-02.md`.")], { ended: 44900 }],
     ["qa-runner", "Nightly regression, Nov 12", 38000, others[2]!, [said("Run the nightly regression suite.", "All 187 tests passed.")], { ended: 36500, reason: "expired" }],
     // What a client opened that gave its sessions no titles.
     ...Array.from({ length: 40 }, (_, index): Opened => ["qa-runner", "", 14400 + index * 1440, others[2]!, [said("Run the nightly regression suite.", `All ${212 + index} tests passed.`)]]),
@@ -458,6 +458,11 @@ const opened: Record<string, Opened[]> = {
 
 // The turns of each session, by its ID, oldest first.
 export const turns = new Map<string, Turn[]>();
+
+// How long, in minutes, the snapshot of an ended session is kept, and how
+// many sessions were forked.
+const kept = 30 * 24 * 60;
+let forked = 0;
 
 export const sessions: Session[] = Object.entries(opened).flatMap(
   ([space, rows], spaceIndex) =>
@@ -536,11 +541,16 @@ export const sessions: Session[] = Object.entries(opened).flatMap(
         created_at: told[0]!.created_at,
         active_at: last.created_at,
         owner,
-        // A session that has ended has no sandbox.
+        // A session that has ended has no sandbox, but keeps its snapshot
+        // for a while, unless its agent was deleted.
         ...(over
           ? {
               ended_at: ago(over.ended),
               ...(over.reason && { end_reason: over.reason }),
+              ...(over.reason !== "agent_deleted" &&
+                over.ended < kept && {
+                  snapshot_until: ago(over.ended - kept),
+                }),
             }
           : { sandbox: last.state === "running" ? "awake" : "asleep" }),
         last_turn: {
@@ -564,9 +574,9 @@ export const sessions: Session[] = Object.entries(opened).flatMap(
 );
 
 // Attends to the requests about sessions: lists them, reads one with its
-// turns or follows its events, gives one a title, ends it, deletes what is
-// kept of one that has ended, and turns the MCP servers of its next turns
-// on and off.
+// turns or follows its events, gives one a title, forks it, ends it, deletes
+// what is kept of one that has ended, and turns the MCP servers of its next
+// turns on and off.
 export const attend: Handler = (url, init) => {
   const { pathname, searchParams } = url;
   const method = init?.method ?? "GET";
@@ -599,7 +609,7 @@ export const attend: Handler = (url, init) => {
     );
   }
   const asked =
-    /^\/v1\/sessions\/([^/]+)(?:\/(turns|events|record|mcp-servers)(?:\/([^/]+))?)?$/.exec(
+    /^\/v1\/sessions\/([^/]+)(?:\/(turns|events|record|fork|mcp-servers)(?:\/([^/]+))?)?$/.exec(
       pathname,
     );
   if (!asked) return null;
@@ -630,11 +640,17 @@ export const attend: Handler = (url, init) => {
     if ((turns.get(session.id) ?? []).some((turn) => !ended(turn))) {
       return refused(409, "session_busy", "a turn of the session runs");
     }
-    session.ended_at ??= new Date().toISOString();
+    if (!session.ended_at) {
+      session.ended_at = new Date().toISOString();
+      session.snapshot_until = new Date(
+        Date.now() + kept * 60_000,
+      ).toISOString();
+    }
     delete session.sandbox;
     changed(session);
     return Response.json(session);
   }
+  if (method === "POST" && part === "fork") return fork(session);
   if (method === "DELETE" && part === "record") {
     if (!me.admin && session.owner?.subject !== me.subject) return forbidden();
     if (!session.ended_at) {
@@ -653,6 +669,52 @@ export const attend: Handler = (url, init) => {
   }
   return null;
 };
+
+// Opens a session that goes on from the session's last turn, with copies of
+// its turns, owned by the person.
+function fork(session: Session): Response {
+  const told = turns.get(session.id) ?? [];
+  if (told.some((turn) => !ended(turn))) {
+    return refused(409, "session_busy", "the session has an unfinished turn");
+  }
+  if (session.ended_at && !session.snapshot_until) {
+    return refused(
+      409,
+      "no_snapshot",
+      "the session's snapshot is no longer kept, so it cannot be forked",
+    );
+  }
+  if (!session.ended_at && !session.sandbox) {
+    return refused(
+      409,
+      "no_sandbox",
+      "the session has no sandbox: its next message gets one",
+    );
+  }
+  const at = new Date().toISOString();
+  const copy: Session = {
+    ...structuredClone(session),
+    id: id(10, 0, forked++),
+    created_at: at,
+    active_at: at,
+    owner: { issuer: me.issuer!, subject: me.subject!, name: me.name },
+    forked_from: session.id,
+    sandbox: "asleep",
+  };
+  delete copy.ended_at;
+  delete copy.end_reason;
+  delete copy.snapshot_until;
+  const copies = told.map((turn) => ({
+    ...structuredClone(turn),
+    id: id(11, 0, forked++),
+  }));
+  if (copy.last_turn)
+    copy.last_turn.id = copies.at(-1)?.id ?? copy.last_turn.id;
+  sessions.push(copy);
+  turns.set(copy.id, copies);
+  changed(copy);
+  return Response.json(copy, { status: 201 });
+}
 
 // Turns an MCP server of the agent's space on or off for the session's
 // next turns, or gives it its agent's again.

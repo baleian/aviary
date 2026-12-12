@@ -41,8 +41,6 @@ test("reads a session: what was said, with what was done folded", async () => {
     /^\/s\/platform\/chat\/[0-9a-f-]+$/,
   );
   expect(within(session).getByText("backend-engineer")).toBeTruthy();
-  // How its sandbox is, at its head.
-  expect(within(session).getByText("Awake")).toBeTruthy();
   const turns = within(session).getAllByRole("article");
   expect(turns).toHaveLength(3);
 
@@ -416,22 +414,23 @@ test("writes a line with Shift and Enter, and sends nothing empty", async () => 
 });
 
 test("lets only its owner write to a session", async () => {
+  const user = userEvent.setup();
   open("/s/payments/chat/" + "0193a8b0-0004-7000-8000-000200000001");
   const session = await screen.findByRole("region", {
     name: "Reconcile the ledger for November",
   });
   expect(within(session).queryByRole("textbox")).toBeNull();
-  // Nor do others give it another title, or end it.
+  // Nor do others give it another title, or end it: they fork it.
   expect(
     within(session).getByRole("heading", {
       name: "Reconcile the ledger for November",
     }),
   ).toBeTruthy();
-  expect(
-    within(session).queryByRole("button", {
-      name: "Reconcile the ledger for November",
-    }),
-  ).toBeNull();
+  await user.click(
+    within(session).getByRole("button", { name: "Session menu" }),
+  );
+  expect(await screen.findAllByRole("menuitem")).toHaveLength(1);
+  expect(screen.getByRole("menuitem", { name: "Fork" })).toBeTruthy();
 });
 
 test("shows what another client sends to the open session, as the agent answers", async () => {

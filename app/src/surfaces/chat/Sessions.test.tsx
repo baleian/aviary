@@ -22,16 +22,29 @@ const fizz = sessions.find((other) => other.title === "Fizz buzz in Go")!;
 
 const paper = "Summarize the retrieval paper";
 
-// Chooses from the menu of the title at the head of the conversation.
+// Chooses from the menu beside the title at the head of the conversation.
 async function fromTitle(
   user: ReturnType<typeof userEvent.setup>,
   title: string,
   item: string,
 ) {
   const session = await screen.findByRole("region", { name: title });
-  await user.click(within(session).getByRole("button", { name: title }));
+  await user.click(
+    within(session).getByRole("button", { name: "Session menu" }),
+  );
   await user.click(await screen.findByRole("menuitem", { name: item }));
   return session;
+}
+
+// Chooses from the menu of the session's line in the list.
+async function fromLine(
+  user: ReturnType<typeof userEvent.setup>,
+  title: string,
+  item: string,
+) {
+  const line = within(sidebar().getByText(title).closest("div")!);
+  await user.click(line.getByRole("button", { name: "Session menu" }));
+  await user.click(await screen.findByRole("menuitem", { name: item }));
 }
 
 test("lists the sessions of the space: those that wait first, then by day", async () => {
@@ -309,9 +322,9 @@ test("gives a session another title at the head of its conversation", async () =
     within(session).getByRole("textbox", { name: "Title" }),
     "Never{Escape}",
   );
-  // The keyboard is back on the title.
+  // The keyboard is back on the menu.
   expect(document.activeElement).toBe(
-    within(session).getByRole("button", { name: paper }),
+    within(session).getByRole("button", { name: "Session menu" }),
   );
 
   await fromTitle(user, paper, "Rename");
@@ -364,7 +377,9 @@ test("ends a session once the person has said that they mean it", async () => {
   await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
   // No one writes to a session that has ended, or ends it again.
   expect(within(session).queryByRole("textbox")).toBeNull();
-  await user.click(within(session).getByRole("button", { name: paper }));
+  await user.click(
+    within(session).getByRole("button", { name: "Session menu" }),
+  );
   expect(await screen.findByRole("menuitem", { name: "Rename" })).toBeTruthy();
   expect(screen.queryByRole("menuitem", { name: "End session" })).toBeNull();
 });
@@ -392,7 +407,9 @@ test("says why a session did not end, and ends none while a turn of it goes on",
   const waits = sessions.find((other) => other.title === title)!;
   open(`/s/platform/chat/${waits.id}`);
   const session = await screen.findByRole("region", { name: title });
-  await user.click(within(session).getByRole("button", { name: title }));
+  await user.click(
+    within(session).getByRole("button", { name: "Session menu" }),
+  );
   expect(
     (await screen.findByRole("menuitem", { name: "End session" })).getAttribute(
       "aria-disabled",
@@ -432,19 +449,34 @@ test("keeps the sessions that have ended out of the list, and turns the list to 
     "Nightly regression, Nov 12",
     "Postmortem: checkout outage",
   ]);
-  expect(sidebar().getAllByRole("button", { name: "Delete" })).toHaveLength(3);
+  // Another's line forks the session while its snapshot is kept, and
+  // deletes nothing.
+  const lineOf = (title: string) =>
+    within(sidebar().getByText(title).closest("div")!);
+  await user.click(
+    lineOf("Nightly regression, Nov 12").getByRole("button", {
+      name: "Session menu",
+    }),
+  );
+  expect(await screen.findAllByRole("menuitem")).toHaveLength(1);
+  expect(screen.getByRole("menuitem", { name: "Fork" })).toBeTruthy();
+  await user.keyboard("{Escape}");
+  expect(
+    lineOf("Postmortem: checkout outage").queryByRole("button", {
+      name: "Session menu",
+    }),
+  ).toBeNull();
 
   // What is kept of one is deleted once the person has said that they mean
   // it.
-  const line = within(sidebar().getByText(cron).closest("div")!);
-  await user.click(line.getByRole("button", { name: "Delete" }));
+  await fromLine(user, cron, "Delete");
   const asked = await screen.findByRole("alertdialog", {
     name: `Delete “${cron}”?`,
   });
   await user.click(within(asked).getByRole("button", { name: "Cancel" }));
   await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
   expect(titles()).toContain(cron);
-  await user.click(line.getByRole("button", { name: "Delete" }));
+  await fromLine(user, cron, "Delete");
   await user.click(
     within(await screen.findByRole("alertdialog")).getByRole("button", {
       name: "Delete",
@@ -459,7 +491,9 @@ test("keeps the sessions that have ended out of the list, and turns the list to 
   const session = await screen.findByRole("region", { name: review });
   expect(await within(session).findByText("Ended")).toBeTruthy();
   expect(within(session).queryByRole("textbox")).toBeNull();
-  await user.click(within(session).getByRole("button", { name: review }));
+  await user.click(
+    within(session).getByRole("button", { name: "Session menu" }),
+  );
   await user.click(await screen.findByRole("menuitem", { name: "Delete" }));
   await user.click(
     within(
@@ -499,8 +533,8 @@ test("ends a session from its line in the list, unless a turn of it goes on", as
   const user = userEvent.setup();
   open("/s/support/agents");
   const title = "Sort this morning's tickets";
-  const line = within((await screen.findByText(title)).closest("div")!);
-  await user.click(line.getByRole("button", { name: "End session" }));
+  await screen.findByText(title);
+  await fromLine(user, title, "End session");
   const asked = await screen.findByRole("alertdialog", {
     name: `End “${title}”?`,
   });
@@ -515,7 +549,7 @@ test("ends a session from its line in the list, unless a turn of it goes on", as
   expect(await sidebar().findByText(title)).toBeTruthy();
   cleanup();
 
-  // A session whose turn goes on has nothing that ends it there.
+  // A session whose turn goes on has nothing that ends or forks it there.
   const busy = sessions.find(
     (session) =>
       session.owner?.subject === me.subject &&

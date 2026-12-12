@@ -1,38 +1,24 @@
-/* The title is as far from what is before it as a title without a menu. */
-.heading {
-  margin-left: -6px;
-}
-
-/* The title, which opens its menu. */
-.title {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  max-width: 100%;
-  height: 28px;
-  padding: 0 6px;
+/* The button beside the title that opens its menu. */
+.more {
+  display: grid;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  margin-left: -4px;
+  padding: 0;
+  place-items: center;
   border: 0;
-  border-radius: var(--r-control);
+  border-radius: var(--r-chip);
   background: none;
-  color: inherit;
-  font: inherit;
-  letter-spacing: inherit;
-  transition: background var(--fast) var(--ease);
-
-  & span {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  & svg {
-    flex: none;
-    color: var(--ink-3);
-  }
+  color: var(--ink-3);
+  transition:
+    background var(--fast) var(--ease),
+    color var(--fast) var(--ease);
 
   &:hover,
   &[data-popup-open] {
     background: var(--fill);
+    color: var(--ink-1);
   }
 }
 

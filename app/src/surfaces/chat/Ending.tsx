@@ -51,8 +51,8 @@ export function Ending({
       }}
     >
       {to === "end"
-        ? "Its sandbox is deleted, with everything in it."
-        : "Its messages and files are deleted, and cannot be read again."}
+        ? "Its sandbox is deleted."
+        : "Its messages, files and snapshot are deleted, and cannot be read or forked again."}
     </Confirm>
   );
 }

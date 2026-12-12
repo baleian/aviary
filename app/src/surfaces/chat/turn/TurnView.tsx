@@ -9,7 +9,10 @@ import type {
 } from "../../../client/api.ts";
 import { useApi } from "../../../shell/queries.ts";
 import { Dot } from "../../../ui/Dot.tsx";
+import { Fork as ForkGlyph } from "../../../ui/glyphs.tsx";
+import { Icon } from "../../../ui/Icon.tsx";
 import { Prose } from "../../../ui/Prose.tsx";
+import { Tooltip } from "../../../ui/Tooltip.tsx";
 import { amount, lasted } from "../../../ui/when.ts";
 import { Carried } from "../files/Carried.tsx";
 import { carried, given } from "../files/shown.ts";
@@ -27,9 +30,10 @@ import styles from "./TurnView.module.css";
 // still waits for its turn, and onAnswer answers a request of a turn with
 // one of its options: both for those who may act in the session. So is
 // onAgain, which sends the message of a turn that failed or waited too
-// long again. Each is told the turn, and a turn that is given what it was
-// given before is not drawn again: a conversation is drawn anew for every
-// piece that one of its turns is told.
+// long again. Each is told the turn. onFork forks the session from the turn,
+// its last. A turn that is given what it was given before is not drawn
+// again: a conversation is drawn anew for every piece that one of its turns
+// is told.
 export const TurnView = memo(function TurnView({
   turn,
   mine,
@@ -38,6 +42,7 @@ export const TurnView = memo(function TurnView({
   onCancel,
   onAnswer,
   onAgain,
+  onFork,
 }: {
   turn: Turn;
   mine: boolean;
@@ -46,6 +51,7 @@ export const TurnView = memo(function TurnView({
   onCancel?: (turn: string) => void;
   onAnswer?: (turn: string, request: string, option: string) => Promise<void>;
   onAgain?: (turn: Turn) => Promise<void>;
+  onFork?: () => Promise<unknown>;
 }) {
   const { parts } = turn.message;
   const text = parts.flatMap((part) => part.text ?? []).join("\n");
@@ -142,6 +148,7 @@ export const TurnView = memo(function TurnView({
           stoppedBy={stoppedBy}
           answers={onAnswer !== undefined}
           onAgain={onAgain}
+          onFork={onFork}
         />
       </div>
     </article>
@@ -149,18 +156,21 @@ export const TurnView = memo(function TurnView({
 });
 
 // How the turn is, under what the agent said: that it goes on, how it
-// ended if not well, and what it took if it did. What a turn waits for is
-// above, with the answers to give, for those who answer.
+// ended if not well, and what it took if it did, with what forks the
+// session from it. What a turn waits for is above, with the answers to
+// give, for those who answer.
 function Outcome({
   turn,
   stoppedBy,
   answers,
   onAgain,
+  onFork,
 }: {
   turn: Turn;
   stoppedBy?: string;
   answers: boolean;
   onAgain?: (turn: Turn) => Promise<void>;
+  onFork?: () => Promise<unknown>;
 }) {
   return (
     <>
@@ -206,8 +216,40 @@ function Outcome({
           ]
             .filter(Boolean)
             .join(" · ")}
+          {onFork && <Fork onFork={onFork} />}
         </p>
       )}
+    </>
+  );
+}
+
+// Forks the session, and says why if the server did not.
+function Fork({ onFork }: { onFork: () => Promise<unknown> }) {
+  const [forking, setForking] = useState(false);
+  const [refused, setRefused] = useState<string>();
+  return (
+    <>
+      <Tooltip label="Fork">
+        <button
+          type="button"
+          className={styles.act}
+          disabled={forking}
+          onClick={() => {
+            setForking(true);
+            setRefused(undefined);
+            onFork()
+              .catch((error: unknown) =>
+                setRefused(
+                  error instanceof Error ? error.message : String(error),
+                ),
+              )
+              .finally(() => setForking(false));
+          }}
+        >
+          <Icon glyph={ForkGlyph} size={12} />
+        </button>
+      </Tooltip>
+      {refused && <span className={styles.refused}>Not forked: {refused}</span>}
     </>
   );
 }

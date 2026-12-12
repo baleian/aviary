@@ -1,13 +1,15 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { Archive, Trash2 } from "lucide-react";
+import { Archive, CircleStop, Trash2 } from "lucide-react";
 import { useState } from "react";
 import type { Me, Session } from "../../client/api.ts";
 import { useApi, useMe, useSpace } from "../../shell/queries.ts";
 import { actsIn } from "../../shell/roles.ts";
 import { useSettings } from "../../shell/settings.ts";
+import { Fork } from "../../ui/glyphs.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { Mark } from "../../ui/Mark.tsx";
+import { MoreMenu } from "../../ui/MoreMenu.tsx";
 import { useSeen } from "../../ui/seen.ts";
 import { Segmented } from "../../ui/Segmented.tsx";
 import { Tooltip } from "../../ui/Tooltip.tsx";
@@ -15,6 +17,7 @@ import { daysAgo } from "../../ui/when.ts";
 import { agentsQuery } from "../agents/queries.ts";
 import { AgentFilter } from "./AgentFilter.tsx";
 import { Ending } from "./Ending.tsx";
+import { forkable, useFork } from "./fork.ts";
 import { sessionsQuery } from "./queries.ts";
 import styles from "./SessionList.module.css";
 import { SessionState } from "./SessionState.tsx";
@@ -28,8 +31,8 @@ const whose = [
 // wait for a person first, and then by the day of their newest message. It
 // has the sessions of the agents that the person chose, or of all, and
 // where callers sign in the person's own, or everyone's. The list turns to
-// those that have ended. Those who may act in a session end it from its
-// line, and delete what is kept of one that has ended.
+// those that have ended. A menu on a session's line forks the session, and
+// ends it, or deletes what is kept of one that has ended.
 export function SessionList() {
   const space = useSpace();
   if (!space) return null;
@@ -63,6 +66,7 @@ function Sessions({ space }: { space: string }) {
     to: "end" | "delete";
   }>();
   const [asking, setAsking] = useState(false);
+  const fork = useFork(space);
   const ask = (session: Session, to: "end" | "delete") => {
     setAsked({ session, to });
     setAsking(true);
@@ -117,6 +121,11 @@ function Sessions({ space }: { space: string }) {
           </button>
         </p>
       )}
+      {fork.isError && (
+        <p className={styles.note} role="alert">
+          Not forked: {fork.error.message}
+        </p>
+      )}
       {sessions.isSuccess && listed.length === 0 && (
         <p className={styles.note}>
           {archived ? "No archived sessions" : "No sessions"}
@@ -139,34 +148,12 @@ function Sessions({ space }: { space: string }) {
                 </span>
                 <SessionState session={session} />
               </Link>
-              {/* What ends a session, or deletes one that has ended, shows
-                  as the pointer or the keyboard comes to its line. A
-                  session does not end while a turn of it goes on. */}
-              {actsIn(me, session) &&
-                (session.ended_at ? (
-                  <Tooltip label="Delete">
-                    <button
-                      type="button"
-                      className={styles.act}
-                      data-deletes=""
-                      onClick={() => ask(session, "delete")}
-                    >
-                      <Icon glyph={Trash2} size={14} />
-                    </button>
-                  </Tooltip>
-                ) : (
-                  (!session.last_turn || session.last_turn.ended_at) && (
-                    <Tooltip label="End session">
-                      <button
-                        type="button"
-                        className={styles.act}
-                        onClick={() => ask(session, "end")}
-                      >
-                        <Icon glyph={Archive} size={14} />
-                      </button>
-                    </Tooltip>
-                  )
-                ))}
+              <More
+                session={session}
+                forking={fork.isPending}
+                onFork={() => fork.mutate(session)}
+                onAsk={(to) => ask(session, to)}
+              />
             </div>
           ))}
         </section>
@@ -193,6 +180,67 @@ function Sessions({ space }: { space: string }) {
         onClose={() => setAsking(false)}
       />
     </div>
+  );
+}
+
+// The menu over the end of a session's line, as the pointer or the
+// keyboard comes to it. It forks the session for whoever reads it, and for
+// those who may act in the session ends it, or deletes what is kept of one
+// that has ended. A session does not end or fork while a turn of it goes on.
+function More({
+  session,
+  forking,
+  onFork,
+  onAsk,
+}: {
+  session: Session;
+  forking: boolean;
+  onFork: () => void;
+  onAsk: (to: "end" | "delete") => void;
+}) {
+  const me = useMe();
+  const acts = actsIn(me, session);
+  return (
+    <MoreMenu
+      label="Session menu"
+      className={styles.act}
+      align="end"
+      groups={[
+        forkable(session)
+          ? [
+              {
+                name: "Fork",
+                glyph: Fork,
+                key: "F",
+                disabled: forking,
+                run: onFork,
+              },
+            ]
+          : [],
+        !acts
+          ? []
+          : session.ended_at
+            ? [
+                {
+                  name: "Delete",
+                  glyph: Trash2,
+                  key: "⌫",
+                  danger: true,
+                  run: () => onAsk("delete"),
+                },
+              ]
+            : !session.last_turn || session.last_turn.ended_at
+              ? [
+                  {
+                    name: "End session",
+                    glyph: CircleStop,
+                    key: "E",
+                    run: () => onAsk("end"),
+                  },
+                ]
+              : [],
+      ]}
+    />
   );
 }
 
