@@ -47,6 +47,14 @@ default, or sooner when another session needs its room. A snapshot holds its
 sandbox, which then uses no CPU or memory. The next message wakes it, and
 the harness continues where it left off.
 
+## Fork a session
+
+A fork is a new session that goes on from the last turn of another, with
+its conversation, the agent's memory and the files in its sandbox. From
+then on the two go their own ways: fork a session to try another direction
+and keep the first. A session forks while none of its turns runs. See
+[Forks](../reference/api/sessions.md#forks) in the API reference.
+
 ## Open a shell in the sandbox
 
 ```bash

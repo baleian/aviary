@@ -96,7 +96,7 @@ a role:
 | `GET /v1/spaces/{space}/events` | The space's editors and members. |
 | An agent's card, a message that begins a session, and uploading a file for a message | The space's editors and members. |
 | `GET /v1/files/{file}` | Who may read the session that named the file, and before a message names it, who uploaded it. |
-| Sessions: listing and reading them, their turns and tasks, and following them, and reading the files of their workspaces | The space's editors and members. |
+| Sessions: listing and reading them, their turns and tasks, and following them, reading the files of their workspaces, and forking them | The space's editors and members. |
 | A session: sending to it, answering its approval requests, cancelling its tasks, titling it, running commands in its sandbox, changing the files of its workspace, ending it and deleting its record | The session's owner. |
 | A session's MCP servers: turning them on and off | The session's owner, if an editor of the space. |
 

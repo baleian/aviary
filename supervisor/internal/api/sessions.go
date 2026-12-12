@@ -16,7 +16,9 @@ import (
 	"github.com/google/uuid"
 
 	v1 "aviary/api/v1"
+	"aviary/supervisor/internal/driver"
 	"aviary/supervisor/internal/events"
+	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/store"
 )
 
@@ -30,6 +32,9 @@ func sessionShown(session store.Session, last *store.Turn) v1.Session {
 	}
 	if session.Parent != uuid.Nil {
 		shown.ParentSession, shown.RootSession = session.Parent.String(), session.Root.String()
+	}
+	if session.ForkedFrom != uuid.Nil {
+		shown.ForkedFrom = session.ForkedFrom.String()
 	}
 	if last != nil {
 		turn := turnShown(*last)
@@ -384,6 +389,33 @@ func (a *api) endSession(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	return a.respondSession(w, r, session)
+}
+
+// forkSession opens a session that goes on from the session's last turn,
+// owned by the caller, and returns it. Whoever may read the session may fork
+// it.
+func (a *api) forkSession(w http.ResponseWriter, r *http.Request) error {
+	session, err := a.session(r)
+	if err != nil {
+		return err
+	}
+	forked, err := a.driver.Fork(r.Context(), session.ID, personOf(r.Context()))
+	switch {
+	case errors.Is(err, driver.ErrNoSandbox):
+		return errNoSandbox
+	case errors.Is(err, sandbox.ErrNoWorker):
+		return errNoRoom
+	case errors.Is(err, sandbox.ErrCrashed), errors.Is(err, sandbox.ErrOperating):
+		return errSandboxBusy
+	case err != nil:
+		return err
+	}
+	shown, err := a.sessionsShown(r.Context(), forked)
+	if err != nil {
+		return err
+	}
+	respond(w, http.StatusCreated, shown[0])
+	return nil
 }
 
 // deleteSession deletes the record of a session that has ended: the session,

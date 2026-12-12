@@ -44,6 +44,7 @@ func TestAviary(t *testing.T) {
 			for name, test := range map[string]func(*testing.T, string){
 				"%s session continues":                    continues,
 				"idle %s session sleeps and recalls":      sleeps,
+				"%s session is forked":                    forks,
 				"%s agent uses MCP servers":               mcpServers,
 				"%s session turns MCP servers on and off": sessionMcpServers,
 			} {
@@ -206,6 +207,31 @@ func sleeps(t *testing.T, harness string) {
 		if turn.ForgottenAt != nil {
 			t.Errorf("turn %d of the session is marked forgotten at %s", turn.Seq, turn.ForgottenAt)
 		}
+	}
+}
+
+// A fork of a session goes on from its last turn with what the agent
+// remembers, and the session goes on without what the fork is told.
+func forks(t *testing.T, harness string) {
+	c := talk(t, agentOf(t, harness))
+	before := "say " + unique("before")
+	c.run(before)
+	var forked v1.Session
+	if status := request(t, "POST", "/v1/sessions/"+c.session+"/fork", "", &forked); status != http.StatusCreated || forked.ForkedFrom != c.session {
+		t.Fatalf("fork: status %d, %+v", status, forked)
+	}
+	if sandbox := sessionOf(t, c.session).Sandbox; sandbox != "asleep" {
+		t.Errorf("the forked session's sandbox is %q, want it asleep", sandbox)
+	}
+	fork := &conversation{t: t, agent: c.agent, remote: c.remote, session: forked.ID}
+	t.Cleanup(func() { request(t, "DELETE", "/v1/sessions/"+forked.ID, "", nil) })
+	after := "say " + unique("after")
+	fork.run(after)
+	if recalled := fork.run("recall"); !strings.Contains(recalled.said(), before) || !strings.Contains(recalled.said(), after) {
+		t.Errorf("the fork did not recall the session's turn and its own: said %q", recalled.said())
+	}
+	if recalled := c.run("recall"); !strings.Contains(recalled.said(), before) || strings.Contains(recalled.said(), after) {
+		t.Errorf("the session recalled other than its own turn: said %q", recalled.said())
 	}
 }
 

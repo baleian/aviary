@@ -57,6 +57,9 @@ type Sandboxes interface {
 	Suspend(ctx context.Context, name string, durable bool) error
 	Revert(ctx context.Context, name string) error
 	Delete(ctx context.Context, name, uid string) error
+	Tag(ctx context.Context, name, tag string) (string, error)
+	CreateFrom(ctx context.Context, request sandbox.Request, tag string) error
+	DeleteTag(ctx context.Context, tag string) error
 	Draining(ctx context.Context, atespaces []string) ([]string, error)
 	Runner(name string) *sandbox.Runner
 }

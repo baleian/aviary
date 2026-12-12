@@ -317,6 +317,9 @@ type Session struct {
 	// opened. Both are empty for a session that a client opened.
 	ParentSession string `json:"parent_session,omitempty"`
 	RootSession   string `json:"root_session,omitempty"`
+	// ForkedFrom is the session that this one was forked from, unless that
+	// session's record is deleted.
+	ForkedFrom string `json:"forked_from,omitempty"`
 	// Owner is who opened the session, where callers sign in. Only the
 	// owner and administrators send to the session, answer and cancel its
 	// turns, title it and end it.

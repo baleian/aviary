@@ -87,6 +87,7 @@ type Session struct {
 	CachedReadTokens  *int64
 	CachedWriteTokens *int64
 	SandboxUsedUntil  *time.Time
+	ForkedFrom        *uuid.UUID
 }
 
 type Space struct {

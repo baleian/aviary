@@ -353,6 +353,83 @@ update sessions set root_id = null where root_id = @id;
 -- name: DeleteSession :exec
 delete from sessions where id = @id;
 
+-- name: ForkPoint :one
+-- Returns the seq of the session's last turn, how many of its turns have not
+-- ended, and how many have no record yet.
+select coalesce(max(seq), 0)::integer as seq,
+       (count(*) filter (where ended_at is null))::integer as unfinished,
+       (count(*) filter (where recorded_at is null))::integer as unrecorded
+from turns where session_id = @session_id;
+
+-- name: ListTurnIDs :many
+-- Lists the IDs of the session's turns up to the seq, in order.
+select id from turns where session_id = @session_id and seq <= @seq::integer order by seq;
+
+-- name: CreateFork :one
+-- Opens a session of the source's agent, with its title and its usage, that
+-- was forked from it.
+insert into sessions (id, agent_id, title, sandbox, sandbox_state, owner_issuer, owner_subject, forked_from,
+                      total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens)
+select @id::uuid, source.agent_id, source.title, @sandbox::text, 'asleep', sqlc.narg(owner_issuer)::text,
+       sqlc.narg(owner_subject)::text, source.id, source.total_tokens, source.input_tokens, source.output_tokens,
+       source.thought_tokens, source.cached_read_tokens, source.cached_write_tokens
+from sessions as source where source.id = @source
+returning *;
+
+-- name: CopyTurns :exec
+-- Copies turns into the session, each under the ID that @to_ids pairs with
+-- its ID in @from_ids.
+insert into turns (id, session_id, seq, state, created_at, dispatched_at, started_at, cancel_requested_at, ended_at,
+                   waiting_since, waited, stop_reason, failure_reason, failure_message, failure_data,
+                   total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens,
+                   sender_issuer, sender_subject, cancelled_by_issuer, cancelled_by_subject,
+                   recorded_at, record_incomplete, forgotten_at, forgotten_after)
+select copied.id, @session_id::uuid, turns.seq, turns.state, turns.created_at, turns.dispatched_at, turns.started_at,
+       turns.cancel_requested_at, turns.ended_at, turns.waiting_since, turns.waited, turns.stop_reason,
+       turns.failure_reason, turns.failure_message, turns.failure_data, turns.total_tokens, turns.input_tokens,
+       turns.output_tokens, turns.thought_tokens, turns.cached_read_tokens, turns.cached_write_tokens,
+       turns.sender_issuer, turns.sender_subject, turns.cancelled_by_issuer, turns.cancelled_by_subject,
+       turns.recorded_at, turns.record_incomplete, turns.forgotten_at, turns.forgotten_after
+from unnest(@from_ids::uuid[]) with ordinality as source(id, n)
+join unnest(@to_ids::uuid[]) with ordinality as copied(id, n) on copied.n = source.n
+join turns on turns.id = source.id;
+
+-- name: CopyTurnMessages :exec
+insert into turn_messages (turn_id, message)
+select copied.id, turn_messages.message
+from unnest(@from_ids::uuid[]) with ordinality as source(id, n)
+join unnest(@to_ids::uuid[]) with ordinality as copied(id, n) on copied.n = source.n
+join turn_messages on turn_messages.turn_id = source.id;
+
+-- name: CopyTurnItems :exec
+insert into turn_items (turn_id, seq, item)
+select copied.id, turn_items.seq, turn_items.item
+from unnest(@from_ids::uuid[]) with ordinality as source(id, n)
+join unnest(@to_ids::uuid[]) with ordinality as copied(id, n) on copied.n = source.n
+join turn_items on turn_items.turn_id = source.id;
+
+-- name: CopyFiles :exec
+-- Copies files under the IDs that @to_ids pairs with theirs, each named first
+-- by the turn that @to_turns pairs with its turn.
+insert into files (id, agent_id, name, media_type, size, uploader_issuer, uploader_subject, created_at, turn_id)
+select copied.id, files.agent_id, files.name, files.media_type, files.size, files.uploader_issuer,
+       files.uploader_subject, files.created_at, turned.id
+from unnest(@from_ids::uuid[]) with ordinality as source(id, n)
+join unnest(@to_ids::uuid[]) with ordinality as copied(id, n) on copied.n = source.n
+join files on files.id = source.id
+join unnest(@from_turns::uuid[]) with ordinality as named(id, n) on named.id = files.turn_id
+join unnest(@to_turns::uuid[]) with ordinality as turned(id, n) on turned.n = named.n;
+
+-- name: RenameFile :exec
+-- Names another file in place of a file in the messages of the turns.
+update turn_messages set message = replace(message::text, @from_id::text, @to_id::text)::jsonb
+where turn_id = any(@turn_ids::uuid[]) and strpos(message::text, @from_id::text) > 0;
+
+-- name: CopySessionMcpServers :exec
+insert into session_mcp_servers (session_id, mcp_server_id, enabled)
+select @to_session::uuid, source.mcp_server_id, source.enabled
+from session_mcp_servers as source where source.session_id = @from_session;
+
 -- name: SetSessionActive :exec
 -- Records that a message came to the session now.
 update sessions set active_at = greatest(active_at, now()) where id = @id;

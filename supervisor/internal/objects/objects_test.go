@@ -114,3 +114,24 @@ func TestRangesAndDeletes(t *testing.T) {
 		t.Errorf("delete of a key without an object = %v, want no error", err)
 	}
 }
+
+// A copy has the object's bytes under the prefix of the location, and stays
+// when the object goes.
+func TestCopies(t *testing.T) {
+	t.Parallel()
+	server := objectstest.New(t)
+	store := server.Store(t, "s3://aviary/in/stallation")
+	put(t, store, "files/f1", "the file")
+	if err := store.Copy(context.Background(), "files/f1", "files/f2"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Delete(context.Background(), "files/f1"); err != nil {
+		t.Fatal(err)
+	}
+	if copied, found := server.Object("aviary", "in/stallation/files/f2"); !found || string(copied) != "the file" {
+		t.Errorf("copy = %q, %v; want the file", copied, found)
+	}
+	if err := store.Copy(context.Background(), "files/f1", "files/f3"); !errors.Is(err, objects.ErrNotFound) {
+		t.Errorf("copy of a key without an object = %v, want ErrNotFound", err)
+	}
+}

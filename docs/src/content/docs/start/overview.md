@@ -94,6 +94,10 @@ Aviary is at an early stage and has only run on a local cluster.
   the requests to model providers and MCP servers; other HTTPS passes
   through unread.
 - **No measured token usage.** A turn's usage is what its harness reports.
+- **Forks from the last turn alone.** A session cannot be forked from an
+  earlier message. That may come once ACP lets a client fork a harness's
+  session at a given point: see its
+  [session fork RFD](https://agentclientprotocol.com/rfds/session-fork).
 - **No copy of an ended session's files.** The sandbox is deleted with its
   snapshot.
 - **Tested only on a local cluster.** Aviary has not run on a cloud

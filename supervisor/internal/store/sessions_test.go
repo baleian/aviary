@@ -1,8 +1,11 @@
 package store_test
 
 import (
+	"encoding/json"
 	"errors"
+	"math"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -339,6 +342,113 @@ func TestDeleteSession(t *testing.T) {
 	}
 	if err := st.DeleteSession(ctx, session.ID, none); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("DeleteSession of none: %v, want ErrNotFound", err)
+	}
+}
+
+// A fork goes on from the last turn of a session: it has the session's agent
+// and title, copies of its turns with what was said in them, copies of the
+// files that its messages named, and the MCP servers that it turned on or
+// off. It outlives the session.
+func TestForkSession(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	agent := st.agentOf("opencode")
+	server, err := st.CreateMcpServer(ctx, store.McpServer{Name: "search", Transport: store.TransportStdio, Command: "search"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := uuid.New()
+	if err := st.CreateFile(ctx, store.File{ID: file, AgentID: agent.ID, Name: "notes.txt", MediaType: "text/plain", Size: 5}); err != nil {
+		t.Fatal(err)
+	}
+	ada := store.Person{Issuer: "https://idp.example.com", Subject: "ada"}
+	message := `{"parts": [{"text": "Read it."}, {"url": "/v1/files/` + file.String() + `"}]}`
+	session, first, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), []byte(message), 0, nil, ada, "Ada", file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetSessionTitle(ctx, session.ID, "Notes"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetSessionMcpServer(ctx, session.ID, server.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.ForkPoint(ctx, session.ID); !errors.Is(err, store.ErrSessionBusy) {
+		t.Errorf("ForkPoint while a turn is queued = %v, want ErrSessionBusy", err)
+	}
+	st.dispatch()
+	if _, err := st.FollowTurn(ctx, first.ID); err != nil {
+		t.Fatal(err)
+	}
+	st.end(first.ID, true, store.Failure{})
+	if _, err := st.ForkPoint(ctx, session.ID); !errors.Is(err, store.ErrUnrecorded) {
+		t.Errorf("ForkPoint before the turn's record = %v, want ErrUnrecorded", err)
+	}
+	said := []json.RawMessage{json.RawMessage(`{"type": "message", "text": "Read."}`)}
+	if _, err := st.RecordTurn(ctx, first.ID, said, false); err != nil {
+		t.Fatal(err)
+	}
+	seq, err := st.ForkPoint(ctx, session.ID)
+	if err != nil || seq != 1 {
+		t.Fatalf("ForkPoint = %d, %v; want 1", seq, err)
+	}
+	if _, err := st.ForkSession(ctx, session.ID, store.Fork{ID: uuid.New(), Seq: 0, Sandbox: "session-a"}); !errors.Is(err, store.ErrSessionBusy) {
+		t.Errorf("ForkSession that missed a turn = %v, want ErrSessionBusy", err)
+	}
+
+	bob := store.Person{Issuer: "https://idp.example.com", Subject: "bob"}
+	copied := uuid.New()
+	fork := store.Fork{ID: uuid.New(), Seq: seq, Sandbox: "session-fork", Owner: bob, Files: map[uuid.UUID]uuid.UUID{file: copied}}
+	forked, err := st.ForkSession(ctx, session.ID, fork)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if forked.ID != fork.ID || forked.AgentID != agent.ID || forked.Title != "Notes" || forked.ForkedFrom != session.ID ||
+		forked.Owner != bob || forked.Sandbox != "session-fork" || forked.SandboxState != store.SandboxAsleep || forked.EndedAt != nil {
+		t.Errorf("fork = %+v", forked)
+	}
+	turns, err := st.Turns(ctx, fork.ID, math.MaxInt32, 10)
+	if err != nil || len(turns) != 1 || turns[0].ID == first.ID || turns[0].Seq != 1 || turns[0].State != st.turn(first.ID).State ||
+		turns[0].Sender != ada || turns[0].RecordedAt == nil {
+		t.Fatalf("turns of the fork = %+v, %v; want a copy of the turn", turns, err)
+	}
+	if copiedMessage, err := st.TurnMessage(ctx, turns[0].ID); err != nil ||
+		!strings.Contains(string(copiedMessage), copied.String()) || strings.Contains(string(copiedMessage), file.String()) {
+		t.Errorf("message of the fork's turn = %s, %v; want it to name the copy of the file", copiedMessage, err)
+	}
+	if items, err := st.TurnItems(ctx, turns[0].ID); err != nil || len(items) != 1 {
+		t.Errorf("items of the fork's turn = %s, %v; want the turn's", items, err)
+	}
+	files, err := st.Files(ctx, []uuid.UUID{copied})
+	if got := files[copied]; err != nil || got.Name != "notes.txt" || got.SessionID == nil || *got.SessionID != fork.ID || *got.TurnID != turns[0].ID {
+		t.Errorf("copy of the file = %+v, %v; want it named by the fork's turn", got, err)
+	}
+	if on, err := st.SessionMcpServers(ctx, []uuid.UUID{fork.ID}); err != nil || len(on[fork.ID]) != 1 || on[fork.ID][0].ID != server.ID {
+		t.Errorf("MCP servers of the fork = %+v, %v; want the one that the session turned on", on, err)
+	}
+	if source, err := st.Turns(ctx, session.ID, math.MaxInt32, 10); err != nil || len(source) != 1 || source[0].ID != first.ID {
+		t.Errorf("turns of the session after the fork = %+v, %v; want its own", source, err)
+	}
+
+	// The fork outlives the session's record, with its copy of the file.
+	if _, err := st.EndSession(ctx, session.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.ForkPoint(ctx, session.ID); !errors.Is(err, store.ErrSessionEnded) {
+		t.Errorf("ForkPoint of a session that has ended = %v, want ErrSessionEnded", err)
+	}
+	var deleted []store.SessionFile
+	if err := st.DeleteSession(ctx, session.ID, func(files []store.SessionFile) error { deleted = files; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if len(deleted) != 1 || deleted[0].ID != file {
+		t.Errorf("files deleted with the session = %+v, want its own", deleted)
+	}
+	if kept, err := st.Session(ctx, fork.ID); err != nil || kept.ForkedFrom != uuid.Nil {
+		t.Errorf("fork of a deleted session = %+v, %v; want it without the session", kept, err)
+	}
+	if files, err := st.Files(ctx, []uuid.UUID{copied}); err != nil || len(files) != 1 {
+		t.Errorf("copy of the file after the session's deletion = %+v, %v; want it kept", files, err)
 	}
 }
 

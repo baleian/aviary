@@ -51,6 +51,8 @@ const (
 	// busyWait is how long Delete waits for another operation on a sandbox
 	// to finish.
 	busyWait = 30 * time.Second
+	// copying is how often Tag looks whether its copy is complete.
+	copying = 200 * time.Millisecond
 )
 
 var (
@@ -258,6 +260,16 @@ func SessionOf(name string) (uuid.UUID, bool) {
 	}
 	session, err := uuid.Parse(id)
 	return session, err == nil
+}
+
+// AtespaceOf returns the atespace in the ID of a sandbox, as ID makes it: ""
+// for the installation's.
+func AtespaceOf(id string) string {
+	atespace, _, found := strings.Cut(id, "/")
+	if !found {
+		return ""
+	}
+	return atespace
 }
 
 // template returns the harness's actor template. Substrate does not update
@@ -542,13 +554,17 @@ func (c *Client) Resume(ctx context.Context, name string) error {
 // Suspend puts the sandbox to sleep. A durable suspension of a running
 // sandbox returns once the snapshot is in object storage, where it outlives
 // the worker's node. Otherwise the snapshot is uploaded later, and lost if
-// the node goes first.
+// the node goes first. Suspend returns ErrOperating while another operation
+// on the sandbox is in progress.
 func (c *Client) Suspend(ctx context.Context, name string, durable bool) error {
 	mode := ateapi.DurabilityMode_DURABILITY_MODE_ASYNCHRONOUS
 	if durable {
 		mode = ateapi.DurabilityMode_DURABILITY_MODE_SYNCHRONOUS
 	}
 	_, err := c.control.SuspendActor(ctx, &ateapi.SuspendActorRequest{Actor: c.ref(name), Options: &ateapi.SuspendOptions{Mode: mode}})
+	if status.Code(err) == codes.Aborted {
+		return fmt.Errorf("sandbox %s: %w", name, ErrOperating)
+	}
 	return found(name, err)
 }
 
@@ -582,6 +598,117 @@ func (c *Client) Delete(ctx context.Context, name, uid string) error {
 			return ctx.Err()
 		}
 	}
+}
+
+// Tag copies the snapshot of the sleeping sandbox with the ID into a tag of
+// the name, in the sandbox's atespace, and returns the tag's ID, as ID makes
+// the IDs of sandboxes, once the copy is complete. The tag keeps its copy
+// until it is deleted, also after the sandbox is. Tag returns ErrOperating if
+// the sandbox is not asleep, as when it has woken up meanwhile.
+func (c *Client) Tag(ctx context.Context, id, name string) (string, error) {
+	source := c.ref(id)
+	at := &ateapi.ObjectRef{Atespace: source.GetAtespace(), Name: name}
+	tag := c.idOf(at.GetAtespace(), name)
+	_, err := c.control.CreateTag(ctx, &ateapi.CreateTagRequest{Tag: &ateapi.Tag{
+		Metadata:    &ateapi.ResourceMetadata{Atespace: at.GetAtespace(), Name: name},
+		Scope:       ateapi.TagScope_TAG_SCOPE_ATESPACE,
+		SourceActor: source,
+	}})
+	switch status.Code(err) {
+	case codes.OK, codes.AlreadyExists:
+	case codes.FailedPrecondition, codes.Aborted:
+		return "", fmt.Errorf("tag sandbox %s: %w", id, ErrOperating)
+	default:
+		return "", found(id, err)
+	}
+	for {
+		made, err := c.control.GetTag(ctx, &ateapi.GetTagRequest{Tag: at})
+		if err != nil {
+			return "", fmt.Errorf("tag %s: %w", tag, err)
+		}
+		if made.GetStatus().GetSnapshot().GetDurableSnapshot().GetState() == ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_COMPLETED {
+			return tag, nil
+		}
+		select {
+		case <-time.After(copying):
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
+}
+
+// CreateFrom creates the request's session's sandbox, asleep, with the
+// request's egress, from the snapshot that the tag with the ID keeps. It
+// wakes up as the tagged sandbox was, with its processes, their memory and
+// its files, unless the installation has changed the request's harness since:
+// it then wakes up with the files alone. Until it has a snapshot of its own,
+// which putting it to sleep takes, the sandbox needs the tag.
+func (c *Client) CreateFrom(ctx context.Context, request Request, tag string) error {
+	current, err := c.prepare(ctx, request.Harness)
+	if err != nil {
+		return err
+	}
+	kept, err := c.control.GetTag(ctx, &ateapi.GetTagRequest{Tag: c.ref(tag)})
+	if err != nil {
+		return fmt.Errorf("tag %s: %w", tag, err)
+	}
+	taken, err := c.templateOf(ctx, kept.GetStatus().GetActorTemplateUid())
+	if err != nil {
+		return err
+	}
+	id := ID(request.Atespace, request.Session)
+	at := c.ref(id)
+	_, err = c.control.CreateActor(ctx, &ateapi.CreateActorRequest{Actor: &ateapi.Actor{
+		Metadata:      &ateapi.ResourceMetadata{Atespace: at.GetAtespace(), Name: at.GetName()},
+		ActorTemplate: &ateapi.ObjectRef{Atespace: c.settings.Atespace, Name: taken},
+		SourceTag:     c.ref(tag),
+	}})
+	if err != nil && status.Code(err) != codes.AlreadyExists {
+		return fmt.Errorf("create actor %s: %w", id, err)
+	}
+	if taken != current {
+		// A snapshot taken under another template restores the files alone.
+		actor, err := c.control.GetActor(ctx, &ateapi.GetActorRequest{Actor: at})
+		if err != nil {
+			return found(id, err)
+		}
+		actor.ActorTemplate = &ateapi.ObjectRef{Atespace: c.settings.Atespace, Name: current}
+		if _, err := c.control.UpdateActor(ctx, &ateapi.UpdateActorRequest{Actor: actor}); err != nil {
+			return found(id, err)
+		}
+	}
+	return c.setEgress(ctx, id, request.Egress, false)
+}
+
+// templateOf returns the name of the installation's template with the UID.
+func (c *Client) templateOf(ctx context.Context, uid string) (string, error) {
+	page := ""
+	for {
+		listed, err := c.control.ListActorTemplates(ctx, &ateapi.ListActorTemplatesRequest{
+			Atespace: c.settings.Atespace, Options: &ateapi.ListOptions{PageSize: pageSize, PageToken: page},
+		})
+		if err != nil {
+			return "", err
+		}
+		for _, template := range listed.GetActorTemplates() {
+			if template.GetMetadata().GetUid() == uid {
+				return template.GetMetadata().GetName(), nil
+			}
+		}
+		if page = listed.GetNextPageToken(); page == "" {
+			return "", fmt.Errorf("no actor template has the UID %s", uid)
+		}
+	}
+}
+
+// DeleteTag deletes the tag with the ID and its copy of the snapshot. It is
+// not an error if there is no such tag.
+func (c *Client) DeleteTag(ctx context.Context, tag string) error {
+	_, err := c.control.DeleteTag(ctx, &ateapi.DeleteTagRequest{Tag: c.ref(tag)})
+	if err != nil && status.Code(err) != codes.NotFound {
+		return fmt.Errorf("delete tag %s: %w", tag, err)
+	}
+	return nil
 }
 
 // Draining returns the sandboxes that run on workers that are going away, in

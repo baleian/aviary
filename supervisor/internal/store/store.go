@@ -27,6 +27,9 @@ var (
 	ErrQueueFull    = errors.New("turn queue is full")
 	ErrTurnEnded    = errors.New("turn has ended")
 	ErrAgentDeleted = errors.New("agent is deleted")
+	// ErrUnrecorded means that a turn has ended but has no record yet, which
+	// it gets right after.
+	ErrUnrecorded = errors.New("a turn has no record yet")
 	// ErrInUse means that a provider cannot be deleted because an agent uses
 	// it.
 	ErrInUse = errors.New("in use")
@@ -251,6 +254,9 @@ type Session struct {
 	// session: 0 for a session that a client opened.
 	Parent, Root uuid.UUID
 	Depth        int
+	// ForkedFrom is the session that this one was forked from, or uuid.Nil
+	// if it was not, or if that session is deleted.
+	ForkedFrom uuid.UUID
 	// Owner is the person or service that opened the session where callers
 	// sign in. It is zero for a session opened where they do not.
 	Owner Person

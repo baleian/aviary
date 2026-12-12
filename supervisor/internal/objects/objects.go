@@ -107,6 +107,15 @@ func (s *Store) Read(ctx context.Context, key, ranged string) (Part, error) {
 	return Part{Body: object.Body, Size: *object.ContentLength, Range: aws.ToString(object.ContentRange)}, nil
 }
 
+// Copy writes a copy of the object of from as the object of key to, in place
+// of the object that to has. The object storage copies it without sending it
+// through the client. It returns ErrNotFound if from has no object.
+func (s *Store) Copy(ctx context.Context, from, to string) error {
+	source := (&url.URL{Path: s.bucket + "/" + s.prefix + from}).EscapedPath()
+	_, err := s.client.CopyObject(ctx, &s3.CopyObjectInput{Bucket: &s.bucket, Key: aws.String(s.prefix + to), CopySource: &source})
+	return failure(http.MethodPut, to, err)
+}
+
 // Delete deletes the object of key. A key without an object is not an error.
 func (s *Store) Delete(ctx context.Context, key string) error {
 	_, err := s.client.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: &s.bucket, Key: aws.String(s.prefix + key)})
@@ -122,7 +131,8 @@ func failure(method, key string, err error) error {
 	var missing *types.NoSuchKey
 	var refused smithy.APIError
 	switch {
-	case errors.As(err, &missing):
+	// A copy reports a missing source by its code alone.
+	case errors.As(err, &missing), errors.As(err, &refused) && refused.ErrorCode() == "NoSuchKey":
 		err = ErrNotFound
 	case errors.As(err, &refused) && refused.ErrorCode() == "InvalidRange":
 		err = ErrRange
