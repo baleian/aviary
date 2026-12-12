@@ -1,5 +1,5 @@
 import { ChevronRight } from "lucide-react";
-import { useMemo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import type {
   Approval,
   Block,
@@ -25,12 +25,14 @@ import { amount, lasted } from "./when.ts";
 // line. mine tells whether the person who reads sent the message.
 // readying tells how the session's sandbox is readied for the turn, while
 // it is, and stoppedBy who stopped the turn, if it was someone else than
-// the person who reads. onCancel takes a message back that still waits for
-// its turn, and
-// onAnswer answers a request of the turn with one of its options: both
-// for those who may act in the session. So is onAgain, which sends the
-// message of a turn that failed or waited too long again.
-export function TurnView({
+// the person who reads. onCancel takes the message of a turn back that
+// still waits for its turn, and onAnswer answers a request of a turn with
+// one of its options: both for those who may act in the session. So is
+// onAgain, which sends the message of a turn that failed or waited too
+// long again. Each is told the turn, and a turn that is given what it was
+// given before is not drawn again: a conversation is drawn anew for every
+// piece that one of its turns is told.
+export const TurnView = memo(function TurnView({
   turn,
   mine,
   readying,
@@ -43,9 +45,9 @@ export function TurnView({
   mine: boolean;
   readying?: "starting" | "waking";
   stoppedBy?: string;
-  onCancel?: () => void;
-  onAnswer?: (request: string, option: string) => Promise<void>;
-  onAgain?: () => Promise<void>;
+  onCancel?: (turn: string) => void;
+  onAnswer?: (turn: string, request: string, option: string) => Promise<void>;
+  onAgain?: (turn: Turn) => Promise<void>;
 }) {
   const { parts } = turn.message;
   const text = parts.flatMap((part) => part.text ?? []).join("\n");
@@ -84,7 +86,7 @@ export function TurnView({
                   ? "Waking the sandbox"
                   : "Queued"}
             {turn.seq > 0 && onCancel && (
-              <button type="button" onClick={onCancel}>
+              <button type="button" onClick={() => onCancel(turn.id)}>
                 Cancel
               </button>
             )}
@@ -129,7 +131,9 @@ export function TurnView({
             <Ask
               key={index}
               request={block}
-              onAnswer={onAnswer && ((option) => onAnswer(block.id, option))}
+              onAnswer={
+                onAnswer && ((option) => onAnswer(turn.id, block.id, option))
+              }
             />
           ),
         )}
@@ -147,7 +151,7 @@ export function TurnView({
           <p className={styles.state}>
             <Dot state="failed" />
             {turn.failure?.message ?? turn.failure?.reason ?? "Failed"}
-            {onAgain && <Again onAgain={onAgain} />}
+            {onAgain && <Again onAgain={() => onAgain(turn)} />}
           </p>
         )}
         {turn.state === "cancelled" && (
@@ -158,7 +162,7 @@ export function TurnView({
         {turn.state === "expired" && (
           <p className={styles.state}>
             Waited in the queue for too long
-            {onAgain && <Again onAgain={onAgain} />}
+            {onAgain && <Again onAgain={() => onAgain(turn)} />}
           </p>
         )}
         {/* The sandbox went back to where the turn asked a person. */}
@@ -183,7 +187,7 @@ export function TurnView({
       </div>
     </article>
   );
-}
+});
 
 // Sends the message of a turn again, and says why if the server did not
 // take it.

@@ -1,7 +1,13 @@
 import { useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { type ErrorComponentProps, useParams } from "@tanstack/react-router";
 import { FileDiff, PanelRight, SquareTerminal } from "lucide-react";
-import { Fragment, useEffect, useLayoutEffect, useRef } from "react";
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+} from "react";
 import type { Sent } from "../../client/a2a.ts";
 import { ended } from "../../client/turn.ts";
 import type { Turn } from "../../client/api.ts";
@@ -169,7 +175,25 @@ export function Conversation() {
     session.sandbox !== undefined &&
     session.sandbox !== "lost";
   const draft = useDraft(id);
-  const stop = (turn: string) => void talk.stop(session.agent_id, id, turn);
+  // What a turn is given to act with stays the same from one drawing of
+  // the conversation to the next, so that a turn that did not change is
+  // not drawn again.
+  const stop = useCallback(
+    (turn: string) => void talk.stop(agentId, id, turn),
+    [talk, agentId, id],
+  );
+  const answer = useCallback(
+    (turn: string, request: string, option: string) =>
+      talk.answer(agentId, id, turn, request, option),
+    [talk, agentId, id],
+  );
+  const again = useCallback(
+    (turn: Turn) => {
+      atEnd.current = true;
+      return talk.send(agentId, id, sent(turn));
+    },
+    [talk, agentId, id],
+  );
 
   return (
     <section
@@ -260,23 +284,15 @@ export function Conversation() {
                     ? (turn.cancelled_by.name ?? turn.cancelled_by.subject)
                     : undefined
                 }
-                onCancel={mine ? () => stop(turn.id) : undefined}
-                onAnswer={
-                  mine
-                    ? (request, option) =>
-                        talk.answer(agentId, id, turn.id, request, option)
-                    : undefined
-                }
+                onCancel={mine ? stop : undefined}
+                onAnswer={mine ? answer : undefined}
                 onAgain={
                   // The newest turn, if it failed or waited too long.
                   mine &&
                   !session.ended_at &&
                   index === shown.length - 1 &&
                   (turn.state === "failed" || turn.state === "expired")
-                    ? () => {
-                        atEnd.current = true;
-                        return talk.send(agentId, id, sent(turn));
-                      }
+                    ? again
                     : undefined
                 }
               />

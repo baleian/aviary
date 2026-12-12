@@ -1,33 +1,39 @@
-import { isValidElement, type ReactNode, useRef } from "react";
-import Markdown from "react-markdown";
+import { isValidElement, memo, type ReactNode, useRef } from "react";
+import Markdown, { type Components } from "react-markdown";
 import rehypeHighlight from "rehype-highlight";
 import remarkGfm from "remark-gfm";
 import { CopyButton } from "./CopyButton.tsx";
 import styles from "./Prose.module.css";
 
+const remarkPlugins = [remarkGfm];
+// The code of a language that the agent named is told apart by its parts,
+// which the styles color.
+const rehypePlugins = [rehypeHighlight];
+const components: Components = {
+  a: ({ href, title, children }) => (
+    <a href={href} title={title} target="_blank" rel="noreferrer">
+      {children}
+    </a>
+  ),
+  pre: ({ children }) => <Code>{children}</Code>,
+};
+
 // What an agent said, which is Markdown. Its links open apart from the app.
-export function Prose({ text }: { text: string }) {
+// A text is read as Markdown once: what holds it may be drawn many times
+// while the text stays the same.
+export const Prose = memo(function Prose({ text }: { text: string }) {
   return (
     <div className={styles.prose}>
       <Markdown
-        remarkPlugins={[remarkGfm]}
-        // The code of a language that the agent named is told apart by its
-        // parts, which the styles color.
-        rehypePlugins={[rehypeHighlight]}
-        components={{
-          a: ({ href, title, children }) => (
-            <a href={href} title={title} target="_blank" rel="noreferrer">
-              {children}
-            </a>
-          ),
-          pre: ({ children }) => <Code>{children}</Code>,
-        }}
+        remarkPlugins={remarkPlugins}
+        rehypePlugins={rehypePlugins}
+        components={components}
       >
         {text}
       </Markdown>
     </div>
   );
-}
+});
 
 // A block of code, under the language that it is in, if the agent named
 // it, and what copies it.

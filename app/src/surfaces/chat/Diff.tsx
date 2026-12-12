@@ -1,3 +1,4 @@
+import { memo } from "react";
 import type { Change } from "./change.ts";
 import styles from "./Diff.module.css";
 
@@ -14,8 +15,8 @@ export function Counts({ added, removed }: { added: number; removed: number }) {
 // The change of a file: the lines that it takes out and puts in, with the
 // lines around them, and their numbers if the place of the change in the
 // file is known. In a box that scrolls, or flat for what holds it to
-// scroll.
-export function Diff({
+// scroll. The lines of a change that stays the same are drawn once.
+export const Diff = memo(function Diff({
   parts,
   flat = false,
 }: Pick<Change, "parts"> & { flat?: boolean }) {
@@ -43,4 +44,4 @@ export function Diff({
       ))}
     </div>
   );
-}
+});

@@ -1,5 +1,5 @@
 import { Check, ChevronRight, X } from "lucide-react";
-import { useMemo } from "react";
+import { memo, useMemo } from "react";
 import type { Approval, ToolCall } from "../../client/api.ts";
 import { Dot } from "../../ui/Dot.tsx";
 import { Icon } from "../../ui/Icon.tsx";
@@ -13,8 +13,10 @@ import { about, textOf, verbOf } from "./tool.ts";
 // A call of a tool in a line: how it went, what the tool does, and what it
 // was called on. A line whose call shows something opens to show it. over
 // tells that the turn has ended, when a call that did not end is not going
-// on, and of tells the call from those of other turns.
-export function Step({
+// on, and of tells the call from those of other turns. A call that is as
+// it was is not drawn again, which a turn that goes on is for every piece
+// that it is told.
+export const Step = memo(function Step({
   call,
   of,
   over,
@@ -33,10 +35,14 @@ export function Step({
     [call.content, of],
   );
   // The files that the call changed, each with its change.
-  const changes = shownBy(call).map(({ content, line }) => ({
-    path: content.path!,
-    ...changeOf(content, line),
-  }));
+  const changes = useMemo(
+    () =>
+      shownBy(call).map(({ content, line }) => ({
+        path: content.path!,
+        ...changeOf(content, line),
+      })),
+    [call],
+  );
   const line = (
     <>
       <State status={call.status} over={over} />
@@ -75,7 +81,7 @@ export function Step({
       </div>
     </details>
   );
-}
+});
 
 // How a call went, as a mark at the beginning of its line.
 function State({ status, over }: { status?: string; over: boolean }) {
