@@ -22,9 +22,11 @@ import type { Platform, Socket, Store } from "./platform/platform.ts";
 import { screens } from "./surfaces/chat/__mocks__/screen.ts";
 
 // No terminal draws in a test: its screen is one that a test reads and
-// types on. Nor does an editor: a test writes in a field in its place.
+// types on. Nor does an editor: a test writes in a field in its place. And
+// no PDF is read: one has its pages, with nothing drawn on them.
 vi.mock("./surfaces/chat/screen.ts");
 vi.mock("./surfaces/chat/editor.ts");
+vi.mock("./surfaces/chat/pdf.ts");
 
 function store(): Store {
   const kept = new Map<string, string>();
@@ -2371,25 +2373,43 @@ test("shows the files of a session's sandbox in a tree, opens a file, and saves 
     within(files).queryByRole("button", { name: "case-0001.json" }),
   ).toBeNull();
 
-  // A picture opens over the window.
+  // A picture opens beside the conversation, drawn.
   await user.click(within(files).getByRole("button", { name: "docs" }));
   await user.click(
     await within(files).findByRole("button", { name: "latency.svg" }),
   );
-  await screen.findByRole("dialog", { name: "latency.svg" });
-  await user.keyboard("{Escape}");
-  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  // One that is text opens as text too, beside the conversation.
-  await user.click(
-    within(files).getByRole("button", { name: "More for latency.svg" }),
-  );
-  await user.click(
-    await screen.findByRole("menuitem", { name: "Open as text" }),
-  );
-  const source = await within(
-    await screen.findByRole("region", { name: "File" }),
-  ).findByRole<HTMLTextAreaElement>("textbox", { name: "latency.svg" });
+  const file = await screen.findByRole("region", { name: "File" });
+  const picture = await within(file).findByRole<HTMLImageElement>("img", {
+    name: "latency.svg",
+  });
+  expect(picture.src).toMatch(/^blob:/);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  // One that is a text shows as it is written too.
+  await user.click(within(file).getByRole("button", { name: "Source" }));
+  const source = await within(file).findByRole<HTMLTextAreaElement>("textbox", {
+    name: "latency.svg",
+  });
   expect(source.value).toMatch(/^<svg /);
+  expect(within(file).queryByRole("img", { name: "latency.svg" })).toBeNull();
+  // What is written in it is drawn before it is saved.
+  await user.type(source, "<!-- more -->");
+  await user.click(within(file).getByRole("button", { name: "Source" }));
+  expect(
+    await within(file).findByRole("img", { name: "latency.svg" }),
+  ).toBeTruthy();
+  expect(
+    within(file).getByRole("tab", { name: "latency.svg Edited" }),
+  ).toBeTruthy();
+  // A PDF opens as its pages.
+  await user.click(
+    await within(files).findByRole("button", { name: "report.pdf" }),
+  );
+  await waitFor(() =>
+    expect(
+      file.querySelectorAll("[class*=body]:not([hidden]) canvas"),
+    ).toHaveLength(2),
+  );
+  expect(within(file).queryByRole("button", { name: "Save" })).toBeNull();
 
   // A file is saved on the device as it is, and a directory as a ZIP file.
   const saved: string[] = [];

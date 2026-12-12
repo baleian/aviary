@@ -85,12 +85,37 @@ export function fileQuery(api: Api, session: string, path: string) {
   };
 }
 
+// The largest picture or PDF that is read to be shown, in bytes.
+export const largest = 32 * 1024 * 1024;
+
+// The bytes of the file at the path of the session's workspace, to be
+// shown as a picture or as the pages of a PDF: none of a file that is too
+// large for that.
+export function bytesQuery(api: Api, session: string, path: string) {
+  return {
+    queryKey: ["workspace-bytes", session, path],
+    queryFn: async ({ signal }: { signal: AbortSignal }) => {
+      const read = await api.file(session, path, largest + 1, signal);
+      const size = read.size ?? read.bytes.size;
+      return size > largest ? { size } : { size, bytes: read.bytes };
+    },
+    staleTime: Infinity,
+    retry: false,
+  };
+}
+
 // Reads the session's workspace again: the directories that show, what
-// was found in it, and the file that is open with the pictures in it.
+// was found in it, and the files that are open with the pictures in them.
 export function reread(queryClient: QueryClient, session: string) {
   return Promise.all(
-    ["workspace", "workspace-found", "workspace-file", "workspace-picture"].map(
-      (what) => queryClient.invalidateQueries({ queryKey: [what, session] }),
+    [
+      "workspace",
+      "workspace-found",
+      "workspace-file",
+      "workspace-bytes",
+      "workspace-picture",
+    ].map((what) =>
+      queryClient.invalidateQueries({ queryKey: [what, session] }),
     ),
   );
 }

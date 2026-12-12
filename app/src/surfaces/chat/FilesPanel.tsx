@@ -25,7 +25,6 @@ import {
   Plus,
   RotateCw,
   Search,
-  SquarePen,
   Trash2,
 } from "lucide-react";
 import {
@@ -38,7 +37,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { type Api, ApiError, type Entry } from "../../client/api.ts";
+import { ApiError, type Entry } from "../../client/api.ts";
 import { usePanel } from "../../shell/arrangement.ts";
 import { useApi, useMe } from "../../shell/queries.ts";
 import { actsIn } from "../../shell/roles.ts";
@@ -53,7 +52,7 @@ import styles from "./FilesPanel.module.css";
 import { kindOf } from "./files.ts";
 import { reread, useOpenFile } from "./openFile.ts";
 import { sessionQuery } from "./queries.ts";
-import { save, type Shown } from "./shown.ts";
+import { save } from "./shown.ts";
 import {
   chosen,
   dropped,
@@ -63,7 +62,6 @@ import {
   under,
   upload,
 } from "./uploads.ts";
-import { Viewer } from "./Viewer.tsx";
 
 // How long the person has written nothing for when what they look for is
 // read, in milliseconds.
@@ -89,18 +87,6 @@ const above = (path: string) =>
 const said = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
 
-// The file of a workspace as the app shows a file: its version tells one
-// that has changed from the one that was read.
-function shownOf(api: Api, session: string, path: string, entry: Entry): Shown {
-  return {
-    key: `workspace:${session}:${path}:${entry.version ?? ""}`,
-    name: entry.name,
-    kind: kindOf(entry.name),
-    size: entry.size,
-    read: (first) => api.file(session, path, first),
-  };
-}
-
 // What is given a name in the tree: an entry that gets another, or a new
 // file or directory in the directory.
 type Naming =
@@ -115,7 +101,7 @@ interface Tree {
   session: string;
   open: ReadonlySet<string>;
   toggle: (path: string) => void;
-  view: (path: string, entry: Entry, text?: boolean) => void;
+  view: (path: string) => void;
   download: (path: string, entry: Entry) => void;
   // The file that is open beside the conversation, by its path.
   current?: string;
@@ -145,8 +131,8 @@ const closed: ReadonlySet<string> = new Set();
 
 // The files of the session's sandbox: the directory where its agent works,
 // as a tree whose directories open to what they hold. A file opens beside
-// the conversation, where its text is read and written, and a picture or
-// a PDF over the window. A file or a directory is saved on the device, a
+// the conversation, where its text is read and written, or it is drawn if
+// it is a picture or a PDF. A file or a directory is saved on the device, a
 // directory as a ZIP file. Those who may act in the session upload files
 // and folders, which they choose or drop on a directory, make files and
 // directories, and rename and delete what is there. Reading the files
@@ -196,7 +182,6 @@ export function FilesPanel() {
     retry: false,
   });
   const [reached, setReached] = useState<string>();
-  const [viewed, setViewed] = useState<Shown>();
   const [saving, setSaving] = useState<string>();
   const [failed, setFailed] = useState<string>();
   const [naming, setNaming] = useState<Naming>();
@@ -375,12 +360,7 @@ export function FilesPanel() {
           return { ...all, [id]: next };
         }),
       current: files.at,
-      view: (path, entry, text = false) => {
-        const { view } = kindOf(entry.name);
-        if (!text && (view === "image" || view === "pdf")) {
-          setViewed(shownOf(api, id, path, entry));
-          return;
-        }
+      view: (path) => {
         files.open(path);
         if (!filing) showFile();
       },
@@ -477,7 +457,7 @@ export function FilesPanel() {
     });
     setReached(path);
     if (directory) find("");
-    else tree.view(path, entry);
+    else tree.view(path);
   };
 
   return (
@@ -713,15 +693,6 @@ export function FilesPanel() {
           ? "The upload has what the directory has already."
           : `The directory has ${replacing?.names.slice(0, 3).join(", ")}${(replacing?.names.length ?? 0) > 3 ? " and more" : ""} already.`}
       </Confirm>
-      {viewed && (
-        <Viewer
-          files={[viewed]}
-          at={0}
-          saves
-          onMove={() => {}}
-          onClose={() => setViewed(undefined)}
-        />
-      )}
     </section>
   );
 }
@@ -966,10 +937,9 @@ function Held({
 }
 
 // An entry in a line: a directory opens to what it holds, under it, and a
-// file opens beside the conversation, or over the window if it is a
-// picture or a PDF. The line's menu saves it on the device, and copies
-// where it is in the sandbox. For those who may change the files it
-// renames and deletes it too, and adds to a directory.
+// file opens beside the conversation. The line's menu saves it on the
+// device, and copies where it is in the sandbox. For those who may change
+// the files it renames and deletes it too, and adds to a directory.
 function Row({
   entry,
   path,
@@ -1037,7 +1007,7 @@ function Row({
             title={
               entry.target ? `${entry.name} → ${entry.target}` : entry.name
             }
-            onClick={() => (directory ? toggle(path) : view(path, entry))}
+            onClick={() => (directory ? toggle(path) : view(path))}
           >
             <span className={styles.fold} data-open={shown || undefined}>
               {directory && <Icon glyph={ChevronRight} size={14} />}
@@ -1062,15 +1032,6 @@ function Row({
                         <Adding directory={path} tree={tree} />
                         <div className={menu.line} />
                       </>
-                    )}
-                    {entry.type === "file" && kind.ext === "svg" && (
-                      <Menu.Item
-                        className={menu.item}
-                        onClick={() => view(path, entry, true)}
-                      >
-                        <Icon glyph={SquarePen} />
-                        Open as text
-                      </Menu.Item>
                     )}
                     {opens && (
                       <Menu.Item

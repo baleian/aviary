@@ -75,6 +75,36 @@ const architecture = [
   "",
 ].join("\n");
 
+// A PDF with a line of text on each of its pages.
+function pdfOf(lines: string[]): string {
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    `<< /Type /Pages /Kids [${lines.map((_, nth) => `${4 + nth * 2} 0 R`).join(" ")}] /Count ${lines.length} >>`,
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+  ];
+  for (const line of lines) {
+    const drawn = `BT /F1 24 Tf 72 700 Td (${line}) Tj ET`;
+    objects.push(
+      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents ${objects.length + 2} 0 R >>`,
+      `<< /Length ${drawn.length} >>\nstream\n${drawn}\nendstream`,
+    );
+  }
+  // Where each object begins is told at the end.
+  let file = "%PDF-1.4\n";
+  const begins = objects.map((object, nth) => {
+    const at = file.length;
+    file += `${nth + 1} 0 obj\n${object}\nendobj\n`;
+    return at;
+  });
+  const told = file.length;
+  return [
+    file,
+    `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`,
+    ...begins.map((at) => `${String(at).padStart(10, "0")} 00000 n \n`),
+    `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${told}\n%%EOF\n`,
+  ].join("");
+}
+
 // The files of a repository, by path. A text is the file, and a number how
 // large a file is that has no text here.
 const repository: Record<string, string | number> = {
@@ -92,6 +122,10 @@ const repository: Record<string, string | number> = {
     "# Documents\n\n- [Architecture](architecture.md)\n- [메모](한글%20메모.md)\n",
   "docs/architecture.md": architecture,
   "docs/latency.svg": chart,
+  "docs/report.pdf": pdfOf([
+    "Webhook retries: report",
+    "p95 latency: 420 ms before, 95 ms after",
+  ]),
   "docs/한글 메모.md": "# 메모\n\n재시도는 다섯 번까지.\n",
   "internal/server/server.go":
     "package server\n\n// Run serves until it is told to stop.\nfunc Run() {}\n",

@@ -217,6 +217,32 @@
   }
 }
 
+/* A picture, in the middle of the room that it has, or the pages of a
+   PDF from the top: what does not fit is scrolled to. */
+.shown {
+  display: grid;
+  flex: 1;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  min-height: 0;
+  padding: 16px;
+  overflow: auto;
+  border-top: 1px solid var(--line);
+
+  & > * {
+    margin: auto;
+  }
+
+  /* A sheet holds no card: a picture has an edge alone. */
+  & img {
+    box-shadow: 0 0 0 1px var(--line);
+  }
+
+  /* The pages are told from what they lie on. */
+  &[data-pages] {
+    background: var(--fill);
+  }
+}
+
 /* The text, which scrolls in its own box. */
 .text {
   flex: 1;

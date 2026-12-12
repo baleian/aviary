@@ -195,15 +195,15 @@ export function Viewer({
 
 // A picture, as large as fits. One that is shown smaller than it is shows
 // as large as it is when it is pressed, and fits again when pressed again.
-function Picture({
+export function Picture({
   file,
   bytes,
   onFact,
   onBroken,
 }: {
-  file: Shown;
+  file: Pick<Shown, "name" | "kind">;
   bytes: Blob;
-  onFact: (says: string) => void;
+  onFact?: (says: string) => void;
   onBroken: () => void;
 }) {
   const { type } = file.kind;
@@ -227,7 +227,7 @@ function Picture({
       data-size={whole ? "whole" : shrunk ? "shrunk" : undefined}
       alt={file.name}
       onLoad={({ currentTarget: image }) => {
-        onFact(`${image.naturalWidth} × ${image.naturalHeight}`);
+        onFact?.(`${image.naturalWidth} × ${image.naturalHeight}`);
         setShrunk(image.naturalWidth > image.clientWidth + 1);
       }}
       onError={onBroken}
@@ -238,17 +238,17 @@ function Picture({
 
 // The pages of a PDF, one under another, each drawn when it comes near
 // what shows.
-function Document({
+export function Document({
   bytes,
   onFact,
   onBroken,
 }: {
   bytes: Blob;
-  onFact: (says: string) => void;
+  onFact?: (says: string) => void;
   onBroken: () => void;
 }) {
   const [pages, setPages] = useState<Pages>();
-  const tell = useEffectEvent(onFact);
+  const tell = useEffectEvent((says: string) => onFact?.(says));
   const broke = useEffectEvent(onBroken);
   useEffect(() => {
     let opened: Pages | undefined;

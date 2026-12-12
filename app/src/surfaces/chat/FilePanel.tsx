@@ -6,7 +6,7 @@ import {
 import { useParams } from "@tanstack/react-router";
 import { ContextMenu } from "@base-ui/react/context-menu";
 import { Code, Download, Save, X } from "lucide-react";
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ApiError } from "../../client/api.ts";
 import { useApi, useMe } from "../../shell/queries.ts";
@@ -22,14 +22,17 @@ import type { Editor } from "./editor.ts";
 import styles from "./FilePanel.module.css";
 import { kindOf } from "./files.ts";
 import {
+  bytesQuery,
   type FileRead,
   fileQuery,
+  largest,
   most,
   type OpenFile,
   useOpenFile,
 } from "./openFile.ts";
 import { sessionQuery } from "./queries.ts";
 import { save } from "./shown.ts";
+import { Document, Picture } from "./Viewer.tsx";
 import { bytes } from "./when.ts";
 
 const said = (error: unknown) =>
@@ -37,11 +40,12 @@ const said = (error: unknown) =>
 
 // The files of the session's sandbox that are open, beside the
 // conversation, each in a tab: the text of the one that shows, to read, and
-// for those who may act in the session to write and save. A Markdown file
-// with a text in it is drawn, until the person asks for it as it is
-// written. A file that has changed, as when the agent wrote it, shows as
-// it is now: unless the person has written in it, who then chooses which
-// of the two stays. A file that is no text is not shown here.
+// for those who may act in the session to write and save. A picture and a
+// PDF are drawn, and so is a Markdown file with a text in it, until the
+// person asks for it as it is written. A file that has changed, as when
+// the agent wrote it, shows as it is now: unless the person has written in
+// it, who then chooses which of the two stays. A file that is neither a
+// text nor drawn is not shown here.
 export function FilePanel() {
   const { session } = useParams({ from: "/window/s/$space/chat/$session" });
   const { files, at } = useOpenFile();
@@ -203,19 +207,43 @@ function Opened({
   );
   const { path, unsaved } = file;
   const name = nameOf(path);
+  const kind = kindOf(name);
+  // A picture and a PDF are drawn, from their bytes. A picture that is a
+  // text, as an SVG is, shows as it is written too, if the person asks.
+  const svg = kind.ext === "svg";
+  const drawn =
+    kind.view === "pdf"
+      ? "pdf"
+      : kind.view === "image" && !(svg && file.source)
+        ? "image"
+        : undefined;
   const query = fileQuery(api, session, path);
-  const read = useQuery({ ...query, enabled: shows });
+  const read = useQuery({ ...query, enabled: shows && drawn === undefined });
+  const seen = useQuery({
+    ...bytesQuery(api, session, path),
+    enabled: shows && drawn !== undefined,
+  });
   const got = read.data;
   const [saving, setSaving] = useState(false);
   const [refused, setRefused] = useState<string>();
+  // The bytes that could not be drawn.
+  const [broken, setBroken] = useState<Blob>();
+  // What the person wrote in a picture and did not save is drawn too.
+  const sketch = svg ? files.text(path) : undefined;
+  const sketched = useMemo(
+    () => (sketch === undefined ? undefined : new Blob([sketch])),
+    [sketch],
+  );
   // The file is at another version than the one that the person wrote in.
   const stale =
     got !== undefined && unsaved !== undefined && got.version !== unsaved.from;
   const writes = acts && got?.text !== undefined && got.whole;
   // A Markdown file shows as it is written if the person asked for that,
   // or if it has no text to draw.
-  const markdown = ["md", "markdown"].includes(kindOf(name).ext);
-  const source = !markdown || (file.source ?? (got?.text ?? "").trim() === "");
+  const markdown = ["md", "markdown"].includes(kind.ext);
+  const source = svg
+    ? file.source === true
+    : !markdown || (file.source ?? (got?.text ?? "").trim() === "");
 
   // Saves what the person wrote: unless the file is not at the version
   // that they wrote in, or with over, the one that they were shown since.
@@ -242,6 +270,9 @@ function Opened({
       void queryClient.invalidateQueries({
         queryKey: ["workspace", session, path.slice(0, -name.length - 1)],
         exact: true,
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ["workspace-bytes", session, path],
       });
     } catch (error) {
       if (error instanceof ApiError && error.code === "file_changed") {
@@ -274,7 +305,7 @@ function Opened({
                 Saving
               </span>
             )}
-            {markdown && got?.text !== undefined && (
+            {(svg || (markdown && got?.text !== undefined)) && (
               <IconButton
                 label="Source"
                 glyph={Code}
@@ -336,7 +367,47 @@ function Opened({
             <span>Not read again: {read.error.message}</span>
           </p>
         )}
-        {got === undefined ? (
+        {drawn !== undefined ? (
+          seen.data === undefined ? (
+            seen.isError ? (
+              <p className={styles.none} role="alert">
+                Not read: {seen.error.message}
+                <button type="button" onClick={() => void seen.refetch()}>
+                  Try again
+                </button>
+              </p>
+            ) : (
+              <p className={styles.none}>
+                <Dot state="running" silent />
+                Reading
+              </p>
+            )
+          ) : seen.data.bytes === undefined ? (
+            <p className={styles.none}>
+              Not shown: the file is larger than {bytes(largest)}
+            </p>
+          ) : broken === (sketched ?? seen.data.bytes) ? (
+            <p className={styles.none}>Not shown: the file cannot be drawn</p>
+          ) : (
+            <div
+              className={styles.shown}
+              data-pages={drawn === "pdf" || undefined}
+            >
+              {drawn === "pdf" ? (
+                <Document
+                  bytes={seen.data.bytes}
+                  onBroken={() => setBroken(seen.data.bytes)}
+                />
+              ) : (
+                <Picture
+                  file={{ name, kind }}
+                  bytes={sketched ?? seen.data.bytes}
+                  onBroken={() => setBroken(sketched ?? seen.data.bytes)}
+                />
+              )}
+            </div>
+          )
+        ) : got === undefined ? (
           read.isError ? (
             <p className={styles.none} role="alert">
               Not read: {read.error.message}
