@@ -67,6 +67,10 @@ export function Composer({
   useEffect(() => draft.write(text), [draft, text]);
   const [refused, setRefused] = useState<string>();
   const field = useRef<HTMLTextAreaElement>(null);
+  // Whoever opens a chat writes to it next: the field has the focus from
+  // the first, as after the first message of a new chat, which opens the
+  // session.
+  useEffect(() => field.current!.focus({ preventScroll: true }), []);
 
   // As tall as what is written, up to where the field scrolls. Its lines
   // wrap anew when its width changes, as when a panel opens beside the

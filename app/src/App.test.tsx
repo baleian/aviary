@@ -1416,10 +1416,11 @@ test("begins a new chat with an agent, and names the session after the message",
   await user.click(await screen.findByRole("link", { name: "New chat" }));
   const chat = await screen.findByRole("region", { name: "New chat" });
   expect(history.location.pathname).toBe("/s/default/chat/new");
-  // It begins with the agent that the person talked to last.
-  expect(
-    within(chat).getByRole("textbox", { name: "Message assistant" }),
-  ).toBeTruthy();
+  // It begins with the agent that the person talked to last, and where
+  // they write to it has the focus.
+  expect(within(chat).getByRole("textbox", { name: "Message assistant" })).toBe(
+    document.activeElement,
+  );
 
   // Another agent, found by its name.
   await user.click(within(chat).getByRole("combobox", { name: "Agent" }));
@@ -1427,6 +1428,9 @@ test("begins a new chat with an agent, and names the session after the message",
   expect(screen.queryByRole("option", { name: /researcher/ })).toBeNull();
   await user.click(screen.getByRole("option", { name: /coder/ }));
   expect(within(chat).getByText("Writes and runs code")).toBeTruthy();
+  expect(within(chat).getByRole("textbox", { name: "Message coder" })).toBe(
+    document.activeElement,
+  );
 
   await user.type(
     within(chat).getByRole("textbox", { name: "Message coder" }),
@@ -1439,6 +1443,10 @@ test("begins a new chat with an agent, and names the session after the message",
   });
   expect(history.location.pathname).toMatch(/^\/s\/default\/chat\/[0-9a-f-]+$/);
   expect(within(session).getByText("coder")).toBeTruthy();
+  // The next message is written without a press on its field.
+  expect(within(session).getByRole("textbox", { name: "Message coder" })).toBe(
+    document.activeElement,
+  );
   expect(
     await within(session).findByText(/^You said: “피보나치를/),
   ).toBeTruthy();
