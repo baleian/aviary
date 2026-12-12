@@ -38,6 +38,7 @@ test("serves the workspace of a session that has a sandbox", async () => {
     "docs directory",
     "internal directory",
     "logs directory",
+    "scripts directory",
     "testdata directory",
     "webhooks directory",
     ".gitignore file",
@@ -109,6 +110,18 @@ test("serves the workspace of a session that has a sandbox", async () => {
       })
     ).name,
   ).toBe("todo.md");
+
+  // What is written is kept byte for byte.
+  const bytes = new Uint8Array([
+    0xef, 0xbb, 0xbf, 0x61, 0x0d, 0x0a, 0x00, 0xff,
+  ]);
+  await api.write(session.id, "notes/bytes.bin", new Blob([bytes]));
+  expect(
+    new Uint8Array(
+      await (await api.file(session.id, "notes/bytes.bin")).bytes.arrayBuffer(),
+    ),
+  ).toEqual(bytes);
+  await api.remove(session.id, "notes/bytes.bin");
 
   // A directory, a move, and a directory that goes with what it holds.
   expect((await api.makeDirectory(session.id, "drafts/old")).type).toBe(

@@ -11,6 +11,7 @@ import {
   Download,
   Ellipsis,
   File,
+  FilePlus,
   FileText,
   FileUp,
   Folder,
@@ -21,18 +22,19 @@ import {
   PenLine,
   Plus,
   RotateCw,
+  SquarePen,
   Trash2,
 } from "lucide-react";
 import {
   createContext,
   type DragEvent,
   useContext,
-  useEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
 import { type Api, ApiError, type Entry } from "../../client/api.ts";
+import { usePanel } from "../../shell/arrangement.ts";
 import { useApi, useMe } from "../../shell/queries.ts";
 import { actsIn } from "../../shell/roles.ts";
 import { PanelTools } from "../../shell/Workspace.tsx";
@@ -44,9 +46,9 @@ import menu from "../../ui/menu.module.css";
 import sheet from "../../ui/sheet.module.css";
 import styles from "./FilesPanel.module.css";
 import { kindOf } from "./files.ts";
+import { reread, useOpenFile } from "./openFile.ts";
 import { sessionQuery } from "./queries.ts";
 import { save, type Shown } from "./shown.ts";
-import { useTurns } from "./turns.ts";
 import {
   chosen,
   dropped,
@@ -57,10 +59,6 @@ import {
   upload,
 } from "./uploads.ts";
 import { Viewer } from "./Viewer.tsx";
-
-// How long after an agent's tool call has ended the files are read again,
-// in milliseconds: calls end one after another.
-const settles = 400;
 
 // The directory that holds what is at the path.
 const above = (path: string) =>
@@ -83,8 +81,11 @@ function shownOf(api: Api, session: string, path: string, entry: Entry): Shown {
 }
 
 // What is given a name in the tree: an entry that gets another, or a new
-// directory in the directory.
-type Naming = { rename: string } | { directory: string } | undefined;
+// file or directory in the directory.
+type Naming =
+  | { rename: string }
+  | { directory: string; makes: "file" | "folder" }
+  | undefined;
 
 // What the tree of a session's files shares: the session, which of its
 // directories are open, what opens and saves an entry, and for those who
@@ -93,8 +94,10 @@ interface Tree {
   session: string;
   open: ReadonlySet<string>;
   toggle: (path: string) => void;
-  view: (path: string, entry: Entry) => void;
+  view: (path: string, entry: Entry, text?: boolean) => void;
   download: (path: string, entry: Entry) => void;
+  // The file that is open beside the conversation, by its path.
+  current?: string;
   // What is being saved on the device, by its path.
   saving?: string;
   changes: boolean;
@@ -112,13 +115,13 @@ const TreeContext = createContext<Tree | null>(null);
 const closed: ReadonlySet<string> = new Set();
 
 // The files of the session's sandbox: the directory where its agent works,
-// as a tree whose directories open to what they hold. A file opens over
-// the window, and a file or a directory is saved on the device, a
+// as a tree whose directories open to what they hold. A file opens beside
+// the conversation, where its text is read and written, and a picture or
+// a PDF over the window. A file or a directory is saved on the device, a
 // directory as a ZIP file. Those who may act in the session upload files
-// and folders, which they choose or drop on a directory, make
-// directories, and rename and delete what is there. The files are read
-// again as the agent's tool calls end. Reading them wakes a sandbox that
-// sleeps.
+// and folders, which they choose or drop on a directory, make files and
+// directories, and rename and delete what is there. Reading the files
+// wakes a sandbox that sleeps.
 export function FilesPanel() {
   const { session: id } = useParams({
     from: "/window/s/$space/chat/$session",
@@ -151,27 +154,11 @@ export function FilesPanel() {
   const [removing, setRemoving] = useState<{ path: string; entry: Entry }>();
   const [removes, setRemoves] = useState(false);
 
-  const refresh = () =>
-    queryClient.invalidateQueries({ queryKey: ["workspace", id] });
-  // What the agent's tools have done so far: the files are read again a
-  // moment after it changes.
-  const { shown } = useTurns(id);
-  const work = shown
-    .map(
-      (turn) =>
-        `${turn.id}:${(turn.items ?? []).filter((item) => item.type === "tool_call" && item.status === "completed").length}:${turn.ended_at ?? ""}`,
-    )
-    .join(" ");
-  const seen = useRef(work);
-  useEffect(() => {
-    if (seen.current === work) return;
-    seen.current = work;
-    const later = setTimeout(
-      () => void queryClient.invalidateQueries({ queryKey: ["workspace", id] }),
-      settles,
-    );
-    return () => clearTimeout(later);
-  }, [queryClient, id, work]);
+  const refresh = () => reread(queryClient, id);
+  // The file that is open beside the conversation, in a panel that opens
+  // with it.
+  const files = useOpenFile();
+  const [filing, showFile] = usePanel("file");
 
   // The files that are uploaded, where to, and how far that is: until it
   // is over, and after it while some were not uploaded.
@@ -272,7 +259,16 @@ export function FilesPanel() {
           if (!next.delete(path)) next.add(path);
           return { ...all, [id]: next };
         }),
-      view: (path, entry) => setViewed(shownOf(api, id, path, entry)),
+      current: files.file?.path,
+      view: (path, entry, text = false) => {
+        const { view } = kindOf(entry.name);
+        if (!text && (view === "image" || view === "pdf")) {
+          setViewed(shownOf(api, id, path, entry));
+          return;
+        }
+        files.open(path);
+        if (!filing) showFile();
+      },
       download: (path, entry) => {
         setSaving(path);
         setFailed(undefined);
@@ -287,7 +283,9 @@ export function FilesPanel() {
               bytes,
             ),
           )
-          .catch((error: unknown) => setFailed(`Not saved: ${said(error)}`))
+          .catch((error: unknown) =>
+            setFailed(`Not downloaded: ${said(error)}`),
+          )
           .finally(() => setSaving(undefined));
       },
       named: async (name) => {
@@ -295,16 +293,19 @@ export function FilesPanel() {
         setFailed(undefined);
         try {
           if ("rename" in naming) {
-            await api.move(
-              id,
-              naming.rename,
-              under(above(naming.rename), name),
-            );
+            const to = under(above(naming.rename), name);
+            await api.move(id, naming.rename, to);
+            files.moved(naming.rename, to);
+          } else if (naming.makes === "file") {
+            const path = under(naming.directory, name);
+            await api.write(id, path, new Blob([]), { absent: true });
+            files.open(path);
+            if (!filing) showFile();
           } else {
             await api.makeDirectory(id, under(naming.directory, name));
           }
           setNaming(undefined);
-          await queryClient.invalidateQueries({ queryKey: ["workspace", id] });
+          await reread(queryClient, id);
         } catch (error) {
           setFailed(
             `${"rename" in naming ? "Not renamed" : "Not made"}: ${said(error)}`,
@@ -320,7 +321,19 @@ export function FilesPanel() {
         (what === "files" ? filesInput : folderInput).current?.click();
       },
     }),
-    [api, queryClient, id, open, saving, changes, naming, over],
+    [
+      api,
+      queryClient,
+      id,
+      open,
+      saving,
+      changes,
+      naming,
+      over,
+      files,
+      filing,
+      showFile,
+    ],
   );
 
   return (
@@ -475,6 +488,7 @@ export function FilesPanel() {
         onConfirm={async () => {
           if (!removing) return;
           await api.remove(id, removing.path);
+          files.removed(removing.path);
           await refresh();
         }}
       >
@@ -513,11 +527,24 @@ export function FilesPanel() {
   );
 }
 
-// What adds to a directory, as the items of a menu: files or a folder
-// from the device, and a new directory.
+// What adds to a directory, as the items of a menu: a new file or
+// directory, and files or a folder from the device.
 function Adding({ directory, tree }: { directory: string; tree: Tree }) {
+  const make = (makes: "file" | "folder") => {
+    if (directory !== "" && !tree.open.has(directory)) tree.toggle(directory);
+    tree.name({ directory, makes });
+  };
   return (
     <>
+      <Menu.Item className={menu.item} onClick={() => make("file")}>
+        <Icon glyph={FilePlus} />
+        New file
+      </Menu.Item>
+      <Menu.Item className={menu.item} onClick={() => make("folder")}>
+        <Icon glyph={FolderPlus} />
+        New folder
+      </Menu.Item>
+      <div className={menu.line} />
       <Menu.Item
         className={menu.item}
         onClick={() => tree.pick(directory, "files")}
@@ -532,26 +559,22 @@ function Adding({ directory, tree }: { directory: string; tree: Tree }) {
         <Icon glyph={FolderUp} />
         Upload a folder
       </Menu.Item>
-      <Menu.Item
-        className={menu.item}
-        onClick={() => {
-          if (directory !== "" && !tree.open.has(directory)) {
-            tree.toggle(directory);
-          }
-          tree.name({ directory });
-        }}
-      >
-        <Icon glyph={FolderPlus} />
-        New folder
-      </Menu.Item>
     </>
   );
 }
 
 // Where a name is written: of an entry that gets another, or of a new
-// directory. Enter takes it, and Escape or leaving the field leaves things
-// as they were.
-function Name({ was = "", depth }: { was?: string; depth: number }) {
+// file or directory. Enter takes it, and Escape or leaving the field
+// leaves things as they were.
+function Name({
+  was = "",
+  makes = "folder",
+  depth,
+}: {
+  was?: string;
+  makes?: "file" | "folder";
+  depth: number;
+}) {
   const { name, named } = useContext(TreeContext)!;
   const [taking, setTaking] = useState(false);
   return (
@@ -572,7 +595,7 @@ function Name({ was = "", depth }: { was?: string; depth: number }) {
     >
       <input
         name="name"
-        aria-label={was ? `Name of ${was}` : "Name of the new folder"}
+        aria-label={was ? `Name of ${was}` : `Name of the new ${makes}`}
         defaultValue={was}
         autoFocus
         autoComplete="off"
@@ -645,7 +668,7 @@ function Held({
   const entries = listed.data.pages.flatMap((page) => page.entries);
   return (
     <>
-      {making && <Name depth={depth} />}
+      {making && <Name makes={naming.makes} depth={depth} />}
       {entries.length === 0 && !making && (
         <p className={styles.state} style={indent}>
           {depth === 0 ? "No files" : "Empty"}
@@ -675,8 +698,9 @@ function Held({
 }
 
 // An entry in a line: a directory opens to what it holds, under it, and a
-// file opens over the window. The line's menu saves it on the device, and
-// copies where it is in the sandbox. For those who may change the files it
+// file opens beside the conversation, or over the window if it is a
+// picture or a PDF. The line's menu saves it on the device, and copies
+// where it is in the sandbox. For those who may change the files it
 // renames and deletes it too, and adds to a directory.
 function Row({
   entry,
@@ -722,6 +746,7 @@ function Row({
             className={styles.entry}
             style={{ paddingLeft: 8 + depth * 16 }}
             aria-expanded={directory ? shown : undefined}
+            aria-current={tree.current === path || undefined}
             disabled={!opens}
             title={
               entry.target ? `${entry.name} → ${entry.target}` : entry.name
@@ -751,6 +776,15 @@ function Row({
                         <Adding directory={path} tree={tree} />
                         <div className={menu.line} />
                       </>
+                    )}
+                    {entry.type === "file" && kind.ext === "svg" && (
+                      <Menu.Item
+                        className={menu.item}
+                        onClick={() => view(path, entry, true)}
+                      >
+                        <Icon glyph={SquarePen} />
+                        Open as text
+                      </Menu.Item>
                     )}
                     {opens && (
                       <Menu.Item

@@ -5,10 +5,10 @@
 import type { Entry } from "../client/api.ts";
 import { sessions } from "./sessions.ts";
 
-// What a workspace has at a path: a file with its text, or with only how
+// What a workspace has at a path: a file with its bytes, or with only how
 // large it is, a directory, or a link with the path that it names.
 type Node =
-  | { type: "file"; text?: string; size: number; modified: number }
+  | { type: "file"; bytes?: Blob; size: number; modified: number }
   | { type: "directory"; modified: number }
   | { type: "symlink"; target: string; modified: number };
 
@@ -103,6 +103,8 @@ const repository: Record<string, string | number> = {
         "0",
       )} POST /hooks/shop-${(nth * 37) % 211} ${nth % 11 === 0 ? 503 : 200}`,
   ).join("\n"),
+  // Lines that end as they do on Windows.
+  "scripts/deploy.bat": "@echo off\r\nmake test\r\nmake deploy\r\n",
   "missed-events.txt": Array.from(
     { length: 37 },
     (_, nth) => `evt_${(1_207_000 + nth * 613).toString(36)}\n`,
@@ -130,12 +132,13 @@ function workspaceOf(session: string): Map<string, Node> {
     for (const [path, content] of Object.entries(repository)) {
       const modified = began + (nth++ % 97) * 41 * 60 * 1000;
       above(nodes, path, modified);
-      nodes.set(
-        path,
-        typeof content === "string"
-          ? { type: "file", text: content, size: bytes(content), modified }
-          : { type: "file", size: content, modified },
-      );
+      const bytes = typeof content === "string" ? new Blob([content]) : null;
+      nodes.set(path, {
+        type: "file",
+        ...(bytes && { bytes }),
+        size: bytes?.size ?? (content as number),
+        modified,
+      });
     }
     nodes.set("latest", {
       type: "symlink",
@@ -151,8 +154,6 @@ function workspaceOf(session: string): Map<string, Node> {
   }
   return nodes;
 }
-
-const bytes = (text: string) => new TextEncoder().encode(text).length;
 
 // Makes the directories above the path that are missing.
 function above(nodes: Map<string, Node>, path: string, modified: number) {
@@ -219,11 +220,13 @@ function held(nodes: Map<string, Node>, directory: string): string[] {
     );
 }
 
-// The bytes of a file: its text, or as many bytes as it is large, of which
+// The bytes of a file: its own, or as many bytes as it is large, of which
 // the first megabytes are made here.
 function contentOf(node: Node & { type: "file" }): Blob {
-  if (node.text !== undefined) return new Blob([node.text]);
-  return new Blob([new Uint8Array(Math.min(node.size, 4 * 1024 * 1024))]);
+  return (
+    node.bytes ??
+    new Blob([new Uint8Array(Math.min(node.size, 4 * 1024 * 1024))])
+  );
 }
 
 // Answers a request about the workspace of a session, or with null if the
@@ -368,11 +371,10 @@ export async function browse(
         "the file is not at the version that the request names",
       );
     }
-    const body = init?.body;
-    const text = await new Response(body as BodyInit).text();
+    const bytes = await new Response(init?.body as BodyInit).blob();
     const modified = Math.max(Date.now(), (had?.modified ?? 0) + 1);
     above(nodes, path, modified);
-    nodes.set(path, { type: "file", text, size: bytes(text), modified });
+    nodes.set(path, { type: "file", bytes, size: bytes.size, modified });
     return Response.json(entryOf(nodes, path), { status: had ? 200 : 201 });
   }
   if (method === "PUT" && what === "/directory") {

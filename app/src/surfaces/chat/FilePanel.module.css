@@ -1,0 +1,135 @@
+.file {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  height: 48px;
+  padding: 0 10px 0 16px;
+
+  /* The path of the file: its name, after the directory that it is in. */
+  & h2 {
+    display: flex;
+    min-width: 0;
+    margin: 0;
+    font: var(--text);
+    font-weight: 500;
+    white-space: nowrap;
+
+    & span {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+  }
+}
+
+/* The directory gives way to the name. */
+.where {
+  flex-shrink: 1000;
+  color: var(--ink-3);
+  font-weight: 400;
+}
+
+/* How the file is, after its name: written in and not saved, or being
+   saved. */
+.state {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink-3);
+  font: var(--text-small);
+}
+
+.tools {
+  display: flex;
+  flex: 1;
+  justify-content: flex-end;
+}
+
+/* What the person must know or choose, over the text. */
+.notice {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  margin: 0;
+  padding: 0 10px 0 16px;
+  border-top: 1px solid var(--line);
+  color: var(--ink-2);
+  font: var(--text-small);
+
+  & span {
+    flex: 1;
+    min-width: 0;
+  }
+
+  & button {
+    flex: none;
+    height: 24px;
+    padding: 0 8px;
+    border: 0;
+    border-radius: var(--r-chip);
+    background: var(--fill);
+    color: var(--ink-1);
+    font: inherit;
+
+    &:hover:enabled {
+      background: var(--fill-2);
+    }
+
+    &:disabled {
+      color: var(--ink-3);
+    }
+  }
+}
+
+.none {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 12px 16px;
+  border-top: 1px solid var(--line);
+  color: var(--ink-3);
+
+  & button {
+    height: 24px;
+    padding: 0 6px;
+    border: 0;
+    border-radius: var(--r-chip);
+    background: none;
+    color: var(--ink-2);
+    font: inherit;
+
+    &:hover {
+      background: var(--fill);
+      color: var(--ink-1);
+    }
+  }
+}
+
+/* The text, which scrolls in its own box. */
+.text {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  border-top: 1px solid var(--line);
+}
+
+.foot {
+  flex: none;
+  margin: 0;
+  padding: 6px 16px;
+  border-top: 1px solid var(--line);
+  color: var(--ink-3);
+  font: var(--text-small);
+}

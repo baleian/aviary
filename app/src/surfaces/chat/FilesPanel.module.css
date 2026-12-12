@@ -65,6 +65,11 @@
     background: var(--fill);
   }
 
+  /* The file that is open beside the conversation. */
+  &:has(> [aria-current]) {
+    background: var(--fill-2);
+  }
+
   /* A file whose name begins with a dot is not what one looks for. */
   &[data-hidden] .name {
     color: var(--ink-3);

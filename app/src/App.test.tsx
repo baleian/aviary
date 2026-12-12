@@ -9,6 +9,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, test, vi } from "vitest";
 import { App } from "./App.tsx";
+import { Api } from "./client/api.ts";
 import { decide, pacing, say } from "./example/a2a.ts";
 import { tell } from "./example/events.ts";
 import { exampleFetch } from "./example/fetch.ts";
@@ -20,8 +21,9 @@ import type { Platform, Socket, Store } from "./platform/platform.ts";
 import { screens } from "./surfaces/chat/__mocks__/screen.ts";
 
 // No terminal draws in a test: its screen is one that a test reads and
-// types on.
+// types on. Nor does an editor: a test writes in a field in its place.
 vi.mock("./surfaces/chat/screen.ts");
+vi.mock("./surfaces/chat/editor.ts");
 
 function store(): Store {
   const kept = new Map<string, string>();
@@ -2334,6 +2336,7 @@ test("shows the files of a session's sandbox in a tree, opens a file, and saves 
     "docs",
     "internal",
     "logs",
+    "scripts",
     "testdata",
     "webhooks",
     ".gitignore",
@@ -2367,12 +2370,25 @@ test("shows the files of a session's sandbox in a tree, opens a file, and saves 
     within(files).queryByRole("button", { name: "case-0001.json" }),
   ).toBeNull();
 
-  // A file opens over the window.
-  await user.click(within(files).getByRole("button", { name: "README.md" }));
-  const viewer = await screen.findByRole("dialog", { name: "README.md" });
-  expect(await within(viewer).findByText(/Takes payments/)).toBeTruthy();
+  // A picture opens over the window.
+  await user.click(within(files).getByRole("button", { name: "docs" }));
+  await user.click(
+    await within(files).findByRole("button", { name: "latency.svg" }),
+  );
+  await screen.findByRole("dialog", { name: "latency.svg" });
   await user.keyboard("{Escape}");
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  // One that is text opens as text too, beside the conversation.
+  await user.click(
+    within(files).getByRole("button", { name: "More for latency.svg" }),
+  );
+  await user.click(
+    await screen.findByRole("menuitem", { name: "Open as text" }),
+  );
+  const source = await within(
+    await screen.findByRole("region", { name: "File" }),
+  ).findByRole<HTMLTextAreaElement>("textbox", { name: "latency.svg" });
+  expect(source.value).toMatch(/^<svg /);
 
   // A file is saved on the device as it is, and a directory as a ZIP file.
   const saved: string[] = [];
@@ -2494,6 +2510,202 @@ test("uploads files and folders to a session's sandbox, and makes, renames and d
   expect(line("second.txt")).toBeTruthy();
 });
 
+// The example installation as its API serves it to the person who is
+// signed in, for what a test does there as an agent would.
+const there = new Api("http://example.invalid", (input, init) => {
+  const headers = new Headers(init?.headers);
+  headers.set("authorization", `Bearer ${accessToken}`);
+  return exampleFetch(input, { ...init, headers });
+});
+
+test("opens a file of a session's sandbox beside the conversation, where its text is written and saved", async () => {
+  const user = userEvent.setup();
+  const on = device();
+  open("/s/platform/agents", { on });
+  await user.click(await screen.findByRole("link", { name: /웹훅 발송/ }));
+  const session = await screen.findByRole("region", {
+    name: "웹훅 발송에 재시도와 백오프 넣기",
+  });
+  const { id } = sessions.find(
+    (other) => other.title === "웹훅 발송에 재시도와 백오프 넣기",
+  )!;
+  const textOf = async (path: string) =>
+    (await there.file(id, path)).bytes.text();
+  await user.click(within(session).getByRole("button", { name: "Files" }));
+  const files = await screen.findByRole("region", { name: "Files" });
+  const line = (name: string) => within(files).getByRole("button", { name });
+
+  // A file opens under the conversation, with its text.
+  await user.click(
+    await within(files).findByRole("button", { name: "go.mod" }),
+  );
+  await screen.findByRole("region", { name: "File" });
+  // The panel is another for each file that opens in it.
+  const file = () => screen.getByRole("region", { name: "File" });
+  expect(JSON.parse(on.settings.read("aviary.settings")!).panels).toBe(
+    "chat,file|session,files",
+  );
+  const written = (name: string) =>
+    within(file()).findByRole<HTMLTextAreaElement>("textbox", { name });
+  const was = await textOf("go.mod");
+  expect((await written("go.mod")).value).toBe(was);
+  expect(within(file()).getByRole("heading", { name: "go.mod" })).toBeTruthy();
+  expect(line("go.mod").getAttribute("aria-current")).toBe("true");
+  const save = () =>
+    within(file()).getByRole<HTMLButtonElement>("button", { name: "Save" });
+  expect(save().disabled).toBe(true);
+
+  // What the person writes is saved when they say so.
+  await user.type(await written("go.mod"), "require example.com/retry v1.2.0");
+  expect(within(file()).getByText("Edited")).toBeTruthy();
+  expect(await textOf("go.mod")).toBe(was);
+  await user.click(save());
+  await waitFor(() => expect(within(file()).queryByText("Edited")).toBeNull());
+  expect(await textOf("go.mod")).toBe(`${was}require example.com/retry v1.2.0`);
+  // And with the keys that save.
+  await user.type(await written("go.mod"), "{Enter}");
+  await user.keyboard("{Control>}s{/Control}");
+  await waitFor(() => expect(within(file()).queryByText("Edited")).toBeNull());
+  expect(await textOf("go.mod")).toBe(
+    `${was}require example.com/retry v1.2.0\n`,
+  );
+  // Writing the text back as it was leaves nothing to save.
+  await user.type(await written("go.mod"), "x");
+  expect(within(file()).getByText("Edited")).toBeTruthy();
+  await user.type(await written("go.mod"), "{Backspace}");
+  expect(within(file()).queryByText("Edited")).toBeNull();
+
+  // A file that the agent wrote shows as it is now, once the files are
+  // read again.
+  const put = (path: string, text: string) =>
+    there.write(id, path, new Blob([text]));
+  await put("go.mod", "module example.com/payments\n");
+  await user.click(within(files).getByRole("button", { name: "Refresh" }));
+  await waitFor(async () =>
+    expect((await written("go.mod")).value).toBe(
+      "module example.com/payments\n",
+    ),
+  );
+  expect(within(file()).queryByText("Edited")).toBeNull();
+  // They are read again when a turn of the session has ended, too.
+  await put("go.mod", "module example.com/billing\n");
+  await user.type(
+    within(session).getByRole("textbox", { name: /^Message/ }),
+    "Rename the module.{Enter}",
+  );
+  await waitFor(
+    async () =>
+      expect((await written("go.mod")).value).toBe(
+        "module example.com/billing\n",
+      ),
+    { timeout: 3000 },
+  );
+
+  // A file that changed while the person wrote in it is not written over
+  // without a word: they take it as it is now,
+  await user.type(await written("go.mod"), "mine");
+  await put("go.mod", "theirs\n");
+  await user.click(save());
+  const changed = await within(file()).findByRole("alert");
+  expect(changed.textContent).toContain(
+    "The file changed while you were editing",
+  );
+  expect(await textOf("go.mod")).toBe("theirs\n");
+  await user.click(within(changed).getByRole("button", { name: "Reload" }));
+  expect((await written("go.mod")).value).toBe("theirs\n");
+  expect(within(file()).queryByRole("alert")).toBeNull();
+  expect(within(file()).queryByText("Edited")).toBeNull();
+  // or keep what they wrote.
+  await user.type(await written("go.mod"), "mine");
+  await put("go.mod", "theirs again\n");
+  await user.click(within(files).getByRole("button", { name: "Refresh" }));
+  await user.click(
+    within(await within(file()).findByRole("alert")).getByRole("button", {
+      name: "Overwrite",
+    }),
+  );
+  await waitFor(() => expect(within(file()).queryByText("Edited")).toBeNull());
+  expect(within(file()).queryByRole("alert")).toBeNull();
+  expect(await textOf("go.mod")).toBe("theirs\nmine");
+
+  // What was written and not saved is not lost without a word: not as
+  // another file opens,
+  await user.type(await written("go.mod"), " and more");
+  await user.click(line("Makefile"));
+  const asked = await screen.findByRole("alertdialog", {
+    name: "Discard your changes?",
+  });
+  expect(asked.textContent).toContain(
+    "What you wrote in “go.mod” is not saved.",
+  );
+  await user.click(within(asked).getByRole("button", { name: "Cancel" }));
+  await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+  expect((await written("go.mod")).value).toBe("theirs\nmine and more");
+  // nor as the person leaves the session.
+  await user.click(screen.getByRole("link", { name: /Rotate the staging DB/ }));
+  await user.click(
+    within(
+      await screen.findByRole("alertdialog", { name: "Discard your changes?" }),
+    ).getByRole("button", { name: "Cancel" }),
+  );
+  await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+  expect(within(file()).getByText("Edited")).toBeTruthy();
+  await user.click(line("Makefile"));
+  await user.click(
+    within(
+      await screen.findByRole("alertdialog", { name: "Discard your changes?" }),
+    ).getByRole("button", { name: "Discard" }),
+  );
+  expect((await written("Makefile")).value).toBe("test:\n\tgo test ./...\n");
+  expect(await textOf("go.mod")).toBe("theirs\nmine");
+
+  // A new file opens to be written.
+  await user.click(within(files).getByRole("button", { name: "Add" }));
+  await user.click(await screen.findByRole("menuitem", { name: "New file" }));
+  await user.type(
+    await within(files).findByRole("textbox", { name: "Name of the new file" }),
+    "notes.md{Enter}",
+  );
+  expect((await written("notes.md")).value).toBe("");
+  await user.type(await written("notes.md"), "# Notes");
+  await user.click(save());
+  await waitFor(() => expect(within(file()).queryByText("Edited")).toBeNull());
+  expect(await textOf("notes.md")).toBe("# Notes");
+
+  // The open file is followed where it is renamed to, and is open no
+  // longer once it is deleted.
+  await user.click(
+    within(files).getByRole("button", { name: "More for notes.md" }),
+  );
+  await user.click(await screen.findByRole("menuitem", { name: "Rename" }));
+  const name = await within(files).findByRole("textbox", {
+    name: "Name of notes.md",
+  });
+  await user.clear(name);
+  await user.type(name, "plan.md{Enter}");
+  expect((await written("plan.md")).value).toBe("# Notes");
+  await user.click(
+    within(files).getByRole("button", { name: "More for plan.md" }),
+  );
+  await user.click(await screen.findByRole("menuitem", { name: "Delete" }));
+  await user.click(
+    within(
+      await screen.findByRole("alertdialog", { name: "Delete “plan.md”?" }),
+    ).getByRole("button", { name: "Delete" }),
+  );
+  expect(await within(file()).findByText("No file is open")).toBeTruthy();
+
+  // A file that is no text is not shown.
+  await user.click(line("data"));
+  await user.click(
+    await within(files).findByRole("button", { name: "events.parquet" }),
+  );
+  expect(
+    await within(file()).findByText("Not shown: the file is not text"),
+  ).toBeTruthy();
+  expect(within(file()).queryByRole("button", { name: "Save" })).toBeNull();
+});
+
 test("shows the files of a session to those who may not act in it, without what changes them", async () => {
   const user = userEvent.setup();
   open("/s/platform/chat/new");
@@ -2515,6 +2727,16 @@ test("shows the files of a session to those who may not act in it, without what 
   expect(
     screen.getAllByRole("menuitem").map((item) => item.textContent),
   ).toEqual(["Download as ZIP", "Copy path"]);
+  await user.keyboard("{Escape}");
+  // A file opens to be read.
+  await user.click(within(files).getByRole("button", { name: "README.md" }));
+  const file = await screen.findByRole("region", { name: "File" });
+  const text = await within(file).findByRole<HTMLTextAreaElement>("textbox", {
+    name: "README.md",
+  });
+  expect(text.value).toContain("Takes payments");
+  expect(text.readOnly).toBe(true);
+  expect(within(file).queryByRole("button", { name: "Save" })).toBeNull();
 });
 
 test("says why a session has no files to show", async () => {
