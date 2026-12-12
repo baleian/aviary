@@ -1,0 +1,1087 @@
+// A client of an installation's API under /v1. The types are the API's
+// responses, as its reference describes them.
+import { EventSourceParserStream } from "eventsource-parser/stream";
+import type { Fetch } from "../platform/platform.ts";
+
+// How callers sign in to the API.
+export interface Auth {
+  // The identity providers whose tokens the API takes: none where callers
+  // do not sign in.
+  issuers: string[];
+  // The client of one of them with which command-line tools sign people
+  // in, if the installation names one.
+  cli?: { issuer: string; client_id: string; scopes?: string[] };
+}
+
+// Who the API takes the caller for.
+export interface Me {
+  // "anyone" where callers do not sign in.
+  kind: "person" | "anyone";
+  issuer?: string;
+  subject?: string;
+  name?: string;
+  // Whether the caller may do everything.
+  admin: boolean;
+  // The caller's roles, by the names of the spaces in which it has one.
+  roles?: Record<string, Role>;
+}
+
+export type Role = "editor" | "member";
+
+export interface Space {
+  name: string;
+  created_at: string;
+  // The caller's role in the space. An administrator may have none.
+  role?: Role;
+  // The secret store that the space declares, if it declares one: where
+  // the server is, the mount of its secrets engine, and the path of the
+  // secret.
+  secret_provider?: {
+    vault?: { address: string; mount: string; path: string };
+  };
+}
+
+// The value of a key or of a header: in plain text, a secret that is
+// stored and not shown again, or the name of a key in the secret store of
+// the space. A request gives a secret its value to store it.
+export type Value =
+  | { value: string }
+  | { secret: { stored: true } | { value: string } | { key: string } };
+
+// A header that every request to an endpoint carries.
+export type Header = { name: string } & Value;
+
+// A model provider that a space registered for its agents: an endpoint
+// with its key, or with auth "user_token" one that takes the token of
+// each turn's sender.
+export interface Provider {
+  id: string;
+  space: string;
+  name: string;
+  url: string;
+  headers?: Header[];
+  api_key?: Value;
+  auth?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+// A provider as a request registers it, or replaces one.
+export type ProviderDraft = Pick<
+  Provider,
+  "name" | "url" | "headers" | "api_key" | "auth"
+> & { space?: string };
+
+// What a check of an endpoint found: whether it answered, with which HTTP
+// status, why it was not reached or listed nothing, what it said as it
+// refused, and the models of a provider or the tools of an MCP server that
+// it listed.
+export interface Check {
+  reached: boolean;
+  status?: number;
+  reason?: string;
+  message?: string;
+  models?: string[];
+  tools?: string[];
+}
+
+// What was read of the server with the version that it had then: a request
+// that replaces it sends the version back, and is refused if someone has
+// replaced it since.
+export interface Versioned<Kind> {
+  value: Kind;
+  version?: string;
+}
+
+// What a check of a space's secret store found: whether the store was
+// reached, why not if it was not, and which of the keys that the space's
+// providers and MCP servers name it has.
+export interface StoreCheck {
+  reached: boolean;
+  reason?: string;
+  keys?: { key: string; present: boolean }[];
+}
+
+// An agent: a harness with a model, instructions and MCP servers.
+export interface Agent {
+  id: string;
+  space: string;
+  name: string;
+  description?: string;
+  harness: string;
+  instructions?: string;
+  // The ID of the model's provider, and the provider's name for the model.
+  provider: string;
+  model: string;
+  // The IDs of the agent's MCP servers, and their names in the same order.
+  mcp_servers?: string[];
+  mcp_server_names?: string[];
+  // How many of the agent's sessions have not ended, if any.
+  open_sessions?: number;
+  // What its sessions used, summed, where the agent is read alone.
+  usage?: Usage;
+  created_at: string;
+  updated_at: string;
+}
+
+// An agent as a request registers it, or replaces one. A request that
+// replaces one does not change its harness.
+export type AgentDraft = Pick<
+  Agent,
+  "name" | "description" | "instructions" | "provider" | "model" | "mcp_servers"
+> & { space?: string; harness?: string };
+
+// An MCP server that a space registered for its agents: a server at a URL,
+// or with the transport stdio a command that runs in the sandbox.
+export interface McpServer {
+  id: string;
+  space: string;
+  name: string;
+  transport?: string;
+  url?: string;
+  headers?: Header[];
+  auth?: string;
+  command?: string;
+  args?: string[];
+  env?: Record<string, string>;
+  created_at?: string;
+  updated_at?: string;
+}
+
+// An MCP server as a request registers it, or replaces one.
+export type McpServerDraft = Pick<
+  McpServer,
+  "name" | "transport" | "url" | "headers" | "auth" | "command" | "args" | "env"
+> & { space?: string };
+
+// The tokens that a harness reported, as it counts them.
+export interface Usage {
+  total_tokens?: number;
+  input_tokens?: number;
+  output_tokens?: number;
+  thought_tokens?: number;
+  cached_read_tokens?: number;
+  cached_write_tokens?: number;
+}
+
+// A person, where callers sign in: who opened a session, or sent a message.
+export interface Person {
+  issuer: string;
+  subject: string;
+  name?: string;
+}
+
+// A session: a conversation with an agent, in a sandbox of its own.
+export interface Session {
+  id: string;
+  agent_id: string;
+  // The title that a client gave it, if one did.
+  title?: string;
+  created_at: string;
+  // When the newest message to it came.
+  active_at: string;
+  owner?: Person;
+  ended_at?: string;
+  end_reason?: string;
+  sandbox?: "awake" | "asleep" | "lost";
+  last_turn?: TurnState;
+  // The MCP servers that the session's next turns use: its agent's, but
+  // for those that the session turned on or off for itself.
+  mcp_servers?: { id: string; name: string }[];
+  usage?: Usage;
+}
+
+// A turn of a session, without what was said and done in it.
+export interface TurnState {
+  id: string;
+  // The turn's number in its session, from 1.
+  seq: number;
+  state:
+    "queued" | "running" | "completed" | "failed" | "cancelled" | "expired";
+  // Whether the turn waits for a person's answer.
+  waiting?: boolean;
+  created_at: string;
+  started_at?: string;
+  ended_at?: string;
+  stop_reason?: string;
+  failure?: { reason: string; message?: string };
+  usage?: Usage;
+}
+
+// A turn, with the message that began it and what the agent said and did.
+export interface Turn extends TurnState {
+  sender?: Person;
+  // Who stopped a turn that was cancelled, where callers sign in.
+  cancelled_by?: Person;
+  message: Message;
+  items?: Item[];
+  // Whether the turn's items were lost.
+  incomplete?: boolean;
+  // When the server learned that the agent remembers the turn no longer,
+  // as when its sandbox was lost: all of it, or what came after the
+  // request of its harness with this ID.
+  forgotten_at?: string;
+  forgotten_after?: string;
+}
+
+// A message, as A2A has it.
+export interface Message {
+  messageId: string;
+  role: "ROLE_USER" | "ROLE_AGENT";
+  parts: Part[];
+}
+
+// A part of a message: a text, or a file by its bytes or its address, or
+// data.
+export interface Part {
+  text?: string;
+  raw?: string;
+  url?: string;
+  data?: unknown;
+  filename?: string;
+  mediaType?: string;
+}
+
+// A file that was uploaded for a message to an agent to name, by its url.
+export interface Uploaded {
+  id: string;
+  url: string;
+  name: string;
+  media_type?: string;
+  size: number;
+  created_at: string;
+}
+
+// What was read of a file: its bytes, or the first of them, and how large
+// the whole file is, unless the API's answer did not show it.
+export interface Read {
+  bytes: Blob;
+  size?: number;
+}
+
+// An entry of a session's workspace, the directory of its sandbox where
+// its agent works: a file, a directory, or something else. A link has the
+// type of what it names, or symlink if that is missing or outside the
+// workspace, and the path that it names in target. A file has its size,
+// in bytes, and its version, which changes when the file does. What a
+// search found has its path in the workspace.
+export interface Entry {
+  name: string;
+  type: "file" | "directory" | "other" | "symlink";
+  size?: number;
+  modified_at: string;
+  version?: string;
+  target?: string;
+  path?: string;
+}
+
+// A page of a directory of a workspace: its directories first, and each
+// kind by name. next goes on to the entries after it, if there are any.
+export interface Listed {
+  entries: Entry[];
+  next?: string;
+}
+
+// What a write requires of the file that is at its path: that it has the
+// version still, or that there is none.
+export interface Unless {
+  version?: string;
+  absent?: boolean;
+}
+
+// How full the context of a session's harness is: the tokens in it, of the
+// size of the model's window, if the harness tells that.
+export interface Context {
+  used: number;
+  size?: number;
+}
+
+// What the server tells of a session that is followed: the session as it
+// is and as it changes, a turn that was queued, by its task, with its
+// number in the session and who sent it, how full the context of the
+// session's harness is, and how the session's sandbox is readied for a
+// turn: it starts or wakes, and then it is ready, or the turn has ended
+// before. id is the event's, from which a later stream goes on.
+export type SessionEvent = { id?: string } & (
+  | { type: "session"; session: Session }
+  | { type: "task"; task: string; seq: number; sender?: Person }
+  | { type: "context"; context: Context }
+  | {
+      type: "sandbox";
+      task: string;
+      state: "starting" | "waking" | "ready" | "ended";
+    }
+);
+
+// What an agent said, thought or did in a turn: what it said or thought
+// is a text, or pieces of content that are not text. A turn has other
+// kinds of items too, which have a type of their own.
+export type Item =
+  | { type: "message" | "thought"; text?: string; content?: Block[] }
+  | Unsupported
+  | ToolCall
+  | Plan
+  | Approval
+  | { type: "mcp_unsupported" };
+
+// The MCP servers of the agent that its harness cannot use, as their
+// transport is not one that it has: the turn runs without them.
+export interface Unsupported {
+  type: "mcp_unsupported";
+  servers?: { id?: string; name: string; transport?: string }[];
+}
+
+// A request of the agent's harness for a person's leave to call a tool,
+// by its ID in its turn: the call, and the answers that the harness
+// takes. Once someone has answered it has who did, and once the harness
+// has the answer, or the turn stopped before one came, the outcome.
+export interface Approval {
+  type: "approval";
+  id: string;
+  tool_call?: Omit<ToolCall, "type">;
+  options?: ApprovalOption[];
+  answered_by?: Person;
+  outcome?: "selected" | "cancelled";
+  // The option that was chosen.
+  option_id?: string;
+}
+
+export interface ApprovalOption {
+  id: string;
+  name?: string;
+  // allow_once, allow_always, reject_once, or reject_always.
+  kind?: string;
+}
+
+// The plan that the agent made for a turn, as it was last: what it means
+// to do, in order, and how far each is.
+export interface Plan {
+  type: "plan";
+  entries?: PlanEntry[];
+}
+
+export interface PlanEntry {
+  content: string;
+  status?: "pending" | "in_progress" | "completed";
+}
+
+// A call of a tool, as the agent's harness tells it. Harnesses fill it
+// differently: what a call is about is in its title, its input or its
+// locations.
+export interface ToolCall {
+  type: "tool_call";
+  id: string;
+  title?: string;
+  // What the tool does: read, edit, delete, move, search, execute, think,
+  // fetch, or other.
+  kind?: string;
+  // pending, in_progress, completed, or failed.
+  status?: string;
+  // What the tool was given.
+  input?: unknown;
+  // What the call shows: texts, and the changes of files.
+  content?: ToolContent[];
+  // The files that the call is about.
+  locations?: { path: string; line?: number }[];
+  // The MCP server, by its ID, and its tool, if the call is of one.
+  mcp?: { server: string; tool: string };
+}
+
+// A piece of content that is not text, as the agent's harness sent it: a
+// picture or a sound with its bytes, in base64, what a file is named and
+// where it is, or a file with its text or its bytes.
+export interface Block {
+  // image, audio, resource_link, or resource.
+  type: string;
+  data?: string;
+  mimeType?: string;
+  uri?: string;
+  name?: string;
+  title?: string;
+  resource?: { uri?: string; mimeType?: string; text?: string; blob?: string };
+}
+
+// A piece of what a tool call shows: a text, with a path the change of a
+// file, from its old text to its new one, or a piece of content that is
+// not text. Other types have other fields.
+export interface ToolContent extends Block {
+  text?: string;
+  path?: string;
+  old_text?: string | null;
+  new_text?: string;
+}
+
+// What the server tells as something of a space changes: a session of the
+// space's agents as it is now, or what else changed, by its kind, and what
+// is gone.
+export type SpaceEvent =
+  | { type: "session"; session: Session }
+  | { type: "space" | "agent" | "provider" | "mcp_server" }
+  | { type: "deleted"; kind: string; id: string };
+
+// The title that a session gets from the text of its first message, as the
+// aviary command gives it: the first line that is not blank, of at most
+// 200 characters.
+export function titleOf(text: string): string {
+  const line = text.split("\n").find((line) => line.trim()) ?? "";
+  return [...line.trim()].slice(0, 200).join("");
+}
+
+// How many a page of each list has, and the list of an agent's newest
+// sessions. A page with fewer is the last.
+export const pageSize = { sessions: 50, turns: 20, recent: 5, entries: 200 };
+
+// A request that the API refused, with the code and the message of its
+// answer.
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code: string;
+
+  constructor(status: number, code: string, message: string) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = code;
+  }
+}
+
+export class Api {
+  readonly #base: string;
+  readonly #fetch: Fetch;
+
+  // The API is at base, and send is how requests reach it.
+  constructor(base: string, send: Fetch) {
+    this.#base = base;
+    this.#fetch = send;
+  }
+
+  // Answered without a token.
+  auth(signal?: AbortSignal): Promise<Auth> {
+    return this.#get("/v1/auth", signal);
+  }
+
+  me(signal?: AbortSignal): Promise<Me> {
+    return this.#get("/v1/me", signal);
+  }
+
+  // The spaces that the caller sees, in the order of their names.
+  async spaces(signal?: AbortSignal): Promise<Space[]> {
+    const listed = await this.#get<{ spaces: Space[] }>("/v1/spaces", signal);
+    return listed.spaces;
+  }
+
+  // The agents of the space, oldest first.
+  async agents(space: string, signal?: AbortSignal): Promise<Agent[]> {
+    const query = new URLSearchParams({ space });
+    const listed = await this.#get<{ agents: Agent[] }>(
+      `/v1/agents?${query}`,
+      signal,
+    );
+    return listed.agents;
+  }
+
+  // The names of the harnesses that agents can use.
+  async harnesses(signal?: AbortSignal): Promise<string[]> {
+    const listed = await this.#get<{ harnesses: { name: string }[] }>(
+      "/v1/harnesses",
+      signal,
+    );
+    return listed.harnesses.map((harness) => harness.name);
+  }
+
+  // The agent, with what its sessions used and its version.
+  agent(id: string, signal?: AbortSignal): Promise<Versioned<Agent>> {
+    return this.#read(`/v1/agents/${encodeURIComponent(id)}`, signal);
+  }
+
+  registerAgent(draft: AgentDraft): Promise<Agent> {
+    return this.#send("POST", "/v1/agents", { body: draft });
+  }
+
+  // Replaces the agent: only if it still has the version, if one is given,
+  // and else the API refuses with 412.
+  replaceAgent(
+    id: string,
+    draft: AgentDraft,
+    version?: string,
+  ): Promise<Agent> {
+    return this.#send("PUT", `/v1/agents/${encodeURIComponent(id)}`, {
+      body: draft,
+      version,
+    });
+  }
+
+  // Deletes the agent, which ends its sessions.
+  deleteAgent(id: string): Promise<void> {
+    return this.#send("DELETE", `/v1/agents/${encodeURIComponent(id)}`);
+  }
+
+  // The address at which the agent is called over A2A.
+  agentAddress(id: string): string {
+    return `${this.#base}/a2a/agents/${encodeURIComponent(id)}`;
+  }
+
+  // A page of the sessions of the space's agents, those that got a message
+  // last first: the sessions before the one that the page before ended
+  // with, only the caller's own with mine, with agents only those of the
+  // agents with those IDs, and with ended only those that have ended, or
+  // only those that have not.
+  async sessions(
+    space: string,
+    page: {
+      before?: Session;
+      mine?: boolean;
+      agents?: readonly string[];
+      ended?: boolean;
+    } = {},
+    signal?: AbortSignal,
+  ): Promise<Session[]> {
+    const query = new URLSearchParams({
+      order: "active",
+      limit: String(pageSize.sessions),
+    });
+    if (page.mine) query.set("mine", "true");
+    if (page.ended !== undefined) query.set("ended", String(page.ended));
+    for (const agent of page.agents ?? []) query.append("agent", agent);
+    if (page.before) {
+      query.set("before", `${page.before.active_at},${page.before.id}`);
+    }
+    const listed = await this.#get<{ sessions: Session[] }>(
+      `/v1/spaces/${encodeURIComponent(space)}/sessions?${query}`,
+      signal,
+    );
+    return listed.sessions;
+  }
+
+  session(id: string, signal?: AbortSignal): Promise<Session> {
+    return this.#get(`/v1/sessions/${encodeURIComponent(id)}`, signal);
+  }
+
+  // The few sessions of the agent that got a message last, of those that
+  // have not ended: only the caller's own with mine.
+  async recent(
+    agent: string,
+    mine: boolean,
+    signal?: AbortSignal,
+  ): Promise<Session[]> {
+    const query = new URLSearchParams({
+      order: "active",
+      limit: String(pageSize.recent),
+      ended: "false",
+    });
+    if (mine) query.set("mine", "true");
+    const listed = await this.#get<{ sessions: Session[] }>(
+      `/v1/agents/${encodeURIComponent(agent)}/sessions?${query}`,
+      signal,
+    );
+    return listed.sessions;
+  }
+
+  // A page of the session's turns, newest first: the turns before the one
+  // with the number before.
+  async turns(
+    session: string,
+    before?: number,
+    signal?: AbortSignal,
+  ): Promise<Turn[]> {
+    const query = new URLSearchParams({ limit: String(pageSize.turns) });
+    if (before !== undefined) query.set("before", String(before));
+    const listed = await this.#get<{ turns: Turn[] }>(
+      `/v1/sessions/${encodeURIComponent(session)}/turns?${query}`,
+      signal,
+    );
+    return listed.turns;
+  }
+
+  // Gives the session the title, or takes its title away if that is empty.
+  retitle(id: string, title: string): Promise<Session> {
+    return this.#send("PUT", `/v1/sessions/${encodeURIComponent(id)}`, {
+      body: { title },
+    });
+  }
+
+  // Ends the session, which deletes its sandbox. The API refuses while a
+  // turn of the session has not ended.
+  end(id: string): Promise<Session> {
+    return this.#send("DELETE", `/v1/sessions/${encodeURIComponent(id)}`);
+  }
+
+  // Deletes what the server keeps of a session that has ended: the session,
+  // its turns and the files of its messages. It cannot be read again.
+  deleteRecord(id: string): Promise<void> {
+    return this.#send(
+      "DELETE",
+      `/v1/sessions/${encodeURIComponent(id)}/record`,
+    );
+  }
+
+  // Turns an MCP server of the agent's space on or off for the session's
+  // next turns, and resolves with the session.
+  serve(session: string, server: string, enabled: boolean): Promise<Session> {
+    return this.#send(
+      "PUT",
+      `/v1/sessions/${encodeURIComponent(session)}/mcp-servers/${encodeURIComponent(server)}`,
+      { body: { enabled } },
+    );
+  }
+
+  // Gives the session's next turns its agent's MCP servers again, and
+  // resolves with the session.
+  serveAgents(session: string): Promise<Session> {
+    return this.#send(
+      "DELETE",
+      `/v1/sessions/${encodeURIComponent(session)}/mcp-servers`,
+    );
+  }
+
+  // Keeps the file for a message to the agent to name. The API refuses a
+  // file that is larger than the installation allows.
+  async upload(
+    agent: string,
+    file: File,
+    signal?: AbortSignal,
+  ): Promise<Uploaded> {
+    const query = new URLSearchParams({ name: file.name });
+    const response = await this.#ask(
+      `/v1/agents/${encodeURIComponent(agent)}/files?${query}`,
+      {
+        method: "POST",
+        headers: {
+          accept: "application/json",
+          "content-type": file.type || "application/octet-stream",
+        },
+        body: file,
+        signal,
+      },
+    );
+    return (await response.json()) as Uploaded;
+  }
+
+  // The bytes of a file that a message names by the URL, or with first as
+  // many of them from its beginning. They are read at the API's address
+  // here, whichever address the URL has for it.
+  read(url: string, first?: number, signal?: AbortSignal): Promise<Read> {
+    return this.#bytes(
+      new URL(url, "http://api.invalid").pathname,
+      first,
+      signal,
+    );
+  }
+
+  // A page of the directory at the path of the session's workspace, or of
+  // the workspace itself: the entries after the one that after names, the
+  // next of the page before. The request wakes a sandbox that sleeps, as
+  // every request about a workspace does.
+  entries(
+    session: string,
+    path: string,
+    after?: string,
+    signal?: AbortSignal,
+  ): Promise<Listed> {
+    const query = new URLSearchParams({ limit: String(pageSize.entries) });
+    if (path) query.set("path", path);
+    if (after) query.set("after", after);
+    return this.#get(`${workspaceOf(session)}?${query}`, signal);
+  }
+
+  // The entries of the session's workspace whose names have the text,
+  // each with its path, and whether there are more.
+  found(
+    session: string,
+    text: string,
+    signal?: AbortSignal,
+  ): Promise<{ entries: Entry[]; truncated: boolean }> {
+    const query = new URLSearchParams({ query: text });
+    return this.#get(`${workspaceOf(session)}/search?${query}`, signal);
+  }
+
+  // The bytes of the file at the path of the session's workspace, or with
+  // first as many of them from its beginning, and the version of the file.
+  file(
+    session: string,
+    path: string,
+    first?: number,
+    signal?: AbortSignal,
+  ): Promise<Read & { version?: string }> {
+    const query = new URLSearchParams({ path });
+    return this.#bytes(
+      `${workspaceOf(session)}/content?${query}`,
+      first,
+      signal,
+    );
+  }
+
+  // Writes the bytes to the file at the path of the session's workspace,
+  // with the directories above it that are missing, and returns its entry.
+  // The API refuses a write whose file is not as unless requires.
+  async write(
+    session: string,
+    path: string,
+    bytes: Blob,
+    unless: Unless = {},
+    signal?: AbortSignal,
+  ): Promise<Entry> {
+    const query = new URLSearchParams({ path });
+    const response = await this.#ask(
+      `${workspaceOf(session)}/content?${query}`,
+      {
+        method: "PUT",
+        headers: {
+          accept: "application/json",
+          "content-type": "application/octet-stream",
+          ...(unless.version && { "if-match": `"${unless.version}"` }),
+          ...(unless.absent && { "if-none-match": "*" }),
+        },
+        body: bytes,
+        signal,
+      },
+    );
+    return (await response.json()) as Entry;
+  }
+
+  // Makes the directory at the path of the session's workspace, with those
+  // above it that are missing.
+  makeDirectory(session: string, path: string): Promise<Entry> {
+    const query = new URLSearchParams({ path });
+    return this.#send("PUT", `${workspaceOf(session)}/directory?${query}`);
+  }
+
+  // Moves the file or the directory of the session's workspace to another
+  // path of it, where nothing is.
+  move(session: string, from: string, to: string): Promise<Entry> {
+    return this.#send("POST", `${workspaceOf(session)}/move`, {
+      body: { from, to },
+    });
+  }
+
+  // Deletes the file at the path of the session's workspace, or the
+  // directory with all that it holds.
+  remove(session: string, path: string): Promise<void> {
+    const query = new URLSearchParams({ path });
+    return this.#send("DELETE", `${workspaceOf(session)}?${query}`);
+  }
+
+  // The directory at the path of the session's workspace, or the workspace
+  // itself, as a ZIP file.
+  async archive(
+    session: string,
+    path: string,
+    signal?: AbortSignal,
+  ): Promise<Blob> {
+    const query = new URLSearchParams(path ? { path } : {});
+    const response = await this.#ask(
+      `${workspaceOf(session)}/archive?${query}`,
+      {
+        signal,
+      },
+    );
+    return response.blob();
+  }
+
+  // The model providers of the space, oldest first.
+  async providers(space: string, signal?: AbortSignal): Promise<Provider[]> {
+    const query = new URLSearchParams({ space });
+    const listed = await this.#get<{ providers: Provider[] }>(
+      `/v1/providers?${query}`,
+      signal,
+    );
+    return listed.providers;
+  }
+
+  // The provider, with its version.
+  provider(id: string, signal?: AbortSignal): Promise<Versioned<Provider>> {
+    return this.#read(`/v1/providers/${encodeURIComponent(id)}`, signal);
+  }
+
+  registerProvider(draft: ProviderDraft): Promise<Provider> {
+    return this.#send("POST", "/v1/providers", { body: draft });
+  }
+
+  // Replaces the provider: only if it still has the version, if one is
+  // given, and else the API refuses with 412.
+  replaceProvider(
+    id: string,
+    draft: ProviderDraft,
+    version?: string,
+  ): Promise<Provider> {
+    return this.#send("PUT", `/v1/providers/${encodeURIComponent(id)}`, {
+      body: draft,
+      version,
+    });
+  }
+
+  deleteProvider(id: string): Promise<void> {
+    return this.#send("DELETE", `/v1/providers/${encodeURIComponent(id)}`);
+  }
+
+  // Checks a provider without keeping it: one that is not registered, or
+  // with its ID one that is, with the values that it keeps.
+  checkProvider(
+    draft: ProviderDraft & { id?: string },
+    signal?: AbortSignal,
+  ): Promise<Check> {
+    return this.#send("POST", "/v1/providers/check", { body: draft, signal });
+  }
+
+  // Checks the secret store of the space, which declares one: for its
+  // editors and for administrators.
+  checkStore(space: string, signal?: AbortSignal): Promise<StoreCheck> {
+    return this.#send(
+      "POST",
+      `/v1/spaces/${encodeURIComponent(space)}/secret-store/check`,
+      { signal },
+    );
+  }
+
+  // The MCP servers of the space, the oldest first.
+  async mcpServers(space: string, signal?: AbortSignal): Promise<McpServer[]> {
+    const query = new URLSearchParams({ space });
+    const listed = await this.#get<{ mcp_servers: McpServer[] }>(
+      `/v1/mcp-servers?${query}`,
+      signal,
+    );
+    return listed.mcp_servers;
+  }
+
+  // The MCP server, with its version.
+  mcpServer(id: string, signal?: AbortSignal): Promise<Versioned<McpServer>> {
+    return this.#read(`/v1/mcp-servers/${encodeURIComponent(id)}`, signal);
+  }
+
+  registerMcpServer(draft: McpServerDraft): Promise<McpServer> {
+    return this.#send("POST", "/v1/mcp-servers", { body: draft });
+  }
+
+  // Replaces the server: only if it still has the version, if one is
+  // given, and else the API refuses with 412.
+  replaceMcpServer(
+    id: string,
+    draft: McpServerDraft,
+    version?: string,
+  ): Promise<McpServer> {
+    return this.#send("PUT", `/v1/mcp-servers/${encodeURIComponent(id)}`, {
+      body: draft,
+      version,
+    });
+  }
+
+  // Deletes the server, which the agents that use it lose.
+  deleteMcpServer(id: string): Promise<void> {
+    return this.#send("DELETE", `/v1/mcp-servers/${encodeURIComponent(id)}`);
+  }
+
+  // Checks a server at a URL without keeping it: one that is not
+  // registered, or with its ID one that is, with the values that it keeps.
+  checkMcpServer(
+    draft: McpServerDraft & { id?: string },
+    signal?: AbortSignal,
+  ): Promise<Check> {
+    return this.#send("POST", "/v1/mcp-servers/check", {
+      body: draft,
+      signal,
+    });
+  }
+
+  // Opens the stream of what changes in the space, and resolves once it
+  // is open, with the changes as the server tells them until the stream
+  // ends. The stream tells only what changes after it opens.
+  async spaceEvents(
+    space: string,
+    signal: AbortSignal,
+  ): Promise<AsyncGenerator<SpaceEvent>> {
+    const response = await this.#ask(
+      `/v1/spaces/${encodeURIComponent(space)}/events`,
+      { headers: { accept: "text/event-stream" }, signal },
+    );
+    return (async function* () {
+      for await (const { event: type, data } of events(response)) {
+        const told = JSON.parse(data) as object;
+        if (type === "session") yield { type, session: told as Session };
+        else if (type === "deleted") {
+          yield { type, ...(told as { kind: string; id: string }) };
+        } else if (
+          type === "space" ||
+          type === "agent" ||
+          type === "provider" ||
+          type === "mcp_server"
+        ) {
+          yield { type };
+        }
+      }
+    })();
+  }
+
+  // Opens the stream of the session's events, and resolves once it is
+  // open, with the events as the server tells them until the stream ends.
+  // after is the ID of the last event that a stream before told, from
+  // which this one goes on: without it, the stream tells what happens
+  // from now.
+  async sessionEvents(
+    session: string,
+    after: string | undefined,
+    signal: AbortSignal,
+  ): Promise<AsyncGenerator<SessionEvent>> {
+    const response = await this.#ask(
+      `/v1/sessions/${encodeURIComponent(session)}/events`,
+      {
+        headers: {
+          accept: "text/event-stream",
+          ...(after && { "last-event-id": after }),
+        },
+        signal,
+      },
+    );
+    return (async function* (): AsyncGenerator<SessionEvent> {
+      for await (const { event: type, id, data } of events(response)) {
+        const told = JSON.parse(data) as object;
+        if (type === "session") yield { type, session: told as Session };
+        else if (type === "context") {
+          yield { type, id, context: told as Context };
+        } else if (type === "sandbox") {
+          yield {
+            type,
+            id,
+            ...(told as Pick<
+              SessionEvent & { type: "sandbox" },
+              "task" | "state"
+            >),
+          };
+        } else if (type === undefined || type === "task") {
+          yield {
+            type: "task",
+            id,
+            ...(told as Pick<
+              SessionEvent & { type: "task" },
+              "task" | "seq" | "sender"
+            >),
+          };
+        }
+      }
+    })();
+  }
+
+  // Sends the request, and resolves with the answer if the API took it.
+  async #ask(path: string, init: RequestInit): Promise<Response> {
+    // Called on its own: a browser's fetch refuses to be another object's
+    // method.
+    const send = this.#fetch;
+    const response = await send(this.#base + path, init);
+    if (!response.ok) throw await refusal(response);
+    return response;
+  }
+
+  // The bytes at the path, or with first as many of them from the
+  // beginning, how large all of them are unless the answer did not show
+  // it, and the version that the answer names.
+  async #bytes(
+    path: string,
+    first?: number,
+    signal?: AbortSignal,
+  ): Promise<Read & { version?: string }> {
+    const send = this.#fetch;
+    const response = await send(this.#base + path, {
+      ...(first !== undefined && {
+        headers: { range: `bytes=0-${first - 1}` },
+      }),
+      signal,
+    });
+    // What has nothing in it has no first bytes.
+    if (response.status === 416) return { bytes: new Blob([]), size: 0 };
+    if (!response.ok) throw await refusal(response);
+    const bytes = await response.blob();
+    const version = response.headers.get("etag")?.replace(/^"|"$/g, "");
+    if (response.status !== 206) return { bytes, size: bytes.size, version };
+    const whole = /\/(\d+)$/.exec(response.headers.get("content-range") ?? "");
+    return { bytes, size: whole ? Number(whole[1]) : undefined, version };
+  }
+
+  async #get<T>(path: string, signal?: AbortSignal): Promise<T> {
+    const response = await this.#ask(path, {
+      headers: { accept: "application/json" },
+      signal,
+    });
+    return (await response.json()) as T;
+  }
+
+  // Reads what is at the path, with the version that the answer names.
+  async #read<T>(path: string, signal?: AbortSignal): Promise<Versioned<T>> {
+    const response = await this.#ask(path, {
+      headers: { accept: "application/json" },
+      signal,
+    });
+    return {
+      value: (await response.json()) as T,
+      version: response.headers.get("etag") ?? undefined,
+    };
+  }
+
+  // Sends a request that changes something, and resolves with the answer,
+  // or with nothing if the answer has no content. version is the version
+  // of what the request replaces, if it replaces only that.
+  async #send<T>(
+    method: string,
+    path: string,
+    {
+      body,
+      signal,
+      version,
+    }: { body?: object; signal?: AbortSignal; version?: string } = {},
+  ): Promise<T> {
+    const response = await this.#ask(path, {
+      method,
+      headers: {
+        accept: "application/json",
+        ...(body && { "content-type": "application/json" }),
+        ...(version && { "if-match": version }),
+      },
+      ...(body && { body: JSON.stringify(body) }),
+      signal,
+    });
+    return (response.status === 204 ? undefined : await response.json()) as T;
+  }
+}
+
+// The path of the requests about the session's workspace.
+function workspaceOf(session: string): string {
+  return `/v1/sessions/${encodeURIComponent(session)}/workspace`;
+}
+
+// What stands in front of the API may refuse a request too, and not as the
+// API does.
+async function refusal(response: Response): Promise<ApiError> {
+  const text = await response.text();
+  try {
+    const body: unknown = JSON.parse(text);
+    if (
+      typeof body === "object" &&
+      body !== null &&
+      "code" in body &&
+      typeof body.code === "string" &&
+      "message" in body &&
+      typeof body.message === "string"
+    ) {
+      return new ApiError(response.status, body.code, body.message);
+    }
+  } catch {
+    // Not JSON.
+  }
+  const said = text.trim().split("\n", 1)[0] || response.statusText;
+  return new ApiError(response.status, "", said || `HTTP ${response.status}`);
+}
+
+// The events of a response that streams them, as the server sends each.
+async function* events(response: Response) {
+  const reader = response
+    .body!.pipeThrough(new TextDecoderStream())
+    .pipeThrough(new EventSourceParserStream())
+    .getReader();
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return;
+      yield value;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}

@@ -1,0 +1,545 @@
+// @vitest-environment node
+import { expect, test } from "vitest";
+import { Api, ApiError, titleOf } from "./api.ts";
+
+// answering is a fetch that answers every request with the response, and
+// keeps the requests that it got.
+function answering(respond: () => Response) {
+  const requests: Request[] = [];
+  const send: typeof fetch = async (input, init) => {
+    requests.push(new Request(input, init));
+    return respond();
+  };
+  return { send, requests };
+}
+
+test("asks the API at its address", async () => {
+  const { send, requests } = answering(() =>
+    Response.json({ kind: "anyone", admin: true }),
+  );
+  const me = await new Api("https://aviary.example.com", send).me();
+  expect(me).toEqual({ kind: "anyone", admin: true });
+  expect(requests.map((request) => request.url)).toEqual([
+    "https://aviary.example.com/v1/me",
+  ]);
+});
+
+test("lists the spaces", async () => {
+  const spaces = [
+    { name: "default", created_at: "2026-12-01T09:00:00Z", role: "member" },
+    { name: "team-a", created_at: "2026-12-01T09:00:00Z", role: "editor" },
+  ];
+  const { send } = answering(() => Response.json({ spaces }));
+  expect(await new Api("http://api.test", send).spaces()).toEqual(spaces);
+});
+
+test("lists the agents of a space", async () => {
+  const agents = [
+    {
+      id: "0193a8b0-3e4f-7051-8c6d-7e8f9a0b1c2d",
+      space: "team a",
+      name: "reviewer",
+      harness: "codex",
+      provider: "0193a8b0-1c2d-7e3f-8a4b-5c6d7e8f9a0b",
+      model: "gpt-5.2",
+      created_at: "2026-12-01T09:00:00Z",
+      updated_at: "2026-12-01T09:00:00Z",
+    },
+  ];
+  const { send, requests } = answering(() => Response.json({ agents }));
+  expect(await new Api("http://api.test", send).agents("team a")).toEqual(
+    agents,
+  );
+  expect(requests.map((request) => request.url)).toEqual([
+    "http://api.test/v1/agents?space=team+a",
+  ]);
+});
+
+test("lists the sessions of a space a page at a time", async () => {
+  const sessions = [
+    {
+      id: "0193a8b0-4f1c-7b22-8e6d-91a3c5f7e2b4",
+      agent_id: "0193a8b0-3e4f-7051-8c6d-7e8f9a0b1c2d",
+      created_at: "2026-12-01T09:00:01Z",
+      active_at: "2026-12-01T09:00:12.48Z",
+    },
+  ];
+  const { send, requests } = answering(() => Response.json({ sessions }));
+  const api = new Api("http://api.test", send);
+  expect(await api.sessions("default")).toEqual(sessions);
+  await api.sessions("default", { before: sessions[0], mine: true });
+  // Those of some of the space's agents alone.
+  await api.sessions("default", { agents: ["an-agent", "another"] });
+  expect(requests.map((request) => new URL(request.url).search)).toEqual([
+    "?order=active&limit=50",
+    "?order=active&limit=50&mine=true&before=2026-12-01T09%3A00%3A12.48Z%2C0193a8b0-4f1c-7b22-8e6d-91a3c5f7e2b4",
+    "?order=active&limit=50&agent=an-agent&agent=another",
+  ]);
+  expect(new URL(requests[0]!.url).pathname).toBe(
+    "/v1/spaces/default/sessions",
+  );
+});
+
+test("lists the turns of a session a page at a time", async () => {
+  const turns = [
+    {
+      id: "0193a8b0-5d2e-7c41-9f3a-2b6c8e1d4a70",
+      seq: 21,
+      state: "completed",
+      created_at: "2026-12-01T09:00:01Z",
+      message: {
+        messageId: "0193a8b0-5c11-7a20-b4d3-6e2f8a9c0d15",
+        role: "ROLE_USER",
+        parts: [{ text: "Clean the build." }],
+      },
+      items: [{ type: "message", text: "Done." }],
+    },
+  ];
+  const { send, requests } = answering(() => Response.json({ turns }));
+  const api = new Api("http://api.test", send);
+  expect(await api.turns("a-session")).toEqual(turns);
+  await api.turns("a-session", 21);
+  expect(requests.map((request) => new URL(request.url).search)).toEqual([
+    "?limit=20",
+    "?limit=20&before=21",
+  ]);
+  expect(new URL(requests[0]!.url).pathname).toBe(
+    "/v1/sessions/a-session/turns",
+  );
+});
+
+test("gives a session the title of its first message", async () => {
+  expect(titleOf("\n  \n  Clean the build.  \nAnd test it.")).toBe(
+    "Clean the build.",
+  );
+  expect(titleOf("  ")).toBe("");
+  expect([...titleOf("가".repeat(300))]).toHaveLength(200);
+
+  const session = { id: "a-session", title: "Clean the build." };
+  const { send, requests } = answering(() => Response.json(session));
+  const api = new Api("http://api.test", send);
+  expect(await api.retitle("a-session", "Clean the build.")).toEqual(session);
+  const [request] = requests;
+  expect(request!.method).toBe("PUT");
+  expect(new URL(request!.url).pathname).toBe("/v1/sessions/a-session");
+  expect(await request!.json()).toEqual({ title: "Clean the build." });
+});
+
+test("lists the MCP servers of a space, and turns them on and off for a session", async () => {
+  const servers = [{ id: "a-server", space: "team a", name: "search" }];
+  const session = { id: "a-session", agent_id: "an-agent" };
+  const answers = [
+    Response.json({ mcp_servers: servers }),
+    Response.json({
+      ...session,
+      mcp_servers: [{ id: "a-server", name: "search" }],
+    }),
+    Response.json(session),
+  ];
+  const { send, requests } = answering(() => answers.shift()!);
+  const api = new Api("http://api.test", send);
+  expect(await api.mcpServers("team a")).toEqual(servers);
+  expect(await api.serve("a-session", "a-server", true)).toMatchObject({
+    mcp_servers: [{ id: "a-server", name: "search" }],
+  });
+  // Its agent's again.
+  expect(await api.serveAgents("a-session")).toEqual(session);
+  expect(
+    requests.map(({ method, url }) => [
+      method,
+      new URL(url).pathname + new URL(url).search,
+    ]),
+  ).toEqual([
+    ["GET", "/v1/mcp-servers?space=team+a"],
+    ["PUT", "/v1/sessions/a-session/mcp-servers/a-server"],
+    ["DELETE", "/v1/sessions/a-session/mcp-servers"],
+  ]);
+  expect(await requests[1]!.json()).toEqual({ enabled: true });
+});
+
+test("lists the model providers of a space, and checks its secret store", async () => {
+  const providers = [
+    {
+      id: "0193a8b0-1c2d-7e3f-8a4b-5c6d7e8f9a0b",
+      space: "team a",
+      name: "models",
+      url: "https://api.openai.com/v1",
+      headers: [{ name: "x-team", value: "a" }],
+      api_key: { secret: { key: "openai" } },
+      created_at: "2026-12-01T09:00:00Z",
+      updated_at: "2026-12-01T09:00:00Z",
+    },
+  ];
+  const listing = answering(() => Response.json({ providers }));
+  expect(
+    await new Api("http://api.test", listing.send).providers("team a"),
+  ).toEqual(providers);
+  expect(listing.requests[0]!.url).toBe(
+    "http://api.test/v1/providers?space=team+a",
+  );
+
+  const check = { reached: true, keys: [{ key: "openai", present: false }] };
+  const checking = answering(() => Response.json(check));
+  expect(
+    await new Api("http://api.test", checking.send).checkStore("team a"),
+  ).toEqual(check);
+  const [request] = checking.requests;
+  expect(request!.method).toBe("POST");
+  expect(request!.url).toBe(
+    "http://api.test/v1/spaces/team%20a/secret-store/check",
+  );
+});
+
+test("reads a provider with its version, and replaces it only if no one has since", async () => {
+  const provider = {
+    id: "0193a8b0-1c2d-7e3f-8a4b-5c6d7e8f9a0b",
+    space: "default",
+    name: "models",
+    url: "https://api.openai.com/v1",
+    created_at: "2026-12-01T09:00:00Z",
+    updated_at: "2026-12-01T09:00:00Z",
+  };
+  const reading = answering(() =>
+    Response.json(provider, { headers: { etag: '"1796115600000000"' } }),
+  );
+  const read = await new Api("http://api.test", reading.send).provider(
+    provider.id,
+  );
+  expect(read).toEqual({ value: provider, version: '"1796115600000000"' });
+
+  const draft = { name: "models", url: "https://api.openai.com/v1" };
+  const replacing = answering(() => Response.json(provider));
+  await new Api("http://api.test", replacing.send).replaceProvider(
+    provider.id,
+    draft,
+    read.version,
+  );
+  const [replaced] = replacing.requests;
+  expect(replaced!.method).toBe("PUT");
+  expect(replaced!.url).toBe(`http://api.test/v1/providers/${provider.id}`);
+  expect(replaced!.headers.get("if-match")).toBe('"1796115600000000"');
+  expect(await replaced!.json()).toEqual(draft);
+
+  const refusing = answering(() =>
+    Response.json(
+      { code: "changed", message: "the provider was changed" },
+      { status: 412 },
+    ),
+  );
+  await expect(
+    new Api("http://api.test", refusing.send).replaceProvider(
+      provider.id,
+      draft,
+      '"1"',
+    ),
+  ).rejects.toMatchObject({ status: 412, code: "changed" });
+});
+
+test("registers, checks and deletes a provider", async () => {
+  const draft = {
+    space: "team-a",
+    name: "models",
+    url: "https://api.openai.com/v1",
+    api_key: { secret: { value: "sk-1" } },
+  };
+  const registering = answering(() =>
+    Response.json({ id: "p", ...draft }, { status: 201 }),
+  );
+  await new Api("http://api.test", registering.send).registerProvider(draft);
+  expect(registering.requests[0]!.method).toBe("POST");
+  expect(registering.requests[0]!.url).toBe("http://api.test/v1/providers");
+  expect(await registering.requests[0]!.json()).toEqual(draft);
+
+  const check = { reached: true, status: 200, models: ["gpt-5.2"] };
+  const checking = answering(() => Response.json(check));
+  expect(
+    await new Api("http://api.test", checking.send).checkProvider({
+      ...draft,
+      id: "p",
+    }),
+  ).toEqual(check);
+  expect(checking.requests[0]!.url).toBe("http://api.test/v1/providers/check");
+  expect(await checking.requests[0]!.json()).toMatchObject({ id: "p" });
+
+  // An answer without content.
+  const deleting = answering(() => new Response(null, { status: 204 }));
+  expect(
+    await new Api("http://api.test", deleting.send).deleteProvider("p"),
+  ).toBeUndefined();
+  expect(deleting.requests[0]!.method).toBe("DELETE");
+});
+
+test("reads, registers, replaces, checks and deletes an MCP server", async () => {
+  const server = {
+    id: "0193a8b0-2d3e-7f40-9b5c-6d7e8f9a0b1c",
+    space: "default",
+    name: "search",
+    transport: "http",
+    url: "https://mcp.example.com/mcp",
+  };
+  const reading = answering(() =>
+    Response.json(server, { headers: { etag: '"7"' } }),
+  );
+  expect(
+    await new Api("http://api.test", reading.send).mcpServer(server.id),
+  ).toEqual({ value: server, version: '"7"' });
+  expect(reading.requests[0]!.url).toBe(
+    `http://api.test/v1/mcp-servers/${server.id}`,
+  );
+
+  const draft = { name: "shell", transport: "stdio", command: "uvx" };
+  const sending = answering(() => Response.json({ id: "s", ...draft }));
+  const api = new Api("http://api.test", sending.send);
+  await api.registerMcpServer(draft);
+  await api.replaceMcpServer("s", draft, '"7"');
+  await api.checkMcpServer({ ...server, id: server.id });
+  expect(
+    sending.requests.map(
+      ({ method, url }) => `${method} ${new URL(url).pathname}`,
+    ),
+  ).toEqual([
+    "POST /v1/mcp-servers",
+    "PUT /v1/mcp-servers/s",
+    "POST /v1/mcp-servers/check",
+  ]);
+  expect(sending.requests[1]!.headers.get("if-match")).toBe('"7"');
+
+  const deleting = answering(() => new Response(null, { status: 204 }));
+  await new Api("http://api.test", deleting.send).deleteMcpServer("s");
+  expect(deleting.requests[0]!.method).toBe("DELETE");
+});
+
+test("lists the harnesses, and reads, registers, replaces and deletes an agent", async () => {
+  const listing = answering(() =>
+    Response.json({ harnesses: [{ name: "codex" }, { name: "opencode" }] }),
+  );
+  expect(await new Api("http://api.test", listing.send).harnesses()).toEqual([
+    "codex",
+    "opencode",
+  ]);
+
+  const agent = {
+    id: "0193a8b0-3e4f-7051-8c6d-7e8f9a0b1c2d",
+    space: "default",
+    name: "reviewer",
+    harness: "codex",
+    provider: "p",
+    model: "gpt-5.2",
+    usage: { total_tokens: 51200 },
+    created_at: "2026-12-01T09:00:00Z",
+    updated_at: "2026-12-01T09:00:00Z",
+  };
+  const reading = answering(() =>
+    Response.json(agent, { headers: { etag: '"9"' } }),
+  );
+  expect(
+    await new Api("http://api.test", reading.send).agent(agent.id),
+  ).toEqual({ value: agent, version: '"9"' });
+
+  const draft = { name: "reviewer", provider: "p", model: "gpt-5.2" };
+  const sending = answering(() => Response.json(agent));
+  const api = new Api("http://api.test", sending.send);
+  await api.registerAgent({ ...draft, space: "default", harness: "codex" });
+  await api.replaceAgent(agent.id, draft, '"9"');
+  expect(
+    sending.requests.map(
+      ({ method, url }) => `${method} ${new URL(url).pathname}`,
+    ),
+  ).toEqual(["POST /v1/agents", `PUT /v1/agents/${agent.id}`]);
+  expect(sending.requests[1]!.headers.get("if-match")).toBe('"9"');
+  expect(await sending.requests[1]!.json()).toEqual(draft);
+
+  const deleting = answering(() => new Response(null, { status: 204 }));
+  await new Api("http://api.test", deleting.send).deleteAgent(agent.id);
+  expect(deleting.requests[0]!.method).toBe("DELETE");
+  // Where the agent is called over A2A.
+  expect(api.agentAddress(agent.id)).toBe(
+    `http://api.test/a2a/agents/${agent.id}`,
+  );
+});
+
+test("uploads a file for a message to an agent, and reads a file back", async () => {
+  const kept = {
+    id: "a-file",
+    url: "https://aviary.example.com/v1/files/a-file",
+    name: "sales report.csv",
+    media_type: "text/csv",
+    size: 8,
+    created_at: "2026-12-01T09:00:01Z",
+  };
+  // The upload is answered with the file, and then the file is read: all
+  // of it, its beginning, and the beginning of a file that is empty.
+  const answers = [
+    Response.json(kept, { status: 201 }),
+    new Response("a,b\n1,2\n"),
+    new Response("a,b", {
+      status: 206,
+      headers: { "content-range": "bytes 0-2/8" },
+    }),
+    Response.json(
+      { code: "invalid_range", message: "the file has nothing in the range" },
+      { status: 416 },
+    ),
+  ];
+  const { send, requests } = answering(() => answers.shift()!);
+  const api = new Api("http://api.test", send);
+  const file = new File(["a,b\n1,2\n"], "sales report.csv", {
+    type: "text/csv",
+  });
+  expect(await api.upload("an-agent", file)).toEqual(kept);
+  const [upload] = requests;
+  expect(upload!.method).toBe("POST");
+  expect(new URL(upload!.url).pathname).toBe("/v1/agents/an-agent/files");
+  expect(new URL(upload!.url).searchParams.get("name")).toBe(
+    "sales report.csv",
+  );
+  expect(upload!.headers.get("content-type")).toBe("text/csv");
+  expect(await upload!.text()).toBe("a,b\n1,2\n");
+  // The file is read at the API's address here, whatever the URL's is.
+  const whole = await api.read(kept.url);
+  expect(await whole.bytes.text()).toBe("a,b\n1,2\n");
+  expect(whole.size).toBe(8);
+  expect(requests[1]!.url).toBe("http://api.test/v1/files/a-file");
+  expect(requests[1]!.headers.get("range")).toBeNull();
+  // Its beginning, with how large all of it is.
+  const begun = await api.read(kept.url, 3);
+  expect(await begun.bytes.text()).toBe("a,b");
+  expect(begun.size).toBe(8);
+  expect(requests[2]!.headers.get("range")).toBe("bytes=0-2");
+  expect(await api.read(kept.url, 3)).toMatchObject({ size: 0 });
+});
+
+test("follows the events of a session, from the last that a stream before told", async () => {
+  const session = { id: "a-session", agent_id: "an-agent", sandbox: "awake" };
+  const { send, requests } = answering(
+    () =>
+      new Response(
+        [
+          `event: session\ndata: ${JSON.stringify(session)}\n\n`,
+          `id: 7-0\nevent: task\ndata: {"task": "a-task", "seq": 2}\n\n`,
+          // What the server sends to keep the stream open.
+          `: still here\n\n`,
+          `id: 8-0\nevent: sandbox\ndata: {"task": "a-task", "state": "waking"}\n\n`,
+          `id: 9-0\nevent: context\ndata: {"used": 18342, "size": 258400}\n\n`,
+          // An event of a kind that the app does not know.
+          `id: 10-0\nevent: later\ndata: {}\n\n`,
+        ].join(""),
+        { headers: { "content-type": "text/event-stream" } },
+      ),
+  );
+  const api = new Api("http://api.test", send);
+  const events = await api.sessionEvents(
+    "a-session",
+    "6-0",
+    new AbortController().signal,
+  );
+  expect(requests[0]!.url).toBe("http://api.test/v1/sessions/a-session/events");
+  expect(requests[0]!.headers.get("last-event-id")).toBe("6-0");
+  const told = [];
+  for await (const event of events) told.push(event);
+  expect(told).toEqual([
+    { type: "session", session },
+    { type: "task", id: "7-0", task: "a-task", seq: 2 },
+    { type: "sandbox", id: "8-0", task: "a-task", state: "waking" },
+    { type: "context", id: "9-0", context: { used: 18342, size: 258400 } },
+  ]);
+  // A stream that does not go on from another names no event.
+  await api.sessionEvents("a-session", undefined, new AbortController().signal);
+  expect(requests[1]!.headers.has("last-event-id")).toBe(false);
+});
+
+test("ends a session, or says why the API did not", async () => {
+  const session = { id: "a-session", ended_at: "2026-12-01T09:10:00Z" };
+  const { send, requests } = answering(() => Response.json(session));
+  expect(await new Api("http://api.test", send).end("a-session")).toEqual(
+    session,
+  );
+  expect(requests[0]!.method).toBe("DELETE");
+  expect(new URL(requests[0]!.url).pathname).toBe("/v1/sessions/a-session");
+
+  const busy = answering(() =>
+    Response.json(
+      { code: "session_busy", message: "a turn of the session runs" },
+      { status: 409 },
+    ),
+  );
+  await expect(
+    new Api("http://api.test", busy.send).end("a-session"),
+  ).rejects.toMatchObject({ status: 409, code: "session_busy" });
+});
+
+test("lists the sessions of an agent that were active last", async () => {
+  const { send, requests } = answering(() => Response.json({ sessions: [] }));
+  const api = new Api("http://api.test", send);
+  expect(await api.recent("an-agent", true)).toEqual([]);
+  const url = new URL(requests[0]!.url);
+  expect(url.pathname + url.search).toBe(
+    "/v1/agents/an-agent/sessions?order=active&limit=5&ended=false&mine=true",
+  );
+});
+
+test("lists the sessions that have ended, or those that have not, apart", async () => {
+  const { send, requests } = answering(() => Response.json({ sessions: [] }));
+  const api = new Api("http://api.test", send);
+  await api.sessions("platform", { ended: false });
+  await api.sessions("platform", { ended: true, mine: true });
+  await api.sessions("platform");
+  expect(requests.map((request) => new URL(request.url).search)).toEqual([
+    "?order=active&limit=50&ended=false",
+    "?order=active&limit=50&mine=true&ended=true",
+    "?order=active&limit=50",
+  ]);
+});
+
+test("deletes what the server keeps of a session that has ended", async () => {
+  const { send, requests } = answering(
+    () => new Response(null, { status: 204 }),
+  );
+  const api = new Api("http://api.test", send);
+  await api.deleteRecord("a-session");
+  expect(requests[0]!.method).toBe("DELETE");
+  expect(new URL(requests[0]!.url).pathname).toBe(
+    "/v1/sessions/a-session/record",
+  );
+});
+
+test("throws the refusal of the API", async () => {
+  const { send } = answering(() =>
+    Response.json(
+      { code: "unauthenticated", message: "the request needs a bearer token" },
+      { status: 401 },
+    ),
+  );
+  const refused = await new Api("http://api.test", send).me().catch((e) => e);
+  expect(refused).toBeInstanceOf(ApiError);
+  expect(refused).toMatchObject({
+    status: 401,
+    code: "unauthenticated",
+    message: "the request needs a bearer token",
+  });
+});
+
+test("throws the refusal of what is in front of the API", async () => {
+  const { send } = answering(
+    () => new Response("upstream connect error\nreset", { status: 503 }),
+  );
+  const refused = await new Api("http://api.test", send).me().catch((e) => e);
+  expect(refused).toMatchObject({
+    status: 503,
+    code: "",
+    message: "upstream connect error",
+  });
+});
+
+test("stops a request that is no longer wanted", async () => {
+  const send: typeof fetch = (_input, init) =>
+    new Promise((_resolve, reject) => {
+      init?.signal?.addEventListener("abort", () =>
+        reject(init.signal?.reason),
+      );
+    });
+  const stopped = new AbortController();
+  const asked = new Api("http://api.test", send).me(stopped.signal);
+  stopped.abort(new Error("stopped"));
+  await expect(asked).rejects.toThrow("stopped");
+});

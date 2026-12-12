@@ -1,0 +1,14 @@
+/* The files of the message, over what is written. */
+.attached {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 10px -4px;
+  padding: 0;
+  list-style: none;
+
+  & li {
+    display: flex;
+    min-width: 0;
+  }
+}

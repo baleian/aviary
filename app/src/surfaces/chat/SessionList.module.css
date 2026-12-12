@@ -1,0 +1,186 @@
+/* The marks are on the line of the sidebar's icons, and the titles where
+   the names of its menu are. */
+.list {
+  flex: 1;
+  min-height: 0;
+  margin-top: 14px;
+  padding: 0 0 8px 4px;
+  overflow-y: auto;
+
+  & section + section,
+  & .head + section {
+    margin-top: 12px;
+  }
+
+  & h2,
+  & .head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    height: 28px;
+    margin: 0;
+    padding: 0 2px 0 8px;
+    color: var(--ink-3);
+    font: var(--text-small);
+  }
+
+  & .head + section {
+    margin-top: 0;
+  }
+}
+
+/* What the list has: of which agents, and whose. */
+.filters {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* What turns the list to the sessions that have ended, and back. */
+.archived {
+  display: grid;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  place-items: center;
+  border: 0;
+  border-radius: var(--r-chip);
+  background: none;
+  color: var(--ink-3);
+  transition:
+    background var(--fast) var(--ease),
+    color var(--fast) var(--ease);
+
+  &:hover {
+    background: var(--fill);
+    color: var(--ink-1);
+  }
+
+  &[aria-pressed="true"] {
+    background: var(--sky-wash);
+    color: var(--sky-deep);
+  }
+}
+
+/* A session's line, with what ends or deletes it over its end. */
+.line {
+  position: relative;
+}
+
+.act {
+  position: absolute;
+  top: 3px;
+  right: 4px;
+  display: grid;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  place-items: center;
+  border: 0;
+  border-radius: var(--r-chip);
+  background: none;
+  color: var(--ink-2);
+  opacity: 0;
+  transition:
+    background var(--fast) var(--ease),
+    color var(--fast) var(--ease);
+
+  .line:hover &,
+  &:focus-visible {
+    opacity: 1;
+  }
+
+  &:hover {
+    background: var(--fill-2);
+    color: var(--ink-1);
+  }
+
+  &[data-deletes]:hover {
+    color: var(--red-ink);
+  }
+}
+
+/* When the newest message came makes room for it. */
+.line:hover:has(.act) .row > :last-child,
+.line:has(.act:focus-visible) .row > :last-child {
+  visibility: hidden;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 30px;
+  padding: 0 8px;
+  border-radius: var(--r-control);
+  color: inherit;
+  text-decoration: none;
+  transition: background var(--fast) var(--ease);
+
+  &:hover {
+    background: var(--fill);
+  }
+
+  /* The session that the window shows. */
+  &[aria-current="page"] {
+    background: var(--on-desk);
+    box-shadow: var(--shadow-control);
+  }
+
+  /* A session that has ended. */
+  &[data-ended] .title {
+    color: var(--ink-3);
+  }
+}
+
+.title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.note {
+  margin: 0;
+  padding: 6px 8px;
+  color: var(--ink-3);
+
+  & button {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--ink-1);
+    font: inherit;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+}
+
+.more {
+  display: block;
+  height: 28px;
+  margin-top: 4px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--r-control);
+  background: none;
+  color: var(--ink-3);
+  font: var(--text-small);
+
+  &:hover {
+    background: var(--fill);
+    color: var(--ink-1);
+  }
+}
+
+/* Said once the list has been waited for a while, not for a blink. */
+.waiting {
+  animation: appear var(--fast) var(--ease) 400ms both;
+}
+
+@keyframes appear {
+  from {
+    opacity: 0;
+  }
+}

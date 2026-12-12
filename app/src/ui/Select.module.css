@@ -1,0 +1,39 @@
+.trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  height: 36px;
+  padding: 0 8px 0 10px;
+  border: 0;
+  border-radius: var(--r-control);
+  background: var(--fill);
+  color: var(--ink-1);
+  font: var(--text);
+  letter-spacing: inherit;
+  text-align: left;
+  white-space: nowrap;
+  transition: background var(--fast) var(--ease);
+
+  &:hover,
+  &[data-popup-open] {
+    background: var(--fill-2);
+  }
+
+  &[data-disabled] {
+    opacity: 0.5;
+  }
+}
+
+.caret {
+  display: grid;
+  flex: none;
+  color: var(--ink-3);
+}
+
+/* As wide as what opens it, at least. */
+.popup {
+  min-width: max(220px, var(--anchor-width));
+}

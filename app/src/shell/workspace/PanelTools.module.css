@@ -1,0 +1,25 @@
+/* What drags a panel, in its head. */
+.grip {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--r-control);
+  color: var(--ink-3);
+  cursor: grab;
+  touch-action: none;
+  transition:
+    background var(--fast) var(--ease),
+    color var(--fast) var(--ease);
+
+  &:hover {
+    background: var(--fill);
+    color: var(--ink-1);
+  }
+
+  &:active {
+    background: var(--fill-2);
+    cursor: grabbing;
+  }
+}

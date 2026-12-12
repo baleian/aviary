@@ -1,0 +1,62 @@
+# A request that opens a WebSocket, as a terminal does, is passed on as one.
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    "" "";
+}
+
+server {
+    listen 8080;
+    server_tokens off;
+    root /usr/share/nginx/html;
+
+    gzip on;
+    gzip_types text/css application/javascript application/json image/svg+xml;
+    gzip_min_length 1024;
+
+    # The app loads its scripts, styles and fonts only from its own address,
+    # and is not shown in a frame. It calls the identity provider wherever
+    # that is, and shows the pictures of agents from other sites over HTTPS.
+    add_header Content-Security-Policy "default-src 'self'; connect-src *; img-src 'self' data: blob: https:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'" always;
+    add_header X-Content-Type-Options nosniff always;
+    # The address that a sign-in returns to carries its code.
+    add_header Referrer-Policy no-referrer always;
+
+    location = /healthz {
+        access_log off;
+        return 204;
+    }
+
+    # The app's settings, from the environment.
+    location = /config.json {
+        alias /etc/nginx/conf.d/config.json;
+        expires -1;
+    }
+
+    # The API, and its agents as agents of the A2A protocol.
+    location ~ ^/(v1|a2a)/ {
+        ${AVIARY_API_LOCATION}
+        # The API is told the host that the request named, which the
+        # agents' cards name in turn, and which a WebSocket's origin must
+        # match.
+        proxy_set_header Host $http_host;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        # Event streams are passed on as they come.
+        proxy_buffering off;
+        # So are uploads, of any size: the API limits the size of a file.
+        client_max_body_size 0;
+        proxy_request_buffering off;
+    }
+
+    # Files whose names change with their contents.
+    location /assets/ {
+        expires 1y;
+    }
+
+    # Every other path is a screen of the app.
+    location / {
+        try_files $uri /index.html;
+        expires -1;
+    }
+}

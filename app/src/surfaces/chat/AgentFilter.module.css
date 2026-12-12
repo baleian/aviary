@@ -1,0 +1,173 @@
+/* In the line that names a list: as tall as what is beside it there. With
+   agents chosen it is filled, and has beside their number what clears
+   them. */
+.filter {
+  display: flex;
+  align-items: center;
+  border-radius: var(--r-chip);
+  color: var(--ink-3);
+
+  &[data-chosen] {
+    background: var(--sky-wash);
+    color: var(--sky-deep);
+    font-weight: 500;
+  }
+}
+
+.trigger,
+.clear {
+  display: flex;
+  align-items: center;
+  height: 24px;
+  border: 0;
+  border-radius: var(--r-chip);
+  background: none;
+  color: inherit;
+  transition:
+    background var(--fast) var(--ease),
+    color var(--fast) var(--ease);
+
+  &:hover,
+  &[data-popup-open] {
+    background: var(--fill);
+    color: var(--ink-1);
+  }
+
+  [data-chosen] > &:hover,
+  [data-chosen] > &[data-popup-open] {
+    background: color-mix(in srgb, var(--sky-deep), transparent 86%);
+    color: var(--sky-deep);
+  }
+}
+
+.trigger {
+  gap: 4px;
+  padding: 0 6px;
+  font: var(--text-small);
+  font-variant-numeric: tabular-nums;
+  font-weight: inherit;
+  letter-spacing: inherit;
+}
+
+.clear {
+  justify-content: center;
+  width: 20px;
+  padding: 0;
+}
+
+.popup {
+  display: flex;
+  flex-direction: column;
+  width: 280px;
+  padding: 0;
+  overflow: hidden;
+}
+
+.find {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  height: 40px;
+  padding: 0 6px 0 12px;
+  border-bottom: 1px solid var(--line);
+  color: var(--ink-3);
+
+  /* Clears what is chosen. */
+  & button {
+    flex: none;
+    height: 28px;
+    padding: 0 8px;
+    border: 0;
+    border-radius: var(--r-control);
+    background: none;
+    color: var(--ink-2);
+    font: var(--text);
+    letter-spacing: inherit;
+
+    &:hover {
+      background: var(--fill);
+      color: var(--ink-1);
+    }
+  }
+
+  & input {
+    flex: 1;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    outline: 0;
+    background: none;
+    color: var(--ink-1);
+    font: var(--text);
+    letter-spacing: inherit;
+
+    &::placeholder {
+      color: var(--ink-4);
+    }
+  }
+}
+
+.list {
+  min-height: 0;
+  padding: 4px;
+  overflow-y: auto;
+
+  &:empty {
+    display: none;
+  }
+}
+
+.item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 32px;
+  padding: 0 8px;
+  border-radius: var(--r-control);
+  outline: 0;
+  white-space: nowrap;
+  cursor: default;
+  user-select: none;
+
+  /* The fill shows where the keyboard is. */
+  &:focus-visible {
+    outline: 0;
+  }
+
+  &[data-highlighted] {
+    background: var(--fill);
+  }
+}
+
+/* Whether the agent is chosen: a box, with a mark in it if it is. */
+.check {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  box-shadow: inset 0 0 0 1px var(--line-2);
+  color: var(--sheet);
+
+  [data-selected] > & {
+    background: var(--ink-1);
+    box-shadow: none;
+  }
+}
+
+.name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.none {
+  padding: 12px;
+  color: var(--ink-3);
+
+  &:empty {
+    display: none;
+  }
+}

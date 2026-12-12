@@ -1,0 +1,32 @@
+.notice {
+  display: grid;
+  flex: 1;
+  place-content: center;
+  justify-items: center;
+  gap: 4px;
+  padding: 24px;
+  text-align: center;
+
+  & h1 {
+    margin: 0;
+    font: var(--text);
+    font-weight: 500;
+  }
+
+  & p {
+    max-width: 420px;
+    margin: 0;
+    color: var(--ink-2);
+  }
+
+  & button {
+    margin-top: 12px;
+  }
+}
+
+/* What the window waits for, by name. */
+.waiting {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}

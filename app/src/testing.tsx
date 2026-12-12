@@ -1,0 +1,81 @@
+import { createMemoryHistory } from "@tanstack/react-router";
+import { render, screen, within } from "@testing-library/react";
+import { App } from "./App.tsx";
+import { exampleFetch } from "./example/fetch.ts";
+import { accessToken, approve } from "./example/provider.ts";
+import { exampleShell } from "./example/shell.ts";
+import type { Fetch, Platform, Socket, Store } from "./platform/platform.ts";
+
+// What the tests of the app share.
+
+export function store(): Store {
+  const kept = new Map<string, string>();
+  return {
+    read: (name) => kept.get(name) ?? null,
+    write: (name, text) =>
+      void (text === null ? kept.delete(name) : kept.set(name, text)),
+  };
+}
+
+// A device that keeps the app's settings, a sign-in, and what was written
+// and not sent, for as long as the test runs.
+export function device() {
+  return { settings: store(), secrets: store(), drafts: store() };
+}
+
+// open renders the app at the path, on the example installation unless send
+// is another, and on a device of its own unless on is one. A person who
+// leaves to sign in comes back at once, signed in, unless sent tells where
+// the provider sends them back to instead: left has the pages that they
+// left for, and sockets the sockets that were opened, each with the
+// protocols that it offered.
+export function open(
+  path: string,
+  {
+    send = exampleFetch,
+    on = device(),
+    sent = approve,
+  }: {
+    send?: Fetch;
+    on?: ReturnType<typeof device>;
+    sent?: (page: URL) => URL | null;
+  } = {},
+) {
+  const history = createMemoryHistory({ initialEntries: [path] });
+  const left: URL[] = [];
+  const sockets: { socket: Socket; protocols: string[] }[] = [];
+  const platform: Platform = {
+    ...on,
+    server: "http://example.invalid",
+    fetch: send,
+    socket(_address, protocols) {
+      const socket = exampleShell();
+      sockets.push({ socket, protocols });
+      return socket;
+    },
+    client: async () => null,
+    redirectUri: "http://app.example.invalid/callback",
+    leave(page) {
+      left.push(page);
+      const back = sent(page);
+      if (back) history.replace(back.pathname + back.search);
+    },
+  };
+  const app = render(<App platform={platform} history={history} />);
+  return { history, left, sockets, close: app.unmount };
+}
+
+// The sidebar, which names who is signed in.
+export const sidebar = () => within(screen.getByRole("complementary"));
+
+// The example installation, as one whose callers do not sign in.
+export const openToAnyone: Fetch = async (input, init) => {
+  const { pathname } = new URL(String(input));
+  if (pathname === "/v1/auth") return Response.json({ issuers: [] });
+  if (pathname === "/v1/me") {
+    return Response.json({ kind: "anyone", admin: true });
+  }
+  const headers = new Headers(init?.headers);
+  headers.set("authorization", `Bearer ${accessToken}`);
+  return exampleFetch(input, { ...init, headers });
+};

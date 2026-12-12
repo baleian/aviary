@@ -1,0 +1,532 @@
+import { cleanup, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, expect, test } from "vitest";
+import { pacing, say } from "../../example/a2a.ts";
+import { exampleFetch } from "../../example/fetch.ts";
+import { agents, me } from "../../example/installation.ts";
+import { accessToken } from "../../example/provider.ts";
+import { sessions } from "../../example/sessions.ts";
+import type { Fetch } from "../../platform/platform.ts";
+import { device, open, openToAnyone, sidebar } from "../../testing.tsx";
+
+// How long the example's agents take, which a test may change.
+afterEach(() => void (pacing.ms = 0));
+
+const jiwoo = {
+  issuer: "https://idp.example.invalid",
+  subject: "0e7a4c12-5b9d-4f60-8a31-000000000000",
+  name: "Jiwoo Han",
+};
+
+const fizz = sessions.find((other) => other.title === "Fizz buzz in Go")!;
+
+const paper = "Summarize the retrieval paper";
+
+// Chooses from the menu of the title at the head of the conversation.
+async function fromTitle(
+  user: ReturnType<typeof userEvent.setup>,
+  title: string,
+  item: string,
+) {
+  const session = await screen.findByRole("region", { name: title });
+  await user.click(within(session).getByRole("button", { name: title }));
+  await user.click(await screen.findByRole("menuitem", { name: item }));
+  return session;
+}
+
+test("lists the sessions of the space: those that wait first, then by day", async () => {
+  open("/s/platform/agents");
+  const waiting = await screen.findByRole("region", { name: "Needs you" });
+  expect(
+    within(waiting)
+      .getAllByRole("link")
+      // After the mark of its agent.
+      .map((link) => link.textContent?.slice(1)),
+  ).toEqual([
+    "웹훅 발송에 재시도와 백오프 넣기",
+    "Rotate the staging DB credentials",
+  ]);
+  expect(
+    within(waiting).getAllByRole("img", { name: "Waits for an answer" }),
+  ).toHaveLength(2);
+  // The newest message first.
+  const groups = screen
+    .getAllByRole("region")
+    .map((group) => group.getAttribute("aria-label"));
+  expect(groups[0]).toBe("Needs you");
+  // Which days there are depends on the time of day.
+  const days = ["Today", "Yesterday", "Earlier"];
+  expect(groups.filter((group) => days.includes(group!))).toEqual(
+    days.filter((day) => groups.includes(day)),
+  );
+  const sessions = screen.getAllByRole("link").map((link) => link.textContent);
+  expect(
+    sessions.findIndex((text) => text?.includes("incident reports")),
+  ).toBeLessThan(sessions.findIndex((text) => text?.includes("타입 오류")));
+  expect(screen.getByRole("img", { name: "Queued" })).toBeTruthy();
+  expect(screen.getByRole("img", { name: "Failed" })).toBeTruthy();
+});
+
+test("lists the person's own sessions, or everyone's, a page at a time", async () => {
+  const user = userEvent.setup();
+  const on = device();
+  const { close } = open("/s/platform/agents", { on });
+  await screen.findByRole("region", { name: "Needs you" });
+  expect(screen.queryByText(/rate limiter/)).toBeNull();
+  expect(screen.queryByRole("button", { name: "Show older" })).toBeNull();
+  await user.click(screen.getByRole("radio", { name: "All" }));
+  expect(await screen.findByText(/rate limiter/)).toBeTruthy();
+  // What another client opened has no title.
+  const before = screen.getAllByText("Untitled").length;
+  await user.click(screen.getByRole("button", { name: "Show older" }));
+  await waitFor(() =>
+    expect(screen.getAllByText("Untitled").length).toBeGreaterThan(before),
+  );
+  expect(screen.queryByRole("button", { name: "Show older" })).toBeNull();
+
+  // The device keeps whose sessions the person looks at.
+  close();
+  open("/s/platform/agents", { on });
+  expect(await screen.findByText(/rate limiter/)).toBeTruthy();
+});
+
+test("lists the sessions of the agents that the person chooses, which the device keeps", async () => {
+  const user = userEvent.setup();
+  const on = device();
+  const { close } = open("/s/platform/agents", { on });
+  // The titles of the sessions that the list has.
+  const titles = () =>
+    within(sidebar().getByText("Sessions").parentElement!)
+      .getAllByRole("link")
+      .filter((row) => row.getAttribute("aria-label") !== "Archived")
+      .map((row) => row.textContent);
+  await screen.findByRole("region", { name: "Needs you" });
+  const all = titles().length;
+
+  // The agents of the space, found by their names: any number of them.
+  await user.click(
+    sidebar().getByRole("combobox", { name: "Filter by agent" }),
+  );
+  await user.type(await screen.findByPlaceholderText("Find an agent"), "docs");
+  expect(
+    screen.getAllByRole("option").map((agent) => agent.textContent),
+  ).toEqual(["ddocs-writer"]);
+  await user.click(screen.getByRole("option", { name: /docs-writer/ }));
+  await waitFor(() => expect(titles()).toHaveLength(4));
+  expect(titles().every((title) => title?.startsWith("d"))).toBe(true);
+  // How many are chosen shows where they are chosen.
+  expect(
+    sidebar().getByRole("combobox", { name: "Filter by agent" }).textContent,
+  ).toBe("1");
+  await user.clear(screen.getByPlaceholderText("Find an agent"));
+  await user.click(screen.getByRole("option", { name: /translator/ }));
+  await waitFor(() => expect(titles()).toHaveLength(5));
+  expect(titles().at(-1)).toMatch(/^t릴리스 노트 한국어 번역/);
+  await user.keyboard("{Escape}");
+
+  // The device keeps them, for the space.
+  close();
+  open("/s/platform/agents", { on });
+  await waitFor(() => expect(titles()).toHaveLength(5));
+  expect(
+    sidebar().getByRole("combobox", { name: "Filter by agent" }).textContent,
+  ).toBe("2");
+  // What is chosen is cleared at once where it is chosen: the sessions of
+  // all the agents again.
+  await user.click(
+    sidebar().getByRole("combobox", { name: "Filter by agent" }),
+  );
+  await user.click(await screen.findByRole("button", { name: "Clear" }));
+  await waitFor(() => expect(titles()).toHaveLength(all));
+  expect(screen.queryAllByRole("option", { selected: true })).toEqual([]);
+  // And beside how many are chosen, without opening anything.
+  await user.click(screen.getByRole("option", { name: /translator/ }));
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(titles()).toHaveLength(1));
+  await user.click(sidebar().getByRole("button", { name: "Clear the filter" }));
+  await waitFor(() => expect(titles()).toHaveLength(all));
+  expect(
+    sidebar().queryByRole("button", { name: "Clear the filter" }),
+  ).toBeNull();
+});
+
+test("lists everyone's sessions where callers do not sign in", async () => {
+  open("/s/platform/agents", { send: openToAnyone });
+  expect(await screen.findByText(/rate limiter/)).toBeTruthy();
+  expect(screen.queryByRole("radio", { name: "All" })).toBeNull();
+});
+
+test("goes to the newest session of the person's own", async () => {
+  const user = userEvent.setup();
+  const { history } = open("/s/platform/agents");
+  await user.click(await screen.findByRole("link", { name: "Chat" }));
+  expect(
+    await screen.findByRole("region", {
+      name: "웹훅 발송에 재시도와 백오프 넣기",
+    }),
+  ).toBeTruthy();
+  expect(history.location.pathname).toMatch(/^\/s\/platform\/chat\//);
+});
+
+test("says that the space has no sessions, or no such session", async () => {
+  // A space without sessions opens at a new chat, and this one has no
+  // agent to begin one with.
+  const { history } = open("/s/growth");
+  expect(await screen.findByText("No agents")).toBeTruthy();
+  expect(await screen.findByText("No sessions")).toBeTruthy();
+  expect(history.location.pathname).toBe("/s/growth/chat/new");
+  cleanup();
+  open("/s/platform/chat/0193a8b0-0000-7000-8000-000000000000");
+  expect(await screen.findByText("No such session")).toBeTruthy();
+  cleanup();
+  // A session of another space's agent.
+  const other = open("/s/default/chat");
+  await screen.findByRole("region", { name: "점심 메뉴 추천" });
+  const session = other.history.location.pathname.split("/").at(-1);
+  cleanup();
+  open(`/s/platform/chat/${session}`);
+  expect(await screen.findByText("No such session")).toBeTruthy();
+});
+
+test("begins a new chat with an agent, and names the session after the message", async () => {
+  const user = userEvent.setup();
+  pacing.ms = 2;
+  const { history } = open("/s/default/agents");
+  await user.click(await screen.findByRole("link", { name: "New chat" }));
+  const chat = await screen.findByRole("region", { name: "New chat" });
+  expect(history.location.pathname).toBe("/s/default/chat/new");
+  // It begins with the agent that the person talked to last, and where
+  // they write to it has the focus.
+  expect(within(chat).getByRole("textbox", { name: "Message assistant" })).toBe(
+    document.activeElement,
+  );
+
+  // Another agent, found by its name.
+  await user.click(within(chat).getByRole("combobox", { name: "Agent" }));
+  await user.type(await screen.findByPlaceholderText("Find an agent"), "cod");
+  expect(screen.queryByRole("option", { name: /researcher/ })).toBeNull();
+  await user.click(screen.getByRole("option", { name: /coder/ }));
+  expect(within(chat).getByText("Writes and runs code")).toBeTruthy();
+  expect(within(chat).getByRole("textbox", { name: "Message coder" })).toBe(
+    document.activeElement,
+  );
+
+  await user.type(
+    within(chat).getByRole("textbox", { name: "Message coder" }),
+    "피보나치를 Go로 써 줘.{Shift>}{Enter}{/Shift}재귀 없이.{Enter}",
+  );
+  // The session opens, with the answer as the agent gives it, under the
+  // first line of the message for a title.
+  const session = await screen.findByRole("region", {
+    name: "피보나치를 Go로 써 줘.",
+  });
+  expect(history.location.pathname).toMatch(/^\/s\/default\/chat\/[0-9a-f-]+$/);
+  expect(within(session).getByText("coder")).toBeTruthy();
+  // The next message is written without a press on its field.
+  expect(within(session).getByRole("textbox", { name: "Message coder" })).toBe(
+    document.activeElement,
+  );
+  expect(
+    await within(session).findByText(/^You said: “피보나치를/),
+  ).toBeTruthy();
+  expect(
+    await screen.findByRole("link", { name: /피보나치를 Go로 써 줘\./ }),
+  ).toBeTruthy();
+});
+
+test("has the newest sessions with the agent of a new chat to go back to", async () => {
+  const user = userEvent.setup();
+  const { history } = open("/s/platform/chat/new");
+  const chat = await screen.findByRole("region", { name: "New chat" });
+  const recent = await within(chat).findByRole("region", {
+    name: "Recent with backend-engineer",
+  });
+  expect(
+    within(recent)
+      .getAllByRole("link")
+      .map((link) => link.textContent),
+  ).toHaveLength(5);
+  await user.click(within(recent).getByRole("link", { name: /타입 오류/ }));
+  expect(
+    await screen.findByRole("region", { name: "결제 모듈 타입 오류 정리" }),
+  ).toBeTruthy();
+  expect(history.location.pathname).toMatch(
+    /^\/s\/platform\/chat\/[0-9a-f-]+$/,
+  );
+});
+
+test("opens a space without sessions at a new chat", async () => {
+  const send: Fetch = async (input, init) =>
+    new URL(String(input)).pathname.endsWith("/sessions")
+      ? Response.json({ sessions: [] })
+      : exampleFetch(input, init);
+  const { history } = open("/s/default", { send });
+  const chat = await screen.findByRole("region", { name: "New chat" });
+  expect(history.location.pathname).toBe("/s/default/chat/new");
+  // No session tells which agent: the first by name.
+  expect(
+    within(chat).getByRole("textbox", { name: "Message assistant" }),
+  ).toBeTruthy();
+  expect(within(chat).queryByText(/^Recent with/)).toBeNull();
+});
+
+// Someone else, who sends from another client.
+
+test("keeps the list of sessions as other clients change them", async () => {
+  pacing.ms = 15;
+  open("/s/default/agents");
+  await screen.findByRole("link", { name: /Fizz buzz in Go/ });
+  // A message from elsewhere: the session comes first, and runs.
+  say(fizz.id, "And in Rust?", jiwoo);
+  await waitFor(() => {
+    const today = screen.getByRole("region", { name: "Today" });
+    const [first] = within(today).getAllByRole("link");
+    expect(first!.textContent).toContain("Fizz buzz in Go");
+    expect(within(first!).getByRole("img", { name: "Running" })).toBeTruthy();
+  });
+  const link = screen.getByRole("link", { name: /Fizz buzz in Go/ });
+  await waitFor(() => expect(within(link).queryByRole("img")).toBeNull());
+  // Another title.
+  const retitle = (title: string) =>
+    exampleFetch(`http://example.invalid/v1/sessions/${fizz.id}`, {
+      method: "PUT",
+      headers: { authorization: `Bearer ${accessToken}` },
+      body: JSON.stringify({ title }),
+    });
+  await retitle("Fizz buzz in Rust");
+  expect(
+    await screen.findByRole("link", { name: /Fizz buzz in Rust/ }),
+  ).toBeTruthy();
+  await retitle("Fizz buzz in Go");
+});
+
+test("gives a session another title at the head of its conversation", async () => {
+  const user = userEvent.setup();
+  open("/s/research/chat");
+  const session = await fromTitle(user, paper, "Rename");
+  // Escape leaves the title as it was.
+  await user.type(
+    within(session).getByRole("textbox", { name: "Title" }),
+    "Never{Escape}",
+  );
+  // The keyboard is back on the title.
+  expect(document.activeElement).toBe(
+    within(session).getByRole("button", { name: paper }),
+  );
+
+  await fromTitle(user, paper, "Rename");
+  const field = within(session).getByRole<HTMLInputElement>("textbox", {
+    name: "Title",
+  });
+  expect(field.value).toBe(paper);
+  await user.clear(field);
+  await user.type(field, "  Retrieval, in short  {Enter}");
+  // The head has it, and the list of sessions.
+  expect(
+    await screen.findByRole("region", { name: "Retrieval, in short" }),
+  ).toBeTruthy();
+  expect(
+    await screen.findByRole("link", { name: /Retrieval, in short/ }),
+  ).toBeTruthy();
+
+  // Without a title, the session is untitled. Leaving the field takes
+  // what it has, too.
+  await fromTitle(user, "Retrieval, in short", "Rename");
+  await user.clear(within(session).getByRole("textbox", { name: "Title" }));
+  await user.click(within(session).getByRole("textbox", { name: /^Message/ }));
+  expect(await screen.findByRole("region", { name: "Untitled" })).toBeTruthy();
+  await fromTitle(user, "Untitled", "Rename");
+  await user.type(
+    within(session).getByRole("textbox", { name: "Title" }),
+    `${paper}{Enter}`,
+  );
+  expect(await screen.findByRole("region", { name: paper })).toBeTruthy();
+});
+
+test("ends a session once the person has said that they mean it", async () => {
+  const user = userEvent.setup();
+  open("/s/research/chat");
+  const session = await fromTitle(user, paper, "End session");
+  const asked = await screen.findByRole("alertdialog", {
+    name: "End this session?",
+  });
+  await user.click(within(asked).getByRole("button", { name: "Cancel" }));
+  await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+  expect(within(session).getByRole("textbox")).toBeTruthy();
+
+  await fromTitle(user, paper, "End session");
+  await user.click(
+    within(await screen.findByRole("alertdialog")).getByRole("button", {
+      name: "End session",
+    }),
+  );
+  expect(await within(session).findByText("Ended")).toBeTruthy();
+  await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+  // No one writes to a session that has ended, or ends it again.
+  expect(within(session).queryByRole("textbox")).toBeNull();
+  await user.click(within(session).getByRole("button", { name: paper }));
+  expect(await screen.findByRole("menuitem", { name: "Rename" })).toBeTruthy();
+  expect(screen.queryByRole("menuitem", { name: "End session" })).toBeNull();
+});
+
+test("says why a session did not end, and ends none while a turn of it goes on", async () => {
+  const user = userEvent.setup();
+  const send: Fetch = async (input, init) =>
+    init?.method === "DELETE"
+      ? Response.json(
+          { code: "unavailable", message: "the sandbox is not reached" },
+          { status: 503 },
+        )
+      : exampleFetch(input, init);
+  open(`/s/default/chat/${fizz.id}`, { send });
+  await fromTitle(user, "Fizz buzz in Go", "End session");
+  const asked = await screen.findByRole("alertdialog");
+  await user.click(within(asked).getByRole("button", { name: "End session" }));
+  expect(
+    await within(asked).findByText("Not ended: the sandbox is not reached"),
+  ).toBeTruthy();
+  cleanup();
+
+  // A turn of this session waits for an answer.
+  const title = "Rotate the staging DB credentials";
+  const waits = sessions.find((other) => other.title === title)!;
+  open(`/s/platform/chat/${waits.id}`);
+  const session = await screen.findByRole("region", { name: title });
+  await user.click(within(session).getByRole("button", { name: title }));
+  expect(
+    (await screen.findByRole("menuitem", { name: "End session" })).getAttribute(
+      "aria-disabled",
+    ),
+  ).toBe("true");
+});
+
+// The example installation, as one that takes a while to answer requests
+// for the paths that slowly matches.
+
+test("keeps the sessions that have ended out of the list, and turns the list to them, where what is kept of each is deleted", async () => {
+  const user = userEvent.setup();
+  const { history } = open("/s/platform/agents");
+  await screen.findByText(/incident reports/);
+  const cron = "Move the cron jobs off the old host";
+  const review = "Review: retry budget for the mailer";
+  expect(sidebar().queryByText(cron)).toBeNull();
+  // The titles of the sessions that the list has.
+  const titles = () =>
+    sidebar()
+      .queryAllByRole("link")
+      .filter((row) => /\/chat\/[0-9a-f-]{36}$/.test(row.getAttribute("href")!))
+      .map((row) => row.children[1]!.textContent);
+
+  // The list turns to those that have ended, where the window stays: the
+  // person's own, those that got a message last first.
+  await user.click(sidebar().getByRole("button", { name: "Archived" }));
+  await waitFor(() =>
+    expect(titles()).toEqual([cron, review, "10월 릴리스 노트 초안"]),
+  );
+  expect(history.location.pathname).toBe("/s/platform/agents");
+  expect(sidebar().getByText("Archived")).toBeTruthy();
+  // Everyone's: only the person's own are theirs to delete.
+  await user.click(sidebar().getByRole("radio", { name: "All" }));
+  await waitFor(() => expect(titles()).toHaveLength(5));
+  expect(titles().slice(3)).toEqual([
+    "Nightly regression, Nov 12",
+    "Postmortem: checkout outage",
+  ]);
+  expect(sidebar().getAllByRole("button", { name: "Delete" })).toHaveLength(3);
+
+  // What is kept of one is deleted once the person has said that they mean
+  // it.
+  const line = within(sidebar().getByText(cron).closest("div")!);
+  await user.click(line.getByRole("button", { name: "Delete" }));
+  const asked = await screen.findByRole("alertdialog", {
+    name: `Delete “${cron}”?`,
+  });
+  await user.click(within(asked).getByRole("button", { name: "Cancel" }));
+  await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+  expect(titles()).toContain(cron);
+  await user.click(line.getByRole("button", { name: "Delete" }));
+  await user.click(
+    within(await screen.findByRole("alertdialog")).getByRole("button", {
+      name: "Delete",
+    }),
+  );
+  await waitFor(() => expect(titles()).not.toContain(cron));
+  expect(sessions.some((session) => session.title === cron)).toBe(false);
+
+  // One that ended opens to be read, and is deleted at its head too: the
+  // window goes to a new chat.
+  await user.click(sidebar().getByText(review));
+  const session = await screen.findByRole("region", { name: review });
+  expect(await within(session).findByText("Ended")).toBeTruthy();
+  expect(within(session).queryByRole("textbox")).toBeNull();
+  await user.click(within(session).getByRole("button", { name: review }));
+  await user.click(await screen.findByRole("menuitem", { name: "Delete" }));
+  await user.click(
+    within(
+      await screen.findByRole("alertdialog", { name: "Delete this session?" }),
+    ).getByRole("button", { name: "Delete" }),
+  );
+  await waitFor(() =>
+    expect(history.location.pathname).toBe("/s/platform/chat/new"),
+  );
+  await waitFor(() =>
+    expect(titles()).toEqual([
+      "10월 릴리스 노트 초안",
+      "Nightly regression, Nov 12",
+      "Postmortem: checkout outage",
+    ]),
+  );
+
+  // What another client deletes goes from the list as the server tells.
+  const notes = sessions.find(
+    (other) => other.title === "10월 릴리스 노트 초안",
+  )!;
+  await exampleFetch(`http://example.invalid/v1/sessions/${notes.id}/record`, {
+    method: "DELETE",
+    headers: { authorization: `Bearer ${accessToken}` },
+  });
+  await waitFor(() => expect(titles()).toHaveLength(2));
+
+  // The list turns back to those that have not ended.
+  await user.click(sidebar().getByRole("button", { name: "Archived" }));
+  await waitFor(() =>
+    expect(titles()).not.toContain("Postmortem: checkout outage"),
+  );
+  expect(sidebar().getByText("Sessions")).toBeTruthy();
+});
+
+test("ends a session from its line in the list, unless a turn of it goes on", async () => {
+  const user = userEvent.setup();
+  open("/s/support/agents");
+  const title = "Sort this morning's tickets";
+  const line = within((await screen.findByText(title)).closest("div")!);
+  await user.click(line.getByRole("button", { name: "End session" }));
+  const asked = await screen.findByRole("alertdialog", {
+    name: `End “${title}”?`,
+  });
+  expect(within(asked).getByText(/Its sandbox is deleted/)).toBeTruthy();
+  await user.click(within(asked).getByRole("button", { name: "End session" }));
+  // It leaves the list for the sessions that have ended.
+  await waitFor(() => expect(sidebar().queryByText(title)).toBeNull());
+  expect(
+    sessions.find((session) => session.title === title)!.ended_at,
+  ).toBeTruthy();
+  await user.click(sidebar().getByRole("button", { name: "Archived" }));
+  expect(await sidebar().findByText(title)).toBeTruthy();
+  cleanup();
+
+  // A session whose turn goes on has nothing that ends it there.
+  const busy = sessions.find(
+    (session) =>
+      session.owner?.subject === me.subject &&
+      !session.ended_at &&
+      session.last_turn !== undefined &&
+      !session.last_turn.ended_at &&
+      agents.some(
+        (agent) => agent.id === session.agent_id && agent.space === "platform",
+      ),
+  )!;
+  open("/s/platform/agents");
+  const going = (await screen.findByText(busy.title!)).closest("div")!;
+  expect(within(going).queryByRole("button")).toBeNull();
+});

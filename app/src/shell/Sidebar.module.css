@@ -1,0 +1,42 @@
+/* The icons of the sidebar are on one line down the window, 22px from its
+   left, which is the middle of the rail. Collapsing the sidebar moves none
+   of them sideways. */
+.sidebar {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  width: 256px;
+  min-height: 0;
+
+  /* A wide window gives the sidebar more room. */
+  @media (min-width: 2200px) {
+    width: 296px;
+  }
+
+  &[data-collapsed] {
+    width: 44px;
+  }
+}
+
+/* The space at the left, and the button that collapses the sidebar at the
+   right. In the rail the button is alone, on the line of the icons, and
+   the space is under it. */
+.top {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 2px;
+  height: 40px;
+  padding-left: 4px;
+
+  [data-collapsed] > & {
+    padding-left: 8px;
+  }
+}
+
+/* The buttons at the end of the top. */
+.tools {
+  display: flex;
+  flex: none;
+}

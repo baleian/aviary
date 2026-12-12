@@ -1,0 +1,87 @@
+.workspace {
+  display: flex;
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* What is in a pane fills it. */
+.pane {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+}
+
+/* Where a panel is, and where what it shows is drawn: they fill the pane. */
+.slot,
+.home {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* The panel that is dragged, where it was. */
+.slot[data-moving] {
+  opacity: 0.4;
+  transition: opacity var(--fast) var(--ease);
+}
+
+/* Where what a panel shows waits as it moves: laid out as large as the
+   workspace, and not seen. */
+.park {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  overflow: hidden;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+/* The gap between two panels, which resizes them. */
+.gap {
+  position: relative;
+  flex: none;
+  outline: 0;
+
+  &[aria-orientation="vertical"] {
+    width: 8px;
+  }
+
+  &[aria-orientation="horizontal"] {
+    height: 8px;
+  }
+
+  /* A line in the gap while the pointer or the keyboard is on it. */
+  &::after {
+    position: absolute;
+    border-radius: 2px;
+    background: var(--sky);
+    opacity: 0;
+    transition: opacity var(--fast) var(--ease);
+    content: "";
+  }
+
+  &[aria-orientation="vertical"]::after {
+    inset: 14px 3px;
+  }
+
+  &[aria-orientation="horizontal"]::after {
+    inset: 3px 14px;
+  }
+
+  &:hover::after,
+  &:focus-visible::after,
+  &[data-separator="active"]::after {
+    opacity: 0.75;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .slot[data-moving] {
+    transition: none;
+  }
+}

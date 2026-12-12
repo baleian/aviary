@@ -1,0 +1,9 @@
+/* A sheet on the desk. What is on it gives it its layout. */
+.sheet {
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  border-radius: var(--r-sheet);
+  background: var(--sheet);
+  box-shadow: var(--shadow-sheet);
+}

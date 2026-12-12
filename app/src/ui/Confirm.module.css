@@ -1,0 +1,56 @@
+.backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgb(9 13 22 / 32%);
+  transition: opacity var(--medium) var(--ease);
+
+  &[data-starting-style],
+  &[data-ending-style] {
+    opacity: 0;
+  }
+}
+
+.dialog {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  width: min(400px, 100vw - 32px);
+  padding: 20px;
+  border-radius: var(--r-sheet);
+  background: var(--raised);
+  box-shadow: var(--shadow-popover);
+  outline: 0;
+  translate: -50% -50%;
+  transition:
+    opacity var(--medium) var(--ease),
+    scale var(--medium) var(--ease);
+
+  &[data-starting-style],
+  &[data-ending-style] {
+    opacity: 0;
+    scale: 0.98;
+  }
+}
+
+.title {
+  margin: 0;
+  font: var(--text);
+  font-weight: 500;
+}
+
+.says {
+  margin: 6px 0 0;
+  color: var(--ink-2);
+}
+
+.refused {
+  margin: 12px 0 0;
+  color: var(--red-ink);
+}
+
+.actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 20px;
+}

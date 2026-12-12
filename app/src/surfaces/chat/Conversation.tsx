@@ -1,0 +1,391 @@
+import { useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
+import { type ErrorComponentProps, useParams } from "@tanstack/react-router";
+import { FileDiff, FolderTree, PanelRight, SquareTerminal } from "lucide-react";
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+} from "react";
+import type { Sent } from "../../client/a2a.ts";
+import { ended } from "../../client/turn.ts";
+import type { Turn } from "../../client/api.ts";
+import { Notice } from "../../shell/Notice.tsx";
+import { Failure } from "../../shell/notices.tsx";
+import {
+  useApi,
+  useDraft,
+  useMe,
+  useSpace,
+  useTalk,
+  useTerminals,
+} from "../../shell/queries.ts";
+import { actsIn } from "../../shell/roles.ts";
+import { usePanel } from "../../shell/workspace/arrangement.ts";
+import { Grip } from "../../shell/workspace/PanelTools.tsx";
+import { IconButton } from "../../ui/IconButton.tsx";
+import { useSeen } from "../../ui/seen.ts";
+import { Mark } from "../../ui/Mark.tsx";
+import sheet from "../../ui/sheet.module.css";
+import { agentsQuery } from "../agents/queries.ts";
+import { Composer } from "./Composer.tsx";
+import styles from "./Conversation.module.css";
+import { useReadying, useSessionEvents } from "./events.ts";
+import { sessionQuery, turnsQuery } from "./queries.ts";
+import { SandboxState } from "./SandboxState.tsx";
+import { Servers } from "./Servers.tsx";
+import { SessionTitle } from "./SessionTitle.tsx";
+import { useTurns } from "./turns.ts";
+import { TurnView } from "./turn/TurnView.tsx";
+
+// A session: its agent and its title, over what was said in it, the oldest
+// turn first, and under that where the person writes to the agent. It opens
+// at its newest turn, and reads earlier ones a page at a time.
+export function Conversation() {
+  const { space, session: id } = useParams({
+    from: "/window/s/$space/chat/$session",
+  });
+  const api = useApi();
+  const me = useMe();
+  const session = useSuspenseQuery(sessionQuery(api, id)).data;
+  const agents = useSuspenseQuery(agentsQuery(api, space)).data;
+  const agent = agents.find((other) => other.id === session.agent_id);
+  const talk = useTalk();
+  const role = useSpace()?.role;
+  const { turns, read, shown } = useTurns(id);
+  useSessionEvents(space, session);
+  const readying = useReadying(id);
+
+  // The turns that go on are followed, those of other clients too.
+  const agentId = session.agent_id;
+  const going = read
+    .filter((turn) => !ended(turn) && !turn.waiting)
+    .map((turn) => turn.id)
+    .join(" ");
+  useEffect(() => {
+    for (const turn of going ? going.split(" ") : []) {
+      void talk.follow(agentId, id, turn);
+    }
+  }, [talk, agentId, id, going]);
+
+  // The session's newest turn, as the server tells it, may not be as the
+  // turns were read: another client sent it or answered what it waited
+  // for, or it ended while no stream told it. The turns are read again
+  // then, unless a stream tells the turn, or a message is on its way.
+  const queryClient = useQueryClient();
+  const newest = session.last_turn;
+  const told = newest
+    ? `${newest.id} ${newest.state} ${Boolean(newest.waiting)}`
+    : "";
+  useEffect(() => {
+    const [turn, state, waiting] = told.split(" ");
+    const sent = (other: Turn) =>
+      other.id === turn || other.id.startsWith("sending:");
+    if (!turn || talk.turns(id).some(sent)) return;
+    const had = queryClient
+      .getQueryData(turnsQuery(api, id).queryKey)
+      ?.pages.flat()
+      .find((other) => other.id === turn);
+    if (had?.state !== state || String(Boolean(had?.waiting)) !== waiting) {
+      void queryClient.invalidateQueries({ queryKey: ["turns", id] });
+    }
+  }, [api, queryClient, talk, id, told]);
+
+  // A turn that waits for a person has no stream. That it goes on, as when
+  // someone else answers, the server tells as a change of the session,
+  // which says nothing new of the session's newest turn if the turn that
+  // waited is not that one. So the turns are read again whenever the
+  // session is told anew while a turn waits that no stream tells.
+  const known = useRef(session);
+  useEffect(() => {
+    const was = known.current;
+    known.current = session;
+    if (was === session || was.id !== session.id) return;
+    const waits = queryClient
+      .getQueryData(turnsQuery(api, id).queryKey)
+      ?.pages.flat()
+      .some(
+        (turn) =>
+          !ended(turn) &&
+          turn.waiting &&
+          !talk.turns(id).some((other) => other.id === turn.id),
+      );
+    if (waits) void queryClient.invalidateQueries({ queryKey: ["turns", id] });
+  }, [api, queryClient, talk, id, session]);
+
+  // The thread stays at its end while the person is there, as more is
+  // said, and where they are once they have gone up. Reading earlier turns
+  // keeps what they were reading where it was: as far from the end.
+  const thread = useRef<HTMLDivElement>(null);
+  const atEnd = useRef(true);
+  // How far from the end the person was when they asked for earlier turns,
+  // and how many pages of turns there were then.
+  const asked = useRef<{ fromEnd: number; pages: number } | null>(null);
+  const pages = turns.data.pages.length;
+  const earlier = () => {
+    const scrolled = thread.current!;
+    asked.current = {
+      fromEnd: scrolled.scrollHeight - scrolled.scrollTop,
+      pages,
+    };
+    void turns.fetchNextPage();
+  };
+  // The thread reads on when its beginning comes into view.
+  const reached = useSeen(() => {
+    if (!turns.isFetchingNextPage) earlier();
+  });
+  useLayoutEffect(() => {
+    atEnd.current = true;
+  }, [id]);
+  // It stays at its end too as its size changes, as when a panel opens
+  // under it. height is how tall it was when that was last seen to.
+  const height = useRef(0);
+  useEffect(() => {
+    const scrolled = thread.current!;
+    const sized = new ResizeObserver(() => {
+      height.current = scrolled.clientHeight;
+      if (atEnd.current) scrolled.scrollTop = scrolled.scrollHeight;
+    });
+    sized.observe(scrolled);
+    return () => sized.disconnect();
+  }, []);
+  useLayoutEffect(() => {
+    const scrolled = thread.current!;
+    if (asked.current && pages > asked.current.pages) {
+      // The earlier turns are there.
+      scrolled.scrollTop = scrolled.scrollHeight - asked.current.fromEnd;
+      asked.current = null;
+    } else if (atEnd.current) {
+      scrolled.scrollTop = scrolled.scrollHeight;
+    }
+  });
+
+  // Those who act in the session send to it. No one sends to a session
+  // that has ended.
+  const mine = actsIn(me, session);
+  const running = shown.find((turn) => turn.state === "running");
+  const [info, toggleInfo] = usePanel("session");
+  const [changes, toggleChanges] = usePanel("changes");
+  const [terminal, toggleTerminal] = usePanel("terminal");
+  const [files, toggleFiles] = usePanel("files");
+  const terminals = useTerminals();
+  // Whether a terminal opens in the session's sandbox.
+  const shell =
+    mine &&
+    !session.ended_at &&
+    session.sandbox !== undefined &&
+    session.sandbox !== "lost";
+  const draft = useDraft(id);
+  // What a turn is given to act with stays the same from one drawing of
+  // the conversation to the next, so that a turn that did not change is
+  // not drawn again.
+  const stop = useCallback(
+    (turn: string) => void talk.stop(agentId, id, turn),
+    [talk, agentId, id],
+  );
+  const answer = useCallback(
+    (turn: string, request: string, option: string) =>
+      talk.answer(agentId, id, turn, request, option),
+    [talk, agentId, id],
+  );
+  const again = useCallback(
+    (turn: Turn) => {
+      atEnd.current = true;
+      return talk.send(agentId, id, sent(turn));
+    },
+    [talk, agentId, id],
+  );
+
+  return (
+    <section
+      className={`${sheet.sheet} ${styles.conversation}`}
+      aria-label={session.title || "Untitled"}
+    >
+      <header className={styles.head}>
+        <Mark small name={agent?.name ?? "?"} />
+        <span className={styles.agent}>{agent?.name}</span>
+        <span className={styles.slash}>/</span>
+        <SessionTitle
+          session={session}
+          space={space}
+          mine={mine}
+          busy={shown.some((turn) => !ended(turn))}
+        />
+        <span className={styles.state}>
+          {session.ended_at
+            ? "Ended"
+            : (session.sandbox || readying) && (
+                <SandboxState session={session} readying={readying} />
+              )}
+        </span>
+        <span className={styles.tools}>
+          <IconButton
+            label="Changes"
+            glyph={FileDiff}
+            pressed={changes}
+            onClick={toggleChanges}
+          />
+          {(shell || terminal) && (
+            <IconButton
+              label="Terminal"
+              glyph={SquareTerminal}
+              pressed={terminal}
+              onClick={() => {
+                // Opening the panel opens the session's terminal too, if
+                // one opens there.
+                if (!terminal && shell) terminals.open(id);
+                toggleTerminal();
+              }}
+            />
+          )}
+          <IconButton
+            label="Files"
+            glyph={FolderTree}
+            pressed={files}
+            onClick={toggleFiles}
+          />
+          <IconButton
+            label="Session"
+            glyph={PanelRight}
+            pressed={info}
+            onClick={toggleInfo}
+          />
+          <Grip name="chat" />
+        </span>
+      </header>
+      <div
+        className={styles.thread}
+        ref={thread}
+        onScroll={({ currentTarget: scrolled }) => {
+          // Not the person's doing if the size changed: the thread is put
+          // where it belongs once that is seen.
+          if (scrolled.clientHeight !== height.current) return;
+          atEnd.current =
+            scrolled.scrollHeight - scrolled.scrollTop - scrolled.clientHeight <
+            40;
+        }}
+      >
+        <div className={styles.column}>
+          {turns.hasNextPage && (
+            <button
+              // Seen anew after each page, in case it is still in view.
+              key={pages}
+              ref={reached}
+              type="button"
+              className={styles.earlier}
+              disabled={turns.isFetchingNextPage}
+              onClick={earlier}
+            >
+              Earlier turns
+            </button>
+          )}
+          {shown.map((turn, index) => (
+            <Fragment key={turn.id}>
+              <TurnView
+                turn={turn}
+                mine={!turn.sender || turn.sender.subject === me.subject}
+                readying={
+                  readying?.turn === turn.id ? readying.state : undefined
+                }
+                stoppedBy={
+                  turn.cancelled_by && turn.cancelled_by.subject !== me.subject
+                    ? (turn.cancelled_by.name ?? turn.cancelled_by.subject)
+                    : undefined
+                }
+                onCancel={mine ? stop : undefined}
+                onAnswer={mine ? answer : undefined}
+                onAgain={
+                  // The newest turn, if it failed or waited too long.
+                  mine &&
+                  !session.ended_at &&
+                  index === shown.length - 1 &&
+                  (turn.state === "failed" || turn.state === "expired")
+                    ? again
+                    : undefined
+                }
+              />
+              {forgotten(shown, index) > 0 && (
+                <p className={styles.forgotten}>
+                  The agent no longer remembers{" "}
+                  {forgotten(shown, index) === 1
+                    ? "this turn"
+                    : `these ${forgotten(shown, index)} turns`}
+                </p>
+              )}
+            </Fragment>
+          ))}
+        </div>
+      </div>
+      {mine && !session.ended_at && (
+        <Composer
+          // What is written to a session stays with the session.
+          key={id}
+          draft={draft}
+          agent={agent?.name ?? "the agent"}
+          onSend={(message) => {
+            atEnd.current = true;
+            return talk.send(session.agent_id, id, message);
+          }}
+          onAttach={(file) => api.upload(session.agent_id, file)}
+          onStop={running && (() => stop(running.id))}
+          lead={
+            <Servers
+              space={space}
+              session={session}
+              agent={agent}
+              // Where callers sign in, administrators change a session's
+              // servers, and its owner if an editor of the space.
+              changes={
+                me.kind === "anyone" ||
+                me.admin ||
+                (session.owner?.subject === me.subject && role === "editor")
+              }
+            />
+          }
+        />
+      )}
+    </section>
+  );
+}
+
+// What the turn's message said, to send it again: its text, and the files
+// that it names.
+function sent({ message }: Turn): Sent {
+  return {
+    text: message.parts.flatMap((part) => part.text ?? []).join("\n"),
+    files: message.parts.flatMap((part) =>
+      part.url === undefined
+        ? []
+        : {
+            url: part.url,
+            name: part.filename ?? "",
+            media_type: part.mediaType,
+          },
+    ),
+  };
+}
+
+// How many turns in a row, the last of them the one at the index, the
+// agent remembers no longer: none unless the run ends there. A turn of
+// which it remembers a part says so itself.
+function forgotten(turns: readonly Turn[], index: number): number {
+  const gone = (turn?: Turn) =>
+    turn?.forgotten_at !== undefined && turn.forgotten_after === undefined;
+  if (!gone(turns[index]) || gone(turns[index + 1])) return 0;
+  let run = 1;
+  while (gone(turns[index - run])) run++;
+  return run;
+}
+
+export function NoSuchSession() {
+  return (
+    <Notice title="No such session">
+      <p>It does not exist, or it is not of this space.</p>
+    </Notice>
+  );
+}
+
+export function ConversationFailed({ error }: ErrorComponentProps) {
+  return <Failure title="Could not load the session" error={error} />;
+}
