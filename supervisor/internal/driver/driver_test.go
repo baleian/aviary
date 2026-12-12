@@ -219,13 +219,15 @@ var (
 )
 
 func TestATurnRunsInTheSandboxOfItsSession(t *testing.T) {
-	i := install(t)
+	i := install(t, func(config *Config) { config.Batch = 40 * time.Millisecond })
 	driver, _ := i.supervisor()
 	session := i.session(store.Agent{Instructions: "be kind"})
 	turn := i.send(driver, session, "hello")
 
+	// The runner gets the message, the agent's instructions, and how long
+	// it is to gather what the agent says.
 	given := i.service.Turn(t)
-	if given.ID != turn.ID.String() || given.Text != "hello" || given.Instructions != "be kind" {
+	if given.ID != turn.ID.String() || given.Text != "hello" || given.Instructions != "be kind" || given.BatchMilliseconds != 40 {
 		t.Errorf("runner got %+v", given)
 	}
 	// The harness reaches the provider at its URL, and sends a placeholder in

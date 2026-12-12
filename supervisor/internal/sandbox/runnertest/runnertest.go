@@ -135,6 +135,8 @@ type Turn struct {
 	Text        string            `json:"-"`
 	Environment map[string]string `json:"environment"`
 	McpServers  []McpServer       `json:"mcp_servers"`
+	// BatchMilliseconds is how long the runner is to gather text.
+	BatchMilliseconds int64 `json:"batch_milliseconds"`
 
 	closed chan struct{}
 

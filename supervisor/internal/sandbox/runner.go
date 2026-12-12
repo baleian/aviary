@@ -86,6 +86,10 @@ type Turn struct {
 	Environment map[string]string `json:"environment"`
 	// McpServers are the MCP servers that the harness can use in the turn.
 	McpServers []McpServer `json:"mcp_servers,omitempty"`
+	// BatchMilliseconds is how long the runner gathers what the agent says
+	// or thinks before it reports it as one event. With zero, it reports
+	// each piece that the harness sends.
+	BatchMilliseconds int64 `json:"batch_milliseconds,omitempty"`
 }
 
 // McpServer is an MCP server as a harness reaches or runs it.

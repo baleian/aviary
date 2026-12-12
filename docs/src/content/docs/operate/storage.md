@@ -25,6 +25,10 @@ append to a turn's events and stream them to clients. When a turn ends, its
 record goes to the database, and its events are deleted
 `events.retentionSeconds` later, an hour by default.
 
+An agent's text arrives a token at a time, and each piece is an event. To
+write fewer events, set `runner.batchMilliseconds`: the runner then reports
+the text that arrives within that time as one event.
+
 The event log needs no persistence and no replicas. If it loses its data,
 running turns take their events from their runners again.
 

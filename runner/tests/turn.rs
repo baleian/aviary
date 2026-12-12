@@ -16,6 +16,56 @@ use support::{
 };
 
 #[tokio::test(flavor = "multi_thread")]
+async fn text_is_gathered_for_the_batch_of_a_turn() {
+    let home = Home::new();
+    let runner = start(runner(&home)).await;
+    // The pieces of what the agent says or thinks are one event, until it
+    // does something else.
+    let script = "think it over ; think once more ; say Hello there ; tool ls ; say . Done now";
+    let gathers = json!({"prompt": prompt(script), "batch_milliseconds": 60_000});
+    assert_eq!(
+        runner.turn_with("t1", gathers).await,
+        StatusCode::NO_CONTENT
+    );
+    let events = runner.events("t1").await;
+    assert_eq!(
+        names(&events),
+        [
+            "started",
+            "thought.delta",
+            "message.delta",
+            "tool.call",
+            "tool.update",
+            "message.delta",
+            "finished"
+        ]
+    );
+    assert_eq!(events[1].data, json!({"text": "it overonce more"}));
+    assert_eq!(events[2].data, json!({"text": "Hello there"}));
+    assert_eq!(events[5].data, json!({"text": ". Done now"}));
+
+    // What nothing follows is reported once the batch has passed.
+    let script = "say Hello there ; sleep 1500 ; say . Done";
+    let waits = json!({"prompt": prompt(script), "batch_milliseconds": 50});
+    assert_eq!(runner.turn_with("t2", waits).await, StatusCode::NO_CONTENT);
+    let mut following = runner.follow("t2", 0).await;
+    let began = time::Instant::now();
+    assert_eq!(
+        following.until("message.delta").await.data,
+        json!({"text": "Hello there"})
+    );
+    assert!(
+        began.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        began.elapsed()
+    );
+    assert_eq!(
+        names(&following.rest().await),
+        ["message.delta", "finished"]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn turn_events_are_streamed_in_order() {
     let home = Home::new();
     let runner = start(runner(&home)).await;

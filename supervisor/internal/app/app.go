@@ -64,6 +64,7 @@ const (
 	apiURL             = "AVIARY_API_URL"
 	harnesses          = "AVIARY_HARNESSES"
 	runnerImage        = "AVIARY_RUNNER_IMAGE"
+	runnerBatch        = "AVIARY_RUNNER_BATCH_MILLISECONDS"
 	maxQueuedTurns     = "AVIARY_MAX_QUEUED_TURNS"
 	maxQueueWait       = "AVIARY_MAX_QUEUE_WAIT_SECONDS"
 	maxStartup         = "AVIARY_MAX_STARTUP_SECONDS"
@@ -760,6 +761,15 @@ func driverConfig() (driver.Config, error) {
 	}
 	if config.MaxFileBytes, err = number(maxFileBytes, 1, "a positive number of bytes"); err != nil {
 		return config, err
+	}
+	// Runners report each piece of text as it comes, unless
+	// AVIARY_RUNNER_BATCH_MILLISECONDS has them gather it.
+	if os.Getenv(runnerBatch) != "" {
+		batch, err := number(runnerBatch, 0, "a number of milliseconds, or 0 to report each piece of text as it comes")
+		if err != nil {
+			return config, err
+		}
+		config.Batch = time.Duration(batch) * time.Millisecond
 	}
 	depth, err := number(maxAgentDepth, 0, "a number of agents, or 0 to let no agent open a session")
 	if err != nil {

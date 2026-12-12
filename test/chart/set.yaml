@@ -43,6 +43,7 @@ harnesses:
     image: registry.example.com/aviary-harness-codex@sha256:3333333333333333333333333333333333333333333333333333333333333333
 runner:
   image: registry.example.com/aviary-runner@sha256:4444444444444444444444444444444444444444444444444444444444444444
+  batchMilliseconds: 47
 sandbox:
   resources:
     limits: {cpu: "1", memory: 1Gi}

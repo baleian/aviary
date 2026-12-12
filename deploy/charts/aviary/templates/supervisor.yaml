@@ -113,6 +113,8 @@ spec:
               value: {{ $harnesses | quote }}
             - name: AVIARY_RUNNER_IMAGE
               value: {{ .Values.runner.image | quote }}
+            - name: AVIARY_RUNNER_BATCH_MILLISECONDS
+              value: {{ .Values.runner.batchMilliseconds | int64 | quote }}
             - name: AVIARY_SANDBOX_ATESPACE
               value: {{ .Values.substrate.atespace | quote }}
             - name: AVIARY_SANDBOX_POOL
