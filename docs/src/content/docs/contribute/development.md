@@ -48,6 +48,7 @@ You can add more to the cluster:
 | `make headlamp` | [Headlamp](https://headlamp.dev), a web UI for the cluster's resources, logs and events, at http://localhost:4466. |
 | `make openbao` | [OpenBao](https://openbao.org) in dev mode, a secret store for the spaces, at `http://openbao.openbao.svc.cluster.local:8200` in the cluster, with its root token in the Secret `openbao-root` of the namespace `openbao`. |
 | `make keycloak` | [Keycloak](https://www.keycloak.org), with a realm of test users, at http://keycloak.localhost:8081, and has the callers of the installed Aviary [sign in](../operate/sign-in.md) with its tokens. |
+| `make app` | The app, built from `app/`, at http://localhost:8082, on the cluster's API. |
 
 ### Sign-in with the local Keycloak
 
@@ -114,7 +115,8 @@ Without `AVIARY_CLIENT_ID`, the app signs people in with the client of
 
 `make app-lint` checks the app's formatting, lints it and checks its types,
 and `make app-test` runs its tests. `npm run format` in `app/` fixes the
-formatting.
+formatting. `make app-test-server` tests the server of the app's image,
+which `make app` installs.
 
 ## The code
 
