@@ -105,6 +105,12 @@ test("shows an agent beside the list: what runs it, and how to call it over A2A"
   expect(
     within(agent).getByRole("region", { name: "Python" }).textContent,
   ).toContain(`create_client("${address}", config)`);
+
+  // A chat begins with the agent that the person came from.
+  await user.click(within(agent).getByRole("link", { name: "New chat" }));
+  expect(
+    await screen.findByRole("textbox", { name: "Message reviewer" }),
+  ).toBeTruthy();
 });
 
 test("lets only the editors of a space register and change its agents", async () => {

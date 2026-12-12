@@ -1,10 +1,11 @@
 import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useParams } from "@tanstack/react-router";
-import { Pencil, X } from "lucide-react";
+import { MessageSquarePlus, Pencil, X } from "lucide-react";
 import type { ReactNode } from "react";
 import { useApi, useMe, useSpace } from "../../shell/queries.ts";
 import { editsIn } from "../../shell/roles.ts";
 import { CopyButton } from "../../ui/CopyButton.tsx";
+import { Icon } from "../../ui/Icon.tsx";
 import { IconButton } from "../../ui/IconButton.tsx";
 import { Mark } from "../../ui/Mark.tsx";
 import sheet from "../../ui/sheet.module.css";
@@ -16,7 +17,8 @@ import { agentQuery } from "./queries.ts";
 
 // An agent of a space: what it is, what runs it, and how to call it over
 // A2A from outside the app. Its provider and its MCP servers lead to what
-// the space has registered of them. The space's editors change it.
+// the space has registered of them. From here a chat with it begins, and
+// the space's editors change it.
 export function AgentView() {
   const { space, agent: id } = useParams({
     from: "/window/s/$space/agents/$agent",
@@ -42,6 +44,15 @@ export function AgentView() {
         <Mark small name={agent.name} />
         <h2>{agent.name}</h2>
         <span className={registry.tools}>
+          <Link
+            to="/s/$space/chat/new"
+            params={{ space }}
+            state={{ agent: agent.id }}
+            className={registry.new}
+          >
+            <Icon glyph={MessageSquarePlus} />
+            New chat
+          </Link>
           {found && editsIn(me, found) && (
             <IconButton
               label="Change"

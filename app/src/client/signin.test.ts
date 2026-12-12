@@ -75,6 +75,7 @@ function world({
     fetch,
     settings: store(),
     secrets: store(),
+    drafts: store(),
     client: async () => null,
     redirectUri: "https://app.test/callback",
     leave: (url) => void left.push(url),

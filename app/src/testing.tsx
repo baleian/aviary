@@ -16,10 +16,10 @@ export function store(): Store {
   };
 }
 
-// A device that keeps the app's settings, and a sign-in, for as long as the
-// test runs.
+// A device that keeps the app's settings, a sign-in, and what was written
+// and not sent, for as long as the test runs.
 export function device() {
-  return { settings: store(), secrets: store() };
+  return { settings: store(), secrets: store(), drafts: store() };
 }
 
 // open renders the app at the path, on the example installation unless send

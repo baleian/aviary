@@ -5,8 +5,10 @@ import {
   Cpu,
   Info,
   type LucideIcon,
+  MessageSquare,
   Palette,
   Plug,
+  Plus,
 } from "lucide-react";
 import type { Me } from "../client/api.ts";
 import { Icon } from "../ui/Icon.tsx";
@@ -26,6 +28,11 @@ interface Place {
 // What the space of the address has.
 function inSpace(space: string): Place[] {
   return [
+    {
+      name: "Chat",
+      glyph: MessageSquare,
+      to: linkOptions({ to: "/s/$space/chat", params: { space } }),
+    },
     {
       name: "Agents",
       glyph: Bird,
@@ -110,6 +117,9 @@ export function Nav({ collapsed = false }: { collapsed?: boolean }) {
       data-collapsed={collapsed || undefined}
       aria-label={area === "app" ? "Main" : "Settings"}
     >
+      {space && area === "app" && (
+        <Compose space={space.name} collapsed={collapsed} />
+      )}
       {places.map(({ name, glyph, to }) =>
         collapsed ? (
           <Tooltip key={name} label={name} side="right">
@@ -125,5 +135,28 @@ export function Nav({ collapsed = false }: { collapsed?: boolean }) {
         ),
       )}
     </nav>
+  );
+}
+
+// Begins a new chat with an agent of the space.
+function Compose({ space, collapsed }: { space: string; collapsed: boolean }) {
+  const link = (
+    <Link
+      to="/s/$space/chat/new"
+      params={{ space }}
+      className={styles.compose}
+      // A session is not a new chat, though its address is beside it.
+      activeOptions={{ exact: true }}
+    >
+      <Icon glyph={Plus} />
+      {!collapsed && "New chat"}
+    </Link>
+  );
+  return collapsed ? (
+    <Tooltip label="New chat" side="right">
+      {link}
+    </Tooltip>
+  ) : (
+    link
   );
 }

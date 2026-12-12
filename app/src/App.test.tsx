@@ -15,8 +15,11 @@ afterEach(() => {
 test("opens the first space, and names who is signed in", async () => {
   const { history } = open("/");
   await screen.findByRole("button", { name: /default/ });
-  expect(await screen.findByText("researcher")).toBeTruthy();
-  expect(history.location.pathname).toBe("/s/default/agents");
+  // The newest of the person's sessions in it.
+  expect(
+    await screen.findByRole("region", { name: "점심 메뉴 추천" }),
+  ).toBeTruthy();
+  expect(history.location.pathname).toMatch(/^\/s\/default\/chat\/[0-9a-f-]+$/);
   expect(sidebar().getByText("Ada Kim")).toBeTruthy();
   expect(screen.getByText("Member")).toBeTruthy();
 });
@@ -29,7 +32,7 @@ test("goes to another space", async () => {
     await screen.findByRole("menuitemradio", { name: /platform/ }),
   );
   await screen.findByRole("button", { name: /platform/ });
-  expect(history.location.pathname).toBe("/s/platform/agents");
+  expect(history.location.pathname).toMatch(/^\/s\/platform\/chat\//);
   await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
   expect(screen.getByText("Editor")).toBeTruthy();
 });
@@ -56,7 +59,9 @@ test("collapses the sidebar into a rail, which the device keeps", async () => {
     await screen.findByRole("menuitemradio", { name: /support/ }),
   );
   await screen.findByRole("button", { name: "support" });
-  expect(await screen.findByText("ticket-triager")).toBeTruthy();
+  expect(
+    await screen.findByRole("region", { name: "Sort this morning's tickets" }),
+  ).toBeTruthy();
 
   close();
   open("/s/platform/agents", { on });
@@ -135,7 +140,7 @@ test("signs out, and in again as whom the provider asks for", async () => {
   expect(await screen.findByRole("button", { name: "Ada Kim" })).toBeTruthy();
   expect(again.left).toHaveLength(1);
   expect(again.left[0]!.searchParams.get("prompt")).toBe("login");
-  expect(again.history.location.pathname).toBe("/s/default/agents");
+  expect(again.history.location.pathname).toMatch(/^\/s\/default\/chat\//);
 });
 
 test("says why the provider did not sign the person in, and tries again", async () => {
@@ -187,9 +192,11 @@ test("has the person sign in again when the server takes their token no longer",
   await user.click(
     await screen.findByRole("menuitemradio", { name: /support/ }),
   );
-  expect(await screen.findByText("ticket-triager")).toBeTruthy();
+  expect(
+    await screen.findByRole("region", { name: "Sort this morning's tickets" }),
+  ).toBeTruthy();
   expect(left).toHaveLength(2);
-  expect(history.location.pathname).toBe("/s/support/agents");
+  expect(history.location.pathname).toMatch(/^\/s\/support\/chat\//);
 });
 
 test("says that the installation is not reached, and tries again", async () => {
@@ -250,8 +257,10 @@ test("goes from settings that were opened by their address to the app", async ()
   await user.click(
     await screen.findByRole("button", { name: "Back to the app" }),
   );
-  expect(await screen.findByText("researcher")).toBeTruthy();
-  expect(history.location.pathname).toBe("/s/default/agents");
+  expect(
+    await screen.findByRole("region", { name: "점심 메뉴 추천" }),
+  ).toBeTruthy();
+  expect(history.location.pathname).toMatch(/^\/s\/default\/chat\//);
 });
 
 test("signs out from the account in the settings", async () => {

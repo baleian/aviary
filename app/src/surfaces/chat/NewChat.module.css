@@ -1,0 +1,71 @@
+/* A column in the middle of the sheet, a little above its middle. */
+.new {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  max-width: 784px;
+  min-height: 100%;
+  margin: 0 auto;
+  padding: 24px 32px 12vh;
+
+  /* The field is as wide as the column. */
+  & > form {
+    width: 100%;
+    margin: 0;
+  }
+}
+
+.agent {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0 0 14px 4px;
+
+  & div {
+    min-width: 0;
+  }
+
+  & b {
+    display: block;
+    font-weight: 500;
+  }
+
+  & p {
+    margin: 0;
+    color: var(--ink-2);
+  }
+}
+
+.recent {
+  margin-top: 20px;
+
+  & h2 {
+    margin: 0 0 2px;
+    padding: 0 8px;
+    color: var(--ink-3);
+    font: var(--text-small);
+  }
+
+  & a {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    height: 32px;
+    padding: 0 8px;
+    border-radius: var(--r-control);
+    color: inherit;
+    text-decoration: none;
+
+    &:hover {
+      background: var(--fill);
+    }
+
+    & span:first-child {
+      flex: 1;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+  }
+}

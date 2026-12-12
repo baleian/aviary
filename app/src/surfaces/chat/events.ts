@@ -1,0 +1,76 @@
+import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect } from "react";
+import type { Context, Session } from "../../client/api.ts";
+import { follow } from "../../client/events.ts";
+import { useApi, useMe, useTalk } from "../../shell/queries.ts";
+import { keepSession } from "./queries.ts";
+
+// A sandbox that is readied for a turn: it starts, or it wakes.
+export interface Readying {
+  turn: string;
+  state: "starting" | "waking";
+}
+
+const contextKey = (session: string) => ["context", session];
+const readyingKey = (session: string) => ["readying", session];
+
+// Follows what the server tells of the session, of a space, for as long
+// as the session is open here and has not ended: the session as it
+// changes, the turns that are queued, which are followed, those of other
+// clients too, how full its context is, and how its sandbox is readied. A
+// stream that is over goes on from the last event that it told.
+export function useSessionEvents(space: string, session: Session) {
+  const api = useApi();
+  const queryClient = useQueryClient();
+  const me = useMe();
+  const talk = useTalk();
+  const { id, agent_id: agent } = session;
+  const over = session.ended_at !== undefined;
+  useEffect(() => {
+    if (over) return;
+    const aborter = new AbortController();
+    let last: string | undefined;
+    void follow((signal) => api.sessionEvents(id, last, signal), {
+      opened: () => {},
+      told: (event) => {
+        last = event.id ?? last;
+        if (event.type === "session") {
+          keepSession(queryClient, space, me, event.session);
+          // The stream of a session that has ended ends with it.
+          if (event.session.ended_at) aborter.abort();
+        } else if (event.type === "task") {
+          void talk.follow(agent, id, event.task);
+        } else if (event.type === "context") {
+          queryClient.setQueryData(contextKey(id), event.context);
+        } else {
+          const { task: turn, state } = event;
+          queryClient.setQueryData<Readying | null>(
+            readyingKey(id),
+            state === "starting" || state === "waking" ? { turn, state } : null,
+          );
+        }
+      },
+      signal: aborter.signal,
+    });
+    return () => aborter.abort();
+  }, [api, queryClient, me, talk, space, id, agent, over]);
+}
+
+// How full the context of the session's harness is, once the server has
+// told.
+export function useContext(session: string): Context | undefined {
+  return useQuery<Context>({
+    queryKey: contextKey(session),
+    queryFn: skipToken,
+  }).data;
+}
+
+// The sandbox of the session as it is readied for a turn, while it is.
+export function useReadying(session: string): Readying | undefined {
+  return (
+    useQuery<Readying | null>({
+      queryKey: readyingKey(session),
+      queryFn: skipToken,
+    }).data ?? undefined
+  );
+}

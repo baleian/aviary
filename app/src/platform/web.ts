@@ -31,6 +31,7 @@ export const web: Platform = {
   fetch: (input, init) => fetch(input, init),
   settings: store(() => localStorage),
   secrets: store(() => sessionStorage),
+  drafts: store(() => sessionStorage),
   // What serves the app may name the client in config.json, beside the app.
   async client() {
     try {

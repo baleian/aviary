@@ -164,11 +164,225 @@ export interface Usage {
   cached_write_tokens?: number;
 }
 
-// What the server tells as something of a space changes: what changed, by
-// its kind, and what is gone.
+// A person, where callers sign in: who opened a session, or sent a message.
+export interface Person {
+  issuer: string;
+  subject: string;
+  name?: string;
+}
+
+// A session: a conversation with an agent, in a sandbox of its own.
+export interface Session {
+  id: string;
+  agent_id: string;
+  // The title that a client gave it, if one did.
+  title?: string;
+  created_at: string;
+  // When the newest message to it came.
+  active_at: string;
+  owner?: Person;
+  ended_at?: string;
+  end_reason?: string;
+  sandbox?: "awake" | "asleep" | "lost";
+  last_turn?: TurnState;
+  // The MCP servers that the session's next turns use: its agent's, but
+  // for those that the session turned on or off for itself.
+  mcp_servers?: { id: string; name: string }[];
+  usage?: Usage;
+}
+
+// A turn of a session, without what was said and done in it.
+export interface TurnState {
+  id: string;
+  // The turn's number in its session, from 1.
+  seq: number;
+  state:
+    "queued" | "running" | "completed" | "failed" | "cancelled" | "expired";
+  // Whether the turn waits for a person's answer.
+  waiting?: boolean;
+  created_at: string;
+  started_at?: string;
+  ended_at?: string;
+  stop_reason?: string;
+  failure?: { reason: string; message?: string };
+  usage?: Usage;
+}
+
+// A turn, with the message that began it and what the agent said and did.
+export interface Turn extends TurnState {
+  sender?: Person;
+  // Who stopped a turn that was cancelled, where callers sign in.
+  cancelled_by?: Person;
+  message: Message;
+  items?: Item[];
+  // Whether the turn's items were lost.
+  incomplete?: boolean;
+  // When the server learned that the agent remembers the turn no longer,
+  // as when its sandbox was lost: all of it, or what came after the
+  // request of its harness with this ID.
+  forgotten_at?: string;
+  forgotten_after?: string;
+}
+
+// A message, as A2A has it.
+export interface Message {
+  messageId: string;
+  role: "ROLE_USER" | "ROLE_AGENT";
+  parts: Part[];
+}
+
+// A part of a message: a text, or a file by its bytes or its address, or
+// data.
+export interface Part {
+  text?: string;
+  raw?: string;
+  url?: string;
+  data?: unknown;
+  filename?: string;
+  mediaType?: string;
+}
+
+// How full the context of a session's harness is: the tokens in it, of the
+// size of the model's window, if the harness tells that.
+export interface Context {
+  used: number;
+  size?: number;
+}
+
+// What the server tells of a session that is followed: the session as it
+// is and as it changes, a turn that was queued, by its task, with its
+// number in the session and who sent it, how full the context of the
+// session's harness is, and how the session's sandbox is readied for a
+// turn: it starts or wakes, and then it is ready, or the turn has ended
+// before. id is the event's, from which a later stream goes on.
+export type SessionEvent = { id?: string } & (
+  | { type: "session"; session: Session }
+  | { type: "task"; task: string; seq: number; sender?: Person }
+  | { type: "context"; context: Context }
+  | {
+      type: "sandbox";
+      task: string;
+      state: "starting" | "waking" | "ready" | "ended";
+    }
+);
+
+// What an agent said, thought or did in a turn: what it said or thought
+// is a text, or pieces of content that are not text. A turn has other
+// kinds of items too, which have a type of their own.
+export type Item =
+  | { type: "message" | "thought"; text?: string; content?: Block[] }
+  | Unsupported
+  | ToolCall
+  | Plan
+  | Approval
+  | { type: "mcp_unsupported" };
+
+// The MCP servers of the agent that its harness cannot use, as their
+// transport is not one that it has: the turn runs without them.
+export interface Unsupported {
+  type: "mcp_unsupported";
+  servers?: { id?: string; name: string; transport?: string }[];
+}
+
+// A request of the agent's harness for a person's leave to call a tool,
+// by its ID in its turn: the call, and the answers that the harness
+// takes. Once someone has answered it has who did, and once the harness
+// has the answer, or the turn stopped before one came, the outcome.
+export interface Approval {
+  type: "approval";
+  id: string;
+  tool_call?: Omit<ToolCall, "type">;
+  options?: ApprovalOption[];
+  answered_by?: Person;
+  outcome?: "selected" | "cancelled";
+  // The option that was chosen.
+  option_id?: string;
+}
+
+export interface ApprovalOption {
+  id: string;
+  name?: string;
+  // allow_once, allow_always, reject_once, or reject_always.
+  kind?: string;
+}
+
+// The plan that the agent made for a turn, as it was last: what it means
+// to do, in order, and how far each is.
+export interface Plan {
+  type: "plan";
+  entries?: PlanEntry[];
+}
+
+export interface PlanEntry {
+  content: string;
+  status?: "pending" | "in_progress" | "completed";
+}
+
+// A call of a tool, as the agent's harness tells it. Harnesses fill it
+// differently: what a call is about is in its title, its input or its
+// locations.
+export interface ToolCall {
+  type: "tool_call";
+  id: string;
+  title?: string;
+  // What the tool does: read, edit, delete, move, search, execute, think,
+  // fetch, or other.
+  kind?: string;
+  // pending, in_progress, completed, or failed.
+  status?: string;
+  // What the tool was given.
+  input?: unknown;
+  // What the call shows: texts, and the changes of files.
+  content?: ToolContent[];
+  // The files that the call is about.
+  locations?: { path: string; line?: number }[];
+  // The MCP server, by its ID, and its tool, if the call is of one.
+  mcp?: { server: string; tool: string };
+}
+
+// A piece of content that is not text, as the agent's harness sent it: a
+// picture or a sound with its bytes, in base64, what a file is named and
+// where it is, or a file with its text or its bytes.
+export interface Block {
+  // image, audio, resource_link, or resource.
+  type: string;
+  data?: string;
+  mimeType?: string;
+  uri?: string;
+  name?: string;
+  title?: string;
+  resource?: { uri?: string; mimeType?: string; text?: string; blob?: string };
+}
+
+// A piece of what a tool call shows: a text, with a path the change of a
+// file, from its old text to its new one, or a piece of content that is
+// not text. Other types have other fields.
+export interface ToolContent extends Block {
+  text?: string;
+  path?: string;
+  old_text?: string | null;
+  new_text?: string;
+}
+
+// What the server tells as something of a space changes: a session of the
+// space's agents as it is now, or what else changed, by its kind, and what
+// is gone.
 export type SpaceEvent =
+  | { type: "session"; session: Session }
   | { type: "space" | "agent" | "provider" | "mcp_server" }
   | { type: "deleted"; kind: string; id: string };
+
+// The title that a session gets from the text of its first message, as the
+// aviary command gives it: the first line that is not blank, of at most
+// 200 characters.
+export function titleOf(text: string): string {
+  const line = text.split("\n").find((line) => line.trim()) ?? "";
+  return [...line.trim()].slice(0, 200).join("");
+}
+
+// How many a page of each list has, and the list of an agent's newest
+// sessions. A page with fewer is the last.
+export const pageSize = { sessions: 50, turns: 20, recent: 5 };
 
 // A request that the API refused, with the code and the message of its
 // answer.
@@ -258,6 +472,119 @@ export class Api {
   // The address at which the agent is called over A2A.
   agentAddress(id: string): string {
     return `${this.#base}/a2a/agents/${encodeURIComponent(id)}`;
+  }
+
+  // A page of the sessions of the space's agents, those that got a message
+  // last first: the sessions before the one that the page before ended
+  // with, only the caller's own with mine, with agents only those of the
+  // agents with those IDs, and with ended only those that have ended, or
+  // only those that have not.
+  async sessions(
+    space: string,
+    page: {
+      before?: Session;
+      mine?: boolean;
+      agents?: readonly string[];
+      ended?: boolean;
+    } = {},
+    signal?: AbortSignal,
+  ): Promise<Session[]> {
+    const query = new URLSearchParams({
+      order: "active",
+      limit: String(pageSize.sessions),
+    });
+    if (page.mine) query.set("mine", "true");
+    if (page.ended !== undefined) query.set("ended", String(page.ended));
+    for (const agent of page.agents ?? []) query.append("agent", agent);
+    if (page.before) {
+      query.set("before", `${page.before.active_at},${page.before.id}`);
+    }
+    const listed = await this.#get<{ sessions: Session[] }>(
+      `/v1/spaces/${encodeURIComponent(space)}/sessions?${query}`,
+      signal,
+    );
+    return listed.sessions;
+  }
+
+  session(id: string, signal?: AbortSignal): Promise<Session> {
+    return this.#get(`/v1/sessions/${encodeURIComponent(id)}`, signal);
+  }
+
+  // The few sessions of the agent that got a message last, of those that
+  // have not ended: only the caller's own with mine.
+  async recent(
+    agent: string,
+    mine: boolean,
+    signal?: AbortSignal,
+  ): Promise<Session[]> {
+    const query = new URLSearchParams({
+      order: "active",
+      limit: String(pageSize.recent),
+      ended: "false",
+    });
+    if (mine) query.set("mine", "true");
+    const listed = await this.#get<{ sessions: Session[] }>(
+      `/v1/agents/${encodeURIComponent(agent)}/sessions?${query}`,
+      signal,
+    );
+    return listed.sessions;
+  }
+
+  // A page of the session's turns, newest first: the turns before the one
+  // with the number before.
+  async turns(
+    session: string,
+    before?: number,
+    signal?: AbortSignal,
+  ): Promise<Turn[]> {
+    const query = new URLSearchParams({ limit: String(pageSize.turns) });
+    if (before !== undefined) query.set("before", String(before));
+    const listed = await this.#get<{ turns: Turn[] }>(
+      `/v1/sessions/${encodeURIComponent(session)}/turns?${query}`,
+      signal,
+    );
+    return listed.turns;
+  }
+
+  // Gives the session the title, or takes its title away if that is empty.
+  retitle(id: string, title: string): Promise<Session> {
+    return this.#send("PUT", `/v1/sessions/${encodeURIComponent(id)}`, {
+      body: { title },
+    });
+  }
+
+  // Ends the session, which deletes its sandbox. The API refuses while a
+  // turn of the session has not ended.
+  end(id: string): Promise<Session> {
+    return this.#send("DELETE", `/v1/sessions/${encodeURIComponent(id)}`);
+  }
+
+  // Deletes what the server keeps of a session that has ended: the session,
+  // its turns and the files of its messages. It cannot be read again.
+  deleteRecord(id: string): Promise<void> {
+    return this.#send(
+      "DELETE",
+      `/v1/sessions/${encodeURIComponent(id)}/record`,
+    );
+  }
+
+  // Turns an MCP server of the agent's space on or off for the session's
+  // next turns, and resolves with the session.
+  serve(session: string, server: string, enabled: boolean): Promise<Session> {
+    return this.#send(
+      "PUT",
+      `/v1/sessions/${encodeURIComponent(session)}/mcp-servers/${encodeURIComponent(server)}`,
+      { body: { enabled } },
+    );
+  }
+
+  // Gives the session's next turns its agent's MCP servers again, and
+  // resolves with the session.
+  serveAgents(session: string): Promise<Session> {
+    return this.#send(
+      "DELETE",
+      `/v1/sessions/${encodeURIComponent(session)}/mcp-servers`,
+    );
   }
 
   // The model providers of the space, oldest first.
@@ -378,7 +705,8 @@ export class Api {
     return (async function* () {
       for await (const { event: type, data } of events(response)) {
         const told = JSON.parse(data) as object;
-        if (type === "deleted") {
+        if (type === "session") yield { type, session: told as Session };
+        else if (type === "deleted") {
           yield { type, ...(told as { kind: string; id: string }) };
         } else if (
           type === "space" ||
@@ -387,6 +715,55 @@ export class Api {
           type === "mcp_server"
         ) {
           yield { type };
+        }
+      }
+    })();
+  }
+
+  // Opens the stream of the session's events, and resolves once it is
+  // open, with the events as the server tells them until the stream ends.
+  // after is the ID of the last event that a stream before told, from
+  // which this one goes on: without it, the stream tells what happens
+  // from now.
+  async sessionEvents(
+    session: string,
+    after: string | undefined,
+    signal: AbortSignal,
+  ): Promise<AsyncGenerator<SessionEvent>> {
+    const response = await this.#ask(
+      `/v1/sessions/${encodeURIComponent(session)}/events`,
+      {
+        headers: {
+          accept: "text/event-stream",
+          ...(after && { "last-event-id": after }),
+        },
+        signal,
+      },
+    );
+    return (async function* (): AsyncGenerator<SessionEvent> {
+      for await (const { event: type, id, data } of events(response)) {
+        const told = JSON.parse(data) as object;
+        if (type === "session") yield { type, session: told as Session };
+        else if (type === "context") {
+          yield { type, id, context: told as Context };
+        } else if (type === "sandbox") {
+          yield {
+            type,
+            id,
+            ...(told as Pick<
+              SessionEvent & { type: "sandbox" },
+              "task" | "state"
+            >),
+          };
+        } else if (type === undefined || type === "task") {
+          yield {
+            type: "task",
+            id,
+            ...(told as Pick<
+              SessionEvent & { type: "task" },
+              "task" | "seq" | "sender"
+            >),
+          };
         }
       }
     })();

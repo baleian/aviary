@@ -4,6 +4,7 @@ import {
   useSuspenseQuery,
 } from "@tanstack/react-query";
 import { useParams, useRouteContext, useRouter } from "@tanstack/react-router";
+import { useMemo } from "react";
 import type { Api } from "../client/api.ts";
 import type { Context } from "../routes.tsx";
 
@@ -28,6 +29,25 @@ function useContextOf<Key extends keyof Context>(key: Key): Context[Key] {
 
 export const useApi = () => useContextOf("api");
 export const useSignIn = () => useContextOf("signIn");
+export const useTalk = () => useContextOf("talk");
+
+// What the person has written under the name and not sent, as the window
+// keeps it: for a field to begin with, and to keep as it is written.
+export function useDraft(name: string): Draft {
+  const drafts = useContextOf("drafts");
+  return useMemo(
+    () => ({
+      read: () => drafts.read(`aviary.draft.${name}`) ?? "",
+      write: (text) => drafts.write(`aviary.draft.${name}`, text || null),
+    }),
+    [drafts, name],
+  );
+}
+
+export interface Draft {
+  read: () => string;
+  write: (text: string) => void;
+}
 
 // Signs the person out. What was read as them goes once the window has
 // closed on them.

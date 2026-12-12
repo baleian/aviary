@@ -1,0 +1,166 @@
+.prose {
+  font: var(--text-prose);
+  overflow-wrap: anywhere;
+
+  & > * {
+    margin: 0;
+  }
+
+  & > * + * {
+    margin-top: 10px;
+  }
+
+  & h1,
+  & h2,
+  & h3,
+  & h4 {
+    font: inherit;
+    font-weight: 500;
+  }
+
+  & strong {
+    font-weight: 500;
+  }
+
+  & a {
+    color: var(--sky-deep);
+    text-decoration: underline;
+    text-decoration-color: color-mix(in srgb, var(--sky-deep) 40%, transparent);
+    text-underline-offset: 3px;
+  }
+
+  & ul,
+  & ol {
+    padding-left: 20px;
+
+    & ul,
+    & ol {
+      margin-top: 4px;
+    }
+  }
+
+  & li + li {
+    margin-top: 4px;
+  }
+
+  & li::marker {
+    color: var(--ink-4);
+  }
+
+  & blockquote {
+    padding-left: 14px;
+    border-left: 1.5px solid var(--line-2);
+    color: var(--ink-2);
+  }
+
+  & hr {
+    height: 1px;
+    border: 0;
+    background: var(--line);
+  }
+
+  & code {
+    padding: 2px 5px;
+    border-radius: 5px;
+    background: var(--fill);
+    font: var(--text-code);
+    letter-spacing: 0;
+  }
+
+  & pre {
+    margin: 0;
+    padding: 0 12px 12px;
+    overflow-x: auto;
+    color: var(--ink-2);
+    tab-size: 4;
+
+    & code {
+      padding: 0;
+      background: none;
+      line-height: 20px;
+    }
+  }
+
+  & table {
+    width: 100%;
+    border-collapse: collapse;
+    font-variant-numeric: tabular-nums;
+  }
+
+  & th {
+    padding: 0 16px 6px 0;
+    border-bottom: 1px solid var(--line-2);
+    color: var(--ink-3);
+    font: var(--text-small);
+    text-align: left;
+  }
+
+  & td {
+    padding: 7px 16px 7px 0;
+    border-bottom: 1px solid var(--line);
+    line-height: 22px;
+  }
+
+  & tr:last-child td {
+    border-bottom: 0;
+  }
+
+  & img {
+    max-width: 100%;
+    border-radius: var(--r-control);
+  }
+}
+
+/* A block of code: the language that it is in and what copies it, over
+   the code. */
+.code {
+  overflow: hidden;
+  border-radius: var(--r-card);
+  background: var(--fill);
+}
+
+.named {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 32px;
+  padding: 0 2px 0 12px;
+  color: var(--ink-3);
+  font: var(--text-small);
+}
+
+/* The parts of code, in three tones: what the language gives, what is
+   written out, and what is said beside the code. What a change adds and
+   removes has the colors of a change. */
+.code :global(.hljs-keyword),
+.code :global(.hljs-built_in),
+.code :global(.hljs-type),
+.code :global(.hljs-literal),
+.code :global(.hljs-selector-tag),
+.code :global(.hljs-name),
+.code :global(.hljs-section) {
+  color: var(--ink-1);
+  font-weight: 500;
+}
+
+.code :global(.hljs-string),
+.code :global(.hljs-number),
+.code :global(.hljs-regexp),
+.code :global(.hljs-symbol),
+.code :global(.hljs-link) {
+  color: var(--sky-deep);
+}
+
+.code :global(.hljs-comment),
+.code :global(.hljs-quote),
+.code :global(.hljs-meta) {
+  color: var(--ink-3);
+}
+
+.code :global(.hljs-addition) {
+  color: var(--green-ink);
+}
+
+.code :global(.hljs-deletion) {
+  color: var(--red-ink);
+}

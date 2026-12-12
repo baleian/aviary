@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { expect, test } from "vitest";
-import { Api, ApiError } from "./api.ts";
+import { Api, ApiError, titleOf } from "./api.ts";
 
 // answering is a fetch that answers every request with the response, and
 // keeps the requests that it got.
@@ -55,15 +55,106 @@ test("lists the agents of a space", async () => {
   ]);
 });
 
-test("lists the MCP servers of a space", async () => {
+test("lists the sessions of a space a page at a time", async () => {
+  const sessions = [
+    {
+      id: "0193a8b0-4f1c-7b22-8e6d-91a3c5f7e2b4",
+      agent_id: "0193a8b0-3e4f-7051-8c6d-7e8f9a0b1c2d",
+      created_at: "2026-12-01T09:00:01Z",
+      active_at: "2026-12-01T09:00:12.48Z",
+    },
+  ];
+  const { send, requests } = answering(() => Response.json({ sessions }));
+  const api = new Api("http://api.test", send);
+  expect(await api.sessions("default")).toEqual(sessions);
+  await api.sessions("default", { before: sessions[0], mine: true });
+  // Those of some of the space's agents alone.
+  await api.sessions("default", { agents: ["an-agent", "another"] });
+  expect(requests.map((request) => new URL(request.url).search)).toEqual([
+    "?order=active&limit=50",
+    "?order=active&limit=50&mine=true&before=2026-12-01T09%3A00%3A12.48Z%2C0193a8b0-4f1c-7b22-8e6d-91a3c5f7e2b4",
+    "?order=active&limit=50&agent=an-agent&agent=another",
+  ]);
+  expect(new URL(requests[0]!.url).pathname).toBe(
+    "/v1/spaces/default/sessions",
+  );
+});
+
+test("lists the turns of a session a page at a time", async () => {
+  const turns = [
+    {
+      id: "0193a8b0-5d2e-7c41-9f3a-2b6c8e1d4a70",
+      seq: 21,
+      state: "completed",
+      created_at: "2026-12-01T09:00:01Z",
+      message: {
+        messageId: "0193a8b0-5c11-7a20-b4d3-6e2f8a9c0d15",
+        role: "ROLE_USER",
+        parts: [{ text: "Clean the build." }],
+      },
+      items: [{ type: "message", text: "Done." }],
+    },
+  ];
+  const { send, requests } = answering(() => Response.json({ turns }));
+  const api = new Api("http://api.test", send);
+  expect(await api.turns("a-session")).toEqual(turns);
+  await api.turns("a-session", 21);
+  expect(requests.map((request) => new URL(request.url).search)).toEqual([
+    "?limit=20",
+    "?limit=20&before=21",
+  ]);
+  expect(new URL(requests[0]!.url).pathname).toBe(
+    "/v1/sessions/a-session/turns",
+  );
+});
+
+test("gives a session the title of its first message", async () => {
+  expect(titleOf("\n  \n  Clean the build.  \nAnd test it.")).toBe(
+    "Clean the build.",
+  );
+  expect(titleOf("  ")).toBe("");
+  expect([...titleOf("가".repeat(300))]).toHaveLength(200);
+
+  const session = { id: "a-session", title: "Clean the build." };
+  const { send, requests } = answering(() => Response.json(session));
+  const api = new Api("http://api.test", send);
+  expect(await api.retitle("a-session", "Clean the build.")).toEqual(session);
+  const [request] = requests;
+  expect(request!.method).toBe("PUT");
+  expect(new URL(request!.url).pathname).toBe("/v1/sessions/a-session");
+  expect(await request!.json()).toEqual({ title: "Clean the build." });
+});
+
+test("lists the MCP servers of a space, and turns them on and off for a session", async () => {
   const servers = [{ id: "a-server", space: "team a", name: "search" }];
-  const { send, requests } = answering(() =>
+  const session = { id: "a-session", agent_id: "an-agent" };
+  const answers = [
     Response.json({ mcp_servers: servers }),
-  );
-  expect(await new Api("http://api.test", send).mcpServers("team a")).toEqual(
-    servers,
-  );
-  expect(requests[0]!.url).toBe("http://api.test/v1/mcp-servers?space=team+a");
+    Response.json({
+      ...session,
+      mcp_servers: [{ id: "a-server", name: "search" }],
+    }),
+    Response.json(session),
+  ];
+  const { send, requests } = answering(() => answers.shift()!);
+  const api = new Api("http://api.test", send);
+  expect(await api.mcpServers("team a")).toEqual(servers);
+  expect(await api.serve("a-session", "a-server", true)).toMatchObject({
+    mcp_servers: [{ id: "a-server", name: "search" }],
+  });
+  // Its agent's again.
+  expect(await api.serveAgents("a-session")).toEqual(session);
+  expect(
+    requests.map(({ method, url }) => [
+      method,
+      new URL(url).pathname + new URL(url).search,
+    ]),
+  ).toEqual([
+    ["GET", "/v1/mcp-servers?space=team+a"],
+    ["PUT", "/v1/sessions/a-session/mcp-servers/a-server"],
+    ["DELETE", "/v1/sessions/a-session/mcp-servers"],
+  ]);
+  expect(await requests[1]!.json()).toEqual({ enabled: true });
 });
 
 test("lists the model providers of a space, and checks its secret store", async () => {
@@ -264,6 +355,100 @@ test("lists the harnesses, and reads, registers, replaces and deletes an agent",
   // Where the agent is called over A2A.
   expect(api.agentAddress(agent.id)).toBe(
     `http://api.test/a2a/agents/${agent.id}`,
+  );
+});
+
+test("follows the events of a session, from the last that a stream before told", async () => {
+  const session = { id: "a-session", agent_id: "an-agent", sandbox: "awake" };
+  const { send, requests } = answering(
+    () =>
+      new Response(
+        [
+          `event: session\ndata: ${JSON.stringify(session)}\n\n`,
+          `id: 7-0\nevent: task\ndata: {"task": "a-task", "seq": 2}\n\n`,
+          // What the server sends to keep the stream open.
+          `: still here\n\n`,
+          `id: 8-0\nevent: sandbox\ndata: {"task": "a-task", "state": "waking"}\n\n`,
+          `id: 9-0\nevent: context\ndata: {"used": 18342, "size": 258400}\n\n`,
+          // An event of a kind that the app does not know.
+          `id: 10-0\nevent: later\ndata: {}\n\n`,
+        ].join(""),
+        { headers: { "content-type": "text/event-stream" } },
+      ),
+  );
+  const api = new Api("http://api.test", send);
+  const events = await api.sessionEvents(
+    "a-session",
+    "6-0",
+    new AbortController().signal,
+  );
+  expect(requests[0]!.url).toBe("http://api.test/v1/sessions/a-session/events");
+  expect(requests[0]!.headers.get("last-event-id")).toBe("6-0");
+  const told = [];
+  for await (const event of events) told.push(event);
+  expect(told).toEqual([
+    { type: "session", session },
+    { type: "task", id: "7-0", task: "a-task", seq: 2 },
+    { type: "sandbox", id: "8-0", task: "a-task", state: "waking" },
+    { type: "context", id: "9-0", context: { used: 18342, size: 258400 } },
+  ]);
+  // A stream that does not go on from another names no event.
+  await api.sessionEvents("a-session", undefined, new AbortController().signal);
+  expect(requests[1]!.headers.has("last-event-id")).toBe(false);
+});
+
+test("ends a session, or says why the API did not", async () => {
+  const session = { id: "a-session", ended_at: "2026-12-01T09:10:00Z" };
+  const { send, requests } = answering(() => Response.json(session));
+  expect(await new Api("http://api.test", send).end("a-session")).toEqual(
+    session,
+  );
+  expect(requests[0]!.method).toBe("DELETE");
+  expect(new URL(requests[0]!.url).pathname).toBe("/v1/sessions/a-session");
+
+  const busy = answering(() =>
+    Response.json(
+      { code: "session_busy", message: "a turn of the session runs" },
+      { status: 409 },
+    ),
+  );
+  await expect(
+    new Api("http://api.test", busy.send).end("a-session"),
+  ).rejects.toMatchObject({ status: 409, code: "session_busy" });
+});
+
+test("lists the sessions of an agent that were active last", async () => {
+  const { send, requests } = answering(() => Response.json({ sessions: [] }));
+  const api = new Api("http://api.test", send);
+  expect(await api.recent("an-agent", true)).toEqual([]);
+  const url = new URL(requests[0]!.url);
+  expect(url.pathname + url.search).toBe(
+    "/v1/agents/an-agent/sessions?order=active&limit=5&ended=false&mine=true",
+  );
+});
+
+test("lists the sessions that have ended, or those that have not, apart", async () => {
+  const { send, requests } = answering(() => Response.json({ sessions: [] }));
+  const api = new Api("http://api.test", send);
+  await api.sessions("platform", { ended: false });
+  await api.sessions("platform", { ended: true, mine: true });
+  await api.sessions("platform");
+  expect(requests.map((request) => new URL(request.url).search)).toEqual([
+    "?order=active&limit=50&ended=false",
+    "?order=active&limit=50&mine=true&ended=true",
+    "?order=active&limit=50",
+  ]);
+});
+
+test("deletes what the server keeps of a session that has ended", async () => {
+  const { send, requests } = answering(
+    () => new Response(null, { status: 204 }),
+  );
+  const api = new Api("http://api.test", send);
+  await api.deleteRecord("a-session");
+  expect(requests[0]!.method).toBe("DELETE");
+  expect(new URL(requests[0]!.url).pathname).toBe(
+    "/v1/sessions/a-session/record",
   );
 });
 

@@ -10,6 +10,8 @@ import {
 } from "@tanstack/react-router";
 import { type Api, ApiError } from "./client/api.ts";
 import type { SignIn } from "./client/signin.ts";
+import type { Talk } from "./client/talk.ts";
+import type { Store } from "./platform/platform.ts";
 import { Notice } from "./shell/Notice.tsx";
 import {
   Connecting,
@@ -36,18 +38,28 @@ import {
   harnessesQuery,
 } from "./surfaces/agents/queries.ts";
 import {
+  Conversation,
+  ConversationFailed,
+  NoSuchSession,
+} from "./surfaces/chat/Conversation.tsx";
+import { NewChat } from "./surfaces/chat/NewChat.tsx";
+import { sessionQuery, turnsQuery } from "./surfaces/chat/queries.ts";
+import {
   providerQuery,
   providersQuery,
   serverQuery,
   serversQuery,
 } from "./surfaces/space/queries.ts";
 
-// What every route has: the server's API, what was read of it, and the
-// sign-in of the person who reads it.
+// What every route has: the server's API, what was read of it, the
+// sign-in of the person who reads it, their talk with the agents, and what
+// they have written and not sent.
 export interface Context {
   api: Api;
   queryClient: QueryClient;
   signIn: SignIn;
+  talk: Talk;
+  drafts: Store;
 }
 
 const root = createRootRouteWithContext<Context>()();
@@ -133,12 +145,12 @@ const space = createRoute({
   notFoundComponent: NoSuchSpace,
 });
 
-// The address of a space leads to its agents.
+// The address of a space leads to its conversations.
 const spaceIndex = createRoute({
   getParentRoute: () => space,
   path: "/",
   beforeLoad: ({ params }) => {
-    throw redirect({ to: "/s/$space/agents", params, replace: true });
+    throw redirect({ to: "/s/$space/chat", params, replace: true });
   },
 });
 
@@ -328,6 +340,58 @@ async function editing(
   }
 }
 
+// The conversations with the space's agents.
+const chat = createRoute({ getParentRoute: () => space, path: "chat" });
+
+// Their address leads to the newest session that has not ended, of the
+// person's own where callers sign in, or to a new chat if there is none.
+const chatIndex = createRoute({
+  getParentRoute: () => chat,
+  path: "/",
+  loader: async ({ context: { api, queryClient }, params }) => {
+    const me = await queryClient.ensureQueryData(meQuery(api));
+    const [newest] = await api.sessions(params.space, {
+      mine: me.kind === "person",
+      ended: false,
+    });
+    throw newest
+      ? redirect({
+          to: "/s/$space/chat/$session",
+          params: { space: params.space, session: newest.id },
+          replace: true,
+        })
+      : redirect({ to: "/s/$space/chat/new", params, replace: true });
+  },
+});
+
+const newChat = createRoute({
+  getParentRoute: () => chat,
+  path: "new",
+  loader: ({ context: { api, queryClient }, params }) =>
+    queryClient.ensureQueryData(agentsQuery(api, params.space)),
+  component: NewChat,
+});
+
+// A session, which is at the address of the space that its agent is in.
+const conversation = createRoute({
+  getParentRoute: () => chat,
+  path: "$session",
+  loader: async ({ context: { api, queryClient }, params }) => {
+    const [session, agents] = await Promise.all([
+      found(queryClient.ensureQueryData(sessionQuery(api, params.session))),
+      queryClient.ensureQueryData(agentsQuery(api, params.space)),
+    ]);
+    if (!agents.some((agent) => agent.id === session.agent_id)) {
+      throw notFound();
+    }
+    await queryClient.ensureInfiniteQueryData(turnsQuery(api, params.session));
+  },
+  component: Conversation,
+  pendingComponent: () => <Waiting title="Loading the conversation" />,
+  notFoundComponent: NoSuchSession,
+  errorComponent: ConversationFailed,
+});
+
 // The settings of the app on this device, each kind at its address. The
 // app reads them when the person opens them.
 const settings = createRoute({
@@ -387,6 +451,7 @@ const routeTree = root.addChildren([
         providers.addChildren([newProvider, provider]),
         mcpServers.addChildren([newMcpServer, mcpServer]),
       ]),
+      chat.addChildren([chatIndex, newChat, conversation]),
     ]),
     settings.addChildren([settingsIndex, appearance, account]),
     elsewhere,
@@ -416,5 +481,8 @@ declare module "@tanstack/react-router" {
     // Whether the person came to the settings from the app, and so goes
     // back to where they were.
     fromApp?: boolean;
+    // The agent with which a new chat begins, by its ID, if the person
+    // came from the agent.
+    agent?: string;
   }
 }

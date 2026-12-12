@@ -10,20 +10,29 @@ export interface Settings {
   theme: "system" | "light" | "dark";
   // The typeface: the app's, or the device's.
   font: "pretendard" | "system";
+  // Whose sessions the list has, where callers sign in: the person's own,
+  // or everyone's.
+  sessions: "mine" | "all";
+  // The agents whose sessions the list has, by their IDs, for each space
+  // by its name: of all the space's agents where it names none.
+  agents: Record<string, string[]>;
 }
 
 const defaults: Settings = {
   sidebar: "open",
   theme: "system",
   font: "pretendard",
+  sessions: "mine",
+  agents: {},
 };
 
 // What each setting that is a choice may be.
-type Choice = "sidebar" | "theme" | "font";
+type Choice = "sidebar" | "theme" | "font" | "sessions";
 const choices: { [Key in Choice]: readonly Settings[Key][] } = {
   sidebar: ["open", "collapsed"],
   theme: ["system", "light", "dark"],
   font: ["pretendard", "system"],
+  sessions: ["mine", "all"],
 };
 
 const name = "aviary.settings";
@@ -44,10 +53,26 @@ export function readSettings(platform: Platform): Settings {
       ? (kept[key] as Settings[Key])
       : defaults[key];
   };
+  // What the device keeps of the kind, by name.
+  const record = <Kind>(
+    kept: unknown,
+    is: (value: unknown) => value is Kind,
+  ): Record<string, Kind> =>
+    Object.fromEntries(
+      Object.entries(
+        typeof kept === "object" && kept !== null ? kept : {},
+      ).filter((entry): entry is [string, Kind] => is(entry[1])),
+    );
   return {
     sidebar: setting("sidebar"),
     theme: setting("theme"),
     font: setting("font"),
+    sessions: setting("sessions"),
+    agents: record(
+      kept.agents,
+      (ids): ids is string[] =>
+        Array.isArray(ids) && ids.every((id) => typeof id === "string"),
+    ),
   };
 }
 

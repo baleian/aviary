@@ -10,6 +10,7 @@ import { useSpace } from "./queries.ts";
 import { useArea, useSettings } from "./settings.ts";
 import styles from "./Sidebar.module.css";
 import { SpaceSwitcher } from "./SpaceSwitcher.tsx";
+import { SessionList } from "../surfaces/chat/SessionList.tsx";
 import { Who } from "./Who.tsx";
 
 // The sidebar is on the desk itself, not on a sheet. Collapsed, it is a
@@ -53,6 +54,7 @@ export function Sidebar() {
       </div>
       {collapsed && <Lead collapsed />}
       <Nav collapsed={collapsed} />
+      {!collapsed && inApp && <SessionList />}
       <Who collapsed={collapsed} />
     </aside>
   );

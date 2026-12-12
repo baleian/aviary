@@ -9,6 +9,7 @@ import type {
   ProviderDraft,
   Value,
 } from "../client/api.ts";
+import { ended } from "../client/turn.ts";
 import { forbidden, type Handler, notFound, refused } from "./answer.ts";
 import { tell } from "./events.ts";
 import {
@@ -20,6 +21,7 @@ import {
   providers,
   spaces,
 } from "./installation.ts";
+import { sessions, turns } from "./sessions.ts";
 
 // What the registry keeps of a kind, under a path of the API.
 interface Kept {
@@ -160,7 +162,25 @@ kinds.agents = {
       }),
     };
   },
-  gone: () => undefined,
+  // Its sessions end with it, unless a turn of one goes on.
+  gone: (agent: Kept) => {
+    const its = sessions.filter((session) => session.agent_id === agent.id);
+    if (
+      its.some((session) =>
+        (turns.get(session.id) ?? []).some((turn) => !ended(turn)),
+      )
+    ) {
+      return refused(
+        409,
+        "session_busy",
+        "a turn of one of the agent's sessions has not ended",
+      );
+    }
+    for (const session of its) {
+      session.ended_at ??= new Date().toISOString();
+      delete session.sandbox;
+    }
+  },
   checked: () => notFound("no such resource"),
 } as unknown as Kind<ProviderDraft>;
 
@@ -236,7 +256,16 @@ export const register: Handler = (url, init) => {
   if (!had) return notFound(`no such ${kind.named}`);
   // Whoever has a role in a space reads what it has registered.
   if (method === "GET") {
-    return Response.json(had, { headers: { etag: version(had) } });
+    // What an agent's sessions used, summed.
+    const total = agent
+      ? sessions
+          .filter((session) => session.agent_id === had.id)
+          .reduce((sum, session) => sum + (session.usage?.total_tokens ?? 0), 0)
+      : 0;
+    return Response.json(
+      { ...had, ...(total > 0 && { usage: { total_tokens: total } }) },
+      { headers: { etag: version(had) } },
+    );
   }
   if (!edits(had.space)) return forbidden();
   if (method === "PUT") {

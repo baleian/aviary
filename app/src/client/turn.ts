@@ -1,0 +1,145 @@
+import type { Block, Item, Turn } from "./api.ts";
+
+// An event of a turn, as the activity extension has it over A2A.
+export interface TurnEvent {
+  type: string;
+  data: Record<string, unknown>;
+}
+
+// The turn after the event: a turn that runs is what its events have told
+// so far. at is when the event came. The events that tell nothing of what
+// a turn has here leave it as it is: such is the title that the harness
+// gives the conversation, which is the session's to take.
+export function after(turn: Turn, { type, data }: TurnEvent, at: string): Turn {
+  const items = turn.items ?? [];
+  switch (type) {
+    case "turn.started":
+      return { ...turn, state: "running", started_at: turn.started_at ?? at };
+    case "turn.rewound":
+      return { ...turn, items: [] };
+    case "message.delta":
+    case "thought.delta": {
+      const kind = type === "message.delta" ? "message" : "thought";
+      const text = typeof data.text === "string" ? data.text : "";
+      // A piece that is not text, such as a picture.
+      const block =
+        typeof data.content === "object" && data.content !== null
+          ? (data.content as Block)
+          : undefined;
+      const last = items.at(-1);
+      // A piece continues the item before it, unless it begins one, or is
+      // text after what is not, or the other way.
+      const continues =
+        !data.begins &&
+        last?.type === kind &&
+        (last.content !== undefined) === (block !== undefined);
+      const item = block
+        ? {
+            type: kind,
+            content: [...((continues && last.content) || []), block],
+          }
+        : { type: kind, text: (continues ? (last.text ?? "") : "") + text };
+      return {
+        ...turn,
+        items: [...(continues ? items.slice(0, -1) : items), item as Item],
+      };
+    }
+    case "tool.call":
+      return {
+        ...turn,
+        items: [...items, { ...data, type: "tool_call" } as Item],
+      };
+    case "tool.update":
+      // A call that was not told before is told now.
+      return {
+        ...turn,
+        items: items.some(
+          (item) => item.type === "tool_call" && item.id === data.id,
+        )
+          ? items.map((item) =>
+              item.type === "tool_call" && item.id === data.id
+                ? { ...item, ...data, type: "tool_call" }
+                : item,
+            )
+          : [...items, { ...data, type: "tool_call" } as Item],
+      };
+    case "mcp.unsupported":
+      return {
+        ...turn,
+        items: [...items, { ...data, type: "mcp_unsupported" } as Item],
+      };
+    case "plan.update": {
+      // A turn has one plan, where it was first told: the last one told.
+      const plan = { type: "plan", entries: data.entries } as Item;
+      const at = items.findIndex((item) => item.type === "plan");
+      return {
+        ...turn,
+        items: at === -1 ? [...items, plan] : items.with(at, plan),
+      };
+    }
+    case "approval.requested":
+      return {
+        ...turn,
+        waiting: true,
+        items: [...items, { ...data, type: "approval" } as Item],
+      };
+    case "approval.resolved": {
+      // The request has its outcome. The turn waits on if another does.
+      const resolved = items.map((item) =>
+        item.type === "approval" && item.id === data.id
+          ? ({ ...item, ...data, type: "approval" } as Item)
+          : item,
+      );
+      return {
+        ...turn,
+        items: resolved,
+        waiting: resolved.some(
+          (item) => item.type === "approval" && !item.outcome,
+        ),
+      };
+    }
+    case "turn.completed":
+      return {
+        ...turn,
+        state: "completed",
+        waiting: false,
+        ended_at: at,
+        ...(typeof data.stop_reason === "string" && {
+          stop_reason: data.stop_reason,
+        }),
+        ...(typeof data.usage === "object" && {
+          usage: data.usage as Turn["usage"],
+        }),
+      };
+    case "turn.failed":
+      return {
+        ...turn,
+        state: "failed",
+        waiting: false,
+        ended_at: at,
+        failure: {
+          reason: String(data.reason ?? ""),
+          ...(typeof data.message === "string" && { message: data.message }),
+        },
+      };
+    case "turn.cancelled":
+      return {
+        ...turn,
+        state: "cancelled",
+        waiting: false,
+        ended_at: at,
+        // Who stopped it, if someone did.
+        ...(typeof data.by === "object" &&
+          data.by !== null && { cancelled_by: data.by as Turn["sender"] }),
+      };
+    case "turn.expired":
+      return { ...turn, state: "expired", ended_at: at };
+    default:
+      return turn;
+  }
+}
+
+// Whether the turn has ended, in any way.
+export function ended(turn: Turn): boolean {
+  return turn.state !== "queued" && turn.state !== "running";
+}

@@ -1,7 +1,8 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 import { follow } from "../client/events.ts";
-import { useApi, useSpace } from "./queries.ts";
+import { dropSession, keepSession } from "../surfaces/chat/queries.ts";
+import { useApi, useMe, useSpace } from "./queries.ts";
 
 // Keeps what the window has read of the open space as it changes there,
 // by any client: the server tells the changes for as long as the space is
@@ -9,6 +10,7 @@ import { useApi, useSpace } from "./queries.ts";
 export function useSpaceEvents() {
   const api = useApi();
   const queryClient = useQueryClient();
+  const me = useMe();
   const space = useSpace()?.name;
   useEffect(() => {
     if (!space) return;
@@ -17,9 +19,9 @@ export function useSpaceEvents() {
         void queryClient.invalidateQueries({ queryKey });
       }
     };
-    // What a change of each kind leaves out of date: the providers' and
-    // the servers' values may name other keys of the secret store, and
-    // the agents name the servers that they use.
+    // What a change or the deletion of each kind leaves out of date: the
+    // providers' and the servers' values may name other keys of the secret
+    // store, and the agents name the servers that they use.
     const changed: Record<string, string[][]> = {
       space: [["spaces"], ["me"]],
       agent: [["agents", space]],
@@ -37,15 +39,25 @@ export function useSpaceEvents() {
     void follow((signal) => api.spaceEvents(space, signal), {
       // A stream tells only what changes after it opens: what was read
       // before is read again.
-      opened: () =>
-        read(["agents", space], ["providers", space], ["mcp-servers", space]),
-      told: (event) =>
-        read(
-          ...(changed[event.type === "deleted" ? event.kind : event.type] ??
-            []),
-        ),
+      opened: () => {
+        read(["sessions"], ["session"], ["agents", space]);
+        read(["providers", space], ["mcp-servers", space]);
+      },
+      told: (event) => {
+        if (event.type === "session") {
+          keepSession(queryClient, space, me, event.session);
+        } else if (event.type === "deleted" && event.kind === "session") {
+          dropSession(queryClient, event.id);
+        } else if (event.type === "deleted" && event.kind === "agent") {
+          // The agent's sessions ended with it.
+          read(["agents", space], ["sessions"], ["session"]);
+        } else {
+          const kind = event.type === "deleted" ? event.kind : event.type;
+          read(...(changed[kind] ?? []));
+        }
+      },
       signal: aborter.signal,
     });
     return () => aborter.abort();
-  }, [api, queryClient, space]);
+  }, [api, queryClient, me, space]);
 }

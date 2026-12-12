@@ -2,8 +2,8 @@
 import react from "@vitejs/plugin-react";
 import { type Connect, defineConfig, loadEnv, type Plugin } from "vite";
 
-// AVIARY_API is the API that the development server passes /v1 on to, such
-// as http://localhost:8080. Without it, the development server serves the
+// AVIARY_API is the API that the development server passes /v1 and /a2a on
+// to, such as http://localhost:8080. Without it, the development server serves the
 // app on the example installation in the browser.
 //
 // AVIARY_CLIENT_ID is the client of the identity provider with which people
@@ -14,6 +14,7 @@ export default defineConfig(({ command, mode }) => {
   const api = env.AVIARY_API;
   // Tests use the example installation too. A build never does.
   const example = mode === "test" || (command === "serve" && !api);
+  const passOn = { target: api, changeOrigin: true };
   return {
     plugins: [react(), config(env.AVIARY_CLIENT_ID)],
     define: { __EXAMPLE__: JSON.stringify(example) },
@@ -33,6 +34,14 @@ export default defineConfig(({ command, mode }) => {
                 test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/,
               },
               {
+                name: "a2a",
+                test: /node_modules[\\/](@a2a-js|jose)[\\/]/,
+              },
+              {
+                name: "markdown",
+                test: /node_modules[\\/](react-markdown|remark-[^\\/]+|rehype-[^\\/]+|micromark[^\\/]*|mdast-[^\\/]+|hast-[^\\/]+|unist-[^\\/]+|unified|vfile[^\\/]*|lowlight|highlight\.js)[\\/]/,
+              },
+              {
                 name: "libraries",
                 test: /node_modules[\\/](?!oauth4webapi[\\/])/,
               },
@@ -41,9 +50,7 @@ export default defineConfig(({ command, mode }) => {
         },
       },
     },
-    server: {
-      proxy: api ? { "/v1": { target: api, changeOrigin: true } } : undefined,
-    },
+    server: { proxy: api ? { "/v1": passOn, "/a2a": passOn } : undefined },
     test: { environment: "happy-dom", setupFiles: ["src/test.setup.ts"] },
   };
 });

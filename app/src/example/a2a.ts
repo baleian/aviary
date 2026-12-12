@@ -1,0 +1,424 @@
+// The agents of the example installation over the A2A protocol, as the API
+// serves them over HTTP+JSON. An agent thinks for a moment, runs a command
+// and says what it was told: enough to see a turn run.
+import type { Approval, Part, Person, Session, Turn } from "../client/api.ts";
+import { after, ended, type TurnEvent } from "../client/turn.ts";
+import { changed, happened } from "./events.ts";
+import { agents, id, me } from "./installation.ts";
+import { sessions, turns } from "./sessions.ts";
+
+const ACTIVITY =
+  "https://github.com/baleian/aviary/blob/main/docs/src/content/docs/reference/extensions/activity/v1.md";
+
+// How long an agent takes between two things that it tells, in
+// milliseconds. A test that needs a turn to last gives it time.
+export const pacing = { ms: import.meta.env.MODE === "test" ? 0 : 45 };
+
+// The turns that were told to stop, for each session the turn that runs,
+// which the next one waits for, and the streams of each turn: each is told
+// what happens in the turn, and null once the turn has ended.
+const stopped = new Set<string>();
+const running = new Map<string, Promise<void>>();
+const streams = new Map<string, Set<(response: object | null) => void>>();
+let opened = 0;
+
+const states = {
+  queued: "TASK_STATE_SUBMITTED",
+  running: "TASK_STATE_WORKING",
+  completed: "TASK_STATE_COMPLETED",
+  failed: "TASK_STATE_FAILED",
+  cancelled: "TASK_STATE_CANCELED",
+  expired: "TASK_STATE_REJECTED",
+};
+
+const now = () => new Date().toISOString();
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const refused = (status: number, message: string) =>
+  Response.json({ error: { code: status, message } }, { status });
+
+// Answers a request to an agent, or with null if the request is to
+// another address.
+export function converse(url: URL, init?: RequestInit): Response | null {
+  const asked = /^\/a2a\/agents\/([^/]+)(\/.*)?$/.exec(url.pathname);
+  if (!asked) return null;
+  const agent = agents.find((other) => other.id === asked[1]);
+  if (!agent) return refused(404, "no such agent");
+  const address = url.origin + url.pathname.slice(0, -(asked[2] ?? "").length);
+  const path = asked[2] ?? "";
+  const method = init?.method ?? "GET";
+  if (path === "/.well-known/agent-card.json") {
+    return Response.json({
+      name: agent.name,
+      description: agent.description ?? "",
+      version: "1",
+      supportedInterfaces: [
+        { url: address, protocolBinding: "HTTP+JSON", protocolVersion: "1.0" },
+      ],
+      capabilities: { streaming: true, extensions: [{ uri: ACTIVITY }] },
+      defaultInputModes: ["text/plain"],
+      defaultOutputModes: ["text/plain"],
+      skills: [],
+    });
+  }
+  if (path === "/message:stream" && method === "POST") {
+    const { message } = JSON.parse(String(init!.body)) as {
+      message: {
+        contextId?: string;
+        taskId?: string;
+        parts: (Part & { data?: { option?: string } })[];
+      };
+    };
+    const text = message.parts.flatMap((part) => part.text ?? []).join("\n");
+    // A message to a task answers what the task asks.
+    if (message.taskId) {
+      const chosen = message.parts.find((part) => part.data)?.data?.option;
+      return answer(message.taskId, chosen ?? text.trim());
+    }
+    const sender = { issuer: me.issuer!, subject: me.subject!, name: me.name };
+    return stream(begin(agent.id, message.contextId, message.parts, sender));
+  }
+  const of = /^\/tasks\/([^/:]+)(:subscribe|:cancel)?$/.exec(path);
+  const turn = of && found(of[1]!);
+  if (!of || !turn) return refused(404, "no such task");
+  if (of[2] === ":cancel" && method === "POST") {
+    stopped.add(turn.id);
+    return Response.json({
+      ...task(turn),
+      status: { state: states.cancelled },
+    });
+  }
+  // The protocol's clients ask for a stream with either method. A stream
+  // tells an error as what it has to tell.
+  if (of[2] === ":subscribe") {
+    if (!ended(turn)) return stream(turn);
+    const error = { code: 400, message: "the task has ended" };
+    return new Response(`data: ${JSON.stringify({ error })}\n\n`, {
+      headers: { "content-type": "text/event-stream" },
+    });
+  }
+  if (!of[2] && method === "GET") return Response.json(task(turn));
+  return refused(404, "no such operation");
+}
+
+// Sends the text to the session as another client would, by whom it says,
+// and returns the turn that it begins.
+export function say(session: string, text: string, by: Person): Turn {
+  const { agent_id } = sessions.find((other) => other.id === session)!;
+  return begin(agent_id, session, [{ text }], by);
+}
+
+// Answers what the turn asks with the option, as another client would.
+export function decide(turn: string, option: string) {
+  void answer(turn, option);
+}
+
+// The session of a turn, and the turn as it is now.
+function sessionOf(turn: string): Session {
+  return sessions.find((session) =>
+    turns.get(session.id)?.some((other) => other.id === turn),
+  )!;
+}
+
+function found(turn: string): Turn | undefined {
+  for (const told of turns.values()) {
+    const had = told.find((other) => other.id === turn);
+    if (had) return had;
+  }
+  return undefined;
+}
+
+// The task of a turn: the turn's record, without its message, which the
+// task's history has. A turn that waits for a person lists what it asks.
+function task(turn: Turn) {
+  const { message, waiting, ...record } = turn;
+  const session = sessionOf(turn.id);
+  return {
+    id: turn.id,
+    contextId: session.id,
+    status: {
+      state: waiting ? "TASK_STATE_INPUT_REQUIRED" : states[turn.state],
+      timestamp: now(),
+    },
+    history: [message],
+    metadata: {
+      [ACTIVITY]: {
+        ...record,
+        session_id: session.id,
+        ...(waiting && { approvals: asked(turn) }),
+      },
+    },
+  };
+}
+
+// Keeps the turn as it is now, and its session as the turn leaves it.
+function keep(turn: Turn): Turn {
+  const session = sessionOf(turn.id);
+  const told = turns.get(session.id)!;
+  told[told.findIndex((other) => other.id === turn.id)] = turn;
+  const newest = told.at(-1)!;
+  session.active_at = newest.created_at;
+  session.sandbox = told.some((other) => other.state === "running")
+    ? "awake"
+    : "asleep";
+  const { message: _, items: __, sender: ___, ...last } = newest;
+  session.last_turn = last;
+  changed(session);
+  return turn;
+}
+
+// Begins a turn of the session, or of a new one of the agent, with the
+// message that the person sent: its texts, and the files that it names.
+// It returns the turn, which runs whether or not a stream follows it.
+function begin(
+  agent: string,
+  context: string | undefined,
+  parts: Part[],
+  sender: Person,
+): Turn {
+  let session = sessions.find((other) => other.id === context);
+  if (!session) {
+    session = {
+      id: id(7, 0, opened++),
+      agent_id: agent,
+      created_at: now(),
+      active_at: now(),
+      owner: sender,
+    };
+    sessions.push(session);
+    turns.set(session.id, []);
+  }
+  const told = turns.get(session.id)!;
+  const turn: Turn = {
+    id: id(8, 0, opened++),
+    seq: (told.at(-1)?.seq ?? 0) + 1,
+    state: "queued",
+    created_at: now(),
+    sender,
+    message: {
+      messageId: id(9, 0, opened++),
+      role: "ROLE_USER",
+      parts: parts.map(({ text, url, filename, mediaType }) => ({
+        ...(text !== undefined && { text }),
+        ...(url !== undefined && { url }),
+        ...(filename && { filename }),
+        ...(mediaType && { mediaType }),
+      })),
+    },
+    items: [],
+  };
+  told.push(turn);
+  keep(turn);
+  happened(session.id, "task", { task: turn.id, seq: turn.seq, sender });
+  // The agent says what it was told, and names the files that it got.
+  const text = parts.flatMap((part) => part.text ?? []).join("\n");
+  const files = parts.flatMap((part) =>
+    part.url ? (part.filename ?? "") : [],
+  );
+  const got = files.length > 0 ? `, with ${files.join(" and ")}` : "";
+  // The next turn of the session begins once this one has ended.
+  running.set(
+    session.id,
+    run(turn.id, `“${text}”${got}`, running.get(session.id)),
+  );
+  return turn;
+}
+
+// Tells the streams of the turn what happens in it, or with null that no
+// more does.
+function tell(turn: string, response: object | null) {
+  for (const told of streams.get(turn) ?? []) told(response);
+  if (response === null) streams.delete(turn);
+}
+
+// Has the event happen in the turn, and tells the turn's streams.
+function happen(turn: string, type: string, data: TurnEvent["data"] = {}) {
+  const { state, waiting } = keep(after(found(turn)!, { type, data }, now()));
+  const event = {
+    taskId: turn,
+    contextId: sessionOf(turn).id,
+    metadata: { [ACTIVITY]: { type, data } },
+  };
+  tell(
+    turn,
+    type === "message.delta"
+      ? {
+          artifactUpdate: {
+            ...event,
+            artifact: {
+              artifactId: "response",
+              name: "response",
+              parts: [{ text: data.text }],
+            },
+            append: true,
+          },
+        }
+      : {
+          statusUpdate: {
+            ...event,
+            status: {
+              state: waiting ? "TASK_STATE_INPUT_REQUIRED" : states[state],
+              timestamp: now(),
+            },
+          },
+        },
+  );
+}
+
+// What the agent says, a word at a time.
+function saying(text: string): [string, TurnEvent["data"]][] {
+  return text
+    .split(/(?<= )/)
+    .map((piece, index) => [
+      "message.delta",
+      { text: piece, ...(index === 0 && { begins: true }) },
+    ]);
+}
+
+// The requests of the turn that wait for a person.
+function asked(turn: Turn): Approval[] {
+  return (turn.items ?? []).filter(
+    (item): item is Approval => item.type === "approval" && !item.outcome,
+  );
+}
+
+// Takes the option as the answer to what the turn asks, and answers with
+// the stream of the turn's task as it goes on: the tool that was asked
+// about is called if the option allows it.
+function answer(id: string, option: string): Response {
+  const turn = found(id);
+  const [request] = turn ? asked(turn) : [];
+  const chosen = request?.options?.find(
+    (other) => other.id === option || other.name === option,
+  );
+  if (!turn || !request || !chosen) {
+    return refused(400, "the task waits for no such answer");
+  }
+  const person = { issuer: me.issuer!, subject: me.subject!, name: me.name };
+  const answered = keep({
+    ...turn,
+    waiting: false,
+    items: turn.items!.map((item) =>
+      item === request ? { ...request, answered_by: person } : item,
+    ),
+  });
+  const allowed = chosen.kind?.startsWith("allow") ?? false;
+  const call = request.tool_call?.id;
+  void (async () => {
+    const steps: [string, TurnEvent["data"]][] = [
+      [
+        "approval.resolved",
+        { id: request.id, outcome: "selected", option_id: chosen.id },
+      ],
+      ...(call
+        ? ([
+            [
+              "tool.update",
+              { id: call, status: allowed ? "completed" : "failed" },
+            ],
+          ] as [string, TurnEvent["data"]][])
+        : []),
+      ...saying(allowed ? "Done, as you allowed." : "I left it, as you said."),
+    ];
+    for (const [type, data] of steps) {
+      await pause(pacing.ms);
+      happen(id, type, data);
+    }
+    happen(id, "turn.completed", { stop_reason: "end_turn" });
+    tell(id, null);
+  })();
+  return stream(answered);
+}
+
+// Runs the turn to its end, once the turn before it in its session has
+// ended, and tells its streams what happens in it.
+async function run(turn: string, said: string, before?: Promise<void>) {
+  // A turn waits for the one before it, unless it is told to stop.
+  let free = before === undefined;
+  void before?.then(() => (free = true));
+  while (!free && !stopped.has(turn)) await pause(5);
+  // The session's sandbox wakes for the turn, and for its first turn a
+  // new one starts.
+  const session = sessionOf(turn);
+  const first = turns.get(session.id)![0]!.id === turn;
+  happened(session.id, "sandbox", {
+    task: turn,
+    state: first ? "starting" : "waking",
+  });
+  await pause(pacing.ms * 6);
+  happened(session.id, "sandbox", {
+    task: turn,
+    state: stopped.has(turn) ? "ended" : "ready",
+  });
+  const steps: [string, TurnEvent["data"]][] = [
+    ["turn.started", {}],
+    ["thought.delta", { text: "The person wants an answer", begins: true }],
+    ["thought.delta", { text: " to what they said." }],
+    [
+      "tool.call",
+      {
+        id: "call-1",
+        title: "echo ok",
+        kind: "execute",
+        status: "pending",
+        input: { command: "echo ok" },
+      },
+    ],
+    [
+      "tool.update",
+      {
+        id: "call-1",
+        status: "completed",
+        content: [{ type: "text", text: "ok\n" }],
+      },
+    ],
+    ...saying(
+      `You said: ${said}. This is the example installation, so that is all that I do.`,
+    ),
+  ];
+  for (const [type, data] of steps) {
+    await pause(pacing.ms);
+    if (stopped.has(turn)) break;
+    happen(turn, type, data);
+  }
+  // The example's one caller is who stops a turn.
+  if (stopped.has(turn)) {
+    happen(turn, "turn.cancelled", {
+      by: { issuer: me.issuer!, subject: me.subject!, name: me.name },
+    });
+  } else {
+    happen(turn, "turn.completed", {
+      stop_reason: "end_turn",
+      usage: { total_tokens: 1260, input_tokens: 1200, output_tokens: 60 },
+    });
+    // The harness tells how full its context is as the turn ends.
+    happened(session.id, "context", {
+      used: 18_400 + 1_260 * found(turn)!.seq,
+      size: 200_000,
+    });
+  }
+  tell(turn, null);
+}
+
+// Answers with the stream of the turn's task: the task as it is, and then
+// what happens in the turn until it has ended. A turn that has ended or
+// waits for a person has no more to tell.
+function stream(turn: Turn): Response {
+  const encoder = new TextEncoder();
+  let told: (response: object | null) => void;
+  const body = new ReadableStream<Uint8Array>({
+    start(stream) {
+      const send = (response: object) =>
+        stream.enqueue(encoder.encode(`data: ${JSON.stringify(response)}\n\n`));
+      send({ task: task(turn) });
+      if (ended(turn) || turn.waiting) return stream.close();
+      told = (response) => (response ? send(response) : stream.close());
+      streams.set(turn.id, (streams.get(turn.id) ?? new Set()).add(told));
+    },
+    cancel() {
+      streams.get(turn.id)?.delete(told);
+    },
+  });
+  return new Response(body, {
+    headers: { "content-type": "text/event-stream" },
+  });
+}
