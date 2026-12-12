@@ -650,7 +650,12 @@ export const attend: Handler = (url, init) => {
     changed(session);
     return Response.json(session);
   }
-  if (method === "POST" && part === "fork") return fork(session);
+  if (method === "POST" && part === "fork") {
+    const { title } = JSON.parse(String(init?.body ?? "{}")) as {
+      title?: string;
+    };
+    return fork(session, title);
+  }
   if (method === "DELETE" && part === "record") {
     if (!me.admin && session.owner?.subject !== me.subject) return forbidden();
     if (!session.ended_at) {
@@ -672,7 +677,7 @@ export const attend: Handler = (url, init) => {
 
 // Opens a session that goes on from the session's last turn, with copies of
 // its turns, owned by the person.
-function fork(session: Session): Response {
+function fork(session: Session, title?: string): Response {
   const told = turns.get(session.id) ?? [];
   if (told.some((turn) => !ended(turn))) {
     return refused(409, "session_busy", "the session has an unfinished turn");
@@ -701,6 +706,7 @@ function fork(session: Session): Response {
     forked_from: session.id,
     sandbox: "asleep",
   };
+  if (title !== undefined) copy.title = title;
   delete copy.ended_at;
   delete copy.end_reason;
   delete copy.snapshot_until;

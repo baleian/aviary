@@ -67,8 +67,10 @@ export function Attachments({
 // What chooses files on the device to attach.
 export function Attach({
   onChoose,
+  disabled = false,
 }: {
   onChoose: (files: Iterable<File>) => void;
+  disabled?: boolean;
 }) {
   const picker = useRef<HTMLInputElement>(null);
   return (
@@ -88,6 +90,7 @@ export function Attach({
       <IconButton
         label="Attach files"
         glyph={Paperclip}
+        disabled={disabled}
         onClick={() => picker.current?.click()}
       />
     </>

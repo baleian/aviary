@@ -6,7 +6,7 @@ import { useApi, useMe } from "../../shell/queries.ts";
 import { Fork } from "../../ui/glyphs.tsx";
 import { MoreMenu } from "../../ui/MoreMenu.tsx";
 import { Ending } from "./Ending.tsx";
-import { forkable, useFork } from "./fork.ts";
+import { forkable, useFork, useForking } from "./fork.ts";
 import { keepSession } from "./queries.ts";
 import styles from "./SessionTitle.module.css";
 
@@ -35,6 +35,7 @@ export function SessionTitle({
   const [refused, setRefused] = useState<string>();
   const fork = useFork(space);
   const forks = forkable(session) && !busy;
+  const forking = useForking().some((other) => other.id === session.id);
   const title = session.title || "Untitled";
   const keep = (changed: Session) =>
     keepSession(queryClient, space, me, changed);
@@ -88,14 +89,8 @@ export function SessionTitle({
                     name: "Fork",
                     glyph: Fork,
                     key: "F",
-                    disabled: fork.isPending,
-                    run: () => {
-                      setRefused(undefined);
-                      fork.mutate(session, {
-                        onError: (error) =>
-                          setRefused(`Not forked: ${error.message}`),
-                      });
-                    },
+                    disabled: forking,
+                    run: () => fork.mutate(session),
                   },
                 ]
               : []),

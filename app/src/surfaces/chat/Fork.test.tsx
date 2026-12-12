@@ -2,6 +2,8 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, test } from "vitest";
 import { sessions, turns } from "../../example/sessions.ts";
+import { exampleFetch } from "../../example/fetch.ts";
+import type { Fetch } from "../../platform/platform.ts";
 import { open, sidebar } from "../../testing.tsx";
 
 // The example's session with the title.
@@ -30,14 +32,16 @@ test("forks a session from the menu of its line, and opens the fork", async () =
   await waitFor(() =>
     expect(history.location.pathname).toBe(`/s/default/chat/${fork.id}`),
   );
-  // The fork has the session's turns, and the list has both.
-  const shown = await screen.findByRole("region", { name: source.title });
+  // The fork has the session's turns, under the title that the app gave
+  // it, and the list has both.
+  const shown = await screen.findByRole("region", {
+    name: `(fork) ${source.title}`,
+  });
   expect(await within(shown).findAllByRole("article")).toHaveLength(
     turns.get(source.id)!.length,
   );
-  await waitFor(() =>
-    expect(sidebar().getAllByText(source.title!)).toHaveLength(2),
-  );
+  expect(await sidebar().findByText(`(fork) ${source.title}`)).toBeTruthy();
+  expect(sidebar().getByText(source.title!)).toBeTruthy();
 });
 
 test("forks a session from the menu beside its title, also by its key", async () => {
@@ -88,7 +92,9 @@ test("forks a session that has ended while its snapshot is kept, into one that g
   await waitFor(() =>
     expect(history.location.pathname).toBe(`/s/platform/chat/${fork.id}`),
   );
-  const shown = await screen.findByRole("region", { name: source.title });
+  const shown = await screen.findByRole("region", {
+    name: `(fork) ${source.title}`,
+  });
   expect(
     await within(shown).findByRole("textbox", { name: /^Message/ }),
   ).toBeTruthy();
@@ -105,18 +111,82 @@ test("forks no session that has ended once its snapshot is gone", async () => {
   expect(within(shown).queryByRole("button", { name: "Fork" })).toBeNull();
 });
 
-test("says why a session did not fork", async () => {
+test("says why a session did not fork, where its fork was", async () => {
   const user = userEvent.setup();
   const source = named("11월 비용 리포트 요약");
-  open(`/s/platform/chat/${source.id}`);
+  const { history } = open(`/s/platform/chat/${source.id}`);
   const shown = await screen.findByRole("region", { name: source.title });
   // The session has lost its sandbox since it was read.
   delete source.sandbox;
   await user.click(within(shown).getByRole("button", { name: "Session menu" }));
   await user.click(await screen.findByRole("menuitem", { name: "Fork" }));
+  const fork = await screen.findByRole("region", {
+    name: `(fork) ${source.title}`,
+  });
   expect(
-    await within(shown).findByText(
+    await within(fork).findByText(
       "Not forked: the session has no sandbox: its next message gets one",
     ),
   ).toBeTruthy();
+  expect(within(fork).queryByText("Forking")).toBeNull();
+  await user.click(
+    within(fork).getByRole("link", { name: "Back to the session" }),
+  );
+  expect(
+    await screen.findByRole("region", { name: source.title }),
+  ).toBeTruthy();
+  expect(history.location.pathname).toBe(`/s/platform/chat/${source.id}`);
+});
+
+test("opens a fork at once, and takes no message for it until the server has made it", async () => {
+  const user = userEvent.setup();
+  const source = named("Summarize the retrieval paper");
+  let answer = () => {};
+  const answered = new Promise<void>((resolve) => (answer = resolve));
+  // The server takes its time to fork.
+  const send: Fetch = async (input, init) => {
+    if (new URL(String(input)).pathname.endsWith("/fork")) await answered;
+    return exampleFetch(input, init);
+  };
+  const { history } = open(`/s/research/chat/${source.id}`, { send });
+  const shown = await screen.findByRole("region", { name: source.title });
+  await user.click(await within(shown).findByRole("button", { name: "Fork" }));
+  // The fork is there at once, with the session's turns, and so is its line,
+  // which is the one shown.
+  const coming = await screen.findByRole("region", {
+    name: `(fork) ${source.title}`,
+  });
+  expect(history.location.pathname).toBe(`/s/research/chat/${source.id}/fork`);
+  expect(within(coming).getByText("Forking")).toBeTruthy();
+  expect(within(coming).getAllByRole("article")).toHaveLength(
+    turns.get(source.id)!.length,
+  );
+  const field = within(coming).getByRole("textbox", { name: /^Message/ });
+  expect((field as HTMLTextAreaElement).disabled).toBe(true);
+  const line = (title: string) =>
+    sidebar().getByText(title).closest("a")!.getAttribute("aria-current");
+  expect(line(`(fork) ${source.title}`)).toBe("page");
+  expect(line(source.title!)).toBeNull();
+  answer();
+  await waitFor(() =>
+    expect(history.location.pathname).toBe(
+      `/s/research/chat/${forkOf(source)?.id}`,
+    ),
+  );
+  const opened = await screen.findByRole("region", {
+    name: `(fork) ${source.title}`,
+  });
+  expect(within(opened).queryByText("Forking")).toBeNull();
+  const written = within(opened).getByRole("textbox", { name: /^Message/ });
+  expect((written as HTMLTextAreaElement).disabled).toBe(false);
+  expect(sidebar().getAllByText(`(fork) ${source.title}`)).toHaveLength(1);
+});
+
+test("leads to the session from the address of a fork that the app does not know of", async () => {
+  const source = named("Fizz buzz in Go");
+  const { history } = open(`/s/default/chat/${source.id}/fork`);
+  expect(
+    await screen.findByRole("region", { name: source.title }),
+  ).toBeTruthy();
+  expect(history.location.pathname).toBe(`/s/default/chat/${source.id}`);
 });

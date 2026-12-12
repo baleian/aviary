@@ -53,7 +53,7 @@ export const TurnView = memo(function TurnView({
   onCancel?: (turn: string) => void;
   onAnswer?: (turn: string, request: string, option: string) => Promise<void>;
   onAgain?: (turn: Turn) => Promise<void>;
-  onFork?: () => Promise<unknown>;
+  onFork?: () => void;
 }) {
   const { parts } = turn.message;
   const text = parts.flatMap((part) => part.text ?? []).join("\n");
@@ -177,7 +177,7 @@ function Outcome({
   answers: boolean;
   answer?: string;
   onAgain?: (turn: Turn) => Promise<void>;
-  onFork?: () => Promise<unknown>;
+  onFork?: () => void;
 }) {
   return (
     <>
@@ -231,38 +231,14 @@ function Outcome({
 }
 
 // What is done with a turn that completed, after what it took: forking
-// the session from it, which says why if the server did not, and copying
-// what the agent said last.
-function Acts({
-  answer,
-  onFork,
-}: {
-  answer?: string;
-  onFork?: () => Promise<unknown>;
-}) {
-  const [forking, setForking] = useState(false);
-  const [refused, setRefused] = useState<string>();
+// the session from it, and copying what the agent said last.
+function Acts({ answer, onFork }: { answer?: string; onFork?: () => void }) {
   const [copied, copy] = useCopy();
   return (
     <>
       {onFork && (
         <Tooltip label="Fork">
-          <button
-            type="button"
-            className={styles.act}
-            disabled={forking}
-            onClick={() => {
-              setForking(true);
-              setRefused(undefined);
-              onFork()
-                .catch((error: unknown) =>
-                  setRefused(
-                    error instanceof Error ? error.message : String(error),
-                  ),
-                )
-                .finally(() => setForking(false));
-            }}
-          >
+          <button type="button" className={styles.act} onClick={onFork}>
             <Icon glyph={ForkGlyph} size={12} />
           </button>
         </Tooltip>
@@ -277,9 +253,6 @@ function Acts({
             <Icon glyph={copied ? Check : Copy} size={12} />
           </button>
         </Tooltip>
-      )}
-      {onFork && refused && (
-        <span className={styles.refused}>Not forked: {refused}</span>
       )}
     </>
   );

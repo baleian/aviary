@@ -6,6 +6,7 @@ import type { Me, Session } from "../../client/api.ts";
 import { useApi, useMe, useSpace } from "../../shell/queries.ts";
 import { actsIn } from "../../shell/roles.ts";
 import { useSettings } from "../../shell/settings.ts";
+import { Dot } from "../../ui/Dot.tsx";
 import { Fork } from "../../ui/glyphs.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { Mark } from "../../ui/Mark.tsx";
@@ -17,7 +18,7 @@ import { daysAgo } from "../../ui/when.ts";
 import { agentsQuery } from "../agents/queries.ts";
 import { AgentFilter } from "./AgentFilter.tsx";
 import { Ending } from "./Ending.tsx";
-import { forkable, useFork } from "./fork.ts";
+import { forkable, forkTitle, useFork, useForking } from "./fork.ts";
 import { sessionsQuery } from "./queries.ts";
 import styles from "./SessionList.module.css";
 import { SessionState } from "./SessionState.tsx";
@@ -32,7 +33,8 @@ const whose = [
 // has the sessions of the agents that the person chose, or of all, and
 // where callers sign in the person's own, or everyone's. The list turns to
 // those that have ended. A menu on a session's line forks the session, and
-// ends it, or deletes what is kept of one that has ended.
+// ends it, or deletes what is kept of one that has ended. A fork is on the
+// list while the server makes it.
 export function SessionList() {
   const space = useSpace();
   if (!space) return null;
@@ -67,6 +69,16 @@ function Sessions({ space }: { space: string }) {
   }>();
   const [asking, setAsking] = useState(false);
   const fork = useFork(space);
+  const forking = useForking();
+  // The forks that the server makes now, of the sessions of the space's
+  // agents, are on the list from the first, where they will be.
+  const coming = archived
+    ? []
+    : forking.filter((session) => names.has(session.agent_id));
+  const grouped = groups(listed, me);
+  if (coming.length > 0 && !grouped.some(([name]) => name === "Today")) {
+    grouped.splice(grouped[0]?.[0] === "Needs you" ? 1 : 0, 0, ["Today", []]);
+  }
   const ask = (session: Session, to: "end" | "delete") => {
     setAsked({ session, to });
     setAsking(true);
@@ -121,24 +133,35 @@ function Sessions({ space }: { space: string }) {
           </button>
         </p>
       )}
-      {fork.isError && (
-        <p className={styles.note} role="alert">
-          Not forked: {fork.error.message}
-        </p>
-      )}
-      {sessions.isSuccess && listed.length === 0 && (
+      {sessions.isSuccess && listed.length === 0 && coming.length === 0 && (
         <p className={styles.note}>
           {archived ? "No archived sessions" : "No sessions"}
         </p>
       )}
-      {groups(listed, me).map(([name, group]) => (
+      {grouped.map(([name, group]) => (
         <section key={name} aria-label={name}>
           <h2>{name}</h2>
+          {name === "Today" &&
+            coming.map((session) => (
+              <div key={`fork ${session.id}`} className={styles.line}>
+                <Link
+                  to="/s/$space/chat/$session/fork"
+                  params={{ space, session: session.id }}
+                  className={styles.row}
+                >
+                  <Mark small name={names.get(session.agent_id) ?? "?"} />
+                  <span className={styles.title}>{forkTitle(session)}</span>
+                  <Dot state="running" silent />
+                </Link>
+              </div>
+            ))}
           {group.map((session) => (
             <div key={session.id} className={styles.line}>
               <Link
                 to="/s/$space/chat/$session"
                 params={{ space, session: session.id }}
+                // Not the session's when its fork is shown at its address.
+                activeOptions={{ exact: true }}
                 className={styles.row}
                 data-ended={session.ended_at ? "" : undefined}
               >
@@ -150,7 +173,7 @@ function Sessions({ space }: { space: string }) {
               </Link>
               <More
                 session={session}
-                forking={fork.isPending}
+                forking={forking.some((other) => other.id === session.id)}
                 onFork={() => fork.mutate(session)}
                 onAsk={(to) => ask(session, to)}
               />

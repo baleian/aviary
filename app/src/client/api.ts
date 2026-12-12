@@ -606,11 +606,16 @@ export class Api {
   }
 
   // Opens a session that goes on from the session's last turn, with copies
-  // of its turns and its sandbox, and resolves with it. The API refuses while
-  // a turn of the session has not ended, and once the snapshot of an ended
-  // session is no longer kept.
-  fork(id: string): Promise<Session> {
-    return this.#send("POST", `/v1/sessions/${encodeURIComponent(id)}/fork`);
+  // of its turns and its sandbox, and resolves with it: under title, or the
+  // session's title without one. The API refuses while a turn of the session
+  // has not ended, and once the snapshot of an ended session is no longer
+  // kept.
+  fork(id: string, title?: string): Promise<Session> {
+    return this.#send(
+      "POST",
+      `/v1/sessions/${encodeURIComponent(id)}/fork`,
+      title === undefined ? undefined : { body: { title } },
+    );
   }
 
   // Ends the session, which deletes its sandbox. The API refuses while a

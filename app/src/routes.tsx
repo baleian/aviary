@@ -42,7 +42,10 @@ import {
   NoSuchSession,
 } from "./surfaces/chat/Conversation.tsx";
 import { NewChat } from "./surfaces/chat/NewChat.tsx";
-import { SessionPanels } from "./surfaces/chat/panels/SessionPanels.tsx";
+import {
+  ForkingPanels,
+  SessionPanels,
+} from "./surfaces/chat/panels/SessionPanels.tsx";
 import type { Terminals } from "./surfaces/chat/panels/terminals.ts";
 import { sessionQuery, turnsQuery } from "./surfaces/chat/queries.ts";
 import {
@@ -389,21 +392,43 @@ const newChat = createRoute({
   component: NewChat,
 });
 
+// Reads the session with its newest turns, and the agents of the space,
+// which has no such session unless one of them is the session's agent.
+async function readSession(
+  { api, queryClient }: Context,
+  space: string,
+  id: string,
+) {
+  const [session, agents] = await Promise.all([
+    found(queryClient.ensureQueryData(sessionQuery(api, id))),
+    queryClient.ensureQueryData(agentsQuery(api, space)),
+  ]);
+  if (!agents.some((agent) => agent.id === session.agent_id)) {
+    throw notFound();
+  }
+  await queryClient.ensureInfiniteQueryData(turnsQuery(api, id));
+}
+
 // A session, which is at the address of the space that its agent is in.
 const conversation = createRoute({
   getParentRoute: () => chat,
   path: "$session",
-  loader: async ({ context: { api, queryClient }, params }) => {
-    const [session, agents] = await Promise.all([
-      found(queryClient.ensureQueryData(sessionQuery(api, params.session))),
-      queryClient.ensureQueryData(agentsQuery(api, params.space)),
-    ]);
-    if (!agents.some((agent) => agent.id === session.agent_id)) {
-      throw notFound();
-    }
-    await queryClient.ensureInfiniteQueryData(turnsQuery(api, params.session));
-  },
+  loader: ({ context, params }) =>
+    readSession(context, params.space, params.session),
   component: SessionPanels,
+  pendingComponent: () => <Waiting title="Loading the conversation" />,
+  notFoundComponent: NoSuchSession,
+  errorComponent: ConversationFailed,
+});
+
+// A fork of a session while the server makes it, until the fork takes its
+// place.
+const forking = createRoute({
+  getParentRoute: () => chat,
+  path: "$session/fork",
+  loader: ({ context, params }) =>
+    readSession(context, params.space, params.session),
+  component: ForkingPanels,
   pendingComponent: () => <Waiting title="Loading the conversation" />,
   notFoundComponent: NoSuchSession,
   errorComponent: ConversationFailed,
@@ -469,7 +494,7 @@ const routeTree = root.addChildren([
         providers.addChildren([newProvider, provider]),
         mcpServers.addChildren([newMcpServer, mcpServer]),
       ]),
-      chat.addChildren([chatIndex, newChat, conversation]),
+      chat.addChildren([chatIndex, newChat, conversation, forking]),
     ]),
     settings.addChildren([settingsIndex, appearance, account]),
     elsewhere,
