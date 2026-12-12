@@ -1,6 +1,8 @@
 import { Menu } from "@base-ui/react/menu";
 import {
+  keepPreviousData,
   useInfiniteQuery,
+  useQuery,
   useQueryClient,
   useSuspenseQuery,
 } from "@tanstack/react-query";
@@ -22,6 +24,7 @@ import {
   PenLine,
   Plus,
   RotateCw,
+  Search,
   SquarePen,
   Trash2,
 } from "lucide-react";
@@ -29,6 +32,7 @@ import {
   createContext,
   type DragEvent,
   useContext,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -59,6 +63,14 @@ import {
   upload,
 } from "./uploads.ts";
 import { Viewer } from "./Viewer.tsx";
+
+// How long the person has written nothing for when what they look for is
+// read, in milliseconds.
+const settles = 200;
+
+// Where a line that is no entry begins, as the entries of the workspace
+// do.
+const aside = { paddingLeft: 12 };
 
 // The directory that holds what is at the path.
 const above = (path: string) =>
@@ -108,6 +120,10 @@ interface Tree {
   pick: (directory: string, what: "files" | "folder") => void;
   // The directory that files are dragged over, to be dropped into.
   over?: string;
+  // The entry that was gone to from what was found, by its path, until
+  // its line has come into view: arrived tells that it has.
+  reached?: string;
+  arrived: () => void;
 }
 
 const TreeContext = createContext<Tree | null>(null);
@@ -147,6 +163,23 @@ export function FilesPanel() {
       else next.delete(path);
       return { ...all, [id]: next };
     });
+  // What the person looks for by its name, in the session that they wrote
+  // it for, and what the workspace has of it once they have stopped
+  // writing.
+  const [finding, setFinding] = useState({ session: id, words: "" });
+  const words = finding.session === id ? finding.words : "";
+  const find = (words: string) => setFinding({ session: id, words });
+  const sought = useSettled(words.trim(), settles);
+  const found = useQuery({
+    queryKey: ["workspace-found", id, sought],
+    queryFn: ({ signal }) => api.found(id, sought, signal),
+    enabled: sought !== "" && !none,
+    // What was found of the letters before shows until the next is.
+    placeholderData: keepPreviousData,
+    staleTime: Infinity,
+    retry: false,
+  });
+  const [reached, setReached] = useState<string>();
   const [viewed, setViewed] = useState<Shown>();
   const [saving, setSaving] = useState<string>();
   const [failed, setFailed] = useState<string>();
@@ -320,6 +353,9 @@ export function FilesPanel() {
         into.current = directory;
         (what === "files" ? filesInput : folderInput).current?.click();
       },
+      // A line comes into view only once the tree shows again.
+      reached: words.trim() === "" ? reached : undefined,
+      arrived: () => setReached(undefined),
     }),
     [
       api,
@@ -333,8 +369,29 @@ export function FilesPanel() {
       files,
       filing,
       showFile,
+      words,
+      reached,
     ],
   );
+
+  // Goes to what was found: a file opens, and a directory shows in the
+  // tree, where the directories above either are open then.
+  const go = (entry: Entry) => {
+    const path = entry.path!;
+    const directory = entry.type === "directory";
+    setOpened((all) => {
+      const next = new Set(all[id]);
+      const parts = path.split("/");
+      for (let depth = 1; depth < parts.length; depth++) {
+        next.add(parts.slice(0, depth).join("/"));
+      }
+      if (directory) next.add(path);
+      return { ...all, [id]: next };
+    });
+    setReached(path);
+    if (directory) find("");
+    else tree.view(path, entry);
+  };
 
   return (
     <section className={`${sheet.sheet} ${styles.files}`} aria-label="Files">
@@ -381,13 +438,65 @@ export function FilesPanel() {
         <p className={styles.none}>{none}</p>
       ) : (
         <TreeContext.Provider value={tree}>
+          <label className={styles.find}>
+            <Icon glyph={Search} />
+            <input
+              aria-label="Find a file"
+              placeholder="Find"
+              autoComplete="off"
+              spellCheck={false}
+              value={words}
+              onChange={({ currentTarget }) => find(currentTarget.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") find("");
+                // Enter goes to the first that was found of what is
+                // written.
+                const first = found.data?.entries[0];
+                if (
+                  event.key === "Enter" &&
+                  first &&
+                  sought === words.trim() &&
+                  !found.isPlaceholderData
+                ) {
+                  go(first);
+                }
+              }}
+            />
+          </label>
           {failed && (
             <p className={styles.failed} role="alert">
               {failed}
             </p>
           )}
+          {words.trim() !== "" && (
+            <div className={styles.tree}>
+              {found.data ? (
+                <Found
+                  entries={found.data.entries}
+                  truncated={found.data.truncated}
+                  onGo={go}
+                />
+              ) : found.isError ? (
+                <p className={styles.state} style={aside} role="alert">
+                  {found.error instanceof ApiError &&
+                  found.error.code === "no_room"
+                    ? "No worker has room for the sandbox"
+                    : `Not read: ${found.error.message}`}
+                  <button type="button" onClick={() => void found.refetch()}>
+                    Try again
+                  </button>
+                </p>
+              ) : (
+                <p className={styles.state} style={aside}>
+                  <Dot state="running" silent />
+                  Finding
+                </p>
+              )}
+            </div>
+          )}
           <div
             className={styles.tree}
+            hidden={words.trim() !== ""}
             data-over={over === "" || undefined}
             onDragOver={(event) => {
               if (!carries(event)) return;
@@ -525,6 +634,75 @@ export function FilesPanel() {
       )}
     </section>
   );
+}
+
+// What the workspace has whose name has what the person looks for: a line
+// each, with the directory that it is in.
+function Found({
+  entries,
+  truncated,
+  onGo,
+}: {
+  entries: Entry[];
+  truncated: boolean;
+  onGo: (entry: Entry) => void;
+}) {
+  if (entries.length === 0) {
+    return (
+      <p className={styles.state} style={aside}>
+        None found
+      </p>
+    );
+  }
+  return (
+    <>
+      {entries.map((entry) => {
+        const path = entry.path!;
+        const directory = entry.type === "directory";
+        const kind = kindOf(entry.name);
+        return (
+          <div key={path} className={styles.row}>
+            <button
+              type="button"
+              className={`${styles.entry} ${styles.found}`}
+              disabled={!directory && entry.type !== "file"}
+              title={path}
+              onClick={() => onGo(entry)}
+            >
+              <Icon
+                glyph={
+                  directory
+                    ? Folder
+                    : kind.view === "image"
+                      ? Image
+                      : kind.view === "text"
+                        ? FileText
+                        : File
+                }
+              />
+              <span className={styles.name}>{entry.name}</span>
+              <span className={styles.where}>{above(path)}</span>
+            </button>
+          </div>
+        );
+      })}
+      {truncated && (
+        <p className={styles.state} style={aside}>
+          The first {entries.length} are shown
+        </p>
+      )}
+    </>
+  );
+}
+
+// The value once it has stayed the same for as long, in milliseconds.
+function useSettled<T>(value: T, ms: number): T {
+  const [settled, setSettled] = useState(value);
+  useEffect(() => {
+    const later = setTimeout(() => setSettled(value), ms);
+    return () => clearTimeout(later);
+  }, [value, ms]);
+  return settled;
 }
 
 // What adds to a directory, as the items of a menu: a new file or
@@ -729,12 +907,22 @@ function Row({
   // in the workspace, does not open.
   const opens = directory || entry.type === "file";
   const renamed = naming && "rename" in naming && naming.rename === path;
+  // The line that was gone to comes into view.
+  const line = useRef<HTMLDivElement>(null);
+  const reached = tree.reached === path;
+  const { arrived } = tree;
+  useEffect(() => {
+    if (!reached) return;
+    line.current?.scrollIntoView?.({ block: "nearest" });
+    arrived();
+  }, [reached, arrived]);
   return (
     <>
       {renamed ? (
         <Name was={entry.name} depth={depth} />
       ) : (
         <div
+          ref={line}
           className={styles.row}
           data-path={path}
           data-directory={directory ? "" : undefined}

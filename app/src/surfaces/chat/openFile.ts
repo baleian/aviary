@@ -76,11 +76,12 @@ export function fileQuery(api: Api, session: string, path: string) {
   };
 }
 
-// Reads the session's workspace again: the directories that show, and the
-// file that is open.
+// Reads the session's workspace again: the directories that show, what
+// was found in it, and the file that is open.
 export function reread(queryClient: QueryClient, session: string) {
   return Promise.all([
     queryClient.invalidateQueries({ queryKey: ["workspace", session] }),
+    queryClient.invalidateQueries({ queryKey: ["workspace-found", session] }),
     queryClient.invalidateQueries({ queryKey: ["workspace-file", session] }),
   ]);
 }

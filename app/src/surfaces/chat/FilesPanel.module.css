@@ -26,6 +26,36 @@
   justify-content: flex-end;
 }
 
+/* Where the person writes what they look for by name. */
+.find {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  margin: 0 8px 8px;
+  padding: 0 8px;
+  border-radius: var(--r-control);
+  background: var(--fill);
+  color: var(--ink-3);
+
+  & input {
+    flex: 1;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    outline: 0;
+    background: none;
+    color: var(--ink-1);
+    font: var(--text);
+    letter-spacing: inherit;
+
+    &::placeholder {
+      color: var(--ink-4);
+    }
+  }
+}
+
 /* Why there are no files to show. */
 .none {
   margin: 0;
@@ -99,6 +129,27 @@
   &:disabled {
     color: var(--ink-3);
   }
+}
+
+/* A line of what was found: the name, and after it the directory, which
+   gives way to it. */
+.found {
+  padding-left: 10px;
+
+  & .name {
+    flex: none;
+    max-width: 70%;
+  }
+}
+
+.where {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink-3);
+  font: var(--text-small);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* Where a directory's mark is: it turns as the directory opens. */

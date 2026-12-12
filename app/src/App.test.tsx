@@ -2706,6 +2706,67 @@ test("opens a file of a session's sandbox beside the conversation, where its tex
   expect(within(file()).queryByRole("button", { name: "Save" })).toBeNull();
 });
 
+test("finds the files of a session's sandbox by name, and goes to what was found", async () => {
+  const user = userEvent.setup();
+  open("/s/platform/agents");
+  await user.click(await screen.findByRole("link", { name: /웹훅 발송/ }));
+  const session = await screen.findByRole("region", {
+    name: "웹훅 발송에 재시도와 백오프 넣기",
+  });
+  await user.click(within(session).getByRole("button", { name: "Files" }));
+  const files = await screen.findByRole("region", { name: "Files" });
+  await within(files).findByRole("button", { name: "docs" });
+  const find = within(files).getByRole<HTMLInputElement>("textbox", {
+    name: "Find a file",
+  });
+
+  // What has the letters in its name, each with the directory that it is
+  // in, in the place of the tree.
+  await user.type(find, "SENDER");
+  const found = await within(files).findByRole("button", {
+    name: /^sender\.go/,
+  });
+  expect(found.textContent).toBe("sender.gowebhooks");
+  expect(
+    within(files).getByRole("button", { name: /^sender_test\.go/ }),
+  ).toBeTruthy();
+  expect(within(files).queryByRole("button", { name: "docs" })).toBeNull();
+
+  // A file that was found opens, and the tree shows where it is once
+  // nothing is looked for.
+  await user.click(found);
+  await within(await screen.findByRole("region", { name: "File" })).findByRole(
+    "textbox",
+    { name: "sender.go" },
+  );
+  await user.clear(find);
+  expect(
+    (
+      await within(files).findByRole("button", { name: "sender.go" })
+    ).getAttribute("aria-current"),
+  ).toBe("true");
+  expect(
+    within(files)
+      .getByRole("button", { name: "webhooks" })
+      .getAttribute("aria-expanded"),
+  ).toBe("true");
+
+  // Enter goes to the first that was found. A directory shows in the
+  // tree, open.
+  await user.type(find, "cases");
+  await within(files).findByRole("button", { name: /^cases/ });
+  await user.keyboard("{Enter}");
+  expect(find.value).toBe("");
+  await within(files).findByRole("button", { name: "case-0001.json" });
+
+  // Escape leaves what is looked for.
+  await user.type(find, "no such thing");
+  expect(await within(files).findByText("None found")).toBeTruthy();
+  await user.keyboard("{Escape}");
+  expect(find.value).toBe("");
+  expect(within(files).getByRole("button", { name: "docs" })).toBeTruthy();
+});
+
 test("shows the files of a session to those who may not act in it, without what changes them", async () => {
   const user = userEvent.setup();
   open("/s/platform/chat/new");
