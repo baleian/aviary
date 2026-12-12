@@ -7,6 +7,7 @@
 //!   POST /turns/{turn}/cancel                cancels the turn
 //!   PUT  /turns/{turn}/approvals/{request}   answers an approval request
 //!   PUT  /files/{path}                       writes a file of a message
+//!   …    /workspace…                         reads and changes the workspace
 //!   GET  /exec                               runs a command over a WebSocket
 //!   GET  /healthz                            answers once the runner serves
 //!
@@ -14,10 +15,11 @@
 //! given as they are. The files that the message names are written into the
 //! home before the turn, and its prompt links them.
 //!
-//! Every request is idempotent, so a caller can retry one whose outcome it
-//! does not know. Requests from the runner's own sandbox are refused, so that
-//! the agent cannot start or cancel turns, or answer its own approval
-//! requests.
+//! A request can be retried by a caller that does not know its outcome:
+//! all are idempotent but those that move a workspace entry or write a file
+//! on a condition, which are refused the second time. Requests from the
+//! runner's own sandbox are refused, so that the agent cannot start or cancel
+//! turns, or answer its own approval requests.
 //!
 //! A permission request from the harness becomes an approval request of the
 //! turn, which waits until a person answers it or the turn is cancelled or
@@ -74,6 +76,7 @@ mod harness;
 mod mcp;
 mod proxy;
 mod turn;
+mod workspace;
 
 const ADDRESS: &str = "AVIARY_RUNNER_ADDRESS";
 
@@ -128,6 +131,18 @@ async fn serve() -> Result<(), Box<dyn Error>> {
             "/files/{*path}",
             put(files::receive).layer(DefaultBodyLimit::disable()),
         )
+        .route("/workspace", get(workspace::list).delete(workspace::delete))
+        // No limit here: whoever passes a file on limits its size.
+        .route(
+            "/workspace/content",
+            get(workspace::read)
+                .put(workspace::write)
+                .layer(DefaultBodyLimit::disable()),
+        )
+        .route("/workspace/directory", put(workspace::make))
+        .route("/workspace/move", post(workspace::rename))
+        .route("/workspace/search", get(workspace::search))
+        .route("/workspace/archive", get(workspace::archive))
         .route("/exec", get(exec::exec))
         .route("/healthz", get(healthy))
         .with_state(runner.clone());

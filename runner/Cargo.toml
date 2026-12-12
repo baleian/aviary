@@ -6,7 +6,7 @@ publish = false
 
 [dependencies]
 agent-client-protocol = { version = "5.2.0", features = ["process", "unstable_end_turn_token_usage"] }
-axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio", "ws"] }
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
 form_urlencoded = "1.2.2"
 futures = { version = "0.3.34", default-features = false, features = ["async-await", "std"] }
 http-body-util = "0.1.5"
@@ -17,8 +17,12 @@ pty-process = { version = "0.5.4", features = ["async"] }
 seccompiler = "0.5.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+time = { version = "0.3.55", default-features = false, features = ["std"] }
 tokio = { version = "1.54.1", features = ["io-util", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-util = { version = "0.7.20", features = ["compat", "io", "io-util"] }
+tower-http = { version = "0.7.1", default-features = false, features = ["fs"] }
+walkdir = "2.5.1"
+zip = { version = "9.8.2", default-features = false, features = ["deflate-flate2-zlib-rs", "time"] }
 
 [dev-dependencies]
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "stream"] }
