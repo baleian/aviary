@@ -893,3 +893,18 @@ test("attaches files to a message, and shows them in the conversation", async ()
   await user.click(screen.getByRole("button", { name: "Close" }));
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 });
+
+test("copies what the agent said last in a turn that completed", async () => {
+  const user = userEvent.setup();
+  open("/s/platform/agents");
+  await user.click(await screen.findByRole("link", { name: /웹훅 발송/ }));
+  const session = await screen.findByRole("region", {
+    name: "웹훅 발송에 재시도와 백오프 넣기",
+  });
+  const [first] = within(session).getAllByRole("article");
+  await user.click(within(first!).getByRole("button", { name: "Copy" }));
+  const copied = await navigator.clipboard.readText();
+  expect(copied).toMatch(/^어젯밤 23:41부터[\s\S]*고칠까요\?$/);
+  expect(copied).not.toContain("로그에서 실패한 요청을");
+  expect(within(first!).getByRole("button", { name: "Copied" })).toBeTruthy();
+});

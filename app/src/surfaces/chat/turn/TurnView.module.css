@@ -107,6 +107,12 @@
   }
 }
 
+/* The things done with a turn sit closer to one another than to what it
+   took. */
+.act + .act {
+  margin-left: -4px;
+}
+
 /* Where something that the agent names is, as what it says has its links. */
 .state a {
   color: var(--sky-deep);
