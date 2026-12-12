@@ -49,6 +49,10 @@ the harness continues where it left off.
 
 ## Fork a session
 
+```bash
+aviary sessions fork 0193a8b0-4f1c-7b22-8e6d-91a3c5f7e2b4
+```
+
 A fork is a new session that goes on from the last turn of another, with
 its conversation, the agent's memory and the files in its sandbox. From
 then on the two go their own ways: fork a session to try another direction

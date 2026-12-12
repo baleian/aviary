@@ -79,6 +79,9 @@ func (r *registry) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 		}})
 	case "GET /v1/sessions/s1":
 		json.NewEncoder(w).Encode(v1.Session{ID: "s1", ActiveAt: time.UnixMicro(1733480000123456).UTC()})
+	case "POST /v1/sessions/s1/fork":
+		w.WriteHeader(http.StatusCreated)
+		json.NewEncoder(w).Encode(v1.Session{ID: "s2", Title: "Release notes", ForkedFrom: "s1"})
 	case "POST /v1/providers", "POST /v1/agents", "POST /v1/mcp-servers":
 		body, _ := io.ReadAll(request.Body)
 		r.mu.Lock()
@@ -236,6 +239,19 @@ func TestUpdatingWhatWasRead(t *testing.T) {
 	fake.mu.Unlock()
 	if agent.Name != "renamed" || agent.Model != "a-model" || matched != `"1733480000123456"` {
 		t.Errorf("agent sent = %s with If-Match %q, want the agent as read, renamed, with its version", sent, matched)
+	}
+}
+
+// sessions fork shows the session that goes on from the one that it names.
+func TestForkingASession(t *testing.T) {
+	server := httptest.NewServer(&registry{sent: map[string]json.RawMessage{}})
+	defer server.Close()
+	out, err := run(t, server.URL, "sessions", "fork", "s1")
+	if err != nil || !strings.Contains(out, "s2") || !strings.Contains(out, "Release notes") {
+		t.Errorf("sessions fork: %q, %v; want the fork", out, err)
+	}
+	if _, err := run(t, server.URL, "sessions", "fork", "s9"); err == nil {
+		t.Error("sessions fork of no session succeeded")
 	}
 }
 

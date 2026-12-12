@@ -936,6 +936,33 @@ func TestAnAgentsSessions(t *testing.T) {
 	}
 }
 
+// f forks the session under the cursor and opens the fork, and /fork forks
+// the session of a conversation. A session that does not fork says why.
+func TestForkingASession(t *testing.T) {
+	responses := installation()
+	sessions(responses)
+	now := time.Now()
+	forked := v1.Session{Owner: ada, ID: "s3", AgentID: "a1", Title: "Review the release notes", Sandbox: "asleep",
+		CreatedAt: now, ActiveAt: now, ForkedFrom: "s1", LastTurn: &v1.Turn{ID: "t4", Seq: 2, State: "failed"}}
+	responses["POST /v1/sessions/s1/fork"] = forked
+	responses["GET /v1/sessions/s3"] = forked
+	responses["GET /v1/sessions/s3/turns?limit=50"] = responses["GET /v1/sessions/s1/turns?limit=50"]
+	fake, api := serve(t, responses)
+	a := open(t, api, "team-a")
+	press(t, a, "a", "enter", "f")
+	// The fork's conversation, whose sandbox sleeps.
+	shows(t, a, "reviewer · Review the release notes", "○ asleep", "ada › Review the release notes")
+	if !fake.called("POST /v1/sessions/s1/fork") {
+		t.Error("the session was not forked")
+	}
+
+	fake.set("POST /v1/sessions/s1/fork", refusal{http.StatusConflict, v1.Error{Code: "session_busy", Message: "the session has an unfinished turn"}})
+	press(t, a, "esc", "enter")
+	typing(t, a, "/fork")
+	press(t, a, "enter")
+	shows(t, a, "the session has an unfinished turn")
+}
+
 // The agent's sessions show whose they are, and m lists only one's own.
 func TestMineOrAllSessions(t *testing.T) {
 	responses := installation()

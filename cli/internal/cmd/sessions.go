@@ -13,7 +13,7 @@ import (
 )
 
 func sessionsCommand(o *options) *cobra.Command {
-	command := &cobra.Command{Use: "sessions", Short: "List, title and end the sessions of agents"}
+	command := &cobra.Command{Use: "sessions", Short: "List, title, fork and end the sessions of agents"}
 	show := func(command *cobra.Command, value any, sessions ...v1.Session) error {
 		var rows [][]string
 		for _, s := range sessions {
@@ -111,6 +111,19 @@ func sessionsCommand(o *options) *cobra.Command {
 		RunE: func(command *cobra.Command, args []string) error {
 			return o.run(command, func(ctx context.Context, api *client.Client) error {
 				session, err := api.Session(ctx, args[0])
+				if err != nil {
+					return err
+				}
+				return show(command, session, session)
+			})
+		},
+	}, &cobra.Command{
+		Use:   "fork SESSION",
+		Short: "Fork a session by its ID: open a session that goes on from its last turn",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(command *cobra.Command, args []string) error {
+			return o.run(command, func(ctx context.Context, api *client.Client) error {
+				session, err := api.ForkSession(ctx, args[0])
 				if err != nil {
 					return err
 				}

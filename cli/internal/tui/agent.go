@@ -130,6 +130,8 @@ func (s *agentScreen) update(msg tea.Msg) tea.Cmd {
 			return refused(msg.err)
 		}
 		return tea.Batch(told(msg.notice), s.load())
+	case forkedMsg:
+		return msg.open(s.env, s.space, s.agent)
 	case tea.KeyPressMsg:
 		if s.deleted {
 			return nil
@@ -167,6 +169,10 @@ func (s *agentScreen) update(msg tea.Msg) tea.Cmd {
 			}
 		case "n":
 			return push(newChat(s.env, s.space, s.agent, v1.Session{}))
+		case "f":
+			if at := s.list.index(); at >= 0 {
+				return fork(s.env, s, s.shown[at])
+			}
 		case "a":
 			s.ended = !s.ended
 			s.show()
@@ -423,7 +429,7 @@ func (s *agentScreen) hints() []hint {
 	if s.list.filtering {
 		return filterHints()
 	}
-	hints := []hint{{"n", "new session"}, {"enter", "open"}, {"/", "filter"}, {"x", "end"}, {"a", "ended too"}}
+	hints := []hint{{"n", "new session"}, {"enter", "open"}, {"/", "filter"}, {"f", "fork"}, {"x", "end"}, {"a", "ended too"}}
 	if s.env.me.Kind == "person" {
 		hints = append(hints, hint{"m", "mine or all"})
 	}
@@ -436,7 +442,8 @@ func (s *agentScreen) hints() []hint {
 
 func (s *agentScreen) help() []helpSection {
 	return helpOf("Agent", []hint{
-		{"n", "begin a session"}, {"enter", "open the session under the cursor: others' sessions are read-only"}, {"/", "filter by title: enter opens the row, esc clears"}, {"x", "end the session and delete its sandbox"},
+		{"n", "begin a session"}, {"enter", "open the session under the cursor: others' sessions are read-only"}, {"/", "filter by title: enter opens the row, esc clears"},
+		{"f", "fork the session into a new one that goes on from its last turn, and open it"}, {"x", "end the session and delete its sandbox"},
 		{"a", "show the sessions that ended too, or hide them"}, {"m", "list only your sessions, or everyone's"}, {"o", "order the sessions by when they were active last, or began"}, {"t", "retitle the session"}, {"y", "copy the session's ID"}, {"e", "change the agent, for the space's editors"}, {"r", "reload"},
 	}, true)
 }
