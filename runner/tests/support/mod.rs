@@ -188,6 +188,130 @@ impl Session {
             .await
     }
 
+    /// Returns the URL of a workspace request: `at` follows /workspace, and
+    /// `query` is its query string.
+    fn workspace(&self, at: &str, query: &[(&str, &str)]) -> reqwest::Url {
+        let mut url = reqwest::Url::parse(&format!("{}/workspace{at}", self.url)).unwrap();
+        url.query_pairs_mut().extend_pairs(query);
+        url
+    }
+
+    /// Asks for a listing with `at` "", or for search results with `at`
+    /// "/search". Returns the status and the body.
+    pub async fn asked(&self, at: &str, query: &[(&str, &str)]) -> (StatusCode, Value) {
+        let answer = self
+            .answered(self.client.get(self.workspace(at, query)))
+            .await;
+        (answer.status(), answer.json().await.unwrap())
+    }
+
+    /// Reads the workspace file at the path, or a range of it.
+    /// Returns the status, the Content-Range header, and the body.
+    pub async fn content(&self, path: &str, range: Option<&str>) -> (StatusCode, String, Vec<u8>) {
+        let (status, headers, body) = self.read(path, range).await;
+        let told = headers
+            .get("Content-Range")
+            .map(|told| told.to_str().unwrap().to_owned())
+            .unwrap_or_default();
+        (status, told, body)
+    }
+
+    /// Reads the workspace file at the path, or a range of it. Returns the
+    /// status, the headers, and the body.
+    pub async fn read(
+        &self,
+        path: &str,
+        range: Option<&str>,
+    ) -> (StatusCode, reqwest::header::HeaderMap, Vec<u8>) {
+        let mut request = self
+            .client
+            .get(self.workspace("/content", &[("path", path)]));
+        if let Some(range) = range {
+            request = request.header("Range", range);
+        }
+        let answer = self.answered(request).await;
+        (
+            answer.status(),
+            answer.headers().clone(),
+            answer.bytes().await.unwrap().to_vec(),
+        )
+    }
+
+    /// Writes the workspace file at the path. Returns the status and the
+    /// body.
+    pub async fn store(
+        &self,
+        path: &str,
+        content: impl Into<reqwest::Body>,
+    ) -> (StatusCode, Value) {
+        self.store_if(path, content, &[]).await
+    }
+
+    /// Writes the workspace file at the path, with the headers, which tell
+    /// what the write requires. Returns the status and the body.
+    pub async fn store_if(
+        &self,
+        path: &str,
+        content: impl Into<reqwest::Body>,
+        headers: &[(&str, &str)],
+    ) -> (StatusCode, Value) {
+        let url = self.workspace("/content", &[("path", path)]);
+        let mut request = self.client.put(url).body(content);
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        let answer = self.answered(request).await;
+        (answer.status(), answer.json().await.unwrap())
+    }
+
+    /// Makes the workspace directory at the path. Returns the status and
+    /// the body.
+    pub async fn make(&self, path: &str) -> (StatusCode, Value) {
+        let url = self.workspace("/directory", &[("path", path)]);
+        let answer = self.answered(self.client.put(url)).await;
+        (answer.status(), answer.json().await.unwrap())
+    }
+
+    /// Deletes what is at the path of the workspace. Returns the status,
+    /// and the body of a refusal.
+    pub async fn delete(&self, path: &str) -> (StatusCode, Value) {
+        let url = self.workspace("", &[("path", path)]);
+        let answer = self.answered(self.client.delete(url)).await;
+        let status = answer.status();
+        (status, answer.json().await.unwrap_or(Value::Null))
+    }
+
+    /// Moves what is at `from` in the workspace to `to`. Returns the status
+    /// and the body.
+    pub async fn rename(&self, from: &str, to: &str) -> (StatusCode, Value) {
+        let url = self.workspace("/move", &[("from", from), ("to", to)]);
+        let answer = self.answered(self.client.post(url)).await;
+        (answer.status(), answer.json().await.unwrap())
+    }
+
+    /// Reads the workspace directory at the path as an archive.
+    /// Returns the status, the Content-Type header, and the body.
+    pub async fn archive(&self, path: &str) -> (StatusCode, String, Vec<u8>) {
+        let url = self.workspace("/archive", &[("path", path)]);
+        let answer = self.answered(self.client.get(url)).await;
+        let told = answer.headers()["Content-Type"]
+            .to_str()
+            .unwrap()
+            .to_owned();
+        (
+            answer.status(),
+            told,
+            answer.bytes().await.unwrap().to_vec(),
+        )
+    }
+
+    async fn answered(&self, request: reqwest::RequestBuilder) -> reqwest::Response {
+        time::timeout(PATIENCE, request.send())
+            .await
+            .expect("timed out waiting for the runner")
+            .unwrap()
+    }
+
     async fn sent(&self, request: reqwest::RequestBuilder) -> StatusCode {
         time::timeout(PATIENCE, request.send())
             .await

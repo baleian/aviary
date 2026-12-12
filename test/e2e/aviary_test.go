@@ -1,6 +1,8 @@
 package e2e
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -67,6 +69,7 @@ func TestAviary(t *testing.T) {
 			"a client follows a space and a session":       follows,
 			"a message gives the agent a file":             files,
 			"a terminal wakes a sleeping sandbox":          terminal,
+			"a session's workspace is read and changed":    workspace,
 		} {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
@@ -639,6 +642,148 @@ func execute(t *testing.T, session string, tty bool, command ...string) (output,
 		case 3:
 			status = string(data[1:])
 		}
+	}
+}
+
+// asked sends a request about the workspace of the session: at follows the
+// workspace's path, and header holds a name and a value by turns. It returns
+// the status, the headers and the body of the answer.
+func asked(t *testing.T, method, session, at string, body io.Reader, header ...string) (int, http.Header, []byte) {
+	t.Helper()
+	sent, err := http.NewRequestWithContext(ctx, method, apiURL+"/v1/sessions/"+session+"/workspace"+at, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i+1 < len(header); i += 2 {
+		sent.Header.Set(header[i], header[i+1])
+	}
+	response, err := http.DefaultClient.Do(sent)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, at, err)
+	}
+	defer response.Body.Close()
+	answer, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, at, err)
+	}
+	return response.StatusCode, response.Header, answer
+}
+
+// The workspace of a session's sandbox is read and changed over the API.
+// What a command wrote there is listed, found, read and sent as a ZIP file,
+// and a command finds what the API wrote, moved and deleted. A request
+// wakes a sandbox that sleeps, and a link is followed only in the
+// workspace.
+func workspace(t *testing.T) {
+	c := talk(t, agentOf(t, harnesses[0]))
+	c.run("say hello")
+	made := "mkdir -p src/util && printf 'package main' > src/main.go && printf 'package util' > src/util/strings.go && " +
+		"printf '# Read me' > README.md && ln -s README.md latest && ln -s /etc/passwd elsewhere && echo made"
+	if output, status := execute(t, c.session, false, "sh", "-c", made); output != "made\n" {
+		t.Fatalf("the command that makes the files printed %q and ended with %s", output, status)
+	}
+	asleep := func() bool { return sessionOf(t, c.session).Sandbox == "asleep" }
+	eventually(t, 2*time.Minute, "the idle session's sandbox did not sleep", asleep)
+
+	// A listing wakes the sandbox: its directories first, and each kind by
+	// name. A link is as what it names in the workspace, or a link.
+	var listed v1.WorkspaceListing
+	status, _, answer := asked(t, "GET", c.session, "", nil)
+	if status != http.StatusOK || json.Unmarshal(answer, &listed) != nil {
+		t.Fatalf("list the workspace of a sandbox that sleeps: %d %s", status, answer)
+	}
+	var names []string
+	for _, entry := range listed.Entries {
+		names = append(names, entry.Name+" "+entry.Type)
+	}
+	if want := "src directory, elsewhere symlink, latest file, README.md file"; strings.Join(names, ", ") != want {
+		t.Errorf("the workspace lists %v, want %s", names, want)
+	}
+	if sandbox := sessionOf(t, c.session).Sandbox; sandbox != "awake" {
+		t.Errorf("the sandbox whose workspace was listed is %q, want awake", sandbox)
+	}
+	readme := listed.Entries[len(listed.Entries)-1]
+	if readme.Size == nil || *readme.Size != 9 || readme.Version == "" || time.Since(readme.ModifiedAt) > time.Hour {
+		t.Errorf("the entry of README.md = %+v", readme)
+	}
+
+	var found v1.WorkspaceFound
+	if status, _, answer := asked(t, "GET", c.session, "/search?query=STRINGS", nil); status != http.StatusOK ||
+		json.Unmarshal(answer, &found) != nil || len(found.Entries) != 1 || found.Entries[0].Path != "src/util/strings.go" {
+		t.Errorf("a search for STRINGS: %d %s", status, answer)
+	}
+
+	// A file whole, with its version, and by a range. Not one that a link
+	// names outside the workspace.
+	status, header, answer := asked(t, "GET", c.session, "/content?path=README.md", nil)
+	if status != http.StatusOK || string(answer) != "# Read me" || header.Get("ETag") != `"`+readme.Version+`"` {
+		t.Errorf("read README.md: %d %q, ETag %s, want the version %s", status, answer, header.Get("ETag"), readme.Version)
+	}
+	if status, header, answer := asked(t, "GET", c.session, "/content?path=src/main.go", nil, "Range", "bytes=8-"); status != http.StatusPartialContent ||
+		string(answer) != "main" || header.Get("Content-Range") != "bytes 8-11/12" {
+		t.Errorf("a range of src/main.go: %d %q %s", status, answer, header.Get("Content-Range"))
+	}
+	if status, _, answer := asked(t, "GET", c.session, "/content?path=elsewhere", nil); status != http.StatusNotFound {
+		t.Errorf("read a link that leaves the workspace: %d %s", status, answer)
+	}
+
+	// A directory as a ZIP file.
+	status, header, answer = asked(t, "GET", c.session, "/archive?path=src", nil)
+	packed, err := zip.NewReader(bytes.NewReader(answer), int64(len(answer)))
+	if status != http.StatusOK || err != nil {
+		t.Fatalf("the archive of src: %d %s, %v", status, header.Get("Content-Type"), err)
+	}
+	contents := map[string]string{}
+	for _, file := range packed.File {
+		if opened, err := file.Open(); err == nil {
+			content, _ := io.ReadAll(opened)
+			opened.Close()
+			contents[file.Name] = string(content)
+		}
+	}
+	if contents["src/main.go"] != "package main" || contents["src/util/strings.go"] != "package util" {
+		t.Errorf("the archive of src has %v", contents)
+	}
+
+	// A file is written, and replaced only as it was read. One that is
+	// larger than a request to the runner at once goes through too.
+	large := make([]byte, 8<<20)
+	if _, err := rand.Read(large); err != nil {
+		t.Fatal(err)
+	}
+	for at, content := range map[string][]byte{"notes/todo.md": []byte("first"), "data/large.bin": large} {
+		if status, _, answer := asked(t, "PUT", c.session, "/content?path="+at, bytes.NewReader(content)); status != http.StatusCreated {
+			t.Fatalf("write %s: %d %s", at, status, answer)
+		}
+	}
+	if status, _, answer := asked(t, "GET", c.session, "/content?path=data/large.bin", nil); status != http.StatusOK || !bytes.Equal(answer, large) {
+		t.Errorf("read the large file back: %d, %d bytes", status, len(answer))
+	}
+	if status, _, answer := asked(t, "PUT", c.session, "/content?path=README.md", strings.NewReader("# Mine"), "If-Match", `"`+readme.Version+`"`); status != http.StatusOK {
+		t.Errorf("write README.md as it was read: %d %s", status, answer)
+	}
+	if status, _, answer := asked(t, "PUT", c.session, "/content?path=README.md", strings.NewReader("# Stale"), "If-Match", `"`+readme.Version+`"`); status != http.StatusPreconditionFailed {
+		t.Errorf("write README.md with the version that it had: %d %s", status, answer)
+	}
+
+	// A directory is made, a file moves, and a directory goes with what it
+	// holds.
+	if status, _, answer := asked(t, "PUT", c.session, "/directory?path=drafts/old", nil); status != http.StatusCreated {
+		t.Errorf("make a directory: %d %s", status, answer)
+	}
+	if status, _, answer := asked(t, "POST", c.session, "/move", strings.NewReader(`{"from": "notes/todo.md", "to": "drafts/todo.md"}`), "Content-Type", "application/json"); status != http.StatusOK {
+		t.Errorf("move a file: %d %s", status, answer)
+	}
+	if status, _, answer := asked(t, "DELETE", c.session, "?path=src", nil); status != http.StatusNoContent {
+		t.Errorf("delete a directory: %d %s", status, answer)
+	}
+	seen := "cat README.md; echo; cat drafts/todo.md; echo; ls -d src notes/todo.md drafts/old 2>/dev/null; wc -c < data/large.bin"
+	if output, _ := execute(t, c.session, false, "sh", "-c", seen); output != "# Mine\nfirst\ndrafts/old\n8388608\n" {
+		t.Errorf("a command finds %q in the workspace", output)
+	}
+	// The files of the agent's user are the command's to change.
+	if output, _ := execute(t, c.session, false, "sh", "-c", "echo more >> drafts/todo.md && rm data/large.bin && echo changed"); output != "changed\n" {
+		t.Errorf("a command that changes what the API wrote printed %q", output)
 	}
 }
 
