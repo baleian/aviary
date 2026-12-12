@@ -95,6 +95,11 @@
     background: var(--fill);
   }
 
+  /* The entry that is dragged to another directory. */
+  &[data-moving] {
+    opacity: 0.5;
+  }
+
   /* The file that is open beside the conversation. */
   &:has(> [aria-current]) {
     background: var(--fill-2);

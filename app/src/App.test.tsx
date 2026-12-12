@@ -1,6 +1,7 @@
 import { createMemoryHistory } from "@tanstack/react-router";
 import {
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -2888,6 +2889,88 @@ test("finds the files of a session's sandbox by name, and goes to what was found
   await user.keyboard("{Escape}");
   expect(find.value).toBe("");
   expect(within(files).getByRole("button", { name: "docs" })).toBeTruthy();
+});
+
+test("moves what a session's sandbox has to another directory, as its line is dragged there", async () => {
+  const user = userEvent.setup();
+  open("/s/platform/agents");
+  await user.click(
+    await screen.findByRole("link", { name: /Rotate the staging DB/ }),
+  );
+  const session = await screen.findByRole("region", {
+    name: "Rotate the staging DB credentials",
+  });
+  const { id } = sessions.find(
+    (other) => other.title === "Rotate the staging DB credentials",
+  )!;
+  await user.click(within(session).getByRole("button", { name: "Files" }));
+  const files = await screen.findByRole("region", { name: "Files" });
+  await within(files).findByRole("button", { name: "docs" });
+  const line = (name: string) =>
+    within(files).getAllByRole("button", { name }).at(-1)!;
+  const held = async (path: string) =>
+    (await there.entries(id, path)).entries.map((entry) => entry.name);
+  // What is dragged tells that it is an entry of the tree, and not files
+  // of the device.
+  const carried = {
+    types: ["application/x-aviary-entry"],
+    setData: () => {},
+  };
+  const drag = (from: HTMLElement, to: HTMLElement) => {
+    fireEvent.dragStart(from, { dataTransfer: carried });
+    fireEvent.dragOver(to, { dataTransfer: carried });
+    fireEvent.drop(to, { dataTransfer: carried });
+    fireEvent.dragEnd(from, { dataTransfer: carried });
+  };
+
+  // A file goes to the directory that it is dropped on, which opens.
+  drag(line("missed-events.txt"), line("docs"));
+  await within(files).findByRole("button", { name: "architecture.md" });
+  expect(await held("docs")).toContain("missed-events.txt");
+  expect(await held("")).not.toContain("missed-events.txt");
+  expect(line("missed-events.txt")).toBeTruthy();
+  // Dropped on a file, it goes to the directory that the file is in.
+  drag(line("go.mod"), line("architecture.md"));
+  await waitFor(async () => expect(await held("docs")).toContain("go.mod"));
+
+  // A directory goes with what it holds, as it showed, and a file of it
+  // that is open is followed there.
+  await user.click(line("webhooks"));
+  await user.click(
+    await within(files).findByRole("button", { name: "sender.go" }),
+  );
+  const file = await screen.findByRole("region", { name: "File" });
+  await within(file).findByRole("textbox", { name: "sender.go" });
+  drag(line("webhooks"), line("internal"));
+  await waitFor(async () =>
+    expect(await held("internal/webhooks")).toContain("sender.go"),
+  );
+  expect(await held("")).not.toContain("webhooks");
+  await waitFor(() =>
+    expect(
+      within(file)
+        .getByRole("tab", { name: "sender.go" })
+        .getAttribute("title"),
+    ).toBe("/home/workspace/internal/webhooks/sender.go"),
+  );
+  expect(
+    (
+      await within(files).findByRole("button", { name: "sender.go" })
+    ).getAttribute("aria-current"),
+  ).toBe("true");
+
+  // Nothing goes to where it is, into itself, or under itself.
+  drag(line("docs"), line("architecture.md"));
+  drag(line("internal"), line("sender.go"));
+  drag(line("Makefile"), line("README.md"));
+  // What has the name of something that is there stays where it is.
+  drag(line("README.md"), line("docs"));
+  expect((await within(files).findByRole("alert")).textContent).toBe(
+    "Not moved: something is at the path already",
+  );
+  expect(await held("")).toEqual(
+    expect.arrayContaining(["docs", "internal", "Makefile", "README.md"]),
+  );
 });
 
 test("shows the files of a session to those who may not act in it, without what changes them", async () => {

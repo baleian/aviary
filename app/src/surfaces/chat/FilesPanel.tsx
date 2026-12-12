@@ -31,6 +31,7 @@ import {
 import {
   createContext,
   type DragEvent,
+  useCallback,
   useContext,
   useEffect,
   useMemo,
@@ -67,6 +68,14 @@ import { Viewer } from "./Viewer.tsx";
 // How long the person has written nothing for when what they look for is
 // read, in milliseconds.
 const settles = 200;
+
+// What an entry of the tree carries while it is dragged to another
+// directory, in the place of the files that are dragged from the device.
+const dragged = "application/x-aviary-entry";
+
+// How long what is dragged stays over a directory that is closed before
+// the directory opens, in milliseconds.
+const lingers = 600;
 
 // Where a line that is no entry begins, as the entries of the workspace
 // do.
@@ -120,6 +129,10 @@ interface Tree {
   pick: (directory: string, what: "files" | "folder") => void;
   // The directory that files are dragged over, to be dropped into.
   over?: string;
+  // The entry that is dragged to another directory, by its path: drag
+  // tells which, and that none is any longer.
+  moving?: string;
+  drag: (path?: string) => void;
   // The entry that was gone to from what was found, by its path, until
   // its line has come into view: arrived tells that it has.
   reached?: string;
@@ -156,13 +169,16 @@ export function FilesPanel() {
   // The directories that are open, of each session that the panel showed.
   const [opened, setOpened] = useState<Record<string, ReadonlySet<string>>>({});
   const open = opened[id] ?? closed;
-  const show = (path: string, shown: boolean) =>
-    setOpened((all) => {
-      const next = new Set(all[id]);
-      if (shown) next.add(path);
-      else next.delete(path);
-      return { ...all, [id]: next };
-    });
+  const show = useCallback(
+    (path: string, shown: boolean) =>
+      setOpened((all) => {
+        const next = new Set(all[id]);
+        if (shown) next.add(path);
+        else next.delete(path);
+        return { ...all, [id]: next };
+      }),
+    [id],
+  );
   // What the person looks for by its name, in the session that they wrote
   // it for, and what the workspace has of it once they have stopped
   // writing.
@@ -276,6 +292,72 @@ export function FilesPanel() {
   };
   const carries = (event: DragEvent) =>
     changes && event.dataTransfer.types.includes("Files");
+  // The entry of the tree that is dragged, and whether the directory is
+  // one that it can go to: not the one that it is in, and not itself or
+  // one under it.
+  const [moving, setMoving] = useState<string>();
+  const moves = (event: DragEvent) =>
+    changes &&
+    moving !== undefined &&
+    event.dataTransfer.types.includes(dragged);
+  const lands = (from: string, directory: string) =>
+    directory !== above(from) &&
+    directory !== from &&
+    !directory.startsWith(`${from}/`);
+  // The directories that were open under a path are open where it went.
+  const follow = useCallback(
+    (from: string, to: string) =>
+      setOpened((all) => {
+        const next = new Set<string>();
+        for (const path of all[id] ?? []) {
+          next.add(
+            path === from || path.startsWith(`${from}/`)
+              ? to + path.slice(from.length)
+              : path,
+          );
+        }
+        return { ...all, [id]: next };
+      }),
+    [id],
+  );
+  const move = async (from: string, directory: string) => {
+    const to = under(directory, from.slice(from.lastIndexOf("/") + 1));
+    setFailed(undefined);
+    try {
+      await api.move(id, from, to);
+      files.moved(from, to);
+      follow(from, to);
+      if (directory !== "") show(directory, true);
+      await refresh();
+    } catch (error) {
+      setFailed(`Not moved: ${said(error)}`);
+    }
+  };
+  // What is dragged is over a directory, which takes it if it can: files
+  // of the device, or an entry of the tree where that can go. A browser
+  // lets go only over what has taken what came over it last.
+  const hovers = (event: DragEvent) => {
+    if (carries(event)) {
+      event.preventDefault();
+      setOver(target(event));
+    } else if (moves(event)) {
+      const directory = target(event);
+      if (lands(moving!, directory)) {
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "move";
+        setOver(directory);
+      } else {
+        setOver(undefined);
+      }
+    }
+  };
+  // A directory that is closed opens once what is dragged has stayed over
+  // it for a while.
+  useEffect(() => {
+    if (over === undefined || over === "" || open.has(over)) return;
+    const later = setTimeout(() => show(over, true), lingers);
+    return () => clearTimeout(later);
+  }, [over, open, show]);
 
   const tree = useMemo<Tree>(
     () => ({
@@ -329,6 +411,7 @@ export function FilesPanel() {
             const to = under(above(naming.rename), name);
             await api.move(id, naming.rename, to);
             files.moved(naming.rename, to);
+            follow(naming.rename, to);
           } else if (naming.makes === "file") {
             const path = under(naming.directory, name);
             await api.write(id, path, new Blob([]), { absent: true });
@@ -356,6 +439,8 @@ export function FilesPanel() {
       // A line comes into view only once the tree shows again.
       reached: words.trim() === "" ? reached : undefined,
       arrived: () => setReached(undefined),
+      moving,
+      drag: setMoving,
     }),
     [
       api,
@@ -371,6 +456,8 @@ export function FilesPanel() {
       showFile,
       words,
       reached,
+      moving,
+      follow,
     ],
   );
 
@@ -498,26 +585,29 @@ export function FilesPanel() {
             className={styles.tree}
             hidden={words.trim() !== ""}
             data-over={over === "" || undefined}
-            onDragOver={(event) => {
-              if (!carries(event)) return;
-              event.preventDefault();
-              setOver(target(event));
-            }}
+            onDragEnter={hovers}
+            onDragOver={hovers}
             onDragLeave={(event) => {
               if (!event.currentTarget.contains(event.relatedTarget as Node)) {
                 setOver(undefined);
               }
             }}
             onDrop={(event) => {
-              if (!carries(event)) return;
-              event.preventDefault();
               const directory = target(event);
-              const read = dropped(event.dataTransfer);
-              setOver(undefined);
-              void read().then(
-                (files) => bring(directory, files),
-                (error: unknown) => setFailed(`Not uploaded: ${said(error)}`),
-              );
+              if (carries(event)) {
+                event.preventDefault();
+                const read = dropped(event.dataTransfer);
+                setOver(undefined);
+                void read().then(
+                  (files) => bring(directory, files),
+                  (error: unknown) => setFailed(`Not uploaded: ${said(error)}`),
+                );
+              } else if (moves(event)) {
+                event.preventDefault();
+                setOver(undefined);
+                setMoving(undefined);
+                if (lands(moving!, directory)) void move(moving!, directory);
+              }
             }}
           >
             <Held path="" depth={0} waking={session.sandbox === "asleep"} />
@@ -928,10 +1018,18 @@ function Row({
           data-directory={directory ? "" : undefined}
           data-hidden={entry.name.startsWith(".") || undefined}
           data-over={(directory && tree.over === path) || undefined}
+          data-moving={tree.moving === path || undefined}
         >
           <button
             type="button"
             className={styles.entry}
+            draggable={changes}
+            onDragStart={(event) => {
+              event.dataTransfer.setData(dragged, path);
+              event.dataTransfer.effectAllowed = "move";
+              tree.drag(path);
+            }}
+            onDragEnd={() => tree.drag(undefined)}
             style={{ paddingLeft: 8 + depth * 16 }}
             aria-expanded={directory ? shown : undefined}
             aria-current={tree.current === path || undefined}
