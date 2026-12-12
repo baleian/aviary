@@ -9,7 +9,8 @@
 #   curl -s http://keycloak.localhost:8081/realms/aviary/protocol/openid-connect/token \
 #     -d grant_type=password -d client_id=aviary -d username=alice -d password=alice
 # The app signs in through the client aviary-app, which sends people back to
-# http://localhost:5173, where make app-dev serves the app.
+# the app: at http://localhost:5173, where make app-dev serves it, and at
+# http://localhost:8082, where make app installs it.
 # Tokens last an hour, name the audience aviary, and carry the user's groups
 # in the claim groups.
 #
@@ -93,7 +94,7 @@ data:
         {
           "clientId": "aviary-app", "publicClient": true,
           "standardFlowEnabled": true, "directAccessGrantsEnabled": false,
-          "redirectUris": ["http://localhost:5173/callback"], "webOrigins": ["+"],
+          "redirectUris": ["http://localhost:5173/callback", "http://localhost:8082/callback"], "webOrigins": ["+"],
           "attributes": {"pkce.code.challenge.method": "S256"},
           "protocolMappers": [
             {

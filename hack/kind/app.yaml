@@ -32,6 +32,10 @@ spec:
           env:
             - name: AVIARY_API
               value: http://aviary-supervisor.aviary-system
+            # The client that make keycloak makes for the app. Where no one
+            # signs in, the app does not use it.
+            - name: AVIARY_CLIENT_ID
+              value: aviary-app
           # Gives the endpoints time to stop sending new connections here
           # before the server stops.
           lifecycle:
