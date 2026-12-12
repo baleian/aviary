@@ -32,7 +32,7 @@ import { SandboxState } from "./SandboxState.tsx";
 import { Servers } from "./Servers.tsx";
 import { SessionTitle } from "./SessionTitle.tsx";
 import { useTurns } from "./turns.ts";
-import { TurnView } from "./TurnView.tsx";
+import { TurnView } from "./turn/TurnView.tsx";
 
 // A session: its agent and its title, over what was said in it, the oldest
 // turn first, and under that where the person writes to the agent. It opens
@@ -168,6 +168,11 @@ export function Conversation() {
     (turn: string) => void talk.stop(agentId, id, turn),
     [talk, agentId, id],
   );
+  const answer = useCallback(
+    (turn: string, request: string, option: string) =>
+      talk.answer(agentId, id, turn, request, option),
+    [talk, agentId, id],
+  );
   const again = useCallback(
     (turn: Turn) => {
       atEnd.current = true;
@@ -239,6 +244,7 @@ export function Conversation() {
                     : undefined
                 }
                 onCancel={mine ? stop : undefined}
+                onAnswer={mine ? answer : undefined}
                 onAgain={
                   // The newest turn, if it failed or waited too long.
                   mine &&
@@ -271,6 +277,7 @@ export function Conversation() {
             atEnd.current = true;
             return talk.send(session.agent_id, id, message);
           }}
+          onAttach={(file) => api.upload(session.agent_id, file)}
           onStop={running && (() => stop(running.id))}
           lead={
             <Servers
@@ -292,9 +299,21 @@ export function Conversation() {
   );
 }
 
-// What the turn's message said, to send it again.
+// What the turn's message said, to send it again: its text, and the files
+// that it names.
 function sent({ message }: Turn): Sent {
-  return { text: message.parts.flatMap((part) => part.text ?? []).join("\n") };
+  return {
+    text: message.parts.flatMap((part) => part.text ?? []).join("\n"),
+    files: message.parts.flatMap((part) =>
+      part.url === undefined
+        ? []
+        : {
+            url: part.url,
+            name: part.filename ?? "",
+            media_type: part.mediaType,
+          },
+    ),
+  };
 }
 
 // How many turns in a row, the last of them the one at the index, the

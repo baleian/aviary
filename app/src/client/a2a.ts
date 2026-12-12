@@ -12,7 +12,7 @@ import {
   withA2AExtensions,
 } from "@a2a-js/sdk/client";
 import type { Fetch } from "../platform/platform.ts";
-import type { Message, Part, Turn } from "./api.ts";
+import type { Message, Part, Turn, Uploaded } from "./api.ts";
 import type { TurnEvent } from "./turn.ts";
 
 // Talks to the server's agents over the A2A protocol, with the protocol's
@@ -23,14 +23,34 @@ import type { TurnEvent } from "./turn.ts";
 const ACTIVITY =
   "https://github.com/baleian/aviary/blob/main/docs/src/content/docs/reference/extensions/activity/v1.md";
 
-// What a person sends an agent.
+// The extension with which a client answers what an agent asks a person:
+// here, which of a request's options the person chose.
+const STRUCTURED_INPUT =
+  "https://github.com/a2aproject/experimental-ext-structured-input/tree/main/v1";
+
+// What a person sends an agent: a text, files that were uploaded for the
+// agent or that a message of the session named, or both.
 export interface Sent {
   text: string;
+  files?: Pick<Uploaded, "url" | "name" | "media_type">[];
 }
 
 // The message, as a turn has the one that began it.
-export function messageOf({ text }: Sent): Omit<Message, "messageId"> {
-  return { role: "ROLE_USER", parts: text ? [{ text }] : [] };
+export function messageOf({
+  text,
+  files = [],
+}: Sent): Omit<Message, "messageId"> {
+  return {
+    role: "ROLE_USER",
+    parts: [
+      ...(text ? [{ text }] : []),
+      ...files.map((file) => ({
+        url: file.url,
+        filename: file.name,
+        ...(file.media_type && { mediaType: file.media_type }),
+      })),
+    ],
+  };
 }
 
 // What a stream tells: first the turn as it is, with its session, and then
@@ -50,11 +70,12 @@ export class A2A {
   }
 
   // Sends the message to the agent: to the session, or else as the first
-  // message of a new one. Tells the turn that it begins, until the turn has
-  // ended or waits for a person.
+  // message of a new one. The message is a text, files that were uploaded
+  // for the agent, or both. Tells the turn that it begins, until the turn
+  // has ended or waits for a person.
   async *send(
     agent: string,
-    { text, session }: Sent & { session?: string },
+    { text, files = [], session }: Sent & { session?: string },
     signal?: AbortSignal,
   ): AsyncGenerator<Told> {
     const client = await this.#client(agent);
@@ -68,9 +89,18 @@ export class A2A {
           contextId: session ?? "",
           taskId: "",
           role: Role.ROLE_USER,
-          parts: text
-            ? [{ ...part, content: { $case: "text" as const, value: text } }]
-            : [],
+          parts: [
+            ...(text
+              ? [{ ...part, content: { $case: "text" as const, value: text } }]
+              : []),
+            // A file is named by where its upload said that it is.
+            ...files.map((file) => ({
+              ...part,
+              content: { $case: "url" as const, value: file.url },
+              filename: file.name,
+              mediaType: file.media_type ?? "",
+            })),
+          ],
           metadata: undefined,
           extensions: [],
           referenceTaskIds: [],
@@ -81,7 +111,53 @@ export class A2A {
       { signal, serviceParameters: asked() },
     );
     // The turn's message is the one that was sent.
-    yield* told(stream, { messageId, ...messageOf({ text }) });
+    yield* told(stream, { messageId, ...messageOf({ text, files }) });
+  }
+
+  // Answers the request of a turn that waits for a person with one of the
+  // request's options, and tells the turn as send does, from where it is.
+  async *answer(
+    agent: string,
+    {
+      session,
+      turn,
+      request,
+      option,
+    }: { session: string; turn: string; request: string; option: string },
+    signal?: AbortSignal,
+  ): AsyncGenerator<Told> {
+    const client = await this.#client(agent);
+    yield* told(
+      client.sendMessageStream(
+        {
+          tenant: "",
+          message: {
+            messageId: crypto.randomUUID(),
+            contextId: session,
+            taskId: turn,
+            role: Role.ROLE_USER,
+            parts: [
+              {
+                content: { $case: "data", value: { option } },
+                // The answer to the request with the ID, as the extension
+                // has it.
+                metadata: {
+                  [STRUCTURED_INPUT]: { type: "structured_input", id: request },
+                },
+                filename: "",
+                mediaType: "",
+              },
+            ],
+            metadata: undefined,
+            extensions: [STRUCTURED_INPUT],
+            referenceTaskIds: [],
+          },
+          configuration: undefined,
+          metadata: undefined,
+        },
+        { signal, serviceParameters: asked() },
+      ),
+    );
   }
 
   // Tells a turn that goes on, which another stream began: as it is, and

@@ -57,3 +57,10 @@ export function amount(tokens: number): string {
     tokens < 999_950 ? [tokens / 1000, "k"] : [tokens / 1_000_000, "M"];
   return `${value.toFixed(1).replace(/\.0$/, "")}${unit}`;
 }
+
+// The size of a file: 640 B, 182 KB, or 1.2 MB.
+export function bytes(size: number): string {
+  if (size < 1024) return `${size} B`;
+  if (size < 1024 * 1024) return `${Math.round(size / 1024)} KB`;
+  return `${(size / (1024 * 1024)).toFixed(1)} MB`;
+}

@@ -242,6 +242,23 @@ export interface Part {
   mediaType?: string;
 }
 
+// A file that was uploaded for a message to an agent to name, by its url.
+export interface Uploaded {
+  id: string;
+  url: string;
+  name: string;
+  media_type?: string;
+  size: number;
+  created_at: string;
+}
+
+// What was read of a file: its bytes, or the first of them, and how large
+// the whole file is, unless the API's answer did not show it.
+export interface Read {
+  bytes: Blob;
+  size?: number;
+}
+
 // How full the context of a session's harness is: the tokens in it, of the
 // size of the model's window, if the harness tells that.
 export interface Context {
@@ -585,6 +602,50 @@ export class Api {
       "DELETE",
       `/v1/sessions/${encodeURIComponent(session)}/mcp-servers`,
     );
+  }
+
+  // Keeps the file for a message to the agent to name. The API refuses a
+  // file that is larger than the installation allows.
+  async upload(
+    agent: string,
+    file: File,
+    signal?: AbortSignal,
+  ): Promise<Uploaded> {
+    const query = new URLSearchParams({ name: file.name });
+    const response = await this.#ask(
+      `/v1/agents/${encodeURIComponent(agent)}/files?${query}`,
+      {
+        method: "POST",
+        headers: {
+          accept: "application/json",
+          "content-type": file.type || "application/octet-stream",
+        },
+        body: file,
+        signal,
+      },
+    );
+    return (await response.json()) as Uploaded;
+  }
+
+  // The bytes of a file that a message names by the URL, or with first as
+  // many of them from its beginning. They are read at the API's address
+  // here, whichever address the URL has for it.
+  async read(url: string, first?: number, signal?: AbortSignal): Promise<Read> {
+    const send = this.#fetch;
+    const { pathname } = new URL(url, "http://api.invalid");
+    const response = await send(this.#base + pathname, {
+      ...(first !== undefined && {
+        headers: { range: `bytes=0-${first - 1}` },
+      }),
+      signal,
+    });
+    // A file with nothing in it has no first bytes.
+    if (response.status === 416) return { bytes: new Blob([]), size: 0 };
+    if (!response.ok) throw await refusal(response);
+    const bytes = await response.blob();
+    if (response.status !== 206) return { bytes, size: bytes.size };
+    const whole = /\/(\d+)$/.exec(response.headers.get("content-range") ?? "");
+    return { bytes, size: whole ? Number(whole[1]) : undefined };
   }
 
   // The model providers of the space, oldest first.

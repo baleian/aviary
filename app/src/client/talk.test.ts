@@ -371,3 +371,41 @@ test("follows no turn that has ended", async () => {
   expect(read).toHaveBeenCalledTimes(1);
   expect(talk.turns(session.id)).toEqual([]);
 });
+
+test("answers what a turn asks, and follows the turn as it goes on", async () => {
+  pacing.ms = 2;
+  const waits = sessions.find(
+    (other) => other.title === "Rotate the staging DB credentials",
+  )!;
+  const read = vi.fn(async () => {});
+  const talk = new Talk(new A2A(server, send), read);
+  const turn = turns.get(waits.id)!.at(-1)!;
+  expect(turn.waiting).toBe(true);
+  await talk.answer(waits.agent_id, waits.id, turn.id, "1", "allow");
+  // The server took the answer: the turn waits no longer.
+  expect(talk.turns(waits.id)[0]).toMatchObject({ id: turn.id });
+  expect(talk.turns(waits.id)[0]!.waiting).toBeFalsy();
+  await vi.waitFor(() => expect(talk.turns(waits.id)).toEqual([]));
+  expect(turns.get(waits.id)!.at(-1)).toMatchObject({ state: "completed" });
+  expect(turns.get(waits.id)!.at(-1)!.items).toContainEqual(
+    expect.objectContaining({
+      type: "approval",
+      outcome: "selected",
+      option_id: "allow",
+    }),
+  );
+  expect(read).toHaveBeenCalled();
+  // An answer that is none of the options is not taken.
+  const other = sessions.find(
+    (session) => session.title === "웹훅 발송에 재시도와 백오프 넣기",
+  )!;
+  await expect(
+    talk.answer(
+      other.agent_id,
+      other.id,
+      turns.get(other.id)!.at(-1)!.id,
+      "1",
+      "perhaps",
+    ),
+  ).rejects.toThrow();
+});

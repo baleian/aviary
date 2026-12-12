@@ -7,10 +7,13 @@ import {
   useState,
 } from "react";
 import type { Sent } from "../../client/a2a.ts";
+import type { Uploaded } from "../../client/api.ts";
 import type { Draft } from "../../shell/queries.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { Tooltip } from "../../ui/Tooltip.tsx";
 import styles from "./Composer.module.css";
+import { useAttachments } from "./files/attachments.ts";
+import { Attach, Attachments } from "./files/Attachments.tsx";
 
 // Makes the field as tall as what it holds.
 function fit(area: HTMLTextAreaElement) {
@@ -23,11 +26,14 @@ function fit(area: HTMLTextAreaElement) {
 // with why. onStop stops the turn that runs, if one does. lead is what the
 // row under the field begins with, and rows how many lines the field has
 // before anything is written. The field begins with what draft has, and
-// draft keeps what is written until it is sent.
+// draft keeps what is written until it is sent. onAttach uploads a file
+// for the message to name: files are chosen, pasted, or dropped on the
+// field.
 export function Composer({
   agent,
   onSend,
   onStop,
+  onAttach,
   lead,
   rows = 1,
   draft,
@@ -35,6 +41,7 @@ export function Composer({
   agent: string;
   onSend: (message: Sent) => Promise<void>;
   onStop?: () => void;
+  onAttach: (file: File) => Promise<Uploaded>;
   lead?: ReactNode;
   rows?: number;
   draft: Draft;
@@ -64,16 +71,20 @@ export function Composer({
     return () => sized.disconnect();
   }, []);
 
-  const ready = text.trim() !== "";
+  const attachments = useAttachments(onAttach);
+  const { files, uploading } = attachments;
+  const ready = (text.trim() !== "" || files.length > 0) && !uploading;
   const send = async () => {
     if (!ready) return;
     const message = text.trim();
+    const putBack = attachments.take();
     setText("");
     setRefused(undefined);
     try {
-      await onSend({ text: message });
+      await onSend({ text: message, files });
     } catch (error) {
       setText((written) => written || message);
+      putBack();
       setRefused(error instanceof Error ? error.message : String(error));
     }
   };
@@ -94,8 +105,19 @@ export function Composer({
         event.preventDefault();
         field.current?.focus();
       }}
+      onDragOver={(event) => {
+        if (event.dataTransfer.types.includes("Files")) event.preventDefault();
+      }}
+      onDrop={(event) => {
+        event.preventDefault();
+        attachments.attach(event.dataTransfer.files);
+      }}
     >
       {refused && <p className={styles.refused}>Not sent: {refused}</p>}
+      <Attachments
+        attached={attachments.attached}
+        onRemove={attachments.remove}
+      />
       <textarea
         ref={field}
         rows={rows}
@@ -103,6 +125,12 @@ export function Composer({
         placeholder={`Message ${agent}`}
         aria-label={`Message ${agent}`}
         onChange={(event) => setText(event.target.value)}
+        onPaste={(event) => {
+          // A file on the clipboard is attached, and a text is written.
+          if (event.clipboardData.files.length === 0) return;
+          event.preventDefault();
+          attachments.attach(event.clipboardData.files);
+        }}
         onKeyDown={(event) => {
           // Not the Enter that ends the composition of a syllable.
           const composing =
@@ -114,6 +142,7 @@ export function Composer({
         }}
       />
       <div className={styles.row}>
+        <Attach onChoose={attachments.attach} />
         {lead}
         <span className={styles.space} />
         {onStop && (

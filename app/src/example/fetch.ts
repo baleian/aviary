@@ -6,10 +6,18 @@ import { introduce } from "./installation.ts";
 import { accessToken, issuer, provide } from "./provider.ts";
 import { register } from "./registry.ts";
 import { attend } from "./sessions.ts";
+import { upload } from "./uploads.ts";
 
 // The areas of the API that the example installation answers, asked in
 // turn.
-const areas: Handler[] = [introduce, register, listen, attend, converse];
+const areas: Handler[] = [
+  introduce,
+  register,
+  listen,
+  attend,
+  converse,
+  upload,
+];
 
 // The example installation as a fetch: it answers the requests of the app
 // as the API would, and as the identity provider that its callers sign in

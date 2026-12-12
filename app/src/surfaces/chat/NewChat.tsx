@@ -60,9 +60,13 @@ export function NewChat() {
 
   const send = async (message: Sent) => {
     const session = await talk.open(agent.id, message);
-    // A session that keeps no title is still the session.
+    // A message without a text names the session after its first file. A
+    // session that keeps no title is still the session.
     void api
-      .retitle(session, titleOf(message.text))
+      .retitle(
+        session,
+        titleOf(message.text) || (message.files?.[0]?.name ?? ""),
+      )
       .then(() => queryClient.invalidateQueries({ queryKey: ["sessions"] }))
       .then(() =>
         queryClient.invalidateQueries({ queryKey: ["session", session] }),
@@ -90,6 +94,7 @@ export function NewChat() {
           agent={agent.name}
           rows={3}
           onSend={send}
+          onAttach={(file) => api.upload(agent.id, file)}
           lead={
             <AgentPicker agents={agents} agent={agent} onChange={setChosen} />
           }
