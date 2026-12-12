@@ -957,6 +957,23 @@ test("reads a session: what was said, with what was done folded", async () => {
   // Each step in a line: what the tool does, and what it was called on. A
   // line opens to what the call showed.
   await user.click(first.getByText("5 steps"));
+  // What the agent thought, a line of it a block, the empty one too.
+  const thought = within(work).getByText(
+    "로그에서 실패한 요청을 시간대별로 모으고, 발송 코드가 실패를 어떻게 다루는지 본다.",
+  ).parentElement!;
+  expect(
+    [...thought.children].map((line) => [
+      line.textContent,
+      line.querySelector("br") !== null,
+    ]),
+  ).toEqual([
+    [
+      "로그에서 실패한 요청을 시간대별로 모으고, 발송 코드가 실패를 어떻게 다루는지 본다.",
+      false,
+    ],
+    ["", true],
+    ["수신 쪽 장애인지 우리 쪽 문제인지부터 가른다.", false],
+  ]);
   expect(within(work).getAllByText("Run")).toHaveLength(4);
   expect(within(work).getAllByRole("img", { name: "Done" })).toHaveLength(5);
   const counted = within(work)

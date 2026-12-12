@@ -272,9 +272,7 @@ function Work({
       </summary>
       {items.map((item, index) =>
         item.type === "thought" ? (
-          <p key={index} className={styles.thought}>
-            {item.text}
-          </p>
+          <Thought key={index} text={item.text ?? ""} />
         ) : item.type === "tool_call" ? (
           <Step key={index} call={item} of={`${of}:${index}`} over={over} />
         ) : item.type === "approval" ? (
@@ -284,6 +282,20 @@ function Work({
     </details>
   );
 }
+
+// What the agent thought, each line of it a block of its own. A thought
+// grows at its end as it is told: only its last line changes then, and
+// the lines before it stay as they were laid out, however long it is.
+const Thought = memo(function Thought({ text }: { text: string }) {
+  return (
+    <div className={styles.thought}>
+      {text.split("\n").map((line, index) => (
+        // An empty line is as tall as one that has text.
+        <div key={index}>{line || <br />}</div>
+      ))}
+    </div>
+  );
+});
 
 // The items of a turn as what the agent said, each a text or what it gave
 // that is not text, its plan, what it asks a person and no one has
