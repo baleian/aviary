@@ -15,6 +15,7 @@ import {
 import { sessions, turns } from "./sessions.ts";
 import { accessToken, issuer, provide } from "./provider.ts";
 import { registry } from "./registry.ts";
+import { browse } from "./workspace.ts";
 
 // The files that were uploaded, and how large one may be.
 const uploaded = new Map<string, { file: Uploaded; bytes: Blob }>();
@@ -46,6 +47,8 @@ export const exampleFetch: Fetch = async (input, init) => {
   }
   const conversed = converse(url, init);
   if (conversed) return conversed;
+  const browsed = await browse(url, init);
+  if (browsed) return browsed;
   // The lists of a space's providers and MCP servers are below: the
   // registry answers the requests for one of them.
   if (

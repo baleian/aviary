@@ -1,6 +1,6 @@
 import { useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { type ErrorComponentProps, useParams } from "@tanstack/react-router";
-import { FileDiff, PanelRight, SquareTerminal } from "lucide-react";
+import { FileDiff, FolderTree, PanelRight, SquareTerminal } from "lucide-react";
 import {
   Fragment,
   useCallback,
@@ -167,6 +167,7 @@ export function Conversation() {
   const [info, toggleInfo] = usePanel("session");
   const [changes, toggleChanges] = usePanel("changes");
   const [terminal, toggleTerminal] = usePanel("terminal");
+  const [files, toggleFiles] = usePanel("files");
   const terminals = useTerminals();
   // Whether a terminal opens in the session's sandbox.
   const shell =
@@ -237,6 +238,12 @@ export function Conversation() {
               }}
             />
           )}
+          <IconButton
+            label="Files"
+            glyph={FolderTree}
+            pressed={files}
+            onClick={toggleFiles}
+          />
           <IconButton
             label="Session"
             glyph={PanelRight}

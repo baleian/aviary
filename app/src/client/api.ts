@@ -283,6 +283,36 @@ export interface Read {
   size?: number;
 }
 
+// An entry of a session's workspace, the directory of its sandbox where
+// its agent works: a file, a directory, or something else. A link has the
+// type of what it names, or symlink if that is missing or outside the
+// workspace, and the path that it names in target. A file has its size,
+// in bytes, and its version, which changes when the file does. What a
+// search found has its path in the workspace.
+export interface Entry {
+  name: string;
+  type: "file" | "directory" | "other" | "symlink";
+  size?: number;
+  modified_at: string;
+  version?: string;
+  target?: string;
+  path?: string;
+}
+
+// A page of a directory of a workspace: its directories first, and each
+// kind by name. next goes on to the entries after it, if there are any.
+export interface Listed {
+  entries: Entry[];
+  next?: string;
+}
+
+// What a write requires of the file that is at its path: that it has the
+// version still, or that there is none.
+export interface Unless {
+  version?: string;
+  absent?: boolean;
+}
+
 // What an agent said, thought or did in a turn: what it said or thought
 // is a text, or pieces of content that are not text. A turn has other
 // kinds of items too, which have a type of their own.
@@ -399,7 +429,7 @@ export function titleOf(text: string): string {
 
 // How many a page of each list has, and the list of an agent's newest
 // sessions. A page with fewer is the last.
-export const pageSize = { sessions: 50, turns: 20, recent: 5 };
+export const pageSize = { sessions: 50, turns: 20, recent: 5, entries: 200 };
 
 // A request that the API refused, with the code and the message of its
 // answer.
@@ -747,6 +777,129 @@ export class Api {
     return { bytes, size: whole ? Number(whole[1]) : undefined };
   }
 
+  // A page of the directory at the path of the session's workspace, or of
+  // the workspace itself: the entries after the one that after names, the
+  // next of the page before. The request wakes a sandbox that sleeps, as
+  // every request about a workspace does.
+  entries(
+    session: string,
+    path: string,
+    after?: string,
+    signal?: AbortSignal,
+  ): Promise<Listed> {
+    const query = new URLSearchParams({ limit: String(pageSize.entries) });
+    if (path) query.set("path", path);
+    if (after) query.set("after", after);
+    return this.#get(`${workspaceOf(session)}?${query}`, signal);
+  }
+
+  // The entries of the session's workspace whose names have the text,
+  // each with its path, and whether there are more.
+  found(
+    session: string,
+    text: string,
+    signal?: AbortSignal,
+  ): Promise<{ entries: Entry[]; truncated: boolean }> {
+    const query = new URLSearchParams({ query: text });
+    return this.#get(`${workspaceOf(session)}/search?${query}`, signal);
+  }
+
+  // The bytes of the file at the path of the session's workspace, or with
+  // first as many of them from its beginning, and the version of the file.
+  async file(
+    session: string,
+    path: string,
+    first?: number,
+    signal?: AbortSignal,
+  ): Promise<Read & { version?: string }> {
+    const send = this.#fetch;
+    const query = new URLSearchParams({ path });
+    const response = await send(
+      `${this.#base}${workspaceOf(session)}/content?${query}`,
+      {
+        ...(first !== undefined && {
+          headers: { range: `bytes=0-${first - 1}` },
+        }),
+        signal,
+      },
+    );
+    // A file with nothing in it has no first bytes.
+    if (response.status === 416) return { bytes: new Blob([]), size: 0 };
+    if (!response.ok) throw await refusal(response);
+    const bytes = await response.blob();
+    const version = response.headers.get("etag")?.replace(/^"|"$/g, "");
+    if (response.status !== 206) return { bytes, size: bytes.size, version };
+    const whole = /\/(\d+)$/.exec(response.headers.get("content-range") ?? "");
+    return { bytes, size: whole ? Number(whole[1]) : undefined, version };
+  }
+
+  // Writes the bytes to the file at the path of the session's workspace,
+  // with the directories above it that are missing, and returns its entry.
+  // The API refuses a write whose file is not as unless requires.
+  async write(
+    session: string,
+    path: string,
+    bytes: Blob,
+    unless: Unless = {},
+    signal?: AbortSignal,
+  ): Promise<Entry> {
+    const send = this.#fetch;
+    const query = new URLSearchParams({ path });
+    const response = await send(
+      `${this.#base}${workspaceOf(session)}/content?${query}`,
+      {
+        method: "PUT",
+        headers: {
+          accept: "application/json",
+          "content-type": "application/octet-stream",
+          ...(unless.version && { "if-match": `"${unless.version}"` }),
+          ...(unless.absent && { "if-none-match": "*" }),
+        },
+        body: bytes,
+        signal,
+      },
+    );
+    if (!response.ok) throw await refusal(response);
+    return (await response.json()) as Entry;
+  }
+
+  // Makes the directory at the path of the session's workspace, with those
+  // above it that are missing.
+  makeDirectory(session: string, path: string): Promise<Entry> {
+    const query = new URLSearchParams({ path });
+    return this.#send("PUT", `${workspaceOf(session)}/directory?${query}`);
+  }
+
+  // Moves the file or the directory of the session's workspace to another
+  // path of it, where nothing is.
+  move(session: string, from: string, to: string): Promise<Entry> {
+    return this.#send("POST", `${workspaceOf(session)}/move`, { from, to });
+  }
+
+  // Deletes the file at the path of the session's workspace, or the
+  // directory with all that it holds.
+  remove(session: string, path: string): Promise<void> {
+    const query = new URLSearchParams({ path });
+    return this.#send("DELETE", `${workspaceOf(session)}?${query}`);
+  }
+
+  // The directory at the path of the session's workspace, or the workspace
+  // itself, as a ZIP file.
+  async archive(
+    session: string,
+    path: string,
+    signal?: AbortSignal,
+  ): Promise<Blob> {
+    const send = this.#fetch;
+    const query = new URLSearchParams(path ? { path } : {});
+    const response = await send(
+      `${this.#base}${workspaceOf(session)}/archive?${query}`,
+      { signal },
+    );
+    if (!response.ok) throw await refusal(response);
+    return response.blob();
+  }
+
   // A page of the session's turns, newest first: the turns before the one
   // with the number before.
   async turns(
@@ -895,6 +1048,11 @@ export class Api {
     if (!response.ok) throw await refusal(response);
     return (await response.json()) as T;
   }
+}
+
+// The path of the requests about the session's workspace.
+function workspaceOf(session: string): string {
+  return `/v1/sessions/${encodeURIComponent(session)}/workspace`;
 }
 
 // What stands in front of the API may refuse a request too, and not as the

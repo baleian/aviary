@@ -2304,6 +2304,118 @@ test("attaches files to a message, and shows them in the conversation", async ()
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 });
 
+test("shows the files of a session's sandbox in a tree, opens a file, and saves a file or a directory", async () => {
+  const user = userEvent.setup();
+  const on = device();
+  open("/s/platform/agents", { on });
+  await user.click(await screen.findByRole("link", { name: /웹훅 발송/ }));
+  const session = await screen.findByRole("region", {
+    name: "웹훅 발송에 재시도와 백오프 넣기",
+  });
+  expect(screen.queryByRole("region", { name: "Files" })).toBeNull();
+  await user.click(within(session).getByRole("button", { name: "Files" }));
+  const files = await screen.findByRole("region", { name: "Files" });
+  // It opens under the session's panel.
+  expect(JSON.parse(on.settings.read("aviary.settings")!).panels).toBe(
+    "chat|session,files",
+  );
+  // The directory where the agent works: its directories first, and each
+  // kind by name.
+  await within(files).findByRole("button", { name: "docs" });
+  const lines = () =>
+    within(files)
+      .getAllByRole("button")
+      .filter((line) => line.hasAttribute("title"))
+      .map((line) => line.textContent);
+  expect(lines()).toEqual([
+    ".github",
+    "cmd",
+    "data",
+    "docs",
+    "internal",
+    "logs",
+    "testdata",
+    "webhooks",
+    ".gitignore",
+    "elsewhere",
+    "go.mod",
+    "latest",
+    "Makefile",
+    "missed-events.txt",
+    "README.md",
+  ]);
+  // A link that leads out of the workspace opens nothing.
+  expect(
+    within(files).getByRole<HTMLButtonElement>("button", { name: "elsewhere" })
+      .disabled,
+  ).toBe(true);
+
+  // A directory opens to what it holds, under it, a page at a time.
+  const testdata = within(files).getByRole("button", { name: "testdata" });
+  expect(testdata.getAttribute("aria-expanded")).toBe("false");
+  await user.click(testdata);
+  expect(testdata.getAttribute("aria-expanded")).toBe("true");
+  await user.click(await within(files).findByRole("button", { name: "cases" }));
+  await within(files).findByRole("button", { name: "case-0001.json" });
+  expect(
+    within(files).queryByRole("button", { name: "case-0201.json" }),
+  ).toBeNull();
+  await user.click(within(files).getByRole("button", { name: "Show more" }));
+  await within(files).findByRole("button", { name: "case-0201.json" });
+  await user.click(testdata);
+  expect(
+    within(files).queryByRole("button", { name: "case-0001.json" }),
+  ).toBeNull();
+
+  // A file opens over the window.
+  await user.click(within(files).getByRole("button", { name: "README.md" }));
+  const viewer = await screen.findByRole("dialog", { name: "README.md" });
+  expect(await within(viewer).findByText(/Takes payments/)).toBeTruthy();
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+  // A file is saved on the device as it is, and a directory as a ZIP file.
+  const saved: string[] = [];
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
+    this: HTMLAnchorElement,
+  ) {
+    saved.push(this.download);
+  });
+  await user.click(
+    within(files).getByRole("button", { name: "More for go.mod" }),
+  );
+  await user.click(await screen.findByRole("menuitem", { name: "Download" }));
+  await waitFor(() => expect(saved).toEqual(["go.mod"]));
+  await user.click(
+    within(files).getByRole("button", { name: "More for docs" }),
+  );
+  await user.click(
+    await screen.findByRole("menuitem", { name: "Download as ZIP" }),
+  );
+  await waitFor(() => expect(saved).toEqual(["go.mod", "docs.zip"]));
+  await user.click(within(files).getByRole("button", { name: "Download all" }));
+  await waitFor(() =>
+    expect(saved).toEqual(["go.mod", "docs.zip", "workspace.zip"]),
+  );
+});
+
+test("says why a session has no files to show", async () => {
+  const user = userEvent.setup();
+  open("/s/platform/chat/new");
+  // A session that has ended has no sandbox.
+  await user.click(await screen.findByRole("button", { name: "Archived" }));
+  await user.click(
+    await screen.findByRole("link", { name: /Move the cron jobs/ }),
+  );
+  const session = await screen.findByRole("region", {
+    name: "Move the cron jobs off the old host",
+  });
+  await user.click(within(session).getByRole("button", { name: "Files" }));
+  const files = await screen.findByRole("region", { name: "Files" });
+  expect(within(files).getByText("The session has ended")).toBeTruthy();
+  expect(within(files).queryByRole("button", { name: "Refresh" })).toBeNull();
+});
+
 test("sends the message of the newest turn again, if the turn failed", async () => {
   const user = userEvent.setup();
   open("/s/platform/agents");
