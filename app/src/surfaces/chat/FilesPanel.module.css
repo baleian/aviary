@@ -174,3 +174,69 @@
     }
   }
 }
+
+/* Where files that are dragged would go: the directory's line, or the
+   workspace. */
+.row[data-over],
+.tree[data-over] {
+  box-shadow: inset 0 0 0 1.5px var(--sky);
+}
+
+/* Where a name is written, in the place of the entry's line. */
+.naming {
+  display: flex;
+  align-items: center;
+  height: 28px;
+  padding-right: 8px;
+
+  & input {
+    flex: 1;
+    min-width: 0;
+    height: 24px;
+    padding: 0 6px;
+    border: 0;
+    border-radius: var(--r-chip);
+    outline: 1.5px solid var(--sky);
+    background: var(--sheet);
+    color: var(--ink-1);
+    font: var(--text);
+  }
+}
+
+/* How an upload is, under the files. */
+.sending {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  margin: 0;
+  padding: 0 10px 0 16px;
+  border-top: 1px solid var(--line);
+  color: var(--ink-2);
+  font: var(--text-small);
+
+  & span {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  & button {
+    flex: none;
+    height: 24px;
+    padding: 0 6px;
+    border: 0;
+    border-radius: var(--r-chip);
+    background: none;
+    color: var(--ink-2);
+    font: inherit;
+
+    &:hover {
+      background: var(--fill);
+      color: var(--ink-1);
+    }
+  }
+}

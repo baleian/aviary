@@ -2399,6 +2399,124 @@ test("shows the files of a session's sandbox in a tree, opens a file, and saves 
   );
 });
 
+test("uploads files and folders to a session's sandbox, and makes, renames and deletes what is there", async () => {
+  const user = userEvent.setup();
+  open("/s/platform/agents");
+  await user.click(await screen.findByRole("link", { name: /웹훅 발송/ }));
+  const session = await screen.findByRole("region", {
+    name: "웹훅 발송에 재시도와 백오프 넣기",
+  });
+  await user.click(within(session).getByRole("button", { name: "Files" }));
+  const files = await screen.findByRole("region", { name: "Files" });
+  await within(files).findByRole("button", { name: "docs" });
+  const line = (name: string) => within(files).queryByRole("button", { name });
+
+  // The files that the person chooses go to the workspace.
+  const chosen = within(files).getByLabelText("Files to upload");
+  await user.upload(chosen, [
+    new File(["one"], "one.txt"),
+    new File(["two"], "two.txt"),
+  ]);
+  await within(files).findByRole("button", { name: "one.txt" });
+  expect(line("two.txt")).toBeTruthy();
+  // One replaces what is there only once the person has said that it may.
+  await user.upload(chosen, [new File(["again"], "one.txt")]);
+  const replace = await screen.findByRole("alertdialog", {
+    name: "Replace “one.txt”?",
+  });
+  await user.click(within(replace).getByRole("button", { name: "Replace" }));
+  await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+
+  // A folder goes to the directory that it was chosen for, its files at
+  // their paths in it.
+  const site = [
+    ["site/index.html", "<p>hello</p>"],
+    ["site/css/main.css", "p {}"],
+  ].map(([path, text]) => {
+    const file = new File([text!], path!.slice(path!.lastIndexOf("/") + 1));
+    Object.defineProperty(file, "webkitRelativePath", { value: path });
+    return file;
+  });
+  await user.click(
+    within(files).getByRole("button", { name: "More for docs" }),
+  );
+  await user.click(
+    await screen.findByRole("menuitem", { name: "Upload a folder" }),
+  );
+  await user.upload(within(files).getByLabelText("Folder to upload"), site);
+  await user.click(await within(files).findByRole("button", { name: "site" }));
+  await within(files).findByRole("button", { name: "index.html" });
+  await within(files).findByRole("button", { name: "css" });
+
+  // A new directory, by the name that the person writes.
+  await user.click(within(files).getByRole("button", { name: "Add" }));
+  await user.click(await screen.findByRole("menuitem", { name: "New folder" }));
+  await user.type(
+    await within(files).findByRole("textbox", {
+      name: "Name of the new folder",
+    }),
+    "drafts{Enter}",
+  );
+  await within(files).findByRole("button", { name: "drafts" });
+
+  // An entry gets another name, unless something has it.
+  const rename = async (from: string, to: string) => {
+    await user.click(
+      within(files).getByRole("button", { name: `More for ${from}` }),
+    );
+    await user.click(await screen.findByRole("menuitem", { name: "Rename" }));
+    const field = await within(files).findByRole("textbox", {
+      name: `Name of ${from}`,
+    });
+    await user.clear(field);
+    await user.type(field, `${to}{Enter}`);
+  };
+  await rename("two.txt", "second.txt");
+  await within(files).findByRole("button", { name: "second.txt" });
+  expect(line("two.txt")).toBeNull();
+  await rename("second.txt", "one.txt");
+  expect((await within(files).findByRole("alert")).textContent).toBe(
+    "Not renamed: something is at the path already",
+  );
+  await user.keyboard("{Escape}");
+  expect(line("second.txt")).toBeTruthy();
+
+  // An entry is deleted once the person has said so.
+  await user.click(
+    within(files).getByRole("button", { name: "More for one.txt" }),
+  );
+  await user.click(await screen.findByRole("menuitem", { name: "Delete" }));
+  const sure = await screen.findByRole("alertdialog", {
+    name: "Delete “one.txt”?",
+  });
+  await user.click(within(sure).getByRole("button", { name: "Delete" }));
+  await waitFor(() => expect(line("one.txt")).toBeNull());
+  expect(line("second.txt")).toBeTruthy();
+});
+
+test("shows the files of a session to those who may not act in it, without what changes them", async () => {
+  const user = userEvent.setup();
+  open("/s/platform/chat/new");
+  await user.click(await screen.findByRole("radio", { name: "All" }));
+  await user.click(
+    await screen.findByRole("link", { name: /Review: rate limiter/ }),
+  );
+  const session = await screen.findByRole("region", {
+    name: "Review: rate limiter for the public API",
+  });
+  await user.click(within(session).getByRole("button", { name: "Files" }));
+  const files = await screen.findByRole("region", { name: "Files" });
+  await within(files).findByRole("button", { name: "docs" });
+  expect(within(files).queryByRole("button", { name: "Add" })).toBeNull();
+  await user.click(
+    within(files).getByRole("button", { name: "More for docs" }),
+  );
+  await screen.findByRole("menuitem", { name: "Download as ZIP" });
+  expect(
+    screen.getAllByRole("menuitem").map((item) => item.textContent),
+  ).toEqual(["Download as ZIP", "Copy path"]);
+});
+
 test("says why a session has no files to show", async () => {
   const user = userEvent.setup();
   open("/s/platform/chat/new");
