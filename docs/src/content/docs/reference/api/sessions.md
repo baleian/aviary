@@ -1,6 +1,6 @@
 ---
 title: Sessions
-description: The requests that list, read and end the sessions of agents, list their turns, and run commands in their sandboxes.
+description: The requests that list, read and end the sessions of agents, list their turns, run commands in their sandboxes, and read and change the files there.
 ---
 
 A session is a conversation with an agent, which runs in a sandbox of its
@@ -18,6 +18,14 @@ a context over [A2A](./a2a.md), and its ID is that context's.
 | `PUT /v1/sessions/{session}/mcp-servers/{server}` | Turns an [MCP server](#mcp-servers) of the agent's space on, with the body `{"enabled": true}`, or off, with `{"enabled": false}`, for the session's next turns, and returns the session. |
 | `DELETE /v1/sessions/{session}/mcp-servers` | Gives the session's next turns the agent's [MCP servers](#mcp-servers) again, and returns the session. |
 | `GET /v1/sessions/{session}/exec` | Runs a [command](#commands) in the session's sandbox over a WebSocket, such as a shell in a terminal. |
+| `GET /v1/sessions/{session}/workspace` | Lists a directory of the session's [workspace](#workspace). |
+| `GET /v1/sessions/{session}/workspace/search` | Finds the entries of the workspace whose names contain a text. |
+| `GET /v1/sessions/{session}/workspace/content` | Sends a file of the workspace as a download, or the part that a `Range` header names. |
+| `PUT /v1/sessions/{session}/workspace/content` | Writes the request's body to a file of the workspace, and returns its entry. |
+| `PUT /v1/sessions/{session}/workspace/directory` | Makes a directory of the workspace, and returns its entry. |
+| `POST /v1/sessions/{session}/workspace/move` | Moves a file or a directory of the workspace, and returns its entry. |
+| `DELETE /v1/sessions/{session}/workspace` | Deletes a file of the workspace, or a directory with everything in it. |
+| `GET /v1/sessions/{session}/workspace/archive` | Sends a directory of the workspace as a ZIP file. |
 | `DELETE /v1/sessions/{session}` | Ends the session, deletes its sandbox, and returns it. `409 session_busy` while a turn of it has not ended. Ending a session that has ended deletes its sandbox if that failed before. |
 | `DELETE /v1/sessions/{session}/record` | Deletes what is kept of a session that has ended: the session, its turns with what was said in them, and the files that its messages named. `204 No Content`, or `409 session_not_ended` for a session that has not ended. A deleted record cannot be read again. |
 
@@ -220,6 +228,81 @@ again. The stream sends a comment when it has been silent for a while, and
 ends after about five minutes, so that the next one checks the caller's
 token again, when the client falls behind, when the Supervisor may have
 missed changes and when it stops: connect again.
+
+## Workspace
+
+A session's workspace is `/home/workspace` in its sandbox, where its agent
+works. The query parameter `path` names a file or a directory in it,
+relative to it, with slashes: `src/main.go`. Without `path`, a request is
+about the workspace itself.
+
+```json
+{
+  "name": "main.go",
+  "type": "file",
+  "size": 1482,
+  "modified_at": "2026-12-01T09:00:01.25Z",
+  "version": "1796115601250-1482"
+}
+```
+
+| Field | |
+| --- | --- |
+| `type` | `file`, `directory`, or `other` for what is neither. A link has the type of what it names, or `symlink` if that is missing or outside the workspace. |
+| `size` | The size of a file, in bytes. |
+| `version` | Of a file: a text that changes when the file does. |
+| `target` | Of a link: the path that it names. |
+| `path` | In the answer to a search: the entry's path in the workspace. |
+
+- **Listing.** `GET …/workspace` returns `{"entries": […]}`: the
+  directories first, then the rest, each by name. `limit` is the most
+  entries to return, 200 unless it says, and at most 1000. If the directory
+  has more, the answer has `next`, and a request with it as `after` returns
+  the entries that follow.
+- **Search.** `GET …/workspace/search?query=…` returns the entries whose
+  names contain the query, ignoring case, each with its `path`:
+  `{"entries": […], "truncated": false}`. `limit` is as for a listing, 100
+  unless it says. `truncated` tells that the workspace has, or may have,
+  more.
+- **Reading.** A file is sent as a download, with its version in `ETag`.
+- **Writing.** `PUT …/workspace/content` replaces the file at the path and
+  makes the directories above it that are missing: `201 Created` for a new
+  file, `200 OK` otherwise. The request gives its length, and the file is at
+  most `limits.maxFileBytes`. With a version in `If-Match`, the file is
+  written only if it still has that version, so that a client does not
+  replace what the agent wrote since it read the file. With
+  `If-None-Match: *`, it is written only if no file is there.
+- **Directories.** `PUT …/workspace/directory` makes the directory and
+  those above it: `201 Created`, or `200 OK` if it was there.
+- **Moving.** `POST …/workspace/move` takes
+  `{"from": "notes.md", "to": "docs/notes.md"}`. It makes the directories
+  above `to` that are missing, and moves nothing to where something is.
+- **Deleting.** `DELETE …/workspace` answers `204 No Content`. A link is
+  deleted, and not what it names.
+- **Archive.** The paths in the ZIP file begin with the directory's name,
+  or with `workspace` for the whole workspace. A response that is cut off
+  is not a whole archive.
+
+A link is followed only to what is in the workspace. A request wakes a
+sandbox that sleeps, and the sandbox does not sleep while the request
+lasts. Agent Substrate gives a sandbox five minutes to answer a request, so
+a download that takes longer is cut off: read a large file in ranges. An
+upload may take longer.
+
+| Status | Code | Means |
+| --- | --- | --- |
+| 400 | `is_a_directory` | The path names a directory, and the request is for a file. |
+| 400 | `not_a_directory` | The path, or a part of it, names what is not a directory. |
+| 403 | `not_permitted` | The sandbox may not read or write the file. |
+| 409 | `exists` | Something is at the path already. |
+| 409 | `no_sandbox` | The session has no sandbox: its first message starts one. |
+| 411 | `length_required` | The request does not give the length of the file. |
+| 412 | `file_changed` | The file is not at the version that `If-Match` names. |
+| 413 | `file_too_large` | The file is larger than `limits.maxFileBytes`. |
+| 416 | `invalid_range` | The file has nothing in the range. |
+| 503 | `no_room` | No worker has room for the sandbox. |
+| 503 | `sandbox_busy` | The sandbox cannot be woken now. |
+| 507 | `storage_full` | The sandbox has no room for the file. |
 
 ## Commands
 

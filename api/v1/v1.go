@@ -340,6 +340,50 @@ type SessionMcpServer struct {
 	Name string `json:"name"`
 }
 
+// WorkspaceEntry is an entry of a session's workspace: a file, a directory,
+// or something else that its sandbox has there.
+type WorkspaceEntry struct {
+	Name string `json:"name"`
+	// Type is "file", "directory", "other", or "symlink" for a link whose
+	// target is missing or outside the workspace. Another link has the type
+	// of its target.
+	Type string `json:"type"`
+	// Size is the size of a file, in bytes.
+	Size       *int64    `json:"size,omitempty"`
+	ModifiedAt time.Time `json:"modified_at"`
+	// Version is set for a file, and changes when the file does. A request
+	// that writes the file names it in If-Match to replace only the file
+	// that was read.
+	Version string `json:"version,omitempty"`
+	// Target is the path that a link names.
+	Target string `json:"target,omitempty"`
+	// Path is the entry's path in the workspace, in the answer to a search.
+	Path string `json:"path,omitempty"`
+}
+
+// WorkspaceListing is the response that lists a directory of a session's
+// workspace: its directories first, and each kind by name. Next is set if the
+// directory has more entries, which a request with it as after lists.
+type WorkspaceListing struct {
+	Entries []WorkspaceEntry `json:"entries"`
+	Next    string           `json:"next,omitempty"`
+}
+
+// WorkspaceFound is the response to a search of a session's workspace.
+// Truncated tells that the workspace has, or may have, more such entries.
+type WorkspaceFound struct {
+	Entries   []WorkspaceEntry `json:"entries"`
+	Truncated bool             `json:"truncated"`
+}
+
+// WorkspaceMove is the body of POST /v1/sessions/{session}/workspace/move:
+// the path of a file or a directory of the workspace, and the path that it
+// is to have.
+type WorkspaceMove struct {
+	From string `json:"from"`
+	To   string `json:"to"`
+}
+
 // Deleted is the data of a deleted event of GET /v1/spaces/{space}/events:
 // the kind of what is gone, "space", "agent", "provider", "mcp_server" or
 // "session", and its ID.

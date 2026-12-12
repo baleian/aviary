@@ -457,6 +457,28 @@ func TestRolesInSpaces(t *testing.T) {
 		t.Errorf("the servers that %s sees in its session = %+v", member.name, withTools.McpServers)
 	}
 
+	// Who reads a session reads the workspace of its sandbox, and who may
+	// act in the session changes it.
+	files := "/v1/sessions/" + mine.ContextID + "/workspace"
+	if status, _ := s.requestAs(other.token, "GET", files, "", nil); status != http.StatusOK {
+		t.Errorf("%s lists the workspace of the session of %s: status %d", other.name, member.name, status)
+	}
+	for _, test := range []struct{ method, path, body string }{
+		{"PUT", files + "/content?path=notes.md", "to do"},
+		{"PUT", files + "/directory?path=notes", ""},
+		{"POST", files + "/move", `{"from": "notes.md", "to": "done.md"}`},
+		{"DELETE", files + "?path=notes.md", ""},
+	} {
+		if status, code := s.refusedAs(other.token, test.method, test.path, test.body); status != http.StatusForbidden || code != "forbidden" {
+			t.Errorf("%s: %s %s in the session of %s: %d %s, want 403 forbidden", other.name, test.method, test.path, member.name, status, code)
+		}
+	}
+	for at, who := range map[string]caller{"mine.md": member, "admins.md": admin} {
+		if status, _ := s.requestAs(who.token, "PUT", files+"/content?path="+at, "to do", nil); status != http.StatusCreated {
+			t.Errorf("%s writes a file in the session of %s: status %d", who.name, member.name, status)
+		}
+	}
+
 	// A session without an owner, opened before callers signed in, is the
 	// administrators' to act in.
 	ownerless, first, _, err := s.store.CreateSession(context.Background(), uuid.MustParse(agent.ID), uuid.New(), nil, 0, nil, store.Person{}, "")
