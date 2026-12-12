@@ -4,6 +4,7 @@ import {
   CircleUser,
   Cpu,
   Info,
+  LayoutDashboard,
   type LucideIcon,
   MessageSquare,
   Palette,
@@ -32,6 +33,11 @@ function inSpace(space: string): Place[] {
       name: "Chat",
       glyph: MessageSquare,
       to: linkOptions({ to: "/s/$space/chat", params: { space } }),
+    },
+    {
+      name: "Overview",
+      glyph: LayoutDashboard,
+      to: linkOptions({ to: "/s/$space/overview", params: { space } }),
     },
     {
       name: "Agents",
