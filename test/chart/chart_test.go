@@ -146,6 +146,7 @@ func TestSupervisorSettings(t *testing.T) {
 			"AVIARY_AUTH_CLI":                  `{"clientId":"","issuer":"","scopes":["openid","offline_access"]}`,
 			"AVIARY_HARNESSES":                 "{}",
 			"AVIARY_RUNNER_IMAGE":              "",
+			"AVIARY_RUNNER_BATCH_MILLISECONDS": "0",
 			"AVIARY_SANDBOX_ATESPACE":          "aviary",
 			"AVIARY_SANDBOX_POOL":              `{"aviary.io/pool":"aviary-system"}`,
 			"AVIARY_SANDBOX_IDLE_SECONDS":      "300",
@@ -180,6 +181,7 @@ func TestSupervisorSettings(t *testing.T) {
 				`"opencode":{"image":"registry.example.com/aviary-harness-opencode@sha256:2222222222222222222222222222222222222222222222222222222222222222",` +
 				`"resources":{"limits":{"cpu":"1","memory":"8Gi"}}}}`,
 			"AVIARY_RUNNER_IMAGE":              "registry.example.com/aviary-runner@sha256:4444444444444444444444444444444444444444444444444444444444444444",
+			"AVIARY_RUNNER_BATCH_MILLISECONDS": "47",
 			"AVIARY_SANDBOX_ATESPACE":          "team-a",
 			"AVIARY_SANDBOX_IDLE_SECONDS":      "0",
 			"AVIARY_SANDBOX_RETENTION_SECONDS": "604800",

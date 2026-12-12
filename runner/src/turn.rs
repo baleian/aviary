@@ -5,6 +5,7 @@ use std::env;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use agent_client_protocol::v1::schema::ContentBlock;
 use futures::channel::mpsc;
@@ -21,6 +22,10 @@ pub const FAILED: &str = "failed";
 // The events of an approval request.
 pub const REQUESTED: &str = "approval.requested";
 pub const RESOLVED: &str = "approval.resolved";
+
+// The events of a piece of what the agent says or thinks.
+pub const SAID: &str = "message.delta";
+pub const THOUGHT: &str = "thought.delta";
 
 /// The request body that starts a turn. Fields that the runner does not know
 /// are ignored: whoever sends the turn may be newer than the runner.
@@ -41,6 +46,11 @@ pub struct Start {
     /// it started with too.
     #[serde(default)]
     pub mcp_servers: Vec<mcp::Server>,
+    /// How long text that the agent says or thinks is gathered before it is
+    /// reported as one event, in milliseconds: a harness sends it a piece
+    /// at a time, as its model does. With 0, each piece is an event.
+    #[serde(default)]
+    pub batch_milliseconds: u64,
 }
 
 /// A started turn, on its way to the harness loop.
@@ -112,6 +122,42 @@ struct Turn {
     tell: mpsc::UnboundedSender<Told>,
     /// Set once the turn is found left behind.
     left: Option<Before>,
+    /// How long text is gathered before it is reported, if at all.
+    batch: Duration,
+    /// The text that is gathered, until it is reported.
+    gathered: Option<Gathered>,
+    /// How many texts the turn has gathered.
+    texts: u64,
+}
+
+/// Text that the agent said or thought, from pieces that the harness sent
+/// one after another.
+struct Gathered {
+    name: &'static str,
+    text: String,
+    /// The message that the pieces are of, if the harness tells.
+    message: Option<Value>,
+    /// Its number among the texts that the turn gathered.
+    nth: u64,
+}
+
+impl Turn {
+    /// Appends the text that is gathered, if any, as one event. Returns
+    /// whether there was any.
+    fn report(&mut self) -> bool {
+        let Some(gathered) = self.gathered.take() else {
+            return false;
+        };
+        let mut data = json!({"text": gathered.text});
+        if let Some(message) = gathered.message {
+            data["message_id"] = message;
+        }
+        self.events.push(Event {
+            name: gathered.name,
+            data: data.to_string(),
+        });
+        true
+    }
 }
 
 impl Runner {
@@ -171,6 +217,9 @@ impl Runner {
             ended: false,
             tell,
             left: None,
+            batch: Duration::from_millis(start.batch_milliseconds),
+            gathered: None,
+            texts: 0,
         });
         let _ = self.orders.unbounded_send(Order {
             start,
@@ -180,10 +229,40 @@ impl Runner {
         true
     }
 
-    /// Appends an event to the running turn, if there is one.
-    pub fn emit(&self, name: &'static str, data: &Value) {
+    /// Appends an event to the running turn, if there is one. Where the turn
+    /// has a batch, a piece of text that the agent says or thinks is gathered
+    /// with those that follow it, and they are one event once the batch has
+    /// passed since the first of them, or once anything else happens.
+    pub fn emit(self: &Arc<Self>, name: &'static str, data: &Value) {
         let mut turn = self.turn.lock().expect("turn lock poisoned");
         if let Some(turn) = turn.as_mut().filter(|turn| !turn.ended) {
+            if let Some((text, message)) = piece(name, data).filter(|_| !turn.batch.is_zero()) {
+                if let Some(gathered) = turn.gathered.as_mut().filter(|gathered| {
+                    gathered.name == name && gathered.message.as_ref() == message
+                }) {
+                    gathered.text.push_str(text);
+                    return;
+                }
+                let reported = turn.report();
+                turn.texts += 1;
+                turn.gathered = Some(Gathered {
+                    name,
+                    text: text.to_owned(),
+                    message: message.cloned(),
+                    nth: turn.texts,
+                });
+                let (runner, id, nth, batch) =
+                    (Arc::clone(self), turn.id.clone(), turn.texts, turn.batch);
+                tokio::spawn(async move {
+                    tokio::time::sleep(batch).await;
+                    runner.report(&id, nth);
+                });
+                if reported {
+                    self.changed.send_replace(());
+                }
+                return;
+            }
+            turn.report();
             turn.events.push(Event {
                 name,
                 data: data.to_string(),
@@ -200,6 +279,21 @@ impl Runner {
         }
         drop(turn);
         self.changed.send_replace(());
+    }
+
+    /// Reports the text that turn `id` gathers, if it is still its text
+    /// number `nth`.
+    fn report(&self, id: &str, nth: u64) {
+        let mut turn = self.turn.lock().expect("turn lock poisoned");
+        let reported = turn
+            .as_mut()
+            .filter(|turn| turn.id == id)
+            .filter(|turn| turn.gathered.as_ref().is_some_and(|text| text.nth == nth))
+            .is_some_and(Turn::report);
+        drop(turn);
+        if reported {
+            self.changed.send_replace(());
+        }
     }
 
     /// Returns a receiver that is notified of each change of turn `id`, or
@@ -236,6 +330,22 @@ impl Runner {
             }
         }
     }
+}
+
+/// Returns the text of an event that tells only a piece of what the agent
+/// says or thinks, and the message that the piece is of, if the harness tells.
+fn piece<'a>(name: &str, data: &'a Value) -> Option<(&'a str, Option<&'a Value>)> {
+    if name != SAID && name != THOUGHT {
+        return None;
+    }
+    let fields = data.as_object()?;
+    if fields
+        .keys()
+        .any(|field| field != "text" && field != "message_id")
+    {
+        return None;
+    }
+    Some((fields.get("text")?.as_str()?, fields.get("message_id")))
 }
 
 /// Returns the first approval request of the events that waits for an answer,

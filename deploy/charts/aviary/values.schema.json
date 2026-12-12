@@ -124,7 +124,8 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "image": {"type": "string"}
+        "image": {"type": "string"},
+        "batchMilliseconds": {"type": "integer", "minimum": 0}
       }
     },
     "sandbox": {

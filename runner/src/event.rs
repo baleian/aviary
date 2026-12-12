@@ -7,12 +7,14 @@ use agent_client_protocol::v1::schema::{
 use serde::Serialize;
 use serde_json::{Value, json};
 
+use crate::turn::{SAID, THOUGHT};
+
 /// Converts a session update of the harness into the name and data of a turn
 /// event. Returns `None` for updates that are not reported.
 pub fn of(update: SessionUpdate) -> Option<(&'static str, Value)> {
     match update {
-        SessionUpdate::AgentMessageChunk(chunk) => Some(("message.delta", delta(chunk))),
-        SessionUpdate::AgentThoughtChunk(chunk) => Some(("thought.delta", delta(chunk))),
+        SessionUpdate::AgentMessageChunk(chunk) => Some((SAID, delta(chunk))),
+        SessionUpdate::AgentThoughtChunk(chunk) => Some((THOUGHT, delta(chunk))),
         SessionUpdate::ToolCall(call) => Some((
             "tool.call",
             object([

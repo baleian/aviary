@@ -46,6 +46,7 @@ seconds or bytes is a whole number.
 | --- | --- | --- |
 | `harnesses` | `{}` | The harnesses that agents can use, by name, each with its `image` by digest, such as `registry.example.com/aviary-harness-opencode@sha256:…`, and optionally `resources`, which replace `sandbox.resources` for its sandboxes. Changes apply to new sessions. |
 | `runner.image` | `""` | The runner's image, by digest. Every sandbox runs the runner from it. Required with harnesses. |
+| `runner.batchMilliseconds` | `0` | Milliseconds for which the runner gathers what an agent says or thinks before it reports it as one event. A model sends its text a token at a time, and every event is written to the event log and sent to each client that follows the turn. `0`: each piece is an event of its own. |
 | `sandbox.resources` | `limits: {cpu: "2", memory: 2Gi}` | The size of a sandbox on its worker, by its CPU and memory limits, both required. |
 | `sandbox.idleSeconds` | `300` | Seconds without a running turn after which a session is put to sleep. A turn that has waited this long for a person's answer sleeps too. `0`: a session sleeps only when another needs its room. |
 | `sandbox.retentionSeconds` | `0` | Seconds after its last message after which a session ends, and its sandbox is deleted. `0`: sessions end only when they are ended. |

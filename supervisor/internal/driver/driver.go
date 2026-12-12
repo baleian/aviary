@@ -88,6 +88,10 @@ type Config struct {
 	// MaxTurn limits the time a turn runs after it is dispatched, not
 	// counting the time that it waits for a person.
 	MaxTurn time.Duration
+	// Batch is how long a runner gathers what an agent says or thinks
+	// before it reports it as one event: a harness sends it a piece at a
+	// time, as its model does. Zero has each piece reported as it comes.
+	Batch time.Duration
 	// MaxQueueWait limits the time a turn may be queued before it expires.
 	// Zero means no limit.
 	MaxQueueWait time.Duration
