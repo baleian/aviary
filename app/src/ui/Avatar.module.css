@@ -1,0 +1,13 @@
+.avatar {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--ink-1);
+  color: var(--sheet);
+  font: var(--text-small);
+  font-weight: 500;
+  letter-spacing: 0;
+}

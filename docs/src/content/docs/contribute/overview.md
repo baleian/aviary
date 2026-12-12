@@ -21,6 +21,7 @@ This section is for people who change Aviary. It assumes you have read
 | `hack/kind/` | The local cluster. |
 | `test/` | The tests of the chart, of the documentation and of all parts together (the e2e), and the mock model server. The tests of the Supervisor, the CLI and the runner are next to their code. |
 | `docs/` | This documentation site. |
+| `app/` | The app, a web UI for an installation, in TypeScript with React. It uses only the API, and nothing else in the repository depends on it. |
 
 One Go module, `aviary`, at the repository's root, holds the Supervisor, the
 CLI and the Go tests.

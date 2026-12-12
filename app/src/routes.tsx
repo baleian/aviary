@@ -1,0 +1,196 @@
+import type { QueryClient } from "@tanstack/react-query";
+import {
+  createRootRouteWithContext,
+  createRoute,
+  createRouter,
+  lazyRouteComponent,
+  notFound,
+  redirect,
+  type RouterHistory,
+} from "@tanstack/react-router";
+import type { Api } from "./client/api.ts";
+import type { SignIn } from "./client/signin.ts";
+import {
+  Connecting,
+  NoSpaces,
+  NoSuchPage,
+  NoSuchSpace,
+  NotOpened,
+  NotSignedIn,
+  SigningIn,
+  Waiting,
+} from "./shell/notices.tsx";
+import { meQuery, spacesQuery } from "./shell/queries.ts";
+import { Window } from "./shell/Window.tsx";
+import { Agents, AgentsFailed } from "./surfaces/agents/Agents.tsx";
+import { agentsQuery } from "./surfaces/agents/queries.ts";
+
+// What every route has: the server's API, what was read of it, and the
+// sign-in of the person who reads it.
+export interface Context {
+  api: Api;
+  queryClient: QueryClient;
+  signIn: SignIn;
+}
+
+const root = createRootRouteWithContext<Context>()();
+
+// Where an identity provider sends a person back to. It completes their
+// sign-in, and goes on to where they were going.
+const callback = createRoute({
+  getParentRoute: () => root,
+  path: "/callback",
+  loader: async ({ context: { signIn }, location }) => {
+    const back = await signIn.finish(new URLSearchParams(location.searchStr));
+    throw redirect({ href: back, replace: true });
+  },
+  pendingComponent: SigningIn,
+  errorComponent: NotSignedIn,
+});
+
+// The window, which opens for whoever may call the server: where callers
+// sign in, the person signs in first. Its frame draws once it knows who the
+// caller is and which spaces they see.
+const frame = createRoute({
+  getParentRoute: () => root,
+  id: "window",
+  beforeLoad: ({ context: { signIn }, location }) =>
+    signIn.ready(location.href),
+  loader: ({ context: { api, queryClient } }) =>
+    Promise.all([
+      queryClient.ensureQueryData(meQuery(api)),
+      queryClient.ensureQueryData(spacesQuery(api)),
+    ]),
+  component: Window,
+  pendingComponent: Connecting,
+  errorComponent: NotOpened,
+});
+
+// The address of the app itself leads to the first space.
+const index = createRoute({
+  getParentRoute: () => frame,
+  path: "/",
+  loader: async ({ context: { api, queryClient } }) => {
+    const [first] = await queryClient.ensureQueryData(spacesQuery(api));
+    if (first) {
+      throw redirect({
+        to: "/s/$space",
+        params: { space: first.name },
+        replace: true,
+      });
+    }
+  },
+  component: NoSpaces,
+});
+
+const space = createRoute({
+  getParentRoute: () => frame,
+  path: "/s/$space",
+  loader: async ({ context: { api, queryClient }, params }) => {
+    const spaces = await queryClient.ensureQueryData(spacesQuery(api));
+    if (!spaces.some((other) => other.name === params.space)) throw notFound();
+  },
+  notFoundComponent: NoSuchSpace,
+});
+
+// The address of a space leads to its agents.
+const spaceIndex = createRoute({
+  getParentRoute: () => space,
+  path: "/",
+  beforeLoad: ({ params }) => {
+    throw redirect({ to: "/s/$space/agents", params, replace: true });
+  },
+});
+
+const agents = createRoute({
+  getParentRoute: () => space,
+  path: "agents",
+  loader: ({ context: { api, queryClient }, params }) =>
+    queryClient.ensureQueryData(agentsQuery(api, params.space)),
+  component: Agents,
+  pendingComponent: () => <Waiting title="Loading the agents" />,
+  errorComponent: AgentsFailed,
+});
+
+// The settings of the app on this device, each kind at its address. The
+// app reads them when the person opens them.
+const settings = createRoute({
+  getParentRoute: () => frame,
+  path: "/settings",
+});
+
+const settingsIndex = createRoute({
+  getParentRoute: () => settings,
+  path: "/",
+  beforeLoad: () => {
+    throw redirect({ to: "/settings/appearance", replace: true });
+  },
+});
+
+const appearance = createRoute({
+  getParentRoute: () => settings,
+  path: "appearance",
+  component: lazyRouteComponent(
+    () => import("./surfaces/settings/Appearance.tsx"),
+    "Appearance",
+  ),
+});
+
+// Where callers do not sign in, there is no account.
+const account = createRoute({
+  getParentRoute: () => settings,
+  path: "account",
+  loader: async ({ context: { api, queryClient } }) => {
+    const me = await queryClient.ensureQueryData(meQuery(api));
+    if (me.kind !== "person") {
+      throw redirect({ to: "/settings/appearance", replace: true });
+    }
+  },
+  component: lazyRouteComponent(
+    () => import("./surfaces/settings/Account.tsx"),
+    "Account",
+  ),
+});
+
+// Any other address, in the window.
+const elsewhere = createRoute({
+  getParentRoute: () => frame,
+  path: "$",
+  component: NoSuchPage,
+});
+
+const routeTree = root.addChildren([
+  callback,
+  frame.addChildren([
+    index,
+    space.addChildren([spaceIndex, agents]),
+    settings.addChildren([settingsIndex, appearance, account]),
+    elsewhere,
+  ]),
+]);
+
+// history is where the router keeps the address: the browser's, unless a
+// test gives one of its own.
+export function createAppRouter(context: Context, history?: RouterHistory) {
+  return createRouter({
+    routeTree,
+    context,
+    history,
+    // What takes a while to load says that it loads, and not for a blink.
+    defaultPendingComponent: Waiting,
+    defaultPendingMs: 300,
+    defaultPendingMinMs: 300,
+  });
+}
+
+declare module "@tanstack/react-router" {
+  interface Register {
+    router: ReturnType<typeof createAppRouter>;
+  }
+  // What an entry of the history remembers.
+  interface HistoryState {
+    // Whether the person came to the settings from the app, and so goes
+    // back to where they were.
+    fromApp?: boolean;
+  }
+}

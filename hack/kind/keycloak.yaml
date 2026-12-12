@@ -8,6 +8,8 @@
 # device codes, or get a token of the client aviary with
 #   curl -s http://keycloak.localhost:8081/realms/aviary/protocol/openid-connect/token \
 #     -d grant_type=password -d client_id=aviary -d username=alice -d password=alice
+# The app signs in through the client aviary-app, which sends people back to
+# http://localhost:5173, where make app-dev serves the app.
 # Tokens last an hour, name the audience aviary, and carry the user's groups
 # in the claim groups.
 #
@@ -77,6 +79,22 @@ data:
           "clientId": "aviary-cli", "publicClient": true,
           "standardFlowEnabled": false, "directAccessGrantsEnabled": false,
           "attributes": {"oauth2.device.authorization.grant.enabled": "true"},
+          "protocolMappers": [
+            {
+              "name": "groups", "protocol": "openid-connect", "protocolMapper": "oidc-group-membership-mapper",
+              "config": {"claim.name": "groups", "full.path": "false", "id.token.claim": "true", "access.token.claim": "true"}
+            },
+            {
+              "name": "audience", "protocol": "openid-connect", "protocolMapper": "oidc-audience-mapper",
+              "config": {"included.client.audience": "aviary", "access.token.claim": "true"}
+            }
+          ]
+        },
+        {
+          "clientId": "aviary-app", "publicClient": true,
+          "standardFlowEnabled": true, "directAccessGrantsEnabled": false,
+          "redirectUris": ["http://localhost:5173/callback"], "webOrigins": ["+"],
+          "attributes": {"pkce.code.challenge.method": "S256"},
           "protocolMappers": [
             {
               "name": "groups", "protocol": "openid-connect", "protocolMapper": "oidc-group-membership-mapper",

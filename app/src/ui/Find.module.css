@@ -1,0 +1,28 @@
+.find {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  height: 36px;
+  margin: 0 8px 4px;
+  padding: 0 10px;
+  border-radius: var(--r-control);
+  background: var(--fill);
+  color: var(--ink-3);
+
+  & input {
+    flex: 1;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    outline: 0;
+    background: none;
+    color: var(--ink-1);
+    font: var(--text);
+    letter-spacing: inherit;
+
+    &::placeholder {
+      color: var(--ink-4);
+    }
+  }
+}

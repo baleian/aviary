@@ -1,0 +1,61 @@
+/* The initials are on the line of the sidebar's icons. */
+.who {
+  flex: none;
+  margin-top: auto;
+  padding: 4px 0 4px 4px;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  height: 40px;
+  padding: 0 8px 0 6px;
+  border: 0;
+  border-radius: var(--r-control);
+  background: none;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-align: left;
+  text-decoration: none;
+  transition: background var(--fast) var(--ease);
+
+  &:hover,
+  &[data-popup-open] {
+    background: var(--fill);
+  }
+
+  &.collapsed {
+    width: 36px;
+  }
+}
+
+/* The gear is on the line too. */
+.settings {
+  padding-left: 10px;
+
+  & svg {
+    color: var(--ink-2);
+  }
+}
+
+.text {
+  display: grid;
+  min-width: 0;
+}
+
+.name {
+  overflow: hidden;
+  font-weight: 500;
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.role {
+  color: var(--ink-3);
+  font: var(--text-small);
+}

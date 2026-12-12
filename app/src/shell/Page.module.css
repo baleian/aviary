@@ -1,0 +1,61 @@
+.page {
+  display: flex;
+  flex: 1;
+}
+
+.scroll {
+  flex: 1;
+  overflow-y: auto;
+}
+
+/* However wide the sheet, the settings are a column that reads at a glance. */
+.column {
+  max-width: 640px;
+  margin: 0 auto;
+  padding: 40px 24px;
+
+  & h1 {
+    margin: 0 0 12px;
+    font: var(--text);
+    font-weight: 500;
+  }
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 52px;
+  border-top: 1px solid var(--line);
+}
+
+/* Who the account is of, at the start of its row. */
+.person {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+
+  & div {
+    display: grid;
+    min-width: 0;
+  }
+
+  & b,
+  & span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  & b {
+    font-weight: 500;
+    line-height: 18px;
+  }
+
+  & div span {
+    color: var(--ink-3);
+    font: var(--text-small);
+  }
+}
