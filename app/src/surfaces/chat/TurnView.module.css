@@ -69,52 +69,6 @@
   margin-top: 14px;
 }
 
-.work {
-  & > summary {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    height: 24px;
-    margin-left: -6px;
-    padding: 0 6px;
-    border-radius: var(--r-chip);
-    color: var(--ink-3);
-    list-style: none;
-    cursor: default;
-    user-select: none;
-    transition:
-      background var(--fast) var(--ease),
-      color var(--fast) var(--ease);
-
-    &::-webkit-details-marker {
-      display: none;
-    }
-
-    &:hover {
-      background: var(--fill);
-      color: var(--ink-1);
-    }
-
-    & svg {
-      color: var(--ink-4);
-      transition: rotate var(--fast) var(--ease);
-    }
-  }
-
-  &[open] > summary svg {
-    rotate: 90deg;
-  }
-}
-
-.thought {
-  margin: 6px 0 2px 5px;
-  padding: 2px 0 2px 14px;
-  border-left: 1.5px solid var(--line-2);
-  color: var(--ink-2);
-  font: var(--text-prose);
-  white-space: pre-wrap;
-}
-
 .state,
 .foot {
   display: flex;

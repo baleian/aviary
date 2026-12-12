@@ -361,6 +361,30 @@ const incidents: Said[] = Array.from({ length: 34 }, (_, index) =>
   ),
 );
 
+// A turn that runs: what the agent thought and did so far, and a thought
+// that it is in the middle of.
+const thinking: Item[] = [
+  ...work(
+    "The limiter is in the gateway, so that is where the keys are read.",
+    run(
+      "git grep -n RateLimit gateway/",
+      "gateway/limit.go:18:func RateLimit(next http.Handler) http.Handler {",
+    ),
+    read("gateway/limit.go"),
+  ),
+  {
+    type: "thought",
+    text: [
+      "The limiter counts requests for each IP address, in a window of a minute.",
+      "",
+      "A shared NAT puts a whole office behind one address, so the count should be for each API key, and for each address only where a request has no key.",
+      "The key is read after the limiter runs, though: either the order of the middleware changes, or the limiter reads the header itself.",
+      "Reading the header in the limiter is the smaller change.",
+      "The gateway's tests build their requests without keys, so they need a helper that sets one. First the limiter, then the tests.",
+    ].join("\n"),
+  },
+];
+
 // prettier-ignore
 const opened: Record<string, Opened[]> = {
   default: [
@@ -369,8 +393,9 @@ const opened: Record<string, Opened[]> = {
   ],
   growth: [],
   payments: [
-    ["refund-helper", "환불 요청 #8812 검토", 30, ada, [said("환불 요청 #8812를 검토해줘.", "정책 3.2에 따라 전액 환불 대상입니다.")]],
+    ["refund-helper", "환불 요청 #8812 검토", 30, ada, [["환불 요청 #8812를 검토해줘.", [{ type: "thought", text: "환불 사유와 정책 3.2의 조건을 견준다.\n배송 뒤 7일 안이고 뜯지 않았으니 전액 환불 대상이다." }, { type: "message", text: "정책 3.2에 따라 전액 환불 대상입니다." }]]]],
     ["ledger-auditor", "Reconcile the ledger for November", 1500, others[0]!, [said("Reconcile the ledger for November.", "The ledger matches the processor's report but for two refunds, which I listed in `diff.csv`.")]],
+    ["payments-engineer", "Count the rate limit for each API key", 4, ada, [["Count the rate limit for each API key, not for each IP address.", thinking, "running"]]],
   ],
   platform: [
     ["backend-engineer", "웹훅 발송에 재시도와 백오프 넣기", 2, ada, webhooks],

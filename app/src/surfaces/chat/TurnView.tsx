@@ -1,4 +1,3 @@
-import { ChevronRight } from "lucide-react";
 import { memo, useMemo, useState } from "react";
 import type {
   Approval,
@@ -10,13 +9,12 @@ import type {
 } from "../../client/api.ts";
 import { useApi } from "../../shell/queries.ts";
 import { Dot } from "../../ui/Dot.tsx";
-import { Icon } from "../../ui/Icon.tsx";
 import { Prose } from "../../ui/Prose.tsx";
 import { Ask } from "./Ask.tsx";
 import { Carried } from "./Files.tsx";
 import { Plan } from "./Plan.tsx";
 import { carried, given } from "./shown.ts";
-import { Asked, Step } from "./Steps.tsx";
+import { Work } from "./Steps.tsx";
 import styles from "./TurnView.module.css";
 import { amount, lasted } from "./when.ts";
 
@@ -102,8 +100,10 @@ export const TurnView = memo(function TurnView({
               key={index}
               of={`${turn.id}:${index}`}
               items={block}
-              // What a turn is doing now shows as it is done.
+              // What a turn is doing now shows as it is done, and the
+              // end of the turn's last block is what it tells now.
               open={!ended && index === all.findLastIndex(Array.isArray)}
+              live={!ended && index === all.length - 1}
               over={ended}
             />
           ) : block.type === "message" ? (
@@ -248,54 +248,6 @@ function Given({ pieces, of }: { pieces: Block[]; of: string }) {
     </>
   );
 }
-
-// What the agent thought and did between two things that it said, folded
-// into a line that tells how much it was. of tells its calls from those of
-// other turns.
-function Work({
-  items,
-  of,
-  open,
-  over,
-}: {
-  items: Item[];
-  of: string;
-  open: boolean;
-  over: boolean;
-}) {
-  const steps = items.filter((item) => item.type === "tool_call").length;
-  return (
-    <details className={styles.work} open={open}>
-      <summary>
-        {steps === 0 ? "Thought" : steps === 1 ? "1 step" : `${steps} steps`}
-        <Icon glyph={ChevronRight} size={14} />
-      </summary>
-      {items.map((item, index) =>
-        item.type === "thought" ? (
-          <Thought key={index} text={item.text ?? ""} />
-        ) : item.type === "tool_call" ? (
-          <Step key={index} call={item} of={`${of}:${index}`} over={over} />
-        ) : item.type === "approval" ? (
-          <Asked key={index} request={item} />
-        ) : null,
-      )}
-    </details>
-  );
-}
-
-// What the agent thought, each line of it a block of its own. A thought
-// grows at its end as it is told: only its last line changes then, and
-// the lines before it stay as they were laid out, however long it is.
-const Thought = memo(function Thought({ text }: { text: string }) {
-  return (
-    <div className={styles.thought}>
-      {text.split("\n").map((line, index) => (
-        // An empty line is as tall as one that has text.
-        <div key={index}>{line || <br />}</div>
-      ))}
-    </div>
-  );
-});
 
 // The items of a turn as what the agent said, each a text or what it gave
 // that is not text, its plan, what it asks a person and no one has

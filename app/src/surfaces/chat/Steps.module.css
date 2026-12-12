@@ -1,4 +1,42 @@
-/* A call of a tool in a line. */
+/* What the agent thought and did, folded into a line. */
+.work {
+  & > summary {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 24px;
+    margin-left: -6px;
+    padding: 0 6px;
+    border-radius: var(--r-chip);
+    color: var(--ink-3);
+    list-style: none;
+    cursor: default;
+    user-select: none;
+    transition:
+      background var(--fast) var(--ease),
+      color var(--fast) var(--ease);
+
+    &::-webkit-details-marker {
+      display: none;
+    }
+
+    &:hover {
+      background: var(--fill);
+      color: var(--ink-1);
+    }
+
+    & svg {
+      color: var(--ink-4);
+      transition: rotate var(--fast) var(--ease);
+    }
+  }
+
+  &[open] > summary svg {
+    rotate: 90deg;
+  }
+}
+
+/* A call of a tool in a line, or a thought. */
 .step {
   display: flex;
   align-items: center;
@@ -53,6 +91,15 @@ summary.step {
   white-space: nowrap;
 }
 
+/* How a thought begins, on its line. */
+.said {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink-3);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .result {
   flex: none;
   color: var(--red-ink);
@@ -92,6 +139,45 @@ summary.step {
 
 .left {
   box-shadow: inset 0 0 0 1.5px var(--ink-4);
+}
+
+/* The mark of a thought, in a box of the marks' size. */
+.thinks {
+  flex: none;
+  width: 14px;
+  color: var(--ink-3);
+  font: var(--text-small);
+  font-style: normal;
+  text-align: center;
+}
+
+/* A thought, open under its line: a rule comes down from its mark, and its
+   text begins where the lines' words do. */
+.thought,
+.tail {
+  margin: 2px 0 8px 6px;
+  padding: 0 0 0 16.5px;
+  border-left: 1.5px solid var(--line-2);
+  color: var(--ink-2);
+  font: var(--text-prose);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+
+  /* Under the line of a thought that is alone, which has no mark. */
+  &[data-alone] {
+    margin: 6px 0 2px 5px;
+    padding-left: 14px;
+  }
+}
+
+/* The last lines of a thought that is told, the newest at the bottom: as
+   many as three lines are tall. */
+.tail {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  max-height: 72px;
+  overflow: hidden;
 }
 
 /* What the call shows, under its line. */

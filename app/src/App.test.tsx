@@ -957,12 +957,26 @@ test("reads a session: what was said, with what was done folded", async () => {
   // Each step in a line: what the tool does, and what it was called on. A
   // line opens to what the call showed.
   await user.click(first.getByText("5 steps"));
-  // What the agent thought, a line of it a block, the empty one too.
-  const thought = within(work).getByText(
-    "로그에서 실패한 요청을 시간대별로 모으고, 발송 코드가 실패를 어떻게 다루는지 본다.",
+  // What the agent thought is a line among them, which names how the
+  // thought begins and opens to it: a line of it a block, the empty one
+  // too.
+  const thought = within(work).getByText("Thought").closest("details")!;
+  expect(thought.open).toBe(false);
+  expect(
+    within(thought).getByText(
+      "로그에서 실패한 요청을 시간대별로 모으고, 발송 코드가 실패를 어떻게 다루는지 본다.",
+    ),
+  ).toBeTruthy();
+  expect(
+    within(work).queryByText("수신 쪽 장애인지 우리 쪽 문제인지부터 가른다."),
+  ).toBeNull();
+  await user.click(within(thought).getByText("Thought"));
+  expect(thought.open).toBe(true);
+  const lines = within(thought).getByText(
+    "수신 쪽 장애인지 우리 쪽 문제인지부터 가른다.",
   ).parentElement!;
   expect(
-    [...thought.children].map((line) => [
+    [...lines.children].map((line) => [
       line.textContent,
       line.querySelector("br") !== null,
     ]),
@@ -1036,6 +1050,48 @@ test("reads a session: what was said, with what was done folded", async () => {
       .getAllByRole("button")
       .map((button) => button.textContent),
   ).toEqual(["Allow once", "Always allow", "Reject"]);
+});
+
+test("shows the end of what a turn thinks now, under a line that opens to all of it", async () => {
+  const user = userEvent.setup();
+  open("/s/payments/chat");
+  const session = await screen.findByRole("region", {
+    name: "Count the rate limit for each API key",
+  });
+  // What the turn did so far is open, a line each: what it thought before
+  // is folded as what it called is.
+  const work = within(session).getByText("2 steps").closest("details")!;
+  expect(work.open).toBe(true);
+  expect(
+    within(work)
+      .getAllByText(/^(Thought|Run|Read|Thinking)$/)
+      .map((line) => line.textContent),
+  ).toEqual(["Thought", "Run", "Read", "Thinking"]);
+  expect(
+    within(work).getByText(
+      "The limiter is in the gateway, so that is where the keys are read.",
+    ),
+  ).toBeTruthy();
+  // Of what it thinks now, its last three lines are drawn.
+  const thinking = within(work).getByText("Thinking").closest("details")!;
+  expect(thinking.open).toBe(false);
+  const end = within(work).getByText(
+    "Reading the header in the limiter is the smaller change.",
+  ).parentElement!;
+  expect(end.children).toHaveLength(3);
+  expect(within(work).queryByText(/^The limiter counts requests/)).toBeNull();
+  // Its line opens to all of it.
+  await user.click(within(work).getByText("Thinking"));
+  expect(thinking.open).toBe(true);
+  expect(
+    within(thinking).getByText(/^The limiter counts requests/).parentElement!
+      .children,
+  ).toHaveLength(6);
+  expect(
+    within(work).getAllByText(
+      "Reading the header in the limiter is the smaller change.",
+    ),
+  ).toHaveLength(1);
 });
 
 test("reads the earlier turns of a session a page at a time", async () => {
