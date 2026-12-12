@@ -407,26 +407,29 @@ func (q *Queries) CreateFile(ctx context.Context, arg CreateFileParams) error {
 const createFork = `-- name: CreateFork :one
 insert into sessions (id, agent_id, title, sandbox, sandbox_state, owner_issuer, owner_subject, forked_from,
                       total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens)
-select $1::uuid, source.agent_id, source.title, $2::text, 'asleep', $3::text,
-       $4::text, source.id, source.total_tokens, source.input_tokens, source.output_tokens,
-       source.thought_tokens, source.cached_read_tokens, source.cached_write_tokens
-from sessions as source where source.id = $5
+select $1::uuid, source.agent_id, coalesce($2::text, source.title), $3::text, 'asleep',
+       $4::text, $5::text, source.id, source.total_tokens,
+       source.input_tokens, source.output_tokens, source.thought_tokens, source.cached_read_tokens,
+       source.cached_write_tokens
+from sessions as source where source.id = $6
 returning id, agent_id, title, sandbox, sandbox_state, created_at, ended_at, end_reason, parent_id, root_id, depth, owner_issuer, owner_subject, active_at, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens, sandbox_used_until, forked_from, snapshot, snapshot_until
 `
 
 type CreateForkParams struct {
 	ID           uuid.UUID
+	Title        *string
 	Sandbox      string
 	OwnerIssuer  *string
 	OwnerSubject *string
 	Source       uuid.UUID
 }
 
-// Opens a session of the source's agent, with its title and its usage, that
-// was forked from it.
+// Opens a session of the source's agent, with @title or the source's title
+// and the source's usage, that was forked from it.
 func (q *Queries) CreateFork(ctx context.Context, arg CreateForkParams) (Session, error) {
 	row := q.db.QueryRow(ctx, createFork,
 		arg.ID,
+		arg.Title,
 		arg.Sandbox,
 		arg.OwnerIssuer,
 		arg.OwnerSubject,

@@ -398,14 +398,24 @@ func (a *api) endSession(w http.ResponseWriter, r *http.Request) error {
 var errNoSnapshot = refusal(http.StatusConflict, "no_snapshot", "the session's snapshot is no longer kept, so it cannot be forked")
 
 // forkSession opens a session that goes on from the session's last turn,
-// owned by the caller, and returns it. Whoever may read the session may fork
-// it.
+// owned by the caller, and returns it. The body, which a request may go
+// without, gives the fork a title of its own. Whoever may read the session
+// may fork it.
 func (a *api) forkSession(w http.ResponseWriter, r *http.Request) error {
 	session, err := a.session(r)
 	if err != nil {
 		return err
 	}
-	forked, err := a.driver.Fork(r.Context(), session.ID, personOf(r.Context()))
+	var body v1.Fork
+	if r.ContentLength != 0 {
+		if err := decode(w, r, &body); err != nil {
+			return err
+		}
+	}
+	if body.Title != nil && utf8.RuneCountInString(*body.Title) > maxTitle {
+		return invalid(fmt.Sprintf("title must have at most %d characters", maxTitle))
+	}
+	forked, err := a.driver.Fork(r.Context(), session.ID, personOf(r.Context()), body.Title)
 	switch {
 	case errors.Is(err, driver.ErrNoSandbox):
 		return errNoSandbox

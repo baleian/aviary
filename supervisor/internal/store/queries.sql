@@ -389,13 +389,14 @@ from turns where session_id = @session_id;
 select id from turns where session_id = @session_id and seq <= @seq::integer order by seq;
 
 -- name: CreateFork :one
--- Opens a session of the source's agent, with its title and its usage, that
--- was forked from it.
+-- Opens a session of the source's agent, with @title or the source's title
+-- and the source's usage, that was forked from it.
 insert into sessions (id, agent_id, title, sandbox, sandbox_state, owner_issuer, owner_subject, forked_from,
                       total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens)
-select @id::uuid, source.agent_id, source.title, @sandbox::text, 'asleep', sqlc.narg(owner_issuer)::text,
-       sqlc.narg(owner_subject)::text, source.id, source.total_tokens, source.input_tokens, source.output_tokens,
-       source.thought_tokens, source.cached_read_tokens, source.cached_write_tokens
+select @id::uuid, source.agent_id, coalesce(sqlc.narg(title)::text, source.title), @sandbox::text, 'asleep',
+       sqlc.narg(owner_issuer)::text, sqlc.narg(owner_subject)::text, source.id, source.total_tokens,
+       source.input_tokens, source.output_tokens, source.thought_tokens, source.cached_read_tokens,
+       source.cached_write_tokens
 from sessions as source where source.id = @source
 returning *;
 

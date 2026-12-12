@@ -39,9 +39,13 @@ func TestForkASession(t *testing.T) {
 		return err == nil && turn.EndedAt != nil
 	})
 
+	if status := s.request("PUT", "/v1/sessions/"+sent.ContextID, `{"title": "Notes"}`, nil); status != http.StatusOK {
+		t.Fatalf("title the session: status %d", status)
+	}
 	var forked v1.Session
 	if status := s.request("POST", fork, "", &forked); status != http.StatusCreated || forked.ForkedFrom != sent.ContextID ||
-		forked.ID == sent.ContextID || forked.Sandbox != "asleep" || forked.LastTurn == nil || forked.LastTurn.Seq != 1 {
+		forked.ID == sent.ContextID || forked.Title != "Notes" || forked.Sandbox != "asleep" || forked.LastTurn == nil ||
+		forked.LastTurn.Seq != 1 {
 		t.Fatalf("fork = %d, %+v", status, forked)
 	}
 	copied := sandbox.ID(sandbox.AtespaceOf(given.Sandbox), uuid.MustParse(forked.ID))
@@ -134,9 +138,13 @@ func TestForkAnEndedSession(t *testing.T) {
 	if s.service.State(made) != "" || s.service.Tags()[made] != made {
 		t.Errorf("after the end, the sandbox is %q and the tags are %v; want the sandbox gone and its snapshot tagged", s.service.State(made), s.service.Tags())
 	}
+	long := `{"title": "` + strings.Repeat("a", 201) + `"}`
+	if code := s.refused(http.StatusBadRequest, "POST", "/v1/sessions/"+session.ID+"/fork", long); code != "invalid_request" {
+		t.Errorf("fork with a title of 201 characters: %s, want invalid_request", code)
+	}
 	var forked v1.Session
-	if status := s.request("POST", "/v1/sessions/"+session.ID+"/fork", "", &forked); status != http.StatusCreated ||
-		forked.ForkedFrom != session.ID || forked.EndedAt != nil || forked.SnapshotUntil != nil {
+	if status := s.request("POST", "/v1/sessions/"+session.ID+"/fork", `{"title": "(fork) Moved"}`, &forked); status != http.StatusCreated ||
+		forked.ForkedFrom != session.ID || forked.Title != "(fork) Moved" || forked.EndedAt != nil || forked.SnapshotUntil != nil {
 		t.Fatalf("fork of the ended session = %d, %+v", status, forked)
 	}
 	copied := sandbox.ID(sandbox.AtespaceOf(made), uuid.MustParse(forked.ID))

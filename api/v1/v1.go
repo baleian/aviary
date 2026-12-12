@@ -398,6 +398,12 @@ type Deleted struct {
 	ID   string `json:"id"`
 }
 
+// Fork is the body of POST /v1/sessions/{session}/fork, which a request may
+// go without: the fork's title, in place of the session's.
+type Fork struct {
+	Title *string `json:"title,omitempty"`
+}
+
 // McpServerSwitch is the body of PUT
 // /v1/sessions/{session}/mcp-servers/{server}: whether the server is on for
 // the session's next turns.

@@ -407,6 +407,11 @@ func TestForkSession(t *testing.T) {
 		forked.Owner != bob || forked.Sandbox != "session-fork" || forked.SandboxState != store.SandboxAsleep || forked.EndedAt != nil {
 		t.Errorf("fork = %+v", forked)
 	}
+	title := "(fork) Notes"
+	titled, err := st.ForkSession(ctx, session.ID, store.Fork{ID: uuid.New(), Seq: seq, Sandbox: "session-titled", Title: &title})
+	if err != nil || titled.Title != title {
+		t.Errorf("fork with a title = %+v, %v; want the title %q", titled, err, title)
+	}
 	turns, err := st.Turns(ctx, fork.ID, math.MaxInt32, 10)
 	if err != nil || len(turns) != 1 || turns[0].ID == first.ID || turns[0].Seq != 1 || turns[0].State != st.turn(first.ID).State ||
 		turns[0].Sender != ada || turns[0].RecordedAt == nil {

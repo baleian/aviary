@@ -26,7 +26,7 @@ var ErrNoSnapshot = errors.New("the session's snapshot is not kept")
 
 // Fork opens a session that goes on from the last turn of the session with
 // the ID: a session of the same agent, owned by owner where callers sign in,
-// with copies of the session's turns, of the files that their messages named,
+// with title or the session's title, with copies of the session's turns, of the files that their messages named,
 // and of its sandbox, with the agent's memory and the files there. An open
 // session's sandbox is put to sleep, and an ended session's kept snapshot is
 // copied. Fork returns the errors of store.ForkPoint and store.ForkSession,
@@ -36,7 +36,7 @@ var ErrNoSnapshot = errors.New("the session's snapshot is not kept")
 // sandbox.ErrOperating if it is busy with another operation, as while it
 // wakes up or the snapshot of its ended session is being kept, and
 // sandbox.ErrNoWorker if no worker has room for the new sandbox.
-func (d *Driver) Fork(ctx context.Context, id uuid.UUID, owner store.Person) (store.Session, error) {
+func (d *Driver) Fork(ctx context.Context, id uuid.UUID, owner store.Person, title *string) (store.Session, error) {
 	session, err := d.store.Session(ctx, id)
 	if err != nil {
 		return store.Session{}, err
@@ -52,7 +52,7 @@ func (d *Driver) Fork(ctx context.Context, id uuid.UUID, owner store.Person) (st
 	if agent.DeletedAt != nil {
 		return store.Session{}, store.ErrAgentDeleted
 	}
-	fork := store.Fork{Seq: seq, Owner: owner, Files: map[uuid.UUID]uuid.UUID{}}
+	fork := store.Fork{Seq: seq, Owner: owner, Title: title, Files: map[uuid.UUID]uuid.UUID{}}
 	if fork.ID, err = uuid.NewV7(); err != nil {
 		return store.Session{}, err
 	}

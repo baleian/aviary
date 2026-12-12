@@ -252,6 +252,8 @@ type Fork struct {
 	Sandbox string
 	// Owner owns the fork where callers sign in.
 	Owner Person
+	// Title is the fork's title, or nil for the other session's.
+	Title *string
 	// Files pairs each file that the other session's messages named with its
 	// copy, which the fork's messages name instead.
 	Files map[uuid.UUID]uuid.UUID
@@ -283,8 +285,8 @@ func forkPoint(ctx context.Context, queries *db.Queries, id uuid.UUID) (int, err
 }
 
 // ForkSession opens the fork of the session with the ID: a session of its
-// agent, with its title and its usage, copies of its turns with what was said
-// in them, and the MCP servers that it turned on or off. It returns
+// agent, with fork.Title or its title, its usage, copies of its turns with
+// what was said in them, and the MCP servers that it turned on or off. It returns
 // ErrNotFound if there is no such session, and ErrSessionBusy if it has had a
 // turn since fork.Seq.
 func (s *Store) ForkSession(ctx context.Context, id uuid.UUID, fork Fork) (Session, error) {
@@ -318,7 +320,7 @@ func (s *Store) ForkSession(ctx context.Context, id uuid.UUID, fork Fork) (Sessi
 			return Session{}, err
 		}
 	}
-	params := db.CreateForkParams{ID: fork.ID, Sandbox: fork.Sandbox, Source: id}
+	params := db.CreateForkParams{ID: fork.ID, Sandbox: fork.Sandbox, Title: fork.Title, Source: id}
 	params.OwnerIssuer, params.OwnerSubject = fork.Owner.nullable()
 	created, err := queries.CreateFork(ctx, params)
 	if err != nil {

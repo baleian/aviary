@@ -26,7 +26,7 @@ a context over [A2A](./a2a.md), and its ID is that context's.
 | `POST /v1/sessions/{session}/workspace/move` | Moves a file or a directory of the workspace, and returns its entry. |
 | `DELETE /v1/sessions/{session}/workspace` | Deletes a file of the workspace, or a directory with everything in it. |
 | `GET /v1/sessions/{session}/workspace/archive` | Sends a directory of the workspace as a ZIP file. |
-| `POST /v1/sessions/{session}/fork` | Opens a [fork](#forks) of the session, which goes on from its last turn, and returns it: `201 Created`. |
+| `POST /v1/sessions/{session}/fork` | Opens a [fork](#forks) of the session, which goes on from its last turn, and returns it: `201 Created`. The fork has the body's `title`, of at most 200 characters, or the session's title without a body. |
 | `DELETE /v1/sessions/{session}` | Ends the session, deletes its sandbox, whose snapshot is kept for `sandbox.snapshotRetentionSeconds` to [fork](#forks) the session from, and returns it. `409 session_busy` while a turn of it has not ended. Ending a session that has ended deletes its sandbox if that failed before. |
 | `DELETE /v1/sessions/{session}/record` | Deletes what is kept of a session that has ended: the session, its turns with what was said in them, the files that its messages named, and its snapshot. `204 No Content`, or `409 session_not_ended` for a session that has not ended. A deleted record cannot be read again. |
 
