@@ -1,14 +1,16 @@
-import { createContext, useContext } from "react";
-import type { Layout } from "./layout.ts";
+import { createContext, type PointerEvent, useContext } from "react";
+import { type Layout, shown } from "./layout.ts";
 
 // How the panels of a surface are arranged, with the titles that name
-// them, and what arranges them, closes a panel and opens it again.
+// them, and what arranges them as a panel moves or opens, closes a panel
+// and opens it again, and drags a panel as the pointer presses its grip.
 export interface Arrangement {
   layout: Layout;
   titles: Record<string, string>;
-  arrange: (layout: Layout) => void;
+  arrange: (layout: Layout, moved?: string) => void;
   close: (name: string) => void;
   open: (name: string) => void;
+  drag: (name: string, press: PointerEvent<HTMLElement>) => void;
 }
 
 export const ArrangementContext = createContext<Arrangement | null>(null);
@@ -22,6 +24,6 @@ export function useArrangement(): Arrangement {
 // Whether the surface shows the panel, and what closes it or opens it.
 export function usePanel(name: string): [boolean, () => void] {
   const { layout, open, close } = useArrangement();
-  const shown = layout.flat().includes(name);
-  return [shown, () => (shown ? close(name) : open(name))];
+  const showing = shown(layout).includes(name);
+  return [showing, () => (showing ? close(name) : open(name))];
 }

@@ -23,6 +23,7 @@ import {
 } from "../../shell/queries.ts";
 import { actsIn } from "../../shell/roles.ts";
 import { usePanel } from "../../shell/arrangement.ts";
+import { Grip } from "../../shell/Workspace.tsx";
 import { IconButton } from "../../ui/IconButton.tsx";
 import { useSeen } from "../../ui/seen.ts";
 import { Mark } from "../../ui/Mark.tsx";
@@ -250,6 +251,7 @@ export function Conversation() {
             pressed={info}
             onClick={toggleInfo}
           />
+          <Grip name="chat" />
         </span>
       </header>
       <div

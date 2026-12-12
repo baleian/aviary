@@ -16,16 +16,17 @@ export interface Settings {
   // The agents whose sessions the list has, by their IDs, for each space
   // by its name: of all the space's agents where it names none.
   agents: Record<string, string[]>;
-  // How the person arranged the panels of a conversation: the columns from
-  // left to right, and in each the panels from top to bottom, as in
-  // "chat|session" and "chat,session". Empty until they arrange them.
+  // How the person arranged the panels of a conversation: what is side by
+  // side and what is one under another, as in "chat|session,files" and
+  // "chat,(terminal|changes)". Empty until they arrange them.
   panels: string;
-  // The sizes that the person gave panels, in pixels: the width of a
-  // column by its first panel, as "w:session", and the height of a panel
-  // under another, as "h:session".
+  // The sizes of the parts of the arrangement, in pixels: the width of a
+  // part of a row, or the height of a part of a column, by the panels in
+  // it, as "w:session" and "h:session+files".
   sizes: Record<string, number>;
-  // Where the panels that are closed were: each by its name, with the
-  // panel that it was under, or nothing if it had a column of its own.
+  // Where the panels that are closed were: each by its name, with the side
+  // of its neighbor that it was on and the panels of that neighbor, as
+  // "bottom chat".
   closed: Record<string, string>;
   // The sections of a panel that are folded, by their names.
   folded: string[];

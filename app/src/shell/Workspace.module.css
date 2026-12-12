@@ -1,15 +1,145 @@
 .workspace {
+  display: flex;
+  position: relative;
   flex: 1;
   min-width: 0;
   min-height: 0;
 }
 
-/* What is in a column or a panel fills it. */
+/* What is in a pane fills it. */
 .pane {
   display: flex;
   flex-direction: column;
   width: 100%;
   height: 100%;
+}
+
+/* Where a panel is, and where what it shows is drawn: they fill the pane. */
+.slot,
+.home {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* The panel that is dragged, where it was. */
+.slot[data-moving] {
+  opacity: 0.4;
+  transition: opacity var(--fast) var(--ease);
+}
+
+/* Where what a panel shows waits as it moves: laid out as large as the
+   workspace, and not seen. */
+.park {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  overflow: hidden;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+/* What drags a panel, in its head. */
+.grip {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--r-control);
+  color: var(--ink-3);
+  cursor: grab;
+  touch-action: none;
+  transition:
+    background var(--fast) var(--ease),
+    color var(--fast) var(--ease);
+
+  &:hover {
+    background: var(--fill);
+    color: var(--ink-1);
+  }
+
+  &:active {
+    background: var(--fill-2);
+    cursor: grabbing;
+  }
+}
+
+/* Over the window while a panel is dragged. */
+.dropping {
+  position: fixed;
+  inset: 0;
+  cursor: grabbing;
+  user-select: none;
+}
+
+/* Where the panel would go: the half of a panel that it would share, or a
+   line where it would open and push the others aside. */
+.place {
+  position: fixed;
+  border-radius: var(--r-sheet);
+  box-shadow: inset 0 0 0 1.5px var(--sky);
+  pointer-events: none;
+  animation: shows var(--fast) var(--ease);
+
+  &::before {
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    background: var(--sky);
+    opacity: 0.12;
+    content: "";
+  }
+
+  &[data-line] {
+    border-radius: 2px;
+    background: var(--sky);
+    box-shadow: none;
+
+    &::before {
+      content: none;
+    }
+  }
+}
+
+@keyframes shows {
+  from {
+    opacity: 0;
+  }
+}
+
+/* The title of the panel that is dragged, at the pointer. */
+.dragged {
+  position: fixed;
+  top: 0;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding: 0 12px 0 8px;
+  border-radius: var(--r-control);
+  background: var(--raised);
+  box-shadow: var(--shadow-popover);
+  color: var(--ink-1);
+  font: var(--text);
+  font-weight: 500;
+  white-space: nowrap;
+  pointer-events: none;
+
+  & svg {
+    color: var(--ink-3);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .slot[data-moving],
+  .place {
+    transition: none;
+    animation: none;
+  }
 }
 
 /* The gap between two panels, which resizes them. */
