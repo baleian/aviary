@@ -2549,7 +2549,9 @@ test("opens a file of a session's sandbox beside the conversation, where its tex
     within(file()).findByRole<HTMLTextAreaElement>("textbox", { name });
   const was = await textOf("go.mod");
   expect((await written("go.mod")).value).toBe(was);
-  expect(within(file()).getByRole("heading", { name: "go.mod" })).toBeTruthy();
+  expect(
+    within(file()).getByRole("tab", { name: "go.mod", selected: true }),
+  ).toBeTruthy();
   expect(line("go.mod").getAttribute("aria-current")).toBe("true");
   const save = () =>
     within(file()).getByRole<HTMLButtonElement>("button", { name: "Save" });
@@ -2557,23 +2559,27 @@ test("opens a file of a session's sandbox beside the conversation, where its tex
 
   // What the person writes is saved when they say so.
   await user.type(await written("go.mod"), "require example.com/retry v1.2.0");
-  expect(within(file()).getByText("Edited")).toBeTruthy();
+  expect(within(file()).getByRole("img", { name: "Edited" })).toBeTruthy();
   expect(await textOf("go.mod")).toBe(was);
   await user.click(save());
-  await waitFor(() => expect(within(file()).queryByText("Edited")).toBeNull());
+  await waitFor(() =>
+    expect(within(file()).queryByRole("img", { name: "Edited" })).toBeNull(),
+  );
   expect(await textOf("go.mod")).toBe(`${was}require example.com/retry v1.2.0`);
   // And with the keys that save.
   await user.type(await written("go.mod"), "{Enter}");
   await user.keyboard("{Control>}s{/Control}");
-  await waitFor(() => expect(within(file()).queryByText("Edited")).toBeNull());
+  await waitFor(() =>
+    expect(within(file()).queryByRole("img", { name: "Edited" })).toBeNull(),
+  );
   expect(await textOf("go.mod")).toBe(
     `${was}require example.com/retry v1.2.0\n`,
   );
   // Writing the text back as it was leaves nothing to save.
   await user.type(await written("go.mod"), "x");
-  expect(within(file()).getByText("Edited")).toBeTruthy();
+  expect(within(file()).getByRole("img", { name: "Edited" })).toBeTruthy();
   await user.type(await written("go.mod"), "{Backspace}");
-  expect(within(file()).queryByText("Edited")).toBeNull();
+  expect(within(file()).queryByRole("img", { name: "Edited" })).toBeNull();
 
   // A file that the agent wrote shows as it is now, once the files are
   // read again.
@@ -2586,7 +2592,7 @@ test("opens a file of a session's sandbox beside the conversation, where its tex
       "module example.com/payments\n",
     ),
   );
-  expect(within(file()).queryByText("Edited")).toBeNull();
+  expect(within(file()).queryByRole("img", { name: "Edited" })).toBeNull();
   // They are read again when a turn of the session has ended, too.
   await put("go.mod", "module example.com/billing\n");
   await user.type(
@@ -2614,7 +2620,7 @@ test("opens a file of a session's sandbox beside the conversation, where its tex
   await user.click(within(changed).getByRole("button", { name: "Reload" }));
   expect((await written("go.mod")).value).toBe("theirs\n");
   expect(within(file()).queryByRole("alert")).toBeNull();
-  expect(within(file()).queryByText("Edited")).toBeNull();
+  expect(within(file()).queryByRole("img", { name: "Edited" })).toBeNull();
   // or keep what they wrote.
   await user.type(await written("go.mod"), "mine");
   await put("go.mod", "theirs again\n");
@@ -2624,14 +2630,30 @@ test("opens a file of a session's sandbox beside the conversation, where its tex
       name: "Overwrite",
     }),
   );
-  await waitFor(() => expect(within(file()).queryByText("Edited")).toBeNull());
+  await waitFor(() =>
+    expect(within(file()).queryByRole("img", { name: "Edited" })).toBeNull(),
+  );
   expect(within(file()).queryByRole("alert")).toBeNull();
   expect(await textOf("go.mod")).toBe("theirs\nmine");
 
-  // What was written and not saved is not lost without a word: not as
-  // another file opens,
+  // Another file opens in a tab of its own, and the first stays as it was
+  // left, with what was written in it.
   await user.type(await written("go.mod"), " and more");
   await user.click(line("Makefile"));
+  expect((await written("Makefile")).value).toBe("test:\n\tgo test ./...\n");
+  const tab = (name: string | RegExp) =>
+    within(file()).getByRole("tab", { name });
+  expect(tab("Makefile").getAttribute("aria-selected")).toBe("true");
+  expect(tab("go.mod Edited").getAttribute("aria-selected")).toBe("false");
+  expect(line("Makefile").getAttribute("aria-current")).toBe("true");
+  await user.click(tab("go.mod Edited"));
+  expect((await written("go.mod")).value).toBe("theirs\nmine and more");
+
+  // What was written and not saved is not lost without a word: not as the
+  // file closes,
+  await user.click(
+    within(file()).getByRole("button", { name: "Close go.mod" }),
+  );
   const asked = await screen.findByRole("alertdialog", {
     name: "Discard your changes?",
   });
@@ -2649,14 +2671,19 @@ test("opens a file of a session's sandbox beside the conversation, where its tex
     ).getByRole("button", { name: "Cancel" }),
   );
   await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
-  expect(within(file()).getByText("Edited")).toBeTruthy();
-  await user.click(line("Makefile"));
+  expect(within(file()).getByRole("img", { name: "Edited" })).toBeTruthy();
+  // A file that closes leaves the one after it showing, or else the one
+  // before it.
+  await user.click(
+    within(file()).getByRole("button", { name: "Close go.mod" }),
+  );
   await user.click(
     within(
       await screen.findByRole("alertdialog", { name: "Discard your changes?" }),
     ).getByRole("button", { name: "Discard" }),
   );
   expect((await written("Makefile")).value).toBe("test:\n\tgo test ./...\n");
+  expect(within(file()).getAllByRole("tab")).toHaveLength(1);
   expect(await textOf("go.mod")).toBe("theirs\nmine");
 
   // A new file opens to be written.
@@ -2669,7 +2696,9 @@ test("opens a file of a session's sandbox beside the conversation, where its tex
   expect((await written("notes.md")).value).toBe("");
   await user.type(await written("notes.md"), "# Notes");
   await user.click(save());
-  await waitFor(() => expect(within(file()).queryByText("Edited")).toBeNull());
+  await waitFor(() =>
+    expect(within(file()).queryByRole("img", { name: "Edited" })).toBeNull(),
+  );
   expect(await textOf("notes.md")).toBe("# Notes");
 
   // The open file is followed where it is renamed to, and is open no
@@ -2693,7 +2722,10 @@ test("opens a file of a session's sandbox beside the conversation, where its tex
       await screen.findByRole("alertdialog", { name: "Delete “plan.md”?" }),
     ).getByRole("button", { name: "Delete" }),
   );
-  expect(await within(file()).findByText("No file is open")).toBeTruthy();
+  await waitFor(() =>
+    expect(within(file()).queryByRole("tab", { name: "plan.md" })).toBeNull(),
+  );
+  expect(tab("Makefile").getAttribute("aria-selected")).toBe("true");
 
   // A file that is no text is not shown.
   await user.click(line("data"));
@@ -2704,6 +2736,33 @@ test("opens a file of a session's sandbox beside the conversation, where its tex
     await within(file()).findByText("Not shown: the file is not text"),
   ).toBeTruthy();
   expect(within(file()).queryByRole("button", { name: "Save" })).toBeNull();
+
+  // Open files of the same name are told apart by their directories.
+  await user.click(line("README.md"));
+  await user.click(line("docs"));
+  await user.click(
+    (await within(files).findAllByRole("button", { name: "README.md" }))[0]!,
+  );
+  expect(
+    await within(file()).findByRole("heading", { name: "Documents" }),
+  ).toBeTruthy();
+  // The menu of a tab closes the other files, or all of them.
+  expect(
+    within(file())
+      .getAllByRole("tab")
+      .map((each) => each.textContent),
+  ).toEqual(["Makefile", "events.parquet", "README.md", "docs/README.md"]);
+  await user.pointer({ keys: "[MouseRight]", target: tab("Makefile") });
+  await user.click(
+    await screen.findByRole("menuitem", { name: "Close others" }),
+  );
+  await waitFor(() =>
+    expect(within(file()).getAllByRole("tab")).toHaveLength(1),
+  );
+  expect((await written("Makefile")).value).toBe("test:\n\tgo test ./...\n");
+  await user.pointer({ keys: "[MouseRight]", target: tab("Makefile") });
+  await user.click(await screen.findByRole("menuitem", { name: "Close all" }));
+  expect(await within(file()).findByText("No file is open")).toBeTruthy();
 });
 
 test("draws a Markdown file of a session's sandbox, with its pictures and its links, and shows its source to be written", async () => {
@@ -2748,14 +2807,16 @@ test("draws a Markdown file of a session's sandbox, with its pictures and its li
   );
   expect(written.value).toMatch(/^# Architecture\n/);
   await user.type(written, "{Enter}Retries end after five.");
-  expect(within(file()).getByText("Edited")).toBeTruthy();
+  expect(within(file()).getByRole("img", { name: "Edited" })).toBeTruthy();
   await user.click(source());
   expect(
     await within(file()).findByText("Retries end after five."),
   ).toBeTruthy();
   expect(within(file()).queryByRole("textbox")).toBeNull();
   await user.click(within(file()).getByRole("button", { name: "Save" }));
-  await waitFor(() => expect(within(file()).queryByText("Edited")).toBeNull());
+  await waitFor(() =>
+    expect(within(file()).queryByRole("img", { name: "Edited" })).toBeNull(),
+  );
 
   // A link to another file of the workspace opens that file.
   await user.click(within(file()).getByRole("link", { name: "the sender" }));

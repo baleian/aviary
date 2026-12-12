@@ -292,7 +292,7 @@ export function FilesPanel() {
           if (!next.delete(path)) next.add(path);
           return { ...all, [id]: next };
         }),
-      current: files.file?.path,
+      current: files.at,
       view: (path, entry, text = false) => {
         const { view } = kindOf(entry.name);
         if (!text && (view === "image" || view === "pdf")) {

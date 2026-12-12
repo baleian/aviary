@@ -88,6 +88,8 @@ const repository: Record<string, string | number> = {
   "cmd/server/main.go":
     'package main\n\nimport "example.com/payments/internal/server"\n\nfunc main() {\n\tserver.Run()\n}\n',
   "data/events.parquet": 220 * 1024 * 1024,
+  "docs/README.md":
+    "# Documents\n\n- [Architecture](architecture.md)\n- [메모](한글%20메모.md)\n",
   "docs/architecture.md": architecture,
   "docs/latency.svg": chart,
   "docs/한글 메모.md": "# 메모\n\n재시도는 다섯 번까지.\n",

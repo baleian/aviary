@@ -11,15 +11,58 @@
   align-items: center;
   gap: 8px;
   height: 48px;
-  padding: 0 10px 0 16px;
+  padding: 0 10px 0 8px;
 
-  /* The path of the file: its name, after the directory that it is in. */
   & h2 {
-    display: flex;
-    min-width: 0;
-    margin: 0;
+    margin: 0 0 0 8px;
     font: var(--text);
     font-weight: 500;
+  }
+}
+
+/* The open files, a tab each. More than there is room for are scrolled
+   to. */
+.tabs {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.tab {
+  display: flex;
+  flex: none;
+  align-items: center;
+  max-width: 220px;
+  height: 32px;
+  border-radius: var(--r-control);
+  color: var(--ink-2);
+  transition: background var(--fast) var(--ease);
+
+  &:hover {
+    background: var(--fill);
+  }
+
+  /* The file that shows. */
+  &[data-shows] {
+    background: var(--fill-2);
+    color: var(--ink-1);
+  }
+
+  & [role="tab"] {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    height: 100%;
+    padding: 0 4px 0 10px;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: var(--text);
     white-space: nowrap;
 
     & span {
@@ -30,28 +73,85 @@
   }
 }
 
-/* The directory gives way to the name. */
+/* The directory of a file whose name another open file has too, right
+   before the name: it gives way to the name. */
 .where {
   flex-shrink: 1000;
+  margin-right: -6px;
   color: var(--ink-3);
-  font-weight: 400;
 }
 
-/* How the file is, after its name: written in and not saved, or being
-   saved. */
+/* That the person wrote in the file what is not saved. */
+.tab .edited {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentcolor;
+}
+
+/* What closes a tab: there once the tab has the pointer, or shows. */
+.close {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  margin-right: 6px;
+  border: 0;
+  border-radius: var(--r-chip);
+  background: none;
+  color: var(--ink-3);
+  opacity: 0;
+
+  .tab:hover &,
+  .tab[data-shows] &,
+  &:focus-visible {
+    opacity: 1;
+  }
+
+  &:hover {
+    background: var(--fill-2);
+    color: var(--ink-1);
+  }
+}
+
+/* What the panel has at the end of its head: before it, what saves the
+   file that shows. */
+.tools {
+  display: flex;
+  flex: none;
+  align-items: center;
+  margin-left: auto;
+}
+
+.own {
+  display: flex;
+  align-items: center;
+}
+
+/* That the file is being saved. */
 .state {
   display: flex;
   flex: none;
   align-items: center;
   gap: 6px;
+  margin-right: 8px;
   color: var(--ink-3);
   font: var(--text-small);
 }
 
-.tools {
+/* What an open file is read as, under the head: only of the one that
+   shows. */
+.body {
   display: flex;
   flex: 1;
-  justify-content: flex-end;
+  flex-direction: column;
+  min-height: 0;
+
+  &[hidden] {
+    display: none;
+  }
 }
 
 /* What the person must know or choose, over the text. */

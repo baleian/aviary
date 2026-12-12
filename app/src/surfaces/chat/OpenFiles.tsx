@@ -21,101 +21,166 @@ import { useTurns } from "./turns.ts";
 // again, in milliseconds: calls end one after another.
 const settles = 400;
 
-// Keeps the file that is open of each session that showed, for the panels
-// of a session. The person is asked before what they wrote in a file and
-// did not save is lost: as another file opens in its place, and as they
-// leave the session. The workspace of the session is read again as its
-// agent's tool calls end.
+// The files of a session that are open, and the one of them that shows.
+interface Shown {
+  files: readonly OpenFile[];
+  at?: string;
+}
+
+const none: Shown = { files: [] };
+
+const nameOf = (path: string) => path.slice(path.lastIndexOf("/") + 1);
+
+// Whether the path is the other, or under it.
+const within = (path: string, other: string) =>
+  path === other || path.startsWith(`${other}/`);
+
+// The files without those at the paths. If the one that showed is gone,
+// the next that is left shows, or else the one before it.
+function without(shown: Shown, gone: (path: string) => boolean): Shown {
+  const files = shown.files.filter((file) => !gone(file.path));
+  if (shown.at === undefined || !gone(shown.at)) return { files, at: shown.at };
+  const was = shown.files.findIndex((file) => file.path === shown.at);
+  const next =
+    shown.files.slice(was + 1).find((file) => !gone(file.path)) ??
+    shown.files.slice(0, was).findLast((file) => !gone(file.path));
+  return { files, at: next?.path };
+}
+
+// Keeps the files that are open of each session that showed, for the
+// panels of a session. The person is asked before what they wrote in a
+// file and did not save is lost: as the file closes, and as they leave the
+// session. The workspace of the session is read again as its agent's tool
+// calls end.
 export function OpenFilesOf({ children }: { children: ReactNode }) {
   const { session } = useParams({ from: "/window/s/$space/chat/$session" });
-  const [files, setFiles] = useState<Record<string, OpenFile>>({});
-  const file = files[session];
-  // What the person wrote, by session: it changes with every key, and
-  // nothing is drawn from it.
+  const [all, setAll] = useState<Record<string, Shown>>({});
+  const shown = all[session] ?? none;
+  // What the person wrote, by session and path: it changes with every
+  // key, and nothing is drawn from it.
   const texts = useRef(new Map<string, string>());
-  // The file that waits to open until the person has answered, over the
-  // one that they wrote in.
-  const [waiting, setWaiting] = useState<{ path: string; over: string }>();
+  // The files that wait to close until the person has answered, and the
+  // names of those that they wrote in.
+  const [waiting, setWaiting] = useState<{ paths: string[]; lost: string[] }>();
   const [asks, setAsks] = useState(false);
-  const unsaved = file?.unsaved !== undefined;
+  const unsaved = shown.files.filter((file) => file.unsaved);
   // The browser asks too, as the window closes.
   const blocker = useBlocker({
-    shouldBlockFn: () => unsaved,
-    enableBeforeUnload: () => unsaved,
+    shouldBlockFn: () => unsaved.length > 0,
+    enableBeforeUnload: () => unsaved.length > 0,
     withResolver: true,
   });
   const leaving = blocker.status === "blocked";
 
-  const value = useMemo<OpenFiles>(() => {
-    const put = (next?: OpenFile) => {
-      texts.current.delete(session);
-      setFiles((all) => {
-        const rest = { ...all };
-        delete rest[session];
-        return next ? { ...rest, [session]: next } : rest;
+  // What the panels are given, and what closes files without a word.
+  const { value, drop } = useMemo(() => {
+    const key = (path: string) => `${session}\n${path}`;
+    const change = (to: (shown: Shown) => Shown) =>
+      setAll((all) => {
+        const was = all[session] ?? none;
+        const next = to(was);
+        return next === was ? all : { ...all, [session]: next };
       });
+    // The file at the path as the change leaves it, if it is open.
+    const each = (path: string, to: (file: OpenFile) => OpenFile) =>
+      change((shown) => {
+        const was = shown.files.find((file) => file.path === path);
+        const next = was && to(was);
+        return !was || next === was
+          ? shown
+          : {
+              ...shown,
+              files: shown.files.map((file) => (file === was ? next! : file)),
+            };
+      });
+    const drop = (gone: (path: string) => boolean) => {
+      for (const { path } of shown.files) {
+        if (gone(path)) texts.current.delete(key(path));
+      }
+      change((shown) => without(shown, gone));
     };
-    return {
-      file,
-      open: (path) => {
-        if (file?.path === path) return;
-        if (file?.unsaved) {
-          setWaiting({ path, over: nameOf(file.path) });
+    const value: OpenFiles = {
+      files: shown.files,
+      at: shown.at,
+      open: (path) =>
+        change((shown) =>
+          shown.at === path
+            ? shown
+            : {
+                files: shown.files.some((file) => file.path === path)
+                  ? shown.files
+                  : [...shown.files, { path }],
+                at: path,
+              },
+        ),
+      close: (paths) => {
+        const lost = shown.files
+          .filter((file) => file.unsaved && paths.includes(file.path))
+          .map((file) => nameOf(file.path));
+        if (lost.length > 0) {
+          setWaiting({ paths: [...paths], lost });
           setAsks(true);
         } else {
-          put({ path });
+          drop((path) => paths.includes(path));
         }
       },
-      text: () => texts.current.get(session),
-      write: (text, from) => {
-        if (text === undefined) texts.current.delete(session);
-        else texts.current.set(session, text);
-        setFiles((all) => {
-          const open = all[session];
-          // Told with every key: the same until it tells something else.
+      text: (path) => texts.current.get(key(path)),
+      write: (path, text, from) => {
+        if (text === undefined) texts.current.delete(key(path));
+        else texts.current.set(key(path), text);
+        // Told with every key: the same until it tells something else.
+        each(path, (file) => {
           if (
-            !open ||
-            (text === undefined
-              ? !open.unsaved
-              : open.unsaved && open.unsaved.from === from)
+            text === undefined
+              ? !file.unsaved
+              : file.unsaved && file.unsaved.from === from
           ) {
-            return all;
+            return file;
           }
           return {
-            ...all,
-            [session]: {
-              path: open.path,
-              ...(open.source !== undefined && { source: open.source }),
-              ...(text !== undefined && { unsaved: { from } }),
-            },
+            path: file.path,
+            ...(file.source !== undefined && { source: file.source }),
+            ...(text !== undefined && { unsaved: { from } }),
           };
         });
       },
-      show: (source) =>
-        setFiles((all) => {
-          const open = all[session];
-          return open && open.source !== source
-            ? { ...all, [session]: { ...open, source } }
-            : all;
-        }),
+      show: (path, source) =>
+        each(path, (file) =>
+          file.source === source ? file : { ...file, source },
+        ),
       moved: (from, to) => {
-        if (!file) return;
-        if (file.path !== from && !file.path.startsWith(`${from}/`)) return;
-        setFiles((all) => ({
-          ...all,
-          [session]: { ...file, path: to + file.path.slice(from.length) },
-        }));
-      },
-      removed: (path) => {
-        if (file && (file.path === path || file.path.startsWith(`${path}/`))) {
-          put();
+        const at = (path: string) => to + path.slice(from.length);
+        for (const { path } of shown.files) {
+          const text = texts.current.get(key(path));
+          if (!within(path, from) || text === undefined) continue;
+          texts.current.delete(key(path));
+          texts.current.set(key(at(path)), text);
         }
+        change((shown) =>
+          shown.files.some((file) => within(file.path, from))
+            ? {
+                files: shown.files.map((file) =>
+                  within(file.path, from)
+                    ? { ...file, path: at(file.path) }
+                    : file,
+                ),
+                at:
+                  shown.at !== undefined && within(shown.at, from)
+                    ? at(shown.at)
+                    : shown.at,
+              }
+            : shown,
+        );
       },
+      removed: (path) => drop((other) => within(other, path)),
     };
-  }, [file, session]);
+    return { value, drop };
+  }, [shown, session]);
 
-  // The file whose text would be lost.
-  const lost = leaving && file ? nameOf(file.path) : waiting?.over;
+  // The files whose text would be lost.
+  const lost = leaving
+    ? unsaved.map((file) => nameOf(file.path))
+    : waiting?.lost;
   return (
     <OpenFileContext value={value}>
       {children}
@@ -133,21 +198,20 @@ export function OpenFilesOf({ children }: { children: ReactNode }) {
         failed="Not discarded"
         onConfirm={async () => {
           if (leaving) {
-            value.write();
+            for (const { path } of unsaved) value.write(path);
             blocker.proceed?.();
           } else if (waiting) {
-            texts.current.delete(session);
-            setFiles((all) => ({ ...all, [session]: { path: waiting.path } }));
+            drop((path) => waiting.paths.includes(path));
           }
         }}
       >
-        What you wrote in “{lost}” is not saved.
+        {lost?.length === 1
+          ? `What you wrote in “${lost[0]}” is not saved.`
+          : `What you wrote in ${lost?.length} files is not saved.`}
       </Confirm>
     </OpenFileContext>
   );
 }
-
-const nameOf = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 
 // Reads the session's workspace again a moment after a tool call of its
 // agent has ended, or its turn. It draws nothing: a turn tells of itself
