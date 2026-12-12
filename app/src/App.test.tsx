@@ -2706,6 +2706,68 @@ test("opens a file of a session's sandbox beside the conversation, where its tex
   expect(within(file()).queryByRole("button", { name: "Save" })).toBeNull();
 });
 
+test("draws a Markdown file of a session's sandbox, with its pictures and its links, and shows its source to be written", async () => {
+  const user = userEvent.setup();
+  open("/s/platform/agents");
+  await user.click(await screen.findByRole("link", { name: /웹훅 발송/ }));
+  const session = await screen.findByRole("region", {
+    name: "웹훅 발송에 재시도와 백오프 넣기",
+  });
+  await user.click(within(session).getByRole("button", { name: "Files" }));
+  const files = await screen.findByRole("region", { name: "Files" });
+  const line = (name: string) => within(files).findByRole("button", { name });
+  await user.click(await line("docs"));
+  await user.click(await line("architecture.md"));
+  await screen.findByRole("region", { name: "File" });
+  const file = () => screen.getByRole("region", { name: "File" });
+
+  // The file is drawn: its headings, its table, and no field to write in.
+  expect(
+    await within(file()).findByRole("heading", { name: "Architecture" }),
+  ).toBeTruthy();
+  expect(within(file()).getByRole("table")).toBeTruthy();
+  expect(within(file()).queryByRole("textbox")).toBeNull();
+  // A picture that it names in the workspace is read from there.
+  const picture = await within(file()).findByRole<HTMLImageElement>("img", {
+    name: "Latency before and after the cache",
+  });
+  expect(picture.src).toMatch(/^blob:/);
+  // A link to elsewhere opens apart from the app.
+  expect(
+    within(file()).getByRole("link", { name: "Go" }).getAttribute("target"),
+  ).toBe("_blank");
+
+  // Its source is written in, and what was written is drawn before it is
+  // saved.
+  const source = () => within(file()).getByRole("button", { name: "Source" });
+  expect(source().getAttribute("aria-pressed")).toBe("false");
+  await user.click(source());
+  const written = await within(file()).findByRole<HTMLTextAreaElement>(
+    "textbox",
+    { name: "architecture.md" },
+  );
+  expect(written.value).toMatch(/^# Architecture\n/);
+  await user.type(written, "{Enter}Retries end after five.");
+  expect(within(file()).getByText("Edited")).toBeTruthy();
+  await user.click(source());
+  expect(
+    await within(file()).findByText("Retries end after five."),
+  ).toBeTruthy();
+  expect(within(file()).queryByRole("textbox")).toBeNull();
+  await user.click(within(file()).getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(within(file()).queryByText("Edited")).toBeNull());
+
+  // A link to another file of the workspace opens that file.
+  await user.click(within(file()).getByRole("link", { name: "the sender" }));
+  expect(
+    (
+      await within(file()).findByRole<HTMLTextAreaElement>("textbox", {
+        name: "sender.go",
+      })
+    ).value,
+  ).toMatch(/^package webhooks/);
+});
+
 test("finds the files of a session's sandbox by name, and goes to what was found", async () => {
   const user = userEvent.setup();
   open("/s/platform/agents");
@@ -2790,14 +2852,28 @@ test("shows the files of a session to those who may not act in it, without what 
   ).toEqual(["Download as ZIP", "Copy path"]);
   await user.keyboard("{Escape}");
   // A file opens to be read.
-  await user.click(within(files).getByRole("button", { name: "README.md" }));
-  const file = await screen.findByRole("region", { name: "File" });
-  const text = await within(file).findByRole<HTMLTextAreaElement>("textbox", {
-    name: "README.md",
+  await user.click(within(files).getByRole("button", { name: "Makefile" }));
+  const file = () => screen.getByRole("region", { name: "File" });
+  await screen.findByRole("region", { name: "File" });
+  const text = await within(file()).findByRole<HTMLTextAreaElement>("textbox", {
+    name: "Makefile",
   });
-  expect(text.value).toContain("Takes payments");
+  expect(text.value).toContain("go test");
   expect(text.readOnly).toBe(true);
-  expect(within(file).queryByRole("button", { name: "Save" })).toBeNull();
+  expect(within(file()).queryByRole("button", { name: "Save" })).toBeNull();
+  // A Markdown file is drawn, and its source is to read too.
+  await user.click(within(files).getByRole("button", { name: "README.md" }));
+  expect(
+    await within(file()).findByRole("heading", { name: "payments" }),
+  ).toBeTruthy();
+  await user.click(within(file()).getByRole("button", { name: "Source" }));
+  expect(
+    (
+      await within(file()).findByRole<HTMLTextAreaElement>("textbox", {
+        name: "README.md",
+      })
+    ).readOnly,
+  ).toBe(true);
 });
 
 test("says why a session has no files to show", async () => {

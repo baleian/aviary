@@ -5,10 +5,13 @@ import { textOf } from "./fileText.ts";
 
 // The file of a session's workspace that is open to be read and written,
 // by its path. unsaved tells that the person wrote in it what is not
-// saved, and from which version of the file.
+// saved, and from which version of the file. source tells of a file that
+// can be drawn, as Markdown is, whether it shows as it is written: until
+// the person has chosen, one with a text in it is drawn.
 export interface OpenFile {
   path: string;
   unsaved?: { from?: string };
+  source?: boolean;
 }
 
 // The open file of the session that shows, and what changes it.
@@ -23,6 +26,8 @@ export interface OpenFiles {
   // Keeps what the person wrote in the open file, from the version of it:
   // or with no text, that nothing of it is unsaved.
   write: (text?: string, from?: string) => void;
+  // Shows the open file as it is written, or drawn.
+  show: (source: boolean) => void;
   // The open file is at another path once it was moved, itself or a
   // directory above it, and no file is open once it was deleted.
   moved: (from: string, to: string) => void;
@@ -77,11 +82,11 @@ export function fileQuery(api: Api, session: string, path: string) {
 }
 
 // Reads the session's workspace again: the directories that show, what
-// was found in it, and the file that is open.
+// was found in it, and the file that is open with the pictures in it.
 export function reread(queryClient: QueryClient, session: string) {
-  return Promise.all([
-    queryClient.invalidateQueries({ queryKey: ["workspace", session] }),
-    queryClient.invalidateQueries({ queryKey: ["workspace-found", session] }),
-    queryClient.invalidateQueries({ queryKey: ["workspace-file", session] }),
-  ]);
+  return Promise.all(
+    ["workspace", "workspace-found", "workspace-file", "workspace-picture"].map(
+      (what) => queryClient.invalidateQueries({ queryKey: [what, session] }),
+    ),
+  );
 }

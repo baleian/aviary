@@ -4,7 +4,7 @@ import {
   useSuspenseQuery,
 } from "@tanstack/react-query";
 import { useParams } from "@tanstack/react-router";
-import { Download, Save } from "lucide-react";
+import { Code, Download, Save } from "lucide-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { ApiError } from "../../client/api.ts";
 import { useApi, useMe } from "../../shell/queries.ts";
@@ -13,8 +13,10 @@ import { PanelTools } from "../../shell/Workspace.tsx";
 import { Dot } from "../../ui/Dot.tsx";
 import { IconButton } from "../../ui/IconButton.tsx";
 import sheet from "../../ui/sheet.module.css";
+import { Doc } from "./Doc.tsx";
 import type { Editor } from "./editor.ts";
 import styles from "./FilePanel.module.css";
+import { kindOf } from "./files.ts";
 import {
   type FileRead,
   fileQuery,
@@ -31,9 +33,11 @@ const said = (error: unknown) =>
 
 // The file of the session's sandbox that is open, beside the conversation:
 // its text, to read, and for those who may act in the session to write
-// and save. A file that has changed, as when the agent wrote it, shows as
-// it is now: unless the person has written in it, who then chooses which
-// of the two stays. A file that is no text is not shown here.
+// and save. A Markdown file with a text in it is drawn, until the person
+// asks for it as it is written. A file that has changed, as when the agent
+// wrote it, shows as it is now: unless the person has written in it, who
+// then chooses which of the two stays. A file that is no text is not
+// shown here.
 export function FilePanel() {
   const { session } = useParams({ from: "/window/s/$space/chat/$session" });
   const { file } = useOpenFile();
@@ -74,6 +78,10 @@ function Opened({ session, file }: { session: string; file: OpenFile }) {
   const stale =
     got !== undefined && unsaved !== undefined && got.version !== unsaved.from;
   const writes = acts && got?.text !== undefined && got.whole;
+  // A Markdown file shows as it is written if the person asked for that,
+  // or if it has no text to draw.
+  const markdown = ["md", "markdown"].includes(kindOf(name).ext);
+  const source = !markdown || (file.source ?? (got?.text ?? "").trim() === "");
 
   // Saves what the person wrote: unless the file is not at the version
   // that they wrote in, or with over, the one that they were shown since.
@@ -114,6 +122,8 @@ function Opened({ session, file }: { session: string; file: OpenFile }) {
   };
   const wrote = (text: string) => {
     if (!got) return;
+    // What is written in stays as it is written, also once it has a text.
+    if (markdown && file.source === undefined) files.show(true);
     if (text === got.text) files.write();
     else files.write(text, unsaved ? unsaved.from : got.version);
   };
@@ -136,6 +146,14 @@ function Opened({ session, file }: { session: string; file: OpenFile }) {
           unsaved && <span className={styles.state}>Edited</span>
         )}
         <span className={styles.tools}>
+          {markdown && got?.text !== undefined && (
+            <IconButton
+              label="Source"
+              glyph={Code}
+              pressed={source}
+              onClick={() => files.show(!source)}
+            />
+          )}
           {writes && (
             <IconButton
               label="Save"
@@ -203,14 +221,23 @@ function Opened({ session, file }: { session: string; file: OpenFile }) {
         <p className={styles.none}>Not shown: the file is not text</p>
       ) : (
         <>
-          <Written
-            name={name}
-            text={got.text}
-            unsaved={unsaved !== undefined}
-            locked={!writes}
-            onWrite={wrote}
-            onSave={() => void store(false)}
-          />
+          {source ? (
+            <Written
+              name={name}
+              text={got.text}
+              unsaved={unsaved !== undefined}
+              locked={!writes}
+              onWrite={wrote}
+              onSave={() => void store(false)}
+            />
+          ) : (
+            <Doc
+              session={session}
+              path={path}
+              text={files.text() ?? got.text}
+              onOpen={files.open}
+            />
+          )}
           {!got.whole && (
             <p className={styles.foot}>
               The first {bytes(most)} of {bytes(got.size)}

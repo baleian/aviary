@@ -69,7 +69,9 @@ const architecture = [
   "err := sender.Send(ctx, event)",
   "```",
   "",
-  "See [the sender](../webhooks/sender.go).",
+  "![Latency before and after the cache](latency.svg)",
+  "",
+  "See [the sender](../webhooks/sender.go), and [Go](https://go.dev/).",
   "",
 ].join("\n");
 

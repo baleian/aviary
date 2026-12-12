@@ -1,4 +1,4 @@
-import { isValidElement, memo, type ReactNode, useRef } from "react";
+import { isValidElement, memo, type ReactNode, useMemo, useRef } from "react";
 import Markdown, { type Components } from "react-markdown";
 import rehypeHighlight from "rehype-highlight";
 import remarkGfm from "remark-gfm";
@@ -20,14 +20,25 @@ const components: Components = {
 
 // What an agent said, which is Markdown. Its links open apart from the app.
 // A text is read as Markdown once: what holds it may be drawn many times
-// while the text stays the same.
-export const Prose = memo(function Prose({ text }: { text: string }) {
+// while the text stays the same. A text of another place draws its links
+// and its pictures with parts of its own, which stay the same too.
+export const Prose = memo(function Prose({
+  text,
+  parts,
+}: {
+  text: string;
+  parts?: Components;
+}) {
+  const all = useMemo(
+    () => (parts ? { ...components, ...parts } : components),
+    [parts],
+  );
   return (
     <div className={styles.prose}>
       <Markdown
         remarkPlugins={remarkPlugins}
         rehypePlugins={rehypePlugins}
-        components={components}
+        components={all}
       >
         {text}
       </Markdown>

@@ -85,11 +85,19 @@ export function OpenFilesOf({ children }: { children: ReactNode }) {
             ...all,
             [session]: {
               path: open.path,
+              ...(open.source !== undefined && { source: open.source }),
               ...(text !== undefined && { unsaved: { from } }),
             },
           };
         });
       },
+      show: (source) =>
+        setFiles((all) => {
+          const open = all[session];
+          return open && open.source !== source
+            ? { ...all, [session]: { ...open, source } }
+            : all;
+        }),
       moved: (from, to) => {
         if (!file) return;
         if (file.path !== from && !file.path.startsWith(`${from}/`)) return;
