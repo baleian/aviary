@@ -46,10 +46,10 @@
 
 .tools {
   display: flex;
-  flex: 1;
+  flex: none;
   align-items: center;
-  justify-content: flex-end;
   gap: 8px;
+  margin-left: auto;
 }
 
 /* What moves the panel and closes it, at the end. */

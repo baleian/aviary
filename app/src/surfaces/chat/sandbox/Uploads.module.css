@@ -1,0 +1,37 @@
+/* How an upload is, under the files. */
+.sending {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  margin: 0;
+  padding: 0 10px 0 16px;
+  border-top: 1px solid var(--line);
+  color: var(--ink-2);
+  font: var(--text-small);
+
+  & span {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  & button {
+    flex: none;
+    height: 24px;
+    padding: 0 6px;
+    border: 0;
+    border-radius: var(--r-chip);
+    background: none;
+    color: var(--ink-2);
+    font: inherit;
+
+    &:hover {
+      background: var(--fill);
+      color: var(--ink-1);
+    }
+  }
+}

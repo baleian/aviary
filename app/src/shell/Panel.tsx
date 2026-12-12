@@ -4,13 +4,15 @@ import styles from "./Panel.module.css";
 import { PanelTools } from "./workspace/PanelTools.tsx";
 
 // A panel: a sheet with a head that names what it shows, and how many if
-// they are counted, above a body that scrolls. state says how what it
-// shows is, after the name, and tools are at the end of the head. A panel
-// of a workspace, by its name there, is one of the panels of a page: its
-// head ends in what moves it and closes it. flat leaves the scrolling to
-// the parts of what the panel shows.
+// they are counted, above a body that scrolls. heading stands in the head
+// in the place of the name, as tabs do, and state says how what the panel
+// shows is, after the name. tools are at the end of the head. A panel of a
+// workspace, by its name there, is one of the panels of a page: its head
+// ends in what moves it and closes it. flat leaves the scrolling to the
+// parts of what the panel shows.
 export function Panel({
   title,
+  heading,
   count,
   state,
   tools,
@@ -19,6 +21,7 @@ export function Panel({
   children,
 }: {
   title: string;
+  heading?: ReactNode;
   count?: number;
   state?: ReactNode;
   tools?: ReactNode;
@@ -30,9 +33,12 @@ export function Panel({
   const [scrolled, setScrolled] = useState(false);
   const Heading = name === undefined ? "h1" : "h2";
   return (
-    <section className={`${sheet.sheet} ${styles.panel}`} aria-labelledby={id}>
+    <section
+      className={`${sheet.sheet} ${styles.panel}`}
+      {...(heading ? { "aria-label": title } : { "aria-labelledby": id })}
+    >
       <header className={styles.head} data-scrolled={scrolled || undefined}>
-        <Heading id={id}>{title}</Heading>
+        {heading || <Heading id={id}>{title}</Heading>}
         {count !== undefined && <span className={styles.count}>{count}</span>}
         {state && <span className={styles.state}>{state}</span>}
         {(tools || name !== undefined) && (

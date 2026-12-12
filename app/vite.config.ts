@@ -51,6 +51,15 @@ export default defineConfig(({ command, mode }) => {
           codeSplitting: {
             groups: [
               {
+                // What reads the parts that are read when they are
+                // needed. Left to itself it is with the first such part
+                // that reads parts of its own, as the editor does its
+                // languages, and the app would read that part as it
+                // starts.
+                name: "parts",
+                test: /vite\/preload-helper/,
+              },
+              {
                 name: "react",
                 test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/,
               },
@@ -75,8 +84,14 @@ export default defineConfig(({ command, mode }) => {
                 test: /node_modules[\\/]@xterm[\\/]/,
               },
               {
+                // The editor without its languages, each of which is
+                // read when a file in it opens.
+                name: "editor",
+                test: /node_modules[\\/](@codemirror[\\/](state|view|commands|language|language-data|search|autocomplete|lint)|@lezer[\\/](common|highlight|lr)|@marijn|style-mod|w3c-keyname|crelt)[\\/]/,
+              },
+              {
                 name: "libraries",
-                test: /node_modules[\\/](?!oauth4webapi[\\/])/,
+                test: /node_modules[\\/](?!(oauth4webapi|@codemirror|@lezer)[\\/])/,
               },
             ],
           },

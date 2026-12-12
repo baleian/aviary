@@ -1,12 +1,13 @@
 import type { Fetch } from "../platform/platform.ts";
-import { type Handler, notFound, refused } from "./answer.ts";
 import { converse } from "./a2a.ts";
+import { type Handler, notFound, refused } from "./answer.ts";
 import { listen } from "./events.ts";
 import { introduce } from "./installation.ts";
 import { accessToken, issuer, provide } from "./provider.ts";
 import { register } from "./registry.ts";
 import { attend } from "./sessions.ts";
 import { upload } from "./uploads.ts";
+import { browse } from "./workspace.ts";
 
 // The areas of the API that the example installation answers, asked in
 // turn.
@@ -17,6 +18,7 @@ const areas: Handler[] = [
   attend,
   converse,
   upload,
+  browse,
 ];
 
 // The example installation as a fetch: it answers the requests of the app
