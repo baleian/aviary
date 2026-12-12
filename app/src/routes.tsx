@@ -38,11 +38,12 @@ import {
   harnessesQuery,
 } from "./surfaces/agents/queries.ts";
 import {
-  Conversation,
   ConversationFailed,
   NoSuchSession,
 } from "./surfaces/chat/Conversation.tsx";
 import { NewChat } from "./surfaces/chat/NewChat.tsx";
+import { SessionPanels } from "./surfaces/chat/panels/SessionPanels.tsx";
+import type { Terminals } from "./surfaces/chat/panels/terminals.ts";
 import { sessionQuery, turnsQuery } from "./surfaces/chat/queries.ts";
 import {
   providerQuery,
@@ -52,13 +53,15 @@ import {
 } from "./surfaces/space/queries.ts";
 
 // What every route has: the server's API, what was read of it, the
-// sign-in of the person who reads it, their talk with the agents, and what
-// they have written and not sent.
+// sign-in of the person who reads it, their talk with the agents, the
+// terminals that they opened in the sessions' sandboxes, and what they
+// have written and not sent.
 export interface Context {
   api: Api;
   queryClient: QueryClient;
   signIn: SignIn;
   talk: Talk;
+  terminals: Terminals;
   drafts: Store;
 }
 
@@ -386,7 +389,7 @@ const conversation = createRoute({
     }
     await queryClient.ensureInfiniteQueryData(turnsQuery(api, params.session));
   },
-  component: Conversation,
+  component: SessionPanels,
   pendingComponent: () => <Waiting title="Loading the conversation" />,
   notFoundComponent: NoSuchSession,
   errorComponent: ConversationFailed,

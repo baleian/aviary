@@ -1,36 +1,61 @@
 import { type ReactNode, useId, useState } from "react";
 import sheet from "../ui/sheet.module.css";
 import styles from "./Panel.module.css";
+import { PanelTools } from "./workspace/PanelTools.tsx";
 
 // A panel: a sheet with a head that names what it shows, and how many if
-// they are counted, above a body that scrolls. tools are at the end of the
-// head.
+// they are counted, above a body that scrolls. state says how what it
+// shows is, after the name, and tools are at the end of the head. A panel
+// of a workspace, by its name there, is one of the panels of a page: its
+// head ends in what moves it and closes it. flat leaves the scrolling to
+// the parts of what the panel shows.
 export function Panel({
   title,
   count,
+  state,
   tools,
+  name,
+  flat = false,
   children,
 }: {
   title: string;
   count?: number;
+  state?: ReactNode;
   tools?: ReactNode;
+  name?: string;
+  flat?: boolean;
   children: ReactNode;
 }) {
   const id = useId();
   const [scrolled, setScrolled] = useState(false);
+  const Heading = name === undefined ? "h1" : "h2";
   return (
     <section className={`${sheet.sheet} ${styles.panel}`} aria-labelledby={id}>
       <header className={styles.head} data-scrolled={scrolled || undefined}>
-        <h1 id={id}>{title}</h1>
+        <Heading id={id}>{title}</Heading>
         {count !== undefined && <span className={styles.count}>{count}</span>}
-        {tools && <span className={styles.tools}>{tools}</span>}
+        {state && <span className={styles.state}>{state}</span>}
+        {(tools || name !== undefined) && (
+          <span className={styles.tools}>
+            {tools}
+            {name !== undefined && (
+              <span className={styles.moves}>
+                <PanelTools name={name} />
+              </span>
+            )}
+          </span>
+        )}
       </header>
-      <div
-        className={styles.body}
-        onScroll={(event) => setScrolled(event.currentTarget.scrollTop > 0)}
-      >
-        {children}
-      </div>
+      {flat ? (
+        children
+      ) : (
+        <div
+          className={styles.body}
+          onScroll={(event) => setScrolled(event.currentTarget.scrollTop > 0)}
+        >
+          {children}
+        </div>
+      )}
     </section>
   );
 }

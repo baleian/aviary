@@ -14,12 +14,18 @@ export function Counts({ added, removed }: { added: number; removed: number }) {
 
 // The change of a file: the lines that it takes out and puts in, with the
 // lines around them, and their numbers if the place of the change in the
-// file is known, in a box that scrolls. The lines of a change that stays
-// the same are drawn once.
-export const Diff = memo(function Diff({ parts }: Pick<Change, "parts">) {
+// file is known. In a box that scrolls, or flat for what holds it to
+// scroll. The lines of a change that stays the same are drawn once.
+export const Diff = memo(function Diff({
+  parts,
+  flat = false,
+}: Pick<Change, "parts"> & { flat?: boolean }) {
   const numbered = parts.some((part) => part.at !== undefined);
   return (
-    <div className={styles.diff} data-numbered={numbered || undefined}>
+    <div
+      className={flat ? styles.flat : styles.diff}
+      data-numbered={numbered || undefined}
+    >
       {parts.map((part, index) => (
         <div key={index} className={styles.part}>
           {index > 0 && (

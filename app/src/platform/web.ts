@@ -29,6 +29,7 @@ export const web: Platform = {
     return location.origin;
   },
   fetch: (input, init) => fetch(input, init),
+  socket: (address, protocols) => new WebSocket(address, protocols),
   settings: store(() => localStorage),
   secrets: store(() => sessionStorage),
   drafts: store(() => sessionStorage),

@@ -1,5 +1,6 @@
 import { useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { type ErrorComponentProps, useParams } from "@tanstack/react-router";
+import { FileDiff, PanelRight, SquareTerminal } from "lucide-react";
 import {
   Fragment,
   useCallback,
@@ -18,8 +19,12 @@ import {
   useMe,
   useSpace,
   useTalk,
+  useTerminals,
 } from "../../shell/queries.ts";
 import { actsIn } from "../../shell/roles.ts";
+import { usePanel } from "../../shell/workspace/arrangement.ts";
+import { Grip } from "../../shell/workspace/PanelTools.tsx";
+import { IconButton } from "../../ui/IconButton.tsx";
 import { useSeen } from "../../ui/seen.ts";
 import { Mark } from "../../ui/Mark.tsx";
 import sheet from "../../ui/sheet.module.css";
@@ -160,6 +165,16 @@ export function Conversation() {
   // that has ended.
   const mine = actsIn(me, session);
   const running = shown.find((turn) => turn.state === "running");
+  const [info, toggleInfo] = usePanel("session");
+  const [changes, toggleChanges] = usePanel("changes");
+  const [terminal, toggleTerminal] = usePanel("terminal");
+  const terminals = useTerminals();
+  // Whether a terminal opens in the session's sandbox.
+  const shell =
+    mine &&
+    !session.ended_at &&
+    session.sandbox !== undefined &&
+    session.sandbox !== "lost";
   const draft = useDraft(id);
   // What a turn is given to act with stays the same from one drawing of
   // the conversation to the next, so that a turn that did not change is
@@ -202,6 +217,34 @@ export function Conversation() {
             : (session.sandbox || readying) && (
                 <SandboxState session={session} readying={readying} />
               )}
+        </span>
+        <span className={styles.tools}>
+          <IconButton
+            label="Changes"
+            glyph={FileDiff}
+            pressed={changes}
+            onClick={toggleChanges}
+          />
+          {(shell || terminal) && (
+            <IconButton
+              label="Terminal"
+              glyph={SquareTerminal}
+              pressed={terminal}
+              onClick={() => {
+                // Opening the panel opens the session's terminal too, if
+                // one opens there.
+                if (!terminal && shell) terminals.open(id);
+                toggleTerminal();
+              }}
+            />
+          )}
+          <IconButton
+            label="Session"
+            glyph={PanelRight}
+            pressed={info}
+            onClick={toggleInfo}
+          />
+          <Grip name="chat" />
         </span>
       </header>
       <div

@@ -1,11 +1,17 @@
 /// <reference types="vitest/config" />
 import react from "@vitejs/plugin-react";
-import { type Connect, defineConfig, loadEnv, type Plugin } from "vite";
+import {
+  type Connect,
+  defineConfig,
+  loadEnv,
+  type Plugin,
+  type ProxyOptions,
+} from "vite";
 import { viteStaticCopy } from "vite-plugin-static-copy";
 
 // AVIARY_API is the API that the development server passes /v1 and /a2a on
-// to, such as http://localhost:8080. Without it, the development server serves the
-// app on the example installation in the browser.
+// to, such as http://localhost:8080. Without it, the development server
+// serves the app on the example installation in the browser.
 //
 // AVIARY_CLIENT_ID is the client of the identity provider with which people
 // sign in to the app, if it is not the one that the API names for
@@ -15,7 +21,21 @@ export default defineConfig(({ command, mode }) => {
   const api = env.AVIARY_API;
   // Tests use the example installation too. A build never does.
   const example = mode === "test" || (command === "serve" && !api);
-  const passOn = { target: api, changeOrigin: true };
+  const passOn: ProxyOptions = {
+    target: api,
+    changeOrigin: true,
+    // A terminal is a WebSocket, which the API takes only from a page of
+    // its own address. A page that this server serves is one for it, as
+    // this server stands for the API there.
+    ws: true,
+    configure: (proxy) =>
+      proxy.on("proxyReqWs", (passed, request) => {
+        const { origin, host } = request.headers;
+        if (origin && URL.canParse(origin) && new URL(origin).host === host) {
+          passed.setHeader("origin", new URL(api!).origin);
+        }
+      }),
+  };
   return {
     plugins: [react(), config(env.AVIARY_CLIENT_ID), pdfData()],
     define: { __EXAMPLE__: JSON.stringify(example) },
@@ -39,12 +59,20 @@ export default defineConfig(({ command, mode }) => {
                 test: /node_modules[\\/](@a2a-js|jose)[\\/]/,
               },
               {
+                name: "panels",
+                test: /node_modules[\\/]react-resizable-panels[\\/]/,
+              },
+              {
                 name: "markdown",
                 test: /node_modules[\\/](react-markdown|remark-[^\\/]+|rehype-[^\\/]+|micromark[^\\/]*|mdast-[^\\/]+|hast-[^\\/]+|unist-[^\\/]+|unified|vfile[^\\/]*|lowlight|highlight\.js)[\\/]/,
               },
               {
                 name: "pdf",
                 test: /node_modules[\\/]pdfjs-dist[\\/]/,
+              },
+              {
+                name: "terminal",
+                test: /node_modules[\\/]@xterm[\\/]/,
               },
               {
                 name: "libraries",

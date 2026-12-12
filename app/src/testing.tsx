@@ -3,7 +3,8 @@ import { render, screen, within } from "@testing-library/react";
 import { App } from "./App.tsx";
 import { exampleFetch } from "./example/fetch.ts";
 import { accessToken, approve } from "./example/provider.ts";
-import type { Fetch, Platform, Store } from "./platform/platform.ts";
+import { exampleShell } from "./example/shell.ts";
+import type { Fetch, Platform, Socket, Store } from "./platform/platform.ts";
 
 // What the tests of the app share.
 
@@ -26,7 +27,8 @@ export function device() {
 // is another, and on a device of its own unless on is one. A person who
 // leaves to sign in comes back at once, signed in, unless sent tells where
 // the provider sends them back to instead: left has the pages that they
-// left for.
+// left for, and sockets the sockets that were opened, each with the
+// protocols that it offered.
 export function open(
   path: string,
   {
@@ -41,10 +43,16 @@ export function open(
 ) {
   const history = createMemoryHistory({ initialEntries: [path] });
   const left: URL[] = [];
+  const sockets: { socket: Socket; protocols: string[] }[] = [];
   const platform: Platform = {
     ...on,
     server: "http://example.invalid",
     fetch: send,
+    socket(_address, protocols) {
+      const socket = exampleShell();
+      sockets.push({ socket, protocols });
+      return socket;
+    },
     client: async () => null,
     redirectUri: "http://app.example.invalid/callback",
     leave(page) {
@@ -54,7 +62,7 @@ export function open(
     },
   };
   const app = render(<App platform={platform} history={history} />);
-  return { history, left, close: app.unmount };
+  return { history, left, sockets, close: app.unmount };
 }
 
 // The sidebar, which names who is signed in.

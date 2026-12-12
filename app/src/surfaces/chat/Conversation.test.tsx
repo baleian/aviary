@@ -7,6 +7,7 @@ import { sessions, turns } from "../../example/sessions.ts";
 import type { Fetch } from "../../platform/platform.ts";
 import { device, open, sidebar } from "../../testing.tsx";
 
+// No PDF is read in a test: one has its pages, with nothing drawn on them.
 vi.mock("./files/pdf.ts");
 
 // How long the example's agents take, which a test may change.
@@ -212,6 +213,16 @@ test("turns the MCP servers of a session's next turns on and off, and gives it i
   // How many are on, where the person writes: the agent's.
   const servers = within(session).getByRole("button", { name: "MCP servers" });
   expect(servers.textContent).toBe("3");
+  // The session's panel names them.
+  const named = () =>
+    within(
+      within(screen.getByRole("region", { name: "Session" }))
+        .getByText("MCP servers")
+        .closest("details")!,
+    )
+      .getAllByRole("listitem")
+      .map((server) => server.textContent);
+  expect(named()).toEqual(["github", "postgres", "sentry"]);
 
   // The servers of the space: those that are on, and the others.
   await user.click(servers);
@@ -244,26 +255,20 @@ test("turns the MCP servers of a session's next turns on and off, and gives it i
   await user.click(within(list).getByRole("switch", { name: "slack" }));
   await waitFor(() => expect(servers.textContent).toBe("4"));
   expect(within(list).getByRole("region", { name: "Off" })).toBeTruthy();
+  expect(named()).toContain("slack");
   // One of the agent's is turned off.
   await user.clear(
     within(list).getByPlaceholderText("Find a server or a tool"),
   );
-  const github = within(list).getByRole("switch", { name: "github" });
-  await user.click(github);
-  await waitFor(() =>
-    expect(github.getAttribute("aria-checked")).toBe("false"),
-  );
-  expect(servers.textContent).toBe("3");
+  await user.click(within(list).getByRole("switch", { name: "github" }));
+  await waitFor(() => expect(named()).toEqual(["postgres", "sentry", "slack"]));
   // The agent's again, at once.
   await user.click(
     within(list).getByRole("button", { name: "Reset to the agent's" }),
   );
-  await waitFor(() => expect(github.getAttribute("aria-checked")).toBe("true"));
-  expect(
-    within(list)
-      .getByRole("switch", { name: "slack" })
-      .getAttribute("aria-checked"),
-  ).toBe("false");
+  await waitFor(() =>
+    expect(named()).toEqual(["github", "postgres", "sentry"]),
+  );
   expect(
     within(list).queryByRole("button", { name: "Reset to the agent's" }),
   ).toBeNull();
@@ -334,6 +339,14 @@ test("sends a message, and reads the answer as the agent gives it", async () => 
   expect(
     within(session).getByText("1.2k in · 60 out", { exact: false }),
   ).toBeTruthy();
+  // How full the context of the session's harness is, as the harness told
+  // when the turn ended.
+  const context = await within(
+    screen.getByRole("region", { name: "Session" }),
+  ).findByText("Context");
+  expect(context.parentElement!.textContent).toMatch(
+    /^Context\d+(\.\d)?k \/ 200k$/,
+  );
 });
 
 test("stops a turn, and takes back a message that waits", async () => {

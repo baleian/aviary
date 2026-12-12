@@ -1,5 +1,5 @@
 import { structuredPatch } from "diff";
-import type { ToolCall, ToolContent } from "../../../client/api.ts";
+import type { ToolCall, ToolContent, Turn } from "../../../client/api.ts";
 
 // A line of a change: taken out, put in, or beside what changed. It has
 // its number in the file that has it where the place of the change in the
@@ -80,6 +80,163 @@ export function shownBy({
 // call tells it.
 export function changeOf(content: ToolContent, line?: number): Change {
   return drawn([pieceOf(content, line)]);
+}
+
+// A file that a turn changed, with its change from before the turn to
+// after it.
+export type Changed = Change & { path: string };
+
+// What the calls of a turn changed, by the last of them: a call that has
+// ended does not change, and a turn that goes on is told again and again.
+const known = new WeakMap<object, { calls: number; files: Changed[] }>();
+
+// The files that the tool calls of a turn changed, in the order in which
+// each was first changed. What a call changed of what an earlier call left
+// is one change with it, so that a file has its change of the turn and not
+// a change for each call.
+export function changedIn(turn: Turn): Changed[] {
+  // A call that did not end changed nothing yet.
+  const calls = (turn.items ?? []).filter(
+    (item) =>
+      item.type === "tool_call" &&
+      item.status === "completed" &&
+      shownBy(item).length > 0,
+  ) as ToolCall[];
+  const last = calls.at(-1);
+  if (!last) return [];
+  const kept = known.get(last);
+  if (kept?.calls === calls.length) return kept.files;
+
+  const pieces = new Map<string, Piece[]>();
+  for (const call of calls) {
+    for (const { content, line } of shownBy(call)) {
+      const before = pieces.get(content.path!) ?? [];
+      const next = pieceOf(content, line);
+      pieces.set(
+        content.path!,
+        // The whole file, written anew.
+        !content.old_text
+          ? [next]
+          : next.at === undefined
+            ? within(before, next, content.old_text.endsWith("\n"))
+            : among(before, next as Placed),
+      );
+    }
+  }
+  const files = [...pieces].map(([path, of]) => ({ path, ...drawn(of) }));
+  known.set(last, { calls: calls.length, files });
+  return files;
+}
+
+// What the newest of the turns that changed files changed: the turns are
+// in order, the oldest first.
+export function changedLast(turns: Turn[]): Changed[] {
+  for (let at = turns.length - 1; at >= 0; at--) {
+    const files = changedIn(turns[at]!);
+    if (files.length > 0) return files;
+  }
+  return [];
+}
+
+// The pieces of a file after a change of lines whose place is known. The
+// pieces that the lines touch are one piece with the change, and those
+// after it move by as many lines as it puts in or takes out.
+function among(pieces: Piece[], next: Placed): Piece[] {
+  const end = next.at + next.old.length;
+  const touched = pieces
+    .filter(
+      (piece): piece is Placed =>
+        piece.at !== undefined &&
+        piece.at <= end &&
+        next.at <= piece.at + piece.new.length,
+    )
+    .sort((a, b) => a.at - b.at);
+  const first = Math.min(next.at, touched[0]?.at ?? next.at);
+  // The lines that the pieces and the change cover, as they were before
+  // all of them, and as they are before the change. Only the change tells
+  // the lines between the pieces, which nothing changed until now.
+  const before: string[] = [];
+  const now: string[] = [];
+  let line = first;
+  const told = (to: number) => {
+    const lines = next.old.slice(line - next.at, to - next.at);
+    before.push(...lines);
+    now.push(...lines);
+  };
+  for (const piece of touched) {
+    if (line < piece.at) told(piece.at);
+    before.push(...piece.old);
+    now.push(...piece.new);
+    line = piece.at + piece.new.length;
+  }
+  if (line < end) told(end);
+
+  const from = next.at - first;
+  const rest = pieces.filter((piece) => !touched.includes(piece as Placed));
+  if (!next.old.every((text, at) => now[from + at] === text)) {
+    // Something else changed the file since: where the pieces are in it
+    // is not known any more.
+    return [
+      ...rest,
+      ...touched.map((piece) => ({ old: piece.old, new: piece.new })),
+      next,
+    ];
+  }
+  now.splice(from, next.old.length, ...next.new);
+  const moved = next.new.length - next.old.length;
+  return [
+    ...rest.map((piece) =>
+      piece.at !== undefined && piece.at > end
+        ? { ...piece, at: piece.at + moved }
+        : piece,
+    ),
+    { old: before, new: now, at: first },
+  ];
+}
+
+// The pieces of a file after a change of a text whose place is not known.
+// A text that is in what an earlier change left is changed there, and one
+// that has what earlier changes left in it is one piece with them. lines
+// tells that the text is of whole lines.
+function within(pieces: Piece[], next: Piece, lines: boolean): Piece[] {
+  const old = next.old.join("\n");
+  const placeOf = (text: string, inside: string) =>
+    text === ""
+      ? -1
+      : lines
+        ? `\n${inside}\n`.indexOf(`\n${text}\n`)
+        : inside.indexOf(text);
+  for (const piece of pieces) {
+    const text = piece.new.join("\n");
+    const at = placeOf(old, text);
+    if (at < 0) continue;
+    const left = split(
+      text.slice(0, at) + next.new.join("\n") + text.slice(at + old.length),
+    );
+    const moved = left.length - piece.new.length;
+    return pieces.map((other) =>
+      other === piece
+        ? { ...piece, new: left }
+        : piece.at !== undefined &&
+            other.at !== undefined &&
+            other.at > piece.at
+          ? { ...other, at: other.at + moved }
+          : other,
+    );
+  }
+  let before = old;
+  const apart = pieces.filter((piece) => {
+    if (piece.at !== undefined) return true;
+    const text = piece.new.join("\n");
+    const at = placeOf(text, before);
+    if (at < 0) return true;
+    before =
+      before.slice(0, at) +
+      piece.old.join("\n") +
+      before.slice(at + text.length);
+    return false;
+  });
+  return [...apart, { old: split(before), new: next.new }];
 }
 
 // The change that the pieces of a file are: those whose place is known in

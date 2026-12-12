@@ -19,7 +19,8 @@
     border-color: var(--line);
   }
 
-  & h1 {
+  & h1,
+  & h2 {
     margin: 0;
     font: var(--text);
     font-weight: 500;
@@ -32,12 +33,29 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* How what the panel shows is, after its name. */
+.state {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
 .tools {
   display: flex;
   flex: 1;
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
+}
+
+/* What moves the panel and closes it, at the end. */
+.moves {
+  display: flex;
+  align-items: center;
 }
 
 .body {

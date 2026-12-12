@@ -30,6 +30,7 @@ function useContextOf<Key extends keyof Context>(key: Key): Context[Key] {
 export const useApi = () => useContextOf("api");
 export const useSignIn = () => useContextOf("signIn");
 export const useTalk = () => useContextOf("talk");
+export const useTerminals = () => useContextOf("terminals");
 
 // What the person has written under the name and not sent, as the window
 // keeps it: for a field to begin with, and to keep as it is written.
@@ -49,14 +50,16 @@ export interface Draft {
   write: (text: string) => void;
 }
 
-// Signs the person out. What was read as them goes once the window has
-// closed on them.
+// Signs the person out. Their shells close, and what was read as them goes
+// once the window has closed on them.
 export function useSignOut() {
   const signIn = useSignIn();
+  const terminals = useTerminals();
   const router = useRouter();
   const queryClient = useQueryClient();
   return async () => {
     signIn.signOut();
+    terminals.closeAll();
     await router.invalidate();
     queryClient.clear();
   };

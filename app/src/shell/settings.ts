@@ -16,6 +16,20 @@ export interface Settings {
   // The agents whose sessions the list has, by their IDs, for each space
   // by its name: of all the space's agents where it names none.
   agents: Record<string, string[]>;
+  // How the person arranged the panels of a conversation: what is side by
+  // side and what is one under another, as in "chat|session,files" and
+  // "chat,(terminal|changes)". Empty until they arrange them.
+  panels: string;
+  // The sizes of the parts of the arrangement, in pixels: the width of a
+  // part of a row, or the height of a part of a column, by the panels in
+  // it, as "w:session" and "h:session+files".
+  sizes: Record<string, number>;
+  // Where the panels that are closed were: each by its name, with the side
+  // of its neighbor that it was on and the panels of that neighbor, as
+  // "bottom chat".
+  closed: Record<string, string>;
+  // The sections of a panel that are folded, by their names.
+  folded: string[];
 }
 
 const defaults: Settings = {
@@ -24,6 +38,10 @@ const defaults: Settings = {
   font: "pretendard",
   sessions: "mine",
   agents: {},
+  panels: "",
+  sizes: {},
+  closed: {},
+  folded: [],
 };
 
 // What each setting that is a choice may be.
@@ -53,6 +71,7 @@ export function readSettings(platform: Platform): Settings {
       ? (kept[key] as Settings[Key])
       : defaults[key];
   };
+  const { agents, panels, sizes, closed, folded } = kept;
   // What the device keeps of the kind, by name.
   const record = <Kind>(
     kept: unknown,
@@ -69,10 +88,16 @@ export function readSettings(platform: Platform): Settings {
     font: setting("font"),
     sessions: setting("sessions"),
     agents: record(
-      kept.agents,
+      agents,
       (ids): ids is string[] =>
         Array.isArray(ids) && ids.every((id) => typeof id === "string"),
     ),
+    panels: typeof panels === "string" ? panels : defaults.panels,
+    sizes: record(sizes, (size): size is number => Number.isFinite(size)),
+    closed: record(closed, (name) => typeof name === "string"),
+    folded: Array.isArray(folded)
+      ? folded.filter((name) => typeof name === "string")
+      : defaults.folded,
   };
 }
 
