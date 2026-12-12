@@ -30,6 +30,8 @@ type Runners struct {
 	taken int
 	// files holds the files written into the sandboxes, by sandbox and path.
 	files map[string][]byte
+	// homes holds the workspaces of the sandboxes, by sandbox.
+	homes map[string]*home
 }
 
 // New returns an empty set of runners. Open event streams end when the test
@@ -196,6 +198,7 @@ func (rn *Runner) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]string{"uri": "file:///home/.attachments/" + r.PathValue("path")})
 	})
 	mux.HandleFunc("GET /turns/{turn}/events", rn.events)
+	rn.workspace(mux)
 	mux.HandleFunc("GET /exec", exec)
 	mux.HandleFunc("POST /turns/{turn}/cancel", func(w http.ResponseWriter, r *http.Request) {
 		rn.tell(w, r, func(turn *Turn) {

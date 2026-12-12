@@ -99,7 +99,7 @@ fn below(path: &str) -> Option<&Path> {
 /// Writes what is read from `file` to the file at `to`. The file appears
 /// under its name only when it is complete, so the agent never reads a part
 /// of it.
-fn write(mut file: impl Read, to: &Path) -> io::Result<()> {
+pub(crate) fn write(mut file: impl Read, to: &Path) -> io::Result<()> {
     let (Some(directory), Some(name)) = (to.parent(), to.file_name()) else {
         return Err(io::Error::other("the path names no file"));
     };
