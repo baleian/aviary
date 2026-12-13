@@ -49,6 +49,7 @@ sandbox:
     limits: {cpu: "1", memory: 1Gi}
   idleSeconds: 0
   retentionSeconds: 604800
+  snapshotRetentionSeconds: 0
 egress:
   allowedHosts:
     - https://llm.example.com

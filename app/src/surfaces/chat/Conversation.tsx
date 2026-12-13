@@ -6,6 +6,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
 } from "react";
 import type { Sent } from "../../client/a2a.ts";
@@ -32,8 +33,8 @@ import { agentsQuery } from "../agents/queries.ts";
 import { Composer } from "./Composer.tsx";
 import styles from "./Conversation.module.css";
 import { useReadying, useSessionEvents } from "./events.ts";
+import { forkable, useFork, useForking } from "./fork.ts";
 import { sessionQuery, turnsQuery } from "./queries.ts";
-import { SandboxState } from "./SandboxState.tsx";
 import { Servers } from "./Servers.tsx";
 import { SessionTitle } from "./SessionTitle.tsx";
 import { useTurns } from "./turns.ts";
@@ -165,6 +166,18 @@ export function Conversation() {
   // that has ended.
   const mine = actsIn(me, session);
   const running = shown.find((turn) => turn.state === "running");
+  const busy = shown.some((turn) => !ended(turn));
+  // The newest turn forks the session from it, unless a fork of it is
+  // being made.
+  const { mutate: forkSession } = useFork(space);
+  const forking = useForking().some((other) => other.id === session.id);
+  const forkLast = useMemo(
+    () =>
+      forkable(session) && !busy && !forking
+        ? () => forkSession(session)
+        : undefined,
+    [forkSession, session, busy, forking],
+  );
   const [info, toggleInfo] = usePanel("session");
   const [changes, toggleChanges] = usePanel("changes");
   const [terminal, toggleTerminal] = usePanel("terminal");
@@ -206,19 +219,8 @@ export function Conversation() {
         <Mark small name={agent?.name ?? "?"} />
         <span className={styles.agent}>{agent?.name}</span>
         <span className={styles.slash}>/</span>
-        <SessionTitle
-          session={session}
-          space={space}
-          mine={mine}
-          busy={shown.some((turn) => !ended(turn))}
-        />
-        <span className={styles.state}>
-          {session.ended_at
-            ? "Ended"
-            : (session.sandbox || readying) && (
-                <SandboxState session={session} readying={readying} />
-              )}
-        </span>
+        <SessionTitle session={session} space={space} mine={mine} busy={busy} />
+        {session.ended_at && <span className={styles.state}>Ended</span>}
         <span className={styles.tools}>
           <IconButton
             label="Changes"
@@ -304,6 +306,7 @@ export function Conversation() {
                     ? again
                     : undefined
                 }
+                onFork={index === shown.length - 1 ? forkLast : undefined}
               />
               {forgotten(shown, index) > 0 && (
                 <p className={styles.forgotten}>

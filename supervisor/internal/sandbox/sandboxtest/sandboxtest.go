@@ -5,6 +5,7 @@ package sandboxtest
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -42,6 +43,9 @@ type Service struct {
 	keeps bool
 	// atespaces are the atespaces of spaces that exist.
 	atespaces map[string]bool
+	// tags are the IDs of the tags, each with the sandbox that it was taken
+	// of.
+	tags map[string]string
 }
 
 type made struct {
@@ -56,11 +60,16 @@ type made struct {
 	// progress.
 	operating int
 	runner    *runnertest.Runner
+	// from is the tag that the sandbox was created from, if any.
+	from string
 }
 
 // New returns a Service without sandboxes.
 func New(t testing.TB) *Service {
-	s := &Service{Runners: runnertest.New(t), sandboxes: map[string]*made{}, draining: map[string]bool{}, atespaces: map[string]bool{}}
+	s := &Service{
+		Runners: runnertest.New(t), sandboxes: map[string]*made{}, draining: map[string]bool{}, atespaces: map[string]bool{},
+		tags: map[string]string{},
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/{sandbox}/", func(w http.ResponseWriter, r *http.Request) {
 		name := r.PathValue("sandbox")
@@ -195,9 +204,9 @@ func (s *Service) Resume(_ context.Context, name string) error {
 	return nil
 }
 
-// Operate makes the next attempts calls to Resume that would wake the sandbox
-// return sandbox.ErrOperating, as while another operation on it is in
-// progress.
+// Operate makes the next attempts calls to Resume that would wake the sandbox,
+// and to Suspend, return sandbox.ErrOperating, as while another operation on
+// it is in progress.
 func (s *Service) Operate(name string, attempts int) {
 	s.change(name, func(m *made) { m.operating = attempts })
 }
@@ -225,12 +234,22 @@ func (s *Service) awake() int {
 // Suspend puts the sandbox to sleep, which cuts off the event streams of its
 // runner.
 func (s *Service) Suspend(_ context.Context, name string, durable bool) error {
-	return s.change(name, func(m *made) {
+	busy := false
+	err := s.change(name, func(m *made) {
+		if m.operating > 0 {
+			m.operating--
+			busy = true
+			return
+		}
 		if durable {
 			m.durable++
 		}
 		s.sleep(name, m)
 	})
+	if busy {
+		return fmt.Errorf("sandbox %s: %w", name, sandbox.ErrOperating)
+	}
+	return err
 }
 
 // Revert puts the sandbox to sleep at its last snapshot, which the fake takes
@@ -273,6 +292,66 @@ func (s *Service) Delete(_ context.Context, name, uid string) error {
 		delete(s.draining, name)
 	}
 	return nil
+}
+
+// Tag tags the snapshot of the sleeping sandbox, in its atespace.
+func (s *Service) Tag(_ context.Context, name, tag string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m := s.sandboxes[name]
+	switch {
+	case m == nil:
+		return "", fmt.Errorf("sandbox %s: %w", name, sandbox.ErrNotFound)
+	case m.state != sandbox.Asleep:
+		return "", fmt.Errorf("tag sandbox %s: %w", name, sandbox.ErrOperating)
+	}
+	id := tag
+	if m.request.Atespace != "" {
+		id = m.request.Atespace + "/" + tag
+	}
+	s.tags[id] = name
+	return id, nil
+}
+
+// CreateFrom creates the request's session's sandbox from the tag, asleep,
+// with a runner that has no turn.
+func (s *Service) CreateFrom(ctx context.Context, request sandbox.Request, tag string) error {
+	s.mu.Lock()
+	_, found := s.tags[tag]
+	s.mu.Unlock()
+	if !found {
+		return fmt.Errorf("tag %s does not exist", tag)
+	}
+	if err := s.Create(ctx, request); err != nil {
+		return err
+	}
+	return s.change(sandbox.ID(request.Atespace, request.Session), func(m *made) { m.from = tag })
+}
+
+// DeleteTag deletes the tag, if it exists.
+func (s *Service) DeleteTag(_ context.Context, tag string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.tags, tag)
+	return nil
+}
+
+// Tags returns the IDs of the tags, each with the sandbox that it was taken
+// of.
+func (s *Service) Tags() map[string]string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return maps.Clone(s.tags)
+}
+
+// From returns the tag that the sandbox was created from, or "".
+func (s *Service) From(name string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if m := s.sandboxes[name]; m != nil {
+		return m.from
+	}
+	return ""
 }
 
 // Draining returns the sandboxes that Drain marked, while they run.

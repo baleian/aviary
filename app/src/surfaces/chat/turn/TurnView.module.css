@@ -84,6 +84,35 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* What is done with the turn, after what it took: fainter than what it
+   took, until the pointer or the keyboard comes to it. */
+.act {
+  display: grid;
+  width: 20px;
+  height: 20px;
+  margin: -2px 0;
+  padding: 0;
+  place-items: center;
+  border: 0;
+  border-radius: var(--r-chip);
+  background: none;
+  color: var(--ink-4);
+  transition:
+    background var(--fast) var(--ease),
+    color var(--fast) var(--ease);
+
+  &:hover:enabled {
+    background: var(--fill);
+    color: var(--ink-1);
+  }
+}
+
+/* The things done with a turn sit closer to one another than to what it
+   took. */
+.act + .act {
+  margin-left: -4px;
+}
+
 /* Where something that the agent names is, as what it says has its links. */
 .state a {
   color: var(--sky-deep);

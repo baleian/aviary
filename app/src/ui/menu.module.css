@@ -51,6 +51,15 @@
   &[data-highlighted] {
     background: var(--fill);
   }
+
+  /* One that cannot be undone. */
+  &[data-danger] {
+    color: var(--red-ink);
+  }
+
+  &[data-disabled] {
+    color: var(--ink-4);
+  }
 }
 
 /* A line between two groups of items. */

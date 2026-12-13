@@ -28,7 +28,8 @@ function fit(area: HTMLTextAreaElement) {
 // before anything is written. The field begins with what draft has, and
 // draft keeps what is written until it is sent. onAttach uploads a file
 // for the message to name: files are chosen, pasted, or dropped on the
-// field.
+// field. A disabled composer takes nothing, as while there is nothing yet to
+// send to.
 export function Composer({
   agent,
   onSend,
@@ -37,6 +38,7 @@ export function Composer({
   lead,
   rows = 1,
   draft,
+  disabled = false,
 }: {
   agent: string;
   onSend: (message: Sent) => Promise<void>;
@@ -45,6 +47,7 @@ export function Composer({
   lead?: ReactNode;
   rows?: number;
   draft: Draft;
+  disabled?: boolean;
 }) {
   const [text, setText] = useState(draft.read);
   useEffect(() => draft.write(text), [draft, text]);
@@ -53,7 +56,9 @@ export function Composer({
   // Whoever opens a chat writes to it next: the field has the focus from
   // the first, as after the first message of a new chat, which opens the
   // session.
-  useEffect(() => field.current!.focus({ preventScroll: true }), []);
+  useEffect(() => {
+    if (!disabled) field.current!.focus({ preventScroll: true });
+  }, [disabled]);
 
   // As tall as what is written, up to where the field scrolls. Its lines
   // wrap anew when its width changes, as when a panel opens beside the
@@ -110,7 +115,7 @@ export function Composer({
       }}
       onDrop={(event) => {
         event.preventDefault();
-        attachments.attach(event.dataTransfer.files);
+        if (!disabled) attachments.attach(event.dataTransfer.files);
       }}
     >
       {refused && <p className={styles.refused}>Not sent: {refused}</p>}
@@ -122,6 +127,7 @@ export function Composer({
         ref={field}
         rows={rows}
         value={text}
+        disabled={disabled}
         placeholder={`Message ${agent}`}
         aria-label={`Message ${agent}`}
         onChange={(event) => setText(event.target.value)}
@@ -142,7 +148,7 @@ export function Composer({
         }}
       />
       <div className={styles.row}>
-        <Attach onChoose={attachments.attach} />
+        <Attach onChoose={attachments.attach} disabled={disabled} />
         {lead}
         <span className={styles.space} />
         {onStop && (
@@ -153,7 +159,11 @@ export function Composer({
           </Tooltip>
         )}
         <Tooltip label="Send">
-          <button type="submit" className={styles.send} disabled={!ready}>
+          <button
+            type="submit"
+            className={styles.send}
+            disabled={!ready || disabled}
+          >
             <Icon glyph={ArrowUp} />
           </button>
         </Tooltip>

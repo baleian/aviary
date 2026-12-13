@@ -29,6 +29,7 @@ type control struct {
 	atespaces map[string]bool
 	templates map[string]*ateapi.ActorTemplate
 	actors    map[string]*ateapi.Actor
+	tags      map[string]*ateapi.Tag
 	policies  map[string]*ateapi.EgressPolicy
 	// updates counts the updates of egress policies.
 	updates int
@@ -63,12 +64,67 @@ func (c *control) CreateAtespace(_ context.Context, request *ateapi.CreateAtespa
 func (c *control) CreateActorTemplate(_ context.Context, request *ateapi.CreateActorTemplateRequest) (*ateapi.ActorTemplate, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	name := request.GetActorTemplate().GetMetadata().GetName()
+	template := proto.Clone(request.GetActorTemplate()).(*ateapi.ActorTemplate)
+	name := template.GetMetadata().GetName()
 	if c.templates[name] != nil {
 		return nil, status.Error(codes.AlreadyExists, "template exists")
 	}
-	c.templates[name] = request.GetActorTemplate()
-	return request.GetActorTemplate(), nil
+	template.Metadata.Uid = uuid.NewString()
+	c.templates[name] = template
+	return template, nil
+}
+
+func (c *control) ListActorTemplates(context.Context, *ateapi.ListActorTemplatesRequest) (*ateapi.ListActorTemplatesResponse, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	listed := &ateapi.ListActorTemplatesResponse{}
+	for _, template := range c.templates {
+		listed.ActorTemplates = append(listed.ActorTemplates, template)
+	}
+	return listed, nil
+}
+
+// CreateTag tags the snapshot of a suspended actor, whose copy is complete at
+// once.
+func (c *control) CreateTag(_ context.Context, request *ateapi.CreateTagRequest) (*ateapi.Tag, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	tag := proto.Clone(request.GetTag()).(*ateapi.Tag)
+	actor := c.actors[tag.GetSourceActor().GetName()]
+	switch {
+	case c.tags[tag.GetMetadata().GetName()] != nil:
+		return nil, status.Error(codes.AlreadyExists, "tag exists")
+	case actor == nil:
+		return nil, status.Error(codes.NotFound, "no actor")
+	case actor.GetStatus().GetState() != ateapi.ActorState_ACTOR_STATE_SUSPENDED:
+		return nil, status.Error(codes.FailedPrecondition, "the actor is not suspended")
+	}
+	tag.Status = &ateapi.TagStatus{
+		ActorTemplateUid: c.templates[actor.GetActorTemplate().GetName()].GetMetadata().GetUid(),
+		Snapshot:         &ateapi.Snapshot{DurableSnapshot: &ateapi.SnapshotStorage{State: ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_COMPLETED}},
+	}
+	c.tags[tag.GetMetadata().GetName()] = tag
+	return tag, nil
+}
+
+func (c *control) GetTag(_ context.Context, request *ateapi.GetTagRequest) (*ateapi.Tag, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if tag := c.tags[request.GetTag().GetName()]; tag != nil {
+		return tag, nil
+	}
+	return nil, status.Error(codes.NotFound, "no tag")
+}
+
+func (c *control) DeleteTag(_ context.Context, request *ateapi.DeleteTagRequest) (*ateapi.Tag, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	tag := c.tags[request.GetTag().GetName()]
+	if tag == nil {
+		return nil, status.Error(codes.NotFound, "no tag")
+	}
+	delete(c.tags, request.GetTag().GetName())
+	return tag, nil
 }
 
 func (c *control) CreateActor(_ context.Context, request *ateapi.CreateActorRequest) (*ateapi.Actor, error) {
@@ -222,7 +278,7 @@ func served(t *testing.T) (*Client, *control) {
 	t.Helper()
 	api := &control{
 		atespaces: map[string]bool{}, templates: map[string]*ateapi.ActorTemplate{}, actors: map[string]*ateapi.Actor{},
-		policies: map[string]*ateapi.EgressPolicy{}, workers: map[string][]*ateapi.ObjectRef{}, draining: map[string]bool{},
+		tags: map[string]*ateapi.Tag{}, policies: map[string]*ateapi.EgressPolicy{}, workers: map[string][]*ateapi.ObjectRef{}, draining: map[string]bool{},
 	}
 	server := grpc.NewServer()
 	ateapi.RegisterControlServer(server, api)
@@ -415,6 +471,63 @@ func TestResume(t *testing.T) {
 	}
 	if err := c.Resume(ctx, Name(uuid.New())); !errors.Is(err, ErrNotFound) {
 		t.Errorf("Resume of no sandbox = %v, want ErrNotFound", err)
+	}
+}
+
+// A tag keeps a sleeping sandbox's snapshot, from which sandboxes are created
+// under the template that it was taken under, also once the harness has
+// changed.
+func TestTagAndCreateFrom(t *testing.T) {
+	c, api := served(t)
+	ctx := context.Background()
+	source := Name(uuid.New())
+	if err := c.Create(ctx, Request{Session: uuid.MustParse(strings.TrimPrefix(source, prefix)), Harness: "opencode"}); err != nil {
+		t.Fatal(err)
+	}
+	taken := api.actors[source].GetActorTemplate().GetName()
+	api.actors[source].Status.State = ateapi.ActorState_ACTOR_STATE_RUNNING
+	if _, err := c.Tag(ctx, source, "fork-1"); !errors.Is(err, ErrOperating) {
+		t.Errorf("Tag of a running sandbox = %v, want ErrOperating", err)
+	}
+	api.actors[source].Status.State = ateapi.ActorState_ACTOR_STATE_SUSPENDED
+	tag, err := c.Tag(ctx, source, "fork-1")
+	if err != nil || tag != "fork-1" || api.tags["fork-1"].GetSourceActor().GetName() != source {
+		t.Fatalf("Tag = %q, %v; tags %v", tag, err, api.tags)
+	}
+	egress := Egress{Hosts: []Host{{TLS: true, Name: "api.example.com", Port: 443}}}
+	same := uuid.New()
+	if err := c.CreateFrom(ctx, Request{Session: same, Harness: "opencode", Egress: egress}, tag); err != nil {
+		t.Fatal(err)
+	}
+	if actor := api.actors[Name(same)]; actor.GetSourceTag().GetName() != "fork-1" || actor.GetActorTemplate().GetName() != taken ||
+		api.policies[Name(same)] == nil {
+		t.Errorf("sandbox from the tag: %v with the policy %v, want it from the tag under %s", actor, api.policies[Name(same)], taken)
+	}
+
+	changed, err := c.template("opencode", Harness{
+		Image:     "registry.example.com/opencode@sha256:4567",
+		Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2"), corev1.ResourceMemory: resource.MustParse("4Gi")}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.templates["opencode"] = changed
+	later := uuid.New()
+	if err := c.CreateFrom(ctx, Request{Session: later, Harness: "opencode"}, tag); err != nil {
+		t.Fatal(err)
+	}
+	if actor := api.actors[Name(later)]; actor.GetSourceTag().GetName() != "fork-1" || actor.GetActorTemplate().GetName() != taken {
+		t.Errorf("sandbox from the tag after the harness changed: %v, want it under %s", actor, taken)
+	}
+
+	if err := c.DeleteTag(ctx, tag); err != nil || api.tags["fork-1"] != nil {
+		t.Errorf("DeleteTag = %v, tags %v", err, api.tags)
+	}
+	if err := c.DeleteTag(ctx, tag); err != nil {
+		t.Errorf("DeleteTag of no tag = %v, want no error", err)
+	}
+	if err := c.CreateFrom(ctx, Request{Session: uuid.New(), Harness: "opencode"}, tag); err == nil {
+		t.Error("CreateFrom a deleted tag succeeded")
 	}
 }
 

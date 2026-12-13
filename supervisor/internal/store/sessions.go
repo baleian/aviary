@@ -172,13 +172,9 @@ func (s *Store) DeleteSession(ctx context.Context, id uuid.UUID, deleteBytes fun
 	if row.EndedAt == nil {
 		return ErrSessionOpen
 	}
-	named, err := queries.ListSessionFiles(ctx, id)
+	files, err := sessionFiles(ctx, queries, id)
 	if err != nil {
 		return err
-	}
-	files := make([]SessionFile, len(named))
-	for i, file := range named {
-		files[i] = SessionFile{ID: file.ID, SpaceID: file.SpaceID}
 	}
 	for _, remove := range []func(context.Context, uuid.UUID) error{
 		queries.DeleteSessionFiles, queries.DeleteSessionItems, queries.DeleteSessionMessages, queries.DeleteSessionTurns,
@@ -194,6 +190,170 @@ func (s *Store) DeleteSession(ctx context.Context, id uuid.UUID, deleteBytes fun
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+// KeepSnapshot records that the tag with the ID keeps the snapshot of the
+// ended session's sandbox, for kept from now.
+func (s *Store) KeepSnapshot(ctx context.Context, id uuid.UUID, tag string, kept time.Duration) error {
+	return s.queries.KeepSnapshot(ctx, db.KeepSnapshotParams{ID: id, Snapshot: tag, Seconds: kept.Seconds()})
+}
+
+// KeptSnapshot is the snapshot of a session's sandbox that is kept, as the
+// ID of the tag that holds it.
+type KeptSnapshot struct {
+	SessionID uuid.UUID
+	Snapshot  string
+}
+
+// ExpiredSnapshots returns up to limit snapshots that are no longer kept, the
+// longest expired first.
+func (s *Store) ExpiredSnapshots(ctx context.Context, limit int) ([]KeptSnapshot, error) {
+	rows, err := s.queries.ListExpiredSnapshots(ctx, int32(limit))
+	if err != nil {
+		return nil, err
+	}
+	expired := make([]KeptSnapshot, len(rows))
+	for i, row := range rows {
+		expired[i] = KeptSnapshot{SessionID: row.ID, Snapshot: row.Snapshot}
+	}
+	return expired, nil
+}
+
+// ForgetSnapshot removes the snapshot from the session, unless the session
+// has another one by now.
+func (s *Store) ForgetSnapshot(ctx context.Context, kept KeptSnapshot) error {
+	return s.queries.ForgetSnapshot(ctx, db.ForgetSnapshotParams{ID: kept.SessionID, Snapshot: kept.Snapshot})
+}
+
+// SessionFiles returns the files that the messages of the session's turns
+// named.
+func (s *Store) SessionFiles(ctx context.Context, id uuid.UUID) ([]SessionFile, error) {
+	return sessionFiles(ctx, s.queries, id)
+}
+
+func sessionFiles(ctx context.Context, queries *db.Queries, id uuid.UUID) ([]SessionFile, error) {
+	named, err := queries.ListSessionFiles(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	files := make([]SessionFile, len(named))
+	for i, file := range named {
+		files[i] = SessionFile{ID: file.ID, SpaceID: file.SpaceID}
+	}
+	return files, nil
+}
+
+// Fork is a session that goes on from the last turn of another.
+type Fork struct {
+	ID uuid.UUID
+	// Seq is the other session's last turn, as ForkPoint returned it.
+	Seq int
+	// Sandbox is the fork's sandbox, which is asleep.
+	Sandbox string
+	// Owner owns the fork where callers sign in.
+	Owner Person
+	// Title is the fork's title, or nil for the other session's.
+	Title *string
+	// Files pairs each file that the other session's messages named with its
+	// copy, which the fork's messages name instead.
+	Files map[uuid.UUID]uuid.UUID
+}
+
+// ForkPoint returns the seq of the last turn of a session, from which the
+// session can be forked now. It returns ErrNotFound if there is no such
+// session, ErrSessionBusy if one of its turns has not ended, and
+// ErrUnrecorded if one has no record yet.
+func (s *Store) ForkPoint(ctx context.Context, id uuid.UUID) (int, error) {
+	if _, err := s.Session(ctx, id); err != nil {
+		return 0, err
+	}
+	return forkPoint(ctx, s.queries, id)
+}
+
+func forkPoint(ctx context.Context, queries *db.Queries, id uuid.UUID) (int, error) {
+	point, err := queries.ForkPoint(ctx, id)
+	if err != nil {
+		return 0, err
+	}
+	switch {
+	case point.Unfinished > 0:
+		return 0, ErrSessionBusy
+	case point.Unrecorded > 0:
+		return 0, ErrUnrecorded
+	}
+	return int(point.Seq), nil
+}
+
+// ForkSession opens the fork of the session with the ID: a session of its
+// agent, with fork.Title or its title, its usage, copies of its turns with
+// what was said in them, and the MCP servers that it turned on or off. It returns
+// ErrNotFound if there is no such session, and ErrSessionBusy if it has had a
+// turn since fork.Seq.
+func (s *Store) ForkSession(ctx context.Context, id uuid.UUID, fork Fork) (Session, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return Session{}, err
+	}
+	defer tx.Rollback(ctx)
+	queries := s.queries.WithTx(tx)
+	// The lock keeps messages out of the session, and the session's record in
+	// place, until the fork is open.
+	if _, err := queries.LockSession(ctx, id); errors.Is(err, pgx.ErrNoRows) {
+		return Session{}, ErrNotFound
+	} else if err != nil {
+		return Session{}, err
+	}
+	seq, err := forkPoint(ctx, queries, id)
+	if errors.Is(err, ErrUnrecorded) || err == nil && seq != fork.Seq {
+		err = ErrSessionBusy
+	}
+	if err != nil {
+		return Session{}, err
+	}
+	turns, err := queries.ListTurnIDs(ctx, db.ListTurnIDsParams{SessionID: id, Seq: int32(seq)})
+	if err != nil {
+		return Session{}, err
+	}
+	copies := make([]uuid.UUID, len(turns))
+	for i := range copies {
+		if copies[i], err = uuid.NewV7(); err != nil {
+			return Session{}, err
+		}
+	}
+	params := db.CreateForkParams{ID: fork.ID, Sandbox: fork.Sandbox, Title: fork.Title, Source: id}
+	params.OwnerIssuer, params.OwnerSubject = fork.Owner.nullable()
+	created, err := queries.CreateFork(ctx, params)
+	if err != nil {
+		return Session{}, err
+	}
+	if err := queries.CopyTurns(ctx, db.CopyTurnsParams{SessionID: fork.ID, FromIds: turns, ToIds: copies}); err != nil {
+		return Session{}, err
+	}
+	if err := queries.CopyTurnMessages(ctx, db.CopyTurnMessagesParams{FromIds: turns, ToIds: copies}); err != nil {
+		return Session{}, err
+	}
+	if err := queries.CopyTurnItems(ctx, db.CopyTurnItemsParams{FromIds: turns, ToIds: copies}); err != nil {
+		return Session{}, err
+	}
+	var files, copied []uuid.UUID
+	for file, to := range fork.Files {
+		files, copied = append(files, file), append(copied, to)
+	}
+	err = queries.CopyFiles(ctx, db.CopyFilesParams{FromIds: files, ToIds: copied, FromTurns: turns, ToTurns: copies})
+	if err != nil {
+		return Session{}, err
+	}
+	for i, file := range files {
+		err := queries.RenameFile(ctx, db.RenameFileParams{FromID: file.String(), ToID: copied[i].String(), TurnIds: copies})
+		if err != nil {
+			return Session{}, err
+		}
+	}
+	err = queries.CopySessionMcpServers(ctx, db.CopySessionMcpServersParams{ToSession: fork.ID, FromSession: id})
+	if err != nil {
+		return Session{}, err
+	}
+	return sessionFrom(created), tx.Commit(ctx)
 }
 
 // McpServerName is the ID and the name of an MCP server.
@@ -370,6 +530,12 @@ func sessionFrom(row db.Session) Session {
 	}
 	if row.RootID != nil {
 		session.Root = *row.RootID
+	}
+	if row.ForkedFrom != nil {
+		session.ForkedFrom = *row.ForkedFrom
+	}
+	if row.Snapshot != nil {
+		session.Snapshot, session.SnapshotUntil = *row.Snapshot, row.SnapshotUntil
 	}
 	session.Depth = int(row.Depth)
 	if row.OwnerIssuer != nil && row.OwnerSubject != nil {

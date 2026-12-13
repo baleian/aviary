@@ -145,8 +145,12 @@ sandbox:
   # worker goes away.
   idleSeconds: 300
   # Seconds after its last message after which a session ends, and its
-  # sandbox and snapshot are deleted. 0 keeps a session until it is ended.
+  # sandbox is deleted. 0 keeps a session until it is ended.
   retentionSeconds: 0
+  # Seconds that the snapshot of an ended session's sandbox is kept after the
+  # sandbox is deleted, in the object storage of snapshots. Until then the
+  # session can be forked. 0 deletes the snapshot with the sandbox.
+  snapshotRetentionSeconds: 2592000
 
 # What sandboxes reach. The egress gateway logs each connection and request
 # of a sandbox with the session, turn and agent that it is for.

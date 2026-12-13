@@ -33,7 +33,23 @@
 
 /* How the session is, after its title. */
 .state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   color: var(--ink-2);
+}
+
+/* Why a fork was not made, where its messages would have been written. */
+.unforked {
+  flex: none;
+  width: calc(100% - 64px);
+  max-width: 720px;
+  margin: 0 auto 24px;
+  color: var(--red-ink);
+
+  & a {
+    color: inherit;
+  }
 }
 
 /* What opens the panels beside the conversation, at the end of the head. */

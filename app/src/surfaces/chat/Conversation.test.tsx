@@ -41,8 +41,6 @@ test("reads a session: what was said, with what was done folded", async () => {
     /^\/s\/platform\/chat\/[0-9a-f-]+$/,
   );
   expect(within(session).getByText("backend-engineer")).toBeTruthy();
-  // How its sandbox is, at its head.
-  expect(within(session).getByText("Awake")).toBeTruthy();
   const turns = within(session).getAllByRole("article");
   expect(turns).toHaveLength(3);
 
@@ -416,22 +414,23 @@ test("writes a line with Shift and Enter, and sends nothing empty", async () => 
 });
 
 test("lets only its owner write to a session", async () => {
+  const user = userEvent.setup();
   open("/s/payments/chat/" + "0193a8b0-0004-7000-8000-000200000001");
   const session = await screen.findByRole("region", {
     name: "Reconcile the ledger for November",
   });
   expect(within(session).queryByRole("textbox")).toBeNull();
-  // Nor do others give it another title, or end it.
+  // Nor do others give it another title, or end it: they fork it.
   expect(
     within(session).getByRole("heading", {
       name: "Reconcile the ledger for November",
     }),
   ).toBeTruthy();
-  expect(
-    within(session).queryByRole("button", {
-      name: "Reconcile the ledger for November",
-    }),
-  ).toBeNull();
+  await user.click(
+    within(session).getByRole("button", { name: "Session menu" }),
+  );
+  expect(await screen.findAllByRole("menuitem")).toHaveLength(1);
+  expect(screen.getByRole("menuitem", { name: "Fork" })).toBeTruthy();
 });
 
 test("shows what another client sends to the open session, as the agent answers", async () => {
@@ -893,4 +892,19 @@ test("attaches files to a message, and shows them in the conversation", async ()
   ).toBeTruthy();
   await user.click(screen.getByRole("button", { name: "Close" }));
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+});
+
+test("copies what the agent said last in a turn that completed", async () => {
+  const user = userEvent.setup();
+  open("/s/platform/agents");
+  await user.click(await screen.findByRole("link", { name: /웹훅 발송/ }));
+  const session = await screen.findByRole("region", {
+    name: "웹훅 발송에 재시도와 백오프 넣기",
+  });
+  const [first] = within(session).getAllByRole("article");
+  await user.click(within(first!).getByRole("button", { name: "Copy" }));
+  const copied = await navigator.clipboard.readText();
+  expect(copied).toMatch(/^어젯밤 23:41부터[\s\S]*고칠까요\?$/);
+  expect(copied).not.toContain("로그에서 실패한 요청을");
+  expect(within(first!).getByRole("button", { name: "Copied" })).toBeTruthy();
 });

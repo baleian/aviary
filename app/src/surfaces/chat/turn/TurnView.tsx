@@ -1,3 +1,4 @@
+import { Check, Copy } from "lucide-react";
 import { memo, useMemo, useState } from "react";
 import type {
   Approval,
@@ -8,8 +9,12 @@ import type {
   Unsupported,
 } from "../../../client/api.ts";
 import { useApi } from "../../../shell/queries.ts";
+import { useCopy } from "../../../ui/copy.ts";
 import { Dot } from "../../../ui/Dot.tsx";
+import { Fork as ForkGlyph } from "../../../ui/glyphs.tsx";
+import { Icon } from "../../../ui/Icon.tsx";
 import { Prose } from "../../../ui/Prose.tsx";
+import { Tooltip } from "../../../ui/Tooltip.tsx";
 import { amount, lasted } from "../../../ui/when.ts";
 import { Carried } from "../files/Carried.tsx";
 import { carried, given } from "../files/shown.ts";
@@ -27,9 +32,10 @@ import styles from "./TurnView.module.css";
 // still waits for its turn, and onAnswer answers a request of a turn with
 // one of its options: both for those who may act in the session. So is
 // onAgain, which sends the message of a turn that failed or waited too
-// long again. Each is told the turn, and a turn that is given what it was
-// given before is not drawn again: a conversation is drawn anew for every
-// piece that one of its turns is told.
+// long again. Each is told the turn. onFork forks the session from the turn,
+// its last. A turn that completed copies what the agent said last. A turn that is given what it was given before is not drawn
+// again: a conversation is drawn anew for every piece that one of its turns
+// is told.
 export const TurnView = memo(function TurnView({
   turn,
   mine,
@@ -38,6 +44,7 @@ export const TurnView = memo(function TurnView({
   onCancel,
   onAnswer,
   onAgain,
+  onFork,
 }: {
   turn: Turn;
   mine: boolean;
@@ -46,6 +53,7 @@ export const TurnView = memo(function TurnView({
   onCancel?: (turn: string) => void;
   onAnswer?: (turn: string, request: string, option: string) => Promise<void>;
   onAgain?: (turn: Turn) => Promise<void>;
+  onFork?: () => void;
 }) {
   const { parts } = turn.message;
   const text = parts.flatMap((part) => part.text ?? []).join("\n");
@@ -60,6 +68,7 @@ export const TurnView = memo(function TurnView({
     [api, parts, turn.id],
   );
   const ended = turn.state !== "queued" && turn.state !== "running";
+  const said = blocks(turn.items ?? []);
   return (
     <article className={styles.turn}>
       <div
@@ -92,7 +101,7 @@ export const TurnView = memo(function TurnView({
         )}
       </div>
       <div className={styles.answer}>
-        {blocks(turn.items ?? []).map((block, index, all) =>
+        {said.map((block, index, all) =>
           typeof block === "string" ? (
             <Prose key={index} text={block} />
           ) : Array.isArray(block) ? (
@@ -141,7 +150,9 @@ export const TurnView = memo(function TurnView({
           turn={turn}
           stoppedBy={stoppedBy}
           answers={onAnswer !== undefined}
+          answer={lastSaid(said)}
           onAgain={onAgain}
+          onFork={onFork}
         />
       </div>
     </article>
@@ -149,18 +160,24 @@ export const TurnView = memo(function TurnView({
 });
 
 // How the turn is, under what the agent said: that it goes on, how it
-// ended if not well, and what it took if it did. What a turn waits for is
-// above, with the answers to give, for those who answer.
+// ended if not well, and what it took if it did, with what forks the
+// session from it and what copies answer, what the agent said last. What
+// a turn waits for is above, with the answers to give, for those who
+// answer.
 function Outcome({
   turn,
   stoppedBy,
   answers,
+  answer,
   onAgain,
+  onFork,
 }: {
   turn: Turn;
   stoppedBy?: string;
   answers: boolean;
+  answer?: string;
   onAgain?: (turn: Turn) => Promise<void>;
+  onFork?: () => void;
 }) {
   return (
     <>
@@ -206,7 +223,36 @@ function Outcome({
           ]
             .filter(Boolean)
             .join(" · ")}
+          <Acts answer={answer} onFork={onFork} />
         </p>
+      )}
+    </>
+  );
+}
+
+// What is done with a turn that completed, after what it took: forking
+// the session from it, and copying what the agent said last.
+function Acts({ answer, onFork }: { answer?: string; onFork?: () => void }) {
+  const [copied, copy] = useCopy();
+  return (
+    <>
+      {onFork && (
+        <Tooltip label="Fork">
+          <button type="button" className={styles.act} onClick={onFork}>
+            <Icon glyph={ForkGlyph} size={12} />
+          </button>
+        </Tooltip>
+      )}
+      {answer && (
+        <Tooltip label={copied ? "Copied" : "Copy"}>
+          <button
+            type="button"
+            className={styles.act}
+            onClick={() => copy(answer)}
+          >
+            <Icon glyph={copied ? Check : Copy} size={12} />
+          </button>
+        </Tooltip>
       )}
     </>
   );
@@ -304,4 +350,14 @@ function blocks(items: Item[]): Said[] {
     }
   }
   return all;
+}
+
+// What the agent said last in a turn, as it wrote it: its last text, with
+// the texts right before it that nothing comes between.
+function lastSaid(said: Said[]): string | undefined {
+  const end = said.findLastIndex((block) => typeof block === "string");
+  if (end < 0) return undefined;
+  let start = end;
+  while (start > 0 && typeof said[start - 1] === "string") start--;
+  return said.slice(start, end + 1).join("\n\n");
 }
