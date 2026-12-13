@@ -84,18 +84,6 @@ func (c *control) ListActorTemplates(context.Context, *ateapi.ListActorTemplates
 	return listed, nil
 }
 
-func (c *control) UpdateActor(_ context.Context, request *ateapi.UpdateActorRequest) (*ateapi.Actor, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	given := request.GetActor()
-	actor := c.actors[given.GetMetadata().GetName()]
-	if actor == nil || actor.GetMetadata().GetUid() != given.GetMetadata().GetUid() {
-		return nil, status.Error(codes.NotFound, "no actor")
-	}
-	actor.ActorTemplate = given.GetActorTemplate()
-	return actor, nil
-}
-
 // CreateTag tags the snapshot of a suspended actor, whose copy is complete at
 // once.
 func (c *control) CreateTag(_ context.Context, request *ateapi.CreateTagRequest) (*ateapi.Tag, error) {
@@ -487,8 +475,8 @@ func TestResume(t *testing.T) {
 }
 
 // A tag keeps a sleeping sandbox's snapshot, from which sandboxes are created
-// under the template that it was taken under, or under the harness's new
-// template once the harness has changed.
+// under the template that it was taken under, also once the harness has
+// changed.
 func TestTagAndCreateFrom(t *testing.T) {
 	c, api := served(t)
 	ctx := context.Background()
@@ -524,12 +512,12 @@ func TestTagAndCreateFrom(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.templates["opencode"] = changed
-	moved := uuid.New()
-	if err := c.CreateFrom(ctx, Request{Session: moved, Harness: "opencode"}, tag); err != nil {
+	later := uuid.New()
+	if err := c.CreateFrom(ctx, Request{Session: later, Harness: "opencode"}, tag); err != nil {
 		t.Fatal(err)
 	}
-	if actor := api.actors[Name(moved)]; actor.GetSourceTag().GetName() != "fork-1" || actor.GetActorTemplate().GetName() != changed.GetMetadata().GetName() {
-		t.Errorf("sandbox from the tag after the harness changed: %v, want it under %s", actor, changed.GetMetadata().GetName())
+	if actor := api.actors[Name(later)]; actor.GetSourceTag().GetName() != "fork-1" || actor.GetActorTemplate().GetName() != taken {
+		t.Errorf("sandbox from the tag after the harness changed: %v, want it under %s", actor, taken)
 	}
 
 	if err := c.DeleteTag(ctx, tag); err != nil || api.tags["fork-1"] != nil {

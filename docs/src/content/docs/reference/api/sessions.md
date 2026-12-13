@@ -100,10 +100,8 @@ sandbox is put to sleep, and the fork's sleeps until its first message.
 A session forks only from its last turn, while none of its turns runs or
 waits. A session that has ended forks while its snapshot is kept, until its
 `snapshot_until`. Who may read a session may fork it, and the fork is
-theirs. A fork of
-a session whose sandbox was made before the agent's harness changed starts
-the new harness with the files alone, from which the harness reads the
-conversation back.
+theirs. A fork runs the harness that the session's sandbox was made with,
+as the session does, also after the agent's harness has changed.
 
 | Status | Code | Means |
 | --- | --- | --- |

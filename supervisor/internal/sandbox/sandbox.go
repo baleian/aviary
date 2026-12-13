@@ -638,16 +638,14 @@ func (c *Client) Tag(ctx context.Context, id, name string) (string, error) {
 }
 
 // CreateFrom creates the request's session's sandbox, asleep, with the
-// request's egress, from the snapshot that the tag with the ID keeps. It
-// wakes up as the tagged sandbox was, with its processes, their memory and
-// its files, unless the installation has changed the request's harness since:
-// it then wakes up with the files alone. Until it has a snapshot of its own,
-// which putting it to sleep takes, the sandbox needs the tag.
+// request's egress, from the snapshot that the tag with the ID keeps. It wakes
+// up as the tagged sandbox was, with its processes, their memory and its
+// files, under the template that the snapshot was taken under, also once the
+// installation has changed the request's harness: Substrate moves a sandbox
+// only between templates with the same volumes, and the runner's image is one
+// of them. Until it has a snapshot of its own, which putting it to sleep
+// takes, the sandbox needs the tag.
 func (c *Client) CreateFrom(ctx context.Context, request Request, tag string) error {
-	current, err := c.prepare(ctx, request.Harness)
-	if err != nil {
-		return err
-	}
 	kept, err := c.control.GetTag(ctx, &ateapi.GetTagRequest{Tag: c.ref(tag)})
 	if err != nil {
 		return fmt.Errorf("tag %s: %w", tag, err)
@@ -665,17 +663,6 @@ func (c *Client) CreateFrom(ctx context.Context, request Request, tag string) er
 	}})
 	if err != nil && status.Code(err) != codes.AlreadyExists {
 		return fmt.Errorf("create actor %s: %w", id, err)
-	}
-	if taken != current {
-		// A snapshot taken under another template restores the files alone.
-		actor, err := c.control.GetActor(ctx, &ateapi.GetActorRequest{Actor: at})
-		if err != nil {
-			return found(id, err)
-		}
-		actor.ActorTemplate = &ateapi.ObjectRef{Atespace: c.settings.Atespace, Name: current}
-		if _, err := c.control.UpdateActor(ctx, &ateapi.UpdateActorRequest{Actor: actor}); err != nil {
-			return found(id, err)
-		}
 	}
 	return c.setEgress(ctx, id, request.Egress, false)
 }
