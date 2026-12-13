@@ -110,6 +110,34 @@ func TestForkASession(t *testing.T) {
 	}
 }
 
+// A fork waits for room for its sandbox while the idle sandbox that makes
+// room is busy for a moment, as while another Supervisor puts it to sleep.
+func TestForkWaitsForRoom(t *testing.T) {
+	t.Parallel()
+	s := install(t).supervisor()
+	remote := s.remote(s.agent(), a2a.TransportProtocolHTTPJSON)
+	finish := func(text string) (*a2a.Task, string) {
+		sent := tell(t, remote, saying("", text))
+		given := s.service.TurnWith(t, string(sent.ID))
+		given.Tell("started", started)
+		given.Tell("finished", finished)
+		eventually(t, "the turn is recorded", func() bool { return s.recorded(sent.ID) })
+		return sent, given.Sandbox
+	}
+	source, _ := finish("one")
+	_, other := finish("two")
+	// Both sandboxes are awake, and the workers have room for one.
+	s.service.Room(1)
+	s.service.Operate(other, 1)
+	var forked v1.Session
+	if status := s.request("POST", "/v1/sessions/"+source.ContextID+"/fork", "", &forked); status != http.StatusCreated {
+		t.Fatalf("fork: status %d, %+v", status, forked)
+	}
+	if s.service.State(other) != sandbox.Asleep {
+		t.Errorf("the other sandbox is %s, want it put to sleep to make room", s.service.State(other))
+	}
+}
+
 // ended runs a turn in a new session of the agent and ends the session. It
 // returns the session as the end returns it, and the session's sandbox.
 func (s *supervisor) ended(agent string) (v1.Session, string) {

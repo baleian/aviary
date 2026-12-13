@@ -35,7 +35,7 @@ var ErrNoSnapshot = errors.New("the session's snapshot is not kept")
 // snapshot is not kept, sandbox.ErrCrashed if the sandbox has crashed,
 // sandbox.ErrOperating if another operation on it does not end in time, or
 // the snapshot of its ended session is still being kept, and
-// sandbox.ErrNoWorker if no worker has room for the new sandbox.
+// sandbox.ErrNoWorker if no worker has room for the new sandbox in time.
 func (d *Driver) Fork(ctx context.Context, id uuid.UUID, owner store.Person, title *string) (store.Session, error) {
 	session, err := d.store.Session(ctx, id)
 	if err != nil {
@@ -179,14 +179,17 @@ func (d *Driver) forkPoint(ctx context.Context, id uuid.UUID) (int, error) {
 }
 
 // rest wakes the sandbox and puts it to sleep, durably. Idle sandboxes are put
-// to sleep to make room for it.
+// to sleep to make room for it, and rest waits for room as rise does.
 func (d *Driver) rest(ctx context.Context, id string) error {
-	err := d.sandboxes.Resume(ctx, id)
-	for errors.Is(err, sandbox.ErrNoWorker) && d.makeRoom(ctx) {
-		err = d.sandboxes.Resume(ctx, id)
-	}
+	err := d.patiently(ctx, func() error {
+		err := d.sandboxes.Resume(ctx, id)
+		for errors.Is(err, sandbox.ErrNoWorker) && d.makeRoom(ctx) {
+			err = d.sandboxes.Resume(ctx, id)
+		}
+		return err
+	}, sandbox.ErrNoWorker)
 	if err != nil {
 		return err
 	}
-	return d.sandboxes.Suspend(ctx, id, true)
+	return d.patiently(ctx, func() error { return d.sandboxes.Suspend(ctx, id, true) })
 }

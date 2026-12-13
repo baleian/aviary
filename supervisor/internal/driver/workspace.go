@@ -71,27 +71,32 @@ func (d *Driver) Workspace(ctx context.Context, sessionID uuid.UUID) (*Workspace
 }
 
 // rise wakes the sandbox up. Idle sandboxes are put to sleep to make room
-// for it, as for a turn, and rise waits up to one Sweep interval for another
-// operation on it to end.
+// for it, as for a turn, and rise waits up to one Sweep interval for room, as
+// while another Supervisor puts them to sleep, and for another operation on
+// the sandbox to end.
 func (d *Driver) rise(ctx context.Context, id string) error {
 	return d.patiently(ctx, func() error {
-		for {
-			err := d.wakeUp(ctx, id)
-			if !errors.Is(err, sandbox.ErrNoWorker) || !d.makeRoom(ctx) {
-				return err
-			}
+		err := d.wakeUp(ctx, id)
+		for errors.Is(err, sandbox.ErrNoWorker) && d.makeRoom(ctx) {
+			err = d.wakeUp(ctx, id)
 		}
-	})
+		return err
+	}, sandbox.ErrNoWorker)
 }
 
 // patiently runs an operation on a sandbox again while another operation on
-// the sandbox is in progress, as when it is put to sleep to make room, for up
-// to one Sweep interval.
-func (d *Driver) patiently(ctx context.Context, operation func() error) error {
+// the sandbox is in progress, as when it is put to sleep to make room, or
+// while the operation fails with one of the errors of also, for up to one
+// Sweep interval.
+func (d *Driver) patiently(ctx context.Context, operation func() error, also ...error) error {
 	patience := time.After(d.config.Sweep)
 	for {
 		err := operation()
-		if !errors.Is(err, sandbox.ErrOperating) {
+		retry := errors.Is(err, sandbox.ErrOperating)
+		for _, other := range also {
+			retry = retry || errors.Is(err, other)
+		}
+		if !retry {
 			return err
 		}
 		select {
