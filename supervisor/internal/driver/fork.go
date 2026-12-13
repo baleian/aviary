@@ -33,8 +33,8 @@ var ErrNoSnapshot = errors.New("the session's snapshot is not kept")
 // store.ErrAgentDeleted if the session's agent is deleted, ErrNoSandbox if
 // an open session has no sandbox, ErrNoSnapshot if an ended session's
 // snapshot is not kept, sandbox.ErrCrashed if the sandbox has crashed,
-// sandbox.ErrOperating if it is busy with another operation, as while it
-// wakes up or the snapshot of its ended session is being kept, and
+// sandbox.ErrOperating if another operation on it does not end in time, or
+// the snapshot of its ended session is still being kept, and
 // sandbox.ErrNoWorker if no worker has room for the new sandbox.
 func (d *Driver) Fork(ctx context.Context, id uuid.UUID, owner store.Person, title *string) (store.Session, error) {
 	session, err := d.store.Session(ctx, id)
@@ -143,13 +143,18 @@ func (d *Driver) snapshotOf(ctx context.Context, session store.Session, fork uui
 	case seen.State == sandbox.Crashed:
 		return "", false, fmt.Errorf("sandbox %s: %w", session.Sandbox, sandbox.ErrCrashed)
 	}
-	if err := d.sandboxes.Suspend(ctx, session.Sandbox, true); err != nil {
+	err = d.patiently(ctx, func() error { return d.sandboxes.Suspend(ctx, session.Sandbox, true) })
+	if err != nil {
 		return "", false, err
 	}
 	if err := d.store.SetSandboxState(ctx, session.ID, session.Sandbox, store.SandboxAsleep); err != nil {
 		return "", false, err
 	}
-	tag, err := d.sandboxes.Tag(ctx, session.Sandbox, "fork-"+fork.String())
+	var tag string
+	err = d.patiently(ctx, func() (err error) {
+		tag, err = d.sandboxes.Tag(ctx, session.Sandbox, "fork-"+fork.String())
+		return err
+	})
 	return tag, err == nil, err
 }
 

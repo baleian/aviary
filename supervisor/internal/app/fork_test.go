@@ -42,6 +42,9 @@ func TestForkASession(t *testing.T) {
 	if status := s.request("PUT", "/v1/sessions/"+sent.ContextID, `{"title": "Notes"}`, nil); status != http.StatusOK {
 		t.Fatalf("title the session: status %d", status)
 	}
+	// The fork waits for another operation on the session's sandbox to end,
+	// as when the sandbox is put to sleep to make room.
+	s.service.Operate(given.Sandbox, 2)
 	var forked v1.Session
 	if status := s.request("POST", fork, "", &forked); status != http.StatusCreated || forked.ForkedFrom != sent.ContextID ||
 		forked.ID == sent.ContextID || forked.Title != "Notes" || forked.Sandbox != "asleep" || forked.LastTurn == nil ||
@@ -157,6 +160,13 @@ func TestForkAnEndedSession(t *testing.T) {
 	}
 	if tags := s.service.Tags(); len(tags) != 0 {
 		t.Errorf("tags after the record's deletion: %v, want none", tags)
+	}
+	// Keeping the snapshot of a session that ends waits for another operation
+	// on its sandbox to end.
+	s.service.Operate(copied, 2)
+	var done v1.Session
+	if status := s.request("DELETE", "/v1/sessions/"+forked.ID, "", &done); status != http.StatusOK || done.SnapshotUntil == nil {
+		t.Errorf("end the fork while its sandbox is busy: status %d, %+v; want its snapshot kept", status, done)
 	}
 
 	other := s.agent()

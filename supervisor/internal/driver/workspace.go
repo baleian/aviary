@@ -74,21 +74,32 @@ func (d *Driver) Workspace(ctx context.Context, sessionID uuid.UUID) (*Workspace
 // for it, as for a turn, and rise waits up to one Sweep interval for another
 // operation on it to end.
 func (d *Driver) rise(ctx context.Context, id string) error {
+	return d.patiently(ctx, func() error {
+		for {
+			err := d.wakeUp(ctx, id)
+			if !errors.Is(err, sandbox.ErrNoWorker) || !d.makeRoom(ctx) {
+				return err
+			}
+		}
+	})
+}
+
+// patiently runs an operation on a sandbox again while another operation on
+// the sandbox is in progress, as when it is put to sleep to make room, for up
+// to one Sweep interval.
+func (d *Driver) patiently(ctx context.Context, operation func() error) error {
 	patience := time.After(d.config.Sweep)
 	for {
-		err := d.wakeUp(ctx, id)
-		switch {
-		case errors.Is(err, sandbox.ErrNoWorker) && d.makeRoom(ctx):
-		case errors.Is(err, sandbox.ErrOperating):
-			select {
-			case <-time.After(d.again()):
-			case <-patience:
-				return err
-			case <-ctx.Done():
-				return ctx.Err()
-			}
-		default:
+		err := operation()
+		if !errors.Is(err, sandbox.ErrOperating) {
 			return err
+		}
+		select {
+		case <-time.After(d.again()):
+		case <-patience:
+			return err
+		case <-ctx.Done():
+			return ctx.Err()
 		}
 	}
 }

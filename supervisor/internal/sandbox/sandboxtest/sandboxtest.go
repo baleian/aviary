@@ -204,9 +204,9 @@ func (s *Service) Resume(_ context.Context, name string) error {
 	return nil
 }
 
-// Operate makes the next attempts calls to Resume that would wake the sandbox
-// return sandbox.ErrOperating, as while another operation on it is in
-// progress.
+// Operate makes the next attempts calls to Resume that would wake the sandbox,
+// and to Suspend, return sandbox.ErrOperating, as while another operation on
+// it is in progress.
 func (s *Service) Operate(name string, attempts int) {
 	s.change(name, func(m *made) { m.operating = attempts })
 }
@@ -234,12 +234,22 @@ func (s *Service) awake() int {
 // Suspend puts the sandbox to sleep, which cuts off the event streams of its
 // runner.
 func (s *Service) Suspend(_ context.Context, name string, durable bool) error {
-	return s.change(name, func(m *made) {
+	busy := false
+	err := s.change(name, func(m *made) {
+		if m.operating > 0 {
+			m.operating--
+			busy = true
+			return
+		}
 		if durable {
 			m.durable++
 		}
 		s.sleep(name, m)
 	})
+	if busy {
+		return fmt.Errorf("sandbox %s: %w", name, sandbox.ErrOperating)
+	}
+	return err
 }
 
 // Revert puts the sandbox to sleep at its last snapshot, which the fake takes

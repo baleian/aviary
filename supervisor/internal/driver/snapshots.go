@@ -13,7 +13,8 @@ import (
 // snapshot into a tag, and records the tag in the session for
 // SnapshotRetention. A deleted agent's session keeps nothing, since it can no
 // longer be forked. A sandbox that is gone has no snapshot to keep, and one
-// that has crashed keeps the last that it took.
+// that has crashed keeps the last that it took. Another operation on the
+// sandbox is waited for, as patiently does.
 func (d *Driver) keep(ctx context.Context, session store.Session) error {
 	agent, err := d.store.Agent(ctx, session.AgentID)
 	if err != nil || agent.DeletedAt != nil {
@@ -26,14 +27,18 @@ func (d *Driver) keep(ctx context.Context, session store.Session) error {
 	case err != nil:
 		return err
 	case seen.State == sandbox.Crashed:
-		err = d.sandboxes.Revert(ctx, session.Sandbox)
+		err = d.patiently(ctx, func() error { return d.sandboxes.Revert(ctx, session.Sandbox) })
 	default:
-		err = d.sandboxes.Suspend(ctx, session.Sandbox, true)
+		err = d.patiently(ctx, func() error { return d.sandboxes.Suspend(ctx, session.Sandbox, true) })
 	}
 	if err != nil {
 		return err
 	}
-	tag, err := d.sandboxes.Tag(ctx, session.Sandbox, sandbox.Name(session.ID))
+	var tag string
+	err = d.patiently(ctx, func() (err error) {
+		tag, err = d.sandboxes.Tag(ctx, session.Sandbox, sandbox.Name(session.ID))
+		return err
+	})
 	if err != nil {
 		return err
 	}
