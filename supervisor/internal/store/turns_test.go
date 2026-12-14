@@ -315,6 +315,36 @@ func TestRecordTurn(t *testing.T) {
 	}
 }
 
+// What a tool printed may hold NUL characters, which the record leaves out.
+func TestRecordTurnWithNUL(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	_, turn := st.begin("opencode")
+	st.dispatch()
+	if _, err := st.FollowTurn(ctx, turn.ID); err != nil {
+		t.Fatal(err)
+	}
+	st.end(turn.ID, true, store.Failure{})
+	items := []json.RawMessage{
+		json.RawMessage(`{"type": "tool_call", "output": "<\u0000h\u0000t\u0000m\u0000l\u0000>\u0000", "\u0000": "\\u0000"}`),
+	}
+	if recorded, err := st.RecordTurn(ctx, turn.ID, items, false); err != nil || !recorded {
+		t.Fatalf("RecordTurn = %t, %v", recorded, err)
+	}
+	written, err := st.TurnItems(ctx, turn.ID)
+	if err != nil || len(written) != 1 {
+		t.Fatalf("TurnItems = %s, %v", written, err)
+	}
+	var item map[string]string
+	if err := json.Unmarshal(written[0], &item); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"type": "tool_call", "output": "<html>", "": `\u0000`}
+	if !maps.Equal(item, want) {
+		t.Errorf("item = %q, want %q", item, want)
+	}
+}
+
 // The messages and the items of many turns are read at once, by turn.
 func TestMessagesAndItemsOfTurns(t *testing.T) {
 	t.Parallel()
@@ -643,6 +673,14 @@ func TestEndTurn(t *testing.T) {
 	}
 	if _, changed, err := st.EndTurn(ctx, uuid.New(), true, store.Failure{}); err != nil || changed {
 		t.Errorf("EndTurn of none = %t, %v, want no change", changed, err)
+	}
+	// What the harness gave may hold NUL characters, which the turn leaves
+	// out.
+	nul := store.Failure{Reason: store.FailureHarness, Message: "a\x00b", Data: json.RawMessage(`{"output": "a\u0000b"}`)}
+	ended := st.end(st.running(st.session()).ID, false, nul)
+	want := store.Failure{Reason: store.FailureHarness, Message: "ab", Data: json.RawMessage(`{"output": "ab"}`)}
+	if ended.Failure == nil || !sameFailure(*ended.Failure, want) {
+		t.Errorf("failure with NUL characters = %+v, want %+v", ended.Failure, want)
 	}
 }
 

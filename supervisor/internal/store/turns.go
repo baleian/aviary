@@ -1,9 +1,11 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -372,13 +374,40 @@ func (s *Store) RecordTurn(ctx context.Context, id uuid.UUID, items []json.RawMe
 	if len(items) > 0 {
 		encoded := make([][]byte, len(items))
 		for i, item := range items {
-			encoded[i] = item
+			encoded[i] = withoutNUL(item)
 		}
 		if err := queries.CreateTurnItems(ctx, db.CreateTurnItemsParams{TurnID: id, Items: encoded}); err != nil {
 			return false, err
 		}
 	}
 	return true, tx.Commit(ctx)
+}
+
+// nulEscape is how JSON writes the NUL character, which PostgreSQL cannot
+// store in text or jsonb.
+var nulEscape = []byte(`\u0000`)
+
+// withoutNUL returns the JSON value with the NUL characters removed from its
+// strings, as a harness may write them in what a tool printed.
+func withoutNUL(value json.RawMessage) json.RawMessage {
+	if !bytes.Contains(value, nulEscape) {
+		return value
+	}
+	kept := make(json.RawMessage, 0, len(value))
+	for i := 0; i < len(value); i++ {
+		switch {
+		case value[i] != '\\':
+			kept = append(kept, value[i])
+		case bytes.HasPrefix(value[i:], nulEscape):
+			i += len(nulEscape) - 1
+		default:
+			// Keep the escape whole, so that the backslash it escapes does
+			// not begin another.
+			kept = append(kept, value[i:min(i+2, len(value))]...)
+			i++
+		}
+	}
+	return kept
 }
 
 // Name returns the person's name, as their latest message's token had it, or
@@ -678,7 +707,8 @@ func (s *Store) CancelTurn(ctx context.Context, id uuid.UUID, by Person, name st
 // ended or does not exist.
 func (s *Store) EndTurn(ctx context.Context, turnID uuid.UUID, succeeded bool, failure Failure) (Turn, bool, error) {
 	row, err := s.queries.EndTurn(ctx, db.EndTurnParams{
-		ID: turnID, Succeeded: succeeded, Reason: failure.Reason, Message: failure.Message, Data: failure.Data,
+		ID: turnID, Succeeded: succeeded, Reason: failure.Reason,
+		Message: strings.ReplaceAll(failure.Message, "\x00", ""), Data: withoutNUL(failure.Data),
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Turn{}, false, nil
