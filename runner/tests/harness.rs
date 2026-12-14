@@ -121,6 +121,11 @@ struct Message<'a> {
     mcp_servers: &'a [Value],
     /// The model of the turn, if not "mock".
     model: &'a str,
+    /// Whether the agent draws surfaces in the turn.
+    surfaces: bool,
+    /// The press of a button on a surface of an earlier turn that the
+    /// message reports.
+    action: Option<&'a Value>,
 }
 
 impl Bench {
@@ -410,6 +415,8 @@ impl Sitting {
                     "instructions": message.instructions,
                     "environment": environment,
                     "mcp_servers": message.mcp_servers,
+                    "surfaces": message.surfaces,
+                    "action": message.action,
                 }),
             )
             .await;
@@ -1538,6 +1545,264 @@ async fn harness_goes_on_without_a_server_that_it_cannot_reach() {
                     "the harness offers no tool headers of the MCP server {server}"
                 ));
         }
+    })
+    .await;
+}
+
+/// Returns the description of show, the tool with which the agent draws
+/// surfaces, as the runner's MCP server lists it.
+fn show_description() -> String {
+    use std::io::{BufRead, BufReader, Write};
+    let mut server = std::process::Command::new(env!("CARGO_BIN_EXE_aviary-runner"))
+        // As the runner of a sandbox starts it, with the path of the skill
+        // in the home.
+        .args([
+            "mcp",
+            "/nonexistent.sock",
+            "/home/.aviary/skills/aviary-a2ui/SKILL.md",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("start the runner's MCP server");
+    let mut input = server.stdin.take().expect("stdin");
+    for message in [
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {},
+            "clientInfo": {"name": "harness-test", "version": "0.0.0"},
+        }}),
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}),
+    ] {
+        writeln!(input, "{message}").expect("write to the MCP server");
+    }
+    let output = server.stdout.take().expect("stdout");
+    let described = BufReader::new(output).lines().find_map(|line| {
+        let message: Value =
+            serde_json::from_str(&line.expect("read the MCP server")).expect("JSON-RPC");
+        (message["id"] == 2).then(|| {
+            message["result"]["tools"][0]["description"]
+                .as_str()
+                .expect("a description")
+                .to_owned()
+        })
+    });
+    let _ = server.kill();
+    let _ = server.wait();
+    described.expect("the runner's MCP server did not list its tools")
+}
+
+/// A turn in which the agent draws surfaces.
+fn drawing(text: &str) -> Message<'_> {
+    Message {
+        text,
+        surfaces: true,
+        ..Message::default()
+    }
+}
+
+/// A draft that a person answers on, in A2UI Express.
+fn draft(surface: &str) -> String {
+    format!(
+        r#"<a2ui>
+surface("{surface}")
+$/body = "Hi Kim"
+root = Column([TextField("Body", $/body), Button(Text("Send"), action=Event("send_now", {{body: $/body}}))])
+</a2ui>"#
+    )
+}
+
+/// Finds words that, of all that the model is told, only the description of
+/// the skill that teaches agents to draw has.
+const SKILL: &str = "find tables, Express.";
+
+/// The harness tells its model all that the runner's MCP server says of
+/// show, the tool with which the agent draws surfaces.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the harness images"]
+async fn the_model_is_told_all_of_show() {
+    let described = show_description();
+    each(|bench| {
+        let described = described.clone();
+        async move {
+            let session = bench.session().await;
+            let ended = session.run(drawing("describe aviary show")).await;
+            ended.completed();
+            let said = said(&ended.events);
+            let told: Value = serde_json::from_str(&said)
+                .unwrap_or_else(|_| panic!("{}: the model said {said:?}", bench.image));
+            assert_eq!(told["description"], described, "{}", bench.image);
+            assert_eq!(
+                told["parameters"],
+                json!(["ui", "waits"]),
+                "{}",
+                bench.image
+            );
+            assert_eq!(told["required"], json!(["ui"]), "{}", bench.image);
+        }
+    })
+    .await;
+}
+
+/// In a turn in which the agent draws, the harness has show and the skill
+/// that teaches agents to draw, which it reads from where the image says. In
+/// a turn in which it does not, the harness has neither, and the session
+/// goes on across both.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the harness images"]
+async fn harness_draws_only_in_a_turn_that_draws() {
+    each(|bench| async move {
+        let session = bench.session().await;
+        let draw = format!("use aviary show {}", json!({"ui": draft("mail")}));
+        let found = |ended: &Ended| said(&ended.events).trim().to_owned();
+        let plain = session.say(SKILL).await;
+        assert_eq!(
+            found(plain.completed()),
+            "absent\nabsent",
+            "{}",
+            plain.image
+        );
+        session
+            .say(&draw)
+            .await
+            .completed()
+            .says("offers no tool show");
+        let told = session.run(drawing(SKILL)).await;
+        assert_eq!(
+            found(told.completed()),
+            "present\npresent",
+            "{}",
+            told.image
+        );
+        let drawn = session.run(drawing(&draw)).await;
+        drawn.completed().says("Shown.");
+        let shown = find(&drawn.events, "surface.update").expect("a surface");
+        assert_eq!(shown.data["id"], "mail", "{}", drawn.image);
+        // A harness may still name to its model the tool that the session
+        // had, but the tool is gone.
+        let gone = session.say(&draw).await;
+        gone.completed();
+        assert!(
+            find(&gone.events, "surface.update").is_none()
+                && !said(&gone.events).contains("Shown."),
+            "{}: the agent drew in a turn that does not draw: {:?}",
+            gone.image,
+            gone.events
+        );
+        session.say("recall").await.completed().says(SKILL);
+    })
+    .await;
+}
+
+/// For a message that reports the press of a button on a surface of an
+/// earlier turn, the model is told of the action apart from the message's
+/// text.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the harness images"]
+async fn the_model_is_told_the_action_of_a_message() {
+    each(|bench| async move {
+        let session = bench.session().await;
+        let action = json!({"surface": "churn", "name": "win_back", "context": {"segment": "trial"}});
+        let told = Message {
+            text: "attached",
+            surfaces: true,
+            action: Some(&action),
+            ..Message::default()
+        };
+        let ended = session.run(told).await;
+        ended.completed();
+        let said = said(&ended.events);
+        let told: Value = serde_json::from_str(said.trim())
+            .unwrap_or_else(|_| panic!("{}: the model was told {said:?}", bench.image));
+        assert_eq!(
+            told,
+            json!({"version": "1.0", "action": {"name": "win_back", "surfaceId": "churn", "context": {"segment": "trial"}}}),
+            "{}",
+            bench.image
+        );
+    })
+    .await;
+}
+
+/// Starts a turn whose agent draws a draft with show and waits on it, and
+/// returns the turn once the call waits.
+async fn waiting(session: &Sitting) -> Turn<'_> {
+    let call = json!({"ui": draft("mail"), "waits": "mail"});
+    let text = format!("use aviary show {call}");
+    let mut turn = session.start(drawing(&text)).await;
+    turn.until("the agent did not wait on its surface", |events| {
+        find(events, "surface.waiting").is_some()
+    })
+    .await;
+    turn
+}
+
+/// The agent draws a surface with show and waits until a person answers on
+/// it, and the answer is the result of the call. The call is not a tool call
+/// of the turn.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the harness images"]
+async fn the_agent_waits_on_a_surface_for_an_answer() {
+    each(|bench| async move {
+        let session = bench.session().await;
+        let turn = waiting(&session).await;
+        let waits = find(&turn.events, "surface.waiting").expect("waits");
+        assert_eq!(
+            waits.data,
+            json!({"id": "mail", "request": "1"}),
+            "{}",
+            bench.image
+        );
+        let answer = json!({
+            "text": "Send it now", "action": {"name": "send_now", "context": {"body": "Hi Kim"}},
+            "data": {"body": "Hi Kim"},
+        });
+        let answered = session.runner.answer_surface(&turn.id, "1", answer).await;
+        assert_eq!(answered, StatusCode::NO_CONTENT, "{}", bench.image);
+        let ended = turn.end().await;
+        ended.completed().says("Send it now").says("send_now");
+        assert!(
+            find(&ended.events, "surface.answered").is_some(),
+            "{}",
+            ended.image
+        );
+        // The title of the call, as the image says the harness gives it,
+        // keeps the call out of the turn's tool calls.
+        assert!(
+            !tools(&ended.events).contains("a2ui"),
+            "{}: the call of show is a tool call: {:?}",
+            ended.image,
+            ended.events
+        );
+    })
+    .await;
+}
+
+/// A call that waits on a surface ends when its turn is stopped, and the
+/// session goes on.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the harness images"]
+async fn a_wait_on_a_surface_ends_with_its_turn() {
+    each(|bench| async move {
+        let session = bench.session().await;
+        let mut turn = waiting(&session).await;
+        turn.cancel().await;
+        let ended = turn.end().await;
+        assert!(
+            ended.stopped() == Some("cancelled"),
+            "{}: last event = {:?}, want finished with cancelled\n{}",
+            ended.image,
+            ended.events.last(),
+            ended.log
+        );
+        let cancelled = find(&ended.events, "surface.cancelled").expect("cancelled");
+        assert_eq!(
+            cancelled.data,
+            json!({"id": "mail", "request": "1"}),
+            "{}",
+            ended.image
+        );
+        session.say("say hello").await.completed().says("hello");
     })
     .await;
 }
