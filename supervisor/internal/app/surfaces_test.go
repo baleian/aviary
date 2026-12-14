@@ -197,6 +197,12 @@ func TestSurfacesThatWait(t *testing.T) {
 	if surfaces, _ := record["surfaces"].([]any); !slices.Equal(surfaces, []any{"mail"}) {
 		t.Errorf("the record's surfaces that wait = %v", record["surfaces"])
 	}
+	// The list of the session's turns says so too.
+	var listed v1.Turns
+	s.request("GET", "/v1/sessions/"+asked.ContextID+"/turns", "", &listed)
+	if len(listed.Turns) != 1 || !listed.Turns[0].Waiting || !slices.Equal(listed.Turns[0].Surfaces, []string{"mail"}) {
+		t.Errorf("the listed turns = %+v", listed.Turns)
+	}
 	eventually(t, "the sandbox of the waiting turn sleeps", func() bool {
 		return s.service.State(given.Sandbox) == sandbox.Asleep
 	})

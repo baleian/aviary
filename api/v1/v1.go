@@ -484,8 +484,12 @@ type Turn struct {
 	// State is one of the turn states.
 	State string `json:"state"`
 	// Waiting reports whether the turn waits for a person's answer to an
-	// approval request of its harness.
-	Waiting   bool      `json:"waiting,omitempty"`
+	// approval request of its harness, or on a surface.
+	Waiting bool `json:"waiting,omitempty"`
+	// Surfaces are the surfaces on which calls of the turn wait for a
+	// person's answer, by ID, until the turn ends. Only the list of a
+	// session's turns has them.
+	Surfaces  []string  `json:"surfaces,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 	// StartedAt is when the harness was ready for the message.
 	StartedAt *time.Time `json:"started_at,omitempty"`
