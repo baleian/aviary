@@ -109,6 +109,7 @@ export function Forking() {
               key={turn.id}
               turn={turn}
               mine={!turn.sender || turn.sender.subject === me.subject}
+              agent={agent?.name ?? "the agent"}
             />
           ))}
         </div>

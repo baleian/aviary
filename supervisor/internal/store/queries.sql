@@ -50,8 +50,8 @@ returning *;
 delete from mcp_servers where id = @id;
 
 -- name: CreateAgent :one
-insert into agents (id, space_id, name, description, harness, instructions, provider_id, model)
-values (@id, @space_id, @name, @description, @harness, @instructions, @provider_id::uuid, @model)
+insert into agents (id, space_id, name, description, harness, instructions, provider_id, model, a2ui)
+values (@id, @space_id, @name, @description, @harness, @instructions, @provider_id::uuid, @model, @a2ui)
 returning *;
 
 -- name: GetAgent :one
@@ -67,7 +67,7 @@ order by created_at, id;
 -- Returns no row if the agent does not exist or is deleted, or if
 -- @if_updated_at is not null and the agent was last updated at another time.
 update agents set name = @name, description = @description, instructions = @instructions,
-       provider_id = @provider_id::uuid, model = @model, updated_at = now()
+       provider_id = @provider_id::uuid, model = @model, a2ui = @a2ui, updated_at = now()
 where id = @id and deleted_at is null
   and (sqlc.narg(if_updated_at)::timestamptz is null or updated_at = sqlc.narg(if_updated_at))
 returning *;

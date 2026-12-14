@@ -165,6 +165,7 @@ one.
 | `seq` | The turn's number in its session, from 1. |
 | `state` | `queued`, `running`, `completed`, `failed`, `cancelled`, or `expired`, for a turn that waited in the queue for too long. |
 | `waiting` | Whether the turn waits for a person's answer to a request of its harness. |
+| `surfaces` | Until the turn ends, the [surfaces](./a2a.md#surfaces) on which calls of the turn wait for a person's answer, by `id`. |
 | `created_at`, `started_at`, `ended_at` | When the message came, when the harness was ready for it, and when the turn ended. |
 | `stop_reason` | Why the harness ended the turn, such as `end_turn`. |
 | `failure` | Why a failed turn failed: a `reason`, as the [activity extension](../extensions/activity/v1.md#the-turn-of-a-task) lists them, a `message`, and the `data` that the harness gave with its error, if it gave any. |

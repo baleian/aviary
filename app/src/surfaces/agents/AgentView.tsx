@@ -112,6 +112,8 @@ export function AgentView() {
                 ))
               : "None"}
           </dd>
+          <dt>A2UI</dt>
+          <dd>{agent.a2ui ? "On" : "Off"}</dd>
           <dt>Sessions</dt>
           <dd>{open === 0 ? "None open" : `${open} open`}</dd>
           {agent.usage?.total_tokens !== undefined && (

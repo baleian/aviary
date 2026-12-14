@@ -18,9 +18,10 @@ use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
     CancelNotification, ClientCapabilities, ClientSessionCapabilities, ContentBlock,
-    InitializeRequest, NewSessionRequest, NoticeCapabilities, PromptRequest, PromptResponse,
-    RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
-    ResumeSessionRequest, SelectedPermissionOutcome, SessionId, SessionNotification, SessionUpdate,
+    InitializeRequest, McpServer, McpServerStdio, NewSessionRequest, NoticeCapabilities,
+    PromptRequest, PromptResponse, RequestPermissionOutcome, RequestPermissionRequest,
+    RequestPermissionResponse, ResumeSessionRequest, SelectedPermissionOutcome, SessionId,
+    SessionNotification, SessionUpdate, TextContent,
 };
 use agent_client_protocol::{AcpAgent, Agent, ByteStreams, Client, Responder, V1};
 use futures::channel::mpsc;
@@ -32,11 +33,15 @@ use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 use crate::confine;
 use crate::event;
 use crate::mcp::Titles;
+use crate::show;
+use crate::surfaces;
 use crate::turn::{FAILED, FINISHED, Order, REQUESTED, RESOLVED, Runner, Start, Told};
 
 const HARNESS_COMMAND: &str = "AVIARY_HARNESS_COMMAND";
 const INSTRUCTIONS_FILE: &str = "AVIARY_INSTRUCTIONS_FILE";
 const MCP_TOOL_TITLE: &str = "AVIARY_MCP_TOOL_TITLE";
+/// The directory in which the harness reads skills, if the image says.
+const SKILLS_DIR: &str = "AVIARY_SKILLS_DIR";
 
 /// Names the MCP servers of a turn whose transport the harness does not
 /// support.
@@ -136,8 +141,9 @@ pub async fn run_turns(runner: &Arc<Runner>, mut orders: mpsc::UnboundedReceiver
 
 /// Starts a harness and runs turns on it, beginning with `first`, until the
 /// harness exits or a turn fails. A turn whose environment, instructions or
-/// MCP servers differ from those of `first` is returned instead of run, since
-/// a harness may read them only when it starts.
+/// MCP servers differ from those of `first`, or that draws surfaces where
+/// `first` does not or the other way, is returned instead of run, since a
+/// harness may read them only when it starts.
 async fn run_harness(
     runner: &Arc<Runner>,
     first: Order,
@@ -149,6 +155,8 @@ async fn run_harness(
         *session = remembered()?;
     }
     instruct(&first.start.instructions)?;
+    let surfaces = first.start.surfaces;
+    let drawing = drawing(surfaces)?;
     // Spawned here rather than by AcpAgent, to notice a harness that exits
     // between turns.
     let mut process = spawn(&first.start)?;
@@ -164,7 +172,11 @@ async fn run_harness(
     let mcp_servers = first.start.mcp_servers.clone();
     let report = Arc::new(Report {
         runner: runner.clone(),
-        titles: Titles::new(&env::var(MCP_TOOL_TITLE).unwrap_or_default(), &mcp_servers),
+        titles: Titles::new(
+            &env::var(MCP_TOOL_TITLE).unwrap_or_default(),
+            &mcp_servers,
+            surfaces,
+        ),
         context_told: AtomicBool::new(false),
     });
     // The turn that needs a new harness.
@@ -210,7 +222,7 @@ async fn run_harness(
                 .block_task()
                 .await?;
             let takes = &initialized.agent_capabilities.mcp_capabilities;
-            let mut servers = Vec::new();
+            let mut servers: Vec<McpServer> = drawing.iter().cloned().collect();
             let mut unsupported = Vec::new();
             for server in &mcp_servers {
                 match server.given(takes) {
@@ -279,6 +291,7 @@ async fn run_harness(
                 if start.environment != environment
                     || start.instructions != instructions
                     || start.mcp_servers != mcp_servers
+                    || start.surfaces != surfaces
                 {
                     left = Some(Order {
                         start,
@@ -313,10 +326,20 @@ async fn run_harness(
                     continue;
                 }
                 report.context_told.store(false, Ordering::Relaxed);
+                let mut prompt = start.prompt;
+                // The A2UI message that tells the agent of the action goes
+                // after the message's text.
+                if let Some(action) = &start.action {
+                    let text = prompt
+                        .iter()
+                        .take_while(|block| matches!(block, ContentBlock::Text(_)))
+                        .count();
+                    prompt.insert(text, ContentBlock::Text(TextContent::new(action.told())));
+                }
                 let turn = run_turn(
                     &harness,
                     &session_id,
-                    start.prompt,
+                    prompt,
                     &mut told,
                     &mut asking,
                     &report,
@@ -343,7 +366,8 @@ type Asking = (
 
 /// Sends the turn's prompt and, until the harness answers it, passes on
 /// cancellations, the harness's permission requests and their answers. The
-/// harness answers the prompt when the turn ends, also after a cancellation.
+/// harness answers the prompt when the turn ends, also after a cancellation,
+/// which ends the wait of a call of show too.
 async fn run_turn(
     harness: &ConnectionTo<Agent>,
     session: &SessionId,
@@ -360,7 +384,6 @@ async fn run_turn(
     let mut stopping = false;
     // Approval requests wait for an answer for as long as the turn runs.
     let mut waiting: Vec<Asked> = Vec::new();
-    let mut requests = 0;
     loop {
         futures::select! {
             // Fails if the harness exits mid-turn.
@@ -372,6 +395,9 @@ async fn run_turn(
                         harness.send_notification(CancelNotification::new(session.clone()))?;
                         stopping = true;
                     }
+                    // Only now, so that the harness, told to stop already,
+                    // ends the turn as cancelled.
+                    report.runner.stop_waiting("The turn was stopped.");
                     // ACP requires pending permission requests to be
                     // answered as cancelled.
                     for asked in waiting.drain(..) {
@@ -402,8 +428,7 @@ async fn run_turn(
                     ))?;
                     continue;
                 }
-                requests += 1;
-                let id = requests.to_string();
+                let id = report.runner.request();
                 report.requested(&id, &request);
                 waiting.push(Asked { id, request, responder });
             }
@@ -463,6 +488,14 @@ impl Report {
         }
         if let Some((name, mut data)) = event::of(update) {
             if name == "tool.call" || name == "tool.update" {
+                // What show draws is reported, not the call, unless the call
+                // failed.
+                if self.titles.shows(&data) {
+                    if let Some(failed) = self.titles.failed(&data) {
+                        self.runner.emit("tool.call", &failed);
+                    }
+                    return;
+                }
                 self.titles.mark(&mut data);
             }
             self.runner.emit(name, &data);
@@ -479,6 +512,41 @@ impl Report {
         self.runner
             .emit(RESOLVED, &event::resolved(id, outcome, option_id));
     }
+}
+
+/// Readies the harness to draw surfaces, or not: the skill that teaches it
+/// goes where the runner's MCP server says, and where the image says that the
+/// harness reads skills, or goes from both. Returns the runner's MCP server
+/// for a harness that draws.
+fn drawing(surfaces: bool) -> Result<Option<McpServer>, Failure> {
+    let home = PathBuf::from(variable("HOME")?);
+    let read = home.join(".aviary/skills");
+    let mut directories = vec![read.clone()];
+    directories.extend(env::var_os(SKILLS_DIR).map(PathBuf::from));
+    for directory in &directories {
+        let readied = match surfaces {
+            true => surfaces::install(directory),
+            false => surfaces::remove(directory),
+        };
+        readied.map_err(|error| {
+            Failure::runner(format!(
+                "ready the skill in {}: {error}",
+                directory.display()
+            ))
+        })?;
+    }
+    if !surfaces {
+        return Ok(None);
+    }
+    let runner = env::current_exe().map_err(Failure::runner)?;
+    let skill = read.join(surfaces::SKILL).join("SKILL.md");
+    Ok(Some(McpServer::Stdio(
+        McpServerStdio::new(show::SERVER, runner).args(vec![
+            "mcp".to_owned(),
+            surfaces::socket().to_string_lossy().into_owned(),
+            skill.to_string_lossy().into_owned(),
+        ]),
+    )))
 }
 
 /// Starts the image's harness with the environment of the turn, confined as

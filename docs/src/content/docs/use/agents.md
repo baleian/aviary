@@ -22,6 +22,9 @@ aviary agents create --name reviewer --harness codex --provider models --model g
 - `--description` says what the agent does, on its Agent Card.
 - `--mcp` names an [MCP server](./mcp-servers.md) whose tools the agent
   uses. Repeat it for each server.
+- `--a2ui` lets the agent draw
+  [surfaces](../reference/api/a2a.md#surfaces), such as forms, tables and
+  charts, for the clients that show them.
 
 The same fields can come from a file:
 

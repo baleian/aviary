@@ -10,10 +10,12 @@ use std::time::Duration;
 use agent_client_protocol::v1::schema::ContentBlock;
 use futures::channel::mpsc;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
-use tokio::sync::watch;
+use serde_json::{Map, Value, json};
+use tokio::sync::{oneshot, watch};
 
 use crate::mcp;
+use crate::show::Reply;
+use crate::surfaces::{self, Acted, Show};
 
 // The events that end a turn.
 pub const FINISHED: &str = "finished";
@@ -26,6 +28,16 @@ pub const RESOLVED: &str = "approval.resolved";
 // The events of a piece of what the agent says or thinks.
 pub const SAID: &str = "message.delta";
 pub const THOUGHT: &str = "thought.delta";
+
+/// An A2UI message that draws on a surface, from a call of show.
+pub const SURFACE_UPDATE: &str = "surface.update";
+/// A call of show waits on a surface for a person's answer, a request that
+/// is numbered with the turn's approval requests.
+pub const SURFACE_WAITING: &str = "surface.waiting";
+pub const SURFACE_ANSWERED: &str = "surface.answered";
+/// A call that waited on a surface ended without an answer: the turn was
+/// stopped or ended, or the harness cancelled the call.
+pub const SURFACE_CANCELLED: &str = "surface.cancelled";
 
 /// The request body that starts a turn. Fields that the runner does not know
 /// are ignored: whoever sends the turn may be newer than the runner.
@@ -51,6 +63,16 @@ pub struct Start {
     /// at a time, as its model does. With 0, each piece is an event.
     #[serde(default)]
     pub batch_milliseconds: u64,
+    /// Whether the agent draws surfaces in the turn: the harness gets the
+    /// runner's MCP server and the skill that teaches to draw. A harness
+    /// keeps what it started with too.
+    #[serde(default)]
+    pub surfaces: bool,
+    /// What a person did on a surface of an earlier turn, if the message
+    /// reports that: a button's action, which the agent is told after the
+    /// message's text.
+    #[serde(default)]
+    pub action: Option<Acted>,
 }
 
 /// A started turn, on its way to the harness loop.
@@ -128,6 +150,53 @@ struct Turn {
     gathered: Option<Gathered>,
     /// How many texts the turn has gathered.
     texts: u64,
+    /// Whether the agent draws surfaces in the turn.
+    draws: bool,
+    /// How many requests for a person the turn has made: its approval
+    /// requests and the calls of show that wait on a surface.
+    requests: u64,
+    /// The call of show that waits for a person to answer, if any.
+    waiting: Option<Waiting>,
+}
+
+/// A call of show that waits for a person to answer on a surface.
+struct Waiting {
+    request: String,
+    surface: String,
+    answer: oneshot::Sender<Reply>,
+}
+
+/// What a call of show does once it has drawn.
+pub enum Shown {
+    /// Returns.
+    Now,
+    /// Waits for the answer to request `request` of turn `turn`, or for the
+    /// reason that it has none.
+    Waiting {
+        turn: String,
+        request: String,
+        answered: oneshot::Receiver<Reply>,
+    },
+}
+
+/// The request body that answers the surface on which a call of show waits:
+/// what the person said, with a button or in words, and the surface's data
+/// if the person changed it.
+#[derive(Deserialize)]
+pub struct Answered {
+    text: String,
+    #[serde(default)]
+    action: Option<Action>,
+    #[serde(default)]
+    data: Option<Map<String, Value>>,
+}
+
+/// The action of a button that a person pressed.
+#[derive(Deserialize, Serialize)]
+struct Action {
+    name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    context: Option<Map<String, Value>>,
 }
 
 /// Text that the agent said or thought, from pieces that the harness sent
@@ -220,6 +289,9 @@ impl Runner {
             batch: Duration::from_millis(start.batch_milliseconds),
             gathered: None,
             texts: 0,
+            draws: start.surfaces,
+            requests: 0,
+            waiting: None,
         });
         let _ = self.orders.unbounded_send(Order {
             start,
@@ -268,6 +340,11 @@ impl Runner {
                 data: data.to_string(),
             });
             turn.ended = name == FINISHED || name == FAILED;
+            if turn.ended {
+                surfaces::end(&turn.id);
+                // The call that waits, if any, fails with the turn.
+                turn.waiting = None;
+            }
             // The points at which the sandbox may sleep.
             if turn.ended || name == REQUESTED || name == RESOLVED {
                 keep(&Before {
@@ -279,6 +356,154 @@ impl Runner {
         }
         drop(turn);
         self.changed.send_replace(());
+    }
+
+    /// Returns the number of the running turn's next request for a person.
+    pub fn request(&self) -> String {
+        let mut turn = self.turn.lock().expect("turn lock poisoned");
+        let number = turn.as_mut().map_or(0, |turn| {
+            turn.requests += 1;
+            turn.requests
+        });
+        number.to_string()
+    }
+
+    /// Draws what a call of show draws in the running turn: an event for each
+    /// of its A2UI messages, and one for the request if the call waits for a
+    /// person's answer. If any of it is wrong, it draws none of it, and the
+    /// error says what is wrong. A turn in which the agent does not draw takes
+    /// no call, also from a command that finds the runner's socket.
+    pub fn show(&self, show: Show) -> Result<Shown, String> {
+        let mut turn = self.turn.lock().expect("turn lock poisoned");
+        let Some(turn) = turn.as_mut().filter(|turn| !turn.ended) else {
+            return Err("No turn is running.".to_owned());
+        };
+        if !turn.draws {
+            return Err("The agent draws no surfaces in this turn.".to_owned());
+        }
+        if let (Some(_), Some(waiting)) = (&show.waits, &turn.waiting) {
+            return Err(format!(
+                "A call already waits on surface {:?}: a turn waits on one surface at a time.",
+                waiting.surface
+            ));
+        }
+        let drawn = surfaces::take(&turn.id, &show)?;
+        turn.report();
+        for (surface, message) in drawn {
+            turn.events.push(Event {
+                name: SURFACE_UPDATE,
+                data: json!({"id": surface, "message": message}).to_string(),
+            });
+        }
+        let shown = match show.waits {
+            None => Shown::Now,
+            Some(surface) => {
+                turn.requests += 1;
+                let request = turn.requests.to_string();
+                turn.events.push(Event {
+                    name: SURFACE_WAITING,
+                    data: json!({"id": surface, "request": request}).to_string(),
+                });
+                // The sandbox may sleep while the call waits.
+                keep(&Before {
+                    turn: turn.id.clone(),
+                    left: true,
+                    waiting: waiting(&turn.events),
+                });
+                let (answer, answered) = oneshot::channel();
+                turn.waiting = Some(Waiting {
+                    request: request.clone(),
+                    surface,
+                    answer,
+                });
+                Shown::Waiting {
+                    turn: turn.id.clone(),
+                    request,
+                    answered,
+                }
+            }
+        };
+        self.changed.send_replace(());
+        Ok(shown)
+    }
+
+    /// Gives the answer to the call that waits on request `request` of turn
+    /// `id`. Returns false if it is not the current turn. Answers that are
+    /// repeated or late are ignored.
+    pub fn answer_surface(&self, id: &str, request: &str, answer: Answered) -> bool {
+        let mut turn = self.turn.lock().expect("turn lock poisoned");
+        let Some(turn) = turn.as_mut().filter(|turn| turn.id == id) else {
+            return false;
+        };
+        let Some(waited) = turn.waiting.take_if(|waited| waited.request == request) else {
+            return true;
+        };
+        // The agent gets what the person said. The surface's data is for
+        // drawing the surface as the person left it.
+        let mut told = json!({"text": answer.text});
+        let mut answered = json!({
+            "id": waited.surface, "request": waited.request, "text": answer.text,
+        });
+        if let Some(action) = answer.action {
+            told["action"] = json!(action);
+            answered["action"] = json!(action);
+        }
+        if let Some(data) = answer.data {
+            answered["data"] = Value::Object(data);
+        }
+        turn.report();
+        turn.events.push(Event {
+            name: SURFACE_ANSWERED,
+            data: answered.to_string(),
+        });
+        keep(&Before {
+            turn: turn.id.clone(),
+            left: true,
+            waiting: waiting(&turn.events),
+        });
+        let _ = waited.answer.send(Reply::Text(told.to_string()));
+        self.changed.send_replace(());
+        true
+    }
+
+    /// Ends the call that waits in turn `id`, if any, without an answer: the
+    /// call fails with `why`. With `request`, only the call that waits on it.
+    pub fn unwait(&self, id: &str, request: Option<&str>, why: &str) {
+        let mut turn = self.turn.lock().expect("turn lock poisoned");
+        let Some(turn) = turn.as_mut().filter(|turn| turn.id == id && !turn.ended) else {
+            return;
+        };
+        let Some(waited) = turn
+            .waiting
+            .take_if(|waited| request.is_none_or(|request| waited.request == request))
+        else {
+            return;
+        };
+        turn.report();
+        turn.events.push(Event {
+            name: SURFACE_CANCELLED,
+            data: json!({"id": waited.surface, "request": waited.request}).to_string(),
+        });
+        keep(&Before {
+            turn: turn.id.clone(),
+            left: true,
+            waiting: waiting(&turn.events),
+        });
+        let _ = waited.answer.send(Reply::Error(why.to_owned()));
+        self.changed.send_replace(());
+    }
+
+    /// Ends the call that waits in the running turn, if any, as unwait does.
+    pub fn stop_waiting(&self, why: &str) {
+        let id = self
+            .turn
+            .lock()
+            .expect("turn lock poisoned")
+            .as_ref()
+            .map(|turn| turn.id.clone());
+        if let Some(id) = id {
+            self.unwait(&id, None, why);
+        }
     }
 
     /// Reports the text that turn `id` gathers, if it is still its text
@@ -348,20 +573,25 @@ fn piece<'a>(name: &str, data: &'a Value) -> Option<(&'a str, Option<&'a Value>)
     Some((fields.get("text")?.as_str()?, fields.get("message_id")))
 }
 
-/// Returns the first approval request of the events that waits for an answer,
-/// if any.
+/// Returns the first request of the events that waits for a person's answer,
+/// if any: an approval request, or a call of show that waits on a surface.
 fn waiting(events: &[Event]) -> Option<String> {
     let mut asked: Vec<String> = Vec::new();
     for event in events {
-        let id = || {
+        let field = |name: &str| {
             let data: Value = serde_json::from_str(&event.data).ok()?;
-            data["id"].as_str().map(str::to_owned)
+            data[name].as_str().map(str::to_owned)
         };
         match event.name {
-            REQUESTED => asked.extend(id()),
-            RESOLVED => {
-                if let Some(id) = id() {
-                    asked.retain(|asked| *asked != id);
+            REQUESTED => asked.extend(field("id")),
+            SURFACE_WAITING => asked.extend(field("request")),
+            RESOLVED | SURFACE_ANSWERED | SURFACE_CANCELLED => {
+                let answered = match event.name {
+                    RESOLVED => field("id"),
+                    _ => field("request"),
+                };
+                if let Some(answered) = answered {
+                    asked.retain(|asked| *asked != answered);
                 }
             }
             _ => {}

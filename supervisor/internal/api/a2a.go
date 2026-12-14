@@ -240,6 +240,9 @@ func (h a2aHandler) accept(ctx context.Context, request *a2a.SendMessageRequest)
 		}
 		parent = &calling
 	}
+	if err := h.acted(ctx, message, session); err != nil {
+		return store.Turn{}, nil, err
+	}
 	files, err := h.filesOf(ctx, message, session)
 	if err != nil {
 		return store.Turn{}, nil, err
@@ -274,11 +277,12 @@ func takes(message *a2a.Message) error {
 	return a2a.NewError(a2a.ErrInvalidParams, "message has no content")
 }
 
-// answer takes the message as the answer to an approval request for which
-// the turn of the message's task waits, and returns the turn: to the request
-// that the message names, or else to the oldest. The first answer stands. If
-// the message does not answer the request, answer also returns the status
-// that asks again.
+// answer takes the message as the answer to a request for which the turn of
+// the message's task waits, and returns the turn: to the request that the
+// message names, or else to the oldest. The request is an approval request,
+// or a call that waits on a surface. The first answer stands. If the message
+// does not answer the request, answer also returns the status that asks
+// again.
 func (h a2aHandler) answer(ctx context.Context, message *a2a.Message) (store.Turn, *a2a.TaskStatus, error) {
 	turn, err := h.turnToAct(ctx, message.TaskID)
 	switch {
@@ -301,6 +305,18 @@ func (h a2aHandler) answer(ctx context.Context, message *a2a.Message) (store.Tur
 		return store.Turn{}, nil, a2a.NewError(a2a.ErrUnsupportedOperation, "the task waits for no answer")
 	}
 	task := &a2a.Task{ID: a2a.TaskID(turn.ID.String()), ContextID: turn.SessionID.String()}
+	by := events.PersonOf(personOf(ctx), h.nameOf(ctx))
+	if waiting.surface != "" {
+		reply, again, err := waiting.heard(task, message)
+		if err != nil || again != nil {
+			return turn, again, err
+		}
+		sent, err := sentOf(message)
+		if err != nil {
+			return store.Turn{}, nil, err
+		}
+		return turn, nil, h.events.Reply(ctx, turn.ID, waiting.ID, reply, sent, by)
+	}
 	option, again, err := waiting.chosen(ctx, task, message)
 	if err != nil || again != nil {
 		return turn, again, err
@@ -309,15 +325,16 @@ func (h a2aHandler) answer(ctx context.Context, message *a2a.Message) (store.Tur
 	if err != nil {
 		return store.Turn{}, nil, err
 	}
-	if err := h.events.Answer(ctx, turn.ID, waiting.ID, option, sent, events.PersonOf(personOf(ctx), h.nameOf(ctx))); err != nil {
+	if err := h.events.Answer(ctx, turn.ID, waiting.ID, option, sent, by); err != nil {
 		return store.Turn{}, nil, err
 	}
 	return turn, nil, nil
 }
 
-// addressed returns the approval request that the message answers, of those
-// that wait: the one with the ID of the message's structured input, or else
-// the oldest. A message that names a request which does not wait is for the
+// addressed returns the request that the message answers, of those that
+// wait: the one with the ID of the message's structured input, or the call
+// that waits on the surface of the message's A2UI action, or else the
+// oldest. A message that names a request which does not wait is for the
 // oldest, which refuses it. addressed returns nil if no request waits.
 func addressed(turn store.Turn, record *events.Record, message *a2a.Message) (*asked, error) {
 	requests := waitingIn(record)
@@ -327,14 +344,20 @@ func addressed(turn store.Turn, record *events.Record, message *a2a.Message) (*a
 			continue
 		}
 		if at := slices.IndexFunc(requests, func(request events.Asked) bool { return request.ID == input.ID }); at >= 0 {
-			return asking(requests[at].Request, waitedSince(turn))
+			return askingFor(requests[at], waitedSince(turn))
 		}
 		break
+	}
+	for _, action := range actionsIn(message) {
+		surface, _ := action["surfaceId"].(string)
+		if at := slices.IndexFunc(requests, func(request events.Asked) bool { return request.Surface == surface }); surface != "" && at >= 0 {
+			return askingFor(requests[at], waitedSince(turn))
+		}
 	}
 	if len(requests) == 0 {
 		return nil, nil
 	}
-	return asking(requests[0].Request, waitedSince(turn))
+	return askingFor(requests[0], waitedSince(turn))
 }
 
 // sessionIn returns the session that the context ID names, if it names a
@@ -418,7 +441,7 @@ func (h a2aHandler) stopping() bool {
 // answer is there is seen with it.
 func (h a2aHandler) read(ctx context.Context, turnID uuid.UUID, after string) ([]events.Event, error) {
 	batch, err := h.events.Read(ctx, turnID, after, keepalive)
-	if err != nil || !slices.ContainsFunc(batch, func(event events.Event) bool { return event.Type == events.ApprovalRequested }) {
+	if err != nil || !slices.ContainsFunc(batch, requesting) {
 		return batch, err
 	}
 	for {
@@ -554,7 +577,7 @@ func (h a2aHandler) stream(ctx context.Context, turn store.Turn, historyLength *
 				// The task's last status tells it.
 				over = true
 				continue
-			case event.Type == events.ApprovalAnswered:
+			case event.Type == events.ApprovalAnswered, event.Type == events.SurfaceReplied:
 				add(ctx, record, turn.ID, event)
 				continue
 			case event.Type == events.TurnRewound:
@@ -572,7 +595,19 @@ func (h a2aHandler) stream(ctx context.Context, turn store.Turn, historyLength *
 				started.State, started.EndedAt = store.TurnRunning, nil
 				turn = started
 				told = statusEvent(turn, task, nil)
-			case event.Type == events.ApprovalRequested && !answered[requestOf(event)]:
+			case event.Type == events.SurfaceUpdate:
+				add(ctx, record, turn.ID, event)
+				// The agent drew on a surface: a message of the task, which
+				// goes on working.
+				var update struct {
+					Message json.RawMessage `json:"message"`
+				}
+				// The record has read the event.
+				_ = json.Unmarshal([]byte(event.Data), &update)
+				shown := statusEvent(turn, task, nil)
+				shown.Status.Message = drawn(turn, task, "event "+event.ID, []json.RawMessage{update.Message})
+				told = shown
+			case requesting(event) && !answered[requestOf(event)]:
 				add(ctx, record, turn.ID, event)
 				if held == nil {
 					held = &event
@@ -635,7 +670,7 @@ func (h a2aHandler) stream(ctx context.Context, turn store.Turn, historyLength *
 		}
 		if requests := waitingIn(record); len(requests) > 0 {
 			// The stream of a task ends where the task waits for a person.
-			request, err := asking(requests[0].Request, waitedSince(turn))
+			request, err := askingFor(requests[0], waitedSince(turn))
 			if err != nil {
 				yield(nil, err)
 				return
@@ -650,27 +685,39 @@ func (h a2aHandler) stream(ctx context.Context, turn store.Turn, historyLength *
 	}
 }
 
-// answeredIn returns the IDs of the approval requests that the events answer
-// or resolve.
+// requesting reports whether the event is a request for a person: an
+// approval request, or a call that waits on a surface.
+func requesting(event events.Event) bool {
+	return event.Type == events.ApprovalRequested || event.Type == events.SurfaceWaiting
+}
+
+// answeredIn returns the IDs of the requests that the events answer or
+// resolve.
 func answeredIn(batch []events.Event) map[string]bool {
 	answered := map[string]bool{}
 	for _, event := range batch {
-		if event.Type == events.ApprovalAnswered || event.Type == events.ApprovalResolved {
+		switch event.Type {
+		case events.ApprovalAnswered, events.ApprovalResolved, events.SurfaceReplied, events.SurfaceAnswered, events.SurfaceCancelled:
 			answered[requestOf(event)] = true
 		}
 	}
 	return answered
 }
 
-// requestOf returns the ID of the approval request that an event of one is
-// about.
+// requestOf returns the ID of the request that an event of one is about:
+// the id of an approval request's events, and the request of the others.
 func requestOf(event events.Event) string {
 	var request struct {
-		ID string `json:"id"`
+		ID      string `json:"id"`
+		Request string `json:"request"`
 	}
 	// An event that cannot be read is about no request.
 	_ = json.Unmarshal([]byte(event.Data), &request)
-	return request.ID
+	switch event.Type {
+	case events.ApprovalRequested, events.ApprovalAnswered, events.ApprovalResolved:
+		return request.ID
+	}
+	return request.Request
 }
 
 // GetTask returns the task of a turn of the agent.

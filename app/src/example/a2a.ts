@@ -1,7 +1,15 @@
 // The agents of the example installation over the A2A protocol, as the API
 // serves them over HTTP+JSON. An agent thinks for a moment, runs a command
 // and says what it was told: enough to see a turn run.
-import type { Approval, Part, Person, Session, Turn } from "../client/api.ts";
+import { CATALOG } from "../a2ui/shown.ts";
+import type {
+  Approval,
+  Message,
+  Part,
+  Person,
+  Session,
+  Turn,
+} from "../client/api.ts";
 import { after, ended, type TurnEvent } from "../client/turn.ts";
 import { changed, happened } from "./events.ts";
 import { agents, id, me } from "./installation.ts";
@@ -9,6 +17,7 @@ import { sessions, turns } from "./sessions.ts";
 
 const ACTIVITY =
   "https://github.com/baleian/aviary/blob/main/docs/src/content/docs/reference/extensions/activity/v1.md";
+const A2UI = "https://a2ui.org/a2a-extension/a2ui/v1.0";
 
 // How long an agent takes between two things that it tells, in
 // milliseconds. A test that needs a turn to last gives it time.
@@ -54,7 +63,15 @@ export function converse(url: URL, init?: RequestInit): Response | null {
       supportedInterfaces: [
         { url: address, protocolBinding: "HTTP+JSON", protocolVersion: "1.0" },
       ],
-      capabilities: { streaming: true, extensions: [{ uri: ACTIVITY }] },
+      capabilities: {
+        streaming: true,
+        extensions: [
+          { uri: ACTIVITY },
+          ...(agent.a2ui
+            ? [{ uri: A2UI, params: { supportedCatalogIds: [CATALOG] } }]
+            : []),
+        ],
+      },
       defaultInputModes: ["text/plain"],
       defaultOutputModes: ["text/plain"],
       skills: [],
@@ -62,20 +79,27 @@ export function converse(url: URL, init?: RequestInit): Response | null {
   }
   if (path === "/message:stream" && method === "POST") {
     const { message } = JSON.parse(String(init!.body)) as {
-      message: {
+      message: Pick<Message, "parts" | "metadata" | "referenceTaskIds"> & {
         contextId?: string;
         taskId?: string;
-        parts: (Part & { data?: { option?: string } })[];
       };
     };
     const text = message.parts.flatMap((part) => part.text ?? []).join("\n");
-    // A message to a task answers what the task asks.
+    // A message to a task answers what the task asks: on a surface on
+    // which the agent waits, or else one of the options of a request.
     if (message.taskId) {
-      const chosen = message.parts.find((part) => part.data)?.data?.option;
+      const turn = found(message.taskId);
+      if (turn?.surfaces?.length) {
+        return reply(turn, turn.surfaces[0]!, text.trim(), message);
+      }
+      const chosen = (
+        message.parts.find((part) => part.data)?.data as
+          { option?: string } | undefined
+      )?.option;
       return answer(message.taskId, chosen ?? text.trim());
     }
     const sender = { issuer: me.issuer!, subject: me.subject!, name: me.name };
-    return stream(begin(agent.id, message.contextId, message.parts, sender));
+    return stream(begin(agent.id, message.contextId, message, sender));
   }
   const of = /^\/tasks\/([^/:]+)(:subscribe|:cancel)?$/.exec(path);
   const turn = of && found(of[1]!);
@@ -104,7 +128,7 @@ export function converse(url: URL, init?: RequestInit): Response | null {
 // and returns the turn that it begins.
 export function say(session: string, text: string, by: Person): Turn {
   const { agent_id } = sessions.find((other) => other.id === session)!;
-  return begin(agent_id, session, [{ text }], by);
+  return begin(agent_id, session, { parts: [{ text }] }, by);
 }
 
 // Answers what the turn asks with the option, as another client would.
@@ -167,12 +191,13 @@ function keep(turn: Turn): Turn {
 }
 
 // Begins a turn of the session, or of a new one of the agent, with the
-// message that the person sent: its texts, and the files that it names.
-// It returns the turn, which runs whether or not a stream follows it.
+// message that the person sent: its texts, the files that it names, and a
+// button that they pressed on a surface of an earlier turn. It returns the
+// turn, which runs whether or not a stream follows it.
 function begin(
   agent: string,
   context: string | undefined,
-  parts: Part[],
+  { parts, metadata, referenceTaskIds }: Omit<Message, "messageId" | "role">,
   sender: Person,
 ): Turn {
   let session = sessions.find((other) => other.id === context);
@@ -197,12 +222,15 @@ function begin(
     message: {
       messageId: id(9, 0, opened++),
       role: "ROLE_USER",
-      parts: parts.map(({ text, url, filename, mediaType }) => ({
+      parts: parts.map(({ text, url, data, filename, mediaType }) => ({
         ...(text !== undefined && { text }),
         ...(url !== undefined && { url }),
+        ...(data !== undefined && { data }),
         ...(filename && { filename }),
         ...(mediaType && { mediaType }),
       })),
+      ...(metadata && { metadata }),
+      ...(referenceTaskIds?.length && { referenceTaskIds }),
     },
     items: [],
   };
@@ -215,10 +243,11 @@ function begin(
     part.url ? (part.filename ?? "") : [],
   );
   const got = files.length > 0 ? `, with ${files.join(" and ")}` : "";
+  const did = pressed(parts) ? "pressed" : "said:";
   // The next turn of the session begins once this one has ended.
   running.set(
     session.id,
-    run(turn.id, `“${text}”${got}`, running.get(session.id)),
+    run(turn.id, `${did} “${text}”${got}`, running.get(session.id)),
   );
   return turn;
 }
@@ -329,6 +358,65 @@ function answer(id: string, option: string): Response {
   return stream(answered);
 }
 
+// Whether the parts of a message report the press of a button on a surface.
+function pressed(parts: Part[]): boolean {
+  return parts.some(
+    (part) =>
+      part.mediaType === "application/a2ui+json" &&
+      Array.isArray(part.data) &&
+      part.data.some((message) => "action" in Object(message)),
+  );
+}
+
+// Takes what the message says as the answer on the surface on which the
+// turn waits, and answers with the stream of the turn's task as it goes
+// on: the surface keeps the data that the person left on it, and the agent
+// says what it got. A button ends the turn; words have the agent wait on
+// the surface again, as one that changed it would.
+function reply(
+  turn: Turn,
+  surface: string,
+  text: string,
+  { parts, metadata }: Pick<Message, "parts" | "metadata">,
+): Response {
+  const action = parts
+    .flatMap((part) => (Array.isArray(part.data) ? part.data : []))
+    .map((message) => (message as { action?: { name: string } }).action)
+    .find((action) => action !== undefined);
+  const model = metadata?.a2uiRendererDataModel as
+    { surfaces?: Record<string, unknown> } | undefined;
+  const left = model?.surfaces?.[surface];
+  const answered = keep({ ...turn, waiting: false, surfaces: [] });
+  void (async () => {
+    const steps: [string, TurnEvent["data"]][] = [
+      [
+        "surface.answered",
+        {
+          id: surface,
+          ...(text && { text }),
+          ...(action && { action }),
+          ...(left !== undefined && { data: left }),
+        },
+      ],
+      ...saying(
+        `You ${action ? "pressed" : "said:"} “${text || action?.name}”. This is the example installation, so that is all that I do.`,
+      ),
+    ];
+    for (const [type, data] of steps) {
+      await pause(pacing.ms);
+      happen(turn.id, type, data);
+    }
+    happen(
+      turn.id,
+      ...((action
+        ? ["turn.completed", { stop_reason: "end_turn" }]
+        : ["surface.waiting", { id: surface }]) as [string, TurnEvent["data"]]),
+    );
+    tell(turn.id, null);
+  })();
+  return stream(answered);
+}
+
 // Runs the turn to its end, once the turn before it in its session has
 // ended, and tells its streams what happens in it.
 async function run(turn: string, said: string, before?: Promise<void>) {
@@ -372,7 +460,7 @@ async function run(turn: string, said: string, before?: Promise<void>) {
       },
     ],
     ...saying(
-      `You said: ${said}. This is the example installation, so that is all that I do.`,
+      `You ${said}. This is the example installation, so that is all that I do.`,
     ),
   ];
   for (const [type, data] of steps) {

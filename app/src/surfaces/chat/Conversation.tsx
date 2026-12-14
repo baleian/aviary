@@ -9,6 +9,7 @@ import {
   useMemo,
   useRef,
 } from "react";
+import type { ActionPayload } from "@a2ui/web_core";
 import type { Sent } from "../../client/a2a.ts";
 import { ended } from "../../client/turn.ts";
 import type { Turn } from "../../client/api.ts";
@@ -209,6 +210,52 @@ export function Conversation() {
     },
     [talk, agentId, id],
   );
+  // A button that a person pressed on a surface answers the agent that waits
+  // on it, or, once the surface's turn has ended, sends the next message:
+  // the button's text, and its action. Either takes the surface's data, if
+  // the person changed it.
+  const act = useCallback(
+    async (
+      turn: Turn,
+      surface: string,
+      action: ActionPayload,
+      data?: Record<string, unknown>,
+    ) => {
+      const text = action.userMessage ?? action.name;
+      const pressed = {
+        name: action.name,
+        sourceComponentId: action.sourceComponentId,
+        context: action.context,
+      };
+      if (!ended(turn)) {
+        if (!turn.surfaces?.includes(surface)) return false;
+        await talk.reply(agentId, id, turn.id, {
+          surface,
+          text,
+          action: pressed,
+          data,
+        });
+        return true;
+      }
+      atEnd.current = true;
+      await talk.send(agentId, id, {
+        text,
+        act: { task: turn.id, surface, action: pressed, data },
+      });
+      return false;
+    },
+    [talk, agentId, id],
+  );
+  const reply = useCallback(
+    (
+      turn: string,
+      surface: string,
+      text: string,
+      data?: Record<string, unknown>,
+    ) => talk.reply(agentId, id, turn, { surface, text, data }),
+    [talk, agentId, id],
+  );
+  const left = useMemo(() => leftOn(shown), [shown]);
 
   return (
     <section
@@ -287,6 +334,8 @@ export function Conversation() {
               <TurnView
                 turn={turn}
                 mine={!turn.sender || turn.sender.subject === me.subject}
+                agent={agent?.name ?? "the agent"}
+                left={left.get(turn.id)}
                 readying={
                   readying?.turn === turn.id ? readying.state : undefined
                 }
@@ -297,6 +346,8 @@ export function Conversation() {
                 }
                 onCancel={mine ? stop : undefined}
                 onAnswer={mine ? answer : undefined}
+                onAct={mine && !session.ended_at ? act : undefined}
+                onReply={mine ? reply : undefined}
                 onAgain={
                   // The newest turn, if it failed or waited too long.
                   mine &&
@@ -367,6 +418,29 @@ function sent({ message }: Turn): Sent {
           },
     ),
   };
+}
+
+// What people left on the surfaces of each turn with the buttons that they
+// pressed after it, by turn and by surface, in the order in which they
+// pressed them: the surface's data that the message of each press carried.
+function leftOn(turns: readonly Turn[]) {
+  const left = new Map<string, Map<string, Record<string, unknown>[]>>();
+  for (const { message } of turns) {
+    const on = message.referenceTaskIds?.[0];
+    const model = message.metadata?.a2uiRendererDataModel as
+      { surfaces?: Record<string, unknown> } | undefined;
+    if (!on || !model?.surfaces) continue;
+    for (const [surface, data] of Object.entries(model.surfaces)) {
+      if (typeof data !== "object" || data === null) continue;
+      const surfaces = left.get(on) ?? new Map();
+      left.set(on, surfaces);
+      surfaces.set(surface, [
+        ...(surfaces.get(surface) ?? []),
+        data as Record<string, unknown>,
+      ]);
+    }
+  }
+  return left;
 }
 
 // How many turns in a row, the last of them the one at the index, the

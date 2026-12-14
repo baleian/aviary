@@ -1,4 +1,4 @@
-import type { Block, Item, Turn } from "./api.ts";
+import type { AnswerItem, Block, Item, SurfaceItem, Turn } from "./api.ts";
 
 // An event of a turn, as the activity extension has it over A2A.
 export interface TurnEvent {
@@ -93,9 +93,89 @@ export function after(turn: Turn, { type, data }: TurnEvent, at: string): Turn {
       return {
         ...turn,
         items: resolved,
-        waiting: resolved.some(
-          (item) => item.type === "approval" && !item.outcome,
+        waiting:
+          (turn.surfaces?.length ?? 0) > 0 ||
+          resolved.some((item) => item.type === "approval" && !item.outcome),
+      };
+    }
+    case "surface.update": {
+      // A surface's messages are its item's, which began with the first.
+      const id = String(data.id ?? "");
+      const message = data.message as Record<string, unknown>;
+      const at = items.findIndex(
+        (item) => item.type === "surface" && item.id === id,
+      );
+      if (at === -1) {
+        const drawn: SurfaceItem = { type: "surface", id, messages: [message] };
+        return { ...turn, items: [...items, drawn] };
+      }
+      const had = items[at] as SurfaceItem;
+      return {
+        ...turn,
+        items: items.with(at, { ...had, messages: [...had.messages, message] }),
+      };
+    }
+    case "surface.waiting": {
+      const id = String(data.id ?? "");
+      return {
+        ...turn,
+        waiting: true,
+        surfaces: [...(turn.surfaces ?? []), id],
+        items: items.map((item) =>
+          item.type === "surface" && item.id === id
+            ? { ...item, asked: true }
+            : item,
         ),
+      };
+    }
+    case "surface.answered":
+    case "surface.cancelled": {
+      // The surface no longer waits. An answer is an item, and the data
+      // that it leaves on the surface is the surface's last message.
+      const id = String(data.id ?? "");
+      const surfaces = (turn.surfaces ?? []).filter((one) => one !== id);
+      let shown = items;
+      if (type === "surface.answered") {
+        const left = data.data;
+        if (typeof left === "object" && left !== null) {
+          shown = shown.map((item) =>
+            item.type === "surface" && item.id === id
+              ? {
+                  ...item,
+                  messages: [
+                    ...item.messages,
+                    {
+                      version: "1.0",
+                      updateDataModel: {
+                        surfaceId: id,
+                        path: "/",
+                        value: left,
+                      },
+                    },
+                  ],
+                }
+              : item,
+          );
+        }
+        const answer: AnswerItem = {
+          type: "answer",
+          surface: id,
+          ...(typeof data.request === "string" && { request: data.request }),
+          ...(typeof data.text === "string" && { text: data.text }),
+          ...(typeof data.action === "object" &&
+            data.action !== null && {
+              action: data.action as AnswerItem["action"],
+            }),
+        };
+        shown = [...shown, answer];
+      }
+      return {
+        ...turn,
+        items: shown,
+        surfaces,
+        waiting:
+          surfaces.length > 0 ||
+          shown.some((item) => item.type === "approval" && !item.outcome),
       };
     }
     case "turn.completed":
@@ -103,6 +183,7 @@ export function after(turn: Turn, { type, data }: TurnEvent, at: string): Turn {
         ...turn,
         state: "completed",
         waiting: false,
+        surfaces: [],
         ended_at: at,
         ...(typeof data.stop_reason === "string" && {
           stop_reason: data.stop_reason,
@@ -116,6 +197,7 @@ export function after(turn: Turn, { type, data }: TurnEvent, at: string): Turn {
         ...turn,
         state: "failed",
         waiting: false,
+        surfaces: [],
         ended_at: at,
         failure: {
           reason: String(data.reason ?? ""),
@@ -127,6 +209,7 @@ export function after(turn: Turn, { type, data }: TurnEvent, at: string): Turn {
         ...turn,
         state: "cancelled",
         waiting: false,
+        surfaces: [],
         ended_at: at,
         // Who stopped it, if someone did.
         ...(typeof data.by === "object" &&

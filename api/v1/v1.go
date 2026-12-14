@@ -277,6 +277,10 @@ type Agent struct {
 	// McpServerNames their names, in the same order.
 	McpServers     []string `json:"mcp_servers,omitempty"`
 	McpServerNames []string `json:"mcp_server_names,omitempty"`
+	// A2UI, if true, lets the agent draw A2UI surfaces, such as charts,
+	// tables and forms, in the turns whose messages come from a client that
+	// shows them.
+	A2UI bool `json:"a2ui,omitempty"`
 	// OpenSessions is how many of the agent's sessions have not ended. Only
 	// the list of agents and GET /v1/agents/{agent} tell it.
 	OpenSessions int `json:"open_sessions,omitempty"`
@@ -480,8 +484,12 @@ type Turn struct {
 	// State is one of the turn states.
 	State string `json:"state"`
 	// Waiting reports whether the turn waits for a person's answer to an
-	// approval request of its harness.
-	Waiting   bool      `json:"waiting,omitempty"`
+	// approval request of its harness, or on a surface.
+	Waiting bool `json:"waiting,omitempty"`
+	// Surfaces are the surfaces on which calls of the turn wait for a
+	// person's answer, by ID, until the turn ends. Only the list of a
+	// session's turns has them.
+	Surfaces  []string  `json:"surfaces,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 	// StartedAt is when the harness was ready for the message.
 	StartedAt *time.Time `json:"started_at,omitempty"`

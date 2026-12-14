@@ -247,6 +247,7 @@ sandbox: `400 invalid_request`.
   "model": "gpt-5.2",
   "mcp_servers": ["0193a8b0-2d3e-7f40-9b5c-6d7e8f9a0b1c"],
   "mcp_server_names": ["search"],
+  "a2ui": true,
   "open_sessions": 3,
   "usage": {"total_tokens": 51200, "input_tokens": 48100, "output_tokens": 3100},
   "created_at": "2026-12-01T09:00:00Z",
@@ -263,6 +264,7 @@ sandbox: `400 invalid_request`.
 | `provider`, `model` | Required. The ID of the model's provider, and the provider's name for the model. |
 | `mcp_servers` | The IDs of the MCP servers that the agent uses, each once. |
 | `mcp_server_names` | The names of the agent's MCP servers, in the order of `mcp_servers`. |
+| `a2ui` | `true` to let the agent draw [surfaces](./a2a.md#surfaces), such as charts, tables and forms, for clients that show them. `false` if left out. |
 | `open_sessions` | How many of the agent's sessions have not ended. Only the list and `GET /v1/agents/{agent}` have it. |
 | `usage` | The `usage` of the agent's [sessions](./sessions.md), summed. Only `GET /v1/agents/{agent}` has it. |
 

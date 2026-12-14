@@ -221,7 +221,10 @@ type Agent struct {
 	// request to create or replace the agent gives only McpServers.
 	McpServers     []uuid.UUID
 	McpServerNames []string
-	CreatedAt      time.Time
+	// A2UI reports whether the agent draws A2UI surfaces for the clients
+	// that show them.
+	A2UI      bool
+	CreatedAt time.Time
 	// UpdatedAt is when the agent was last replaced.
 	UpdatedAt time.Time
 	// DeletedAt is set if the agent is deleted: it is no longer listed and

@@ -1592,13 +1592,13 @@ func TestTheMcpServersOfATurn(t *testing.T) {
 }
 
 // A session turns servers of its space on and off for its next turns. Servers
-// of a turn whose names come out the same are numbered, in the order in which
-// they were registered.
+// of a turn whose names come out the same, or as that of the runner's own
+// server, are numbered, in the order in which they were registered.
 func TestTheMcpServersOfASession(t *testing.T) {
 	i := install(t)
 	driver, _ := i.supervisor()
 	var servers []uuid.UUID
-	for _, name := range []string{"files", "Files", "web"} {
+	for _, name := range []string{"files", "Files", "web", "Aviary"} {
 		made, err := i.store.CreateMcpServer(ctx, store.McpServer{Name: name, Transport: store.TransportStdio, Command: "uvx"})
 		if err != nil {
 			t.Fatal(err)
@@ -1615,8 +1615,8 @@ func TestTheMcpServersOfASession(t *testing.T) {
 	}
 	first := i.send(driver, session, "first")
 	given := i.service.Turn(t)
-	if got := names(given); !slices.Equal(got, []string{"files", "web"}) {
-		t.Errorf("the servers of the agent's turn = %v, want files and web", got)
+	if got := names(given); !slices.Equal(got, []string{"files", "web", "aviary-2"}) {
+		t.Errorf("the servers of the agent's turn = %v, want files, web and aviary-2", got)
 	}
 	given.Tell("started", started)
 	given.Tell("finished", finished)
@@ -1627,8 +1627,8 @@ func TestTheMcpServersOfASession(t *testing.T) {
 		}
 	}
 	second := i.send(driver, session, "second")
-	if got := names(i.service.TurnWith(t, second.ID.String())); !slices.Equal(got, []string{"files", "files-2"}) {
-		t.Errorf("the servers of the session's next turn = %v, want files and files-2", got)
+	if got := names(i.service.TurnWith(t, second.ID.String())); !slices.Equal(got, []string{"files", "files-2", "aviary-2"}) {
+		t.Errorf("the servers of the session's next turn = %v, want files, files-2 and aviary-2", got)
 	}
 }
 

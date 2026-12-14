@@ -1,10 +1,14 @@
-import { Check, Copy } from "lucide-react";
+import { Check, Copy, CornerDownRight } from "lucide-react";
 import { memo, useMemo, useState } from "react";
+import type { ActionPayload } from "@a2ui/web_core";
+import type { ReactNode } from "react";
 import type {
+  AnswerItem,
   Approval,
   Block,
   Item,
   Plan as PlanItem,
+  SurfaceItem,
   Turn,
   Unsupported,
 } from "../../../client/api.ts";
@@ -21,6 +25,7 @@ import { carried, given } from "../files/shown.ts";
 import { Ask } from "./Ask.tsx";
 import { Plan } from "./Plan.tsx";
 import { Work } from "./Steps.tsx";
+import { SurfaceCard } from "./SurfaceCard.tsx";
 import styles from "./TurnView.module.css";
 
 // A turn: the message that began it, and then what the agent said, with
@@ -32,26 +37,48 @@ import styles from "./TurnView.module.css";
 // still waits for its turn, and onAnswer answers a request of a turn with
 // one of its options: both for those who may act in the session. So is
 // onAgain, which sends the message of a turn that failed or waited too
-// long again. Each is told the turn. onFork forks the session from the turn,
-// its last. A turn that completed copies what the agent said last. A turn that is given what it was given before is not drawn
-// again: a conversation is drawn anew for every piece that one of its turns
-// is told.
+// long again, and onAct and onReply, which answer on a surface that the
+// agent drew, or press its button after the turn. Each is told the turn.
+// onFork forks the session from the turn, its last. A turn that completed
+// copies what the agent said last. agent is the agent's name, and left the
+// data that people left on the turn's surfaces with buttons that they
+// pressed after it, by surface. A turn that is given what it was given
+// before is not drawn again: a conversation is drawn anew for every piece
+// that one of its turns is told.
 export const TurnView = memo(function TurnView({
   turn,
   mine,
+  agent,
+  left,
   readying,
   stoppedBy,
   onCancel,
   onAnswer,
+  onAct,
+  onReply,
   onAgain,
   onFork,
 }: {
   turn: Turn;
   mine: boolean;
+  agent: string;
+  left?: ReadonlyMap<string, Record<string, unknown>[]>;
   readying?: "starting" | "waking";
   stoppedBy?: string;
   onCancel?: (turn: string) => void;
   onAnswer?: (turn: string, request: string, option: string) => Promise<void>;
+  onAct?: (
+    turn: Turn,
+    surface: string,
+    action: ActionPayload,
+    data?: Record<string, unknown>,
+  ) => Promise<boolean>;
+  onReply?: (
+    turn: string,
+    surface: string,
+    text: string,
+    data?: Record<string, unknown>,
+  ) => Promise<void>;
   onAgain?: (turn: Turn) => Promise<void>;
   onFork?: () => void;
 }) {
@@ -69,6 +96,92 @@ export const TurnView = memo(function TurnView({
   );
   const ended = turn.state !== "queued" && turn.state !== "running";
   const said = blocks(turn.items ?? []);
+  // A block of what the agent said and did, at its index among those that
+  // it is drawn with.
+  const draw = (block: Said, index: number, all: Said[]): ReactNode =>
+    typeof block === "string" ? (
+      <Prose key={index} text={block} />
+    ) : Array.isArray(block) ? (
+      <Work
+        key={index}
+        of={`${turn.id}:${index}`}
+        items={block}
+        // What a turn is doing now shows as it is done, and the
+        // end of the turn's last block is what it tells now.
+        open={!ended && index === all.findLastIndex(Array.isArray)}
+        live={!ended && index === all.length - 1}
+        over={ended}
+      />
+    ) : block.type === "message" ? (
+      <Given key={index} of={`${turn.id}:${index}`} pieces={block.content} />
+    ) : block.type === "mcp_unsupported" ? (
+      // The turn runs without them.
+      (block.servers ?? []).map((server) => (
+        <p key={`${index}:${server.name}`} className={styles.state}>
+          The harness cannot use the MCP server {server.name}
+        </p>
+      ))
+    ) : block.type === "plan" ? (
+      // The plan of a turn that goes on shows how far the turn is.
+      <Plan
+        key={index}
+        entries={block.entries ?? []}
+        open={!ended}
+        over={ended}
+      />
+    ) : block.type === "surface" ? (
+      <SurfaceCard
+        key={`surface:${block.item.id}`}
+        item={block.item}
+        waits={turn.surfaces?.includes(block.item.id) ?? false}
+        over={ended}
+        agent={agent}
+        left={left?.get(block.item.id)}
+        trail={
+          block.trail && {
+            answers: block.trail.filter((item) => item.type === "answer")
+              .length,
+            // While the turn goes on, the requests that wait for a person
+            // show; once it has ended, all of it.
+            shown: blocks(block.trail, false)
+              .filter(
+                (inner) =>
+                  ended ||
+                  (typeof inner === "object" &&
+                    !Array.isArray(inner) &&
+                    inner.type === "approval"),
+              )
+              .map((inner, at, trail) => draw(inner, at, trail)),
+          }
+        }
+        onAct={
+          onAct &&
+          ((surface, action, data) => onAct(turn, surface, action, data))
+        }
+        onReply={
+          onReply &&
+          ((surface, text, data) => onReply(turn.id, surface, text, data))
+        }
+      />
+    ) : block.type === "answer" ? (
+      // What a person answered on a surface: the button that they pressed,
+      // or what they wrote.
+      <p key={index} className={styles.answered}>
+        <Icon glyph={CornerDownRight} size={14} />
+        <span data-pressed={block.action ? "" : undefined}>
+          {block.text ?? block.action?.name}
+        </span>
+        {!mine && block.answered_by?.name && (
+          <span className={styles.by}>{block.answered_by.name}</span>
+        )}
+      </p>
+    ) : (
+      <Ask
+        key={index}
+        request={block}
+        onAnswer={onAnswer && ((option) => onAnswer(turn.id, block.id, option))}
+      />
+    );
   return (
     <article className={styles.turn}>
       <div
@@ -101,51 +214,7 @@ export const TurnView = memo(function TurnView({
         )}
       </div>
       <div className={styles.answer}>
-        {said.map((block, index, all) =>
-          typeof block === "string" ? (
-            <Prose key={index} text={block} />
-          ) : Array.isArray(block) ? (
-            <Work
-              key={index}
-              of={`${turn.id}:${index}`}
-              items={block}
-              // What a turn is doing now shows as it is done, and the
-              // end of the turn's last block is what it tells now.
-              open={!ended && index === all.findLastIndex(Array.isArray)}
-              live={!ended && index === all.length - 1}
-              over={ended}
-            />
-          ) : block.type === "message" ? (
-            <Given
-              key={index}
-              of={`${turn.id}:${index}`}
-              pieces={block.content}
-            />
-          ) : block.type === "mcp_unsupported" ? (
-            // The turn runs without them.
-            (block.servers ?? []).map((server) => (
-              <p key={`${index}:${server.name}`} className={styles.state}>
-                The harness cannot use the MCP server {server.name}
-              </p>
-            ))
-          ) : block.type === "plan" ? (
-            // The plan of a turn that goes on shows how far the turn is.
-            <Plan
-              key={index}
-              entries={block.entries ?? []}
-              open={!ended}
-              over={ended}
-            />
-          ) : (
-            <Ask
-              key={index}
-              request={block}
-              onAnswer={
-                onAnswer && ((option) => onAnswer(turn.id, block.id, option))
-              }
-            />
-          ),
-        )}
+        {said.map(draw)}
         <Outcome
           turn={turn}
           stoppedBy={stoppedBy}
@@ -319,22 +388,33 @@ function Given({ pieces, of }: { pieces: Block[]; of: string }) {
 }
 
 // The items of a turn as what the agent said, each a text or what it gave
-// that is not text, its plan, what it asks a person and no one has
-// answered, the MCP servers that its harness cannot use, and between them
-// what it thought and did, each run of it a list.
+// that is not text, its plan, the surfaces that it drew, what it asks a
+// person and no one has answered, the MCP servers that its harness cannot
+// use, and between them what it thought and did, each run of it a list. With
+// fold, what follows the answers on a surface is the surface's trail, as
+// trailsOf says; without, an answer is a block of its own.
 type Said =
   | string
   | Item[]
   | { type: "message"; content: Block[] }
+  | { type: "surface"; item: SurfaceItem; trail?: Item[] }
+  | AnswerItem
   | PlanItem
   | Approval
   | Unsupported;
 
-function blocks(items: Item[]): Said[] {
+function blocks(items: Item[], fold = true): Said[] {
+  const { shown, trails } = fold
+    ? trailsOf(items)
+    : { shown: items, trails: new Map<string, Item[]>() };
   const all: Said[] = [];
-  for (const item of items) {
+  for (const item of shown) {
     const last = all.at(-1);
-    if (item.type === "message") {
+    if (item.type === "surface") {
+      all.push({ type: "surface", item, trail: trails.get(item.id) });
+    } else if (item.type === "answer") {
+      all.push(item);
+    } else if (item.type === "message") {
       if (item.text) all.push(item.text);
       else if (item.content?.length) {
         all.push({ type: "message", content: item.content });
@@ -350,6 +430,36 @@ function blocks(items: Item[]): Said[] {
     }
   }
   return all;
+}
+
+// trailsOf splits the items of a turn into those shown on their own and the
+// trails of the surfaces that the agent waited on and a person answered: what
+// came after such a surface, until the agent drew another one, and what came
+// after an answer on it. A trail begins at the surface, not at the answer, as
+// a harness may tell what it did before the answer, such as what it thought,
+// only after the surface.
+function trailsOf(items: Item[]) {
+  const answered = new Set(
+    items.flatMap((item) => (item.type === "answer" ? [item.surface] : [])),
+  );
+  const shown: Item[] = [];
+  const trails = new Map<string, Item[]>();
+  let into: string | undefined;
+  for (const item of items) {
+    if (item.type === "answer" && item.surface !== into) {
+      into = item.surface;
+    } else if (item.type === "surface") {
+      shown.push(item);
+      into = item.asked && answered.has(item.id) ? item.id : undefined;
+      continue;
+    }
+    if (into === undefined) {
+      shown.push(item);
+    } else {
+      trails.set(into, [...(trails.get(into) ?? []), item]);
+    }
+  }
+  return { shown, trails };
 }
 
 // What the agent said last in a turn, as it wrote it: its last text, with

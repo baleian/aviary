@@ -125,9 +125,11 @@ type Config struct {
 	// MaxAgentDepth limits how many agents a chain of agents that call each
 	// other may hold below the session that a client opened.
 	MaxAgentDepth int
-	// Sweep and CancelGrace default to the constants of the same name.
-	Sweep       time.Duration
-	CancelGrace time.Duration
+	// Sweep, CancelGrace and SurfaceAwake default to the constants of the
+	// same name.
+	Sweep        time.Duration
+	CancelGrace  time.Duration
+	SurfaceAwake time.Duration
 }
 
 type Driver struct {
@@ -164,6 +166,9 @@ func New(config Config, sandboxes Sandboxes, st *store.Store, ev *events.Streams
 	}
 	if config.CancelGrace == 0 {
 		config.CancelGrace = CancelGrace
+	}
+	if config.SurfaceAwake == 0 {
+		config.SurfaceAwake = SurfaceAwake
 	}
 	return &Driver{
 		config: config, id: uuid.New(), sandboxes: sandboxes, store: st, events: ev, metrics: m,

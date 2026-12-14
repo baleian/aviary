@@ -116,6 +116,9 @@ export interface Agent {
   // The IDs of the agent's MCP servers, and their names in the same order.
   mcp_servers?: string[];
   mcp_server_names?: string[];
+  // Whether the agent draws surfaces, such as charts and forms, for the
+  // clients that show them.
+  a2ui?: boolean;
   // How many of the agent's sessions have not ended, if any.
   open_sessions?: number;
   // What its sessions used, summed, where the agent is read alone.
@@ -128,7 +131,13 @@ export interface Agent {
 // replaces one does not change its harness.
 export type AgentDraft = Pick<
   Agent,
-  "name" | "description" | "instructions" | "provider" | "model" | "mcp_servers"
+  | "name"
+  | "description"
+  | "instructions"
+  | "provider"
+  | "model"
+  | "mcp_servers"
+  | "a2ui"
 > & { space?: string; harness?: string };
 
 // An MCP server that a space registered for its agents: a server at a URL,
@@ -205,6 +214,8 @@ export interface TurnState {
     "queued" | "running" | "completed" | "failed" | "cancelled" | "expired";
   // Whether the turn waits for a person's answer.
   waiting?: boolean;
+  // The surfaces on which the agent waits for a person's answer, by ID.
+  surfaces?: string[];
   created_at: string;
   started_at?: string;
   ended_at?: string;
@@ -229,11 +240,14 @@ export interface Turn extends TurnState {
   forgotten_after?: string;
 }
 
-// A message, as A2A has it.
+// A message, as A2A has it: with what its extensions say in its metadata,
+// and the tasks that it refers to, such as the one whose surface it acts on.
 export interface Message {
   messageId: string;
   role: "ROLE_USER" | "ROLE_AGENT";
   parts: Part[];
+  metadata?: Record<string, unknown>;
+  referenceTaskIds?: string[];
 }
 
 // A part of a message: a text, or a file by its bytes or its address, or
@@ -327,7 +341,29 @@ export type Item =
   | ToolCall
   | Plan
   | Approval
+  | SurfaceItem
+  | AnswerItem
   | { type: "mcp_unsupported" };
+
+// A surface that the agent drew, as A2UI messages in order, and whether the
+// agent waited on it for a person's answer.
+export interface SurfaceItem {
+  type: "surface";
+  id: string;
+  messages: Record<string, unknown>[];
+  asked?: boolean;
+}
+
+// A person's answer on a surface on which the agent waited: what they said,
+// and the button that they pressed, if they pressed one.
+export interface AnswerItem {
+  type: "answer";
+  surface: string;
+  request?: string;
+  text?: string;
+  action?: { name: string; context?: Record<string, unknown> };
+  answered_by?: Person;
+}
 
 // The MCP servers of the agent that its harness cannot use, as their
 // transport is not one that it has: the turn runs without them.

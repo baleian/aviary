@@ -365,7 +365,7 @@ func TestServersOfTheSameName(t *testing.T) {
 	typing(t, a, "writer")
 	press(t, a, "enter", "enter", "enter", "enter", "enter")
 	shows(t, a, "MCP servers", "web #00a111", "web #00b222")
-	press(t, a, "x", "enter", "enter")
+	press(t, a, "x", "enter", "enter", "enter")
 	var sent v1.Agent
 	if err := json.Unmarshal([]byte(fake.body("POST /v1/agents")), &sent); err != nil || !slices.Equal(sent.McpServers, []string{first}) {
 		t.Errorf("the agent's servers = %v, %v, want the first web alone", sent.McpServers, err)

@@ -3,6 +3,8 @@ package events
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"strings"
@@ -20,6 +22,22 @@ const (
 	mcpUnsupported    = "mcp.unsupported"
 	approvalRequested = "approval.requested"
 	approvalResolved  = "approval.resolved"
+	surfaceUpdate     = "surface.update"
+	surfaceWaiting    = "surface.waiting"
+	surfaceAnswered   = "surface.answered"
+	surfaceCancelled  = "surface.cancelled"
+)
+
+// SurfaceUpdate tells an A2UI message that the agent drew on a surface.
+// SurfaceWaiting reports that a call of the turn's harness waits on a
+// surface for a person's answer. SurfaceAnswered and SurfaceCancelled report
+// that it no longer waits: the harness has the answer, or the call ended
+// without one.
+const (
+	SurfaceUpdate    = surfaceUpdate
+	SurfaceWaiting   = surfaceWaiting
+	SurfaceAnswered  = surfaceAnswered
+	SurfaceCancelled = surfaceCancelled
 )
 
 // ApprovalRequested reports that the turn's harness asks a person, and waits
@@ -38,6 +56,8 @@ const (
 	itemPlan           = "plan"
 	itemMcpUnsupported = "mcp_unsupported"
 	itemApproval       = "approval"
+	itemSurface        = "surface"
+	itemAnswer         = "answer"
 )
 
 // Record returns the record of the turn's events so far, and the position of
@@ -68,7 +88,8 @@ func (s *Streams) Record(ctx context.Context, turnID uuid.UUID) (*Record, string
 }
 
 // Record is what the events of a turn amount to: the turn's items in the
-// order in which each item began, and the approval requests of its harness.
+// order in which each item began, and the requests of its harness for a
+// person: its approval requests and the calls that wait on a surface.
 // An item is a JSON object with a type:
 //
 //   - message and thought hold the text of consecutive deltas, or the
@@ -80,17 +101,32 @@ func (s *Streams) Record(ctx context.Context, turnID uuid.UUID) (*Record, string
 //   - approval holds the fields of approval.requested, the message of the
 //     answer that stands as answer, who sent it as answered_by, and, once
 //     the harness has the answer, the fields of approval.resolved.
+//   - surface holds the id of a surface that the agent drew, its A2UI
+//     messages in order as messages, and asked if a call waited on it. The
+//     data that a person leaves on the surface with an answer follows its
+//     messages as an updateDataModel message.
+//   - answer holds a person's answer on a surface, once the harness has it:
+//     the surface, the request, the text and the action of
+//     surface.answered, the message of the answer as answer, and who sent it
+//     as answered_by.
 type Record struct {
 	items []*item
-	// tools and approvals index their items by ID.
+	// tools, approvals and surfaces index their items by ID.
 	tools     map[string]*item
 	approvals map[string]*item
+	surfaces  map[string]*item
 	asked     []*Asked
-	plan      *item
+	// replies are the answers on surfaces by request, until the harness has
+	// them.
+	replies map[string]replied
+	plan    *item
 }
 
 func NewRecord() *Record {
-	return &Record{tools: map[string]*item{}, approvals: map[string]*item{}}
+	return &Record{
+		tools: map[string]*item{}, approvals: map[string]*item{}, surfaces: map[string]*item{},
+		replies: map[string]replied{},
+	}
 }
 
 type item struct {
@@ -102,21 +138,47 @@ type item struct {
 	blocks    []json.RawMessage
 	// fields is set for all other kinds.
 	fields map[string]json.RawMessage
+	// messages and asked are set for surfaces.
+	messages []json.RawMessage
+	asked    bool
 }
 
-// Asked is an approval request of a turn's harness.
+// Asked is a request of a turn's harness for a person: an approval request,
+// or a call that waits on a surface.
 type Asked struct {
 	// ID is the ID that the runner gave the request within its turn.
 	ID string
-	// Request is the request as the runner reported it: the tool call that
-	// the harness asks about and the options that it accepts.
+	// Request is the request as the runner reported it: for an approval
+	// request, the tool call that the harness asks about and the options that
+	// it accepts.
 	Request json.RawMessage
+	// Surface is the surface on which a call waits, or empty for an approval
+	// request.
+	Surface string
 	// Answer is the ID of the option that a person chose, or empty if no
 	// one has answered.
 	Answer string
+	// Reply is a person's answer on the surface, as the call returns it, or
+	// nil if no one has answered.
+	Reply json.RawMessage
 	// Resolved reports whether the request no longer waits: the harness has
 	// its answer, or the request was cancelled.
 	Resolved bool
+}
+
+// Answered reports whether a person has answered the request.
+func (a Asked) Answered() bool {
+	return a.Answer != "" || a.Reply != nil
+}
+
+// replied is the data of a SurfaceReplied event: the request, the reply that
+// the call returns, the message that answered, as its sender sent it, and who
+// sent it, if callers sign in.
+type replied struct {
+	Request string          `json:"request"`
+	Reply   json.RawMessage `json:"reply"`
+	Message json.RawMessage `json:"message,omitempty"`
+	By      *Person         `json:"by,omitempty"`
 }
 
 // answered is the data of an ApprovalAnswered event: the option, the message
@@ -162,10 +224,24 @@ func (r *Record) request(id string) *Asked {
 
 // Add adds the next event of the turn, and returns the text that it adds to
 // what the agent says or thinks, if any. Events that tell neither an item
-// nor an approval request are ignored.
+// nor a request for a person are ignored.
 func (r *Record) Add(eventType, data string) (Delta, error) {
 	var kind string
 	switch eventType {
+	case SurfaceReplied:
+		var reply replied
+		if err := json.Unmarshal([]byte(data), &reply); err != nil {
+			return Delta{}, err
+		}
+		if reply.Reply == nil {
+			return Delta{}, errors.New("a surface.replied event without a reply")
+		}
+		// The first answer stands.
+		if asked := r.request(reply.Request); asked != nil && asked.Surface != "" && !asked.Answered() && !asked.Resolved {
+			asked.Reply = reply.Reply
+			r.replies[reply.Request] = reply
+		}
+		return Delta{}, nil
 	case ApprovalAnswered:
 		var answer answered
 		if err := json.Unmarshal([]byte(data), &answer); err != nil {
@@ -173,7 +249,7 @@ func (r *Record) Add(eventType, data string) (Delta, error) {
 		}
 		// The first answer stands, and its message and sender go with the
 		// request.
-		if asked := r.request(answer.ID); asked != nil && asked.Answer == "" {
+		if asked := r.request(answer.ID); asked != nil && asked.Surface == "" && asked.Answer == "" {
 			asked.Answer = answer.OptionID
 			key, _ := json.Marshal(answer.ID)
 			if shown := r.approvals[string(key)]; shown != nil {
@@ -199,6 +275,8 @@ func (r *Record) Add(eventType, data string) (Delta, error) {
 		kind = itemMcpUnsupported
 	case approvalRequested, approvalResolved:
 		kind = itemApproval
+	case surfaceUpdate, surfaceWaiting, surfaceAnswered, surfaceCancelled:
+		kind = itemSurface
 	default:
 		return Delta{}, nil
 	}
@@ -226,10 +304,86 @@ func (r *Record) Add(eventType, data string) (Delta, error) {
 		r.begin(itemMcpUnsupported).fields = fields
 	case itemApproval:
 		return Delta{}, r.ask(eventType, data, fields)
+	case itemSurface:
+		return Delta{}, r.draw(eventType, data, fields)
 	default:
 		return r.say(kind, fields)
 	}
 	return Delta{}, nil
+}
+
+// draw adds an event of a surface: a message that the agent drew on it, to
+// the surface's item, which begins with the first; a call that waits on it,
+// as a request; or the end of the wait, with or without a person's answer.
+func (r *Record) draw(eventType, data string, fields map[string]json.RawMessage) error {
+	var id, request string
+	if err := json.Unmarshal(fields["id"], &id); err != nil {
+		return err
+	}
+	if eventType != surfaceUpdate {
+		if err := json.Unmarshal(fields["request"], &request); err != nil || request == "" {
+			return fmt.Errorf("a %s event without a request", eventType)
+		}
+	}
+	surface := r.surfaces[id]
+	switch eventType {
+	case surfaceUpdate:
+		message, given := fields["message"]
+		if !given {
+			return errors.New("a surface.update event without a message")
+		}
+		if surface == nil {
+			surface = r.begin(itemSurface)
+			surface.fields = map[string]json.RawMessage{"id": fields["id"]}
+			r.surfaces[id] = surface
+		}
+		surface.messages = append(surface.messages, message)
+	case surfaceWaiting:
+		if surface == nil {
+			return fmt.Errorf("a call waits on surface %q, which the turn did not draw", id)
+		}
+		surface.asked = true
+		if r.request(request) == nil {
+			r.asked = append(r.asked, &Asked{ID: request, Request: json.RawMessage(data), Surface: id})
+		}
+	case surfaceAnswered, surfaceCancelled:
+		asked := r.request(request)
+		if asked == nil || asked.Surface != id {
+			return fmt.Errorf("a %s event of request %q, on which no call waited", eventType, request)
+		}
+		asked.Resolved = true
+		if eventType == surfaceCancelled {
+			return nil
+		}
+		// The surface keeps the data that the person left on it.
+		if left, given := fields["data"]; given && surface != nil {
+			set, err := json.Marshal(map[string]any{
+				"version":         "1.0",
+				"updateDataModel": map[string]any{"surfaceId": id, "path": "/", "value": left},
+			})
+			if err != nil {
+				return err
+			}
+			surface.messages = append(surface.messages, set)
+		}
+		answer := r.begin(itemAnswer)
+		answer.fields = map[string]json.RawMessage{"surface": fields["id"], "request": fields["request"]}
+		for _, name := range []string{"text", "action"} {
+			if value, given := fields[name]; given {
+				answer.fields[name] = value
+			}
+		}
+		if reply, found := r.replies[request]; found {
+			if reply.Message != nil {
+				answer.fields["answer"] = reply.Message
+			}
+			if reply.By != nil {
+				// The person is made of plain values.
+				answer.fields["answered_by"], _ = json.Marshal(reply.By)
+			}
+		}
+	}
+	return nil
 }
 
 // ask adds an event of an approval request: the request, or its resolution,
@@ -324,6 +478,16 @@ func (r *Record) Items() ([]json.RawMessage, error) {
 			fields := map[string]json.RawMessage{}
 			maps.Copy(fields, item.fields)
 			fields["type"] = json.RawMessage(`"` + item.kind + `"`)
+			if item.kind == itemSurface {
+				messages, err := json.Marshal(item.messages)
+				if err != nil {
+					return nil, err
+				}
+				fields["messages"] = messages
+				if item.asked {
+					fields["asked"] = json.RawMessage("true")
+				}
+			}
 			object = fields
 		}
 		var err error

@@ -90,6 +90,20 @@ type Turn struct {
 	// or thinks before it reports it as one event. With zero, it reports
 	// each piece that the harness sends.
 	BatchMilliseconds int64 `json:"batch_milliseconds,omitempty"`
+	// Surfaces gives the harness the runner's MCP server, whose tool draws
+	// surfaces in the conversation, and the skill that teaches it to draw.
+	Surfaces bool `json:"surfaces,omitempty"`
+	// Action is the action of a button on a surface of an earlier turn, if
+	// the turn's message reports one, which the agent is told after the
+	// message's text.
+	Action *Action `json:"action,omitempty"`
+}
+
+// Action is the action of a button on a surface: its name, with its context.
+type Action struct {
+	Surface string         `json:"surface"`
+	Name    string         `json:"name"`
+	Context map[string]any `json:"context,omitempty"`
 }
 
 // McpServer is an MCP server as a harness reaches or runs it.
@@ -150,6 +164,13 @@ func (r *Runner) Cancel(ctx context.Context, turn uuid.UUID) error {
 func (r *Runner) Answer(ctx context.Context, turn uuid.UUID, request, option string) error {
 	path := "/turns/" + turn.String() + "/approvals/" + url.PathEscape(request)
 	return r.tell(ctx, http.MethodPut, path, map[string]string{"option_id": option})
+}
+
+// AnswerSurface gives the call of show that waits on request a person's
+// answer on its surface, as the call returns it.
+func (r *Runner) AnswerSurface(ctx context.Context, turn uuid.UUID, request string, reply json.RawMessage) error {
+	path := "/turns/" + turn.String() + "/surfaces/" + url.PathEscape(request)
+	return r.tell(ctx, http.MethodPut, path, reply)
 }
 
 // ErrNoRoom is returned by PutFile when the sandbox has no room for the file.

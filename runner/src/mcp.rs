@@ -2,13 +2,16 @@
 //! URL, with the server's headers, and starts a server over stdio as a
 //! command in the sandbox.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Mutex;
 
 use agent_client_protocol::v1::schema::{
     EnvVariable, HttpHeader, McpCapabilities, McpServer, McpServerHttp, McpServerStdio,
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
+
+use crate::show;
 
 /// An MCP server of a turn.
 #[derive(Deserialize, Clone, PartialEq)]
@@ -80,7 +83,15 @@ impl Server {
 /// their titles. The image gives the title format in `AVIARY_MCP_TOOL_TITLE`,
 /// with `{server}` and `{tool}` for the server's and the tool's names, such
 /// as `{server}: {tool}`.
-pub struct Titles(Vec<Title>);
+#[derive(Default)]
+pub struct Titles {
+    servers: Vec<Title>,
+    /// The title of a call of show, for a harness that draws surfaces.
+    show: Option<String>,
+    /// The calls of show by ID, since their updates may have no title, with
+    /// what the harness has reported of each.
+    shown: Mutex<HashMap<String, Map<String, Value>>>,
+}
 
 /// The title of a call of a server's tool: the text before and after the
 /// tool's name.
@@ -92,9 +103,11 @@ struct Title {
 }
 
 impl Titles {
-    pub fn new(form: &str, servers: &[Server]) -> Self {
+    /// Returns the titles of the servers' tools, and of show if the harness
+    /// draws surfaces.
+    pub fn new(form: &str, servers: &[Server], surfaces: bool) -> Self {
         let Some((before, after)) = form.split_once("{tool}") else {
-            return Self(Vec::new());
+            return Self::default();
         };
         let titles = servers.iter().map(|server| Title {
             id: server.id.clone(),
@@ -102,7 +115,45 @@ impl Titles {
             before: before.replace("{server}", &server.name),
             after: after.replace("{server}", &server.name),
         });
-        Self(titles.collect())
+        let ours = |part: &str| part.replace("{server}", show::SERVER);
+        Self {
+            servers: titles.collect(),
+            show: surfaces.then(|| format!("{}{}{}", ours(before), show::SHOW, ours(after))),
+            shown: Mutex::default(),
+        }
+    }
+
+    /// Reports whether the tool call is a call of show.
+    pub fn shows(&self, call: &Value) -> bool {
+        let Some(id) = call.get("id").and_then(Value::as_str) else {
+            return false;
+        };
+        let mut shown = self.shown.lock().expect("shown lock poisoned");
+        if shown.contains_key(id) {
+            return true;
+        }
+        let title = call.get("title").and_then(Value::as_str);
+        let shows = title.is_some() && title == self.show.as_deref();
+        if shows {
+            shown.insert(id.to_owned(), Map::new());
+        }
+        shows
+    }
+
+    /// Adds what the harness reports of a call of show, and returns the call
+    /// once it has failed, with its input and what went wrong, marked as a
+    /// call of the tool show of the server aviary.
+    pub fn failed(&self, call: &Value) -> Option<Value> {
+        let id = call.get("id").and_then(Value::as_str)?;
+        let mut shown = self.shown.lock().expect("shown lock poisoned");
+        let told = shown.get_mut(id)?;
+        told.extend(call.as_object()?.clone());
+        (told.get("status").and_then(Value::as_str) == Some("failed")).then(|| {
+            let mut failed = Value::Object(told.clone());
+            failed["mcp"] =
+                json!({"server": show::SERVER, "slug": show::SERVER, "tool": show::SHOW});
+            failed
+        })
     }
 
     /// Adds `mcp` to a tool call whose title is that of an MCP server's tool:
@@ -111,7 +162,7 @@ impl Titles {
         let Some(title) = call.get("title").and_then(Value::as_str) else {
             return;
         };
-        let found = self.0.iter().find_map(|server| {
+        let found = self.servers.iter().find_map(|server| {
             let tool = title
                 .strip_prefix(&server.before)?
                 .strip_suffix(&server.after)?;
@@ -195,7 +246,7 @@ mod tests {
         // Returns the `mcp` that marks a call with the title.
         let marked = |form: &str, title: &str| {
             let mut call = json!({"id": "t1", "title": title});
-            Titles::new(form, &servers).mark(&mut call);
+            Titles::new(form, &servers, false).mark(&mut call);
             call.get("mcp").cloned()
         };
         let mcp = |server: &str, slug: &str, tool: &str| {
@@ -231,7 +282,7 @@ mod tests {
         }
         // A call without a title, as in most updates.
         let mut update = json!({"id": "t1", "status": "completed"});
-        Titles::new("{server}: {tool}", &servers).mark(&mut update);
+        Titles::new("{server}: {tool}", &servers, false).mark(&mut update);
         assert_eq!(update, json!({"id": "t1", "status": "completed"}));
     }
 }

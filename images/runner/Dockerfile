@@ -1,5 +1,15 @@
 ARG DOCKER_IO=docker.io
 
+# The A2UI agent SDK, bundled for the runner's QuickJS, and the skill that it
+# writes from the agents' catalog.
+FROM ${DOCKER_IO}/library/node:26.13.1-trixie-slim@sha256:e6bedef217677b276c591795e169840edd9096dbf13f29df8ef8d1856b8820bc AS a2ui
+ARG NPM_CONFIG_REGISTRY
+WORKDIR /src/a2ui
+COPY a2ui/package.json a2ui/package-lock.json a2ui/.npmrc ./
+RUN --mount=type=cache,target=/root/.npm npm ci
+COPY a2ui ./
+RUN npm run build
+
 FROM ${DOCKER_IO}/library/rust:1.99.1-alpine3.24@sha256:44819b27be4c97b0e4d7203bd2e02c4820f97700211b6a37fb4c246a2de59383 AS build
 ENV RUSTUP_AUTO_INSTALL=0
 # A registry that replaces crates.io, if set.
@@ -13,6 +23,7 @@ EOF
 # The build context is the runner's crate.
 WORKDIR /src
 COPY . .
+COPY --from=a2ui /src/a2ui/dist a2ui/dist
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
     cargo build --release --locked && \

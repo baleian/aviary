@@ -30,7 +30,7 @@ func (s *Store) CreateAgent(ctx context.Context, agent Agent) (Agent, error) {
 	queries := s.queries.WithTx(tx)
 	row, err := queries.CreateAgent(ctx, db.CreateAgentParams{
 		ID: id, SpaceID: spaceOr(agent.Space), Name: agent.Name, Description: agent.Description, Harness: agent.Harness,
-		Instructions: agent.Instructions, ProviderID: agent.Provider, Model: agent.Model,
+		Instructions: agent.Instructions, ProviderID: agent.Provider, Model: agent.Model, A2UI: agent.A2UI,
 	})
 	if err != nil {
 		return Agent{}, missing(err)
@@ -106,8 +106,8 @@ func (s *Store) AgentUsage(ctx context.Context, agentID uuid.UUID) (Usage, error
 	}, err
 }
 
-// ReplaceAgent replaces the name, description, instructions, model and MCP
-// servers of the agent with the same ID. If agent.UpdatedAt is not zero, it
+// ReplaceAgent replaces the name, description, instructions, model, MCP
+// servers and A2UI setting of the agent with the same ID. If agent.UpdatedAt is not zero, it
 // replaces the agent only if it was last updated then. It returns
 // ErrNotFound if there is no such agent, ErrAgentDeleted if it is deleted,
 // ErrChanged if it was updated at another time, ErrNoProvider if the
@@ -122,7 +122,7 @@ func (s *Store) ReplaceAgent(ctx context.Context, agent Agent) (Agent, error) {
 	queries := s.queries.WithTx(tx)
 	row, err := queries.ReplaceAgent(ctx, db.ReplaceAgentParams{
 		ID: agent.ID, Name: agent.Name, Description: agent.Description, Instructions: agent.Instructions,
-		ProviderID: agent.Provider, Model: agent.Model, IfUpdatedAt: optionalTime(agent.UpdatedAt),
+		ProviderID: agent.Provider, Model: agent.Model, A2UI: agent.A2UI, IfUpdatedAt: optionalTime(agent.UpdatedAt),
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		had, err := s.Agent(ctx, agent.ID)
@@ -258,7 +258,7 @@ func withServers(agent Agent, servers []McpServerName) Agent {
 func agentFrom(row db.Agent) Agent {
 	agent := Agent{
 		ID: row.ID, Space: row.SpaceID, Name: row.Name, Description: row.Description, Harness: row.Harness,
-		Instructions: row.Instructions, Model: row.Model,
+		Instructions: row.Instructions, Model: row.Model, A2UI: row.A2UI,
 		CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt, DeletedAt: row.DeletedAt,
 	}
 	if row.ProviderID != nil {

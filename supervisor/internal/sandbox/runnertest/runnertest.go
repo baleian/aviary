@@ -139,18 +139,26 @@ type Turn struct {
 	McpServers  []McpServer       `json:"mcp_servers"`
 	// BatchMilliseconds is how long the runner is to gather text.
 	BatchMilliseconds int64 `json:"batch_milliseconds"`
+	// Surfaces reports whether the agent draws surfaces in the turn.
+	Surfaces bool `json:"surfaces"`
+	// Action is the action of a button on a surface that the turn's message
+	// reports, if it reports one.
+	Action json.RawMessage `json:"action"`
 
 	closed chan struct{}
 
 	mu     sync.Mutex
 	events []event
 	ended  bool
-	// stops counts the cancellations, and answers holds the request and the
-	// option of each answer. seenStops and seenAnswers count those that the
-	// test has waited for.
+	// stops counts the cancellations, answers holds the request and the
+	// option of each answer, and replies the request and the body of each
+	// answer on a surface. seenStops, seenAnswers and seenReplies count those
+	// that the test has waited for.
 	stops, seenStops int
 	answers          [][2]string
 	seenAnswers      int
+	replies          []reply
+	seenReplies      int
 	// cuts counts the times the event streams were cut off.
 	cuts int
 	// changed is closed when there is more to read.
@@ -180,6 +188,12 @@ type event struct {
 	data []byte
 }
 
+// reply is an answer on the surface on which a call waits.
+type reply struct {
+	request string
+	body    json.RawMessage
+}
+
 func (rn *Runner) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("PUT /turns/{turn}", rn.start)
@@ -205,6 +219,18 @@ func (rn *Runner) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			turn.mu.Lock()
 			defer turn.mu.Unlock()
 			turn.stops++
+		})
+	})
+	mux.HandleFunc("PUT /turns/{turn}/surfaces/{request}", func(w http.ResponseWriter, r *http.Request) {
+		var body json.RawMessage
+		if json.NewDecoder(r.Body).Decode(&body) != nil {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			return
+		}
+		rn.tell(w, r, func(turn *Turn) {
+			turn.mu.Lock()
+			defer turn.mu.Unlock()
+			turn.replies = append(turn.replies, reply{r.PathValue("request"), body})
 		})
 	})
 	mux.HandleFunc("PUT /turns/{turn}/approvals/{request}", func(w http.ResponseWriter, r *http.Request) {
@@ -441,6 +467,25 @@ func (t *Turn) Answered(tb testing.TB) (request, option string) {
 		t.mu.Unlock()
 		if time.Now().After(end) {
 			tb.Fatalf("no approval request of turn %s was answered", t.ID)
+		}
+	}
+}
+
+// Replied waits for the next answer on a surface on which a call of the turn
+// waits, and returns the request and the answer as the call returns it.
+func (t *Turn) Replied(tb testing.TB) (request string, answer json.RawMessage) {
+	tb.Helper()
+	for end := time.Now().Add(patience); ; time.Sleep(5 * time.Millisecond) {
+		t.mu.Lock()
+		if t.seenReplies < len(t.replies) {
+			t.seenReplies++
+			replied := t.replies[t.seenReplies-1]
+			t.mu.Unlock()
+			return replied.request, replied.body
+		}
+		t.mu.Unlock()
+		if time.Now().After(end) {
+			tb.Fatalf("no surface of turn %s was answered", t.ID)
 		}
 	}
 }

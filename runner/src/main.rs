@@ -6,6 +6,7 @@
 //!   GET  /turns/{turn}/events                streams the turn's events
 //!   POST /turns/{turn}/cancel                cancels the turn
 //!   PUT  /turns/{turn}/approvals/{request}   answers an approval request
+//!   PUT  /turns/{turn}/surfaces/{request}    answers the surface that a call waits on
 //!   PUT  /files/{path}                       writes a file of a message
 //!   …    /workspace…                         reads and changes the workspace
 //!   GET  /exec                               runs a command over a WebSocket
@@ -33,10 +34,20 @@
 //!
 //! The harness is started for the first turn and kept for later turns. A turn
 //! gets a new harness if the last one exited or failed, or if the turn has a
-//! different environment, instructions or set of MCP servers. The runner
+//! different environment, instructions or set of MCP servers, or draws
+//! surfaces where the last did not or the other way. The runner
 //! stores the harness session ID in the home, which outlives the sandbox's
 //! processes, so a new harness, or a new runner in a sandbox that kept only
 //! its files, resumes the same session.
+//!
+//! A harness that draws surfaces also gets the runner's own MCP server,
+//! `aviary`, which it starts as `aviary-runner mcp`: the server's tool `show`
+//! draws surfaces in the conversation, and the runner checks what each call
+//! draws and reports it as events of the turn (see crate::surfaces). A call
+//! may wait on one of the surfaces until a person answers there: the wait is
+//! a request of the turn, numbered with its approval requests, and the answer
+//! is the call's result. A message that reports a button's action on a
+//! surface of an earlier turn tells the agent of it after the message's text.
 //!
 //! A harness reaches its MCP servers by itself: those over HTTP at their
 //! URLs, with each server's headers, and those over stdio by starting their
@@ -66,8 +77,9 @@ use serde::Deserialize;
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 
-use crate::turn::{Next, Runner, Start, Told};
+use crate::turn::{Answered, Next, Runner, Start, Told};
 
+mod a2ui;
 mod confine;
 mod event;
 mod exec;
@@ -75,6 +87,8 @@ mod files;
 mod harness;
 mod mcp;
 mod proxy;
+mod show;
+mod surfaces;
 mod turn;
 mod workspace;
 
@@ -90,6 +104,15 @@ fn main() -> Result<(), Box<dyn Error>> {
         .worker_threads(1)
         .enable_all()
         .build()?;
+    // The harness starts the runner's MCP server with the path of the
+    // runner's socket and of the skill that teaches to draw.
+    let mut arguments = env::args_os().skip(1);
+    if arguments.next().is_some_and(|command| command == "mcp") {
+        let usage = "usage: aviary-runner mcp <socket> <skill>";
+        let socket = arguments.next().ok_or(usage)?;
+        let skill = arguments.next().ok_or(usage)?;
+        return runtime.block_on(show::serve(socket.into(), skill.into()));
+    }
     runtime.block_on(serve())
 }
 
@@ -115,6 +138,8 @@ async fn serve() -> Result<(), Box<dyn Error>> {
         }
     });
     let (runner, orders) = Runner::new();
+    // The runner's MCP server passes calls of show to the runner.
+    surfaces::listen(runner.clone()).await?;
     let mut routes = Router::new()
         // No limit here: the Supervisor limits a message before it passes
         // the message on, and the same text is longer as JSON.
@@ -125,6 +150,7 @@ async fn serve() -> Result<(), Box<dyn Error>> {
         .route("/turns/{turn}/events", get(events))
         .route("/turns/{turn}/cancel", post(cancel))
         .route("/turns/{turn}/approvals/{request}", put(answer))
+        .route("/turns/{turn}/surfaces/{request}", put(answer_surface))
         // No limit here: the Supervisor limits a file before it passes the
         // file on.
         .route(
@@ -263,6 +289,20 @@ async fn answer(
 ) -> StatusCode {
     let option_id = answer.option_id;
     told(&runner, &id, Told::Answer { request, option_id })
+}
+
+/// Gives the answer to the call of show that waits on the request, or returns
+/// 404 if the turn is not the current turn.
+async fn answer_surface(
+    State(runner): State<Arc<Runner>>,
+    Named((id, request)): Named<(String, String)>,
+    Json(answer): Json<Answered>,
+) -> StatusCode {
+    if runner.answer_surface(&id, &request, answer) {
+        StatusCode::NO_CONTENT
+    } else {
+        StatusCode::NOT_FOUND
+    }
 }
 
 /// Sends `told` to turn `id`, or returns 404 if it is not the current turn.

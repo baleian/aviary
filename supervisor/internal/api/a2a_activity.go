@@ -34,7 +34,8 @@ func tellsActivity(ctx context.Context) bool {
 
 // turnRecord is the record of a turn: how it runs, and its items. Until the
 // turn ends, Approvals holds its approval requests that wait for an answer,
-// of which the task's status asks for the oldest.
+// and Surfaces the surfaces on which calls wait: the task's status asks for
+// the oldest of them.
 type turnRecord struct {
 	ID        string `json:"id"`
 	SessionID string `json:"session_id"`
@@ -57,6 +58,7 @@ type turnRecord struct {
 	Incomplete bool              `json:"incomplete,omitempty"`
 	Items      []json.RawMessage `json:"items,omitempty"`
 	Approvals  []json.RawMessage `json:"approvals,omitempty"`
+	Surfaces   []string          `json:"surfaces,omitempty"`
 }
 
 // sender is a person whom the record of a turn names, as the sender or the
@@ -87,6 +89,10 @@ func recorded(turn store.Turn, names named, items []json.RawMessage, record *eve
 	}
 	if turn.EndedAt == nil {
 		for _, request := range waitingIn(record) {
+			if request.Surface != "" {
+				shown.Surfaces = append(shown.Surfaces, request.Surface)
+				continue
+			}
 			shown.Approvals = append(shown.Approvals, request.Request)
 		}
 	}

@@ -124,7 +124,7 @@ func taskOf(ctx context.Context, turn store.Turn, names named, items []json.RawM
 	var waiting *asked
 	if requests := waitingIn(record); turn.EndedAt == nil && len(requests) > 0 {
 		var err error
-		if waiting, err = asking(requests[0].Request, waitedSince(turn)); err != nil {
+		if waiting, err = askingFor(requests[0], waitedSince(turn)); err != nil {
 			return nil, err
 		}
 	}
@@ -167,9 +167,11 @@ func taskOf(ctx context.Context, turn store.Turn, names named, items []json.RawM
 
 // historyOf returns the messages of the task of a turn, in the order of the
 // turn's items: the message that began the turn, as the client sent it, if
-// there is one; a message for each of the agent's messages; and for each
-// approval request, the question that the task's status asked, and the
-// answer that stood, as its sender sent it.
+// there is one; a message for each of the agent's messages, and for each
+// surface that it drew, with the surface's A2UI messages; for each approval
+// request, the question that the task's status asked, and the answer that
+// stood, as its sender sent it; and for each answer on a surface, the
+// message that gave it.
 func historyOf(task *a2a.Task, message json.RawMessage, items []json.RawMessage) []*a2a.Message {
 	var history []*a2a.Message
 	kept := func(message json.RawMessage) {
@@ -186,9 +188,10 @@ func historyOf(task *a2a.Task, message json.RawMessage, items []json.RawMessage)
 	turn := store.Turn{ID: uuid.MustParse(string(task.ID))}
 	for i, encoded := range items {
 		var item struct {
-			Type, Text string
-			Content    []json.RawMessage
-			Answer     json.RawMessage
+			Type, Text, ID string
+			Content        []json.RawMessage
+			Answer         json.RawMessage
+			Messages       []json.RawMessage
 		}
 		// The items are the Supervisor's own records.
 		_ = json.Unmarshal(encoded, &item)
@@ -212,6 +215,10 @@ func historyOf(task *a2a.Task, message json.RawMessage, items []json.RawMessage)
 			if item.Answer != nil {
 				kept(item.Answer)
 			}
+		case item.Type == "answer" && item.Answer != nil:
+			kept(item.Answer)
+		case item.Type == "surface" && len(item.Messages) > 0:
+			history = append(history, drawn(turn, task, "surface "+item.ID, item.Messages))
 		}
 	}
 	return history

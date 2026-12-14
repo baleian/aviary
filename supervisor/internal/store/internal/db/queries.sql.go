@@ -332,9 +332,9 @@ func (q *Queries) CountSandboxesOfSpace(ctx context.Context, spaceID uuid.UUID) 
 }
 
 const createAgent = `-- name: CreateAgent :one
-insert into agents (id, space_id, name, description, harness, instructions, provider_id, model)
-values ($1, $2, $3, $4, $5, $6, $7::uuid, $8)
-returning id, name, description, harness, instructions, provider_id, model, created_at, updated_at, deleted_at, space_id
+insert into agents (id, space_id, name, description, harness, instructions, provider_id, model, a2ui)
+values ($1, $2, $3, $4, $5, $6, $7::uuid, $8, $9)
+returning id, name, description, harness, instructions, provider_id, model, created_at, updated_at, deleted_at, space_id, a2ui
 `
 
 type CreateAgentParams struct {
@@ -346,6 +346,7 @@ type CreateAgentParams struct {
 	Instructions string
 	ProviderID   uuid.UUID
 	Model        string
+	A2UI         bool
 }
 
 func (q *Queries) CreateAgent(ctx context.Context, arg CreateAgentParams) (Agent, error) {
@@ -358,6 +359,7 @@ func (q *Queries) CreateAgent(ctx context.Context, arg CreateAgentParams) (Agent
 		arg.Instructions,
 		arg.ProviderID,
 		arg.Model,
+		arg.A2UI,
 	)
 	var i Agent
 	err := row.Scan(
@@ -372,6 +374,7 @@ func (q *Queries) CreateAgent(ctx context.Context, arg CreateAgentParams) (Agent
 		&i.UpdatedAt,
 		&i.DeletedAt,
 		&i.SpaceID,
+		&i.A2UI,
 	)
 	return i, err
 }
@@ -740,7 +743,7 @@ func (q *Queries) CreateTurnMessage(ctx context.Context, arg CreateTurnMessagePa
 }
 
 const deleteAgent = `-- name: DeleteAgent :one
-update agents set deleted_at = now(), provider_id = null where id = $1 returning id, name, description, harness, instructions, provider_id, model, created_at, updated_at, deleted_at, space_id
+update agents set deleted_at = now(), provider_id = null where id = $1 returning id, name, description, harness, instructions, provider_id, model, created_at, updated_at, deleted_at, space_id, a2ui
 `
 
 func (q *Queries) DeleteAgent(ctx context.Context, id uuid.UUID) (Agent, error) {
@@ -758,6 +761,7 @@ func (q *Queries) DeleteAgent(ctx context.Context, id uuid.UUID) (Agent, error) 
 		&i.UpdatedAt,
 		&i.DeletedAt,
 		&i.SpaceID,
+		&i.A2UI,
 	)
 	return i, err
 }
@@ -1366,7 +1370,7 @@ func (q *Queries) ForkPoint(ctx context.Context, sessionID uuid.UUID) (ForkPoint
 }
 
 const getAgent = `-- name: GetAgent :one
-select id, name, description, harness, instructions, provider_id, model, created_at, updated_at, deleted_at, space_id from agents where id = $1
+select id, name, description, harness, instructions, provider_id, model, created_at, updated_at, deleted_at, space_id, a2ui from agents where id = $1
 `
 
 func (q *Queries) GetAgent(ctx context.Context, id uuid.UUID) (Agent, error) {
@@ -1384,6 +1388,7 @@ func (q *Queries) GetAgent(ctx context.Context, id uuid.UUID) (Agent, error) {
 		&i.UpdatedAt,
 		&i.DeletedAt,
 		&i.SpaceID,
+		&i.A2UI,
 	)
 	return i, err
 }
@@ -1861,7 +1866,7 @@ func (q *Queries) ListAgentMcpServers(ctx context.Context, agentIds []uuid.UUID)
 }
 
 const listAgents = `-- name: ListAgents :many
-select id, name, description, harness, instructions, provider_id, model, created_at, updated_at, deleted_at, space_id from agents
+select id, name, description, harness, instructions, provider_id, model, created_at, updated_at, deleted_at, space_id, a2ui from agents
 where deleted_at is null and ($1::uuid is null or space_id = $1)
 order by created_at, id
 `
@@ -1888,6 +1893,7 @@ func (q *Queries) ListAgents(ctx context.Context, spaceID *uuid.UUID) ([]Agent, 
 			&i.UpdatedAt,
 			&i.DeletedAt,
 			&i.SpaceID,
+			&i.A2UI,
 		); err != nil {
 			return nil, err
 		}
@@ -3140,7 +3146,7 @@ func (q *Queries) ListUnrecordedTurns(ctx context.Context, arg ListUnrecordedTur
 }
 
 const lockAgent = `-- name: LockAgent :one
-select id, name, description, harness, instructions, provider_id, model, created_at, updated_at, deleted_at, space_id from agents where id = $1 for update
+select id, name, description, harness, instructions, provider_id, model, created_at, updated_at, deleted_at, space_id, a2ui from agents where id = $1 for update
 `
 
 // Locks the agent until the transaction ends, so that it gets no session
@@ -3160,6 +3166,7 @@ func (q *Queries) LockAgent(ctx context.Context, id uuid.UUID) (Agent, error) {
 		&i.UpdatedAt,
 		&i.DeletedAt,
 		&i.SpaceID,
+		&i.A2UI,
 	)
 	return i, err
 }
@@ -3394,10 +3401,10 @@ func (q *Queries) RenameFile(ctx context.Context, arg RenameFileParams) error {
 
 const replaceAgent = `-- name: ReplaceAgent :one
 update agents set name = $1, description = $2, instructions = $3,
-       provider_id = $4::uuid, model = $5, updated_at = now()
-where id = $6 and deleted_at is null
-  and ($7::timestamptz is null or updated_at = $7)
-returning id, name, description, harness, instructions, provider_id, model, created_at, updated_at, deleted_at, space_id
+       provider_id = $4::uuid, model = $5, a2ui = $6, updated_at = now()
+where id = $7 and deleted_at is null
+  and ($8::timestamptz is null or updated_at = $8)
+returning id, name, description, harness, instructions, provider_id, model, created_at, updated_at, deleted_at, space_id, a2ui
 `
 
 type ReplaceAgentParams struct {
@@ -3406,6 +3413,7 @@ type ReplaceAgentParams struct {
 	Instructions string
 	ProviderID   uuid.UUID
 	Model        string
+	A2UI         bool
 	ID           uuid.UUID
 	IfUpdatedAt  *time.Time
 }
@@ -3419,6 +3427,7 @@ func (q *Queries) ReplaceAgent(ctx context.Context, arg ReplaceAgentParams) (Age
 		arg.Instructions,
 		arg.ProviderID,
 		arg.Model,
+		arg.A2UI,
 		arg.ID,
 		arg.IfUpdatedAt,
 	)
@@ -3435,6 +3444,7 @@ func (q *Queries) ReplaceAgent(ctx context.Context, arg ReplaceAgentParams) (Age
 		&i.UpdatedAt,
 		&i.DeletedAt,
 		&i.SpaceID,
+		&i.A2UI,
 	)
 	return i, err
 }

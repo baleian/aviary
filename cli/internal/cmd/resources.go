@@ -553,6 +553,7 @@ func agentsCommand(o *options) *cobra.Command {
 	for _, replace := range []bool{false, true} {
 		var file, name, description, harness, instructions, instructionsFile, provider, model string
 		var servers []string
+		var a2ui bool
 		edit := &cobra.Command{
 			Use:   "create (-f FILE | --name NAME --harness HARNESS --provider PROVIDER --model MODEL [flags])",
 			Short: "Register an agent",
@@ -599,6 +600,9 @@ changes stays. --mcp replaces all of the agent's MCP servers.`
 				set("instructions", &agent.Instructions, instructions)
 				set("provider", &agent.Provider, provider)
 				set("model", &agent.Model, model)
+				if flags.Changed("a2ui") {
+					agent.A2UI = a2ui
+				}
 				if instructionsFile != "" {
 					content, err := readFile(instructionsFile)
 					if err != nil {
@@ -651,6 +655,7 @@ changes stays. --mcp replaces all of the agent's MCP servers.`
 		flags.StringVar(&provider, "provider", "", "the model provider of the agent's model")
 		flags.StringVar(&model, "model", "", "the provider's name for the agent's model")
 		flags.StringArrayVar(&servers, "mcp", nil, "an MCP server that the agent uses; repeatable")
+		flags.BoolVar(&a2ui, "a2ui", false, "let the agent draw A2UI surfaces, such as charts and forms, for clients that show them")
 		edit.MarkFlagsMutuallyExclusive("instructions", "instructions-file")
 		command.AddCommand(edit)
 	}

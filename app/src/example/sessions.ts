@@ -5,6 +5,7 @@ import { ended } from "../client/turn.ts";
 import { forbidden, type Handler, notFound, refused } from "./answer.ts";
 import { changed, follow, tell } from "./events.ts";
 import { agents, id, mcpServers, me, spaces } from "./installation.ts";
+import { discount, draft, latency, rollout, signups } from "./surfaces.ts";
 
 const now = Date.now();
 const ago = (minutes: number) => new Date(now - minutes * 60_000).toISOString();
@@ -450,6 +451,10 @@ const opened: Record<string, Opened[]> = {
   ],
   research: [
     ["paper-reader", "Summarize the retrieval paper", 20, ada, [said("Summarize the retrieval paper.", "It claims a 4% gain from late interaction, on two benchmarks.")]],
+    ["analyst", "Sign-ups this month", 31, ada, [["How did sign-ups go this month? Show me by plan.", signups]]],
+    ["analyst", "Renewal email to Northwind", 24, ada, [["Draft the renewal email to Kim at Northwind.", draft, "running", { waiting: true, surfaces: ["mail"] }]]],
+    ["analyst", "Blue Harbor discount", 52, ada, [["Blue Harbor wants a discount to renew. Ask me what to offer.", discount]]],
+    ["analyst", "API latency this week", 97, ada, [["How did the API do this week?", latency], ["Is the release rolling out?", rollout]]],
   ],
   support: [
     ["ticket-triager", "Sort this morning's tickets", 8, ada, [said("Sort this morning's tickets.", "Sorted 64 tickets: 40 billing, 15 login, 9 other.")]],

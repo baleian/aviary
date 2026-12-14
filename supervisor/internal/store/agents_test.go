@@ -28,7 +28,7 @@ func TestAgents(t *testing.T) {
 	}
 	created, err := st.CreateAgent(ctx, store.Agent{
 		Name: "Reviewer", Description: "Reviews changes", Harness: "codex", Instructions: "Be brief.",
-		Provider: provider.ID, Model: "a-model", McpServers: []uuid.UUID{servers[1], servers[0]},
+		Provider: provider.ID, Model: "a-model", McpServers: []uuid.UUID{servers[1], servers[0]}, A2UI: true,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -38,7 +38,7 @@ func TestAgents(t *testing.T) {
 	}
 	kept, err := st.Agent(ctx, created.ID)
 	if err != nil || kept.Name != "Reviewer" || kept.Description != "Reviews changes" || kept.Instructions != "Be brief." ||
-		kept.Provider != provider.ID || kept.Model != "a-model" || !slices.Equal(kept.McpServers, servers) {
+		kept.Provider != provider.ID || kept.Model != "a-model" || !slices.Equal(kept.McpServers, servers) || !kept.A2UI {
 		t.Errorf("Agent = %+v, %v", kept, err)
 	}
 
@@ -48,7 +48,7 @@ func TestAgents(t *testing.T) {
 		t.Fatal(err)
 	}
 	if listed, err := st.Agents(ctx, uuid.Nil); err != nil || len(listed) != 2 || listed[0].ID != created.ID || listed[1].ID != twin.ID ||
-		!slices.Equal(listed[0].McpServers, servers) || listed[1].McpServers != nil {
+		!slices.Equal(listed[0].McpServers, servers) || listed[1].McpServers != nil || !listed[0].A2UI || listed[1].A2UI {
 		t.Errorf("Agents = %+v, %v, want the two in creation order with their servers", listed, err)
 	}
 
@@ -79,7 +79,7 @@ func TestReplaceAgent(t *testing.T) {
 	}
 	replaced, err := st.ReplaceAgent(ctx, store.Agent{
 		ID: agent.ID, Name: "Renamed", Description: "new", Harness: "opencode", Instructions: "new",
-		Provider: other.ID, Model: "another-model", McpServers: []uuid.UUID{server.ID},
+		Provider: other.ID, Model: "another-model", McpServers: []uuid.UUID{server.ID}, A2UI: true,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -87,7 +87,7 @@ func TestReplaceAgent(t *testing.T) {
 	// The harness of an agent does not change.
 	if replaced.Name != "Renamed" || replaced.Harness != "codex" || replaced.Provider != other.ID ||
 		replaced.Model != "another-model" || !slices.Equal(replaced.McpServers, []uuid.UUID{server.ID}) ||
-		!slices.Equal(replaced.McpServerNames, []string{"one"}) || replaced.UpdatedAt.Before(agent.UpdatedAt) {
+		!slices.Equal(replaced.McpServerNames, []string{"one"}) || !replaced.A2UI || replaced.UpdatedAt.Before(agent.UpdatedAt) {
 		t.Errorf("replaced = %+v", replaced)
 	}
 	// A refused replacement changes nothing.

@@ -505,6 +505,13 @@ func (a *api) listTurns(w http.ResponseWriter, r *http.Request) error {
 			if shown[i].Items, err = record.Items(); err != nil {
 				return err
 			}
+			if turn.EndedAt == nil {
+				for _, request := range waitingIn(record) {
+					if request.Surface != "" {
+						shown[i].Surfaces = append(shown[i].Surfaces, request.Surface)
+					}
+				}
+			}
 		}
 		if shown[i].Sender, err = a.personShown(ctx, turn.Sender, names); err != nil {
 			return err

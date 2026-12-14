@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -54,7 +55,8 @@ func (a *api) addressFor(r *http.Request) string {
 
 // cardOf returns the agent's A2A card, for an API at the address api. The
 // agent has one skill, itself. Where callers sign in, the card names the
-// issuers, of which a caller needs a token of one.
+// issuers, of which a caller needs a token of one. The card of an agent that
+// draws surfaces declares the A2A extension of A2UI.
 func cardOf(agent store.Agent, api string, issuers []auth.Issuer) *a2a.AgentCard {
 	description := agent.Description
 	if description == "" {
@@ -73,6 +75,10 @@ func cardOf(agent store.Agent, api string, issuers []auth.Issuer) *a2a.AgentCard
 		}
 		requirements = append(requirements, a2a.SecurityRequirements{name: a2a.SecuritySchemeScopes{}})
 	}
+	capabilities := a2aCapabilities
+	if agent.A2UI {
+		capabilities.Extensions = append(slices.Clone(capabilities.Extensions), a2uiSupport)
+	}
 	return &a2a.AgentCard{
 		Name:        agent.Name,
 		Description: description,
@@ -81,7 +87,7 @@ func cardOf(agent store.Agent, api string, issuers []auth.Issuer) *a2a.AgentCard
 			a2a.NewAgentInterface(address, a2a.TransportProtocolJSONRPC),
 			a2a.NewAgentInterface(address, a2a.TransportProtocolHTTPJSON),
 		},
-		Capabilities:       a2aCapabilities,
+		Capabilities:       capabilities,
 		DefaultInputModes:  a2aModes,
 		DefaultOutputModes: a2aModes,
 		Skills: []a2a.AgentSkill{

@@ -42,11 +42,12 @@ func TestAviary(t *testing.T) {
 	t.Run("turns", func(t *testing.T) {
 		for _, harness := range harnesses {
 			for name, test := range map[string]func(*testing.T, string){
-				"%s session continues":                    continues,
-				"idle %s session sleeps and recalls":      sleeps,
-				"%s session is forked":                    forks,
-				"%s agent uses MCP servers":               mcpServers,
-				"%s session turns MCP servers on and off": sessionMcpServers,
+				"%s session continues":                     continues,
+				"idle %s session sleeps and recalls":       sleeps,
+				"%s session is forked":                     forks,
+				"%s agent uses MCP servers":                mcpServers,
+				"%s session turns MCP servers on and off":  sessionMcpServers,
+				"%s agent draws surfaces and waits on one": surfaces,
 			} {
 				t.Run(fmt.Sprintf(name, harness), func(t *testing.T) {
 					t.Parallel()
@@ -951,5 +952,127 @@ func secretStore(t *testing.T) {
 	c := talk(t, agent)
 	if heard := c.run(`use web headers {"names": ["x-region"]}`); !strings.Contains(heard.said(), "x-region: "+value) {
 		t.Errorf("the MCP server was not sent the value in the secret store: said %q", heard.said())
+	}
+}
+
+// awake is longer than some harnesses wait for the result of a call while
+// they are awake: OpenCode waits a minute.
+const awake = 65 * time.Second
+
+// showing returns a message of the text whose sender shows the surfaces that
+// agents draw.
+func showing(text string, parts ...*a2a.Part) *a2a.Message {
+	message := a2a.NewMessage(a2a.MessageRoleUser, append([]*a2a.Part{a2a.NewTextPart(text)}, parts...)...)
+	message.Metadata = map[string]any{"a2uiRendererCapabilities": map[string]any{
+		"1.0": map[string]any{"supportedCatalogIds": []any{"urn:aviary:a2ui:v1"}},
+	}}
+	return message
+}
+
+// pressing returns a part that reports the press of a button on the surface,
+// as the A2A extension of A2UI has it.
+func pressing(surface, name string, context map[string]any) *a2a.Part {
+	part := a2a.NewDataPart([]any{map[string]any{"version": "1.0", "action": map[string]any{
+		"name": name, "surfaceId": surface, "sourceComponentId": "button",
+		"timestamp": time.Now().UTC().Format(time.RFC3339), "context": context,
+	}}})
+	part.MediaType = "application/a2ui+json"
+	return part
+}
+
+// itemsOf returns the items of the turn of the type.
+func itemsOf(t *testing.T, of turn, kind string) []map[string]any {
+	t.Helper()
+	var items []map[string]any
+	for _, encoded := range of.Items {
+		var item map[string]any
+		if err := json.Unmarshal(encoded, &item); err != nil {
+			t.Fatal(err)
+		}
+		if item["type"] == kind {
+			items = append(items, item)
+		}
+	}
+	return items
+}
+
+// waitsOn sends the message, whose agent waits on a surface, and returns
+// the turn's task once the turn waits and its sandbox sleeps.
+func (c *conversation) waitsOn(message *a2a.Message) *a2a.Task {
+	c.t.Helper()
+	asked := c.tell(message)
+	eventually(c.t, patience, "the agent did not wait on its surface", func() bool {
+		read, err := c.remote.GetTask(ctx, &a2a.GetTaskRequest{ID: asked.ID})
+		return err == nil && read.Status.State == a2a.TaskStateInputRequired
+	})
+	eventually(c.t, 2*time.Minute, "the sandbox of the turn that waits did not sleep", func() bool {
+		return sessionOf(c.t, c.session).Sandbox == "asleep"
+	})
+	return asked
+}
+
+// An agent draws surfaces with show, for a sender that shows them, and the
+// task's history has them. A button of a surface that the agent did not wait
+// on reports its press in the next message. A surface that the agent waits
+// on has its sandbox sleep for as long as the person takes, and the answer
+// wakes the sandbox and is the result of the call. A turn that is stopped
+// while it waits ends.
+func surfaces(t *testing.T, harness string) {
+	c := talk(t, agentOf(t, harness, func(agent *v1.Agent) { agent.A2UI = true }))
+	figures := `{"ui": "<a2ui>\nsurface(\"figures\")\nroot = Stat(\"Trials\", 42)\n</a2ui>"}`
+	task := c.tell(showing("use aviary show " + figures))
+	drew := c.end(task.ID)
+	if drew.State != "completed" || !strings.Contains(drew.said(), "Shown.") {
+		t.Fatalf("the turn that drew ended as %s %v, and said %q", drew.State, drew.Failure, drew.said())
+	}
+	if drawn := itemsOf(t, drew, "surface"); len(drawn) != 1 || drawn[0]["id"] != "figures" {
+		t.Errorf("surfaces of the turn = %v, want figures", drawn)
+	}
+	read, err := c.remote.GetTask(ctx, &a2a.GetTaskRequest{ID: task.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	shown := false
+	for _, message := range read.History {
+		for _, part := range message.Parts {
+			shown = shown || part.MediaType == "application/a2ui+json" && message.Role == a2a.MessageRoleAgent
+		}
+	}
+	if !shown {
+		t.Errorf("the task's history has no surface: %+v", read.History)
+	}
+
+	pressed := showing("attached", pressing("figures", "win_back", map[string]any{"segment": "trial"}))
+	pressed.ReferenceTasks = []a2a.TaskID{task.ID}
+	next := c.end(c.tell(pressed).ID)
+	if said := next.said(); next.State != "completed" || !strings.Contains(said, "win_back") || !strings.Contains(said, `"surfaceId":"figures"`) {
+		t.Errorf("the model was told %q of the action, in a turn that ended as %s", said, next.State)
+	}
+
+	draft := `{"waits": "mail", "ui": "<a2ui>\nsurface(\"mail\")\n$/body = \"Hi Kim\"\nroot = Column([TextField(\"Body\", $/body), Button(Text(\"Send\"), action=Event(\"send_now\"))])\n</a2ui>"}`
+	asked := c.waitsOn(showing("use aviary show " + draft))
+	time.Sleep(awake)
+	answer := a2a.NewMessageForTask(a2a.MessageRoleUser, asked, a2a.NewTextPart("Send it now"), pressing("mail", "send_now", map[string]any{"body": "Hi Kim"}))
+	answer.Metadata = map[string]any{"a2uiRendererDataModel": map[string]any{
+		"version": "1.0", "surfaces": map[string]any{"mail": map[string]any{"body": "Hi Kim"}},
+	}}
+	c.tell(answer)
+	answered := c.end(asked.ID)
+	if answered.State != "completed" {
+		t.Fatalf("the turn that waited ended as %s %v", answered.State, answered.Failure)
+	}
+	if said := answered.said(); !strings.Contains(said, "Send it now") || !strings.Contains(said, "send_now") {
+		t.Errorf("the agent got %q as the answer", said)
+	}
+	if answers := itemsOf(t, answered, "answer"); len(answers) != 1 || answers[0]["surface"] != "mail" || answers[0]["text"] != "Send it now" {
+		t.Errorf("answers of the turn = %v", answers)
+	}
+
+	stopped := c.waitsOn(showing("use aviary show " + draft))
+	if _, err := c.remote.CancelTask(ctx, &a2a.CancelTaskRequest{ID: stopped.ID}); err != nil {
+		t.Fatalf("cancel: %v", err)
+	}
+	if last := c.end(stopped.ID); last.State != "cancelled" {
+		t.Errorf("the turn stopped while it waited ended as %s %v", last.State, last.Failure)
 	}
 }

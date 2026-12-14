@@ -635,6 +635,7 @@ type agentAnswers struct {
 	// typed if the model is typed.
 	chosen  string
 	servers []string
+	a2ui    bool
 }
 
 // bound is what a field's options depend on, which Huh hashes to tell
@@ -698,6 +699,7 @@ func agentForm(e *env, space v1.Space, h held, harnesses []string, had, from *v1
 	if source != nil {
 		a.name, a.description, a.harness, a.provider = source.Name, source.Description, source.Harness, source.Provider
 		a.model, a.instructions, a.servers = source.Model, source.Instructions, slices.Clone(source.McpServers)
+		a.a2ui = source.A2UI
 	}
 	a.chosen = a.model
 	model := a.model
@@ -777,6 +779,11 @@ func agentForm(e *env, space v1.Space, h held, harnesses []string, had, from *v1
 						OptionsFunc(serverOptions, &bound{&space.Name, &checked.ended}).Value(&a.servers).Height(min(len(h.servers), 10)+3),
 				).WithHideFunc(func() bool { return len(h.servers) == 0 }),
 				huh.NewGroup(
+					huh.NewConfirm().Title("A2UI surfaces").
+						Description("Lets the agent draw charts, tables and forms for clients that show them.").
+						Affirmative("On").Negative("Off").Value(&a.a2ui),
+				),
+				huh.NewGroup(
 					huh.NewText().Title("Instructions").Description("What the agent gets before every turn. "+newLine(e)+" starts a new line, ctrl+e opens $EDITOR.").
 						Lines(10).Value(&a.instructions),
 				),
@@ -790,7 +797,7 @@ func agentForm(e *env, space v1.Space, h held, harnesses []string, had, from *v1
 			agent := v1.Agent{
 				Space: space.Name, Name: strings.TrimSpace(a.name), Description: strings.TrimSpace(a.description),
 				Harness: a.harness, Provider: a.provider, Model: chosen,
-				Instructions: a.instructions, McpServers: a.servers,
+				Instructions: a.instructions, McpServers: a.servers, A2UI: a.a2ui,
 			}
 			if had == nil {
 				saved, err := e.api.CreateAgent(e.ctx, agent)

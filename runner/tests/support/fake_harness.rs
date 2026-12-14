@@ -17,6 +17,12 @@
 //!                      says the option or outcome that each one got
 //!   ask-for <title>    sends a permission request for a tool call with the
 //!                      title, then says the option or outcome that it got
+//!   show <arguments>   calls show on the runner's MCP server with the JSON
+//!                      arguments, and says the text of the result, after
+//!                      "error: " if the call failed
+//!   giveup <ms> <arguments>
+//!                      calls show, and cancels the call after ms
+//!   tools              says the names of the tools of the runner's MCP server
 //!   instructions       says the contents of AVIARY_INSTRUCTIONS_FILE
 //!   instructed         says them as they were when the harness started
 //!   recall             says the prompts of the earlier turns of the session
@@ -27,12 +33,13 @@
 //!   write <path>       writes a file at the path, and says "wrote" or why not
 //!   pid1               says the name of the process with the ID 1
 //!   mcp                says the MCP servers that the session was started or
-//!                      resumed with, a line each: the transport, the name,
-//!                      and the URL and the headers, or the command, its
-//!                      arguments and its variables
+//!                      resumed with, but the runner's own, a line each: the
+//!                      transport, the name, and the URL and the headers, or
+//!                      the command, its arguments and its variables
 //!   size               says how many bytes the prompt has
 //!   blocks             says the types of the prompt's content blocks, and
 //!                      the media type of each one that has one
+//!   texts              says the text blocks of the prompt, a line each
 //!   die                exits without answering the prompt
 //!   leave              exits after answering the prompt
 //!
@@ -41,13 +48,14 @@
 //!
 //! FAKE_HARNESS_START_MS delays its start, and FAKE_HARNESS_STOP_MS its stop
 //! after a cancellation. FAKE_HARNESS_MCP lists the transports of the MCP
-//! servers that it takes besides stdio, such as "http,sse".
+//! servers that it takes besides stdio, such as "http,sse". A call of show is
+//! a tool call titled as AVIARY_MCP_TOOL_TITLE says.
 
 use std::env;
 use std::fs;
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead, BufReader, Write};
 use std::path::PathBuf;
-use std::process;
+use std::process::{self, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -55,6 +63,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde_json::{Value, json};
 
 const SESSIONS: &str = ".fake-harness";
+
+/// The name of the runner's own MCP server.
+const OWN: &str = "aviary";
 
 fn main() {
     let (lines, incoming) = mpsc::channel();
@@ -72,6 +83,7 @@ fn main() {
     let mut harness = Harness {
         incoming,
         blocks: String::new(),
+        texts: Vec::new(),
         cancels: 0,
         deaf: false,
         calls: 0,
@@ -79,6 +91,7 @@ fn main() {
         notices: false,
         instructed: instructions(),
         mcp: Vec::new(),
+        own: None,
     };
     // Ends when the runner closes standard input.
     while let Ok(message) = harness.incoming.recv() {
@@ -90,6 +103,8 @@ struct Harness {
     incoming: Receiver<Value>,
     /// The types of the current prompt's content blocks, as blocks says them.
     blocks: String,
+    /// The text blocks of the current prompt, as texts says them.
+    texts: Vec<String>,
     /// The session/cancel notifications received during the current turn.
     cancels: u32,
     deaf: bool,
@@ -103,14 +118,18 @@ struct Harness {
     instructed: String,
     /// The MCP servers of the session, as `mcp` says them.
     mcp: Vec<String>,
+    /// The command and the arguments of the runner's MCP server, if the
+    /// session has it.
+    own: Option<Vec<String>>,
 }
 
 /// Returns the MCP servers of session/new or session/resume as `mcp` says
-/// them.
+/// them, leaving out the runner's own.
 fn servers(params: &Value) -> Vec<String> {
     let listed = |value: &Value| value.as_array().cloned().unwrap_or_default();
     listed(&params["mcpServers"])
         .iter()
+        .filter(|server| server["name"] != OWN)
         .map(|server| {
             let word = |name: &str| server[name].as_str().unwrap_or_default().to_owned();
             // Headers and variables are lists of a name and a value.
@@ -145,6 +164,129 @@ fn servers(params: &Value) -> Vec<String> {
             words.join(" ")
         })
         .collect()
+}
+
+/// Returns the command and the arguments of the runner's MCP server of
+/// session/new or session/resume, if it has it.
+fn own(params: &Value) -> Option<Vec<String>> {
+    let servers = params["mcpServers"].as_array()?;
+    let server = servers.iter().find(|server| server["name"] == OWN)?;
+    let mut command = vec![server["command"].as_str()?.to_owned()];
+    for argument in server["args"].as_array()? {
+        command.push(argument.as_str()?.to_owned());
+    }
+    Some(command)
+}
+
+/// A session with the runner's MCP server, which the harness starts for it.
+struct Mcp {
+    child: process::Child,
+    input: process::ChildStdin,
+    output: Receiver<Value>,
+}
+
+impl Mcp {
+    fn start(command: &[String]) -> Result<Self, String> {
+        let mut child = Command::new(&command[0])
+            .args(&command[1..])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .map_err(|error| format!("start the MCP server: {error}"))?;
+        let input = child.stdin.take().expect("no stdin");
+        let read = BufReader::new(child.stdout.take().expect("no stdout"));
+        let (lines, output) = mpsc::channel();
+        thread::spawn(move || {
+            for line in read.lines() {
+                let Ok(message) = line
+                    .map_err(|_| ())
+                    .and_then(|line| serde_json::from_str::<Value>(&line).map_err(|_| ()))
+                else {
+                    break;
+                };
+                if lines.send(message).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut mcp = Self {
+            child,
+            input,
+            output,
+        };
+        mcp.ask(
+            1,
+            "initialize",
+            json!({
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "fake-harness", "version": "0.0.0"},
+            }),
+            None,
+        )?;
+        mcp.send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+        Ok(mcp)
+    }
+
+    fn send(&mut self, message: Value) {
+        let _ = writeln!(self.input, "{message}");
+        let _ = self.input.flush();
+    }
+
+    /// Sends a request and returns its result, or `None` if there is none
+    /// within `patience`.
+    fn ask(
+        &mut self,
+        id: u64,
+        method: &str,
+        params: Value,
+        patience: Option<Duration>,
+    ) -> Result<Option<Value>, String> {
+        self.send(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
+        let until = patience.map(|patience| Instant::now() + patience);
+        loop {
+            let message = match until {
+                Some(until) => match self
+                    .output
+                    .recv_timeout(until.saturating_duration_since(Instant::now()))
+                {
+                    Ok(message) => message,
+                    Err(RecvTimeoutError::Timeout) => return Ok(None),
+                    Err(RecvTimeoutError::Disconnected) => {
+                        return Err("the MCP server exited".to_owned());
+                    }
+                },
+                None => self
+                    .output
+                    .recv()
+                    .map_err(|_| "the MCP server exited".to_owned())?,
+            };
+            if message["id"] == id {
+                if !message["error"].is_null() {
+                    return Err(format!("{method}: {}", message["error"]));
+                }
+                return Ok(Some(message["result"].clone()));
+            }
+        }
+    }
+}
+
+impl Drop for Mcp {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Returns what a call of show says: the text of its result, after "error: "
+/// if it failed.
+fn result(result: &Value) -> String {
+    let text = result["content"][0]["text"].as_str().unwrap_or_default();
+    if result["isError"] == true {
+        format!("error: {text}")
+    } else {
+        text.to_owned()
+    }
 }
 
 /// Returns what `instructions` says about AVIARY_INSTRUCTIONS_FILE now.
@@ -224,12 +366,14 @@ impl Harness {
                     return refuse(id, "cannot store session");
                 }
                 self.mcp = servers(params);
+                self.own = own(params);
                 answer(id, json!({"sessionId": session}));
             }
             Some("session/resume") => {
                 let session = params["sessionId"].as_str().unwrap_or_default();
                 if session_file(session).is_file() {
                     self.mcp = servers(params);
+                    self.own = own(params);
                     answer(id, json!({}));
                 } else {
                     refuse(id, "unknown session");
@@ -239,6 +383,13 @@ impl Harness {
                 let session = params["sessionId"].as_str().unwrap_or_default().to_owned();
                 let text = params["prompt"][0]["text"].as_str().unwrap_or_default();
                 self.blocks = blocks(&params["prompt"]);
+                self.texts = params["prompt"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|block| block["text"].as_str())
+                    .map(str::to_owned)
+                    .collect();
                 match self.turn(&session, text) {
                     Ending::Stopped(reason) => answer(
                         id,
@@ -345,6 +496,75 @@ impl Harness {
         given
     }
 
+    /// Calls show as a tool call of the turn, and returns what the call
+    /// says. Gives up on the call after `patience`, if any.
+    fn show(&mut self, session: &str, arguments: &str, patience: Option<Duration>) -> String {
+        self.calls += 1;
+        let call = format!("call-{}", self.calls);
+        let title = env::var("AVIARY_MCP_TOOL_TITLE")
+            .map(|form| form.replace("{server}", OWN).replace("{tool}", "show"))
+            .unwrap_or_else(|_| "show".to_owned());
+        let arguments: Value = serde_json::from_str(arguments).unwrap_or(Value::Null);
+        self.update(
+            session,
+            json!({
+                "sessionUpdate": "tool_call", "toolCallId": call, "title": title,
+                "kind": "other", "status": "in_progress", "rawInput": arguments,
+            }),
+        );
+        let called = self
+            .own
+            .clone()
+            .ok_or("no MCP server of the runner".to_owned())
+            .and_then(|command| {
+                let mut mcp = Mcp::start(&command)?;
+                let params = json!({"name": "show", "arguments": arguments});
+                match mcp.ask(2, "tools/call", params, patience)? {
+                    Some(called) => Ok(result(&called)),
+                    None => {
+                        mcp.send(json!({
+                            "jsonrpc": "2.0", "method": "notifications/cancelled",
+                            "params": {"requestId": 2, "reason": "gave up"},
+                        }));
+                        // Leaves the server time to end the call before it
+                        // is stopped.
+                        let _ = mcp.output.recv_timeout(Duration::from_millis(500));
+                        Ok("gave up".to_owned())
+                    }
+                }
+            });
+        let said = called.unwrap_or_else(|error| format!("error: {error}"));
+        let status = if said.starts_with("error: ") {
+            "failed"
+        } else {
+            "completed"
+        };
+        self.update(
+            session,
+            json!({
+                "sessionUpdate": "tool_call_update", "toolCallId": call,
+                "status": status, "rawOutput": {"output": said},
+            }),
+        );
+        said
+    }
+
+    /// Returns the names of the tools of the runner's MCP server.
+    fn tools(&self) -> Result<String, String> {
+        let command = self.own.clone().ok_or("no MCP server of the runner")?;
+        let mut mcp = Mcp::start(&command)?;
+        let tools = mcp
+            .ask(2, "tools/list", json!({}), None)?
+            .unwrap_or_default();
+        let names: Vec<&str> = tools["tools"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|tool| tool["name"].as_str())
+            .collect();
+        Ok(names.join(" "))
+    }
+
     fn turn(&mut self, session: &str, text: &str) -> Ending {
         let before = fs::read_to_string(session_file(session)).unwrap_or_default();
         let _ = fs::write(session_file(session), format!("{before}{text}\n"));
@@ -447,6 +667,21 @@ impl Harness {
                     let given = self.ask(session, &[call]);
                     self.say(session, &given.join(" "));
                 }
+                "show" | "giveup" => {
+                    let (patience, arguments) = match word {
+                        "giveup" => {
+                            let (ms, arguments) = rest.split_once(' ').unwrap_or((rest, "{}"));
+                            (Some(Duration::from_millis(ms.parse().unwrap_or(0))), arguments)
+                        }
+                        _ => (None, rest),
+                    };
+                    let said = self.show(session, arguments, patience);
+                    self.say(session, &said);
+                }
+                "tools" => {
+                    let listed = self.tools();
+                    self.say(session, &listed.unwrap_or_else(|error| format!("error: {error}")));
+                }
                 "instructions" => self.say(session, &instructions()),
                 "instructed" => self.say(session, &self.instructed.clone()),
                 "recall" => self.say(
@@ -480,6 +715,7 @@ impl Harness {
                     let blocks = self.blocks.clone();
                     self.say(session, &blocks)
                 }
+                "texts" => self.say(session, &self.texts.join("\n")),
                 "die" => process::exit(1),
                 "leave" => self.leaving = true,
                 _ => self.say(session, "fake"),

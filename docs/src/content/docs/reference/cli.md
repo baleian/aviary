@@ -90,6 +90,7 @@ resource only if it has not changed since then.
 | `--provider`, `--model` | The model: a provider, and the provider's name for the model. |
 | `--instructions`, `--instructions-file` | The agent's instructions, or a file of them. |
 | `--mcp` | An MCP server that the agent uses. Repeatable, and replaces all of them. |
+| `--a2ui` | Lets the agent draw [surfaces](./api/a2a.md#surfaces) for clients that show them; `--a2ui=false` stops it. |
 
 | Flags of `chat` | |
 | --- | --- |
