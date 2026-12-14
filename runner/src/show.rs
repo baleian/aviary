@@ -3,7 +3,8 @@
 //! standard input and output. Its tool `show` draws surfaces in the
 //! conversation, written in A2UI Express as the skill aviary-a2ui at
 //! `<skill>` tells agents. The server passes each call to the runner over the
-//! Unix socket and returns the runner's reply.
+//! Unix socket and returns the runner's reply, which for a call that waits on
+//! a surface comes once a person answers there.
 
 use std::error::Error;
 use std::io;
@@ -74,7 +75,7 @@ impl ServerHandler for Server {
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
-        _: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         if request.name != SHOW {
             return Err(ErrorData::invalid_params(
@@ -83,7 +84,13 @@ impl ServerHandler for Server {
             ));
         }
         let arguments = Value::Object(request.arguments.unwrap_or_default());
-        Ok(match ask(&self.socket, &arguments).await {
+        // Dropping the connection of a call that the harness cancels ends the
+        // runner's wait.
+        let reply = tokio::select! {
+            reply = ask(&self.socket, &arguments) => reply,
+            () = context.ct.cancelled() => Reply::Error("The call was cancelled.".to_owned()),
+        };
+        Ok(match reply {
             Reply::Text(text) => CallToolResult::success(vec![ContentBlock::text(text)]),
             Reply::Error(error) => CallToolResult::error(vec![ContentBlock::text(error)]),
         }
@@ -91,7 +98,9 @@ impl ServerHandler for Server {
     }
 }
 
-/// Passes a call to the runner and returns its reply.
+/// Passes a call to the runner and returns its reply. The connection stays
+/// open until the reply comes: the runner takes a closed connection for a
+/// cancelled call.
 async fn ask(socket: &Path, arguments: &Value) -> Reply {
     let asked = async {
         let stream = UnixStream::connect(socket).await?;
@@ -115,7 +124,10 @@ fn show(skill: &Path) -> Tool {
          than text would.
 
 Write it in A2UI Express, in an <a2ui> block, as `ui`. Before you draw, read the skill {SKILL}, \
-at {}: the rules of A2UI Express, the components and examples.",
+at {}: the rules of A2UI Express, the components and examples.
+
+`waits` names a surface on which a person answers before you go on, such as a form to fill in or \
+a draft to agree on, and show then returns their answer. Without it, show returns at once.",
         skill.display()
     );
     let input = json!({
@@ -124,6 +136,10 @@ at {}: the rules of A2UI Express, the components and examples.",
             "ui": {
                 "type": "string",
                 "description": "The surfaces to draw or change, in A2UI Express: an <a2ui> block.",
+            },
+            "waits": {
+                "type": "string",
+                "description": "The ID of a surface on which a person answers before show returns.",
             },
         },
         "required": ["ui"],

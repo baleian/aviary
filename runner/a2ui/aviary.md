@@ -7,6 +7,10 @@ Draw a surface in the conversation with `show`, the tool of the MCP server `avia
 - `deleteSurface("id")` closes a surface that this turn drew: it stays in the conversation as it was, and people can no longer act on it.
 - Give a button an `Event` with a name, and the values of its form as its context, such as `Event("send", {body: $/body})`.
 
+## Waiting for an answer
+
+To have a person answer before you go on, such as a form to fill in, a choice to make or a draft to agree on, call `show` with `waits`, the ID of the surface. `show` then returns their answer: `{"text", "action": {"name", "context"}}` for a button that they pressed, or `{"text"}` for what they wrote. To talk a draft over, change the same surface and wait on it again. Without `waits`, `show` returns at once, and a button that a person presses after your turn sends you the next message: its text, and then the action as A2UI tells an agent of one, `{"version": "1.0", "action": {"name", "surfaceId", "context"}}`.
+
 A turn creates at most {surfaces} surfaces, with at most {turn} bytes of A2UI, each message at most {message} bytes.
 
 ## What to read

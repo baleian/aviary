@@ -20,6 +20,8 @@
 //!   show <arguments>   calls show on the runner's MCP server with the JSON
 //!                      arguments, and says the text of the result, after
 //!                      "error: " if the call failed
+//!   giveup <ms> <arguments>
+//!                      calls show, and cancels the call after ms
 //!   tools              says the names of the tools of the runner's MCP server
 //!   instructions       says the contents of AVIARY_INSTRUCTIONS_FILE
 //!   instructed         says them as they were when the harness started
@@ -37,6 +39,7 @@
 //!   size               says how many bytes the prompt has
 //!   blocks             says the types of the prompt's content blocks, and
 //!                      the media type of each one that has one
+//!   texts              says the text blocks of the prompt, a line each
 //!   die                exits without answering the prompt
 //!   leave              exits after answering the prompt
 //!
@@ -80,6 +83,7 @@ fn main() {
     let mut harness = Harness {
         incoming,
         blocks: String::new(),
+        texts: Vec::new(),
         cancels: 0,
         deaf: false,
         calls: 0,
@@ -99,6 +103,8 @@ struct Harness {
     incoming: Receiver<Value>,
     /// The types of the current prompt's content blocks, as blocks says them.
     blocks: String,
+    /// The text blocks of the current prompt, as texts says them.
+    texts: Vec<String>,
     /// The session/cancel notifications received during the current turn.
     cancels: u32,
     deaf: bool,
@@ -216,6 +222,7 @@ impl Mcp {
                 "capabilities": {},
                 "clientInfo": {"name": "fake-harness", "version": "0.0.0"},
             }),
+            None,
         )?;
         mcp.send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
         Ok(mcp)
@@ -226,19 +233,39 @@ impl Mcp {
         let _ = self.input.flush();
     }
 
-    /// Sends a request and returns its result.
-    fn ask(&mut self, id: u64, method: &str, params: Value) -> Result<Value, String> {
+    /// Sends a request and returns its result, or `None` if there is none
+    /// within `patience`.
+    fn ask(
+        &mut self,
+        id: u64,
+        method: &str,
+        params: Value,
+        patience: Option<Duration>,
+    ) -> Result<Option<Value>, String> {
         self.send(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
+        let until = patience.map(|patience| Instant::now() + patience);
         loop {
-            let message = self
-                .output
-                .recv()
-                .map_err(|_| "the MCP server exited".to_owned())?;
+            let message = match until {
+                Some(until) => match self
+                    .output
+                    .recv_timeout(until.saturating_duration_since(Instant::now()))
+                {
+                    Ok(message) => message,
+                    Err(RecvTimeoutError::Timeout) => return Ok(None),
+                    Err(RecvTimeoutError::Disconnected) => {
+                        return Err("the MCP server exited".to_owned());
+                    }
+                },
+                None => self
+                    .output
+                    .recv()
+                    .map_err(|_| "the MCP server exited".to_owned())?,
+            };
             if message["id"] == id {
                 if !message["error"].is_null() {
                     return Err(format!("{method}: {}", message["error"]));
                 }
-                return Ok(message["result"].clone());
+                return Ok(Some(message["result"].clone()));
             }
         }
     }
@@ -356,6 +383,13 @@ impl Harness {
                 let session = params["sessionId"].as_str().unwrap_or_default().to_owned();
                 let text = params["prompt"][0]["text"].as_str().unwrap_or_default();
                 self.blocks = blocks(&params["prompt"]);
+                self.texts = params["prompt"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|block| block["text"].as_str())
+                    .map(str::to_owned)
+                    .collect();
                 match self.turn(&session, text) {
                     Ending::Stopped(reason) => answer(
                         id,
@@ -463,8 +497,8 @@ impl Harness {
     }
 
     /// Calls show as a tool call of the turn, and returns what the call
-    /// says.
-    fn show(&mut self, session: &str, arguments: &str) -> String {
+    /// says. Gives up on the call after `patience`, if any.
+    fn show(&mut self, session: &str, arguments: &str, patience: Option<Duration>) -> String {
         self.calls += 1;
         let call = format!("call-{}", self.calls);
         let title = env::var("AVIARY_MCP_TOOL_TITLE")
@@ -485,7 +519,19 @@ impl Harness {
             .and_then(|command| {
                 let mut mcp = Mcp::start(&command)?;
                 let params = json!({"name": "show", "arguments": arguments});
-                Ok(result(&mcp.ask(2, "tools/call", params)?))
+                match mcp.ask(2, "tools/call", params, patience)? {
+                    Some(called) => Ok(result(&called)),
+                    None => {
+                        mcp.send(json!({
+                            "jsonrpc": "2.0", "method": "notifications/cancelled",
+                            "params": {"requestId": 2, "reason": "gave up"},
+                        }));
+                        // Leaves the server time to end the call before it
+                        // is stopped.
+                        let _ = mcp.output.recv_timeout(Duration::from_millis(500));
+                        Ok("gave up".to_owned())
+                    }
+                }
             });
         let said = called.unwrap_or_else(|error| format!("error: {error}"));
         let status = if said.starts_with("error: ") {
@@ -507,7 +553,9 @@ impl Harness {
     fn tools(&self) -> Result<String, String> {
         let command = self.own.clone().ok_or("no MCP server of the runner")?;
         let mut mcp = Mcp::start(&command)?;
-        let tools = mcp.ask(2, "tools/list", json!({}))?;
+        let tools = mcp
+            .ask(2, "tools/list", json!({}), None)?
+            .unwrap_or_default();
         let names: Vec<&str> = tools["tools"]
             .as_array()
             .into_iter()
@@ -619,8 +667,15 @@ impl Harness {
                     let given = self.ask(session, &[call]);
                     self.say(session, &given.join(" "));
                 }
-                "show" => {
-                    let said = self.show(session, rest);
+                "show" | "giveup" => {
+                    let (patience, arguments) = match word {
+                        "giveup" => {
+                            let (ms, arguments) = rest.split_once(' ').unwrap_or((rest, "{}"));
+                            (Some(Duration::from_millis(ms.parse().unwrap_or(0))), arguments)
+                        }
+                        _ => (None, rest),
+                    };
+                    let said = self.show(session, arguments, patience);
                     self.say(session, &said);
                 }
                 "tools" => {
@@ -660,6 +715,7 @@ impl Harness {
                     let blocks = self.blocks.clone();
                     self.say(session, &blocks)
                 }
+                "texts" => self.say(session, &self.texts.join("\n")),
                 "die" => process::exit(1),
                 "leave" => self.leaving = true,
                 _ => self.say(session, "fake"),

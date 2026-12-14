@@ -149,6 +149,16 @@ impl Session {
         .await
     }
 
+    /// Answers the surface on which a call of show waits.
+    pub async fn answer_surface(&self, id: &str, request: &str, answer: Value) -> StatusCode {
+        self.sent(
+            self.client
+                .put(format!("{}/turns/{id}/surfaces/{request}", self.url))
+                .json(&answer),
+        )
+        .await
+    }
+
     pub async fn cancel(&self, id: &str) -> StatusCode {
         self.sent(self.client.post(format!("{}/turns/{id}/cancel", self.url)))
             .await

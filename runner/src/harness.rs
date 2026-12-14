@@ -21,7 +21,7 @@ use agent_client_protocol::v1::schema::{
     InitializeRequest, McpServer, McpServerStdio, NewSessionRequest, NoticeCapabilities,
     PromptRequest, PromptResponse, RequestPermissionOutcome, RequestPermissionRequest,
     RequestPermissionResponse, ResumeSessionRequest, SelectedPermissionOutcome, SessionId,
-    SessionNotification, SessionUpdate,
+    SessionNotification, SessionUpdate, TextContent,
 };
 use agent_client_protocol::{AcpAgent, Agent, ByteStreams, Client, Responder, V1};
 use futures::channel::mpsc;
@@ -326,10 +326,20 @@ async fn run_harness(
                     continue;
                 }
                 report.context_told.store(false, Ordering::Relaxed);
+                let mut prompt = start.prompt;
+                // The A2UI message that tells the agent of the action goes
+                // after the message's text.
+                if let Some(action) = &start.action {
+                    let text = prompt
+                        .iter()
+                        .take_while(|block| matches!(block, ContentBlock::Text(_)))
+                        .count();
+                    prompt.insert(text, ContentBlock::Text(TextContent::new(action.told())));
+                }
                 let turn = run_turn(
                     &harness,
                     &session_id,
-                    start.prompt,
+                    prompt,
                     &mut told,
                     &mut asking,
                     &report,
@@ -356,7 +366,8 @@ type Asking = (
 
 /// Sends the turn's prompt and, until the harness answers it, passes on
 /// cancellations, the harness's permission requests and their answers. The
-/// harness answers the prompt when the turn ends, also after a cancellation.
+/// harness answers the prompt when the turn ends, also after a cancellation,
+/// which ends the wait of a call of show too.
 async fn run_turn(
     harness: &ConnectionTo<Agent>,
     session: &SessionId,
@@ -373,7 +384,6 @@ async fn run_turn(
     let mut stopping = false;
     // Approval requests wait for an answer for as long as the turn runs.
     let mut waiting: Vec<Asked> = Vec::new();
-    let mut requests = 0;
     loop {
         futures::select! {
             // Fails if the harness exits mid-turn.
@@ -385,6 +395,9 @@ async fn run_turn(
                         harness.send_notification(CancelNotification::new(session.clone()))?;
                         stopping = true;
                     }
+                    // Only now, so that the harness, told to stop already,
+                    // ends the turn as cancelled.
+                    report.runner.stop_waiting("The turn was stopped.");
                     // ACP requires pending permission requests to be
                     // answered as cancelled.
                     for asked in waiting.drain(..) {
@@ -415,8 +428,7 @@ async fn run_turn(
                     ))?;
                     continue;
                 }
-                requests += 1;
-                let id = requests.to_string();
+                let id = report.runner.request();
                 report.requested(&id, &request);
                 waiting.push(Asked { id, request, responder });
             }

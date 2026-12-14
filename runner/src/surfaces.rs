@@ -17,13 +17,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 
 use crate::a2ui::{self, Rules};
 use crate::show::Reply;
-use crate::turn::Runner;
+use crate::turn::{Runner, Shown};
 
 pub const MAX_MESSAGE_BYTES: usize = 256 * 1024;
 /// For all of a turn's messages together.
@@ -40,6 +40,32 @@ pub const SKILL: &str = "aviary-a2ui";
 pub struct Show {
     /// What the call draws, in A2UI Express.
     pub ui: String,
+    /// The surface on which a person answers before the call returns.
+    #[serde(default)]
+    pub waits: Option<String>,
+}
+
+/// What a person did on a surface of an earlier turn, as the Supervisor
+/// sends it with a message: a button's action, with its context. The
+/// surface's data, if sent, is for drawing the surface again and does not
+/// reach the agent.
+#[derive(Deserialize)]
+pub struct Acted {
+    surface: String,
+    name: String,
+    #[serde(default)]
+    context: Map<String, Value>,
+}
+
+impl Acted {
+    /// Returns the A2UI message that tells an agent of the action.
+    pub fn told(&self) -> String {
+        json!({
+            "version": "1.0",
+            "action": {"name": self.name, "surfaceId": self.surface, "context": self.context},
+        })
+        .to_string()
+    }
 }
 
 /// Draws what a call of show draws in the turn, and returns each message with
@@ -50,6 +76,7 @@ pub fn take(turn: &str, show: &Show) -> Result<Vec<(String, Value)>, String> {
         message: MAX_MESSAGE_BYTES,
         turn: MAX_TURN_BYTES,
         surfaces: MAX_SURFACES,
+        waits: show.waits.as_deref(),
     };
     let messages = a2ui::draw(turn, &show.ui, &rules)?;
     Ok(messages
@@ -133,7 +160,8 @@ pub async fn listen(runner: Arc<Runner>) -> io::Result<()> {
 }
 
 /// Takes a call of show: reads its arguments as a line of JSON and writes
-/// the reply as another.
+/// the reply as another. The MCP server cancels a call by closing the
+/// connection.
 async fn called(runner: Arc<Runner>, call: UnixStream) {
     // A call's messages fit within a turn's limit, with room for the JSON
     // around them.
@@ -144,6 +172,7 @@ async fn called(runner: Arc<Runner>, call: UnixStream) {
     if read.read_line(&mut line).await.unwrap_or(0) == 0 {
         return;
     }
+    read.get_mut().set_limit(u64::MAX);
     let reply = if !line.ends_with('\n') {
         Reply::Error(format!(
             "The arguments of a call may have {MAX_TURN_BYTES} bytes."
@@ -156,7 +185,23 @@ async fn called(runner: Arc<Runner>, call: UnixStream) {
             .map_err(|error| error.to_string())
             .and_then(|show| runner.show(show))
         {
-            Ok(()) => Reply::Text("Shown.".to_owned()),
+            Ok(Shown::Now) => Reply::Text("Shown.".to_owned()),
+            Ok(Shown::Waiting {
+                turn,
+                request,
+                answered,
+            }) => {
+                let mut rest = Vec::new();
+                tokio::select! {
+                    answer = answered => answer.unwrap_or_else(|_| {
+                        Reply::Error("The turn has ended.".to_owned())
+                    }),
+                    _ = read.read_to_end(&mut rest) => {
+                        runner.unwait(&turn, Some(&request), "The call was cancelled.");
+                        return;
+                    }
+                }
+            }
             Err(error) => Reply::Error(error),
         }
     };
@@ -169,7 +214,10 @@ mod tests {
     use super::*;
 
     fn show(ui: &str) -> Show {
-        Show { ui: ui.to_owned() }
+        Show {
+            ui: ui.to_owned(),
+            waits: None,
+        }
     }
 
     /// Returns the surfaces of what the call draws in the turn.

@@ -6,6 +6,7 @@
 //!   GET  /turns/{turn}/events                streams the turn's events
 //!   POST /turns/{turn}/cancel                cancels the turn
 //!   PUT  /turns/{turn}/approvals/{request}   answers an approval request
+//!   PUT  /turns/{turn}/surfaces/{request}    answers the surface that a call waits on
 //!   PUT  /files/{path}                       writes a file of a message
 //!   …    /workspace…                         reads and changes the workspace
 //!   GET  /exec                               runs a command over a WebSocket
@@ -42,7 +43,11 @@
 //! A harness that draws surfaces also gets the runner's own MCP server,
 //! `aviary`, which it starts as `aviary-runner mcp`: the server's tool `show`
 //! draws surfaces in the conversation, and the runner checks what each call
-//! draws and reports it as events of the turn (see crate::surfaces).
+//! draws and reports it as events of the turn (see crate::surfaces). A call
+//! may wait on one of the surfaces until a person answers there: the wait is
+//! a request of the turn, numbered with its approval requests, and the answer
+//! is the call's result. A message that reports a button's action on a
+//! surface of an earlier turn tells the agent of it after the message's text.
 //!
 //! A harness reaches its MCP servers by itself: those over HTTP at their
 //! URLs, with each server's headers, and those over stdio by starting their
@@ -72,7 +77,7 @@ use serde::Deserialize;
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 
-use crate::turn::{Next, Runner, Start, Told};
+use crate::turn::{Answered, Next, Runner, Start, Told};
 
 mod a2ui;
 mod confine;
@@ -145,6 +150,7 @@ async fn serve() -> Result<(), Box<dyn Error>> {
         .route("/turns/{turn}/events", get(events))
         .route("/turns/{turn}/cancel", post(cancel))
         .route("/turns/{turn}/approvals/{request}", put(answer))
+        .route("/turns/{turn}/surfaces/{request}", put(answer_surface))
         // No limit here: the Supervisor limits a file before it passes the
         // file on.
         .route(
@@ -283,6 +289,20 @@ async fn answer(
 ) -> StatusCode {
     let option_id = answer.option_id;
     told(&runner, &id, Told::Answer { request, option_id })
+}
+
+/// Gives the answer to the call of show that waits on the request, or returns
+/// 404 if the turn is not the current turn.
+async fn answer_surface(
+    State(runner): State<Arc<Runner>>,
+    Named((id, request)): Named<(String, String)>,
+    Json(answer): Json<Answered>,
+) -> StatusCode {
+    if runner.answer_surface(&id, &request, answer) {
+        StatusCode::NO_CONTENT
+    } else {
+        StatusCode::NOT_FOUND
+    }
 }
 
 /// Sends `told` to turn `id`, or returns 404 if it is not the current turn.

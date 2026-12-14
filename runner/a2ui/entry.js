@@ -75,9 +75,10 @@ globalThis.a2ui = {
   // or without the <a2ui> tags, and returns its messages as JSON. If any of
   // it is wrong, draw takes none of it and throws what is wrong. rules is
   // JSON: the most bytes that a message and all of a turn's messages may
-  // have, and how many surfaces a turn may create.
+  // have, how many surfaces a turn may create, and the surface that the call
+  // waits on, if any.
   draw(turn, text, rules) {
-    const { message: largest, turn: most, surfaces } = JSON.parse(rules);
+    const { message: largest, turn: most, surfaces, waits } = JSON.parse(rules);
     let drawn = turns.get(turn);
     if (!drawn) {
       drawn = { state: new Turn(processor.catalogs), bytes: 0, created: 0 };
@@ -120,6 +121,11 @@ globalThis.a2ui = {
         throw new Error(`the messages of a turn may have ${most} bytes in all`);
       if (created > surfaces)
         throw new Error(`a turn may create ${surfaces} surfaces`);
+      if (waits != null && !state.surfaceIds.includes(waits)) {
+        throw new Error(
+          `waits: this turn has no surface ${JSON.stringify(waits)}`,
+        );
+      }
       return { messages, total, created };
     });
     drawn.bytes = kept.total;

@@ -26,13 +26,15 @@ const LONGEST: Duration = Duration::from_secs(10);
 const MEMORY: usize = 256 * 1024 * 1024;
 
 /// Limits on what an agent's call may draw in a turn.
-pub struct Rules {
+pub struct Rules<'a> {
     /// The most bytes that a message may have.
     pub message: usize,
     /// The most bytes that all of a turn's messages may have.
     pub turn: usize,
     /// The most surfaces that a turn may create.
     pub surfaces: usize,
+    /// The surface that the call waits on, which the turn must have.
+    pub waits: Option<&'a str>,
 }
 
 /// The SDK, loaded when an agent first draws.
@@ -138,6 +140,7 @@ pub fn draw(turn: &str, text: &str, rules: &Rules) -> Result<Vec<Value>, String>
         "message": rules.message,
         "turn": rules.turn,
         "surfaces": rules.surfaces,
+        "waits": rules.waits,
     })
     .to_string();
     let drawn: String = sdk.call("draw", &[turn, text, &rules])?;
