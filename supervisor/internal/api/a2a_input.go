@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"strconv"
 	"strings"
 	"time"
 
@@ -15,10 +16,12 @@ import (
 	"aviary/supervisor/internal/store"
 )
 
-// asked is an approval request of a turn's harness that waits for a
-// person's answer. The turn's task then requires input: its status asks with
-// text for people, with the tool call as data, and with a request of the
-// Structured Input extension for the ID of one of the options.
+// asked is a request of a turn's harness that waits for a person's answer:
+// an approval request, or a call that waits on a surface. The turn's task
+// then requires input: its status asks with text for people, and, for an
+// approval request, with the tool call as data and with a request of the
+// Structured Input extension for the ID of one of the options, or, for a
+// surface, with the surface as data.
 type asked struct {
 	ID       string          `json:"id"`
 	ToolCall json.RawMessage `json:"tool_call"`
@@ -26,6 +29,9 @@ type asked struct {
 		ID   string `json:"id"`
 		Name string `json:"name"`
 	} `json:"options"`
+	// surface is the surface on which a call waits, or empty for an
+	// approval request.
+	surface string
 	// since is when the turn began to wait.
 	since time.Time
 	// input is the request as one for a structured input, and schema the
@@ -34,16 +40,24 @@ type asked struct {
 	schema *a2a.Part
 }
 
-// waitingIn returns the approval requests of the turn's record that wait for
-// a person's answer, oldest first.
+// waitingIn returns the requests of the turn's record that wait for a
+// person's answer, oldest first.
 func waitingIn(record *events.Record) []events.Asked {
 	var waiting []events.Asked
 	for _, request := range record.Asked() {
-		if request.Request != nil && request.Answer == "" && !request.Resolved {
+		if request.Request != nil && !request.Answered() && !request.Resolved {
 			waiting = append(waiting, request)
 		}
 	}
 	return waiting
+}
+
+// askingFor returns the request of a turn that has waited since the time.
+func askingFor(request events.Asked, since time.Time) (*asked, error) {
+	if request.Surface != "" {
+		return &asked{ID: request.ID, surface: request.Surface, since: since}, nil
+	}
+	return asking(request.Request, since)
 }
 
 // asking returns the approval request, as its runner reported it, of a turn
@@ -85,8 +99,14 @@ func (a *asked) what() string {
 }
 
 // parts returns the parts that ask, before the schema of the answer: the
-// question for people after the preface, and the tool call.
+// question for people after the preface, and the tool call, or the surface.
 func (a *asked) parts(preface string) []*a2a.Part {
+	if a.surface != "" {
+		return []*a2a.Part{
+			a2a.NewTextPart(preface + "Waiting for an answer on surface " + strconv.Quote(a.surface) + "."),
+			a2a.NewDataPart(map[string]any{"surface": map[string]any{"id": a.surface}}),
+		}
+	}
 	text := preface + "Permission required: " + a.what() + "."
 	var names []string
 	for _, offered := range a.Options {
@@ -108,8 +128,11 @@ func (a *asked) parts(preface string) []*a2a.Part {
 
 // status returns the status of the turn's task while the request waits.
 func (a *asked) status(turn store.Turn, task *a2a.Task) a2a.TaskStatus {
-	message := a2a.NewMessageForTask(a2a.MessageRoleAgent, task, append(a.parts(""), a.schema)...)
-	message.Extensions = []string{structuredinput.URI}
+	message := a2a.NewMessageForTask(a2a.MessageRoleAgent, task, a.parts("")...)
+	if a.schema != nil {
+		message.Parts = append(message.Parts, a.schema)
+		message.Extensions = []string{structuredinput.URI}
+	}
 	// The same request has the same message, however often it is read.
 	message.ID = uuid.NewSHA1(turn.ID, []byte("input "+a.ID)).String()
 	at := a.since

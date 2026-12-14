@@ -61,6 +61,10 @@ drives it over the [Agent Client Protocol](https://agentclientprotocol.com)
 - **Approval.** The runner passes each `session/request_permission` on to a
   person with the harness's options, and answers with the option that the
   person picks.
+- **Waiting.** A call of `show` may wait for a person's answer on a
+  surface. The sandbox sleeps while the call waits, as it does while a
+  permission request waits, and its clocks stop with it: a harness's
+  timeout for tool calls counts only the time that it is awake.
 
 ## What the image must provide
 

@@ -38,6 +38,10 @@ const (
 	// the turn's harness, until the harness has it. It is not told to
 	// clients.
 	ApprovalAnswered = "approval.answered"
+	// SurfaceReplied holds a person's answer on the surface on which a call
+	// of the turn's harness waits, until the harness has it. It is not told
+	// to clients.
+	SurfaceReplied = "surface.replied"
 	// TurnCompleted, TurnFailed, TurnCancelled and TurnExpired report how
 	// the turn ended. One of them is the last event of every turn.
 	TurnCompleted = "turn.completed"
@@ -271,8 +275,21 @@ func (s *Streams) Answer(ctx context.Context, turnID uuid.UUID, request, optionI
 	return s.log.Announce(ctx, answerChannel, turnID)
 }
 
-// WatchAnswers calls answered for every turn announced by Answer, until ctx
-// is done. Like WatchCancels, it misses announcements while the log is
+// Reply keeps a person's answer on the surface on which a call of the turn's
+// harness waits, which the runner numbered request: the reply that the call
+// returns, the message that answered, as its sender sent it, and who sent
+// it, if callers sign in. It tells every Supervisor of it, as Answer does.
+// The first answer to a request stands.
+func (s *Streams) Reply(ctx context.Context, turnID uuid.UUID, request string, reply, message json.RawMessage, by *Person) error {
+	replied := replied{Request: request, Reply: reply, Message: message, By: by}
+	if err := s.Append(ctx, turnID, SurfaceReplied, replied); err != nil {
+		return err
+	}
+	return s.log.Announce(ctx, answerChannel, turnID)
+}
+
+// WatchAnswers calls answered for every turn announced by Answer or Reply,
+// until ctx is done. Like WatchCancels, it misses announcements while the log is
 // unreachable.
 func (s *Streams) WatchAnswers(ctx context.Context, answered func(turnID uuid.UUID)) {
 	s.log.Watch(ctx, answerChannel, answered)

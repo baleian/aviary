@@ -50,7 +50,8 @@ The operations of push notifications and of the extended card are refused.
 
 Queues the message as a turn, and returns the turn's [task](#tasks). A
 message with a `taskId` is instead the answer to an
-[approval request](#approvals) of that task.
+[approval request](#approvals) of that task, or on a [surface](#surfaces)
+on which it waits.
 
 - **The context.** A message without `contextId` begins a session of the
   agent, and the task's `contextId` is the session's ID. A message with the
@@ -147,7 +148,8 @@ turn until it has ended or waits for a person:
   a new message of the agent begins with a blank line.
 
 A stream ends after the task's last status: its end, or the status that
-asks for an [approval](#approvals). A client that loses a stream reads the
+asks for an [approval](#approvals) or for an answer on a
+[surface](#surfaces). A client that loses a stream reads the
 task again, or subscribes to it again. A caller of the
 [activity extension](../extensions/activity/v1.md) gets every event of the
 turn in the stream's events.
@@ -206,6 +208,24 @@ show surfaces, has the agent answer in text.
 A caller of the [activity extension](../extensions/activity/v1.md) gets
 what the agent draws as `surface.update` events, and as the `surface` items
 of the turn's record.
+
+**An agent may wait on a surface** until a person answers there, such as a
+form to fill in or a draft to agree on. The task is then
+`TASK_STATE_INPUT_REQUIRED`, and its status message names the surface in
+text and as data, `{"surface": {"id": "..."}}`. The answer is a message with
+the task's `taskId`, with any of:
+
+- text: what the person said;
+- a part with the A2UI `action` message of a button of that surface: a
+  `data` part with a list of A2UI messages, whose `mediaType`, or
+  `metadata.mimeType`, is `application/a2ui+json`. An answer without text
+  takes the action's `name` as its text;
+- the extension's `a2uiRendererDataModel` in its `metadata`: the surface's
+  data as the person left it, which the surface then keeps.
+
+The rest is as for an [approval](#approvals): who may answer, the first
+answer, the response, and a message that answers nothing on the surface,
+which is not taken.
 
 ## Errors
 

@@ -163,6 +163,21 @@ func TestRecord(t *testing.T) {
 			},
 		},
 		{
+			name: "an answer on a surface is an item, and the surface keeps the data that it left",
+			events: []event{
+				{surfaceUpdate, `{"id": "mail", "message": {"version": "1.0", "createSurface": {"surfaceId": "mail"}}}`},
+				{surfaceWaiting, `{"id": "mail", "request": "1"}`},
+				{SurfaceReplied, `{"request": "1", "reply": {"text": "Send"}, "message": {"messageId": "m1"}, "by": {"issuer": "i", "subject": "s"}}`},
+				{surfaceAnswered, `{"id": "mail", "request": "1", "text": "Send", "action": {"name": "send"}, "data": {"body": "Hi"}}`},
+				{messageDelta, `{"text": "Sent."}`},
+			},
+			items: []string{
+				`{"asked":true,"id":"mail","messages":[{"version":"1.0","createSurface":{"surfaceId":"mail"}},{"updateDataModel":{"path":"/","surfaceId":"mail","value":{"body":"Hi"}},"version":"1.0"}],"type":"surface"}`,
+				`{"action":{"name":"send"},"answer":{"messageId":"m1"},"answered_by":{"issuer":"i","subject":"s"},"request":"1","surface":"mail","text":"Send","type":"answer"}`,
+				`{"type":"message","text":"Sent."}`,
+			},
+		},
+		{
 			name: "other events are ignored",
 			events: []event{
 				{ApprovalAnswered, `{"id": "1", "option_id": "once"}`},
@@ -310,5 +325,45 @@ func TestRecordTellsWhatTheHarnessAsks(t *testing.T) {
 	// The answers are not items of the turn.
 	if items, err := record.Items(); err != nil || len(items) != 2 {
 		t.Errorf("items = %s, %v, want the two requests", items, err)
+	}
+}
+
+// A call that waits on a surface is a request of the turn, numbered with the
+// approval requests, which a person's reply answers.
+func TestRecordTellsWhatWaitsOnASurface(t *testing.T) {
+	turn := NewRecord()
+	add := func(kind, data string) {
+		t.Helper()
+		if _, err := turn.Add(kind, data); err != nil {
+			t.Fatalf("add %s %s: %v", kind, data, err)
+		}
+	}
+	add(surfaceUpdate, `{"id": "mail", "message": {"version": "1.0", "createSurface": {"surfaceId": "mail"}}}`)
+	// A call may wait only on a surface of its turn.
+	if _, err := turn.Add(surfaceWaiting, `{"id": "other", "request": "1"}`); err == nil {
+		t.Error("a wait on a surface that the turn did not draw is taken")
+	}
+	add(approvalRequested, `{"id": "1", "tool_call": {"id": "t1"}, "options": []}`)
+	add(surfaceWaiting, `{"id": "mail", "request": "2"}`)
+	asked := turn.Asked()
+	if len(asked) != 2 || asked[1].ID != "2" || asked[1].Surface != "mail" || asked[1].Answered() || asked[1].Resolved {
+		t.Fatalf("asked = %+v", asked)
+	}
+	// An answer to an approval request is not one on a surface, and the
+	// first reply stands.
+	add(ApprovalAnswered, `{"id": "2", "option_id": "once"}`)
+	add(SurfaceReplied, `{"request": "2", "reply": {"text": "Send"}}`)
+	add(SurfaceReplied, `{"request": "2", "reply": {"text": "Later"}}`)
+	if asked := turn.Asked()[1]; asked.Answer != "" || string(asked.Reply) != `{"text": "Send"}` {
+		t.Errorf("the wait after the answers = %+v", asked)
+	}
+	add(surfaceCancelled, `{"id": "mail", "request": "2"}`)
+	if asked := turn.Asked()[1]; !asked.Resolved {
+		t.Errorf("the wait after it was cancelled = %+v", asked)
+	}
+	for _, data := range []string{`{"id": "mail"}`, `{"id": "mail", "request": "9"}`, `{"id": "other", "request": "2"}`} {
+		if _, err := turn.Add(surfaceAnswered, data); err == nil {
+			t.Errorf("add surface.answered %s: want an error", data)
+		}
 	}
 }

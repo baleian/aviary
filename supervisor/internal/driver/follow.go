@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -45,6 +46,32 @@ type run struct {
 	givenUp *store.Failure
 	// gone is set once the session's sandbox is found gone.
 	gone bool
+	// surface is when a call began to wait on a surface, if one waits, so
+	// that the sandbox sleeps soon after.
+	surface time.Time
+}
+
+// SurfaceAwake is how long the sandbox of a turn stays awake while a call
+// waits on a surface, before it sleeps. A harness may time out a tool call
+// that waits while it is awake for a minute or less, and the time asleep
+// does not count.
+const SurfaceAwake = 10 * time.Second
+
+// waitOnSurface records that a call began to wait on a surface at the time,
+// or with zero, that none waits.
+func (r *run) waitOnSurface(at time.Time) {
+	r.mu.Lock()
+	r.surface = at
+	r.mu.Unlock()
+	poke(r.changed)
+}
+
+// surfaceWait returns when a call began to wait on a surface, or zero if
+// none waits.
+func (r *run) surfaceWait() time.Time {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.surface
 }
 
 // again is the interval between attempts to reach the runner.
@@ -89,6 +116,13 @@ func (d *Driver) run(ctx context.Context, turnID uuid.UUID, told *orders) {
 	// ctx, so that it still happens then.
 	following, leave := context.WithCancel(ctx)
 	defer leave()
+	// A call that waited on a surface when another Supervisor followed the
+	// turn waits from now.
+	if given {
+		if asked, err := d.requests(ctx, r); err == nil && waitsOnSurface(asked) {
+			r.surface = time.Now()
+		}
+	}
 	go d.watch(following, leave, r)
 
 	if runner := d.reach(ctx, following, r, given); runner != nil {
@@ -99,17 +133,29 @@ func (d *Driver) run(ctx context.Context, turnID uuid.UUID, told *orders) {
 	}
 }
 
-// watch passes cancellations and answers on to the runner, and gives the
-// turn up when it passes its deadline.
+// watch passes cancellations and answers on to the runner, puts the sandbox
+// to sleep soon after a call begins to wait on a surface, and gives the turn
+// up when it passes its deadline.
 func (d *Driver) watch(following context.Context, leave context.CancelFunc, r *run) {
 	for {
 		at, _ := d.limit(following, r)
+		sleeps := r.surfaceWait()
+		if !sleeps.IsZero() {
+			sleeps = sleeps.Add(d.config.SurfaceAwake)
+			if sleeps.Before(at) {
+				at = sleeps
+			}
+		}
 		timer := time.NewTimer(time.Until(at))
 		select {
 		case <-following.Done():
 			timer.Stop()
 			return
 		case <-timer.C:
+			if !sleeps.IsZero() && !time.Now().Before(sleeps) {
+				d.sleepWhileWaiting(following, r)
+				continue
+			}
 			// The deadline may have moved since the timer was set.
 			if at, failure := d.limit(following, r); !time.Now().Before(at) {
 				r.giveUp(failure)
@@ -133,7 +179,40 @@ func (d *Driver) watch(following context.Context, leave context.CancelFunc, r *r
 	}
 }
 
-// requests returns the approval requests of the turn's harness, as the
+// sleepWhileWaiting puts the sandbox of the turn to sleep while a call waits
+// on a surface for a person's answer, unless the answer has come or the turn
+// is cancelled.
+func (d *Driver) sleepWhileWaiting(ctx context.Context, r *run) {
+	r.waitOnSurface(time.Time{})
+	asked, err := d.requests(ctx, r)
+	if err != nil {
+		slog.ErrorContext(ctx, "read the requests of a turn", "turn", r.turn.ID, "error", err)
+		return
+	}
+	id := r.sandboxID()
+	if r.stopped() || id == "" || !waitsOnSurface(asked) || !unanswered(asked) {
+		return
+	}
+	switch err := d.suspend(ctx, r.turn.SessionID, id); {
+	case err == nil:
+		slog.InfoContext(ctx, "sandbox put to sleep while its turn waits on a surface", "turn", r.turn.ID, "sandbox", id)
+	case !errors.Is(err, sandbox.ErrNotFound):
+		slog.WarnContext(ctx, "put the sandbox of a waiting turn to sleep", "turn", r.turn.ID, "sandbox", id, "error", err)
+	}
+}
+
+// waitsOnSurface reports whether a call waits on a surface without an
+// answer.
+func waitsOnSurface(asked []events.Asked) bool {
+	for _, request := range asked {
+		if request.Surface != "" && !request.Resolved && !request.Answered() {
+			return true
+		}
+	}
+	return false
+}
+
+// requests returns the requests of the turn's harness for a person, as the
 // turn's events tell them. Once none of them waits for a person's answer,
 // the turn's wait is over.
 func (d *Driver) requests(ctx context.Context, r *run) ([]events.Asked, error) {
@@ -161,7 +240,7 @@ func (d *Driver) requests(ctx context.Context, r *run) ([]events.Asked, error) {
 // answer.
 func unanswered(asked []events.Asked) bool {
 	for _, request := range asked {
-		if !request.Resolved && request.Answer == "" {
+		if !request.Resolved && !request.Answered() {
 			return true
 		}
 	}
@@ -169,11 +248,15 @@ func unanswered(asked []events.Asked) bool {
 }
 
 // outcome returns how the wait for the requests' answers ended: with the
-// kind of the option chosen for the last request that has an answer, or as
-// cancelled if none has.
+// kind of the option chosen for the last approval request that has an
+// answer, as answered if that is an answer on a surface, or as cancelled if
+// none has an answer.
 func outcome(asked []events.Asked) string {
 	for i := len(asked) - 1; i >= 0; i-- {
-		if asked[i].Answer == "" {
+		switch {
+		case asked[i].Reply != nil:
+			return "answered"
+		case asked[i].Answer == "":
 			continue
 		}
 		var request struct {
@@ -205,10 +288,15 @@ func (d *Driver) answer(ctx context.Context, r *run) {
 		return
 	}
 	for _, request := range asked {
-		if request.Resolved || request.Answer == "" {
+		if request.Resolved || !request.Answered() {
 			continue
 		}
-		err := runner.Answer(ctx, r.turn.ID, request.ID, request.Answer)
+		var err error
+		if request.Reply != nil {
+			err = runner.AnswerSurface(ctx, r.turn.ID, request.ID, request.Reply)
+		} else {
+			err = runner.Answer(ctx, r.turn.ID, request.ID, request.Answer)
+		}
 		if err != nil && !errors.Is(err, sandbox.ErrNotFound) {
 			slog.WarnContext(ctx, "send answer to runner", "turn", r.turn.ID, "request", request.ID, "error", err)
 		}
@@ -643,6 +731,9 @@ var passed = map[string]bool{
 	"approval.requested": true,
 	"approval.resolved":  true,
 	"surface.update":     true,
+	"surface.waiting":    true,
+	"surface.answered":   true,
+	"surface.cancelled":  true,
 }
 
 // record records an event of the turn's runner. The event may have been
@@ -719,23 +810,31 @@ func (d *Driver) record(ctx context.Context, r *run, event sandbox.Event) (*endi
 		if err := d.tellContext(ctx, turn, data); err != nil {
 			return nil, err
 		}
-	case "approval.requested", "approval.resolved":
+	case "approval.requested", "approval.resolved", "surface.waiting", "surface.answered", "surface.cancelled":
 		var asked struct {
-			ID string `json:"id"`
+			ID      string  `json:"id"`
+			Request *string `json:"request"`
 		}
-		if json.Unmarshal(data, &asked) != nil || asked.ID == "" {
+		surface := strings.HasPrefix(event.Name, "surface.")
+		if json.Unmarshal(data, &asked) != nil || asked.ID == "" || surface && (asked.Request == nil || *asked.Request == "") {
 			return wrong, nil
 		}
-		if event.Name == "approval.requested" {
+		if event.Name == "approval.requested" || event.Name == "surface.waiting" {
 			// Recorded before the event is passed on, so that the sandbox
 			// of a turn that a client sees waiting may sleep.
 			if err := d.store.BeginWaiting(ctx, turn.ID); err != nil {
 				return nil, err
 			}
+			if surface {
+				r.waitOnSurface(time.Now())
+			}
 			break
 		}
 		if err := d.events.Receive(ctx, turn.ID, event.Seq, event.Name, data); err != nil {
 			return nil, err
+		}
+		if surface {
+			r.waitOnSurface(time.Time{})
 		}
 		// The request may have been the last that a person had to answer.
 		_, err := d.requests(ctx, r)

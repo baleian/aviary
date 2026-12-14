@@ -155,6 +155,13 @@ func (r *Runner) Answer(ctx context.Context, turn uuid.UUID, request, option str
 	return r.tell(ctx, http.MethodPut, path, map[string]string{"option_id": option})
 }
 
+// AnswerSurface gives the call of show that waits on request a person's
+// answer on its surface, as the call returns it.
+func (r *Runner) AnswerSurface(ctx context.Context, turn uuid.UUID, request string, reply json.RawMessage) error {
+	path := "/turns/" + turn.String() + "/surfaces/" + url.PathEscape(request)
+	return r.tell(ctx, http.MethodPut, path, reply)
+}
+
 // ErrNoRoom is returned by PutFile when the sandbox has no room for the file.
 var ErrNoRoom = errors.New("the sandbox has no room for the file")
 

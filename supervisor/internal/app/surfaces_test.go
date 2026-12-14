@@ -3,12 +3,17 @@ package app
 import (
 	"encoding/json"
 	"net/http"
+	"reflect"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
 
 	v1 "aviary/api/v1"
+	"aviary/supervisor/internal/driver"
+	"aviary/supervisor/internal/sandbox"
 )
 
 // a2uiExtension is the URI of the A2A extension of A2UI 1.0.
@@ -122,4 +127,143 @@ func TestTheSurfacesOfATurn(t *testing.T) {
 	if string(encoded) != string(want) {
 		t.Errorf("the turn's items = %s, want %s", encoded, want)
 	}
+}
+
+// created is the A2UI message with which an agent draws a surface for a mail.
+var created = map[string]any{"version": "1.0", "createSurface": map[string]any{
+	"surfaceId": "mail", "catalogId": "urn:aviary:a2ui:v1",
+	"components": []any{map[string]any{"id": "root", "component": "TextField", "label": "Body", "value": map[string]any{"path": "/body"}}},
+}}
+
+// acting returns a part that reports the action of a button on the surface,
+// as the A2A extension of A2UI has it.
+func acting(surface, name string, context map[string]any) *a2a.Part {
+	part := a2a.NewDataPart([]any{map[string]any{"version": "1.0", "action": map[string]any{
+		"name": name, "surfaceId": surface, "sourceComponentId": "send",
+		"timestamp": "2026-12-14T09:00:00Z", "context": context,
+	}}})
+	part.MediaType = "application/a2ui+json"
+	return part
+}
+
+// A call that waits on a surface holds its turn: the task requires input on
+// the surface, its sandbox sleeps soon, and a person's answer reaches the
+// call, which wakes the sandbox, and the turn goes on.
+func TestSurfacesThatWait(t *testing.T) {
+	t.Parallel()
+	aviary := install(t, func(config *driver.Config) { config.SurfaceAwake = 100 * time.Millisecond })
+	// The snapshot keeps the turn.
+	aviary.service.KeepProcesses()
+	s := aviary.supervisor()
+	remote := s.remote(s.agent(`"a2ui": true`), a2a.TransportProtocolHTTPJSON, activity)
+	waiting := sending(t, remote, showing("", "draft a mail"))
+	given := s.service.Turn(t)
+	given.Tell("started", started)
+	given.Tell("surface.update", map[string]any{"id": "mail", "message": created})
+	given.Tell("surface.waiting", map[string]string{"id": "mail", "request": "1"})
+
+	asked := waiting()
+	status := asked.Status
+	if status.State != a2a.TaskStateInputRequired || status.Message == nil || len(status.Message.Parts) != 2 ||
+		!strings.Contains(status.Message.Parts[0].Text(), `"mail"`) {
+		t.Fatalf("status of the waiting task = %+v", status)
+	}
+	if data, _ := status.Message.Parts[1].Data().(map[string]any); !reflect.DeepEqual(data, map[string]any{"surface": map[string]any{"id": "mail"}}) {
+		t.Errorf("the status names the surface as %v", status.Message.Parts[1].Data())
+	}
+	record, _ := asked.Metadata[activity].(map[string]any)
+	if surfaces, _ := record["surfaces"].([]any); !slices.Equal(surfaces, []any{"mail"}) {
+		t.Errorf("the record's surfaces that wait = %v", record["surfaces"])
+	}
+	eventually(t, "the sandbox of the waiting turn sleeps", func() bool {
+		return s.service.State(given.Sandbox) == sandbox.Asleep
+	})
+
+	// A message without text or an action of the surface is asked again.
+	for _, wrong := range []*a2a.Message{
+		a2a.NewMessageForTask(a2a.MessageRoleUser, asked, a2a.NewDataPart(map[string]any{"note": 1})),
+		a2a.NewMessageForTask(a2a.MessageRoleUser, asked, acting("other", "send", nil)),
+	} {
+		again := sending(t, remote, wrong)()
+		if again.Status.State != a2a.TaskStateInputRequired || !strings.Contains(again.Status.Message.Parts[0].Text(), "not taken") {
+			t.Errorf("status after a wrong answer = %+v", again.Status)
+		}
+	}
+
+	// A button's action, with the surface's data as the person left it.
+	answer := a2a.NewMessageForTask(a2a.MessageRoleUser, asked, a2a.NewTextPart("Send"), acting("mail", "send", map[string]any{"body": "Hi, Kim"}))
+	answer.Metadata = map[string]any{"a2uiRendererDataModel": map[string]any{
+		"version": "1.0", "surfaces": map[string]any{"mail": map[string]any{"body": "Hi, Kim"}},
+	}}
+	ended := sending(t, remote, answer)
+	request, reply := given.Replied(t)
+	want := `{"text":"Send","action":{"name":"send","context":{"body":"Hi, Kim"}},"data":{"body":"Hi, Kim"}}`
+	if request != "1" || string(reply) != want {
+		t.Errorf("the call was given %s for request %q, want %s", reply, request, want)
+	}
+	if state := s.service.State(given.Sandbox); state != sandbox.Running {
+		t.Errorf("sandbox state after the answer = %s", state)
+	}
+	given.Tell("surface.answered", map[string]any{
+		"id": "mail", "request": "1", "text": "Send",
+		"action": map[string]any{"name": "send", "context": map[string]any{"body": "Hi, Kim"}}, "data": map[string]any{"body": "Hi, Kim"},
+	})
+	given.Tell("message.delta", map[string]string{"text": "Sent."})
+	given.Tell("finished", finished)
+	done := ended()
+	if done.Status.State != a2a.TaskStateCompleted || said(done) != "Sent." {
+		t.Errorf("task after the answer = %+v, says %q", done.Status, said(done))
+	}
+	// The record has the answer, and the task's history the message that
+	// gave it.
+	read := task(t, remote, asked.ID)
+	record, _ = read.Metadata[activity].(map[string]any)
+	items, _ := record["items"].([]any)
+	if len(items) != 3 {
+		t.Fatalf("the turn's items = %v", items)
+	}
+	if answered, _ := items[1].(map[string]any); answered["type"] != "answer" || answered["text"] != "Send" || answered["surface"] != "mail" {
+		t.Errorf("the item of the answer = %v", items[1])
+	}
+	if !slices.ContainsFunc(read.History, func(message *a2a.Message) bool { return message.ID == answer.ID }) {
+		t.Errorf("the task's history = %+v, want the answer", read.History)
+	}
+}
+
+// A stream ends where a call waits on a surface, and tells the wait.
+func TestSurfacesThatWaitInStreams(t *testing.T) {
+	t.Parallel()
+	s := install(t).supervisor()
+	remote := s.remote(s.agent(`"a2ui": true`), a2a.TransportProtocolHTTPJSON, activity)
+	stream := receiving(t, remote.SendStreamingMessage(t.Context(), &a2a.SendMessageRequest{Message: showing("", "draft a mail")}))
+	first := expect[*a2a.Task](stream)
+	given := s.service.TurnWith(t, string(first.ID))
+	given.Tell("started", started)
+	expect[*a2a.TaskStatusUpdateEvent](stream)
+	given.Tell("surface.update", map[string]any{"id": "mail", "message": created})
+	expect[*a2a.TaskStatusUpdateEvent](stream)
+	given.Tell("surface.waiting", map[string]string{"id": "mail", "request": "1"})
+	asking := expect[*a2a.TaskStatusUpdateEvent](stream)
+	if asking.Status.State != a2a.TaskStateInputRequired || toldIn(t, asking.Metadata) != "surface.waiting" {
+		t.Errorf("status = %+v, telling %q", asking.Status, toldIn(t, asking.Metadata))
+	}
+	stream.ended()
+
+	answer := a2a.NewMessageForTask(a2a.MessageRoleUser, first, a2a.NewTextPart("Make it shorter."))
+	resumed := receiving(t, remote.SendStreamingMessage(t.Context(), &a2a.SendMessageRequest{Message: answer}))
+	if task := expect[*a2a.Task](resumed); task.Status.State != a2a.TaskStateWorking {
+		t.Errorf("task after the answer = %+v", task.Status)
+	}
+	if request, reply := given.Replied(t); request != "1" || string(reply) != `{"text":"Make it shorter."}` {
+		t.Errorf("the call was given %s for request %q", reply, request)
+	}
+	given.Tell("surface.answered", map[string]string{"id": "mail", "request": "1", "text": "Make it shorter."})
+	if answered := expect[*a2a.TaskStatusUpdateEvent](resumed); toldIn(t, answered.Metadata) != "surface.answered" {
+		t.Errorf("event after the answer tells %q", toldIn(t, answered.Metadata))
+	}
+	given.Tell("finished", finished)
+	if last := expect[*a2a.TaskStatusUpdateEvent](resumed); last.Status.State != a2a.TaskStateCompleted {
+		t.Errorf("last status = %+v", last.Status)
+	}
+	resumed.ended()
 }
