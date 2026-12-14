@@ -2,6 +2,7 @@ import { Dialog } from "@base-ui/react/dialog";
 import { useQuery } from "@tanstack/react-query";
 import { ChevronLeft, ChevronRight, Download, X } from "lucide-react";
 import {
+  type CSSProperties,
   useCallback,
   useEffect,
   useEffectEvent,
@@ -155,6 +156,7 @@ export function Viewer({
               <Picture
                 file={file}
                 bytes={read.data.bytes}
+                fills
                 onFact={(says) => setFact({ of: file.key, says })}
                 onBroken={() => setBroken(file.key)}
               />
@@ -195,14 +197,18 @@ export function Viewer({
 
 // A picture, as large as fits. One that is shown smaller than it is shows
 // as large as it is when it is pressed, and fits again when pressed again.
+// With fills, one that is smaller than what it is in is drawn larger too:
+// as high as there is room for, unless it is too wide for that.
 export function Picture({
   file,
   bytes,
+  fills = false,
   onFact,
   onBroken,
 }: {
   file: Pick<Shown, "name" | "kind">;
   bytes: Blob;
+  fills?: boolean;
   onFact?: (says: string) => void;
   onBroken: () => void;
 }) {
@@ -220,15 +226,26 @@ export function Picture({
   );
   const [shrunk, setShrunk] = useState(false);
   const [whole, setWhole] = useState(false);
+  // How wide the picture is for its height, once it is read.
+  const [ratio, setRatio] = useState<number>();
   return (
     <img
       ref={show}
       className={styles.picture}
       data-size={whole ? "whole" : shrunk ? "shrunk" : undefined}
+      data-fit={fills ? (ratio ? "fill" : "unknown") : undefined}
+      style={
+        fills && ratio
+          ? ({ "--ratio": String(ratio) } as CSSProperties)
+          : undefined
+      }
       alt={file.name}
       onLoad={({ currentTarget: image }) => {
         onFact?.(`${image.naturalWidth} × ${image.naturalHeight}`);
         setShrunk(image.naturalWidth > image.clientWidth + 1);
+        // One that does not tell is drawn in a square.
+        const shape = image.naturalWidth / image.naturalHeight;
+        setRatio(Number.isFinite(shape) && shape > 0 ? shape : 1);
       }}
       onError={onBroken}
       onClick={() => (shrunk || whole) && setWhole(!whole)}

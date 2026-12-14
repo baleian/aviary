@@ -664,13 +664,33 @@ test("shows what an agent gives that is not text: a picture, and where something
   );
   expect(await screen.findByRole("dialog", { name: "image.svg" })).toBeTruthy();
   await user.keyboard("{Escape}");
-  // The picture that a tool showed is under the line of its call.
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  // The picture that a tool showed is drawn itself under the steps that
+  // are folded, and opens over the window, where it is saved.
+  const steps = within(session).getByText("1 step").closest("details")!;
+  const drawn = within(session).getByRole("list", { name: "Pictures" });
+  expect(steps.contains(drawn)).toBe(false);
+  const picture = await within(drawn).findByRole("button", {
+    name: "Open image.svg",
+  });
+  expect(picture.textContent).toBe("");
+  expect(picture.querySelector("img")).toBeTruthy();
+  await user.click(picture);
+  const viewer = await screen.findByRole("dialog", { name: "image.svg" });
+  expect(within(viewer).getByRole("button", { name: "Save" })).toBeTruthy();
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  // Open, the steps have it under the line of its call, which has nothing
+  // else to show.
   await user.click(within(session).getByText("1 step"));
-  const call = within(session).getByText("render_chart").closest("details")!;
-  await user.click(within(call).getByText("Call"));
-  expect(
-    within(call).getByRole("button", { name: "Open image.svg" }),
-  ).toBeTruthy();
+  const [under, ...more] = within(session).getAllByRole("list", {
+    name: "Pictures",
+  });
+  expect(more).toHaveLength(0);
+  expect(steps.contains(under!)).toBe(true);
+  expect(within(steps).getByText("render_chart").closest("details")).toBe(
+    steps,
+  );
 });
 
 test("answers what a turn asks, and the turn goes on", async () => {

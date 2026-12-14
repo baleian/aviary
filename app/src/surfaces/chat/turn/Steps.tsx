@@ -1,11 +1,13 @@
 import { ChevronRight } from "lucide-react";
-import { memo, type MouseEvent, useMemo, useState } from "react";
+import { Fragment, memo, type MouseEvent, useMemo, useState } from "react";
 import type { Approval, Item, ToolCall } from "../../../client/api.ts";
 import { Dot } from "../../../ui/Dot.tsx";
 import { Icon } from "../../../ui/Icon.tsx";
 import { Tick } from "../../../ui/Tick.tsx";
 import { Carried } from "../files/Carried.tsx";
-import { given } from "../files/shown.ts";
+import { Pictures } from "../files/Pictures.tsx";
+import { given, type Shown } from "../files/shown.ts";
+import { Viewer } from "../files/Viewer.tsx";
 import { changeOf, shownBy } from "./change.ts";
 import { Counts, Diff } from "./Diff.tsx";
 import styles from "./Steps.module.css";
@@ -13,9 +15,13 @@ import { about, textOf, verbOf } from "./tool.ts";
 
 // What the agent thought and did between two things that it said, folded
 // into a line that tells how much it was: under it, a line for each thing
-// that it thought, called or asked. A thought alone is its own line. live
-// tells that the last of the items is what the turn tells now, over that
-// the turn has ended, and of tells the calls from those of other turns.
+// that it thought, called or asked. A thought alone is its own line. The
+// pictures that the calls showed are drawn whether anything is folded or
+// not: each under the line of its call, or all under the line that the
+// work is folded into. open tells whether the work shows open, until the
+// person opens or folds it, live that the last of the items is what the
+// turn tells now, and over that the turn has ended. of tells the calls
+// from those of other turns.
 export function Work({
   items,
   of,
@@ -29,32 +35,101 @@ export function Work({
   live: boolean;
   over: boolean;
 }) {
+  const [shown, setShown] = useState(open);
+  const [was, setWas] = useState(open);
+  if (was !== open) {
+    setWas(open);
+    setShown(open);
+  }
+  // The pictures of the calls, and the one that is open over the window,
+  // by its key.
+  const pictures = useMemo(
+    () =>
+      items.flatMap((item, index) =>
+        item.type === "tool_call"
+          ? filesOf(item, `${of}:${index}`).pictures
+          : [],
+      ),
+    [items, of],
+  );
+  const [viewed, setViewed] = useState<string>();
+  const at = pictures.findIndex((file) => file.key === viewed);
   const [only] = items;
   if (items.length === 1 && only?.type === "thought") {
     return <Thought text={only.text ?? ""} live={live} alone />;
   }
   const steps = items.filter((item) => item.type === "tool_call").length;
   return (
-    <details className={styles.work} open={open}>
-      <summary>
-        {steps === 0 ? "Thought" : steps === 1 ? "1 step" : `${steps} steps`}
-        <Icon glyph={ChevronRight} size={14} />
-      </summary>
-      {items.map((item, index) =>
-        item.type === "thought" ? (
-          <Thought
-            key={index}
-            text={item.text ?? ""}
-            live={live && index === items.length - 1}
-          />
-        ) : item.type === "tool_call" ? (
-          <Step key={index} call={item} of={`${of}:${index}`} over={over} />
-        ) : item.type === "approval" ? (
-          <Asked key={index} request={item} />
-        ) : null,
+    <>
+      <details
+        className={styles.work}
+        open={shown}
+        onToggle={({ currentTarget }) => setShown(currentTarget.open)}
+      >
+        {/* The pictures move as the line opens or folds, not after. */}
+        <summary
+          onClick={(event) => {
+            event.preventDefault();
+            setShown(!shown);
+          }}
+        >
+          {steps === 0 ? "Thought" : steps === 1 ? "1 step" : `${steps} steps`}
+          <Icon glyph={ChevronRight} size={14} />
+        </summary>
+        {items.map((item, index) =>
+          item.type === "thought" ? (
+            <Thought
+              key={index}
+              text={item.text ?? ""}
+              live={live && index === items.length - 1}
+            />
+          ) : item.type === "tool_call" ? (
+            <Fragment key={index}>
+              <Step call={item} of={`${of}:${index}`} over={over} />
+              {shown && (
+                <Pictures
+                  files={filesOf(item, `${of}:${index}`).pictures}
+                  className={styles.drawn}
+                  onOpen={setViewed}
+                />
+              )}
+            </Fragment>
+          ) : item.type === "approval" ? (
+            <Asked key={index} request={item} />
+          ) : null,
+        )}
+      </details>
+      {!shown && <Pictures files={pictures} onOpen={setViewed} />}
+      {at >= 0 && (
+        <Viewer
+          files={pictures}
+          at={at}
+          saves
+          onMove={(to) => setViewed(pictures[to]!.key)}
+          onClose={() => setViewed(undefined)}
+        />
       )}
-    </details>
+    </>
   );
+}
+
+// What a call shows that is not text, as files, with the pictures apart
+// from the rest. A call is read once: one that is as it was is the same.
+const read = new WeakMap<ToolCall, { pictures: Shown[]; others: Shown[] }>();
+
+function filesOf(call: ToolCall, of: string) {
+  let files = read.get(call);
+  if (!files) {
+    const all = (call.content ?? []).flatMap(
+      (piece, index) => given(piece, `${of}:${index}`) ?? [],
+    );
+    files = {
+      pictures: all.filter((file) => file.kind.view === "image"),
+      others: all.filter((file) => file.kind.view !== "image"),
+    };
+    read.set(call, files);
+  }
+  return files;
 }
 
 // How many lines of a thought show while it is told.
@@ -132,11 +207,11 @@ const Thought = memo(function Thought({
 });
 
 // A call of a tool in a line: how it went, what the tool does, and what it
-// was called on. A line whose call shows something opens to show it. over
-// tells that the turn has ended, when a call that did not end is not going
-// on, and of tells the call from those of other turns. A call that is as
-// it was is not drawn again, which a turn that goes on is for every piece
-// that it is told.
+// was called on. A line whose call shows something opens to show it, but
+// for its pictures, which are drawn apart. over tells that the turn has
+// ended, when a call that did not end is not going on, and of tells the
+// call from those of other turns. A call that is as it was is not drawn
+// again, which a turn that goes on is for every piece that it is told.
 export const Step = memo(function Step({
   call,
   of,
@@ -147,14 +222,8 @@ export const Step = memo(function Step({
   over: boolean;
 }) {
   const shown = textOf(call);
-  // What the call shows that is not text, as a picture that a tool took.
-  const files = useMemo(
-    () =>
-      (call.content ?? []).flatMap(
-        (piece, index) => given(piece, `${of}:${index}`) ?? [],
-      ),
-    [call.content, of],
-  );
+  // What the call shows that is not text, such as a file that a tool made.
+  const files = filesOf(call, of).others;
   // The files that the call changed, each with its change.
   const changes = useMemo(
     () =>

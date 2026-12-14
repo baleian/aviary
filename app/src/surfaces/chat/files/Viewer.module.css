@@ -57,8 +57,10 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* The file is in the middle while it fits, and scrolls when it does not. */
+/* The file is in the middle while it fits, and scrolls when it does not. A
+   picture is as large as there is room for in it. */
 .body {
+  container-type: size;
   display: grid;
   flex: 1;
   grid-template: minmax(0, 1fr) / minmax(0, 1fr);
@@ -91,11 +93,22 @@
     0 0 0 1px var(--line),
     var(--shadow-popover);
 
+  /* A picture that fills where it is shows once its shape is known, not
+     first as large as it is. */
+  &[data-fit="unknown"] {
+    visibility: hidden;
+  }
+
+  &[data-fit="fill"] {
+    width: min(100cqw, 100cqh * var(--ratio));
+  }
+
   &[data-size="shrunk"] {
     cursor: zoom-in;
   }
 
   &[data-size="whole"] {
+    width: auto;
     max-width: none;
     max-height: none;
     cursor: zoom-out;

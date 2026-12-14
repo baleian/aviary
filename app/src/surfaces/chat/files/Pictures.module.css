@@ -1,0 +1,56 @@
+/* Pictures one under another, from the start of the line. */
+.pictures {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  max-width: 100%;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+
+  & li {
+    display: flex;
+    min-width: 0;
+    max-width: 100%;
+  }
+}
+
+/* A picture that opens when it is pressed. */
+.picture {
+  position: relative;
+  display: block;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-card);
+  background: none;
+  cursor: zoom-in;
+
+  & img {
+    display: block;
+    max-width: 100%;
+    height: auto;
+    border-radius: inherit;
+  }
+
+  /* A picture as light as the page keeps an edge, and the pointer on it
+     darkens it a little. */
+  &::after {
+    position: absolute;
+    border-radius: inherit;
+    box-shadow: inset 0 0 0 1px var(--line);
+    content: "";
+    inset: 0;
+    pointer-events: none;
+    transition: background var(--fast) var(--ease);
+  }
+
+  &:hover::after {
+    background: color-mix(in srgb, var(--ink-1) 4%, transparent);
+  }
+
+  &:active::after {
+    background: color-mix(in srgb, var(--ink-1) 8%, transparent);
+  }
+}
