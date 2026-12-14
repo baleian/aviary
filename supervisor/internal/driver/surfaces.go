@@ -1,6 +1,10 @@
 package driver
 
-import "encoding/json"
+import (
+	"encoding/json"
+
+	"aviary/supervisor/internal/sandbox"
+)
 
 // AgentCatalog is the A2UI catalog that agents draw with.
 const AgentCatalog = "urn:aviary:a2ui:v1"
@@ -48,4 +52,46 @@ func Shows(message json.RawMessage) bool {
 		}
 	}
 	return false
+}
+
+// a2uiType is the media type of a part that carries A2UI messages.
+const a2uiType = "application/a2ui+json"
+
+// actionOf returns the action of a button on a surface of an earlier turn
+// that the message reports, if it reports one: in an A2UI message of a part
+// of the A2UI type.
+func actionOf(message json.RawMessage) *sandbox.Action {
+	var sent struct {
+		Parts []struct {
+			Data      json.RawMessage `json:"data"`
+			MediaType string          `json:"mediaType"`
+			Metadata  struct {
+				MimeType string `json:"mimeType"`
+			} `json:"metadata"`
+		} `json:"parts"`
+	}
+	if json.Unmarshal(message, &sent) != nil {
+		return nil
+	}
+	for _, part := range sent.Parts {
+		if part.MediaType != a2uiType && part.Metadata.MimeType != a2uiType {
+			continue
+		}
+		var said []struct {
+			Action *struct {
+				Name    string         `json:"name"`
+				Surface string         `json:"surfaceId"`
+				Context map[string]any `json:"context"`
+			} `json:"action"`
+		}
+		if json.Unmarshal(part.Data, &said) != nil {
+			continue
+		}
+		for _, each := range said {
+			if each.Action != nil {
+				return &sandbox.Action{Surface: each.Action.Surface, Name: each.Action.Name, Context: each.Action.Context}
+			}
+		}
+	}
+	return nil
 }

@@ -141,6 +141,9 @@ type Turn struct {
 	BatchMilliseconds int64 `json:"batch_milliseconds"`
 	// Surfaces reports whether the agent draws surfaces in the turn.
 	Surfaces bool `json:"surfaces"`
+	// Action is the action of a button on a surface that the turn's message
+	// reports, if it reports one.
+	Action json.RawMessage `json:"action"`
 
 	closed chan struct{}
 

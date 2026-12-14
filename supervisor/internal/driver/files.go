@@ -132,7 +132,8 @@ type piece struct {
 // file's bytes are a picture or a sound by their media type, and else an
 // embedded resource; a file that the message names is written into the
 // sandbox, and a link names it there; an address elsewhere is a link; and
-// data is a text block with its JSON. It reports false if the store does not
+// data is a text block with its JSON, but A2UI messages, of which the runner
+// tells the agent the action. It reports false if the store does not
 // have the message, and returns ErrNotFound from package objects if the
 // object storage no longer has a file that a part names.
 func (d *Driver) plan(ctx context.Context, message json.RawMessage) ([]piece, bool, error) {
@@ -144,6 +145,9 @@ func (d *Driver) plan(ctx context.Context, message json.RawMessage) ([]piece, bo
 			Data      json.RawMessage `json:"data"`
 			Filename  string          `json:"filename"`
 			MediaType string          `json:"mediaType"`
+			Metadata  struct {
+				MimeType string `json:"mimeType"`
+			} `json:"metadata"`
 		} `json:"parts"`
 	}
 	if message == nil || json.Unmarshal(message, &sent) != nil {
@@ -190,6 +194,10 @@ func (d *Driver) plan(ctx context.Context, message json.RawMessage) ([]piece, bo
 				name = fmt.Sprintf("part-%d", i+1)
 			}
 			block = blockOf(*part.Raw, name, part.MediaType)
+		case part.Data != nil && (part.MediaType == a2uiType || part.Metadata.MimeType == a2uiType):
+			// The agent is told of an A2UI action after the message's text,
+			// as an A2UI message.
+			continue
 		case part.Data != nil:
 			block = map[string]any{"type": "text", "text": string(part.Data)}
 		default:

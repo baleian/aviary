@@ -2,6 +2,7 @@ package app
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"reflect"
 	"slices"
@@ -113,20 +114,41 @@ func TestTheSurfacesOfATurn(t *testing.T) {
 		"components": []any{map[string]any{"id": "root", "component": "Stat", "label": "Runs", "value": 3}},
 	}}
 	given.Tell("surface.update", map[string]any{"id": "runs", "message": created})
-	if told := expect[*a2a.TaskStatusUpdateEvent](stream); toldIn(t, told.Metadata) != "surface.update" {
-		t.Errorf("the event of the stream tells %q", toldIn(t, told.Metadata))
+	// The stream tells the message as the A2A extension of A2UI has it.
+	told := expect[*a2a.TaskStatusUpdateEvent](stream)
+	if toldIn(t, told.Metadata) != "surface.update" || told.Status.State != a2a.TaskStateWorking || !drawsIn(told.Status.Message, created) {
+		t.Errorf("the event of the stream = %+v, telling %q", told.Status, toldIn(t, told.Metadata))
 	}
 	given.Tell("finished", finished)
 	expect[*a2a.TaskStatusUpdateEvent](stream)
 	stream.ended()
 
-	record, _ := task(t, remote, first.ID).Metadata[activity].(map[string]any)
+	read := task(t, remote, first.ID)
+	record, _ := read.Metadata[activity].(map[string]any)
 	items, _ := record["items"].([]any)
 	encoded, _ := json.Marshal(items)
 	want, _ := json.Marshal([]any{map[string]any{"type": "surface", "id": "runs", "messages": []any{created}}})
 	if string(encoded) != string(want) {
 		t.Errorf("the turn's items = %s, want %s", encoded, want)
 	}
+	// The task's history has a message of the agent with the surface.
+	if history := read.History; len(history) != 2 || history[1].Role != a2a.MessageRoleAgent || !drawsIn(history[1], created) {
+		t.Errorf("the task's history = %+v", history)
+	}
+}
+
+// drawsIn reports whether the message draws on a surface with the A2UI
+// messages, as the A2A extension of A2UI has it: a part of the A2UI type with
+// a list of them.
+func drawsIn(message *a2a.Message, messages ...any) bool {
+	if message == nil || len(message.Parts) != 1 {
+		return false
+	}
+	part := message.Parts[0]
+	encoded, _ := json.Marshal(part.Data())
+	want, _ := json.Marshal(messages)
+	return part.MediaType == "application/a2ui+json" && part.Metadata["mimeType"] == "application/a2ui+json" &&
+		string(encoded) == string(want)
 }
 
 // created is the A2UI message with which an agent draws a surface for a mail.
@@ -266,4 +288,68 @@ func TestSurfacesThatWaitInStreams(t *testing.T) {
 		t.Errorf("last status = %+v", last.Status)
 	}
 	resumed.ended()
+}
+
+// A button of a surface that its agent did not wait on outlasts the turn:
+// a message that reports its action on the surface of an ended task of the
+// context is the context's next, whose agent is told of the action after the
+// message's text.
+func TestButtonsAfterTheirTurn(t *testing.T) {
+	t.Parallel()
+	s := install(t).supervisor()
+	agent := s.agent(`"a2ui": true`)
+	remote := s.remote(agent, a2a.TransportProtocolHTTPJSON)
+	// draw runs a turn of the context that draws the surface, waiting on it
+	// if waits, and returns its task.
+	draw := func(contextID, surface string, waits bool) *a2a.Task {
+		t.Helper()
+		sent := tell(t, remote, showing(contextID, "draw "+surface))
+		given := s.service.TurnWith(t, string(sent.ID))
+		given.Tell("started", started)
+		given.Tell("surface.update", map[string]any{"id": surface, "message": map[string]any{
+			"version": "1.0", "createSurface": map[string]any{"surfaceId": surface, "catalogId": "urn:aviary:a2ui:v1"},
+		}})
+		if waits {
+			given.Tell("surface.waiting", map[string]string{"id": surface, "request": "1"})
+			given.Tell("surface.cancelled", map[string]string{"id": surface, "request": "1"})
+		}
+		given.Tell("finished", finished)
+		eventually(t, "the turn ends", func() bool { return task(t, remote, sent.ID).Status.State == a2a.TaskStateCompleted })
+		return sent
+	}
+	churn := draw("", "churn", false)
+	form := draw(churn.ContextID, "form", true)
+	other := draw("", "elsewhere", false)
+
+	pressing := func(on *a2a.Task, surface string) *a2a.Message {
+		message := showing(churn.ContextID, "Win back the trials")
+		message.Parts = append(message.Parts, acting(surface, "win_back", map[string]any{"segment": "trial"}))
+		message.ReferenceTasks = []a2a.TaskID{on.ID}
+		return message
+	}
+	pressed := tell(t, remote, pressing(churn, "churn"))
+	given := s.service.TurnWith(t, string(pressed.ID))
+	if string(given.Action) != `{"surface":"churn","name":"win_back","context":{"segment":"trial"}}` || given.Text != "Win back the trials" ||
+		len(given.Prompt) != 1 {
+		t.Errorf("the turn of the press has the action %s and the prompt %s", given.Action, given.Prompt)
+	}
+	given.Tell("started", started)
+	given.Tell("finished", finished)
+	eventually(t, "the turn ends", func() bool { return task(t, remote, pressed.ID).Status.State == a2a.TaskStateCompleted })
+
+	twice := pressing(churn, "churn")
+	twice.Parts = append(twice.Parts, acting("churn", "again", nil))
+	alone := pressing(churn, "churn")
+	alone.ReferenceTasks = nil
+	for name, message := range map[string]*a2a.Message{
+		"two actions":                          twice,
+		"no task named":                        alone,
+		"a surface that its task waited on":    pressing(form, "form"),
+		"a surface that its task did not draw": pressing(churn, "form"),
+		"a task of another context":            pressing(other, "elsewhere"),
+	} {
+		if _, err := remote.SendMessage(t.Context(), &a2a.SendMessageRequest{Message: message}); !errors.Is(err, a2a.ErrInvalidParams) {
+			t.Errorf("%s: %v, want InvalidParamsError", name, err)
+		}
+	}
 }

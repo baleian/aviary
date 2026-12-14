@@ -1,12 +1,17 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"strconv"
 	"strings"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
+	"github.com/google/uuid"
 
 	"aviary/supervisor/internal/driver"
+	"aviary/supervisor/internal/store"
 )
 
 // The surfaces that an agent draws go over A2A as the A2A extension of A2UI
@@ -110,4 +115,82 @@ func (a *asked) heard(task *a2a.Task, message *a2a.Message) (json.RawMessage, *a
 	}
 	encoded, err := json.Marshal(answer)
 	return encoded, nil, err
+}
+
+// drawn returns the agent's message that draws on a surface: a part of the
+// A2UI type with the A2UI messages, which the part says it is both as A2A
+// 1.0 and as the extension have it. key tells the message from the others of
+// its turn, so that the same message has the same ID however often it is
+// read.
+func drawn(turn store.Turn, task *a2a.Task, key string, messages []json.RawMessage) *a2a.Message {
+	var data []any
+	for _, message := range messages {
+		var value any
+		// The messages are the Supervisor's own records.
+		_ = json.Unmarshal(message, &value)
+		data = append(data, value)
+	}
+	part := a2a.NewDataPart(data)
+	part.MediaType = a2uiType
+	part.SetMeta("mimeType", a2uiType)
+	said := a2a.NewMessageForTask(a2a.MessageRoleAgent, task, part)
+	said.Extensions = []string{a2uiExtension}
+	said.ID = uuid.NewSHA1(turn.ID, []byte(key)).String()
+	return said
+}
+
+// acted checks the action that the message reports on a surface of an
+// earlier task, if it reports one: the press of a button that outlasts its
+// turn. The message names the task, alone, in referenceTaskIds: an ended
+// task of the message's context, whose turn drew the surface and did not wait
+// on it.
+func (h a2aHandler) acted(ctx context.Context, message *a2a.Message, session uuid.UUID) error {
+	actions := actionsIn(message)
+	if len(actions) == 0 {
+		return nil
+	}
+	invalid := func(why string) error { return a2a.NewError(a2a.ErrInvalidParams, why) }
+	surface, _ := actions[0]["surfaceId"].(string)
+	name, _ := actions[0]["name"].(string)
+	switch {
+	case len(actions) > 1:
+		return invalid("the message reports more than one action")
+	case surface == "" || name == "":
+		return invalid("an action has a name and a surfaceId")
+	case session == uuid.Nil || len(message.ReferenceTasks) != 1:
+		return invalid("a message that reports an action names the task of its surface, alone, in referenceTaskIds")
+	}
+	turn, _, err := h.turnOf(ctx, message.ReferenceTasks[0])
+	switch {
+	case errors.Is(err, errNoTask):
+		return invalid("referenceTaskIds names no task of the agent")
+	case err != nil:
+		return err
+	case turn.SessionID != session || turn.EndedAt == nil:
+		return invalid("referenceTaskIds names an ended task of the message's context")
+	}
+	record, _, err := h.events.Record(ctx, turn.ID)
+	if err != nil {
+		return err
+	}
+	items, err := itemsOf(ctx, h.store, turn, record)
+	if err != nil {
+		return err
+	}
+	for _, encoded := range items {
+		var item struct {
+			Type, ID string
+			Asked    bool
+		}
+		// The items are the Supervisor's own records.
+		_ = json.Unmarshal(encoded, &item)
+		if item.Type != "surface" || item.ID != surface {
+			continue
+		}
+		if item.Asked {
+			return invalid("the task waited on the surface, which takes no answer once its task has ended")
+		}
+		return nil
+	}
+	return invalid("the task drew no surface " + strconv.Quote(surface))
 }

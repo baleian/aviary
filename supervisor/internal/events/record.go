@@ -28,11 +28,13 @@ const (
 	surfaceCancelled  = "surface.cancelled"
 )
 
+// SurfaceUpdate tells an A2UI message that the agent drew on a surface.
 // SurfaceWaiting reports that a call of the turn's harness waits on a
 // surface for a person's answer. SurfaceAnswered and SurfaceCancelled report
 // that it no longer waits: the harness has the answer, or the call ended
 // without one.
 const (
+	SurfaceUpdate    = surfaceUpdate
 	SurfaceWaiting   = surfaceWaiting
 	SurfaceAnswered  = surfaceAnswered
 	SurfaceCancelled = surfaceCancelled

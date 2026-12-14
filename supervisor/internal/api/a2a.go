@@ -240,6 +240,9 @@ func (h a2aHandler) accept(ctx context.Context, request *a2a.SendMessageRequest)
 		}
 		parent = &calling
 	}
+	if err := h.acted(ctx, message, session); err != nil {
+		return store.Turn{}, nil, err
+	}
 	files, err := h.filesOf(ctx, message, session)
 	if err != nil {
 		return store.Turn{}, nil, err
@@ -592,6 +595,18 @@ func (h a2aHandler) stream(ctx context.Context, turn store.Turn, historyLength *
 				started.State, started.EndedAt = store.TurnRunning, nil
 				turn = started
 				told = statusEvent(turn, task, nil)
+			case event.Type == events.SurfaceUpdate:
+				add(ctx, record, turn.ID, event)
+				// The agent drew on a surface: a message of the task, which
+				// goes on working.
+				var update struct {
+					Message json.RawMessage `json:"message"`
+				}
+				// The record has read the event.
+				_ = json.Unmarshal([]byte(event.Data), &update)
+				shown := statusEvent(turn, task, nil)
+				shown.Status.Message = drawn(turn, task, "event "+event.ID, []json.RawMessage{update.Message})
+				told = shown
 			case requesting(event) && !answered[requestOf(event)]:
 				add(ctx, record, turn.ID, event)
 				if held == nil {

@@ -93,6 +93,17 @@ type Turn struct {
 	// Surfaces gives the harness the runner's MCP server, whose tool draws
 	// surfaces in the conversation, and the skill that teaches it to draw.
 	Surfaces bool `json:"surfaces,omitempty"`
+	// Action is the action of a button on a surface of an earlier turn, if
+	// the turn's message reports one, which the agent is told after the
+	// message's text.
+	Action *Action `json:"action,omitempty"`
+}
+
+// Action is the action of a button on a surface: its name, with its context.
+type Action struct {
+	Surface string         `json:"surface"`
+	Name    string         `json:"name"`
+	Context map[string]any `json:"context,omitempty"`
 }
 
 // McpServer is an MCP server as a harness reaches or runs it.

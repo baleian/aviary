@@ -205,9 +205,14 @@ show surfaces, has the agent answer in text.
 {"a2uiRendererCapabilities": {"1.0": {"supportedCatalogIds": ["urn:aviary:a2ui:v1"]}}}
 ```
 
-A caller of the [activity extension](../extensions/activity/v1.md) gets
-what the agent draws as `surface.update` events, and as the `surface` items
-of the turn's record.
+**A surface is told in A2UI messages**, as the `data` of a part whose
+`mediaType`, and `metadata.mimeType`, is `application/a2ui+json`: a list of
+A2UI messages. A [stream](#streams) tells each message as the agent draws
+it, in the status message of a `statusUpdate`. A task has, in its
+`history`, a message of the agent for each surface, with all of the
+surface's messages in order. A caller of the
+[activity extension](../extensions/activity/v1.md) also gets them as
+`surface.update` events, and as the `surface` items of the turn's record.
 
 **An agent may wait on a surface** until a person answers there, such as a
 form to fill in or a draft to agree on. The task is then
@@ -226,6 +231,14 @@ the task's `taskId`, with any of:
 The rest is as for an [approval](#approvals): who may answer, the first
 answer, the response, and a message that answers nothing on the surface,
 which is not taken.
+
+**A button outlasts its task** if the agent did not wait on its surface. A
+message reports its press with a part that has the button's A2UI `action`
+message, as for an answer, and names the surface's task, alone, in
+`referenceTaskIds`: an ended task of the message's context. The message is
+the context's next, and starts a task; the agent is told of the action after
+the message's text. The surface's data, in `a2uiRendererDataModel`, stays
+with the message.
 
 ## Errors
 

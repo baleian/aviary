@@ -467,7 +467,7 @@ func (d *Driver) attempt(ctx, following context.Context, r *run, given bool) (*s
 	r.give()
 	err = runner.Start(following, turn.ID, sandbox.Turn{
 		Prompt: prompt, Instructions: turn.Instructions, Environment: set.environment, McpServers: set.servers,
-		BatchMilliseconds: d.config.Batch.Milliseconds(), Surfaces: set.surfaces,
+		BatchMilliseconds: d.config.Batch.Milliseconds(), Surfaces: set.surfaces, Action: actionOf(turn.Message),
 	})
 	if errors.Is(err, sandbox.ErrBusy) {
 		// The runner still runs an earlier turn that the store records as
