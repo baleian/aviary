@@ -36,7 +36,7 @@ class Turn extends RendererState {
         drew.add(id);
       } else if (kind && !drew.has(id)) {
         throw new Error(
-          `this turn has no surface ${JSON.stringify(id)}. A turn changes and deletes only the surfaces that it drew, and those of earlier turns stay as they were: to show more of one, draw a new surface with all that it shows`,
+          `this turn has no surface ${JSON.stringify(id)}. A call of show that fails draws none of its surfaces, and a turn changes and deletes only the surfaces that it drew, as those of earlier turns stay as they were: draw it as a new surface, with all that it shows`,
         );
       } else if (kind === "deleteSurface") {
         drew.delete(id);
@@ -105,7 +105,7 @@ globalThis.a2ui = {
       for (const message of messages) {
         const kind = DRAWING.find((name) => name in message);
         if (!kind) {
-          throw new Error(`the web UI draws with ${DRAWING.join(", ")}`);
+          throw new Error(`surfaces are drawn with ${DRAWING.join(", ")}`);
         }
         const size = bytes(JSON.stringify(message));
         if (size > largest) {

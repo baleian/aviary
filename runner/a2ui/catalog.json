@@ -1008,7 +1008,7 @@
                   "delta",
                   "mono"
                 ],
-                "description": "How the cells show: text; number, written as format says; badge, toned as tones says; bar, a share from 0 to 1; delta, a change, as a share, 0.12 for 12%, unless format says otherwise; or mono, for code."
+                "description": "How the cells show: text; number, written as format says; badge, toned as tones says; bar, a share from 0 to 1; delta, a change, as a share, 0.12 for 12%, unless format says otherwise, such as number with the unit \" pts\" for percentage points; or mono, for code."
               },
               "tones": {
                 "type": "object",
