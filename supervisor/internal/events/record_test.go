@@ -149,6 +149,20 @@ func TestRecord(t *testing.T) {
 			},
 		},
 		{
+			name: "the messages of a surface are its item's, where it began",
+			events: []event{
+				{surfaceUpdate, `{"id": "plan", "message": {"version": "1.0", "createSurface": {"surfaceId": "plan"}}}`},
+				{messageDelta, `{"text": "Here it is."}`},
+				{surfaceUpdate, `{"id": "plan", "message": {"version": "1.0", "updateDataModel": {"surfaceId": "plan"}}}`},
+				{surfaceUpdate, `{"id": "other", "message": {"version": "1.0", "deleteSurface": {"surfaceId": "other"}}}`},
+			},
+			items: []string{
+				`{"id":"plan","messages":[{"version":"1.0","createSurface":{"surfaceId":"plan"}},{"version":"1.0","updateDataModel":{"surfaceId":"plan"}}],"type":"surface"}`,
+				`{"type":"message","text":"Here it is."}`,
+				`{"id":"other","messages":[{"version":"1.0","deleteSurface":{"surfaceId":"other"}}],"type":"surface"}`,
+			},
+		},
+		{
 			name: "other events are ignored",
 			events: []event{
 				{ApprovalAnswered, `{"id": "1", "option_id": "once"}`},
@@ -192,6 +206,11 @@ func TestRecordLeavesOutWhatItCannotRead(t *testing.T) {
 	for _, data := range []string{`{"text": `, `{"text": 1}`, `[]`} {
 		if said, err := turn.Add(messageDelta, data); err == nil || !reflect.DeepEqual(said, Delta{}) {
 			t.Errorf("add(%s) = %+v, %v, want an error", data, said, err)
+		}
+	}
+	for _, data := range []string{`{"id": 1, "message": {}}`, `{"id": "s"}`} {
+		if _, err := turn.Add(surfaceUpdate, data); err == nil {
+			t.Errorf("add surface.update %s: want an error", data)
 		}
 	}
 	encoded, err := turn.Items()

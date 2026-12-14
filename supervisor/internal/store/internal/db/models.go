@@ -22,6 +22,7 @@ type Agent struct {
 	UpdatedAt    time.Time
 	DeletedAt    *time.Time
 	SpaceID      uuid.UUID
+	A2UI         bool
 }
 
 type File struct {

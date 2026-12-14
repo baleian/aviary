@@ -3,6 +3,7 @@ package events
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"maps"
 	"strings"
@@ -20,6 +21,7 @@ const (
 	mcpUnsupported    = "mcp.unsupported"
 	approvalRequested = "approval.requested"
 	approvalResolved  = "approval.resolved"
+	surfaceUpdate     = "surface.update"
 )
 
 // ApprovalRequested reports that the turn's harness asks a person, and waits
@@ -38,6 +40,7 @@ const (
 	itemPlan           = "plan"
 	itemMcpUnsupported = "mcp_unsupported"
 	itemApproval       = "approval"
+	itemSurface        = "surface"
 )
 
 // Record returns the record of the turn's events so far, and the position of
@@ -80,17 +83,20 @@ func (s *Streams) Record(ctx context.Context, turnID uuid.UUID) (*Record, string
 //   - approval holds the fields of approval.requested, the message of the
 //     answer that stands as answer, who sent it as answered_by, and, once
 //     the harness has the answer, the fields of approval.resolved.
+//   - surface holds the id of a surface that the agent drew, and its A2UI
+//     messages in order as messages.
 type Record struct {
 	items []*item
-	// tools and approvals index their items by ID.
+	// tools, approvals and surfaces index their items by ID.
 	tools     map[string]*item
 	approvals map[string]*item
+	surfaces  map[string]*item
 	asked     []*Asked
 	plan      *item
 }
 
 func NewRecord() *Record {
-	return &Record{tools: map[string]*item{}, approvals: map[string]*item{}}
+	return &Record{tools: map[string]*item{}, approvals: map[string]*item{}, surfaces: map[string]*item{}}
 }
 
 type item struct {
@@ -102,6 +108,8 @@ type item struct {
 	blocks    []json.RawMessage
 	// fields is set for all other kinds.
 	fields map[string]json.RawMessage
+	// messages is set for surfaces.
+	messages []json.RawMessage
 }
 
 // Asked is an approval request of a turn's harness.
@@ -199,6 +207,8 @@ func (r *Record) Add(eventType, data string) (Delta, error) {
 		kind = itemMcpUnsupported
 	case approvalRequested, approvalResolved:
 		kind = itemApproval
+	case surfaceUpdate:
+		kind = itemSurface
 	default:
 		return Delta{}, nil
 	}
@@ -226,10 +236,33 @@ func (r *Record) Add(eventType, data string) (Delta, error) {
 		r.begin(itemMcpUnsupported).fields = fields
 	case itemApproval:
 		return Delta{}, r.ask(eventType, data, fields)
+	case itemSurface:
+		return Delta{}, r.draw(fields)
 	default:
 		return r.say(kind, fields)
 	}
 	return Delta{}, nil
+}
+
+// draw adds a message that the agent drew on a surface to the surface's
+// item, which begins with the first.
+func (r *Record) draw(fields map[string]json.RawMessage) error {
+	var id string
+	if err := json.Unmarshal(fields["id"], &id); err != nil {
+		return err
+	}
+	message, given := fields["message"]
+	if !given {
+		return errors.New("a surface.update event without a message")
+	}
+	surface, found := r.surfaces[id]
+	if !found {
+		surface = r.begin(itemSurface)
+		surface.fields = map[string]json.RawMessage{"id": fields["id"]}
+		r.surfaces[id] = surface
+	}
+	surface.messages = append(surface.messages, message)
+	return nil
 }
 
 // ask adds an event of an approval request: the request, or its resolution,
@@ -324,6 +357,13 @@ func (r *Record) Items() ([]json.RawMessage, error) {
 			fields := map[string]json.RawMessage{}
 			maps.Copy(fields, item.fields)
 			fields["type"] = json.RawMessage(`"` + item.kind + `"`)
+			if item.kind == itemSurface {
+				messages, err := json.Marshal(item.messages)
+				if err != nil {
+					return nil, err
+				}
+				fields["messages"] = messages
+			}
 			object = fields
 		}
 		var err error

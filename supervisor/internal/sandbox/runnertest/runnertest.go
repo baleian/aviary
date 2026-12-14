@@ -139,6 +139,8 @@ type Turn struct {
 	McpServers  []McpServer       `json:"mcp_servers"`
 	// BatchMilliseconds is how long the runner is to gather text.
 	BatchMilliseconds int64 `json:"batch_milliseconds"`
+	// Surfaces reports whether the agent draws surfaces in the turn.
+	Surfaces bool `json:"surfaces"`
 
 	closed chan struct{}
 

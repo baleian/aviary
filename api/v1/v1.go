@@ -277,6 +277,10 @@ type Agent struct {
 	// McpServerNames their names, in the same order.
 	McpServers     []string `json:"mcp_servers,omitempty"`
 	McpServerNames []string `json:"mcp_server_names,omitempty"`
+	// A2UI, if true, lets the agent draw A2UI surfaces, such as charts,
+	// tables and forms, in the turns whose messages come from a client that
+	// shows them.
+	A2UI bool `json:"a2ui,omitempty"`
 	// OpenSessions is how many of the agent's sessions have not ended. Only
 	// the list of agents and GET /v1/agents/{agent} tell it.
 	OpenSessions int `json:"open_sessions,omitempty"`

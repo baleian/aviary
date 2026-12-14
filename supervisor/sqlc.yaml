@@ -10,6 +10,8 @@ sql:
         sql_package: pgx/v5
         emit_pointers_for_null_types: true
         omit_unused_structs: true
+        rename:
+          a2ui: A2UI
         overrides:
           - db_type: uuid
             go_type: github.com/google/uuid.UUID

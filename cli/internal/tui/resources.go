@@ -789,11 +789,16 @@ func agentFields(h held, a v1.Agent, a2a string) []field {
 	if name := h.providerName(a.Provider); name != "" {
 		model += mutedStyle.Render(" · provider ") + name
 	}
+	surfaces := "off"
+	if a.A2UI {
+		surfaces = "on"
+	}
 	return []field{
 		{"Name", headingStyle.Render(a.Name)}, {"ID", a.ID}, {"A2A address", address},
 		{"Description", orDash(a.Description)},
 		{"Harness", a.Harness}, {"Model", model},
 		{"MCP servers", orDash(strings.Join(h.serverNames(a), ", "))},
+		{"A2UI surfaces", surfaces},
 		{"Instructions", instructions}, {"Created", when(a.CreatedAt)},
 	}
 }

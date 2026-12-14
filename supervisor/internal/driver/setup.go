@@ -23,6 +23,9 @@ type setup struct {
 	environment map[string]string
 	servers     []sandbox.McpServer
 	egress      sandbox.Egress
+	// surfaces reports whether the agent draws surfaces in the turn: the
+	// agent may, and the sender of the turn's message shows them.
+	surfaces bool
 }
 
 // errHostNotAllowed fails a turn whose agent's model provider is at a host
@@ -65,7 +68,10 @@ func (d *Driver) setUp(ctx context.Context, turn store.FollowedTurn) (setup, err
 	if !d.Allows(host) {
 		return setup{}, fmt.Errorf("%w %s: an administrator adds its host to egress.allowedHosts", errHostNotAllowed, address)
 	}
-	set := setup{egress: sandbox.Egress{Hosts: slices.Clone(d.config.Hosts)}}
+	set := setup{
+		egress:   sandbox.Egress{Hosts: slices.Clone(d.config.Hosts)},
+		surfaces: agent.A2UI && Shows(turn.Message),
+	}
 	headers := map[string]string{}
 	// The gateway puts the provider's key, or the token of the turn's sender,
 	// into the requests' authorization header.
@@ -188,8 +194,9 @@ const maxServerName = 32
 // serverNames returns the name that a harness is given for each of the
 // servers, which also names the server's tools to the agent's model: the
 // server's own name in lowercase letters, digits and hyphens. Servers whose
-// names come out the same are numbered in their order, and one whose name has
-// none of these characters is named after its ID.
+// names come out the same, or as the runner's own server's, are numbered in
+// their order, and one whose name has none of these characters is named
+// after its ID.
 func serverNames(servers []store.McpServer) []string {
 	names := make([]string, len(servers))
 	for i, server := range servers {
@@ -210,7 +217,7 @@ func serverNames(servers []store.McpServer) []string {
 			base = "mcp-" + server.ID.String()[:8]
 		}
 		names[i] = base
-		for n := 2; slices.Contains(names[:i], names[i]); n++ {
+		for n := 2; slices.Contains(names[:i], names[i]) || names[i] == ownServer; n++ {
 			names[i] = base + "-" + strconv.Itoa(n)
 		}
 	}

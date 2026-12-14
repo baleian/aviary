@@ -379,7 +379,7 @@ func (d *Driver) attempt(ctx, following context.Context, r *run, given bool) (*s
 	r.give()
 	err = runner.Start(following, turn.ID, sandbox.Turn{
 		Prompt: prompt, Instructions: turn.Instructions, Environment: set.environment, McpServers: set.servers,
-		BatchMilliseconds: d.config.Batch.Milliseconds(),
+		BatchMilliseconds: d.config.Batch.Milliseconds(), Surfaces: set.surfaces,
 	})
 	if errors.Is(err, sandbox.ErrBusy) {
 		// The runner still runs an earlier turn that the store records as
@@ -642,6 +642,7 @@ var passed = map[string]bool{
 	"mcp.unsupported":    true,
 	"approval.requested": true,
 	"approval.resolved":  true,
+	"surface.update":     true,
 }
 
 // record records an event of the turn's runner. The event may have been

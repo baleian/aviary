@@ -29,8 +29,9 @@ and lists the address with its bindings: at the installation's
 skill, itself, whose ID is the agent's. Its capabilities say that it
 streams, that it asks for approvals with the Structured Input extension,
 and that it tells what it does with the
-[activity extension](../extensions/activity/v1.md). A deleted agent has no
-card.
+[activity extension](../extensions/activity/v1.md). The card of an agent
+that draws [surfaces](#surfaces) declares the A2A extension of A2UI too. A
+deleted agent has no card.
 
 ## Operations
 
@@ -182,6 +183,29 @@ option, in any case.
 - A message to a task that waits for no answer, or that has ended
   (`turn_ended`), is refused with `UnsupportedOperationError`, and one
   with a `contextId` that is not the task's with `InvalidParamsError`.
+
+## Surfaces
+
+An agent whose `a2ui` is `true` (see [Agents](./registry.md#agents)) draws
+surfaces, such as charts, tables and forms, in [A2UI](https://a2ui.org) 1.0,
+as the
+[A2A extension of A2UI](https://github.com/a2ui-project/a2ui/blob/main/specification/v1_0/extensions/a2a/docs/a2ui_extension_specification.md)
+has it. Its card declares the extension, with the catalog that agents draw
+with, `urn:aviary:a2ui:v1`.
+
+The agent draws only in a turn whose message says that its sender shows
+that catalog: in its `metadata`, or else in that of one of its `data`
+parts, the extension's `a2uiRendererCapabilities` list it for version
+`1.0`. A turn of any other message, such as one from a client that does not
+show surfaces, has the agent answer in text.
+
+```json
+{"a2uiRendererCapabilities": {"1.0": {"supportedCatalogIds": ["urn:aviary:a2ui:v1"]}}}
+```
+
+A caller of the [activity extension](../extensions/activity/v1.md) gets
+what the agent draws as `surface.update` events, and as the `surface` items
+of the turn's record.
 
 ## Errors
 

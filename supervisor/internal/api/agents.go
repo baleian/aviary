@@ -28,7 +28,7 @@ func agentShown(agent store.Agent, space string) v1.Agent {
 	shown := v1.Agent{
 		ID: agent.ID.String(), Space: space, Name: agent.Name, Description: agent.Description, Harness: agent.Harness,
 		Instructions: agent.Instructions, Provider: agent.Provider.String(), Model: agent.Model,
-		McpServerNames: agent.McpServerNames, CreatedAt: agent.CreatedAt, UpdatedAt: agent.UpdatedAt,
+		McpServerNames: agent.McpServerNames, A2UI: agent.A2UI, CreatedAt: agent.CreatedAt, UpdatedAt: agent.UpdatedAt,
 	}
 	for _, server := range agent.McpServers {
 		shown.McpServers = append(shown.McpServers, server.String())
@@ -45,7 +45,7 @@ func (a *api) readAgent(w http.ResponseWriter, r *http.Request, had *store.Agent
 	}
 	read := store.Agent{
 		Name: request.Name, Description: request.Description, Harness: request.Harness,
-		Instructions: request.Instructions, Model: request.Model,
+		Instructions: request.Instructions, Model: request.Model, A2UI: request.A2UI,
 	}
 	switch {
 	case strings.TrimSpace(request.Name) == "":

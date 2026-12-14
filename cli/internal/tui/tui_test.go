@@ -239,7 +239,7 @@ var (
 	docs = v1.McpServer{ID: "m1", Space: "team-a", Name: "docs", Transport: v1.TransportHTTP, URL: "https://docs.example.com/mcp",
 		Headers: []v1.Header{{Name: "authorization", Credential: v1.Credential{Secret: &v1.Secret{Stored: true}}}}}
 	reviewer = v1.Agent{ID: "a1", Space: "team-a", Name: "reviewer", Harness: "opencode", Provider: "p1", Model: "big",
-		McpServers: []string{"m1"}, Instructions: "Review the change.\nBe brief."}
+		McpServers: []string{"m1"}, A2UI: true, Instructions: "Review the change.\nBe brief."}
 )
 
 // ada is the caller of the installation, as the owner of a session names it.
@@ -483,7 +483,7 @@ func TestNewLines(t *testing.T) {
 	press(t, a, "n")
 	shows(t, a, "shift+enter new line")
 	typing(t, a, "writer")
-	press(t, a, "enter", "enter", "enter", "enter", "enter", "space", "enter")
+	press(t, a, "enter", "enter", "enter", "enter", "enter", "space", "enter", "enter")
 	shows(t, a, "Instructions", "shift+enter starts a new line")
 	typing(t, a, "Write.")
 	press(t, a, "shift+enter")
@@ -682,8 +682,8 @@ func TestALongRefusal(t *testing.T) {
 }
 
 // An agent's form offers the installation's harnesses, the space's providers
-// and MCP servers, with what their checks found, and takes its instructions
-// on many lines.
+// and MCP servers, with what their checks found, turns A2UI surfaces on, and
+// takes its instructions on many lines.
 func TestRegisteringAnAgent(t *testing.T) {
 	fake, api := serve(t, installation())
 	fake.set("POST /v1/agents", v1.Agent{ID: "a2", Name: "writer"})
@@ -701,6 +701,8 @@ func TestRegisteringAnAgent(t *testing.T) {
 	press(t, a, "enter")
 	shows(t, a, "MCP servers", "docs", "✓ 1 tool")
 	press(t, a, "space", "enter")
+	shows(t, a, "A2UI surfaces", "On", "Off")
+	press(t, a, "y")
 	typing(t, a, "Write.")
 	press(t, a, "ctrl+j")
 	typing(t, a, "Be brief.")
@@ -708,7 +710,7 @@ func TestRegisteringAnAgent(t *testing.T) {
 	var sent v1.Agent
 	if err := json.Unmarshal([]byte(fake.body("POST /v1/agents")), &sent); err != nil || sent.Space != "team-a" || sent.Name != "writer" ||
 		sent.Description != "Writes notes" || sent.Harness != "opencode" || sent.Provider != "p1" || sent.Model != "big" ||
-		strings.Join(sent.McpServers, ",") != "m1" || sent.Instructions != "Write.\nBe brief." {
+		strings.Join(sent.McpServers, ",") != "m1" || !sent.A2UI || sent.Instructions != "Write.\nBe brief." {
 		t.Errorf("the agent sent = %+v, %v", sent, err)
 	}
 	shows(t, a, "Registered the agent writer.")
@@ -728,7 +730,7 @@ func TestAModelThatIsTyped(t *testing.T) {
 	shows(t, a, "Type a model name", "the provider refused the connection")
 	press(t, a, "enter")
 	typing(t, a, "custom")
-	press(t, a, "enter", "enter", "enter")
+	press(t, a, "enter", "enter", "enter", "enter")
 	var sent v1.Agent
 	if err := json.Unmarshal([]byte(fake.body("POST /v1/agents")), &sent); err != nil || sent.Model != "custom" {
 		t.Errorf("the agent sent = %+v, %v", sent, err)
@@ -760,7 +762,7 @@ func TestAnAgentFromAFile(t *testing.T) {
 	shows(t, a, "reader.yaml")
 	press(t, a, "enter")
 	shows(t, a, "New agent", "from-file")
-	press(t, a, "enter", "enter", "enter", "enter", "enter", "enter", "enter")
+	press(t, a, "enter", "enter", "enter", "enter", "enter", "enter", "enter", "enter")
 	var sent v1.Agent
 	if err := json.Unmarshal([]byte(fake.body("POST /v1/agents")), &sent); err != nil || sent.Name != "from-file" ||
 		sent.Provider != "p1" || strings.Join(sent.McpServers, ",") != "m1" || sent.Instructions != "Read the file." {
@@ -779,19 +781,19 @@ func TestAnAgentFromAFile(t *testing.T) {
 	shows(t, a, `unknown field "nmae"`)
 }
 
-// Changing an agent keeps its harness.
+// Changing an agent keeps its harness, and what is not changed.
 func TestChangingAnAgent(t *testing.T) {
 	fake, api := serve(t, installation())
 	fake.set("PUT /v1/agents/a1", reviewer)
 	a := open(t, api, "team-a")
 	press(t, a, "a", "e")
 	shows(t, a, "Change reviewer", "opencode, which does not change")
-	for range 8 {
+	for range 9 {
 		press(t, a, "enter")
 	}
 	var sent v1.Agent
 	if err := json.Unmarshal([]byte(fake.body("PUT /v1/agents/a1")), &sent); err != nil || sent.Harness != "opencode" ||
-		sent.Instructions != reviewer.Instructions || strings.Join(sent.McpServers, ",") != "m1" {
+		sent.Instructions != reviewer.Instructions || strings.Join(sent.McpServers, ",") != "m1" || !sent.A2UI {
 		t.Errorf("the agent sent unchanged = %+v, %v", sent, err)
 	}
 }

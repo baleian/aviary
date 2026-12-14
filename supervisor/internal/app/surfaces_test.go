@@ -1,0 +1,125 @@
+package app
+
+import (
+	"encoding/json"
+	"net/http"
+	"slices"
+	"testing"
+
+	"github.com/a2aproject/a2a-go/v2/a2a"
+
+	v1 "aviary/api/v1"
+)
+
+// a2uiExtension is the URI of the A2A extension of A2UI 1.0.
+const a2uiExtension = "https://a2ui.org/a2a-extension/a2ui/v1.0"
+
+// shown are the A2UI renderer capabilities of a client that shows the
+// surfaces that agents draw.
+var shown = map[string]any{"1.0": map[string]any{"supportedCatalogIds": []any{"urn:aviary:a2ui:v1"}}}
+
+// showing returns a message with the text in the context, or in a new one if
+// contextID is empty, whose sender shows the surfaces that agents draw.
+func showing(contextID, text string) *a2a.Message {
+	message := saying(contextID, text)
+	message.Metadata = map[string]any{"a2uiRendererCapabilities": shown}
+	return message
+}
+
+// An agent draws surfaces only where it may, as its card says, and only in a
+// turn whose message comes from a client that shows them.
+func TestWhoDrawsSurfaces(t *testing.T) {
+	t.Parallel()
+	s := install(t).supervisor()
+	drawer := s.agent(`"a2ui": true`)
+	plain := s.agent()
+	var read v1.Agent
+	if status := s.request("GET", "/v1/agents/"+drawer, "", &read); status != http.StatusOK || !read.A2UI {
+		t.Errorf("the agent that draws = %+v, status %d", read, status)
+	}
+	declares := func(agent string) bool {
+		var card a2a.AgentCard
+		if status := s.request("GET", "/a2a/agents/"+agent+"/.well-known/agent-card.json", "", &card); status != http.StatusOK {
+			t.Fatalf("card: status %d", status)
+		}
+		for _, extension := range card.Capabilities.Extensions {
+			if extension.URI == a2uiExtension {
+				catalogs, _ := extension.Params["supportedCatalogIds"].([]any)
+				return slices.Equal(catalogs, []any{"urn:aviary:a2ui:v1"})
+			}
+		}
+		return false
+	}
+	if !declares(drawer) || declares(plain) {
+		t.Errorf("the cards declare A2UI: %t for the agent that draws, %t for the other", declares(drawer), declares(plain))
+	}
+
+	inPart := saying("", "a chart")
+	data := a2a.NewDataPart(map[string]any{"note": "a part of the client's"})
+	data.Metadata = map[string]any{"a2uiRendererCapabilities": shown}
+	inPart.Parts = append(inPart.Parts, data)
+	another := saying("", "a chart")
+	another.Metadata = map[string]any{"a2uiRendererCapabilities": map[string]any{
+		"1.0": map[string]any{"supportedCatalogIds": []any{"https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json"}},
+	}}
+	for _, test := range []struct {
+		name    string
+		agent   string
+		message *a2a.Message
+		draws   bool
+	}{
+		{"a client that shows surfaces", drawer, showing("", "a chart"), true},
+		{"a client that does not say", drawer, saying("", "a chart"), false},
+		{"a client that says in a data part", drawer, inPart, true},
+		{"a client that shows another catalog", drawer, another, false},
+		{"an agent that does not draw", plain, showing("", "a chart"), false},
+	} {
+		remote := s.remote(test.agent, a2a.TransportProtocolHTTPJSON)
+		sent := tell(t, remote, test.message)
+		given := s.service.TurnWith(t, string(sent.ID))
+		if given.Surfaces != test.draws {
+			t.Errorf("%s: the harness draws %t, want %t", test.name, given.Surfaces, test.draws)
+		}
+		given.Tell("started", started)
+		given.Tell("finished", finished)
+	}
+
+	// An agent that is replaced without it no longer draws.
+	body := `{"name": "an agent", "model": "a-model", "provider": "` + read.Provider + `"}`
+	var replaced v1.Agent
+	if status := s.request("PUT", "/v1/agents/"+drawer, body, &replaced); status != http.StatusOK || replaced.A2UI || declares(drawer) {
+		t.Errorf("the agent replaced without a2ui = %+v, status %d", replaced, status)
+	}
+}
+
+// What an agent draws reaches a caller of the activity extension, as the
+// turn's events and as an item of the turn's record.
+func TestTheSurfacesOfATurn(t *testing.T) {
+	t.Parallel()
+	s := install(t).supervisor()
+	remote := s.remote(s.agent(`"a2ui": true`), a2a.TransportProtocolHTTPJSON, activity)
+	stream := receiving(t, remote.SendStreamingMessage(t.Context(), &a2a.SendMessageRequest{Message: showing("", "a chart")}))
+	first := expect[*a2a.Task](stream)
+	given := s.service.TurnWith(t, string(first.ID))
+	given.Tell("started", started)
+	expect[*a2a.TaskStatusUpdateEvent](stream)
+	created := map[string]any{"version": "1.0", "createSurface": map[string]any{
+		"surfaceId": "runs", "catalogId": "urn:aviary:a2ui:v1",
+		"components": []any{map[string]any{"id": "root", "component": "Stat", "label": "Runs", "value": 3}},
+	}}
+	given.Tell("surface.update", map[string]any{"id": "runs", "message": created})
+	if told := expect[*a2a.TaskStatusUpdateEvent](stream); toldIn(t, told.Metadata) != "surface.update" {
+		t.Errorf("the event of the stream tells %q", toldIn(t, told.Metadata))
+	}
+	given.Tell("finished", finished)
+	expect[*a2a.TaskStatusUpdateEvent](stream)
+	stream.ended()
+
+	record, _ := task(t, remote, first.ID).Metadata[activity].(map[string]any)
+	items, _ := record["items"].([]any)
+	encoded, _ := json.Marshal(items)
+	want, _ := json.Marshal([]any{map[string]any{"type": "surface", "id": "runs", "messages": []any{created}}})
+	if string(encoded) != string(want) {
+		t.Errorf("the turn's items = %s, want %s", encoded, want)
+	}
+}
