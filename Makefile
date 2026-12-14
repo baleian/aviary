@@ -66,6 +66,8 @@ APP_IMAGE := aviary-app:dev
 SUBSTRATE_KEYS_IMAGE := aviary-substrate-keys:dev
 MOCK_LLM_IMAGE := aviary-mock-llm:dev
 RUNNER_IMAGE := aviary-runner:dev
+# The A2UI agent SDK, bundled for the runner.
+RUNNER_A2UI := runner/a2ui/dist/a2ui.js
 HARNESS_BASE_IMAGE := aviary-harness-base:dev
 # The harnesses whose images make builds, as aviary-harness-<name>:dev.
 HARNESSES ?= opencode codex claude-code
@@ -130,7 +132,7 @@ sqlc:
 
 # Checks formatting, runs the linters, and checks that the generated code is
 # up to date.
-lint: docs/node_modules/.package-lock.json
+lint: docs/node_modules/.package-lock.json $(RUNNER_A2UI)
 	@files=$$($(call IN_GO) gofmt -l $(GO_DIRS)) || exit 1; \
 		[ -z "$$files" ] || { echo "gofmt would change these files:"; echo "$$files"; exit 1; }
 	$(call GO) vet $(GO_PACKAGES)
@@ -146,14 +148,14 @@ lint: docs/node_modules/.package-lock.json
 test:
 	$(MAKE) --jobs $(if $(filter output-sync,$(.FEATURES)),--output-sync=target) test-supervisor test-cli test-mock-llm test-chart test-runner test-docs
 
-test-runner:
+test-runner: $(RUNNER_A2UI)
 	cd runner && $(CARGO) test --locked $(TESTS)
 
 # Tests the harness images in containers, without a cluster, against the mock
 # model server. Only a few run at a time, since each harness needs a lot of
 # memory. HARNESSES narrows the harnesses, for example
 # make test-harness HARNESSES=codex
-test-harness: build
+test-harness: build $(RUNNER_A2UI)
 	cd runner && AVIARY_HARNESS_IMAGES="$(HARNESS_IMAGES)" AVIARY_RUNNER_IMAGE=$(RUNNER_IMAGE) AVIARY_MODEL_IMAGE=$(MOCK_LLM_IMAGE) \
 		$(CARGO) test --locked --test harness -- --ignored --test-threads 3 $(TESTS)
 
@@ -260,6 +262,14 @@ docs-dev: docs/node_modules/.package-lock.json
 # Installs the app's packages at the versions in app/package-lock.json.
 app/node_modules/.package-lock.json: app/package-lock.json
 	cd app && npm ci
+
+# Bundles the A2UI agent SDK for the runner, and writes the skill that
+# teaches agents to draw from the agents' catalog.
+$(RUNNER_A2UI): runner/a2ui/node_modules/.package-lock.json $(wildcard runner/a2ui/*.js runner/a2ui/*.json runner/a2ui/*.md runner/a2ui/shims/*.js)
+	cd runner/a2ui && npm run build
+
+runner/a2ui/node_modules/.package-lock.json: runner/a2ui/package-lock.json
+	cd runner/a2ui && npm ci
 
 # Serves the app from app/ at http://localhost:5173, reloading it when a file
 # is saved. The app is on an example installation, or on the one whose API

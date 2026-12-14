@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use tokio::sync::watch;
 
 use crate::mcp;
+use crate::surfaces::{self, Show};
 
 // The events that end a turn.
 pub const FINISHED: &str = "finished";
@@ -26,6 +27,9 @@ pub const RESOLVED: &str = "approval.resolved";
 // The events of a piece of what the agent says or thinks.
 pub const SAID: &str = "message.delta";
 pub const THOUGHT: &str = "thought.delta";
+
+/// An A2UI message that draws on a surface, from a call of show.
+pub const SURFACE_UPDATE: &str = "surface.update";
 
 /// The request body that starts a turn. Fields that the runner does not know
 /// are ignored: whoever sends the turn may be newer than the runner.
@@ -51,6 +55,11 @@ pub struct Start {
     /// at a time, as its model does. With 0, each piece is an event.
     #[serde(default)]
     pub batch_milliseconds: u64,
+    /// Whether the agent draws surfaces in the turn: the harness gets the
+    /// runner's MCP server and the skill that teaches to draw. A harness
+    /// keeps what it started with too.
+    #[serde(default)]
+    pub surfaces: bool,
 }
 
 /// A started turn, on its way to the harness loop.
@@ -128,6 +137,8 @@ struct Turn {
     gathered: Option<Gathered>,
     /// How many texts the turn has gathered.
     texts: u64,
+    /// Whether the agent draws surfaces in the turn.
+    draws: bool,
 }
 
 /// Text that the agent said or thought, from pieces that the harness sent
@@ -220,6 +231,7 @@ impl Runner {
             batch: Duration::from_millis(start.batch_milliseconds),
             gathered: None,
             texts: 0,
+            draws: start.surfaces,
         });
         let _ = self.orders.unbounded_send(Order {
             start,
@@ -268,6 +280,9 @@ impl Runner {
                 data: data.to_string(),
             });
             turn.ended = name == FINISHED || name == FAILED;
+            if turn.ended {
+                surfaces::end(&turn.id);
+            }
             // The points at which the sandbox may sleep.
             if turn.ended || name == REQUESTED || name == RESOLVED {
                 keep(&Before {
@@ -279,6 +294,30 @@ impl Runner {
         }
         drop(turn);
         self.changed.send_replace(());
+    }
+
+    /// Draws what a call of show draws in the running turn: an event for each
+    /// of its A2UI messages. If any of it is wrong, it draws none of it, and
+    /// the error says what is wrong. A turn in which the agent does not draw
+    /// takes no call, also from a command that finds the runner's socket.
+    pub fn show(&self, show: Show) -> Result<(), String> {
+        let mut turn = self.turn.lock().expect("turn lock poisoned");
+        let Some(turn) = turn.as_mut().filter(|turn| !turn.ended) else {
+            return Err("No turn is running.".to_owned());
+        };
+        if !turn.draws {
+            return Err("The agent draws no surfaces in this turn.".to_owned());
+        }
+        let drawn = surfaces::take(&turn.id, &show)?;
+        turn.report();
+        for (surface, message) in drawn {
+            turn.events.push(Event {
+                name: SURFACE_UPDATE,
+                data: json!({"id": surface, "message": message}).to_string(),
+            });
+        }
+        self.changed.send_replace(());
+        Ok(())
     }
 
     /// Reports the text that turn `id` gathers, if it is still its text

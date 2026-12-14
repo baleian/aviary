@@ -2,6 +2,8 @@
 /.out/
 /app/dist/
 /app/node_modules/
+/runner/a2ui/dist/
+/runner/a2ui/node_modules/
 # Generated from the Agent Substrate release by make.
 /deploy/charts/aviary/crds/
 /deploy/charts/aviary/files/substrate-setup.sql

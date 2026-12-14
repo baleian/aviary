@@ -33,10 +33,16 @@
 //!
 //! The harness is started for the first turn and kept for later turns. A turn
 //! gets a new harness if the last one exited or failed, or if the turn has a
-//! different environment, instructions or set of MCP servers. The runner
+//! different environment, instructions or set of MCP servers, or draws
+//! surfaces where the last did not or the other way. The runner
 //! stores the harness session ID in the home, which outlives the sandbox's
 //! processes, so a new harness, or a new runner in a sandbox that kept only
 //! its files, resumes the same session.
+//!
+//! A harness that draws surfaces also gets the runner's own MCP server,
+//! `aviary`, which it starts as `aviary-runner mcp`: the server's tool `show`
+//! draws surfaces in the conversation, and the runner checks what each call
+//! draws and reports it as events of the turn (see crate::surfaces).
 //!
 //! A harness reaches its MCP servers by itself: those over HTTP at their
 //! URLs, with each server's headers, and those over stdio by starting their
@@ -68,6 +74,7 @@ use tokio::signal::unix::{SignalKind, signal};
 
 use crate::turn::{Next, Runner, Start, Told};
 
+mod a2ui;
 mod confine;
 mod event;
 mod exec;
@@ -75,6 +82,8 @@ mod files;
 mod harness;
 mod mcp;
 mod proxy;
+mod show;
+mod surfaces;
 mod turn;
 mod workspace;
 
@@ -90,6 +99,15 @@ fn main() -> Result<(), Box<dyn Error>> {
         .worker_threads(1)
         .enable_all()
         .build()?;
+    // The harness starts the runner's MCP server with the path of the
+    // runner's socket and of the skill that teaches to draw.
+    let mut arguments = env::args_os().skip(1);
+    if arguments.next().is_some_and(|command| command == "mcp") {
+        let usage = "usage: aviary-runner mcp <socket> <skill>";
+        let socket = arguments.next().ok_or(usage)?;
+        let skill = arguments.next().ok_or(usage)?;
+        return runtime.block_on(show::serve(socket.into(), skill.into()));
+    }
     runtime.block_on(serve())
 }
 
@@ -115,6 +133,8 @@ async fn serve() -> Result<(), Box<dyn Error>> {
         }
     });
     let (runner, orders) = Runner::new();
+    // The runner's MCP server passes calls of show to the runner.
+    surfaces::listen(runner.clone()).await?;
     let mut routes = Router::new()
         // No limit here: the Supervisor limits a message before it passes
         // the message on, and the same text is longer as JSON.
