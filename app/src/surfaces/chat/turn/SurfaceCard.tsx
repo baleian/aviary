@@ -1,15 +1,18 @@
 import type { ActionPayload } from "@a2ui/web_core";
 import { ArrowUp, ChevronRight } from "lucide-react";
-import { type ReactNode, useRef, useState } from "react";
+import { lazy, type ReactNode, Suspense, useRef, useState } from "react";
 import type { SurfaceItem } from "../../../client/api.ts";
-import {
-  type A2uiMessage,
-  Surface,
-  type SurfaceHandle,
-} from "../../../a2ui/Surface.tsx";
+import type { A2uiMessage, SurfaceHandle } from "../../../a2ui/Surface.tsx";
 import { Dot } from "../../../ui/Dot.tsx";
 import { Icon } from "../../../ui/Icon.tsx";
 import styles from "./SurfaceCard.module.css";
+
+// The renderer of A2UI, which the app reads with the first surface.
+const Surface = lazy(() =>
+  import("../../../a2ui/Surface.tsx").then(({ Surface }) => ({
+    default: Surface,
+  })),
+);
 
 // What a person did on a surface: a button that they pressed, with the
 // surface's data if they changed it. It resolves to true if the surface
@@ -81,15 +84,17 @@ export function SurfaceCard({
       data-waiting={waiting || undefined}
       aria-label={waiting ? "Waits for your answer" : undefined}
     >
-      <Surface
-        ref={view}
-        id={item.id}
-        messages={messages}
-        locked={locked}
-        onAction={(action, data) =>
-          onAct?.(item.id, action, data) ?? Promise.resolve(false)
-        }
-      />
+      <Suspense fallback={<div className={styles.reading} />}>
+        <Surface
+          ref={view}
+          id={item.id}
+          messages={messages}
+          locked={locked}
+          onAction={(action, data) =>
+            onAct?.(item.id, action, data) ?? Promise.resolve(false)
+          }
+        />
+      </Suspense>
       {waiting && onReply && (
         <Reply
           agent={agent}

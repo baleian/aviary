@@ -17,6 +17,11 @@
   }
 }
 
+/* Where a surface goes while the app reads the renderer. */
+.reading {
+  min-height: 48px;
+}
+
 .state {
   display: flex;
   align-items: center;

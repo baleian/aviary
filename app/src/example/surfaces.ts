@@ -1,6 +1,6 @@
 // What an agent of the example installation draws: surfaces of A2UI, as an
 // agent's calls of show draw them, with data that looks real.
-import { CATALOG } from "../a2ui/catalog.ts";
+import { CATALOG } from "../a2ui/shown.ts";
 import type { AnswerItem, Item, SurfaceItem, ToolCall } from "../client/api.ts";
 
 type Component = Record<string, unknown>;

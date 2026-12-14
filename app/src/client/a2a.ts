@@ -11,7 +11,7 @@ import {
   ServiceParameters,
   withA2AExtensions,
 } from "@a2a-js/sdk/client";
-import { SHOWN } from "../a2ui/catalog.ts";
+import { SHOWN } from "../a2ui/shown.ts";
 import type { Fetch } from "../platform/platform.ts";
 import type { Message, Part, Turn, Uploaded } from "./api.ts";
 import type { TurnEvent } from "./turn.ts";

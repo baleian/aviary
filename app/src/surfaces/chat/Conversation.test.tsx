@@ -933,7 +933,8 @@ test("answers on a surface on which the agent waits, in words or with its button
   const surface = within(session).getByRole("region", {
     name: "Waits for your answer",
   });
-  const send = within(surface).getByRole("button", { name: "Send" });
+  // The app reads the renderer with the first surface.
+  const send = await within(surface).findByRole("button", { name: "Send" });
   // Words, which the agent takes, and then it waits again.
   await user.type(
     within(surface).getByRole("textbox", { name: "Reply to analyst" }),

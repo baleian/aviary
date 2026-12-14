@@ -1,7 +1,7 @@
 // The agents of the example installation over the A2A protocol, as the API
 // serves them over HTTP+JSON. An agent thinks for a moment, runs a command
 // and says what it was told: enough to see a turn run.
-import { CATALOG } from "../a2ui/catalog.ts";
+import { CATALOG } from "../a2ui/shown.ts";
 import type {
   Approval,
   Message,

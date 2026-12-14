@@ -1,6 +1,7 @@
 import { expect, test } from "vitest";
 import told from "../../../runner/a2ui/catalog.json?raw";
-import { CATALOG, CATALOGS } from "./catalog.ts";
+import { CATALOGS } from "./catalog.ts";
+import { CATALOG } from "./shown.ts";
 
 interface Document {
   catalogId?: string;

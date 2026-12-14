@@ -90,6 +90,12 @@ export default defineConfig(({ command, mode }) => {
                 test: /node_modules[\\/](@codemirror[\\/](state|view|commands|language|language-data|search|autocomplete|lint)|@lezer[\\/](common|highlight|lr)|@marijn|style-mod|w3c-keyname|crelt)[\\/]/,
               },
               {
+                // A2UI, which the app reads with the first surface that an
+                // agent draws.
+                name: "a2ui",
+                test: /node_modules[\\/](@a2ui|@lit|lit|lit-html|lit-element|@preact[\\/]signals-core|zod|zod-to-json-schema|validate-color|markdown-it|linkify-it|mdurl|uc\.micro|punycode\.js|clsx)[\\/]/,
+              },
+              {
                 name: "libraries",
                 test: /node_modules[\\/](?!(oauth4webapi|@codemirror|@lezer)[\\/])/,
               },
