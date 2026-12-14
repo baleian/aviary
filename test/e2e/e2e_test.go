@@ -446,15 +446,21 @@ func talkAs(t *testing.T, token, agent string) *conversation {
 // turn, and returns the turn's task.
 func (c *conversation) send(text string, parts ...*a2a.Part) *a2a.Task {
 	c.t.Helper()
-	message := a2a.NewMessage(a2a.MessageRoleUser, append([]*a2a.Part{a2a.NewTextPart(text)}, parts...)...)
+	return c.tell(a2a.NewMessage(a2a.MessageRoleUser, append([]*a2a.Part{a2a.NewTextPart(text)}, parts...)...))
+}
+
+// tell sends the message to the session without waiting for its turn, and
+// returns the turn's task.
+func (c *conversation) tell(message *a2a.Message) *a2a.Task {
+	c.t.Helper()
 	message.ContextID = c.session
 	result, err := c.remote.SendMessage(ctx, &a2a.SendMessageRequest{Message: message, Config: &a2a.SendMessageConfig{ReturnImmediately: true}})
 	if err != nil {
-		c.t.Fatalf("send %q: %v", text, err)
+		c.t.Fatalf("send %v: %v", message.Parts, err)
 	}
 	task, isTask := result.(*a2a.Task)
 	if !isTask {
-		c.t.Fatalf("send %q returned %T, want a task", text, result)
+		c.t.Fatalf("send %v returned %T, want a task", message.Parts, result)
 	}
 	c.session = task.ContextID
 	return task
