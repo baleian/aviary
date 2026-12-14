@@ -224,6 +224,12 @@ svg.icon {
   box-shadow: inset 0 0 0 1px var(--line);
 }
 
+/* A surface is on a card already: a card at its root draws none of its own. */
+.surface > a2ui-react-card > .group {
+  padding: 0;
+  box-shadow: none;
+}
+
 .divider {
   flex: none;
   align-self: stretch;
