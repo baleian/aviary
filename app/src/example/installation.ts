@@ -101,6 +101,7 @@ const registered: Record<string, Registered[]> = {
     ["survey-analyst", "Codes survey answers and counts them", "opencode", "qwen3-coder", [], 0],
     ["plot-maker", "", "codex", "gpt-5.2", [], 0],
     ["literature-scout", "Finds what was published on a question this year", "claude-code", "claude-sonnet-5-5", ["search"], 1],
+    ["analyst", "Answers with figures, charts and forms", "claude-code", "claude-sonnet-5-5", ["bigquery"], 4],
   ],
   support: [
     ["ticket-triager", "Sorts incoming tickets by product and urgency", "claude-code", "claude-haiku-5-5", ["zendesk"], 9],
@@ -126,6 +127,9 @@ const more = [
   "status-page",
   "wiki",
 ];
+
+// The agents that draw surfaces, such as charts and forms.
+const drawing = new Set(["analyst", "data-analyst", "reply-drafter"]);
 
 // Which of a space's providers has the model: the first has OpenAI's, the
 // second Anthropic's, and the third those that run nearby.
@@ -160,6 +164,7 @@ export const agents: Agent[] = Object.entries(registered).flatMap(
             mcp_server_names: tools,
           }),
           ...(open > 0 && { open_sessions: open }),
+          ...(drawing.has(name) && { a2ui: true }),
           created_at: `2026-12-01T09:${minute}:00Z`,
           updated_at: `2026-12-01T09:${minute}:00Z`,
         };

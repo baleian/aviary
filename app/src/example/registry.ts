@@ -160,6 +160,7 @@ kinds.agents = {
         mcp_servers: draft.mcp_servers,
         mcp_server_names: used.map((server) => server!.name),
       }),
+      ...(draft.a2ui && { a2ui: true }),
     };
   },
   // Its sessions end with it, unless a turn of one goes on.

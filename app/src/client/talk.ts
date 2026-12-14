@@ -1,4 +1,10 @@
-import { type A2A, messageOf, type Sent, type Told } from "./a2a.ts";
+import {
+  type A2A,
+  type Acted,
+  messageOf,
+  type Sent,
+  type Told,
+} from "./a2a.ts";
 import type { Turn } from "./api.ts";
 import { again, wait } from "./events.ts";
 import { after, ended } from "./turn.ts";
@@ -127,6 +133,32 @@ export class Talk {
     option: string,
   ): Promise<void> {
     const stream = this.#a2a.answer(agent, { session, turn, request, option });
+    const first = await stream.next();
+    if (first.done || !("turn" in first.value)) {
+      throw new Error("The agent told no turn for the answer.");
+    }
+    // A turn that waits has no stream, so none follows it but this one.
+    this.#followed.add(turn);
+    this.#put(session, turn, first.value.turn);
+    void this.#watch(agent, session, turn, stream);
+  }
+
+  // Answers on the surface on which the agent of the turn waits, with what
+  // the person wrote or the button that they pressed, and the surface's
+  // data if they changed it. It resolves once the server has taken the
+  // answer, and rejects if it did not.
+  async reply(
+    agent: string,
+    session: string,
+    turn: string,
+    answer: {
+      surface: string;
+      text: string;
+      action?: Acted["action"];
+      data?: Record<string, unknown>;
+    },
+  ): Promise<void> {
+    const stream = this.#a2a.reply(agent, { session, turn, ...answer });
     const first = await stream.next();
     if (first.done || !("turn" in first.value)) {
       throw new Error("The agent told no turn for the answer.");

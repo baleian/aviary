@@ -11,6 +11,7 @@ import {
   ServiceParameters,
   withA2AExtensions,
 } from "@a2a-js/sdk/client";
+import { SHOWN } from "../a2ui/catalog.ts";
 import type { Fetch } from "../platform/platform.ts";
 import type { Message, Part, Turn, Uploaded } from "./api.ts";
 import type { TurnEvent } from "./turn.ts";
@@ -28,17 +29,33 @@ const ACTIVITY =
 const STRUCTURED_INPUT =
   "https://github.com/a2aproject/experimental-ext-structured-input/tree/main/v1";
 
+// The media type of a part that carries A2UI messages.
+const A2UI = "application/a2ui+json";
+
 // What a person sends an agent: a text, files that were uploaded for the
-// agent or that a message of the session named, or both.
+// agent or that a message of the session named, or both. act is a button
+// that they pressed on a surface of an earlier turn.
 export interface Sent {
   text: string;
   files?: Pick<Uploaded, "url" | "name" | "media_type">[];
+  act?: Acted;
 }
 
-// The message, as a turn has the one that began it.
+// A person's action on a surface: the button's action as A2UI gives it, on
+// the surface of the task, and the surface's data if they changed it.
+export interface Acted {
+  task: string;
+  surface: string;
+  action: { name: string; sourceComponentId?: string; context?: unknown };
+  data?: Record<string, unknown>;
+}
+
+// The message, as a turn has the one that began it. Every message says that
+// the app shows the surfaces that agents draw.
 export function messageOf({
   text,
   files = [],
+  act,
 }: Sent): Omit<Message, "messageId"> {
   return {
     role: "ROLE_USER",
@@ -49,7 +66,57 @@ export function messageOf({
         filename: file.name,
         ...(file.media_type && { mediaType: file.media_type }),
       })),
+      ...(act ? [{ data: [actionOf(act)], mediaType: A2UI }] : []),
     ],
+    metadata: metadataOf(act),
+    ...(act && { referenceTaskIds: [act.task] }),
+  };
+}
+
+// The A2UI message that tells an agent of the action.
+function actionOf({ surface, action }: Pick<Acted, "surface" | "action">) {
+  return {
+    version: "1.0",
+    action: {
+      name: action.name,
+      surfaceId: surface,
+      sourceComponentId: action.sourceComponentId ?? "",
+      timestamp: new Date().toISOString(),
+      context: action.context ?? {},
+    },
+  };
+}
+
+// What a message says in its metadata: that the app shows the surfaces that
+// agents draw, and the data of a surface as the person left it.
+function metadataOf(
+  act?: Pick<Acted, "surface" | "data">,
+): Record<string, unknown> {
+  return {
+    ...SHOWN,
+    ...(act?.data && {
+      a2uiRendererDataModel: {
+        version: "1.0",
+        surfaces: { [act.surface]: act.data },
+      },
+    }),
+  };
+}
+
+// A part of a message of the protocol, as the app sends it.
+function sentPart(part: Part): SentPart {
+  const content =
+    part.text !== undefined
+      ? { $case: "text" as const, value: part.text }
+      : part.url !== undefined
+        ? { $case: "url" as const, value: part.url }
+        : { $case: "data" as const, value: part.data };
+  return {
+    content,
+    filename: part.filename ?? "",
+    mediaType: part.mediaType ?? "",
+    // A part of A2UI says so as the extension of A2UI has it, too.
+    metadata: part.mediaType === A2UI ? { mimeType: A2UI } : undefined,
   };
 }
 
@@ -71,16 +138,17 @@ export class A2A {
 
   // Sends the message to the agent: to the session, or else as the first
   // message of a new one. The message is a text, files that were uploaded
-  // for the agent, or both. Tells the turn that it begins, until the turn
-  // has ended or waits for a person.
+  // for the agent, or both, and may report a button that a person pressed
+  // on a surface of an earlier turn. Tells the turn that it begins, until
+  // the turn has ended or waits for a person.
   async *send(
     agent: string,
-    { text, files = [], session }: Sent & { session?: string },
+    { session, ...sent }: Sent & { session?: string },
     signal?: AbortSignal,
   ): AsyncGenerator<Told> {
     const client = await this.#client(agent);
     const messageId = crypto.randomUUID();
-    const part = { metadata: undefined, filename: "", mediaType: "" };
+    const message = messageOf(sent);
     const stream = client.sendMessageStream(
       {
         tenant: "",
@@ -89,21 +157,11 @@ export class A2A {
           contextId: session ?? "",
           taskId: "",
           role: Role.ROLE_USER,
-          parts: [
-            ...(text
-              ? [{ ...part, content: { $case: "text" as const, value: text } }]
-              : []),
-            // A file is named by where its upload said that it is.
-            ...files.map((file) => ({
-              ...part,
-              content: { $case: "url" as const, value: file.url },
-              filename: file.name,
-              mediaType: file.media_type ?? "",
-            })),
-          ],
-          metadata: undefined,
+          // A file is named by where its upload said that it is.
+          parts: message.parts.map(sentPart),
+          metadata: message.metadata,
           extensions: [],
-          referenceTaskIds: [],
+          referenceTaskIds: message.referenceTaskIds ?? [],
         },
         configuration: undefined,
         metadata: undefined,
@@ -111,7 +169,59 @@ export class A2A {
       { signal, serviceParameters: asked() },
     );
     // The turn's message is the one that was sent.
-    yield* told(stream, { messageId, ...messageOf({ text, files }) });
+    yield* told(stream, { messageId, ...message });
+  }
+
+  // Answers on the surface on which the agent of a turn waits: with what
+  // the person wrote, or with the button that they pressed, and the
+  // surface's data if they changed it. Tells the turn as send does, from
+  // where it is.
+  async *reply(
+    agent: string,
+    {
+      session,
+      turn,
+      surface,
+      text,
+      action,
+      data,
+    }: {
+      session: string;
+      turn: string;
+      surface: string;
+      text: string;
+      action?: Acted["action"];
+      data?: Record<string, unknown>;
+    },
+    signal?: AbortSignal,
+  ): AsyncGenerator<Told> {
+    const client = await this.#client(agent);
+    const parts: Part[] = [
+      ...(text ? [{ text }] : []),
+      ...(action
+        ? [{ data: [actionOf({ surface, action })], mediaType: A2UI }]
+        : []),
+    ];
+    yield* told(
+      client.sendMessageStream(
+        {
+          tenant: "",
+          message: {
+            messageId: crypto.randomUUID(),
+            contextId: session,
+            taskId: turn,
+            role: Role.ROLE_USER,
+            parts: parts.map(sentPart),
+            metadata: metadataOf({ surface, data }),
+            extensions: [],
+            referenceTaskIds: [],
+          },
+          configuration: undefined,
+          metadata: undefined,
+        },
+        { signal, serviceParameters: asked() },
+      ),
+    );
   }
 
   // Answers the request of a turn that waits for a person with one of the
@@ -263,11 +373,15 @@ function turnOf(
     turn: {
       ...turn,
       // The record lists the requests that wait for a person.
-      ...(approvals?.length && { waiting: true }),
+      ...((approvals?.length || turn.surfaces?.length) && { waiting: true }),
       message: sent ?? {
         messageId: began?.messageId ?? "",
         role: "ROLE_USER",
         parts: (began?.parts ?? []).map(partOf),
+        ...(began?.metadata && { metadata: began.metadata }),
+        ...(began?.referenceTaskIds.length && {
+          referenceTaskIds: began.referenceTaskIds,
+        }),
       },
     },
     session: task.contextId,

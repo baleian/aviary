@@ -11,6 +11,7 @@ import { useApi, useSpace } from "../../shell/queries.ts";
 import { Field, TextArea, TextInput } from "../../ui/Field.tsx";
 import { few, finds } from "../../ui/lists.ts";
 import { Select } from "../../ui/Select.tsx";
+import { Switch } from "../../ui/Switch.tsx";
 import { providerCheckQuery } from "../space/checks.ts";
 import { Form } from "../space/Form.tsx";
 import { providersQuery, serversQuery } from "../space/queries.ts";
@@ -33,8 +34,8 @@ export function EditAgent() {
 }
 
 // The form of an agent: what it is called and does, what runs it, the
-// model that it uses, the MCP servers that it has, and what it is told
-// before every turn. An agent's model is one of a provider of its space,
+// model that it uses, the MCP servers that it has, whether it draws
+// surfaces, and what it is told before every turn. An agent's model is one of a provider of its space,
 // and its harness does not change.
 function AgentForm({ read }: { read?: Versioned<Agent> }) {
   // The route found the space.
@@ -55,6 +56,7 @@ function AgentForm({ read }: { read?: Versioned<Agent> }) {
   );
   const [model, setModel] = useState(was?.model ?? "");
   const [used, setUsed] = useState(was?.mcp_servers ?? []);
+  const [a2ui, setA2ui] = useState(was?.a2ui ?? false);
   const [instructions, setInstructions] = useState(was?.instructions ?? "");
   const [sought, setSought] = useState("");
   // The models that the provider lists are offered for the agent's.
@@ -95,6 +97,7 @@ function AgentForm({ read }: { read?: Versioned<Agent> }) {
     provider,
     model: model.trim(),
     mcp_servers: used,
+    a2ui,
   };
   const wrong = {
     name: name.trim() ? undefined : "Give a name",
@@ -262,6 +265,12 @@ function AgentForm({ read }: { read?: Versioned<Agent> }) {
               </ul>
             </Field>
           )}
+          <Field
+            name="A2UI"
+            note="Lets the agent draw forms, tables and charts in the conversation"
+          >
+            <Switch label="A2UI" on={a2ui} onChange={setA2ui} />
+          </Field>
           <Field
             name="Instructions"
             note="Given to the agent before every turn"

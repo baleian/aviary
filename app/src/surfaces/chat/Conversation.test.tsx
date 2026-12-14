@@ -908,3 +908,94 @@ test("copies what the agent said last in a turn that completed", async () => {
   expect(copied).not.toContain("로그에서 실패한 요청을");
   expect(within(first!).getByRole("button", { name: "Copied" })).toBeTruthy();
 });
+
+test("answers on a surface on which the agent waits, in words or with its buttons, and folds what came of the answers", async () => {
+  const user = userEvent.setup();
+  pacing.ms = 2;
+  const mail = sessions.find(
+    (other) => other.title === "Renewal email to Northwind",
+  )!;
+  const answers = () =>
+    turns
+      .get(mail.id)!
+      .at(-1)!
+      .items!.filter((item) => item.type === "answer");
+  open("/s/research/chat");
+  await user.click(
+    within(await screen.findByRole("region", { name: "Needs you" })).getByRole(
+      "link",
+      { name: /Renewal email/ },
+    ),
+  );
+  const session = await screen.findByRole("region", {
+    name: "Renewal email to Northwind",
+  });
+  const surface = within(session).getByRole("region", {
+    name: "Waits for your answer",
+  });
+  const send = within(surface).getByRole("button", { name: "Send" });
+  // Words, which the agent takes, and then it waits again.
+  await user.type(
+    within(surface).getByRole("textbox", { name: "Reply to analyst" }),
+    "Mention the new SSO{Enter}",
+  );
+  await waitFor(() => expect(answers()).toHaveLength(1));
+  await waitFor(() => expect(turns.get(mail.id)!.at(-1)!.waiting).toBe(true));
+  expect(
+    await within(session).findByRole("region", {
+      name: "Waits for your answer",
+    }),
+  ).toBeTruthy();
+  // What the agent said stays with the surface while the turn goes on.
+  expect(within(session).queryByText(/^You said/)).toBeNull();
+  // A button, which ends the turn.
+  await user.click(send);
+  const folded = (await within(session).findByText("2 answers")).closest(
+    "details",
+  )!;
+  expect(folded.open).toBe(false);
+  expect(
+    within(session).queryByRole("region", { name: "Waits for your answer" }),
+  ).toBeNull();
+  // The form keeps what was sent, and takes nothing more.
+  expect(send).toHaveProperty("disabled", true);
+  // Folded at its foot, the answers and what the agent said of them.
+  await user.click(within(folded).getByText("2 answers"));
+  expect(within(folded).getByText("Mention the new SSO")).toBeTruthy();
+  expect(within(folded).getByText("Send")).toBeTruthy();
+  expect(
+    within(folded).getByText(
+      "You pressed “Send”. This is the example installation, so that is all that I do.",
+    ),
+  ).toBeTruthy();
+  // The space has no other session that waits for the person.
+  await waitFor(() =>
+    expect(screen.queryByRole("region", { name: "Needs you" })).toBeNull(),
+  );
+});
+
+test("sends the press of a button on a surface of an earlier turn as the next message", async () => {
+  const user = userEvent.setup();
+  pacing.ms = 2;
+  open("/s/research/chat");
+  await user.click(
+    await screen.findByRole("link", { name: /Sign-ups this month/ }),
+  );
+  const session = await screen.findByRole("region", {
+    name: "Sign-ups this month",
+  });
+  expect(within(session).getAllByRole("article")).toHaveLength(1);
+  await user.click(
+    await within(session).findByRole("button", { name: "Open Starter" }),
+  );
+  await waitFor(() =>
+    expect(within(session).getAllByRole("article")).toHaveLength(2),
+  );
+  const next = within(within(session).getAllByRole("article")[1]!);
+  expect(next.getByText("Open Starter")).toBeTruthy();
+  expect(
+    await next.findByText(
+      "You pressed “Open Starter”. This is the example installation, so that is all that I do.",
+    ),
+  ).toBeTruthy();
+});

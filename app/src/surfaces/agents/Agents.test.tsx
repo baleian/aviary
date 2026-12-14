@@ -90,6 +90,7 @@ test("shows an agent beside the list: what runs it, and how to call it over A2A"
   expect(fact("Harness")).toBe("codex");
   expect(fact("Model")).toBe("gpt-5.2");
   expect(fact("MCP servers")).toBe("github, search");
+  expect(fact("A2UI")).toBe("Off");
   expect(fact("Sessions")).toBe("7 open");
   // Its address, and a command and a program that call it, with the
   // person's token where callers sign in.
@@ -161,6 +162,7 @@ test("registers an agent with a model of a provider of its space, changes it and
     await within(form).findByText("The provider lists 2 models"),
   ).toBeTruthy();
   await user.click(within(form).getByRole("checkbox", { name: /stripe/ }));
+  await user.click(within(form).getByRole("switch", { name: "A2UI" }));
   await user.type(
     within(form).getByRole("textbox", { name: "Instructions" }),
     "Be brief.",
@@ -180,6 +182,9 @@ test("registers an agent with a model of a provider of its space, changes it and
     within(agent).getByRole("link", { name: "local" }).getAttribute("href"),
   ).toMatch(/^\/s\/payments\/manage\/providers\/[0-9a-f-]{36}$/);
   expect(within(agent).getByText("stripe")).toBeTruthy();
+  expect(within(agent).getByText("A2UI").nextElementSibling!.textContent).toBe(
+    "On",
+  );
   expect(within(agent).getByText("Be brief.")).toBeTruthy();
   expect(
     await within(list).findByRole("link", { name: /dispute-helper/ }),
@@ -194,6 +199,11 @@ test("registers an agent with a model of a provider of its space, changes it and
   expect(
     within(changing).getByRole("combobox", { name: "Harness" }),
   ).toHaveProperty("disabled", true);
+  expect(
+    within(changing)
+      .getByRole("switch", { name: "A2UI" })
+      .getAttribute("aria-checked"),
+  ).toBe("true");
   await user.type(
     within(changing).getByRole("textbox", { name: "Name" }),
     "-2",

@@ -185,6 +185,73 @@ test("a turn is what its events have told so far", () => {
   });
 });
 
+test("a surface is what the agent drew on it, and what was answered on it", () => {
+  let turn: Turn = {
+    id: "a-turn",
+    seq: 1,
+    state: "running",
+    created_at: "2026-12-01T09:00:01Z",
+    message: { messageId: "m", role: "ROLE_USER", parts: [{ text: "Hi" }] },
+  };
+  const tell = (type: string, data: Record<string, unknown> = {}) =>
+    (turn = after(turn, { type, data }, "2026-12-01T09:00:05Z"));
+  const created = {
+    version: "1.0",
+    createSurface: { surfaceId: "mail", catalogId: "urn:aviary:a2ui:v1" },
+  };
+  const drawn = {
+    version: "1.0",
+    updateComponents: {
+      surfaceId: "mail",
+      components: [{ id: "root", component: "Text", text: "Hi" }],
+    },
+  };
+  // A surface is where it was first drawn, with its messages in order.
+  tell("surface.update", { id: "mail", message: created });
+  tell("message.delta", { text: "Here it is.", begins: true });
+  tell("surface.update", { id: "mail", message: drawn });
+  expect(turn.items).toEqual([
+    { type: "surface", id: "mail", messages: [created, drawn] },
+    { type: "message", text: "Here it is." },
+  ]);
+  tell("surface.waiting", { id: "mail" });
+  expect(turn).toMatchObject({ waiting: true, surfaces: ["mail"] });
+  expect(turn.items![0]).toMatchObject({ asked: true });
+  // The answer is an item, and what the person left on the surface is the
+  // surface's last message.
+  tell("surface.answered", {
+    id: "mail",
+    text: "Send",
+    action: { name: "send" },
+    data: { subject: "Renewal" },
+  });
+  expect(turn).toMatchObject({ waiting: false, surfaces: [] });
+  expect(turn.items![0]).toMatchObject({
+    messages: [
+      created,
+      drawn,
+      {
+        version: "1.0",
+        updateDataModel: {
+          surfaceId: "mail",
+          path: "/",
+          value: { subject: "Renewal" },
+        },
+      },
+    ],
+  });
+  expect(turn.items!.at(-1)).toEqual({
+    type: "answer",
+    surface: "mail",
+    text: "Send",
+    action: { name: "send" },
+  });
+  // A turn that has ended waits on no surface.
+  tell("surface.waiting", { id: "mail" });
+  tell("turn.completed", { stop_reason: "end_turn" });
+  expect(turn).toMatchObject({ waiting: false, surfaces: [] });
+});
+
 test("tells the title that the harness of a turn gives the conversation", async () => {
   const turn: Turn = {
     id: "a-turn",
@@ -408,4 +475,99 @@ test("answers what a turn asks, and follows the turn as it goes on", async () =>
       "perhaps",
     ),
   ).rejects.toThrow();
+});
+
+test("answers on the surface on which a turn waits, and follows the turn as it goes on", async () => {
+  pacing.ms = 2;
+  const waits = sessions.find(
+    (other) => other.title === "Renewal email to Northwind",
+  )!;
+  const talk = new Talk(
+    new A2A(server, send),
+    vi.fn(async () => {}),
+  );
+  const turn = turns.get(waits.id)!.at(-1)!;
+  expect(turn).toMatchObject({ waiting: true, surfaces: ["mail"] });
+  await talk.reply(waits.agent_id, waits.id, turn.id, {
+    surface: "mail",
+    text: "Send",
+    action: { name: "send" },
+    data: { subject: "Your plan renews" },
+  });
+  // The server took the answer: the turn waits no longer.
+  expect(talk.turns(waits.id)[0]!.waiting).toBeFalsy();
+  await vi.waitFor(() => expect(talk.turns(waits.id)).toEqual([]));
+  const done = turns.get(waits.id)!.at(-1)!;
+  expect(done).toMatchObject({ state: "completed", surfaces: [] });
+  expect(done.items).toContainEqual(
+    expect.objectContaining({
+      type: "answer",
+      surface: "mail",
+      text: "Send",
+      action: expect.objectContaining({ name: "send" }),
+    }),
+  );
+  expect(done.items!.at(-1)).toMatchObject({
+    type: "message",
+    text: expect.stringContaining("You pressed “Send”"),
+  });
+});
+
+test("sends the press of a button on a surface of a turn that ended, as the next message", async () => {
+  pacing.ms = 2;
+  const drawn = sessions.find(
+    (other) => other.title === "Sign-ups this month",
+  )!;
+  const talk = new Talk(
+    new A2A(server, send),
+    vi.fn(async () => {}),
+  );
+  const before = turns.get(drawn.id)!.at(-1)!;
+  await talk.send(drawn.agent_id, drawn.id, {
+    text: "Open Starter",
+    act: {
+      task: before.id,
+      surface: "signups",
+      action: { name: "open_plan", context: { row: "Starter" } },
+      data: { range: "month" },
+    },
+  });
+  await vi.waitFor(() =>
+    expect(turns.get(drawn.id)!.at(-1)).toMatchObject({ state: "completed" }),
+  );
+  const next = turns.get(drawn.id)!.at(-1)!;
+  // The message has the button's words, its action on the surface of the
+  // turn before, and the surface's data as the person left it.
+  expect(next.message).toMatchObject({
+    parts: [
+      { text: "Open Starter" },
+      {
+        mediaType: "application/a2ui+json",
+        data: [
+          {
+            version: "1.0",
+            action: {
+              name: "open_plan",
+              surfaceId: "signups",
+              context: { row: "Starter" },
+            },
+          },
+        ],
+      },
+    ],
+    referenceTaskIds: [before.id],
+    metadata: {
+      a2uiRendererCapabilities: {
+        "1.0": { supportedCatalogIds: ["urn:aviary:a2ui:v1"] },
+      },
+      a2uiRendererDataModel: {
+        version: "1.0",
+        surfaces: { signups: { range: "month" } },
+      },
+    },
+  });
+  expect(next.items!.at(-1)).toMatchObject({
+    type: "message",
+    text: expect.stringContaining("You pressed “Open Starter”"),
+  });
 });

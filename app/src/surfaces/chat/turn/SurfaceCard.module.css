@@ -1,0 +1,126 @@
+/* What an agent drew stands out from the sheet: a card. */
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px;
+  border-radius: var(--r-card);
+  background: var(--raised);
+  box-shadow: var(--shadow-card);
+
+  /* A surface that waits for a person says so at its edge, in the canary
+     that marks what waits for a person. */
+  &[data-waiting] {
+    box-shadow:
+      var(--shadow-card),
+      inset 3px 0 0 var(--canary);
+  }
+}
+
+.state {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  color: var(--ink-2);
+}
+
+.reply {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 2px -16px -16px;
+  padding: 8px 8px 8px 16px;
+  border-radius: 0 0 var(--r-card) var(--r-card);
+  box-shadow: inset 0 1px 0 var(--line);
+
+  & input {
+    flex: 1;
+    min-width: 0;
+    height: 32px;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--ink-1);
+    font: var(--text);
+    outline: none;
+
+    &::placeholder {
+      color: var(--ink-4);
+    }
+  }
+
+  & button {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    border: 0;
+    border-radius: 50%;
+    background: var(--ink-1);
+    color: var(--sheet);
+    transition: opacity var(--fast) var(--ease);
+
+    &:disabled {
+      background: var(--fill-2);
+      color: var(--ink-4);
+    }
+  }
+
+  &:focus-within {
+    background: color-mix(in srgb, var(--fill) 50%, transparent);
+  }
+}
+
+.refused {
+  position: absolute;
+  top: 100%;
+  left: 16px;
+  margin-top: 6px;
+  color: var(--red-ink);
+  font: var(--text-small);
+}
+
+/* What came of the answers on a surface, folded at its foot. */
+.trail {
+  margin: 0 -16px -16px;
+  border-radius: 0 0 var(--r-card) var(--r-card);
+  box-shadow: inset 0 1px 0 var(--line);
+
+  & summary {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: 36px;
+    padding: 0 16px;
+    color: var(--ink-2);
+    font: var(--text-small);
+    cursor: pointer;
+    list-style: none;
+
+    &::-webkit-details-marker {
+      display: none;
+    }
+
+    & svg {
+      transition: rotate var(--medium) var(--ease);
+    }
+
+    &:hover {
+      color: var(--ink-1);
+    }
+  }
+
+  &[open] summary svg {
+    rotate: 90deg;
+  }
+}
+
+.trailBody {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 4px 16px 16px;
+}
