@@ -1,6 +1,12 @@
 import { useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { type ErrorComponentProps, useParams } from "@tanstack/react-router";
-import { FileDiff, FolderTree, PanelRight, SquareTerminal } from "lucide-react";
+import {
+  FileDiff,
+  FolderTree,
+  PanelRight,
+  SquareTerminal,
+  UnfoldHorizontal,
+} from "lucide-react";
 import {
   Fragment,
   useCallback,
@@ -24,6 +30,7 @@ import {
   useTerminals,
 } from "../../shell/queries.ts";
 import { actsIn } from "../../shell/roles.ts";
+import { useSettings } from "../../shell/settings.ts";
 import { usePanel } from "../../shell/workspace/arrangement.ts";
 import { Grip } from "../../shell/workspace/PanelTools.tsx";
 import { IconButton } from "../../ui/IconButton.tsx";
@@ -183,6 +190,7 @@ export function Conversation() {
   const [changes, toggleChanges] = usePanel("changes");
   const [terminal, toggleTerminal] = usePanel("terminal");
   const [files, toggleFiles] = usePanel("files");
+  const [{ width }, change] = useSettings();
   const terminals = useTerminals();
   // Whether a terminal opens in the session's sandbox.
   const shell =
@@ -261,6 +269,7 @@ export function Conversation() {
     <section
       className={`${sheet.sheet} ${styles.conversation}`}
       aria-label={session.title || "Untitled"}
+      data-width={width}
     >
       <header className={styles.head}>
         <Mark small name={agent?.name ?? "?"} />
@@ -269,6 +278,14 @@ export function Conversation() {
         <SessionTitle session={session} space={space} mine={mine} busy={busy} />
         {session.ended_at && <span className={styles.state}>Ended</span>}
         <span className={styles.tools}>
+          <IconButton
+            label="Full width"
+            glyph={UnfoldHorizontal}
+            pressed={width === "full"}
+            onClick={() =>
+              change({ width: width === "full" ? "column" : "full" })
+            }
+          />
           <IconButton
             label="Changes"
             glyph={FileDiff}

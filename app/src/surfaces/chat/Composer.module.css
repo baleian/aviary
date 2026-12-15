@@ -1,7 +1,8 @@
+/* As wide as the column of what is said above it. */
 .composer {
   flex: none;
   width: calc(100% - 64px);
-  max-width: 720px;
+  max-width: calc(var(--column, 784px) - 64px);
   margin: 0 auto 16px;
   padding: 10px 10px 8px 14px;
   border-radius: var(--r-sheet);

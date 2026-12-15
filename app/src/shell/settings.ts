@@ -13,6 +13,9 @@ export interface Settings {
   // Whose sessions the list has, where callers sign in: the person's own,
   // or everyone's.
   sessions: "mine" | "all";
+  // How wide what is said in a conversation reads: in a column, or across
+  // the whole panel.
+  width: "column" | "full";
   // The agents whose sessions the list has, by their IDs, for each space
   // by its name: of all the space's agents where it names none.
   agents: Record<string, string[]>;
@@ -37,6 +40,7 @@ const defaults: Settings = {
   theme: "system",
   font: "pretendard",
   sessions: "mine",
+  width: "column",
   agents: {},
   panels: "",
   sizes: {},
@@ -45,12 +49,13 @@ const defaults: Settings = {
 };
 
 // What each setting that is a choice may be.
-type Choice = "sidebar" | "theme" | "font" | "sessions";
+type Choice = "sidebar" | "theme" | "font" | "sessions" | "width";
 const choices: { [Key in Choice]: readonly Settings[Key][] } = {
   sidebar: ["open", "collapsed"],
   theme: ["system", "light", "dark"],
   font: ["pretendard", "system"],
   sessions: ["mine", "all"],
+  width: ["column", "full"],
 };
 
 const name = "aviary.settings";
@@ -87,6 +92,7 @@ export function readSettings(platform: Platform): Settings {
     theme: setting("theme"),
     font: setting("font"),
     sessions: setting("sessions"),
+    width: setting("width"),
     agents: record(
       agents,
       (ids): ids is string[] =>

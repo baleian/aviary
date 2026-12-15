@@ -1,7 +1,14 @@
+/* What is said, and what is written to the agent, read in a column as wide
+   as --column, which is the whole panel where the person widens it. */
 .conversation {
+  --column: 784px;
   display: flex;
   flex: 1;
   flex-direction: column;
+
+  &[data-width="full"] {
+    --column: 100%;
+  }
 }
 
 .head {
@@ -43,7 +50,7 @@
 .unforked {
   flex: none;
   width: calc(100% - 64px);
-  max-width: 720px;
+  max-width: calc(var(--column) - 64px);
   margin: 0 auto 24px;
   color: var(--red-ink);
 
@@ -70,7 +77,7 @@
 .column {
   display: flex;
   flex-direction: column;
-  max-width: 784px;
+  max-width: var(--column);
   margin: 0 auto;
   padding: 4px 32px 40px;
 }

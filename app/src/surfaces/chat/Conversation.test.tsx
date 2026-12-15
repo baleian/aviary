@@ -929,6 +929,34 @@ test("copies what the agent said last in a turn that completed", async () => {
   expect(within(first!).getByRole("button", { name: "Copied" })).toBeTruthy();
 });
 
+test("reads what is said across the whole panel, for every session on the device, until it is a column again", async () => {
+  const user = userEvent.setup();
+  const on = device();
+  open("/s/platform/agents", { on });
+  await user.click(await screen.findByRole("link", { name: /웹훅 발송/ }));
+  const pushed = await screen.findByRole("region", {
+    name: "웹훅 발송에 재시도와 백오프 넣기",
+  });
+  const widen = (session: HTMLElement) =>
+    within(session).getByRole("button", { name: "Full width" });
+  const kept = () => JSON.parse(on.settings.read("aviary.settings")!).width;
+  expect(pushed.dataset.width).toBe("column");
+  expect(widen(pushed).getAttribute("aria-pressed")).toBe("false");
+  await user.click(widen(pushed));
+  expect(pushed.dataset.width).toBe("full");
+  expect(widen(pushed).getAttribute("aria-pressed")).toBe("true");
+  expect(kept()).toBe("full");
+  // Another session reads as wide.
+  await user.click(sidebar().getByRole("link", { name: /p95 latency/ }));
+  const charted = await screen.findByRole("region", {
+    name: "Compare p95 latency before and after the cache",
+  });
+  expect(charted.dataset.width).toBe("full");
+  await user.click(widen(charted));
+  expect(charted.dataset.width).toBe("column");
+  expect(kept()).toBe("column");
+});
+
 test("answers on a surface on which the agent waits, in words or with its buttons, and folds what came of the answers", async () => {
   const user = userEvent.setup();
   pacing.ms = 2;
