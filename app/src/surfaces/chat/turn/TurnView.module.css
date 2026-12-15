@@ -89,8 +89,8 @@
 
 .bubble {
   padding: 7px 14px;
-  border-radius: 14px;
-  background: var(--fill);
+  border-radius: 15px 15px 4px 15px;
+  background: var(--sky-wash);
   font: var(--text-prose);
   overflow-wrap: anywhere;
   white-space: pre-wrap;

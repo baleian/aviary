@@ -15,7 +15,14 @@ import type { Sent } from "../../client/a2a.ts";
 import { type Agent, titleOf } from "../../client/api.ts";
 import { Notice } from "../../shell/Notice.tsx";
 import { Panel } from "../../shell/Panel.tsx";
-import { useApi, useDraft, useMe, useTalk } from "../../shell/queries.ts";
+import { editsIn } from "../../shell/roles.ts";
+import {
+  useApi,
+  useDraft,
+  useMe,
+  useTalk,
+  useSpace,
+} from "../../shell/queries.ts";
 import { useSettings } from "../../shell/settings.ts";
 import { byName } from "../../ui/lists.ts";
 import { Mark } from "../../ui/Mark.tsx";
@@ -36,7 +43,9 @@ export function NewChat() {
   const talk = useTalk();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const signedIn = useMe().kind === "person";
+  const me = useMe();
+  const found = useSpace();
+  const signedIn = me.kind === "person";
   const [settings] = useSettings();
   const mine = signedIn && settings.sessions === "mine";
   const agents = useSuspenseQuery(agentsQuery(api, space)).data.toSorted(
@@ -56,7 +65,18 @@ export function NewChat() {
     agents.find((other) => other.id === asked) ??
     agents.find((other) => other.id === newest?.agent_id) ??
     agents[0];
-  if (!agent) return <Notice title="No agents" />;
+  if (!agent)
+    return (
+      <Notice title="No agents">
+        {found && editsIn(me, found) ? (
+          <Link to="/s/$space/agents/new" params={{ space }}>
+            Create the first agent
+          </Link>
+        ) : (
+          <p>Ask a space editor to register an agent before starting a chat.</p>
+        )}
+      </Notice>
+    );
 
   const send = async (message: Sent) => {
     const session = await talk.open(agent.id, message);
@@ -82,7 +102,7 @@ export function NewChat() {
     <Panel title="New chat">
       <div className={styles.new}>
         <div className={styles.agent}>
-          <Mark name={agent.name} />
+          <Mark name={agent.name} large />
           <div>
             <b>{agent.name}</b>
             {agent.description && <p>{agent.description}</p>}

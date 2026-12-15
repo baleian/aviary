@@ -27,7 +27,7 @@ export function AgentPicker({
     >
       <Combobox.Trigger className={styles.trigger} aria-label="Agent">
         <Mark small name={agent.name} />
-        {agent.name}
+        <span className={styles.name}>{agent.name}</span>
         <Icon glyph={ChevronDown} size={14} />
       </Combobox.Trigger>
       <Combobox.Portal>

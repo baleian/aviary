@@ -15,7 +15,8 @@ import styles from "./PanelTools.module.css";
 
 // What drags a panel to another place, in its head.
 export function Grip({ name }: { name: string }) {
-  const { drag } = useArrangement();
+  const { drag, focused } = useArrangement();
+  if (focused) return null;
   return (
     <span
       className={styles.grip}
@@ -31,7 +32,9 @@ export function Grip({ name }: { name: string }) {
 // that moves it to a column of its own or under another panel, and what
 // closes it.
 export function PanelTools({ name }: { name: string }) {
-  const { layout, titles, arrange, close } = useArrangement();
+  const { layout, titles, arrange, close, focused } = useArrangement();
+  if (focused)
+    return <IconButton label="Close" glyph={X} onClick={() => close(name)} />;
   // Not to where it is already.
   const places = [
     {

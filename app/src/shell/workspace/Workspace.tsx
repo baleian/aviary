@@ -136,6 +136,23 @@ export function Workspace({
       : tall;
 
   const area = useRef<HTMLDivElement>(null);
+  // Switch to one panel at a time when the split no longer fits. Keep
+  // the same portals, so switching tabs never resets an editor or a draft.
+  const [width, setWidth] = useState(0);
+  const [selected, select] = useState(main);
+  const names = shown(layout);
+  const compact =
+    width > 0 &&
+    names.length > 1 &&
+    width < Math.max(least.main + least.width + gap, smallest(layout, true));
+  const active = names.includes(selected) ? selected : main;
+  useLayoutEffect(() => {
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry) setWidth(entry.contentRect.width);
+    });
+    observer.observe(area.current!);
+    return () => observer.disconnect();
+  }, []);
   // Where the panels are, and how large the workspace is. Nothing where the
   // window does not lay them out.
   const measure = (): Seen | undefined => {
@@ -164,7 +181,11 @@ export function Workspace({
     seen = measure(),
   ): Partial<Settings> => {
     setArrangement((count) => count + 1);
-    if (!seen) return { panels: written(next) };
+    if (moved) select(moved);
+    else select(main);
+    // A tab has no split sizes to save over the desktop layout.
+    if (!seen || compact || seen.width < smallest(next, true))
+      return { panels: written(next) };
     return {
       panels: written(next),
       sizes: {
@@ -322,11 +343,44 @@ export function Workspace({
   };
 
   return (
-    <ArrangementContext value={{ layout, titles, arrange, close, open, drag }}>
-      <div ref={area} className={styles.workspace}>
+    <ArrangementContext
+      value={{
+        layout,
+        titles,
+        arrange,
+        close,
+        open,
+        drag,
+        focused: compact ? active : undefined,
+        focusPanel: compact ? select : undefined,
+      }}
+    >
+      <div
+        ref={area}
+        className={styles.workspace}
+        data-compact={compact || undefined}
+      >
         {/* Before the panels, so that it is there when their slots are. */}
-        <div ref={park} className={styles.park} />
-        {part(layout)}
+        <div ref={park} inert className={styles.park} />
+        {compact ? (
+          <>
+            <nav aria-label="Session panels" className={styles.tabs}>
+              {names.map((name) => (
+                <button
+                  key={name}
+                  type="button"
+                  aria-pressed={active === name}
+                  onClick={() => select(name)}
+                >
+                  {titles[name]}
+                </button>
+              ))}
+            </nav>
+            {part(active)}
+          </>
+        ) : (
+          part(layout)
+        )}
       </div>
       {shown(layout).map((name) =>
         createPortal(panels[name]!.panel, home(name), name),

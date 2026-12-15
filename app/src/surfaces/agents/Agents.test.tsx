@@ -91,7 +91,7 @@ test("shows an agent beside the list: what runs it, and how to call it over A2A"
   expect(fact("Model")).toBe("gpt-5.2");
   expect(fact("MCP servers")).toBe("github, search");
   expect(fact("A2UI")).toBe("Off");
-  expect(fact("Sessions")).toBe("7 open");
+  expect(fact("Sessions")).toBe("5 open");
   // Its address, and a command and a program that call it, with the
   // person's token where callers sign in.
   const address = `http://example.invalid/a2a/agents/${id}`;
@@ -118,7 +118,7 @@ test("lets only the editors of a space register and change its agents", async ()
   const user = userEvent.setup();
   const { history } = open("/s/default/agents");
   const list = await screen.findByRole("region", { name: "Agents" });
-  expect(within(list).queryByRole("link", { name: "New" })).toBeNull();
+  expect(within(list).queryByRole("link", { name: "New agent" })).toBeNull();
   await user.click(within(list).getByRole("link", { name: /^assistant/ }));
   const agent = await screen.findByRole("region", { name: "assistant" });
   expect(within(agent).queryByRole("button", { name: "Change" })).toBeNull();
@@ -133,7 +133,7 @@ test("registers an agent with a model of a provider of its space, changes it and
   const user = userEvent.setup();
   const { history } = open("/s/payments/agents");
   const list = await screen.findByRole("region", { name: "Agents" });
-  await user.click(within(list).getByRole("link", { name: "New" }));
+  await user.click(within(list).getByRole("link", { name: "New agent" }));
   const form = await screen.findByRole("region", { name: "New agent" });
   await user.click(within(form).getByRole("button", { name: "Register" }));
   expect(within(form).getByText("Give a name")).toBeTruthy();
@@ -187,7 +187,7 @@ test("registers an agent with a model of a provider of its space, changes it and
   );
   expect(within(agent).getByText("Be brief.")).toBeTruthy();
   expect(
-    await within(list).findByRole("link", { name: /dispute-helper/ }),
+    await within(list).findByRole("link", { name: /^dispute-helper/ }),
   ).toBeTruthy();
 
   // Its harness does not change, and the rest does.
@@ -214,7 +214,7 @@ test("registers an agent with a model of a provider of its space, changes it and
   });
   await waitFor(() =>
     expect(
-      within(list).getByRole("link", { name: /dispute-helper-2/ }),
+      within(list).getByRole("link", { name: /^dispute-helper-2/ }),
     ).toBeTruthy(),
   );
 
@@ -229,4 +229,123 @@ test("registers an agent with a model of a provider of its space, changes it and
     expect(within(list).queryByText("dispute-helper-2")).toBeNull(),
   );
   expect(history.location.pathname).toBe("/s/payments/agents");
+});
+
+test("narrows agents by harness and tool, switches views and starts a chat from the list", async () => {
+  const user = userEvent.setup();
+  open("/s/platform/agents");
+  const list = within(await screen.findByRole("region", { name: "Agents" }));
+  await user.click(list.getByRole("combobox", { name: "Sort agents" }));
+  await user.click(
+    await screen.findByRole("option", { name: "Most open sessions" }),
+  );
+  expect(
+    within(list.getAllByRole("listitem")[0]!).getByText("qa-runner"),
+  ).toBeTruthy();
+  await user.click(list.getByRole("combobox", { name: "Filter by harness" }));
+  await user.click(await screen.findByRole("option", { name: "codex" }));
+  await user.type(
+    list.getByRole("textbox", { name: "Find an agent" }),
+    "postgres",
+  );
+  expect(list.queryByText("sql-helper")).toBeNull();
+  expect(list.queryByText("qa-runner")).toBeNull();
+  const view = list.getByRole("button", { name: "List view" });
+  await user.click(view);
+  expect(view.getAttribute("aria-pressed")).toBe("true");
+  await user.click(
+    list.getByRole("link", { name: "Chat with backend-engineer" }),
+  );
+  expect(
+    await screen.findByRole("textbox", { name: "Message backend-engineer" }),
+  ).toBeTruthy();
+});
+
+test("guides editors to register the first provider before creating an agent", async () => {
+  const send: Fetch = async (input, init) =>
+    new URL(String(input)).pathname === "/v1/providers"
+      ? Response.json({ providers: [] })
+      : exampleFetch(input, init);
+  open("/s/platform/agents/new", { send });
+  const create = await screen.findByRole("link", {
+    name: "Register a model provider",
+  });
+  expect(create.getAttribute("href")).toBe("/s/platform/manage/providers/new");
+});
+
+test("shows sessions for only the selected agent, including other callers and ended sessions", async () => {
+  const user = userEvent.setup();
+  const { history } = open("/s/platform/agents");
+  const agents = within(await screen.findByRole("region", { name: "Agents" }));
+  await user.click(agents.getByRole("link", { name: /^qa-runner/ }));
+  const list = within(
+    await screen.findByRole("region", { name: "Agent sessions" }),
+  );
+  await list.findByText("Nightly regression, Nov 12");
+  expect(list.getAllByRole("link")).toHaveLength(43);
+  expect(list.getAllByText(/ci-bot/).length).toBeGreaterThan(1);
+  expect(list.getAllByText(/^Session · /)).toHaveLength(40);
+  await user.click(list.getByRole("radio", { name: "Open" }));
+  await list.findByText("Why is the checkout test flaky on CI?");
+  expect(list.getAllByRole("link")).toHaveLength(42);
+  await user.click(list.getByRole("radio", { name: "Ended" }));
+  const ended = await list.findByRole("link", {
+    name: /Nightly regression, Nov 12/,
+  });
+  expect(list.getAllByRole("link")).toHaveLength(1);
+  const path = ended.getAttribute("href");
+  await user.click(ended);
+  await waitFor(() => expect(history.location.pathname).toBe(path));
+});
+
+test("pages through a busy agent's sessions without losing the agent filter", async () => {
+  const user = userEvent.setup();
+  const cursors: (string | null)[] = [];
+  const send: Fetch = async (input, init) => {
+    const url = new URL(String(input));
+    const agent = url.searchParams.get("agent");
+    if (!url.pathname.endsWith("/sessions") || !agent)
+      return exampleFetch(input, init);
+    const before = url.searchParams.get("before");
+    cursors.push(before);
+    const at = "2026-12-01T00:00:00Z";
+    return Response.json({
+      sessions: before
+        ? [
+            {
+              agent_id: agent,
+              id: "earliest",
+              title: "First imported session",
+              active_at: at,
+              created_at: at,
+            },
+          ]
+        : Array.from({ length: 50 }, (_, i) => ({
+            id: "call-" + (99 - i),
+            agent_id: agent,
+            title: "Call " + i,
+            active_at: at,
+            created_at: at,
+          })),
+    });
+  };
+  open("/s/platform/agents", { send });
+  await user.click(
+    within(await screen.findByRole("region", { name: "Agents" })).getByRole(
+      "link",
+      { name: /^reviewer/ },
+    ),
+  );
+  const history = within(
+    await screen.findByRole("region", { name: "Agent sessions" }),
+  );
+  await user.click(
+    await history.findByRole("button", { name: "Load more sessions" }),
+  );
+  expect(await history.findByText("First imported session")).toBeTruthy();
+  expect(history.getAllByRole("link")).toHaveLength(51);
+  expect(cursors.at(-1)).toBe("2026-12-01T00:00:00Z,call-50");
+  expect(
+    history.queryByRole("button", { name: "Load more sessions" }),
+  ).toBeNull();
 });

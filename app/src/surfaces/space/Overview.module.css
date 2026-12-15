@@ -1,136 +1,179 @@
-/* A row that leads somewhere: as a row of the page, with how many there
-   are and an arrow at its end. */
-.to {
+.identity {
   display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 52px;
-  margin: 0 -8px;
-  padding: 0 8px;
-  border-top: 1px solid var(--line);
-  color: inherit;
-  text-decoration: none;
-  transition: background var(--fast) var(--ease);
-
-  &:hover {
-    background: var(--fill);
-  }
-
-  & span:first-child {
-    flex: 1;
-  }
-
-  & svg {
-    color: var(--ink-4);
+  gap: 32px;
+  flex-wrap: wrap;
+  color: var(--ink-1);
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--line);
+  > div {
+    min-height: 26px;
+    font-size: 13px;
+    gap: 9px;
   }
 }
-
-.count {
-  color: var(--ink-2);
-  font-variant-numeric: tabular-nums;
-}
-
-.store {
-  padding: 16px 0 0;
-  border-top: 1px solid var(--line);
-
-  & h2 {
-    margin: 0 0 8px;
-    font: var(--text);
-    font-weight: 500;
-  }
-}
-
-.facts {
+.resources {
   display: grid;
-  grid-template-columns: 84px minmax(0, 1fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+  margin-bottom: 24px;
+}
+.to {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 10px 6px;
   align-items: center;
-  row-gap: 4px;
-  margin: 0;
-
-  & dt {
+  padding: 18px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  background: var(--raised);
+  box-shadow: 0 2px 4px rgb(27 27 56 / 4%);
+  text-decoration: none;
+  color: inherit;
+  &:hover {
+    background: var(--desk);
+    border-color: var(--line-2);
+  }
+  > svg:first-child {
+    color: var(--accent);
+  }
+  > svg:last-child {
+    grid-area: 1/2;
     color: var(--ink-3);
   }
-
-  & dd {
-    min-width: 0;
-    min-height: 28px;
-    margin: 0;
-    overflow: hidden;
-    font: var(--text-code);
-    line-height: 28px;
-    letter-spacing: 0;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-
-    /* The kind is a name, not an address. */
-    &:first-of-type {
-      font: var(--text);
-      line-height: 28px;
-      letter-spacing: inherit;
-    }
+  > span:not(.count) {
+    grid-row: 2;
+    color: var(--ink-2);
+    font-weight: 510;
   }
 }
-
-/* How the check went, and what checks again. */
+.count {
+  grid-area: 2/2;
+  font: var(--text-number);
+  font-weight: 610;
+  letter-spacing: -0.03em;
+}
+@container (max-width:685px) {
+  .identity {
+    gap: 8px 24px;
+  }
+  .resources {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+  .to {
+    display: flex;
+    padding: 10px 14px;
+    gap: 12px;
+  }
+  .count {
+    margin-left: auto;
+    font: var(--subheading);
+  }
+}
+.store h2 {
+  display: flex;
+  gap: 9px;
+  align-items: center;
+}
+.facts {
+  display: grid;
+  grid-template-columns: 90px minmax(0, 1fr);
+  gap: 11px 14px;
+  background: var(--desk);
+  border-radius: var(--r-card);
+  padding: 20px;
+  margin: 0;
+  dt {
+    color: var(--ink-3);
+  }
+  dd {
+    min-width: 0;
+    margin: 0;
+    overflow-wrap: anywhere;
+    font: var(--text-code);
+  }
+  dd:first-of-type {
+    font: var(--text);
+    font-weight: 540;
+  }
+}
 .check {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   justify-content: space-between;
-  gap: 12px;
-  min-height: 44px;
-  margin-top: 8px;
-  border-top: 1px solid var(--line);
+  gap: 10px;
+  margin: 15px 0;
 }
-
 .state {
-  display: inline-flex;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
   align-items: center;
-  gap: 7px;
   min-width: 0;
+  font-weight: 540;
 }
-
 .aside {
-  min-width: 0;
-  overflow: hidden;
   color: var(--ink-3);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* The keys, a line each: the key, what names it, and that it is missing
-   if it is. */
-.keys {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-
-  & li {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    min-height: 32px;
-    border-top: 1px solid var(--line);
-  }
-
-  & code {
-    flex: none;
-    font: var(--text-code);
-    letter-spacing: 0;
-  }
-
-  & b {
-    flex: none;
+  font-weight: 440;
+  &[data-missing] {
     color: var(--red-ink);
-    font-weight: 400;
   }
 }
-
+.filter {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: fit-content;
+  margin: 12px 0;
+  font-size: 13px;
+  color: var(--ink-2);
+  cursor: pointer;
+  input {
+    margin: 0;
+    accent-color: var(--accent);
+  }
+}
+.keys {
+  padding: 0;
+  margin: 0;
+  list-style: none;
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  li {
+    padding: 12px 16px;
+    display: grid;
+    grid-template-columns: 8px minmax(0, 1fr) minmax(0, 1.55fr) auto;
+    gap: 10px;
+    align-items: center;
+    & + li {
+      border-top: 1px solid var(--line);
+    }
+  }
+  code {
+    font: var(--text-code);
+    font-weight: 530;
+  }
+  b {
+    justify-self: end;
+    background: var(--red-wash);
+    color: var(--red-ink);
+    font: 540 12px/20px var(--sans);
+    padding: 0 8px;
+    border-radius: 6px;
+  }
+}
 .users {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
   color: var(--ink-3);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  font-size: 13px;
+}
+@container (max-width:540px) {
+  .keys li {
+    grid-template-columns: 8px minmax(0, 1fr) auto;
+    row-gap: 3px;
+  }
+  .users {
+    grid-row: 2;
+    grid-column: 2/-1;
+  }
 }

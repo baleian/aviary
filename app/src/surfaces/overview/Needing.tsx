@@ -2,8 +2,10 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import type { Approval, Session } from "../../client/api.ts";
 import { useApi, useTalk } from "../../shell/queries.ts";
+import { Icon } from "../../ui/Icon.tsx";
+import { Inbox } from "lucide-react";
 import { Ask } from "../chat/turn/Ask.tsx";
-import { ago } from "./counts.ts";
+import { ago, sessionTitle } from "./counts.ts";
 import styles from "./Overview.module.css";
 
 // The sessions that wait for the person's answer, the one that waited
@@ -21,6 +23,7 @@ export function Needing({
   return (
     <section aria-label="Needs you" className={styles.needing}>
       <header className={styles.head}>
+        <Icon glyph={Inbox} size={18} />
         <h2>Needs you</h2>
         <span>{sessions.length}</span>
       </header>
@@ -69,10 +72,23 @@ function Waits({
           to="/s/$space/chat/$session"
           params={{ space, session: session.id }}
         >
-          {session.title || "Untitled"}
+          {sessionTitle(session)}
         </Link>
         <span className={styles.time}>{ago(session.active_at)}</span>
       </p>
+      {turns.isPending && <p>Loading request…</p>}
+      {!turns.isPending && !request && (
+        <p>
+          {turns.isError && "Could not load the request."}
+          <Link
+            className={styles.respond}
+            to="/s/$space/chat/$session"
+            params={{ space, session: session.id }}
+          >
+            Open session to respond
+          </Link>
+        </p>
+      )}
       {turn && request && (
         <Ask
           request={request}

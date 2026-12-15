@@ -16,7 +16,8 @@
   flex: none;
   align-items: center;
   gap: 8px;
-  height: 48px;
+  height: 54px;
+  border-bottom: 1px solid var(--line);
   padding: 0 16px;
   white-space: nowrap;
 
@@ -25,12 +26,15 @@
     margin: 0;
     overflow: hidden;
     font: var(--text);
-    font-weight: 500;
+    font-weight: 580;
     text-overflow: ellipsis;
   }
 }
 
 .agent {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 30%;
   color: var(--ink-2);
 }
 
@@ -114,5 +118,25 @@
   &:hover {
     background: var(--fill);
     color: var(--ink-1);
+  }
+}
+@container work (max-width:620px) {
+  .agent,
+  .slash {
+    display: none;
+  }
+  .head {
+    padding: 0 10px;
+    gap: 4px;
+    height: 48px;
+  }
+  .column {
+    padding: 4px 15px 28px;
+  }
+  .tools {
+    margin-right: 0;
+  }
+  .tools > button:first-child {
+    display: none;
   }
 }

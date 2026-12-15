@@ -3,8 +3,10 @@
 .list {
   flex: 1;
   min-height: 0;
-  margin-top: 14px;
-  padding: 0 0 8px 4px;
+  margin-top: 18px;
+  min-height: 110px;
+  margin-inline: -4px;
+  padding: 0 4px 12px;
   overflow-y: auto;
 
   & section + section,
@@ -22,6 +24,7 @@
     padding: 0 2px 0 8px;
     color: var(--ink-3);
     font: var(--text-small);
+    font-weight: 510;
   }
 
   & .head + section {
@@ -69,7 +72,7 @@
 
 .act {
   position: absolute;
-  top: 3px;
+  top: 5px;
   right: 4px;
   display: grid;
   width: 24px;
@@ -109,7 +112,9 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  height: 30px;
+  height: 34px;
+  font-size: 13px;
+  color: var(--ink-2);
   padding: 0 8px;
   border-radius: var(--r-control);
   color: inherit;
@@ -122,8 +127,9 @@
 
   /* The session that the window shows. */
   &[aria-current="page"] {
-    background: var(--on-desk);
-    box-shadow: var(--shadow-control);
+    background: var(--fill-2);
+    color: var(--ink-1);
+    font-weight: 560;
   }
 
   /* A session that has ended. */
@@ -181,5 +187,19 @@
 @keyframes appear {
   from {
     opacity: 0;
+  }
+}
+.head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--desk);
+}
+@media (pointer: coarse) {
+  .line:has(.act) .row > :last-child {
+    margin-right: 26px;
+  }
+  .act {
+    opacity: 1;
   }
 }

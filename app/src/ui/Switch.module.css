@@ -10,7 +10,7 @@
   transition: background var(--fast) var(--ease);
 
   &[data-checked] {
-    background: var(--ink-1);
+    background: var(--accent-button);
   }
 
   &[data-disabled] {
@@ -25,7 +25,7 @@
   width: 12px;
   height: 12px;
   border-radius: 50%;
-  background: light-dark(#fff, var(--sheet));
+  background: white;
   box-shadow:
     0 0 0 0.5px rgb(13 27 46 / 18%),
     0 1px 1px rgb(13 27 46 / 20%);
@@ -33,10 +33,5 @@
 
   [data-checked] > & {
     translate: 10px;
-  }
-
-  /* On a track that is off, in the dark, it is light. */
-  :not([data-checked]) > & {
-    background: #fff;
   }
 }

@@ -7,6 +7,8 @@ import { type Layout, shown } from "./layout.ts";
 export interface Arrangement {
   layout: Layout;
   titles: Record<string, string>;
+  focused?: string;
+  focusPanel?: (name: string) => void;
   arrange: (layout: Layout, moved?: string) => void;
   close: (name: string) => void;
   open: (name: string) => void;
@@ -23,7 +25,14 @@ export function useArrangement(): Arrangement {
 
 // Whether the surface shows the panel, and what closes it or opens it.
 export function usePanel(name: string): [boolean, () => void] {
-  const { layout, open, close } = useArrangement();
+  const { layout, open, close, focused, focusPanel } = useArrangement();
   const showing = shown(layout).includes(name);
-  return [showing, () => (showing ? close(name) : open(name))];
+  return [
+    showing && (!focused || focused === name),
+    () => {
+      if (!showing) open(name);
+      else if (focusPanel) focusPanel(name);
+      else close(name);
+    },
+  ];
 }

@@ -1,8 +1,8 @@
-/* The initials are on the line of the sidebar's icons. */
 .who {
   flex: none;
   margin-top: auto;
-  padding: 4px 0 4px 4px;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
 }
 
 .row {
@@ -11,7 +11,7 @@
   gap: 10px;
   width: 100%;
   min-width: 0;
-  height: 40px;
+  height: 46px;
   padding: 0 8px 0 6px;
   border: 0;
   border-radius: var(--r-control);
@@ -29,11 +29,12 @@
   }
 
   &.collapsed {
-    width: 36px;
+    width: 38px;
+    padding: 0;
+    justify-content: center;
   }
 }
 
-/* The gear is on the line too. */
 .settings {
   padding-left: 10px;
 
@@ -43,13 +44,14 @@
 }
 
 .text {
+  flex: 1;
   display: grid;
   min-width: 0;
 }
 
 .name {
   overflow: hidden;
-  font-weight: 500;
+  font-weight: 600;
   line-height: 18px;
   text-overflow: ellipsis;
   white-space: nowrap;

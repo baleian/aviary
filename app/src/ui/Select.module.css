@@ -7,9 +7,14 @@
   min-width: 0;
   height: 36px;
   padding: 0 8px 0 10px;
-  border: 0;
+  border: 1px solid var(--line-2);
+  & > span:first-child {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
   border-radius: var(--r-control);
-  background: var(--fill);
+  background: var(--sheet);
   color: var(--ink-1);
   font: var(--text);
   letter-spacing: inherit;
@@ -19,7 +24,7 @@
 
   &:hover,
   &[data-popup-open] {
-    background: var(--fill-2);
+    background: var(--fill);
   }
 
   &[data-disabled] {

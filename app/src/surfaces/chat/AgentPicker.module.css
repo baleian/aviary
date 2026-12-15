@@ -1,4 +1,7 @@
 .trigger {
+  min-width: 0;
+  max-width: 60%;
+  white-space: nowrap;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -26,7 +29,7 @@
 .popup {
   display: flex;
   flex-direction: column;
-  width: 340px;
+  width: min(340px, calc(100vw - 28px));
   padding: 0;
   overflow: hidden;
 }

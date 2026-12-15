@@ -1,8 +1,4 @@
-import {
-  useQuery,
-  useQueryClient,
-  useSuspenseQuery,
-} from "@tanstack/react-query";
+import { useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import {
   linkOptions,
   notFound,
@@ -22,7 +18,7 @@ import { editsIn } from "../../shell/roles.ts";
 import { Field, TextInput } from "../../ui/Field.tsx";
 import { agentsQuery } from "../agents/queries.ts";
 import { providerCheckQuery } from "./checks.ts";
-import { Answers, Form, Used } from "./Form.tsx";
+import { Form } from "./Form.tsx";
 import { latest, providerQuery, providersQuery } from "./queries.ts";
 import { Registry } from "./Registry.tsx";
 import { Headers, KeyField } from "./Values.tsx";
@@ -52,6 +48,7 @@ export function Providers() {
   return (
     <Registry
       title="Model providers"
+      listed="models"
       none="No model providers"
       finding="Find a provider"
       items={providers}
@@ -78,12 +75,8 @@ export function Providers() {
             {brief(provider.api_key, provider.auth)}
           </>
         ),
-        how: (
-          <>
-            <Used agents={usersOf(provider, agents)} />
-            {edits && <Answering provider={provider} />}
-          </>
-        ),
+        users: usersOf(provider, agents),
+        check: edits ? providerCheckQuery(api, provider) : undefined,
       })}
     />
   );
@@ -91,16 +84,6 @@ export function Providers() {
 
 function usersOf(provider: Provider, agents: Agent[]): Agent[] {
   return agents.filter((agent) => agent.provider === provider.id);
-}
-
-// Whether the provider answers, as a check of it finds.
-function Answering({ provider }: { provider: Provider }) {
-  return (
-    <Answers
-      check={useQuery(providerCheckQuery(useApi(), provider))}
-      listed="models"
-    />
-  );
 }
 
 // A provider that is not registered yet, for the person to fill in.
@@ -209,6 +192,7 @@ function ProviderForm({ read }: { read?: Versioned<Provider> }) {
         headers.every((header) => !wrongName(header.name) && !wrongWith(header))
       }
       listed="models"
+      stored={was && providerCheckQuery(api, was)}
       // One that is kept is checked with the values that it keeps.
       check={() => api.checkProvider({ ...draft, ...(was && { id: was.id }) })}
       save={async () => {

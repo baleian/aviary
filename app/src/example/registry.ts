@@ -185,6 +185,14 @@ kinds.agents = {
   checked: () => notFound("no such resource"),
 } as unknown as Kind<ProviderDraft>;
 
+// Derive the counts from the same records that the session lists use.
+function withSessions<T extends Kept>(agent: T) {
+  const open = sessions.filter(
+    (session) => session.agent_id === agent.id && !session.ended_at,
+  ).length;
+  return open ? { ...agent, open_sessions: open } : agent;
+}
+
 // Answers the requests that read, register, replace, delete and check what
 // the spaces have, and that check their secret stores.
 export const register: Handler = (url, init) => {
@@ -192,6 +200,15 @@ export const register: Handler = (url, init) => {
   if (method === "GET" && url.pathname === "/v1/harnesses") {
     return Response.json({
       harnesses: harnesses.map((name) => ({ name })),
+    });
+  }
+  if (method === "GET" && url.pathname === "/v1/agents") {
+    const space = url.searchParams.get("space") ?? "";
+    if (!spaces.some((other) => other.name === space)) {
+      return notFound(`no space named "${space}" that you may use`);
+    }
+    return Response.json({
+      agents: agents.filter((agent) => agent.space === space).map(withSessions),
     });
   }
   if (method === "GET" && url.pathname === "/v1/providers") {
@@ -213,7 +230,6 @@ export const register: Handler = (url, init) => {
   const asked = /^\/v1\/(providers|mcp-servers|agents)(?:\/([^/]+))?$/.exec(
     url.pathname,
   );
-  // The agents of a space are listed with the space.
   if (!asked || (method === "GET" && !asked[2])) return null;
   const agent = asked[1] === "agents";
   const kind = kinds[asked[1]!] as Kind<ProviderDraft & McpServerDraft>;
@@ -264,7 +280,10 @@ export const register: Handler = (url, init) => {
           .reduce((sum, session) => sum + (session.usage?.total_tokens ?? 0), 0)
       : 0;
     return Response.json(
-      { ...had, ...(total > 0 && { usage: { total_tokens: total } }) },
+      {
+        ...(agent ? withSessions(had) : had),
+        ...(total > 0 && { usage: { total_tokens: total } }),
+      },
       { headers: { etag: version(had) } },
     );
   }
@@ -293,7 +312,7 @@ export const register: Handler = (url, init) => {
     }
     const kept = kind.taken(draft, had.space);
     if (kept instanceof Response) return kept;
-    const kept_ = had as Kept & { harness?: string; open_sessions?: number };
+    const kept_ = had as Kept & { harness?: string };
     if (agent && draft.harness && draft.harness !== kept_.harness) {
       return refused(400, "invalid", "an agent's harness does not change");
     }
@@ -301,17 +320,13 @@ export const register: Handler = (url, init) => {
       id: had.id,
       space: had.space,
       ...kept,
-      // An agent keeps its harness, and what the API counts of it.
-      ...(agent && {
-        harness: kept_.harness,
-        ...(kept_.open_sessions && { open_sessions: kept_.open_sessions }),
-      }),
+      ...(agent && { harness: kept_.harness }),
       created_at: had.created_at,
       updated_at: new Date().toISOString(),
     };
     kind.all[at] = replaced;
     tell(had.space, kind.event, replaced);
-    return Response.json(replaced);
+    return Response.json(agent ? withSessions(replaced) : replaced);
   }
   if (method === "DELETE") {
     const refusal = kind.gone(had);

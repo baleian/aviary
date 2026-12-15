@@ -5,9 +5,16 @@
   max-width: calc(var(--column, 784px) - 64px);
   margin: 0 auto 16px;
   padding: 10px 10px 8px 14px;
-  border-radius: var(--r-sheet);
+  border-radius: 17px;
   background: var(--raised);
-  box-shadow: var(--shadow-card);
+  box-shadow:
+    0 0 0 1px var(--line-2),
+    0 5px 18px rgb(28 23 71 / 7%);
+  &:focus-within {
+    box-shadow:
+      0 0 0 1px var(--ring),
+      0 6px 22px rgb(62 44 154 / 9%);
+  }
 
   & textarea {
     display: block;
@@ -75,14 +82,21 @@
 }
 
 .send {
-  background: var(--ink-1);
-  color: var(--sheet);
+  background: var(--accent-button);
+  color: white;
 
   &:hover {
-    background: color-mix(in srgb, var(--ink-1), var(--sheet) 14%);
+    background: color-mix(in srgb, var(--accent-button), black 14%);
   }
 
   &:disabled {
     opacity: 0.3;
+  }
+}
+@container work (max-width:620px) {
+  .composer {
+    width: calc(100% - 28px);
+    margin-bottom: 12px;
+    max-width: none;
   }
 }

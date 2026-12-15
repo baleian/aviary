@@ -9,9 +9,9 @@
   flex: none;
   align-items: center;
   gap: 8px;
-  height: 48px;
+  height: 54px;
   padding: 0 10px 0 16px;
-  border-bottom: 1px solid transparent;
+  border-bottom: 1px solid var(--line);
   transition: border-color var(--medium) var(--ease);
 
   /* A line under the head once the body has scrolled under it. */
@@ -23,7 +23,7 @@
   & h2 {
     margin: 0;
     font: var(--text);
-    font-weight: 500;
+    font-weight: 600;
     white-space: nowrap;
   }
 }

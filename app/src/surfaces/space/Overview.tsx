@@ -1,6 +1,7 @@
 import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
-import { ChevronRight } from "lucide-react";
+import { useState } from "react";
+import { Bird, Cpu, Plug, ChevronRight, KeyRound } from "lucide-react";
 import type {
   Header,
   McpServer,
@@ -44,38 +45,46 @@ export function Overview() {
       ? roleName(space.role)
       : undefined;
   return (
-    <Page title={space.name}>
-      {role && <Row name="Your role">{role}</Row>}
-      <Row name="Created">{day.format(new Date(space.created_at))}</Row>
-      <Link
-        to="/s/$space/agents"
-        params={{ space: name }}
-        className={styles.to}
-      >
-        <span>Agents</span>
-        <Counted count={agents.length} />
-        <Icon glyph={ChevronRight} size={14} />
-      </Link>
-      <Link
-        to="/s/$space/manage/providers"
-        params={{ space: name }}
-        {...among}
-        className={styles.to}
-      >
-        <span>Model providers</span>
-        <Counted count={providers?.length} />
-        <Icon glyph={ChevronRight} size={14} />
-      </Link>
-      <Link
-        to="/s/$space/manage/mcp-servers"
-        params={{ space: name }}
-        {...among}
-        className={styles.to}
-      >
-        <span>MCP servers</span>
-        <Counted count={servers?.length} />
-        <Icon glyph={ChevronRight} size={14} />
-      </Link>
+    <Page title={space.name} subtitle="Space settings and shared resources.">
+      <div className={styles.identity}>
+        {role && <Row name="Your role">{role}</Row>}
+        <Row name="Created">{day.format(new Date(space.created_at))}</Row>
+      </div>
+      <h2>Resources</h2>
+      <div className={styles.resources}>
+        <Link
+          to="/s/$space/agents"
+          params={{ space: name }}
+          className={styles.to}
+        >
+          <Icon glyph={Bird} size={19} />
+          <span>Agents</span>
+          <Counted count={agents.length} />
+          <Icon glyph={ChevronRight} size={14} />
+        </Link>
+        <Link
+          to="/s/$space/manage/providers"
+          params={{ space: name }}
+          {...among}
+          className={styles.to}
+        >
+          <Icon glyph={Cpu} size={19} />
+          <span>Model providers</span>
+          <Counted count={providers?.length} />
+          <Icon glyph={ChevronRight} size={14} />
+        </Link>
+        <Link
+          to="/s/$space/manage/mcp-servers"
+          params={{ space: name }}
+          {...among}
+          className={styles.to}
+        >
+          <Icon glyph={Plug} size={19} />
+          <span>MCP servers</span>
+          <Counted count={servers?.length} />
+          <Icon glyph={ChevronRight} size={14} />
+        </Link>
+      </div>
       <Store
         space={space}
         // Who names a key is known once both are read.
@@ -88,7 +97,7 @@ export function Overview() {
 
 // How many there are, once that is known.
 function Counted({ count }: { count?: number }) {
-  return <span className={styles.count}>{count ?? ""}</span>;
+  return <span className={styles.count}>{count ?? "—"}</span>;
 }
 
 // The secret store that the space declares: where it is, and for those who
@@ -103,6 +112,7 @@ function Store({
   named: { providers: Provider[]; servers: McpServer[] } | null;
   checks: boolean;
 }) {
+  const [onlyMissing, setOnlyMissing] = useState(false);
   const vault = space.secret_provider?.vault;
   const check = useQuery({
     ...storeCheckQuery(useApi(), space.name),
@@ -115,7 +125,9 @@ function Store({
   const missing = keys.filter((key) => !key.present).length;
   return (
     <section className={styles.store} aria-label="Secret store">
-      <h2>Secret store</h2>
+      <h2>
+        <Icon glyph={KeyRound} size={17} /> Secret store
+      </h2>
       <dl className={styles.facts}>
         <dt>Kind</dt>
         <dd>Vault or OpenBao</dd>
@@ -143,7 +155,10 @@ function Store({
               <Dot state="well" silent />
               Reached
               {keys.length > 0 && (
-                <span className={styles.aside}>
+                <span
+                  className={styles.aside}
+                  data-missing={missing > 0 || undefined}
+                >
                   {keys.length === 1 ? "1 key" : `${keys.length} keys`}
                   {missing > 0 && `, ${missing} missing`}
                 </span>
@@ -167,18 +182,30 @@ function Store({
           </Button>
         </div>
       )}
+      {missing > 0 && (
+        <label className={styles.filter}>
+          <input
+            type="checkbox"
+            checked={onlyMissing}
+            onChange={(e) => setOnlyMissing(e.currentTarget.checked)}
+          />
+          Show missing keys only
+        </label>
+      )}
       {keys.length > 0 && (
         <ul className={styles.keys} aria-label="Keys">
-          {keys.map(({ key, present }) => (
-            <li key={key}>
-              <Dot state={present ? "well" : "failed"} silent />
-              <code>{key}</code>
-              <span className={styles.users}>
-                {named ? usersOf(key, named).join(", ") : ""}
-              </span>
-              {!present && <b>Missing</b>}
-            </li>
-          ))}
+          {keys
+            .filter((k) => !missing || !onlyMissing || !k.present)
+            .map(({ key, present }) => (
+              <li key={key}>
+                <Dot state={present ? "well" : "failed"} silent />
+                <code>{key}</code>
+                <span className={styles.users}>
+                  {named ? usersOf(key, named).join(", ") : ""}
+                </span>
+                {!present && <b>Missing</b>}
+              </li>
+            ))}
         </ul>
       )}
     </section>

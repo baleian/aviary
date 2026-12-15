@@ -40,6 +40,13 @@ test("opens the settings of a space beside its name: what it is, and what its se
   expect(keys[0]).toBe("pagerdutypagerduty (authorization)Missing");
   expect(keys).toContain("gatewaygateway (x-gateway-key)");
   expect(keys).toContain("openaiopenai");
+  await user.click(
+    within(store).getByRole("checkbox", { name: "Show missing keys only" }),
+  );
+  const missing = within(
+    within(store).getByRole("list", { name: "Keys" }),
+  ).getAllByRole("listitem");
+  expect(missing.map((key) => key.textContent)).toEqual([keys[0]]);
 
   // The sidebar names the space and leads back to where the person was.
   expect(sidebar().queryByRole("link", { name: "Chat" })).toBeNull();
@@ -185,7 +192,7 @@ test("shows the model providers of a space to its members, to read and not to ch
     "localhttp://localhost:8000/v1 · No key1 agent",
     "openaihttps://api.openai.com/v1 · Stored secret1 agent",
   ]);
-  expect(within(list).queryByRole("link", { name: "New" })).toBeNull();
+  expect(within(list).queryByRole("link", { name: "New provider" })).toBeNull();
 
   // One opens to be read: a value in plain text as it is, and of the
   // others how they are kept.
@@ -238,7 +245,7 @@ test("shows the MCP servers of a space to its members: where each is with what i
     "searchhttps://mcp.example.com/search · 1 header2 agents",
     "zendeskhttps://mcp.example.com/zendesk · 1 header2 agents",
   ]);
-  expect(within(list).queryByRole("link", { name: "New" })).toBeNull();
+  expect(within(list).queryByRole("link", { name: "New server" })).toBeNull();
 
   await user.click(within(list).getByRole("link", { name: /github/ }));
   const at = await screen.findByRole("region", { name: "github" });
@@ -270,7 +277,7 @@ test("registers a model provider after a check, changes it unless someone else d
   const user = userEvent.setup();
   const { history } = open("/s/payments/manage/providers");
   const list = await screen.findByRole("region", { name: "Model providers" });
-  await user.click(within(list).getByRole("link", { name: "New" }));
+  await user.click(within(list).getByRole("link", { name: "New provider" }));
   const form = await screen.findByRole("region", {
     name: "New model provider",
   });
@@ -397,7 +404,7 @@ test("registers an MCP server at a URL or as a command, and deletes one, which i
   const user = userEvent.setup();
   const { history } = open("/s/payments/manage/mcp-servers");
   const list = await screen.findByRole("region", { name: "MCP servers" });
-  await user.click(within(list).getByRole("link", { name: "New" }));
+  await user.click(within(list).getByRole("link", { name: "New server" }));
   const form = await screen.findByRole("region", { name: "New MCP server" });
   await user.type(within(form).getByRole("textbox", { name: "Name" }), "notes");
   await user.type(
@@ -448,7 +455,7 @@ test("registers an MCP server at a URL or as a command, and deletes one, which i
   await waitFor(() => expect(within(list).queryByText("notes")).toBeNull());
 
   // A command, which the harness runs in the sandbox, is not checked.
-  await user.click(within(list).getByRole("link", { name: "New" }));
+  await user.click(within(list).getByRole("link", { name: "New server" }));
   const command = await screen.findByRole("region", {
     name: "New MCP server",
   });
@@ -538,4 +545,18 @@ test("follows a model provider that a member reads as the space's editors change
     // The other tests have the provider as it was.
     providers.splice(at, providers[at]?.id === kept.id ? 1 : 0, kept);
   }
+});
+
+test("filters the MCP registry to the connections with issues and clears the filter", async () => {
+  const user = userEvent.setup();
+  open("/s/platform/manage/mcp-servers");
+  const list = within(
+    await screen.findByRole("region", { name: "MCP servers" }),
+  );
+  await user.click(await list.findByRole("radio", { name: "Issues (2)" }));
+  expect(list.getAllByRole("listitem")).toHaveLength(2);
+  expect(list.getByText("status-page")).toBeTruthy();
+  expect(list.getByText("wiki")).toBeTruthy();
+  await user.click(list.getByRole("radio", { name: "All" }));
+  expect(list.getAllByRole("listitem")).toHaveLength(24);
 });

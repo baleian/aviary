@@ -1,6 +1,6 @@
 import { Menu } from "@base-ui/react/menu";
 import { Link, linkOptions } from "@tanstack/react-router";
-import { LogOut, Settings } from "lucide-react";
+import { LogOut, Settings, ChevronsUpDown } from "lucide-react";
 import { Avatar } from "../ui/Avatar.tsx";
 import { Icon } from "../ui/Icon.tsx";
 import menu from "../ui/menu.module.css";
@@ -57,6 +57,7 @@ export function Who({ collapsed = false }: { collapsed?: boolean }) {
               {role && <span className={styles.role}>{role}</span>}
             </span>
           )}
+          {!collapsed && <Icon glyph={ChevronsUpDown} size={15} />}
         </Menu.Trigger>
         <Menu.Portal>
           <Menu.Positioner

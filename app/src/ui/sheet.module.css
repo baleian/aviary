@@ -3,7 +3,6 @@
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  border-radius: var(--r-sheet);
+  border-radius: 0;
   background: var(--sheet);
-  box-shadow: var(--shadow-sheet);
 }

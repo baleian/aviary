@@ -2,6 +2,7 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, test, vi } from "vitest";
 import { sessions } from "../../../example/sessions.ts";
+import styles from "../../../shell/workspace/Workspace.module.css";
 import { device, open, sidebar } from "../../../testing.tsx";
 import { screens } from "./__mocks__/screen.ts";
 
@@ -272,4 +273,42 @@ test("keeps a session's shell while another session shows, where no terminal ope
   await user.click(await screen.findByRole("menuitem", { name: "Sign out" }));
   expect(await screen.findByText("Signed out")).toBeTruthy();
   expect(sockets[0]!.socket.readyState).toBe(3);
+});
+
+test("keeps an unsent message while switching panels on a narrow screen", async () => {
+  // happy-dom does not lay out the split. Give its observer a phone width.
+  vi.stubGlobal(
+    "ResizeObserver",
+    class extends ResizeObserver {
+      private readonly notify: ResizeObserverCallback;
+      constructor(callback: ResizeObserverCallback) {
+        super(callback);
+        this.notify = callback;
+      }
+      override observe(target: Element) {
+        if (!target.classList.contains(styles.workspace!)) return;
+        const entry = {
+          target,
+          contentRect: new DOMRect(0, 0, 390, 760),
+        } as ResizeObserverEntry;
+        this.notify([entry], this);
+      }
+    },
+  );
+  const user = userEvent.setup();
+  open(`/s/default/chat/${lunch.id}`);
+  const tabs = within(
+    await screen.findByRole("navigation", { name: "Session panels" }),
+  );
+  const message = () =>
+    screen.getByRole<HTMLTextAreaElement>("textbox", {
+      name: "Message assistant",
+    });
+  await user.type(message(), "draft");
+  const info = tabs.getByRole("button", { name: "Session" });
+  await user.click(info);
+  expect(info.getAttribute("aria-pressed")).toBe("true");
+  expect(screen.getByRole("region", { name: "Session" })).toBeTruthy();
+  await user.click(tabs.getByRole("button", { name: "Conversation" }));
+  expect(message().value).toBe("draft");
 });

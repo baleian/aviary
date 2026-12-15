@@ -6,6 +6,7 @@ import type { Platform } from "../platform/platform.ts";
 export interface Settings {
   // Whether the sidebar shows its names, or is collapsed into a rail.
   sidebar: "open" | "collapsed";
+  directory: "cards" | "list";
   // The theme: the device's, or the person's choice over it.
   theme: "system" | "light" | "dark";
   // The typeface: the app's, or the device's.
@@ -37,6 +38,7 @@ export interface Settings {
 
 const defaults: Settings = {
   sidebar: "open",
+  directory: "cards",
   theme: "system",
   font: "pretendard",
   sessions: "mine",
@@ -49,9 +51,10 @@ const defaults: Settings = {
 };
 
 // What each setting that is a choice may be.
-type Choice = "sidebar" | "theme" | "font" | "sessions" | "width";
+type Choice = "directory" | "sidebar" | "theme" | "font" | "sessions" | "width";
 const choices: { [Key in Choice]: readonly Settings[Key][] } = {
   sidebar: ["open", "collapsed"],
+  directory: ["cards", "list"],
   theme: ["system", "light", "dark"],
   font: ["pretendard", "system"],
   sessions: ["mine", "all"],
@@ -89,6 +92,7 @@ export function readSettings(platform: Platform): Settings {
     );
   return {
     sidebar: setting("sidebar"),
+    directory: setting("directory"),
     theme: setting("theme"),
     font: setting("font"),
     sessions: setting("sessions"),

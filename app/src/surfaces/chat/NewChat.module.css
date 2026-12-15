@@ -19,7 +19,8 @@
   display: flex;
   align-items: center;
   gap: 12px;
-  margin: 0 0 14px 4px;
+  margin: 0 0 22px 4px;
+  overflow-wrap: anywhere;
 
   & div {
     min-width: 0;
@@ -27,7 +28,8 @@
 
   & b {
     display: block;
-    font-weight: 500;
+    font: 630 22px/28px var(--sans);
+    letter-spacing: -0.03em;
   }
 
   & p {
@@ -37,10 +39,10 @@
 }
 
 .recent {
-  margin-top: 20px;
+  margin-top: 28px;
 
   & h2 {
-    margin: 0 0 2px;
+    margin: 0 0 8px;
     padding: 0 8px;
     color: var(--ink-3);
     font: var(--text-small);
@@ -50,7 +52,7 @@
     display: flex;
     align-items: center;
     gap: 10px;
-    height: 32px;
+    height: 40px;
     padding: 0 8px;
     border-radius: var(--r-control);
     color: inherit;
@@ -67,5 +69,10 @@
       text-overflow: ellipsis;
       white-space: nowrap;
     }
+  }
+}
+@container work (max-width:620px) {
+  .new {
+    padding: 24px 16px;
   }
 }

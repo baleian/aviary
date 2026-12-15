@@ -2,12 +2,12 @@
   display: grid;
   flex: none;
   place-items: center;
-  width: 24px;
-  height: 24px;
+  width: 30px;
+  height: 30px;
   border-radius: 50%;
-  background: var(--ink-1);
-  color: var(--sheet);
+  background: linear-gradient(140deg, #2e90fa, #0a5fd6);
+  color: #fff;
   font: var(--text-small);
-  font-weight: 500;
+  font-weight: 600;
   letter-spacing: 0;
 }

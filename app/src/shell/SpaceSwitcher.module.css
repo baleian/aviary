@@ -1,23 +1,21 @@
-/* The logo is where the icons of the sidebar are, and the name where their
-   names are. */
 .brand {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 10px;
+  flex: 1;
   min-width: 0;
   height: 32px;
   padding: 0 6px 0 7px;
   font-weight: 500;
 }
 
-/* In the rail: the logo alone, on the line of the icons. */
 .collapsed {
   display: grid;
   flex: none;
   place-items: center;
   width: 32px;
   height: 32px;
-  margin: 2px 0 0 6px;
+  margin: auto;
   padding: 0;
 }
 
@@ -27,7 +25,7 @@
   background: none;
   color: var(--ink-1);
   font: var(--text);
-  font-weight: 500;
+  font-weight: 570;
   letter-spacing: inherit;
   transition: background var(--fast) var(--ease);
 
@@ -45,6 +43,7 @@
 }
 
 .caret {
+  margin-left: auto;
   display: grid;
   flex: none;
   color: var(--ink-3);
