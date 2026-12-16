@@ -206,7 +206,7 @@ func TestFetchSecret(t *testing.T) {
 	}
 
 	// Nothing is given once the turn has ended.
-	if _, ended, err := in.store.EndTurn(ctx, in.turn, false, store.Failure{Reason: store.FailureRunner}); err != nil || !ended {
+	if _, ended, err := in.store.EndTurn(ctx, in.turn, store.Outcome{Failure: store.Failure{Reason: store.FailureRunner}}); err != nil || !ended {
 		t.Fatalf("EndTurn = %t, %v", ended, err)
 	}
 	if _, err := in.fetch(key); status.Code(err) != codes.PermissionDenied {
@@ -313,7 +313,7 @@ func TestOriginOfAConnection(t *testing.T) {
 	if answer.GetRequestHeaders().GetResponse() != nil {
 		t.Errorf("a request that names no MCP server was changed: %v", answer)
 	}
-	if _, _, err := in.store.EndTurn(ctx, in.turn, false, store.Failure{Reason: store.FailureRunner}); err != nil {
+	if _, _, err := in.store.EndTurn(ctx, in.turn, store.Outcome{Failure: store.Failure{Reason: store.FailureRunner}}); err != nil {
 		t.Fatal(err)
 	}
 	if answer, err = in.process(connect); err != nil || !maps.Equal(origin(answer), session) {
@@ -455,7 +455,7 @@ func TestHeadersOfAnMcpServer(t *testing.T) {
 		t.Errorf("headers set = %v, want those of the server that the session turned on", set)
 	}
 	without("a server that the session turned off", to(in.used.ID))
-	if _, _, err := in.store.EndTurn(ctx, in.turn, false, store.Failure{Reason: store.FailureRunner}); err != nil {
+	if _, _, err := in.store.EndTurn(ctx, in.turn, store.Outcome{Failure: store.Failure{Reason: store.FailureRunner}}); err != nil {
 		t.Fatal(err)
 	}
 	without("after the turn ended", to(in.unused.ID))
@@ -510,7 +510,7 @@ func TestUserTokens(t *testing.T) {
 	}
 
 	// bob's turn in alice's session gets bob's token.
-	if _, _, err := in.store.EndTurn(ctx, in.turn, true, store.Failure{}); err != nil {
+	if _, _, err := in.store.EndTurn(ctx, in.turn, store.Outcome{StopReason: "end_turn"}); err != nil {
 		t.Fatal(err)
 	}
 	in.tokens[bob] = secrettest.Sealed(t, in.keys, "bobs-token", bob.TokenPlace()).Sealed

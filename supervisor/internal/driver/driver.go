@@ -710,8 +710,8 @@ func (d *Driver) follow(ctx context.Context, turnID uuid.UUID) {
 
 // end ends the turn and reports whether it has ended, by this call or an
 // earlier one.
-func (d *Driver) end(ctx context.Context, turnID uuid.UUID, succeeded bool, failure store.Failure) bool {
-	turn, changed, err := d.store.EndTurn(ctx, turnID, succeeded, failure)
+func (d *Driver) end(ctx context.Context, turnID uuid.UUID, outcome store.Outcome) bool {
+	turn, changed, err := d.store.EndTurn(ctx, turnID, outcome)
 	if err != nil {
 		slog.ErrorContext(ctx, "end turn", "turn", turnID, "error", err)
 		return false

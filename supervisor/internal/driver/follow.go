@@ -126,7 +126,11 @@ func (d *Driver) run(ctx context.Context, turnID uuid.UUID, told *orders) {
 	go d.watch(following, leave, r)
 
 	if runner := d.reach(ctx, following, r, given); runner != nil {
-		d.read(ctx, following, r, runner, received)
+		if outcome := d.read(ctx, following, r, runner, received); outcome != nil {
+			leave()
+			d.end(ctx, turn.ID, *outcome)
+			return
+		}
 	}
 	if failure := r.failure(); failure != nil {
 		d.giveUp(ctx, r, *failure)
@@ -311,7 +315,7 @@ func (d *Driver) reach(ctx, following context.Context, r *run, given bool) *sand
 	for following.Err() == nil {
 		// A turn that is cancelled before its runner has it never runs.
 		if !given && r.stopped() {
-			d.end(ctx, r.turn.ID, false, store.Failure{})
+			d.end(ctx, r.turn.ID, store.Outcome{})
 			return nil
 		}
 		runner, err := d.attempt(ctx, following, r, given)
@@ -574,55 +578,76 @@ func (d *Driver) giveUp(ctx context.Context, r *run, failure store.Failure) {
 			return
 		}
 	}
-	if d.end(ctx, r.turn.ID, false, failure) && failure.Reason == store.FailureSessionExpired {
+	if d.end(ctx, r.turn.ID, store.Outcome{Failure: failure}) && failure.Reason == store.FailureSessionExpired {
 		if _, err := d.endSession(ctx, r.turn.SessionID, store.EndExpired); err != nil {
 			slog.ErrorContext(ctx, "end session", "session", r.turn.SessionID, "error", err)
 		}
 	}
 }
 
-// read records the runner's events of the turn after the event numbered
-// after, until the turn ends. A log that loses its data has none of the
-// turn's events left: read then records them again from the first, all of
-// which the runner still has.
-func (d *Driver) read(ctx, following context.Context, r *run, runner *sandbox.Runner, after uint64) {
+// read records the runner's events and returns the outcome, if known.
+// If the log loses events, the runner can replay them from the first.
+func (d *Driver) read(ctx, following context.Context, r *run, runner *sandbox.Runner, after uint64) *store.Outcome {
 	turn := r.turn
 	// rewinding is set once the log lacks events of the turn, until the
 	// runner sends the first again. What the log has left of the turn is
 	// deleted only then, since a runner that has lost the turn sends none.
 	rewinding := false
 	for following.Err() == nil {
-		var ended *ending
-		err := runner.Events(following, turn.ID, after, func(event sandbox.Event) error {
+		var ended *store.Outcome
+		record := func(event sandbox.Event) error {
 			if rewinding {
 				if err := d.events.Rewind(following, turn.ID); err != nil {
 					return err
 				}
 				rewinding = false
 			}
-			how, err := d.record(following, r, event)
+			outcome, err := d.record(following, r, event)
 			if err != nil {
 				return err
 			}
-			if after, ended = event.Seq, how; ended != nil {
+			if outcome != nil {
+				// Only EndTurn commits the outcome. Check for a gap without
+				// advancing the cursor past an event the next Supervisor may
+				// still need if that commit fails.
+				received, err := d.events.Received(following, turn.ID)
+				if err != nil {
+					return err
+				}
+				if received < event.Seq-1 {
+					return events.ErrGap
+				}
+				ended = outcome
 				return errEnded
 			}
+			after = event.Seq
 			return nil
-		})
+		}
+		from := after
+		err := runner.Events(following, turn.ID, from, record)
+		if err == nil && after == from && after > 0 {
+			// An older Supervisor could advance past the last event before
+			// committing the outcome. Only an empty stream on resume needs
+			// this check.
+			err = runner.Events(following, turn.ID, after-1, func(event sandbox.Event) error {
+				if event.Seq == after && event.Name != "finished" && event.Name != "failed" {
+					return nil
+				}
+				return record(event)
+			})
+		}
 		switch {
 		case ended != nil:
-			d.end(ctx, turn.ID, ended.succeeded, ended.failure)
-			return
+			return ended
 		case following.Err() != nil:
-			return
+			return nil
 		case errors.Is(err, sandbox.ErrNotFound):
-			d.end(ctx, turn.ID, false, store.Failure{
+			return &store.Outcome{Failure: store.Failure{
 				Reason: store.FailureRunner, Message: "the session's runner no longer has the turn",
-			})
-			return
+			}}
 		case errors.Is(err, sandbox.ErrEventTooLarge):
 			r.giveUp(store.Failure{Reason: store.FailureRunner, Message: err.Error()})
-			return
+			return nil
 		case errors.Is(err, events.ErrGap):
 			// Only the Supervisor that holds the lease records the turn
 			// again, so that two of them do not undo each other's work.
@@ -632,7 +657,7 @@ func (d *Driver) read(ctx, following context.Context, r *run, runner *sandbox.Ru
 				slog.WarnContext(ctx, "claim turn lease", "turn", turn.ID, "error", err)
 			case !mine:
 				slog.WarnContext(ctx, "turn taken over by another supervisor", "turn", turn.ID)
-				return
+				return nil
 			default:
 				slog.WarnContext(ctx, "the event log lost events of the turn", "turn", turn.ID, "recorded", after)
 				after, rewinding = 0, true
@@ -647,11 +672,11 @@ func (d *Driver) read(ctx, following context.Context, r *run, runner *sandbox.Ru
 		switch {
 		case errors.Is(gone, sandbox.ErrNotFound), gone == nil && seen.State == sandbox.Lost:
 			r.lose()
-			return
+			return nil
 		case gone == nil && seen.State == sandbox.Crashed:
 			// Giving the turn up reverts the sandbox.
 			r.giveUp(store.Failure{Reason: store.FailureSandboxLost, Message: "the session's sandbox crashed: " + seen.Message})
-			return
+			return nil
 		case gone == nil && seen.State == sandbox.Asleep:
 			d.rouse(following, r, id)
 		}
@@ -664,6 +689,7 @@ func (d *Driver) read(ctx, following context.Context, r *run, runner *sandbox.Ru
 			after = recorded
 		}
 	}
+	return nil
 }
 
 // rouse wakes the sandbox of a running turn that went to sleep, as while the
@@ -713,12 +739,6 @@ func (d *Driver) waits(ctx context.Context, r *run) bool {
 // errEnded stops reading the events of a turn that has ended.
 var errEnded = errors.New("the turn has ended")
 
-// ending is how a turn ended, as reported by its runner.
-type ending struct {
-	succeeded bool
-	failure   store.Failure
-}
-
 // passed are the runner events that are passed on to clients. Since the
 // sandbox is not trusted, no other event of the runner is.
 var passed = map[string]bool{
@@ -740,9 +760,9 @@ var passed = map[string]bool{
 // record records an event of the turn's runner. The event may have been
 // recorded already, by this or another Supervisor. record returns how the
 // turn ended, if the event ends it.
-func (d *Driver) record(ctx context.Context, r *run, event sandbox.Event) (*ending, error) {
+func (d *Driver) record(ctx context.Context, r *run, event sandbox.Event) (*store.Outcome, error) {
 	turn := r.turn
-	wrong := &ending{failure: store.Failure{
+	wrong := &store.Outcome{Failure: store.Failure{
 		Reason: store.FailureRunner, Message: fmt.Sprintf("the runner sent an invalid %q event", event.Name),
 	}}
 	data := event.Data
@@ -792,10 +812,7 @@ func (d *Driver) record(ctx context.Context, r *run, event sandbox.Event) (*endi
 				return nil, err
 			}
 		}
-		if err := d.store.SetFinished(ctx, turn.ID, told.StopReason, told.Usage); err != nil {
-			return nil, err
-		}
-		return &ending{succeeded: true}, d.events.Receive(ctx, turn.ID, event.Seq, "", nil)
+		return &store.Outcome{StopReason: told.StopReason, Usage: told.Usage}, nil
 	case "failed":
 		var failure store.Failure
 		if json.Unmarshal(data, &failure) != nil {
@@ -806,7 +823,7 @@ func (d *Driver) record(ctx context.Context, r *run, event sandbox.Event) (*endi
 		default:
 			failure.Reason = store.FailureRunner
 		}
-		return &ending{failure: failure}, d.events.Receive(ctx, turn.ID, event.Seq, "", nil)
+		return &store.Outcome{Failure: failure}, nil
 	case "context.update":
 		if err := d.tellContext(ctx, turn, data); err != nil {
 			return nil, err

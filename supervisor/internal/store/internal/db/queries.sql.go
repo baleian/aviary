@@ -1046,41 +1046,56 @@ func (q *Queries) EndSession(ctx context.Context, arg EndSessionParams) (Session
 const endTurn = `-- name: EndTurn :one
 with ending as (
     select case
-               when cancel_requested_at is not null
-                    and not ($5::boolean and coalesce(stop_reason, 'cancelled') <> 'cancelled') then 'cancelled'
-               when $5::boolean and stop_reason is not null then 'completed'
+               when cancel_requested_at is not null and $1::text in ('', 'cancelled') then 'cancelled'
+               when $1::text <> '' then 'completed'
                else 'failed'
            end as state
-    from turns where id = $4 and ended_at is null
+    from turns where id = $11 and ended_at is null
+    for no key update
 )
 update turns set ended_at = now(), state = ending.state,
-       failure_reason = case when ending.state = 'failed' then $1::text end,
-       failure_message = case when ending.state = 'failed' then nullif($2::text, '') end,
-       failure_data = case when ending.state = 'failed' then $3::jsonb end,
+       stop_reason = nullif($1::text, ''),
+       total_tokens = $2, input_tokens = $3, output_tokens = $4,
+       thought_tokens = $5, cached_read_tokens = $6, cached_write_tokens = $7,
+       failure_reason = case when ending.state = 'failed' then $8::text end,
+       failure_message = case when ending.state = 'failed' then nullif($9::text, '') end,
+       failure_data = case when ending.state = 'failed' then $10::jsonb end,
        waited = turns.waited + coalesce(extract(epoch from now() - turns.waiting_since), 0)::float8,
        waiting_since = null
 from ending
-where turns.id = $4 and turns.ended_at is null
+where turns.id = $11 and turns.ended_at is null
 returning turns.id, turns.session_id, turns.seq, turns.state, turns.created_at, turns.dispatched_at, turns.started_at, turns.cancel_requested_at, turns.ended_at, turns.waiting_since, turns.waited, turns.stop_reason, turns.failure_reason, turns.failure_message, turns.total_tokens, turns.input_tokens, turns.output_tokens, turns.thought_tokens, turns.cached_read_tokens, turns.cached_write_tokens, turns.sender_issuer, turns.sender_subject, turns.recorded_at, turns.record_incomplete, turns.forgotten_at, turns.forgotten_after, turns.cancelled_by_issuer, turns.cancelled_by_subject, turns.failure_data
 `
 
 type EndTurnParams struct {
-	Reason    string
-	Message   string
-	Data      []byte
-	ID        uuid.UUID
-	Succeeded bool
+	StopReason        string
+	TotalTokens       *int64
+	InputTokens       *int64
+	OutputTokens      *int64
+	ThoughtTokens     *int64
+	CachedReadTokens  *int64
+	CachedWriteTokens *int64
+	Reason            string
+	Message           string
+	Data              []byte
+	ID                uuid.UUID
 }
 
-// Ends the turn as cancelled, completed or failed, as Store.EndTurn
-// describes. A wait that goes on ends with the turn.
+// Decide cancellation on the locked row. The usage trigger must see the
+// winning outcome's tokens in the update that sets ended_at.
 func (q *Queries) EndTurn(ctx context.Context, arg EndTurnParams) (Turn, error) {
 	row := q.db.QueryRow(ctx, endTurn,
+		arg.StopReason,
+		arg.TotalTokens,
+		arg.InputTokens,
+		arg.OutputTokens,
+		arg.ThoughtTokens,
+		arg.CachedReadTokens,
+		arg.CachedWriteTokens,
 		arg.Reason,
 		arg.Message,
 		arg.Data,
 		arg.ID,
-		arg.Succeeded,
 	)
 	var i Turn
 	err := row.Scan(
@@ -4200,38 +4215,6 @@ func (q *Queries) SessionStats(ctx context.Context, arg SessionStatsParams) ([]S
 		return nil, err
 	}
 	return items, nil
-}
-
-const setFinished = `-- name: SetFinished :exec
-update turns set stop_reason = $1::text, total_tokens = $2, input_tokens = $3,
-       output_tokens = $4, thought_tokens = $5,
-       cached_read_tokens = $6, cached_write_tokens = $7
-where id = $8
-`
-
-type SetFinishedParams struct {
-	StopReason        string
-	TotalTokens       *int64
-	InputTokens       *int64
-	OutputTokens      *int64
-	ThoughtTokens     *int64
-	CachedReadTokens  *int64
-	CachedWriteTokens *int64
-	ID                uuid.UUID
-}
-
-func (q *Queries) SetFinished(ctx context.Context, arg SetFinishedParams) error {
-	_, err := q.db.Exec(ctx, setFinished,
-		arg.StopReason,
-		arg.TotalTokens,
-		arg.InputTokens,
-		arg.OutputTokens,
-		arg.ThoughtTokens,
-		arg.CachedReadTokens,
-		arg.CachedWriteTokens,
-		arg.ID,
-	)
-	return err
 }
 
 const setSandbox = `-- name: SetSandbox :execrows

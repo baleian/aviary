@@ -132,9 +132,9 @@ func (s supervisor) turn(id uuid.UUID) store.Turn {
 }
 
 // end ends the turn, which has not ended.
-func (s supervisor) end(id uuid.UUID, succeeded bool, failure store.Failure) store.Turn {
+func (s supervisor) end(id uuid.UUID, outcome store.Outcome) store.Turn {
 	s.t.Helper()
-	turn, changed, err := s.EndTurn(ctx, id, succeeded, failure)
+	turn, changed, err := s.EndTurn(ctx, id, outcome)
 	if err != nil || !changed {
 		s.t.Fatalf("EndTurn = %t, %v", changed, err)
 	}

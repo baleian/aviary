@@ -575,6 +575,80 @@ func TestAnotherSupervisorTakesUpATurn(t *testing.T) {
 	}
 }
 
+func TestAnotherSupervisorRetriesTheEndOfATurn(t *testing.T) {
+	for _, last := range []string{"finished", "failed"} {
+		t.Run(last, func(t *testing.T) {
+			i := install(t)
+			// Refuse the first Supervisor's commit after the runner has sent
+			// its last event. Only the second Supervisor gets to retry it.
+			storetest.Exec(t, i.database, "alter table turns add constraint refuse_end check (ended_at is null)")
+			first := New(i.config, i.service, i.store, i.events, metrics.New(nil))
+			session := i.session(store.Agent{})
+			turn := i.send(first, session, "hello")
+			first.dispatch(t.Context())
+			given := i.service.Turn(t)
+			given.Tell("started", started)
+			given.Tell("message.delta", map[string]string{"text": "hi"})
+			if last == "finished" {
+				given.Tell(last, map[string]any{"stop_reason": "end_turn", "usage": store.Usage{TotalTokens: 7}})
+			} else {
+				given.Tell(last, store.Failure{Reason: store.FailureHarness, Message: "no model"})
+			}
+			i.eventually("the first Supervisor leaves the turn", func() bool {
+				first.mu.Lock()
+				defer first.mu.Unlock()
+				return first.following[turn.ID] == nil
+			})
+			if open := i.turn(turn.ID); open.EndedAt != nil || open.StopReason != nil || open.Usage != nil || open.Failure != nil {
+				t.Errorf("partially recorded outcome = %+v", open)
+			}
+			if seq, err := i.events.Received(ctx, turn.ID); err != nil || seq != 2 {
+				t.Fatalf("received = %d, %v, want the last event before %s", seq, err, last)
+			}
+
+			storetest.Exec(t, i.database, "alter table turns drop constraint refuse_end")
+			i.supervisor()
+			ended := i.recorded(turn.ID)
+			want := events.TurnCompleted
+			if last == "finished" {
+				if ended.State != store.TurnCompleted || ended.StopReason == nil || *ended.StopReason != "end_turn" ||
+					ended.Usage == nil || ended.Usage.TotalTokens != 7 || i.sessionOf(session.ID).Usage.TotalTokens != 7 {
+					t.Errorf("ended turn = %+v, usage = %+v", ended, ended.Usage)
+				}
+			} else {
+				want = events.TurnFailed
+				if !failed(ended, store.FailureHarness) || ended.Failure.Message != "no model" {
+					t.Errorf("ended turn = %+v, failure = %+v", ended, ended.Failure)
+				}
+			}
+			if told := i.toldAll(turn.ID); !slices.Equal(told, []string{events.TurnStarted, "message.delta", want}) {
+				t.Errorf("events = %v", told)
+			}
+		})
+	}
+}
+
+func TestATurnWhoseLastEventAnOlderSupervisorCounted(t *testing.T) {
+	i := install(t)
+	first, leave := i.supervisor()
+	turn := i.send(first, i.session(store.Agent{}), "hello")
+	given := i.service.Turn(t)
+	given.Tell("started", started)
+	i.eventually("the start is recorded", func() bool { return len(i.told(turn.ID)) == 1 })
+	leave()
+
+	// The old Supervisor recorded the number of the failure but stopped
+	// before it could write the failure to the database.
+	if err := i.events.Receive(ctx, turn.ID, 2, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	given.Tell("failed", store.Failure{Reason: store.FailureHarness, Message: "no model"})
+	i.supervisor()
+	if ended := i.recorded(turn.ID); !failed(ended, store.FailureHarness) || ended.Failure.Message != "no model" {
+		t.Errorf("ended turn = %+v, failure = %+v", ended, ended.Failure)
+	}
+}
+
 func TestATurnThatItsRunnerHasLostIsNotRunAgain(t *testing.T) {
 	i := install(t)
 	first, leave := i.supervisor()
@@ -654,6 +728,25 @@ func TestATurnWhoseEventsTheLogLosesIsRecordedAgain(t *testing.T) {
 	next := i.send(driver, session, "and then")
 	if again := i.service.Turn(t); again.ID != next.ID.String() || again.Sandbox != given.Sandbox {
 		t.Errorf("next turn = %+v", again)
+	}
+}
+
+func TestTheLastEventAlsoDetectsALostLog(t *testing.T) {
+	i := install(t)
+	driver, _ := i.supervisor()
+	turn := i.send(driver, i.session(store.Agent{}), "hello")
+	given := i.service.Turn(t)
+	given.Tell("started", started)
+	given.Tell("message.delta", map[string]string{"text": "hi"})
+	i.eventually("the events are recorded", func() bool { return len(i.told(turn.ID)) == 2 })
+	i.lose(turn.ID)
+	given.Tell("finished", finished)
+	if ended := i.recorded(turn.ID); ended.State != store.TurnCompleted || ended.RecordIncomplete {
+		t.Errorf("ended turn = %+v", ended)
+	}
+	want := []string{events.TurnRewound, events.TurnStarted, "message.delta", events.TurnCompleted}
+	if told := i.toldAll(turn.ID); !slices.Equal(told, want) {
+		t.Errorf("events = %v", told)
 	}
 }
 

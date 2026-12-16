@@ -642,17 +642,6 @@ func (s *Store) TurnHarness(ctx context.Context, turnID uuid.UUID) (string, erro
 	return harness, err
 }
 
-// SetFinished records why the harness ended the turn and, if usage is not
-// nil, the turn's token usage.
-func (s *Store) SetFinished(ctx context.Context, turnID uuid.UUID, stopReason string, usage *Usage) error {
-	params := db.SetFinishedParams{ID: turnID, StopReason: stopReason}
-	if usage != nil {
-		params.TotalTokens, params.InputTokens, params.OutputTokens = &usage.TotalTokens, &usage.InputTokens, &usage.OutputTokens
-		params.ThoughtTokens, params.CachedReadTokens, params.CachedWriteTokens = usage.ThoughtTokens, usage.CachedReadTokens, usage.CachedWriteTokens
-	}
-	return s.queries.SetFinished(ctx, params)
-}
-
 // BeginWaiting records that the turn waits for a person from now. It does
 // nothing if the turn already waits or has ended.
 func (s *Store) BeginWaiting(ctx context.Context, turnID uuid.UUID) error {
@@ -705,17 +694,28 @@ func (s *Store) CancelTurn(ctx context.Context, id uuid.UUID, by Person, name st
 	return turnFrom(row), true, nil
 }
 
-// EndTurn ends the turn: as completed if succeeded is true and SetFinished
-// recorded a stop reason, and otherwise as failed with failure. A turn whose
-// cancellation was requested ends as cancelled, unless its harness had ended
-// it by itself. The session then accepts its next message, and its usage and
-// its agent's count the turn's. EndTurn reports false if the turn had already
-// ended or does not exist.
-func (s *Store) EndTurn(ctx context.Context, turnID uuid.UUID, succeeded bool, failure Failure) (Turn, bool, error) {
-	row, err := s.queries.EndTurn(ctx, db.EndTurnParams{
-		ID: turnID, Succeeded: succeeded, Reason: failure.Reason,
-		Message: strings.ReplaceAll(failure.Message, "\x00", ""), Data: withoutNUL(failure.Data),
-	})
+// Outcome holds the harness's stop reason and optional usage, or a failure
+// if the harness did not finish the turn.
+type Outcome struct {
+	StopReason string
+	Usage      *Usage
+	Failure    Failure
+}
+
+// EndTurn records the outcome and counts the usage once. A cancellation
+// takes precedence unless the harness stopped for a reason of its own.
+// It reports false if the turn had already ended or does not exist.
+func (s *Store) EndTurn(ctx context.Context, turnID uuid.UUID, outcome Outcome) (Turn, bool, error) {
+	params := db.EndTurnParams{ID: turnID, StopReason: outcome.StopReason}
+	if outcome.StopReason == "" {
+		params.Reason = outcome.Failure.Reason
+		params.Message = strings.ReplaceAll(outcome.Failure.Message, "\x00", "")
+		params.Data = withoutNUL(outcome.Failure.Data)
+	} else if usage := outcome.Usage; usage != nil {
+		params.TotalTokens, params.InputTokens, params.OutputTokens = &usage.TotalTokens, &usage.InputTokens, &usage.OutputTokens
+		params.ThoughtTokens, params.CachedReadTokens, params.CachedWriteTokens = usage.ThoughtTokens, usage.CachedReadTokens, usage.CachedWriteTokens
+	}
+	row, err := s.queries.EndTurn(ctx, params)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Turn{}, false, nil
 	}

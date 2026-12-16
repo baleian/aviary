@@ -191,7 +191,7 @@ func TestFindSessions(t *testing.T) {
 		return session.ID
 	}
 	failed := open(ada, "Ada Lovelace")
-	st.end(st.dispatch().TurnID, false, store.Failure{Reason: store.FailureHarness})
+	st.end(st.dispatch().TurnID, store.Outcome{Failure: store.Failure{Reason: store.FailureHarness}})
 	if err := st.SetSessionTitle(ctx, failed, "배포 100%_Done"); err != nil {
 		t.Fatal(err)
 	}
@@ -454,7 +454,7 @@ func TestForkSession(t *testing.T) {
 	if _, err := st.FollowTurn(ctx, first.ID); err != nil {
 		t.Fatal(err)
 	}
-	st.end(first.ID, true, store.Failure{})
+	st.end(first.ID, store.Outcome{StopReason: "end_turn"})
 	if _, err := st.ForkPoint(ctx, session.ID); !errors.Is(err, store.ErrUnrecorded) {
 		t.Errorf("ForkPoint before the turn's record = %v, want ErrUnrecorded", err)
 	}
@@ -801,7 +801,7 @@ func TestIdleSandboxes(t *testing.T) {
 	old := st.session()
 	st.sandbox(old, "old", store.SandboxAwake)
 	last := st.running(old)
-	st.end(last.ID, true, store.Failure{})
+	st.end(last.ID, store.Outcome{StopReason: "end_turn"})
 	storetest.Age(t, st.database, time.Hour, last.ID)
 	recent := st.session()
 	st.sandbox(recent, "recent", store.SandboxAwake)
@@ -812,7 +812,7 @@ func TestIdleSandboxes(t *testing.T) {
 	// A session whose next turn has yet to leave the queue.
 	between := st.session()
 	st.sandbox(between, "between", store.SandboxAwake)
-	st.end(st.running(between).ID, true, store.Failure{})
+	st.end(st.running(between).ID, store.Outcome{StopReason: "end_turn"})
 	st.queue(between)
 	asleep := st.session()
 	st.sandbox(asleep, "asleep", store.SandboxAsleep)
@@ -839,7 +839,7 @@ func TestASandboxInUseIsNotIdle(t *testing.T) {
 	used := st.session()
 	st.sandbox(used, "used", store.SandboxAwake)
 	last := st.running(used)
-	st.end(last.ID, true, store.Failure{})
+	st.end(last.ID, store.Outcome{StopReason: "end_turn"})
 	storetest.Age(t, st.database, time.Hour, last.ID)
 	if err := st.UseSandbox(ctx, used, "used", 300*time.Millisecond); err != nil {
 		t.Fatal(err)

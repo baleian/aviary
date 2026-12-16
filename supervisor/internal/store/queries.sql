@@ -861,12 +861,6 @@ where session_id = @session_id and seq > @after::integer and seq < @before::inte
 update turns set forgotten_at = now(), forgotten_after = sqlc.narg(request)
 where id = @id and forgotten_at is null;
 
--- name: SetFinished :exec
-update turns set stop_reason = @stop_reason::text, total_tokens = @total_tokens, input_tokens = @input_tokens,
-       output_tokens = @output_tokens, thought_tokens = @thought_tokens,
-       cached_read_tokens = @cached_read_tokens, cached_write_tokens = @cached_write_tokens
-where id = @id;
-
 -- name: BeginWaiting :exec
 -- Records that the turn waits for a person from now, unless it already
 -- waits or has ended.
@@ -918,18 +912,21 @@ where state = 'queued'
 returning *;
 
 -- name: EndTurn :one
--- Ends the turn as cancelled, completed or failed, as Store.EndTurn
--- describes. A wait that goes on ends with the turn.
+-- Decide cancellation on the locked row. The usage trigger must see the
+-- winning outcome's tokens in the update that sets ended_at.
 with ending as (
     select case
-               when cancel_requested_at is not null
-                    and not (@succeeded::boolean and coalesce(stop_reason, 'cancelled') <> 'cancelled') then 'cancelled'
-               when @succeeded::boolean and stop_reason is not null then 'completed'
+               when cancel_requested_at is not null and @stop_reason::text in ('', 'cancelled') then 'cancelled'
+               when @stop_reason::text <> '' then 'completed'
                else 'failed'
            end as state
     from turns where id = @id and ended_at is null
+    for no key update
 )
 update turns set ended_at = now(), state = ending.state,
+       stop_reason = nullif(@stop_reason::text, ''),
+       total_tokens = @total_tokens, input_tokens = @input_tokens, output_tokens = @output_tokens,
+       thought_tokens = @thought_tokens, cached_read_tokens = @cached_read_tokens, cached_write_tokens = @cached_write_tokens,
        failure_reason = case when ending.state = 'failed' then @reason::text end,
        failure_message = case when ending.state = 'failed' then nullif(@message::text, '') end,
        failure_data = case when ending.state = 'failed' then sqlc.narg(data)::jsonb end,

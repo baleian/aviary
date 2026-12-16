@@ -100,7 +100,7 @@ func TestTurnsOfASessionTakeTurns(t *testing.T) {
 	if ids := next(); len(ids) != 0 {
 		t.Errorf("NextTurns while the first turn runs = %v, want none", ids)
 	}
-	st.end(first.ID, true, store.Failure{})
+	st.end(first.ID, store.Outcome{StopReason: "end_turn"})
 	if ids := next(); !slices.Equal(ids, []uuid.UUID{third.ID}) {
 		t.Errorf("NextTurns after the first turn ended = %v, want the third turn %s", ids, third.ID)
 	}
@@ -240,7 +240,7 @@ func TestFollowTurn(t *testing.T) {
 	if again, err := st.another().FollowTurn(ctx, turn.ID); err != nil || again.State != store.TurnRunning {
 		t.Errorf("second FollowTurn = %+v, %v", again, err)
 	}
-	st.end(turn.ID, true, store.Failure{})
+	st.end(turn.ID, store.Outcome{StopReason: "end_turn"})
 	if _, err := st.FollowTurn(ctx, turn.ID); !errors.Is(err, store.ErrTurnEnded) {
 		t.Errorf("FollowTurn of an ended turn: %v, want ErrTurnEnded", err)
 	}
@@ -280,9 +280,9 @@ func TestRecordTurn(t *testing.T) {
 	if recorded, err := st.RecordTurn(ctx, turn.ID, items, false); err != nil || recorded {
 		t.Errorf("RecordTurn of a running turn = %t, %v, want nothing written", recorded, err)
 	}
-	st.end(turn.ID, true, store.Failure{})
+	st.end(turn.ID, store.Outcome{StopReason: "end_turn"})
 	other := st.running(session)
-	st.end(other.ID, false, store.Failure{Reason: store.FailureHarness})
+	st.end(other.ID, store.Outcome{Failure: store.Failure{Reason: store.FailureHarness}})
 	unrecorded, err := st.UnrecordedTurns(ctx, time.Now().Add(time.Minute), 10)
 	if err != nil || len(unrecorded) != 2 || unrecorded[0] != (store.UnrecordedTurn{ID: turn.ID, Started: false}) || unrecorded[1].ID != other.ID {
 		t.Errorf("UnrecordedTurns = %+v, %v, want both turns, the earliest ended first", unrecorded, err)
@@ -324,7 +324,7 @@ func TestRecordTurnWithNUL(t *testing.T) {
 	if _, err := st.FollowTurn(ctx, turn.ID); err != nil {
 		t.Fatal(err)
 	}
-	st.end(turn.ID, true, store.Failure{})
+	st.end(turn.ID, store.Outcome{StopReason: "end_turn"})
 	items := []json.RawMessage{
 		json.RawMessage(`{"type": "tool_call", "output": "<\u0000h\u0000t\u0000m\u0000l\u0000>\u0000", "\u0000": "\\u0000"}`),
 	}
@@ -359,7 +359,7 @@ func TestMessagesAndItemsOfTurns(t *testing.T) {
 	if _, err := st.FollowTurn(ctx, first.ID); err != nil {
 		t.Fatal(err)
 	}
-	st.end(first.ID, false, store.Failure{Reason: store.FailureHarness})
+	st.end(first.ID, store.Outcome{Failure: store.Failure{Reason: store.FailureHarness}})
 	items := []json.RawMessage{json.RawMessage(`{"type": "thought", "text": "Greet back."}`), json.RawMessage(`{"type": "message", "text": "Hi!"}`)}
 	if _, err := st.RecordTurn(ctx, first.ID, items, false); err != nil {
 		t.Fatal(err)
@@ -402,7 +402,7 @@ func TestForget(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		return st.end(turn.ID, false, store.Failure{Reason: store.FailureHarness})
+		return st.end(turn.ID, store.Outcome{Failure: store.Failure{Reason: store.FailureHarness}})
 	}
 	first, second, unstarted, third := ran(true), ran(true), ran(false), ran(true)
 	next := st.queue(session)
@@ -493,29 +493,25 @@ func TestStartTurn(t *testing.T) {
 	}
 }
 
-func TestSetFinished(t *testing.T) {
+func TestEndTurnWithUsage(t *testing.T) {
 	t.Parallel()
 	st := open(t)
 	turn := st.running(st.session())
-	thought := int64(7)
-	usage := store.Usage{TotalTokens: 30, InputTokens: 10, OutputTokens: 20, ThoughtTokens: &thought}
-	if err := st.SetFinished(ctx, turn.ID, "end_turn", &usage); err != nil {
-		t.Fatal(err)
+	usage := store.Usage{TotalTokens: 30, InputTokens: 10, OutputTokens: 20, ThoughtTokens: new(int64(7))}
+	ended := st.end(turn.ID, store.Outcome{StopReason: "end_turn", Usage: &usage})
+	if ended.State != store.TurnCompleted || ended.StopReason == nil || *ended.StopReason != "end_turn" || !reflect.DeepEqual(ended.Usage, &usage) {
+		t.Errorf("ended turn = %+v, usage = %+v", ended, ended.Usage)
 	}
-	kept := st.turn(turn.ID)
-	if kept.StopReason == nil || *kept.StopReason != "end_turn" || kept.Usage == nil || kept.Usage.TotalTokens != 30 ||
-		kept.Usage.ThoughtTokens == nil || *kept.Usage.ThoughtTokens != 7 || kept.Usage.CachedReadTokens != nil {
-		t.Errorf("turn = %+v, usage = %+v", kept, kept.Usage)
+	// A later report cannot change the reason or tokens that were counted.
+	late := store.Outcome{StopReason: "cancelled", Usage: &store.Usage{TotalTokens: 99}}
+	if _, changed, err := st.another().EndTurn(ctx, turn.ID, late); err != nil || changed {
+		t.Errorf("late EndTurn = %t, %v", changed, err)
 	}
-	if kept.EndedAt != nil {
-		t.Error("SetFinished ended the turn")
+	if kept := st.turn(turn.ID); kept.StopReason == nil || *kept.StopReason != "end_turn" || !reflect.DeepEqual(kept.Usage, &usage) {
+		t.Errorf("turn after late report = %+v, usage = %+v", kept, kept.Usage)
 	}
-	other := st.running(st.session())
-	if err := st.SetFinished(ctx, other.ID, "end_turn", nil); err != nil {
-		t.Fatal(err)
-	}
-	if kept := st.turn(other.ID); kept.Usage != nil {
-		t.Errorf("usage of a turn that reported none = %+v", kept.Usage)
+	if other := st.end(st.running(st.session()).ID, store.Outcome{StopReason: "end_turn"}); other.Usage != nil {
+		t.Errorf("usage of a turn that reported none = %+v", other.Usage)
 	}
 }
 
@@ -591,7 +587,7 @@ func TestExpireTurns(t *testing.T) {
 	if expired := expire(); len(expired) != 0 {
 		t.Errorf("ExpireTurns while the turn ahead runs = %+v, want none", expired)
 	}
-	st.end(ahead.ID, true, store.Failure{})
+	st.end(ahead.ID, store.Outcome{StopReason: "end_turn"})
 	if expired := expire(); len(expired) != 0 {
 		t.Errorf("ExpireTurns as the turn ahead has just ended = %+v, want none", expired)
 	}
@@ -617,23 +613,18 @@ func TestEndTurn(t *testing.T) {
 		Reason: store.FailureSandboxLost, Message: "the session's sandbox is gone", Data: json.RawMessage(`{"worker": "gone"}`),
 	}
 	tests := []struct {
-		name string
-		// Whether cancellation was requested, and the stop reason, if any,
-		// before the turn ends.
-		cancelled  bool
-		stopReason string
-		succeeded  bool
-		state      string
-		failure    *store.Failure
+		name      string
+		cancelled bool
+		outcome   store.Outcome
+		state     string
+		failure   *store.Failure
 	}{
-		{name: "succeeded", stopReason: "end_turn", succeeded: true, state: store.TurnCompleted},
-		{name: "succeeded without stop reason", succeeded: true, state: store.TurnFailed, failure: &lost},
-		{name: "failed", state: store.TurnFailed, failure: &lost},
-		{name: "failed after stop reason", stopReason: "end_turn", state: store.TurnFailed, failure: &lost},
-		{name: "cancelled and failed", cancelled: true, state: store.TurnCancelled},
-		{name: "cancelled and stopped by harness", cancelled: true, stopReason: "cancelled", succeeded: true, state: store.TurnCancelled},
-		{name: "cancelled and succeeded without stop reason", cancelled: true, succeeded: true, state: store.TurnCancelled},
-		{name: "cancelled after harness ended turn", cancelled: true, stopReason: "end_turn", succeeded: true, state: store.TurnCompleted},
+		{name: "succeeded", outcome: store.Outcome{StopReason: "end_turn"}, state: store.TurnCompleted},
+		{name: "failed", outcome: store.Outcome{Failure: lost}, state: store.TurnFailed, failure: &lost},
+		{name: "cancelled and failed", cancelled: true, outcome: store.Outcome{Failure: lost}, state: store.TurnCancelled},
+		{name: "cancelled and stopped by harness", cancelled: true, outcome: store.Outcome{StopReason: "cancelled"}, state: store.TurnCancelled},
+		{name: "cancelled before start", cancelled: true, state: store.TurnCancelled},
+		{name: "cancelled after harness ended turn", cancelled: true, outcome: store.Outcome{StopReason: "end_turn"}, state: store.TurnCompleted},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -644,12 +635,7 @@ func TestEndTurn(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if test.stopReason != "" {
-				if err := st.SetFinished(ctx, turn.ID, test.stopReason, nil); err != nil {
-					t.Fatal(err)
-				}
-			}
-			ended := st.end(turn.ID, test.succeeded, lost)
+			ended := st.end(turn.ID, test.outcome)
 			if ended.State != test.state || ended.EndedAt == nil {
 				t.Errorf("state = %s, want %s", ended.State, test.state)
 			}
@@ -657,7 +643,7 @@ func TestEndTurn(t *testing.T) {
 				t.Errorf("failure = %+v, want %+v", ended.Failure, test.failure)
 			}
 			// A turn ends once. Later calls change nothing.
-			again, changed, err := st.another().EndTurn(ctx, turn.ID, !test.succeeded, store.Failure{Reason: store.FailureRunner})
+			again, changed, err := st.another().EndTurn(ctx, turn.ID, store.Outcome{StopReason: "end_turn"})
 			if err != nil || changed || again.ID != uuid.Nil {
 				t.Errorf("second EndTurn = %+v, %t, %v", again, changed, err)
 			}
@@ -671,13 +657,13 @@ func TestEndTurn(t *testing.T) {
 			st.dispatch()
 		})
 	}
-	if _, changed, err := st.EndTurn(ctx, uuid.New(), true, store.Failure{}); err != nil || changed {
+	if _, changed, err := st.EndTurn(ctx, uuid.New(), store.Outcome{StopReason: "end_turn"}); err != nil || changed {
 		t.Errorf("EndTurn of none = %t, %v, want no change", changed, err)
 	}
 	// What the harness gave may hold NUL characters, which the turn leaves
 	// out.
 	nul := store.Failure{Reason: store.FailureHarness, Message: "a\x00b", Data: json.RawMessage(`{"output": "a\u0000b"}`)}
-	ended := st.end(st.running(st.session()).ID, false, nul)
+	ended := st.end(st.running(st.session()).ID, store.Outcome{Failure: nul})
 	want := store.Failure{Reason: store.FailureHarness, Message: "ab", Data: json.RawMessage(`{"output": "ab"}`)}
 	if ended.Failure == nil || !sameFailure(*ended.Failure, want) {
 		t.Errorf("failure with NUL characters = %+v, want %+v", ended.Failure, want)
@@ -690,18 +676,35 @@ func TestConcurrentEndTurn(t *testing.T) {
 	st := open(t)
 	turn := st.running(st.session())
 	supervisors := st.supervisors(8)
-	var ended atomic.Int32
+	winners := make(chan store.Outcome, len(supervisors))
 	atOnce(len(supervisors), func(i int) {
-		_, changed, err := supervisors[i].EndTurn(ctx, turn.ID, i%2 == 0, store.Failure{Reason: store.FailureSandboxLost})
+		outcome := store.Outcome{Failure: store.Failure{Reason: store.FailureSandboxLost}}
+		if i%2 == 0 {
+			outcome = store.Outcome{StopReason: "end_turn", Usage: &store.Usage{TotalTokens: int64(i + 1)}}
+		}
+		_, changed, err := supervisors[i].EndTurn(ctx, turn.ID, outcome)
 		if err != nil {
 			t.Error(err)
 		}
 		if changed {
-			ended.Add(1)
+			winners <- outcome
 		}
 	})
-	if ended.Load() != 1 {
-		t.Errorf("%d of 8 concurrent EndTurn calls ended the turn, want 1", ended.Load())
+	if len(winners) != 1 {
+		t.Fatalf("%d of 8 concurrent EndTurn calls ended the turn, want 1", len(winners))
+	}
+	winner := <-winners
+	kept := st.turn(turn.ID)
+	session, err := st.Session(ctx, turn.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if winner.Usage != nil {
+		if kept.State != store.TurnCompleted || !reflect.DeepEqual(kept.Usage, winner.Usage) || session.Usage.TotalTokens != winner.Usage.TotalTokens {
+			t.Errorf("winner = %+v, turn usage = %+v, session usage = %+v", winner.Usage, kept.Usage, session.Usage)
+		}
+	} else if kept.State != store.TurnFailed || kept.Usage != nil || session.Usage.TotalTokens != 0 {
+		t.Errorf("failed turn = %+v, session usage = %+v", kept, session.Usage)
 	}
 }
 
@@ -727,10 +730,7 @@ func TestUsage(t *testing.T) {
 	}
 	finish := func(turn uuid.UUID, usage *store.Usage) {
 		t.Helper()
-		if err := st.SetFinished(ctx, turn, "end_turn", usage); err != nil {
-			t.Fatal(err)
-		}
-		st.end(turn, true, store.Failure{})
+		st.end(turn, store.Outcome{StopReason: "end_turn", Usage: usage})
 	}
 	usageOf := func(session uuid.UUID) store.Usage {
 		t.Helper()
@@ -745,7 +745,7 @@ func TestUsage(t *testing.T) {
 	finish(first, &store.Usage{TotalTokens: 30, InputTokens: 10, OutputTokens: 20, ThoughtTokens: new(int64(3)), CachedReadTokens: new(int64(6))})
 	finish(st.running(session).ID, nil)
 	finish(st.running(session).ID, &store.Usage{TotalTokens: 5, InputTokens: 4, OutputTokens: 1, CachedReadTokens: new(int64(2))})
-	if _, changed, err := st.EndTurn(ctx, first, false, store.Failure{Reason: store.FailureRunner}); err != nil || changed {
+	if _, changed, err := st.EndTurn(ctx, first, store.Outcome{Failure: store.Failure{Reason: store.FailureRunner}}); err != nil || changed {
 		t.Fatalf("EndTurn of an ended turn = %t, %v", changed, err)
 	}
 	want := store.Usage{TotalTokens: 35, InputTokens: 14, OutputTokens: 21, ThoughtTokens: new(int64(3)), CachedReadTokens: new(int64(8))}
@@ -812,7 +812,7 @@ func TestWaiting(t *testing.T) {
 		t.Fatal(err)
 	}
 	storetest.Age(t, st.database, time.Minute, turn.ID)
-	if ended := st.end(turn.ID, false, store.Failure{Reason: store.FailureTimedOut}); ended.WaitingSince != nil {
+	if ended := st.end(turn.ID, store.Outcome{Failure: store.Failure{Reason: store.FailureTimedOut}}); ended.WaitingSince != nil {
 		t.Errorf("WaitingSince of an ended turn = %v", ended.WaitingSince)
 	}
 	if waited, err := st.Waited(ctx, turn.ID); err != nil || waited < 2*time.Minute || waited > 3*time.Minute {
@@ -833,7 +833,7 @@ func TestListedTurns(t *testing.T) {
 	t.Parallel()
 	st := open(t)
 	session, first := st.begin("opencode")
-	st.end(st.dispatch().TurnID, true, store.Failure{})
+	st.end(st.dispatch().TurnID, store.Outcome{StopReason: "end_turn"})
 	second := st.queue(session)
 	other := st.session()
 
@@ -980,7 +980,7 @@ func TestOrigins(t *testing.T) {
 	if err := st.ResetSessionMcpServers(ctx, session.ID); err != nil {
 		t.Fatal(err)
 	}
-	st.end(first.ID, true, store.Failure{})
+	st.end(first.ID, store.Outcome{StopReason: "end_turn"})
 	if err := running(); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("RunningProvider after the turn ended: %v, want ErrNotFound", err)
 	}
