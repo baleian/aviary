@@ -1,10 +1,62 @@
 .turn {
   display: flex;
   flex-direction: column;
-  margin-top: 28px;
+  margin-top: 24px;
+  &:focus {
+    outline: none;
+    & .seq {
+      background: var(--sky-wash);
+      color: var(--sky-deep);
+    }
+    & .bubble {
+      box-shadow: 0 0 0 1.5px var(--sky);
+    }
+  }
 
   &:first-of-type {
     margin-top: 12px;
+  }
+}
+
+.request {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  &:has(.seq)::before {
+    content: "";
+    order: 1;
+    height: 1px;
+    flex: 1;
+    margin-top: 18px;
+    background: var(--line);
+  }
+  & .sent {
+    order: 2;
+  }
+}
+
+.seq {
+  flex: none;
+  margin: 7px 0 0 -5px;
+  color: var(--ink-3);
+  font: var(--text-code);
+  padding: 2px 5px;
+  border-radius: var(--r-chip);
+}
+
+.state.failed {
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: var(--r-control);
+  background: var(--red-wash);
+  color: var(--red-ink);
+  & span {
+    flex: 1 1 180px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  & button {
+    margin-left: auto;
   }
 }
 
@@ -13,7 +65,8 @@
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  align-self: flex-end;
+  margin-left: auto;
+  min-width: 0;
   gap: 6px;
   max-width: 80%;
 
@@ -123,15 +176,15 @@
    took, until the pointer or the keyboard comes to it. */
 .act {
   display: grid;
-  width: 20px;
-  height: 20px;
-  margin: -2px 0;
+  width: 26px;
+  height: 26px;
+  margin: -3px 0;
   padding: 0;
   place-items: center;
   border: 0;
   border-radius: var(--r-chip);
   background: none;
-  color: var(--ink-4);
+  color: var(--ink-3);
   transition:
     background var(--fast) var(--ease),
     color var(--fast) var(--ease);

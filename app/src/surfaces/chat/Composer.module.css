@@ -100,3 +100,11 @@
     max-width: none;
   }
 }
+/* The conversation may be narrow even on a wide desk with several panels. */
+@container conversation (max-width:620px) {
+  .composer {
+    width: calc(100% - 32px);
+    max-width: none;
+    margin-bottom: 12px;
+  }
+}

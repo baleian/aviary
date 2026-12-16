@@ -2,6 +2,7 @@
    as --column, which is the whole panel where the person widens it. */
 .conversation {
   --column: 784px;
+  container: conversation / inline-size;
   display: flex;
   flex: 1;
   flex-direction: column;
@@ -16,7 +17,7 @@
   flex: none;
   align-items: center;
   gap: 8px;
-  height: 54px;
+  height: 62px;
   border-bottom: 1px solid var(--line);
   padding: 0 16px;
   white-space: nowrap;
@@ -31,23 +32,60 @@
   }
 }
 
-.agent {
+.avatar {
+  margin-right: 2px;
+}
+
+.identity {
+  flex: 1;
+  min-width: 0;
+}
+.title,
+.subtitle,
+.live {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.subtitle {
+  height: 18px;
+  font: var(--text-small);
+  color: var(--ink-3);
+}
+.agent,
+.live span {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 30%;
-  color: var(--ink-2);
 }
-
-.slash {
-  color: var(--ink-4);
+.agent {
+  flex: 0 1 auto;
 }
-
-/* How the session is, after its title. */
-.state {
-  display: inline-flex;
-  align-items: center;
+.live {
+  flex: none;
+  max-width: 70%;
+  height: 20px;
+  padding: 0 4px;
+  border: 0;
+  background: none;
+  color: var(--sky-deep);
+  border-radius: var(--r-chip);
+  font: inherit;
+  font-weight: 550;
   gap: 6px;
-  color: var(--ink-2);
+  &:hover {
+    background: var(--sky-wash);
+  }
+  &[data-waiting] {
+    color: var(--canary-ink);
+    &:hover {
+      background: var(--canary-wash);
+    }
+  }
+  & span {
+    color: var(--ink-2);
+    font-weight: 400;
+  }
 }
 
 /* Why a fork was not made, where its messages would have been written. */
@@ -66,13 +104,53 @@
 /* What opens the panels beside the conversation, at the end of the head. */
 .tools {
   display: flex;
-  flex: 1;
-  justify-content: flex-end;
+  gap: 2px;
+  align-items: center;
   margin-right: -6px;
+  &::before {
+    content: "";
+    width: 1px;
+    height: 18px;
+    background: var(--line);
+    margin-right: 5px;
+  }
+  & > button[aria-pressed="true"] {
+    background: var(--sky-wash);
+    color: var(--sky-deep);
+  }
 }
 
+.history {
+  position: relative;
+  display: flex;
+  min-height: 0;
+  flex: 1;
+}
+.latest {
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  position: absolute;
+  left: 50%;
+  translate: -50% 0;
+  bottom: 12px;
+  padding: 7px 12px;
+  border-radius: 18px;
+  border: 0;
+  font: var(--text-small);
+  font-weight: 550;
+  color: var(--ink-1);
+  background: var(--raised);
+  box-shadow: var(--shadow-popover);
+  &:hover {
+    color: var(--sky-deep);
+  }
+}
 .thread {
   flex: 1;
+  min-width: 0;
+  outline: 0;
   min-height: 0;
   overflow-y: auto;
 }
@@ -120,23 +198,46 @@
     color: var(--ink-1);
   }
 }
-@container work (max-width:620px) {
-  .agent,
-  .slash {
-    display: none;
-  }
+@container conversation (max-width:620px) {
   .head {
     padding: 0 10px;
     gap: 4px;
-    height: 48px;
+    height: 56px;
   }
   .column {
-    padding: 4px 15px 28px;
+    padding: 4px 16px 28px;
   }
   .tools {
     margin-right: 0;
+    gap: 0;
   }
-  .tools > button:first-child {
+  .tools > button:first-child,
+  .live span {
     display: none;
+  }
+  .avatar {
+    margin-right: 5px;
+  }
+}
+@container conversation (max-width:500px) {
+  .avatar,
+  .tools::before {
+    display: none;
+  }
+  .subtitle {
+    gap: 4px;
+  }
+}
+@container conversation (max-width:380px) {
+  .subtitle:has(.live) .agent {
+    display: none;
+  }
+  .live {
+    max-width: 100%;
+    padding: 0;
+  }
+  .head {
+    gap: 0;
+    padding: 0 6px;
   }
 }

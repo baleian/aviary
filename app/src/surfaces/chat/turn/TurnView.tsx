@@ -19,7 +19,7 @@ import { Fork as ForkGlyph } from "../../../ui/glyphs.tsx";
 import { Icon } from "../../../ui/Icon.tsx";
 import { Prose } from "../../../ui/Prose.tsx";
 import { Tooltip } from "../../../ui/Tooltip.tsx";
-import { amount, lasted } from "../../../ui/when.ts";
+import { amount, dayAndTime, lasted } from "../../../ui/when.ts";
 import { Carried } from "../files/Carried.tsx";
 import { carried, given } from "../files/shown.ts";
 import { Ask } from "./Ask.tsx";
@@ -96,6 +96,18 @@ export const TurnView = memo(function TurnView({
   );
   const ended = turn.state !== "queued" && turn.state !== "running";
   const said = blocks(turn.items ?? []);
+  const waiting = new Map<string, NonNullable<Approval["tool_call"]>>();
+  if (turn.waiting && !ended) {
+    for (const item of turn.items ?? []) {
+      if (
+        item.type === "approval" &&
+        !item.outcome &&
+        !item.answered_by &&
+        item.tool_call
+      )
+        waiting.set(item.tool_call.id, item.tool_call);
+    }
+  }
   // A block of what the agent said and did, at its index among those that
   // it is drawn with.
   const draw = (block: Said, index: number, all: Said[]): ReactNode =>
@@ -106,6 +118,7 @@ export const TurnView = memo(function TurnView({
         key={index}
         of={`${turn.id}:${index}`}
         items={block}
+        waiting={waiting}
         // What a turn is doing now shows as it is done, and the
         // end of the turn's last block is what it tells now.
         open={!ended && index === all.findLastIndex(Array.isArray)}
@@ -126,6 +139,7 @@ export const TurnView = memo(function TurnView({
       <Plan
         key={index}
         entries={block.entries ?? []}
+        waiting={turn.waiting}
         open={!ended}
         over={ended}
       />
@@ -183,35 +197,48 @@ export const TurnView = memo(function TurnView({
       />
     );
   return (
-    <article className={styles.turn}>
-      <div
-        className={styles.sent}
-        data-queued={turn.state === "queued" || undefined}
-      >
-        {!mine && turn.sender?.name && (
-          <span className={styles.from}>{turn.sender.name}</span>
-        )}
-        {files.length > 0 && <Carried files={files} />}
-        {text && <div className={styles.bubble}>{text}</div>}
-        {turn.state === "queued" && (
-          <span className={styles.under}>
-            <Dot state={readying ? "running" : "queued"} silent={!!readying} />
-            {/* The server has not told the turn of the message yet, or its
-                sandbox is readied for it, or it waits for its turn. */}
-            {turn.seq === 0
-              ? "Sending"
-              : readying === "starting"
-                ? "Starting a sandbox"
-                : readying === "waking"
-                  ? "Waking the sandbox"
-                  : "Queued"}
-            {turn.seq > 0 && onCancel && (
-              <button type="button" onClick={() => onCancel(turn.id)}>
-                Cancel
-              </button>
-            )}
+    <article className={styles.turn} data-turn={turn.id} tabIndex={-1}>
+      <div className={styles.request}>
+        {turn.seq > 0 && (
+          <span
+            className={styles.seq}
+            title={turn.created_at ? dayAndTime(turn.created_at) : undefined}
+          >
+            #{turn.seq}
           </span>
         )}
+        <div
+          className={styles.sent}
+          data-queued={turn.state === "queued" || undefined}
+        >
+          {!mine && turn.sender?.name && (
+            <span className={styles.from}>{turn.sender.name}</span>
+          )}
+          {files.length > 0 && <Carried files={files} />}
+          {text && <div className={styles.bubble}>{text}</div>}
+          {turn.state === "queued" && (
+            <span className={styles.under}>
+              <Dot
+                state={readying ? "running" : "queued"}
+                silent={!!readying}
+              />
+              {/* The server has not told the turn of the message yet, or its
+                sandbox is readied for it, or it waits for its turn. */}
+              {turn.seq === 0
+                ? "Sending"
+                : readying === "starting"
+                  ? "Starting a sandbox"
+                  : readying === "waking"
+                    ? "Waking the sandbox"
+                    : "Queued"}
+              {turn.seq > 0 && onCancel && (
+                <button type="button" onClick={() => onCancel(turn.id)}>
+                  Cancel
+                </button>
+              )}
+            </span>
+          )}
+        </div>
       </div>
       <div className={styles.answer}>
         {said.map(draw)}
@@ -260,9 +287,11 @@ function Outcome({
         </p>
       )}
       {turn.state === "failed" && (
-        <p className={styles.state}>
+        <p className={`${styles.state} ${styles.failed}`}>
           <Dot state="failed" />
-          {turn.failure?.message ?? turn.failure?.reason ?? "Failed"}
+          <span>
+            {turn.failure?.message ?? turn.failure?.reason ?? "Failed"}
+          </span>
           {onAgain && <Again onAgain={() => onAgain(turn)} />}
         </p>
       )}

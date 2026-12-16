@@ -1,0 +1,138 @@
+.trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  height: 30px;
+  border: 0;
+  border-radius: var(--r-control);
+  color: var(--ink-2);
+  background: var(--fill);
+  font: var(--text-small);
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+  &:hover,
+  &[data-popup-open] {
+    background: var(--sky-wash);
+    color: var(--sky-deep);
+  }
+}
+
+@container conversation (max-width:610px) {
+  .trigger {
+    padding: 0 6px;
+    background: none;
+    & span {
+      display: none;
+    }
+  }
+}
+
+.popup.popup {
+  display: flex;
+  flex-direction: column;
+  width: min(380px, calc(100vw - 24px));
+  max-height: min(480px, var(--available-height));
+  padding: 0;
+  overflow: hidden;
+}
+.search {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 14px;
+  flex: none;
+  border-bottom: 1px solid var(--line);
+  color: var(--ink-3);
+  &:focus-within {
+    color: var(--sky-deep);
+  }
+  & input {
+    flex: 1;
+    min-width: 0;
+    height: 44px;
+    padding: 0;
+    border: 0;
+    background: none;
+    font: var(--text);
+    color: var(--ink-1);
+    outline: 0;
+  }
+}
+.list {
+  padding: 5px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.row,
+.load {
+  width: 100%;
+  border: 0;
+  background: none;
+  font: var(--text-small);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-3);
+  &:hover,
+  &:focus-visible {
+    background: var(--fill);
+    outline-offset: -2px;
+  }
+}
+.row {
+  display: grid;
+  grid-template-columns: 4ch minmax(0, 1fr);
+  gap: 3px 10px;
+  align-items: baseline;
+  border-radius: var(--r-control);
+  padding: 9px 10px;
+  text-align: left;
+  &:hover .seq,
+  &:focus-visible .seq {
+    color: var(--sky-deep);
+  }
+}
+.seq {
+  text-align: right;
+}
+.prompt {
+  overflow: hidden;
+  font: var(--text);
+  font-weight: 500;
+  color: var(--ink-1);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.meta {
+  grid-column: 2;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  row-gap: 2px;
+  & > * + *::before {
+    content: "·";
+    margin-right: 8px;
+  }
+  & [data-state="waiting"] {
+    color: var(--canary-ink);
+  }
+  & [data-state="failed"],
+  & [data-state="expired"] {
+    color: var(--red-ink);
+  }
+  & [data-state="running"] {
+    color: var(--sky-deep);
+  }
+}
+.load {
+  flex: none;
+  padding: 11px;
+  border-top: 1px solid var(--line);
+  color: var(--sky-deep);
+  font-weight: 550;
+}
+.empty {
+  margin: 20px 0;
+  text-align: center;
+  color: var(--ink-3);
+}

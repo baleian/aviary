@@ -50,6 +50,7 @@ test("reads a session: what was said, with what was done folded", async () => {
     first.getByText("어젯밤 결제 웹훅이 일부 누락됐어. 원인을 찾아줘."),
   ).toBeTruthy();
   expect(first.getByText("5 steps")).toBeTruthy();
+  expect(first.getByText("4 commands · 1 edit")).toBeTruthy();
   expect(first.getByRole("cell", { name: "connection reset" })).toBeTruthy();
   expect(first.getByText("webhooks/sender.go").tagName).toBe("CODE");
   expect(first.getByText("21s · 18.4k in · 920 out")).toBeTruthy();
@@ -143,6 +144,9 @@ test("reads a session: what was said, with what was done folded", async () => {
     ["PR 열기", "pending"],
   ]);
   expect(last.getByText("3 steps").closest("details")!.open).toBe(true);
+  expect(last.getByText("1 pending")).toBeTruthy();
+  expect(last.getAllByText("git push origin retry-backoff")).toHaveLength(1);
+  expect(last.queryByRole("img", { name: "Running" })).toBeNull();
   // What it waits for: the command that it means to run, and the answers.
   const asked = last.getByRole("group", { name: "Waits for an answer" });
   expect(within(asked).getByText("Run this command?")).toBeTruthy();
@@ -176,6 +180,36 @@ test("reads the earlier turns of a session a page at a time", async () => {
   expect(screen.queryByRole("button", { name: "Earlier turns" })).toBeNull();
 });
 
+test("finds a request in earlier pages and moves focus to its turn", async () => {
+  const user = userEvent.setup();
+  open("/s/platform/agents");
+  await user.click(
+    await screen.findByRole("link", { name: /incident reports/ }),
+  );
+  await user.click(await screen.findByRole("button", { name: "Jump to turn" }));
+  const list = within(
+    await screen.findByRole("dialog", { name: "Jump to turn" }),
+  );
+  const search = list.getByRole("searchbox");
+  await user.type(search, "INCIDENT 3 OF");
+  expect(list.getByText("No matches in loaded turns")).toBeTruthy();
+  await user.click(list.getByRole("button", { name: "Load earlier turns" }));
+  expect(
+    await list.findByText("Summarize incident 3 of last week."),
+  ).toBeTruthy();
+  await user.clear(search);
+  await user.keyboard("{ArrowDown}{ArrowDown}");
+  expect(document.activeElement?.textContent).toContain(
+    "Summarize incident 33",
+  );
+  await user.keyboard("{ArrowUp}{ArrowUp}");
+  expect(document.activeElement).toBe(search);
+  await user.type(search, "#14{Enter}");
+  await waitFor(() =>
+    expect(document.activeElement).toBe(screen.getAllByRole("article")[13]),
+  );
+});
+
 test("says how a turn that did not complete is", async () => {
   const user = userEvent.setup();
   open("/s/platform/agents");
@@ -183,6 +217,8 @@ test("says how a turn that did not complete is", async () => {
   expect(
     await screen.findByText("the model endpoint refused the request: 429"),
   ).toBeTruthy();
+  expect(screen.getByText("1 failed")).toBeTruthy();
+  expect(screen.getByText("Run go get example.com/payments/v4")).toBeTruthy();
   // The step that failed says so.
   const failed = screen.getByText("go get example.com/payments/v4");
   expect(

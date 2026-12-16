@@ -39,3 +39,19 @@
   margin: 0;
   color: var(--red-ink);
 }
+
+article[data-turn] .ask {
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  border: 1px solid color-mix(in srgb, var(--canary) 55%, var(--line));
+  background: color-mix(in srgb, var(--canary-wash) 58%, var(--sheet));
+  box-shadow: none;
+  & pre {
+    background: var(--sheet);
+    box-shadow: var(--shadow-sheet);
+  }
+  & .question {
+    font-weight: 600;
+    color: var(--canary-ink);
+  }
+}

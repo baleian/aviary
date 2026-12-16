@@ -1,16 +1,21 @@
 /* What the agent thought and did, folded into a line. */
 .work {
   & > summary {
-    display: inline-flex;
+    display: flex;
+    max-width: calc(100% + 12px);
+    width: fit-content;
+    white-space: nowrap;
     align-items: center;
-    gap: 6px;
-    height: 24px;
+    gap: 8px;
+    height: 28px;
     margin-left: -6px;
     padding: 0 6px;
     border-radius: var(--r-chip);
-    color: var(--ink-3);
+    color: var(--ink-2);
+    font: var(--text-small);
+    font-weight: 600;
     list-style: none;
-    cursor: default;
+    cursor: pointer;
     user-select: none;
     transition:
       background var(--fast) var(--ease),
@@ -26,13 +31,68 @@
     }
 
     & svg {
-      color: var(--ink-4);
+      flex: none;
+      color: var(--ink-3);
       transition: rotate var(--fast) var(--ease);
     }
   }
 
   &[open] > summary svg {
     rotate: 90deg;
+  }
+}
+
+.detail {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 400;
+  color: var(--ink-3);
+  &::before {
+    content: "·";
+    margin-right: 8px;
+  }
+  &[data-live] {
+    color: var(--sky-deep);
+  }
+}
+
+.paused {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 14px;
+}
+.waiting {
+  flex: none;
+  font: var(--text-small);
+  font-weight: 550;
+  color: var(--canary-ink);
+}
+
+.work > summary > :is(.waiting, .result) {
+  padding: 1px 6px;
+  border-radius: var(--r-chip);
+  font-weight: 550;
+}
+.work > summary > .result {
+  background: var(--red-wash);
+}
+.work > summary > .waiting {
+  background: var(--canary-wash);
+}
+
+/* A long run can be folded from any step as it scrolls past. */
+.work[open]:has(.step) > summary {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  width: calc(100% + 12px);
+  background: var(--sheet);
+  & svg {
+    margin-left: auto;
+  }
+  &:hover {
+    background: var(--desk);
   }
 }
 
@@ -55,20 +115,33 @@
 
   & b {
     flex: none;
+    font-size: 13px;
     font-weight: 500;
   }
 
   & > svg {
     flex: none;
-    margin-left: -4px;
+    margin-left: auto;
     color: var(--ink-4);
     transition: rotate var(--fast) var(--ease);
   }
 }
 
+/* A command with no output has no details to open on a touch screen. */
+div.step,
+.more[open] > .step {
+  height: auto;
+  min-height: 30px;
+  padding-block: 5px;
+  & .what {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+}
+
 /* A line that opens. */
 summary.step {
-  cursor: default;
+  cursor: pointer;
   user-select: none;
 
   &:hover {
@@ -163,6 +236,7 @@ summary.step {
 /* What the call shows, under its line. */
 .under {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   margin: 4px 0 10px 24px;
 }

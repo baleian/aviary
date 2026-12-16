@@ -11,7 +11,7 @@ import { Viewer } from "../files/Viewer.tsx";
 import { changeOf, shownBy } from "./change.ts";
 import { Counts, Diff } from "./Diff.tsx";
 import styles from "./Steps.module.css";
-import { about, textOf, verbOf } from "./tool.ts";
+import { about, type Call, textOf, verbOf } from "./tool.ts";
 
 // What the agent thought and did between two things that it said, folded
 // into a line that tells how much it was: under it, a line for each thing
@@ -24,12 +24,14 @@ import { about, textOf, verbOf } from "./tool.ts";
 // from those of other turns.
 export function Work({
   items,
+  waiting,
   of,
   open,
   live,
   over,
 }: {
   items: Item[];
+  waiting: ReadonlyMap<string, Call>;
   of: string;
   open: boolean;
   live: boolean;
@@ -58,7 +60,25 @@ export function Work({
   if (items.length === 1 && only?.type === "thought") {
     return <Thought text={only.text ?? ""} live={live} alone />;
   }
-  const steps = items.filter((item) => item.type === "tool_call").length;
+  const calls = items.filter((item) => item.type === "tool_call");
+  const steps = calls.length;
+  const failed = calls.filter((call) => call.status === "failed").length;
+  const pending = calls.filter((call) => waiting.has(call.id)).length;
+  const active =
+    !over &&
+    calls.findLast(
+      (call) => call.status === "in_progress" && !waiting.has(call.id),
+    );
+  // A single target or a failure is more useful than a count on its own.
+  const focus =
+    !shown &&
+    (active ||
+      calls.find((call) => call.status === "failed") ||
+      (steps === 1 && !pending && calls[0]));
+  const detail =
+    focus && about(focus)
+      ? verbOf(focus) + " " + about(focus)
+      : breakdown(calls);
   return (
     <>
       <details
@@ -73,7 +93,26 @@ export function Work({
             setShown(!shown);
           }}
         >
-          {steps === 0 ? "Thought" : steps === 1 ? "1 step" : `${steps} steps`}
+          <span>
+            {steps === 0
+              ? "Thought"
+              : steps === 1
+                ? "1 step"
+                : `${steps} steps`}
+          </span>
+          {detail && (
+            <span
+              className={styles.detail}
+              title={detail}
+              data-live={(!!active && !shown) || undefined}
+            >
+              {detail}
+            </span>
+          )}
+          {pending > 0 && (
+            <span className={styles.waiting}>{pending} pending</span>
+          )}
+          {failed > 0 && <span className={styles.result}>{failed} failed</span>}
           <Icon glyph={ChevronRight} size={14} />
         </summary>
         {items.map((item, index) =>
@@ -85,7 +124,12 @@ export function Work({
             />
           ) : item.type === "tool_call" ? (
             <Fragment key={index}>
-              <Step call={item} of={`${of}:${index}`} over={over} />
+              <Step
+                call={item}
+                of={`${of}:${index}`}
+                over={over}
+                waiting={waiting.get(item.id)}
+              />
               {shown && (
                 <Pictures
                   files={filesOf(item, `${of}:${index}`).pictures}
@@ -111,6 +155,30 @@ export function Work({
       )}
     </>
   );
+}
+
+const activities: Record<string, string> = {
+  read: "read",
+  edit: "edit",
+  execute: "command",
+  delete: "deletion",
+  move: "move",
+  fetch: "fetch",
+  search: "search",
+  think: "thought",
+};
+
+function breakdown(calls: ToolCall[]) {
+  const counts = new Map<string, number>();
+  for (const call of calls) {
+    const name =
+      activities[call.kind ?? ""] ?? (call.mcp ? "MCP call" : "tool call");
+    counts.set(name, (counts.get(name) ?? 0) + 1);
+  }
+  return Array.from(counts, ([name, count]) => {
+    const plural = name === "search" || name === "fetch" ? "es" : "s";
+    return count + " " + name + (count === 1 ? "" : plural);
+  }).join(" · ");
 }
 
 // What a call shows that is not text, as files, with the pictures apart
@@ -216,8 +284,10 @@ export const Step = memo(function Step({
   call,
   of,
   over,
+  waiting,
 }: {
   call: ToolCall;
+  waiting?: Call;
   of: string;
   over: boolean;
 }) {
@@ -233,11 +303,29 @@ export const Step = memo(function Step({
       })),
     [call],
   );
+  const description = about(call);
+  // The approval just below already shows the command. Keep a separate
+  // line if it would show anything else, including output or a file.
+  if (
+    waiting &&
+    !call.content?.length &&
+    description &&
+    description === about(waiting)
+  )
+    return null;
   const line = (
     <>
-      <State status={call.status} over={over} />
+      {waiting ? (
+        <span className={styles.paused}>
+          <Dot state="waiting" />
+        </span>
+      ) : (
+        <State status={call.status} over={over} />
+      )}
       <b>{verbOf(call)}</b>
-      <span className={styles.what}>{about(call)}</span>
+      <span className={styles.what} title={description}>
+        {description}
+      </span>
       {changes.length > 0 && (
         <Counts
           added={changes.reduce((sum, change) => sum + change.added, 0)}
