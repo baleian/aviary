@@ -223,20 +223,45 @@ func (q *Queries) CopyTurnItems(ctx context.Context, arg CopyTurnItemsParams) er
 }
 
 const copyTurnMessages = `-- name: CopyTurnMessages :exec
+with paths as (
+    select jsonb_object_agg($3::text || source.id::text, $3::text || copied.id::text) as urls
+    from unnest($4::uuid[]) with ordinality as source(id, n)
+    join unnest($5::uuid[]) with ordinality as copied(id, n) on copied.n = source.n
+)
 insert into turn_messages (turn_id, message)
-select copied.id, turn_messages.message
+select copied.id, case
+    when paths.urls is not null and jsonb_typeof(m.message -> 'parts') = 'array'
+         and jsonb_path_exists(m.message, '$.parts[*].url') then (
+        select jsonb_set(m.message, '{parts}', jsonb_agg(
+            coalesce(jsonb_set(p.part, '{url}', paths.urls -> (p.part ->> 'url')), p.part)
+            order by p.n))
+        from jsonb_array_elements(m.message -> 'parts') with ordinality as p(part, n)
+    )
+    else m.message
+end
 from unnest($1::uuid[]) with ordinality as source(id, n)
 join unnest($2::uuid[]) with ordinality as copied(id, n) on copied.n = source.n
-join turn_messages on turn_messages.turn_id = source.id
+join turn_messages as m on m.turn_id = source.id
+cross join paths
 `
 
 type CopyTurnMessagesParams struct {
-	FromIds []uuid.UUID
-	ToIds   []uuid.UUID
+	FromIds   []uuid.UUID
+	ToIds     []uuid.UUID
+	FilePath  string
+	FromFiles []uuid.UUID
+	ToFiles   []uuid.UUID
 }
 
+// Only a part's URL names a file. Later messages can name the same file again.
 func (q *Queries) CopyTurnMessages(ctx context.Context, arg CopyTurnMessagesParams) error {
-	_, err := q.db.Exec(ctx, copyTurnMessages, arg.FromIds, arg.ToIds)
+	_, err := q.db.Exec(ctx, copyTurnMessages,
+		arg.FromIds,
+		arg.ToIds,
+		arg.FilePath,
+		arg.FromFiles,
+		arg.ToFiles,
+	)
 	return err
 }
 
@@ -3743,23 +3768,6 @@ func (q *Queries) RecordTurn(ctx context.Context, arg RecordTurnParams) (int64, 
 		return 0, err
 	}
 	return result.RowsAffected(), nil
-}
-
-const renameFile = `-- name: RenameFile :exec
-update turn_messages set message = replace(message::text, $1::text, $2::text)::jsonb
-where turn_id = any($3::uuid[]) and strpos(message::text, $1::text) > 0
-`
-
-type RenameFileParams struct {
-	FromID  string
-	ToID    string
-	TurnIds []uuid.UUID
-}
-
-// Names another file in place of a file in the messages of the turns.
-func (q *Queries) RenameFile(ctx context.Context, arg RenameFileParams) error {
-	_, err := q.db.Exec(ctx, renameFile, arg.FromID, arg.ToID, arg.TurnIds)
-	return err
 }
 
 const replaceAgent = `-- name: ReplaceAgent :one

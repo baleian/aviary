@@ -569,11 +569,27 @@ join turns on turns.id = source.id
 order by turns.seq desc;
 
 -- name: CopyTurnMessages :exec
+-- Only a part's URL names a file. Later messages can name the same file again.
+with paths as (
+    select jsonb_object_agg(@file_path::text || source.id::text, @file_path::text || copied.id::text) as urls
+    from unnest(@from_files::uuid[]) with ordinality as source(id, n)
+    join unnest(@to_files::uuid[]) with ordinality as copied(id, n) on copied.n = source.n
+)
 insert into turn_messages (turn_id, message)
-select copied.id, turn_messages.message
+select copied.id, case
+    when paths.urls is not null and jsonb_typeof(m.message -> 'parts') = 'array'
+         and jsonb_path_exists(m.message, '$.parts[*].url') then (
+        select jsonb_set(m.message, '{parts}', jsonb_agg(
+            coalesce(jsonb_set(p.part, '{url}', paths.urls -> (p.part ->> 'url')), p.part)
+            order by p.n))
+        from jsonb_array_elements(m.message -> 'parts') with ordinality as p(part, n)
+    )
+    else m.message
+end
 from unnest(@from_ids::uuid[]) with ordinality as source(id, n)
 join unnest(@to_ids::uuid[]) with ordinality as copied(id, n) on copied.n = source.n
-join turn_messages on turn_messages.turn_id = source.id;
+join turn_messages as m on m.turn_id = source.id
+cross join paths;
 
 -- name: CopyTurnItems :exec
 insert into turn_items (turn_id, seq, item)
@@ -593,11 +609,6 @@ join unnest(@to_ids::uuid[]) with ordinality as copied(id, n) on copied.n = sour
 join files on files.id = source.id
 join unnest(@from_turns::uuid[]) with ordinality as named(id, n) on named.id = files.turn_id
 join unnest(@to_turns::uuid[]) with ordinality as turned(id, n) on turned.n = named.n;
-
--- name: RenameFile :exec
--- Names another file in place of a file in the messages of the turns.
-update turn_messages set message = replace(message::text, @from_id::text, @to_id::text)::jsonb
-where turn_id = any(@turn_ids::uuid[]) and strpos(message::text, @from_id::text) > 0;
 
 -- name: CopySessionMcpServers :exec
 insert into session_mcp_servers (session_id, mcp_server_id, enabled)

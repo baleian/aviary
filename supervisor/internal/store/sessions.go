@@ -405,25 +405,22 @@ func (s *Store) ForkSession(ctx context.Context, id uuid.UUID, fork Fork) (Sessi
 	if err := queries.CopyTurns(ctx, db.CopyTurnsParams{SessionID: fork.ID, FromIds: turns, ToIds: copies}); err != nil {
 		return Session{}, err
 	}
-	if err := queries.CopyTurnMessages(ctx, db.CopyTurnMessagesParams{FromIds: turns, ToIds: copies}); err != nil {
+	var files, copied []uuid.UUID
+	for file, to := range fork.Files {
+		files, copied = append(files, file), append(copied, to)
+	}
+	err = queries.CopyTurnMessages(ctx, db.CopyTurnMessagesParams{
+		FromIds: turns, ToIds: copies, FromFiles: files, ToFiles: copied, FilePath: FilePath,
+	})
+	if err != nil {
 		return Session{}, err
 	}
 	if err := queries.CopyTurnItems(ctx, db.CopyTurnItemsParams{FromIds: turns, ToIds: copies}); err != nil {
 		return Session{}, err
 	}
-	var files, copied []uuid.UUID
-	for file, to := range fork.Files {
-		files, copied = append(files, file), append(copied, to)
-	}
 	err = queries.CopyFiles(ctx, db.CopyFilesParams{FromIds: files, ToIds: copied, FromTurns: turns, ToTurns: copies})
 	if err != nil {
 		return Session{}, err
-	}
-	for i, file := range files {
-		err := queries.RenameFile(ctx, db.RenameFileParams{FromID: file.String(), ToID: copied[i].String(), TurnIds: copies})
-		if err != nil {
-			return Session{}, err
-		}
 	}
 	err = queries.CopySessionMcpServers(ctx, db.CopySessionMcpServersParams{ToSession: fork.ID, FromSession: id})
 	if err != nil {

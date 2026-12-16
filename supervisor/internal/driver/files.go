@@ -39,7 +39,7 @@ const pruned = 1000
 
 // FilePath is the path below the API's address at which a file is read, and
 // at which a message names it.
-const FilePath = "/v1/files/"
+const FilePath = store.FilePath
 
 // fileKey returns the key of the file's bytes in the object storage.
 func fileKey(space, file uuid.UUID) string {

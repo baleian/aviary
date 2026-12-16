@@ -2,8 +2,8 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
-	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -26,7 +26,10 @@ func TestForkASession(t *testing.T) {
 	agent := s.agent()
 	_, file := s.upload(agent, "notes.txt", "text/plain", strings.NewReader("to do"), 5)
 	remote := s.remote(agent, a2a.TransportProtocolHTTPJSON)
-	sent := tell(t, remote, naming("", "read the file", file.URL))
+	text := "read " + file.ID + " at " + file.URL
+	message := naming("", text, file.URL)
+	message.Metadata = map[string]any{"original": file.ID}
+	sent := tell(t, remote, message)
 	given := s.service.TurnWith(t, string(sent.ID))
 	fork := "/v1/sessions/" + sent.ContextID + "/fork"
 	if code := s.refused(http.StatusConflict, "POST", fork, ""); code != "session_busy" {
@@ -59,15 +62,21 @@ func TestForkASession(t *testing.T) {
 	}
 	var turns v1.Turns
 	s.request("GET", "/v1/sessions/"+forked.ID+"/turns", "", &turns)
-	named := regexp.MustCompile(regexp.QuoteMeta(driver.FilePath) + `([0-9a-f-]{36})`)
-	var copiedFile string
-	if len(turns.Turns) == 1 {
-		if found := named.FindSubmatch(turns.Turns[0].Message); found != nil {
-			copiedFile = string(found[1])
-		}
+	if len(turns.Turns) != 1 || turns.Turns[0].ID == string(sent.ID) || turns.Turns[0].State != "completed" {
+		t.Fatalf("turns of the fork = %+v, want a copy of the completed turn", turns.Turns)
 	}
-	if len(turns.Turns) != 1 || turns.Turns[0].ID == string(sent.ID) || turns.Turns[0].State != "completed" || copiedFile == "" || copiedFile == file.ID {
-		t.Fatalf("turns of the fork = %+v, want a copy of the turn whose message names a copy of the file", turns.Turns)
+	var read a2a.Message
+	if err := json.Unmarshal(turns.Turns[0].Message, &read); err != nil || len(read.Parts) != 2 {
+		t.Fatalf("forked message = %s, %v", turns.Turns[0].Message, err)
+	}
+	if read.Parts[0].Text() != text || read.Metadata["original"] != file.ID {
+		t.Errorf("fork changed the text or metadata: %s", turns.Turns[0].Message)
+	}
+	address, ok := read.Parts[1].Content.(a2a.URL)
+	copiedFile, found := driver.FileOf(string(address))
+	if !ok || !found || copiedFile.String() == file.ID || string(address) != s.api+driver.FilePath+copiedFile.String() ||
+		read.Parts[1].Filename != file.Name {
+		t.Fatalf("forked attachment = %+v, want a copy of %s", read.Parts[1], file.Name)
 	}
 
 	s.service.Lose(given.Sandbox)
@@ -85,7 +94,7 @@ func TestForkASession(t *testing.T) {
 	if status := s.request("DELETE", "/v1/sessions/"+sent.ContextID+"/record", "", nil); status != http.StatusNoContent {
 		t.Fatalf("delete the record: status %d", status)
 	}
-	if read, body := s.download(s.api+driver.FilePath+copiedFile, ""); read.StatusCode != http.StatusOK || body != "to do" {
+	if read, body := s.download(string(address), ""); read.StatusCode != http.StatusOK || body != "to do" {
 		t.Errorf("the fork's file after the session's deletion: %d %q, want the file", read.StatusCode, body)
 	}
 	var kept v1.Session

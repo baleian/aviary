@@ -419,6 +419,75 @@ func TestDeleteSession(t *testing.T) {
 	}
 }
 
+func TestForkRewritesOnlyAttachmentURLs(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	agent := st.agentOf("opencode")
+	one, two := uuid.New(), uuid.New()
+	for _, id := range []uuid.UUID{one, two} {
+		if err := st.CreateFile(ctx, store.File{ID: id, AgentID: agent.ID, Name: "notes.txt", MediaType: "text/plain", Size: 5}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Only the two attachments vary. All other occurrences of their IDs
+	// and paths are literal, even in messages of the fork.
+	unrelated := uuid.New()
+	path := func(id uuid.UUID) string { return "/v1/files/" + id.String() }
+	message := func(first, second uuid.UUID) json.RawMessage {
+		body, err := json.Marshal(map[string]any{
+			"messageId": one,
+			"metadata":  map[string]string{"url": path(one)},
+			"parts": []map[string]any{
+				{"text": "keep " + one.String() + " and " + path(two)},
+				{"url": path(first), "filename": two, "metadata": map[string]any{"id": one}},
+				{"url": path(second)},
+				{"data": map[string]string{"url": path(two)}},
+				{"url": "https://example.org/other/" + one.String()},
+				{"url": path(two) + "/preview"},
+				{"url": path(unrelated)},
+				{"url": path(first)},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return body
+	}
+	session, first, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), message(one, two), 0, nil, store.Person{}, "", one, two)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, _, err := st.CreateTurn(ctx, uuid.New(), session.ID, message(two, one), store.Person{}, "", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, turn := range []store.Turn{first, second} {
+		if _, _, err := st.CancelTurn(ctx, turn.ID, store.Person{}, ""); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.RecordTurn(ctx, turn.ID, nil, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a, b := uuid.New(), uuid.New()
+	fork := store.Fork{ID: uuid.New(), Seq: second.Seq, Sandbox: "fork", Files: map[uuid.UUID]uuid.UUID{one: a, two: b}}
+	if _, err := st.ForkSession(ctx, session.ID, fork); err != nil {
+		t.Fatal(err)
+	}
+	turns, err := st.Turns(ctx, fork.ID, math.MaxInt32, 10)
+	if err != nil || len(turns) != 2 {
+		t.Fatalf("forked turns = %+v, %v", turns, err)
+	}
+	for id, want := range map[uuid.UUID]json.RawMessage{
+		first.ID: message(one, two), second.ID: message(two, one),
+		turns[1].ID: message(a, b), turns[0].ID: message(b, a),
+	} {
+		if got, err := st.TurnMessage(ctx, id); err != nil || !sameJSON(got, want) {
+			t.Errorf("message of turn %s = %s, %v, want %s", id, got, err, want)
+		}
+	}
+}
+
 // A fork goes on from the last turn of a session: it has the session's agent
 // and title, copies of its turns with what was said in them, copies of the
 // files that its messages named, and the MCP servers that it turned on or
