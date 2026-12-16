@@ -49,6 +49,9 @@
 //! is the call's result. A message that reports a button's action on a
 //! surface of an earlier turn tells the agent of it after the message's text.
 //!
+//! While a turn runs, `resources.update` events report how much of the
+//! sandbox's CPU and memory is in use, as often as the turn's start says.
+//!
 //! A harness reaches its MCP servers by itself: those over HTTP at their
 //! URLs, with each server's headers, and those over stdio by starting their
 //! commands. A server whose transport the harness does not support is left
@@ -87,6 +90,7 @@ mod files;
 mod harness;
 mod mcp;
 mod proxy;
+mod resources;
 mod show;
 mod surfaces;
 mod turn;

@@ -14,6 +14,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::{oneshot, watch};
 
 use crate::mcp;
+use crate::resources;
 use crate::show::Reply;
 use crate::surfaces::{self, Acted, Show};
 
@@ -63,6 +64,10 @@ pub struct Start {
     /// at a time, as its model does. With 0, each piece is an event.
     #[serde(default)]
     pub batch_milliseconds: u64,
+    /// How often the turn reports how much of the sandbox's CPU and memory
+    /// is in use, in milliseconds. With 0, it reports none.
+    #[serde(default)]
+    pub resources_milliseconds: u64,
     /// Whether the agent draws surfaces in the turn: the harness gets the
     /// runner's MCP server and the skill that teaches to draw. A harness
     /// keeps what it started with too.
@@ -244,7 +249,7 @@ impl Runner {
     /// Makes `id` the current turn and passes it to the harness loop, unless
     /// it is the current turn already. Returns false if another turn still
     /// runs.
-    pub fn start(&self, id: String, start: Start) -> bool {
+    pub fn start(self: &Arc<Self>, id: String, start: Start) -> bool {
         let mut current = self.turn.lock().expect("turn lock poisoned");
         match current.as_mut() {
             Some(turn) if turn.id == id => return true,
@@ -279,6 +284,10 @@ impl Runner {
             left: true,
             waiting: None,
         });
+        if start.resources_milliseconds > 0 {
+            let every = Duration::from_millis(start.resources_milliseconds);
+            tokio::spawn(resources::report(Arc::clone(self), id.clone(), every));
+        }
         let (tell, told) = mpsc::unbounded();
         *current = Some(Turn {
             id,
@@ -356,6 +365,13 @@ impl Runner {
         }
         drop(turn);
         self.changed.send_replace(());
+    }
+
+    /// Returns whether turn `id` runs.
+    pub fn runs(&self, id: &str) -> bool {
+        let turn = self.turn.lock().expect("turn lock poisoned");
+        turn.as_ref()
+            .is_some_and(|turn| turn.id == id && !turn.ended)
     }
 
     /// Returns the number of the running turn's next request for a person.
