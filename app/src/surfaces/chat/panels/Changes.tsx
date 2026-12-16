@@ -1,70 +1,86 @@
+import { Popover } from "@base-ui/react/popover";
+import { useSuspenseQuery } from "@tanstack/react-query";
 import { useParams } from "@tanstack/react-router";
-import { ChevronRight, FileCode, List } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import {
+  Check,
+  ChevronDown,
+  ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
+  FileCode,
+  FileDiff,
+  List,
+  Pin,
+  Search,
+  SquareArrowOutUpRight,
+  WrapText,
+} from "lucide-react";
+import {
+  type ReactNode,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import type { Turn } from "../../../client/api.ts";
 import { Panel } from "../../../shell/Panel.tsx";
+import { useApi } from "../../../shell/queries.ts";
 import { useSettings } from "../../../shell/settings.ts";
+import { usePanel } from "../../../shell/workspace/arrangement.ts";
 import { Icon } from "../../../ui/Icon.tsx";
 import { IconButton } from "../../../ui/IconButton.tsx";
-import { type Changed, changedLast } from "../turn/change.ts";
+import menu from "../../../ui/menu.module.css";
+import { dayAndTime } from "../../../ui/when.ts";
+import { sessionQuery } from "../queries.ts";
+import { useOpenFile } from "../sandbox/openFiles.ts";
+import { above, nameOf } from "../sandbox/paths.ts";
+import { type Changed, changedIn, changedTurns } from "../turn/change.ts";
 import { Counts, Diff } from "../turn/Diff.tsx";
 import { useTurns } from "../turns.ts";
 import styles from "./Changes.module.css";
 
-// The name under which the device keeps that the list of files is put
-// away.
 const away = "changes.files";
 
-// What the agent changed last: the files that the newest turn that changed
-// any changed, as its tool calls told. The changes are one under another,
-// each under the name of its file, where it folds. The list of the files is
-// apart from them: a file that is pressed there shows its change, and the
-// list marks the file whose change is at the top.
 export function Changes() {
   const { session } = useParams({ from: "/window/s/$space/chat/$session" });
-  const files = changedLast(useTurns(session).shown);
+  return <Review key={session} id={session} />;
+}
+
+// Follow the latest turn with file edits until a specific turn is chosen.
+// A tool's diff belongs to that turn, even if a later one changed the file again.
+function Review({ id }: { id: string }) {
+  const { turns, shown } = useTurns(id);
+  const edits = changedTurns(shown);
+  const [pinned, pin] = useState<string>();
+  const selected = edits.find((turn) => turn.id === pinned);
+  const turn = selected ?? edits[0];
+  const files = turn ? changedIn(turn) : [];
   const [settings, change] = useSettings();
   const listed = !settings.folded.includes(away);
-  const [folded, setFolded] = useState<ReadonlySet<string>>(new Set());
-  const fold = (path: string, away: boolean) =>
-    setFolded((now) => {
-      if (now.has(path) === away) return now;
-      const next = new Set(now);
-      if (away) next.add(path);
-      else next.delete(path);
-      return next;
-    });
-
-  const changes = useRef<HTMLDivElement>(null);
-  const [reached, setReached] = useState<string>();
-  const top = files.some((file) => file.path === reached)
-    ? reached
-    : files[0]?.path;
-  // The list shows the file that it marks.
-  const list = useRef<HTMLElement>(null);
-  useEffect(() => {
-    list.current
-      ?.querySelector("[aria-current]")
-      ?.scrollIntoView?.({ block: "nearest" });
-  }, [top]);
-  // The file that was gone to from the list, until the changes have
-  // scrolled to it: it may be too near the end to reach the top.
-  const went = useRef(false);
-  const go = (path: string, index: number) => {
-    fold(path, false);
-    setReached(path);
-    const area = changes.current!;
-    const from = area.scrollTop;
-    area.scrollTop = (area.children[index] as HTMLElement).offsetTop;
-    went.current = area.scrollTop !== from;
-  };
+  const [wrap, setWrap] = useState(true);
+  const earlier = turns.hasNextPage && (
+    <button
+      className={styles.earlier}
+      type="button"
+      disabled={turns.isFetchingNextPage}
+      onClick={() => void turns.fetchNextPage()}
+    >
+      {turns.isFetchingNextPage
+        ? "Loading earlier turns…"
+        : turns.isFetchNextPageError
+          ? "Couldn’t load earlier turns · Retry"
+          : "Load earlier turns"}
+    </button>
+  );
 
   return (
     <Panel
       name="changes"
       title="Changes"
-      count={files.length > 0 ? files.length : undefined}
+      glyph={FileDiff}
+      count={files.length || undefined}
       tools={
-        files.length > 0 && (
+        turn && (
           <IconButton
             label="Files"
             glyph={List}
@@ -82,78 +98,345 @@ export function Changes() {
       flat
     >
       <div className={styles.changes}>
-        {files.length === 0 ? (
-          <p className={styles.none}>No changes</p>
-        ) : (
-          <div className={styles.body}>
-            {listed && (
-              <nav ref={list} className={styles.files} aria-label="Files">
-                {files.map((file, index) => (
-                  <button
-                    key={file.path}
-                    type="button"
-                    title={file.path}
-                    aria-current={file.path === top || undefined}
-                    onClick={() => go(file.path, index)}
-                  >
-                    <Named file={file} />
-                  </button>
-                ))}
-              </nav>
-            )}
-            <div
-              ref={changes}
-              className={styles.changed}
-              onScroll={({ currentTarget: area }) => {
-                if (went.current) {
-                  went.current = false;
-                  return;
-                }
-                const at = [...area.children].findLastIndex(
-                  (file) =>
-                    (file as HTMLElement).offsetTop <= area.scrollTop + 1,
-                );
-                setReached(files[Math.max(at, 0)]?.path);
-              }}
-            >
-              {files.map((file) => (
-                <details
-                  key={file.path}
-                  open={!folded.has(file.path)}
-                  onToggle={({ currentTarget: { open } }) =>
-                    fold(file.path, !open)
-                  }
-                >
-                  <summary title={file.path}>
-                    <Icon glyph={ChevronRight} size={14} />
-                    <Named file={file} />
-                  </summary>
-                  {!folded.has(file.path) && (
-                    <div className={styles.lines}>
-                      <Diff parts={file.parts} flat />
-                    </div>
-                  )}
-                </details>
-              ))}
-            </div>
+        {!turn ? (
+          <div className={styles.none}>
+            <Icon glyph={FileDiff} size={24} />
+            <strong>No changes</strong>
+            <p>
+              {turns.hasNextPage
+                ? "No file edits in the loaded turns."
+                : "File edits reported by the agent’s tools will appear here."}
+            </p>
+            {earlier}
           </div>
+        ) : (
+          <Files
+            key={turn.id}
+            session={id}
+            files={files}
+            listed={listed}
+            wrap={wrap}
+            toggleWrap={() => setWrap(!wrap)}
+            history={
+              <History
+                turns={edits}
+                current={turn}
+                pinned={selected?.id}
+                choose={pin}
+                earlier={earlier}
+              />
+            }
+          />
         )}
       </div>
     </Panel>
   );
 }
 
-// A file by its name, with the folder that it is in, and how many lines
-// its change puts in and takes out.
-function Named({ file: { path, added, removed } }: { file: Changed }) {
-  const name = path.lastIndexOf("/") + 1;
+function History({
+  turns,
+  current,
+  pinned,
+  choose,
+  earlier,
+}: {
+  turns: Turn[];
+  current: Turn;
+  pinned?: string;
+  choose: (id?: string) => void;
+  earlier: ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  const pick = (id?: string) => {
+    setOpen(false);
+    choose(id);
+  };
+  return (
+    <Popover.Root open={open} onOpenChange={setOpen}>
+      <Popover.Trigger
+        className={styles.scope}
+        aria-label="Choose a turn to review"
+        title={
+          pinned
+            ? "Reviewing this turn"
+            : "Following the latest turn with changes"
+        }
+      >
+        {pinned && <Icon glyph={Pin} size={13} />}
+        Turn #{current.seq}
+        <Icon glyph={ChevronDown} size={14} />
+      </Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Positioner align="start" sideOffset={6} collisionPadding={10}>
+          <Popover.Popup
+            className={`${menu.popup} ${styles.history}`}
+            aria-label="Changes by turn"
+          >
+            <button
+              className={styles.choice}
+              type="button"
+              aria-pressed={!pinned}
+              onClick={() => pick()}
+            >
+              <strong>Follow latest changes</strong>
+              {!pinned && <Icon glyph={Check} size={15} />}
+            </button>
+            <div className={styles.options}>
+              {turns.map((turn) => {
+                const request = turn.message.parts
+                  .map((part) => part.text || part.filename)
+                  .filter(Boolean)
+                  .join(" ");
+                return (
+                  <button
+                    key={turn.id}
+                    type="button"
+                    className={styles.choice}
+                    aria-pressed={turn.id === pinned}
+                    onClick={() => pick(turn.id)}
+                  >
+                    <span>
+                      Turn #{turn.seq} · {dayAndTime(turn.created_at)}
+                    </span>
+                    {turn.id === pinned && <Icon glyph={Check} size={15} />}
+                    <strong title={request}>{request || "Attachment"}</strong>
+                  </button>
+                );
+              })}
+            </div>
+            {earlier}
+          </Popover.Popup>
+        </Popover.Positioner>
+      </Popover.Portal>
+    </Popover.Root>
+  );
+}
+
+function Files({
+  session,
+  files,
+  listed,
+  wrap,
+  toggleWrap,
+  history,
+}: {
+  session: string;
+  files: Changed[];
+  listed: boolean;
+  wrap: boolean;
+  toggleWrap: () => void;
+  history: ReactNode;
+}) {
+  const api = useApi();
+  const { sandbox, ended_at } = useSuspenseQuery(
+    sessionQuery(api, session),
+  ).data;
+  const editor = useOpenFile();
+  const [showing, show] = usePanel("file");
+  const [query, setQuery] = useState("");
+  const searchable = listed && files.length >= 6;
+  const needle = searchable ? query.trim().toLowerCase() : "";
+  const visible = needle
+    ? files.filter((file) => file.path.toLowerCase().includes(needle))
+    : files;
+  const [folded, setFolded] = useState<ReadonlySet<string>>(new Set());
+  const fold = (paths: string[], close: boolean) =>
+    setFolded((now) => {
+      if (paths.every((path) => now.has(path) === close)) return now;
+      const next = new Set(now);
+      for (const path of paths) {
+        if (close) next.add(path);
+        else next.delete(path);
+      }
+      return next;
+    });
+  const expanded = visible.some((file) => !folded.has(file.path));
+  const changes = useRef<HTMLDivElement>(null);
+  const [reached, setReached] = useState<string>();
+  const top = visible.some((file) => file.path === reached)
+    ? reached
+    : visible[0]?.path;
+  const list = useRef<HTMLElement>(null);
+  useEffect(() => {
+    list.current
+      ?.querySelector("[aria-current]")
+      ?.scrollIntoView?.({ block: "nearest" });
+  }, [top, listed]);
+
+  // Wait until a folded file's lines have been drawn before scrolling to it.
+  // An explicit selection stays selected even if it is too short to reach the top.
+  const [target, setTarget] = useState<{ index: number }>();
+  const went = useRef<number | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (!target) return;
+    const area = changes.current!;
+    const file = area.children[target.index] as HTMLElement | undefined;
+    if (file) {
+      area.scrollTop = file.offsetTop;
+      went.current = area.scrollTop;
+    }
+  }, [target]);
   return (
     <>
-      <Icon glyph={FileCode} />
-      <span className={styles.name}>{path.slice(name)}</span>
-      {/* A folder that does not fit is cut at its beginning. */}
+      <div className={styles.bar}>
+        {history}
+        <Counts
+          added={visible.reduce((sum, file) => sum + file.added, 0)}
+          removed={visible.reduce((sum, file) => sum + file.removed, 0)}
+        />
+        <div className={styles.controls}>
+          <IconButton
+            label="Wrap lines"
+            glyph={WrapText}
+            pressed={wrap}
+            onClick={toggleWrap}
+          />
+          <IconButton
+            label={expanded ? "Collapse all" : "Expand all"}
+            glyph={expanded ? ChevronsDownUp : ChevronsUpDown}
+            disabled={!visible.length}
+            onClick={() =>
+              fold(
+                visible.map((file) => file.path),
+                expanded,
+              )
+            }
+          />
+        </div>
+      </div>
+      <div className={styles.body}>
+        {listed && (
+          <div className={styles.index}>
+            {searchable && (
+              <label className={styles.search}>
+                <Icon glyph={Search} size={14} />
+                <input
+                  type="search"
+                  aria-label="Filter files"
+                  placeholder="Filter files by path"
+                  value={query}
+                  onChange={(e) => {
+                    setReached(undefined);
+                    setQuery(e.currentTarget.value);
+                  }}
+                />
+                <span>
+                  {visible.length} / {files.length}
+                </span>
+              </label>
+            )}
+            <nav ref={list} className={styles.files} aria-label="Files">
+              {visible.map((file, index) => (
+                <button
+                  key={file.path}
+                  type="button"
+                  title={file.path}
+                  aria-current={file.path === top || undefined}
+                  onClick={() => {
+                    fold([file.path], false);
+                    setReached(file.path);
+                    setTarget({ index });
+                  }}
+                >
+                  <Icon glyph={FileCode} size={15} />
+                  <Named file={file} />
+                </button>
+              ))}
+            </nav>
+          </div>
+        )}
+        <div
+          ref={changes}
+          className={styles.changed}
+          key={needle}
+          onScroll={({ currentTarget: area }) => {
+            if (went.current === area.scrollTop) return;
+            went.current = undefined;
+            const at = [...area.children].findLastIndex(
+              (file) => (file as HTMLElement).offsetTop <= area.scrollTop + 1,
+            );
+            setReached(visible[Math.max(at, 0)]?.path);
+          }}
+        >
+          {visible.length === 0 && (
+            <div className={styles.none}>
+              No matching files
+              <button
+                type="button"
+                className={styles.earlier}
+                onClick={() => setQuery("")}
+              >
+                Clear filter
+              </button>
+            </div>
+          )}
+          {visible.map((file) => {
+            const path = file.path;
+            // Harnesses report paths relative to the workspace or rooted at it.
+            const relative = path.replace(/^(?:\/home\/workspace\/|\.\/)/, "");
+            const canOpen =
+              !ended_at &&
+              sandbox &&
+              sandbox !== "lost" &&
+              relative
+                .split("/")
+                .every((part) => part && part !== ".." && part !== ".");
+            return (
+              <div
+                key={path}
+                className={styles.file}
+                data-action={canOpen || undefined}
+              >
+                <details
+                  open={!folded.has(path)}
+                  onToggle={({ currentTarget }) =>
+                    fold([path], !currentTarget.open)
+                  }
+                >
+                  <summary title={path}>
+                    <Icon glyph={ChevronRight} size={14} />
+                    <Named file={file} />
+                  </summary>
+                  {!folded.has(path) && (
+                    <div className={styles.lines}>
+                      {file.parts.length ? (
+                        <Diff parts={file.parts} flat wrap={wrap} />
+                      ) : (
+                        <p>No net line changes</p>
+                      )}
+                    </div>
+                  )}
+                </details>
+                {canOpen && (
+                  <IconButton
+                    label={
+                      "Open " +
+                      path +
+                      " in workspace" +
+                      (sandbox === "asleep" ? " · Wakes sandbox" : "")
+                    }
+                    glyph={SquareArrowOutUpRight}
+                    onClick={() => {
+                      editor.open(relative);
+                      if (!showing) show();
+                    }}
+                  />
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </>
+  );
+}
+
+function Named({ file: { path, added, removed } }: { file: Changed }) {
+  return (
+    <>
+      <span className={styles.name}>{nameOf(path)}</span>
       <span className={styles.folder} dir="rtl">
-        <bdi>{path.slice(0, Math.max(name - 1, 0))}</bdi>
+        <bdi>{above(path)}</bdi>
       </span>
       <Counts added={added} removed={removed} />
     </>

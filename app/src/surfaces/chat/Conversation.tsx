@@ -27,7 +27,6 @@ import {
   useApi,
   useDraft,
   useMe,
-  useSpace,
   useTalk,
   useTerminals,
 } from "../../shell/queries.ts";
@@ -67,7 +66,6 @@ export function Conversation() {
   const agents = useSuspenseQuery(agentsQuery(api, space)).data;
   const agent = agents.find((other) => other.id === session.agent_id);
   const talk = useTalk();
-  const role = useSpace()?.role;
   const { turns, read, shown } = useTurns(id);
   useSessionEvents(space, session);
   const readying = useReadying(id);
@@ -506,20 +504,7 @@ export function Conversation() {
           }}
           onAttach={(file) => api.upload(session.agent_id, file)}
           onStop={running && (() => stop(running.id))}
-          lead={
-            <Servers
-              space={space}
-              session={session}
-              agent={agent}
-              // Where callers sign in, administrators change a session's
-              // servers, and its owner if an editor of the space.
-              changes={
-                me.kind === "anyone" ||
-                me.admin ||
-                (session.owner?.subject === me.subject && role === "editor")
-              }
-            />
-          }
+          lead={<Servers space={space} session={session} agent={agent} />}
         />
       )}
     </section>

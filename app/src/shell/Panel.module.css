@@ -9,7 +9,7 @@
   flex: none;
   align-items: center;
   gap: 8px;
-  height: 54px;
+  height: var(--panel-head-height, 54px);
   padding: 0 10px 0 16px;
   border-bottom: 1px solid var(--line);
   transition: border-color var(--medium) var(--ease);
@@ -21,6 +21,12 @@
 
   & h1,
   & h2 {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    & > svg {
+      color: var(--sky-deep);
+    }
     margin: 0;
     font: var(--text);
     font-weight: 600;
@@ -29,7 +35,15 @@
 }
 
 .count {
-  color: var(--ink-3);
+  display: inline-grid;
+  place-items: center;
+  min-width: 20px;
+  padding: 2px 6px;
+  border-radius: var(--r-chip);
+  background: var(--fill-2);
+  font: var(--text-small);
+  font-weight: 550;
+  color: var(--ink-2);
   font-variant-numeric: tabular-nums;
 }
 

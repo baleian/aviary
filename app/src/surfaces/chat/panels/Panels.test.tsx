@@ -21,6 +21,15 @@ test("tells of a session in a panel beside its conversation, which closes and op
   open(ledger);
   const panel = await screen.findByRole("region", { name: "Session" });
   expect(within(panel).getByText("Asleep")).toBeTruthy();
+  expect(within(panel).queryByText("Pod resources")).toBeNull();
+  expect(
+    within(panel).queryByRole("button", { name: "Manage MCP servers" }),
+  ).toBeNull();
+  expect(
+    within(panel)
+      .getByRole("link", { name: /ledger-auditor/ })
+      .getAttribute("href"),
+  ).toMatch(/^\/s\/payments\/agents\//);
   expect(within(panel).getByText("ledger-auditor")).toBeTruthy();
   expect(within(panel).getByText("codex · gpt-5.2")).toBeTruthy();
   expect(within(panel).getByText("Jiwoo Han")).toBeTruthy();
@@ -35,6 +44,35 @@ test("tells of a session in a panel beside its conversation, which closes and op
   await user.click(toggle);
   expect(await screen.findByRole("region", { name: "Session" })).toBeTruthy();
   expect(toggle.getAttribute("aria-pressed")).toBe("true");
+});
+
+test("separates the context window, usage totals and sample pod metrics", async () => {
+  const user = userEvent.setup();
+  open("/s/platform/agents");
+  await user.click(await screen.findByRole("link", { name: /웹훅 발송/ }));
+  const panel = within(await screen.findByRole("region", { name: "Session" }));
+  expect(
+    (await panel.findByRole("meter", { name: "Context used" })).getAttribute(
+      "aria-valuenow",
+    ),
+  ).toBe("38");
+  expect(panel.getByText("159.8k left")).toBeTruthy();
+  expect(panel.getByText("38.6k tokens")).toBeTruthy();
+  expect(panel.getByText("36.8k")).toBeTruthy();
+  const resources = within(
+    panel.getByRole("group", { name: "Example pod resources" }),
+  );
+  expect(resources.getByText("Example")).toBeTruthy();
+  expect(
+    resources
+      .getByRole("meter", { name: "CPU used" })
+      .getAttribute("aria-valuenow"),
+  ).toBe("21");
+  await user.click(panel.getByRole("button", { name: "Manage MCP servers" }));
+  const dialog = await screen.findByRole("dialog", { name: "MCP servers" });
+  expect(
+    await within(dialog).findByRole("switch", { name: "github" }),
+  ).toBeTruthy();
 });
 
 test("folds a section of a panel into a line, which the device keeps", async () => {
@@ -153,6 +191,71 @@ test("shows what the newest turn changed in a panel beside the conversation: the
     await within(
       await screen.findByRole("region", { name: "Changes" }),
     ).findByText("No changes"),
+  ).toBeTruthy();
+});
+
+test("reviews an earlier turn and follows the latest edits again", async () => {
+  const user = userEvent.setup();
+  open("/s/platform/agents");
+  await user.click(await screen.findByRole("link", { name: /웹훅 발송/ }));
+  await user.click(await screen.findByRole("button", { name: "Changes" }));
+  const panel = within(await screen.findByRole("region", { name: "Changes" }));
+  const history = () =>
+    panel.getByRole("button", { name: "Choose a turn to review" });
+  expect(history().textContent).toBe("Turn #2");
+  expect(panel.getByText("+21")).toBeTruthy();
+  await user.click(history());
+  await user.click(await screen.findByRole("button", { name: /Turn #1 ·/ }));
+  expect(history().textContent).toBe("Turn #1");
+  expect(panel.queryByText("sender.go")).toBeNull();
+  expect(
+    panel.getByRole("button", { name: /Open missed-events.txt in workspace/ }),
+  ).toBeTruthy();
+  await user.click(history());
+  await user.click(
+    await screen.findByRole("button", { name: "Follow latest changes" }),
+  );
+  expect(history().textContent).toBe("Turn #2");
+  await user.click(panel.getByRole("button", { name: "Wrap lines" }));
+  expect(
+    panel
+      .getByRole("button", { name: "Wrap lines" })
+      .getAttribute("aria-pressed"),
+  ).toBe("false");
+  await user.click(panel.getByRole("button", { name: "Collapse all" }));
+  expect(panel.queryByText(/func TestSendRetries/)).toBeNull();
+  await user.click(panel.getByRole("button", { name: "Expand all" }));
+  expect(panel.getByText(/func TestSendRetries/)).toBeTruthy();
+});
+
+test("narrows the list and diffs by path, then opens the current workspace file", async () => {
+  const user = userEvent.setup();
+  open("/s/platform/agents");
+  await user.click(
+    await screen.findByRole("link", { name: /API 문서의 예제 코드/ }),
+  );
+  await user.click(await screen.findByRole("button", { name: "Changes" }));
+  const panel = within(await screen.findByRole("region", { name: "Changes" }));
+  const files = within(panel.getByRole("navigation", { name: "Files" }));
+  expect(files.getAllByRole("button")).toHaveLength(23);
+  const filter = panel.getByRole("searchbox", { name: "Filter files" });
+  await user.type(filter, "NO_MATCH");
+  expect(panel.getByText("No matching files")).toBeTruthy();
+  await user.click(panel.getByRole("button", { name: "Clear filter" }));
+  await user.type(filter, "WEBHOOKS");
+  expect(files.getAllByRole("button")).toHaveLength(3);
+  expect(panel.getAllByRole("group")).toHaveLength(3);
+  expect(panel.getByText("+3")).toBeTruthy();
+  await user.click(
+    panel.getByRole("button", {
+      name: /Open docs\/api\/webhooks\/verify.md in workspace/,
+    }),
+  );
+  const session = within(screen.getByRole("region", { name: "Session" }));
+  expect(await session.findByText("Awake")).toBeTruthy();
+  const file = within(await screen.findByRole("region", { name: "File" }));
+  expect(
+    await file.findByRole("heading", { name: "webhooks/verify" }),
   ).toBeTruthy();
 });
 

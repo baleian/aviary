@@ -1,9 +1,9 @@
 import { Popover } from "@base-ui/react/popover";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronDown, Plug, Search } from "lucide-react";
+import { ChevronDown, Plug, Search, SlidersHorizontal } from "lucide-react";
 import { useRef, useState } from "react";
 import type { Agent, McpServer, Session } from "../../client/api.ts";
-import { useApi, useMe } from "../../shell/queries.ts";
+import { useApi, useMe, useSpace } from "../../shell/queries.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import menu from "../../ui/menu.module.css";
 import { Switch } from "../../ui/Switch.tsx";
@@ -22,15 +22,23 @@ export function Servers({
   space,
   session,
   agent,
-  changes,
+  manage = false,
 }: {
   space: string;
   session: Session;
   agent?: Agent;
-  changes: boolean;
+  manage?: boolean;
 }) {
   const api = useApi();
   const me = useMe();
+  const role = useSpace()?.role;
+  // Session administrators and owners with edit access can manage servers
+  // from either the composer or the session panel.
+  const changes =
+    !session.ended_at &&
+    (me.kind === "anyone" ||
+      me.admin ||
+      (session.owner?.subject === me.subject && role === "editor"));
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
   const [find, setFind] = useState("");
@@ -86,6 +94,7 @@ export function Servers({
     on.length !== agents.length || on.some((id) => !agents.includes(id));
 
   // Nothing to show where none is on and the space has none to turn on.
+  if (manage && !changes) return null;
   if (on.length === 0 && !(changes && servers.data?.length)) return null;
   return (
     <Popover.Root
@@ -99,15 +108,28 @@ export function Servers({
         setOpen(open);
       }}
     >
-      <Tooltip label="MCP servers">
-        <Popover.Trigger className={styles.trigger}>
-          <Icon glyph={Plug} />
-          {on.length > 0 && on.length}
-          <Icon glyph={ChevronDown} size={14} />
+      {manage ? (
+        <Popover.Trigger
+          className={styles.manage}
+          aria-label="Manage MCP servers"
+        >
+          <Icon glyph={SlidersHorizontal} size={13} /> Manage
         </Popover.Trigger>
-      </Tooltip>
+      ) : (
+        <Tooltip label="MCP servers">
+          <Popover.Trigger className={styles.trigger}>
+            <Icon glyph={Plug} />
+            {on.length > 0 && on.length}
+            <Icon glyph={ChevronDown} size={14} />
+          </Popover.Trigger>
+        </Tooltip>
+      )}
       <Popover.Portal>
-        <Popover.Positioner side="top" align="start" sideOffset={8}>
+        <Popover.Positioner
+          side={manage ? "bottom" : "top"}
+          align={manage ? "end" : "start"}
+          sideOffset={8}
+        >
           <Popover.Popup
             className={`${menu.popup} ${styles.popup}`}
             aria-label="MCP servers"

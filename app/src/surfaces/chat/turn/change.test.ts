@@ -4,7 +4,7 @@ import type { Item, Turn } from "../../../client/api.ts";
 import {
   type Change,
   changedIn,
-  changedLast,
+  changedTurns,
   changeOf,
   shownBy,
 } from "./change.ts";
@@ -357,12 +357,24 @@ test("counts no change of a call that did not complete", () => {
   ).toEqual([]);
 });
 
-test("tells what the newest turn that changed files changed", () => {
+test("lists turns with edits most recent first, skipping unfinished and failed calls", () => {
   const first = turn({ path: "a.go", old: null, new: "one\n" });
   const second = turn({ path: "b.go", old: null, new: "two\n" });
   const talked = turn();
-  expect(changedLast([first, second, talked]).map((file) => file.path)).toEqual(
-    ["b.go"],
-  );
-  expect(changedLast([talked])).toEqual([]);
+  const pending = turn({
+    path: "c.go",
+    old: null,
+    new: "three",
+    status: "pending",
+  });
+  const failed = turn({
+    path: "d.go",
+    old: null,
+    new: "four",
+    status: "failed",
+  });
+  const changes = changedTurns([first, second, talked, pending, failed]);
+  expect(changes).toEqual([second, first]);
+  expect(changedIn(changes[0]!).map((file) => file.path)).toEqual(["b.go"]);
+  expect(changedTurns([talked])).toEqual([]);
 });

@@ -4,7 +4,8 @@
 // to show, a picture and a link.
 import type { Entry } from "../client/api.ts";
 import { type Handler, notFound, refused } from "./answer.ts";
-import { sessions } from "./sessions.ts";
+import { changed } from "./events.ts";
+import { sessions, turns } from "./sessions.ts";
 
 // What a workspace has at a path: a file with its bytes, or with only how
 // large it is, a directory, or a link with the path that it names.
@@ -179,6 +180,33 @@ function workspaceOf(session: string): Map<string, Node> {
         modified,
       });
     }
+    // The documentation example edits a separate set of Markdown files.
+    // Keep its workspace in sync with the examples shown in Changes.
+    for (const turn of turns.get(session) ?? []) {
+      for (const item of turn.items ?? []) {
+        if (item.type !== "tool_call" || item.status !== "completed") continue;
+        for (const { path, new_text } of item.content ?? []) {
+          if (!path?.startsWith("docs/api/") || !new_text) continue;
+          const at =
+            item.locations?.find((location) => location.path === path)?.line ??
+            1;
+          const bytes = new Blob([
+            "# " +
+              path.slice(9, -3) +
+              "\n".repeat(Math.max(2, at - 1)) +
+              new_text +
+              "\n",
+          ]);
+          above(nodes, path, began);
+          nodes.set(path, {
+            type: "file",
+            bytes,
+            size: bytes.size,
+            modified: began,
+          });
+        }
+      }
+    }
     nodes.set("latest", {
       type: "symlink",
       target: "docs/architecture.md",
@@ -280,7 +308,10 @@ export const browse: Handler = async (url, init) => {
     return refused(409, "no_sandbox", "the session has no sandbox");
   }
   // A request wakes the sandbox.
-  session.sandbox = "awake";
+  if (session.sandbox === "asleep") {
+    session.sandbox = "awake";
+    changed(session);
+  }
   const nodes = workspaceOf(session.id);
   const method = init?.method ?? "GET";
   const what = asked[2] ?? "";

@@ -1,4 +1,6 @@
+import type { LucideIcon } from "lucide-react";
 import { type ReactNode, useId, useState } from "react";
+import { Icon } from "../ui/Icon.tsx";
 import sheet from "../ui/sheet.module.css";
 import styles from "./Panel.module.css";
 import { PanelTools } from "./workspace/PanelTools.tsx";
@@ -12,6 +14,7 @@ import { PanelTools } from "./workspace/PanelTools.tsx";
 // parts of what the panel shows.
 export function Panel({
   title,
+  glyph,
   heading,
   count,
   state,
@@ -21,6 +24,7 @@ export function Panel({
   children,
 }: {
   title: string;
+  glyph?: LucideIcon;
   heading?: ReactNode;
   count?: number;
   state?: ReactNode;
@@ -38,7 +42,12 @@ export function Panel({
       {...(heading ? { "aria-label": title } : { "aria-labelledby": id })}
     >
       <header className={styles.head} data-scrolled={scrolled || undefined}>
-        {heading || <Heading id={id}>{title}</Heading>}
+        {heading || (
+          <Heading id={id}>
+            {glyph && <Icon glyph={glyph} size={17} />}
+            {title}
+          </Heading>
+        )}
         {count !== undefined && <span className={styles.count}>{count}</span>}
         {state && <span className={styles.state}>{state}</span>}
         {(tools || name !== undefined) && (

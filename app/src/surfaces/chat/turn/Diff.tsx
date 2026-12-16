@@ -19,12 +19,14 @@ export function Counts({ added, removed }: { added: number; removed: number }) {
 export const Diff = memo(function Diff({
   parts,
   flat = false,
-}: Pick<Change, "parts"> & { flat?: boolean }) {
+  wrap = false,
+}: Pick<Change, "parts"> & { flat?: boolean; wrap?: boolean }) {
   const numbered = parts.some((part) => part.at !== undefined);
   return (
     <div
       className={flat ? styles.flat : styles.diff}
       data-numbered={numbered || undefined}
+      data-wrap={wrap || undefined}
     >
       {parts.map((part, index) => (
         <div key={index} className={styles.part}>

@@ -1,4 +1,4 @@
-import { ChevronRight } from "lucide-react";
+import { ChevronRight, type LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { Icon } from "../ui/Icon.tsx";
 import styles from "./Section.module.css";
@@ -10,11 +10,13 @@ import { useSettings } from "./settings.ts";
 export function Section({
   name,
   title,
+  glyph,
   summary,
   children,
 }: {
   name: string;
   title: string;
+  glyph?: LucideIcon;
   summary?: ReactNode;
   children: ReactNode;
 }) {
@@ -34,9 +36,10 @@ export function Section({
       }}
     >
       <summary>
-        {title}
+        {glyph && <Icon glyph={glyph} size={15} />}
+        <span>{title}</span>
+        <span className={styles.summary}>{summary}</span>
         <Icon glyph={ChevronRight} size={14} />
-        {folded && <span className={styles.summary}>{summary}</span>}
       </summary>
       <div className={styles.body}>{children}</div>
     </details>

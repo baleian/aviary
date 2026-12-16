@@ -282,9 +282,10 @@ export function Workspace({
     let element = homes.get(name);
     if (!element) {
       element = document.createElement("div");
-      element.className = styles.home!;
       homes.set(name, element);
     }
+    // These portal hosts survive a development reload of the CSS module.
+    if (element.className !== styles.home) element.className = styles.home!;
     return element;
   };
   const park = useRef<HTMLDivElement>(null);

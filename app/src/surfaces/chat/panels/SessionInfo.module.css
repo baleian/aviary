@@ -1,108 +1,250 @@
 .sections {
-  padding: 0 8px 16px;
-  container-type: inline-size;
+  container: session / inline-size;
+  padding: 0 16px 12px;
+  font: var(--text-small);
+  font-size: 13px;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
 }
 
-/* Under another panel, where it is wide, its sections are side by side. */
 .columns {
-  @container (min-width: 720px) {
+  @container session (min-width: 600px) {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     align-items: start;
-    column-gap: 16px;
-
-    /* No lines between them then. */
-    & > ::before {
-      display: none;
+    column-gap: 28px;
+    & > details:nth-child(2) {
+      border-top: 0;
+    }
+  }
+  @container session (min-width: 1160px) {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    & > details + details {
+      border-top: 0;
     }
   }
 }
+.status {
+  display: flex;
+  padding: 2px 7px;
+  border-radius: 12px;
+  font-weight: 550;
+  background: var(--fill);
+  &[data-state="awake"] {
+    color: var(--green-ink);
+    background: var(--green-wash);
+  }
+  &[data-state="lost"] {
+    color: var(--red-ink);
+    background: var(--red-wash);
+  }
+  &[data-state="starting"],
+  &[data-state="waking"] {
+    color: var(--sky-deep);
+    background: var(--sky-wash);
+  }
+}
 
-/* A fact in a line: its name at the start, and what it is at the end. */
-.row {
+.agent {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 50px;
+  padding: 6px 8px;
+  margin: 0 -2px;
+  border-radius: var(--r-control);
+  color: var(--ink-1);
+  background: var(--fill);
+  text-decoration: none;
+  & > span:nth-child(2) {
+    min-width: 0;
+    flex: 1;
+    overflow-wrap: anywhere;
+  }
+  & strong {
+    display: block;
+    font-weight: 600;
+  }
+  & small {
+    display: block;
+    color: var(--ink-3);
+    font: var(--text-small);
+    margin-top: 2px;
+  }
+  & > svg {
+    flex: none;
+    color: var(--ink-3);
+  }
+  &:hover {
+    background: var(--sky-wash);
+    color: var(--sky-deep);
+  }
+}
+
+.note {
+  color: var(--ink-3);
+  font: var(--text-small);
+  margin: 9px 0 0;
+}
+.row,
+.remaining,
+.resource {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  height: 32px;
-  padding: 0 10px;
-  border-radius: var(--r-control);
-  background: var(--fill);
-  white-space: nowrap;
-
-  & + & {
-    margin-top: 4px;
-  }
-
+  gap: 8px;
+  color: var(--ink-2);
+}
+.row {
+  min-height: 24px;
+}
+.row b,
+.resource b {
+  font-weight: 500;
+  color: var(--ink-1);
+}
+.meter {
+  flex: 1;
+  height: 6px;
+  background: var(--fill-2);
+  border-radius: 3px;
+  overflow: hidden;
   & span {
-    color: var(--ink-3);
+    display: block;
+    height: 100%;
+    border-radius: inherit;
+    background: var(--sky);
+    transition: width var(--medium) var(--ease);
   }
-
-  & b {
+  &[data-high] span {
+    background: var(--canary);
+  }
+}
+.context .meter {
+  margin: 5px 0;
+}
+.remaining {
+  color: var(--ink-3);
+  font: var(--text-small);
+}
+.tokens {
+  display: flex;
+  gap: 12px;
+  padding: 4px 0;
+  & > div {
+    flex: 1;
+    display: grid;
+    gap: 4px;
+  }
+  & > div + div {
+    border-left: 1px solid var(--line);
+    padding-left: 14px;
+  }
+  & span {
     display: flex;
     align-items: center;
-    gap: 7px;
-    font-weight: 400;
+    gap: 4px;
+    color: var(--ink-3);
+    font: var(--text-small);
+  }
+  & svg {
+    color: var(--sky-deep);
+  }
+  & > div + div svg {
+    color: var(--green-ink);
+  }
+  & b {
+    font: var(--text);
+    font-size: 17px;
+    font-weight: 600;
     font-variant-numeric: tabular-nums;
   }
 }
-
+.context + .tokens {
+  margin-top: 10px;
+}
+.resources {
+  margin-top: 10px;
+  display: grid;
+  gap: 4px;
+  font: var(--text-small);
+  & .row {
+    min-height: 18px;
+    font-weight: 500;
+  }
+  & .meter {
+    height: 4px;
+  }
+}
+.example {
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--fill-2);
+  color: var(--ink-3);
+  font: var(--text-small);
+  font-size: 11px;
+}
+.resource {
+  display: grid;
+  grid-template-columns: 46px 1fr minmax(85px, auto);
+  min-height: 18px;
+  & b {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+}
+.servers {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+  flex-wrap: wrap;
+  & ul {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    padding: 0;
+    margin: 0;
+    min-width: 0;
+    list-style: none;
+  }
+  & li {
+    padding: 5px 8px;
+    max-width: 100%;
+    background: var(--fill);
+    border-radius: var(--r-chip);
+    color: var(--ink-2);
+    font: var(--text-small);
+    font-weight: 500;
+    overflow-wrap: anywhere;
+  }
+}
 .facts {
   display: grid;
-  grid-template-columns: 84px minmax(0, 1fr);
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: 10px;
   align-items: center;
-  row-gap: 4px;
   margin: 0;
-  padding: 0 2px;
-
   & dt {
     color: var(--ink-3);
   }
-
   & dd {
     display: flex;
     align-items: center;
-    gap: 8px;
-    min-width: 0;
-    min-height: 28px;
+    justify-content: flex-end;
+    gap: 6px;
+    min-height: 27px;
     margin: 0;
-    white-space: nowrap;
-
-    & span {
-      min-width: 0;
-      overflow: hidden;
-      text-overflow: ellipsis;
+    text-align: right;
+    overflow-wrap: anywhere;
+    & > button {
+      margin-right: -5px;
     }
   }
 }
-
-/* The servers of the session's next turns, a line each. */
-.servers {
-  margin: 0;
-  padding: 0 2px;
-  list-style: none;
-
-  & li {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    min-width: 0;
-    height: 28px;
-
-    & svg {
-      flex: none;
-      color: var(--ink-3);
-    }
-
-    & span {
-      min-width: 0;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-  }
-}
-
 .id {
   font: var(--text-code);
+  letter-spacing: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }

@@ -1,66 +1,61 @@
+/* The summary stays visible when the section is open, so the totals and
+   status sit in the same place as the panel is folded and unfolded. */
 .section {
-  position: relative;
-  padding: 4px 8px;
+  padding: 6px 0;
+  min-width: 0;
 
-  /* A line between two sections. */
-  & + &::before {
-    position: absolute;
-    top: 0;
-    right: 8px;
-    left: 8px;
-    height: 1px;
-    background: var(--line);
-    content: "";
+  & + & {
+    border-top: 1px solid var(--line);
   }
 
-  & summary {
+  & > summary {
     display: flex;
     align-items: center;
-    gap: 6px;
-    height: 36px;
-    margin: 0 -8px;
-    padding: 0 8px;
+    gap: 8px;
+    min-height: 34px;
+    margin: 0 -6px;
+    padding: 0 6px;
     border-radius: var(--r-control);
-    font-weight: 500;
+    font: var(--text);
+    font-size: 13px;
+    font-weight: 600;
     white-space: nowrap;
     list-style: none;
-    cursor: default;
+    cursor: pointer;
     user-select: none;
     transition: background var(--fast) var(--ease);
 
     &::-webkit-details-marker {
       display: none;
     }
-
     &:hover {
       background: var(--fill);
     }
-
-    & svg {
-      color: var(--ink-4);
+    & > svg {
+      flex: none;
+      color: var(--ink-3);
+    }
+    & > svg:last-child {
       transition: rotate var(--fast) var(--ease);
     }
   }
-
-  &[open] summary svg {
+  &[open] > summary > svg:last-child {
     rotate: 90deg;
   }
 }
 
-/* What a folded section says of itself, at the end of its line. */
 .summary {
   display: flex;
   align-items: center;
-  gap: 8px;
   min-width: 0;
   margin-left: auto;
   overflow: hidden;
   color: var(--ink-2);
-  font-weight: 400;
+  font: var(--text-small);
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
-  text-overflow: ellipsis;
 }
 
 .body {
-  padding: 2px 0 12px;
+  padding: 4px 0 8px;
 }

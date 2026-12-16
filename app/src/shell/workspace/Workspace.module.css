@@ -1,4 +1,5 @@
 .workspace {
+  --panel-head-height: 56px;
   display: flex;
   position: relative;
   flex: 1;

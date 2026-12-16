@@ -17,7 +17,7 @@
   flex: none;
   align-items: center;
   gap: 8px;
-  height: 62px;
+  height: var(--panel-head-height, 56px);
   border-bottom: 1px solid var(--line);
   padding: 0 16px;
   white-space: nowrap;
@@ -202,7 +202,6 @@
   .head {
     padding: 0 10px;
     gap: 4px;
-    height: 56px;
   }
   .column {
     padding: 4px 16px 28px;
