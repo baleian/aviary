@@ -1,16 +1,35 @@
-/* Where the person writes what they look for by name. */
+.bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 10px 12px;
+  & button:disabled {
+    color: var(--ink-4);
+    opacity: 0.65;
+  }
+}
 .find {
   display: flex;
-  flex: none;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
+  flex: 1;
+  min-width: 0;
   height: 32px;
-  margin: 0 8px 8px;
-  padding: 0 8px;
+  padding: 0 2px 0 9px;
+  border: 1px solid var(--line);
   border-radius: var(--r-control);
   background: var(--fill);
   color: var(--ink-3);
-
+  font: var(--text-small);
+  font-variant-numeric: tabular-nums;
+  &:focus-within {
+    background: var(--sheet);
+    border-color: var(--sky);
+    box-shadow: 0 0 0 2px var(--sky-wash);
+  }
+  & > svg {
+    flex: none;
+  }
   & input {
     flex: 1;
     min-width: 0;
@@ -23,7 +42,7 @@
     letter-spacing: inherit;
 
     &::placeholder {
-      color: var(--ink-4);
+      color: var(--ink-3);
     }
   }
 }
@@ -32,7 +51,6 @@
 .none {
   margin: 0;
   padding: 12px 16px;
-  border-top: 1px solid var(--line);
   color: var(--ink-3);
 }
 
@@ -42,6 +60,7 @@
   padding: 8px 16px;
   border-top: 1px solid var(--line);
   color: var(--red-ink);
+  background: var(--red-wash);
   font: var(--text-small);
 }
 
@@ -50,7 +69,8 @@
 .tree {
   flex: 1;
   min-height: 0;
-  padding: 6px 8px;
+  padding: 6px 8px 12px;
+  container-type: inline-size;
   overflow-y: auto;
   border-top: 1px solid var(--line);
 }

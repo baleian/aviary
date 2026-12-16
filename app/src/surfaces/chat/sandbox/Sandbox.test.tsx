@@ -391,6 +391,12 @@ test("opens a file of a session's sandbox beside the conversation, where its tex
   await user.pointer({ keys: "[MouseRight]", target: tab("Makefile") });
   await user.click(await screen.findByRole("menuitem", { name: "Close all" }));
   expect(await within(file()).findByText("No file is open")).toBeTruthy();
+  // An empty editor can reopen a closed file browser.
+  await user.click(within(files).getByRole("button", { name: "Close" }));
+  await user.click(
+    await within(file()).findByRole("button", { name: "Browse files" }),
+  );
+  expect(await screen.findByRole("region", { name: "Files" })).toBeTruthy();
 });
 test("draws a Markdown file of a session's sandbox, with its pictures and its links, and shows its source to be written", async () => {
   const user = userEvent.setup();
@@ -754,4 +760,65 @@ test("says why a session has no files to show", async () => {
   const files = await screen.findByRole("region", { name: "Files" });
   expect(within(files).getByText("The session has ended")).toBeTruthy();
   expect(within(files).queryByRole("button", { name: "Refresh" })).toBeNull();
+});
+
+test("reveals the active file beyond the first page of a folder", async () => {
+  const user = userEvent.setup();
+  open("/s/platform/agents");
+  await user.click(await screen.findByRole("link", { name: /웹훅 발송/ }));
+  const chat = await screen.findByRole("region", {
+    name: "웹훅 발송에 재시도와 백오프 넣기",
+  });
+  await user.click(within(chat).getByRole("button", { name: "Files" }));
+  const files = within(await screen.findByRole("region", { name: "Files" }));
+  const find = files.getByRole<HTMLInputElement>("textbox", {
+    name: "Find a file",
+  });
+  const collapse = files.getByRole("button", { name: "Collapse all folders" });
+  await user.type(find, "case-0201");
+  const match = await files.findByRole("button", { name: /^case-0201\.json/ });
+  await user.keyboard("{ArrowDown}");
+  expect(document.activeElement).toBe(match);
+  await user.keyboard("{Enter}");
+  await user.click(files.getByRole("button", { name: "Reveal active file" }));
+  expect(find.value).toBe("");
+  expect(
+    (await files.findByTitle("case-0201.json")).getAttribute("aria-current"),
+  ).toBe("true");
+  await user.click(collapse);
+  expect(files.queryByTitle("case-0201.json")).toBeNull();
+});
+
+test("keeps a draft and line wrapping when switching files by keyboard and menu", async () => {
+  const user = userEvent.setup();
+  open("/s/platform/agents");
+  await user.click(await screen.findByRole("link", { name: /웹훅 발송/ }));
+  const chat = await screen.findByRole("region", {
+    name: "웹훅 발송에 재시도와 백오프 넣기",
+  });
+  await user.click(within(chat).getByRole("button", { name: "Files" }));
+  const files = within(await screen.findByRole("region", { name: "Files" }));
+  await user.click(await files.findByRole("button", { name: "Makefile" }));
+  const file = within(await screen.findByRole("region", { name: "File" }));
+  const field = await file.findByRole<HTMLTextAreaElement>("textbox", {
+    name: "Makefile",
+  });
+  await user.click(file.getByRole("button", { name: "Wrap lines" }));
+  expect(field.wrap).toBe("soft");
+  await user.type(field, "draft");
+  expect(file.getByText("Unsaved")).toBeTruthy();
+  await user.click(files.getByRole("button", { name: "go.mod" }));
+  const other = await file.findByRole("tab", { name: "go.mod" });
+  await user.click(other);
+  await user.keyboard("{ArrowLeft}");
+  expect(
+    file.getByRole("tab", { name: "Makefile Edited", selected: true }),
+  ).toBeTruthy();
+  expect(
+    file.getByRole("button", { name: "Wrap lines", pressed: true }),
+  ).toBeTruthy();
+  expect(field.value).toContain("draft");
+  await user.click(file.getByRole("button", { name: "Switch file" }));
+  await user.click(await screen.findByRole("menuitem", { name: "go.mod" }));
+  expect(other.getAttribute("aria-selected")).toBe("true");
 });

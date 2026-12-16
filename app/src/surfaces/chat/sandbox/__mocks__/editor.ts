@@ -4,6 +4,7 @@ import type { Told } from "../editor.ts";
 // test reads and writes in as the person would, and that saves with
 // Control and S.
 export class Editor {
+  readonly language = "Plain text";
   readonly #field: HTMLTextAreaElement;
 
   constructor(
@@ -26,6 +27,7 @@ export class Editor {
         told.saved();
       }
     });
+    told.position({ line: 1, column: 1, lines: text.split("\n").length });
     host.append(this.#field);
   }
 
@@ -35,6 +37,13 @@ export class Editor {
 
   lock(locked: boolean) {
     this.#field.readOnly = locked;
+  }
+
+  find() {
+    this.focus();
+  }
+  wrap(enabled: boolean) {
+    this.#field.wrap = enabled ? "soft" : "off";
   }
 
   focus() {

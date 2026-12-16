@@ -18,10 +18,12 @@ import { useApi } from "../../../shell/queries.ts";
 import { Dot } from "../../../ui/Dot.tsx";
 import { Icon } from "../../../ui/Icon.tsx";
 import menu from "../../../ui/menu.module.css";
-import { under } from "./paths.ts";
+import { bytes } from "../../../ui/when.ts";
+import { FileMark } from "./FileMark.tsx";
+import { under, within } from "./paths.ts";
 import { entriesQuery } from "./queries.ts";
 import styles from "./Tree.module.css";
-import { dragged, glyphOf, notRead, useTree } from "./tree.ts";
+import { dragged, notRead, useTree } from "./tree.ts";
 
 // What adds to a directory, as the items of a menu: a new file or
 // directory, and files or a folder from the device.
@@ -127,8 +129,26 @@ export function Held({
   waking?: boolean;
 }) {
   const api = useApi();
-  const { session, naming } = useTree();
+  const { session, naming, reached } = useTree();
   const listed = useInfiniteQuery(entriesQuery(api, session, path));
+  // A search result may be beyond the first page of a large folder.
+  const child =
+    reached && (!path || within(reached, path))
+      ? reached.slice(path ? path.length + 1 : 0).split("/")[0]
+      : undefined;
+  const { data, hasNextPage, isFetching, isError, fetchNextPage } = listed;
+  useEffect(() => {
+    if (
+      child &&
+      hasNextPage &&
+      !isFetching &&
+      !isError &&
+      !data?.pages.some((page) =>
+        page.entries.some((entry) => entry.name === child),
+      )
+    )
+      void fetchNextPage();
+  }, [child, data, hasNextPage, isFetching, isError, fetchNextPage]);
   const indent = { paddingLeft: 12 + depth * 16 };
   const making = naming && "directory" in naming && naming.directory === path;
   if (listed.isPending) {
@@ -199,7 +219,7 @@ function Row({
   const { open, toggle, view, download, saving, changes, naming } = tree;
   const directory = entry.type === "directory";
   const shown = directory && open.has(path);
-  const glyph = glyphOf(entry, shown);
+
   // What neither is a file nor a directory, as a link that leads nowhere
   // in the workspace, does not open.
   const opens = directory || entry.type === "file";
@@ -237,9 +257,12 @@ function Row({
               tree.drag(path);
             }}
             onDragEnd={() => tree.drag(undefined)}
-            style={{ paddingLeft: 8 + depth * 16 }}
+            style={{ paddingLeft: 5 + depth * 16 }}
             aria-expanded={directory ? shown : undefined}
             aria-current={tree.current === path || undefined}
+            aria-description={
+              tree.edited.has(path) ? "Unsaved changes" : undefined
+            }
             disabled={!opens}
             title={
               entry.target ? `${entry.name} → ${entry.target}` : entry.name
@@ -249,10 +272,16 @@ function Row({
             <span className={styles.fold} data-open={shown || undefined}>
               {directory && <Icon glyph={ChevronRight} size={14} />}
             </span>
-            <Icon glyph={glyph} />
+            <FileMark name={entry.name} type={entry.type} open={shown} />
             <span className={styles.name}>{entry.name}</span>
+            {tree.edited.has(path) && (
+              <span aria-hidden className={styles.edited} />
+            )}
             {saving === path && <Dot state="running" silent />}
           </button>
+          {entry.type === "file" && entry.size !== undefined && (
+            <span className={styles.size}>{bytes(entry.size)}</span>
+          )}
           {(opens || changes) && (
             <Menu.Root>
               <Menu.Trigger
@@ -316,7 +345,14 @@ function Row({
           )}
         </div>
       )}
-      {shown && <Held path={path} depth={depth + 1} />}
+      {shown && (
+        <div
+          className={styles.branch}
+          style={{ "--indent": 12 + depth * 16 + "px" } as React.CSSProperties}
+        >
+          <Held path={path} depth={depth + 1} />
+        </div>
+      )}
     </>
   );
 }

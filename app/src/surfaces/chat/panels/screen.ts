@@ -1,4 +1,8 @@
 import { FitAddon } from "@xterm/addon-fit";
+import {
+  SearchAddon,
+  type ISearchResultChangeEvent,
+} from "@xterm/addon-search";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 
@@ -50,6 +54,7 @@ const copiesWithControl = !/Mac|iPhone|iPad/.test(navigator.platform);
 export class Screen {
   readonly #host: HTMLElement;
   readonly #terminal: Terminal;
+  readonly #search = new SearchAddon();
   readonly #fit = new FitAddon();
   readonly #sized: ResizeObserver;
   readonly #themed: MutationObserver;
@@ -61,6 +66,8 @@ export class Screen {
   constructor(host: HTMLElement, told: Told) {
     this.#host = host;
     this.#terminal = new Terminal({
+      // Search highlights use xterm's marker and decoration APIs.
+      allowProposedApi: true,
       cursorInactiveStyle: "outline",
       fontSize: 12,
       fontWeight: 400,
@@ -70,6 +77,7 @@ export class Screen {
       scrollback: 5000,
     });
     this.#terminal.loadAddon(this.#fit);
+    this.#terminal.loadAddon(this.#search);
     this.#terminal.onData(told.typed);
     this.#terminal.onResize(({ cols, rows }) => told.sized(cols, rows));
     this.#terminal.attachCustomKeyEventHandler((event) => this.#passes(event));
@@ -101,6 +109,66 @@ export class Screen {
     return this.#terminal.rows;
   }
 
+  readonly watch = (changed: () => void) => {
+    const resized = this.#terminal.onResize(changed);
+    const scrolled = this.#terminal.onScroll(changed);
+    return () => {
+      resized.dispose();
+      scrolled.dispose();
+    };
+  };
+
+  get aboveBottom() {
+    const { viewportY, baseY } = this.#terminal.buffer.active;
+    return viewportY < baseY;
+  }
+
+  latest() {
+    this.#terminal.scrollToBottom();
+    this.focus();
+  }
+
+  // Read scrollback without disturbing a selection or sending a keystroke.
+  output() {
+    const buffer = this.#terminal.buffer.active;
+    let text = "";
+    for (let index = 0; index < buffer.length; index++) {
+      const line = buffer.getLine(index);
+      if (!line) continue;
+      if (index && !line.isWrapped) text += "\n";
+      text += line.translateToString(!buffer.getLine(index + 1)?.isWrapped);
+    }
+    return text.trimEnd();
+  }
+
+  results(tell: (event: ISearchResultChangeEvent) => void) {
+    const listening = this.#search.onDidChangeResults(tell);
+    return () => {
+      listening.dispose();
+      this.#stopFinding();
+    };
+  }
+
+  find(words: string, direction: "next" | "previous" | "first") {
+    if (!words) return this.#stopFinding();
+    const options = {
+      incremental: direction === "first",
+      decorations: {
+        matchBorder: "#bd912d",
+        matchOverviewRuler: "#bd912d",
+        activeMatchBorder: "#2e90fa",
+        activeMatchColorOverviewRuler: "#2e90fa",
+      },
+    };
+    if (direction === "next") this.#search.findNext(words, options);
+    else this.#search.findPrevious(words, options);
+  }
+
+  #stopFinding() {
+    this.#search.clearDecorations();
+    this.#terminal.clearSelection();
+  }
+
   write(bytes: Uint8Array) {
     this.#terminal.write(bytes);
   }
@@ -113,6 +181,7 @@ export class Screen {
 
   // Clears the screen and what scrolled off it, for another command.
   reset() {
+    this.#stopFinding();
     this.#terminal.reset();
   }
 
@@ -125,7 +194,15 @@ export class Screen {
 
   #fitted() {
     const { width, height } = this.#host.getBoundingClientRect();
-    if (!this.#host.isConnected || width === 0 || height === 0) return;
+    // Inactive panels share an invisible strip while the workspace
+    // rearranges. Fitting to that temporary width clips the prompt.
+    if (
+      !this.#host.isConnected ||
+      width === 0 ||
+      height === 0 ||
+      getComputedStyle(this.#host).visibility === "hidden"
+    )
+      return;
     if (!this.#opened) {
       // The typeface and the height of a line are the host's.
       const { fontFamily, lineHeight } = getComputedStyle(this.#host);

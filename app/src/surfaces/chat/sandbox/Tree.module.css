@@ -22,7 +22,11 @@
 
   /* The file that is open beside the conversation. */
   &:has(> [aria-current]) {
-    background: var(--fill-2);
+    background: var(--sky-wash);
+    & .entry .name {
+      color: var(--sky-deep);
+      font-weight: 550;
+    }
   }
 
   /* A file whose name begins with a dot is not what one looks for. */
@@ -37,8 +41,11 @@
   align-items: center;
   gap: 6px;
   min-width: 0;
-  height: 28px;
-  padding: 0 32px 0 8px;
+  height: 31px;
+  padding: 0 30px 0 8px;
+  &:has(+ .size) {
+    padding-right: 4px;
+  }
   border: 0;
   border-radius: var(--r-control);
   background: none;
@@ -46,29 +53,88 @@
   font: var(--text);
   text-align: left;
 
-  & > svg {
-    flex: none;
-    color: var(--ink-3);
-  }
-
   &:disabled {
     color: var(--ink-3);
   }
 }
 
-/* A line of what was found: the name, and after it the directory, which
-   gives way to it. */
-.found {
-  padding-left: 10px;
-
-  & .name {
-    flex: none;
-    max-width: 70%;
+.branch {
+  position: relative;
+  &::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: var(--indent);
+    width: 1px;
+    background: var(--line);
+    pointer-events: none;
   }
 }
-
+.mark {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+}
+.folder {
+  color: light-dark(#b07b1b, #eac065);
+  & svg {
+    fill: color-mix(in srgb, var(--canary) 26%, transparent);
+  }
+}
+.link {
+  color: var(--ink-3);
+}
+.code {
+  color: var(--sky-deep);
+}
+.media {
+  color: var(--green-ink);
+}
+.doc {
+  color: light-dark(#8051be, #c7a2ff);
+}
+.config {
+  color: var(--canary-ink);
+}
+.edited {
+  width: 6px;
+  height: 6px;
+  background: var(--canary);
+  border-radius: 50%;
+  flex: none;
+}
+.size {
+  flex: none;
+  min-width: 30px;
+  padding-right: 8px;
+  text-align: right;
+  font: var(--text-small);
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  .row:hover &,
+  .row:focus-within &,
+  .row:has([data-popup-open]) & {
+    visibility: hidden;
+  }
+}
+.entry.found {
+  height: 48px;
+  gap: 10px;
+  padding: 0 10px;
+  & mark {
+    background: var(--canary-wash);
+    color: var(--canary-ink);
+    font-weight: 600;
+  }
+}
+.hit {
+  display: grid;
+  min-width: 0;
+  gap: 1px;
+}
 .where {
-  flex: 1;
   min-width: 0;
   overflow: hidden;
   color: var(--ink-3);
@@ -117,7 +183,7 @@
   opacity: 0;
 
   .row:hover &,
-  &:focus-visible,
+  .row:focus-within &,
   &[data-popup-open] {
     opacity: 1;
   }
@@ -174,5 +240,21 @@
     background: var(--sheet);
     color: var(--ink-1);
     font: var(--text);
+  }
+}
+@media (hover: none) {
+  .more {
+    opacity: 1;
+  }
+  .size {
+    padding-right: 30px;
+  }
+}
+@container (width<235px) {
+  .size {
+    display: none;
+  }
+  .entry:has(+ .size) {
+    padding-right: 30px;
   }
 }

@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, test, vi } from "vitest";
 import { sessions } from "../../../example/sessions.ts";
@@ -439,4 +439,37 @@ test("keeps an unsent message while switching panels on a narrow screen", async 
   expect(screen.getByRole("region", { name: "Session" })).toBeTruthy();
   await user.click(tabs.getByRole("button", { name: "Conversation" }));
   expect(message().value).toBe("draft");
+});
+
+test("searches and copies the terminal's output without sending the search to the shell", async () => {
+  const user = userEvent.setup();
+  open(`/s/default/chat/${lunch.id}`);
+  const session = await screen.findByRole("region", { name: "점심 메뉴 추천" });
+  await user.click(within(session).getByRole("button", { name: "Terminal" }));
+  const panel = within(await screen.findByRole("region", { name: "Terminal" }));
+  await panel.findByText("80 × 24");
+  const view = screens[0]!;
+  view.type("pwd\r");
+  await waitFor(() => expect(view.output()).toContain("/home/workspace"));
+  const output = view.output();
+  act(() => {
+    view.resize(94, 30);
+    view.scroll(true);
+  });
+  expect(panel.getByText("94 × 30")).toBeTruthy();
+  await user.click(panel.getByRole("button", { name: "Latest output" }));
+  expect(panel.queryByText("Latest output")).toBeNull();
+  await user.click(panel.getByRole("button", { name: "Find in terminal" }));
+  const search = panel.getByRole("textbox", { name: "Find in terminal" });
+  await user.type(search, "/home/workspace");
+  expect(panel.getByText("1 / 1")).toBeTruthy();
+  await user.keyboard("x{Enter}");
+  expect(panel.getByText("No matches")).toBeTruthy();
+  await user.keyboard("{Escape}");
+  expect(panel.queryByRole("textbox", { name: "Find in terminal" })).toBeNull();
+  await user.click(
+    panel.getByRole("button", { name: "Copy the terminal output" }),
+  );
+  expect(await navigator.clipboard.readText()).toBe(output);
+  expect(view.output()).toBe(output);
 });

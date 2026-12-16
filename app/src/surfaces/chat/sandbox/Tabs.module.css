@@ -15,7 +15,7 @@
   display: flex;
   flex: none;
   align-items: center;
-  max-width: 220px;
+  max-width: min(235px, 100%);
   height: 32px;
   border-radius: var(--r-control);
   color: var(--ink-2);
@@ -27,8 +27,11 @@
 
   /* The file that shows. */
   &[data-shows] {
-    background: var(--fill-2);
-    color: var(--ink-1);
+    background: var(--sky-wash);
+    color: var(--sky-deep);
+    & [role="tab"] {
+      font-weight: 550;
+    }
   }
 
   & [role="tab"] {
@@ -66,7 +69,8 @@
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: currentcolor;
+  background: var(--canary);
+  box-shadow: 0 0 0 1px var(--canary-edge);
 }
 
 /* What closes a tab: there once the tab has the pointer, or shows. */
@@ -92,5 +96,20 @@
   &:hover {
     background: var(--fill-2);
     color: var(--ink-1);
+  }
+}
+.path {
+  flex: 1;
+  max-width: min(52vw, 360px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.changed {
+  font: var(--text-small);
+  color: var(--canary-ink);
+}
+@media (hover: none) {
+  .close {
+    opacity: 1;
   }
 }

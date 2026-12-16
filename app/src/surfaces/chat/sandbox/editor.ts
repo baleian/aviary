@@ -14,6 +14,7 @@ import {
 import { languages } from "@codemirror/language-data";
 import {
   highlightSelectionMatches,
+  openSearchPanel,
   search,
   searchKeymap,
 } from "@codemirror/search";
@@ -21,6 +22,8 @@ import { Compartment, EditorState, Text, Transaction } from "@codemirror/state";
 import {
   drawSelection,
   EditorView,
+  highlightActiveLine,
+  highlightActiveLineGutter,
   highlightSpecialChars,
   keymap,
   lineNumbers,
@@ -28,11 +31,11 @@ import {
 import { tags } from "@lezer/highlight";
 import { changeOf, separatorOf } from "./fileText.ts";
 
-// What an editor tells: the text as the person changed it, and that they
-// asked for it to be saved.
+// The text as it changes, requests to save, and the cursor's position.
 export interface Told {
   changed: (text: string) => void;
   saved: () => void;
+  position: (at: { line: number; column: number; lines: number }) => void;
 }
 
 // The colors are the app's, so that the text follows its theme.
@@ -44,21 +47,27 @@ const look = EditorView.theme({
   },
   "&.cm-focused": { outline: "none" },
   ".cm-scroller": {
+    minHeight: 0,
     font: "var(--text-code)",
     fontVariantLigatures: "none",
     letterSpacing: "0",
     overflow: "auto",
   },
-  ".cm-content": { padding: "8px 0 24px", caretColor: "var(--ink-1)" },
+  ".cm-content": { padding: "12px 0 24px", caretColor: "var(--ink-1)" },
   ".cm-cursor": { borderLeftColor: "var(--ink-1)" },
-  ".cm-line": { padding: "0 16px 0 6px" },
+  ".cm-line": { padding: "0 16px 0 12px" },
+  ".cm-activeLine": { backgroundColor: "var(--fill)" },
+  ".cm-activeLineGutter": {
+    backgroundColor: "var(--sky-wash)",
+    color: "var(--sky-deep)",
+  },
   ".cm-gutters": {
-    backgroundColor: "transparent",
+    backgroundColor: "var(--sheet)",
     color: "var(--ink-3)",
-    border: "none",
+    borderRight: "1px solid var(--line)",
   },
   ".cm-lineNumbers .cm-gutterElement": {
-    padding: "0 10px 0 16px",
+    padding: "0 10px 0 12px",
     minWidth: "40px",
   },
   ".cm-selectionBackground, &.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground":
@@ -74,18 +83,41 @@ const look = EditorView.theme({
     outline: "1px solid var(--sky)",
   },
   ".cm-panels": {
+    flexShrink: 0,
+    maxHeight: "55%",
+    overflowY: "auto",
     backgroundColor: "var(--sheet)",
     color: "var(--ink-2)",
   },
   ".cm-panels.cm-panels-top": { borderBottom: "1px solid var(--line)" },
+  // CodeMirror inserts a line break before Replace in editable files.
+  // Keep the controls in normal inline flow so it holds at any width.
   ".cm-panel.cm-search": {
-    padding: "6px 28px 6px 12px",
+    padding: "4px 28px 4px 12px",
     font: "var(--text-small)",
-    "& label": { fontSize: "inherit", color: "var(--ink-2)" },
-    "& input, & button, & label": { margin: "2px 8px 2px 0" },
+    "& > .cm-textfield, & > .cm-button, & > label": {
+      margin: "2px 6px 2px 0",
+      verticalAlign: "middle",
+    },
+    "& label": {
+      display: "inline-flex",
+      alignItems: "center",
+      fontSize: "inherit",
+      gap: "4px",
+      color: "var(--ink-2)",
+      height: "26px",
+    },
+    "& input[type=checkbox]": { margin: 0, accentColor: "var(--sky)" },
+    "& .cm-textfield": {
+      width: "clamp(64px, 100% - 164px, 195px)",
+      height: "26px",
+    },
+    "& .cm-textfield:focus": { outline: "1px solid var(--sky)" },
+    "& .cm-button": { textTransform: "capitalize", fontWeight: "500" },
+    "& [name=close]:hover": { backgroundColor: "var(--fill)" },
     "& [name=close]": {
-      top: "6px",
-      right: "8px",
+      top: "8px",
+      right: "6px",
       width: "20px",
       height: "20px",
       borderRadius: "var(--r-chip)",
@@ -99,7 +131,8 @@ const look = EditorView.theme({
     color: "var(--ink-1)",
     border: "1px solid var(--line-2)",
     borderRadius: "var(--r-chip)",
-    padding: "2px 6px",
+    maxWidth: "100%",
+    padding: "4px 6px",
     font: "var(--text-small)",
   },
   ".cm-button": {
@@ -108,12 +141,13 @@ const look = EditorView.theme({
     color: "var(--ink-1)",
     border: "0",
     borderRadius: "var(--r-chip)",
-    padding: "3px 8px",
+    padding: "5px 8px",
+    "&:hover": { backgroundColor: "var(--fill-2)" },
     font: "var(--text-small)",
   },
 });
 
-// Three tones, as the code that an agent says has.
+// Keep punctuation quiet and make declarations, values and comments distinct.
 const colors = HighlightStyle.define([
   {
     tag: [
@@ -124,25 +158,20 @@ const colors = HighlightStyle.define([
       tags.typeName,
       tags.heading,
     ],
-    color: "var(--ink-1)",
+    color: "light-dark(#7443ae,#c9a1ff)",
     fontWeight: "500",
   },
   {
-    tag: [
-      tags.string,
-      tags.special(tags.string),
-      tags.regexp,
-      tags.number,
-      tags.bool,
-      tags.null,
-      tags.atom,
-      tags.link,
-    ],
+    tag: [tags.number, tags.bool, tags.null, tags.atom, tags.link],
     color: "var(--sky-deep)",
   },
   {
     tag: [tags.comment, tags.meta, tags.processingInstruction],
     color: "var(--ink-3)",
+  },
+  {
+    tag: [tags.string, tags.special(tags.string), tags.regexp],
+    color: "var(--green-ink)",
   },
   { tag: tags.emphasis, fontStyle: "italic" },
   { tag: tags.strong, fontWeight: "500" },
@@ -157,6 +186,8 @@ const colors = HighlightStyle.define([
 // put there, also the lines that are written.
 export class Editor {
   readonly #view: EditorView;
+  readonly language: string;
+  readonly #wrapping = new Compartment();
   readonly #locked = new Compartment();
   readonly #ends = new Compartment();
   #separator: string;
@@ -179,6 +210,9 @@ export class Editor {
         extensions: [
           this.#ends.of(EditorState.lineSeparator.of(this.#separator)),
           lineNumbers(),
+          highlightActiveLine(),
+          highlightActiveLineGutter(),
+          this.#wrapping.of([]),
           highlightSpecialChars(),
           history(),
           drawSelection(),
@@ -201,6 +235,15 @@ export class Editor {
             indentWithTab,
           ]),
           EditorView.updateListener.of((update) => {
+            if (update.docChanged || update.selectionSet) {
+              const { doc, selection } = update.state;
+              const line = doc.lineAt(selection.main.head);
+              told.position({
+                line: line.number,
+                column: selection.main.head - line.from + 1,
+                lines: doc.lines,
+              });
+            }
             if (update.docChanged && !this.#putting) {
               told.changed(update.state.sliceDoc());
             }
@@ -217,6 +260,8 @@ export class Editor {
       languages,
       name.endsWith(".ipynb") ? "notebook.json" : name,
     );
+    this.language = known?.name ?? "Plain text";
+    told.position({ line: 1, column: 1, lines: this.#view.state.doc.lines });
     void known?.load().then(
       (support) =>
         this.#view.dispatch({ effects: language.reconfigure(support) }),
@@ -265,6 +310,18 @@ export class Editor {
   // Whether the text can only be read.
   lock(locked: boolean) {
     this.#view.dispatch({ effects: this.#locked.reconfigure(lock(locked)) });
+  }
+
+  find() {
+    openSearchPanel(this.#view);
+  }
+
+  wrap(enabled: boolean) {
+    this.#view.dispatch({
+      effects: this.#wrapping.reconfigure(
+        enabled ? EditorView.lineWrapping : [],
+      ),
+    });
   }
 
   focus() {

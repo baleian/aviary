@@ -65,6 +65,11 @@ export class Terminals {
     return this.#held.get(session)?.told;
   }
 
+  // The screen lives with the shell, even while its panel is closed.
+  screen(session: string): Screen | undefined {
+    return this.#held.get(session)?.screen;
+  }
+
   // Opens a shell in the session's sandbox, for the person to type in,
   // unless one runs there or is being opened. A new shell has a screen
   // that is clear.
@@ -130,6 +135,7 @@ export class Terminals {
           (screen) => {
             if (held.dropped) return screen.dispose();
             held.screen = screen;
+            for (const changed of this.#watching) changed();
             for (const bytes of held.printed) screen.write(bytes);
             held.printed = [];
             // A shell that runs already learns how large its screen is.

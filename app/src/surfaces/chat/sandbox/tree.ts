@@ -1,7 +1,5 @@
-import { File, FileText, Folder, FolderOpen, Image } from "lucide-react";
 import { createContext, useContext } from "react";
 import { ApiError, type Entry } from "../../../client/api.ts";
-import { kindOf } from "../files/kind.ts";
 
 // What is given a name in the tree: an entry that gets another, or a new
 // file or directory in the directory.
@@ -21,6 +19,7 @@ export interface Tree {
   download: (path: string, entry: Entry) => void;
   // The file that is open beside the conversation, by its path.
   current?: string;
+  edited: ReadonlySet<string>;
   // What is being saved on the device, by its path.
   saving?: string;
   changes: boolean;
@@ -52,14 +51,6 @@ export function useTree(): Tree {
 // What an entry of the tree carries while it is dragged to another
 // directory, in the place of the files that are dragged from the device.
 export const dragged = "application/x-aviary-entry";
-
-// The mark of an entry: a directory, open or not, a picture, a text, or
-// another file.
-export function glyphOf(entry: Entry, open = false) {
-  if (entry.type === "directory") return open ? FolderOpen : Folder;
-  const { view } = kindOf(entry.name);
-  return view === "image" ? Image : view === "text" ? FileText : File;
-}
 
 // Why a directory, or what was found, could not be read.
 export function notRead(error: Error): string {
