@@ -14,7 +14,7 @@ a context over [A2A](./a2a.md), and its ID is that context's.
 | `GET /v1/sessions/{session}` | Returns the session. |
 | `PUT /v1/sessions/{session}` | Gives the session the body's `title`, of at most 200 characters, or takes its title away if it is empty, and returns the session. The body is a session, of which only `title` counts. |
 | `GET /v1/sessions/{session}/turns` | Lists the session's [turns](#turns), newest first, with what was said and done in each: `{"turns": […]}`. |
-| `GET /v1/sessions/{session}/events` | Streams the session's [events](#events) as server-sent events: the session as it changes, its turns as they are queued, how full its harness's context is, and how its sandbox is readied for a turn. |
+| `GET /v1/sessions/{session}/events` | Streams the session's [events](#events) as server-sent events: the session as it changes, its turns as they are queued, how full its harness's context is, how its sandbox is readied for a turn, and how much of the sandbox's CPU and memory is in use. |
 | `PUT /v1/sessions/{session}/mcp-servers/{server}` | Turns an [MCP server](#mcp-servers) of the agent's space on, with the body `{"enabled": true}`, or off, with `{"enabled": false}`, for the session's next turns, and returns the session. |
 | `DELETE /v1/sessions/{session}/mcp-servers` | Gives the session's next turns the agent's [MCP servers](#mcp-servers) again, and returns the session. |
 | `GET /v1/sessions/{session}/exec` | Runs a [command](#commands) in the session's sandbox over a WebSocket, such as a shell in a terminal. |
@@ -196,9 +196,10 @@ after it.
 `GET /v1/sessions/{session}/events` tells, as server-sent events, the
 session as it is and as it changes, each turn of the session as it is
 queued, those that others send too, how full the context of the session's
-harness is, and how the session's sandbox is readied for a turn. A client
-follows a turn that it did not send with A2A's `SubscribeToTask`, whose task
-has the turn's message in its `history`.
+harness is, how the session's sandbox is readied for a turn, and how much of
+the sandbox's CPU and memory is in use. A client follows a turn that it did
+not send with A2A's `SubscribeToTask`, whose task has the turn's message in
+its `history`.
 
 ```http
 event: session
@@ -215,6 +216,10 @@ data: {"task": "0193a8b0-5d2e-7c41-9f3a-2b6c8e1d4a70", "state": "waking"}
 id: 1733400004000-0
 event: context
 data: {"used": 18342, "size": 258400}
+
+id: 1733400006000-0
+event: resources
+data: {"cpu": {"used": 0.42, "limit": 2}, "memory": {"used": 1288490188, "limit": 2147483648}}
 ```
 
 A `session` event comes first, with the session as
@@ -247,10 +252,18 @@ then has `ready` once its harness is ready for the message, or `ended` if
 the turn ends before. Like the context, a new client gets the newest
 `sandbox` event after the first `session` event.
 
+A `resources` event tells how much of the sandbox's CPU and memory is in
+use, as the sandbox reports it every two seconds while a turn runs. `cpu`
+has the CPUs in use, `used`, where `0.5` is half of one, of the `limit`, the
+whole CPUs that the sandbox has. `memory` has both in bytes. Like the
+context, a new client gets the newest `resources` event after the first
+`session` event.
+
 A new client gets the events that come after it connects. One that comes
 back with the `Last-Event-ID` of the last event that it got gets the
-`task`, `context` and `sandbox` events that followed, while the session has
-had a turn within `events.retentionSeconds`, after the session as it is. A
+`task`, `context`, `sandbox` and `resources` events that followed, while the
+session has had a turn within `events.retentionSeconds`, after the session
+as it is. A
 turn that the log lost shows in the session's `last_turn`: read the turns
 again. The stream sends a comment when it has been silent for a while, and
 ends after about five minutes, so that the next one checks the caller's

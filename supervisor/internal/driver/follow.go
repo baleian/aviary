@@ -467,7 +467,8 @@ func (d *Driver) attempt(ctx, following context.Context, r *run, given bool) (*s
 	r.give()
 	err = runner.Start(following, turn.ID, sandbox.Turn{
 		Prompt: prompt, Instructions: turn.Instructions, Environment: set.environment, McpServers: set.servers,
-		BatchMilliseconds: d.config.Batch.Milliseconds(), Surfaces: set.surfaces, Action: actionOf(turn.Message),
+		BatchMilliseconds: d.config.Batch.Milliseconds(), ResourcesMilliseconds: reporting.Milliseconds(),
+		Surfaces: set.surfaces, Action: actionOf(turn.Message),
 	})
 	if errors.Is(err, sandbox.ErrBusy) {
 		// The runner still runs an earlier turn that the store records as
@@ -810,6 +811,10 @@ func (d *Driver) record(ctx context.Context, r *run, event sandbox.Event) (*endi
 		if err := d.tellContext(ctx, turn, data); err != nil {
 			return nil, err
 		}
+	case "resources.update":
+		if err := d.tellResources(ctx, turn, data); err != nil {
+			return nil, err
+		}
 	case "approval.requested", "approval.resolved", "surface.waiting", "surface.answered", "surface.cancelled":
 		var asked struct {
 			ID      string  `json:"id"`
@@ -857,6 +862,18 @@ func (d *Driver) tellContext(ctx context.Context, turn store.FollowedTurn, data 
 		return nil
 	}
 	return d.events.TellContext(ctx, turn.SessionID, told)
+}
+
+// tellResources tells the session's clients how much of the CPU and memory
+// of its sandbox is in use, as data, from the turn's runner, says. Data that
+// does not tell it is dropped, as tellContext drops it.
+func (d *Driver) tellResources(ctx context.Context, turn store.FollowedTurn, data json.RawMessage) error {
+	var told events.ResourcesTold
+	if json.Unmarshal(data, &told) != nil || told.CPU.Used < 0 || told.CPU.Limit < 0 {
+		slog.WarnContext(ctx, "drop resources that are none", "turn", turn.ID)
+		return nil
+	}
+	return d.events.TellResources(ctx, turn.SessionID, told)
 }
 
 // limit returns the turn's deadline, and the failure to report if the turn

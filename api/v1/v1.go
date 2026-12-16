@@ -423,6 +423,21 @@ type ContextWindow struct {
 	Size uint64 `json:"size,omitempty"`
 }
 
+// Resources is how much of the CPU and memory of a session's sandbox is in
+// use, of what the sandbox has, as the sandbox tells it while a turn runs:
+// CPUs, of which 0.5 is half of one, and bytes of memory. It is the data of
+// a resources event of GET /v1/sessions/{session}/events.
+type Resources struct {
+	CPU struct {
+		Used  float64 `json:"used"`
+		Limit float64 `json:"limit"`
+	} `json:"cpu"`
+	Memory struct {
+		Used  uint64 `json:"used"`
+		Limit uint64 `json:"limit"`
+	} `json:"memory"`
+}
+
 // SandboxEvent is the data of a sandbox event of GET
 // /v1/sessions/{session}/events: how a session's sandbox is readied for a
 // turn.

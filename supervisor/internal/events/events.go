@@ -29,6 +29,9 @@ const (
 	// SessionSandbox tells a session's stream how the session's sandbox is
 	// readied for a turn.
 	SessionSandbox = "session.sandbox"
+	// SessionResources tells a session's stream how much of the CPU and
+	// memory of the session's sandbox is in use.
+	SessionResources = "session.resources"
 	// TurnStarted reports that the turn's harness is ready for the message.
 	TurnStarted = "turn.started"
 	// TurnRewound reports that the turn's events follow again from the
@@ -136,6 +139,20 @@ type SandboxTold struct {
 	State string    `json:"state"`
 }
 
+// ResourcesTold is the data of a SessionResources event: how much of the CPU
+// and memory of the session's sandbox is in use, of what the sandbox has:
+// CPUs, of which 0.5 is half of one, and bytes of memory.
+type ResourcesTold struct {
+	CPU struct {
+		Used  float64 `json:"used"`
+		Limit float64 `json:"limit"`
+	} `json:"cpu"`
+	Memory struct {
+		Used  uint64 `json:"used"`
+		Limit uint64 `json:"limit"`
+	} `json:"memory"`
+}
+
 // TellSession tells the session's stream that the turn was queued.
 func (s *Streams) TellSession(ctx context.Context, sessionID uuid.UUID, told SessionTold) error {
 	return s.tell(ctx, sessionID, SessionTurn, told)
@@ -151,6 +168,12 @@ func (s *Streams) TellContext(ctx context.Context, sessionID uuid.UUID, told Con
 // turn.
 func (s *Streams) TellSandbox(ctx context.Context, sessionID uuid.UUID, told SandboxTold) error {
 	return s.tell(ctx, sessionID, SessionSandbox, told)
+}
+
+// TellResources tells the session's stream how much of the CPU and memory of
+// the session's sandbox is in use.
+func (s *Streams) TellResources(ctx context.Context, sessionID uuid.UUID, told ResourcesTold) error {
+	return s.tell(ctx, sessionID, SessionResources, told)
 }
 
 // tell appends an event to the session's stream. The log keeps the stream
