@@ -642,20 +642,54 @@ func (s *Store) TurnHarness(ctx context.Context, turnID uuid.UUID) (string, erro
 	return harness, err
 }
 
-// BeginWaiting records that the turn waits for a person from now. It does
-// nothing if the turn already waits or has ended.
-func (s *Store) BeginWaiting(ctx context.Context, turnID uuid.UUID) error {
-	return s.queries.BeginWaiting(ctx, turnID)
+// BeginWaiting records a new request without restarting an ongoing wait.
+// It reports whether the request was new.
+func (s *Store) BeginWaiting(ctx context.Context, turnID uuid.UUID, seq uint64, request string) (bool, error) {
+	n, err := s.queries.BeginWaiting(ctx, db.BeginWaitingParams{ID: turnID, EventSeq: int64(seq), RequestID: request})
+	return n != 0, err
 }
 
-// EndWaiting records that the turn no longer waits for a person, and returns
-// how long it waited this time. It reports false if the turn did not wait.
-func (s *Store) EndWaiting(ctx context.Context, turnID uuid.UUID) (time.Duration, bool, error) {
-	lasted, err := s.queries.EndWaiting(ctx, turnID)
+// Wait is the state before reading the log. Event is the latest request
+// or the runner event confirming that all requests have been resolved.
+type Wait struct {
+	turnID   uuid.UUID
+	revision string
+	Event    uint64
+	Active   bool
+}
+
+// Waiting returns the latest wait, including one that has already ended.
+func (s *Store) Waiting(ctx context.Context, turnID uuid.UUID) (Wait, error) {
+	row, err := s.queries.Waiting(ctx, turnID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Wait{}, nil
+	}
+	return Wait{turnID: turnID, revision: row.Revision, Event: uint64(row.EventSeq), Active: row.Active}, err
+}
+
+// RestoreWaiting records a request again after the log lost it. If the
+// turn changed in the meantime, the caller must check the log again.
+func (s *Store) RestoreWaiting(ctx context.Context, wait Wait, request string) (bool, error) {
+	n, err := s.queries.RestoreWaiting(ctx, db.RestoreWaitingParams{
+		ID: wait.turnID, Revision: wait.revision, EventSeq: int64(wait.Event), RequestID: request,
+	})
+	return n != 0, err
+}
+
+// EndWaiting ends the wait only if the caller saw its latest request and
+// the turn has not changed since. It returns the duration and whether this
+// call ended the wait.
+func (s *Store) EndWaiting(ctx context.Context, wait Wait, request string) (time.Duration, bool, error) {
+	lasted, err := s.queries.EndWaiting(ctx, db.EndWaitingParams{ID: wait.turnID, Revision: wait.revision, RequestID: request})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, false, nil
 	}
 	return seconds(lasted), err == nil, err
+}
+
+// ConfirmWaiting records that the runner has resolved all requests through seq.
+func (s *Store) ConfirmWaiting(ctx context.Context, turnID uuid.UUID, seq uint64) error {
+	return s.queries.ConfirmWaiting(ctx, db.ConfirmWaitingParams{ID: turnID, EventSeq: int64(seq)})
 }
 
 // Waited returns how long the turn has waited for people in all, including

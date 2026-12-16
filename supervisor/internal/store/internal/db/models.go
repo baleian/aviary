@@ -132,6 +132,8 @@ type Turn struct {
 	CancelledByIssuer  *string
 	CancelledBySubject *string
 	FailureData        []byte
+	WaitingEvent       *int64
+	WaitingRequest     *string
 }
 
 type TurnMessage struct {

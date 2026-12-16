@@ -220,13 +220,19 @@ func waitsOnSurface(asked []events.Asked) bool {
 // turn's events tell them. Once none of them waits for a person's answer,
 // the turn's wait is over.
 func (d *Driver) requests(ctx context.Context, r *run) ([]events.Asked, error) {
+	wait, err := d.store.Waiting(ctx, r.turn.ID)
+	if err != nil {
+		return nil, err
+	}
 	record, _, err := d.events.Record(ctx, r.turn.ID)
 	if err != nil {
 		return nil, err
 	}
 	asked := record.Asked()
-	if !unanswered(asked) {
-		lasted, waited, err := d.store.EndWaiting(ctx, r.turn.ID)
+	if wait.Active && len(asked) > 0 && !unanswered(asked) {
+		// Another request may already be waiting in the store but not
+		// yet visible in the log.
+		lasted, waited, err := d.store.EndWaiting(ctx, wait, asked[len(asked)-1].ID)
 		if err != nil {
 			return nil, err
 		}
@@ -842,12 +848,17 @@ func (d *Driver) record(ctx context.Context, r *run, event sandbox.Event) (*stor
 			return wrong, nil
 		}
 		if event.Name == "approval.requested" || event.Name == "surface.waiting" {
+			request := asked.ID
+			if surface {
+				request = *asked.Request
+			}
 			// Recorded before the event is passed on, so that the sandbox
 			// of a turn that a client sees waiting may sleep.
-			if err := d.store.BeginWaiting(ctx, turn.ID); err != nil {
+			waiting, err := d.beginWaiting(ctx, turn.ID, event.Seq, request)
+			if err != nil {
 				return nil, err
 			}
-			if surface {
+			if surface && waiting {
 				r.waitOnSurface(time.Now())
 			}
 			break
@@ -858,14 +869,44 @@ func (d *Driver) record(ctx context.Context, r *run, event sandbox.Event) (*stor
 		if surface {
 			r.waitOnSurface(time.Time{})
 		}
-		// The request may have been the last that a person had to answer.
-		_, err := d.requests(ctx, r)
-		return nil, err
+		// Only the runner's confirmations survive losing the log.
+		requests, err := d.requests(ctx, r)
+		if err != nil || len(requests) == 0 {
+			return nil, err
+		}
+		for _, request := range requests {
+			if !request.Resolved {
+				return nil, nil
+			}
+		}
+		return nil, d.store.ConfirmWaiting(ctx, turn.ID, event.Seq)
 	}
 	if !passed[event.Name] {
 		return nil, d.events.Receive(ctx, turn.ID, event.Seq, "", nil)
 	}
 	return nil, d.events.Receive(ctx, turn.ID, event.Seq, event.Name, data)
+}
+
+// beginWaiting distinguishes a late copy from a replay after log loss.
+// Only the next message missing from the log can restore the latest wait.
+// Receive handles any gap before that message.
+func (d *Driver) beginWaiting(ctx context.Context, turnID uuid.UUID, seq uint64, request string) (bool, error) {
+	if began, err := d.store.BeginWaiting(ctx, turnID, seq, request); err != nil || began {
+		return began, err
+	}
+	for {
+		wait, err := d.store.Waiting(ctx, turnID)
+		if err != nil || wait.Event != seq {
+			return false, err
+		}
+		received, err := d.events.Received(ctx, turnID)
+		if err != nil || received+1 != seq {
+			return false, err
+		}
+		if restored, err := d.store.RestoreWaiting(ctx, wait, request); err != nil || restored {
+			return restored, err
+		}
+	}
 }
 
 // tellContext tells the session's clients how full the context of its

@@ -1304,6 +1304,193 @@ func TestTheSandboxOfASessionThatHasEndedIsDeleted(t *testing.T) {
 // asks is the data of an approval.requested event.
 var asks = map[string]any{"id": "1", "options": []map[string]string{{"id": "once", "kind": "allow_once", "name": "Once"}}}
 
+// onRead runs a step after the last read of a turn's events, before the
+// caller acts on them.
+type onRead struct {
+	events.Log
+	step func()
+}
+
+func (l *onRead) Read(ctx context.Context, id uuid.UUID, after string, wait time.Duration) ([]events.Event, error) {
+	batch, err := l.Log.Read(ctx, id, after, wait)
+	if err == nil && len(batch) == 0 && l.step != nil {
+		step := l.step
+		l.step = nil
+		step()
+	}
+	return batch, err
+}
+
+// follow lets a test interleave runner events and reads of the same turn.
+func (i *installation) follow(log events.Log) (*Driver, *run, func(uint64, string, string)) {
+	i.t.Helper()
+	d := New(i.config, i.service, i.store, events.New(log, time.Hour), metrics.New(nil))
+	turn := i.send(d, i.session(store.Agent{}), "hello")
+	if _, err := i.store.DispatchTurn(ctx, turn.ID); err != nil {
+		i.t.Fatal(err)
+	}
+	followed, err := i.store.FollowTurn(ctx, turn.ID)
+	if err != nil {
+		i.t.Fatal(err)
+	}
+	r := &run{turn: followed, changed: make(chan struct{}, 1)}
+	tell := func(seq uint64, name, data string) {
+		i.t.Helper()
+		if end, err := d.record(ctx, r, sandbox.Event{Seq: seq, Name: name, Data: json.RawMessage(data)}); err != nil || end != nil {
+			i.t.Fatalf("record %s = %+v, %v", name, end, err)
+		}
+	}
+	return d, r, tell
+}
+
+func TestAnEarlierReadCannotEndANewerWait(t *testing.T) {
+	i := install(t)
+	log := &onRead{Log: i.log}
+	d, r, tell := i.follow(log)
+	check := func(want int) {
+		t.Helper()
+		if _, err := d.requests(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+		waiting, err := i.store.Sessions(ctx, []uuid.UUID{r.turn.AgentID}, store.Listing{Statuses: []string{"waiting"}, Limit: 1})
+		if err != nil || len(waiting) != want {
+			t.Errorf("waiting sessions = %d, %v, want %d", len(waiting), err, want)
+		}
+	}
+
+	// A check that saw no requests finishes after the first approval.
+	tell(1, "started", "{}")
+	log.step = func() { tell(2, "approval.requested", `{"id":"1"}`) }
+	check(1)
+
+	// A check that saw the answer to the approval misses a new request
+	// on a surface. Both requests belong to the same uninterrupted wait.
+	tell(3, "surface.update", `{"id":"mail","message":{}}`)
+	if err := i.events.Answer(ctx, r.turn.ID, "1", "once", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	log.step = func() { tell(4, "surface.waiting", `{"id":"mail","request":"2"}`) }
+	check(1)
+	tell(5, "approval.resolved", `{"id":"1"}`)
+	check(1)
+	tell(6, "surface.cancelled", `{"id":"mail","request":"2"}`)
+	check(0)
+	tell(4, "surface.waiting", `{"id":"mail","request":"2"}`)
+	if i.turn(r.turn.ID).WaitingSince != nil || !r.surfaceWait().IsZero() {
+		t.Error("a repeated surface request restarted the wait")
+	}
+}
+
+func TestARepeatedRequestOnlyRestoresALostWait(t *testing.T) {
+	i := install(t)
+	d, r, tell := i.follow(i.log)
+	id := r.turn.ID
+	request := func() { tell(2, "approval.requested", `{"id":"1"}`) }
+	tell(1, "started", "{}")
+	request()
+	if err := i.events.Answer(ctx, id, "1", "once", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.requests(ctx, r); err != nil {
+		t.Fatal(err)
+	}
+	if i.turn(id).WaitingSince != nil {
+		t.Fatal("the answer did not end the wait")
+	}
+	request()
+	if i.turn(id).WaitingSince != nil {
+		t.Error("a repeated request reopened an answered wait")
+	}
+
+	// The log loses the answer before the runner gets it. The runner
+	// still needs an answer when it sends the request again.
+	if err := i.events.Rewind(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	tell(1, "started", "{}")
+	request()
+	if i.turn(id).WaitingSince == nil {
+		t.Error("the replayed request did not restore the wait")
+	}
+	tell(3, "approval.resolved", `{"id":"1"}`)
+	request()
+	if i.turn(id).WaitingSince != nil {
+		t.Error("a late follower reopened a resolved wait")
+	}
+
+	// Once the runner has confirmed the answer, even rebuilding the log
+	// from scratch must not count the same wait twice.
+	i.lose(id)
+	tell(1, "started", "{}")
+	request()
+	if i.turn(id).WaitingSince != nil {
+		t.Error("replaying a resolved request started another wait")
+	}
+}
+
+func TestAnEarlierAnswerCannotEndARestoredWait(t *testing.T) {
+	i := install(t)
+	log := &onRead{Log: i.log}
+	d, r, tell := i.follow(log)
+	id := r.turn.ID
+	ask := func() {
+		tell(1, "started", "{}")
+		tell(2, "approval.requested", `{"id":"1"}`)
+	}
+	ask()
+	if err := i.events.Answer(ctx, id, "1", "once", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	// A follower reads the answer while another one handles it, loses
+	// the log before delivery and records the same request again.
+	log.step = func() {
+		if _, err := d.requests(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+		if err := i.events.Rewind(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+		ask()
+	}
+	if _, err := d.requests(ctx, r); err != nil {
+		t.Fatal(err)
+	}
+	if i.turn(id).WaitingSince == nil {
+		t.Error("an answer from before the rewind ended the restored wait")
+	}
+}
+
+func TestResolvingOneRequestDoesNotConfirmAnother(t *testing.T) {
+	i := install(t)
+	_, r, tell := i.follow(i.log)
+	id := r.turn.ID
+	ask := func() {
+		tell(1, "started", "{}")
+		tell(2, "approval.requested", `{"id":"1"}`)
+		tell(3, "surface.update", `{"id":"mail","message":{}}`)
+		tell(4, "surface.waiting", `{"id":"mail","request":"2"}`)
+	}
+	ask()
+	if err := i.events.Answer(ctx, id, "1", "once", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	// The surface call ends while the approval answer is still in the log.
+	tell(5, "surface.cancelled", `{"id":"mail","request":"2"}`)
+	if i.turn(id).WaitingSince != nil {
+		t.Fatal("the turn still waits after both requests were handled")
+	}
+	i.lose(id)
+	ask()
+	tell(5, "surface.cancelled", `{"id":"mail","request":"2"}`)
+	if i.turn(id).WaitingSince == nil {
+		t.Fatal("the surface cancellation hid the lost approval answer")
+	}
+	tell(6, "approval.resolved", `{"id":"1"}`)
+	if i.turn(id).WaitingSince != nil {
+		t.Error("the runner's confirmation did not end the restored wait")
+	}
+}
+
 func TestATurnThatWaitsForAPersonGoesOnWhenItIsToldSomething(t *testing.T) {
 	// The request is answered, or the turn is cancelled.
 	for _, answered := range []bool{true, false} {

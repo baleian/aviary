@@ -784,14 +784,14 @@ func TestIdleSandboxes(t *testing.T) {
 	waits := st.session()
 	st.sandbox(waits, "waits", store.SandboxAwake)
 	waiting := st.running(waits)
-	if err := st.BeginWaiting(ctx, waiting.ID); err != nil {
+	if _, err := st.BeginWaiting(ctx, waiting.ID, 2, "1"); err != nil {
 		t.Fatal(err)
 	}
 	st.queue(waits)
 	stopping := st.session()
 	st.sandbox(stopping, "stopping", store.SandboxAwake)
 	stopped := st.running(stopping)
-	if err := st.BeginWaiting(ctx, stopped.ID); err != nil {
+	if _, err := st.BeginWaiting(ctx, stopped.ID, 2, "1"); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := st.CancelTurn(ctx, stopped.ID, store.Person{}, ""); err != nil {

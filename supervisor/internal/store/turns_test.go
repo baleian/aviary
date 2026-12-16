@@ -770,6 +770,15 @@ func TestUsage(t *testing.T) {
 	}
 }
 
+func (st supervisor) wait(id uuid.UUID) store.Wait {
+	st.t.Helper()
+	wait, err := st.Waiting(ctx, id)
+	if err != nil {
+		st.t.Fatal(err)
+	}
+	return wait
+}
+
 // The time that a turn waits for people adds up over its waits, and a wait
 // that goes on when the turn ends is over.
 func TestWaiting(t *testing.T) {
@@ -779,10 +788,10 @@ func TestWaiting(t *testing.T) {
 	if waited, err := st.Waited(ctx, turn.ID); err != nil || waited != 0 {
 		t.Errorf("Waited before any wait = %s, %v", waited, err)
 	}
-	if _, waiting, err := st.EndWaiting(ctx, turn.ID); err != nil || waiting {
+	if _, waiting, err := st.EndWaiting(ctx, st.wait(turn.ID), "1"); err != nil || waiting {
 		t.Errorf("EndWaiting of a turn that does not wait = %t, %v", waiting, err)
 	}
-	if err := st.BeginWaiting(ctx, turn.ID); err != nil {
+	if _, err := st.BeginWaiting(ctx, turn.ID, 2, "1"); err != nil {
 		t.Fatal(err)
 	}
 	since := st.turn(turn.ID).WaitingSince
@@ -790,7 +799,7 @@ func TestWaiting(t *testing.T) {
 		t.Fatal("the turn does not wait")
 	}
 	// A wait that has begun keeps its beginning.
-	if err := st.another().BeginWaiting(ctx, turn.ID); err != nil {
+	if _, err := st.another().BeginWaiting(ctx, turn.ID, 2, "1"); err != nil {
 		t.Fatal(err)
 	}
 	if kept := st.turn(turn.ID).WaitingSince; kept == nil || !kept.Equal(*since) {
@@ -800,7 +809,7 @@ func TestWaiting(t *testing.T) {
 	if waited, err := st.Waited(ctx, turn.ID); err != nil || waited < time.Minute {
 		t.Errorf("Waited during a wait = %s, %v, want at least a minute", waited, err)
 	}
-	lasted, waiting, err := st.EndWaiting(ctx, turn.ID)
+	lasted, waiting, err := st.EndWaiting(ctx, st.wait(turn.ID), "1")
 	if err != nil || !waiting || lasted < time.Minute {
 		t.Errorf("EndWaiting = %s, %t, %v, want at least a minute", lasted, waiting, err)
 	}
@@ -808,7 +817,7 @@ func TestWaiting(t *testing.T) {
 		t.Errorf("WaitingSince after the wait = %v", kept.WaitingSince)
 	}
 
-	if err := st.BeginWaiting(ctx, turn.ID); err != nil {
+	if _, err := st.BeginWaiting(ctx, turn.ID, 5, "2"); err != nil {
 		t.Fatal(err)
 	}
 	storetest.Age(t, st.database, time.Minute, turn.ID)
@@ -818,7 +827,7 @@ func TestWaiting(t *testing.T) {
 	if waited, err := st.Waited(ctx, turn.ID); err != nil || waited < 2*time.Minute || waited > 3*time.Minute {
 		t.Errorf("Waited in all = %s, %v, want the two waits of a minute", waited, err)
 	}
-	if err := st.BeginWaiting(ctx, turn.ID); err != nil {
+	if _, err := st.BeginWaiting(ctx, turn.ID, 5, "2"); err != nil {
 		t.Fatal(err)
 	}
 	if kept := st.turn(turn.ID); kept.WaitingSince != nil {
@@ -826,6 +835,86 @@ func TestWaiting(t *testing.T) {
 	}
 	if _, err := st.Waited(ctx, uuid.New()); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("Waited of none: %v, want ErrNotFound", err)
+	}
+}
+
+func TestOnlyTheLatestRequestCanEndAWait(t *testing.T) {
+	t.Parallel()
+	first := open(t)
+	second := first.another()
+	turn := first.running(first.session())
+	if _, err := first.BeginWaiting(ctx, turn.ID, 2, "a"); err != nil {
+		t.Fatal(err)
+	}
+	storetest.Age(t, first.database, time.Minute, turn.ID)
+	since := first.turn(turn.ID).WaitingSince
+	if since == nil {
+		t.Fatal("the first request did not start a wait")
+	}
+	if _, err := second.BeginWaiting(ctx, turn.ID, 4, "b"); err != nil {
+		t.Fatal(err)
+	}
+	// The first follower retries the earlier request and acts on its answer.
+	if _, err := first.BeginWaiting(ctx, turn.ID, 2, "a"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ended, err := first.EndWaiting(ctx, first.wait(turn.ID), "a"); err != nil || ended {
+		t.Fatalf("older request ended the wait = %t, %v", ended, err)
+	}
+	if kept := second.turn(turn.ID).WaitingSince; kept == nil || !kept.Equal(*since) {
+		t.Fatalf("wait began at %v, want %v", kept, since)
+	}
+	if lasted, ended, err := second.EndWaiting(ctx, second.wait(turn.ID), "b"); err != nil || !ended || lasted < time.Minute {
+		t.Fatalf("latest request ended the wait = %s, %t, %v", lasted, ended, err)
+	}
+	if _, err := first.BeginWaiting(ctx, turn.ID, 4, "b"); err != nil {
+		t.Fatal(err)
+	}
+	if first.turn(turn.ID).WaitingSince != nil {
+		t.Error("a repeated request reopened the wait")
+	}
+	if _, ended, err := first.EndWaiting(ctx, first.wait(turn.ID), "b"); err != nil || ended {
+		t.Errorf("repeated answer ended the wait = %t, %v", ended, err)
+	}
+	if waited, err := first.Waited(ctx, turn.ID); err != nil || waited < time.Minute || waited >= 2*time.Minute {
+		t.Errorf("waited = %s, %v, want one minute", waited, err)
+	}
+}
+
+func TestEndWaitingAfterAnOlderSupervisor(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	turn := st.running(st.session())
+	storetest.Exec(t, st.database, "update turns set waiting_since = now() where id = $1", turn.ID)
+	if _, ended, err := st.EndWaiting(ctx, st.wait(turn.ID), "1"); err != nil || !ended {
+		t.Errorf("ended wait without a stored request ID = %t, %v", ended, err)
+	}
+}
+
+func TestRestoringAWaitRequiresTheSameTurnState(t *testing.T) {
+	t.Parallel()
+	first := open(t)
+	second := first.another()
+	id := first.running(first.session()).ID
+	if began, err := first.BeginWaiting(ctx, id, 2, "a"); err != nil || !began {
+		t.Fatalf("began = %t, %v", began, err)
+	}
+	since := first.turn(id).WaitingSince
+	before := first.wait(id)
+	if restored, err := second.RestoreWaiting(ctx, second.wait(id), "a"); err != nil || !restored {
+		t.Fatalf("restored = %t, %v", restored, err)
+	}
+	if kept := first.turn(id).WaitingSince; kept == nil || since == nil || !kept.Equal(*since) {
+		t.Fatalf("restoring the wait changed its beginning from %v to %v", since, kept)
+	}
+	if _, ended, err := first.EndWaiting(ctx, before, "a"); err != nil || ended {
+		t.Fatalf("a stale answer ended the restored wait = %t, %v", ended, err)
+	}
+	if _, ended, err := second.EndWaiting(ctx, second.wait(id), "a"); err != nil || !ended {
+		t.Fatalf("ended = %t, %v", ended, err)
+	}
+	if restored, err := first.RestoreWaiting(ctx, before, "a"); err != nil || restored {
+		t.Fatalf("a stale replay restored the wait = %t, %v", restored, err)
 	}
 }
 
@@ -869,7 +958,7 @@ func TestUnfinishedTurns(t *testing.T) {
 	if _, _, err := st.StartTurn(ctx, running.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.BeginWaiting(ctx, running.ID); err != nil {
+	if _, err := st.BeginWaiting(ctx, running.ID, 2, "1"); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := st.CancelTurn(ctx, dispatched.ID, store.Person{}, ""); err != nil {

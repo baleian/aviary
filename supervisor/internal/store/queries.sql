@@ -861,23 +861,44 @@ where session_id = @session_id and seq > @after::integer and seq < @before::inte
 update turns set forgotten_at = now(), forgotten_after = sqlc.narg(request)
 where id = @id and forgotten_at is null;
 
--- name: BeginWaiting :exec
--- Records that the turn waits for a person from now, unless it already
--- waits or has ended.
-update turns set waiting_since = now()
-where id = @id and waiting_since is null and ended_at is null;
+-- name: BeginWaiting :execrows
+-- Overlapping requests count as a single wait. An earlier follower may
+-- still be recording an older request.
+update turns set waiting_since = coalesce(waiting_since, now()),
+       waiting_event = @event_seq::bigint, waiting_request = @request_id::text
+where id = @id and ended_at is null
+  and (waiting_event is null or waiting_event < @event_seq::bigint);
+
+-- name: Waiting :one
+-- A replay can restore the same request with the same event number.
+-- Use the row version only across the read of the log, never as a cursor.
+select xmin::text as revision, coalesce(waiting_event, 0)::bigint as event_seq,
+       (waiting_since is not null)::boolean as active
+from turns where id = @id and ended_at is null;
+
+-- name: RestoreWaiting :execrows
+update turns set waiting_since = coalesce(waiting_since, now()), waiting_request = @request_id::text
+where id = @id and ended_at is null and waiting_event = @event_seq::bigint and xmin::text = @revision::text;
 
 -- name: EndWaiting :one
--- Records that the turn no longer waits, and returns the seconds that it
--- waited this time. It returns no row if the turn did not wait.
+-- A wait begun by an older Supervisor may have no request ID.
 with waiting as (
-    select id, waiting_since from turns where turns.id = @id and waiting_since is not null for update
+    select id, waiting_since from turns
+    where turns.id = @id and waiting_since is not null and xmin::text = @revision::text
+      and (waiting_request = @request_id::text or waiting_request is null)
+    for update
 )
-update turns set waiting_since = null,
+update turns set waiting_since = null, waiting_request = null,
        waited = turns.waited + extract(epoch from now() - waiting.waiting_since)::float8
 from waiting
 where turns.id = waiting.id
 returning extract(epoch from now() - waiting.waiting_since)::float8 as lasted;
+
+-- name: ConfirmWaiting :exec
+-- Once the runner has closed every request, none of them can need an
+-- answer on replay, even if the log loses the answers.
+update turns set waiting_event = @event_seq::bigint
+where id = @id and ended_at is null and waiting_since is null and waiting_event < @event_seq::bigint;
 
 -- name: Waited :one
 -- Returns the seconds that the turn has waited for people, including the
@@ -931,7 +952,7 @@ update turns set ended_at = now(), state = ending.state,
        failure_message = case when ending.state = 'failed' then nullif(@message::text, '') end,
        failure_data = case when ending.state = 'failed' then sqlc.narg(data)::jsonb end,
        waited = turns.waited + coalesce(extract(epoch from now() - turns.waiting_since), 0)::float8,
-       waiting_since = null
+       waiting_since = null, waiting_request = null, waiting_event = null
 from ending
 where turns.id = @id and turns.ended_at is null
 returning turns.*;
