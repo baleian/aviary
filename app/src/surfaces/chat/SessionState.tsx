@@ -1,15 +1,31 @@
-import type { Session } from "../../client/api.ts";
+import { stateLabels, type State } from "../overview/counts.ts";
 import { Dot } from "../../ui/Dot.tsx";
 import styles from "./SessionState.module.css";
 import { when } from "../../ui/when.ts";
 
-// At the end of a session's line: how its newest turn is, if it has not
-// ended well, or else when its newest message came.
-export function SessionState({ session }: { session: Session }) {
-  const turn = session.last_turn;
-  if (turn?.waiting) return <Dot state="waiting" />;
-  if (turn?.state === "running") return <Dot state="running" />;
-  if (turn?.state === "queued") return <Dot state="queued" />;
-  if (turn?.state === "failed") return <Dot state="failed" />;
-  return <span className={styles.when}>{when(session.active_at)}</span>;
+function dotOf(state: State) {
+  if (state === "idle" || state === "ended") return;
+  return state === "needs" || state === "waits" ? "waiting" : state;
+}
+
+// In the sidebar, idle and archived sessions show when they were active.
+export function SessionState({ state, at }: { state: State; at: string }) {
+  const dot = dotOf(state);
+  return dot ? (
+    <Dot state={dot} />
+  ) : (
+    <time dateTime={at} className={styles.when}>
+      {when(at)}
+    </time>
+  );
+}
+
+export function StatusLabel({ state }: { state: State }) {
+  const dot = dotOf(state);
+  return (
+    <span className={styles.status} data-state={state}>
+      {dot && <Dot state={dot} silent />}
+      {stateLabels[state]}
+    </span>
+  );
 }

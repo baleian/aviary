@@ -56,7 +56,9 @@ test("opens the settings of a space beside its name: what it is, and what its se
       .getAttribute("aria-current"),
   ).toBe("page");
   await user.click(sidebar().getByRole("button", { name: "Back to the app" }));
-  expect(await screen.findByText("backend-engineer")).toBeTruthy();
+  expect(
+    await within(screen.getByRole("main")).findByText("backend-engineer"),
+  ).toBeTruthy();
   expect(history.location.pathname).toBe("/s/platform/agents");
 });
 

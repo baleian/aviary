@@ -229,7 +229,9 @@ test("says how a turn that did not complete is", async () => {
     screen.getByText("The harness cannot use the MCP server issue-tracker"),
   ).toBeTruthy();
   await user.click(screen.getByRole("link", { name: /flaky on CI/ }));
-  expect(await screen.findByText("Queued")).toBeTruthy();
+  expect(
+    await within(screen.getByRole("main")).findByText("Queued"),
+  ).toBeTruthy();
   // Who stopped a turn, if it was someone else.
   await user.click(screen.getByRole("link", { name: /legacy export/ }));
   expect(await screen.findByText("Stopped by Jiwoo Han")).toBeTruthy();

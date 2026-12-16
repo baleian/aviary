@@ -41,6 +41,7 @@ import { useSeen } from "../../ui/seen.ts";
 import { Mark } from "../../ui/Mark.tsx";
 import sheet from "../../ui/sheet.module.css";
 import { agentsQuery } from "../agents/queries.ts";
+import { sessionTitle } from "../overview/counts.ts";
 import { Composer } from "./Composer.tsx";
 import styles from "./Conversation.module.css";
 import { useReadying, useSessionEvents } from "./events.ts";
@@ -301,7 +302,7 @@ export function Conversation() {
   return (
     <section
       className={`${sheet.sheet} ${styles.conversation}`}
-      aria-label={session.title || "Untitled"}
+      aria-label={sessionTitle(session)}
       data-width={width}
     >
       <header className={styles.head}>
