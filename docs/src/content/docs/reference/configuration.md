@@ -49,7 +49,7 @@ seconds or bytes is a whole number.
 | `runner.batchMilliseconds` | `0` | Milliseconds for which the runner gathers what an agent says or thinks before it reports it as one event. A model sends its text a token at a time, and every event is written to the event log and sent to each client that follows the turn. `0`: each piece is an event of its own. |
 | `sandbox.resources` | `limits: {cpu: "2", memory: 2Gi}` | The size of a sandbox on its worker, by its CPU and memory limits, both required. |
 | `sandbox.idleSeconds` | `300` | Seconds without a running turn after which a session is put to sleep. A turn that has waited this long for a person's answer sleeps too, and one that waits on a [surface](./api/a2a.md#surfaces) sleeps within seconds. `0`: a session sleeps only when another needs its room. |
-| `sandbox.retentionSeconds` | `0` | Seconds after its last message after which a session ends, and its sandbox is deleted. `0`: sessions end only when they are ended. |
+| `sandbox.retentionSeconds` | `0` | Seconds of inactivity before a session ends and its sandbox is deleted. The period starts when the session opens, including a [fork](./api/sessions.md#forks), and resets with each new message. `0` disables expiration. |
 | `sandbox.snapshotRetentionSeconds` | `2592000` | Seconds that the snapshot of an ended session's sandbox is kept after the sandbox is deleted, while the session can be [forked](./api/sessions.md#forks). `0`: the snapshot is deleted with the sandbox. |
 
 ## Egress

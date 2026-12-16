@@ -123,7 +123,8 @@ func (d *Driver) tend(ctx context.Context, session store.Session, made sandbox.S
 			return
 		}
 		slog.InfoContext(ctx, "sandbox of ended session deleted", "session", session.ID, "sandbox", made.Name)
-	case d.outlived(ctx, session):
+	case d.config.Retention > 0 && time.Since(session.ActiveAt) >= d.config.Retention &&
+		d.expireSession(ctx, session.ID, session.ActiveAt):
 	case made.State == sandbox.Lost:
 		d.lose(ctx, session)
 	case made.State == sandbox.Crashed:
@@ -133,27 +134,27 @@ func (d *Driver) tend(ctx context.Context, session store.Session, made sandbox.S
 	}
 }
 
-// outlived ends the session if its last message is older than Retention
-// and it has no turn that has not ended. It reports whether it tried.
-func (d *Driver) outlived(ctx context.Context, session store.Session) bool {
-	if d.config.Retention == 0 {
+// expireSession leaves a session alone if a message came since the check,
+// even if the new turn has already ended.
+func (d *Driver) expireSession(ctx context.Context, id uuid.UUID, lastActive time.Time) bool {
+	session, err := d.store.ExpireSession(ctx, id, lastActive)
+	if errors.Is(err, store.ErrSessionBusy) {
 		return false
 	}
-	last, err := d.store.Turns(ctx, session.ID, math.MaxInt32, 1)
 	if err != nil {
-		slog.ErrorContext(ctx, "read last turn of session", "session", session.ID, "error", err)
+		slog.ErrorContext(ctx, "end expired session", "session", id, "error", err)
 		return false
 	}
-	if len(last) == 0 || last[0].EndedAt == nil || !d.stale(last[0]) {
+	if session.EndedAt == nil {
 		return false
 	}
-	// A session that got a turn meanwhile is left to that turn.
-	switch _, err := d.endSession(ctx, session.ID, store.EndExpired); {
-	case err == nil:
-		slog.InfoContext(ctx, "session expired", "session", session.ID, "sandbox", session.Sandbox)
-	case !errors.Is(err, store.ErrSessionBusy):
-		slog.ErrorContext(ctx, "end expired session", "session", session.ID, "error", err)
+	if session.Sandbox != "" {
+		if err := d.discard(ctx, session, true); err != nil {
+			slog.ErrorContext(ctx, "delete sandbox of expired session", "session", id, "error", err)
+			return true
+		}
 	}
+	slog.InfoContext(ctx, "session expired", "session", id, "sandbox", session.Sandbox)
 	return true
 }
 

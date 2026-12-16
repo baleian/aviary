@@ -619,6 +619,14 @@ from session_mcp_servers as source where source.session_id = @from_session;
 -- Records that a message came to the session now.
 update sessions set active_at = greatest(active_at, now()) where id = @id;
 
+-- name: SessionInactiveBefore :one
+-- active_at already includes this turn and may include turns queued after it.
+select (sessions.created_at <= @since::timestamptz and not exists (
+    select from turns where turns.session_id = sessions.id
+      and turns.seq < @seq and turns.created_at > @since::timestamptz
+))::boolean as inactive
+from sessions where sessions.id = @session_id;
+
 -- name: LockSessionTurns :exec
 -- Waits for the advisory lock of the session's turns and holds it until the
 -- transaction ends, so that the messages that reach a session at once are

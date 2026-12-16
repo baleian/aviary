@@ -305,8 +305,8 @@ type Session struct {
 	// Title is the title that a client gave the session, if one gave it.
 	Title     string    `json:"title,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
-	// ActiveAt is when the newest message to the session came, by which a
-	// list with order=active orders the sessions.
+	// ActiveAt is when the newest message arrived, or when the fork opened
+	// if it has received none. Lists with order=active use this time.
 	ActiveAt time.Time  `json:"active_at"`
 	EndedAt  *time.Time `json:"ended_at,omitempty"`
 	// EndReason is "expired" for a session that ended because it was not

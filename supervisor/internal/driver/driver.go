@@ -85,9 +85,8 @@ type Config struct {
 	// before its sandbox is put to sleep. Zero keeps idle sandboxes awake
 	// until another sandbox needs their room or their worker goes away.
 	Idle time.Duration
-	// Retention is how long a session is kept after its last message. After
-	// that its sandbox is deleted, and the session ends. Zero keeps it until
-	// the session is ended.
+	// Retention is how long a session is kept after it opens or receives
+	// a message. Zero disables expiration.
 	Retention time.Duration
 	// SnapshotRetention is how long the snapshot of an ended session's sandbox
 	// is kept after the sandbox is deleted, from which the session can be
@@ -281,12 +280,7 @@ func (d *Driver) Cancel(ctx context.Context, id uuid.UUID, by store.Person, name
 // returned. The deletion is retried when the session is ended again, and at
 // every look at the sandboxes.
 func (d *Driver) EndSession(ctx context.Context, id uuid.UUID) (store.Session, error) {
-	return d.endSession(ctx, id, "")
-}
-
-// endSession ends the session for the reason, as EndSession does.
-func (d *Driver) endSession(ctx context.Context, id uuid.UUID, reason string) (store.Session, error) {
-	session, err := d.store.EndSession(ctx, id, reason)
+	session, err := d.store.EndSession(ctx, id, "")
 	if err != nil {
 		return session, err
 	}

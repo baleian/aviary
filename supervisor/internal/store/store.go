@@ -70,9 +70,8 @@ const (
 
 // End reasons for sessions that no caller ended.
 const (
-	// EndExpired is the end reason of a session whose last message is older
-	// than the installation keeps sandboxes: its sandbox was deleted with
-	// the agent's files.
+	// EndExpired is the end reason of a session that was inactive for
+	// the installation's retention period.
 	EndExpired = "expired"
 	// EndAgentDeleted is the end reason of a session whose agent was
 	// deleted.
@@ -238,7 +237,8 @@ type Session struct {
 	// Title is a display title. It is empty until the session has one.
 	Title     string
 	CreatedAt time.Time
-	// ActiveAt is when the newest message to the session came.
+	// ActiveAt starts at CreatedAt and advances when a message arrives.
+	// Turns copied into a fork keep their original times.
 	ActiveAt time.Time
 	EndedAt  *time.Time
 	// EndReason is EndExpired or EndAgentDeleted if the session ended for
@@ -375,9 +375,8 @@ const (
 	// FailureSandboxLost means that the session's sandbox was lost with the
 	// agent's files, or crashed and went back to its last snapshot.
 	FailureSandboxLost = "sandbox_lost"
-	// FailureSessionExpired means that the session's previous message is
-	// older than the installation keeps sandboxes and its sandbox is gone,
-	// with the agent's files: the session has ended.
+	// FailureSessionExpired means that the message arrived after the
+	// retention period and the session's sandbox was gone.
 	FailureSessionExpired = "session_expired"
 	// FailureMessageLost means that the store does not have the turn's
 	// message, so that the turn did not run: its sender sends it again.

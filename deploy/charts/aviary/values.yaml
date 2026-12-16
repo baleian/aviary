@@ -144,8 +144,8 @@ sandbox:
   # With 0, a session sleeps only when another sandbox needs its room or its
   # worker goes away.
   idleSeconds: 300
-  # Seconds after its last message after which a session ends, and its
-  # sandbox is deleted. 0 keeps a session until it is ended.
+  # Seconds of inactivity before a session ends and its sandbox is deleted.
+  # Opening a fork or receiving a message starts a new period. 0 disables expiration.
   retentionSeconds: 0
   # Seconds that the snapshot of an ended session's sandbox is kept after the
   # sandbox is deleted, in the object storage of snapshots. Until then the

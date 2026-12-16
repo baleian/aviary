@@ -96,7 +96,7 @@ first page.
 | --- | --- |
 | `title` | The title that a client gave the session, if one gave it. The Supervisor gives none: a client may take the session's first message, or the title that the harness gives the conversation in a [`session.update`](../extensions/activity/v1.md#the-events-of-a-stream) event. |
 | `owner` | Where callers [sign in](../../operate/sign-in.md#sessions), who opened the session: the `issuer` of its token, its `subject` there, and its `name`, as a turn's [`sender`](#turns) has them. |
-| `active_at` | When the newest message to the session came. |
+| `active_at` | When the newest message to the session came, or when the [fork](#forks) opened if it has received none. |
 | `ended_at` | When the session ended, if it has. |
 | `end_reason` | `expired` for a session that ended because it took no message for `sandbox.retentionSeconds`, and `agent_deleted` for one whose agent was deleted, as the agents of a deleted space are. Empty for a session that a client ended. |
 | `sandbox` | The state of the session's sandbox: `awake`, `asleep`, or `lost`, for a sandbox that is gone while the session goes on: its next turn gets a new one. Empty while the session has none. |
@@ -183,6 +183,10 @@ the session turned on or off. Its sandbox is made from a snapshot of the
 session's: the agent remembers the conversation and finds the files as they
 were. From then on, the two sessions go their own ways. An open session's
 sandbox is put to sleep, and the fork's sleeps until its first message.
+
+Copied turns keep their original timestamps. The fork's
+`sandbox.retentionSeconds` starts when the fork opens and resets with each
+new message, even if the original session's record has been deleted.
 
 A session forks only from its last turn, while none of its turns runs or
 waits. A session that has ended forks while its snapshot is kept, until its

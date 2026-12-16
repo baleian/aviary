@@ -4147,6 +4147,28 @@ func (q *Queries) SessionAgentIDs(ctx context.Context, arg SessionAgentIDsParams
 	return items, nil
 }
 
+const sessionInactiveBefore = `-- name: SessionInactiveBefore :one
+select (sessions.created_at <= $1::timestamptz and not exists (
+    select from turns where turns.session_id = sessions.id
+      and turns.seq < $2 and turns.created_at > $1::timestamptz
+))::boolean as inactive
+from sessions where sessions.id = $3
+`
+
+type SessionInactiveBeforeParams struct {
+	Since     time.Time
+	Seq       int32
+	SessionID uuid.UUID
+}
+
+// active_at already includes this turn and may include turns queued after it.
+func (q *Queries) SessionInactiveBefore(ctx context.Context, arg SessionInactiveBeforeParams) (bool, error) {
+	row := q.db.QueryRow(ctx, sessionInactiveBefore, arg.Since, arg.Seq, arg.SessionID)
+	var inactive bool
+	err := row.Scan(&inactive)
+	return inactive, err
+}
+
 const sessionMcpServerBound = `-- name: SessionMcpServerBound :one
 select exists (
     select from agent_mcp_servers

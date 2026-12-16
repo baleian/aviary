@@ -189,6 +189,16 @@ func (s *Store) SetSessionTitle(ctx context.Context, id uuid.UUID, title string)
 // is returned unchanged. EndSession returns ErrNotFound if there is no such
 // session, and ErrSessionBusy if it has an unfinished turn.
 func (s *Store) EndSession(ctx context.Context, id uuid.UUID, reason string) (Session, error) {
+	return s.endSession(ctx, id, reason, nil)
+}
+
+// ExpireSession ends the session as expired unless it has been active since
+// lastActive, in which case it returns the session unchanged.
+func (s *Store) ExpireSession(ctx context.Context, id uuid.UUID, lastActive time.Time) (Session, error) {
+	return s.endSession(ctx, id, EndExpired, &lastActive)
+}
+
+func (s *Store) endSession(ctx context.Context, id uuid.UUID, reason string, lastActive *time.Time) (Session, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return Session{}, err
@@ -204,7 +214,7 @@ func (s *Store) EndSession(ctx context.Context, id uuid.UUID, reason string) (Se
 	if err != nil {
 		return Session{}, err
 	}
-	if row.EndedAt != nil {
+	if row.EndedAt != nil || lastActive != nil && row.ActiveAt.After(*lastActive) {
 		return sessionFrom(row), nil
 	}
 	row, err = queries.EndSession(ctx, db.EndSessionParams{ID: id, Reason: reason})
@@ -215,6 +225,12 @@ func (s *Store) EndSession(ctx context.Context, id uuid.UUID, reason string) (Se
 		return Session{}, err
 	}
 	return sessionFrom(row), tx.Commit(ctx)
+}
+
+// SessionInactiveBefore reports whether, just before turn seq, the session
+// had been inactive since the given time. Opening a fork counts as activity.
+func (s *Store) SessionInactiveBefore(ctx context.Context, id uuid.UUID, seq int, since time.Time) (bool, error) {
+	return s.queries.SessionInactiveBefore(ctx, db.SessionInactiveBeforeParams{SessionID: id, Seq: int32(seq), Since: since})
 }
 
 // SessionFile is a file that a message of a session named, and the space of

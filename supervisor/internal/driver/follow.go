@@ -397,9 +397,13 @@ func (d *Driver) attempt(ctx, following context.Context, r *run, given bool) (*s
 			gone = "the session's sandbox is lost: " + seen.Message
 		}
 		slog.WarnContext(ctx, gone, "session", turn.SessionID, "sandbox", id)
+		expired, err := d.expired(following, turn)
+		if err != nil {
+			return nil, fmt.Errorf("check session retention: %w", err)
+		}
 		d.forget(ctx, turn.SessionID, id)
 		r.keep("")
-		if d.expired(ctx, turn) {
+		if expired {
 			r.giveUp(store.Failure{
 				Reason:  store.FailureSessionExpired,
 				Message: fmt.Sprintf("the session's previous message is older than %s and its sandbox is gone: the session has ended", d.config.Retention),
@@ -493,20 +497,13 @@ func (d *Driver) attempt(ctx, following context.Context, r *run, given bool) (*s
 	return runner, nil
 }
 
-// expired reports whether the session's previous turn is stale. A missing
-// sandbox has then expired, and the session ends.
-func (d *Driver) expired(ctx context.Context, turn store.FollowedTurn) bool {
-	before, err := d.store.Turns(ctx, turn.SessionID, turn.Seq, 1)
-	return err == nil && len(before) > 0 && d.stale(before[0])
-}
-
-// stale reports whether the turn was sent longer ago than Retention. If it
-// is the last turn of its session and the session's sandbox is gone, the
-// sandbox has expired. The time counts from when the turn was sent, which is
-// before the turn was given to the sandbox, so that a sandbox that expires is
-// not taken for one that was lost.
-func (d *Driver) stale(turn store.Turn) bool {
-	return d.config.Retention > 0 && time.Since(turn.CreatedAt) >= d.config.Retention
+// A missing sandbox expired only if the session was already past Retention
+// when the message arrived. Time in the queue does not count.
+func (d *Driver) expired(ctx context.Context, turn store.FollowedTurn) (bool, error) {
+	if d.config.Retention == 0 {
+		return false, nil
+	}
+	return d.store.SessionInactiveBefore(ctx, turn.SessionID, turn.Seq, turn.CreatedAt.Add(-d.config.Retention))
 }
 
 // awaken records that the session's sandbox is awake, once for the turn.
@@ -586,9 +583,7 @@ func (d *Driver) giveUp(ctx context.Context, r *run, failure store.Failure) {
 		}
 	}
 	if d.end(ctx, r.turn.ID, store.Outcome{Failure: failure}) && failure.Reason == store.FailureSessionExpired {
-		if _, err := d.endSession(ctx, r.turn.SessionID, store.EndExpired); err != nil {
-			slog.ErrorContext(ctx, "end session", "session", r.turn.SessionID, "error", err)
-		}
+		d.expireSession(ctx, r.turn.SessionID, r.turn.CreatedAt)
 	}
 }
 

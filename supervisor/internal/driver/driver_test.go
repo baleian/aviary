@@ -1601,6 +1601,118 @@ func TestATurnWhoseSandboxIsPutToSleepFails(t *testing.T) {
 	}
 }
 
+// ageSession moves the session and the given turns back together.
+func (i *installation) ageSession(id uuid.UUID, by time.Duration, turns ...uuid.UUID) {
+	i.t.Helper()
+	if len(turns) != 0 {
+		storetest.Age(i.t, i.database, by, turns...)
+	}
+	storetest.Exec(i.t, i.database, `update sessions
+		set created_at = created_at - $2::interval, active_at = active_at - $2::interval where id = $1`, id, by)
+}
+
+// The source's last message is older than Retention. Its snapshot is
+// still available, and its record goes away as soon as the fork opens.
+func forkOfOldSession(t *testing.T) (*installation, *Driver, store.Session) {
+	t.Helper()
+	i := install(t, func(config *Config) {
+		config.Retention = 24 * time.Hour
+		config.SnapshotRetention = 7 * 24 * time.Hour
+	})
+	driver := New(i.config, i.service, i.store, i.events, metrics.New(nil))
+	session := i.session(store.Agent{})
+	first := i.send(driver, session, "hello")
+	driver.dispatch(t.Context())
+	given := i.service.Turn(t)
+	given.Tell("started", started)
+	given.Tell("finished", finished)
+	i.recorded(first.ID)
+	i.ageSession(session.ID, 48*time.Hour, first.ID)
+	if _, err := driver.EndSession(ctx, session.ID); err != nil {
+		t.Fatal(err)
+	}
+	fork, err := driver.Fork(ctx, session.ID, store.Person{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.DeleteSession(ctx, session.ID); err != nil {
+		t.Fatal(err)
+	}
+	return i, driver, i.sessionOf(fork.ID)
+}
+
+func TestForkRetention(t *testing.T) {
+	i, driver, fork := forkOfOldSession(t)
+	turns, err := i.store.Turns(ctx, fork.ID, 2, 1)
+	if err != nil || len(turns) != 1 || !turns[0].CreatedAt.Before(fork.CreatedAt.Add(-i.config.Retention)) ||
+		!fork.ActiveAt.Equal(fork.CreatedAt) || fork.ForkedFrom != uuid.Nil {
+		t.Fatalf("fork = %+v, history = %+v, %v", fork, turns, err)
+	}
+	driver.look(ctx)
+	if kept := i.sessionOf(fork.ID); kept.EndedAt != nil || i.service.State(fork.Sandbox) != sandbox.Asleep {
+		t.Fatalf("first look ended the new fork: %+v", kept)
+	}
+	i.ageSession(fork.ID, 25*time.Hour)
+	driver.look(ctx)
+	if kept := i.sessionOf(fork.ID); kept.EndReason != store.EndExpired || kept.Sandbox != "" || kept.Snapshot == "" {
+		t.Errorf("unused fork after Retention = %+v, want it expired with its snapshot kept", kept)
+	}
+}
+
+// A message arrives and its turn ends between listing sessions and
+// comparing them with their sandboxes.
+func TestForkRetentionAfterANewMessage(t *testing.T) {
+	i, driver, fork := forkOfOldSession(t)
+	i.ageSession(fork.ID, 25*time.Hour)
+	listed := i.sessionOf(fork.ID)
+	next := i.send(driver, &fork, "go on")
+	if _, err := driver.Cancel(ctx, next.ID, store.Person{}, ""); err != nil {
+		t.Fatal(err)
+	}
+	driver.compare(ctx, []store.Session{listed})
+	driver.look(ctx)
+	if kept := i.sessionOf(fork.ID); kept.EndedAt != nil || !kept.ActiveAt.Equal(next.CreatedAt) {
+		t.Errorf("fork that just received a message = %+v, want it still open", kept)
+	}
+	i.service.Lose(fork.Sandbox)
+	again := i.send(driver, &fork, "try again")
+	driver.dispatch(t.Context())
+	given := i.service.Turn(t)
+	given.Tell("started", started)
+	given.Tell("finished", finished)
+	if ended := i.ended(again.ID); ended.State != store.TurnCompleted {
+		t.Errorf("turn after a recent message = %+v, want completed", ended)
+	}
+}
+
+func TestForkRetentionWithALostSandbox(t *testing.T) {
+	i, driver, fork := forkOfOldSession(t)
+	i.service.Lose(fork.Sandbox)
+	next := i.send(driver, &fork, "go on")
+	// The message arrived in time, but waited longer than Retention in the queue.
+	i.ageSession(fork.ID, 25*time.Hour, next.ID)
+	driver.look(ctx)
+	driver.dispatch(t.Context())
+	given := i.service.Turn(t)
+	given.Tell("started", started)
+	given.Tell("finished", finished)
+	if ended := i.ended(next.ID); ended.State != store.TurnCompleted {
+		t.Errorf("the fork did not continue in a new sandbox: %+v", ended)
+	}
+}
+
+func TestForkAfterRetentionWithALostSandbox(t *testing.T) {
+	i, driver, fork := forkOfOldSession(t)
+	i.ageSession(fork.ID, 25*time.Hour)
+	i.service.Lose(fork.Sandbox)
+	next := i.send(driver, &fork, "too late")
+	driver.dispatch(t.Context())
+	if ended := i.ended(next.ID); !failed(ended, store.FailureSessionExpired) {
+		t.Errorf("turn after Retention = %+v, want session_expired", ended)
+	}
+	i.eventually("the fork expires", func() bool { return i.sessionOf(fork.ID).EndReason == store.EndExpired })
+}
+
 func TestASessionThatIsNotUsedForLongerThanRetentionEnds(t *testing.T) {
 	i := install(t, func(config *Config) {
 		config.Retention = time.Hour
@@ -1626,7 +1738,7 @@ func TestASessionThatIsNotUsedForLongerThanRetentionEnds(t *testing.T) {
 	i.ended(second.ID)
 
 	// Two hours later, the session ends, and its sandbox is deleted.
-	storetest.Age(i.t, i.database, 2*time.Hour, first.ID, second.ID)
+	i.ageSession(session.ID, 2*time.Hour, first.ID, second.ID)
 	i.eventually("the session has ended", func() bool { return i.sessionOf(session.ID).EndedAt != nil })
 	if reason := i.sessionOf(session.ID).EndReason; reason != store.EndExpired {
 		t.Errorf("end reason of the session = %q, want expired", reason)
@@ -1655,7 +1767,7 @@ func TestAMessageAfterRetentionEndsASessionWhoseSandboxIsGone(t *testing.T) {
 	given.Tell("finished", finished)
 	i.ended(first.ID)
 
-	storetest.Age(i.t, i.database, 2*time.Hour, first.ID)
+	i.ageSession(session.ID, 2*time.Hour, first.ID)
 	i.service.Lose(given.Sandbox)
 	second := i.send(driver, session, "are you there")
 	const why = "the session's previous message is older than 1h0m0s and its sandbox is gone: the session has ended"
@@ -1699,7 +1811,7 @@ func TestASessionEndsAfterRetention(t *testing.T) {
 	if expired(session) {
 		t.Fatal("a session that was used lately expired")
 	}
-	storetest.Age(i.t, i.database, 2*time.Hour, turn)
+	i.ageSession(session.ID, 2*time.Hour, turn)
 	driver.look(ctx)
 	if _, there := i.service.Made()[name]; !expired(session) || there {
 		t.Errorf("session not used for longer than Retention = %+v, its sandbox is there: %t; want it ended as expired, without a sandbox", i.sessionOf(session.ID), there)
@@ -1713,7 +1825,7 @@ func TestASessionEndsAfterRetention(t *testing.T) {
 	if kept := i.sessionOf(session.ID); kept.EndedAt != nil || kept.SandboxState != store.SandboxLost {
 		t.Errorf("session whose sandbox is gone early = %+v, want it to go on with its sandbox recorded as lost", kept)
 	}
-	storetest.Age(i.t, i.database, 2*time.Hour, turn)
+	i.ageSession(session.ID, 2*time.Hour, turn)
 	driver.look(ctx)
 	if !expired(session) {
 		t.Errorf("unused session whose sandbox is lost = %+v, want it ended as expired, without a sandbox", i.sessionOf(session.ID))
