@@ -1,0 +1,117 @@
+package driver
+
+import (
+	"context"
+	"log/slog"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+// A follower reserves a turn locally from before the claim until after
+// release. Its ID belongs to this attempt, so a late Leave cannot release
+// a later lease held by the same Supervisor.
+type follower struct {
+	turnID, id uuid.UUID
+	// Protected by Driver.mu. Only set while the lease needs renewal.
+	cancel context.CancelFunc
+	// Keep cancellations and answers that arrive during the claim.
+	stop, answers chan struct{}
+}
+
+func (d *Driver) lease() time.Duration {
+	return 3 * d.config.Sweep
+}
+
+func (d *Driver) follow(ctx context.Context, turnID uuid.UUID) {
+	d.mu.Lock()
+	if d.following[turnID] != nil || ctx.Err() != nil {
+		d.mu.Unlock()
+		return
+	}
+	f := &follower{
+		turnID: turnID, id: uuid.New(),
+		stop: make(chan struct{}, 1), answers: make(chan struct{}, 1),
+	}
+	d.following[turnID] = f
+	d.mu.Unlock()
+
+	mine, err := d.events.Follow(ctx, turnID, f.id, d.lease())
+	if err != nil {
+		slog.ErrorContext(ctx, "claim turn lease", "turn", turnID, "error", err)
+		// A lost reply may have left the lease in the log.
+		d.release(ctx, f)
+		return
+	}
+	if !mine {
+		d.forgetFollower(f)
+		return
+	}
+	if ctx.Err() != nil {
+		d.release(ctx, f)
+		return
+	}
+	following, cancel := context.WithCancel(ctx)
+	d.mu.Lock()
+	f.cancel = cancel
+	d.mu.Unlock()
+	go func() {
+		defer d.release(ctx, f)
+		defer cancel()
+		d.run(following, f)
+	}()
+}
+
+func (d *Driver) release(ctx context.Context, f *follower) {
+	d.mu.Lock()
+	f.cancel = nil
+	d.mu.Unlock()
+	// Release even on shutdown so another Supervisor can take over.
+	leaving, done := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer done()
+	if err := d.events.Leave(leaving, f.turnID, f.id); err != nil {
+		slog.ErrorContext(ctx, "release turn lease", "turn", f.turnID, "error", err)
+	}
+	d.forgetFollower(f)
+}
+
+func (d *Driver) forgetFollower(f *follower) {
+	d.mu.Lock()
+	if d.following[f.turnID] == f {
+		delete(d.following, f.turnID)
+	}
+	d.mu.Unlock()
+}
+
+func (d *Driver) renew(ctx context.Context) {
+	d.mu.Lock()
+	mine := make([]*follower, 0, len(d.following))
+	for _, f := range d.following {
+		if f.cancel != nil {
+			mine = append(mine, f)
+		}
+	}
+	d.mu.Unlock()
+	for _, f := range mine {
+		held, err := d.events.Renew(ctx, f.turnID, f.id, d.lease())
+		if err != nil {
+			slog.ErrorContext(ctx, "renew turn lease", "turn", f.turnID, "error", err)
+		} else if !held {
+			d.mu.Lock()
+			cancel := f.cancel
+			d.mu.Unlock()
+			if cancel != nil {
+				slog.WarnContext(ctx, "turn lease lost", "turn", f.turnID)
+				cancel()
+			}
+		}
+	}
+}
+
+func (d *Driver) tell(turnID uuid.UUID, what func(*follower) chan struct{}) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if f := d.following[turnID]; f != nil {
+		poke(what(f))
+	}
+}

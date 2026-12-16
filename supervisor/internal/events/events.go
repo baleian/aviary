@@ -241,6 +241,11 @@ func (s *Streams) Follow(ctx context.Context, turnID, follower uuid.UUID, lease 
 	return s.log.Follow(ctx, turnID, follower, lease)
 }
 
+// Renew extends follower's lease and reports whether it still held the turn.
+func (s *Streams) Renew(ctx context.Context, turnID, follower uuid.UUID, lease time.Duration) (bool, error) {
+	return s.log.Renew(ctx, turnID, follower, lease)
+}
+
 // Leave releases follower's lease on the turn when it is done with the turn
 // or stops, so that the next Supervisor that asks can follow it at once.
 func (s *Streams) Leave(ctx context.Context, turnID, follower uuid.UUID) error {

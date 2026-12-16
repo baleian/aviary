@@ -208,6 +208,18 @@ func (l *Log) Follow(_ context.Context, turnID, follower uuid.UUID, length time.
 	return true, nil
 }
 
+func (l *Log) Renew(_ context.Context, turnID, follower uuid.UUID, length time.Duration) (bool, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := time.Now()
+	held := l.followed[turnID]
+	if held.follower != follower || !held.until.After(now) {
+		return false, nil
+	}
+	l.followed[turnID] = lease{follower: follower, until: now.Add(length)}
+	return true, nil
+}
+
 func (l *Log) Leave(_ context.Context, turnID, follower uuid.UUID) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()

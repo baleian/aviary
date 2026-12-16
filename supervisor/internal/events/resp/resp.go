@@ -57,6 +57,12 @@ redis.call('SET', KEYS[1], ARGV[1], 'PX', ARGV[2])
 return 1
 `)
 
+// renew extends a lease only while ARGV[1] holds it.
+var renew = valkey.NewLuaScript(`
+if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
+return redis.call('PEXPIRE', KEYS[1], ARGV[2])
+`)
+
 // leave releases the lease if ARGV[1] holds it.
 var leave = valkey.NewLuaScript(`
 if redis.call('GET', KEYS[1]) == ARGV[1] then redis.call('DEL', KEYS[1]) end
@@ -161,9 +167,17 @@ func (l *log) Expire(ctx context.Context, turnID uuid.UUID, after time.Duration)
 }
 
 func (l *log) Follow(ctx context.Context, turnID, follower uuid.UUID, lease time.Duration) (bool, error) {
+	return l.lease(ctx, follow, turnID, follower, lease)
+}
+
+func (l *log) Renew(ctx context.Context, turnID, follower uuid.UUID, lease time.Duration) (bool, error) {
+	return l.lease(ctx, renew, turnID, follower, lease)
+}
+
+func (l *log) lease(ctx context.Context, script *valkey.Lua, turnID, follower uuid.UUID, lease time.Duration) (bool, error) {
 	// PX requires a positive number of milliseconds.
 	milliseconds := max(lease.Milliseconds(), 1)
-	given, err := follow.Exec(ctx, l.client, []string{followerKey(turnID)},
+	given, err := script.Exec(ctx, l.client, []string{followerKey(turnID)},
 		[]string{follower.String(), strconv.FormatInt(milliseconds, 10)}).AsInt64()
 	return given == 1, err
 }

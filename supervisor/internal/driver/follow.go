@@ -21,7 +21,7 @@ import (
 // run is the state of a turn that this Supervisor follows.
 type run struct {
 	turn       store.FollowedTurn
-	told       *orders
+	follower   *follower
 	dispatched time.Time
 	// changed is signaled when the deadline moves, and asked when the turn
 	// is cancelled. roused is signaled when an answer or a cancellation may
@@ -83,7 +83,8 @@ func (d *Driver) again() time.Duration {
 // turn to its runner and records the runner's events until the turn ends.
 // If ctx is done or the turn is left before that, the next Supervisor to
 // follow the turn continues from what was recorded.
-func (d *Driver) run(ctx context.Context, turnID uuid.UUID, told *orders) {
+func (d *Driver) run(ctx context.Context, f *follower) {
+	turnID := f.turnID
 	turn, err := d.store.FollowTurn(ctx, turnID)
 	switch {
 	case errors.Is(err, store.ErrTurnEnded), errors.Is(err, store.ErrNotFound):
@@ -105,7 +106,7 @@ func (d *Driver) run(ctx context.Context, turnID uuid.UUID, told *orders) {
 	// would run it a second time.
 	given := received > 0 || turn.StartedAt != nil
 	r := &run{
-		turn: turn, told: told, dispatched: time.Now().Add(-turn.Dispatched),
+		turn: turn, follower: f, dispatched: time.Now().Add(-turn.Dispatched),
 		changed: make(chan struct{}, 1), asked: make(chan struct{}, 1), roused: make(chan struct{}, 1),
 		sandbox: turn.Sandbox, given: given, started: turn.StartedAt != nil,
 	}
@@ -167,7 +168,7 @@ func (d *Driver) watch(following context.Context, leave context.CancelFunc, r *r
 				return
 			}
 		case <-r.changed:
-		case <-r.told.stop:
+		case <-r.follower.stop:
 			// If this fails, the next sweep signals stop again.
 			if runner := r.stop(); runner != nil {
 				err := runner.Cancel(following, r.turn.ID)
@@ -176,7 +177,7 @@ func (d *Driver) watch(following context.Context, leave context.CancelFunc, r *r
 				}
 			}
 			poke(r.roused)
-		case <-r.told.answers:
+		case <-r.follower.answers:
 			d.answer(following, r)
 		}
 		timer.Stop()
@@ -657,7 +658,7 @@ func (d *Driver) read(ctx, following context.Context, r *run, runner *sandbox.Ru
 		case errors.Is(err, events.ErrGap):
 			// Only the Supervisor that holds the lease records the turn
 			// again, so that two of them do not undo each other's work.
-			mine, err := d.events.Follow(following, turn.ID, d.id, d.lease())
+			mine, err := d.events.Follow(following, turn.ID, r.follower.id, d.lease())
 			switch {
 			case err != nil:
 				slog.WarnContext(ctx, "claim turn lease", "turn", turn.ID, "error", err)
@@ -723,7 +724,7 @@ func (d *Driver) rouse(ctx context.Context, r *run, id string) {
 		}
 		// An answer that came while the sandbox slept may not have reached
 		// the runner.
-		poke(r.told.answers)
+		poke(r.follower.answers)
 	}
 }
 
@@ -1012,9 +1013,9 @@ func (r *run) reach(runner *sandbox.Runner) {
 	stopping := !r.stopping.IsZero()
 	r.mu.Unlock()
 	if stopping {
-		poke(r.told.stop)
+		poke(r.follower.stop)
 	}
-	poke(r.told.answers)
+	poke(r.follower.answers)
 }
 
 func (r *run) reached() *sandbox.Runner {

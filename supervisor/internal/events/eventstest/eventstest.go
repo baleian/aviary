@@ -348,6 +348,13 @@ func Run(t *testing.T, open func(t *testing.T) events.Log) {
 			}
 			return given
 		}
+		renew := func(follower uuid.UUID, lease time.Duration, want bool) {
+			t.Helper()
+			if held, err := log.Renew(ctx, turn, follower, lease); err != nil || held != want {
+				t.Fatalf("Renew = %t, %v, want %t", held, err, want)
+			}
+		}
+		renew(one, time.Minute, false)
 		if !follows(log, one, time.Minute) {
 			t.Fatal("Follow of an unfollowed turn = false")
 		}
@@ -365,16 +372,16 @@ func Run(t *testing.T, open func(t *testing.T) events.Log) {
 		}
 
 		// Once a lease expires, another Supervisor gets the turn.
-		if !follows(log, one, 20*time.Millisecond) {
-			t.Fatal("holder could not renew the lease")
-		}
+		renew(one, 20*time.Millisecond, true)
 		time.Sleep(100 * time.Millisecond)
+		renew(one, time.Minute, false)
 		if !follows(open(t), other, time.Minute) {
 			t.Error("expired lease was not granted to another follower")
 		}
 		if follows(log, one, time.Minute) {
 			t.Error("former holder got the lease back")
 		}
+		renew(one, time.Minute, false)
 
 		// Leave by a Supervisor that does not hold the lease does nothing.
 		// Leave by the holder releases it at once.
@@ -387,6 +394,7 @@ func Run(t *testing.T, open func(t *testing.T) events.Log) {
 		if err := log.Leave(ctx, turn, other); err != nil {
 			t.Fatal(err)
 		}
+		renew(other, time.Minute, false)
 		if !follows(open(t), one, time.Minute) {
 			t.Error("lease was not granted after the holder left")
 		}

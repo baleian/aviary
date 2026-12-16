@@ -136,9 +136,7 @@ type Config struct {
 }
 
 type Driver struct {
-	config Config
-	// id identifies this Supervisor in the leases of the turns it follows.
-	id        uuid.UUID
+	config    Config
 	sandboxes Sandboxes
 	store     *store.Store
 	events    *events.Streams
@@ -147,19 +145,10 @@ type Driver struct {
 	sweeps    int
 
 	mu        sync.Mutex
-	following map[uuid.UUID]*orders
+	following map[uuid.UUID]*follower
 	// sandboxTold is how this Supervisor told that the sandbox of each turn
 	// is readied, for the turns that are queued or that it follows.
 	sandboxTold map[uuid.UUID]string
-}
-
-// orders signal the goroutine that follows a turn.
-type orders struct {
-	// leave stops following the turn.
-	leave context.CancelFunc
-	// stop is signaled when the turn is cancelled, and answers when one of
-	// its approval requests may have been answered.
-	stop, answers chan struct{}
 }
 
 // New returns a Driver that runs turns in sandboxes.
@@ -174,8 +163,8 @@ func New(config Config, sandboxes Sandboxes, st *store.Store, ev *events.Streams
 		config.SurfaceAwake = SurfaceAwake
 	}
 	return &Driver{
-		config: config, id: uuid.New(), sandboxes: sandboxes, store: st, events: ev, metrics: m,
-		wake: make(chan struct{}, 1), following: map[uuid.UUID]*orders{}, sandboxTold: map[uuid.UUID]string{},
+		config: config, sandboxes: sandboxes, store: st, events: ev, metrics: m,
+		wake: make(chan struct{}, 1), following: map[uuid.UUID]*follower{}, sandboxTold: map[uuid.UUID]string{},
 	}
 }
 
@@ -384,10 +373,10 @@ func (d *Driver) discard(ctx context.Context, session store.Session, keep bool) 
 // Supervisor is gone.
 func (d *Driver) Run(ctx context.Context) {
 	go d.events.WatchCancels(ctx, func(turnID uuid.UUID) {
-		d.tell(turnID, func(told *orders) chan struct{} { return told.stop })
+		d.tell(turnID, func(f *follower) chan struct{} { return f.stop })
 	})
 	go d.events.WatchAnswers(ctx, func(turnID uuid.UUID) {
-		d.tell(turnID, func(told *orders) chan struct{} { return told.answers })
+		d.tell(turnID, func(f *follower) chan struct{} { return f.answers })
 	})
 	// Dispatching waits for sandboxes to wake up, which must not hold up
 	// the sweeps that renew the leases of the turns.
@@ -601,12 +590,6 @@ func (d *Driver) expire(ctx context.Context) {
 	}
 }
 
-// lease is how long a turn stays this Supervisor's after it claims the turn.
-// Every sweep renews the claim.
-func (d *Driver) lease() time.Duration {
-	return 3 * d.config.Sweep
-}
-
 // lookEvery is the number of sweeps per look at the sandboxes, and at the
 // records of the turns that have ended.
 const lookEvery = 6
@@ -624,24 +607,7 @@ func (d *Driver) sweep(ctx context.Context) {
 		d.rewrite(ctx)
 		d.prune(ctx)
 	}
-	d.mu.Lock()
-	mine := make(map[uuid.UUID]*orders, len(d.following))
-	for turnID, told := range d.following {
-		mine[turnID] = told
-	}
-	d.mu.Unlock()
-	for turnID, told := range mine {
-		still, err := d.events.Follow(ctx, turnID, d.id, d.lease())
-		if err != nil {
-			slog.ErrorContext(ctx, "renew turn lease", "turn", turnID, "error", err)
-		} else if !still {
-			// The lease lapsed and another Supervisor took the turn over.
-			// Events are recorded once even while both follow it, so leaving
-			// is enough.
-			slog.WarnContext(ctx, "turn taken over by another supervisor", "turn", turnID)
-			told.leave()
-		}
-	}
+	d.renew(ctx)
 	turns, err := d.store.DispatchedTurns(ctx)
 	if err != nil {
 		slog.ErrorContext(ctx, "read dispatched turns", "error", err)
@@ -650,62 +616,12 @@ func (d *Driver) sweep(ctx context.Context) {
 	for _, turn := range turns {
 		d.follow(ctx, turn.ID)
 		if turn.Cancelling > 0 {
-			d.tell(turn.ID, func(told *orders) chan struct{} { return told.stop })
+			d.tell(turn.ID, func(f *follower) chan struct{} { return f.stop })
 		}
 		if turn.Waiting {
-			d.tell(turn.ID, func(told *orders) chan struct{} { return told.answers })
+			d.tell(turn.ID, func(f *follower) chan struct{} { return f.answers })
 		}
 	}
-}
-
-// tell signals the channel that what selects, if this Supervisor follows the
-// turn.
-func (d *Driver) tell(turnID uuid.UUID, what func(*orders) chan struct{}) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if told, mine := d.following[turnID]; mine {
-		poke(what(told))
-	}
-}
-
-// follow starts following the turn, unless this or another Supervisor
-// already does.
-func (d *Driver) follow(ctx context.Context, turnID uuid.UUID) {
-	d.mu.Lock()
-	_, mine := d.following[turnID]
-	d.mu.Unlock()
-	if mine {
-		return
-	}
-	mine, err := d.events.Follow(ctx, turnID, d.id, d.lease())
-	if err != nil {
-		slog.ErrorContext(ctx, "claim turn lease", "turn", turnID, "error", err)
-		return
-	}
-	if !mine {
-		return
-	}
-	following, leave := context.WithCancel(ctx)
-	told := &orders{leave: leave, stop: make(chan struct{}, 1), answers: make(chan struct{}, 1)}
-	d.mu.Lock()
-	d.following[turnID] = told
-	d.mu.Unlock()
-	go func() {
-		defer func() {
-			leave()
-			d.mu.Lock()
-			delete(d.following, turnID)
-			d.mu.Unlock()
-			// Release the lease even if ctx is done, so that another
-			// Supervisor can take the turn over at once.
-			leaving, done := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			defer done()
-			if err := d.events.Leave(leaving, turnID, d.id); err != nil {
-				slog.ErrorContext(ctx, "release turn lease", "turn", turnID, "error", err)
-			}
-		}()
-		d.run(following, turnID, told)
-	}()
 }
 
 // end ends the turn and reports whether it has ended, by this call or an

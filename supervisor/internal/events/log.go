@@ -51,6 +51,9 @@ type Log interface {
 	// renews it if follower does. While a lease is held, no other follower
 	// gets it, even when several ask at once.
 	Follow(ctx context.Context, turnID, follower uuid.UUID, lease time.Duration) (bool, error)
+	// Renew extends an existing lease only if follower still holds it.
+	// A delayed renewal must not reclaim a turn after Leave.
+	Renew(ctx context.Context, turnID, follower uuid.UUID, lease time.Duration) (bool, error)
 	// Leave releases follower's lease on the turn, so that the next follower
 	// that asks gets it at once. It does nothing if follower does not hold
 	// the lease.
