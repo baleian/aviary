@@ -17,24 +17,12 @@ export interface Target {
   shares?: string;
 }
 
-// Where a panel would go, and what shows it: the half of the panel that it
-// would share, or a line where it would open between parts and push them
-// aside.
-export interface Found {
-  target: Target;
-  box: Box;
-  line: boolean;
-}
-
 // How far into the panels an edge of the workspace takes what is dropped,
 // how far out of them, past the edge, and how far on each side of a gap
 // between parts, in pixels.
 const edge = 16;
 const margin = 8;
 const reach = 12;
-
-// How thick the line is that shows where a part would open.
-const thick = 4;
 
 // Where the panel goes if it is dropped at the point, by the boxes that the
 // panels of the arrangement are in. At an edge of the workspace it goes
@@ -47,11 +35,11 @@ export function targetAt(
   name: string,
   x: number,
   y: number,
-): Found | undefined {
-  const found = (target: Target, box: Box, line: boolean) =>
+): Target | undefined {
+  const found = (target: Target) =>
     written(placed(layout, name, target.at, target.side)) === written(layout)
       ? undefined
-      : { target, box, line };
+      : target;
   const all = around(shown(layout).flatMap((panel) => boxes[panel] ?? []));
   const right = all.left + all.width;
   const bottom = all.top + all.height;
@@ -70,26 +58,7 @@ export function targetAt(
     ["top", y - all.top],
     ["bottom", bottom - y],
   ]);
-  if (distance < edge) {
-    // A line in the margin past the edge.
-    const outside = margin / 2 + thick / 2;
-    const box =
-      side === "left" || side === "right"
-        ? {
-            left:
-              side === "left" ? all.left - outside : right + outside - thick,
-            top: all.top,
-            width: thick,
-            height: all.height,
-          }
-        : {
-            left: all.left,
-            top: side === "top" ? all.top - outside : bottom + outside - thick,
-            width: all.width,
-            height: thick,
-          };
-    return found({ at: [], side }, box, true);
-  }
+  if (distance < edge) return found({ at: [], side });
 
   const gap = gapsOf(layout, boxes)
     .map((gap) => ({ ...gap, distance: gap.row ? x - gap.at : y - gap.at }))
@@ -102,16 +71,7 @@ export function targetAt(
     )
     .sort((one, other) => Math.abs(one.distance) - Math.abs(other.distance))
     .at(0);
-  if (gap) {
-    const box = gap.row
-      ? { ...gap.box, left: gap.at - thick / 2, width: thick }
-      : { ...gap.box, top: gap.at - thick / 2, height: thick };
-    return found(
-      { at: gap.after, side: gap.row ? "right" : "bottom" },
-      box,
-      true,
-    );
-  }
+  if (gap) return found({ at: gap.after, side: gap.row ? "right" : "bottom" });
 
   const over = shown(layout).find((panel) => {
     const box = boxes[panel];
@@ -133,23 +93,7 @@ export function targetAt(
     ["top", down],
     ["bottom", 1 - down],
   ]);
-  const half =
-    on === "left" || on === "right"
-      ? {
-          ...box,
-          left: on === "left" ? box.left : box.left + box.width / 2,
-          width: box.width / 2,
-        }
-      : {
-          ...box,
-          top: on === "top" ? box.top : box.top + box.height / 2,
-          height: box.height / 2,
-        };
-  return found(
-    { at: pathOf(layout, over)!, side: on, shares: over },
-    half,
-    false,
-  );
+  return found({ at: pathOf(layout, over)!, side: on, shares: over });
 }
 
 function nearest(sides: [Side, number][]): [Side, number] {

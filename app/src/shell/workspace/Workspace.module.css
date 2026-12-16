@@ -16,6 +16,7 @@
 }
 
 /* Where a panel is, and where what it shows is drawn: they fill the pane. */
+.group,
 .slot,
 .home {
   display: flex;
@@ -25,16 +26,32 @@
   min-height: 0;
 }
 
+.slot {
+  container: slot / inline-size;
+  &:focus {
+    outline: none;
+  }
+  &:focus-visible {
+    outline: 2px solid var(--sky);
+    outline-offset: -2px;
+  }
+}
+.group {
+  container: pane / inline-size;
+  background: var(--sheet);
+}
+.group:has(> .tabs) {
+  --panel-head-height: 46px;
+}
 /* The panel that is dragged, where it was. */
 .slot[data-moving] {
-  opacity: 0.4;
+  opacity: 0.5;
   transition: opacity var(--fast) var(--ease);
 }
 
 /* Where what a panel shows waits as it moves: laid out as large as the
    workspace, and not seen. */
 .park {
-  visibility: hidden;
   position: absolute;
   inset: 0;
   display: flex;
@@ -59,6 +76,26 @@
     height: 8px;
   }
 
+  &::before {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    translate: -50% -50%;
+    background: var(--line-2);
+    border-radius: 99px;
+    width: 3px;
+    height: 26px;
+  }
+  &[aria-orientation="horizontal"]::before {
+    width: 26px;
+    height: 3px;
+  }
+  &:hover::before,
+  &:focus-visible::before,
+  &[data-separator="active"]::before {
+    background: var(--sky);
+  }
   /* A line in the gap while the pointer or the keyboard is on it. */
   &::after {
     position: absolute;
@@ -94,21 +131,76 @@
 }
 .tabs {
   display: flex;
-  gap: 6px;
+  gap: 4px;
+  align-items: center;
+  height: 40px;
+  padding: 0 8px;
   flex: none;
-  padding: 6px 12px;
   overflow-x: auto;
+  scrollbar-width: none;
+  background: var(--sheet);
   border-bottom: 1px solid var(--line);
   button {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex: none;
     border: 0;
-    padding: 6px 12px;
-    border-radius: 7px;
+    height: 28px;
+    padding: 0 9px;
+    border-radius: var(--r-control);
     background: none;
-    color: var(--ink-2);
     font: 540 13px/18px var(--sans);
+    color: var(--ink-2);
+    &:hover {
+      background: var(--fill);
+    }
+    &[aria-pressed="true"] {
+      color: var(--sky-deep);
+      background: var(--sky-wash);
+    }
   }
-  button[aria-pressed="true"] {
-    background: var(--sky-wash);
-    color: var(--sky-deep);
+}
+/* Shorten the inactive tabs first so the entire group stays reachable. */
+@container pane (width < 590px) {
+  .tabs[data-count="6"] {
+    --inactive: none;
   }
+}
+@container pane (width < 500px) {
+  .tabs[data-count="5"] {
+    --inactive: none;
+  }
+}
+@container pane (width < 408px) {
+  .tabs[data-count="4"] {
+    --inactive: none;
+  }
+}
+@container pane (width < 310px) {
+  .tabs[data-count="3"] {
+    --inactive: none;
+  }
+  .tabs {
+    gap: 2px;
+    padding: 0 5px;
+  }
+  .tabs button {
+    padding: 0 7px;
+  }
+}
+.tabs button[aria-pressed="false"] span {
+  display: var(--inactive, inline);
+}
+.tabs button[aria-pressed="true"] {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.tabs button span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tabs button svg {
+  flex: none;
 }

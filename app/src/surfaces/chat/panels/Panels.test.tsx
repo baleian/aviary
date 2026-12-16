@@ -403,8 +403,10 @@ test("keeps a session's shell while another session shows, where no terminal ope
   expect(sockets[0]!.socket.readyState).toBe(3);
 });
 
-test("keeps an unsent message while switching panels on a narrow screen", async () => {
-  // happy-dom does not lay out the split. Give its observer a phone width.
+// happy-dom doesn't size the workspace. Simulate the area remaining after
+// the sidebar, without changing the sizes of the individual split panes.
+function viewport(width: number, height: number) {
+  let resize: (width: number, height: number) => void;
   vi.stubGlobal(
     "ResizeObserver",
     class extends ResizeObserver {
@@ -415,14 +417,61 @@ test("keeps an unsent message while switching panels on a narrow screen", async 
       }
       override observe(target: Element) {
         if (!target.classList.contains(styles.workspace!)) return;
-        const entry = {
-          target,
-          contentRect: new DOMRect(0, 0, 390, 760),
-        } as ResizeObserverEntry;
-        this.notify([entry], this);
+        resize = (width, height) => {
+          const entry = {
+            target,
+            contentRect: new DOMRect(0, 0, width, height),
+          } as ResizeObserverEntry;
+          this.notify([entry], this);
+        };
+        resize(width, height);
       }
     },
   );
+  return (width: number, height: number) => act(() => resize(width, height));
+}
+
+test("reflows open panels across desktops until the person chooses a position", async () => {
+  const resize = viewport(1628, 1080);
+  const user = userEvent.setup();
+  const on = device();
+  const { sockets } = open(`/s/default/chat/${lunch.id}`, { on });
+  const chat = within(
+    await screen.findByRole("region", { name: "점심 메뉴 추천" }),
+  );
+  await user.click(chat.getByRole("button", { name: "Changes" }));
+  await user.click(chat.getByRole("button", { name: "Terminal" }));
+  await screen.findByText("Connected");
+  const order = () =>
+    Array.from(document.querySelectorAll("[data-slot]"), (el) =>
+      el.getAttribute("data-slot"),
+    );
+  const standard = ["chat", "terminal", "changes", "session"];
+  expect(order()).toEqual(standard);
+  const saved = on.settings.read("aviary.settings");
+  resize(2268, 1440);
+  expect(order()).toEqual(["chat", "changes", "terminal", "session"]);
+  resize(3548, 2160);
+  expect(order()).toEqual(["chat", "changes", "terminal", "session"]);
+  resize(1628, 1080);
+  expect(order()).toEqual(standard);
+  expect(on.settings.read("aviary.settings")).toBe(saved);
+  const terminal = within(screen.getByRole("region", { name: "Terminal" }));
+  await user.click(terminal.getByRole("button", { name: "Move" }));
+  await user.click(
+    await screen.findByRole("menuitem", { name: "Move under Session" }),
+  );
+  expect(JSON.parse(on.settings.read("aviary.settings")!)).toMatchObject({
+    autoPanels: false,
+    panels: "chat|changes|session,terminal",
+  });
+  resize(2268, 1440);
+  expect(order()).toEqual(["chat", "changes", "session", "terminal"]);
+  expect(sockets).toHaveLength(1);
+});
+
+test("keeps an unsent message while switching panels on a narrow screen", async () => {
+  viewport(390, 760);
   const user = userEvent.setup();
   open(`/s/default/chat/${lunch.id}`);
   const tabs = within(
@@ -472,4 +521,77 @@ test("searches and copies the terminal's output without sending the search to th
   );
   expect(await navigator.clipboard.readText()).toBe(output);
   expect(view.output()).toBe(output);
+});
+
+test("maximizes a panel without saving the temporary view and restores focus to a draft", async () => {
+  const user = userEvent.setup();
+  const on = device();
+  const panels = "chat|session";
+  const sizes = { "w:session": 360 };
+  on.settings.write("aviary.settings", JSON.stringify({ panels, sizes }));
+  open(`/s/default/chat/${lunch.id}`, { on });
+  const message = await screen.findByRole<HTMLTextAreaElement>("textbox", {
+    name: "Message assistant",
+  });
+  await user.type(message, "a draft");
+  const keys = async (key: string) =>
+    user.keyboard(`{Alt>}{Shift>}{${key}}{/Shift}{/Alt}`);
+  await keys("Enter");
+  expect(screen.queryByRole("separator")).toBeNull();
+  expect(screen.getByRole("button", { name: "Restore layout" })).toBeTruthy();
+  expect(document.activeElement).toBe(message);
+  await keys("ArrowRight");
+  const session = await screen.findByRole("region", { name: "Session" });
+  await user.click(
+    within(session).getByRole("button", { name: "Restore layout" }),
+  );
+  expect(screen.getByRole("separator")).toBeTruthy();
+  expect(JSON.parse(on.settings.read("aviary.settings")!)).toMatchObject({
+    panels,
+    sizes,
+  });
+  await keys("ArrowLeft");
+  expect(document.activeElement).toBe(message);
+  expect(message.value).toBe("a draft");
+  await keys("w");
+  expect(screen.getByRole("separator")).toBeTruthy();
+  await keys("ArrowRight");
+  await keys("w");
+  expect(screen.queryByRole("region", { name: "Session" })).toBeNull();
+  expect(document.activeElement).toBe(message);
+});
+
+test("resets only panel positions, closed locations and sizes, leaving the shell running", async () => {
+  const user = userEvent.setup();
+  const on = device();
+  on.settings.write(
+    "aviary.settings",
+    JSON.stringify({
+      panels: "chat",
+      closed: { terminal: "bottom chat" },
+      sizes: { "h:terminal": 280 },
+      width: "full",
+    }),
+  );
+  const { sockets } = open(`/s/default/chat/${lunch.id}`, { on });
+  const chat = within(
+    await screen.findByRole("region", { name: "점심 메뉴 추천" }),
+  );
+  await user.click(chat.getByRole("button", { name: "Terminal" }));
+  await screen.findByText("Connected");
+  await user.click(chat.getByRole("button", { name: "Panel layout" }));
+  await user.click(
+    await screen.findByRole("menuitem", { name: "Reset layout" }),
+  );
+  expect(await screen.findByRole("region", { name: "Session" })).toBeTruthy();
+  expect(screen.queryByRole("region", { name: "Terminal" })).toBeNull();
+  expect(JSON.parse(on.settings.read("aviary.settings")!)).toMatchObject({
+    panels: "",
+    closed: {},
+    sizes: {},
+    width: "full",
+  });
+  await user.click(chat.getByRole("button", { name: "Terminal" }));
+  expect(await screen.findByText("Connected")).toBeTruthy();
+  expect(sockets).toHaveLength(1);
 });

@@ -60,6 +60,7 @@ export class Screen {
   readonly #themed: MutationObserver;
   readonly #scheme = matchMedia("(prefers-color-scheme: dark)");
   #opened = false;
+  #frame?: number;
   // Whether the person is to type on the screen once it is drawn.
   #focusing = false;
 
@@ -91,7 +92,15 @@ export class Screen {
     });
     // The screen fits its host whenever the host has a size: once it is in
     // the document, and as the panel around it is resized.
-    this.#sized = new ResizeObserver(() => this.#fitted());
+    // A window resize can move the screen into another split in this
+    // same frame. Fit the settled host once, skipping intermediary sizes.
+    this.#sized = new ResizeObserver(() => {
+      if (this.#frame !== undefined) return;
+      this.#frame = requestAnimationFrame(() => {
+        this.#frame = undefined;
+        this.#fitted();
+      });
+    });
     this.#sized.observe(host);
     // The colors follow the theme, the person's or the device's.
     this.#themed = new MutationObserver(this.#restyle);
@@ -187,6 +196,7 @@ export class Screen {
 
   dispose() {
     this.#sized.disconnect();
+    if (this.#frame !== undefined) cancelAnimationFrame(this.#frame);
     this.#themed.disconnect();
     this.#scheme.removeEventListener("change", this.#restyle);
     this.#terminal.dispose();

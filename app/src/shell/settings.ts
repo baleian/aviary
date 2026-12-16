@@ -24,6 +24,9 @@ export interface Settings {
   // side and what is one under another, as in "chat|session,files" and
   // "chat,(terminal|changes)". Empty until they arrange them.
   panels: string;
+  // With automatic placement, the saved layout only determines which
+  // panels are open. A move pins their positions across window sizes.
+  autoPanels: boolean;
   // The sizes of the parts of the arrangement, in pixels: the width of a
   // part of a row, or the height of a part of a column, by the panels in
   // it, as "w:session" and "h:session+files".
@@ -45,6 +48,7 @@ const defaults: Settings = {
   width: "column",
   agents: {},
   panels: "",
+  autoPanels: true,
   sizes: {},
   closed: {},
   folded: [],
@@ -103,6 +107,8 @@ export function readSettings(platform: Platform): Settings {
         Array.isArray(ids) && ids.every((id) => typeof id === "string"),
     ),
     panels: typeof panels === "string" ? panels : defaults.panels,
+    // Keep the positions of layouts saved before automatic placement.
+    autoPanels: !panels || kept.autoPanels === true,
     sizes: record(sizes, (size): size is number => Number.isFinite(size)),
     closed: record(closed, (name) => typeof name === "string"),
     folded: Array.isArray(folded)

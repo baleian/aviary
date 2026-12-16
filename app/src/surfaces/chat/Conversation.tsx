@@ -33,7 +33,7 @@ import {
 import { actsIn } from "../../shell/roles.ts";
 import { useSettings } from "../../shell/settings.ts";
 import { usePanel } from "../../shell/workspace/arrangement.ts";
-import { Grip } from "../../shell/workspace/PanelTools.tsx";
+import { PanelTools } from "../../shell/workspace/PanelTools.tsx";
 import { Dot } from "../../ui/Dot.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { IconButton } from "../../ui/IconButton.tsx";
@@ -391,7 +391,7 @@ export function Conversation() {
             pressed={info}
             onClick={toggleInfo}
           />
-          <Grip name="chat" />
+          <PanelTools name="chat" />
         </span>
       </header>
       <div className={styles.history}>

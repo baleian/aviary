@@ -11,7 +11,7 @@ import { useLayoutEffect, useRef } from "react";
 import { useApi, useDraft, useMe } from "../../shell/queries.ts";
 import { useSettings } from "../../shell/settings.ts";
 import { usePanel } from "../../shell/workspace/arrangement.ts";
-import { Grip } from "../../shell/workspace/PanelTools.tsx";
+import { PanelTools } from "../../shell/workspace/PanelTools.tsx";
 import { Dot } from "../../ui/Dot.tsx";
 import { IconButton } from "../../ui/IconButton.tsx";
 import { Mark } from "../../ui/Mark.tsx";
@@ -116,7 +116,7 @@ export function Forking() {
             pressed={info}
             onClick={toggleInfo}
           />
-          <Grip name="chat" />
+          <PanelTools name="chat" />
         </span>
       </header>
       <div className={styles.thread} ref={thread}>

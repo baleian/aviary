@@ -1,3 +1,4 @@
+import type { LucideIcon } from "lucide-react";
 import { createContext, type PointerEvent, useContext } from "react";
 import { type Layout, shown } from "./layout.ts";
 
@@ -7,9 +8,16 @@ import { type Layout, shown } from "./layout.ts";
 export interface Arrangement {
   layout: Layout;
   titles: Record<string, string>;
-  focused?: string;
-  focusPanel?: (name: string) => void;
-  arrange: (layout: Layout, moved?: string) => void;
+  main: string;
+  icons: Record<string, LucideIcon>;
+  visible: string[];
+  compact: boolean;
+  maximized?: string;
+  maximize: (name: string) => void;
+  focusPanel: (name: string) => void;
+  cycle: (name: string, step: number) => void;
+  reset: () => void;
+  arrange: (layout: Layout, moved: string) => void;
   close: (name: string) => void;
   open: (name: string) => void;
   drag: (name: string, press: PointerEvent<HTMLElement>) => void;
@@ -25,13 +33,13 @@ export function useArrangement(): Arrangement {
 
 // Whether the surface shows the panel, and what closes it or opens it.
 export function usePanel(name: string): [boolean, () => void] {
-  const { layout, open, close, focused, focusPanel } = useArrangement();
+  const { layout, open, close, visible, focusPanel } = useArrangement();
   const showing = shown(layout).includes(name);
   return [
-    showing && (!focused || focused === name),
+    visible.includes(name),
     () => {
       if (!showing) open(name);
-      else if (focusPanel) focusPanel(name);
+      else if (!visible.includes(name)) focusPanel(name);
       else close(name);
     },
   ];
