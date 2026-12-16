@@ -163,33 +163,31 @@ func (a *api) listSessions(w http.ResponseWriter, r *http.Request) error {
 // parameter agent, which a request may repeat, it lists the sessions of
 // those agents alone.
 func (a *api) listSpaceSessions(w http.ResponseWriter, r *http.Request) error {
+	ids, err := a.sessionAgents(r)
+	if err != nil {
+		return err
+	}
+	return a.respondSessions(w, r, ids)
+}
+
+// sessionAgents restricts both the list and its statistics to the same
+// agents, after checking access to the space.
+func (a *api) sessionAgents(r *http.Request) ([]uuid.UUID, error) {
 	space, err := a.store.SpaceNamed(r.Context(), r.PathValue("space"))
 	if errors.Is(err, store.ErrNotFound) {
-		return noSpace(r.PathValue("space"))
+		return nil, noSpace(r.PathValue("space"))
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := a.mayInNamed(r.Context(), space.ID, memberRole); err != nil {
-		return err
-	}
-	agents, err := a.store.Agents(r.Context(), space.ID)
-	if err != nil {
-		return err
+		return nil, err
 	}
 	asked, err := queryIDs(r, "agent")
 	if err != nil {
-		return err
+		return nil, err
 	}
-	ids := make([]uuid.UUID, 0, len(agents))
-	for _, agent := range agents {
-		// The agents that the request names are of the space, or have no
-		// sessions in its list.
-		if asked == nil || slices.Contains(asked, agent.ID) {
-			ids = append(ids, agent.ID)
-		}
-	}
-	return a.respondSessions(w, r, ids)
+	return a.store.SessionAgentIDs(r.Context(), space.ID, asked)
 }
 
 // respondSessions responds with the sessions of the agents, newest first, a

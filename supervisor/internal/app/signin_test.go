@@ -298,6 +298,7 @@ func TestRolesInSpaces(t *testing.T) {
 		{member, "GET", "/v1/agents/" + agent.ID, http.StatusOK},
 		{stranger, "GET", "/v1/agents/" + agent.ID, http.StatusNotFound},
 		{stranger, "GET", "/v1/spaces/team-a/sessions?needs_response=true&q=review", http.StatusNotFound},
+		{stranger, "GET", "/v1/spaces/team-a/sessions/stats", http.StatusNotFound},
 		{member, "DELETE", "/v1/agents/" + agent.ID, http.StatusForbidden},
 		{stranger, "DELETE", "/v1/agents/" + agent.ID, http.StatusNotFound},
 		{member, "GET", "/a2a/agents/" + agent.ID + "/.well-known/agent-card.json", http.StatusOK},
@@ -582,6 +583,18 @@ func TestTurnsOfTheirSenders(t *testing.T) {
 	check("owner", owner, "status=running", 0)
 	check("administrator", admin, "needs_response=true", 1)
 	check("administrator", admin, "needs_response=true&mine=true", 0)
+	for _, test := range []struct {
+		token, query   string
+		waiting, needs int64
+	}{
+		{reader, "", 1, 0}, {owner, "?mine=true", 1, 1}, {admin, "", 1, 1}, {admin, "?mine=true", 0, 0},
+	} {
+		var stats v1.SessionStats
+		status, _ := s.requestAs(test.token, "GET", "/v1/spaces/default/sessions/stats"+test.query, "", &stats)
+		if status != http.StatusOK || stats.Total.Waiting != test.waiting || stats.Total.NeedsResponse != test.needs {
+			t.Errorf("statistics: %d, %+v, want %d waiting, %d actionable", status, stats, test.waiting, test.needs)
+		}
+	}
 	ended := sending(t, owning, answering(t, asked, "1", "once"))
 	if request, option := given.Answered(t); request != "1" || option != "once" {
 		t.Errorf("the harness was given option %q for request %q", option, request)

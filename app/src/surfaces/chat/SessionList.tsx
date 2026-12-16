@@ -21,7 +21,7 @@ import { sessionTitle, stateLabels, stateOf } from "../overview/counts.ts";
 import { AgentFilter } from "./AgentFilter.tsx";
 import { Ending } from "./Ending.tsx";
 import { forkable, forkTitle, useFork, useForking } from "./fork.ts";
-import { listedSessions, sessionsQuery } from "./queries.ts";
+import { listedSessions, sessionsQuery, useResponseCount } from "./queries.ts";
 import { SessionFinder, type SessionSearch } from "./SessionFinder.tsx";
 import styles from "./SessionList.module.css";
 import { SessionState } from "./SessionState.tsx";
@@ -112,7 +112,19 @@ function Sessions({
       );
   const position = waiting.findIndex((s) => s.id === current);
   const grouped = groups(listed, waiting, position);
-  const hidden = waiting.length - preview;
+  const counted = useResponseCount(
+    api,
+    space,
+    mine,
+    chosen,
+    waiting.length,
+    !archived && requests.hasNextPage,
+  );
+  const total = requests.isError
+    ? undefined
+    : requests.hasNextPage
+      ? counted
+      : waiting.length;
   if (coming.length > 0 && !grouped.some(([name]) => name === "Today")) {
     grouped.splice(grouped[0]?.[0] === "Needs you" ? 1 : 0, 0, ["Today", []]);
   }
@@ -203,20 +215,19 @@ function Sessions({
             {name}
             {name === "Needs you" && (
               <>
-                <span className={styles.total}>
-                  {waiting.length}
-                  {requests.hasNextPage && "+"}
-                </span>
-                {hidden > 0 && (
+                {total !== undefined && (
+                  <span className={styles.total}>{total}</span>
+                )}
+                {waiting.length > group.length && (
                   <Dialog.Trigger
                     handle={finder}
                     payload={{ filter: "needs", agents: chosen }}
                     className={styles.moreRequests}
                     title="Find all sessions that need your response"
                   >
-                    {requests.hasNextPage
-                      ? `${hidden}+ more`
-                      : `+${hidden} more`}
+                    {total === undefined
+                      ? "View all"
+                      : `+${total - group.length} more`}
                   </Dialog.Trigger>
                 )}
               </>

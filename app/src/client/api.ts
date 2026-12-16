@@ -590,6 +590,23 @@ export class Api {
     return `${this.#base}/a2a/agents/${encodeURIComponent(id)}`;
   }
 
+  // How many open sessions in this scope the caller can answer.
+  async responseCount(
+    space: string,
+    mine: boolean,
+    agents: readonly string[],
+    signal?: AbortSignal,
+  ): Promise<number> {
+    const query = new URLSearchParams();
+    if (mine) query.set("mine", "true");
+    for (const agent of agents) query.append("agent", agent);
+    const stats = await this.#get<{ total: { needs_response: number } }>(
+      `/v1/spaces/${encodeURIComponent(space)}/sessions/stats${query.size ? "?" + query : ""}`,
+      signal,
+    );
+    return stats.total.needs_response;
+  }
+
   // A page of the sessions of the space's agents, those that got a message
   // last first: the sessions before the one that the page before ended
   // with, only the caller's own with mine, with agents only those of the

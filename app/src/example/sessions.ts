@@ -593,7 +593,7 @@ export const sessions: Session[] = Object.entries(opened).flatMap(
 export const attend: Handler = (url, init) => {
   const { pathname, searchParams } = url;
   const method = init?.method ?? "GET";
-  const listed = /^\/v1\/spaces\/([^/]+)\/sessions$/.exec(pathname);
+  const listed = /^\/v1\/spaces\/([^/]+)\/sessions(\/stats)?$/.exec(pathname);
   if (method === "GET" && listed) {
     const space = decodeURIComponent(listed[1]!);
     if (!spaces.some((other) => other.name === space)) {
@@ -602,17 +602,23 @@ export const attend: Handler = (url, init) => {
     // The sessions of the space's agents: of those that the request names,
     // if it names any.
     const asked = searchParams.getAll("agent");
-    return paged(
-      sessions.filter((session) =>
-        agents.some(
-          (agent) =>
-            agent.id === session.agent_id &&
-            agent.space === space &&
-            (asked.length === 0 || asked.includes(agent.id)),
-        ),
+    const scoped = sessions.filter((session) =>
+      agents.some(
+        (agent) =>
+          agent.id === session.agent_id &&
+          agent.space === space &&
+          (asked.length === 0 || asked.includes(agent.id)),
       ),
-      searchParams,
     );
+    if (listed[2]) {
+      const requests = new URLSearchParams(searchParams);
+      requests.set("needs_response", "true");
+      requests.set("ended", "false");
+      return Response.json({
+        total: { needs_response: matching(scoped, requests).length },
+      });
+    }
+    return paged(scoped, searchParams);
   }
   const of = /^\/v1\/agents\/([^/]+)\/sessions$/.exec(pathname);
   if (method === "GET" && of) {
@@ -776,15 +782,11 @@ function serve(
   return Response.json(session);
 }
 
-// Answers with a page of the sessions, those that got a message last
-// first: the caller's own if the request asks for those, those that have
-// ended or have not if it asks for either, and those after the session
-// that it names.
-function paged(of: Session[], asked: URLSearchParams): Response {
-  const [at, last] = (asked.get("before") ?? "").split(",");
+// Apply the same filters to the list and the count before pagination.
+function matching(of: Session[], asked: URLSearchParams): Session[] {
   const text = asked.get("q")?.trim().toLowerCase();
   const statuses = asked.getAll("status");
-  const page = of
+  return of
     .filter((session) => {
       const mine =
         session.owner?.issuer === me.issuer &&
@@ -819,7 +821,13 @@ function paged(of: Session[], asked: URLSearchParams): Response {
       (session) =>
         !asked.has("ended") ||
         (asked.get("ended") === "true") === (session.ended_at !== undefined),
-    )
+    );
+}
+
+// The newest messages first, after the previous page's last session.
+function paged(of: Session[], asked: URLSearchParams): Response {
+  const [at, last] = (asked.get("before") ?? "").split(",");
+  const page = matching(of, asked)
     .toSorted(
       (a, b) =>
         b.active_at.localeCompare(a.active_at) || b.id.localeCompare(a.id),

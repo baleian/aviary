@@ -29,7 +29,10 @@ export function useSpaceEvents() {
     // store, and the agents name the servers that they use.
     const changed: Record<string, string[][]> = {
       space: [["spaces"], ["me"]],
-      agent: [["agents", space]],
+      agent: [
+        ["agents", space],
+        ["response-count", space],
+      ],
       provider: [
         ["providers", space],
         ["store-check", space],
@@ -58,6 +61,7 @@ export function useSpaceEvents() {
       filters = setTimeout(() => {
         filters = undefined;
         refreshFilters(queryClient, space, changes);
+        read(["response-count", space]);
         changes.clear();
       }, 250);
     };
@@ -66,7 +70,13 @@ export function useSpaceEvents() {
       // A stream tells only what changes after it opens: what was read
       // before is read again.
       opened: () => {
-        read(["sessions"], ["session"], ["waiting"], ["agents", space]);
+        read(
+          ["sessions"],
+          ["session"],
+          ["waiting"],
+          ["agents", space],
+          ["response-count", space],
+        );
         read(["providers", space], ["mcp-servers", space]);
       },
       told: (event) => {
@@ -79,7 +89,12 @@ export function useSpaceEvents() {
           refreshTotals();
         } else if (event.type === "deleted" && event.kind === "agent") {
           // The agent's sessions ended with it.
-          read(["agents", space], ["sessions"], ["session"]);
+          read(
+            ["agents", space],
+            ["sessions"],
+            ["session"],
+            ["response-count", space],
+          );
         } else {
           const kind = event.type === "deleted" ? event.kind : event.type;
           read(...(changed[kind] ?? []));

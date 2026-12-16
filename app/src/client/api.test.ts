@@ -107,6 +107,18 @@ test("passes literal search text, repeated statuses and the response filter befo
   expect(url.searchParams.get("before")).toBe(before.active_at + ",last");
 });
 
+test("counts actionable sessions in the same space, ownership and agent scope", async () => {
+  const { send, requests } = answering(() =>
+    Response.json({ total: { waiting: 81, needs_response: 58 } }),
+  );
+  const api = new Api("http://api.test", send);
+  expect(await api.responseCount("team a", true, ["review", "docs"])).toBe(58);
+  const url = new URL(requests[0]!.url);
+  expect(url.pathname).toBe("/v1/spaces/team%20a/sessions/stats");
+  expect(url.searchParams.getAll("agent")).toEqual(["review", "docs"]);
+  expect(url.searchParams.get("mine")).toBe("true");
+});
+
 test("lists the turns of a session a page at a time", async () => {
   const turns = [
     {

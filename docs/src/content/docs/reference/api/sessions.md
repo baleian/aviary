@@ -11,6 +11,7 @@ a context over [A2A](./a2a.md), and its ID is that context's.
 | --- | --- |
 | `GET /v1/agents/{agent}/sessions` | Lists the agent's sessions, newest first: `{"sessions": […]}`. |
 | `GET /v1/spaces/{space}/sessions` | Lists the sessions of the space's agents, as the list of an agent's sessions does. |
+| `GET /v1/spaces/{space}/sessions/stats` | Returns [session statistics](#session-statistics) for the space and each selected agent. |
 | `GET /v1/sessions/{session}` | Returns the session. |
 | `PUT /v1/sessions/{session}` | Gives the session the body's `title`, of at most 200 characters, or takes its title away if it is empty, and returns the session. The body is a session, of which only `title` counts. |
 | `GET /v1/sessions/{session}/turns` | Lists the session's [turns](#turns), newest first, with what was said and done in each: `{"turns": […]}`. |
@@ -105,6 +106,59 @@ first page.
 | `waiting_turn_id` | The ID of the turn that waits for an answer, if any. This can differ from `last_turn.id` when another message has joined the queue. |
 | `mcp_servers` | The [MCP servers](#mcp-servers) on for the session's next turns, each with its `id` and `name`. None once the session has ended. |
 | `usage` | The [usage](#turns) of the session's turns that have ended, summed, with `thought_tokens`, `cached_read_tokens` and `cached_write_tokens` once a turn reported them. |
+
+## Session statistics
+
+`GET /v1/spaces/{space}/sessions/stats` takes the same `agent` and `mine`
+parameters as the space's session list. It returns the totals for that
+selection and a row for each selected agent, even those with no sessions.
+It reads all counts at `observed_at` in one database snapshot. There is no
+page limit.
+
+```json
+{
+  "observed_at": "2026-12-01T12:00:00Z",
+  "total": {
+    "open": 8, "waiting": 3, "needs_response": 2,
+    "running": 1, "queued": 1, "failed": 1, "idle": 2,
+    "last_active_at": "2026-12-01T11:58:00Z"
+  },
+  "agents": [
+    {
+      "agent_id": "0193a8b0-3e4f-7051-8c6d-7e8f9a0b1c2d",
+      "open": 8, "waiting": 3, "needs_response": 2,
+      "running": 1, "queued": 1, "failed": 1, "idle": 2,
+      "last_active_at": "2026-12-01T11:58:00Z"
+    }
+  ]
+}
+```
+
+Each open session counts toward one status. Of those in `waiting`,
+`needs_response` counts the ones the caller can answer. A client can use
+this number with the `needs_response=true` list without reading every page.
+`last_active_at` is the latest activity across open and archived sessions
+and is absent for an empty selection.
+
+Pass `since` and optionally `until` as RFC 3339 timestamps to include
+`period` in the total and each agent's row. The response gives both bounds.
+The interval includes `since` and excludes `until`, which defaults to
+`observed_at`. For example, pass `?since=2026-12-01T00:00:00Z` to count
+work since midnight UTC. The interval leaves the current status counts
+unchanged.
+
+| Field in `period` | What it counts |
+| --- | --- |
+| `ended_sessions` | Sessions that ended during the interval. |
+| `requests` | Original turns received during the interval. Three messages in the same session count as three requests. An answer that resumes a turn adds no request. |
+| `distinct_sessions` | Sessions that received at least one of those requests. |
+| `failed_requests`, `waiting_requests` | Those requests that have failed or are still awaiting an answer at observation time. |
+| `reported_requests` | Those requests that have ended with reported token usage, including a reported zero. |
+| `usage` | Sums of `total_tokens`, `input_tokens` and `output_tokens` for the reported requests. Absent when none reported usage. |
+
+The period covers retained records. Deleting a session removes its turns
+from these counts. Turns copied into a fork add no requests or token usage.
+Console and other A2A clients contribute to the same counts.
 
 ## Forks
 

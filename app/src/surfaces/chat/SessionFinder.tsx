@@ -26,7 +26,7 @@ import { Segmented } from "../../ui/Segmented.tsx";
 import { dayAndTime } from "../../ui/when.ts";
 import { agentsQuery } from "../agents/queries.ts";
 import { sessionTitle, stateOf } from "../overview/counts.ts";
-import { listedSessions, sessionsQuery } from "./queries.ts";
+import { listedSessions, sessionsQuery, useResponseCount } from "./queries.ts";
 import { StatusLabel } from "./SessionState.tsx";
 import styles from "./SessionFinder.module.css";
 
@@ -200,6 +200,17 @@ function Results({
     enabled: !paused,
   });
   const matches = paused ? [] : listedSessions(sessions.data);
+  const countRequests =
+    filter === "needs" && !q && !paused && sessions.hasNextPage;
+  const total = useResponseCount(
+    api,
+    space,
+    signedIn && whose === "mine",
+    chosen,
+    matches.length,
+    countRequests,
+  );
+  const count = total ?? matches.length;
   const loading = paused || sessions.isPending;
   const status = (session: Session) => stateOf(session, actsIn(me, session));
   const visit = (session: Session) => {
@@ -342,7 +353,9 @@ function Results({
             ? "Searching…"
             : sessions.isError && !matches.length
               ? "Search unavailable"
-              : `${matches.length}${sessions.hasNextPage ? "+" : ""} ${matches.length === 1 ? "session" : "sessions"}`}
+              : countRequests && total === undefined
+                ? null
+                : `${count}${sessions.hasNextPage && total === undefined ? "+" : ""} ${count === 1 ? "session" : "sessions"}`}
         </span>
       </div>
       <Autocomplete.List
@@ -432,15 +445,18 @@ function Results({
         </div>
       )}
       <footer className={styles.foot}>
-        {!paused && sessions.hasNextPage && !sessions.isError && (
-          <button
-            type="button"
-            disabled={sessions.isFetching}
-            onClick={() => sessions.fetchNextPage()}
-          >
-            {sessions.isFetchingNextPage ? "Loading…" : "Show more results"}
-          </button>
-        )}
+        {!paused &&
+          sessions.hasNextPage &&
+          !sessions.isError &&
+          total !== matches.length && (
+            <button
+              type="button"
+              disabled={sessions.isFetching}
+              onClick={() => sessions.fetchNextPage()}
+            >
+              {sessions.isFetchingNextPage ? "Loading…" : "Show more results"}
+            </button>
+          )}
         <span>
           <Icon glyph={ArrowUp} size={13} />
           <Icon glyph={ArrowDown} size={13} /> Move{" "}

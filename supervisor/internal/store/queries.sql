@@ -63,6 +63,11 @@ select * from agents
 where deleted_at is null and (sqlc.narg(space_id)::uuid is null or space_id = sqlc.narg(space_id))
 order by created_at, id;
 
+-- name: SessionAgentIDs :many
+-- A list and its statistics need only the IDs, without agent settings.
+select id from agents where deleted_at is null and space_id = @space_id
+    and (@selected::uuid[] is null or id = any(@selected::uuid[]));
+
 -- name: ReplaceAgent :one
 -- Returns no row if the agent does not exist or is deleted, or if
 -- @if_updated_at is not null and the agent was last updated at another time.
@@ -326,36 +331,132 @@ cross join lateral (select * from sessions where sessions.agent_id = agent.id an
                     order by sessions.active_at desc, sessions.id desc limit @count) as listed
 order by listed.active_at desc, listed.id desc limit @count;
 
+-- name: ListSessionsByStatus :many
+-- Take at most one page per agent and status using the activity index.
+-- Only the final page needs full session records.
+select s.* from (
+    select part.* from unnest(@agent_ids::uuid[]) as agent(id)
+    cross join (select distinct unnest(@statuses::text[]) as status) as wanted
+    cross join lateral (
+        select st.session_id, st.active_at from session_status st
+        where st.agent_id = agent.id and st.status = wanted.status
+          and (sqlc.narg(owner_subject)::text is null
+               or (st.owner_subject = sqlc.narg(owner_subject) and st.owner_issuer = sqlc.narg(owner_issuer)))
+          -- With a status selected, search just that part of the open list.
+          and (@search::text = '' or st.session_id in (
+              select s.id from sessions s
+              where s.id = st.session_id and (
+                  strpos(lower(s.title), lower(@search)) > 0
+                  or right(s.id::text, length(@search)) = lower(@search)
+                  or s.agent_id in (select id from agents where strpos(lower(name), lower(@search)) > 0)
+                  or (s.owner_issuer, s.owner_subject) in
+                     (select issuer, subject from people where strpos(lower(name), lower(@search)) > 0))))
+          and (case when @active::boolean then (st.active_at, st.session_id) < (@active_before::timestamptz, @before::uuid)
+                    else st.session_id < @before end)
+        order by case when @active::boolean then st.active_at end desc, st.session_id desc limit @count
+    ) part
+    order by case when @active::boolean then part.active_at end desc, part.session_id desc limit @count
+) page join sessions s on s.id = page.session_id
+order by case when @active::boolean then page.active_at end desc, page.session_id desc;
+
 -- name: FindSessions :many
--- Apply the filters before taking the page. Group the unfinished turns by
--- session so that a request for an answer takes precedence over messages
--- queued behind it, and each session appears only once.
-select s.* from sessions s
-left join (select session_id, bool_or(waiting_since is not null) as waiting from turns
-           where ended_at is null group by session_id) unfinished on unfinished.session_id = s.id
-where s.agent_id = any(@agent_ids::uuid[])
-  and (sqlc.narg(owner_subject)::text is null
-       or (s.owner_subject = sqlc.narg(owner_subject) and s.owner_issuer = sqlc.narg(owner_issuer)))
-  and (sqlc.narg(ended)::boolean is null or (s.ended_at is not null) = sqlc.narg(ended))
-  -- When looking for work in progress, only sessions with an unfinished
-  -- turn can match. The queue can be much shorter than the list of sessions.
-  and (@statuses::text[] is null or @statuses && array['idle', 'failed']
-       or unfinished.session_id is not null)
-  and (@statuses::text[] is null or
-       case when unfinished.waiting then 'waiting'
-            else coalesce((select case when t.state = 'dispatching' then 'running'
-                                       when t.state in ('running', 'queued', 'failed') then t.state
-                                       else 'idle' end
-                           from turns t where t.session_id = s.id order by t.seq desc limit 1), 'idle')
-       end = any(@statuses::text[]))
-  and (@search::text = '' or strpos(lower(s.title), lower(@search)) > 0
-       or right(s.id::text, length(@search)) = lower(@search)
-       or s.agent_id in (select id from agents where strpos(lower(name), lower(@search)) > 0)
-       or (s.owner_issuer, s.owner_subject) in
-          (select issuer, subject from people where strpos(lower(name), lower(@search)) > 0))
-  and (case when @active::boolean then (s.active_at, s.id) < (@active_before::timestamptz, @before::uuid)
-            else s.id < @before end)
-order by case when @active::boolean then s.active_at end desc, s.id desc limit @count;
+-- Give each kind of match its own index path. UNION counts a session
+-- matching more than one field once. Each branch has the same cursor
+-- and order, so rows beyond its first page cannot reach the final page.
+with scoped as not materialized (
+    select s.id, s.title, s.agent_id, s.owner_issuer, s.owner_subject, s.active_at
+    from sessions s
+    where s.agent_id = any(@agent_ids::uuid[])
+      and (sqlc.narg(owner_subject)::text is null
+           or (s.owner_subject = sqlc.narg(owner_subject) and s.owner_issuer = sqlc.narg(owner_issuer)))
+      and (sqlc.narg(ended)::boolean is null or (s.ended_at is not null) = sqlc.narg(ended))
+      and (case when @active::boolean then (s.active_at, s.id) < (@active_before::timestamptz, @before::uuid)
+                else s.id < @before end)
+), matches as (
+    (select id, active_at from scoped
+     where title <> '' and aviary_search_keys(lower(title)) @> aviary_search_keys(left(lower(@search::text), 200))
+       and strpos(lower(title), lower(@search)) > 0
+     order by case when @active::boolean then active_at end desc, id desc limit @count)
+    union
+    select id, active_at from scoped where id = sqlc.narg(full_id)::uuid
+    union
+    (select id, active_at from scoped
+     where @search ~ '^[0-9a-fA-F-]{1,35}$' and reverse(id::text) like reverse(lower(@search)) || '%'
+     order by case when @active::boolean then active_at end desc, id desc limit @count)
+    union
+    (select s.id, s.active_at from scoped s join agents a on a.id = s.agent_id
+     where aviary_search_keys(lower(a.name)) @> aviary_search_keys(left(lower(@search), 200))
+       and strpos(lower(a.name), lower(@search)) > 0
+     order by case when @active::boolean then s.active_at end desc, s.id desc limit @count)
+    union
+    (select s.id, s.active_at from scoped s join people p on p.issuer = s.owner_issuer and p.subject = s.owner_subject
+     where aviary_search_keys(lower(p.name)) @> aviary_search_keys(left(lower(@search), 200))
+       and strpos(lower(p.name), lower(@search)) > 0
+     order by case when @active::boolean then s.active_at end desc, s.id desc limit @count)
+), page as (
+    select m.id, m.active_at from matches m
+    order by case when @active::boolean then m.active_at end desc, m.id desc limit @count
+)
+select s.* from page join sessions s on s.id = page.id
+order by case when @active::boolean then page.active_at end desc, page.id desc;
+
+-- name: SessionStats :many
+-- One snapshot for the entire scope, including agents with no sessions.
+-- Omit the period to read just the current counts and latest activity.
+with live as (
+    select st.agent_id, count(*) as opened,
+           count(*) filter (where st.status = 'waiting') as waiting,
+           count(*) filter (where st.status = 'waiting' and (@all_answers::boolean or
+               (st.owner_issuer = @issuer::text and st.owner_subject = @subject::text))) as needs_response,
+           count(*) filter (where st.status = 'running') as running,
+           count(*) filter (where st.status = 'queued') as queued,
+           count(*) filter (where st.status = 'failed') as failed,
+           count(*) filter (where st.status = 'idle') as idle
+    from session_status st
+    where st.agent_id = any(@agent_ids::uuid[])
+      and (not @mine::boolean or (st.owner_issuer = @issuer::text and st.owner_subject = @subject::text))
+    group by st.agent_id
+), ended as (
+    select s.agent_id, count(*) as ended_sessions from sessions s
+    where s.agent_id = any(@agent_ids::uuid[]) and s.ended_at >= sqlc.narg(since)::timestamptz
+      and s.ended_at < coalesce(sqlc.narg(until)::timestamptz, statement_timestamp())
+      and (not @mine::boolean or (s.owner_issuer = @issuer::text and s.owner_subject = @subject::text))
+    group by s.agent_id
+), received as (
+    select s.agent_id, count(*) as requests, count(distinct t.session_id) as distinct_sessions,
+           count(*) filter (where t.state = 'failed') as failed_requests,
+           count(*) filter (where t.waiting_since is not null and t.ended_at is null) as waiting_requests,
+           count(t.total_tokens) filter (where t.ended_at is not null) as reported,
+           sum(t.total_tokens) filter (where t.ended_at is not null) as tokens,
+           sum(t.input_tokens) filter (where t.ended_at is not null and t.total_tokens is not null) as inputs,
+           sum(t.output_tokens) filter (where t.ended_at is not null and t.total_tokens is not null) as outputs
+    from turns t join sessions s on s.id = t.session_id
+    where s.agent_id = any(@agent_ids::uuid[]) and t.created_at >= sqlc.narg(since)
+      and t.created_at < coalesce(sqlc.narg(until), statement_timestamp())
+      -- Copies keep the original timestamps, before the fork was created,
+      -- even after deleting the source has cleared forked_from.
+      and t.created_at >= s.created_at
+      and (not @mine::boolean or (s.owner_issuer = @issuer::text and s.owner_subject = @subject::text))
+    group by s.agent_id
+)
+select agent.id::uuid as agent_id, statement_timestamp()::timestamptz as observed_at,
+       coalesce((select s.active_at from sessions s where s.agent_id = agent.id
+                 and (not @mine::boolean or (s.owner_issuer = @issuer::text and s.owner_subject = @subject::text))
+                 order by s.active_at desc, s.id desc limit 1), '0001-01-01 00:00:00+00')::timestamptz as last_active_at,
+       coalesce(live.opened, 0)::bigint as opened, coalesce(live.waiting, 0)::bigint as waiting,
+       coalesce(live.needs_response, 0)::bigint as needs_response, coalesce(live.running, 0)::bigint as running,
+       coalesce(live.queued, 0)::bigint as queued, coalesce(live.failed, 0)::bigint as failed,
+       coalesce(live.idle, 0)::bigint as idle, coalesce(ended.ended_sessions, 0)::bigint as ended_sessions,
+       coalesce(received.requests, 0)::bigint as requests, coalesce(received.distinct_sessions, 0)::bigint as distinct_sessions,
+       coalesce(received.failed_requests, 0)::bigint as failed_requests,
+       coalesce(received.waiting_requests, 0)::bigint as waiting_requests,
+       coalesce(received.reported, 0)::bigint as reported, coalesce(received.tokens, 0)::bigint as tokens,
+       coalesce(received.inputs, 0)::bigint as inputs, coalesce(received.outputs, 0)::bigint as outputs
+from unnest(@agent_ids::uuid[]) as agent(id)
+left join live on live.agent_id = agent.id
+left join ended on ended.agent_id = agent.id
+left join received on received.agent_id = agent.id
+order by agent.id;
 
 -- name: ListSessionFiles :many
 -- Lists the files that the messages of the session's turns named, each with
@@ -433,7 +534,8 @@ returning *;
 
 -- name: CopyTurns :exec
 -- Copies turns into the session, each under the ID that @to_ids pairs with
--- its ID in @from_ids.
+-- its ID in @from_ids. Copy the newest first so that older copies do
+-- not each replace the session's status.
 insert into turns (id, session_id, seq, state, created_at, dispatched_at, started_at, cancel_requested_at, ended_at,
                    waiting_since, waited, stop_reason, failure_reason, failure_message, failure_data,
                    total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens,
@@ -447,7 +549,8 @@ select copied.id, @session_id::uuid, turns.seq, turns.state, turns.created_at, t
        turns.recorded_at, turns.record_incomplete, turns.forgotten_at, turns.forgotten_after
 from unnest(@from_ids::uuid[]) with ordinality as source(id, n)
 join unnest(@to_ids::uuid[]) with ordinality as copied(id, n) on copied.n = source.n
-join turns on turns.id = source.id;
+join turns on turns.id = source.id
+order by turns.seq desc;
 
 -- name: CopyTurnMessages :exec
 insert into turn_messages (turn_id, message)

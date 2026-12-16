@@ -211,6 +211,12 @@ func TestFindSessions(t *testing.T) {
 		want    []uuid.UUID
 	}{
 		{store.Listing{Search: "배포"}, []uuid.UUID{failed}},
+		{store.Listing{Search: "배"}, []uuid.UUID{failed}},
+		{store.Listing{Search: strings.ToUpper(failed.String())}, []uuid.UUID{failed}},
+		{store.Listing{Search: strings.ToUpper(failed.String()[24:])}, []uuid.UUID{failed}},
+		{store.Listing{Search: "%%"}, nil},
+		{store.Listing{Search: "00%_D", Statuses: []string{"failed"}}, []uuid.UUID{failed}},
+		{store.Listing{Search: "ada", Statuses: []string{"idle"}}, nil},
 		{store.Listing{Search: "%_done"}, []uuid.UUID{failed}},
 		{store.Listing{Search: "%"}, []uuid.UUID{failed}},
 		{store.Listing{Search: "_"}, []uuid.UUID{failed}},
@@ -221,6 +227,8 @@ func TestFindSessions(t *testing.T) {
 		{store.Listing{Statuses: []string{"queued"}}, []uuid.UUID{queued}},
 		{store.Listing{Statuses: []string{"idle"}}, []uuid.UUID{idle}},
 		{store.Listing{Statuses: []string{"running", "queued"}}, []uuid.UUID{queued, dispatching, running}},
+		{store.Listing{Statuses: []string{"queued", "queued"}}, []uuid.UUID{queued}},
+		{store.Listing{Search: "ada", Limit: 1, Before: dispatching, ActiveBefore: at}, []uuid.UUID{failed}},
 		{store.Listing{Search: "ada", Statuses: []string{"running", "failed"}, Limit: 1}, []uuid.UUID{dispatching}},
 		{store.Listing{Search: "ada", Statuses: []string{"running", "failed"}, Limit: 1, Before: dispatching, ActiveBefore: at}, []uuid.UUID{failed}},
 	} {
@@ -501,6 +509,18 @@ func TestForkSession(t *testing.T) {
 		t.Errorf("turns of the session after the fork = %+v, %v; want its own", source, err)
 	}
 
+	// Two copies are still just one request. Removing the original
+	// record must not turn the copies into requests in the interval.
+	since := session.CreatedAt.Add(-time.Minute)
+	requests := func(want int64) {
+		t.Helper()
+		stats, err := st.SessionStats(ctx, []uuid.UUID{agent.ID}, store.StatsScope{Since: &since})
+		if err != nil || len(stats) != 1 || stats[0].Requests != want {
+			t.Errorf("stats with forks = %+v, %v, want %d requests", stats, err, want)
+		}
+	}
+	requests(1)
+
 	// The fork outlives the session's record, with its copy of the file.
 	if _, err := st.EndSession(ctx, session.ID, ""); err != nil {
 		t.Fatal(err)
@@ -512,6 +532,7 @@ func TestForkSession(t *testing.T) {
 	if err := st.DeleteSession(ctx, session.ID, func(files []store.SessionFile) error { deleted = files; return nil }); err != nil {
 		t.Fatal(err)
 	}
+	requests(0)
 	if len(deleted) != 1 || deleted[0].ID != file {
 		t.Errorf("files deleted with the session = %+v, want its own", deleted)
 	}

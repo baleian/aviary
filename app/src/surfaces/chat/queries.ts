@@ -3,6 +3,7 @@ import {
   infiniteQueryOptions,
   type QueryClient,
   queryOptions,
+  useQuery,
 } from "@tanstack/react-query";
 import {
   type Api,
@@ -78,6 +79,33 @@ export const sessionsQuery = (
       page.more ? pages.flatMap((other) => other.sessions).at(-1) : undefined,
   });
 };
+
+// A short last page already gives the exact count. Only ask for a total
+// when a full page may hide more. An unavailable or inconsistent count
+// leaves the action usable without suggesting how many requests remain.
+export function useResponseCount(
+  api: Api,
+  space: string,
+  mine: boolean,
+  agents: readonly string[],
+  loaded: number,
+  more: boolean,
+) {
+  const stats = useQuery({
+    queryKey: ["response-count", space, mine, agents.toSorted()],
+    queryFn: ({ signal }) => api.responseCount(space, mine, agents, signal),
+    enabled: more,
+    retry: false,
+  });
+  if (
+    more &&
+    !stats.isError &&
+    stats.data !== undefined &&
+    stats.data >= loaded
+  )
+    return stats.data;
+  return undefined;
+}
 
 // A session can move while the next page is in flight. Keep its newest entry.
 export function listedSessions(

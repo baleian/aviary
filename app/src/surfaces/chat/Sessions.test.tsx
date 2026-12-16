@@ -579,7 +579,7 @@ test("ends a session from its line in the list, unless a turn of it goes on", as
 });
 
 // Add newer requests before the two that already wait in this space.
-function withRequests(extra: number, openFirst = false) {
+function withRequests(extra: number, openFirst = false, send?: Fetch) {
   const first = sessions.find(
     (s) => s.title === "웹훅 발송에 재시도와 백오프 넣기",
   )!;
@@ -595,6 +595,7 @@ function withRequests(extra: number, openFirst = false) {
   }
   const page = open(
     openFirst ? "/s/platform/chat/" + first.id : "/s/platform/agents",
+    { send },
   );
   return {
     first,
@@ -631,10 +632,10 @@ test("opens the full Needs you search and counts only requests outside the sideb
     const group = within(
       await sidebar().findByRole("region", { name: "Needs you" }),
     );
-    expect(group.getByText("50+")).toBeTruthy();
+    expect(await group.findByText("51")).toBeTruthy();
     expect(group.getAllByRole("link")).toHaveLength(5);
     expect(group.getByText(first.title!)).toBeTruthy();
-    const more = group.getByRole("button", { name: "45+ more" });
+    const more = group.getByRole("button", { name: "+46 more" });
     await user.click(more);
     const picker = within(
       await screen.findByRole("dialog", { name: "Find a session" }),
@@ -646,6 +647,7 @@ test("opens the full Needs you search and counts only requests outside the sideb
       picker.getByRole("radio", { name: "Mine", checked: true }),
     ).toBeTruthy();
     expect(picker.getAllByRole("option")).toHaveLength(50);
+    expect(picker.getByText("51 sessions")).toBeTruthy();
     await user.click(picker.getByRole("button", { name: "Show more results" }));
     expect(await picker.findByText(second.title!)).toBeTruthy();
     expect(picker.getByText("51 sessions")).toBeTruthy();
@@ -654,6 +656,50 @@ test("opens the full Needs you search and counts only requests outside the sideb
     expect(page.history.location.pathname).toBe("/s/platform/chat/" + first.id);
     expect(group.getByRole("button", { name: "+46 more" })).toBeTruthy();
     expect(group.getAllByRole("link")).toHaveLength(5);
+  } finally {
+    page.close();
+  }
+});
+
+test("does not offer an empty second page when the count matches a full page", async () => {
+  const user = userEvent.setup();
+  const page = withRequests(48);
+  try {
+    await user.click(await screen.findByRole("button", { name: "+45 more" }));
+    const picker = within(
+      await screen.findByRole("dialog", { name: "Find a session" }),
+    );
+    expect(await picker.findByText("50 sessions")).toBeTruthy();
+    expect(
+      picker.queryByRole("button", { name: "Show more results" }),
+    ).toBeNull();
+  } finally {
+    page.close();
+  }
+});
+
+test("keeps search and pagination without guessing a total when statistics fail", async () => {
+  const user = userEvent.setup();
+  const page = withRequests(49, false, (input, init) =>
+    new URL(String(input)).pathname.endsWith("/sessions/stats")
+      ? Promise.resolve(new Response(null, { status: 503 }))
+      : exampleFetch(input, init),
+  );
+  try {
+    const group = within(
+      await screen.findByRole("region", { name: "Needs you" }),
+    );
+    expect(group.queryByText("50+")).toBeNull();
+    expect(group.queryByRole("button", { name: /more/i })).toBeNull();
+    await user.click(group.getByRole("button", { name: "View all" }));
+    const picker = within(
+      await screen.findByRole("dialog", { name: "Find a session" }),
+    );
+    expect(picker.queryByText(/50\+? sessions/)).toBeNull();
+    await user.click(picker.getByRole("button", { name: "Show more results" }));
+    expect(await picker.findByText("51 sessions")).toBeTruthy();
+    await user.keyboard("{Escape}");
+    expect(await group.findByRole("button", { name: "+46 more" })).toBeTruthy();
   } finally {
     page.close();
   }

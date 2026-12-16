@@ -481,6 +481,47 @@ type Sessions struct {
 	Sessions []Session `json:"sessions"`
 }
 
+// SessionStats describes the selected agents at one point in time. Since
+// and Until bound the optional period, including Since and excluding Until.
+type SessionStats struct {
+	ObservedAt time.Time            `json:"observed_at"`
+	Since      *time.Time           `json:"since,omitempty"`
+	Until      *time.Time           `json:"until,omitempty"`
+	Total      SessionCounts        `json:"total"`
+	Agents     []AgentSessionCounts `json:"agents"`
+}
+
+type AgentSessionCounts struct {
+	AgentID string `json:"agent_id"`
+	SessionCounts
+}
+
+// SessionCounts partitions open sessions by status. NeedsResponse counts
+// the subset of Waiting that the caller may answer.
+type SessionCounts struct {
+	Open          int64          `json:"open"`
+	Waiting       int64          `json:"waiting"`
+	NeedsResponse int64          `json:"needs_response"`
+	Running       int64          `json:"running"`
+	Queued        int64          `json:"queued"`
+	Failed        int64          `json:"failed"`
+	Idle          int64          `json:"idle"`
+	LastActiveAt  *time.Time     `json:"last_active_at,omitempty"`
+	Period        *SessionPeriod `json:"period,omitempty"`
+}
+
+// SessionPeriod counts sessions that ended in the interval and original
+// turns received in it, with the usage reported for those turns so far.
+type SessionPeriod struct {
+	EndedSessions    int64  `json:"ended_sessions"`
+	Requests         int64  `json:"requests"`
+	DistinctSessions int64  `json:"distinct_sessions"`
+	FailedRequests   int64  `json:"failed_requests"`
+	WaitingRequests  int64  `json:"waiting_requests"`
+	ReportedRequests int64  `json:"reported_requests"`
+	Usage            *Usage `json:"usage,omitempty"`
+}
+
 // Turn states.
 const (
 	TurnQueued    = "queued"

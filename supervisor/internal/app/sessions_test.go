@@ -44,6 +44,12 @@ func TestSessionsNeedingAnAnswer(t *testing.T) {
 		)
 		insert into turns (id, session_id, seq, state, ended_at)
 		select gen_random_uuid(), id, 1, 'completed', now() from newer`, uuid.MustParse(agent))
+	var stats v1.SessionStats
+	if status := s.request("GET", "/v1/spaces/default/sessions/stats?mine=true", "", &stats); status != http.StatusOK ||
+		stats.Total.Open != 500 || stats.Total.Idle != 499 || stats.Total.Waiting != 1 ||
+		stats.Total.NeedsResponse != 1 || stats.Total.Queued != 0 || stats.Total.Period != nil {
+		t.Fatalf("all 500 sessions including the one waiting: %d, %+v", status, stats)
+	}
 	for query, want := range map[string]int{
 		"needs_response=true": 1, "status=waiting": 1, "status=queued": 0,
 		"needs_response=true&ended=true": 0, "needs_response=true&mine=true": 1,
@@ -59,6 +65,67 @@ func TestSessionsNeedingAnAnswer(t *testing.T) {
 				t.Errorf("%s: session %+v, last turn %+v", query, got, got.LastTurn)
 			}
 		}
+	}
+}
+
+// Count original requests by when they arrived, not by the session's latest
+// activity or its lifetime token totals. A copy keeps its original time.
+func TestSessionStats(t *testing.T) {
+	t.Parallel()
+	s := install(t).supervisor()
+	first, second := s.agent(), s.agent(`"name": "second"`)
+	empty := s.agent(`"name": "unused"`)
+	const path = "/v1/spaces/default/sessions/stats"
+	for _, query := range []string{"?mine=no", "?agent=oops", "?since=bad", "?since=", "?until=2026-01-02T00:00:00Z",
+		"?since=2026-01-02T00:00:00Z&until=2026-01-02T00:00:00Z"} {
+		s.refused(http.StatusBadRequest, "GET", path+query, "")
+	}
+	read := func(query string) v1.SessionStats {
+		t.Helper()
+		var stats v1.SessionStats
+		if status := s.request("GET", path+query, "", &stats); status != http.StatusOK {
+			t.Fatalf("GET %s: %d", query, status)
+		}
+		return stats
+	}
+	if stats := read("?agent=" + uuid.NewString()); len(stats.Agents) != 0 || stats.Total.Open != 0 || stats.ObservedAt.IsZero() {
+		t.Errorf("unknown agent: %+v", stats)
+	}
+	start := time.Date(2025, 3, 4, 0, 0, 0, 0, time.UTC)
+	id, fork, archived := uuid.New(), uuid.New(), uuid.New()
+	storetest.Exec(t, s.database, `
+		insert into sessions (id, agent_id, created_at, active_at, ended_at) values
+		($1, $4, $6::timestamptz - interval '1 day', $6 + interval '1 day', null),
+		($2, $4, $6 + interval '3 hours', $6 + interval '3 hours', null),
+		($3, $5, $6, $6, $6 + interval '5 hours')`, id, fork, archived, uuid.MustParse(first), uuid.MustParse(second), start)
+	storetest.Exec(t, s.database, `
+		insert into turns(id, session_id, seq, state, created_at, ended_at, total_tokens, input_tokens, output_tokens)
+		select gen_random_uuid(), session, seq, state, $4::timestamptz + n * interval '1 hour', $4 + n * interval '1 hour', tokens, tokens, 0
+		from (values ($1::uuid,1,'completed',-1,100), ($1,2,'completed',0,5), ($1,3,'failed',1,null),
+		             ($1,4,'completed',2,7), ($1,5,'completed',24,200), ($2::uuid,1,'completed',0,5),
+		             ($3::uuid,1,'completed',0,0)) as given(session,seq,state,n,tokens)`, id, fork, archived, start)
+	const window = "?since=2025-03-04T00:00:00Z&until=2025-03-05T00:00:00Z"
+	stats := read(window)
+	p := stats.Total.Period
+	if len(stats.Agents) != 3 || stats.Total.Open != 2 || stats.Total.Idle != 2 || stats.Total.LastActiveAt == nil ||
+		!stats.Total.LastActiveAt.Equal(start.Add(24*time.Hour)) || stats.Since == nil || !stats.Since.Equal(start) ||
+		p == nil || p.EndedSessions != 1 || p.Requests != 4 || p.DistinctSessions != 2 || p.FailedRequests != 1 ||
+		p.ReportedRequests != 3 || p.Usage == nil || p.Usage.TotalTokens != 12 || p.Usage.InputTokens != 12 {
+		t.Fatalf("all agents: %+v, period %+v", stats, p)
+	}
+	stats = read(window + "&agent=" + first + "&agent=" + empty + "&agent=" + first)
+	if len(stats.Agents) != 2 || stats.Total.Period.Requests != 3 || stats.Total.Period.DistinctSessions != 1 ||
+		stats.Total.Period.EndedSessions != 0 || stats.Total.Period.Usage.TotalTokens != 12 {
+		t.Errorf("selected agents: %+v", stats)
+	}
+	for _, row := range stats.Agents {
+		if row.AgentID == empty && (row.LastActiveAt != nil || row.Period.Usage != nil || row.Period.Requests != 0) {
+			t.Errorf("unused agent: %+v", row)
+		}
+	}
+	stats = read("?since=2025-03-04T00:00:00Z&agent=" + second)
+	if stats.Until == nil || !stats.Until.Equal(stats.ObservedAt) || stats.Total.Period.Usage == nil || stats.Total.Period.Usage.TotalTokens != 0 {
+		t.Errorf("reported zero usage: %+v", stats)
 	}
 }
 
