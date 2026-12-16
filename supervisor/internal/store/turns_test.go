@@ -933,6 +933,14 @@ func TestListedTurns(t *testing.T) {
 	if older, err := st.Turns(ctx, session, second.Seq, 10); err != nil || len(older) != 1 || older[0].ID != first.ID {
 		t.Errorf("Turns before the second = %+v, %v, want the first", older, err)
 	}
+	ended := st.turn(first.ID).EndedAt
+	if both, err := st.TurnsSince(ctx, session, 100, 10, ended); err != nil || len(both) != 2 {
+		t.Errorf("TurnsSince the first ended = %+v, %v, want both", both, err)
+	}
+	later := second.CreatedAt.Add(time.Hour)
+	if open, err := st.TurnsSince(ctx, session, 100, 10, &later); err != nil || len(open) != 1 || open[0].ID != second.ID {
+		t.Errorf("TurnsSince a later time = %+v, %v, want the unfinished second", open, err)
+	}
 	last, err := st.LastTurns(ctx, []uuid.UUID{session, other, uuid.New()})
 	if err != nil || len(last) != 2 || last[session].ID != second.ID || last[other].State != store.TurnCancelled {
 		t.Errorf("LastTurns = %+v, %v, want the newest turn of each session that has one", last, err)

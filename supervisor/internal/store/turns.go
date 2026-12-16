@@ -163,7 +163,15 @@ func (s *Store) Turn(ctx context.Context, id uuid.UUID) (Turn, error) {
 // Turns returns up to limit turns of the session with sequence numbers below
 // before, newest first.
 func (s *Store) Turns(ctx context.Context, sessionID uuid.UUID, before, limit int) ([]Turn, error) {
-	rows, err := s.queries.ListTurns(ctx, db.ListTurnsParams{SessionID: sessionID, Before: int32(before), Count: int32(limit)})
+	return s.TurnsSince(ctx, sessionID, before, limit, nil)
+}
+
+// TurnsSince is like Turns but omits turns that ended before since, if
+// given. Unfinished turns are included regardless of when they began.
+func (s *Store) TurnsSince(ctx context.Context, sessionID uuid.UUID, before, limit int, since *time.Time) ([]Turn, error) {
+	rows, err := s.queries.ListTurns(ctx, db.ListTurnsParams{
+		SessionID: sessionID, Before: int32(before), Count: int32(limit), EndedSince: since,
+	})
 	if err != nil {
 		return nil, err
 	}

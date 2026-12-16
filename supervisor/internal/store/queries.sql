@@ -673,7 +673,10 @@ where ended_at is not null and recorded_at is null and ended_at < @before::times
 order by ended_at limit @max;
 
 -- name: ListTurns :many
-select * from turns where session_id = @session_id and seq < @before order by seq desc limit @count;
+select * from turns
+where session_id = @session_id and seq < @before
+  and (sqlc.narg(ended_since)::timestamptz is null or ended_at is null or ended_at >= sqlc.narg(ended_since))
+order by seq desc limit @count;
 
 -- name: ListLastTurns :many
 -- Lists the newest turn of each session that has one, and the ID of the

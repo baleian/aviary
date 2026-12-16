@@ -3191,17 +3191,26 @@ func (q *Queries) ListTurnItems(ctx context.Context, turnID uuid.UUID) ([][]byte
 }
 
 const listTurns = `-- name: ListTurns :many
-select id, session_id, seq, state, created_at, dispatched_at, started_at, cancel_requested_at, ended_at, waiting_since, waited, stop_reason, failure_reason, failure_message, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens, sender_issuer, sender_subject, recorded_at, record_incomplete, forgotten_at, forgotten_after, cancelled_by_issuer, cancelled_by_subject, failure_data, waiting_event, waiting_request from turns where session_id = $1 and seq < $2 order by seq desc limit $3
+select id, session_id, seq, state, created_at, dispatched_at, started_at, cancel_requested_at, ended_at, waiting_since, waited, stop_reason, failure_reason, failure_message, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens, sender_issuer, sender_subject, recorded_at, record_incomplete, forgotten_at, forgotten_after, cancelled_by_issuer, cancelled_by_subject, failure_data, waiting_event, waiting_request from turns
+where session_id = $1 and seq < $2
+  and ($3::timestamptz is null or ended_at is null or ended_at >= $3)
+order by seq desc limit $4
 `
 
 type ListTurnsParams struct {
-	SessionID uuid.UUID
-	Before    int32
-	Count     int32
+	SessionID  uuid.UUID
+	Before     int32
+	EndedSince *time.Time
+	Count      int32
 }
 
 func (q *Queries) ListTurns(ctx context.Context, arg ListTurnsParams) ([]Turn, error) {
-	rows, err := q.db.Query(ctx, listTurns, arg.SessionID, arg.Before, arg.Count)
+	rows, err := q.db.Query(ctx, listTurns,
+		arg.SessionID,
+		arg.Before,
+		arg.EndedSince,
+		arg.Count,
+	)
 	if err != nil {
 		return nil, err
 	}

@@ -10,9 +10,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/google/uuid"
+
+	"aviary/supervisor/internal/store/storetest"
 )
 
 // activity is the URI of Aviary's activity extension.
@@ -409,6 +412,110 @@ func TestListingTasks(t *testing.T) {
 	}
 	if _, err := other.GetTask(context.Background(), &a2a.GetTaskRequest{ID: ids[0]}); !errors.Is(err, a2a.ErrTaskNotFound) {
 		t.Errorf("get the task of another agent: %v", err)
+	}
+}
+
+// The second task is accepted before the first finishes. Until its harness
+// starts, its status still has the time of acceptance.
+func TestListingTasksAfterAQueuedMessage(t *testing.T) {
+	t.Parallel()
+	for _, binding := range bindings {
+		t.Run(string(binding), func(t *testing.T) {
+			t.Parallel()
+			s := install(t).supervisor()
+			remote := s.remote(s.agent(), binding)
+			first := tell(t, remote, saying("", "one"))
+			given := s.service.TurnWith(t, string(first.ID))
+			given.Tell("started", started)
+			second := tell(t, remote, saying(first.ContextID, "two"))
+			storetest.Age(t, s.database, time.Second, uuid.MustParse(string(first.ID)), uuid.MustParse(string(second.ID)))
+			after := task(t, remote, second.ID).Status.Timestamp
+
+			given.Tell("finished", finished)
+			next := s.service.TurnWith(t, string(second.ID))
+			done := task(t, remote, first.ID)
+			if !done.Status.Timestamp.After(*after) || !task(t, remote, second.ID).Status.Timestamp.Equal(*after) {
+				t.Fatal("the first task's status should be newer than the second's")
+			}
+			list, err := remote.ListTasks(t.Context(), &a2a.ListTasksRequest{ContextID: first.ContextID, StatusTimestampAfter: after})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if list.TotalSize != 1 || len(list.Tasks) != 1 || list.Tasks[0].ID != first.ID || list.NextPageToken != "" {
+				t.Errorf("tasks after the second was accepted = %+v, want only the first", list)
+			}
+			next.Tell("started", started)
+			next.Tell("finished", finished)
+		})
+	}
+}
+
+func TestListingTasksByStatusAcrossPages(t *testing.T) {
+	t.Parallel()
+	s := install(t).supervisor()
+	agent := s.agent()
+	remote := s.remote(agent, a2a.TransportProtocolHTTPJSON)
+	session, first, last := uuid.New(), uuid.New(), uuid.New()
+	after := time.Now().UTC().Truncate(time.Millisecond).Add(-time.Hour)
+	storetest.Exec(t, s.database, "insert into sessions (id, agent_id) values ($1, $2)", session, uuid.MustParse(agent))
+	// The cancellations at both ends have the same status time. In
+	// between, one task was cancelled within the cutoff millisecond
+	// and a full batch expired after it.
+	storetest.Exec(t, s.database, `
+		insert into turns (id, session_id, seq, state, created_at, ended_at, recorded_at)
+		select case n when 1 then $2::uuid when 103 then $3::uuid else gen_random_uuid() end,
+		       $1, n, case when n in (1, 2, 103) then 'cancelled' else 'expired' end,
+		       $4::timestamptz - interval '1 second',
+		       $4::timestamptz + case when n = 2 then interval '500 microseconds' else interval '1 millisecond' end,
+		       now()
+		from generate_series(1, 103) n`, session, first, last, after)
+
+	request := &a2a.ListTasksRequest{ContextID: session.String(), Status: a2a.TaskStateCanceled, StatusTimestampAfter: &after, PageSize: 1}
+	for _, want := range []uuid.UUID{last, first} {
+		page, err := remote.ListTasks(t.Context(), request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if page.TotalSize != 2 || len(page.Tasks) != 1 || string(page.Tasks[0].ID) != want.String() ||
+			(page.NextPageToken == "") != (want == first) {
+			t.Fatalf("page at %q = %+v, want task %s of 2", request.PageToken, page, want)
+		}
+		request.PageToken = page.NextPageToken
+	}
+	request.StatusTimestampAfter = nil
+	if page, err := remote.ListTasks(t.Context(), request); err != nil || page.TotalSize != 3 {
+		t.Errorf("all cancelled tasks = %+v, %v, want 3", page, err)
+	}
+}
+
+func TestListingTasksAfterAnInputRequest(t *testing.T) {
+	t.Parallel()
+	s := install(t).supervisor()
+	remote := s.remote(s.agent(), a2a.TransportProtocolHTTPJSON)
+	first := tell(t, remote, saying("", "one"))
+	given := s.service.TurnWith(t, string(first.ID))
+	given.Tell("started", started)
+	second := tell(t, remote, saying(first.ContextID, "two"))
+	storetest.Age(t, s.database, time.Second, uuid.MustParse(string(first.ID)), uuid.MustParse(string(second.ID)))
+	after := task(t, remote, second.ID).Status.Timestamp
+	given.Tell("approval.requested", asks)
+	eventually(t, "the first task waits for input", func() bool {
+		status := task(t, remote, first.ID).Status
+		return status.State == a2a.TaskStateInputRequired && status.Timestamp.After(*after)
+	})
+
+	request := &a2a.ListTasksRequest{ContextID: first.ContextID, StatusTimestampAfter: after, Status: a2a.TaskStateInputRequired}
+	list, err := remote.ListTasks(t.Context(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if list.TotalSize != 1 || len(list.Tasks) != 1 || list.Tasks[0].ID != first.ID ||
+		list.Tasks[0].Status.State != request.Status || list.Tasks[0].Status.Message == nil {
+		t.Fatalf("tasks requiring input = %+v, want the first task and its request", list)
+	}
+	request.StatusTimestampAfter = list.Tasks[0].Status.Timestamp
+	if list, err := remote.ListTasks(t.Context(), request); err != nil || list.TotalSize != 0 || len(list.Tasks) != 0 {
+		t.Errorf("tasks after the request itself = %+v, %v", list, err)
 	}
 }
 

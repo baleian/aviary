@@ -754,13 +754,12 @@ func (h a2aHandler) ListTasks(ctx context.Context, request *a2a.ListTasksRequest
 		return listed, err
 	}
 
-	// A session takes its next message once its last turn has ended, so its
-	// turns are in the order of their statuses' times. Without a filter, the
-	// tasks are as many as the turns, and only the page is read. With one,
-	// the turns are read from the newest, to count the tasks that pass it.
+	// A turn can finish after a later message was queued. Sequence
+	// numbers order the page, but cannot bound a status time filter.
 	filtered := request.Status != a2a.TaskStateUnspecified || request.StatusTimestampAfter != nil
 	before, batch := cursor, size+1
 	if filtered {
+		// TotalSize includes matches on both sides of the cursor.
 		before, batch = math.MaxInt32, maxListedTasks
 	} else {
 		last, err := h.store.LastTurns(ctx, []uuid.UUID{session.ID})
@@ -769,62 +768,58 @@ func (h a2aHandler) ListTasks(ctx context.Context, request *a2a.ListTasksRequest
 		}
 		listed.TotalSize = last[session.ID].Seq
 	}
-	var page []store.Turn
-	more := false
-read:
+	var lastSeq int
 	for {
-		turns, err := h.store.Turns(ctx, session.ID, before, batch)
+		turns, err := h.store.TurnsSince(ctx, session.ID, before, batch, request.StatusTimestampAfter)
 		if err != nil {
 			return nil, err
 		}
 		for _, turn := range turns {
 			before = turn.Seq
-			status := statusOf(turn, &a2a.Task{}, nil)
-			if filtered && turn.EndedAt == nil {
-				// Only a turn that has not ended can wait for a person.
-				// Only its status is needed.
-				none := 0
-				task, err := h.task(ctx, turn, false, &none)
+			var task *a2a.Task
+			if filtered && turn.State == store.TurnRunning {
+				// Only a running turn can be waiting for input. Read its
+				// status once for both the filter and the page.
+				task, err = h.task(ctx, turn, request.IncludeArtifacts, request.HistoryLength)
 				if err != nil {
 					return nil, err
 				}
-				status = task.Status
-			}
-			if after := request.StatusTimestampAfter; after != nil && !status.Timestamp.After(*after) {
-				break read
-			}
-			if request.Status != a2a.TaskStateUnspecified && status.State != request.Status {
-				continue
 			}
 			if filtered {
+				if !matchesTask(request, turn, task) {
+					continue
+				}
 				listed.TotalSize++
 			}
-			switch {
-			case turn.Seq >= cursor:
-			case len(page) < size:
-				page = append(page, turn)
-			default:
-				more = true
-				if !filtered {
-					break read
+			if turn.Seq >= cursor || listed.NextPageToken != "" {
+				continue
+			}
+			if len(listed.Tasks) == size {
+				listed.NextPageToken = strconv.Itoa(lastSeq)
+				continue
+			}
+			if task == nil {
+				task, err = h.task(ctx, turn, request.IncludeArtifacts, request.HistoryLength)
+				if err != nil {
+					return nil, err
 				}
 			}
+			listed.Tasks = append(listed.Tasks, task)
+			lastSeq = turn.Seq
 		}
-		if len(turns) < batch {
-			break
+		if !filtered || len(turns) < batch {
+			return listed, nil
 		}
 	}
-	if more {
-		listed.NextPageToken = strconv.Itoa(page[len(page)-1].Seq)
+}
+
+func matchesTask(request *a2a.ListTasksRequest, turn store.Turn, running *a2a.Task) bool {
+	state, at := stateOf(turn), since(turn)
+	if running != nil {
+		state, at = running.Status.State, *running.Status.Timestamp
 	}
-	for _, turn := range page {
-		task, err := h.task(ctx, turn, request.IncludeArtifacts, request.HistoryLength)
-		if err != nil {
-			return nil, err
-		}
-		listed.Tasks = append(listed.Tasks, task)
-	}
-	return listed, nil
+	return (request.Status == a2a.TaskStateUnspecified || state == request.Status) &&
+		(request.StatusTimestampAfter == nil || at.After(*request.StatusTimestampAfter))
 }
 
 // CancelTask cancels the turn of a task, and returns the task: once the turn
