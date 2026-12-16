@@ -297,6 +297,7 @@ func TestRolesInSpaces(t *testing.T) {
 		{stranger, "GET", "/v1/providers?space=team-a", http.StatusNotFound},
 		{member, "GET", "/v1/agents/" + agent.ID, http.StatusOK},
 		{stranger, "GET", "/v1/agents/" + agent.ID, http.StatusNotFound},
+		{stranger, "GET", "/v1/spaces/team-a/sessions?needs_response=true&q=review", http.StatusNotFound},
 		{member, "DELETE", "/v1/agents/" + agent.ID, http.StatusForbidden},
 		{stranger, "DELETE", "/v1/agents/" + agent.ID, http.StatusNotFound},
 		{member, "GET", "/a2a/agents/" + agent.ID + "/.well-known/agent-card.json", http.StatusOK},
@@ -564,6 +565,23 @@ func TestTurnsOfTheirSenders(t *testing.T) {
 	if _, err := s.sendAs(reader, agent.ID, answering(t, asked, "1", "once")); !errors.Is(err, a2a.ErrUnauthorized) {
 		t.Errorf("max answers in mia's session: %v, want permission denied", err)
 	}
+	// A reader can see the request. Only the owner and the administrator
+	// find it among those they can answer, whoever sent this turn.
+	check := func(who, token, query string, want int) {
+		t.Helper()
+		var listed v1.Sessions
+		status, _ := s.requestAs(token, "GET", "/v1/spaces/default/sessions?order=active&"+query, "", &listed)
+		if status != http.StatusOK || len(listed.Sessions) != want ||
+			(want == 1 && (listed.Sessions[0].ID != first.ContextID || listed.Sessions[0].WaitingTurnID != string(sent.ID))) {
+			t.Errorf("%s lists %s: %d, %+v, want %d waiting", who, query, status, listed.Sessions, want)
+		}
+	}
+	check("reader", reader, "status=waiting", 1)
+	check("reader", reader, "needs_response=true", 0)
+	check("owner", owner, "needs_response=true&status=waiting&status=running", 1)
+	check("owner", owner, "status=running", 0)
+	check("administrator", admin, "needs_response=true", 1)
+	check("administrator", admin, "needs_response=true&mine=true", 0)
 	ended := sending(t, owning, answering(t, asked, "1", "once"))
 	if request, option := given.Answered(t); request != "1" || option != "once" {
 		t.Errorf("the harness was given option %q for request %q", option, request)
@@ -573,6 +591,7 @@ func TestTurnsOfTheirSenders(t *testing.T) {
 	if done := ended(); done.Status.State != a2a.TaskStateCompleted {
 		t.Errorf("the administrator's task after the answer = %+v", done.Status)
 	}
+	check("owner", owner, "needs_response=true", 0)
 	var turns v1.Turns
 	s.requestAs(admin, "GET", "/v1/sessions/"+first.ContextID+"/turns?limit=1", "", &turns)
 	var approval struct {

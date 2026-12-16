@@ -96,6 +96,14 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 			must("Sessions", err)
 		}
 	}
+	for _, listing := range []store.Listing{
+		{Statuses: []string{"waiting"}, Active: true, Limit: 2},
+		{Statuses: []string{"running", "queued"}, Active: true, Limit: 2},
+		{Search: "a title", Ended: &no, Limit: 2},
+	} {
+		_, err = st.Sessions(ctx, []uuid.UUID{opened.AgentID}, listing)
+		must("Sessions", err)
+	}
 	_, err = st.SandboxCounts(ctx)
 	must("SandboxCounts", err)
 	_, err = st.Turns(ctx, session, math.MaxInt32, 1)

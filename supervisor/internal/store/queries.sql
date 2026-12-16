@@ -326,6 +326,37 @@ cross join lateral (select * from sessions where sessions.agent_id = agent.id an
                     order by sessions.active_at desc, sessions.id desc limit @count) as listed
 order by listed.active_at desc, listed.id desc limit @count;
 
+-- name: FindSessions :many
+-- Apply the filters before taking the page. Group the unfinished turns by
+-- session so that a request for an answer takes precedence over messages
+-- queued behind it, and each session appears only once.
+select s.* from sessions s
+left join (select session_id, bool_or(waiting_since is not null) as waiting from turns
+           where ended_at is null group by session_id) unfinished on unfinished.session_id = s.id
+where s.agent_id = any(@agent_ids::uuid[])
+  and (sqlc.narg(owner_subject)::text is null
+       or (s.owner_subject = sqlc.narg(owner_subject) and s.owner_issuer = sqlc.narg(owner_issuer)))
+  and (sqlc.narg(ended)::boolean is null or (s.ended_at is not null) = sqlc.narg(ended))
+  -- When looking for work in progress, only sessions with an unfinished
+  -- turn can match. The queue can be much shorter than the list of sessions.
+  and (@statuses::text[] is null or @statuses && array['idle', 'failed']
+       or unfinished.session_id is not null)
+  and (@statuses::text[] is null or
+       case when unfinished.waiting then 'waiting'
+            else coalesce((select case when t.state = 'dispatching' then 'running'
+                                       when t.state in ('running', 'queued', 'failed') then t.state
+                                       else 'idle' end
+                           from turns t where t.session_id = s.id order by t.seq desc limit 1), 'idle')
+       end = any(@statuses::text[]))
+  and (@search::text = '' or strpos(lower(s.title), lower(@search)) > 0
+       or right(s.id::text, length(@search)) = lower(@search)
+       or s.agent_id in (select id from agents where strpos(lower(name), lower(@search)) > 0)
+       or (s.owner_issuer, s.owner_subject) in
+          (select issuer, subject from people where strpos(lower(name), lower(@search)) > 0))
+  and (case when @active::boolean then (s.active_at, s.id) < (@active_before::timestamptz, @before::uuid)
+            else s.id < @before end)
+order by case when @active::boolean then s.active_at end desc, s.id desc limit @count;
+
 -- name: ListSessionFiles :many
 -- Lists the files that the messages of the session's turns named, each with
 -- the space of its agent.
@@ -526,12 +557,15 @@ order by ended_at limit @max;
 select * from turns where session_id = @session_id and seq < @before order by seq desc limit @count;
 
 -- name: ListLastTurns :many
--- Lists the newest turn of each of the sessions that has one. The unique key
--- on (session_id, seq) serves the order.
-select last.*
+-- Lists the newest turn of each session that has one, and the ID of the
+-- turn waiting for an answer. The unique key on (session_id, seq) serves
+-- the order, and the index on dispatched turns serves the join.
+select sqlc.embed(turns), waiting.id as waiting_turn_id
 from unnest(@session_ids::uuid[]) as listed(session_id)
 cross join lateral (select * from turns where turns.session_id = listed.session_id
-                    order by turns.seq desc limit 1) as last;
+                    order by turns.seq desc limit 1) as turns
+left join turns waiting on waiting.session_id = listed.session_id and waiting.ended_at is null
+    and waiting.state <> 'queued' and waiting.waiting_since is not null;
 
 -- name: GetTurnHarness :one
 select agents.harness

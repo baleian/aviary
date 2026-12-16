@@ -44,6 +44,24 @@ only those that have. The list of a space's sessions also takes `agent`, the
 ID of one of the space's agents, and lists only that agent's sessions. Repeat
 it for more agents.
 
+Both lists apply these filters together before taking a page.
+
+| Query parameter | Which sessions it lists |
+| --- | --- |
+| `q` | The title, agent name or owner's display name contains the text, or the session ID ends with it. A full ID works too. The search ignores case and surrounding whitespace, treats `%` and `_` literally and leaves messages and tool output out of the search. |
+| `status` | Open sessions with this status. Repeat the parameter to include any of the named statuses. With `ended=true` the list is empty. |
+| `needs_response=true` | Open sessions waiting for an answer the caller may give. Where callers sign in, owners can answer in their sessions and administrators in any. `mine=true` still restricts an administrator to their own sessions. |
+
+A session is `waiting` while a turn waits for an answer, even if another
+message has since joined the queue. Otherwise the newest turn gives the
+session its status of `running`, `queued` or `failed`. All other open
+sessions are `idle`.
+
+For example, `?status=running&status=queued&q=release` finds running or
+queued sessions matching “release”. Use `?needs_response=true&order=active`
+to start with the most recently active sessions the caller can answer.
+Keep the same filters and order when passing `before` for the next page.
+
 With `order=active`, the lists have the sessions that were active last
 first, by their `active_at`, and `before` takes the `active_at` and the `id`
 of the last session of a page, joined by a comma, as in
@@ -84,6 +102,7 @@ first page.
 | `forked_from` | For a [fork](#forks): the session that it was forked from, until that session's record is deleted. |
 | `snapshot_until` | For a session that has ended: until when the snapshot of its sandbox is kept, from which the session can be [forked](#forks). |
 | `last_turn` | The session's newest [turn](#turns), without `sender`, `message`, `items`, `incomplete` and what the agent forgot. |
+| `waiting_turn_id` | The ID of the turn that waits for an answer, if any. This can differ from `last_turn.id` when another message has joined the queue. |
 | `mcp_servers` | The [MCP servers](#mcp-servers) on for the session's next turns, each with its `id` and `name`. None once the session has ended. |
 | `usage` | The [usage](#turns) of the session's turns that have ended, summed, with `thought_tokens`, `cached_read_tokens` and `cached_write_tokens` once a turn reported them. |
 

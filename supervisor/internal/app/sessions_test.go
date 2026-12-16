@@ -19,7 +19,48 @@ import (
 	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/gateway"
 	"aviary/supervisor/internal/sandbox"
+	"aviary/supervisor/internal/store/storetest"
 )
+
+// A queued message does not hide a request for an answer. Even if the
+// session is the oldest of 500, a page of one finds it without signing in.
+func TestSessionsNeedingAnAnswer(t *testing.T) {
+	t.Parallel()
+	s := install(t).supervisor()
+	agent := s.agent()
+	remote := s.remote(agent, a2a.TransportProtocolHTTPJSON, activity)
+	first := tell(t, remote, saying("", "clean up"))
+	given := s.service.TurnWith(t, string(first.ID))
+	given.Tell("started", started)
+	given.Tell("approval.requested", asks)
+	eventually(t, "the task requires input", func() bool {
+		return task(t, remote, first.ID).Status.State == a2a.TaskStateInputRequired
+	})
+	next := tell(t, remote, saying(first.ContextID, "then check"))
+	storetest.Exec(t, s.database, `
+		with newer as (
+			insert into sessions (id, agent_id)
+			select gen_random_uuid(), $1 from generate_series(1, 499) returning id
+		)
+		insert into turns (id, session_id, seq, state, ended_at)
+		select gen_random_uuid(), id, 1, 'completed', now() from newer`, uuid.MustParse(agent))
+	for query, want := range map[string]int{
+		"needs_response=true": 1, "status=waiting": 1, "status=queued": 0,
+		"needs_response=true&ended=true": 0, "needs_response=true&mine=true": 1,
+	} {
+		var page v1.Sessions
+		status := s.request("GET", "/v1/spaces/default/sessions?limit=1&order=active&"+query, "", &page)
+		if status != http.StatusOK || len(page.Sessions) != want {
+			t.Fatalf("%s: %d, %+v, want %d sessions", query, status, page.Sessions, want)
+		}
+		if want == 1 {
+			got := page.Sessions[0]
+			if got.ID != first.ContextID || got.WaitingTurnID != string(first.ID) || got.LastTurn == nil || got.LastTurn.ID != string(next.ID) {
+				t.Errorf("%s: session %+v, last turn %+v", query, got, got.LastTurn)
+			}
+		}
+	}
+}
 
 // The sessions of an agent are listed newest first, or the latest active
 // first, a page at a time, each with its last turn, and so are those of a
@@ -56,7 +97,10 @@ func TestSessions(t *testing.T) {
 	if len(page.Sessions) != 1 || page.Sessions[0].ID != contexts[0] {
 		t.Errorf("second page = %+v", page.Sessions)
 	}
-	for _, query := range []string{"?limit=0", "?limit=101", "?before=a", "?order=newest", "?order=active&before=" + contexts[0]} {
+	for _, query := range []string{
+		"?limit=0", "?limit=101", "?before=a", "?order=newest", "?order=active&before=" + contexts[0],
+		"?status=", "?status=idle&status=unknown", "?needs_response=yes", "?q=%00", "?q=%ff",
+	} {
 		s.refused(http.StatusBadRequest, "GET", "/v1/agents/"+agent+"/sessions"+query, "")
 	}
 
@@ -86,6 +130,10 @@ func TestSessions(t *testing.T) {
 	if s.request("GET", "/v1/sessions/"+newest.ID, "", &titled); titled.Title != "Greetings" {
 		t.Errorf("the title after PUT = %q", titled.Title)
 	}
+	s.request("GET", "/v1/spaces/default/sessions?order=active&limit=1&q=++gREET++&status=idle", "", &page)
+	if len(page.Sessions) != 1 || page.Sessions[0].ID != newest.ID {
+		t.Errorf("the search by title = %+v, want only the titled session", page.Sessions)
+	}
 	if code := s.refused(http.StatusBadRequest, "PUT", "/v1/sessions/"+newest.ID, `{"title": "`+strings.Repeat("é", 201)+`"}`); code != "invalid_request" {
 		t.Errorf("PUT of a title of 201 characters: %s, want invalid_request", code)
 	}
@@ -114,10 +162,17 @@ func TestSessions(t *testing.T) {
 
 	// The sessions that have ended and those that have not are listed apart.
 	for query, want := range map[string][]string{
-		"?ended=true":               {contexts[0]},
-		"?ended=false":              {contexts[2], contexts[1]},
-		"?ended=false&order=active": {contexts[2], contexts[1]},
-		"?ended=true&order=active":  {contexts[0]},
+		"?ended=true":                                             {contexts[0]},
+		"?ended=false":                                            {contexts[2], contexts[1]},
+		"?ended=false&order=active":                               {contexts[2], contexts[1]},
+		"?ended=true&order=active":                                {contexts[0]},
+		"?q=" + strings.ToUpper(contexts[0]):                      {contexts[0]},
+		"?ended=true&q=" + contexts[0][28:]:                       {contexts[0]},
+		"?status=failed&status=idle":                              {contexts[2], contexts[1]},
+		"?status=idle&ended=true":                                 {},
+		"?status=idle&needs_response=true":                        {},
+		"?needs_response=false&status=idle&before=" + contexts[2]: {contexts[1]},
+		"?q=hello": {}, // Neither message text nor harness output is searched.
 	} {
 		for _, path := range []string{"/v1/agents/" + agent + "/sessions", "/v1/spaces/default/sessions"} {
 			s.request("GET", path+query, "", &page)
@@ -216,6 +271,9 @@ func TestTheSessionsOfASpaceByAgent(t *testing.T) {
 		"":                    {opened[2], opened[1], opened[0]},
 		"?agent=" + agents[1]: {opened[1]},
 		"?order=active&agent=" + agents[2] + "&agent=" + agents[0]: {opened[2], opened[0]},
+		"?q=AnOtHeR":                    {opened[1]},
+		"?q=another&agent=" + agents[0]: {},
+		"?q=AGENT&status=idle&order=active&limit=1&agent=" + agents[2] + "&agent=" + agents[1]: {opened[2]},
 		// An agent that is not of the space has no sessions in its list.
 		"?agent=" + uuid.NewString(): {},
 	} {

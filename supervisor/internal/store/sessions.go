@@ -26,6 +26,10 @@ type Listing struct {
 	// Ended, if not nil, lists only the sessions that have ended, or only
 	// those that have not.
 	Ended *bool
+	// Search matches the title, the agent's or owner's name or an ID suffix.
+	Search string
+	// Statuses, if given, lists open sessions in any of these states.
+	Statuses []string
 	// Active lists the sessions by ActiveAt, the latest active first, rather
 	// than by their IDs, which increase with creation time.
 	Active bool
@@ -55,6 +59,18 @@ func (s *Store) Sessions(ctx context.Context, agents []uuid.UUID, listing Listin
 	var rows []db.Session
 	var err error
 	switch owned := !listing.Owner.IsZero(); {
+	case listing.Search != "" || len(listing.Statuses) != 0:
+		if len(listing.Statuses) != 0 {
+			if listing.Ended != nil && *listing.Ended {
+				return []Session{}, nil
+			}
+			listing.Ended = new(false)
+		}
+		rows, err = s.queries.FindSessions(ctx, db.FindSessionsParams{
+			AgentIds: agents, OwnerSubject: subject, OwnerIssuer: issuer, Ended: listing.Ended,
+			Statuses: listing.Statuses, Search: listing.Search,
+			Active: listing.Active, ActiveBefore: activeBefore, Before: before, Count: count,
+		})
 	case listing.Ended != nil && !*listing.Ended && listing.Active:
 		rows, err = s.queries.ListOpenActiveSessions(ctx, db.ListOpenActiveSessionsParams{
 			AgentIds: agents, OwnerSubject: subject, OwnerIssuer: issuer, ActiveBefore: activeBefore, Before: before, Count: count,

@@ -333,6 +333,9 @@ type Session struct {
 	Owner *Sender `json:"owner,omitempty"`
 	// LastTurn is the session's newest turn.
 	LastTurn *Turn `json:"last_turn,omitempty"`
+	// WaitingTurnID names the turn waiting for an answer, even if a newer
+	// message has been queued since it asked.
+	WaitingTurnID string `json:"waiting_turn_id,omitempty"`
 	// McpServers are the MCP servers on for the session's next turns: its
 	// agent's, but those that the session turned off, and those that it
 	// turned on. A session that has ended has none.

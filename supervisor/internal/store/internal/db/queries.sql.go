@@ -1210,6 +1210,107 @@ func (q *Queries) ExpireTurns(ctx context.Context, seconds float64) ([]Turn, err
 	return items, nil
 }
 
+const findSessions = `-- name: FindSessions :many
+select s.id, s.agent_id, s.title, s.sandbox, s.sandbox_state, s.created_at, s.ended_at, s.end_reason, s.parent_id, s.root_id, s.depth, s.owner_issuer, s.owner_subject, s.active_at, s.total_tokens, s.input_tokens, s.output_tokens, s.thought_tokens, s.cached_read_tokens, s.cached_write_tokens, s.sandbox_used_until, s.forked_from, s.snapshot, s.snapshot_until from sessions s
+left join (select session_id, bool_or(waiting_since is not null) as waiting from turns
+           where ended_at is null group by session_id) unfinished on unfinished.session_id = s.id
+where s.agent_id = any($1::uuid[])
+  and ($2::text is null
+       or (s.owner_subject = $2 and s.owner_issuer = $3))
+  and ($4::boolean is null or (s.ended_at is not null) = $4)
+  -- When looking for work in progress, only sessions with an unfinished
+  -- turn can match. The queue can be much shorter than the list of sessions.
+  and ($5::text[] is null or $5 && array['idle', 'failed']
+       or unfinished.session_id is not null)
+  and ($5::text[] is null or
+       case when unfinished.waiting then 'waiting'
+            else coalesce((select case when t.state = 'dispatching' then 'running'
+                                       when t.state in ('running', 'queued', 'failed') then t.state
+                                       else 'idle' end
+                           from turns t where t.session_id = s.id order by t.seq desc limit 1), 'idle')
+       end = any($5::text[]))
+  and ($6::text = '' or strpos(lower(s.title), lower($6)) > 0
+       or right(s.id::text, length($6)) = lower($6)
+       or s.agent_id in (select id from agents where strpos(lower(name), lower($6)) > 0)
+       or (s.owner_issuer, s.owner_subject) in
+          (select issuer, subject from people where strpos(lower(name), lower($6)) > 0))
+  and (case when $7::boolean then (s.active_at, s.id) < ($8::timestamptz, $9::uuid)
+            else s.id < $9 end)
+order by case when $7::boolean then s.active_at end desc, s.id desc limit $10
+`
+
+type FindSessionsParams struct {
+	AgentIds     []uuid.UUID
+	OwnerSubject *string
+	OwnerIssuer  *string
+	Ended        *bool
+	Statuses     []string
+	Search       string
+	Active       bool
+	ActiveBefore time.Time
+	Before       uuid.UUID
+	Count        int32
+}
+
+// Apply the filters before taking the page. Group the unfinished turns by
+// session so that a request for an answer takes precedence over messages
+// queued behind it, and each session appears only once.
+func (q *Queries) FindSessions(ctx context.Context, arg FindSessionsParams) ([]Session, error) {
+	rows, err := q.db.Query(ctx, findSessions,
+		arg.AgentIds,
+		arg.OwnerSubject,
+		arg.OwnerIssuer,
+		arg.Ended,
+		arg.Statuses,
+		arg.Search,
+		arg.Active,
+		arg.ActiveBefore,
+		arg.Before,
+		arg.Count,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Session
+	for rows.Next() {
+		var i Session
+		if err := rows.Scan(
+			&i.ID,
+			&i.AgentID,
+			&i.Title,
+			&i.Sandbox,
+			&i.SandboxState,
+			&i.CreatedAt,
+			&i.EndedAt,
+			&i.EndReason,
+			&i.ParentID,
+			&i.RootID,
+			&i.Depth,
+			&i.OwnerIssuer,
+			&i.OwnerSubject,
+			&i.ActiveAt,
+			&i.TotalTokens,
+			&i.InputTokens,
+			&i.OutputTokens,
+			&i.ThoughtTokens,
+			&i.CachedReadTokens,
+			&i.CachedWriteTokens,
+			&i.SandboxUsedUntil,
+			&i.ForkedFrom,
+			&i.Snapshot,
+			&i.SnapshotUntil,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const followTurn = `-- name: FollowTurn :execrows
 update turns set state = 'running' where id = $1 and state in ('dispatching', 'running')
 `
@@ -2066,53 +2167,62 @@ func (q *Queries) ListExpiredSnapshots(ctx context.Context, max int32) ([]ListEx
 }
 
 const listLastTurns = `-- name: ListLastTurns :many
-select last.id, last.session_id, last.seq, last.state, last.created_at, last.dispatched_at, last.started_at, last.cancel_requested_at, last.ended_at, last.waiting_since, last.waited, last.stop_reason, last.failure_reason, last.failure_message, last.total_tokens, last.input_tokens, last.output_tokens, last.thought_tokens, last.cached_read_tokens, last.cached_write_tokens, last.sender_issuer, last.sender_subject, last.recorded_at, last.record_incomplete, last.forgotten_at, last.forgotten_after, last.cancelled_by_issuer, last.cancelled_by_subject, last.failure_data
+select turns.id, turns.session_id, turns.seq, turns.state, turns.created_at, turns.dispatched_at, turns.started_at, turns.cancel_requested_at, turns.ended_at, turns.waiting_since, turns.waited, turns.stop_reason, turns.failure_reason, turns.failure_message, turns.total_tokens, turns.input_tokens, turns.output_tokens, turns.thought_tokens, turns.cached_read_tokens, turns.cached_write_tokens, turns.sender_issuer, turns.sender_subject, turns.recorded_at, turns.record_incomplete, turns.forgotten_at, turns.forgotten_after, turns.cancelled_by_issuer, turns.cancelled_by_subject, turns.failure_data, waiting.id as waiting_turn_id
 from unnest($1::uuid[]) as listed(session_id)
 cross join lateral (select id, session_id, seq, state, created_at, dispatched_at, started_at, cancel_requested_at, ended_at, waiting_since, waited, stop_reason, failure_reason, failure_message, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens, sender_issuer, sender_subject, recorded_at, record_incomplete, forgotten_at, forgotten_after, cancelled_by_issuer, cancelled_by_subject, failure_data from turns where turns.session_id = listed.session_id
-                    order by turns.seq desc limit 1) as last
+                    order by turns.seq desc limit 1) as turns
+left join turns waiting on waiting.session_id = listed.session_id and waiting.ended_at is null
+    and waiting.state <> 'queued' and waiting.waiting_since is not null
 `
 
-// Lists the newest turn of each of the sessions that has one. The unique key
-// on (session_id, seq) serves the order.
-func (q *Queries) ListLastTurns(ctx context.Context, sessionIds []uuid.UUID) ([]Turn, error) {
+type ListLastTurnsRow struct {
+	Turn          Turn
+	WaitingTurnID *uuid.UUID
+}
+
+// Lists the newest turn of each session that has one, and the ID of the
+// turn waiting for an answer. The unique key on (session_id, seq) serves
+// the order, and the index on dispatched turns serves the join.
+func (q *Queries) ListLastTurns(ctx context.Context, sessionIds []uuid.UUID) ([]ListLastTurnsRow, error) {
 	rows, err := q.db.Query(ctx, listLastTurns, sessionIds)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []Turn
+	var items []ListLastTurnsRow
 	for rows.Next() {
-		var i Turn
+		var i ListLastTurnsRow
 		if err := rows.Scan(
-			&i.ID,
-			&i.SessionID,
-			&i.Seq,
-			&i.State,
-			&i.CreatedAt,
-			&i.DispatchedAt,
-			&i.StartedAt,
-			&i.CancelRequestedAt,
-			&i.EndedAt,
-			&i.WaitingSince,
-			&i.Waited,
-			&i.StopReason,
-			&i.FailureReason,
-			&i.FailureMessage,
-			&i.TotalTokens,
-			&i.InputTokens,
-			&i.OutputTokens,
-			&i.ThoughtTokens,
-			&i.CachedReadTokens,
-			&i.CachedWriteTokens,
-			&i.SenderIssuer,
-			&i.SenderSubject,
-			&i.RecordedAt,
-			&i.RecordIncomplete,
-			&i.ForgottenAt,
-			&i.ForgottenAfter,
-			&i.CancelledByIssuer,
-			&i.CancelledBySubject,
-			&i.FailureData,
+			&i.Turn.ID,
+			&i.Turn.SessionID,
+			&i.Turn.Seq,
+			&i.Turn.State,
+			&i.Turn.CreatedAt,
+			&i.Turn.DispatchedAt,
+			&i.Turn.StartedAt,
+			&i.Turn.CancelRequestedAt,
+			&i.Turn.EndedAt,
+			&i.Turn.WaitingSince,
+			&i.Turn.Waited,
+			&i.Turn.StopReason,
+			&i.Turn.FailureReason,
+			&i.Turn.FailureMessage,
+			&i.Turn.TotalTokens,
+			&i.Turn.InputTokens,
+			&i.Turn.OutputTokens,
+			&i.Turn.ThoughtTokens,
+			&i.Turn.CachedReadTokens,
+			&i.Turn.CachedWriteTokens,
+			&i.Turn.SenderIssuer,
+			&i.Turn.SenderSubject,
+			&i.Turn.RecordedAt,
+			&i.Turn.RecordIncomplete,
+			&i.Turn.ForgottenAt,
+			&i.Turn.ForgottenAfter,
+			&i.Turn.CancelledByIssuer,
+			&i.Turn.CancelledBySubject,
+			&i.Turn.FailureData,
+			&i.WaitingTurnID,
 		); err != nil {
 			return nil, err
 		}

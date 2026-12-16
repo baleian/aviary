@@ -174,16 +174,22 @@ func (s *Store) Turns(ctx context.Context, sessionID uuid.UUID, before, limit in
 	return turns, nil
 }
 
-// LastTurns returns the newest turn of each of the sessions, keyed by session
-// ID.
-func (s *Store) LastTurns(ctx context.Context, sessionIDs []uuid.UUID) (map[uuid.UUID]Turn, error) {
+// LastTurn is the newest turn and, if a turn waits for an answer, its ID.
+// The turn waiting may be older than a message in the queue.
+type LastTurn struct {
+	Turn
+	WaitingTurnID *uuid.UUID
+}
+
+// LastTurns returns the newest turn of each of the sessions, keyed by session ID.
+func (s *Store) LastTurns(ctx context.Context, sessionIDs []uuid.UUID) (map[uuid.UUID]LastTurn, error) {
 	rows, err := s.queries.ListLastTurns(ctx, sessionIDs)
 	if err != nil {
 		return nil, err
 	}
-	turns := make(map[uuid.UUID]Turn, len(rows))
+	turns := make(map[uuid.UUID]LastTurn, len(rows))
 	for _, row := range rows {
-		turns[row.SessionID] = turnFrom(row)
+		turns[row.Turn.SessionID] = LastTurn{Turn: turnFrom(row.Turn), WaitingTurnID: row.WaitingTurnID}
 	}
 	return turns, nil
 }
