@@ -1,6 +1,6 @@
 import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
-import type { Context, Session } from "../../client/api.ts";
+import type { Context, Resources, Session } from "../../client/api.ts";
 import { follow } from "../../client/events.ts";
 import { useApi, useMe, useTalk } from "../../shell/queries.ts";
 import { keepSession } from "./queries.ts";
@@ -12,13 +12,15 @@ export interface Readying {
 }
 
 const contextKey = (session: string) => ["context", session];
+const resourcesKey = (session: string) => ["resources", session];
 const readyingKey = (session: string) => ["readying", session];
 
 // Follows what the server tells of the session, of a space, for as long
 // as the session is open here and has not ended: the session as it
 // changes, the turns that are queued, which are followed, those of other
-// clients too, how full its context is, and how its sandbox is readied. A
-// stream that is over goes on from the last event that it told.
+// clients too, how full its context is, how much of its sandbox's CPU and
+// memory is in use, and how its sandbox is readied. A stream that is over
+// goes on from the last event that it told.
 export function useSessionEvents(space: string, session: Session) {
   const api = useApi();
   const queryClient = useQueryClient();
@@ -42,6 +44,8 @@ export function useSessionEvents(space: string, session: Session) {
           void talk.follow(agent, id, event.task);
         } else if (event.type === "context") {
           queryClient.setQueryData(contextKey(id), event.context);
+        } else if (event.type === "resources") {
+          queryClient.setQueryData(resourcesKey(id), event.resources);
         } else {
           const { task: turn, state } = event;
           queryClient.setQueryData<Readying | null>(
@@ -61,6 +65,15 @@ export function useSessionEvents(space: string, session: Session) {
 export function useContext(session: string): Context | undefined {
   return useQuery<Context>({
     queryKey: contextKey(session),
+    queryFn: skipToken,
+  }).data;
+}
+
+// How much of the CPU and memory of the session's sandbox is in use, as
+// the server told last.
+export function useResources(session: string): Resources | undefined {
+  return useQuery<Resources>({
+    queryKey: resourcesKey(session),
     queryFn: skipToken,
   }).data;
 }

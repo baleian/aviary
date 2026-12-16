@@ -315,16 +315,25 @@ export interface Context {
   size?: number;
 }
 
+// How much of the CPU and memory of a session's sandbox is in use, of what
+// the sandbox has: CPUs, of which 0.5 is half of one, and bytes of memory.
+export interface Resources {
+  cpu: { used: number; limit: number };
+  memory: { used: number; limit: number };
+}
+
 // What the server tells of a session that is followed: the session as it
 // is and as it changes, a turn that was queued, by its task, with its
 // number in the session and who sent it, how full the context of the
-// session's harness is, and how the session's sandbox is readied for a
+// session's harness is, how much of the CPU and memory of its sandbox is in
+// use while a turn runs, and how the session's sandbox is readied for a
 // turn: it starts or wakes, and then it is ready, or the turn has ended
 // before. id is the event's, from which a later stream goes on.
 export type SessionEvent = { id?: string } & (
   | { type: "session"; session: Session }
   | { type: "task"; task: string; seq: number; sender?: Person }
   | { type: "context"; context: Context }
+  | { type: "resources"; resources: Resources }
   | {
       type: "sandbox";
       task: string;
@@ -991,6 +1000,8 @@ export class Api {
         if (type === "session") yield { type, session: told as Session };
         else if (type === "context") {
           yield { type, id, context: told as Context };
+        } else if (type === "resources") {
+          yield { type, id, resources: told as Resources };
         } else if (type === "sandbox") {
           yield {
             type,

@@ -21,7 +21,8 @@ test("tells of a session in a panel beside its conversation, which closes and op
   open(ledger);
   const panel = await screen.findByRole("region", { name: "Session" });
   expect(within(panel).getByText("Asleep")).toBeTruthy();
-  expect(within(panel).queryByText("Pod resources")).toBeNull();
+  // Its sandbox sleeps: none of it is in use.
+  expect(within(panel).queryByRole("group", { name: "Resources" })).toBeNull();
   expect(
     within(panel).queryByRole("button", { name: "Manage MCP servers" }),
   ).toBeNull();
@@ -46,7 +47,7 @@ test("tells of a session in a panel beside its conversation, which closes and op
   expect(toggle.getAttribute("aria-pressed")).toBe("true");
 });
 
-test("separates the context window, usage totals and sample pod metrics", async () => {
+test("separates the context window, usage totals and what the sandbox uses", async () => {
   const user = userEvent.setup();
   open("/s/platform/agents");
   await user.click(await screen.findByRole("link", { name: /웹훅 발송/ }));
@@ -59,20 +60,44 @@ test("separates the context window, usage totals and sample pod metrics", async 
   expect(panel.getByText("159.8k left")).toBeTruthy();
   expect(panel.getByText("38.6k tokens")).toBeTruthy();
   expect(panel.getByText("36.8k")).toBeTruthy();
+  // A turn runs: its sandbox tells how much of its CPU and memory it uses.
   const resources = within(
-    panel.getByRole("group", { name: "Example pod resources" }),
+    await panel.findByRole("group", { name: "Resources" }),
   );
-  expect(resources.getByText("Example")).toBeTruthy();
+  expect(resources.getByText("Resources")).toBeTruthy();
   expect(
     resources
       .getByRole("meter", { name: "CPU used" })
       .getAttribute("aria-valuenow"),
   ).toBe("21");
+  expect(resources.getByText("0.42 / 2 cores")).toBeTruthy();
+  expect(
+    resources
+      .getByRole("meter", { name: "Memory used" })
+      .getAttribute("aria-valuenow"),
+  ).toBe("60");
+  expect(resources.getByText("1.2 / 2 GiB")).toBeTruthy();
   await user.click(panel.getByRole("button", { name: "Manage MCP servers" }));
   const dialog = await screen.findByRole("dialog", { name: "MCP servers" });
   expect(
     await within(dialog).findByRole("switch", { name: "github" }),
   ).toBeTruthy();
+});
+
+test("tells the memory that a sandbox uses between turns, and its CPU only while one runs", async () => {
+  // A sandbox that is still awake after the session's last turn has ended.
+  const before = lunch.sandbox;
+  lunch.sandbox = "awake";
+  open(`/s/default/chat/${lunch.id}`);
+  const panel = within(await screen.findByRole("region", { name: "Session" }));
+  const resources = within(
+    await panel.findByRole("group", { name: "Resources" }),
+  );
+  expect(resources.getByText("1.2 / 2 GiB")).toBeTruthy();
+  // Its CPU keeps its line, with no value on it.
+  expect(resources.getByText("— / 2 cores")).toBeTruthy();
+  expect(resources.queryByRole("meter", { name: "CPU used" })).toBeNull();
+  lunch.sandbox = before;
 });
 
 test("folds a section of a panel into a line, which the device keeps", async () => {

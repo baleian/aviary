@@ -176,14 +176,6 @@
     height: 4px;
   }
 }
-.example {
-  padding: 1px 5px;
-  border-radius: 5px;
-  background: var(--fill-2);
-  color: var(--ink-3);
-  font: var(--text-small);
-  font-size: 11px;
-}
 .resource {
   display: grid;
   grid-template-columns: 46px 1fr minmax(85px, auto);

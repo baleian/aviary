@@ -11,7 +11,7 @@ import type {
   Turn,
 } from "../client/api.ts";
 import { after, ended, type TurnEvent } from "../client/turn.ts";
-import { changed, happened } from "./events.ts";
+import { changed, happened, inUse } from "./events.ts";
 import { agents, id, me } from "./installation.ts";
 import { sessions, turns } from "./sessions.ts";
 
@@ -437,6 +437,8 @@ async function run(turn: string, said: string, before?: Promise<void>) {
     task: turn,
     state: stopped.has(turn) ? "ended" : "ready",
   });
+  // The turn tells how much of the sandbox is in use while it runs.
+  if (!stopped.has(turn)) happened(session.id, "resources", inUse);
   const steps: [string, TurnEvent["data"]][] = [
     ["turn.started", {}],
     ["thought.delta", { text: "The person wants an answer", begins: true }],

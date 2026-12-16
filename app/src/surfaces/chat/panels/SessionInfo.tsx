@@ -10,7 +10,7 @@ import {
   PanelRight,
   Plug,
 } from "lucide-react";
-import type { Context, Usage } from "../../../client/api.ts";
+import type { Context, Resources, Usage } from "../../../client/api.ts";
 import { Panel } from "../../../shell/Panel.tsx";
 import { useApi } from "../../../shell/queries.ts";
 import { Section } from "../../../shell/Section.tsx";
@@ -20,7 +20,7 @@ import { Icon } from "../../../ui/Icon.tsx";
 import { Mark } from "../../../ui/Mark.tsx";
 import { amount, dayAndTime } from "../../../ui/when.ts";
 import { agentsQuery } from "../../agents/queries.ts";
-import { useContext, useReadying } from "../events.ts";
+import { useContext, useReadying, useResources } from "../events.ts";
 import { sessionQuery } from "../queries.ts";
 import { SandboxState } from "../SandboxState.tsx";
 import { Servers } from "../Servers.tsx";
@@ -38,6 +38,7 @@ export function SessionInfo() {
   const servers = session.mcp_servers ?? [];
   const context = useContext(id);
   const readying = useReadying(id);
+  const resources = useResources(id);
   const total = usage?.total_tokens;
   return (
     <Panel name="session" title="Session" glyph={PanelRight}>
@@ -77,10 +78,15 @@ export function SessionInfo() {
                 <Identifier label="Agent ID" id={session.agent_id} />
               </dl>
             )}
-            {__EXAMPLE__ &&
+            {resources &&
               session.sandbox === "awake" &&
               !readying &&
-              !session.ended_at && <ExampleResources />}
+              !session.ended_at && (
+                <InUse
+                  resources={resources}
+                  running={last !== undefined && !last.ended_at}
+                />
+              )}
             {!readying && session.sandbox === "asleep" && (
               <p className={styles.note}>The next request wakes the sandbox.</p>
             )}
@@ -291,7 +297,7 @@ function Meter({
   used: number;
   limit: number;
 }) {
-  const fraction = Math.min(1, Math.max(0, used / limit));
+  const fraction = limit > 0 ? Math.min(1, Math.max(0, used / limit)) : 0;
   return (
     <div
       className={styles.meter}
@@ -307,27 +313,49 @@ function Meter({
   );
 }
 
-// Capacity is a design preview for awake sandboxes in the example installation.
-// These numbers never ship in a production build.
-function ExampleResources() {
+const gibibyte = 1024 ** 3;
+
+// A number with at most so many digits after the point, and no zeros at
+// its end.
+const short = (value: number, digits: number) =>
+  String(Number(value.toFixed(digits)));
+
+// How much of the sandbox's CPU and memory is in use, as the server told
+// last: it tells while a turn runs. Between turns the CPU has no value, and
+// the memory stays as the last turn left it.
+function InUse({
+  resources: { cpu, memory },
+  running,
+}: {
+  resources: Resources;
+  running: boolean;
+}) {
+  const [unit, size, digits] =
+    memory.limit >= gibibyte
+      ? (["GiB", gibibyte, 1] as const)
+      : (["MiB", gibibyte / 1024, 0] as const);
   return (
-    <div
-      className={styles.resources}
-      aria-label="Example pod resources"
-      role="group"
-    >
-      <div className={styles.row}>
-        Pod resources <span className={styles.example}>Example</span>
-      </div>
+    <div className={styles.resources} aria-label="Resources" role="group">
+      <div className={styles.row}>Resources</div>
       <div className={styles.resource}>
         <span>CPU</span>
-        <Meter label="CPU used" used={420} limit={2000} />
-        <b>420m / 2 cores</b>
+        {running ? (
+          <Meter label="CPU used" used={cpu.used} limit={cpu.limit} />
+        ) : (
+          <div className={styles.meter} />
+        )}
+        <b>
+          {running ? cpu.used.toFixed(2) : "—"} / {short(cpu.limit, 2)}{" "}
+          {cpu.limit === 1 ? "core" : "cores"}
+        </b>
       </div>
       <div className={styles.resource}>
         <span>Memory</span>
-        <Meter label="Memory used" used={1.2} limit={2} />
-        <b>1.2 / 2 GiB</b>
+        <Meter label="Memory used" used={memory.used} limit={memory.limit} />
+        <b>
+          {(memory.used / size).toFixed(digits)} /{" "}
+          {short(memory.limit / size, digits)} {unit}
+        </b>
       </div>
     </div>
   );
