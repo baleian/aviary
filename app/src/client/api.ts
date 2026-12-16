@@ -183,6 +183,47 @@ export interface Person {
 export type SessionStatus =
   "waiting" | "running" | "queued" | "failed" | "idle";
 
+// One strip of recent sessions uses only this small part of each session.
+export interface SessionSummary {
+  id: string;
+  agent_id: string;
+  title?: string;
+  active_at: string;
+  status: SessionStatus | "ended" | "unknown";
+  needs_response: boolean;
+}
+
+export interface SessionPeriod {
+  requests: number;
+  distinct_sessions: number;
+  ended_sessions: number;
+  failed_requests: number;
+  waiting_requests: number;
+  reported_requests: number;
+  usage?: Usage;
+}
+
+// The workload query always asks for a period. Its status counts are live.
+export interface SessionCounts {
+  open: number;
+  waiting: number;
+  needs_response: number;
+  running: number;
+  queued: number;
+  failed: number;
+  idle: number;
+  last_active_at?: string;
+  period: SessionPeriod;
+}
+
+export interface SessionStats {
+  observed_at: string;
+  since: string;
+  until: string;
+  total: SessionCounts;
+  agents: (SessionCounts & { agent_id: string })[];
+}
+
 export interface SessionFilters {
   q?: string;
   status?: readonly SessionStatus[];
@@ -588,6 +629,25 @@ export class Api {
   // The address at which the agent is called over A2A.
   agentAddress(id: string): string {
     return `${this.#base}/a2a/agents/${encodeURIComponent(id)}`;
+  }
+
+  // The live counts and the work received since a local day began.
+  sessionStats(space: string, since: string, signal?: AbortSignal) {
+    return this.#get<SessionStats>(
+      `/v1/spaces/${encodeURIComponent(space)}/sessions/stats?${new URLSearchParams({ since })}`,
+      signal,
+    );
+  }
+
+  async recentSessions(
+    space: string,
+    signal?: AbortSignal,
+  ): Promise<SessionSummary[]> {
+    const result = await this.#get<{ sessions: SessionSummary[] }>(
+      `/v1/spaces/${encodeURIComponent(space)}/sessions/recent?limit=20`,
+      signal,
+    );
+    return result.sessions;
   }
 
   // How many open sessions in this scope the caller can answer.

@@ -31,6 +31,8 @@ export function useSpaceEvents() {
       space: [["spaces"], ["me"]],
       agent: [
         ["agents", space],
+        ["workload", space],
+        ["recent-sessions", space],
         ["response-count", space],
       ],
       provider: [
@@ -50,7 +52,11 @@ export function useSpaceEvents() {
       if (totals !== undefined) return;
       totals = setTimeout(() => {
         totals = undefined;
-        read(["agents", space]);
+        read(
+          ["agents", space],
+          ["workload", space],
+          ["recent-sessions", space],
+        );
       }, 3000);
     };
     const changes = new Map<string, Session>();
@@ -74,6 +80,8 @@ export function useSpaceEvents() {
           ["sessions"],
           ["session"],
           ["waiting"],
+          ["workload", space],
+          ["recent-sessions", space],
           ["agents", space],
           ["response-count", space],
         );
@@ -93,6 +101,8 @@ export function useSpaceEvents() {
             ["agents", space],
             ["sessions"],
             ["session"],
+            ["workload", space],
+            ["recent-sessions", space],
             ["response-count", space],
           );
         } else {

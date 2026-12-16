@@ -4,6 +4,8 @@ import {
   type Item,
   type Person,
   type Session,
+  type SessionCounts,
+  type SessionSummary,
   type ToolCall,
   type Turn,
   waitingTurn,
@@ -593,7 +595,9 @@ export const sessions: Session[] = Object.entries(opened).flatMap(
 export const attend: Handler = (url, init) => {
   const { pathname, searchParams } = url;
   const method = init?.method ?? "GET";
-  const listed = /^\/v1\/spaces\/([^/]+)\/sessions(\/stats)?$/.exec(pathname);
+  const listed = /^\/v1\/spaces\/([^/]+)\/sessions(\/stats|\/recent)?$/.exec(
+    pathname,
+  );
   if (method === "GET" && listed) {
     const space = decodeURIComponent(listed[1]!);
     if (!spaces.some((other) => other.name === space)) {
@@ -602,20 +606,45 @@ export const attend: Handler = (url, init) => {
     // The sessions of the space's agents: of those that the request names,
     // if it names any.
     const asked = searchParams.getAll("agent");
-    const scoped = sessions.filter((session) =>
-      agents.some(
-        (agent) =>
-          agent.id === session.agent_id &&
-          agent.space === space &&
-          (asked.length === 0 || asked.includes(agent.id)),
-      ),
+    const selected = agents.filter(
+      (agent) =>
+        agent.space === space && (!asked.length || asked.includes(agent.id)),
     );
+    const ids = new Set(selected.map(({ id }) => id));
+    const scoped = sessions.filter((s) => ids.has(s.agent_id));
     if (listed[2]) {
-      const requests = new URLSearchParams(searchParams);
-      requests.set("needs_response", "true");
-      requests.set("ended", "false");
+      const rows = matching(scoped, searchParams);
+      if (listed[2] === "/recent") {
+        const limit = Number(searchParams.get("limit") ?? 20);
+        return Response.json({
+          sessions: selected.flatMap(({ id }) =>
+            rows
+              .filter((s) => s.agent_id === id)
+              .sort(newest)
+              .slice(0, limit)
+              .map(summary),
+          ),
+        });
+      }
+      const since = searchParams.get("since");
+      if (!since)
+        return Response.json({
+          total: { needs_response: rows.filter(needsResponse).length },
+        });
+      const until = new Date().toISOString();
       return Response.json({
-        total: { needs_response: matching(scoped, requests).length },
+        observed_at: until,
+        since,
+        until,
+        total: counts(rows, since, until),
+        agents: selected.map(({ id }) => ({
+          agent_id: id,
+          ...counts(
+            rows.filter((s) => s.agent_id === id),
+            since,
+            until,
+          ),
+        })),
       });
     }
     return paged(scoped, searchParams);
@@ -782,6 +811,95 @@ function serve(
   return Response.json(session);
 }
 
+function needsResponse(s: Session) {
+  return (
+    !!waitingTurn(s) &&
+    !s.ended_at &&
+    (me.admin ||
+      me.kind === "anyone" ||
+      (s.owner?.issuer === me.issuer && s.owner?.subject === me.subject))
+  );
+}
+
+function summary(s: Session): SessionSummary {
+  const state = s.last_turn?.state;
+  return {
+    id: s.id,
+    agent_id: s.agent_id,
+    title: s.title,
+    active_at: s.active_at,
+    status: s.ended_at
+      ? "ended"
+      : waitingTurn(s)
+        ? "waiting"
+        : state === "running" || state === "queued" || state === "failed"
+          ? state
+          : "idle",
+    needs_response: !!needsResponse(s),
+  };
+}
+
+function counts(rows: Session[], since: string, until: string): SessionCounts {
+  const counts: SessionCounts = {
+    open: 0,
+    waiting: 0,
+    needs_response: 0,
+    running: 0,
+    queued: 0,
+    failed: 0,
+    idle: 0,
+    period: {
+      requests: 0,
+      distinct_sessions: 0,
+      ended_sessions: 0,
+      failed_requests: 0,
+      waiting_requests: 0,
+      reported_requests: 0,
+    },
+  };
+  const period = counts.period;
+  const inside = (at: string) => at >= since && at < until;
+  for (const s of rows) {
+    if (!counts.last_active_at || s.active_at > counts.last_active_at)
+      counts.last_active_at = s.active_at;
+    const { status, needs_response } = summary(s);
+    if (status !== "ended" && status !== "unknown") {
+      counts.open++;
+      counts[status]++;
+      if (needs_response) counts.needs_response++;
+    }
+    if (s.ended_at && inside(s.ended_at)) period.ended_sessions++;
+    const received = (turns.get(s.id) ?? []).filter(
+      (t) => t.created_at >= s.created_at && inside(t.created_at),
+    );
+    if (received.length) period.distinct_sessions++;
+    for (const turn of received) {
+      period.requests++;
+      if (turn.state === "failed") period.failed_requests++;
+      if (turn.waiting && !turn.ended_at) period.waiting_requests++;
+      if (turn.ended_at && turn.usage?.total_tokens !== undefined) {
+        period.reported_requests++;
+        const usage = (period.usage ??= {
+          total_tokens: 0,
+          input_tokens: 0,
+          output_tokens: 0,
+        });
+        for (const key of [
+          "total_tokens",
+          "input_tokens",
+          "output_tokens",
+        ] as const)
+          usage[key] = (usage[key] ?? 0) + (turn.usage[key] ?? 0);
+      }
+    }
+  }
+  return counts;
+}
+
+function newest(a: Session, b: Session) {
+  return b.active_at.localeCompare(a.active_at) || b.id.localeCompare(a.id);
+}
+
 // Apply the same filters to the list and the count before pagination.
 function matching(of: Session[], asked: URLSearchParams): Session[] {
   const text = asked.get("q")?.trim().toLowerCase();
@@ -792,22 +910,10 @@ function matching(of: Session[], asked: URLSearchParams): Session[] {
         session.owner?.issuer === me.issuer &&
         session.owner?.subject === me.subject;
       if (asked.get("mine") === "true" && !mine) return false;
-      const waiting = waitingTurn(session);
-      if (
-        asked.get("needs_response") === "true" &&
-        (!waiting || !(me.admin || me.kind === "anyone" || mine))
-      )
+      if (asked.get("needs_response") === "true" && !needsResponse(session))
         return false;
-      if (statuses.length) {
-        if (session.ended_at) return false;
-        const state = session.last_turn?.state;
-        const status = waiting
-          ? "waiting"
-          : state === "running" || state === "queued" || state === "failed"
-            ? state
-            : "idle";
-        if (!statuses.includes(status)) return false;
-      }
+      if (statuses.length && !statuses.includes(summary(session).status))
+        return false;
       if (!text) return true;
       const agent = agents.find((other) => other.id === session.agent_id);
       return (
@@ -828,10 +934,7 @@ function matching(of: Session[], asked: URLSearchParams): Session[] {
 function paged(of: Session[], asked: URLSearchParams): Response {
   const [at, last] = (asked.get("before") ?? "").split(",");
   const page = matching(of, asked)
-    .toSorted(
-      (a, b) =>
-        b.active_at.localeCompare(a.active_at) || b.id.localeCompare(a.id),
-    )
+    .toSorted(newest)
     .filter(
       (session) =>
         !at ||

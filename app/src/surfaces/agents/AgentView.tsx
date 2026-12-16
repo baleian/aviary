@@ -21,7 +21,13 @@ import { sessionsQuery, type Which } from "../chat/queries.ts";
 import { providersQuery } from "../space/queries.ts";
 import registry from "../space/Registry.module.css";
 import styles from "./AgentView.module.css";
-import { agentQuery, agentsQuery } from "./queries.ts";
+import { agentQuery } from "./queries.ts";
+import { useWorkload, tokenDetails } from "./workload.ts";
+import {
+  PeriodPicker,
+  WorkloadError,
+  WorkloadSummary,
+} from "./WorkloadSummary.tsx";
 
 // An agent of a space: what it is, what runs it, and how to call it over
 // A2A from outside the app. Its provider and its MCP servers lead to what
@@ -42,12 +48,9 @@ export function AgentView() {
   );
   const address = api.agentAddress(agent.id);
   const signedIn = me.kind === "person";
-  // The directory refreshes its totals while the detail stays open.
-  const listed = useQuery({
-    ...agentsQuery(api, space),
-    refetchOnMount: false,
-  }).data?.find((other) => other.id === id);
-  const open = (listed ?? agent).open_sessions ?? 0;
+  const workload = useWorkload(space);
+  const stats = workload.byAgent.get(id);
+  const open = stats?.open ?? agent.open_sessions ?? 0;
   return (
     <section
       className={`${sheet.sheet} ${registry.one}`}
@@ -133,13 +136,32 @@ export function AgentView() {
           <dd>{open === 0 ? "None open" : `${open} open`}</dd>
           {agent.usage?.total_tokens !== undefined && (
             <>
-              <dt>Tokens</dt>
+              <dt title="Across all retained sessions">Total tokens</dt>
               <dd>{amount(agent.usage.total_tokens)}</dd>
+            </>
+          )}
+          {stats?.last_active_at && (
+            <>
+              <dt>Last active</dt>
+              <dd>{dayAndTime(stats.last_active_at)}</dd>
             </>
           )}
           <dt>Changed</dt>
           <dd>{dayAndTime(agent.updated_at)}</dd>
         </dl>
+        <section className={styles.usage} aria-label="Agent workload">
+          <header>
+            <h3>Workload</h3>
+            <PeriodPicker workload={workload} />
+          </header>
+          <WorkloadError workload={workload} />
+          <WorkloadSummary period={stats?.period} />
+          {stats && (
+            <small>
+              {workload.interval} · {tokenDetails(stats.period)}
+            </small>
+          )}
+        </section>
         <AgentSessions agent={id} space={space} />
         {agent.instructions && (
           <Part name="Instructions">

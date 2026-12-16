@@ -23,7 +23,7 @@ export function Needing({
   space: string;
   sessions: Session[];
   names: Map<string, string>;
-  count: string;
+  count?: number;
   more?: () => Promise<{ isError: boolean }>;
   fetching: boolean;
 }) {
@@ -38,7 +38,7 @@ export function Needing({
       <header className={styles.head}>
         <Icon glyph={Inbox} size={18} />
         <h2>Needs you</h2>
-        <span>{count}</span>
+        {count !== undefined && <span>{count}</span>}
       </header>
       <ul className={styles.needs}>
         {sessions.slice(0, visible).map((session) => (

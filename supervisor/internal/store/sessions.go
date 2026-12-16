@@ -141,6 +141,24 @@ type StatsScope struct {
 	Since, Until     *time.Time
 }
 
+// RecentSession is the part of a session shown in an agent's history strip.
+type RecentSession db.RecentSessionsRow
+
+func (s *Store) RecentSessions(ctx context.Context, agents []uuid.UUID, scope StatsScope, perAgent int) ([]RecentSession, error) {
+	rows, err := s.queries.RecentSessions(ctx, db.RecentSessionsParams{
+		AgentIds: agents, Mine: scope.Mine, AllAnswers: scope.AllAnswers,
+		Issuer: scope.Caller.Issuer, Subject: scope.Caller.Subject, PerAgent: int32(perAgent),
+	})
+	if err != nil {
+		return nil, err
+	}
+	recent := make([]RecentSession, len(rows))
+	for i, row := range rows {
+		recent[i] = RecentSession(row)
+	}
+	return recent, nil
+}
+
 // AgentStats holds the counts for one agent, including zeros.
 type AgentStats db.SessionStatsRow
 

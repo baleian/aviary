@@ -8,16 +8,23 @@ import { Select } from "../../ui/Select.tsx";
 import { Tooltip } from "../../ui/Tooltip.tsx";
 import { amount, dayAndTime } from "../../ui/when.ts";
 import {
+  activityLabel,
   ago,
   type Counted,
   sessionTitle,
   stateLabels,
   type State,
 } from "./counts.ts";
+import {
+  type Workload,
+  workloadOrders,
+  sortValue,
+  tokenDetails,
+} from "../agents/workload.ts";
+import { PeriodPicker, WorkloadSummary } from "../agents/WorkloadSummary.tsx";
 import styles from "./Overview.module.css";
 import table from "./AgentTicks.module.css";
 
-const limit = 20;
 const states: State[] = [
   "idle",
   "running",
@@ -29,27 +36,22 @@ const states: State[] = [
 ];
 const orders = [
   { value: "priority", name: "Priority" },
-  { value: "turns", name: "Most turns" },
-  { value: "tokens", name: "Most tokens" },
-  { value: "recent", name: "Last active" },
+  ...workloadOrders,
   { value: "open", name: "Most open" },
 ] as const;
 
 export function AgentTicks({
   rows,
-  loading,
-  loaded,
-  partial,
-  fetching,
-  more,
+  workload,
 }: {
   rows: Counted[];
-  loading: boolean;
-  loaded: number;
-  partial: boolean;
-  fetching: boolean;
-  more: () => void;
+  workload: Workload;
 }) {
+  const total = workload.stats?.total.period;
+  const peak = rows.reduce(
+    (max, row) => Math.max(max, row.stats?.period.requests ?? 0),
+    0,
+  );
   const space = useSpace()!;
   const [order, setOrder] =
     useState<(typeof orders)[number]["value"]>("priority");
@@ -57,21 +59,20 @@ export function AgentTicks({
     order === "priority"
       ? rows
       : rows.toSorted((a, b) => {
-          if (order === "recent")
-            return (
-              (b.active ? Date.parse(b.active) : 0) -
-              (a.active ? Date.parse(a.active) : 0)
-            );
           if (order === "open")
-            return (b.agent.open_sessions ?? 0) - (a.agent.open_sessions ?? 0);
-          return (b[order] ?? -1) - (a[order] ?? -1);
+            return (
+              (b.stats?.open ?? b.agent.open_sessions ?? 0) -
+              (a.stats?.open ?? a.agent.open_sessions ?? 0)
+            );
+          return sortValue(b.stats, order) - sortValue(a.stats, order);
         });
   return (
     <section aria-label="Agents" className={styles.panel}>
-      <header className={styles.head}>
+      <header className={`${styles.head} ${table.head}`}>
         <h2>Agent workload</h2>
         <span>{rows.length}</span>
         <div className={table.sort}>
+          <PeriodPicker workload={workload} />
           <Select
             label="Sort agent workload"
             choices={orders}
@@ -91,6 +92,9 @@ export function AgentTicks({
         <p className={styles.none}>No agents in this space yet.</p>
       ) : (
         <>
+          <div className={table.total}>
+            <WorkloadSummary period={total} />
+          </div>
           <div className={table.legend}>
             {states.map((state) => (
               <span key={state}>
@@ -106,69 +110,41 @@ export function AgentTicks({
                 Recent sessions <ArrowRight size={13} /> Latest
               </span>
               <span>Open</span>
-              <span>Turns</span>
+              <span>Requests</span>
+              <span title="Failed requests in the selected period">Failed</span>
               <span>Tokens</span>
               <span>Last active</span>
             </div>
             <ul className={table.agents}>
               {ordered.map((row) => (
-                <AgentRow row={row} key={row.agent.id} loading={loading} />
+                <AgentRow row={row} key={row.agent.id} peak={peak} />
               ))}
             </ul>
           </div>
-          {!loading && (
-            <footer className={table.scope}>
+          <footer className={table.scope}>
+            <span>Last 20 sessions per agent · Newest on the right</span>
+            {total && (
               <span>
-                Up to {limit} recent sessions per row, newest on the right.
-                Turns and reported tokens cover{" "}
-                {partial ? "the latest " : "all "}
-                {loaded} {loaded === 1 ? "session" : "sessions"} in this space.
+                {workload.interval} · Token usage reported for{" "}
+                {total.reported_requests.toLocaleString("en-US")} of{" "}
+                {total.requests.toLocaleString("en-US")} requests
               </span>
-              {partial && (
-                <button type="button" disabled={fetching} onClick={more}>
-                  {fetching ? "Loading…" : "Load more"}
-                </button>
-              )}
-            </footer>
-          )}
+            )}
+          </footer>
         </>
       )}
     </section>
   );
 }
 
-function AgentRow({ row, loading }: { row: Counted; loading: boolean }) {
-  const {
-    agent,
-    needs,
-    waits,
-    running,
-    queued,
-    failed,
-    unseen,
-    active,
-    sessions,
-    turns,
-    tokens,
-  } = row;
-  const open = agent.open_sessions ?? 0;
-  const recent = sessions.slice(0, limit).reverse();
-  const going = [
-    needs > 0 && (needs === 1 ? "Needs you" : `${needs} need you`),
-    running > 0 && `${running} running`,
-    queued > 0 && `${queued} queued`,
-    waits > 0 && `${waits} waiting`,
-    failed > 0 && `${failed} failed`,
-  ].filter(Boolean);
-  const label = loading
-    ? "—"
-    : going.length
-      ? going.join(" · ")
-      : unseen
-        ? "Unknown"
-        : row.idle
-          ? `${row.idle} idle`
-          : "No open sessions";
+function AgentRow({ row, peak }: { row: Counted; peak: number }) {
+  const { agent, stats, sessions } = row;
+  const open = stats?.open ?? agent.open_sessions ?? 0;
+  const period = stats?.period;
+  const tokens = period?.usage?.total_tokens;
+  const recent = sessions.toReversed();
+  const active = stats?.last_active_at ?? sessions[0]?.active_at;
+  const label = stats ? activityLabel(stats) : "—";
   return (
     <li>
       <Link
@@ -180,17 +156,13 @@ function AgentRow({ row, loading }: { row: Counted; loading: boolean }) {
         <span>
           <b title={agent.name}>{agent.name}</b>
           <small
-            title={
-              [
-                ...going,
-                row.idle > 0 && `${row.idle} idle`,
-                unseen > 0 && `${unseen} unknown`,
-              ]
-                .filter(Boolean)
-                .join(" · ") || label
-            }
+            title={label}
             data-attention={
-              needs > 0 ? "needs" : failed > 0 ? "failed" : undefined
+              stats?.needs_response
+                ? "needs"
+                : stats?.failed
+                  ? "failed"
+                  : undefined
             }
           >
             {label}
@@ -202,21 +174,20 @@ function AgentRow({ row, loading }: { row: Counted; loading: boolean }) {
         role="group"
         aria-label={`Recent sessions for ${agent.name}, newest on the right`}
       >
-        {sessions.length > limit && <small>+{sessions.length - limit}</small>}
         {!recent.length && <small>—</small>}
-        {recent.map(({ session, state }, index) => {
-          const n = session.last_turn?.seq ?? 0;
-          const tokens = session.usage?.total_tokens;
+        {recent.map((session, index) => {
+          const state =
+            session.status === "waiting"
+              ? session.needs_response
+                ? "needs"
+                : "waits"
+              : session.status;
           const title = [
             sessionTitle(session),
-            stateLabels[state],
+            state === "unknown" ? "Unknown" : stateLabels[state],
             `#${recent.length - index} from latest`,
-            `${n} ${n === 1 ? "turn" : "turns"}`,
-            tokens !== undefined && `${amount(tokens)} tokens`,
             dayAndTime(session.active_at),
-          ]
-            .filter(Boolean)
-            .join(" · ");
+          ].join(" · ");
           return (
             <Tooltip label={title} key={session.id}>
               <Link
@@ -234,21 +205,24 @@ function AgentRow({ row, loading }: { row: Counted; loading: boolean }) {
         <small> open</small>
       </span>
       <span className={table.metric}>
-        <b>
-          {loading || (!sessions.length && unseen)
-            ? "—"
-            : turns.toLocaleString("en-US")}
-        </b>
-        <small> turns</small>
+        <b>{period?.requests.toLocaleString("en-US") ?? "—"}</b>
+        <small> requests</small>
+        {period && peak > 0 && (
+          <span className={table.track} aria-hidden>
+            {period.requests > 0 && (
+              <i style={{ width: `${(100 * period.requests) / peak}%` }} />
+            )}
+          </span>
+        )}
       </span>
       <span
         className={table.metric}
-        title={
-          tokens !== undefined
-            ? `${tokens.toLocaleString("en-US")} reported tokens`
-            : undefined
-        }
+        data-failed={!!period?.failed_requests || undefined}
       >
+        <b>{period?.failed_requests.toLocaleString("en-US") ?? "—"}</b>
+        <small> failed</small>
+      </span>
+      <span className={table.metric} title={tokenDetails(period)}>
         <b>{tokens === undefined ? "—" : amount(tokens)}</b>
         <small> tokens</small>
       </span>

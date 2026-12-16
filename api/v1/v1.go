@@ -481,6 +481,21 @@ type Sessions struct {
 	Sessions []Session `json:"sessions"`
 }
 
+// RecentSessions is a short history for each agent in a space. Each agent
+// has its own limit, independent of activity in the rest of the space.
+type RecentSessions struct {
+	Sessions []SessionSummary `json:"sessions"`
+}
+
+type SessionSummary struct {
+	ID            string    `json:"id"`
+	AgentID       string    `json:"agent_id"`
+	Title         string    `json:"title,omitempty"`
+	ActiveAt      time.Time `json:"active_at"`
+	Status        string    `json:"status"`
+	NeedsResponse bool      `json:"needs_response"`
+}
+
 // SessionStats describes the selected agents at one point in time. Since
 // and Until bound the optional period, including Since and excluding Until.
 type SessionStats struct {

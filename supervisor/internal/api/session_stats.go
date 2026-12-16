@@ -8,21 +8,59 @@ import (
 	"aviary/supervisor/internal/store"
 )
 
+// statsScope applies the same ownership and response rules to counts and
+// individual session summaries.
+func (a *api) statsScope(r *http.Request) (store.StatsScope, error) {
+	mine, err := queryBool(r, "mine")
+	if err != nil {
+		return store.StatsScope{}, err
+	}
+	scope := store.StatsScope{
+		Caller: personOf(r.Context()), Mine: mine && a.signingIn(), AllAnswers: a.everything(r.Context()),
+	}
+	if (scope.Mine || !scope.AllAnswers) && scope.Caller.IsZero() {
+		return store.StatsScope{}, errNotOwner
+	}
+	return scope, nil
+}
+
+func (a *api) recentSessions(w http.ResponseWriter, r *http.Request) error {
+	ids, err := a.sessionAgents(r)
+	if err != nil {
+		return err
+	}
+	scope, err := a.statsScope(r)
+	if err != nil {
+		return err
+	}
+	limit, err := queryNumber(r, "limit", 20, 20)
+	if err != nil {
+		return err
+	}
+	rows, err := a.store.RecentSessions(r.Context(), ids, scope, limit)
+	if err != nil {
+		return err
+	}
+	recent := v1.RecentSessions{Sessions: make([]v1.SessionSummary, len(rows))}
+	for i, row := range rows {
+		recent.Sessions[i] = v1.SessionSummary{
+			ID: row.ID.String(), AgentID: row.AgentID.String(), Title: row.Title,
+			ActiveAt: row.ActiveAt, Status: row.Status, NeedsResponse: row.NeedsResponse,
+		}
+	}
+	respond(w, http.StatusOK, recent)
+	return nil
+}
+
 // sessionStats counts open sessions and, when asked, work in a time interval.
 func (a *api) sessionStats(w http.ResponseWriter, r *http.Request) error {
 	ids, err := a.sessionAgents(r)
 	if err != nil {
 		return err
 	}
-	mine, err := queryBool(r, "mine")
+	scope, err := a.statsScope(r)
 	if err != nil {
 		return err
-	}
-	scope := store.StatsScope{
-		Caller: personOf(r.Context()), Mine: mine && a.signingIn(), AllAnswers: a.everything(r.Context()),
-	}
-	if (scope.Mine || !scope.AllAnswers) && scope.Caller.IsZero() {
-		return errNotOwner
 	}
 	if scope.Since, err = statsTime(r, "since"); err != nil {
 		return err

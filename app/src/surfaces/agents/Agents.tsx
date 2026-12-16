@@ -15,7 +15,7 @@ import {
   Plug,
 } from "lucide-react";
 import { useState } from "react";
-import type { Agent } from "../../client/api.ts";
+import type { Agent, SessionCounts } from "../../client/api.ts";
 import { Notice } from "../../shell/Notice.tsx";
 import { Failure } from "../../shell/notices.tsx";
 import { useSettings } from "../../shell/settings.ts";
@@ -27,12 +27,20 @@ import { editsIn } from "../../shell/roles.ts";
 import { Find } from "../../ui/Find.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { byName, finds } from "../../ui/lists.ts";
+import { dayAndTime } from "../../ui/when.ts";
 import { Mark } from "../../ui/Mark.tsx";
 import styles from "./Agents.module.css";
 import { agentsQuery } from "./queries.ts";
+import { useWorkload, sortValue, workloadOrders } from "./workload.ts";
+import {
+  PeriodPicker,
+  WorkloadError,
+  WorkloadSummary,
+} from "./WorkloadSummary.tsx";
 
 const orders = [
   { value: "name", name: "Name A–Z" },
+  ...workloadOrders,
   { value: "open", name: "Most open sessions" },
   { value: "updated", name: "Last updated" },
 ] as const;
@@ -41,6 +49,7 @@ export function Agents() {
   const { space } = useParams({ from: "/window/s/$space/agents" });
   const { agent: chosen } = useParams({ strict: false });
   const agents = useSuspenseQuery(agentsQuery(useApi(), space)).data;
+  const workload = useWorkload(space);
   const found = useSpace();
   const me = useMe();
   const edits = found && editsIn(me, found);
@@ -62,13 +71,19 @@ export function Agents() {
         ]),
     )
     .toSorted((a, b) => {
-      if (order === "open")
-        return (b.open_sessions ?? 0) - (a.open_sessions ?? 0) || byName(a, b);
+      if (order === "name") return byName(a, b);
       if (order === "updated")
         return (
           Date.parse(b.updated_at) - Date.parse(a.updated_at) || byName(a, b)
         );
-      return byName(a, b);
+      const first = workload.byAgent.get(a.id);
+      const second = workload.byAgent.get(b.id);
+      if (order === "open")
+        return (
+          (second?.open ?? b.open_sessions ?? 0) -
+            (first?.open ?? a.open_sessions ?? 0) || byName(a, b)
+        );
+      return sortValue(second, order) - sortValue(first, order) || byName(a, b);
     });
   return (
     <Directory
@@ -78,7 +93,11 @@ export function Agents() {
       glyph={Bird}
       none="No agents"
       kind="agent"
-      subtitle="Browse agents by model, harness or connected tools."
+      subtitle={
+        workload.interval
+          ? `Requests, failures and reported tokens · ${workload.interval}`
+          : "Compare request volume, failures and reported token usage across agents."
+      }
       adds={
         edits
           ? linkOptions({ to: "/s/$space/agents/new", params: { space } })
@@ -96,6 +115,7 @@ export function Agents() {
             value={sought}
             onChange={setSought}
           />
+          <PeriodPicker workload={workload} />
           <Select
             label="Filter by harness"
             value={harness}
@@ -128,17 +148,34 @@ export function Agents() {
         </>
       }
     >
+      <WorkloadError workload={workload} />
       <ul className={styles.agents} data-view={settings.directory}>
         {shown.map((agent) => (
-          <Row key={agent.id} agent={agent} chosen={chosen === agent.id} />
+          <Row
+            key={agent.id}
+            agent={agent}
+            stats={workload.byAgent.get(agent.id)}
+            showActivity={order === "recent"}
+            chosen={chosen === agent.id}
+          />
         ))}
       </ul>
     </Directory>
   );
 }
 
-function Row({ agent, chosen }: { agent: Agent; chosen: boolean }) {
-  const open = agent.open_sessions ?? 0;
+function Row({
+  agent,
+  stats,
+  showActivity,
+  chosen,
+}: {
+  agent: Agent;
+  stats?: SessionCounts;
+  showActivity: boolean;
+  chosen: boolean;
+}) {
+  const open = stats?.open ?? agent.open_sessions ?? 0;
   const servers = agent.mcp_servers?.length ?? 0;
   return (
     <li className={styles.row} data-chosen={chosen || undefined}>
@@ -158,10 +195,17 @@ function Row({ agent, chosen }: { agent: Agent; chosen: boolean }) {
             <Icon glyph={Cpu} size={13} />
             {agent.harness} · {agent.model}
           </span>
+          {showActivity && (
+            <small>
+              Last active ·{" "}
+              {stats?.last_active_at ? dayAndTime(stats.last_active_at) : "—"}
+            </small>
+          )}
         </div>
         <span className={styles.description}>
           {agent.description || "No description"}
         </span>
+        <WorkloadSummary compact period={stats?.period} />
         <span className={styles.meta}>
           <span>
             <Icon glyph={MessagesSquare} size={14} />

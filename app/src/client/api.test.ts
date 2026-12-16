@@ -119,6 +119,30 @@ test("counts actionable sessions in the same space, ownership and agent scope", 
   expect(url.searchParams.get("mine")).toBe("true");
 });
 
+test("reads period totals and the latest twenty sessions per agent separately", async () => {
+  const since = "2026-12-01T00:00:00+09:00";
+  const sessions = [
+    {
+      id: "a",
+      agent_id: "reviewer",
+      active_at: since,
+      status: "waiting",
+      needs_response: true,
+    },
+  ];
+  const { send, requests } = answering(() =>
+    Response.json({ sessions, since }),
+  );
+  const api = new Api("http://api.test", send);
+  expect((await api.sessionStats("team a", since)).since).toBe(since);
+  expect(await api.recentSessions("team a")).toEqual(sessions);
+  const [stats, preview] = requests.map((r) => new URL(r.url));
+  expect(stats!.pathname).toBe("/v1/spaces/team%20a/sessions/stats");
+  expect(stats!.searchParams.get("since")).toBe(since);
+  expect(preview!.pathname).toBe("/v1/spaces/team%20a/sessions/recent");
+  expect(preview!.search).toBe("?limit=20");
+});
+
 test("lists the turns of a session a page at a time", async () => {
   const turns = [
     {

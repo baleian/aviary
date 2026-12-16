@@ -68,6 +68,46 @@ func TestSessionsNeedingAnAnswer(t *testing.T) {
 	}
 }
 
+// The preview is limited separately for each selected agent.
+func TestRecentSessionsPerAgent(t *testing.T) {
+	t.Parallel()
+	s := install(t).supervisor()
+	busy, quiet := s.agent(), s.agent(`"name":"quiet"`)
+	const path = "/v1/spaces/default/sessions/recent"
+	for _, q := range []string{"?limit=0", "?limit=21", "?mine=bad", "?agent=bad"} {
+		s.refused(http.StatusBadRequest, "GET", path+q, "")
+	}
+	storetest.Exec(t, s.database, `
+	    insert into sessions(id,agent_id,active_at,title,ended_at)
+	    select gen_random_uuid(),$1,now()-n*interval '1 second', n::text,null from generate_series(1,100) n`, uuid.MustParse(busy))
+	storetest.Exec(t, s.database, `
+	    insert into sessions(id,agent_id,active_at,title,ended_at)
+	    values (gen_random_uuid(),$1,now()-interval '1 day','archived',now())`, uuid.MustParse(quiet))
+	read := func(query string) []v1.SessionSummary {
+		t.Helper()
+		var result v1.RecentSessions
+		if status := s.request("GET", path+query, "", &result); status != http.StatusOK {
+			t.Fatalf("GET %s: %d", query, status)
+		}
+		return result.Sessions
+	}
+	preview := read("?limit=2&agent=" + busy + "&agent=" + quiet + "&agent=" + busy)
+	byAgent := map[string][]v1.SessionSummary{}
+	for _, row := range preview {
+		byAgent[row.AgentID] = append(byAgent[row.AgentID], row)
+	}
+	if len(preview) != 3 || len(byAgent[busy]) != 2 || byAgent[busy][0].Title != "1" || byAgent[busy][1].Title != "2" ||
+		byAgent[busy][0].Status != "idle" || len(byAgent[quiet]) != 1 || byAgent[quiet][0].Status != "ended" {
+		t.Errorf("recent sessions: %+v", preview)
+	}
+	if got := read("?agent=" + busy); len(got) != 20 || got[19].Title != "20" {
+		t.Errorf("busy preview: %+v", got)
+	}
+	if got := read("?agent=" + uuid.NewString()); len(got) != 0 {
+		t.Errorf("unknown agent: %+v", got)
+	}
+}
+
 // Count original requests by when they arrived, not by the session's latest
 // activity or its lifetime token totals. A copy keeps its original time.
 func TestSessionStats(t *testing.T) {

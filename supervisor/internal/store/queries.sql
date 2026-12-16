@@ -400,6 +400,22 @@ with scoped as not materialized (
 select s.* from page join sessions s on s.id = page.id
 order by case when @active::boolean then page.active_at end desc, page.id desc;
 
+-- name: RecentSessions :many
+-- Read just the heads of the activity indexes. Look up the status only
+-- for rows in the preview. A quiet agent still gets its entire preview.
+select recent.id, recent.agent_id, recent.title, recent.active_at,
+       (case when recent.ended_at is not null then 'ended' else coalesce(st.status, 'unknown') end)::text as status,
+       coalesce(st.status = 'waiting' and (@all_answers::boolean or
+           (st.owner_issuer = @issuer::text and st.owner_subject = @subject::text)), false)::boolean as needs_response
+from unnest(@agent_ids::uuid[]) as agent(id)
+cross join lateral (
+    select s.id, s.agent_id, s.title, s.active_at, s.ended_at from sessions s
+    where s.agent_id = agent.id and (not @mine::boolean or (s.owner_issuer = @issuer::text and s.owner_subject = @subject::text))
+    order by s.active_at desc, s.id desc limit @per_agent
+) recent
+left join session_status st on st.session_id = recent.id
+order by recent.agent_id, recent.active_at desc, recent.id desc;
+
 -- name: SessionStats :many
 -- One snapshot for the entire scope, including agents with no sessions.
 -- Omit the period to read just the current counts and latest activity.

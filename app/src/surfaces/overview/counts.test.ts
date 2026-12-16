@@ -1,7 +1,8 @@
 // @vitest-environment node
 import { expect, test } from "vitest";
-import type { Agent, Session } from "../../client/api.ts";
-import { ago, counted, happened, stateOf } from "./counts.ts";
+import type { Agent, Session, SessionCounts } from "../../client/api.ts";
+import { periodStart, tokenDetails } from "../agents/workload.ts";
+import { activityLabel, ago, counted, happened, stateOf } from "./counts.ts";
 
 const now = new Date("2026-12-09T12:00:00");
 const at = (hours: number) =>
@@ -55,49 +56,48 @@ test("tells how a session is, with whose answer it waits for", () => {
   ).toBe("ended");
 });
 
-test("counts what goes on with each agent, those that need the person first", () => {
-  const sessions = [
-    session("quiet", 2),
-    session("busy", 0, { state: "running" }),
-    session("busy", 1, { state: "queued" }),
-    session("asks", 3, { state: "running", waiting: true }),
-    session("asks", 4, { state: "running", waiting: true }),
-    // Ended today, and before.
-    session("quiet", 5, {}, { ended_at: at(1) }),
-    session("quiet", 50, {}, { ended_at: at(40) }),
-    // Of an agent that is gone.
-    session("deleted", 1, { state: "running" }),
-  ];
+const stats: SessionCounts = {
+  open: 84,
+  running: 1,
+  queued: 0,
+  failed: 1,
+  waiting: 0,
+  needs_response: 0,
+  idle: 82,
+  period: {
+    requests: 102,
+    distinct_sessions: 90,
+    ended_sessions: 8,
+    failed_requests: 4,
+    waiting_requests: 0,
+    reported_requests: 5,
+    usage: { total_tokens: 500 },
+  },
+};
+
+test("orders by live status across the space, independent of the recent sessions", () => {
   const rows = counted(
-    [agent("quiet", 4), agent("busy", 2), agent("asks", 3), agent("none")],
-    sessions,
-    // The person acts in one of the two that wait.
-    (session) => session.id !== "asks-4",
-    now,
+    [agent("busy"), agent("asks"), agent("missing")],
+    new Map([
+      ["busy", stats],
+      [
+        "asks",
+        { ...stats, needs_response: 1, waiting: 2, running: 0, idle: 81 },
+      ],
+    ]),
+    [
+      { ...session("busy", 0), status: "idle", needs_response: false },
+      { ...session("deleted", 1), status: "idle", needs_response: false },
+    ],
   );
-  expect(rows.map((row) => row.agent.id)).toEqual([
-    "asks",
-    "busy",
-    "quiet",
-    "none",
-  ]);
-  expect(rows[0]).toMatchObject({
-    needs: 1,
-    waits: 1,
-    idle: 0,
-    unseen: 1,
-    active: at(3),
-  });
-  expect(rows[1]).toMatchObject({ running: 1, queued: 1, idle: 0 });
-  // An open session outside the loaded pages has no known state.
-  expect(rows[2]).toMatchObject({
-    idle: 1,
-    unseen: 3,
-    ended: 1,
-    active: at(2),
-  });
-  expect(rows[3]).toMatchObject({ idle: 0, ended: 0 });
-  expect(rows[3]!.active).toBeUndefined();
+  expect(rows.map((row) => row.agent.id)).toEqual(["asks", "busy", "missing"]);
+  expect(activityLabel(rows[0]!.stats!)).toBe(
+    "Needs you · 1 waiting · 1 failed",
+  );
+  expect(rows[0]!.sessions).toHaveLength(0);
+  expect(rows[1]!.sessions).toHaveLength(1);
+  expect(rows[1]!.stats?.period.requests).toBe(102);
+  expect(rows[2]!.stats).toBeUndefined();
 });
 
 test("tells what happened last in each session, the newest first", () => {
@@ -126,34 +126,21 @@ test("says briefly how long ago a time was", () => {
   expect(ago(at(50), now)).toBe("2d");
 });
 
-test("keeps failed turns separate from idle sessions and unseen sessions", () => {
-  const rows = counted(
-    [agent("a", 4)],
-    [session("a", 1, { state: "failed" }), session("a", 2)],
-    () => true,
-    now,
-  );
-  expect(rows[0]).toMatchObject({ failed: 1, idle: 1, unseen: 2 });
+test("begins each period at local midnight, including today", () => {
+  expect(periodStart("today", now)).toBe(new Date(2026, 11, 9).toISOString());
+  expect(periodStart("week", now)).toBe(new Date(2026, 11, 3).toISOString());
+  expect(periodStart("month", now)).toBe(new Date(2026, 10, 10).toISOString());
 });
 
-test("counts turns and reported tokens across open and ended sessions, even if their order changes", () => {
-  const [a, b] = counted(
-    [agent("a", 2), agent("b", 1)],
-    [
-      session("a", 2, { seq: 4 }, { usage: { total_tokens: 250 } }),
-      session("b", 1),
-      session(
-        "a",
-        4,
-        { seq: 2 },
-        { ended_at: at(3), usage: { total_tokens: 80 } },
-      ),
-      session("a", 1, { seq: 3, state: "running" }),
-    ],
-    () => true,
-    now,
+test("distinguishes missing, partial and zero token usage", () => {
+  expect(tokenDetails(undefined)).toBeUndefined();
+  expect(tokenDetails(stats.period)).toBe(
+    "500 tokens reported for 5 of 102 requests",
   );
-  expect(a!.sessions.map((s) => s.state)).toEqual(["running", "idle", "ended"]);
-  expect(a).toMatchObject({ turns: 9, tokens: 330 });
-  expect(b!.tokens).toBeUndefined();
+  expect(tokenDetails({ ...stats.period, usage: undefined })).toBe(
+    "No token usage reported",
+  );
+  expect(tokenDetails({ ...stats.period, usage: { total_tokens: 0 } })).toBe(
+    "0 tokens reported for 5 of 102 requests",
+  );
 });

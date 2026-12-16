@@ -106,6 +106,8 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 	}
 	_, err = st.SessionStats(ctx, []uuid.UUID{opened.AgentID}, store.StatsScope{AllAnswers: true})
 	must("SessionStats", err)
+	_, err = st.RecentSessions(ctx, []uuid.UUID{opened.AgentID}, store.StatsScope{AllAnswers: true}, 20)
+	must("RecentSessions", err)
 	_, err = st.SandboxCounts(ctx)
 	must("SandboxCounts", err)
 	_, err = st.Turns(ctx, session, math.MaxInt32, 1)

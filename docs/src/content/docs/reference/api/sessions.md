@@ -11,6 +11,7 @@ a context over [A2A](./a2a.md), and its ID is that context's.
 | --- | --- |
 | `GET /v1/agents/{agent}/sessions` | Lists the agent's sessions, newest first: `{"sessions": […]}`. |
 | `GET /v1/spaces/{space}/sessions` | Lists the sessions of the space's agents, as the list of an agent's sessions does. |
+| `GET /v1/spaces/{space}/sessions/recent` | Lists [recent sessions per agent](#recent-sessions-per-agent) in one request. |
 | `GET /v1/spaces/{space}/sessions/stats` | Returns [session statistics](#session-statistics) for the space and each selected agent. |
 | `GET /v1/sessions/{session}` | Returns the session. |
 | `PUT /v1/sessions/{session}` | Gives the session the body's `title`, of at most 200 characters, or takes its title away if it is empty, and returns the session. The body is a session, of which only `title` counts. |
@@ -106,6 +107,19 @@ first page.
 | `waiting_turn_id` | The ID of the turn that waits for an answer, if any. This can differ from `last_turn.id` when another message has joined the queue. |
 | `mcp_servers` | The [MCP servers](#mcp-servers) on for the session's next turns, each with its `id` and `name`. None once the session has ended. |
 | `usage` | The [usage](#turns) of the session's turns that have ended, summed, with `thought_tokens`, `cached_read_tokens` and `cached_write_tokens` once a turn reported them. |
+
+## Recent sessions per agent
+
+`GET /v1/spaces/{space}/sessions/recent` returns a `sessions` array grouped
+by agent ID. Each group contains up to `limit` sessions (1 to 20, default
+20), newest activity first. The `agent` and `mine` parameters work as for
+the space's session list. An agent with no sessions has no entries.
+
+Each entry gives the `id`, `agent_id`, optional `title`, `active_at`,
+`status` and `needs_response`. The status is one of the open session
+statuses above, `ended` for an archived session or `unknown` if the status
+is unavailable. Only a waiting session the caller can answer has
+`needs_response` set to true.
 
 ## Session statistics
 

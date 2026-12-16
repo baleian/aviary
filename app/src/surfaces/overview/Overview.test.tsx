@@ -112,7 +112,10 @@ test("keeps the oldest request visible past 499 newer sessions and reads the wai
   const paths: string[] = [];
   const page = open("/s/platform/overview", {
     send: (input, init) => {
-      paths.push(new URL(String(input)).pathname);
+      const url = new URL(String(input));
+      paths.push(url.pathname);
+      if (url.pathname.endsWith("/sessions") && url.searchParams.has("before"))
+        paths.push("next-page");
       return exampleFetch(input, init);
     },
   });
@@ -130,6 +133,23 @@ test("keeps the oldest request visible past 499 newer sessions and reads the wai
       true,
     );
     expect(paths.some((path) => path.endsWith("/turns"))).toBe(false);
+    expect(paths).not.toContain("next-page");
+    expect(
+      paths.filter((path) => path.endsWith("/sessions/recent")),
+    ).toHaveLength(1);
+    const quiet = within(
+      overview.getByRole("group", { name: /Recent sessions for reviewer,/ }),
+    );
+    expect(await quiet.findByRole("link", { name: /Needs you/ })).toBeTruthy();
+    const busy = within(
+      overview.getByRole("group", {
+        name: /Recent sessions for backend-engineer,/,
+      }),
+    );
+    expect(busy.getAllByRole("link")).toHaveLength(20);
+    expect(
+      overview.getByText("Open sessions").previousElementSibling?.textContent,
+    ).toBe("565");
     expect(
       within(
         await sidebar().findByRole("region", { name: "Needs you" }),
@@ -138,6 +158,10 @@ test("keeps the oldest request visible past 499 newer sessions and reads the wai
     expect(sidebar().getAllByText(waiting.title!)).toHaveLength(1);
     const user = userEvent.setup();
     const activity = within(overview.getByRole("region", { name: "Activity" }));
+    await user.click(
+      activity.getByRole("button", { name: "Show more activity" }),
+    );
+    await waitFor(() => expect(paths).toContain("next-page"));
     await user.click(activity.getByRole("radio", { name: "Needs you" }));
     expect(await activity.findByText(waiting.title!)).toBeTruthy();
     await user.click(inbox.getByRole("link", { name: waiting.title! }));
@@ -288,10 +312,12 @@ test("orders sessions by activity, not by state, and links each tick to its sess
   await user.click(
     table.getByRole("combobox", { name: "Sort agent workload" }),
   );
-  await user.click(await screen.findByRole("option", { name: "Most turns" }));
+  await user.click(
+    await screen.findByRole("option", { name: "Most requests" }),
+  );
   await waitFor(() =>
     expect(
-      within(table.getAllByRole("listitem")[0]!).getByText("qa-runner"),
+      within(table.getAllByRole("listitem")[0]!).getByText("incident-scribe"),
     ).toBeTruthy(),
   );
   expect(
@@ -310,4 +336,46 @@ test("orders sessions by activity, not by state, and links each tick to its sess
         sessions.find((s) => s.title === "Bump the payment SDK to v4")!.id,
     ),
   );
+});
+
+test("keeps recent links and the exact inbox usable without statistics, and recovers independently", async () => {
+  const user = userEvent.setup();
+  let unavailable = "stats";
+  open("/s/platform/overview", {
+    send: async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/sessions/" + unavailable))
+        return Response.json(
+          { message: "offline", code: "unavailable" },
+          { status: 503 },
+        );
+      return exampleFetch(input, init);
+    },
+  });
+  const page = within(await screen.findByRole("region", { name: "Overview" }));
+  const openCount = () =>
+    page.getByText("Open sessions").previousElementSibling?.textContent;
+  const reviewer = () =>
+    within(page.getByRole("group", { name: /Recent sessions for reviewer,/ }));
+  expect(
+    await page.findByText(/Could not load workload statistics/),
+  ).toBeTruthy();
+  expect(openCount()).toBe("—");
+  expect(
+    page.getByText("Awaiting you").previousElementSibling?.textContent,
+  ).toBe("2");
+  expect(
+    await reviewer().findByRole("link", { name: /Needs you/ }),
+  ).toBeTruthy();
+  unavailable = "recent";
+  await user.click(page.getByRole("button", { name: "Refresh" }));
+  expect(await page.findByText(/Could not load recent sessions/)).toBeTruthy();
+  await waitFor(() => expect(openCount()).toBe("66"));
+  expect(reviewer().queryByRole("link")).toBeNull();
+  unavailable = "";
+  await user.click(page.getByRole("button", { name: "Refresh" }));
+  expect(
+    await reviewer().findByRole("link", { name: /Needs you/ }),
+  ).toBeTruthy();
+  expect(page.queryByRole("alert")).toBeNull();
 });

@@ -3581,6 +3581,75 @@ func (q *Queries) OrphanSessions(ctx context.Context, id *uuid.UUID) error {
 	return err
 }
 
+const recentSessions = `-- name: RecentSessions :many
+select recent.id, recent.agent_id, recent.title, recent.active_at,
+       (case when recent.ended_at is not null then 'ended' else coalesce(st.status, 'unknown') end)::text as status,
+       coalesce(st.status = 'waiting' and ($1::boolean or
+           (st.owner_issuer = $2::text and st.owner_subject = $3::text)), false)::boolean as needs_response
+from unnest($4::uuid[]) as agent(id)
+cross join lateral (
+    select s.id, s.agent_id, s.title, s.active_at, s.ended_at from sessions s
+    where s.agent_id = agent.id and (not $5::boolean or (s.owner_issuer = $2::text and s.owner_subject = $3::text))
+    order by s.active_at desc, s.id desc limit $6
+) recent
+left join session_status st on st.session_id = recent.id
+order by recent.agent_id, recent.active_at desc, recent.id desc
+`
+
+type RecentSessionsParams struct {
+	AllAnswers bool
+	Issuer     string
+	Subject    string
+	AgentIds   []uuid.UUID
+	Mine       bool
+	PerAgent   int32
+}
+
+type RecentSessionsRow struct {
+	ID            uuid.UUID
+	AgentID       uuid.UUID
+	Title         string
+	ActiveAt      time.Time
+	Status        string
+	NeedsResponse bool
+}
+
+// Read just the heads of the activity indexes. Look up the status only
+// for rows in the preview. A quiet agent still gets its entire preview.
+func (q *Queries) RecentSessions(ctx context.Context, arg RecentSessionsParams) ([]RecentSessionsRow, error) {
+	rows, err := q.db.Query(ctx, recentSessions,
+		arg.AllAnswers,
+		arg.Issuer,
+		arg.Subject,
+		arg.AgentIds,
+		arg.Mine,
+		arg.PerAgent,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []RecentSessionsRow
+	for rows.Next() {
+		var i RecentSessionsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.AgentID,
+			&i.Title,
+			&i.ActiveAt,
+			&i.Status,
+			&i.NeedsResponse,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const recordTurn = `-- name: RecordTurn :execrows
 update turns set recorded_at = now(), record_incomplete = $1
 where id = $2 and ended_at is not null and recorded_at is null

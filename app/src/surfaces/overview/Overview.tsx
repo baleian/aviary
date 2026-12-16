@@ -1,4 +1,9 @@
-import { useInfiniteQuery, useSuspenseQuery } from "@tanstack/react-query";
+import {
+  useInfiniteQuery,
+  useQuery,
+  useQueryClient,
+  useSuspenseQuery,
+} from "@tanstack/react-query";
 import { useParams } from "@tanstack/react-router";
 import {
   Activity as Pulse,
@@ -8,62 +13,68 @@ import {
   RefreshCw,
   type LucideIcon,
 } from "lucide-react";
-import { useEffect, useState, useRef } from "react";
+import { useRef } from "react";
 import type { Session } from "../../client/api.ts";
 import { Heading } from "../../shell/Heading.tsx";
 import { useApi, useMe } from "../../shell/queries.ts";
 import { actsIn } from "../../shell/roles.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { Button } from "../../ui/Button.tsx";
+import { when } from "../../ui/when.ts";
+import { useWorkload } from "../agents/workload.ts";
 import { agentsQuery } from "../agents/queries.ts";
 import { listedSessions, sessionsQuery } from "../chat/queries.ts";
 import { Activity } from "./Activity.tsx";
 import { AgentTicks } from "./AgentTicks.tsx";
-import { type Counted, counted } from "./counts.ts";
+import { counted } from "./counts.ts";
 import { Needing } from "./Needing.tsx";
 import styles from "./Overview.module.css";
 
-const most = 200;
-
-// The agent list counts all open sessions. Other states come from the
-// latest sessions, which the server pages in order of last activity.
 export function Overview() {
   const { space } = useParams({ from: "/window/s/$space/overview" });
   const api = useApi();
   const me = useMe();
   const agents = useSuspenseQuery(agentsQuery(api, space));
-  const read = useInfiniteQuery(sessionsQuery(api, space, false, [], "both"));
-  const sessions = listedSessions(read.data);
+  const client = useQueryClient();
+  const workload = useWorkload(space);
+  const recent = useQuery({
+    queryKey: ["recent-sessions", space],
+    queryFn: ({ signal }) => api.recentSessions(space, signal),
+    staleTime: 15000,
+  });
+  const total = workload.stats?.total;
   const requests = useInfiniteQuery(
     sessionsQuery(api, space, false, [], "open", { needsResponse: true }),
   );
   const needing = listedSessions(requests.data);
-  const pending = `${needing.length}${requests.hasNextPage ? "+" : ""}`;
-  const { hasNextPage, isFetching, isError, fetchNextPage } = read;
-  useEffect(() => {
-    if (hasNextPage && !isFetching && !isError && sessions.length < most)
-      void fetchNextPage();
-  }, [hasNextPage, isFetching, isError, sessions.length, fetchNextPage]);
+  // A complete inbox reflects answers immediately, before stats refresh.
+  const pending =
+    requests.data && !requests.isError && !requests.hasNextPage
+      ? needing.length
+      : total && total.needs_response >= needing.length
+        ? total.needs_response
+        : undefined;
   const attention = useRef<HTMLDivElement>(null);
-  const [now, setNow] = useState(() => new Date());
-  useEffect(() => {
-    const tick = setInterval(() => setNow(new Date()), 60000);
-    return () => clearInterval(tick);
-  }, []);
   const acts = (session: Session) => actsIn(me, session);
-  const rows = counted(agents.data, sessions, acts, now);
-  const sum = (of: (row: Counted) => number) =>
-    rows.reduce((total, row) => total + of(row), 0);
+  const rows = counted(
+    agents.data,
+    workload.byAgent,
+    recent.isError ? [] : (recent.data ?? []),
+  );
   const names = new Map(agents.data.map((agent) => [agent.id, agent.name]));
   const refresh = () => {
-    setNow(new Date());
     void agents.refetch();
-    void read.refetch();
-    void requests.refetch();
+    void workload.query.refetch();
+    void recent.refetch();
+    void client.invalidateQueries({ queryKey: ["sessions", { space }] });
   };
-  const loading = read.isPending || (!read.data && read.isError);
-  const queued = sum((row) => row.queued);
-  const others = sum((row) => row.waits);
+  const others = total && total.waiting - total.needs_response;
+  const unavailable = [
+    agents.isError && "agent list",
+    workload.query.isError && "workload statistics",
+    recent.isError && "recent sessions",
+    requests.isError && "pending requests",
+  ].filter(Boolean);
   return (
     <section className={styles.overview} aria-label="Overview">
       <div className={styles.content}>
@@ -71,19 +82,20 @@ export function Overview() {
           title="Overview"
           subtitle={
             <>
-              Sessions and agent workload in <strong>{space}</strong>
-              {hasNextPage && (
-                <>
-                  {" "}
-                  · Agent workload covers the latest {sessions.length} sessions.
-                  Open counts and requests cover the whole space.
-                </>
+              Live session status in <strong>{space}</strong>
+              {workload.stats && (
+                <> · Updated {when(workload.stats.observed_at, workload.now)}</>
               )}
             </>
           }
           tools={
             <Button
-              disabled={isFetching || agents.isFetching || requests.isFetching}
+              disabled={
+                recent.isFetching ||
+                workload.query.isFetching ||
+                agents.isFetching ||
+                requests.isFetching
+              }
               onClick={refresh}
             >
               <Icon glyph={RefreshCw} size={14} />
@@ -91,42 +103,32 @@ export function Overview() {
             </Button>
           }
         />
-        {(isError || agents.isError || requests.isError) && (
+        {unavailable.length > 0 && (
           <p role="alert" className={styles.error}>
-            {requests.isError
-              ? "Could not load pending requests."
-              : "Some session data is unavailable."}{" "}
-            Refresh to try again.
+            Could not load {unavailable.join(", ")}. Refresh to try again.
           </p>
         )}
         <div className={styles.stats}>
           <Stat
             name="Open sessions"
-            count={sum((row) => row.agent.open_sessions ?? 0)}
-            loading={false}
+            count={total?.open}
             glyph={MessagesSquare}
             tone="open"
-            note={loading ? "" : `${sum((row) => row.ended)} ended today`}
+            note={total ? `${total.idle} idle` : ""}
           />
           <Stat
             name="Running"
-            count={sum((row) => row.running)}
-            loading={loading}
+            count={total?.running}
             glyph={Pulse}
             tone="running"
-            note={`${queued} queued`}
+            note={total ? `${total.queued} queued` : ""}
           />
           <Stat
             name="Awaiting you"
             count={pending}
-            loading={!requests.data}
             glyph={Inbox}
             tone="needs"
-            note={
-              !loading && others
-                ? `${others} waiting on others`
-                : "Pending replies"
-            }
+            note={others ? `${others} waiting on others` : "Pending replies"}
             review={
               needing.length
                 ? () => {
@@ -138,21 +140,13 @@ export function Overview() {
           />
           <Stat
             name="Failed"
-            count={sum((row) => row.failed)}
-            loading={loading}
+            count={total?.failed}
             glyph={CircleAlert}
             tone="failed"
             note="Latest turn failed"
           />
         </div>
-        <AgentTicks
-          rows={rows}
-          loading={loading}
-          loaded={sessions.length}
-          partial={hasNextPage}
-          fetching={isFetching}
-          more={() => void fetchNextPage()}
-        />
+        <AgentTicks rows={rows} workload={workload} />
         <div className={styles.beside}>
           {needing.length > 0 && (
             <div tabIndex={-1} ref={attention}>
@@ -163,7 +157,7 @@ export function Overview() {
                 names={names}
                 count={pending}
                 more={
-                  requests.hasNextPage
+                  requests.hasNextPage && pending !== needing.length
                     ? () => requests.fetchNextPage()
                     : undefined
                 }
@@ -171,14 +165,7 @@ export function Overview() {
               />
             </div>
           )}
-          <Activity
-            space={space}
-            sessions={sessions}
-            acts={acts}
-            names={names}
-            loading={read.isPending}
-            failed={isError}
-          />
+          <Activity key={space} space={space} acts={acts} names={names} />
         </div>
       </div>
     </section>
@@ -188,15 +175,13 @@ export function Overview() {
 function Stat({
   name,
   count,
-  loading,
   glyph,
   tone,
   note,
   review,
 }: {
   name: string;
-  count: number | string;
-  loading: boolean;
+  count?: number;
   glyph: LucideIcon;
   tone: string;
   note: string;
@@ -207,9 +192,9 @@ function Stat({
       <span>
         <Icon glyph={glyph} size={18} />
       </span>
-      <strong>{loading ? "—" : count}</strong>
+      <strong>{count ?? "—"}</strong>
       <span>{name}</span>
-      <small>{loading ? "" : note}</small>
+      <small>{count === undefined ? "" : note}</small>
       {review && (
         <button
           type="button"

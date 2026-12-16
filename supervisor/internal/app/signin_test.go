@@ -299,6 +299,7 @@ func TestRolesInSpaces(t *testing.T) {
 		{stranger, "GET", "/v1/agents/" + agent.ID, http.StatusNotFound},
 		{stranger, "GET", "/v1/spaces/team-a/sessions?needs_response=true&q=review", http.StatusNotFound},
 		{stranger, "GET", "/v1/spaces/team-a/sessions/stats", http.StatusNotFound},
+		{stranger, "GET", "/v1/spaces/team-a/sessions/recent", http.StatusNotFound},
 		{member, "DELETE", "/v1/agents/" + agent.ID, http.StatusForbidden},
 		{stranger, "DELETE", "/v1/agents/" + agent.ID, http.StatusNotFound},
 		{member, "GET", "/a2a/agents/" + agent.ID + "/.well-known/agent-card.json", http.StatusOK},
@@ -589,8 +590,22 @@ func TestTurnsOfTheirSenders(t *testing.T) {
 	}{
 		{reader, "", 1, 0}, {owner, "?mine=true", 1, 1}, {admin, "", 1, 1}, {admin, "?mine=true", 0, 0},
 	} {
+		var recent v1.RecentSessions
+		status, _ := s.requestAs(test.token, "GET", "/v1/spaces/default/sessions/recent"+test.query, "", &recent)
+		var waiting, needs int64
+		for _, row := range recent.Sessions {
+			if row.Status == "waiting" {
+				waiting++
+			}
+			if row.NeedsResponse {
+				needs++
+			}
+		}
+		if status != http.StatusOK || waiting != test.waiting || needs != test.needs {
+			t.Errorf("recent sessions: %d, %+v, want %d waiting, %d actionable", status, recent, test.waiting, test.needs)
+		}
 		var stats v1.SessionStats
-		status, _ := s.requestAs(test.token, "GET", "/v1/spaces/default/sessions/stats"+test.query, "", &stats)
+		status, _ = s.requestAs(test.token, "GET", "/v1/spaces/default/sessions/stats"+test.query, "", &stats)
 		if status != http.StatusOK || stats.Total.Waiting != test.waiting || stats.Total.NeedsResponse != test.needs {
 			t.Errorf("statistics: %d, %+v, want %d waiting, %d actionable", status, stats, test.waiting, test.needs)
 		}
