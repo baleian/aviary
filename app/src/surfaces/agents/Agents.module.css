@@ -1,107 +1,196 @@
-/* The agents on a sheet, and beside it the one that is chosen. In a
-   window too narrow for both, the agent takes the place of the list. */
-.both {
+.layout {
   display: flex;
-  flex: 1;
-  gap: 8px;
-  min-width: 0;
-  min-height: 0;
-
-  @media (max-width: 1180px) {
-    & > :first-child:has(+ section) {
-      display: none;
-    }
+  align-items: center;
+  gap: 2px;
+  border-radius: var(--r-control);
+  background: var(--fill);
+  padding: 4px;
+  button[aria-pressed="true"] {
+    background: var(--raised);
+    box-shadow: var(--shadow-control);
+    color: var(--ink-1);
   }
 }
-
-/* What finds an agent stays at the top as the list scrolls under it. */
-.finding {
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  padding-bottom: 4px;
-  background: var(--sheet);
-
-  & > label {
-    margin: 0 8px;
-  }
-}
-
 .agents {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 500px), 1fr));
-  column-gap: 24px;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
+  gap: 16px;
   margin: 0;
-  padding: 0 6px 6px;
+  padding: 0;
   list-style: none;
 }
-
-/* An agent: its name over what it does, beside what runs it. */
 .row {
-  display: flex;
-  gap: 12px;
+  container: agent-card / inline-size;
+  position: relative;
   min-width: 0;
-  min-height: 52px;
-  padding: 8px 10px;
-  border-radius: var(--r-control);
-  color: inherit;
-  text-decoration: none;
-  transition: background var(--fast) var(--ease);
-
+  border-radius: 14px;
+  background: var(--raised);
+  border: 1px solid var(--line-2);
+  box-shadow: 0 2px 3px rgb(13 35 71 / 3%);
+  transition:
+    background var(--fast),
+    border-color var(--fast),
+    box-shadow var(--fast);
   &:hover {
-    background: var(--fill);
+    border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
+    box-shadow: 0 4px 16px rgb(13 35 71 / 7%);
   }
-
-  /* The one that is open beside the list. */
-  &[aria-current] {
-    background: var(--fill-2);
+  &[data-chosen] {
+    border-color: var(--accent);
+    background: var(--sky-wash);
   }
 }
-
-.what {
+.detail {
   display: grid;
-  flex: 1;
-  align-content: start;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 14px 13px;
+  padding: 20px 20px 0;
+  color: inherit;
+  text-decoration: none;
+  border-radius: inherit;
+}
+.identity {
+  display: grid;
+  gap: 4px;
   min-width: 0;
-
-  & b,
-  & span {
+  b {
+    font: var(--subheading);
+    letter-spacing: -0.018em;
+  }
+  b,
+  .model {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-
-  & b {
-    font-weight: 500;
-  }
-
-  & span {
-    color: var(--ink-3);
-    font: var(--text-small);
-  }
 }
-
-.how {
-  display: grid;
-  flex: none;
-  align-content: start;
-  justify-items: end;
+.model {
   color: var(--ink-3);
   font: var(--text-small);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-
-  & span:first-child {
-    color: var(--ink-2);
-    line-height: 20px;
+  svg {
+    vertical-align: -2px;
+    margin-right: 5px;
   }
 }
-
-.none {
-  display: grid;
-  height: 100%;
-  margin: 0;
-  place-content: center;
-  padding-bottom: 48px;
+.description {
+  grid-column: 1/-1;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  align-self: start;
+  height: 40px;
+  color: var(--ink-2);
+}
+.meta {
+  grid-column: 1/-1;
+  display: flex;
+  gap: 14px;
+  align-items: center;
+  border-top: 1px solid var(--line);
+  height: 52px;
   color: var(--ink-3);
+  font: var(--text-small);
+  white-space: nowrap;
+  span {
+    display: flex;
+    gap: 5px;
+    align-items: center;
+  }
+}
+.chat {
+  position: absolute;
+  bottom: 11px;
+  right: 15px;
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  height: 30px;
+  padding: 0 7px;
+  color: var(--sky-deep);
+  font-size: 13px;
+  font-weight: 570;
+  text-decoration: none;
+  border-radius: 7px;
+  &:hover {
+    background: var(--sky-wash);
+  }
+}
+@container directory (max-width: 540px) {
+  .layout {
+    display: none;
+  }
+}
+@container directory (min-width: 541px) {
+  .agents[data-view="list"] {
+    grid-template-columns: 100%;
+    gap: 0;
+    border: 1px solid var(--line);
+    border-radius: var(--r-card);
+    .row {
+      border-radius: 0;
+      border: 0;
+      box-shadow: none;
+      border-bottom: 1px solid var(--line);
+      &:hover {
+        background: var(--fill);
+      }
+      &:first-child {
+        border-radius: 11px 11px 0 0;
+      }
+      &:last-child {
+        border: 0;
+        border-radius: 0 0 11px 11px;
+      }
+    }
+    .detail {
+      padding: 15px 80px 15px 16px;
+      grid-template-columns: auto minmax(155px, 1.2fr) minmax(90px, 1fr) 192px;
+      > span:first-child {
+        width: 36px;
+        height: 36px;
+      }
+    }
+    .identity b {
+      font: 590 14px/20px var(--sans);
+    }
+    .description,
+    .meta {
+      grid-column: auto;
+      height: auto;
+      border: 0;
+      align-self: center;
+      font-size: 13px;
+    }
+    .meta {
+      display: grid;
+      grid-template-columns: 116px 1fr;
+      font-variant-numeric: tabular-nums;
+      font-size: 12px;
+    }
+    .chat {
+      top: 50%;
+      transform: translateY(-50%);
+    }
+  }
+}
+@container directory (min-width:541px) and (max-width:740px) {
+  .agents[data-view="list"] .detail {
+    grid-template-columns: auto 1fr 192px;
+  }
+  .agents[data-view="list"] .description {
+    display: none;
+  }
+}
+@container agent-card (max-width: 330px) {
+  .chat span {
+    display: none;
+  }
+}
+@container agent-card (max-width: 253px) {
+  .meta span + span {
+    display: none;
+  }
 }

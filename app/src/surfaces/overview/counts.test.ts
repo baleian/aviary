@@ -81,10 +81,21 @@ test("counts what goes on with each agent, those that need the person first", ()
     "quiet",
     "none",
   ]);
-  expect(rows[0]).toMatchObject({ needs: 1, waits: 1, idle: 1, active: at(3) });
+  expect(rows[0]).toMatchObject({
+    needs: 1,
+    waits: 1,
+    idle: 0,
+    unseen: 1,
+    active: at(3),
+  });
   expect(rows[1]).toMatchObject({ running: 1, queued: 1, idle: 0 });
-  // The open sessions that were not read are idle.
-  expect(rows[2]).toMatchObject({ idle: 4, ended: 1, active: at(2) });
+  // An open session outside the loaded pages has no known state.
+  expect(rows[2]).toMatchObject({
+    idle: 1,
+    unseen: 3,
+    ended: 1,
+    active: at(2),
+  });
   expect(rows[3]).toMatchObject({ idle: 0, ended: 0 });
   expect(rows[3]!.active).toBeUndefined();
 });
@@ -113,4 +124,36 @@ test("says briefly how long ago a time was", () => {
   expect(ago(at(0.5), now)).toBe("30m");
   expect(ago(at(3), now)).toBe("3h");
   expect(ago(at(50), now)).toBe("2d");
+});
+
+test("keeps failed turns separate from idle sessions and unseen sessions", () => {
+  const rows = counted(
+    [agent("a", 4)],
+    [session("a", 1, { state: "failed" }), session("a", 2)],
+    () => true,
+    now,
+  );
+  expect(rows[0]).toMatchObject({ failed: 1, idle: 1, unseen: 2 });
+});
+
+test("counts turns and reported tokens across open and ended sessions, even if their order changes", () => {
+  const [a, b] = counted(
+    [agent("a", 2), agent("b", 1)],
+    [
+      session("a", 2, { seq: 4 }, { usage: { total_tokens: 250 } }),
+      session("b", 1),
+      session(
+        "a",
+        4,
+        { seq: 2 },
+        { ended_at: at(3), usage: { total_tokens: 80 } },
+      ),
+      session("a", 1, { seq: 3, state: "running" }),
+    ],
+    () => true,
+    now,
+  );
+  expect(a!.sessions.map((s) => s.state)).toEqual(["running", "idle", "ended"]);
+  expect(a).toMatchObject({ turns: 9, tokens: 330 });
+  expect(b!.tokens).toBeUndefined();
 });

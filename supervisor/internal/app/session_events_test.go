@@ -20,13 +20,15 @@ import (
 
 // sessionEvent is an event of a session's stream, as a client reads it: a
 // task event's data in told, a context event's in context, a sandbox event's
-// in sandbox, and a session event's in session.
+// in sandbox, a resources event's in resources, and a session event's in
+// session.
 type sessionEvent struct {
-	id, name string
-	told     v1.SessionEvent
-	context  v1.ContextWindow
-	sandbox  v1.SandboxEvent
-	session  v1.Session
+	id, name  string
+	told      v1.SessionEvent
+	context   v1.ContextWindow
+	sandbox   v1.SandboxEvent
+	resources v1.Resources
+	session   v1.Session
 }
 
 // followSession follows the events of the session with the token, after the
@@ -70,6 +72,8 @@ func (s *supervisor) followSession(token, session, after string) <-chan sessionE
 				_ = json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &event.context)
 			case strings.HasPrefix(line, "data: ") && event.name == "sandbox":
 				_ = json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &event.sandbox)
+			case strings.HasPrefix(line, "data: ") && event.name == "resources":
+				_ = json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &event.resources)
 			case strings.HasPrefix(line, "data: ") && event.name == "session":
 				_ = json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &event.session)
 			case strings.HasPrefix(line, "data: "):
@@ -87,9 +91,9 @@ func (s *supervisor) followSession(token, session, after string) <-chan sessionE
 	return told
 }
 
-// nextEvent returns the next task or context event of a session's stream.
-// The session events, which tell the session as it changes, and the sandbox
-// events are skipped.
+// nextEvent returns the next task, context or resources event of a session's
+// stream. The session events, which tell the session as it changes, and the
+// sandbox events are skipped.
 func nextEvent(t *testing.T, told <-chan sessionEvent) sessionEvent {
 	t.Helper()
 	deadline := time.After(patience)
@@ -283,6 +287,31 @@ func TestSessionEventsTellTheContext(t *testing.T) {
 	// A client that comes later gets the newest context that the log has.
 	if event := nextEvent(t, s.followSession("", sent.ContextID, "")); event.name != "context" || event.context != (v1.ContextWindow{Used: 20}) || event.id != "" {
 		t.Errorf("the first event after the session, for a new client = %+v, want the newest context", event)
+	}
+}
+
+// A session's events tell how much of the CPU and memory of its sandbox is in
+// use, as the runner of a turn tells it. A client that comes later gets the
+// newest.
+func TestSessionEventsTellTheResources(t *testing.T) {
+	t.Parallel()
+	s := install(t).supervisor()
+	remote := s.remote(s.agent(), a2a.TransportProtocolHTTPJSON)
+	sent := tell(t, remote, saying("", "hello"))
+	told := s.followSession("", sent.ContextID, "")
+	given := s.service.TurnWith(t, string(sent.ID))
+	given.Tell("started", started)
+	var first, second v1.Resources
+	first.CPU.Used, first.CPU.Limit, first.Memory.Used, first.Memory.Limit = 0.42, 2, 1288490188, 2147483648
+	second.CPU.Used, second.CPU.Limit, second.Memory.Used, second.Memory.Limit = 1.5, 2, 1610612736, 2147483648
+	for _, resources := range []v1.Resources{first, second} {
+		given.Tell("resources.update", resources)
+		if event := nextEvent(t, told); event.name != "resources" || event.resources != resources {
+			t.Errorf("the event = %+v, want the resources %+v", event, resources)
+		}
+	}
+	if event := nextEvent(t, s.followSession("", sent.ContextID, "")); event.name != "resources" || event.resources != second || event.id != "" {
+		t.Errorf("the first event after the session, for a new client = %+v, want the newest resources", event)
 	}
 }
 

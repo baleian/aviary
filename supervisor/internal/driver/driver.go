@@ -41,6 +41,9 @@ const (
 	// booking is how often a dispatch checks whether a worker took a waking
 	// sandbox.
 	booking = 50 * time.Millisecond
+	// reporting is how often the runner of a turn reports how much of the
+	// sandbox's CPU and memory is in use.
+	reporting = 2 * time.Second
 	// Sweep is the default interval between sweeps.
 	Sweep = 10 * time.Second
 	// CancelGrace is the default time that a cancelled turn has to stop by

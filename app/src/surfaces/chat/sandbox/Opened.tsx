@@ -3,12 +3,12 @@ import {
   useQueryClient,
   useSuspenseQuery,
 } from "@tanstack/react-query";
-import { Code, Download, Save } from "lucide-react";
-import { useMemo, useState } from "react";
-import { createPortal } from "react-dom";
+import { Code, Download, Save, Search, WrapText } from "lucide-react";
+import { useMemo, useRef, useState } from "react";
 import { ApiError } from "../../../client/api.ts";
 import { useApi, useMe } from "../../../shell/queries.ts";
 import { actsIn } from "../../../shell/roles.ts";
+import { CopyButton } from "../../../ui/CopyButton.tsx";
 import { Dot } from "../../../ui/Dot.tsx";
 import { IconButton } from "../../../ui/IconButton.tsx";
 import { said } from "../../../ui/said.ts";
@@ -30,19 +30,16 @@ import {
 } from "./queries.ts";
 import { Written } from "./Written.tsx";
 
-// An open file: what it is read as, under the head, and in the head what
-// saves it, while it shows. One that does not show is not read again
-// until it does.
+// Only the active tab reads its file again. Keep the editor mounted when
+// switching tabs so that the selection, undo history and scroll survive.
 export function Opened({
   session,
   file,
   shows,
-  tools,
 }: {
   session: string;
   file: OpenFile;
   shows: boolean;
-  tools: HTMLElement | null;
 }) {
   const api = useApi();
   const queryClient = useQueryClient();
@@ -70,6 +67,8 @@ export function Opened({
     enabled: shows && drawn !== undefined,
   });
   const got = read.data;
+  const editor = useRef<{ find: () => void }>(null);
+  const [wrap, setWrap] = useState(false);
   const [saving, setSaving] = useState(false);
   const [refused, setRefused] = useState<string>();
   // The bytes that could not be drawn.
@@ -91,6 +90,8 @@ export function Opened({
     ? file.source === true
     : !markdown || (file.source ?? (got?.text ?? "").trim() === "");
 
+  const readOnly = !drawn && got?.text !== undefined && !writes;
+  const size = drawn ? seen.data?.bytes?.size : got?.size;
   // Saves what the person wrote: unless the file is not at the version
   // that they wrote in, or with over, the one that they were shown since.
   const store = async (over: boolean) => {
@@ -140,124 +141,118 @@ export function Opened({
   };
 
   return (
-    <>
-      {shows &&
-        tools &&
-        createPortal(
-          <>
-            {saving && (
-              <span className={styles.state}>
-                <Dot state="running" silent />
-                Saving
-              </span>
-            )}
-            {(svg || (markdown && got?.text !== undefined)) && (
+    <div className={styles.body} hidden={!shows}>
+      <div className={styles.bar}>
+        <div className={styles.location} title={`/home/workspace/${path}`}>
+          <span className={styles.parent}>
+            <bdi>{above(path) || "workspace"}</bdi>
+          </span>
+          <span aria-hidden>/</span>
+          <bdi className={styles.filename}>{name}</bdi>
+        </div>
+        <CopyButton text={`/home/workspace/${path}`} what="file path" />
+        <span
+          className={styles.meta}
+          role="status"
+          data-size={(!saving && !unsaved && !readOnly) || undefined}
+          data-unsaved={!!unsaved || undefined}
+        >
+          {saving ? (
+            <>
+              <Dot state="running" silent />
+              Saving
+            </>
+          ) : unsaved ? (
+            "Unsaved"
+          ) : readOnly ? (
+            "Read-only"
+          ) : size !== undefined ? (
+            bytes(size)
+          ) : null}
+        </span>
+        <div className={styles.actions}>
+          {source && got?.text !== undefined && (
+            <>
               <IconButton
-                label="Source"
-                glyph={Code}
-                pressed={source}
-                onClick={() => files.show(path, !source)}
+                label="Find in file"
+                glyph={Search}
+                onClick={() => editor.current?.find()}
               />
-            )}
-            {writes && (
               <IconButton
-                label="Save"
-                glyph={Save}
-                disabled={!unsaved || saving}
-                onClick={() => void store(false)}
+                label="Wrap lines"
+                glyph={WrapText}
+                pressed={wrap}
+                onClick={() => setWrap(!wrap)}
               />
-            )}
+            </>
+          )}
+          {(svg || (markdown && got?.text !== undefined)) && (
             <IconButton
-              label="Download"
-              glyph={Download}
-              onClick={() => {
-                setRefused(undefined);
-                api
-                  .file(session, path)
-                  .then((whole) => save(name, whole.bytes))
-                  .catch((error: unknown) =>
-                    setRefused(`Not downloaded: ${said(error)}`),
-                  );
-              }}
+              label="Source"
+              glyph={Code}
+              pressed={source}
+              onClick={() => files.show(path, !source)}
             />
-          </>,
-          tools,
-        )}
-      <div className={styles.body} hidden={!shows}>
-        {stale && (
-          <p className={styles.notice} role="alert">
-            <span>The file changed while you were editing</span>
-            <button
-              type="button"
-              disabled={saving}
-              onClick={() => void store(true)}
-            >
-              Overwrite
-            </button>
-            <button
-              type="button"
-              disabled={saving}
-              onClick={() => files.write(path)}
-            >
-              Reload
-            </button>
-          </p>
-        )}
-        {refused && (
-          <p className={styles.notice} role="alert">
-            <span>{refused}</span>
-          </p>
-        )}
-        {got !== undefined && read.isError && (
-          <p className={styles.notice} role="alert">
-            <span>Not read again: {read.error.message}</span>
-          </p>
-        )}
-        {drawn !== undefined ? (
-          seen.data === undefined ? (
-            seen.isError ? (
-              <p className={styles.none} role="alert">
-                Not read: {seen.error.message}
-                <button type="button" onClick={() => void seen.refetch()}>
-                  Try again
-                </button>
-              </p>
-            ) : (
-              <p className={styles.none}>
-                <Dot state="running" silent />
-                Reading
-              </p>
-            )
-          ) : seen.data.bytes === undefined ? (
-            <p className={styles.none}>
-              Not shown: the file is larger than {bytes(largest)}
-            </p>
-          ) : broken === (sketched ?? seen.data.bytes) ? (
-            <p className={styles.none}>Not shown: the file cannot be drawn</p>
-          ) : (
-            <div
-              className={styles.shown}
-              data-pages={drawn === "pdf" || undefined}
-            >
-              {drawn === "pdf" ? (
-                <Document
-                  bytes={seen.data.bytes}
-                  onBroken={() => setBroken(seen.data.bytes)}
-                />
-              ) : (
-                <Picture
-                  file={{ name, kind }}
-                  bytes={sketched ?? seen.data.bytes}
-                  onBroken={() => setBroken(sketched ?? seen.data.bytes)}
-                />
-              )}
-            </div>
-          )
-        ) : got === undefined ? (
-          read.isError ? (
+          )}
+          {writes && (
+            <IconButton
+              label="Save"
+              glyph={Save}
+              disabled={!unsaved || saving || stale}
+              data-save=""
+              onClick={() => void store(false)}
+            />
+          )}
+          <IconButton
+            label="Download"
+            glyph={Download}
+            onClick={() => {
+              setRefused(undefined);
+              api
+                .file(session, path)
+                .then((whole) => save(name, whole.bytes))
+                .catch((error: unknown) =>
+                  setRefused(`Not downloaded: ${said(error)}`),
+                );
+            }}
+          />
+        </div>
+      </div>
+      {stale && (
+        <p className={styles.notice} role="alert">
+          <span>The file changed while you were editing</span>
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() => void store(true)}
+          >
+            Overwrite
+          </button>
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() => files.write(path)}
+          >
+            Reload
+          </button>
+        </p>
+      )}
+      {refused && (
+        <p className={styles.notice} role="alert">
+          <span>{refused}</span>
+        </p>
+      )}
+      {got !== undefined && read.isError && (
+        <p className={styles.notice} role="alert">
+          <span>Not read again: {read.error.message}</span>
+        </p>
+      )}
+      {drawn !== undefined ? (
+        seen.data === undefined ? (
+          seen.isError ? (
             <p className={styles.none} role="alert">
-              Not read: {read.error.message}
-              <button type="button" onClick={() => void read.refetch()}>
+              Not read: {seen.error.message}
+              <button type="button" onClick={() => void seen.refetch()}>
                 Try again
               </button>
             </p>
@@ -267,36 +262,78 @@ export function Opened({
               Reading
             </p>
           )
-        ) : got.text === undefined ? (
-          <p className={styles.none}>Not shown: the file is not text</p>
+        ) : seen.data.bytes === undefined ? (
+          <p className={styles.none}>
+            Not shown: the file is larger than {bytes(largest)}
+          </p>
+        ) : broken === (sketched ?? seen.data.bytes) ? (
+          <p className={styles.none}>Not shown: the file cannot be drawn</p>
         ) : (
-          <>
-            {source ? (
-              <Written
-                name={name}
-                text={got.text}
-                written={() => files.text(path)}
-                unsaved={unsaved !== undefined}
-                locked={!writes}
-                onWrite={wrote}
-                onSave={() => void store(false)}
+          <div
+            className={styles.shown}
+            data-pages={drawn === "pdf" || undefined}
+          >
+            {drawn === "pdf" ? (
+              <Document
+                bytes={seen.data.bytes}
+                onBroken={() => setBroken(seen.data.bytes)}
               />
             ) : (
-              <Doc
-                session={session}
-                path={path}
-                text={files.text(path) ?? got.text}
-                onOpen={files.open}
+              <Picture
+                file={{ name, kind }}
+                bytes={sketched ?? seen.data.bytes}
+                onBroken={() => setBroken(sketched ?? seen.data.bytes)}
               />
             )}
-            {!got.whole && (
-              <p className={styles.foot}>
-                The first {bytes(most)} of {bytes(got.size)}
-              </p>
-            )}
-          </>
-        )}
-      </div>
-    </>
+          </div>
+        )
+      ) : got === undefined ? (
+        read.isError ? (
+          <p className={styles.none} role="alert">
+            Not read: {read.error.message}
+            <button type="button" onClick={() => void read.refetch()}>
+              Try again
+            </button>
+          </p>
+        ) : (
+          <p className={styles.none}>
+            <Dot state="running" silent />
+            Reading
+          </p>
+        )
+      ) : got.text === undefined ? (
+        <p className={styles.none}>Not shown: the file is not text</p>
+      ) : (
+        <>
+          {source ? (
+            <Written
+              name={name}
+              text={got.text}
+              written={() => files.text(path)}
+              unsaved={unsaved !== undefined}
+              locked={!writes}
+              onWrite={wrote}
+              onSave={() => {
+                if (!stale) void store(false);
+              }}
+              ref={editor}
+              wrap={wrap}
+            />
+          ) : (
+            <Doc
+              session={session}
+              path={path}
+              text={files.text(path) ?? got.text}
+              onOpen={files.open}
+            />
+          )}
+          {!got.whole && (
+            <p className={styles.foot}>
+              The first {bytes(most)} of {bytes(got.size)}
+            </p>
+          )}
+        </>
+      )}
+    </div>
   );
 }

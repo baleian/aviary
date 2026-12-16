@@ -1,19 +1,27 @@
-import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
+import {
+  useInfiniteQuery,
+  useQuery,
+  useSuspenseQuery,
+} from "@tanstack/react-query";
 import { Link, useNavigate, useParams } from "@tanstack/react-router";
-import { MessageSquarePlus, Pencil, X } from "lucide-react";
-import type { ReactNode } from "react";
+import { MessageSquarePlus, Pencil, X, ChevronRight } from "lucide-react";
+import { useState, type ReactNode } from "react";
+import { Button } from "../../ui/Button.tsx";
+import { Segmented } from "../../ui/Segmented.tsx";
+import { stateOf, sessionTitle, stateLabels } from "../overview/counts.ts";
 import { useApi, useMe, useSpace } from "../../shell/queries.ts";
-import { editsIn } from "../../shell/roles.ts";
+import { actsIn, editsIn } from "../../shell/roles.ts";
 import { CopyButton } from "../../ui/CopyButton.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { IconButton } from "../../ui/IconButton.tsx";
 import { Mark } from "../../ui/Mark.tsx";
 import sheet from "../../ui/sheet.module.css";
 import { amount, dayAndTime } from "../../ui/when.ts";
+import { sessionsQuery, type Which } from "../chat/queries.ts";
 import { providersQuery } from "../space/queries.ts";
 import registry from "../space/Registry.module.css";
 import styles from "./AgentView.module.css";
-import { agentQuery } from "./queries.ts";
+import { agentQuery, agentsQuery } from "./queries.ts";
 
 // An agent of a space: what it is, what runs it, and how to call it over
 // A2A from outside the app. Its provider and its MCP servers lead to what
@@ -34,15 +42,20 @@ export function AgentView() {
   );
   const address = api.agentAddress(agent.id);
   const signedIn = me.kind === "person";
-  const open = agent.open_sessions ?? 0;
+  // The directory refreshes its totals while the detail stays open.
+  const listed = useQuery({
+    ...agentsQuery(api, space),
+    refetchOnMount: false,
+  }).data?.find((other) => other.id === id);
+  const open = (listed ?? agent).open_sessions ?? 0;
   return (
     <section
       className={`${sheet.sheet} ${registry.one}`}
       aria-label={agent.name}
     >
       <header className={registry.head}>
-        <Mark small name={agent.name} />
-        <h2>{agent.name}</h2>
+        <Mark name={agent.name} />
+        <h2 title={agent.name}>{agent.name}</h2>
         <span className={registry.tools}>
           <Link
             to="/s/$space/chat/new"
@@ -74,7 +87,7 @@ export function AgentView() {
           />
         </span>
       </header>
-      <div className={registry.fields}>
+      <div key={agent.id} className={registry.fields}>
         {agent.description && (
           <p className={styles.does}>{agent.description}</p>
         )}
@@ -90,6 +103,7 @@ export function AgentView() {
                 <Link
                   to="/s/$space/manage/providers/$provider"
                   params={{ space, provider: provider.id }}
+                  state={{ fromApp: true }}
                 >
                   {provider.name}
                 </Link>
@@ -105,6 +119,7 @@ export function AgentView() {
                     <Link
                       to="/s/$space/manage/mcp-servers/$server"
                       params={{ space, server }}
+                      state={{ fromApp: true }}
                     >
                       {agent.mcp_server_names?.[nth] ?? server}
                     </Link>
@@ -125,6 +140,7 @@ export function AgentView() {
           <dt>Changed</dt>
           <dd>{dayAndTime(agent.updated_at)}</dd>
         </dl>
+        <AgentSessions agent={id} space={space} />
         {agent.instructions && (
           <Part name="Instructions">
             <pre className={styles.instructions}>{agent.instructions}</pre>
@@ -147,6 +163,95 @@ export function AgentView() {
         >
           <pre className={styles.code}>{python(address, signedIn)}</pre>
         </Part>
+      </div>
+    </section>
+  );
+}
+
+const scopes = [
+  { value: "both", name: "All" },
+  { value: "open", name: "Open" },
+  { value: "ended", name: "Ended" },
+] as const;
+
+// Include all callers of this agent. The space query supports the same
+// cursors and live session updates as the chat sidebar, without its filters.
+function AgentSessions({ agent, space }: { agent: string; space: string }) {
+  const me = useMe();
+  const [scope, setScope] = useState<Which>("both");
+  const read = useInfiniteQuery(
+    sessionsQuery(useApi(), space, false, [agent], scope),
+  );
+  const sessions = read.data?.pages.flatMap((page) => page.sessions) ?? [];
+  return (
+    <section className={styles.history} aria-label="Agent sessions">
+      <header>
+        <h3>Session history</h3>
+        <Segmented
+          label="Show sessions"
+          choices={scopes}
+          value={scope}
+          small
+          onChange={setScope}
+        />
+      </header>
+      <div key={scope} className={styles.sessions}>
+        {read.isPending && <p role="status">Loading sessions…</p>}
+        {read.isSuccess && !sessions.length && (
+          <p>
+            {scope === "both" ? "No sessions yet." : `No ${scope} sessions.`}
+          </p>
+        )}
+        {sessions.map((session) => {
+          const state = stateOf(session, actsIn(me, session));
+          const turns = session.last_turn?.seq ?? 0;
+          const tokens = session.usage?.total_tokens;
+          return (
+            <Link
+              key={session.id}
+              to="/s/$space/chat/$session"
+              params={{ space, session: session.id }}
+              title={session.id}
+            >
+              <span className={styles.sessionName}>
+                <b>{sessionTitle(session)}</b>
+                <small>
+                  {session.owner?.name && `${session.owner.name} · `}
+                  {turns} {turns === 1 ? "turn" : "turns"}
+                  {tokens !== undefined && ` · ${amount(tokens)} tokens`}
+                </small>
+              </span>
+              <span className={styles.sessionInfo}>
+                <span data-state={state}>{stateLabels[state]}</span>
+                <small>{dayAndTime(session.active_at)}</small>
+              </span>
+              <Icon glyph={ChevronRight} size={14} />
+            </Link>
+          );
+        })}
+        {read.isError && (
+          <p role="alert">
+            Could not load sessions.{" "}
+            <Button
+              onClick={() =>
+                void (read.isFetchNextPageError
+                  ? read.fetchNextPage()
+                  : read.refetch())
+              }
+            >
+              Try again
+            </Button>
+          </p>
+        )}
+        {read.hasNextPage && !read.isError && (
+          <Button
+            tone="quiet"
+            disabled={read.isFetching}
+            onClick={() => void read.fetchNextPage()}
+          >
+            {read.isFetchingNextPage ? "Loading…" : "Load more sessions"}
+          </Button>
+        )}
       </div>
     </section>
   );

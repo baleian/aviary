@@ -1,7 +1,8 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, test, vi } from "vitest";
 import { sessions } from "../../../example/sessions.ts";
+import styles from "../../../shell/workspace/Workspace.module.css";
 import { device, open, sidebar } from "../../../testing.tsx";
 import { screens } from "./__mocks__/screen.ts";
 
@@ -20,6 +21,16 @@ test("tells of a session in a panel beside its conversation, which closes and op
   open(ledger);
   const panel = await screen.findByRole("region", { name: "Session" });
   expect(within(panel).getByText("Asleep")).toBeTruthy();
+  // Its sandbox sleeps: none of it is in use.
+  expect(within(panel).queryByRole("group", { name: "Resources" })).toBeNull();
+  expect(
+    within(panel).queryByRole("button", { name: "Manage MCP servers" }),
+  ).toBeNull();
+  expect(
+    within(panel)
+      .getByRole("link", { name: /ledger-auditor/ })
+      .getAttribute("href"),
+  ).toMatch(/^\/s\/payments\/agents\//);
   expect(within(panel).getByText("ledger-auditor")).toBeTruthy();
   expect(within(panel).getByText("codex · gpt-5.2")).toBeTruthy();
   expect(within(panel).getByText("Jiwoo Han")).toBeTruthy();
@@ -34,6 +45,59 @@ test("tells of a session in a panel beside its conversation, which closes and op
   await user.click(toggle);
   expect(await screen.findByRole("region", { name: "Session" })).toBeTruthy();
   expect(toggle.getAttribute("aria-pressed")).toBe("true");
+});
+
+test("separates the context window, usage totals and what the sandbox uses", async () => {
+  const user = userEvent.setup();
+  open("/s/platform/agents");
+  await user.click(await screen.findByRole("link", { name: /웹훅 발송/ }));
+  const panel = within(await screen.findByRole("region", { name: "Session" }));
+  expect(
+    (await panel.findByRole("meter", { name: "Context used" })).getAttribute(
+      "aria-valuenow",
+    ),
+  ).toBe("38");
+  expect(panel.getByText("159.8k left")).toBeTruthy();
+  expect(panel.getByText("38.6k tokens")).toBeTruthy();
+  expect(panel.getByText("36.8k")).toBeTruthy();
+  // A turn runs: its sandbox tells how much of its CPU and memory it uses.
+  const resources = within(
+    await panel.findByRole("group", { name: "Resources" }),
+  );
+  expect(resources.getByText("Resources")).toBeTruthy();
+  expect(
+    resources
+      .getByRole("meter", { name: "CPU used" })
+      .getAttribute("aria-valuenow"),
+  ).toBe("21");
+  expect(resources.getByText("0.42 / 2 cores")).toBeTruthy();
+  expect(
+    resources
+      .getByRole("meter", { name: "Memory used" })
+      .getAttribute("aria-valuenow"),
+  ).toBe("60");
+  expect(resources.getByText("1.2 / 2 GiB")).toBeTruthy();
+  await user.click(panel.getByRole("button", { name: "Manage MCP servers" }));
+  const dialog = await screen.findByRole("dialog", { name: "MCP servers" });
+  expect(
+    await within(dialog).findByRole("switch", { name: "github" }),
+  ).toBeTruthy();
+});
+
+test("tells the memory that a sandbox uses between turns, and its CPU only while one runs", async () => {
+  // A sandbox that is still awake after the session's last turn has ended.
+  const before = lunch.sandbox;
+  lunch.sandbox = "awake";
+  open(`/s/default/chat/${lunch.id}`);
+  const panel = within(await screen.findByRole("region", { name: "Session" }));
+  const resources = within(
+    await panel.findByRole("group", { name: "Resources" }),
+  );
+  expect(resources.getByText("1.2 / 2 GiB")).toBeTruthy();
+  // Its CPU keeps its line, with no value on it.
+  expect(resources.getByText("— / 2 cores")).toBeTruthy();
+  expect(resources.queryByRole("meter", { name: "CPU used" })).toBeNull();
+  lunch.sandbox = before;
 });
 
 test("folds a section of a panel into a line, which the device keeps", async () => {
@@ -155,6 +219,71 @@ test("shows what the newest turn changed in a panel beside the conversation: the
   ).toBeTruthy();
 });
 
+test("reviews an earlier turn and follows the latest edits again", async () => {
+  const user = userEvent.setup();
+  open("/s/platform/agents");
+  await user.click(await screen.findByRole("link", { name: /웹훅 발송/ }));
+  await user.click(await screen.findByRole("button", { name: "Changes" }));
+  const panel = within(await screen.findByRole("region", { name: "Changes" }));
+  const history = () =>
+    panel.getByRole("button", { name: "Choose a turn to review" });
+  expect(history().textContent).toBe("Turn #2");
+  expect(panel.getByText("+21")).toBeTruthy();
+  await user.click(history());
+  await user.click(await screen.findByRole("button", { name: /Turn #1 ·/ }));
+  expect(history().textContent).toBe("Turn #1");
+  expect(panel.queryByText("sender.go")).toBeNull();
+  expect(
+    panel.getByRole("button", { name: /Open missed-events.txt in workspace/ }),
+  ).toBeTruthy();
+  await user.click(history());
+  await user.click(
+    await screen.findByRole("button", { name: "Follow latest changes" }),
+  );
+  expect(history().textContent).toBe("Turn #2");
+  await user.click(panel.getByRole("button", { name: "Wrap lines" }));
+  expect(
+    panel
+      .getByRole("button", { name: "Wrap lines" })
+      .getAttribute("aria-pressed"),
+  ).toBe("false");
+  await user.click(panel.getByRole("button", { name: "Collapse all" }));
+  expect(panel.queryByText(/func TestSendRetries/)).toBeNull();
+  await user.click(panel.getByRole("button", { name: "Expand all" }));
+  expect(panel.getByText(/func TestSendRetries/)).toBeTruthy();
+});
+
+test("narrows the list and diffs by path, then opens the current workspace file", async () => {
+  const user = userEvent.setup();
+  open("/s/platform/agents");
+  await user.click(
+    await screen.findByRole("link", { name: /API 문서의 예제 코드/ }),
+  );
+  await user.click(await screen.findByRole("button", { name: "Changes" }));
+  const panel = within(await screen.findByRole("region", { name: "Changes" }));
+  const files = within(panel.getByRole("navigation", { name: "Files" }));
+  expect(files.getAllByRole("button")).toHaveLength(23);
+  const filter = panel.getByRole("searchbox", { name: "Filter files" });
+  await user.type(filter, "NO_MATCH");
+  expect(panel.getByText("No matching files")).toBeTruthy();
+  await user.click(panel.getByRole("button", { name: "Clear filter" }));
+  await user.type(filter, "WEBHOOKS");
+  expect(files.getAllByRole("button")).toHaveLength(3);
+  expect(panel.getAllByRole("group")).toHaveLength(3);
+  expect(panel.getByText("+3")).toBeTruthy();
+  await user.click(
+    panel.getByRole("button", {
+      name: /Open docs\/api\/webhooks\/verify.md in workspace/,
+    }),
+  );
+  const session = within(screen.getByRole("region", { name: "Session" }));
+  expect(await session.findByText("Awake")).toBeTruthy();
+  const file = within(await screen.findByRole("region", { name: "File" }));
+  expect(
+    await file.findByRole("heading", { name: "webhooks/verify" }),
+  ).toBeTruthy();
+});
+
 test("opens a terminal in the session's sandbox under the conversation, and again once its shell has ended", async () => {
   const user = userEvent.setup();
   const { sockets } = open(`/s/default/chat/${lunch.id}`);
@@ -272,4 +401,197 @@ test("keeps a session's shell while another session shows, where no terminal ope
   await user.click(await screen.findByRole("menuitem", { name: "Sign out" }));
   expect(await screen.findByText("Signed out")).toBeTruthy();
   expect(sockets[0]!.socket.readyState).toBe(3);
+});
+
+// happy-dom doesn't size the workspace. Simulate the area remaining after
+// the sidebar, without changing the sizes of the individual split panes.
+function viewport(width: number, height: number) {
+  let resize: (width: number, height: number) => void;
+  vi.stubGlobal(
+    "ResizeObserver",
+    class extends ResizeObserver {
+      private readonly notify: ResizeObserverCallback;
+      constructor(callback: ResizeObserverCallback) {
+        super(callback);
+        this.notify = callback;
+      }
+      override observe(target: Element) {
+        if (!target.classList.contains(styles.workspace!)) return;
+        resize = (width, height) => {
+          const entry = {
+            target,
+            contentRect: new DOMRect(0, 0, width, height),
+          } as ResizeObserverEntry;
+          this.notify([entry], this);
+        };
+        resize(width, height);
+      }
+    },
+  );
+  return (width: number, height: number) => act(() => resize(width, height));
+}
+
+test("reflows open panels across desktops until the person chooses a position", async () => {
+  const resize = viewport(1628, 1080);
+  const user = userEvent.setup();
+  const on = device();
+  const { sockets } = open(`/s/default/chat/${lunch.id}`, { on });
+  const chat = within(
+    await screen.findByRole("region", { name: "점심 메뉴 추천" }),
+  );
+  await user.click(chat.getByRole("button", { name: "Changes" }));
+  await user.click(chat.getByRole("button", { name: "Terminal" }));
+  await screen.findByText("Connected");
+  const order = () =>
+    Array.from(document.querySelectorAll("[data-slot]"), (el) =>
+      el.getAttribute("data-slot"),
+    );
+  const standard = ["chat", "terminal", "changes", "session"];
+  expect(order()).toEqual(standard);
+  const saved = on.settings.read("aviary.settings");
+  resize(2268, 1440);
+  expect(order()).toEqual(["chat", "changes", "terminal", "session"]);
+  resize(3548, 2160);
+  expect(order()).toEqual(["chat", "changes", "terminal", "session"]);
+  resize(1628, 1080);
+  expect(order()).toEqual(standard);
+  expect(on.settings.read("aviary.settings")).toBe(saved);
+  const terminal = within(screen.getByRole("region", { name: "Terminal" }));
+  await user.click(terminal.getByRole("button", { name: "Move" }));
+  await user.click(
+    await screen.findByRole("menuitem", { name: "Move under Session" }),
+  );
+  expect(JSON.parse(on.settings.read("aviary.settings")!)).toMatchObject({
+    autoPanels: false,
+    panels: "chat|changes|session,terminal",
+  });
+  resize(2268, 1440);
+  expect(order()).toEqual(["chat", "changes", "session", "terminal"]);
+  expect(sockets).toHaveLength(1);
+});
+
+test("keeps an unsent message while switching panels on a narrow screen", async () => {
+  viewport(390, 760);
+  const user = userEvent.setup();
+  open(`/s/default/chat/${lunch.id}`);
+  const tabs = within(
+    await screen.findByRole("navigation", { name: "Session panels" }),
+  );
+  const message = () =>
+    screen.getByRole<HTMLTextAreaElement>("textbox", {
+      name: "Message assistant",
+    });
+  await user.type(message(), "draft");
+  const info = tabs.getByRole("button", { name: "Session" });
+  await user.click(info);
+  expect(info.getAttribute("aria-pressed")).toBe("true");
+  expect(screen.getByRole("region", { name: "Session" })).toBeTruthy();
+  await user.click(tabs.getByRole("button", { name: "Conversation" }));
+  expect(message().value).toBe("draft");
+});
+
+test("searches and copies the terminal's output without sending the search to the shell", async () => {
+  const user = userEvent.setup();
+  open(`/s/default/chat/${lunch.id}`);
+  const session = await screen.findByRole("region", { name: "점심 메뉴 추천" });
+  await user.click(within(session).getByRole("button", { name: "Terminal" }));
+  const panel = within(await screen.findByRole("region", { name: "Terminal" }));
+  await panel.findByText("80 × 24");
+  const view = screens[0]!;
+  view.type("pwd\r");
+  await waitFor(() => expect(view.output()).toContain("/home/workspace"));
+  const output = view.output();
+  act(() => {
+    view.resize(94, 30);
+    view.scroll(true);
+  });
+  expect(panel.getByText("94 × 30")).toBeTruthy();
+  await user.click(panel.getByRole("button", { name: "Latest output" }));
+  expect(panel.queryByText("Latest output")).toBeNull();
+  await user.click(panel.getByRole("button", { name: "Find in terminal" }));
+  const search = panel.getByRole("textbox", { name: "Find in terminal" });
+  await user.type(search, "/home/workspace");
+  expect(panel.getByText("1 / 1")).toBeTruthy();
+  await user.keyboard("x{Enter}");
+  expect(panel.getByText("No matches")).toBeTruthy();
+  await user.keyboard("{Escape}");
+  expect(panel.queryByRole("textbox", { name: "Find in terminal" })).toBeNull();
+  await user.click(
+    panel.getByRole("button", { name: "Copy the terminal output" }),
+  );
+  expect(await navigator.clipboard.readText()).toBe(output);
+  expect(view.output()).toBe(output);
+});
+
+test("maximizes a panel without saving the temporary view and restores focus to a draft", async () => {
+  const user = userEvent.setup();
+  const on = device();
+  const panels = "chat|session";
+  const sizes = { "w:session": 360 };
+  on.settings.write("aviary.settings", JSON.stringify({ panels, sizes }));
+  open(`/s/default/chat/${lunch.id}`, { on });
+  const message = await screen.findByRole<HTMLTextAreaElement>("textbox", {
+    name: "Message assistant",
+  });
+  await user.type(message, "a draft");
+  const keys = async (key: string) =>
+    user.keyboard(`{Alt>}{Shift>}{${key}}{/Shift}{/Alt}`);
+  await keys("Enter");
+  expect(screen.queryByRole("separator")).toBeNull();
+  expect(screen.getByRole("button", { name: "Restore layout" })).toBeTruthy();
+  expect(document.activeElement).toBe(message);
+  await keys("ArrowRight");
+  const session = await screen.findByRole("region", { name: "Session" });
+  await user.click(
+    within(session).getByRole("button", { name: "Restore layout" }),
+  );
+  expect(screen.getByRole("separator")).toBeTruthy();
+  expect(JSON.parse(on.settings.read("aviary.settings")!)).toMatchObject({
+    panels,
+    sizes,
+  });
+  await keys("ArrowLeft");
+  expect(document.activeElement).toBe(message);
+  expect(message.value).toBe("a draft");
+  await keys("w");
+  expect(screen.getByRole("separator")).toBeTruthy();
+  await keys("ArrowRight");
+  await keys("w");
+  expect(screen.queryByRole("region", { name: "Session" })).toBeNull();
+  expect(document.activeElement).toBe(message);
+});
+
+test("resets only panel positions, closed locations and sizes, leaving the shell running", async () => {
+  const user = userEvent.setup();
+  const on = device();
+  on.settings.write(
+    "aviary.settings",
+    JSON.stringify({
+      panels: "chat",
+      closed: { terminal: "bottom chat" },
+      sizes: { "h:terminal": 280 },
+      width: "full",
+    }),
+  );
+  const { sockets } = open(`/s/default/chat/${lunch.id}`, { on });
+  const chat = within(
+    await screen.findByRole("region", { name: "점심 메뉴 추천" }),
+  );
+  await user.click(chat.getByRole("button", { name: "Terminal" }));
+  await screen.findByText("Connected");
+  await user.click(chat.getByRole("button", { name: "Panel layout" }));
+  await user.click(
+    await screen.findByRole("menuitem", { name: "Reset layout" }),
+  );
+  expect(await screen.findByRole("region", { name: "Session" })).toBeTruthy();
+  expect(screen.queryByRole("region", { name: "Terminal" })).toBeNull();
+  expect(JSON.parse(on.settings.read("aviary.settings")!)).toMatchObject({
+    panels: "",
+    closed: {},
+    sizes: {},
+    width: "full",
+  });
+  await user.click(chat.getByRole("button", { name: "Terminal" }));
+  expect(await screen.findByText("Connected")).toBeTruthy();
+  expect(sockets).toHaveLength(1);
 });

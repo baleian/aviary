@@ -35,6 +35,16 @@ export function useSpaceEvents() {
         ["store-check", space],
       ],
     };
+    // Session events carry no per-agent totals. Coalesce bursts of
+    // events before refreshing counts for the directory and overview.
+    let totals: ReturnType<typeof setTimeout> | undefined;
+    const refreshTotals = () => {
+      if (totals !== undefined) return;
+      totals = setTimeout(() => {
+        totals = undefined;
+        read(["agents", space]);
+      }, 3000);
+    };
     const aborter = new AbortController();
     void follow((signal) => api.spaceEvents(space, signal), {
       // A stream tells only what changes after it opens: what was read
@@ -46,8 +56,10 @@ export function useSpaceEvents() {
       told: (event) => {
         if (event.type === "session") {
           keepSession(queryClient, space, me, event.session);
+          refreshTotals();
         } else if (event.type === "deleted" && event.kind === "session") {
           dropSession(queryClient, event.id);
+          refreshTotals();
         } else if (event.type === "deleted" && event.kind === "agent") {
           // The agent's sessions ended with it.
           read(["agents", space], ["sessions"], ["session"]);
@@ -58,6 +70,9 @@ export function useSpaceEvents() {
       },
       signal: aborter.signal,
     });
-    return () => aborter.abort();
+    return () => {
+      clearTimeout(totals);
+      aborter.abort();
+    };
   }, [api, queryClient, me, space]);
 }

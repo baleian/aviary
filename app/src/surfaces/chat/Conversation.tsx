@@ -1,6 +1,13 @@
 import { useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { type ErrorComponentProps, useParams } from "@tanstack/react-router";
-import { FileDiff, FolderTree, PanelRight, SquareTerminal } from "lucide-react";
+import {
+  ArrowDown,
+  FileDiff,
+  FolderTree,
+  PanelRight,
+  SquareTerminal,
+  UnfoldHorizontal,
+} from "lucide-react";
 import {
   Fragment,
   useCallback,
@@ -8,6 +15,7 @@ import {
   useLayoutEffect,
   useMemo,
   useRef,
+  useState,
 } from "react";
 import type { ActionPayload } from "@a2ui/web_core";
 import type { Sent } from "../../client/a2a.ts";
@@ -19,18 +27,21 @@ import {
   useApi,
   useDraft,
   useMe,
-  useSpace,
   useTalk,
   useTerminals,
 } from "../../shell/queries.ts";
 import { actsIn } from "../../shell/roles.ts";
+import { useSettings } from "../../shell/settings.ts";
 import { usePanel } from "../../shell/workspace/arrangement.ts";
-import { Grip } from "../../shell/workspace/PanelTools.tsx";
+import { PanelTools } from "../../shell/workspace/PanelTools.tsx";
+import { Dot } from "../../ui/Dot.tsx";
+import { Icon } from "../../ui/Icon.tsx";
 import { IconButton } from "../../ui/IconButton.tsx";
 import { useSeen } from "../../ui/seen.ts";
 import { Mark } from "../../ui/Mark.tsx";
 import sheet from "../../ui/sheet.module.css";
 import { agentsQuery } from "../agents/queries.ts";
+import { sessionTitle } from "../overview/counts.ts";
 import { Composer } from "./Composer.tsx";
 import styles from "./Conversation.module.css";
 import { useReadying, useSessionEvents } from "./events.ts";
@@ -39,6 +50,8 @@ import { sessionQuery, turnsQuery } from "./queries.ts";
 import { Servers } from "./Servers.tsx";
 import { SessionTitle } from "./SessionTitle.tsx";
 import { useTurns } from "./turns.ts";
+import { TurnIndex } from "./TurnIndex.tsx";
+import { about, verbOf } from "./turn/tool.ts";
 import { TurnView } from "./turn/TurnView.tsx";
 
 // A session: its agent and its title, over what was said in it, the oldest
@@ -54,7 +67,6 @@ export function Conversation() {
   const agents = useSuspenseQuery(agentsQuery(api, space)).data;
   const agent = agents.find((other) => other.id === session.agent_id);
   const talk = useTalk();
-  const role = useSpace()?.role;
   const { turns, read, shown } = useTurns(id);
   useSessionEvents(space, session);
   const readying = useReadying(id);
@@ -121,6 +133,30 @@ export function Conversation() {
   // keeps what they were reading where it was: as far from the end.
   const thread = useRef<HTMLDivElement>(null);
   const atEnd = useRef(true);
+  const [awayFrom, setAwayFrom] = useState<string>();
+  const track = useCallback(
+    (scrolled: HTMLDivElement) => {
+      atEnd.current =
+        scrolled.scrollHeight - scrolled.scrollTop - scrolled.clientHeight < 40;
+      setAwayFrom(atEnd.current ? undefined : id);
+    },
+    [id],
+  );
+  const jump = (turn: string, end = false) => {
+    const scrolled = thread.current!;
+    const article = Array.from(
+      scrolled.querySelectorAll<HTMLElement>("[data-turn]"),
+    ).find((node) => node.dataset.turn === turn);
+    if (!article) return;
+    // Only the thread moves. The surrounding panels keep their scroll positions.
+    const box = article.getBoundingClientRect();
+    const frame = scrolled.getBoundingClientRect();
+    scrolled.scrollTop += end
+      ? box.bottom - frame.bottom + 20
+      : box.top - frame.top - 16;
+    track(scrolled);
+    article.focus({ preventScroll: true });
+  };
   // How far from the end the person was when they asked for earlier turns,
   // and how many pages of turns there were then.
   const asked = useRef<{ fromEnd: number; pages: number } | null>(null);
@@ -139,6 +175,7 @@ export function Conversation() {
   });
   useLayoutEffect(() => {
     atEnd.current = true;
+    asked.current = null;
   }, [id]);
   // It stays at its end too as its size changes, as when a panel opens
   // under it. height is how tall it was when that was last seen to.
@@ -148,15 +185,18 @@ export function Conversation() {
     const sized = new ResizeObserver(() => {
       height.current = scrolled.clientHeight;
       if (atEnd.current) scrolled.scrollTop = scrolled.scrollHeight;
+      else if (scrolled.clientHeight) track(scrolled);
     });
     sized.observe(scrolled);
     return () => sized.disconnect();
-  }, []);
+  }, [track]);
   useLayoutEffect(() => {
     const scrolled = thread.current!;
     if (asked.current && pages > asked.current.pages) {
       // The earlier turns are there.
-      scrolled.scrollTop = scrolled.scrollHeight - asked.current.fromEnd;
+      scrolled.scrollTop = atEnd.current
+        ? scrolled.scrollHeight
+        : scrolled.scrollHeight - asked.current.fromEnd;
       asked.current = null;
     } else if (atEnd.current) {
       scrolled.scrollTop = scrolled.scrollHeight;
@@ -167,6 +207,7 @@ export function Conversation() {
   // that has ended.
   const mine = actsIn(me, session);
   const running = shown.find((turn) => turn.state === "running");
+  const current = running && activity(running);
   const busy = shown.some((turn) => !ended(turn));
   // The newest turn forks the session from it, unless a fork of it is
   // being made.
@@ -183,6 +224,7 @@ export function Conversation() {
   const [changes, toggleChanges] = usePanel("changes");
   const [terminal, toggleTerminal] = usePanel("terminal");
   const [files, toggleFiles] = usePanel("files");
+  const [{ width }, change] = useSettings();
   const terminals = useTerminals();
   // Whether a terminal opens in the session's sandbox.
   const shell =
@@ -260,15 +302,65 @@ export function Conversation() {
   return (
     <section
       className={`${sheet.sheet} ${styles.conversation}`}
-      aria-label={session.title || "Untitled"}
+      aria-label={sessionTitle(session)}
+      data-width={width}
     >
       <header className={styles.head}>
-        <Mark small name={agent?.name ?? "?"} />
-        <span className={styles.agent}>{agent?.name}</span>
-        <span className={styles.slash}>/</span>
-        <SessionTitle session={session} space={space} mine={mine} busy={busy} />
-        {session.ended_at && <span className={styles.state}>Ended</span>}
+        <div className={styles.avatar}>
+          <Mark name={agent?.name ?? "?"} />
+        </div>
+        <div className={styles.identity}>
+          <div className={styles.title}>
+            <SessionTitle
+              session={session}
+              space={space}
+              mine={mine}
+              busy={busy}
+            />
+          </div>
+          <div className={styles.subtitle}>
+            {agent && <span className={styles.agent}>{agent.name}</span>}
+            {session.ended_at ? (
+              <span>Ended</span>
+            ) : (
+              running && (
+                <button
+                  type="button"
+                  className={styles.live}
+                  data-waiting={running.waiting || undefined}
+                  onClick={() => jump(running.id, true)}
+                  title={
+                    current
+                      ? "Jump to current work · " + current
+                      : "Jump to current work"
+                  }
+                >
+                  <Dot silent state={running.waiting ? "waiting" : "running"} />
+                  {running.waiting ? "Needs input" : "Running"}
+                  {current && <span>· {current}</span>}
+                </button>
+              )
+            )}
+          </div>
+        </div>
+        <TurnIndex
+          key={id}
+          turns={shown}
+          more={turns.hasNextPage}
+          loading={turns.isFetchingNextPage}
+          failed={turns.isFetchNextPageError}
+          earlier={earlier}
+          jump={jump}
+        />
         <span className={styles.tools}>
+          <IconButton
+            label="Full width"
+            glyph={UnfoldHorizontal}
+            pressed={width === "full"}
+            onClick={() =>
+              change({ width: width === "full" ? "column" : "full" })
+            }
+          />
           <IconButton
             label="Changes"
             glyph={FileDiff}
@@ -300,76 +392,106 @@ export function Conversation() {
             pressed={info}
             onClick={toggleInfo}
           />
-          <Grip name="chat" />
+          <PanelTools name="chat" />
         </span>
       </header>
-      <div
-        className={styles.thread}
-        ref={thread}
-        onScroll={({ currentTarget: scrolled }) => {
-          // Not the person's doing if the size changed: the thread is put
-          // where it belongs once that is seen.
-          if (scrolled.clientHeight !== height.current) return;
-          atEnd.current =
-            scrolled.scrollHeight - scrolled.scrollTop - scrolled.clientHeight <
-            40;
-        }}
-      >
-        <div className={styles.column}>
-          {turns.hasNextPage && (
-            <button
-              // Seen anew after each page, in case it is still in view.
-              key={pages}
-              ref={reached}
-              type="button"
-              className={styles.earlier}
-              disabled={turns.isFetchingNextPage}
-              onClick={earlier}
-            >
-              Earlier turns
-            </button>
-          )}
-          {shown.map((turn, index) => (
-            <Fragment key={turn.id}>
-              <TurnView
-                turn={turn}
-                mine={!turn.sender || turn.sender.subject === me.subject}
-                agent={agent?.name ?? "the agent"}
-                left={left.get(turn.id)}
-                readying={
-                  readying?.turn === turn.id ? readying.state : undefined
-                }
-                stoppedBy={
-                  turn.cancelled_by && turn.cancelled_by.subject !== me.subject
-                    ? (turn.cancelled_by.name ?? turn.cancelled_by.subject)
-                    : undefined
-                }
-                onCancel={mine ? stop : undefined}
-                onAnswer={mine ? answer : undefined}
-                onAct={mine && !session.ended_at ? act : undefined}
-                onReply={mine ? reply : undefined}
-                onAgain={
-                  // The newest turn, if it failed or waited too long.
-                  mine &&
-                  !session.ended_at &&
-                  index === shown.length - 1 &&
-                  (turn.state === "failed" || turn.state === "expired")
-                    ? again
-                    : undefined
-                }
-                onFork={index === shown.length - 1 ? forkLast : undefined}
-              />
-              {forgotten(shown, index) > 0 && (
-                <p className={styles.forgotten}>
-                  The agent no longer remembers{" "}
-                  {forgotten(shown, index) === 1
-                    ? "this turn"
-                    : `these ${forgotten(shown, index)} turns`}
-                </p>
-              )}
-            </Fragment>
-          ))}
+      <div className={styles.history}>
+        <div
+          className={styles.thread}
+          tabIndex={-1}
+          ref={thread}
+          onClickCapture={({ target, currentTarget: scrolled }) => {
+            // Opening a long group is a choice to read from its first step.
+            // Pause the live tail before the scrollbar or the content resizes.
+            const summary =
+              target instanceof Element && target.closest("summary");
+            if (!summary) return;
+            const top = summary.getBoundingClientRect().top;
+            atEnd.current = false;
+            requestAnimationFrame(() => {
+              if (!scrolled.contains(summary)) return;
+              scrolled.scrollTop += summary.getBoundingClientRect().top - top;
+              track(scrolled);
+            });
+          }}
+          onScroll={({ currentTarget: scrolled }) => {
+            // Not the person's doing if the size changed: the thread is put
+            // where it belongs once that is seen.
+            if (scrolled.clientHeight !== height.current) return;
+            track(scrolled);
+          }}
+        >
+          <div className={styles.column}>
+            {turns.hasNextPage && (
+              <button
+                // Seen anew after each page, in case it is still in view.
+                key={pages}
+                ref={reached}
+                type="button"
+                className={styles.earlier}
+                disabled={turns.isFetchingNextPage}
+                onClick={earlier}
+              >
+                Earlier turns
+              </button>
+            )}
+            {shown.map((turn, index) => (
+              <Fragment key={turn.id}>
+                <TurnView
+                  turn={turn}
+                  mine={!turn.sender || turn.sender.subject === me.subject}
+                  agent={agent?.name ?? "the agent"}
+                  left={left.get(turn.id)}
+                  readying={
+                    readying?.turn === turn.id ? readying.state : undefined
+                  }
+                  stoppedBy={
+                    turn.cancelled_by &&
+                    turn.cancelled_by.subject !== me.subject
+                      ? (turn.cancelled_by.name ?? turn.cancelled_by.subject)
+                      : undefined
+                  }
+                  onCancel={mine ? stop : undefined}
+                  onAnswer={mine ? answer : undefined}
+                  onAct={mine && !session.ended_at ? act : undefined}
+                  onReply={mine ? reply : undefined}
+                  onAgain={
+                    // The newest turn, if it failed or waited too long.
+                    mine &&
+                    !session.ended_at &&
+                    index === shown.length - 1 &&
+                    (turn.state === "failed" || turn.state === "expired")
+                      ? again
+                      : undefined
+                  }
+                  onFork={index === shown.length - 1 ? forkLast : undefined}
+                />
+                {forgotten(shown, index) > 0 && (
+                  <p className={styles.forgotten}>
+                    The agent no longer remembers{" "}
+                    {forgotten(shown, index) === 1
+                      ? "this turn"
+                      : `these ${forgotten(shown, index)} turns`}
+                  </p>
+                )}
+              </Fragment>
+            ))}
+          </div>
         </div>
+        {awayFrom === id && (
+          <button
+            type="button"
+            className={styles.latest}
+            onClick={() => {
+              const scrolled = thread.current!;
+              scrolled.scrollTop = scrolled.scrollHeight;
+              track(scrolled);
+              scrolled.focus({ preventScroll: true });
+            }}
+          >
+            <Icon glyph={ArrowDown} size={14} /> Back to latest
+          </button>
+        )}
       </div>
       {mine && !session.ended_at && (
         <Composer
@@ -383,24 +505,26 @@ export function Conversation() {
           }}
           onAttach={(file) => api.upload(session.agent_id, file)}
           onStop={running && (() => stop(running.id))}
-          lead={
-            <Servers
-              space={space}
-              session={session}
-              agent={agent}
-              // Where callers sign in, administrators change a session's
-              // servers, and its owner if an editor of the space.
-              changes={
-                me.kind === "anyone" ||
-                me.admin ||
-                (session.owner?.subject === me.subject && role === "editor")
-              }
-            />
-          }
+          lead={<Servers space={space} session={session} agent={agent} />}
         />
       )}
     </section>
   );
+}
+
+// Keep the current plan entry in view while the person reads earlier work.
+// Some harnesses only report a tool call or a thought.
+function activity(turn: Turn) {
+  const plan = turn.items?.findLast((item) => item.type === "plan");
+  const current = plan?.entries?.find(
+    (entry) => entry.status === "in_progress",
+  );
+  if (current) return current.content;
+  if (turn.waiting) return;
+  const last = turn.items?.at(-1);
+  if (last?.type === "thought") return "Thinking";
+  if (last?.type === "tool_call" && last.status === "in_progress")
+    return verbOf(last) + " " + about(last);
 }
 
 // What the turn's message said, to send it again: its text, and the files

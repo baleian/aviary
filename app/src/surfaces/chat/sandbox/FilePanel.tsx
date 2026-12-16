@@ -1,6 +1,9 @@
 import { useParams } from "@tanstack/react-router";
-import { useState } from "react";
+import { FileCode2, Files } from "lucide-react";
 import { Panel } from "../../../shell/Panel.tsx";
+import { usePanel } from "../../../shell/workspace/arrangement.ts";
+import { Button } from "../../../ui/Button.tsx";
+import { Icon } from "../../../ui/Icon.tsx";
 import styles from "./FilePanel.module.css";
 import { Opened } from "./Opened.tsx";
 import { useOpenFile } from "./openFiles.ts";
@@ -17,17 +20,22 @@ import { Tabs } from "./Tabs.tsx";
 export function FilePanel() {
   const { session } = useParams({ from: "/window/s/$space/chat/$session" });
   const { files, at } = useOpenFile();
-  // Where the file that shows has what saves it, in the head.
-  const [tools, setTools] = useState<HTMLElement | null>(null);
+  const [browsing, browse] = usePanel("files");
   return (
     <Panel
       name="file"
       title="File"
+      glyph={FileCode2}
       heading={files.length > 0 && <Tabs />}
-      tools={<span ref={setTools} className={styles.own} />}
       flat
     >
-      {files.length === 0 && <p className={styles.none}>No file is open</p>}
+      {files.length === 0 && (
+        <div className={styles.empty}>
+          <Icon glyph={Files} size={22} />
+          <span>No file is open</span>
+          {!browsing && <Button onClick={browse}>Browse files</Button>}
+        </div>
+      )}
       {/* A file that does not show stays as the person left it. */}
       {files.map((file) => (
         <Opened
@@ -35,7 +43,6 @@ export function FilePanel() {
           session={session}
           file={file}
           shows={file.path === at}
-          tools={tools}
         />
       ))}
     </Panel>

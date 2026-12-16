@@ -1,8 +1,8 @@
 import { Menu } from "@base-ui/react/menu";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { Check, ChevronsUpDown, Settings } from "lucide-react";
+import { Check, ChevronsUpDown, Settings, Layers3 } from "lucide-react";
 import { Icon } from "../ui/Icon.tsx";
-import { Logo } from "../ui/Logo.tsx";
+
 import menu from "../ui/menu.module.css";
 import { Tooltip } from "../ui/Tooltip.tsx";
 import { useSpace, useSpaces } from "./queries.ts";
@@ -21,7 +21,7 @@ export function SpaceSwitcher({ collapsed = false }: { collapsed?: boolean }) {
   if (spaces.length === 0) {
     return (
       <div className={brand}>
-        <Logo />
+        <Icon glyph={Layers3} size={17} />
         {!collapsed && <span className={styles.name}>{name}</span>}
       </div>
     );
@@ -31,12 +31,12 @@ export function SpaceSwitcher({ collapsed = false }: { collapsed?: boolean }) {
       {collapsed ? (
         <Tooltip label={name} side="right">
           <Menu.Trigger className={`${brand} ${styles.trigger}`}>
-            <Logo />
+            <Icon glyph={Layers3} size={17} />
           </Menu.Trigger>
         </Tooltip>
       ) : (
         <Menu.Trigger className={`${brand} ${styles.trigger}`}>
-          <Logo />
+          <Icon glyph={Layers3} size={17} />
           <span className={styles.name}>{name}</span>
           <span className={styles.caret}>
             <Icon glyph={ChevronsUpDown} size={14} />

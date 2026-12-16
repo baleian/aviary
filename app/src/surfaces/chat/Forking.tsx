@@ -1,10 +1,17 @@
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { Link, Navigate, useParams } from "@tanstack/react-router";
-import { FileDiff, FolderTree, PanelRight, SquareTerminal } from "lucide-react";
+import {
+  FileDiff,
+  FolderTree,
+  PanelRight,
+  SquareTerminal,
+  UnfoldHorizontal,
+} from "lucide-react";
 import { useLayoutEffect, useRef } from "react";
 import { useApi, useDraft, useMe } from "../../shell/queries.ts";
+import { useSettings } from "../../shell/settings.ts";
 import { usePanel } from "../../shell/workspace/arrangement.ts";
-import { Grip } from "../../shell/workspace/PanelTools.tsx";
+import { PanelTools } from "../../shell/workspace/PanelTools.tsx";
 import { Dot } from "../../ui/Dot.tsx";
 import { IconButton } from "../../ui/IconButton.tsx";
 import { Mark } from "../../ui/Mark.tsx";
@@ -39,6 +46,7 @@ export function Forking() {
   const [changes, toggleChanges] = usePanel("changes");
   const [terminal, toggleTerminal] = usePanel("terminal");
   const [files, toggleFiles] = usePanel("files");
+  const [{ width }, change] = useSettings();
   // The conversation shows at its end, as the fork opens.
   const thread = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -60,6 +68,7 @@ export function Forking() {
     <section
       className={`${sheet.sheet} ${styles.conversation}`}
       aria-label={title}
+      data-width={width}
     >
       <header className={styles.head}>
         <Mark small name={agent?.name ?? "?"} />
@@ -73,6 +82,14 @@ export function Forking() {
           </span>
         )}
         <span className={styles.tools}>
+          <IconButton
+            label="Full width"
+            glyph={UnfoldHorizontal}
+            pressed={width === "full"}
+            onClick={() =>
+              change({ width: width === "full" ? "column" : "full" })
+            }
+          />
           <IconButton
             label="Changes"
             glyph={FileDiff}
@@ -99,7 +116,7 @@ export function Forking() {
             pressed={info}
             onClick={toggleInfo}
           />
-          <Grip name="chat" />
+          <PanelTools name="chat" />
         </span>
       </header>
       <div className={styles.thread} ref={thread}>

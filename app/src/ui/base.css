@@ -10,19 +10,10 @@ body,
   height: 100%;
 }
 
-/* The desk: light from the sky at one corner, and a little warmth at the
-   other. */
 body {
   margin: 0;
   overflow: hidden;
-  background:
-    radial-gradient(1200px 800px at 0% 0%, var(--desk-sky) 0%, transparent 62%),
-    radial-gradient(
-      1000px 760px at 100% 100%,
-      var(--desk-warm) 0%,
-      transparent 56%
-    ),
-    var(--desk);
+  background: var(--desk);
   color: var(--ink-1);
   font: var(--text);
   letter-spacing: -0.006em;
@@ -50,4 +41,20 @@ body {
     animation: none !important;
     transition: none !important;
   }
+}
+button:enabled,
+a[href],
+[role="radio"],
+[role="option"],
+[role="menuitem"],
+[role="menuitemradio"],
+summary,
+input[type="checkbox"] {
+  cursor: pointer;
+}
+button:disabled {
+  cursor: not-allowed;
+}
+svg {
+  flex-shrink: 0;
 }

@@ -47,7 +47,7 @@ export const providerCheckQuery = (api: Api, provider: Provider) =>
 // What a check of an MCP server at a URL finds, likewise.
 export const serverCheckQuery = (api: Api, server: McpServer) =>
   queryOptions({
-    queryKey: ["mcp-server-check", server.id, server.updated_at],
+    queryKey: ["mcp-server-check", server.id, server.updated_at ?? ""],
     queryFn: ({ signal }) =>
       inTurn(() =>
         api.checkMcpServer(

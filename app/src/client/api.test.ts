@@ -421,8 +421,9 @@ test("follows the events of a session, from the last that a stream before told",
           `: still here\n\n`,
           `id: 8-0\nevent: sandbox\ndata: {"task": "a-task", "state": "waking"}\n\n`,
           `id: 9-0\nevent: context\ndata: {"used": 18342, "size": 258400}\n\n`,
+          `id: 10-0\nevent: resources\ndata: {"cpu": {"used": 0.42, "limit": 2}, "memory": {"used": 1288490188, "limit": 2147483648}}\n\n`,
           // An event of a kind that the app does not know.
-          `id: 10-0\nevent: later\ndata: {}\n\n`,
+          `id: 11-0\nevent: later\ndata: {}\n\n`,
         ].join(""),
         { headers: { "content-type": "text/event-stream" } },
       ),
@@ -442,6 +443,14 @@ test("follows the events of a session, from the last that a stream before told",
     { type: "task", id: "7-0", task: "a-task", seq: 2 },
     { type: "sandbox", id: "8-0", task: "a-task", state: "waking" },
     { type: "context", id: "9-0", context: { used: 18342, size: 258400 } },
+    {
+      type: "resources",
+      id: "10-0",
+      resources: {
+        cpu: { used: 0.42, limit: 2 },
+        memory: { used: 1288490188, limit: 2147483648 },
+      },
+    },
   ]);
   // A stream that does not go on from another names no event.
   await api.sessionEvents("a-session", undefined, new AbortController().signal);

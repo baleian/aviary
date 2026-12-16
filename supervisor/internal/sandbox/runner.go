@@ -90,6 +90,10 @@ type Turn struct {
 	// or thinks before it reports it as one event. With zero, it reports
 	// each piece that the harness sends.
 	BatchMilliseconds int64 `json:"batch_milliseconds,omitempty"`
+	// ResourcesMilliseconds is how often the runner reports how much of the
+	// sandbox's CPU and memory is in use while the turn runs. With zero, it
+	// reports none.
+	ResourcesMilliseconds int64 `json:"resources_milliseconds,omitempty"`
 	// Surfaces gives the harness the runner's MCP server, whose tool draws
 	// surfaces in the conversation, and the skill that teaches it to draw.
 	Surfaces bool `json:"surfaces,omitempty"`

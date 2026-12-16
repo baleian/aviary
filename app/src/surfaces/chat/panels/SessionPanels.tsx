@@ -1,5 +1,14 @@
+import {
+  FileCode2,
+  FileDiff,
+  FolderTree,
+  MessageSquare,
+  PanelRight,
+  SquareTerminal,
+} from "lucide-react";
 import type { ReactNode } from "react";
 import { Panel } from "../../../shell/Panel.tsx";
+import { arranged } from "../../../shell/workspace/layout.ts";
 import { Workspace } from "../../../shell/workspace/Workspace.tsx";
 import { Conversation } from "../Conversation.tsx";
 import { Forking } from "../Forking.tsx";
@@ -62,11 +71,22 @@ export function ForkingPanels() {
   );
 }
 
-// Where a session's panels are on the desk. A wide window has room for the
-// changes too. The terminal opens under the conversation, or under the
-// changes in a wide window that shows them. The files open under the
-// session's panel, and the file that is open of them under the
-// conversation, or next to it in a wide window.
+// Use the space left by the sidebar. In three columns, the editor and
+// changes share the middle column. With room for four, give each its own
+// and move the terminal under the changes.
+function automatic(width: number, open?: string[]) {
+  const wide = width >= 1980;
+  const names =
+    open ?? (wide ? ["chat", "changes", "session"] : ["chat", "session"]);
+  const template =
+    wide && names.includes("changes")
+      ? "chat|file|changes,terminal|session,files"
+      : width >= 1440
+        ? "chat,terminal|file,changes|session,files"
+        : "chat,terminal,file|changes|session,files";
+  return arranged(template, names, "chat");
+}
+
 function Desk({
   chat,
   file,
@@ -81,32 +101,60 @@ function Desk({
   return (
     <Workspace
       main="chat"
-      usual="chat|session"
-      wide="chat|changes|session"
+      automatic={automatic}
       panels={{
-        chat: { title: "Conversation", panel: chat },
+        chat: {
+          title: "Conversation",
+          panel: chat,
+          icon: MessageSquare,
+          minWidth: 520,
+          minHeight: 400,
+        },
         file: {
           title: "File",
+          icon: FileCode2,
+          minWidth: 400,
+          minHeight: 300,
+          heightShare: 40,
           panel: file,
           width: 640,
-          beside: true,
-          under: { usual: "chat" },
+          flexible: true,
         },
-        changes: { title: "Changes", panel: changes, width: 640, beside: true },
+        changes: {
+          title: "Changes",
+          icon: FileDiff,
+          minWidth: 380,
+          minHeight: 260,
+          heightShare: 47,
+          panel: changes,
+          width: 640,
+          flexible: true,
+        },
         terminal: {
           title: "Terminal",
+          icon: SquareTerminal,
+          minWidth: 320,
+          minHeight: 220,
           panel: terminal,
+          heightShare: 33,
           width: 640,
-          beside: true,
-          under: { usual: "chat", wide: "changes" },
+          flexible: true,
         },
         files: {
           title: "Files",
+          icon: FolderTree,
+          minHeight: 220,
           panel: files,
+          heightShare: 53,
           width: 320,
-          under: { usual: "session", wide: "session" },
         },
-        session: { title: "Session", panel: session, width: 372 },
+        session: {
+          title: "Session",
+          icon: PanelRight,
+          minHeight: 220,
+          panel: session,
+          width: 372,
+        },
       }}
     />
   );

@@ -1,5 +1,5 @@
 import { structuredPatch } from "diff";
-import type { ToolCall, ToolContent, Turn } from "../../../client/api.ts";
+import type { Item, ToolCall, ToolContent, Turn } from "../../../client/api.ts";
 
 // A line of a change: taken out, put in, or beside what changed. It has
 // its number in the file that has it where the place of the change in the
@@ -96,12 +96,7 @@ const known = new WeakMap<object, { calls: number; files: Changed[] }>();
 // a change for each call.
 export function changedIn(turn: Turn): Changed[] {
   // A call that did not end changed nothing yet.
-  const calls = (turn.items ?? []).filter(
-    (item) =>
-      item.type === "tool_call" &&
-      item.status === "completed" &&
-      shownBy(item).length > 0,
-  ) as ToolCall[];
+  const calls = (turn.items ?? []).filter(changesFile);
   const last = calls.at(-1);
   if (!last) return [];
   const kept = known.get(last);
@@ -128,14 +123,18 @@ export function changedIn(turn: Turn): Changed[] {
   return files;
 }
 
-// What the newest of the turns that changed files changed: the turns are
-// in order, the oldest first.
-export function changedLast(turns: Turn[]): Changed[] {
-  for (let at = turns.length - 1; at >= 0; at--) {
-    const files = changedIn(turns[at]!);
-    if (files.length > 0) return files;
-  }
-  return [];
+function changesFile(item: Item): item is ToolCall {
+  return (
+    item.type === "tool_call" &&
+    item.status === "completed" &&
+    !!item.content?.some((piece) => piece.type === "diff" && piece.path)
+  );
+}
+
+// Pick the most recent turn with edits by default. Earlier turns are
+// available for review without building every file diff up front.
+export function changedTurns(turns: readonly Turn[]): Turn[] {
+  return turns.filter((turn) => turn.items?.some(changesFile)).reverse();
 }
 
 // The pieces of a file after a change of lines whose place is known. The

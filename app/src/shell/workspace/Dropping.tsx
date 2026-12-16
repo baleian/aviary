@@ -1,4 +1,4 @@
-import { GripVertical } from "lucide-react";
+import { GripVertical, PanelsTopLeft } from "lucide-react";
 import { useLayoutEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { Icon } from "../../ui/Icon.tsx";
@@ -6,9 +6,7 @@ import { type Target, targetAt } from "./drop.ts";
 import styles from "./Dropping.module.css";
 import type { Box, Layout } from "./layout.ts";
 
-// What shows while a panel is dragged, by the boxes that the panels were
-// in as it began: where it would go, and its title at the pointer. It goes there as the pointer lets go, and stays where it was
-// if it would go nowhere, or Escape is pressed.
+// Show the destination at the size the panel will have after the drop.
 export function Dropping({
   layout,
   name,
@@ -16,7 +14,8 @@ export function Dropping({
   x,
   y,
   title,
-  onDrop,
+  pointerId,
+  forecast,
   onEnd,
 }: {
   layout: Layout;
@@ -25,17 +24,25 @@ export function Dropping({
   x: number;
   y: number;
   title: string;
-  onDrop: (target: Target) => void;
+  pointerId: number;
+  forecast: (
+    target: Target,
+  ) => { box: Box; stacked: boolean; apply: () => void } | undefined;
   onEnd: () => void;
 }) {
   const [at, setAt] = useState({ x, y });
   const found = targetAt(layout, boxes, name, at.x, at.y);
+  const preview = found && forecast(found);
   useLayoutEffect(() => {
-    const moved = (event: globalThis.PointerEvent) =>
-      setAt({ x: event.clientX, y: event.clientY });
+    const moved = (event: globalThis.PointerEvent) => {
+      if (event.pointerId === pointerId)
+        setAt({ x: event.clientX, y: event.clientY });
+    };
     const up = (event: globalThis.PointerEvent) => {
+      if (event.pointerId !== pointerId) return;
       const found = targetAt(layout, boxes, name, event.clientX, event.clientY);
-      if (found) onDrop(found.target);
+      const plan = found && forecast(found);
+      if (plan) plan.apply();
       else onEnd();
     };
     const pressed = (event: KeyboardEvent) => {
@@ -48,30 +55,33 @@ export function Dropping({
     addEventListener("pointerup", up);
     addEventListener("pointercancel", onEnd);
     addEventListener("blur", onEnd);
+    addEventListener("resize", onEnd);
     addEventListener("keydown", pressed, true);
     return () => {
       removeEventListener("pointermove", moved);
       removeEventListener("pointerup", up);
       removeEventListener("pointercancel", onEnd);
       removeEventListener("blur", onEnd);
+      removeEventListener("resize", onEnd);
       removeEventListener("keydown", pressed, true);
     };
-  }, [layout, name, boxes, onDrop, onEnd]);
+  }, [layout, name, boxes, pointerId, forecast, onEnd]);
   return createPortal(
     <div className={styles.dropping} aria-hidden>
-      {found && (
+      {found && preview && (
         <div
-          // Each place shows anew.
-          key={`${found.target.at.join(".")} ${found.target.side}`}
+          key={`${found.at.join(".")} ${found.side}`}
           className={styles.place}
-          data-line={found.line || undefined}
-          style={{
-            left: found.box.left,
-            top: found.box.top,
-            width: found.box.width,
-            height: found.box.height,
-          }}
-        />
+          style={preview.box}
+        >
+          <span>
+            {preview.stacked && <Icon glyph={PanelsTopLeft} />}
+            {preview.stacked ? "Group as tabs" : title}
+            <small>
+              {Math.round(preview.box.width)} × {Math.round(preview.box.height)}
+            </small>
+          </span>
+        </div>
       )}
       <div
         className={styles.dragged}
@@ -82,6 +92,15 @@ export function Dropping({
       >
         <Icon glyph={GripVertical} />
         {title}
+        {found && preview && (
+          <span>
+            {preview.stacked
+              ? "Tab"
+              : { left: "Left", right: "Right", top: "Above", bottom: "Below" }[
+                  found.side
+                ]}
+          </span>
+        )}
       </div>
     </div>,
     document.body,

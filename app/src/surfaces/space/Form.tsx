@@ -1,13 +1,15 @@
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useBlocker } from "@tanstack/react-router";
-import { X } from "lucide-react";
+import { X, Bird, Cpu, Plug } from "lucide-react";
 import { type ReactNode, useRef, useState } from "react";
 import { type Agent, ApiError, type Check } from "../../client/api.ts";
 import { Button } from "../../ui/Button.tsx";
 import { Confirm } from "../../ui/Confirm.tsx";
 import { Dot } from "../../ui/Dot.tsx";
+import { Icon } from "../../ui/Icon.tsx";
 import { IconButton } from "../../ui/IconButton.tsx";
 import sheet from "../../ui/sheet.module.css";
-import { outcome } from "./checks.ts";
+import { outcome, type providerCheckQuery } from "./checks.ts";
 import styles from "./Registry.module.css";
 
 // The form of something that a space registers, around its fields: what
@@ -23,6 +25,7 @@ export function Form({
   draft,
   valid,
   listed,
+  stored,
   check,
   save,
   remove,
@@ -48,6 +51,7 @@ export function Form({
   // form has: neither for what is not checked.
   listed?: "models" | "tools";
   check?: () => Promise<Check>;
+  stored?: ReturnType<typeof providerCheckQuery>;
   // Keeps what the form has, and resolves with what was kept.
   save: () => Promise<{ id: string }>;
   remove?: () => Promise<void>;
@@ -67,6 +71,8 @@ export function Form({
   // tried to keep them.
   children: (tried: boolean) => ReactNode;
 }) {
+  const cache = useQueryClient();
+  const form = useRef<HTMLFormElement>(null);
   const [tried, setTried] = useState(false);
   const [doing, setDoing] = useState<"checking" | "saving">();
   // What a check found and what the server refused are of the form as it
@@ -105,13 +111,21 @@ export function Form({
     });
   const run = async (anyway: boolean, keeps: boolean) => {
     setTried(true);
-    if (!valid) return;
+    if (!valid) {
+      requestAnimationFrame(() =>
+        form.current
+          ?.querySelector<HTMLElement>("[aria-invalid=true]")
+          ?.focus(),
+      );
+      return;
+    }
     setRefusal(undefined);
     try {
       if (check && listed && !anyway) {
         setDoing("checking");
         const check_ = await check();
         setChecked({ of: written, check: check_ });
+        if (stored && !dirty) cache.setQueryData(stored.queryKey, check_);
         if (!keeps || !outcome(check_, listed).well) return;
       }
       setDoing("saving");
@@ -133,7 +147,13 @@ export function Form({
   return (
     <section className={`${sheet.sheet} ${styles.one}`} aria-label={title}>
       <header className={styles.head}>
-        <h2>{title}</h2>
+        <span className={styles.symbol}>
+          <Icon
+            glyph={kind === "agent" ? Bird : kind === "MCP server" ? Plug : Cpu}
+            size={19}
+          />
+        </span>
+        <h2 title={title}>{title}</h2>
         <span className={styles.tools}>
           <IconButton
             label="Close"
@@ -143,6 +163,7 @@ export function Form({
         </span>
       </header>
       <form
+        ref={form}
         className={styles.form}
         noValidate
         onSubmit={(event) => {
@@ -150,7 +171,10 @@ export function Form({
           void run(asking, true);
         }}
       >
-        <div className={styles.fields}>{children(tried)}</div>
+        <div className={styles.fields}>
+          {listed && stored && <Inventory listed={listed} stored={stored} />}
+          {children(tried)}
+        </div>
         <footer className={styles.foot}>
           {found && (
             <p className={styles.found} role="status">
@@ -171,6 +195,11 @@ export function Form({
                   See theirs
                 </Button>
               )}
+            </p>
+          )}
+          {blocked && (
+            <p className={styles.blocked}>
+              Reassign the agents listed above before deleting this {kind}.
             </p>
           )}
           <div className={styles.acts}>
@@ -265,10 +294,15 @@ export function Answers({
   check,
   listed,
 }: {
-  check: { isPending: boolean; data?: Check };
+  check: {
+    isPending: boolean;
+    isError?: boolean;
+    isFetching?: boolean;
+    data?: Check;
+  };
   listed: "models" | "tools";
 }) {
-  if (check.isPending) {
+  if (check.isPending || check.isFetching) {
     return (
       <span className={styles.state}>
         <Dot state="running" silent />
@@ -276,11 +310,21 @@ export function Answers({
       </span>
     );
   }
+  if (check.isError)
+    return (
+      <span className={styles.state} data-well="false">
+        Check failed
+      </span>
+    );
   if (!check.data) return <span className={styles.state}>Not checked</span>;
   const { reached, status } = check.data;
   const has = check.data[listed] ?? [];
   return (
-    <span className={styles.state}>
+    <span
+      className={styles.state}
+      data-well={reached && has.length > 0}
+      title={check.data.reason ?? has.join(", ")}
+    >
       <Dot state={reached && has.length > 0 ? "well" : "failed"} silent />
       {!reached
         ? "Not reached"
@@ -292,5 +336,33 @@ export function Answers({
             ? `1 ${listed.slice(0, -1)}`
             : `${has.length} ${listed}`}
     </span>
+  );
+}
+// The saved connection shares its check with the directory. A draft
+// has its own check and must never update the saved connection's status.
+function Inventory({
+  stored,
+  listed,
+}: {
+  stored: ReturnType<typeof providerCheckQuery>;
+  listed: "models" | "tools";
+}) {
+  const check = useQuery(stored);
+  if (!check.data || check.isError || check.isFetching)
+    return <Answers check={check} listed={listed} />;
+  const result = outcome(check.data, listed);
+  if (!result.well)
+    return <p className={styles.problem}>Saved connection · {result.says}</p>;
+  return (
+    <details className={styles.inventory}>
+      <summary>
+        Saved connection · {listed} ({check.data[listed]?.length})
+      </summary>
+      <div>
+        {check.data[listed]?.map((value) => (
+          <code key={value}>{value}</code>
+        ))}
+      </div>
+    </details>
   );
 }

@@ -98,11 +98,13 @@ export function KeyField({
       group
       wrong={wrong}
       note={
-        value.kind === "secret"
-          ? "A secret is not shown again"
-          : value.kind === "sender"
-            ? "Requests carry the token of who sent the turn, in place of a key"
-            : undefined
+        value.kind === "plain"
+          ? "Anyone with access to this space can read this value."
+          : value.kind === "secret"
+            ? "You won’t be able to view this secret after saving."
+            : value.kind === "sender"
+              ? "Requests carry the token of who sent the turn, in place of a key"
+              : undefined
       }
     >
       <div className={written ? styles.key : undefined}>

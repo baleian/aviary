@@ -50,6 +50,7 @@ test("reads a session: what was said, with what was done folded", async () => {
     first.getByText("어젯밤 결제 웹훅이 일부 누락됐어. 원인을 찾아줘."),
   ).toBeTruthy();
   expect(first.getByText("5 steps")).toBeTruthy();
+  expect(first.getByText("4 commands · 1 edit")).toBeTruthy();
   expect(first.getByRole("cell", { name: "connection reset" })).toBeTruthy();
   expect(first.getByText("webhooks/sender.go").tagName).toBe("CODE");
   expect(first.getByText("21s · 18.4k in · 920 out")).toBeTruthy();
@@ -143,6 +144,9 @@ test("reads a session: what was said, with what was done folded", async () => {
     ["PR 열기", "pending"],
   ]);
   expect(last.getByText("3 steps").closest("details")!.open).toBe(true);
+  expect(last.getByText("1 pending")).toBeTruthy();
+  expect(last.getAllByText("git push origin retry-backoff")).toHaveLength(1);
+  expect(last.queryByRole("img", { name: "Running" })).toBeNull();
   // What it waits for: the command that it means to run, and the answers.
   const asked = last.getByRole("group", { name: "Waits for an answer" });
   expect(within(asked).getByText("Run this command?")).toBeTruthy();
@@ -176,6 +180,36 @@ test("reads the earlier turns of a session a page at a time", async () => {
   expect(screen.queryByRole("button", { name: "Earlier turns" })).toBeNull();
 });
 
+test("finds a request in earlier pages and moves focus to its turn", async () => {
+  const user = userEvent.setup();
+  open("/s/platform/agents");
+  await user.click(
+    await screen.findByRole("link", { name: /incident reports/ }),
+  );
+  await user.click(await screen.findByRole("button", { name: "Jump to turn" }));
+  const list = within(
+    await screen.findByRole("dialog", { name: "Jump to turn" }),
+  );
+  const search = list.getByRole("searchbox");
+  await user.type(search, "INCIDENT 3 OF");
+  expect(list.getByText("No matches in loaded turns")).toBeTruthy();
+  await user.click(list.getByRole("button", { name: "Load earlier turns" }));
+  expect(
+    await list.findByText("Summarize incident 3 of last week."),
+  ).toBeTruthy();
+  await user.clear(search);
+  await user.keyboard("{ArrowDown}{ArrowDown}");
+  expect(document.activeElement?.textContent).toContain(
+    "Summarize incident 33",
+  );
+  await user.keyboard("{ArrowUp}{ArrowUp}");
+  expect(document.activeElement).toBe(search);
+  await user.type(search, "#14{Enter}");
+  await waitFor(() =>
+    expect(document.activeElement).toBe(screen.getAllByRole("article")[13]),
+  );
+});
+
 test("says how a turn that did not complete is", async () => {
   const user = userEvent.setup();
   open("/s/platform/agents");
@@ -183,6 +217,8 @@ test("says how a turn that did not complete is", async () => {
   expect(
     await screen.findByText("the model endpoint refused the request: 429"),
   ).toBeTruthy();
+  expect(screen.getByText("1 failed")).toBeTruthy();
+  expect(screen.getByText("Run go get example.com/payments/v4")).toBeTruthy();
   // The step that failed says so.
   const failed = screen.getByText("go get example.com/payments/v4");
   expect(
@@ -193,7 +229,9 @@ test("says how a turn that did not complete is", async () => {
     screen.getByText("The harness cannot use the MCP server issue-tracker"),
   ).toBeTruthy();
   await user.click(screen.getByRole("link", { name: /flaky on CI/ }));
-  expect(await screen.findByText("Queued")).toBeTruthy();
+  expect(
+    await within(screen.getByRole("main")).findByText("Queued"),
+  ).toBeTruthy();
   // Who stopped a turn, if it was someone else.
   await user.click(screen.getByRole("link", { name: /legacy export/ }));
   expect(await screen.findByText("Stopped by Jiwoo Han")).toBeTruthy();
@@ -664,13 +702,33 @@ test("shows what an agent gives that is not text: a picture, and where something
   );
   expect(await screen.findByRole("dialog", { name: "image.svg" })).toBeTruthy();
   await user.keyboard("{Escape}");
-  // The picture that a tool showed is under the line of its call.
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  // The picture that a tool showed is drawn itself under the steps that
+  // are folded, and opens over the window, where it is saved.
+  const steps = within(session).getByText("1 step").closest("details")!;
+  const drawn = within(session).getByRole("list", { name: "Pictures" });
+  expect(steps.contains(drawn)).toBe(false);
+  const picture = await within(drawn).findByRole("button", {
+    name: "Open image.svg",
+  });
+  expect(picture.textContent).toBe("");
+  expect(picture.querySelector("img")).toBeTruthy();
+  await user.click(picture);
+  const viewer = await screen.findByRole("dialog", { name: "image.svg" });
+  expect(within(viewer).getByRole("button", { name: "Save" })).toBeTruthy();
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  // Open, the steps have it under the line of its call, which has nothing
+  // else to show.
   await user.click(within(session).getByText("1 step"));
-  const call = within(session).getByText("render_chart").closest("details")!;
-  await user.click(within(call).getByText("Call"));
-  expect(
-    within(call).getByRole("button", { name: "Open image.svg" }),
-  ).toBeTruthy();
+  const [under, ...more] = within(session).getAllByRole("list", {
+    name: "Pictures",
+  });
+  expect(more).toHaveLength(0);
+  expect(steps.contains(under!)).toBe(true);
+  expect(within(steps).getByText("render_chart").closest("details")).toBe(
+    steps,
+  );
 });
 
 test("answers what a turn asks, and the turn goes on", async () => {
@@ -907,6 +965,34 @@ test("copies what the agent said last in a turn that completed", async () => {
   expect(copied).toMatch(/^어젯밤 23:41부터[\s\S]*고칠까요\?$/);
   expect(copied).not.toContain("로그에서 실패한 요청을");
   expect(within(first!).getByRole("button", { name: "Copied" })).toBeTruthy();
+});
+
+test("reads what is said across the whole panel, for every session on the device, until it is a column again", async () => {
+  const user = userEvent.setup();
+  const on = device();
+  open("/s/platform/agents", { on });
+  await user.click(await screen.findByRole("link", { name: /웹훅 발송/ }));
+  const pushed = await screen.findByRole("region", {
+    name: "웹훅 발송에 재시도와 백오프 넣기",
+  });
+  const widen = (session: HTMLElement) =>
+    within(session).getByRole("button", { name: "Full width" });
+  const kept = () => JSON.parse(on.settings.read("aviary.settings")!).width;
+  expect(pushed.dataset.width).toBe("column");
+  expect(widen(pushed).getAttribute("aria-pressed")).toBe("false");
+  await user.click(widen(pushed));
+  expect(pushed.dataset.width).toBe("full");
+  expect(widen(pushed).getAttribute("aria-pressed")).toBe("true");
+  expect(kept()).toBe("full");
+  // Another session reads as wide.
+  await user.click(sidebar().getByRole("link", { name: /p95 latency/ }));
+  const charted = await screen.findByRole("region", {
+    name: "Compare p95 latency before and after the cache",
+  });
+  expect(charted.dataset.width).toBe("full");
+  await user.click(widen(charted));
+  expect(charted.dataset.width).toBe("column");
+  expect(kept()).toBe("column");
 });
 
 test("answers on a surface on which the agent waits, in words or with its buttons, and folds what came of the answers", async () => {

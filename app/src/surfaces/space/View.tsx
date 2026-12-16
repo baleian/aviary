@@ -1,3 +1,4 @@
+import { Link } from "@tanstack/react-router";
 import { X } from "lucide-react";
 import type { ReactNode } from "react";
 import type { Agent, Header, Value } from "../../client/api.ts";
@@ -64,7 +65,16 @@ function Known({ users, id, at }: { users: Agent[]; id: string; at: string }) {
       <dd>
         {users.length === 0
           ? "No agents"
-          : users.map((agent) => agent.name).join(", ")}
+          : users.map((agent) => (
+              <Link
+                key={agent.id}
+                className={styles.user}
+                to="/s/$space/agents/$agent"
+                params={{ space: agent.space, agent: agent.id }}
+              >
+                {agent.name}
+              </Link>
+            ))}
       </dd>
       <dt>ID</dt>
       <dd>

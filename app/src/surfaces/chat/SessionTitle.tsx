@@ -5,6 +5,7 @@ import type { Session } from "../../client/api.ts";
 import { useApi, useMe } from "../../shell/queries.ts";
 import { Fork } from "../../ui/glyphs.tsx";
 import { MoreMenu } from "../../ui/MoreMenu.tsx";
+import { sessionTitle } from "../overview/counts.ts";
 import { Ending } from "./Ending.tsx";
 import { forkable, useFork, useForking } from "./fork.ts";
 import { keepSession } from "./queries.ts";
@@ -36,7 +37,7 @@ export function SessionTitle({
   const fork = useFork(space);
   const forks = forkable(session) && !busy;
   const forking = useForking().some((other) => other.id === session.id);
-  const title = session.title || "Untitled";
+  const title = sessionTitle(session);
   const keep = (changed: Session) =>
     keepSession(queryClient, space, me, changed);
   // The keyboard goes back to the menu once it has left the field.

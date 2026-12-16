@@ -1,8 +1,4 @@
-import {
-  useQuery,
-  useQueryClient,
-  useSuspenseQuery,
-} from "@tanstack/react-query";
+import { useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import {
   linkOptions,
   notFound,
@@ -24,7 +20,7 @@ import { Segmented } from "../../ui/Segmented.tsx";
 import { Select } from "../../ui/Select.tsx";
 import { agentsQuery } from "../agents/queries.ts";
 import { serverCheckQuery } from "./checks.ts";
-import { Answers, Form, Used } from "./Form.tsx";
+import { Form } from "./Form.tsx";
 import { latest, serverQuery, serversQuery } from "./queries.ts";
 import { Registry } from "./Registry.tsx";
 import styles from "./Registry.module.css";
@@ -62,6 +58,7 @@ export function McpServers() {
   return (
     <Registry
       title="MCP servers"
+      listed="tools"
       none="No MCP servers"
       finding="Find a server"
       items={servers}
@@ -90,16 +87,12 @@ export function McpServers() {
               <code>{server.url}</code> · {carried(server)}
             </>
           ),
-        how: (
-          <>
-            <Used agents={usersOf(server, agents)} />
-            {server.transport === "stdio" ? (
-              <span className={styles.state}>Runs in the sandbox</span>
-            ) : (
-              edits && <Answering server={server} />
-            )}
-          </>
-        ),
+        users: usersOf(server, agents),
+        local: server.transport === "stdio",
+        check:
+          edits && server.transport !== "stdio"
+            ? serverCheckQuery(api, server)
+            : undefined,
       })}
     />
   );
@@ -117,16 +110,6 @@ function carried({ auth, headers = [] }: McpServer): string {
     : headers.length === 1
       ? "1 header"
       : `${headers.length} headers`;
-}
-
-// Whether the server answers, as a check of it finds.
-function Answering({ server }: { server: McpServer }) {
-  return (
-    <Answers
-      check={useQuery(serverCheckQuery(useApi(), server))}
-      listed="tools"
-    />
-  );
 }
 
 // A server that is not registered yet, for the person to fill in.
@@ -341,6 +324,11 @@ function ServerForm({ read }: { read?: Versioned<McpServer> }) {
       }
       // A command is not checked: the harness runs it in the sandbox.
       listed={at ? "tools" : undefined}
+      stored={
+        was && was.transport !== "stdio"
+          ? serverCheckQuery(api, was)
+          : undefined
+      }
       check={
         at
           ? () => api.checkMcpServer({ ...draft, ...(was && { id: was.id }) })
@@ -450,7 +438,7 @@ function ServerForm({ read }: { read?: Versioned<McpServer> }) {
                   }
                 />
               </Field>
-              <Field name="Arguments" note="One a line">
+              <Field name="Arguments" note="Enter one argument per line.">
                 <TextArea
                   value={args}
                   onChange={({ currentTarget }) => setArgs(currentTarget.value)}
@@ -458,7 +446,7 @@ function ServerForm({ read }: { read?: Versioned<McpServer> }) {
               </Field>
               <Field
                 name="Environment"
-                note="One a line, as NAME=value. It reaches the sandbox as it is: keep secrets out"
+                note="Use one NAME=value per line. The sandbox receives these values as plain text. Keep secrets out."
                 wrong={tried ? wrong.env : undefined}
               >
                 <TextArea

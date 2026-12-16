@@ -62,8 +62,9 @@ function AgentForm({ read }: { read?: Versioned<Agent> }) {
   // The models that the provider lists are offered for the agent's.
   const chosen = providers.find((other) => other.id === provider);
   const check = useQuery({
-    ...providerCheckQuery(api, chosen ?? providers[0]!),
-    enabled: chosen !== undefined,
+    ...(chosen
+      ? providerCheckQuery(api, chosen)
+      : { queryKey: ["provider-check", "unselected"], enabled: false }),
   });
   const models = check.data?.models ?? [];
   const offered = useId();
@@ -75,10 +76,26 @@ function AgentForm({ read }: { read?: Versioned<Agent> }) {
       to: "/s/$space/agents/$agent",
       params: { space: space.name, agent: id },
     });
+  const back = (
+    <Link to="/s/$space/agents" params={{ space: space.name }}>
+      Back to agents
+    </Link>
+  );
+  if (!was && !harnesses.length) {
+    return (
+      <Notice title="No harness available">
+        <p>
+          Ask your platform administrator to enable a harness before creating an
+          agent.
+        </p>
+        {back}
+      </Notice>
+    );
+  }
   if (providers.length === 0) {
     return (
       <Notice title="No model provider">
-        <p>An agent's model is one of a provider of its space.</p>
+        <p>Connect a model provider before creating an agent.</p>
         <Link
           to="/s/$space/manage/providers/new"
           params={{ space: space.name }}
@@ -86,6 +103,7 @@ function AgentForm({ read }: { read?: Versioned<Agent> }) {
         >
           Register a model provider
         </Link>
+        {back}
       </Notice>
     );
   }
@@ -111,7 +129,7 @@ function AgentForm({ read }: { read?: Versioned<Agent> }) {
       title={was ? was.name : "New agent"}
       was={was}
       draft={draft}
-      valid={!wrong.name && !wrong.model}
+      valid={!wrong.name && !wrong.model && !!chosen && !!harness}
       save={async () => {
         const saved = was
           ? await api.replaceAgent(was.id, draft, read.version)
@@ -151,58 +169,68 @@ function AgentForm({ read }: { read?: Versioned<Agent> }) {
     >
       {(tried) => (
         <>
+          <h3 className={styles.group}>Identity</h3>
           <Field name="Name" wrong={tried ? wrong.name : undefined}>
             <TextInput
               aria-invalid={(tried && !!wrong.name) || undefined}
+              placeholder="e.g. release-reviewer"
               value={name}
               onChange={({ currentTarget }) => setName(currentTarget.value)}
             />
           </Field>
-          <Field name="Description" note="What the agent does, on its A2A card">
+          <Field
+            name="Description"
+            note="Shown in the directory and on the A2A card."
+          >
             <TextInput
+              placeholder="What does this agent do?"
               value={description}
               onChange={({ currentTarget }) =>
                 setDescription(currentTarget.value)
               }
             />
           </Field>
-          <Field
-            name="Harness"
-            group
-            note={was ? "An agent's harness does not change" : undefined}
-          >
-            <Select
-              label="Harness"
-              value={harness}
-              choices={(was ? [was.harness] : harnesses).map((value) => ({
-                value,
-                name: value,
-              }))}
-              onChange={setHarness}
-              disabled={was !== undefined}
-            />
-          </Field>
-          <Field name="Model provider" group>
-            <Select
-              label="Model provider"
-              value={provider}
-              choices={providers.map(({ id, name }) => ({ value: id, name }))}
-              onChange={setProvider}
-            />
-          </Field>
+          <h3 className={styles.group}>Runtime</h3>
+          <div className={styles.runtime}>
+            <Field
+              name="Harness"
+              group
+              note={was ? "An agent's harness does not change" : undefined}
+            >
+              <Select
+                label="Harness"
+                value={harness}
+                choices={(was ? [was.harness] : harnesses).map((value) => ({
+                  value,
+                  name: value,
+                }))}
+                onChange={setHarness}
+                disabled={was !== undefined}
+              />
+            </Field>
+            <Field name="Model provider" group>
+              <Select
+                label="Model provider"
+                value={provider}
+                choices={providers.map(({ id, name }) => ({ value: id, name }))}
+                onChange={setProvider}
+              />
+            </Field>
+          </div>
           <Field
             name="Model"
             wrong={tried ? wrong.model : undefined}
             note={
               check.isPending
-                ? "Asking the provider for its models"
+                ? "Loading models…"
                 : models.length > 0
                   ? `The provider lists ${models.length === 1 ? "1 model" : `${models.length} models`}`
-                  : "The provider lists no models: write the model's name"
+                  : "Enter the model ID manually."
             }
           >
             <TextInput
               aria-invalid={(tried && !!wrong.model) || undefined}
+              placeholder="Choose or enter a model ID"
               list={offered}
               value={model}
               onChange={({ currentTarget }) => setModel(currentTarget.value)}
@@ -213,6 +241,21 @@ function AgentForm({ read }: { read?: Versioned<Agent> }) {
               ))}
             </datalist>
           </Field>
+          {models.length > 0 && models.length <= 8 && (
+            <div className={styles.models}>
+              {models.map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  aria-pressed={model === m}
+                  onClick={() => setModel(m)}
+                >
+                  {m}
+                </button>
+              ))}
+            </div>
+          )}
+          <h3 className={styles.group}>Capabilities</h3>
           {servers.length > 0 && (
             <Field
               name={
@@ -225,7 +268,7 @@ function AgentForm({ read }: { read?: Versioned<Agent> }) {
               {servers.length > few && (
                 <TextInput
                   aria-label="Find a server"
-                  placeholder="Find"
+                  placeholder="Search servers…"
                   value={sought}
                   onChange={({ currentTarget }) =>
                     setSought(currentTarget.value)
@@ -233,6 +276,9 @@ function AgentForm({ read }: { read?: Versioned<Agent> }) {
                 />
               )}
               <ul className={styles.servers}>
+                {!found.length && (
+                  <li className={styles.none}>No matching servers</li>
+                )}
                 {found.map((server) => (
                   <li key={server.id}>
                     <label>
@@ -276,7 +322,8 @@ function AgentForm({ read }: { read?: Versioned<Agent> }) {
             note="Given to the agent before every turn"
           >
             <TextArea
-              rows={10}
+              placeholder="Describe the agent’s goals, constraints and preferred output."
+              rows={7}
               value={instructions}
               onChange={({ currentTarget }) =>
                 setInstructions(currentTarget.value)

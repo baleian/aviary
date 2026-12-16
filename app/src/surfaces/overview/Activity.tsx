@@ -5,11 +5,18 @@ import type { Session } from "../../client/api.ts";
 import { Dot } from "../../ui/Dot.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { Segmented } from "../../ui/Segmented.tsx";
-import { ago, type Happened, happened, type State } from "./counts.ts";
+import {
+  ago,
+  type Happened,
+  happened,
+  sessionTitle,
+  type State,
+} from "./counts.ts";
 import styles from "./Overview.module.css";
 
 const filters = [
   { value: "all", name: "All" },
+  { value: "running", name: "Running" },
   { value: "needs", name: "Needs you" },
   { value: "failed", name: "Failed" },
   { value: "ended", name: "Ended" },
@@ -25,20 +32,23 @@ export function Activity({
   acts,
   names,
   loading,
+  failed,
 }: {
   space: string;
   sessions: Session[];
   acts: (session: Session) => boolean;
   names: Map<string, string>;
   loading: boolean;
+  failed: boolean;
 }) {
+  const [expanded, setExpanded] = useState(false);
   const [filter, setFilter] =
     useState<(typeof filters)[number]["value"]>("all");
   const told = happened(sessions, acts).filter(
     ({ state }) => filter === "all" || state === filter,
   );
   return (
-    <section aria-label="Activity">
+    <section className={styles.panel} aria-label="Activity">
       <header className={styles.head}>
         <h2>Activity</h2>
         <span className={styles.tools}>
@@ -47,21 +57,44 @@ export function Activity({
             label="Which activity"
             value={filter}
             choices={filters}
-            onChange={setFilter}
+            onChange={(choice) => {
+              setExpanded(false);
+              setFilter(choice);
+            }}
           />
         </span>
       </header>
+      {expanded && (
+        <button
+          type="button"
+          className={styles.collapse}
+          onClick={() => setExpanded(false)}
+        >
+          Group completed turns
+        </button>
+      )}
       {told.length === 0 ? (
-        <p className={styles.none}>{loading ? "Loading" : "Nothing"}</p>
+        <p className={styles.none}>
+          {loading
+            ? "Loading sessions…"
+            : failed
+              ? "Activity unavailable."
+              : filter === "all"
+                ? "No session activity yet."
+                : "No matching activity."}
+        </p>
       ) : (
-        <ol className={styles.activity}>
-          {folded(told).map((entry) =>
+        <ol key={filter} className={styles.activity}>
+          {(expanded ? told : folded(told)).map((entry) =>
             "count" in entry ? (
               <li key={entry.first} className={styles.fold}>
-                <span />
-                <span />
-                <span>{entry.count} turns ended</span>
-                <span />
+                <span className={styles.glyph}>
+                  <i data-state="idle" />
+                </span>
+                <button type="button" onClick={() => setExpanded(true)}>
+                  {entry.count} turns ended{" "}
+                  <Icon glyph={ChevronRight} size={13} />
+                </button>
               </li>
             ) : (
               <Event
@@ -142,7 +175,7 @@ function Event({
           to="/s/$space/chat/$session"
           params={{ space, session: session.id }}
         >
-          <b>{session.title || "Untitled"}</b>
+          <b>{sessionTitle(session)}</b>
         </Link>{" "}
         {state === "waits" && session.owner?.name
           ? `waits for ${session.owner.name}`

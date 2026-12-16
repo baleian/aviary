@@ -224,10 +224,12 @@ func TestATurnRunsInTheSandboxOfItsSession(t *testing.T) {
 	session := i.session(store.Agent{Instructions: "be kind"})
 	turn := i.send(driver, session, "hello")
 
-	// The runner gets the message, the agent's instructions, and how long
-	// it is to gather what the agent says.
+	// The runner gets the message, the agent's instructions, how long it is
+	// to gather what the agent says, and how often it is to report the
+	// resources of the sandbox that are in use.
 	given := i.service.Turn(t)
-	if given.ID != turn.ID.String() || given.Text != "hello" || given.Instructions != "be kind" || given.BatchMilliseconds != 40 {
+	if given.ID != turn.ID.String() || given.Text != "hello" || given.Instructions != "be kind" || given.BatchMilliseconds != 40 ||
+		given.ResourcesMilliseconds != reporting.Milliseconds() {
 		t.Errorf("runner got %+v", given)
 	}
 	// The harness reaches the provider at its URL, and sends a placeholder in
@@ -2028,6 +2030,41 @@ func TestTheContextGoesToTheSession(t *testing.T) {
 	}
 	if held, err := i.events.ReadSession(ctx, session.ID, events.Start, 0); err != nil || held[len(held)-1].Type == events.SessionContext {
 		t.Errorf("the session's stream told the wrong context: %v", err)
+	}
+}
+
+// How much of the CPU and memory of its sandbox is in use, as the turn's
+// runner tells it, goes to the session's stream too. An event that does not
+// tell it is dropped, and the turn goes on.
+func TestTheResourcesGoToTheSession(t *testing.T) {
+	i := install(t)
+	driver, _ := i.supervisor()
+	session := i.session(store.Agent{})
+	turn := i.send(driver, session, "hello")
+	given := i.service.Turn(t)
+	given.Tell("started", started)
+	given.Tell("resources.update", json.RawMessage(`{"cpu": {"used": 0.42, "limit": 2}, "memory": {"used": 1288490188, "limit": 2147483648}}`))
+	given.Tell("resources.update", json.RawMessage(`{"cpu": {"used": -1, "limit": 2}, "memory": {"used": 1288490188, "limit": 2147483648}}`))
+	given.Tell("resources.update", json.RawMessage(`{"cpu": {"used": 0.42, "limit": 2}, "memory": {"used": "much", "limit": 2147483648}}`))
+	given.Tell("finished", finished)
+	if ended := i.ended(turn.ID); ended.State != store.TurnCompleted {
+		t.Errorf("ended turn = %+v, %+v", ended, ended.Failure)
+	}
+	if told := i.toldAll(turn.ID); !slices.Equal(told, []string{events.TurnStarted, events.TurnCompleted}) {
+		t.Errorf("the turn's events = %v", told)
+	}
+	held, err := i.events.ReadSession(ctx, session.ID, events.Start, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var told []string
+	for _, event := range held {
+		if event.Type == events.SessionResources {
+			told = append(told, event.Data)
+		}
+	}
+	if !slices.Equal(told, []string{`{"cpu":{"used":0.42,"limit":2},"memory":{"used":1288490188,"limit":2147483648}}`}) {
+		t.Errorf("the session's resources events = %q", told)
 	}
 }
 

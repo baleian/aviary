@@ -78,3 +78,44 @@
 .removed {
   color: var(--red-ink);
 }
+/* A wrapped line keeps its indentation, sign and line number in separate
+   columns. Only the source text wraps. */
+.flat {
+  & .line {
+    tab-size: 2;
+    padding-right: 10px;
+    & > span:last-child {
+      padding-right: 4px;
+    }
+  }
+  &[data-wrap] {
+    & .part {
+      width: 100%;
+    }
+    & .line > span:last-child {
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+  }
+  & .line[data-sign="+"] {
+    box-shadow: inset 2px 0 var(--green);
+  }
+  & .line[data-sign="-"] {
+    box-shadow: inset 2px 0 var(--red);
+  }
+  & .line[data-sign="+"] .number {
+    color: var(--green-ink);
+  }
+  & .line[data-sign="-"] .number {
+    color: var(--red-ink);
+  }
+  & .gap {
+    padding-left: 20px;
+    background: var(--fill);
+    color: var(--ink-3);
+    line-height: 16px;
+  }
+  &[data-numbered] .line {
+    grid-template-columns: minmax(34px, auto) 20px minmax(0, 1fr);
+  }
+}

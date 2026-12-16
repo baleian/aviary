@@ -315,7 +315,8 @@ func sessionMcpServers(t *testing.T, harness string) {
 }
 
 // A client follows a space and a session as they change, by any client: the
-// space's agents and the sessions of its agents, and a session's title.
+// space's agents and the sessions of its agents, and a session's title. A
+// session also tells how much of its sandbox is in use while a turn runs.
 func follows(t *testing.T) {
 	space := follow(t, "/v1/spaces/default/events")
 	agent := agentOf(t, harnesses[0])
@@ -331,6 +332,8 @@ func follows(t *testing.T) {
 	}
 	toldOf(t, session, "session", title)
 	toldOf(t, space, "session", title)
+	c.run("run sleep 5")
+	toldOf(t, session, "resources", `"memory":{"used":`)
 }
 
 // fetch is the instruction that has the agent get a URL in its sandbox and

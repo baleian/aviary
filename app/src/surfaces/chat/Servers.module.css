@@ -165,3 +165,20 @@
   font: var(--text-small);
   font-variant-numeric: tabular-nums;
 }
+.manage {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: var(--r-chip);
+  color: var(--sky-deep);
+  font: var(--text-small);
+  font-weight: 550;
+  background: transparent;
+  &:hover,
+  &[data-popup-open] {
+    background: var(--sky-wash);
+  }
+}

@@ -1,13 +1,24 @@
 .find {
   display: flex;
-  flex: none;
+  min-width: 0;
   align-items: center;
   gap: 10px;
   height: 36px;
-  margin: 0 8px 4px;
+  border: 1px solid var(--line-2);
+  &:focus-within {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px var(--sky-wash);
+  }
+  button {
+    background: none;
+    display: grid;
+    border: none;
+    padding: 2px;
+    color: inherit;
+  }
   padding: 0 10px;
   border-radius: var(--r-control);
-  background: var(--fill);
+  background: var(--sheet);
   color: var(--ink-3);
 
   & input {
@@ -22,7 +33,7 @@
     letter-spacing: inherit;
 
     &::placeholder {
-      color: var(--ink-4);
+      color: var(--ink-3);
     }
   }
 }

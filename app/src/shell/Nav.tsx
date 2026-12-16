@@ -30,11 +30,6 @@ interface Place {
 function inSpace(space: string): Place[] {
   return [
     {
-      name: "Chat",
-      glyph: MessageSquare,
-      to: linkOptions({ to: "/s/$space/chat", params: { space } }),
-    },
-    {
       name: "Overview",
       glyph: LayoutDashboard,
       to: linkOptions({ to: "/s/$space/overview", params: { space } }),
@@ -44,6 +39,12 @@ function inSpace(space: string): Place[] {
       glyph: Bird,
       to: linkOptions({ to: "/s/$space/agents", params: { space } }),
     },
+    {
+      name: "Chat",
+      glyph: MessageSquare,
+      to: linkOptions({ to: "/s/$space/chat", params: { space } }),
+    },
+    ...connections(space, { state: { fromApp: true } }),
   ];
 }
 
@@ -60,13 +61,22 @@ function inManage(space: string): Place[] {
         ...among,
       }),
     },
+    ...connections(space, among),
+  ];
+}
+
+function connections(
+  space: string,
+  options: Pick<LinkOptions, "state" | "replace">,
+): Place[] {
+  return [
     {
       name: "Model providers",
       glyph: Cpu,
       to: linkOptions({
         to: "/s/$space/manage/providers",
         params: { space },
-        ...among,
+        ...options,
       }),
     },
     {
@@ -75,7 +85,7 @@ function inManage(space: string): Place[] {
       to: linkOptions({
         to: "/s/$space/manage/mcp-servers",
         params: { space },
-        ...among,
+        ...options,
       }),
     },
   ];
@@ -123,8 +133,14 @@ export function Nav({ collapsed = false }: { collapsed?: boolean }) {
       data-collapsed={collapsed || undefined}
       aria-label={area === "app" ? "Main" : "Settings"}
     >
-      {space && area === "app" && (
-        <Compose space={space.name} collapsed={collapsed} />
+      {!collapsed && (
+        <span className={styles.label}>
+          {area === "app"
+            ? "Workspace"
+            : area === "space"
+              ? "Space settings"
+              : "Preferences"}
+        </span>
       )}
       {places.map(({ name, glyph, to }) =>
         collapsed ? (
@@ -139,6 +155,9 @@ export function Nav({ collapsed = false }: { collapsed?: boolean }) {
             {name}
           </Link>
         ),
+      )}
+      {space && area === "app" && (
+        <Compose space={space.name} collapsed={collapsed} />
       )}
     </nav>
   );

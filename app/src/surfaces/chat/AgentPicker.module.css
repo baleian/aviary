@@ -1,118 +1,168 @@
 .trigger {
   display: flex;
   align-items: center;
-  gap: 8px;
-  height: 28px;
-  margin-left: -6px;
-  padding: 0 8px 0 6px;
-  border: 0;
-  border-radius: var(--r-control);
-  background: none;
+  gap: 12px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 6px 10px 6px 6px;
+  margin: -6px 0 -6px -6px;
+  border: none;
+  border-radius: var(--r-card);
   color: var(--ink-1);
-  font: var(--text);
-  letter-spacing: inherit;
+  background: none;
+  font: 650 24px/30px var(--sans);
+  letter-spacing: -0.035em;
+  text-align: left;
   transition: background var(--fast) var(--ease);
-
-  & > svg {
+  & svg {
     color: var(--ink-3);
   }
-
   &:hover,
   &[data-popup-open] {
     background: var(--fill);
+    & svg {
+      color: var(--sky-deep);
+    }
   }
 }
-
-.popup {
+.identity {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  & > span:first-child {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+}
+.purpose {
+  font: var(--text);
+  letter-spacing: -0.006em;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+.popup.popup {
   display: flex;
   flex-direction: column;
-  width: 340px;
+  width: min(518px, calc(100vw - 24px));
+  max-height: min(460px, var(--available-height));
   padding: 0;
   overflow: hidden;
 }
-
 .find {
   display: flex;
   flex: none;
   align-items: center;
   gap: 10px;
-  height: 40px;
-  padding: 0 12px;
+  height: 46px;
+  padding: 0 14px;
   border-bottom: 1px solid var(--line);
   color: var(--ink-3);
-
   & input {
     flex: 1;
     min-width: 0;
-    padding: 0;
-    border: 0;
+    border: none;
     outline: 0;
     background: none;
     color: var(--ink-1);
     font: var(--text);
     letter-spacing: inherit;
-
     &::placeholder {
-      color: var(--ink-4);
+      color: var(--ink-3);
     }
   }
 }
-
 .list {
   min-height: 0;
-  padding: 4px;
+  padding: 6px;
   overflow-y: auto;
-
   &:empty {
     display: none;
   }
 }
-
 .item {
   display: flex;
   align-items: center;
   gap: 10px;
-  height: 32px;
-  padding: 0 8px;
+  padding: 9px 10px;
+  min-height: 58px;
   border-radius: var(--r-control);
   outline: 0;
-  white-space: nowrap;
-  cursor: default;
   user-select: none;
-
-  /* The fill shows where the keyboard is. */
-  &:focus-visible {
-    outline: 0;
-  }
-
   &[data-highlighted] {
     background: var(--fill);
   }
-
   &[data-selected] .name {
-    font-weight: 500;
+    color: var(--sky-deep);
   }
 }
-
-.name {
+.about {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  gap: 2px;
+}
+.summary {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  min-width: 0;
+}
+.name,
+.description,
+.runs {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
-
-.runs {
-  flex: none;
-  margin-left: auto;
-  padding-left: 16px;
+.name {
+  font-weight: 610;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.runs,
+.description {
   color: var(--ink-3);
   font: var(--text-small);
 }
-
+.runs {
+  margin-left: auto;
+  flex-shrink: 0;
+  max-width: 52%;
+}
+.description {
+  color: var(--ink-2);
+}
+.checked {
+  width: 16px;
+  display: grid;
+  place-items: center;
+  color: var(--sky-deep);
+}
 .none {
-  padding: 12px;
+  padding: 18px;
+  text-align: center;
   color: var(--ink-3);
-
   &:empty {
+    display: none;
+  }
+}
+@media (max-width: 490px) {
+  .trigger {
+    font-size: 20px;
+    gap: 8px;
+  }
+  .summary {
+    display: grid;
+    gap: 1px;
+  }
+  .runs {
+    margin: 0;
+    max-width: 100%;
+  }
+  .description {
     display: none;
   }
 }

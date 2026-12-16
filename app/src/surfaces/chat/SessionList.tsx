@@ -1,6 +1,6 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
-import { Archive, CircleStop, Trash2 } from "lucide-react";
+import { Link, useNavigate, useParams } from "@tanstack/react-router";
+import { Archive, ArrowRight, CircleStop, Trash2 } from "lucide-react";
 import { useState } from "react";
 import type { Me, Session } from "../../client/api.ts";
 import { useApi, useMe, useSpace } from "../../shell/queries.ts";
@@ -14,8 +14,9 @@ import { MoreMenu } from "../../ui/MoreMenu.tsx";
 import { useSeen } from "../../ui/seen.ts";
 import { Segmented } from "../../ui/Segmented.tsx";
 import { Tooltip } from "../../ui/Tooltip.tsx";
-import { daysAgo } from "../../ui/when.ts";
+import { dayAndTime, daysAgo, when } from "../../ui/when.ts";
 import { agentsQuery } from "../agents/queries.ts";
+import { sessionTitle, stateLabels, stateOf } from "../overview/counts.ts";
 import { AgentFilter } from "./AgentFilter.tsx";
 import { Ending } from "./Ending.tsx";
 import { forkable, forkTitle, useFork, useForking } from "./fork.ts";
@@ -38,11 +39,16 @@ const whose = [
 export function SessionList() {
   const space = useSpace();
   if (!space) return null;
-  return <Sessions space={space.name} />;
+  return <Sessions key={space.name} space={space.name} />;
 }
 
 function Sessions({ space }: { space: string }) {
   const api = useApi();
+  const navigate = useNavigate();
+  const current = useParams({
+    strict: false,
+    select: (params) => params.session,
+  });
   const me = useMe();
   const signedIn = me.kind === "person";
   const [settings, change] = useSettings();
@@ -74,8 +80,15 @@ function Sessions({ space }: { space: string }) {
   // agents, are on the list from the first, where they will be.
   const coming = archived
     ? []
-    : forking.filter((session) => names.has(session.agent_id));
+    : forking.filter(
+        (session) =>
+          names.has(session.agent_id) &&
+          (!chosen.length || chosen.includes(session.agent_id)),
+      );
   const grouped = groups(listed, me);
+  const waiting = grouped.find(([name]) => name === "Needs you")?.[1] ?? [];
+  const next =
+    waiting[waiting.findIndex((s) => s.id === current) + 1] ?? waiting[0];
   if (coming.length > 0 && !grouped.some(([name]) => name === "Today")) {
     grouped.splice(grouped[0]?.[0] === "Needs you" ? 1 : 0, 0, ["Today", []]);
   }
@@ -139,8 +152,40 @@ function Sessions({ space }: { space: string }) {
         </p>
       )}
       {grouped.map(([name, group]) => (
-        <section key={name} aria-label={name}>
-          <h2>{name}</h2>
+        <section
+          key={name}
+          aria-label={name}
+          data-needs={name === "Needs you" || undefined}
+        >
+          <h2>
+            {name}
+            {name === "Needs you" && (
+              <>
+                <span
+                  className={styles.total}
+                  title="Requests in the sessions loaded so far"
+                >
+                  {group.length}
+                </span>
+                {next && next.id !== current && (
+                  <Tooltip label="Open next request">
+                    <button
+                      type="button"
+                      className={styles.next}
+                      onClick={() =>
+                        navigate({
+                          to: "/s/$space/chat/$session",
+                          params: { space, session: next.id },
+                        })
+                      }
+                    >
+                      Next <Icon glyph={ArrowRight} size={13} />
+                    </button>
+                  </Tooltip>
+                )}
+              </>
+            )}
+          </h2>
           {name === "Today" &&
             coming.map((session) => (
               <div key={`fork ${session.id}`} className={styles.line}>
@@ -155,30 +200,53 @@ function Sessions({ space }: { space: string }) {
                 </Link>
               </div>
             ))}
-          {group.map((session) => (
-            <div key={session.id} className={styles.line}>
-              <Link
-                to="/s/$space/chat/$session"
-                params={{ space, session: session.id }}
-                // Not the session's when its fork is shown at its address.
-                activeOptions={{ exact: true }}
-                className={styles.row}
-                data-ended={session.ended_at ? "" : undefined}
-              >
-                <Mark small name={names.get(session.agent_id) ?? "?"} />
-                <span className={styles.title}>
-                  {session.title || "Untitled"}
-                </span>
-                <SessionState session={session} />
-              </Link>
-              <More
-                session={session}
-                forking={forking.some((other) => other.id === session.id)}
-                onFork={() => fork.mutate(session)}
-                onAsk={(to) => ask(session, to)}
-              />
-            </div>
-          ))}
+          {group.map((session) => {
+            const state = stateOf(session, actsIn(me, session));
+            const agent = names.get(session.agent_id) ?? "Unknown agent";
+            const title = sessionTitle(session);
+            const detail =
+              !session.title?.trim() || (state !== "idle" && state !== "ended");
+            return (
+              <div key={session.id} className={styles.line}>
+                <Link
+                  to="/s/$space/chat/$session"
+                  params={{ space, session: session.id }}
+                  // Not the session's when its fork is shown at its address.
+                  activeOptions={{ exact: true }}
+                  ref={session.id === current ? reveal : undefined}
+                  className={styles.row}
+                  data-ended={session.ended_at ? "" : undefined}
+                  data-state={state}
+                  title={`${title}\n${agent} · ${stateLabels[state]} · ${dayAndTime(session.active_at)}`}
+                >
+                  <Mark small name={agent} />
+                  <span className={styles.words}>
+                    <span className={styles.title}>{title}</span>
+                    {detail && (
+                      <span className={styles.detail}>
+                        <span>{agent}</span>
+                        {state === "needs" ? (
+                          <time dateTime={session.active_at}>
+                            {when(session.active_at)}
+                          </time>
+                        ) : (
+                          state !== "idle" &&
+                          state !== "ended" && <span>{stateLabels[state]}</span>
+                        )}
+                      </span>
+                    )}
+                  </span>
+                  <SessionState state={state} at={session.active_at} />
+                </Link>
+                <More
+                  session={session}
+                  forking={forking.some((other) => other.id === session.id)}
+                  onFork={() => fork.mutate(session)}
+                  onAsk={(to) => ask(session, to)}
+                />
+              </div>
+            );
+          })}
         </section>
       ))}
       {sessions.hasNextPage && (
@@ -204,6 +272,12 @@ function Sessions({ space }: { space: string }) {
       />
     </div>
   );
+}
+
+// After a jump from the finder, keep the selected row within the scrolling
+// list, clear of the sticky filters. Live updates should not steal scroll.
+function reveal(link: HTMLAnchorElement | null) {
+  link?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
 }
 
 // The menu over the end of a session's line, as the pointer or the
@@ -275,7 +349,7 @@ function groups(sessions: Session[], me: Me): [string, Session[]][] {
     const days = daysAgo(session.active_at);
     // A session of someone else waits for them.
     const name =
-      session.last_turn?.waiting && actsIn(me, session)
+      stateOf(session, actsIn(me, session)) === "needs"
         ? "Needs you"
         : days <= 0
           ? "Today"

@@ -3,24 +3,24 @@
   display: grid;
   flex: none;
   place-items: center;
-  color: var(--ink-2);
-  font: var(--text-small);
-  font-weight: 500;
-  letter-spacing: 0;
-  text-transform: uppercase;
+  background: color-mix(in srgb, var(--body) 14%, var(--sheet));
 }
-
 .mark {
-  width: 28px;
-  height: 28px;
-  border-radius: var(--r-control);
-  background: var(--fill-2);
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  &[data-large] {
+    width: 46px;
+    height: 46px;
+    border-radius: 13px;
+  }
 }
-
 .small {
   width: 20px;
   height: 20px;
-  border-radius: var(--r-chip);
-  background: var(--on-desk);
-  box-shadow: 0 0 0 0.5px var(--line-2);
+  border-radius: 6px;
+  color: light-dark(var(--wing), color-mix(in srgb, var(--body), white 45%));
+  font: 650 11px/1 var(--sans);
+  letter-spacing: 0;
+  text-transform: uppercase;
 }

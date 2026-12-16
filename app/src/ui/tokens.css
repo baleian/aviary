@@ -7,36 +7,37 @@
 [data-theme] {
   color-scheme: light dark;
 
-  --ink-1: light-dark(#0e1726, #e8ecf3);
-  --ink-2: light-dark(#4b566b, #aeb7c7);
-  --ink-3: light-dark(#5f697c, #8b95a9);
-  /* Too faint to read by: for placeholders and what is disabled. */
-  --ink-4: light-dark(#9aa3b4, #5a6478);
-  --line: light-dark(rgb(13 27 46 / 9%), rgb(255 255 255 / 7%));
-  --line-2: light-dark(rgb(13 27 46 / 16%), rgb(255 255 255 / 13%));
-  --fill: light-dark(rgb(13 27 46 / 4.5%), rgb(255 255 255 / 5%));
-  --fill-2: light-dark(rgb(13 27 46 / 8%), rgb(255 255 255 / 9%));
-  --fill-3: light-dark(rgb(13 27 46 / 12%), rgb(255 255 255 / 14%));
+  --ink-1: light-dark(#0d1b2e, #edf3fc);
+  --ink-2: light-dark(#445369, #bcc9da);
+  --ink-3: light-dark(#5e6e83, #99acc3);
+  --ink-4: light-dark(#94a0b2, #6e819b);
+  --line: light-dark(#e4eaf2, #28374b);
+  --line-2: light-dark(#d4deeb, #394d66);
+  --fill: light-dark(rgb(13 42 79 / 4%), rgb(192 216 255 / 6%));
+  --fill-2: light-dark(rgb(13 42 79 / 7%), rgb(192 216 255 / 10%));
+  --fill-3: light-dark(rgb(13 42 79 / 13%), rgb(192 216 255 / 16%));
 
-  /* The desk, the sheets on it, and what floats above them. */
-  --desk: light-dark(#e9eef6, #090d16);
-  --desk-sky: light-dark(#dce9fd, #11233f);
-  --desk-warm: light-dark(#fbf2df, #14120e);
-  --sheet: light-dark(#fff, #111826);
-  --raised: light-dark(#fff, #19212f);
-  --on-desk: light-dark(rgb(255 255 255 / 62%), rgb(255 255 255 / 8%));
+  --desk: light-dark(#f5f8fc, #0b1320);
+  --sheet: light-dark(#fff, #101b2a);
+  --raised: light-dark(#fff, #162336);
+  --on-desk: light-dark(#fff, #1a2a40);
   --term: light-dark(#f6f8fb, #0c121d);
 
-  /* Sky: what is chosen, and where one can go. */
+  /* The two blues of the winged A, with stronger ink for small labels. */
+  --accent: light-dark(#116edc, #62adff);
+  --accent-button: light-dark(#0a65d8, #116bd6);
   --sky: light-dark(#2e90fa, #4aa3ff);
-  --sky-deep: light-dark(#0b6fe0, #6cb4ff);
-  --sky-wash: light-dark(#e9f2ff, rgb(74 163 255 / 13%));
-  --ring: light-dark(rgb(46 144 250 / 50%), rgb(74 163 255 / 60%));
+  --sky-deep: light-dark(#095fc5, #79baff);
+  --sky-wash: light-dark(#e6f1ff, #193658);
+  --ring: light-dark(rgb(46 144 250 / 40%), rgb(74 163 255 / 55%));
+  --gutter: clamp(20px, 3.3vw, 60px);
+  --heading: 650 28px/36px var(--sans);
+  --subheading: 610 16px/22px var(--sans);
   /* Canary: a person is waited for. */
   --canary: #ffc53d;
   --canary-edge: light-dark(rgb(122 82 0 / 45%), rgb(0 0 0 / 30%));
-  --canary-wash: light-dark(#fff4d6, rgb(255 197 61 / 14%));
-  --canary-ink: light-dark(#5c3f00, #ffd877);
+  --canary-wash: light-dark(#fff5d9, rgb(255 197 61 / 14%));
+  --canary-ink: light-dark(#835304, #ffd877);
   /* Green: running, and well. */
   --green: light-dark(#17a673, #2fbf8a);
   --green-ink: light-dark(#0b7350, #58d3a4);
@@ -46,24 +47,16 @@
   --red-ink: light-dark(#b02a25, #ff8d87);
   --red-wash: light-dark(#fdecea, rgb(240 98 92 / 14%));
 
-  --r-sheet: 14px;
-  --r-card: 10px;
+  --r-sheet: 12px;
+  --r-card: 12px;
   --r-control: 8px;
   --r-chip: 6px;
 
   /* A shadow for each layer: a hairline, a little depth, and what the layer
      casts below itself. */
-  --shadow-sheet:
-    0 0 0 0.5px light-dark(rgb(13 27 46 / 10%), rgb(255 255 255 / 9%)),
-    0 1px 1px light-dark(rgb(13 27 46 / 3%), transparent),
-    0 16px 40px -22px light-dark(rgb(20 60 140 / 22%), rgb(0 0 0 / 70%));
-  --shadow-control:
-    0 0 0 0.5px light-dark(rgb(13 27 46 / 14%), rgb(255 255 255 / 13%)),
-    0 1px 1.5px light-dark(rgb(13 27 46 / 6%), rgb(0 0 0 / 40%));
-  --shadow-card:
-    0 0 0 0.5px light-dark(rgb(13 27 46 / 14%), rgb(255 255 255 / 13%)),
-    0 1px 2px light-dark(rgb(13 27 46 / 5%), transparent),
-    0 10px 24px -14px light-dark(rgb(20 60 140 / 22%), rgb(0 0 0 / 70%));
+  --shadow-sheet: 0 0 0 1px var(--line);
+  --shadow-control: 0 0 0 1px var(--line-2), 0 1px 3px rgb(13 35 71 / 7%);
+  --shadow-card: 0 0 0 1px var(--line), 0 2px 4px rgb(13 35 71 / 4%);
   --shadow-popover:
     0 0 0 0.5px light-dark(rgb(13 27 46 / 14%), rgb(255 255 255 / 14%)),
     0 2px 6px light-dark(rgb(13 27 46 / 6%), transparent),
@@ -100,4 +93,11 @@
 
 :root[data-font="system"] {
   --sans: system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+@media (max-width: 680px) {
+  :root,
+  [data-theme] {
+    --gutter: 16px;
+    --heading: 650 24px/31px var(--sans);
+  }
 }

@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { say } from "../example/a2a.ts";
+import { inUse } from "../example/events.ts";
 import { exampleFetch } from "../example/fetch.ts";
 import { accessToken } from "../example/provider.ts";
 import { sessions } from "../example/sessions.ts";
@@ -116,7 +117,7 @@ test("tells what changes in a space", async () => {
   ).rejects.toMatchObject({ status: 404 });
 });
 
-test("tells what happens in a session: the turns that are queued, how its sandbox is readied, how full its context is", async () => {
+test("tells what happens in a session: the turns that are queued, how its sandbox is readied and how much of it is in use, how full its context is", async () => {
   const send: typeof fetch = (input, init) => {
     const headers = new Headers(init?.headers);
     headers.set("authorization", `Bearer ${accessToken}`);
@@ -141,14 +142,15 @@ test("tells what happens in a session: the turns that are queued, how its sandbo
     { type: "task", id: told[0]!.id, task: turn.id, seq: turn.seq, sender: by },
     { type: "sandbox", id: told[1]!.id, task: turn.id, state: "waking" },
     { type: "sandbox", id: told[2]!.id, task: turn.id, state: "ready" },
+    { type: "resources", id: told[3]!.id, resources: inUse },
     {
       type: "context",
-      id: told[3]!.id,
+      id: told[4]!.id,
       context: { used: 18_400 + 1_260 * turn.seq, size: 200_000 },
     },
   ]);
   // Each has an ID, from which a later stream goes on.
-  expect(new Set(told.map((event) => event.id)).size).toBe(4);
+  expect(new Set(told.map((event) => event.id)).size).toBe(5);
   await expect(
     api.sessionEvents("no-session", undefined, new AbortController().signal),
   ).rejects.toMatchObject({ status: 404 });

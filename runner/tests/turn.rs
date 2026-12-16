@@ -146,6 +146,38 @@ async fn context_that_the_harness_tells_is_reported() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn resources_in_use_are_reported_as_often_as_the_turn_says() {
+    let home = Home::new();
+    let runner = start(runner(&home)).await;
+    let reports = json!({"prompt": prompt("sleep 500 ; say done"), "resources_milliseconds": 20});
+    assert_eq!(
+        runner.turn_with("t1", reports).await,
+        StatusCode::NO_CONTENT
+    );
+    let events = runner.events("t1").await;
+    let reported: Vec<&Event> = events
+        .iter()
+        .filter(|event| event.name == "resources.update")
+        .collect();
+    assert!(reported.len() > 1, "{:?}", names(&events));
+    for event in reported {
+        let (cpu, memory) = (&event.data["cpu"], &event.data["memory"]);
+        assert!(
+            cpu["used"].as_f64().is_some_and(|used| used >= 0.0),
+            "{cpu}"
+        );
+        assert!(cpu["limit"].as_u64().is_some_and(|cpus| cpus > 0), "{cpu}");
+        let (used, limit) = (memory["used"].as_u64(), memory["limit"].as_u64());
+        assert!(used > Some(0) && used <= limit, "{memory}");
+    }
+    assert_eq!(ending(&events).name, "finished");
+
+    // A turn that does not say reports none, also right after one that did.
+    let events = runner.run("t2", "sleep 100 ; say done").await;
+    assert_eq!(names(&events), ["started", "message.delta", "finished"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn session_title_of_the_harness_is_reported() {
     let home = Home::new();
     let runner = start(runner(&home)).await;

@@ -1,12 +1,20 @@
 import { Menu } from "@base-ui/react/menu";
 import {
-  keepPreviousData,
   useQuery,
   useQueryClient,
   useSuspenseQuery,
 } from "@tanstack/react-query";
 import { useParams } from "@tanstack/react-router";
-import { Download, Plus, RotateCw, Search } from "lucide-react";
+import {
+  Download,
+  FolderTree,
+  FoldVertical,
+  LocateFixed,
+  Plus,
+  RotateCw,
+  Search,
+  X,
+} from "lucide-react";
 import {
   type DragEvent,
   useCallback,
@@ -107,14 +115,16 @@ export function FilesPanel() {
   const [finding, setFinding] = useState({ session: id, words: "" });
   const words = finding.session === id ? finding.words : "";
   const find = (words: string) => setFinding({ session: id, words });
-  const sought = useSettled(words.trim(), settles);
+  const search = useRef<HTMLInputElement>(null);
+  const results = useRef<HTMLDivElement>(null);
+  const settled = useSettled(finding, settles);
+  const sought = settled.session === id ? settled.words.trim() : "";
   const found = useQuery({
     ...foundQuery(api, id, sought),
-    enabled: sought !== "" && !none,
-    // What was found of the letters before shows until the next is.
-    placeholderData: keepPreviousData,
+    enabled: sought !== "" && sought === words.trim() && !none,
   });
-  const [reached, setReached] = useState<string>();
+  const matches = sought === words.trim() ? found.data : undefined;
+  const [reached, setReached] = useState<{ session: string; path: string }>();
   const [saving, setSaving] = useState<string>();
   const [failed, setFailed] = useState<string>();
   const [naming, setNaming] = useState<Naming>();
@@ -214,7 +224,10 @@ export function FilesPanel() {
       changes,
       naming,
       over,
-      name: setNaming,
+      name: (next) => {
+        if (next && "directory" in next) setFinding({ session: id, words: "" });
+        setNaming(next);
+      },
       toggle: (path) =>
         setOpened((all) => {
           const next = new Set(all[id]);
@@ -222,6 +235,9 @@ export function FilesPanel() {
           return { ...all, [id]: next };
         }),
       current: files.at,
+      edited: new Set(
+        files.files.filter((file) => file.unsaved).map((file) => file.path),
+      ),
       view: (path) => {
         files.open(path);
         if (!filing) showFile();
@@ -279,7 +295,10 @@ export function FilesPanel() {
         (what === "files" ? filesInput : folderInput).current?.click();
       },
       // A line comes into view only once the tree shows again.
-      reached: words.trim() === "" ? reached : undefined,
+      reached:
+        words.trim() === "" && reached?.session === id
+          ? reached.path
+          : undefined,
       arrived: () => setReached(undefined),
       moving,
       drag: setMoving,
@@ -303,11 +322,8 @@ export function FilesPanel() {
     ],
   );
 
-  // Goes to what was found: a file opens, and a directory shows in the
-  // tree, where the directories above either are open then.
-  const go = (entry: Entry) => {
-    const path = entry.path!;
-    const directory = entry.type === "directory";
+  // Reveal a search result or the current tab, including its ancestors.
+  const reveal = (path: string, directory = false) => {
     setOpened((all) => {
       const next = new Set(all[id]);
       const parts = path.split("/");
@@ -317,7 +333,12 @@ export function FilesPanel() {
       if (directory) next.add(path);
       return { ...all, [id]: next };
     });
-    setReached(path);
+    setReached({ session: id, path });
+  };
+  const go = (entry: Entry) => {
+    const path = entry.path!;
+    const directory = entry.type === "directory";
+    reveal(path, directory);
     if (directory) find("");
     else tree.view(path);
   };
@@ -327,6 +348,7 @@ export function FilesPanel() {
       <Panel
         name="files"
         title="Files"
+        glyph={FolderTree}
         tools={
           !none && (
             <span className={styles.tools}>
@@ -370,39 +392,111 @@ export function FilesPanel() {
           <p className={styles.none}>{none}</p>
         ) : (
           <>
-            <label className={styles.find}>
-              <Icon glyph={Search} />
-              <input
-                aria-label="Find a file"
-                placeholder="Find"
-                autoComplete="off"
-                spellCheck={false}
-                value={words}
-                onChange={({ currentTarget }) => find(currentTarget.value)}
-                onKeyDown={(event) => {
-                  if (event.key === "Escape") find("");
-                  // Enter goes to the first that was found of what is
-                  // written.
-                  const first = found.data?.entries[0];
-                  if (
-                    event.key === "Enter" &&
-                    first &&
-                    sought === words.trim() &&
-                    !found.isPlaceholderData
-                  ) {
-                    go(first);
-                  }
+            <div className={styles.bar}>
+              <div className={styles.find}>
+                <Icon glyph={Search} />
+                <input
+                  aria-label="Find a file"
+                  placeholder="Find a file"
+                  ref={search}
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={words}
+                  onChange={({ currentTarget }) => find(currentTarget.value)}
+                  onKeyDown={(event) => {
+                    if (event.nativeEvent.isComposing) return;
+                    if (event.key === "Escape") find("");
+                    if (event.key === "ArrowDown" && matches) {
+                      event.preventDefault();
+                      results.current
+                        ?.querySelector<HTMLButtonElement>(
+                          "button:not([disabled])",
+                        )
+                        ?.focus();
+                    }
+                    const first = matches?.entries.find(
+                      (entry) =>
+                        entry.type === "directory" || entry.type === "file",
+                    );
+                    if (event.key === "Enter" && first) go(first);
+                  }}
+                />
+                {words && (
+                  <>
+                    {matches && (
+                      <span role="status" aria-label="Matches">
+                        {matches.entries.length}
+                        {matches.truncated && "+"}
+                      </span>
+                    )}
+                    <IconButton
+                      label="Clear search"
+                      glyph={X}
+                      onClick={() => {
+                        find("");
+                        search.current?.focus();
+                      }}
+                    />
+                  </>
+                )}
+              </div>
+              {files.at && (
+                <IconButton
+                  label="Reveal active file"
+                  glyph={LocateFixed}
+                  onClick={() => {
+                    find("");
+                    reveal(files.at!);
+                  }}
+                />
+              )}
+              <IconButton
+                label="Collapse all folders"
+                glyph={FoldVertical}
+                disabled={open.size === 0 || !!words.trim()}
+                onClick={() => {
+                  setReached(undefined);
+                  setOpened((all) => ({ ...all, [id]: closed }));
                 }}
               />
-            </label>
+            </div>
             {failed && (
               <p className={styles.failed} role="alert">
                 {failed}
               </p>
             )}
             {words.trim() !== "" && (
-              <div className={styles.tree}>
-                <Found found={found} onGo={go} />
+              <div
+                className={styles.tree}
+                ref={results}
+                aria-busy={found.isFetching || sought !== words.trim()}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape") {
+                    find("");
+                    search.current?.focus();
+                    return;
+                  }
+                  if (event.key !== "ArrowDown" && event.key !== "ArrowUp")
+                    return;
+                  event.preventDefault();
+                  const buttons = Array.from(
+                    event.currentTarget.querySelectorAll<HTMLButtonElement>(
+                      "button:not([disabled])",
+                    ),
+                  );
+                  const next =
+                    buttons.indexOf(event.target as HTMLButtonElement) +
+                    (event.key === "ArrowUp" ? -1 : 1);
+                  if (next < 0) search.current?.focus();
+                  else buttons[next]?.focus();
+                }}
+              >
+                <Found
+                  found={found}
+                  query={sought}
+                  pending={sought !== words.trim()}
+                  onGo={go}
+                />
               </div>
             )}
             <div

@@ -35,6 +35,7 @@ export function Composer({
   onSend,
   onStop,
   onAttach,
+  onAttachedChange,
   lead,
   rows = 1,
   draft,
@@ -44,6 +45,7 @@ export function Composer({
   onSend: (message: Sent) => Promise<void>;
   onStop?: () => void;
   onAttach: (file: File) => Promise<Uploaded>;
+  onAttachedChange?: (attached: boolean) => void;
   lead?: ReactNode;
   rows?: number;
   draft: Draft;
@@ -78,6 +80,8 @@ export function Composer({
 
   const attachments = useAttachments(onAttach);
   const { files, uploading } = attachments;
+  const attached = attachments.attached.length > 0;
+  useEffect(() => onAttachedChange?.(attached), [onAttachedChange, attached]);
   const ready = (text.trim() !== "" || files.length > 0) && !uploading;
   const send = async () => {
     if (!ready) return;

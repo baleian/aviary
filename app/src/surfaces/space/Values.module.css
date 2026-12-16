@@ -27,3 +27,22 @@
   color: var(--red-ink);
   font: var(--text-small);
 }
+@container inspector (max-width:510px) {
+  .key {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .headers li {
+    grid-template-columns: minmax(0, 1fr) 28px;
+    padding: 12px;
+    border-radius: 10px;
+    background: var(--desk);
+    > input,
+    > button[role="combobox"] {
+      grid-column: 1;
+    }
+    > button:last-of-type {
+      grid-column: 2;
+      grid-row: 1;
+    }
+  }
+}

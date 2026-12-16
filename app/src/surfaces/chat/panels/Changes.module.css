@@ -1,157 +1,347 @@
-/* What the panel shows, which is laid out by how wide the panel is. */
 .changes {
   display: flex;
   flex: 1;
   flex-direction: column;
   min-height: 0;
-  container-type: inline-size;
+  container: changes / size;
 }
 
-/* The list of the files over their changes, and beside them in a panel
-   that is wide. */
+.bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 10px 6px 14px;
+  border-bottom: 1px solid var(--line);
+}
+.scope,
+.earlier,
+.choice {
+  color: var(--ink-2);
+  font: var(--text-small);
+  font-weight: 550;
+  border: 0;
+  border-radius: var(--r-control);
+  background: none;
+  &:hover {
+    background: var(--fill);
+  }
+}
+.scope {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  margin-left: -5px;
+  padding: 0 7px;
+  color: var(--ink-1);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  background: var(--fill);
+  &:hover,
+  &[data-popup-open] {
+    color: var(--sky-deep);
+    background: var(--sky-wash);
+  }
+}
+.bar > span {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.controls {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+  & button[aria-pressed="true"] {
+    color: var(--sky-deep);
+    background: var(--sky-wash);
+  }
+}
+
+.history.history {
+  display: flex;
+  flex-direction: column;
+  width: min(340px, calc(100vw - 24px));
+  padding: 5px;
+}
+.options {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--line);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.choice {
+  display: grid;
+  flex: none;
+  align-items: center;
+  grid-template-columns: minmax(0, 1fr) auto;
+  width: 100%;
+  padding: 8px 10px;
+  gap: 3px 8px;
+  color: var(--ink-3);
+  text-align: left;
+  font-weight: 400;
+  & strong {
+    grid-column: 1;
+    overflow: hidden;
+    font: var(--text);
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--ink-1);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  &[aria-pressed="true"] {
+    background: var(--sky-wash);
+    &,
+    & strong {
+      color: var(--sky-deep);
+    }
+  }
+}
+.earlier {
+  flex: none;
+  min-height: 30px;
+  padding: 0 10px;
+  color: var(--sky-deep);
+}
+
+/* The file list shares the width of a wide review, or the height of a
+   narrow one. There is always room left for the diff. */
 .body {
   display: flex;
   flex: 1;
   flex-direction: column;
   min-height: 0;
-  border-top: 1px solid var(--line);
-
-  @container (min-width: 880px) {
-    flex-direction: row-reverse;
+}
+.index {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: none;
+  max-height: min(32%, 210px);
+  border-bottom: 1px solid var(--line);
+  padding: 6px 8px;
+  gap: 5px;
+}
+.search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  padding: 0 8px;
+  height: 30px;
+  border-radius: var(--r-control);
+  color: var(--ink-3);
+  background: var(--fill);
+  font: var(--text-small);
+  font-variant-numeric: tabular-nums;
+  &:focus-within {
+    box-shadow: inset 0 0 0 1.5px var(--sky);
+  }
+  & input {
+    flex: 1;
+    min-width: 0;
+    border: 0;
+    padding: 0;
+    color: var(--ink-1);
+    background: none;
+    outline: none;
+    font: inherit;
   }
 }
-
-/* The files, a line each: as many as seven show over the changes, and
-   the rest scroll. */
 .files {
   display: flex;
-  flex: none;
   flex-direction: column;
-  gap: 1px;
-  max-height: 222px;
-  padding: 6px 8px;
+  gap: 2px;
+  min-height: 0;
   overflow-y: auto;
-  border-bottom: 1px solid var(--line);
-
-  @container (min-width: 880px) {
-    width: 280px;
-    max-height: none;
-    border-bottom: 0;
-    border-left: 1px solid var(--line);
-  }
-
+  overscroll-behavior: contain;
   & button {
     display: flex;
     flex: none;
     align-items: center;
-    gap: 8px;
-    height: 28px;
+    gap: 7px;
+    width: 100%;
+    min-width: 0;
+    height: 30px;
     padding: 0 8px;
     border: 0;
-    border-radius: var(--r-control);
+    border-radius: var(--r-chip);
     background: none;
-    color: inherit;
+    color: var(--ink-2);
     text-align: left;
     transition: background var(--fast) var(--ease);
-
     &:hover {
       background: var(--fill);
     }
-
-    /* The file whose change is at the top. */
-    &[aria-current] {
-      background: var(--fill-2);
+    &:focus-visible {
+      outline-offset: -2px;
     }
-  }
-}
-
-.files button,
-.changed summary {
-  & > svg {
-    flex: none;
-    color: var(--ink-3);
+    & > svg {
+      flex: none;
+      color: var(--ink-3);
+    }
+    &[aria-current] {
+      background: var(--sky-wash);
+      color: var(--sky-deep);
+      & > svg {
+        color: inherit;
+      }
+    }
   }
 }
 
 .name,
 .folder {
+  flex: 0 1 auto;
+  min-width: 0;
   overflow: hidden;
   font: var(--text-code);
   letter-spacing: 0;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-
 .name {
-  flex: 0 1 auto;
-  min-width: 0;
+  font-weight: 550;
 }
-
 .folder {
   flex: 1 1 0;
-  min-width: 0;
   color: var(--ink-3);
   text-align: left;
 }
 
-/* The changes of the files, one under another. */
+/* The disclosure and its workspace action are separate keyboard targets.
+   Their headers stay together over long diffs. */
 .changed {
   position: relative;
   flex: 1;
   min-width: 0;
   min-height: 0;
   overflow-y: auto;
-
-  & details + details {
+  overscroll-behavior: contain;
+}
+.file {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  & + & {
     border-top: 1px solid var(--line);
   }
-
-  /* The name of a file stays over its change while the change scrolls. */
+  & > details,
+  & > button {
+    grid-area: 1/1;
+  }
+  & > button {
+    position: sticky;
+    align-self: start;
+    justify-self: end;
+    margin-right: 6px;
+    margin-top: 3px;
+    top: 3px;
+    z-index: 2;
+  }
   & summary {
     position: sticky;
     z-index: 1;
     top: 0;
     display: flex;
     align-items: center;
-    gap: 8px;
-    height: 32px;
-    padding: 0 12px 0 10px;
-    background: var(--sheet);
+    gap: 7px;
+    min-height: 34px;
+    padding: 0 14px 0 10px;
+    background: var(--desk);
     list-style: none;
-    cursor: default;
+    cursor: pointer;
     user-select: none;
-
     &::-webkit-details-marker {
       display: none;
     }
-
-    & > svg:first-child {
-      color: var(--ink-4);
+    & > svg {
+      flex: none;
+      color: var(--ink-3);
       transition: rotate var(--fast) var(--ease);
     }
-
     &:hover {
-      background: color-mix(in srgb, var(--sheet), var(--ink-1) 3%);
+      background: color-mix(in srgb, var(--desk), var(--ink-1) 4%);
     }
   }
-
+  &[data-action] summary {
+    padding-right: 42px;
+  }
   & details[open] > summary {
     box-shadow: 0 1px 0 var(--line);
-
-    & > svg:first-child {
+    & > svg {
       rotate: 90deg;
     }
   }
 }
 
-/* The change of a file, which scrolls sideways alone. */
 .lines {
-  padding: 4px 0 8px;
+  padding: 5px 0 8px;
   overflow-x: auto;
+  & p {
+    font: var(--text-small);
+    color: var(--ink-3);
+    margin: 4px 12px;
+  }
 }
 
 .none {
-  margin: 0;
-  padding: 4px 16px;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  justify-content: safe center;
+  align-items: center;
+  gap: 6px;
+  padding: 16px;
+  overflow-y: auto;
   color: var(--ink-3);
+  font: var(--text-small);
+  text-align: center;
+  & svg {
+    margin-bottom: 4px;
+    color: var(--ink-4);
+  }
+  & strong {
+    font: var(--text);
+    font-weight: 600;
+    color: var(--ink-2);
+  }
+  & p {
+    max-width: 28ch;
+    margin: 0;
+  }
+}
+
+@container changes (min-width:740px) {
+  .body {
+    flex-direction: row;
+  }
+  .index {
+    width: clamp(240px, 34%, 360px);
+    max-height: none;
+    border-bottom: 0;
+    border-right: 1px solid var(--line);
+  }
+}
+@container changes (max-width:739px) and (max-height:320px) {
+  .index {
+    max-height: 44%;
+    overflow-y: auto;
+  }
+  .files {
+    overflow-y: visible;
+  }
+}
+@container changes (max-width:320px) {
+  .bar {
+    gap: 6px;
+    padding-inline: 10px 6px;
+  }
+  .controls {
+    gap: 0;
+  }
 }

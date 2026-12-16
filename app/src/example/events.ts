@@ -13,6 +13,12 @@ const watching = new Map<string, Set<(name: string, data: object) => void>>();
 const following = new Map<string, Set<(name: string, data: object) => void>>();
 let numbered = 0;
 
+// How much of a sandbox's CPU and memory is in use, as a turn tells it.
+export const inUse = {
+  cpu: { used: 0.42, limit: 2 },
+  memory: { used: 1_288_490_188, limit: 2 * 1024 ** 3 },
+};
+
 // Tells those that watch the session's space, and those that follow the
 // session, the session as it is now.
 export function changed(session: Session) {
@@ -30,7 +36,8 @@ export function tell(space: string, name: string, data: object) {
 }
 
 // Tells those that follow the session what happened in it: a task that
-// was queued, how its sandbox is readied, how full its context is.
+// was queued, how its sandbox is readied, how full its context is, how much
+// of its sandbox is in use.
 export function happened(session: string, name: string, data: object) {
   for (const tell of following.get(session) ?? []) tell(name, data);
 }
@@ -59,6 +66,10 @@ export function follow(
       // The harness of a turn that runs has told how full its context is.
       if (session.last_turn?.state === "running") {
         tell("context", { used: 98_200, size: 258_000 });
+      }
+      // A sandbox that is awake has told how much of it is in use.
+      if (session.sandbox === "awake" && !session.ended_at) {
+        tell("resources", inUse);
       }
       streams.add(tell);
       signal?.addEventListener("abort", () => {

@@ -1,11 +1,134 @@
-.live {
-  flex: none;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--green);
+.tools,
+.connection,
+.badge,
+.field,
+.search {
+  display: flex;
+  align-items: center;
+}
+.tools button[aria-pressed="true"] {
+  color: var(--sky-deep);
+  background: var(--sky-wash);
+}
+.connection {
+  container: connection / inline-size;
+  width: 200px;
+  gap: 12px;
+  font: var(--text-small);
+}
+.badge {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  padding: 3px 8px;
+  border-radius: var(--r-chip);
+  color: var(--green-ink);
+  background: var(--green-wash);
+  font-weight: 550;
+  & i {
+    flex: none;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: currentColor;
+  }
+  &[data-ended] {
+    color: var(--ink-3);
+    background: var(--fill-2);
+  }
+}
+.dimensions {
+  font-variant-numeric: tabular-nums;
+}
+@container connection (width<185px) {
+  .dimensions {
+    display: none;
+  }
+}
+@container connection (width<100px) {
+  .badge {
+    padding: 0;
+    background: none;
+    & span {
+      position: absolute;
+      clip-path: inset(50%);
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+    }
+  }
 }
 
+.console {
+  display: flex;
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+.latest {
+  position: absolute;
+  z-index: 10;
+  right: 18px;
+  bottom: 12px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 29px;
+  padding: 0 10px;
+  border-radius: var(--r-control);
+  border: 1px solid var(--line-2);
+  background: var(--raised);
+  color: var(--sky-deep);
+  font: var(--text-small);
+  font-weight: 550;
+  box-shadow: var(--shadow-control);
+  &:hover {
+    background: var(--sky-wash);
+  }
+}
+.search {
+  flex: none;
+  gap: 2px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+  & button:disabled {
+    color: var(--ink-4);
+  }
+}
+.field {
+  flex: 1;
+  min-width: 0;
+  margin-left: auto;
+  max-width: 400px;
+  gap: 7px;
+  margin-right: 4px;
+  padding: 0 8px;
+  height: 30px;
+  border: 1px solid var(--line);
+  background: var(--fill);
+  border-radius: var(--r-control);
+  color: var(--ink-3);
+  &:focus-within {
+    border-color: var(--sky);
+    background: var(--sheet);
+    box-shadow: 0 0 0 2px var(--sky-wash);
+  }
+  & input {
+    flex: 1;
+    min-width: 0;
+    outline: none;
+    border: 0;
+    padding: 0;
+    background: none;
+    color: var(--ink-1);
+    font: var(--text);
+  }
+  & span {
+    flex: none;
+    font: var(--text-small);
+    font-variant-numeric: tabular-nums;
+  }
+}
 /* The screen, with the typeface and the colors that a terminal draws with:
    the sixteen colors that programs name, in each theme. The screen keeps
    room at its right edge for what scrolls it. */
@@ -37,10 +160,9 @@
   display: flex;
   flex: 1;
   min-height: 0;
-  margin: 0 6px 6px;
-  padding: 10px 0 8px 12px;
+  min-width: 0;
+  padding: 12px 0 8px 16px;
   overflow: hidden;
-  border-radius: 9px;
   background: var(--screen);
   font: var(--text-code);
   letter-spacing: 0;
@@ -54,7 +176,9 @@
   align-items: center;
   gap: 12px;
   min-height: 44px;
-  padding: 2px 10px 8px 16px;
+  padding: 6px 10px 6px 16px;
+  font: var(--text-small);
+  border-top: 1px solid var(--line);
   color: var(--ink-2);
 
   & span {
@@ -65,13 +189,22 @@
 
 .none {
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  flex-wrap: wrap;
+  align-items: center;
+  align-content: safe center;
+  justify-content: center;
   gap: 12px;
-  padding: 4px 16px 16px;
+  padding: 16px;
+  color: var(--sky-deep);
+  background: var(--term);
 
   & p {
     margin: 0;
+    max-width: 340px;
+    font: var(--text);
     color: var(--ink-3);
   }
 }

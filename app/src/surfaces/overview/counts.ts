@@ -7,6 +7,21 @@ import { daysAgo } from "../../ui/when.ts";
 export type State =
   "needs" | "waits" | "running" | "queued" | "failed" | "idle" | "ended";
 
+export const stateLabels: Record<State, string> = {
+  idle: "Idle",
+  running: "Running",
+  queued: "Queued",
+  needs: "Needs you",
+  waits: "Waiting on others",
+  failed: "Failed",
+  ended: "Ended",
+};
+
+// A2A callers often leave titles empty. The suffix distinguishes their sessions.
+export function sessionTitle(session: Session) {
+  return session.title?.trim() || `Session · ${session.id.slice(-8)}`;
+}
+
 // acts tells whether the person acts in the session: its answers are
 // theirs to give then.
 export function stateOf(session: Session, acts: boolean): State {
@@ -23,19 +38,24 @@ export function stateOf(session: Session, acts: boolean): State {
 // how many ended today, and when one of them was active last.
 export interface Counted {
   agent: Agent;
+  sessions: { session: Session; state: State }[];
+  turns: number;
+  tokens?: number;
   needs: number;
   waits: number;
   running: number;
   queued: number;
   idle: number;
+  failed: number;
+  unseen: number;
   ended: number;
   active?: string;
 }
 
 // The agents with what goes on with each, those that need the person
 // first, then those with more going on, with more open sessions, and by
-// name. sessions are those that were active last: an agent's open sessions
-// that are not among them are idle, as the server counts the open ones.
+// name. The server counts open sessions beyond the loaded pages too.
+// Keep their state unknown until we have read those sessions.
 export function counted(
   agents: Agent[],
   sessions: Session[],
@@ -45,30 +65,53 @@ export function counted(
   const rows = new Map<string, Counted>(
     agents.map((agent) => [
       agent.id,
-      { agent, needs: 0, waits: 0, running: 0, queued: 0, idle: 0, ended: 0 },
+      {
+        agent,
+        sessions: [],
+        turns: 0,
+        needs: 0,
+        waits: 0,
+        running: 0,
+        queued: 0,
+        idle: 0,
+        failed: 0,
+        unseen: 0,
+        ended: 0,
+      },
     ]),
   );
   for (const session of sessions) {
     const row = rows.get(session.agent_id);
     if (!row) continue;
-    if (!row.active || session.active_at > row.active) {
-      row.active = session.active_at;
-    }
     const state = stateOf(session, acts(session));
+    row.sessions.push({ session, state });
+    // The sequence starts at one. These are session totals, not request
+    // counts within a time range. Unreported tokens are not zero.
+    row.turns += session.last_turn?.seq ?? 0;
+    const tokens = session.usage?.total_tokens;
+    if (tokens !== undefined) row.tokens = (row.tokens ?? 0) + tokens;
     if (state === "ended") {
       if (daysAgo(session.ended_at!, now) === 0) row.ended++;
-    } else if (state !== "idle" && state !== "failed") {
+    } else {
       row[state]++;
     }
   }
   for (const row of rows.values()) {
-    row.idle = Math.max(
+    row.sessions.sort(
+      (a, b) =>
+        Date.parse(b.session.active_at) - Date.parse(a.session.active_at) ||
+        b.session.id.localeCompare(a.session.id),
+    );
+    row.active = row.sessions[0]?.session.active_at;
+    row.unseen = Math.max(
       0,
       (row.agent.open_sessions ?? 0) -
         row.needs -
         row.waits -
         row.running -
-        row.queued,
+        row.queued -
+        row.idle -
+        row.failed,
     );
   }
   const going = (row: Counted) => row.waits + row.running + row.queued;
@@ -76,7 +119,9 @@ export function counted(
     (a, b) =>
       b.needs - a.needs ||
       going(b) - going(a) ||
+      b.failed - a.failed ||
       (b.agent.open_sessions ?? 0) - (a.agent.open_sessions ?? 0) ||
+      b.turns - a.turns ||
       a.agent.name.localeCompare(b.agent.name),
   );
 }

@@ -4,7 +4,8 @@
   background: var(--ink-1);
   color: var(--sheet);
   font: var(--text-small);
-  white-space: nowrap;
+  max-width: min(440px, calc(100vw - 24px));
+  overflow-wrap: anywhere;
   transform-origin: var(--transform-origin);
   transition:
     opacity var(--fast) var(--ease),

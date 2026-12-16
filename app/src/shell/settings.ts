@@ -6,6 +6,7 @@ import type { Platform } from "../platform/platform.ts";
 export interface Settings {
   // Whether the sidebar shows its names, or is collapsed into a rail.
   sidebar: "open" | "collapsed";
+  directory: "cards" | "list";
   // The theme: the device's, or the person's choice over it.
   theme: "system" | "light" | "dark";
   // The typeface: the app's, or the device's.
@@ -13,6 +14,9 @@ export interface Settings {
   // Whose sessions the list has, where callers sign in: the person's own,
   // or everyone's.
   sessions: "mine" | "all";
+  // How wide what is said in a conversation reads: in a column, or across
+  // the whole panel.
+  width: "column" | "full";
   // The agents whose sessions the list has, by their IDs, for each space
   // by its name: of all the space's agents where it names none.
   agents: Record<string, string[]>;
@@ -20,6 +24,9 @@ export interface Settings {
   // side and what is one under another, as in "chat|session,files" and
   // "chat,(terminal|changes)". Empty until they arrange them.
   panels: string;
+  // With automatic placement, the saved layout only determines which
+  // panels are open. A move pins their positions across window sizes.
+  autoPanels: boolean;
   // The sizes of the parts of the arrangement, in pixels: the width of a
   // part of a row, or the height of a part of a column, by the panels in
   // it, as "w:session" and "h:session+files".
@@ -34,23 +41,28 @@ export interface Settings {
 
 const defaults: Settings = {
   sidebar: "open",
+  directory: "cards",
   theme: "system",
   font: "pretendard",
   sessions: "mine",
+  width: "column",
   agents: {},
   panels: "",
+  autoPanels: true,
   sizes: {},
   closed: {},
   folded: [],
 };
 
 // What each setting that is a choice may be.
-type Choice = "sidebar" | "theme" | "font" | "sessions";
+type Choice = "directory" | "sidebar" | "theme" | "font" | "sessions" | "width";
 const choices: { [Key in Choice]: readonly Settings[Key][] } = {
   sidebar: ["open", "collapsed"],
+  directory: ["cards", "list"],
   theme: ["system", "light", "dark"],
   font: ["pretendard", "system"],
   sessions: ["mine", "all"],
+  width: ["column", "full"],
 };
 
 const name = "aviary.settings";
@@ -84,15 +96,19 @@ export function readSettings(platform: Platform): Settings {
     );
   return {
     sidebar: setting("sidebar"),
+    directory: setting("directory"),
     theme: setting("theme"),
     font: setting("font"),
     sessions: setting("sessions"),
+    width: setting("width"),
     agents: record(
       agents,
       (ids): ids is string[] =>
         Array.isArray(ids) && ids.every((id) => typeof id === "string"),
     ),
     panels: typeof panels === "string" ? panels : defaults.panels,
+    // Keep the positions of layouts saved before automatic placement.
+    autoPanels: !panels || kept.autoPanels === true,
     sizes: record(sizes, (size): size is number => Number.isFinite(size)),
     closed: record(closed, (name) => typeof name === "string"),
     folded: Array.isArray(folded)

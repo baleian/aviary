@@ -139,6 +139,9 @@ type Turn struct {
 	McpServers  []McpServer       `json:"mcp_servers"`
 	// BatchMilliseconds is how long the runner is to gather text.
 	BatchMilliseconds int64 `json:"batch_milliseconds"`
+	// ResourcesMilliseconds is how often the runner is to report the
+	// resources of its sandbox that are in use.
+	ResourcesMilliseconds int64 `json:"resources_milliseconds"`
 	// Surfaces reports whether the agent draws surfaces in the turn.
 	Surfaces bool `json:"surfaces"`
 	// Action is the action of a button on a surface that the turn's message
