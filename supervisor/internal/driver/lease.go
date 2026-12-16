@@ -3,6 +3,7 @@ package driver
 import (
 	"context"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -83,28 +84,63 @@ func (d *Driver) forgetFollower(f *follower) {
 	d.mu.Unlock()
 }
 
+// Limit concurrent requests to the log independently of the number of turns.
+const renewalWorkers = 16
+
 func (d *Driver) renew(ctx context.Context) {
 	d.mu.Lock()
-	mine := make([]*follower, 0, len(d.following))
+	mine := make(chan *follower, len(d.following))
 	for _, f := range d.following {
 		if f.cancel != nil {
-			mine = append(mine, f)
+			mine <- f
 		}
 	}
 	d.mu.Unlock()
-	for _, f := range mine {
-		held, err := d.events.Renew(ctx, f.turnID, f.id, d.lease())
-		if err != nil {
-			slog.ErrorContext(ctx, "renew turn lease", "turn", f.turnID, "error", err)
-		} else if !held {
-			d.mu.Lock()
-			cancel := f.cancel
-			d.mu.Unlock()
-			if cancel != nil {
-				slog.WarnContext(ctx, "turn lease lost", "turn", f.turnID)
-				cancel()
+	close(mine)
+	if len(mine) == 0 {
+		return
+	}
+
+	// Leave the next interval free to retry, even if the log stalls.
+	round, stop := context.WithTimeout(ctx, d.config.Sweep)
+	defer stop()
+	var workers sync.WaitGroup
+	for range min(renewalWorkers, len(mine)) {
+		workers.Go(func() {
+			for round.Err() == nil {
+				f, ok := <-mine
+				if !ok {
+					return
+				}
+				d.renewLease(round, f)
 			}
+		})
+	}
+	workers.Wait()
+	if len(mine) > 0 && ctx.Err() == nil {
+		slog.WarnContext(ctx, "turn leases not renewed in time", "remaining", len(mine))
+	}
+}
+
+func (d *Driver) renewLease(ctx context.Context, f *follower) {
+	request, done := context.WithTimeout(ctx, min(time.Second, d.config.Sweep/2))
+	defer done()
+	held, err := d.events.Renew(request, f.turnID, f.id, d.lease())
+	if err != nil {
+		if ctx.Err() != context.Canceled {
+			slog.ErrorContext(ctx, "renew turn lease", "turn", f.turnID, "error", err)
 		}
+		return
+	}
+	if held {
+		return
+	}
+	d.mu.Lock()
+	cancel := f.cancel
+	d.mu.Unlock()
+	if cancel != nil {
+		slog.WarnContext(ctx, "turn lease lost", "turn", f.turnID)
+		cancel()
 	}
 }
 

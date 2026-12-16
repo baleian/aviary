@@ -63,18 +63,23 @@ func install(t *testing.T, changes ...func(*Config)) *installation {
 // supervisor starts a driver and returns it with a function that stops it.
 // The driver stops at the end of the test at the latest.
 func (i *installation) supervisor() (*Driver, func()) {
-	running, stop := context.WithCancel(ctx)
-	i.t.Cleanup(stop)
 	driver := New(i.config, i.service, i.store, i.events, metrics.New(nil))
+	return driver, i.start(driver)
+}
+
+func (i *installation) start(driver *Driver) func() {
+	running, cancel := context.WithCancel(i.t.Context())
 	stopped := make(chan struct{})
 	go func() {
 		driver.Run(running)
 		close(stopped)
 	}()
-	return driver, func() {
-		stop()
+	stop := func() {
+		cancel()
 		<-stopped
 	}
+	i.t.Cleanup(stop)
+	return stop
 }
 
 // session returns a session of a new agent, which begins with its first
@@ -997,7 +1002,6 @@ func TestASandboxThatIsNotWokenInTimeStaysWithItsSession(t *testing.T) {
 func TestASessionThatIsNotAtWorkIsPutToSleep(t *testing.T) {
 	i := install(t, func(config *Config) {
 		config.Idle = 300 * time.Millisecond
-		// Sandboxes are looked at only every few sweeps.
 		config.Sweep = 20 * time.Millisecond
 	})
 	driver, _ := i.supervisor()
@@ -1600,7 +1604,6 @@ func TestATurnWhoseSandboxIsPutToSleepFails(t *testing.T) {
 func TestASessionThatIsNotUsedForLongerThanRetentionEnds(t *testing.T) {
 	i := install(t, func(config *Config) {
 		config.Retention = time.Hour
-		// Sandboxes are looked at only every few sweeps.
 		config.Sweep = 20 * time.Millisecond
 	})
 	driver, _ := i.supervisor()
@@ -2167,10 +2170,9 @@ func TestTheTurnsThatTheAgentForgotAreMarked(t *testing.T) {
 	}
 }
 
-// A record that is not written when its turn ends, as when the store is
-// unreachable, is written by a later sweep from the event log. If the log has
-// lost the turn's events by then, the record is incomplete.
-func TestALaterSweepWritesTheRecord(t *testing.T) {
+// If the log has lost the turn's events by the time maintenance writes
+// its record, the record is incomplete.
+func TestMaintenanceRetriesAnUnwrittenRecord(t *testing.T) {
 	i := install(t)
 	driver, _ := i.supervisor()
 	var turns []store.Turn

@@ -44,7 +44,7 @@ const (
 	// reporting is how often the runner of a turn reports how much of the
 	// sandbox's CPU and memory is in use.
 	reporting = 2 * time.Second
-	// Sweep is the default interval between sweeps.
+	// Sweep is the default interval for turn recovery and lease renewal.
 	Sweep = 10 * time.Second
 	// CancelGrace is the default time that a cancelled turn has to stop by
 	// itself before its sandbox is stopped.
@@ -142,7 +142,6 @@ type Driver struct {
 	events    *events.Streams
 	metrics   *metrics.Metrics
 	wake      chan struct{}
-	sweeps    int
 
 	mu        sync.Mutex
 	following map[uuid.UUID]*follower
@@ -378,15 +377,25 @@ func (d *Driver) Run(ctx context.Context) {
 	go d.events.WatchAnswers(ctx, func(turnID uuid.UUID) {
 		d.tell(turnID, func(f *follower) chan struct{} { return f.answers })
 	})
-	// Dispatching waits for sandboxes to wake up, which must not hold up
-	// the sweeps that renew the leases of the turns.
 	go d.dispatching(ctx)
-	sweeping := time.NewTicker(d.config.Sweep)
-	defer sweeping.Stop()
-	for {
+
+	// Neither a slow sandbox nor a scan of all dispatched turns may
+	// delay renewal of the turns this Supervisor already follows.
+	var loops sync.WaitGroup
+	loops.Go(func() { every(ctx, lookEvery*d.config.Sweep, d.maintain) })
+	loops.Go(func() { every(ctx, d.config.Sweep, d.sweep) })
+	every(ctx, d.config.Sweep, d.renew)
+	loops.Wait()
+}
+
+// A slow pass may miss ticks, but never overlaps the next pass.
+func every(ctx context.Context, interval time.Duration, pass func(context.Context)) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for ctx.Err() == nil {
 		select {
-		case <-sweeping.C:
-			d.sweep(ctx)
+		case <-ticker.C:
+			pass(ctx)
 		case <-ctx.Done():
 			return
 		}
@@ -590,24 +599,21 @@ func (d *Driver) expire(ctx context.Context) {
 	}
 }
 
-// lookEvery is the number of sweeps per look at the sandboxes, and at the
-// records of the turns that have ended.
+// lookEvery is the maintenance interval in units of Sweep.
 const lookEvery = 6
 
 // unrecorded caps the number of turns whose records one look writes.
 const unrecorded = 100
 
-// sweep renews the leases of the turns that this Supervisor follows. It also
-// recovers from Supervisors that are gone and from missed announcements: it
-// takes over dispatched turns that nobody follows, and signals cancellations
-// and answers again.
+func (d *Driver) maintain(ctx context.Context) {
+	d.look(ctx)
+	d.rewrite(ctx)
+	d.prune(ctx)
+}
+
+// sweep takes over dispatched turns that nobody follows and repeats
+// cancellation and answer signals in case an announcement was missed.
 func (d *Driver) sweep(ctx context.Context) {
-	if d.sweeps++; d.sweeps%lookEvery == 0 {
-		d.look(ctx)
-		d.rewrite(ctx)
-		d.prune(ctx)
-	}
-	d.renew(ctx)
 	turns, err := d.store.DispatchedTurns(ctx)
 	if err != nil {
 		slog.ErrorContext(ctx, "read dispatched turns", "error", err)
@@ -654,7 +660,7 @@ func (d *Driver) Ended(ctx context.Context, turn store.Turn) {
 	if err := d.events.AppendLast(ctx, turn, d.cancellerOf(ctx, turn)); err != nil {
 		slog.ErrorContext(ctx, "publish turn event", "turn", turn.ID, "error", err)
 	}
-	// If this fails, a later sweep writes the record.
+	// If this fails, maintenance retries the write.
 	if err := d.write(ctx, turn.ID, turn.StartedAt != nil); err != nil {
 		slog.ErrorContext(ctx, "write the record of a turn", "turn", turn.ID, "error", err)
 	}

@@ -5,12 +5,14 @@ import (
 	"errors"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/uuid"
 
 	"aviary/supervisor/internal/events"
 	"aviary/supervisor/internal/metrics"
+	"aviary/supervisor/internal/sandbox/sandboxtest"
 	"aviary/supervisor/internal/store"
 )
 
@@ -59,10 +61,11 @@ func TestDispatchAndSweepClaimATurnOnce(t *testing.T) {
 		t.Fatal("dispatch did not try to claim the turn")
 	}
 
-	// The turn is already dispatched. A sweep can see it before the
-	// dispatcher's claim returns, but must neither claim nor renew it.
+	// Both loops can see the turn before the dispatcher's claim returns.
+	// Neither may claim or renew it yet.
 	swept := make(chan struct{})
 	go func() {
+		d.renew(t.Context())
 		d.sweep(t.Context())
 		close(swept)
 	}()
@@ -128,7 +131,8 @@ func TestALateLeaveCannotReleaseTheNextLease(t *testing.T) {
 		t.Fatal("the follower did not release the turn")
 	}
 
-	// Until Leave returns, a sweep must neither renew nor start over.
+	// Until Leave returns, neither renew nor start over.
+	d.renew(t.Context())
 	d.sweep(t.Context())
 	other := uuid.New()
 	if granted, err := i.log.Follow(ctx, turn.ID, other, time.Minute); err != nil || !granted {
@@ -205,30 +209,179 @@ func TestARefusedOrCancelledClaimCanBeRetried(t *testing.T) {
 	i.left(d, turn.ID)
 }
 
-type renewalLog struct {
+type delayedRenewal struct {
 	events.Log
-	beforeRenew func()
+	entered, resume chan struct{}
 }
 
-func (l *renewalLog) Renew(ctx context.Context, turn, follower uuid.UUID, lease time.Duration) (bool, error) {
-	l.beforeRenew()
-	return l.Log.Renew(ctx, turn, follower, lease)
+func (l delayedRenewal) Renew(ctx context.Context, turn, follower uuid.UUID, lease time.Duration) (bool, error) {
+	close(l.entered)
+	select {
+	case <-l.resume:
+		return l.Log.Renew(ctx, turn, follower, lease)
+	case <-ctx.Done():
+		return false, ctx.Err()
+	}
 }
 
 func TestALateRenewalCannotReclaimAReleasedTurn(t *testing.T) {
 	i := install(t, func(c *Config) { c.Sweep = time.Minute })
-	log := &renewalLog{Log: i.log}
+	log := delayedRenewal{i.log, make(chan struct{}), make(chan struct{})}
 	d := i.driverWithLog(log)
 	turn := i.send(d, i.session(store.Agent{}), "hello")
 	d.dispatch(t.Context())
 	given := i.service.Turn(t)
 	given.Tell("started", started)
-	log.beforeRenew = func() {
-		given.Tell("finished", finished)
-		i.left(d, turn.ID)
+	renewed := make(chan struct{})
+	go func() {
+		d.renew(t.Context())
+		close(renewed)
+	}()
+	select {
+	case <-log.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("renewal did not start")
 	}
-	d.sweep(t.Context())
+	given.Tell("finished", finished)
+	i.left(d, turn.ID)
+	select {
+	case log.resume <- struct{}{}:
+		<-renewed
+	case <-renewed:
+		t.Fatal("renewal timed out before the turn was released")
+	}
 	if granted, err := i.log.Follow(ctx, turn.ID, uuid.New(), time.Minute); err != nil || !granted {
 		t.Errorf("the late renewal reclaimed the turn: granted = %t, %v", granted, err)
 	}
+}
+
+type slowMaintenance struct {
+	*sandboxtest.Service
+	calls atomic.Int32
+}
+
+func (s *slowMaintenance) Draining(ctx context.Context, _ []string) ([]string, error) {
+	s.calls.Add(1)
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestSlowMaintenanceDoesNotHoldUpRenewalsOrRecovery(t *testing.T) {
+	i := install(t)
+	slow := &slowMaintenance{Service: i.service}
+	d := New(i.config, slow, i.store, i.events, metrics.New(nil))
+	turn := i.send(d, i.session(store.Agent{}), "hello")
+	i.start(d)
+	given := i.service.Turn(t)
+	given.Tell("started", started)
+	i.eventually("maintenance has started", func() bool { return slow.calls.Load() > 0 })
+
+	// Leave maintenance blocked past both the lease and the next look.
+	time.Sleep((lookEvery + 1) * i.config.Sweep)
+	if calls := slow.calls.Load(); calls != 1 {
+		t.Errorf("overlapping looks at the sandboxes: %d", calls)
+	}
+	if granted, err := i.log.Follow(ctx, turn.ID, uuid.New(), d.lease()); err != nil || granted {
+		t.Fatalf("another follower got the turn during maintenance = %t, %v", granted, err)
+	}
+	// Only a sweep can find this cancellation.
+	i.cancel(turn.ID, false)
+	given.Stopped(t)
+	given.Tell("finished", map[string]string{"stop_reason": "cancelled"})
+	if ended := i.ended(turn.ID); ended.State != store.TurnCancelled {
+		t.Errorf("turn ended as %s", ended.State)
+	}
+	i.left(d, turn.ID)
+}
+
+func TestSlowRecoveryDoesNotHoldUpRenewals(t *testing.T) {
+	i := install(t)
+	// A dispatched turn whose Supervisor is gone will be claimed in a sweep.
+	other := i.send(i.driverWithLog(i.log), i.session(store.Agent{}), "other")
+	if taken, err := i.store.DispatchTurn(ctx, other.ID); err != nil || !taken {
+		t.Fatalf("dispatch = %t, %v", taken, err)
+	}
+	var claims atomic.Int32
+	d := i.driverWithLog(onClaim{i.log, func(ctx context.Context, turn, follower uuid.UUID, lease time.Duration) (bool, error) {
+		if turn == other.ID {
+			claims.Add(1)
+			<-ctx.Done()
+			return false, ctx.Err()
+		}
+		return i.log.Follow(ctx, turn, follower, lease)
+	}})
+	turn := i.send(d, i.session(store.Agent{}), "hello")
+	i.start(d)
+	given := i.service.Turn(t)
+	given.Tell("started", started)
+	i.eventually("a sweep tries to take over the other turn", func() bool { return claims.Load() > 0 })
+	time.Sleep(d.lease() + i.config.Sweep)
+	if granted, err := i.log.Follow(ctx, turn.ID, uuid.New(), d.lease()); err != nil || granted {
+		t.Fatalf("another follower got the turn during recovery = %t, %v", granted, err)
+	}
+	given.Tell("finished", finished)
+	if ended := i.ended(turn.ID); ended.State != store.TurnCompleted {
+		t.Errorf("turn ended as %s", ended.State)
+	}
+	i.left(d, turn.ID)
+}
+
+type slowRenewal struct {
+	events.Log
+	calls atomic.Int32
+	slow  int32
+}
+
+func (l *slowRenewal) Renew(ctx context.Context, turn, follower uuid.UUID, lease time.Duration) (bool, error) {
+	if l.calls.Add(1) <= l.slow {
+		<-ctx.Done()
+		return false, ctx.Err()
+	}
+	return true, nil
+}
+
+func TestSlowRenewalDoesNotHoldUpOtherTurns(t *testing.T) {
+	testRenewals(t, 1, 100)
+}
+
+func TestRenewalsAreBoundedWhenTheLogStalls(t *testing.T) {
+	testRenewals(t, 100, renewalWorkers)
+}
+
+// Count how many renewals start before any blocked request times out.
+func testRenewals(t *testing.T, slow, want int32) {
+	synctest.Test(t, func(t *testing.T) {
+		log := &slowRenewal{slow: slow}
+		d := New(Config{Sweep: time.Second}, nil, nil, events.New(log, time.Hour), nil)
+		following, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		for range 100 {
+			turn := uuid.New()
+			d.following[turn] = &follower{turnID: turn, id: uuid.New(), cancel: cancel}
+		}
+		done := make(chan struct{})
+		start := time.Now()
+		go func() {
+			d.renew(following)
+			close(done)
+		}()
+		synctest.Wait()
+		if got := log.calls.Load(); got != want {
+			t.Fatalf("renewals started before the first timeout = %d, want %d", got, want)
+		}
+		select {
+		case <-done:
+			if elapsed := time.Since(start); elapsed > d.config.Sweep {
+				t.Errorf("renewal took %v, longer than one interval", elapsed)
+			}
+		case <-time.After(d.lease()):
+			t.Fatal("renewal did not time out within a lease")
+		}
+		if slow == 1 && time.Since(start) >= d.config.Sweep {
+			t.Error("one request took the whole renewal interval")
+		}
+		if following.Err() != nil {
+			t.Error("a timeout stopped a follower")
+		}
+	})
 }
