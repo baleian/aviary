@@ -1,4 +1,5 @@
 import { Autocomplete } from "@base-ui/react/autocomplete";
+import { Menu } from "@base-ui/react/menu";
 import { Dialog } from "@base-ui/react/dialog";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useNavigate, useParams } from "@tanstack/react-router";
@@ -7,51 +8,79 @@ import {
   ArrowDown,
   ArrowUp,
   CornerDownLeft,
+  Check,
+  ChevronDown,
+  CircleX,
   Search,
   X,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import type { Session } from "../../client/api.ts";
+import type { Session, SessionFilters } from "../../client/api.ts";
 import { useApi, useMe } from "../../shell/queries.ts";
 import { actsIn } from "../../shell/roles.ts";
 import { useSettings } from "../../shell/settings.ts";
 import { Icon } from "../../ui/Icon.tsx";
-import { finds } from "../../ui/lists.ts";
+import menu from "../../ui/menu.module.css";
 import { Mark } from "../../ui/Mark.tsx";
 import { Segmented } from "../../ui/Segmented.tsx";
 import { dayAndTime } from "../../ui/when.ts";
 import { agentsQuery } from "../agents/queries.ts";
 import { sessionTitle, stateOf } from "../overview/counts.ts";
-import { sessionsQuery } from "./queries.ts";
+import { listedSessions, sessionsQuery } from "./queries.ts";
 import { StatusLabel } from "./SessionState.tsx";
 import styles from "./SessionFinder.module.css";
 
 const shortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘ K" : "Ctrl K";
 const filters = [
-  { value: "open", name: "Recent" },
+  { value: "all", name: "All sessions" },
   { value: "needs", name: "Needs you" },
   { value: "active", name: "Active" },
   { value: "failed", name: "Failed" },
   { value: "ended", name: "Archived" },
 ] as const;
-type Filter = (typeof filters)[number]["value"];
+const more = [
+  { value: "open", name: "Open" },
+  { value: "waiting", name: "Waiting" },
+  { value: "running", name: "Running" },
+  { value: "queued", name: "Queued" },
+  { value: "idle", name: "Idle" },
+] as const;
+type Filter = (typeof filters | typeof more)[number]["value"];
+
+export type SessionSearch = { filter: Filter; agents: string[] } | undefined;
+
+function criteria(filter: Filter): SessionFilters {
+  switch (filter) {
+    case "all":
+    case "open":
+    case "ended":
+      return {};
+    case "needs":
+      return { needsResponse: true };
+    case "active":
+      return { status: ["running", "queued"] };
+    default:
+      return { status: [filter] };
+  }
+}
 
 // A temporary view of this space. Searching other agents or owners here
 // leaves the person's sidebar filters and scroll position intact.
 export function SessionFinder({
   space,
   collapsed,
+  handle,
 }: {
+  handle: Dialog.Handle<SessionSearch>;
   space: string;
   collapsed: boolean;
 }) {
-  const [open, setOpen] = useState(false);
   const field = useRef<HTMLInputElement>(null);
   const previous = useRef<HTMLElement | null>(null);
   useEffect(() => {
     const summon = (event: KeyboardEvent) => {
       if (
-        open ||
+        handle.isOpen ||
         event.defaultPrevented ||
         event.isComposing ||
         event.shiftKey ||
@@ -73,42 +102,53 @@ export function SessionFinder({
         document.activeElement instanceof HTMLElement
           ? document.activeElement
           : null;
-      setOpen(true);
+      handle.openWithPayload(undefined);
     };
     window.addEventListener("keydown", summon);
     return () => window.removeEventListener("keydown", summon);
-  }, [open]);
+  }, [handle]);
 
   return (
-    <Dialog.Root open={open} onOpenChange={setOpen}>
-      <Dialog.Trigger
-        className={styles.trigger}
-        data-rail={collapsed || undefined}
-        aria-label="Find a session"
-        aria-keyshortcuts="Control+K Meta+K"
-        title={collapsed ? `Find a session (${shortcut})` : undefined}
-        onClick={() => {
-          previous.current = null;
-        }}
-      >
-        <Icon glyph={Search} />
-        {!collapsed && (
-          <>
-            Find a session <kbd>{shortcut}</kbd>
-          </>
-        )}
-      </Dialog.Trigger>
-      <Dialog.Portal>
-        <Dialog.Backdrop className={styles.shade} />
-        <Dialog.Popup
-          className={styles.popup}
-          initialFocus={field}
-          finalFocus={() => previous.current ?? true}
-          aria-label="Find a session"
-        >
-          <Results space={space} field={field} dismiss={() => setOpen(false)} />
-        </Dialog.Popup>
-      </Dialog.Portal>
+    <Dialog.Root
+      handle={handle}
+      onOpenChange={(open, details) => {
+        if (open && details.reason === "trigger-press") previous.current = null;
+      }}
+    >
+      {({ payload }) => (
+        <>
+          <Dialog.Trigger
+            className={styles.trigger}
+            data-rail={collapsed || undefined}
+            aria-label="Find a session"
+            aria-keyshortcuts="Control+K Meta+K"
+            title={collapsed ? `Find a session (${shortcut})` : undefined}
+          >
+            <Icon glyph={Search} />
+            {!collapsed && (
+              <>
+                Find a session <kbd>{shortcut}</kbd>
+              </>
+            )}
+          </Dialog.Trigger>
+          <Dialog.Portal>
+            <Dialog.Backdrop className={styles.shade} />
+            <Dialog.Popup
+              className={styles.popup}
+              initialFocus={field}
+              finalFocus={() => previous.current ?? true}
+              aria-label="Find a session"
+            >
+              <Results
+                space={space}
+                field={field}
+                initial={payload}
+                dismiss={() => handle.close()}
+              />
+            </Dialog.Popup>
+          </Dialog.Portal>
+        </>
+      )}
     </Dialog.Root>
   );
 }
@@ -116,8 +156,10 @@ export function SessionFinder({
 function Results({
   space,
   field,
+  initial,
   dismiss,
 }: {
+  initial: SessionSearch;
   space: string;
   field: React.RefObject<HTMLInputElement | null>;
   dismiss: () => void;
@@ -128,35 +170,38 @@ function Results({
   const [whose, setWhose] = useState(settings.sessions);
   const signedIn = me.kind === "person";
   const [text, search] = useState("");
-  const [filter, setFilter] = useState<Filter>("open");
+  const [chosen, setChosen] = useState(initial?.agents ?? []);
+  const [filter, setFilter] = useState<Filter>(initial?.filter ?? "all");
+  const extra = more.find((choice) => choice.value === filter);
+  const q = text.trim();
+  const [ready, setReady] = useState("");
+  const [composing, setComposing] = useState(false);
+  // Change the query key immediately to cancel the previous request. Wait
+  // for a pause in typing or the end of composition before starting another.
+  useEffect(() => {
+    if (composing || !q) return;
+    const timer = setTimeout(() => setReady(q), 180);
+    return () => clearTimeout(timer);
+  }, [q, composing]);
+  const paused = composing || (!!q && ready !== q);
   const { session: current } = useParams({ strict: false });
   const navigate = useNavigate();
   const agents = useQuery(agentsQuery(api, space));
   const names = new Map(agents.data?.map((a) => [a.id, a.name]));
-  const sessions = useInfiniteQuery(
-    sessionsQuery(
+  const sessions = useInfiniteQuery({
+    ...sessionsQuery(
       api,
       space,
       signedIn && whose === "mine",
-      [],
-      filter === "ended" ? "ended" : "open",
+      chosen,
+      filter === "all" ? "both" : filter === "ended" ? "ended" : "open",
+      { q, ...criteria(filter) },
     ),
-  );
-  const loaded = sessions.data?.pages.flatMap((page) => page.sessions) ?? [];
-  const status = (session: Session) => stateOf(session, actsIn(me, session));
-  const matches = loaded.filter((session) => {
-    const state = status(session);
-    if (filter === "active" && state !== "running" && state !== "queued")
-      return false;
-    if ((filter === "needs" || filter === "failed") && state !== filter)
-      return false;
-    return finds(text, [
-      sessionTitle(session),
-      session.id,
-      names.get(session.agent_id),
-      session.owner?.name,
-    ]);
+    enabled: !paused,
   });
+  const matches = paused ? [] : listedSessions(sessions.data);
+  const loading = paused || sessions.isPending;
+  const status = (session: Session) => stateOf(session, actsIn(me, session));
   const visit = (session: Session) => {
     dismiss();
     void navigate({
@@ -180,9 +225,23 @@ function Results({
         <Icon glyph={Search} size={19} />
         <Autocomplete.Input
           ref={field}
-          aria-label="Find recent sessions"
+          aria-label="Search session history"
+          onCompositionStart={() => setComposing(true)}
+          onCompositionEnd={() => setComposing(false)}
           placeholder="Title, agent, owner or session ID"
         />
+        {text && (
+          <button
+            type="button"
+            aria-label="Clear search"
+            onClick={() => {
+              search("");
+              field.current?.focus();
+            }}
+          >
+            <Icon glyph={CircleX} />
+          </button>
+        )}
         <Dialog.Close aria-label="Close search">
           <Icon glyph={X} />
         </Dialog.Close>
@@ -207,6 +266,36 @@ function Results({
               {name}
             </button>
           ))}
+          <Menu.Root>
+            <Menu.Trigger
+              aria-label="More session statuses"
+              aria-pressed={!!extra}
+            >
+              {extra?.name ?? "More"} <Icon glyph={ChevronDown} size={13} />
+            </Menu.Trigger>
+            <Menu.Portal>
+              <Menu.Positioner
+                sideOffset={5}
+                align="end"
+                className={styles.options}
+              >
+                <Menu.Popup className={menu.popup} finalFocus={field}>
+                  {more.map(({ value, name }) => (
+                    <Menu.Item
+                      key={value}
+                      className={menu.item}
+                      onClick={() => setFilter(value)}
+                    >
+                      <span className={menu.check}>
+                        {value === filter && <Icon glyph={Check} />}
+                      </span>
+                      {name}
+                    </Menu.Item>
+                  ))}
+                </Menu.Popup>
+              </Menu.Positioner>
+            </Menu.Portal>
+          </Menu.Root>
         </div>
         {signedIn && (
           <Segmented
@@ -221,17 +310,45 @@ function Results({
           />
         )}
       </div>
-      <div className={styles.scope} role="status">
-        <span>{space} · All agents</span>
+      <div className={styles.scope}>
         <span>
-          {sessions.isPending
-            ? "Loading…"
-            : `${matches.length} of ${loaded.length} loaded`}
+          <span>{space}</span> ·
+          {chosen.length ? (
+            <button
+              type="button"
+              className={styles.agents}
+              title={chosen
+                .map((id) => names.get(id) ?? "Unknown agent")
+                .join(", ")}
+              aria-label="Clear agent filter"
+              onClick={() => {
+                setChosen([]);
+                field.current?.focus();
+              }}
+            >
+              <span>
+                {chosen.length === 1
+                  ? (names.get(chosen[0]!) ?? "Unknown agent")
+                  : `${chosen.length} agents`}
+              </span>
+              <Icon glyph={X} size={12} />
+            </button>
+          ) : (
+            <span>All agents</span>
+          )}
+        </span>
+        <span role="status">
+          {loading
+            ? "Searching…"
+            : sessions.isError && !matches.length
+              ? "Search unavailable"
+              : `${matches.length}${sessions.hasNextPage ? "+" : ""} ${matches.length === 1 ? "session" : "sessions"}`}
         </span>
       </div>
       <Autocomplete.List
         className={styles.results}
-        aria-label="Recent sessions"
+        aria-label="Matching sessions"
+        aria-busy={loading}
       >
         {(session: Session, index: number) => {
           const agent = names.get(session.agent_id) ?? "Unknown agent";
@@ -268,14 +385,38 @@ function Results({
           );
         }}
       </Autocomplete.List>
-      {!sessions.isPending && !sessions.isError && !matches.length && (
-        <p className={styles.empty}>
-          {sessions.hasNextPage
-            ? "No matches in the sessions loaded so far."
-            : "No sessions match these filters."}
-        </p>
+      {loading && (
+        <div className={styles.searching} aria-hidden>
+          <span />
+          <span />
+          <span />
+        </div>
       )}
-      {sessions.isError && (
+      {!loading && !sessions.isError && !matches.length && (
+        <div className={styles.empty}>
+          <strong>
+            {q ? "No matching sessions" : "No sessions in this view"}
+          </strong>
+          {filter !== "all" ||
+          chosen.length > 0 ||
+          (signedIn && whose === "mine") ? (
+            <button
+              type="button"
+              onClick={() => {
+                setChosen([]);
+                setWhose("all");
+                setFilter("all");
+                field.current?.focus();
+              }}
+            >
+              Search all sessions in {space}
+            </button>
+          ) : q ? (
+            <span>Try another title, agent, owner or session ID.</span>
+          ) : null}
+        </div>
+      )}
+      {!paused && sessions.isError && (
         <div className={styles.empty}>
           Could not load sessions.{" "}
           <button
@@ -291,13 +432,13 @@ function Results({
         </div>
       )}
       <footer className={styles.foot}>
-        {sessions.hasNextPage && !sessions.isError && (
+        {!paused && sessions.hasNextPage && !sessions.isError && (
           <button
             type="button"
-            disabled={sessions.isFetchingNextPage}
+            disabled={sessions.isFetching}
             onClick={() => sessions.fetchNextPage()}
           >
-            {sessions.isFetchingNextPage ? "Loading…" : "Load older sessions"}
+            {sessions.isFetchingNextPage ? "Loading…" : "Show more results"}
           </button>
         )}
         <span>

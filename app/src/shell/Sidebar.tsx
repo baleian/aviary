@@ -11,7 +11,6 @@ import { useSpace } from "./queries.ts";
 import { useArea, useSettings } from "./settings.ts";
 import styles from "./Sidebar.module.css";
 import { SpaceSwitcher } from "./SpaceSwitcher.tsx";
-import { SessionFinder } from "../surfaces/chat/SessionFinder.tsx";
 import { SessionList } from "../surfaces/chat/SessionList.tsx";
 import { Who } from "./Who.tsx";
 
@@ -61,13 +60,12 @@ export function Sidebar({ close }: { close?: () => void }) {
       </div>
       <Nav collapsed={collapsed} />
       {space && inApp && (
-        <SessionFinder
+        <SessionList
           key={space.name}
           space={space.name}
           collapsed={collapsed}
         />
       )}
-      {!collapsed && inApp && <SessionList />}
       <Who collapsed={collapsed} />
     </aside>
   );

@@ -1,4 +1,8 @@
-import { useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
+import {
+  useQuery,
+  useQueryClient,
+  useSuspenseQuery,
+} from "@tanstack/react-query";
 import { type ErrorComponentProps, useParams } from "@tanstack/react-router";
 import {
   ArrowDown,
@@ -20,7 +24,7 @@ import {
 import type { ActionPayload } from "@a2ui/web_core";
 import type { Sent } from "../../client/a2a.ts";
 import { ended } from "../../client/turn.ts";
-import type { Turn } from "../../client/api.ts";
+import { type Turn, waitingTurn } from "../../client/api.ts";
 import { Notice } from "../../shell/Notice.tsx";
 import { Failure } from "../../shell/notices.tsx";
 import {
@@ -46,7 +50,7 @@ import { Composer } from "./Composer.tsx";
 import styles from "./Conversation.module.css";
 import { useReadying, useSessionEvents } from "./events.ts";
 import { forkable, useFork, useForking } from "./fork.ts";
-import { sessionQuery, turnsQuery } from "./queries.ts";
+import { requestQuery, sessionQuery, turnsQuery } from "./queries.ts";
 import { Servers } from "./Servers.tsx";
 import { SessionTitle } from "./SessionTitle.tsx";
 import { useTurns } from "./turns.ts";
@@ -68,6 +72,15 @@ export function Conversation() {
   const agent = agents.find((other) => other.id === session.agent_id);
   const talk = useTalk();
   const { turns, read, shown } = useTurns(id);
+  const waiting = waitingTurn(session);
+  // A long queue can push the request off the first page of history.
+  // Show it above the gap until the history reaches it.
+  const missing = !!waiting && !shown.some((turn) => turn.id === waiting);
+  const request = useQuery({
+    ...requestQuery(talk, session),
+    enabled: missing,
+  });
+  const pinned = missing ? request.data : undefined;
   useSessionEvents(space, session);
   const readying = useReadying(id);
 
@@ -206,9 +219,18 @@ export function Conversation() {
   // Those who act in the session send to it. No one sends to a session
   // that has ended.
   const mine = actsIn(me, session);
-  const running = shown.find((turn) => turn.state === "running");
+  // On entry, land on the request instead of the queue behind it. Later
+  // events leave the reader's scroll position alone.
+  const opened = useRef<string | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (opened.current === id || (missing && request.isPending)) return;
+    opened.current = id;
+    if (mine && waiting && waiting !== newest?.id && atEnd.current)
+      jump(waiting, true);
+  });
+  const running = pinned ?? shown.find((turn) => turn.state === "running");
   const current = running && activity(running);
-  const busy = shown.some((turn) => !ended(turn));
+  const busy = !!waiting || shown.some((turn) => !ended(turn));
   // The newest turn forks the session from it, unless a fork of it is
   // being made.
   const { mutate: forkSession } = useFork(space);
@@ -422,6 +444,27 @@ export function Conversation() {
           }}
         >
           <div className={styles.column}>
+            {pinned && (
+              <TurnView
+                turn={pinned}
+                mine={!pinned.sender || pinned.sender.subject === me.subject}
+                agent={agent?.name ?? "the agent"}
+                left={left.get(pinned.id)}
+                onCancel={mine ? stop : undefined}
+                onAnswer={mine ? answer : undefined}
+                onAct={mine ? act : undefined}
+                onReply={mine ? reply : undefined}
+              />
+            )}
+            {missing && request.isError && (
+              <button
+                type="button"
+                className={styles.earlier}
+                onClick={() => request.refetch()}
+              >
+                Retry loading request
+              </button>
+            )}
             {turns.hasNextPage && (
               <button
                 // Seen anew after each page, in case it is still in view.

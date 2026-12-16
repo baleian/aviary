@@ -1,6 +1,13 @@
 // The sessions of the example installation, and what was said in them.
 // Their times are counted back from now, so that some are of today.
-import type { Item, Person, Session, ToolCall, Turn } from "../client/api.ts";
+import {
+  type Item,
+  type Person,
+  type Session,
+  type ToolCall,
+  type Turn,
+  waitingTurn,
+} from "../client/api.ts";
 import { ended } from "../client/turn.ts";
 import { forbidden, type Handler, notFound, refused } from "./answer.ts";
 import { changed, follow, tell } from "./events.ts";
@@ -558,6 +565,7 @@ export const sessions: Session[] = Object.entries(opened).flatMap(
                 }),
             }
           : { sandbox: last.state === "running" ? "awake" : "asleep" }),
+        ...(last.waiting && { waiting_turn_id: last.id }),
         last_turn: {
           id: last.id,
           seq: last.seq,
@@ -774,11 +782,39 @@ function serve(
 // that it names.
 function paged(of: Session[], asked: URLSearchParams): Response {
   const [at, last] = (asked.get("before") ?? "").split(",");
+  const text = asked.get("q")?.trim().toLowerCase();
+  const statuses = asked.getAll("status");
   const page = of
-    .filter(
-      (session) =>
-        asked.get("mine") !== "true" || session.owner?.subject === me.subject,
-    )
+    .filter((session) => {
+      const mine =
+        session.owner?.issuer === me.issuer &&
+        session.owner?.subject === me.subject;
+      if (asked.get("mine") === "true" && !mine) return false;
+      const waiting = waitingTurn(session);
+      if (
+        asked.get("needs_response") === "true" &&
+        (!waiting || !(me.admin || me.kind === "anyone" || mine))
+      )
+        return false;
+      if (statuses.length) {
+        if (session.ended_at) return false;
+        const state = session.last_turn?.state;
+        const status = waiting
+          ? "waiting"
+          : state === "running" || state === "queued" || state === "failed"
+            ? state
+            : "idle";
+        if (!statuses.includes(status)) return false;
+      }
+      if (!text) return true;
+      const agent = agents.find((other) => other.id === session.agent_id);
+      return (
+        session.id.toLowerCase().endsWith(text) ||
+        [session.title, session.owner?.name, agent?.name].some((field) =>
+          field?.toLowerCase().includes(text),
+        )
+      );
+    })
     .filter(
       (session) =>
         !asked.has("ended") ||

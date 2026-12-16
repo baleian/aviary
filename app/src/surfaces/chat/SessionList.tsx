@@ -1,9 +1,10 @@
+import { Dialog } from "@base-ui/react/dialog";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { Link, useNavigate, useParams } from "@tanstack/react-router";
-import { Archive, ArrowRight, CircleStop, Trash2 } from "lucide-react";
+import { Link, useParams } from "@tanstack/react-router";
+import { Archive, CircleStop, Trash2 } from "lucide-react";
 import { useState } from "react";
-import type { Me, Session } from "../../client/api.ts";
-import { useApi, useMe, useSpace } from "../../shell/queries.ts";
+import type { Session } from "../../client/api.ts";
+import { useApi, useMe } from "../../shell/queries.ts";
 import { actsIn } from "../../shell/roles.ts";
 import { useSettings } from "../../shell/settings.ts";
 import { Dot } from "../../ui/Dot.tsx";
@@ -20,14 +21,34 @@ import { sessionTitle, stateLabels, stateOf } from "../overview/counts.ts";
 import { AgentFilter } from "./AgentFilter.tsx";
 import { Ending } from "./Ending.tsx";
 import { forkable, forkTitle, useFork, useForking } from "./fork.ts";
-import { sessionsQuery } from "./queries.ts";
+import { listedSessions, sessionsQuery } from "./queries.ts";
+import { SessionFinder, type SessionSearch } from "./SessionFinder.tsx";
 import styles from "./SessionList.module.css";
 import { SessionState } from "./SessionState.tsx";
+
+const preview = 5;
 
 const whose = [
   { value: "mine", name: "Mine" },
   { value: "all", name: "All" },
 ] as const;
+
+// Both entry points share one search dialog for this space.
+export function SessionList({
+  space,
+  collapsed,
+}: {
+  space: string;
+  collapsed: boolean;
+}) {
+  const [finder] = useState(() => Dialog.createHandle<SessionSearch>());
+  return (
+    <>
+      <SessionFinder handle={finder} space={space} collapsed={collapsed} />
+      {!collapsed && <Sessions space={space} finder={finder} />}
+    </>
+  );
+}
 
 // The sessions of the space in the sidebar that have not ended: those that
 // wait for a person first, and then by the day of their newest message. It
@@ -36,15 +57,14 @@ const whose = [
 // those that have ended. A menu on a session's line forks the session, and
 // ends it, or deletes what is kept of one that has ended. A fork is on the
 // list while the server makes it.
-export function SessionList() {
-  const space = useSpace();
-  if (!space) return null;
-  return <Sessions key={space.name} space={space.name} />;
-}
-
-function Sessions({ space }: { space: string }) {
+function Sessions({
+  space,
+  finder,
+}: {
+  space: string;
+  finder: Dialog.Handle<SessionSearch>;
+}) {
   const api = useApi();
-  const navigate = useNavigate();
   const current = useParams({
     strict: false,
     select: (params) => params.session,
@@ -66,7 +86,12 @@ function Sessions({ space }: { space: string }) {
   const sessions = useInfiniteQuery(
     sessionsQuery(api, space, mine, chosen, archived ? "ended" : "open"),
   );
-  const listed = sessions.data?.pages.flatMap((page) => page.sessions) ?? [];
+  const requests = useInfiniteQuery({
+    ...sessionsQuery(api, space, mine, chosen, "open", { needsResponse: true }),
+    enabled: !archived,
+  });
+  const waiting = archived ? [] : listedSessions(requests.data);
+  const listed = listedSessions(sessions.data);
   // The session that the person is asked about before it is ended or
   // deleted. What was asked stays as the question closes.
   const [asked, setAsked] = useState<{
@@ -85,10 +110,9 @@ function Sessions({ space }: { space: string }) {
           names.has(session.agent_id) &&
           (!chosen.length || chosen.includes(session.agent_id)),
       );
-  const grouped = groups(listed, me);
-  const waiting = grouped.find(([name]) => name === "Needs you")?.[1] ?? [];
-  const next =
-    waiting[waiting.findIndex((s) => s.id === current) + 1] ?? waiting[0];
+  const position = waiting.findIndex((s) => s.id === current);
+  const grouped = groups(listed, waiting, position);
+  const hidden = waiting.length - preview;
   if (coming.length > 0 && !grouped.some(([name]) => name === "Today")) {
     grouped.splice(grouped[0]?.[0] === "Needs you" ? 1 : 0, 0, ["Today", []]);
   }
@@ -146,11 +170,29 @@ function Sessions({ space }: { space: string }) {
           </button>
         </p>
       )}
-      {sessions.isSuccess && listed.length === 0 && coming.length === 0 && (
+      {!archived && requests.isError && (
         <p className={styles.note}>
-          {archived ? "No archived sessions" : "No sessions"}
+          Could not load requests.{" "}
+          <button
+            type="button"
+            onClick={() =>
+              requests.isFetchNextPageError
+                ? requests.fetchNextPage()
+                : requests.refetch()
+            }
+          >
+            Try again
+          </button>
         </p>
       )}
+      {sessions.isSuccess &&
+        listed.length === 0 &&
+        coming.length === 0 &&
+        (archived || (requests.isSuccess && !waiting.length)) && (
+          <p className={styles.note}>
+            {archived ? "No archived sessions" : "No sessions"}
+          </p>
+        )}
       {grouped.map(([name, group]) => (
         <section
           key={name}
@@ -161,27 +203,21 @@ function Sessions({ space }: { space: string }) {
             {name}
             {name === "Needs you" && (
               <>
-                <span
-                  className={styles.total}
-                  title="Requests in the sessions loaded so far"
-                >
-                  {group.length}
+                <span className={styles.total}>
+                  {waiting.length}
+                  {requests.hasNextPage && "+"}
                 </span>
-                {next && next.id !== current && (
-                  <Tooltip label="Open next request">
-                    <button
-                      type="button"
-                      className={styles.next}
-                      onClick={() =>
-                        navigate({
-                          to: "/s/$space/chat/$session",
-                          params: { space, session: next.id },
-                        })
-                      }
-                    >
-                      Next <Icon glyph={ArrowRight} size={13} />
-                    </button>
-                  </Tooltip>
+                {hidden > 0 && (
+                  <Dialog.Trigger
+                    handle={finder}
+                    payload={{ filter: "needs", agents: chosen }}
+                    className={styles.moreRequests}
+                    title="Find all sessions that need your response"
+                  >
+                    {requests.hasNextPage
+                      ? `${hidden}+ more`
+                      : `+${hidden} more`}
+                  </Dialog.Trigger>
                 )}
               </>
             )}
@@ -326,7 +362,8 @@ function More({
                   run: () => onAsk("delete"),
                 },
               ]
-            : !session.last_turn || session.last_turn.ended_at
+            : !session.waiting_turn_id &&
+                (!session.last_turn || session.last_turn.ended_at)
               ? [
                   {
                     name: "End session",
@@ -343,20 +380,25 @@ function More({
 
 // The sessions in groups, in their order: those that wait for the person
 // to answer, today's, yesterday's, and the rest.
-function groups(sessions: Session[], me: Me): [string, Session[]][] {
+function groups(
+  sessions: Session[],
+  waiting: Session[],
+  position: number,
+): [string, Session[]][] {
   const named = new Map<string, Session[]>();
+  const pinned = new Set(waiting.map(({ id }) => id));
+  if (waiting.length) {
+    const visible = waiting.slice(0, preview);
+    if (position >= preview) visible[preview - 1] = waiting[position]!;
+    named.set("Needs you", visible);
+  }
   for (const session of sessions) {
+    if (pinned.has(session.id)) continue;
     const days = daysAgo(session.active_at);
-    // A session of someone else waits for them.
-    const name =
-      stateOf(session, actsIn(me, session)) === "needs"
-        ? "Needs you"
-        : days <= 0
-          ? "Today"
-          : days === 1
-            ? "Yesterday"
-            : "Earlier";
-    named.set(name, [...(named.get(name) ?? []), session]);
+    const name = days <= 0 ? "Today" : days === 1 ? "Yesterday" : "Earlier";
+    const group = named.get(name);
+    if (group) group.push(session);
+    else named.set(name, [session]);
   }
   return ["Needs you", "Today", "Yesterday", "Earlier"].flatMap((name) =>
     named.has(name) ? [[name, named.get(name)!] as [string, Session[]]] : [],

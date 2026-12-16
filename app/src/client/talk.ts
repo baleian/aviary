@@ -57,6 +57,12 @@ export class Talk {
     return this.#turns.get(session) ?? none;
   }
 
+  // Read one request directly, even if newer messages fill the latest page.
+  async request(agent: string, id: string, signal: AbortSignal) {
+    const turn = await this.#a2a.turn(agent, id, signal);
+    return turn?.waiting ? turn : null;
+  }
+
   // Sends the message to the agent's session, and follows the turn. It
   // resolves once the server has taken the message, and rejects if the
   // server did not take it.

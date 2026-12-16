@@ -180,6 +180,15 @@ export interface Person {
   name?: string;
 }
 
+export type SessionStatus =
+  "waiting" | "running" | "queued" | "failed" | "idle";
+
+export interface SessionFilters {
+  q?: string;
+  status?: readonly SessionStatus[];
+  needsResponse?: boolean;
+}
+
 // A session: a conversation with an agent, in a sandbox of its own.
 export interface Session {
   id: string;
@@ -199,10 +208,20 @@ export interface Session {
   // kept, from which it can be forked.
   snapshot_until?: string;
   last_turn?: TurnState;
+  // The turn to answer can be older than the last message in the queue.
+  waiting_turn_id?: string;
   // The MCP servers that the session's next turns use: its agent's, but
   // for those that the session turned on or off for itself.
   mcp_servers?: { id: string; name: string }[];
   usage?: Usage;
+}
+
+export function waitingTurn(session: Session): string | undefined {
+  if (session.ended_at) return;
+  return (
+    session.waiting_turn_id ??
+    (session.last_turn?.waiting ? session.last_turn.id : undefined)
+  );
 }
 
 // A turn of a session, without what was said and done in it.
@@ -578,7 +597,7 @@ export class Api {
   // only those that have not.
   async sessions(
     space: string,
-    page: {
+    page: SessionFilters & {
       before?: Session;
       mine?: boolean;
       agents?: readonly string[];
@@ -593,6 +612,9 @@ export class Api {
     if (page.mine) query.set("mine", "true");
     if (page.ended !== undefined) query.set("ended", String(page.ended));
     for (const agent of page.agents ?? []) query.append("agent", agent);
+    if (page.q) query.set("q", page.q);
+    for (const status of page.status ?? []) query.append("status", status);
+    if (page.needsResponse) query.set("needs_response", "true");
     if (page.before) {
       query.set("before", `${page.before.active_at},${page.before.id}`);
     }

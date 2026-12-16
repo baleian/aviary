@@ -80,6 +80,33 @@ test("lists the sessions of a space a page at a time", async () => {
   );
 });
 
+test("passes literal search text, repeated statuses and the response filter before the cursor", async () => {
+  const { send, requests } = answering(() => Response.json({ sessions: [] }));
+  const api = new Api("http://api.test", send);
+  const before = {
+    id: "last",
+    active_at: "2026-12-15T11:00:00Z",
+    agent_id: "review",
+    created_at: "2026-12-15T10:00:00Z",
+  };
+  await api.sessions("team a", {
+    before,
+    agents: ["review", "docs"],
+    mine: true,
+    ended: false,
+    q: "한글 %_&+",
+    status: ["queued", "running"],
+    needsResponse: true,
+  });
+  const url = new URL(requests[0]!.url);
+  expect(url.pathname).toBe("/v1/spaces/team%20a/sessions");
+  expect(url.searchParams.getAll("status")).toEqual(["queued", "running"]);
+  expect(url.searchParams.getAll("agent")).toEqual(["review", "docs"]);
+  expect(url.searchParams.get("q")).toBe("한글 %_&+");
+  expect(url.searchParams.get("needs_response")).toBe("true");
+  expect(url.searchParams.get("before")).toBe(before.active_at + ",last");
+});
+
 test("lists the turns of a session a page at a time", async () => {
   const turns = [
     {

@@ -16,7 +16,7 @@ import { actsIn } from "../../shell/roles.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { Button } from "../../ui/Button.tsx";
 import { agentsQuery } from "../agents/queries.ts";
-import { sessionsQuery } from "../chat/queries.ts";
+import { listedSessions, sessionsQuery } from "../chat/queries.ts";
 import { Activity } from "./Activity.tsx";
 import { AgentTicks } from "./AgentTicks.tsx";
 import { type Counted, counted } from "./counts.ts";
@@ -33,7 +33,12 @@ export function Overview() {
   const me = useMe();
   const agents = useSuspenseQuery(agentsQuery(api, space));
   const read = useInfiniteQuery(sessionsQuery(api, space, false, [], "both"));
-  const sessions = (read.data?.pages ?? []).flatMap((page) => page.sessions);
+  const sessions = listedSessions(read.data);
+  const requests = useInfiniteQuery(
+    sessionsQuery(api, space, false, [], "open", { needsResponse: true }),
+  );
+  const needing = listedSessions(requests.data);
+  const pending = `${needing.length}${requests.hasNextPage ? "+" : ""}`;
   const { hasNextPage, isFetching, isError, fetchNextPage } = read;
   useEffect(() => {
     if (hasNextPage && !isFetching && !isError && sessions.length < most)
@@ -50,19 +55,11 @@ export function Overview() {
   const sum = (of: (row: Counted) => number) =>
     rows.reduce((total, row) => total + of(row), 0);
   const names = new Map(agents.data.map((agent) => [agent.id, agent.name]));
-  const needing = sessions
-    .filter(
-      (session) =>
-        names.has(session.agent_id) &&
-        !session.ended_at &&
-        session.last_turn?.waiting,
-    )
-    .filter(acts)
-    .toReversed();
   const refresh = () => {
     setNow(new Date());
     void agents.refetch();
     void read.refetch();
+    void requests.refetch();
   };
   const loading = read.isPending || (!read.data && read.isError);
   const queued = sum((row) => row.queued);
@@ -78,15 +75,15 @@ export function Overview() {
               {hasNextPage && (
                 <>
                   {" "}
-                  · Open counts include all sessions. Other metrics cover the
-                  latest {sessions.length} sessions.
+                  · Agent workload covers the latest {sessions.length} sessions.
+                  Open counts and requests cover the whole space.
                 </>
               )}
             </>
           }
           tools={
             <Button
-              disabled={isFetching || agents.isFetching}
+              disabled={isFetching || agents.isFetching || requests.isFetching}
               onClick={refresh}
             >
               <Icon glyph={RefreshCw} size={14} />
@@ -94,9 +91,12 @@ export function Overview() {
             </Button>
           }
         />
-        {(isError || agents.isError) && (
+        {(isError || agents.isError || requests.isError) && (
           <p role="alert" className={styles.error}>
-            Some session data is unavailable. Refresh to try again.
+            {requests.isError
+              ? "Could not load pending requests."
+              : "Some session data is unavailable."}{" "}
+            Refresh to try again.
           </p>
         )}
         <div className={styles.stats}>
@@ -118,11 +118,15 @@ export function Overview() {
           />
           <Stat
             name="Awaiting you"
-            count={needing.length}
-            loading={loading}
+            count={pending}
+            loading={!requests.data}
             glyph={Inbox}
             tone="needs"
-            note={others ? `${others} waiting on others` : "Pending replies"}
+            note={
+              !loading && others
+                ? `${others} waiting on others`
+                : "Pending replies"
+            }
             review={
               needing.length
                 ? () => {
@@ -152,7 +156,19 @@ export function Overview() {
         <div className={styles.beside}>
           {needing.length > 0 && (
             <div tabIndex={-1} ref={attention}>
-              <Needing space={space} sessions={needing} names={names} />
+              <Needing
+                key={space}
+                space={space}
+                sessions={needing}
+                names={names}
+                count={pending}
+                more={
+                  requests.hasNextPage
+                    ? () => requests.fetchNextPage()
+                    : undefined
+                }
+                fetching={requests.isFetching}
+              />
             </div>
           )}
           <Activity
@@ -179,7 +195,7 @@ function Stat({
   review,
 }: {
   name: string;
-  count: number;
+  count: number | string;
   loading: boolean;
   glyph: LucideIcon;
   tone: string;

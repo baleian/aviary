@@ -186,6 +186,9 @@ function keep(turn: Turn): Turn {
     : "asleep";
   const { message: _, items: __, sender: ___, ...last } = newest;
   session.last_turn = last;
+  const waiting = told.find((other) => other.waiting && !ended(other));
+  if (waiting) session.waiting_turn_id = waiting.id;
+  else delete session.waiting_turn_id;
   changed(session);
   return turn;
 }

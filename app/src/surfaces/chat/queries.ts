@@ -4,7 +4,16 @@ import {
   type QueryClient,
   queryOptions,
 } from "@tanstack/react-query";
-import { type Api, type Me, pageSize, type Session } from "../../client/api.ts";
+import {
+  type Api,
+  type Me,
+  pageSize,
+  type Session,
+  type SessionFilters,
+  waitingTurn,
+} from "../../client/api.ts";
+import type { Talk } from "../../client/talk.ts";
+import { owns } from "../../shell/roles.ts";
 
 // A page of a list of sessions, and whether the list has more after it.
 interface Page {
@@ -25,20 +34,34 @@ export const sessionsQuery = (
   mine: boolean,
   agents: readonly string[] = [],
   which: Which = "open",
-) =>
-  infiniteQueryOptions({
+  filters: SessionFilters = {},
+) => {
+  const q = filters.q?.trim();
+  const filter: SessionFilters = {
+    ...(q && { q }),
+    ...(filters.status?.length && {
+      status: [...new Set(filters.status)].sort(),
+    }),
+    ...(filters.needsResponse && { needsResponse: true }),
+  };
+  return infiniteQueryOptions({
     // The agents of a list are in the order of their IDs, in whatever
     // order they were chosen.
     queryKey: [
       "sessions",
-      agents.length > 0
-        ? { space, mine, which, agents: agents.toSorted() }
-        : { space, mine, which },
-    ],
+      {
+        space,
+        mine,
+        which,
+        ...(agents.length > 0 && { agents: agents.toSorted() }),
+        ...(Object.keys(filter).length > 0 && { filter }),
+      },
+    ] as const,
     queryFn: async ({ pageParam, signal }): Promise<Page> => {
       const sessions = await api.sessions(
         space,
         {
+          ...filter,
           before: pageParam,
           mine,
           agents,
@@ -48,10 +71,39 @@ export const sessionsQuery = (
       );
       return { sessions, more: sessions.length === pageSize.sessions };
     },
+    // A search may produce many short-lived keys as the person types.
+    ...(q && { gcTime: 30000 }),
     initialPageParam: undefined as Session | undefined,
     getNextPageParam: (page, pages) =>
       page.more ? pages.flatMap((other) => other.sessions).at(-1) : undefined,
   });
+};
+
+// A session can move while the next page is in flight. Keep its newest entry.
+export function listedSessions(
+  data: InfiniteData<Page> | undefined,
+): Session[] {
+  const seen = new Set<string>();
+  return (
+    data?.pages
+      .flatMap((page) => page.sessions)
+      .filter(({ id }) => {
+        if (seen.has(id)) return false;
+        seen.add(id);
+        return true;
+      }) ?? []
+  );
+}
+
+export const requestQuery = (talk: Talk, session: Session) => {
+  const id = waitingTurn(session);
+  return queryOptions({
+    queryKey: ["waiting", session.id, id],
+    queryFn: ({ signal }) =>
+      id ? talk.request(session.agent_id, id, signal) : null,
+    enabled: !!id,
+  });
+};
 
 // The few sessions of an agent that got a message last, of those that
 // have not ended.
@@ -89,7 +141,7 @@ export function keepSession(
   if (queryClient.getQueryState(["session", session.id])) {
     queryClient.setQueryData(["session", session.id], session);
   }
-  const own = session.owner?.subject === me.subject;
+  const own = owns(me, session);
   for (const { queryKey } of queryClient
     .getQueryCache()
     .findAll({ queryKey: ["sessions"] })) {
@@ -99,7 +151,11 @@ export function keepSession(
       agents?: string[];
       mine: boolean;
       which: Which;
+      filter?: SessionFilters;
     };
+    // Only the server knows which sessions match a search or may be
+    // answered. The space stream refreshes these lists together.
+    if (of.filter) continue;
     if (of.space !== undefined && of.space !== space) continue;
     const listed =
       (of.agent === undefined || of.agent === session.agent_id) &&
@@ -118,6 +174,42 @@ export function keepSession(
       },
     );
   }
+}
+
+// Refresh filtered lists after a burst of events. Requests are rare. A
+// change to an unrelated session should not repeatedly fetch the inbox.
+export function refreshFilters(
+  client: QueryClient,
+  space: string,
+  changes: ReadonlyMap<string, Session>,
+) {
+  const waiting = [...changes.values()].some(waitingTurn);
+  void client.invalidateQueries({
+    queryKey: ["sessions", { space }],
+    predicate: (query) => {
+      const { filter } = query.queryKey[1] as { filter?: SessionFilters };
+      if (!filter) return false;
+      if (
+        !filter.needsResponse ||
+        waiting ||
+        query.state.fetchStatus === "fetching"
+      )
+        return true;
+      const data = query.state.data as InfiniteData<Page> | undefined;
+      return (
+        !data ||
+        data.pages.some((page) =>
+          page.sessions.some(({ id }) => changes.has(id)),
+        )
+      );
+    },
+  });
+  // A single turn can ask more than once, including on another surface.
+  if (waiting)
+    void client.invalidateQueries({
+      queryKey: ["waiting"],
+      predicate: ({ queryKey }) => changes.has(queryKey[1] as string),
+    });
 }
 
 // Forgets a session whose record is deleted: in the lists that were read,
@@ -141,6 +233,7 @@ export function dropSession(queryClient: QueryClient, id: string) {
   );
   queryClient.removeQueries({ queryKey: ["session", id] });
   queryClient.removeQueries({ queryKey: ["turns", id] });
+  queryClient.removeQueries({ queryKey: ["waiting", id] });
 }
 
 // Whether a comes before b in a list: the one that got a message later.

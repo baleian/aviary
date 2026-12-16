@@ -61,6 +61,9 @@ test("lists the sessions of the space: those that wait first, then by day", asyn
   expect(
     within(waiting).getAllByRole("img", { name: "Waits for an answer" }),
   ).toHaveLength(2);
+  expect(
+    within(waiting).queryByRole("button", { name: /more|next/i }),
+  ).toBeNull();
   // The newest message first.
   const groups = screen
     .getAllByRole("region")
@@ -575,22 +578,133 @@ test("ends a session from its line in the list, unless a turn of it goes on", as
   expect(within(going).queryByRole("button")).toBeNull();
 });
 
-test("opens the next actionable session and wraps without visiting another owner's requests", async () => {
+// Add newer requests before the two that already wait in this space.
+function withRequests(extra: number, openFirst = false) {
+  const first = sessions.find(
+    (s) => s.title === "웹훅 발송에 재시도와 백오프 넣기",
+  )!;
+  const length = sessions.length;
+  const newer = new Date().toISOString();
+  for (let n = 0; n < extra; n++) {
+    sessions.push({
+      ...first,
+      id: "request-" + n,
+      active_at: newer,
+      title: "Incoming " + n,
+    });
+  }
+  const page = open(
+    openFirst ? "/s/platform/chat/" + first.id : "/s/platform/agents",
+  );
+  return {
+    first,
+    history: page.history,
+    close() {
+      page.close();
+      sessions.splice(length);
+    },
+  };
+}
+
+test("keeps all five requests visible without offering more", async () => {
+  const page = withRequests(3);
+  try {
+    const group = within(
+      await screen.findByRole("region", { name: "Needs you" }),
+    );
+    expect(group.getAllByRole("link")).toHaveLength(5);
+    expect(group.queryByRole("button", { name: /more/i })).toBeNull();
+  } finally {
+    page.close();
+  }
+});
+
+test("opens the full Needs you search and counts only requests outside the sidebar preview", async () => {
   const user = userEvent.setup();
-  open("/s/platform/agents");
-  await user.click(await screen.findByRole("radio", { name: "All" }));
-  await sidebar().findByText(/Migrate cron jobs/);
-  const next = () =>
-    sidebar().getByRole("button", { name: "Open next request" });
-  const webhook = "웹훅 발송에 재시도와 백오프 넣기";
-  await user.click(next());
-  await screen.findByRole("region", { name: webhook });
-  await user.click(next());
-  await screen.findByRole("region", {
-    name: "Rotate the staging DB credentials",
-  });
-  await user.click(next());
-  expect(await screen.findByRole("region", { name: webhook })).toBeTruthy();
+  const second = sessions.find(
+    (s) => s.title === "Rotate the staging DB credentials",
+  )!;
+  const page = withRequests(49, true);
+  const { first } = page;
+  try {
+    await screen.findByRole("region", { name: first.title! });
+    const group = within(
+      await sidebar().findByRole("region", { name: "Needs you" }),
+    );
+    expect(group.getByText("50+")).toBeTruthy();
+    expect(group.getAllByRole("link")).toHaveLength(5);
+    expect(group.getByText(first.title!)).toBeTruthy();
+    const more = group.getByRole("button", { name: "45+ more" });
+    await user.click(more);
+    const picker = within(
+      await screen.findByRole("dialog", { name: "Find a session" }),
+    );
+    expect(
+      picker.getByRole("button", { name: "Needs you", pressed: true }),
+    ).toBeTruthy();
+    expect(
+      picker.getByRole("radio", { name: "Mine", checked: true }),
+    ).toBeTruthy();
+    expect(picker.getAllByRole("option")).toHaveLength(50);
+    await user.click(picker.getByRole("button", { name: "Show more results" }));
+    expect(await picker.findByText(second.title!)).toBeTruthy();
+    expect(picker.getByText("51 sessions")).toBeTruthy();
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(document.activeElement).toBe(more));
+    expect(page.history.location.pathname).toBe("/s/platform/chat/" + first.id);
+    expect(group.getByRole("button", { name: "+46 more" })).toBeTruthy();
+    expect(group.getAllByRole("link")).toHaveLength(5);
+  } finally {
+    page.close();
+  }
+});
+
+test("opens extra requests with the sidebar's scope and keeps changes local to search", async () => {
+  const user = userEvent.setup();
+  const page = withRequests(5);
+  try {
+    await user.click(await screen.findByRole("radio", { name: "All" }));
+    await sidebar().findByText(/Migrate cron jobs/);
+    await user.click(
+      sidebar().getByRole("combobox", { name: "Filter by agent" }),
+    );
+    await user.type(
+      await screen.findByPlaceholderText("Find an agent"),
+      "backend",
+    );
+    await user.click(screen.getByRole("option", { name: /backend-engineer/ }));
+    await user.keyboard("{Escape}");
+    const more = await sidebar().findByRole("button", { name: "+1 more" });
+    await user.click(more);
+    const picker = within(
+      await screen.findByRole("dialog", { name: "Find a session" }),
+    );
+    expect(
+      picker.getByRole("radio", { name: "All", checked: true }),
+    ).toBeTruthy();
+    expect(picker.getAllByRole("option")).toHaveLength(6);
+    expect(picker.queryByText(/Rotate the staging/)).toBeNull();
+    await user.click(
+      picker.getByRole("button", { name: "Clear agent filter" }),
+    );
+    expect(await picker.findByText(/Rotate the staging/)).toBeTruthy();
+    expect(picker.queryByText(/Migrate cron jobs/)).toBeNull();
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(document.activeElement).toBe(more));
+    await user.keyboard("{Control>}k{/Control}");
+    const again = within(
+      await screen.findByRole("dialog", { name: "Find a session" }),
+    );
+    expect(
+      again.getByRole("button", { name: "All sessions", pressed: true }),
+    ).toBeTruthy();
+    expect(await again.findByText(/Migrate cron jobs/)).toBeTruthy();
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(document.activeElement).toBe(more));
+    expect(sidebar().queryByText(/Rotate the staging/)).toBeNull();
+  } finally {
+    page.close();
+  }
 });
 
 test("switches sessions from the keyboard, respects ownership, and returns to the draft on Escape", async () => {
@@ -623,14 +737,14 @@ test("switches sessions from the keyboard, respects ownership, and returns to th
   const again = await summon();
   const target = sessions.find((s) => s.title === "결제 모듈 타입 오류 정리")!;
   await user.type(again.getByRole("combobox"), target.id);
-  expect(again.getAllByRole("option")).toHaveLength(1);
+  expect(await again.findAllByRole("option")).toHaveLength(1);
   await user.keyboard("{Enter}");
   await waitFor(() =>
     expect(history.location.pathname).toBe(`/s/platform/chat/${target.id}`),
   );
 });
 
-test("only searches the pages loaded until asked for more, including sessions with no title", async () => {
+test("searches all history by owner, then scopes the search to archived or open sessions", async () => {
   const user = userEvent.setup();
   open("/s/platform/agents");
   await user.click(
@@ -640,20 +754,67 @@ test("only searches the pages loaded until asked for more, including sessions wi
     await screen.findByRole("dialog", { name: "Find a session" }),
   );
   await user.click(picker.getByRole("radio", { name: "All" }));
-  const older = await picker.findByRole("button", {
-    name: "Load older sessions",
-  });
+  await picker.findByRole("button", { name: "Show more results" });
   const field = picker.getByRole("combobox");
   await user.type(field, "ci-bot");
-  const before = picker.getAllByRole("option").length;
-  expect(before).toBeGreaterThan(0);
-  await user.click(older);
+  expect(
+    await picker.findByRole("option", { name: /Nightly regression/ }),
+  ).toBeTruthy();
+  await user.click(
+    picker.getByRole("button", { name: "More session statuses" }),
+  );
+  await user.click(await screen.findByRole("menuitem", { name: "Open" }));
   await waitFor(() => expect(picker.getAllByRole("option")).toHaveLength(40));
-  expect(before).toBeLessThan(40);
+  expect(
+    picker.queryByRole("button", { name: "Show more results" }),
+  ).toBeNull();
   await user.click(picker.getByRole("button", { name: "Archived" }));
   expect(
     await picker.findByRole("option", { name: /Nightly regression/ }),
   ).toBeTruthy();
+});
+
+test("cancels a pending search and combines its replacement with the active states", async () => {
+  const user = userEvent.setup();
+  let pending: AbortSignal | null | undefined;
+  const requests: URLSearchParams[] = [];
+  open("/s/platform/agents", {
+    send: (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/sessions") && url.searchParams.has("q")) {
+        requests.push(url.searchParams);
+        if (url.searchParams.get("q") === "hold") {
+          pending = init?.signal;
+          return new Promise<Response>((_, reject) =>
+            pending?.addEventListener("abort", () => reject(pending?.reason), {
+              once: true,
+            }),
+          );
+        }
+      }
+      return exampleFetch(input, init);
+    },
+  });
+  await user.click(
+    await screen.findByRole("button", { name: "Find a session" }),
+  );
+  const picker = within(
+    await screen.findByRole("dialog", { name: "Find a session" }),
+  );
+  await user.click(picker.getByRole("button", { name: "Active" }));
+  const field = picker.getByRole("combobox");
+  await user.type(field, "hold");
+  await waitFor(() => expect(pending?.aborted).toBe(false));
+  await user.clear(field);
+  await user.type(field, "FLAKY");
+  expect(
+    await picker.findByRole("option", { name: /flaky.*Queued/ }),
+  ).toBeTruthy();
+  expect(pending?.aborted).toBe(true);
+  expect(requests.at(-1)?.getAll("status")).toEqual(["queued", "running"]);
+  expect(requests.at(-1)?.get("q")).toBe("FLAKY");
+  expect(requests.at(-1)?.has("before")).toBe(false);
+  expect(picker.queryByText("Search unavailable")).toBeNull();
 });
 
 test("keeps the chosen agent with the draft and asks before dropping its uploads", async () => {

@@ -1,4 +1,4 @@
-import type { Agent, Session } from "../../client/api.ts";
+import { type Agent, type Session, waitingTurn } from "../../client/api.ts";
 import { daysAgo } from "../../ui/when.ts";
 
 // How a session is, for an overview: it waits for the person's answer or
@@ -27,7 +27,7 @@ export function sessionTitle(session: Session) {
 export function stateOf(session: Session, acts: boolean): State {
   if (session.ended_at) return "ended";
   const turn = session.last_turn;
-  if (turn?.waiting) return acts ? "needs" : "waits";
+  if (waitingTurn(session)) return acts ? "needs" : "waits";
   if (turn?.state === "running") return "running";
   if (turn?.state === "queued") return "queued";
   if (turn?.state === "failed") return "failed";
