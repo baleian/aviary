@@ -134,5 +134,5 @@ func (a *api) nameOf(ctx context.Context) string {
 // owner and administrators. Each turn runs as its sender. Whoever sees the
 // agent reads its sessions.
 func (a *api) mayActIn(ctx context.Context, session store.Session) bool {
-	return !a.signingIn() || callerOf(ctx).admin || (!session.Owner.IsZero() && session.Owner == personOf(ctx))
+	return a.everything(ctx) || (!session.Owner.IsZero() && session.Owner == personOf(ctx))
 }

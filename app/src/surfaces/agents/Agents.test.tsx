@@ -349,3 +349,56 @@ test("pages through a busy agent's sessions without losing the agent filter", as
     history.queryByRole("button", { name: "Load more sessions" }),
   ).toBeNull();
 });
+
+test("shares one period and one workload snapshot between the directory, detail and overview", async () => {
+  const user = userEvent.setup();
+  const since: string[] = [];
+  open("/s/platform/agents", {
+    send: (input, init) => {
+      const url = new URL(String(input));
+      if (
+        url.pathname.endsWith("/sessions/stats") &&
+        url.searchParams.has("since")
+      )
+        since.push(url.searchParams.get("since")!);
+      return exampleFetch(input, init);
+    },
+  });
+  const directory = within(
+    await screen.findByRole("region", { name: "Agents" }),
+  );
+  await user.click(directory.getByRole("combobox", { name: "Sort agents" }));
+  await user.click(
+    await screen.findByRole("option", { name: "Most requests" }),
+  );
+  await waitFor(() =>
+    expect(
+      directory.getAllByRole("listitem")[0]!.querySelector("b")?.textContent,
+    ).toBe("incident-scribe"),
+  );
+  const qa = () => directory.getByRole("link", { name: /^qa-runner/ });
+  const requests = (node: HTMLElement) =>
+    Number(within(node).getByText("Requests").nextElementSibling!.textContent);
+  expect(requests(qa())).toBe(2);
+  await user.click(qa());
+  const detail = within(
+    await screen.findByRole("region", { name: "qa-runner" }),
+  );
+  const workload = detail.getByRole("region", { name: "Agent workload" });
+  expect(requests(workload)).toBe(2);
+  await user.click(within(workload).getByRole("radio", { name: "30 days" }));
+  await waitFor(() => expect(requests(workload)).toBeGreaterThan(20));
+  expect(requests(qa())).toBe(requests(workload));
+  expect(
+    directory.getByRole("radio", { name: "30 days", checked: true }),
+  ).toBeTruthy();
+  await user.click(sidebar().getByRole("link", { name: "Overview" }));
+  const overview = within(
+    await screen.findByRole("region", { name: "Overview" }),
+  );
+  expect(
+    overview.getByRole("radio", { name: "30 days", checked: true }),
+  ).toBeTruthy();
+  expect(since).toHaveLength(2);
+  expect(Date.parse(since[1]!)).toBeLessThan(Date.parse(since[0]!));
+});

@@ -11,6 +11,8 @@ a context over [A2A](./a2a.md), and its ID is that context's.
 | --- | --- |
 | `GET /v1/agents/{agent}/sessions` | Lists the agent's sessions, newest first: `{"sessions": […]}`. |
 | `GET /v1/spaces/{space}/sessions` | Lists the sessions of the space's agents, as the list of an agent's sessions does. |
+| `GET /v1/spaces/{space}/sessions/recent` | Lists [recent sessions per agent](#recent-sessions-per-agent) in one request. |
+| `GET /v1/spaces/{space}/sessions/stats` | Returns [session statistics](#session-statistics) for the space and each selected agent. |
 | `GET /v1/sessions/{session}` | Returns the session. |
 | `PUT /v1/sessions/{session}` | Gives the session the body's `title`, of at most 200 characters, or takes its title away if it is empty, and returns the session. The body is a session, of which only `title` counts. |
 | `GET /v1/sessions/{session}/turns` | Lists the session's [turns](#turns), newest first, with what was said and done in each: `{"turns": […]}`. |
@@ -43,6 +45,24 @@ one. Where callers sign in, `mine=true` lists only the caller's own.
 only those that have. The list of a space's sessions also takes `agent`, the
 ID of one of the space's agents, and lists only that agent's sessions. Repeat
 it for more agents.
+
+Both lists apply these filters together before taking a page.
+
+| Query parameter | Which sessions it lists |
+| --- | --- |
+| `q` | The title, agent name or owner's display name contains the text, or the session ID ends with it. A full ID works too. The search ignores case and surrounding whitespace, treats `%` and `_` literally and leaves messages and tool output out of the search. |
+| `status` | Open sessions with this status. Repeat the parameter to include any of the named statuses. With `ended=true` the list is empty. |
+| `needs_response=true` | Open sessions waiting for an answer the caller may give. Where callers sign in, owners can answer in their sessions and administrators in any. `mine=true` still restricts an administrator to their own sessions. |
+
+A session is `waiting` while a turn waits for an answer, even if another
+message has since joined the queue. Otherwise the newest turn gives the
+session its status of `running`, `queued` or `failed`. All other open
+sessions are `idle`.
+
+For example, `?status=running&status=queued&q=release` finds running or
+queued sessions matching “release”. Use `?needs_response=true&order=active`
+to start with the most recently active sessions the caller can answer.
+Keep the same filters and order when passing `before` for the next page.
 
 With `order=active`, the lists have the sessions that were active last
 first, by their `active_at`, and `before` takes the `active_at` and the `id`
@@ -84,8 +104,75 @@ first page.
 | `forked_from` | For a [fork](#forks): the session that it was forked from, until that session's record is deleted. |
 | `snapshot_until` | For a session that has ended: until when the snapshot of its sandbox is kept, from which the session can be [forked](#forks). |
 | `last_turn` | The session's newest [turn](#turns), without `sender`, `message`, `items`, `incomplete` and what the agent forgot. |
+| `waiting_turn_id` | The ID of the turn that waits for an answer, if any. This can differ from `last_turn.id` when another message has joined the queue. |
 | `mcp_servers` | The [MCP servers](#mcp-servers) on for the session's next turns, each with its `id` and `name`. None once the session has ended. |
 | `usage` | The [usage](#turns) of the session's turns that have ended, summed, with `thought_tokens`, `cached_read_tokens` and `cached_write_tokens` once a turn reported them. |
+
+## Recent sessions per agent
+
+`GET /v1/spaces/{space}/sessions/recent` returns a `sessions` array grouped
+by agent ID. Each group contains up to `limit` sessions (1 to 20, default
+20), newest activity first. The `agent` and `mine` parameters work as for
+the space's session list. An agent with no sessions has no entries.
+
+Each entry gives the `id`, `agent_id`, optional `title`, `active_at`,
+`status` and `needs_response`. The status is one of the open session
+statuses above, `ended` for an archived session or `unknown` if the status
+is unavailable. Only a waiting session the caller can answer has
+`needs_response` set to true.
+
+## Session statistics
+
+`GET /v1/spaces/{space}/sessions/stats` takes the same `agent` and `mine`
+parameters as the space's session list. It returns the totals for that
+selection and a row for each selected agent, even those with no sessions.
+It reads all counts at `observed_at` in one database snapshot. There is no
+page limit.
+
+```json
+{
+  "observed_at": "2026-12-01T12:00:00Z",
+  "total": {
+    "open": 8, "waiting": 3, "needs_response": 2,
+    "running": 1, "queued": 1, "failed": 1, "idle": 2,
+    "last_active_at": "2026-12-01T11:58:00Z"
+  },
+  "agents": [
+    {
+      "agent_id": "0193a8b0-3e4f-7051-8c6d-7e8f9a0b1c2d",
+      "open": 8, "waiting": 3, "needs_response": 2,
+      "running": 1, "queued": 1, "failed": 1, "idle": 2,
+      "last_active_at": "2026-12-01T11:58:00Z"
+    }
+  ]
+}
+```
+
+Each open session counts toward one status. Of those in `waiting`,
+`needs_response` counts the ones the caller can answer. A client can use
+this number with the `needs_response=true` list without reading every page.
+`last_active_at` is the latest activity across open and archived sessions
+and is absent for an empty selection.
+
+Pass `since` and optionally `until` as RFC 3339 timestamps to include
+`period` in the total and each agent's row. The response gives both bounds.
+The interval includes `since` and excludes `until`, which defaults to
+`observed_at`. For example, pass `?since=2026-12-01T00:00:00Z` to count
+work since midnight UTC. The interval leaves the current status counts
+unchanged.
+
+| Field in `period` | What it counts |
+| --- | --- |
+| `ended_sessions` | Sessions that ended during the interval. |
+| `requests` | Original turns received during the interval. Three messages in the same session count as three requests. An answer that resumes a turn adds no request. |
+| `distinct_sessions` | Sessions that received at least one of those requests. |
+| `failed_requests`, `waiting_requests` | Those requests that have failed or are still awaiting an answer at observation time. |
+| `reported_requests` | Those requests that have ended with reported token usage, including a reported zero. |
+| `usage` | Sums of `total_tokens`, `input_tokens` and `output_tokens` for the reported requests. Absent when none reported usage. |
+
+The period covers retained records. Deleting a session removes its turns
+from these counts. Turns copied into a fork add no requests or token usage.
+Console and other A2A clients contribute to the same counts.
 
 ## Forks
 

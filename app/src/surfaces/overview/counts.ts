@@ -1,5 +1,10 @@
-import type { Agent, Session } from "../../client/api.ts";
-import { daysAgo } from "../../ui/when.ts";
+import {
+  type Agent,
+  type Session,
+  type SessionCounts,
+  type SessionSummary,
+  waitingTurn,
+} from "../../client/api.ts";
 
 // How a session is, for an overview: it waits for the person's answer or
 // for another's, a turn of it runs or waits in the queue, its newest turn
@@ -18,7 +23,7 @@ export const stateLabels: Record<State, string> = {
 };
 
 // A2A callers often leave titles empty. The suffix distinguishes their sessions.
-export function sessionTitle(session: Session) {
+export function sessionTitle(session: Pick<Session, "id" | "title">) {
   return session.title?.trim() || `Session · ${session.id.slice(-8)}`;
 }
 
@@ -27,102 +32,67 @@ export function sessionTitle(session: Session) {
 export function stateOf(session: Session, acts: boolean): State {
   if (session.ended_at) return "ended";
   const turn = session.last_turn;
-  if (turn?.waiting) return acts ? "needs" : "waits";
+  if (waitingTurn(session)) return acts ? "needs" : "waits";
   if (turn?.state === "running") return "running";
   if (turn?.state === "queued") return "queued";
   if (turn?.state === "failed") return "failed";
   return "idle";
 }
 
-// What goes on with an agent: how many of its sessions are in each state,
-// how many ended today, and when one of them was active last.
+// Recent sessions are links, independent of the period and of the exact
+// counters. Missing totals must never look like an idle agent.
 export interface Counted {
   agent: Agent;
-  sessions: { session: Session; state: State }[];
-  turns: number;
-  tokens?: number;
-  needs: number;
-  waits: number;
-  running: number;
-  queued: number;
-  idle: number;
-  failed: number;
-  unseen: number;
-  ended: number;
-  active?: string;
+  stats?: SessionCounts;
+  sessions: SessionSummary[];
 }
 
-// The agents with what goes on with each, those that need the person
-// first, then those with more going on, with more open sessions, and by
-// name. The server counts open sessions beyond the loaded pages too.
-// Keep their state unknown until we have read those sessions.
 export function counted(
   agents: Agent[],
-  sessions: Session[],
-  acts: (session: Session) => boolean,
-  now = new Date(),
+  stats: ReadonlyMap<string, SessionCounts>,
+  recent: SessionSummary[],
 ): Counted[] {
   const rows = new Map<string, Counted>(
     agents.map((agent) => [
       agent.id,
-      {
-        agent,
-        sessions: [],
-        turns: 0,
-        needs: 0,
-        waits: 0,
-        running: 0,
-        queued: 0,
-        idle: 0,
-        failed: 0,
-        unseen: 0,
-        ended: 0,
-      },
+      { agent, stats: stats.get(agent.id), sessions: [] },
     ]),
   );
-  for (const session of sessions) {
-    const row = rows.get(session.agent_id);
-    if (!row) continue;
-    const state = stateOf(session, acts(session));
-    row.sessions.push({ session, state });
-    // The sequence starts at one. These are session totals, not request
-    // counts within a time range. Unreported tokens are not zero.
-    row.turns += session.last_turn?.seq ?? 0;
-    const tokens = session.usage?.total_tokens;
-    if (tokens !== undefined) row.tokens = (row.tokens ?? 0) + tokens;
-    if (state === "ended") {
-      if (daysAgo(session.ended_at!, now) === 0) row.ended++;
-    } else {
-      row[state]++;
-    }
-  }
-  for (const row of rows.values()) {
-    row.sessions.sort(
-      (a, b) =>
-        Date.parse(b.session.active_at) - Date.parse(a.session.active_at) ||
-        b.session.id.localeCompare(a.session.id),
-    );
-    row.active = row.sessions[0]?.session.active_at;
-    row.unseen = Math.max(
-      0,
-      (row.agent.open_sessions ?? 0) -
-        row.needs -
-        row.waits -
-        row.running -
-        row.queued -
-        row.idle -
-        row.failed,
-    );
-  }
-  const going = (row: Counted) => row.waits + row.running + row.queued;
-  return [...rows.values()].toSorted(
+  for (const session of recent)
+    rows.get(session.agent_id)?.sessions.push(session);
+  const going = (s?: SessionCounts) =>
+    s ? s.running + s.queued + s.waiting - s.needs_response : -1;
+  return [...rows.values()].sort(
     (a, b) =>
-      b.needs - a.needs ||
-      going(b) - going(a) ||
-      b.failed - a.failed ||
-      (b.agent.open_sessions ?? 0) - (a.agent.open_sessions ?? 0) ||
-      b.turns - a.turns ||
+      (b.stats?.needs_response ?? -1) - (a.stats?.needs_response ?? -1) ||
+      going(b.stats) - going(a.stats) ||
+      (b.stats?.failed ?? -1) - (a.stats?.failed ?? -1) ||
+      (b.stats?.period.requests ?? -1) - (a.stats?.period.requests ?? -1) ||
+      (b.stats?.open ?? -1) - (a.stats?.open ?? -1) ||
       a.agent.name.localeCompare(b.agent.name),
+  );
+}
+
+export function activityLabel(stats: SessionCounts) {
+  const {
+    needs_response: needs,
+    running,
+    queued,
+    waiting,
+    failed,
+    idle,
+  } = stats;
+  const waits = waiting - needs;
+  return (
+    [
+      needs > 0 && (needs === 1 ? "Needs you" : `${needs} need you`),
+      running > 0 && `${running} running`,
+      queued > 0 && `${queued} queued`,
+      waits > 0 && `${waits} waiting`,
+      failed > 0 && `${failed} failed`,
+    ]
+      .filter(Boolean)
+      .join(" · ") || (idle ? `${idle} idle` : "No open sessions")
   );
 }
 

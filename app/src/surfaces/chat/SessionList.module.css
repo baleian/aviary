@@ -233,20 +233,19 @@
   padding: 0 5px;
   border-radius: 5px;
 }
-.next {
-  display: flex;
-  align-items: center;
-  gap: 4px;
+.moreRequests {
   margin-left: auto;
-  padding: 3px 6px;
-  background: none;
+  padding: 3px 7px;
   border: none;
-  color: var(--ink-2);
   border-radius: var(--r-chip);
+  background: transparent;
+  color: var(--canary-ink);
   font: var(--text-small);
-  &:hover {
-    background: var(--fill-2);
-    color: var(--ink-1);
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+  &:hover,
+  &:focus-visible {
+    background: var(--canary-wash);
   }
 }
 .detail {

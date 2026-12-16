@@ -89,10 +89,14 @@ func (a *api) sessionsShown(ctx context.Context, sessions ...store.Session) ([]v
 	shown := make([]v1.Session, len(sessions))
 	for i, session := range sessions {
 		var turn *store.Turn
-		if found, ok := last[session.ID]; ok {
-			turn = &found
+		found, ok := last[session.ID]
+		if ok {
+			turn = &found.Turn
 		}
 		shown[i] = sessionShown(session, turn)
+		if found.WaitingTurnID != nil {
+			shown[i].WaitingTurnID = found.WaitingTurnID.String()
+		}
 		if shown[i].Owner, err = a.personShown(ctx, session.Owner, names); err != nil {
 			return nil, err
 		}
@@ -159,33 +163,31 @@ func (a *api) listSessions(w http.ResponseWriter, r *http.Request) error {
 // parameter agent, which a request may repeat, it lists the sessions of
 // those agents alone.
 func (a *api) listSpaceSessions(w http.ResponseWriter, r *http.Request) error {
+	ids, err := a.sessionAgents(r)
+	if err != nil {
+		return err
+	}
+	return a.respondSessions(w, r, ids)
+}
+
+// sessionAgents restricts both the list and its statistics to the same
+// agents, after checking access to the space.
+func (a *api) sessionAgents(r *http.Request) ([]uuid.UUID, error) {
 	space, err := a.store.SpaceNamed(r.Context(), r.PathValue("space"))
 	if errors.Is(err, store.ErrNotFound) {
-		return noSpace(r.PathValue("space"))
+		return nil, noSpace(r.PathValue("space"))
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := a.mayInNamed(r.Context(), space.ID, memberRole); err != nil {
-		return err
-	}
-	agents, err := a.store.Agents(r.Context(), space.ID)
-	if err != nil {
-		return err
+		return nil, err
 	}
 	asked, err := queryIDs(r, "agent")
 	if err != nil {
-		return err
+		return nil, err
 	}
-	ids := make([]uuid.UUID, 0, len(agents))
-	for _, agent := range agents {
-		// The agents that the request names are of the space, or have no
-		// sessions in its list.
-		if asked == nil || slices.Contains(asked, agent.ID) {
-			ids = append(ids, agent.ID)
-		}
-	}
-	return a.respondSessions(w, r, ids)
+	return a.store.SessionAgentIDs(r.Context(), space.ID, asked)
 }
 
 // respondSessions responds with the sessions of the agents, newest first, a
@@ -194,7 +196,7 @@ func (a *api) listSpaceSessions(w http.ResponseWriter, r *http.Request) error {
 // and before names a session by its active_at and its ID, joined by a comma.
 // Where callers sign in, mine=true lists only the caller's own. ended=true
 // lists only the sessions that have ended, and ended=false only those that
-// have not.
+// have not. Search and status filters apply before pagination.
 func (a *api) respondSessions(w http.ResponseWriter, r *http.Request, agents []uuid.UUID) error {
 	limit, err := queryNumber(r, "limit", defaultListed, maxListed)
 	if err != nil {
@@ -208,18 +210,34 @@ func (a *api) respondSessions(w http.ResponseWriter, r *http.Request, agents []u
 	if err != nil {
 		return err
 	}
-	listing := store.Listing{Limit: limit, Ended: ended}
-	if mine && a.signingIn() {
-		listing.Owner = personOf(r.Context())
+	needsResponse, err := queryBool(r, "needs_response")
+	if err != nil {
+		return err
 	}
-	switch order := r.URL.Query().Get("order"); order {
+	query := r.URL.Query()
+	search := strings.TrimSpace(query.Get("q"))
+	if !utf8.ValidString(search) || strings.ContainsRune(search, 0) {
+		return invalid("q must be UTF-8 text without a null character")
+	}
+	listing := store.Listing{Limit: limit, Ended: ended, Search: search}
+	for _, status := range query["status"] {
+		switch status {
+		case "waiting", "running", "queued", "failed", "idle":
+			if !slices.Contains(listing.Statuses, status) {
+				listing.Statuses = append(listing.Statuses, status)
+			}
+		default:
+			return invalid("status must be waiting, running, queued, failed or idle")
+		}
+	}
+	switch order := query.Get("order"); order {
 	case "", "created":
 		if listing.Before, err = queryID(r, "before", uuid.Max); err != nil {
 			return err
 		}
 	case "active":
 		listing.Active = true
-		if before := r.URL.Query().Get("before"); before != "" {
+		if before := query.Get("before"); before != "" {
 			at, id, _ := strings.Cut(before, ",")
 			listing.ActiveBefore, err = time.Parse(time.RFC3339Nano, at)
 			if err == nil {
@@ -231,6 +249,21 @@ func (a *api) respondSessions(w http.ResponseWriter, r *http.Request, agents []u
 		}
 	default:
 		return invalid("order must be created or active")
+	}
+	// As in mayActIn, only the owner can answer unless the caller may
+	// act in every session. An administrator can still ask for mine alone.
+	if (mine && a.signingIn()) || (needsResponse && !a.everything(r.Context())) {
+		listing.Owner = personOf(r.Context())
+		if listing.Owner.IsZero() {
+			return errNotOwner
+		}
+	}
+	if needsResponse {
+		if len(listing.Statuses) != 0 && !slices.Contains(listing.Statuses, "waiting") {
+			respond(w, http.StatusOK, v1.Sessions{Sessions: []v1.Session{}})
+			return nil
+		}
+		listing.Statuses = []string{"waiting"}
 	}
 	sessions, err := a.store.Sessions(r.Context(), agents, listing)
 	if err != nil {

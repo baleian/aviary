@@ -80,6 +80,69 @@ test("lists the sessions of a space a page at a time", async () => {
   );
 });
 
+test("passes literal search text, repeated statuses and the response filter before the cursor", async () => {
+  const { send, requests } = answering(() => Response.json({ sessions: [] }));
+  const api = new Api("http://api.test", send);
+  const before = {
+    id: "last",
+    active_at: "2026-12-15T11:00:00Z",
+    agent_id: "review",
+    created_at: "2026-12-15T10:00:00Z",
+  };
+  await api.sessions("team a", {
+    before,
+    agents: ["review", "docs"],
+    mine: true,
+    ended: false,
+    q: "한글 %_&+",
+    status: ["queued", "running"],
+    needsResponse: true,
+  });
+  const url = new URL(requests[0]!.url);
+  expect(url.pathname).toBe("/v1/spaces/team%20a/sessions");
+  expect(url.searchParams.getAll("status")).toEqual(["queued", "running"]);
+  expect(url.searchParams.getAll("agent")).toEqual(["review", "docs"]);
+  expect(url.searchParams.get("q")).toBe("한글 %_&+");
+  expect(url.searchParams.get("needs_response")).toBe("true");
+  expect(url.searchParams.get("before")).toBe(before.active_at + ",last");
+});
+
+test("counts actionable sessions in the same space, ownership and agent scope", async () => {
+  const { send, requests } = answering(() =>
+    Response.json({ total: { waiting: 81, needs_response: 58 } }),
+  );
+  const api = new Api("http://api.test", send);
+  expect(await api.responseCount("team a", true, ["review", "docs"])).toBe(58);
+  const url = new URL(requests[0]!.url);
+  expect(url.pathname).toBe("/v1/spaces/team%20a/sessions/stats");
+  expect(url.searchParams.getAll("agent")).toEqual(["review", "docs"]);
+  expect(url.searchParams.get("mine")).toBe("true");
+});
+
+test("reads period totals and the latest twenty sessions per agent separately", async () => {
+  const since = "2026-12-01T00:00:00+09:00";
+  const sessions = [
+    {
+      id: "a",
+      agent_id: "reviewer",
+      active_at: since,
+      status: "waiting",
+      needs_response: true,
+    },
+  ];
+  const { send, requests } = answering(() =>
+    Response.json({ sessions, since }),
+  );
+  const api = new Api("http://api.test", send);
+  expect((await api.sessionStats("team a", since)).since).toBe(since);
+  expect(await api.recentSessions("team a")).toEqual(sessions);
+  const [stats, preview] = requests.map((r) => new URL(r.url));
+  expect(stats!.pathname).toBe("/v1/spaces/team%20a/sessions/stats");
+  expect(stats!.searchParams.get("since")).toBe(since);
+  expect(preview!.pathname).toBe("/v1/spaces/team%20a/sessions/recent");
+  expect(preview!.search).toBe("?limit=20");
+});
+
 test("lists the turns of a session a page at a time", async () => {
   const turns = [
     {

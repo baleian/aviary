@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -19,6 +20,12 @@ func (s *Store) Session(ctx context.Context, id uuid.UUID) (Session, error) {
 	return sessionFrom(row), err
 }
 
+// SessionAgentIDs returns the space's current agents, restricted to the
+// selected IDs if given. Duplicates and IDs outside the space have no effect.
+func (s *Store) SessionAgentIDs(ctx context.Context, space uuid.UUID, selected []uuid.UUID) ([]uuid.UUID, error) {
+	return s.queries.SessionAgentIDs(ctx, db.SessionAgentIDsParams{SpaceID: space, Selected: selected})
+}
+
 // Listing asks for a page of sessions, the newest first.
 type Listing struct {
 	// Owner, if not zero, lists only the owner's sessions.
@@ -26,6 +33,10 @@ type Listing struct {
 	// Ended, if not nil, lists only the sessions that have ended, or only
 	// those that have not.
 	Ended *bool
+	// Search matches the title, the agent's or owner's name or an ID suffix.
+	Search string
+	// Statuses, if given, lists open sessions in any of these states.
+	Statuses []string
 	// Active lists the sessions by ActiveAt, the latest active first, rather
 	// than by their IDs, which increase with creation time.
 	Active bool
@@ -54,7 +65,27 @@ func (s *Store) Sessions(ctx context.Context, agents []uuid.UUID, listing Listin
 	issuer, subject := listing.Owner.nullable()
 	var rows []db.Session
 	var err error
+	if len(listing.Statuses) > 0 && listing.Ended != nil && *listing.Ended {
+		return []Session{}, nil
+	}
 	switch owned := !listing.Owner.IsZero(); {
+	case listing.Search != "" && len(listing.Statuses) == 0:
+		// Keep matching names and titles even for a complete UUID. Other
+		// formats accepted by uuid.Parse are not suffixes of a session ID.
+		var fullID *uuid.UUID
+		if id, err := uuid.Parse(listing.Search); err == nil && strings.EqualFold(id.String(), listing.Search) {
+			fullID = &id
+		}
+		rows, err = s.queries.FindSessions(ctx, db.FindSessionsParams{
+			AgentIds: agents, OwnerSubject: subject, OwnerIssuer: issuer, Ended: listing.Ended,
+			Search: listing.Search, FullID: fullID,
+			Active: listing.Active, ActiveBefore: activeBefore, Before: before, Count: count,
+		})
+	case len(listing.Statuses) > 0:
+		rows, err = s.queries.ListSessionsByStatus(ctx, db.ListSessionsByStatusParams{
+			AgentIds: agents, OwnerSubject: subject, OwnerIssuer: issuer, Statuses: listing.Statuses, Search: listing.Search,
+			Active: listing.Active, ActiveBefore: activeBefore, Before: before, Count: count,
+		})
 	case listing.Ended != nil && !*listing.Ended && listing.Active:
 		rows, err = s.queries.ListOpenActiveSessions(ctx, db.ListOpenActiveSessionsParams{
 			AgentIds: agents, OwnerSubject: subject, OwnerIssuer: issuer, ActiveBefore: activeBefore, Before: before, Count: count,
@@ -100,6 +131,51 @@ func (s *Store) Sessions(ctx context.Context, agents []uuid.UUID, listing Listin
 		sessions[i] = sessionFrom(row)
 	}
 	return sessions, nil
+}
+
+// StatsScope restricts the counts to the selected agents and, with Mine,
+// the caller's sessions. AllAnswers allows answering other owners' requests.
+type StatsScope struct {
+	Caller           Person
+	Mine, AllAnswers bool
+	Since, Until     *time.Time
+}
+
+// RecentSession is the part of a session shown in an agent's history strip.
+type RecentSession db.RecentSessionsRow
+
+func (s *Store) RecentSessions(ctx context.Context, agents []uuid.UUID, scope StatsScope, perAgent int) ([]RecentSession, error) {
+	rows, err := s.queries.RecentSessions(ctx, db.RecentSessionsParams{
+		AgentIds: agents, Mine: scope.Mine, AllAnswers: scope.AllAnswers,
+		Issuer: scope.Caller.Issuer, Subject: scope.Caller.Subject, PerAgent: int32(perAgent),
+	})
+	if err != nil {
+		return nil, err
+	}
+	recent := make([]RecentSession, len(rows))
+	for i, row := range rows {
+		recent[i] = RecentSession(row)
+	}
+	return recent, nil
+}
+
+// AgentStats holds the counts for one agent, including zeros.
+type AgentStats db.SessionStatsRow
+
+func (s *Store) SessionStats(ctx context.Context, agents []uuid.UUID, scope StatsScope) ([]AgentStats, error) {
+	rows, err := s.queries.SessionStats(ctx, db.SessionStatsParams{
+		AgentIds: agents, Mine: scope.Mine, AllAnswers: scope.AllAnswers,
+		Issuer: scope.Caller.Issuer, Subject: scope.Caller.Subject,
+		Since: scope.Since, Until: scope.Until,
+	})
+	if err != nil {
+		return nil, err
+	}
+	stats := make([]AgentStats, len(rows))
+	for i, row := range rows {
+		stats[i] = AgentStats(row)
+	}
+	return stats, nil
 }
 
 // SetSessionTitle replaces the session's title. It does nothing if there is

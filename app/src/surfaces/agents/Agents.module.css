@@ -49,6 +49,9 @@
   color: inherit;
   text-decoration: none;
   border-radius: inherit;
+  > dl {
+    grid-column: 1/-1;
+  }
 }
 .identity {
   display: grid;
@@ -57,6 +60,10 @@
   b {
     font: var(--subheading);
     letter-spacing: -0.018em;
+  }
+  small {
+    font: var(--text-small);
+    color: var(--ink-2);
   }
   b,
   .model {
@@ -147,7 +154,12 @@
     }
     .detail {
       padding: 15px 80px 15px 16px;
-      grid-template-columns: auto minmax(155px, 1.2fr) minmax(90px, 1fr) 192px;
+      grid-template-columns:
+        auto minmax(155px, 1.2fr) minmax(115px, 1fr)
+        minmax(240px, 0.95fr) 152px;
+      > dl {
+        grid-column: auto;
+      }
       > span:first-child {
         width: 36px;
         height: 36px;
@@ -166,7 +178,9 @@
     }
     .meta {
       display: grid;
-      grid-template-columns: 116px 1fr;
+      justify-content: start;
+      padding-left: 8px;
+      gap: 4px;
       font-variant-numeric: tabular-nums;
       font-size: 12px;
     }
@@ -176,12 +190,56 @@
     }
   }
 }
-@container directory (min-width:541px) and (max-width:740px) {
+@container directory (min-width:541px) and (max-width:940px) {
   .agents[data-view="list"] .detail {
-    grid-template-columns: auto 1fr 192px;
+    grid-template-columns: auto minmax(0, 1fr) 230px 120px;
   }
   .agents[data-view="list"] .description {
     display: none;
+  }
+}
+@container directory (min-width:541px) and (max-width:785px) {
+  .agents[data-view="list"] .detail {
+    grid-template-columns: auto minmax(0, 1fr) minmax(194px, 42%);
+    padding-right: 56px;
+    gap: 8px;
+    > dl {
+      grid-column: 3;
+      grid-row: 1/3;
+    }
+  }
+  .agents[data-view="list"] .meta {
+    display: flex;
+    grid-column: 1/3;
+    padding-left: 0;
+    gap: 12px;
+    justify-content: start;
+  }
+  .chat span {
+    display: none;
+  }
+}
+@container directory (max-width:960px) {
+  div:has(> .layout) {
+    flex-wrap: wrap;
+    > div:first-child {
+      flex-basis: 100%;
+      max-width: none;
+    }
+    > div[role="radiogroup"] {
+      margin-right: auto;
+    }
+  }
+}
+@container directory (max-width:610px) {
+  div:has(> .layout) {
+    > div[role="radiogroup"] {
+      order: 1;
+      flex-basis: 100%;
+    }
+    [role="radio"] {
+      flex: 1;
+    }
   }
 }
 @container agent-card (max-width: 330px) {

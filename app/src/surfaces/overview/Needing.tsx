@@ -1,49 +1,72 @@
+import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import type { Approval, Session } from "../../client/api.ts";
-import { useApi, useTalk } from "../../shell/queries.ts";
+import { useTalk } from "../../shell/queries.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { Inbox } from "lucide-react";
+import { requestQuery } from "../chat/queries.ts";
 import { Ask } from "../chat/turn/Ask.tsx";
 import { ago, sessionTitle } from "./counts.ts";
 import styles from "./Overview.module.css";
 
-// The sessions that wait for the person's answer, the one that waited
-// longest first, each with what it asks. names has the names of the
-// agents, by their IDs.
+// Fetch details for a few requests at a time, in the order of the inbox.
+const batch = 5;
 export function Needing({
   space,
   sessions,
   names,
+  count,
+  more,
+  fetching,
 }: {
   space: string;
   sessions: Session[];
   names: Map<string, string>;
+  count?: number;
+  more?: () => Promise<{ isError: boolean }>;
+  fetching: boolean;
 }) {
+  const [visible, show] = useState(batch);
+  const further = visible >= sessions.length;
+  const next = async () => {
+    if (further && more && (await more()).isError) return;
+    show((n) => n + batch);
+  };
   return (
     <section aria-label="Needs you" className={styles.needing}>
       <header className={styles.head}>
         <Icon glyph={Inbox} size={18} />
         <h2>Needs you</h2>
-        <span>{sessions.length}</span>
+        {count !== undefined && <span>{count}</span>}
       </header>
       <ul className={styles.needs}>
-        {sessions.map((session) => (
+        {sessions.slice(0, visible).map((session) => (
           <Waits
             key={session.id}
             space={space}
             session={session}
-            agent={names.get(session.agent_id) ?? ""}
+            agent={names.get(session.agent_id) ?? "Unknown agent"}
           />
         ))}
+        {(!further || more) && (
+          <li>
+            <button
+              type="button"
+              className={styles.moreRequests}
+              disabled={further && fetching}
+              onClick={next}
+            >
+              {further && fetching ? "Loading…" : "Show more requests"}
+            </button>
+          </li>
+        )}
       </ul>
     </section>
   );
 }
 
-// A session that waits for the person's answer: what its turn asks, with
-// the answers to give here. It reads the session's newest turns for the
-// one that waits.
+// Read exactly the waiting task, regardless of how many messages followed it.
 function Waits({
   space,
   session,
@@ -53,13 +76,9 @@ function Waits({
   session: Session;
   agent: string;
 }) {
-  const api = useApi();
   const talk = useTalk();
-  const turns = useQuery({
-    queryKey: ["waiting", session.id, session.last_turn?.id],
-    queryFn: ({ signal }) => api.turns(session.id, undefined, signal),
-  });
-  const turn = turns.data?.find((other) => other.waiting);
+  const task = useQuery(requestQuery(talk, session));
+  const turn = task.data;
   const request = turn?.items?.find(
     (item): item is Approval =>
       item.type === "approval" && item.outcome === undefined,
@@ -76,10 +95,10 @@ function Waits({
         </Link>
         <span className={styles.time}>{ago(session.active_at)}</span>
       </p>
-      {turns.isPending && <p>Loading request…</p>}
-      {!turns.isPending && !request && (
+      {task.isPending && <p>Loading request…</p>}
+      {!task.isPending && !request && (
         <p>
-          {turns.isError && "Could not load the request."}
+          {task.isError && "Could not load the request."}
           <Link
             className={styles.respond}
             to="/s/$space/chat/$session"

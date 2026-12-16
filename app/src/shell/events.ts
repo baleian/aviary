@@ -1,7 +1,12 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
+import type { Session } from "../client/api.ts";
 import { follow } from "../client/events.ts";
-import { dropSession, keepSession } from "../surfaces/chat/queries.ts";
+import {
+  dropSession,
+  keepSession,
+  refreshFilters,
+} from "../surfaces/chat/queries.ts";
 import { useApi, useMe, useSpace } from "./queries.ts";
 
 // Keeps what the window has read of the open space as it changes there,
@@ -24,7 +29,12 @@ export function useSpaceEvents() {
     // store, and the agents name the servers that they use.
     const changed: Record<string, string[][]> = {
       space: [["spaces"], ["me"]],
-      agent: [["agents", space]],
+      agent: [
+        ["agents", space],
+        ["workload", space],
+        ["recent-sessions", space],
+        ["response-count", space],
+      ],
       provider: [
         ["providers", space],
         ["store-check", space],
@@ -42,36 +52,73 @@ export function useSpaceEvents() {
       if (totals !== undefined) return;
       totals = setTimeout(() => {
         totals = undefined;
-        read(["agents", space]);
+        read(
+          ["agents", space],
+          ["workload", space],
+          ["recent-sessions", space],
+        );
       }, 3000);
+    };
+    const changes = new Map<string, Session>();
+    let filters: ReturnType<typeof setTimeout> | undefined;
+    const changedSession = (session: Session) => {
+      changes.set(session.id, session);
+      if (filters !== undefined) return;
+      filters = setTimeout(() => {
+        filters = undefined;
+        refreshFilters(queryClient, space, changes);
+        read(["response-count", space]);
+        changes.clear();
+      }, 250);
     };
     const aborter = new AbortController();
     void follow((signal) => api.spaceEvents(space, signal), {
       // A stream tells only what changes after it opens: what was read
       // before is read again.
       opened: () => {
-        read(["sessions"], ["session"], ["agents", space]);
+        read(
+          ["sessions"],
+          ["session"],
+          ["waiting"],
+          ["workload", space],
+          ["recent-sessions", space],
+          ["agents", space],
+          ["response-count", space],
+        );
         read(["providers", space], ["mcp-servers", space]);
       },
       told: (event) => {
         if (event.type === "session") {
           keepSession(queryClient, space, me, event.session);
+          changedSession(event.session);
           refreshTotals();
         } else if (event.type === "deleted" && event.kind === "session") {
           dropSession(queryClient, event.id);
           refreshTotals();
         } else if (event.type === "deleted" && event.kind === "agent") {
           // The agent's sessions ended with it.
-          read(["agents", space], ["sessions"], ["session"]);
+          read(
+            ["agents", space],
+            ["sessions"],
+            ["session"],
+            ["workload", space],
+            ["recent-sessions", space],
+            ["response-count", space],
+          );
         } else {
           const kind = event.type === "deleted" ? event.kind : event.type;
           read(...(changed[kind] ?? []));
+          if (kind === "agent")
+            void queryClient.invalidateQueries({
+              queryKey: ["sessions", { space, filter: {} }],
+            });
         }
       },
       signal: aborter.signal,
     });
     return () => {
       clearTimeout(totals);
+      clearTimeout(filters);
       aborter.abort();
     };
   }, [api, queryClient, me, space]);

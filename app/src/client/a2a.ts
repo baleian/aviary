@@ -287,11 +287,15 @@ export class A2A {
   }
 
   // The turn as it is now.
-  async turn(agent: string, id: string): Promise<Turn | undefined> {
+  async turn(
+    agent: string,
+    id: string,
+    signal?: AbortSignal,
+  ): Promise<Turn | undefined> {
     const client = await this.#client(agent);
     const task = await client.getTask(
       { tenant: "", id },
-      { serviceParameters: asked() },
+      { signal, serviceParameters: asked() },
     );
     return turnOf(task)?.turn;
   }

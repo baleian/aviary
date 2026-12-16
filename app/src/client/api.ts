@@ -180,6 +180,56 @@ export interface Person {
   name?: string;
 }
 
+export type SessionStatus =
+  "waiting" | "running" | "queued" | "failed" | "idle";
+
+// One strip of recent sessions uses only this small part of each session.
+export interface SessionSummary {
+  id: string;
+  agent_id: string;
+  title?: string;
+  active_at: string;
+  status: SessionStatus | "ended" | "unknown";
+  needs_response: boolean;
+}
+
+export interface SessionPeriod {
+  requests: number;
+  distinct_sessions: number;
+  ended_sessions: number;
+  failed_requests: number;
+  waiting_requests: number;
+  reported_requests: number;
+  usage?: Usage;
+}
+
+// The workload query always asks for a period. Its status counts are live.
+export interface SessionCounts {
+  open: number;
+  waiting: number;
+  needs_response: number;
+  running: number;
+  queued: number;
+  failed: number;
+  idle: number;
+  last_active_at?: string;
+  period: SessionPeriod;
+}
+
+export interface SessionStats {
+  observed_at: string;
+  since: string;
+  until: string;
+  total: SessionCounts;
+  agents: (SessionCounts & { agent_id: string })[];
+}
+
+export interface SessionFilters {
+  q?: string;
+  status?: readonly SessionStatus[];
+  needsResponse?: boolean;
+}
+
 // A session: a conversation with an agent, in a sandbox of its own.
 export interface Session {
   id: string;
@@ -199,10 +249,20 @@ export interface Session {
   // kept, from which it can be forked.
   snapshot_until?: string;
   last_turn?: TurnState;
+  // The turn to answer can be older than the last message in the queue.
+  waiting_turn_id?: string;
   // The MCP servers that the session's next turns use: its agent's, but
   // for those that the session turned on or off for itself.
   mcp_servers?: { id: string; name: string }[];
   usage?: Usage;
+}
+
+export function waitingTurn(session: Session): string | undefined {
+  if (session.ended_at) return;
+  return (
+    session.waiting_turn_id ??
+    (session.last_turn?.waiting ? session.last_turn.id : undefined)
+  );
 }
 
 // A turn of a session, without what was said and done in it.
@@ -571,6 +631,42 @@ export class Api {
     return `${this.#base}/a2a/agents/${encodeURIComponent(id)}`;
   }
 
+  // The live counts and the work received since a local day began.
+  sessionStats(space: string, since: string, signal?: AbortSignal) {
+    return this.#get<SessionStats>(
+      `/v1/spaces/${encodeURIComponent(space)}/sessions/stats?${new URLSearchParams({ since })}`,
+      signal,
+    );
+  }
+
+  async recentSessions(
+    space: string,
+    signal?: AbortSignal,
+  ): Promise<SessionSummary[]> {
+    const result = await this.#get<{ sessions: SessionSummary[] }>(
+      `/v1/spaces/${encodeURIComponent(space)}/sessions/recent?limit=20`,
+      signal,
+    );
+    return result.sessions;
+  }
+
+  // How many open sessions in this scope the caller can answer.
+  async responseCount(
+    space: string,
+    mine: boolean,
+    agents: readonly string[],
+    signal?: AbortSignal,
+  ): Promise<number> {
+    const query = new URLSearchParams();
+    if (mine) query.set("mine", "true");
+    for (const agent of agents) query.append("agent", agent);
+    const stats = await this.#get<{ total: { needs_response: number } }>(
+      `/v1/spaces/${encodeURIComponent(space)}/sessions/stats${query.size ? "?" + query : ""}`,
+      signal,
+    );
+    return stats.total.needs_response;
+  }
+
   // A page of the sessions of the space's agents, those that got a message
   // last first: the sessions before the one that the page before ended
   // with, only the caller's own with mine, with agents only those of the
@@ -578,7 +674,7 @@ export class Api {
   // only those that have not.
   async sessions(
     space: string,
-    page: {
+    page: SessionFilters & {
       before?: Session;
       mine?: boolean;
       agents?: readonly string[];
@@ -593,6 +689,9 @@ export class Api {
     if (page.mine) query.set("mine", "true");
     if (page.ended !== undefined) query.set("ended", String(page.ended));
     for (const agent of page.agents ?? []) query.append("agent", agent);
+    if (page.q) query.set("q", page.q);
+    for (const status of page.status ?? []) query.append("status", status);
+    if (page.needsResponse) query.set("needs_response", "true");
     if (page.before) {
       query.set("before", `${page.before.active_at},${page.before.id}`);
     }

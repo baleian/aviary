@@ -333,6 +333,9 @@ type Session struct {
 	Owner *Sender `json:"owner,omitempty"`
 	// LastTurn is the session's newest turn.
 	LastTurn *Turn `json:"last_turn,omitempty"`
+	// WaitingTurnID names the turn waiting for an answer, even if a newer
+	// message has been queued since it asked.
+	WaitingTurnID string `json:"waiting_turn_id,omitempty"`
 	// McpServers are the MCP servers on for the session's next turns: its
 	// agent's, but those that the session turned off, and those that it
 	// turned on. A session that has ended has none.
@@ -476,6 +479,62 @@ type Sender struct {
 // active first with order=active.
 type Sessions struct {
 	Sessions []Session `json:"sessions"`
+}
+
+// RecentSessions is a short history for each agent in a space. Each agent
+// has its own limit, independent of activity in the rest of the space.
+type RecentSessions struct {
+	Sessions []SessionSummary `json:"sessions"`
+}
+
+type SessionSummary struct {
+	ID            string    `json:"id"`
+	AgentID       string    `json:"agent_id"`
+	Title         string    `json:"title,omitempty"`
+	ActiveAt      time.Time `json:"active_at"`
+	Status        string    `json:"status"`
+	NeedsResponse bool      `json:"needs_response"`
+}
+
+// SessionStats describes the selected agents at one point in time. Since
+// and Until bound the optional period, including Since and excluding Until.
+type SessionStats struct {
+	ObservedAt time.Time            `json:"observed_at"`
+	Since      *time.Time           `json:"since,omitempty"`
+	Until      *time.Time           `json:"until,omitempty"`
+	Total      SessionCounts        `json:"total"`
+	Agents     []AgentSessionCounts `json:"agents"`
+}
+
+type AgentSessionCounts struct {
+	AgentID string `json:"agent_id"`
+	SessionCounts
+}
+
+// SessionCounts partitions open sessions by status. NeedsResponse counts
+// the subset of Waiting that the caller may answer.
+type SessionCounts struct {
+	Open          int64          `json:"open"`
+	Waiting       int64          `json:"waiting"`
+	NeedsResponse int64          `json:"needs_response"`
+	Running       int64          `json:"running"`
+	Queued        int64          `json:"queued"`
+	Failed        int64          `json:"failed"`
+	Idle          int64          `json:"idle"`
+	LastActiveAt  *time.Time     `json:"last_active_at,omitempty"`
+	Period        *SessionPeriod `json:"period,omitempty"`
+}
+
+// SessionPeriod counts sessions that ended in the interval and original
+// turns received in it, with the usage reported for those turns so far.
+type SessionPeriod struct {
+	EndedSessions    int64  `json:"ended_sessions"`
+	Requests         int64  `json:"requests"`
+	DistinctSessions int64  `json:"distinct_sessions"`
+	FailedRequests   int64  `json:"failed_requests"`
+	WaitingRequests  int64  `json:"waiting_requests"`
+	ReportedRequests int64  `json:"reported_requests"`
+	Usage            *Usage `json:"usage,omitempty"`
 }
 
 // Turn states.

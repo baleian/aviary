@@ -194,6 +194,23 @@
     }
   }
 }
+.activity .moreRequests {
+  grid-column: 2/-1;
+  justify-self: start;
+}
+.none .moreRequests {
+  margin-inline-start: 8px;
+}
+.moreRequests {
+  color: var(--sky-deep);
+  padding: 4px 0;
+  background: none;
+  border: 0;
+  font: var(--text);
+  &:hover {
+    text-decoration: underline;
+  }
+}
 .needs {
   max-height: 520px;
   overflow-y: auto;

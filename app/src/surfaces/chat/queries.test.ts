@@ -2,9 +2,14 @@
 import { type InfiniteData, QueryClient } from "@tanstack/react-query";
 import { expect, test } from "vitest";
 import type { Api, Me, Session } from "../../client/api.ts";
-import { dropSession, keepSession, sessionsQuery } from "./queries.ts";
+import {
+  dropSession,
+  keepSession,
+  refreshFilters,
+  sessionsQuery,
+} from "./queries.ts";
 
-const me: Me = { kind: "person", subject: "ada", admin: false };
+const me: Me = { kind: "person", issuer: "idp", subject: "ada", admin: false };
 
 // A session that got its newest message at the minute, by its ID.
 function session(id: string, minute: number, more?: Partial<Session>): Session {
@@ -95,6 +100,12 @@ test("keeps the sessions of others out of the lists of the person's own, and of 
   const theirs = { owner: { issuer: "idp", subject: "jiwoo" } };
   keepSession(queryClient, "platform", me, session("f", 55, theirs));
   keepSession(queryClient, "payments", me, session("g", 56));
+  keepSession(
+    queryClient,
+    "platform",
+    me,
+    session("h", 57, { owner: { issuer: "other", subject: "ada" } }),
+  );
   expect(pages(queryClient, mine)).toEqual([
     ["e", "d"],
     ["c", "b"],
@@ -193,4 +204,41 @@ test("forgets a session whose record is deleted", () => {
   expect(pages(queryClient, ended)).toEqual([["e", "d"], ["b"]]);
   expect(queryClient.getQueryData(["session", "c"])).toBeUndefined();
   expect(queryClient.getQueryData(["turns", "c"])).toBeUndefined();
+});
+
+test("keys searches by normalized criteria and lets the server decide membership after events", () => {
+  const api = {} as Api;
+  const key = (q: string) =>
+    sessionsQuery(api, "platform", false, [], "open", {
+      q,
+      status: ["running", "queued"],
+    }).queryKey;
+  const search = key("  Deploy  ");
+  expect(search).toEqual(
+    sessionsQuery(api, "platform", false, [], "open", {
+      q: "Deploy",
+      status: ["queued", "running", "queued"],
+    }).queryKey,
+  );
+  expect(search).not.toEqual(key("other"));
+  const requests = sessionsQuery(api, "platform", false, [], "open", {
+    needsResponse: true,
+  }).queryKey;
+  const client = read(requests[1], false);
+  const other = session("f", 56);
+  client.setQueryData(search, {
+    pages: [{ sessions: [], more: false }],
+    pageParams: [undefined],
+  });
+  keepSession(client, "platform", me, other);
+  expect(pages(client, search[1])).toEqual([[]]);
+  expect(pages(client, requests[1])).toEqual([
+    ["e", "d"],
+    ["c", "b"],
+  ]);
+  refreshFilters(client, "platform", new Map([[other.id, other]]));
+  expect(client.getQueryState(search)?.isInvalidated).toBe(true);
+  expect(client.getQueryState(requests)?.isInvalidated).toBe(false);
+  refreshFilters(client, "platform", new Map([["e", session("e", 50)]]));
+  expect(client.getQueryState(requests)?.isInvalidated).toBe(true);
 });

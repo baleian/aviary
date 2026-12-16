@@ -19,6 +19,7 @@ export function forkable(session: Session): boolean {
       Date.parse(session.snapshot_until) > Date.now()
     );
   }
+  if (session.waiting_turn_id) return false;
   const turn = session.last_turn;
   return (
     session.sandbox !== undefined &&

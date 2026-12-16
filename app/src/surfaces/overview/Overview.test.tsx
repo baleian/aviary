@@ -54,7 +54,7 @@ test("shows what goes on in a space: what needs the person, the agents with thei
   );
   expect(told()).toHaveLength(grouped);
   await user.click(within(activity).getByRole("radio", { name: "Failed" }));
-  expect(told()).toHaveLength(1);
+  await waitFor(() => expect(told()).toHaveLength(1));
   expect(told()[0]).toContain("Bump the payment SDK to v4 failed");
   await user.click(within(activity).getByRole("radio", { name: "Needs you" }));
   await user.click(
@@ -66,7 +66,123 @@ test("shows what goes on in a space: what needs the person, the agents with thei
     }),
   ).toBeTruthy();
 });
-test("answers what waits for the person where the overview shows it", async () => {
+test("keeps the oldest request visible past 499 newer sessions and reads the waiting task behind a queue", async () => {
+  const waiting = sessions.find(
+    (s) => s.title === "웹훅 발송에 재시도와 백오프 넣기",
+  )!;
+  const { last_turn, active_at } = waiting;
+  const length = sessions.length;
+  waiting.active_at = "2020-01-01T00:00:00Z";
+  waiting.last_turn = {
+    id: "later",
+    seq: last_turn!.seq + 21,
+    state: "queued",
+    created_at: waiting.active_at,
+  };
+  const history = turns.get(waiting.id)!;
+  const oldLength = history.length;
+  // The newest page has no copy of the request. Some of the messages
+  // queued after the request were cancelled before they ran.
+  for (let n = 1; n <= 21; n++) {
+    history.push({
+      ...waiting.last_turn,
+      ...(n < 21 && {
+        id: "cancelled-" + n,
+        seq: last_turn!.seq + n,
+        state: "cancelled" as const,
+        ended_at: waiting.active_at,
+      }),
+      message: {
+        messageId: "later-" + n,
+        role: "ROLE_USER",
+        parts: [{ text: "Next job " + n }],
+      },
+    });
+  }
+  const newer = new Date().toISOString();
+  for (let n = 0; n < 499; n++) {
+    sessions.push({
+      id: "newer-" + String(n).padStart(4, "0"),
+      agent_id: waiting.agent_id,
+      created_at: newer,
+      active_at: newer,
+      owner: waiting.owner,
+    });
+  }
+  const paths: string[] = [];
+  const page = open("/s/platform/overview", {
+    send: (input, init) => {
+      const url = new URL(String(input));
+      paths.push(url.pathname);
+      if (url.pathname.endsWith("/sessions") && url.searchParams.has("before"))
+        paths.push("next-page");
+      return exampleFetch(input, init);
+    },
+  });
+  try {
+    const overview = within(
+      await screen.findByRole("region", { name: "Overview" }),
+    );
+    const inbox = within(
+      await overview.findByRole("region", { name: "Needs you" }),
+    );
+    expect(
+      await inbox.findByText("git push origin retry-backoff"),
+    ).toBeTruthy();
+    expect(paths.some((path) => path.endsWith("/tasks/" + last_turn!.id))).toBe(
+      true,
+    );
+    expect(paths.some((path) => path.endsWith("/turns"))).toBe(false);
+    expect(paths).not.toContain("next-page");
+    expect(
+      paths.filter((path) => path.endsWith("/sessions/recent")),
+    ).toHaveLength(1);
+    const quiet = within(
+      overview.getByRole("group", { name: /Recent sessions for reviewer,/ }),
+    );
+    expect(await quiet.findByRole("link", { name: /Needs you/ })).toBeTruthy();
+    const busy = within(
+      overview.getByRole("group", {
+        name: /Recent sessions for backend-engineer,/,
+      }),
+    );
+    expect(busy.getAllByRole("link")).toHaveLength(20);
+    expect(
+      overview.getByText("Open sessions").previousElementSibling?.textContent,
+    ).toBe("565");
+    expect(
+      within(
+        await sidebar().findByRole("region", { name: "Needs you" }),
+      ).getByText(waiting.title!),
+    ).toBeTruthy();
+    expect(sidebar().getAllByText(waiting.title!)).toHaveLength(1);
+    const user = userEvent.setup();
+    const activity = within(overview.getByRole("region", { name: "Activity" }));
+    await user.click(
+      activity.getByRole("button", { name: "Show more activity" }),
+    );
+    await waitFor(() => expect(paths).toContain("next-page"));
+    await user.click(activity.getByRole("radio", { name: "Needs you" }));
+    expect(await activity.findByText(waiting.title!)).toBeTruthy();
+    await user.click(inbox.getByRole("link", { name: waiting.title! }));
+    const chat = within(
+      await screen.findByRole("region", { name: waiting.title! }),
+    );
+    expect(
+      await chat.findByRole("group", { name: "Waits for an answer" }),
+    ).toBeTruthy();
+    expect(chat.getByText("Next job 21")).toBeTruthy();
+    expect(paths.some((path) => path.endsWith("/turns"))).toBe(true);
+  } finally {
+    page.close();
+    waiting.last_turn = last_turn;
+    waiting.active_at = active_at;
+    sessions.splice(length);
+    history.splice(oldLength);
+  }
+});
+
+test("clears an answered request from both windows and their sidebars", async () => {
   const user = userEvent.setup();
   // A session of the person's whose newest turn asks before it runs a
   // command.
@@ -121,6 +237,15 @@ test("answers what waits for the person where the overview shows it", async () =
   const stat = () =>
     within(page).getByText("Awaiting you").previousElementSibling!.textContent;
   expect(stat()).toBe(String(before));
+  open("/s/platform/overview");
+  await waitFor(() =>
+    expect(screen.getAllByRole("region", { name: "Overview" })).toHaveLength(2),
+  );
+  const other = within(screen.getAllByRole("region", { name: "Overview" })[1]!);
+  await other.findByText("make deploy");
+  const otherStat = () =>
+    other.getByText("Awaiting you").previousElementSibling!.textContent;
+  expect(otherStat()).toBe(String(before));
   const ask = asked().find((group) =>
     within(group).queryByText("make deploy"),
   )!;
@@ -128,9 +253,15 @@ test("answers what waits for the person where the overview shows it", async () =
   await user.click(within(ask).getByRole("button", { name: "Allow once" }));
   await waitFor(() => expect(stat()).toBe(String(before - 1)));
   expect(within(page).queryByText("make deploy")).toBeNull();
+  await waitFor(() => expect(otherStat()).toBe(String(before - 1)));
+  expect(other.queryByText("make deploy")).toBeNull();
+  for (const side of screen.getAllByRole("complementary")) {
+    const inbox = within(side).getByRole("region", { name: "Needs you" });
+    expect(within(inbox).getAllByRole("link")).toHaveLength(before - 1);
+  }
 });
 
-test("keeps the server total when activity is unavailable and retries from the overview", async () => {
+test("keeps requests and the server total available when activity fails", async () => {
   const user = userEvent.setup();
   let offline = true;
   open("/s/platform/overview", {
@@ -154,11 +285,12 @@ test("keeps the server total when activity is unavailable and retries from the o
   const stat = (name: string) =>
     page.getByText(name).previousElementSibling!.textContent;
   expect(stat("Open sessions")).toBe("66");
-  expect(stat("Awaiting you")).toBe("—");
+  expect(stat("Awaiting you")).toBe("2");
   offline = false;
   await user.click(page.getByRole("button", { name: "Refresh" }));
-  await waitFor(() => expect(stat("Awaiting you")).toBe("2"));
-  expect(page.queryByText("Activity unavailable.")).toBeNull();
+  await waitFor(() =>
+    expect(page.queryByText("Activity unavailable.")).toBeNull(),
+  );
 });
 
 test("orders sessions by activity, not by state, and links each tick to its session", async () => {
@@ -180,10 +312,12 @@ test("orders sessions by activity, not by state, and links each tick to its sess
   await user.click(
     table.getByRole("combobox", { name: "Sort agent workload" }),
   );
-  await user.click(await screen.findByRole("option", { name: "Most turns" }));
+  await user.click(
+    await screen.findByRole("option", { name: "Most requests" }),
+  );
   await waitFor(() =>
     expect(
-      within(table.getAllByRole("listitem")[0]!).getByText("qa-runner"),
+      within(table.getAllByRole("listitem")[0]!).getByText("incident-scribe"),
     ).toBeTruthy(),
   );
   expect(
@@ -202,4 +336,46 @@ test("orders sessions by activity, not by state, and links each tick to its sess
         sessions.find((s) => s.title === "Bump the payment SDK to v4")!.id,
     ),
   );
+});
+
+test("keeps recent links and the exact inbox usable without statistics, and recovers independently", async () => {
+  const user = userEvent.setup();
+  let unavailable = "stats";
+  open("/s/platform/overview", {
+    send: async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/sessions/" + unavailable))
+        return Response.json(
+          { message: "offline", code: "unavailable" },
+          { status: 503 },
+        );
+      return exampleFetch(input, init);
+    },
+  });
+  const page = within(await screen.findByRole("region", { name: "Overview" }));
+  const openCount = () =>
+    page.getByText("Open sessions").previousElementSibling?.textContent;
+  const reviewer = () =>
+    within(page.getByRole("group", { name: /Recent sessions for reviewer,/ }));
+  expect(
+    await page.findByText(/Could not load workload statistics/),
+  ).toBeTruthy();
+  expect(openCount()).toBe("—");
+  expect(
+    page.getByText("Awaiting you").previousElementSibling?.textContent,
+  ).toBe("2");
+  expect(
+    await reviewer().findByRole("link", { name: /Needs you/ }),
+  ).toBeTruthy();
+  unavailable = "recent";
+  await user.click(page.getByRole("button", { name: "Refresh" }));
+  expect(await page.findByText(/Could not load recent sessions/)).toBeTruthy();
+  await waitFor(() => expect(openCount()).toBe("66"));
+  expect(reviewer().queryByRole("link")).toBeNull();
+  unavailable = "";
+  await user.click(page.getByRole("button", { name: "Refresh" }));
+  expect(
+    await reviewer().findByRole("link", { name: /Needs you/ }),
+  ).toBeTruthy();
+  expect(page.queryByRole("alert")).toBeNull();
 });

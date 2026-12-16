@@ -179,3 +179,39 @@ func TestSchemaOfItsOwn(t *testing.T) {
 		t.Errorf("the schemas with tables = %v, want only %s", holding, user)
 	}
 }
+
+// Backfill a wait with newer queued work. A supervisor that knows nothing
+// about the new table can still resolve it, fail a turn and end the session.
+func TestMigrateSessionStatus(t *testing.T) {
+	t.Parallel()
+	database := storetest.Empty(t)
+	if err := store.MigrateTo(ctx, database, 27); err != nil {
+		t.Fatal(err)
+	}
+	storetest.Exec(t, database, `
+		with p as (insert into providers(id,name,url) values (gen_random_uuid(),'models','https://example.org') returning id),
+		a as (insert into agents(id,name,harness,provider_id,model)
+		      select gen_random_uuid(),'agent','opencode',id,'model' from p returning id),
+		s as (insert into sessions(id,agent_id) select gen_random_uuid(), id from a returning id)
+		insert into turns(id,session_id,seq,state,waiting_since)
+		select gen_random_uuid(),s.id,n,case n when 1 then 'running' else 'queued' end,case when n=1 then now() end
+		from s,generate_series(1,2) n`)
+	if err := store.Migrate(ctx, database); err != nil {
+		t.Fatal(err)
+	}
+	check := func(want ...string) {
+		t.Helper()
+		if got := rows(t, database, "select status from session_status"); !slices.Equal(got, want) {
+			t.Fatalf("session status = %v, want %v", got, want)
+		}
+	}
+	check("waiting")
+	storetest.Exec(t, database, "update turns set waiting_since=null where seq=1")
+	check("queued")
+	storetest.Exec(t, database, "update turns set state='completed', ended_at=now() where seq=1")
+	check("queued")
+	storetest.Exec(t, database, "update turns set state='failed', ended_at=now() where seq=2")
+	check("failed")
+	storetest.Exec(t, database, "update sessions set ended_at=now()")
+	check()
+}

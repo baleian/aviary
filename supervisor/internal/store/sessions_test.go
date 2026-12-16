@@ -176,6 +176,80 @@ func TestSessions(t *testing.T) {
 	}
 }
 
+func TestFindSessions(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	agent := st.agentOf("opencode")
+	ada := store.Person{Issuer: "https://idp.example.com", Subject: "one"}
+	other := store.Person{Issuer: "https://other.example.com", Subject: "one"}
+	open := func(owner store.Person, name string) uuid.UUID {
+		t.Helper()
+		session, _, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, 0, nil, owner, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return session.ID
+	}
+	failed := open(ada, "Ada Lovelace")
+	st.end(st.dispatch().TurnID, false, store.Failure{Reason: store.FailureHarness})
+	if err := st.SetSessionTitle(ctx, failed, "배포 100%_Done"); err != nil {
+		t.Fatal(err)
+	}
+	running := open(other, "Grace")
+	if _, err := st.FollowTurn(ctx, st.dispatch().TurnID); err != nil {
+		t.Fatal(err)
+	}
+	dispatching := open(ada, "Ada Lovelace")
+	st.dispatch()
+	queued := open(store.Person{}, "")
+	idle := st.sessionOf(agent.ID)
+	// Every session has the same activity time. The ID breaks the tie.
+	at := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	storetest.Exec(t, st.database, "update sessions set active_at = $1", at)
+	for _, test := range []struct {
+		listing store.Listing
+		want    []uuid.UUID
+	}{
+		{store.Listing{Search: "배포"}, []uuid.UUID{failed}},
+		{store.Listing{Search: "배"}, []uuid.UUID{failed}},
+		{store.Listing{Search: strings.ToUpper(failed.String())}, []uuid.UUID{failed}},
+		{store.Listing{Search: strings.ToUpper(failed.String()[24:])}, []uuid.UUID{failed}},
+		{store.Listing{Search: "%%"}, nil},
+		{store.Listing{Search: "00%_D", Statuses: []string{"failed"}}, []uuid.UUID{failed}},
+		{store.Listing{Search: "ada", Statuses: []string{"idle"}}, nil},
+		{store.Listing{Search: "%_done"}, []uuid.UUID{failed}},
+		{store.Listing{Search: "%"}, []uuid.UUID{failed}},
+		{store.Listing{Search: "_"}, []uuid.UUID{failed}},
+		{store.Listing{Search: "LOVELACE"}, []uuid.UUID{dispatching, failed}},
+		{store.Listing{Search: "grace", Owner: ada}, nil},
+		{store.Listing{Owner: ada, Statuses: []string{"running"}}, []uuid.UUID{dispatching}},
+		{store.Listing{Statuses: []string{"failed"}}, []uuid.UUID{failed}},
+		{store.Listing{Statuses: []string{"queued"}}, []uuid.UUID{queued}},
+		{store.Listing{Statuses: []string{"idle"}}, []uuid.UUID{idle}},
+		{store.Listing{Statuses: []string{"running", "queued"}}, []uuid.UUID{queued, dispatching, running}},
+		{store.Listing{Statuses: []string{"queued", "queued"}}, []uuid.UUID{queued}},
+		{store.Listing{Search: "ada", Limit: 1, Before: dispatching, ActiveBefore: at}, []uuid.UUID{failed}},
+		{store.Listing{Search: "ada", Statuses: []string{"running", "failed"}, Limit: 1}, []uuid.UUID{dispatching}},
+		{store.Listing{Search: "ada", Statuses: []string{"running", "failed"}, Limit: 1, Before: dispatching, ActiveBefore: at}, []uuid.UUID{failed}},
+	} {
+		for _, active := range []bool{false, true} {
+			listing := test.listing
+			listing.Active = active
+			if listing.Limit == 0 {
+				listing.Limit = 10
+			}
+			listed, err := st.Sessions(ctx, []uuid.UUID{agent.ID}, listing)
+			var got []uuid.UUID
+			for _, session := range listed {
+				got = append(got, session.ID)
+			}
+			if err != nil || !slices.Equal(got, test.want) {
+				t.Errorf("Sessions with %+v = %v, %v, want %v", listing, got, err, test.want)
+			}
+		}
+	}
+}
+
 func TestEndSession(t *testing.T) {
 	t.Parallel()
 	st := open(t)
@@ -435,6 +509,18 @@ func TestForkSession(t *testing.T) {
 		t.Errorf("turns of the session after the fork = %+v, %v; want its own", source, err)
 	}
 
+	// Two copies are still just one request. Removing the original
+	// record must not turn the copies into requests in the interval.
+	since := session.CreatedAt.Add(-time.Minute)
+	requests := func(want int64) {
+		t.Helper()
+		stats, err := st.SessionStats(ctx, []uuid.UUID{agent.ID}, store.StatsScope{Since: &since})
+		if err != nil || len(stats) != 1 || stats[0].Requests != want {
+			t.Errorf("stats with forks = %+v, %v, want %d requests", stats, err, want)
+		}
+	}
+	requests(1)
+
 	// The fork outlives the session's record, with its copy of the file.
 	if _, err := st.EndSession(ctx, session.ID, ""); err != nil {
 		t.Fatal(err)
@@ -446,6 +532,7 @@ func TestForkSession(t *testing.T) {
 	if err := st.DeleteSession(ctx, session.ID, func(files []store.SessionFile) error { deleted = files; return nil }); err != nil {
 		t.Fatal(err)
 	}
+	requests(0)
 	if len(deleted) != 1 || deleted[0].ID != file {
 		t.Errorf("files deleted with the session = %+v, want its own", deleted)
 	}

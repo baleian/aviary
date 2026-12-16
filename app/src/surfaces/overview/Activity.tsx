@@ -1,7 +1,10 @@
+import { useInfiniteQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { ChevronRight } from "lucide-react";
 import { useState } from "react";
 import type { Session } from "../../client/api.ts";
+import { useApi } from "../../shell/queries.ts";
+import { listedSessions, sessionsQuery } from "../chat/queries.ts";
 import { Dot } from "../../ui/Dot.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { Segmented } from "../../ui/Segmented.tsx";
@@ -22,31 +25,34 @@ const filters = [
   { value: "ended", name: "Ended" },
 ] as const;
 
-// What happened last in the sessions, the newest first, of all of them or
-// of those that the person chooses: those that need them, that failed, or
-// that ended. loading tells that the sessions are still read. names has
-// the names of the agents, by their IDs.
+// Each activity filter has its own cursor, independent of the workload.
 export function Activity({
   space,
-  sessions,
   acts,
   names,
-  loading,
-  failed,
 }: {
   space: string;
-  sessions: Session[];
   acts: (session: Session) => boolean;
   names: Map<string, string>;
-  loading: boolean;
-  failed: boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
   const [filter, setFilter] =
     useState<(typeof filters)[number]["value"]>("all");
-  const told = happened(sessions, acts).filter(
-    ({ state }) => filter === "all" || state === filter,
+  const filtered = useInfiniteQuery(
+    sessionsQuery(
+      useApi(),
+      space,
+      false,
+      [],
+      filter === "all" ? "both" : filter === "ended" ? "ended" : "open",
+      filter === "needs"
+        ? { needsResponse: true }
+        : filter === "running" || filter === "failed"
+          ? { status: [filter] }
+          : {},
+    ),
   );
+  const told = happened(listedSessions(filtered.data), acts);
   return (
     <section className={styles.panel} aria-label="Activity">
       <header className={styles.head}>
@@ -75,13 +81,22 @@ export function Activity({
       )}
       {told.length === 0 ? (
         <p className={styles.none}>
-          {loading
+          {filtered.isPending
             ? "Loading sessions…"
-            : failed
+            : filtered.isError
               ? "Activity unavailable."
               : filter === "all"
                 ? "No session activity yet."
                 : "No matching activity."}
+          {filtered.isError && (
+            <button
+              type="button"
+              className={styles.moreRequests}
+              onClick={() => filtered.refetch()}
+            >
+              Try again
+            </button>
+          )}
         </p>
       ) : (
         <ol key={filter} className={styles.activity}>
@@ -104,6 +119,26 @@ export function Activity({
                 agent={names.get(entry.session.agent_id) ?? ""}
               />
             ),
+          )}
+          {(filtered.hasNextPage || filtered.isError) && (
+            <li>
+              <button
+                type="button"
+                className={styles.moreRequests}
+                disabled={filtered.isFetching}
+                onClick={() =>
+                  filtered.isRefetchError
+                    ? filtered.refetch()
+                    : filtered.fetchNextPage()
+                }
+              >
+                {filtered.isError
+                  ? "Try again"
+                  : filtered.isFetchingNextPage
+                    ? "Loading…"
+                    : "Show more activity"}
+              </button>
+            </li>
           )}
         </ol>
       )}

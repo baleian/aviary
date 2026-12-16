@@ -48,7 +48,7 @@
   top: max(10dvh, (100dvh - 660px) * 0.38);
   left: 50%;
   translate: -50% 0;
-  width: min(668px, calc(100vw - 24px));
+  width: min(710px, calc(100vw - 24px));
   max-height: min(660px, 82dvh);
   border-radius: 16px;
   background: var(--raised);
@@ -112,13 +112,18 @@
   display: flex;
   align-items: center;
 }
+.options {
+  z-index: 6;
+}
 .toolbar {
+  flex-wrap: wrap;
   justify-content: space-between;
   flex: none;
   gap: 10px;
   padding: 12px 16px 4px;
 }
 .filters {
+  flex-wrap: wrap;
   gap: 3px;
   & button {
     display: flex;
@@ -150,14 +155,40 @@
 }
 .scope {
   padding: 9px 20px 8px;
-  & span:first-child {
+  & > span:first-child {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    white-space: nowrap;
+  }
+  & span span {
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
   }
-  & span:last-child {
+  & > span:last-child {
     flex: none;
     font-variant-numeric: tabular-nums;
+  }
+}
+.scope .agents {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 2px 5px;
+  border: none;
+  border-radius: var(--r-chip);
+  font: inherit;
+  color: var(--ink-2);
+  background: var(--fill-2);
+  &:hover {
+    color: var(--ink-1);
+    background: var(--fill-3);
+  }
+  & svg {
+    flex: none;
   }
 }
 .results {
@@ -217,8 +248,38 @@
 .current {
   color: var(--sky-deep);
 }
+.searching,
 .empty {
-  padding: 32px 16px;
+  min-height: min(190px, 32dvh);
+  overflow: auto;
+}
+.searching {
+  display: grid;
+  align-content: start;
+  padding: 10px 20px;
+  gap: 22px;
+  & span {
+    height: 36px;
+    border-radius: var(--r-control);
+    background:
+      linear-gradient(var(--fill-2) 0 0) left top / 46% 13px no-repeat,
+      linear-gradient(var(--fill) 0 0) left bottom / 32% 12px no-repeat;
+  }
+  & span:nth-child(2) {
+    width: 78%;
+  }
+}
+.empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  gap: 6px;
+  & strong {
+    font-weight: 570;
+    color: var(--ink-1);
+  }
+  padding: 30px 16px;
   text-align: center;
   color: var(--ink-2);
   margin: 0;
@@ -248,7 +309,7 @@
     text-decoration: underline;
   }
 }
-@media (max-width: 600px) {
+@media (max-width: 685px) {
   .popup {
     top: 10px;
     max-height: calc(100dvh - 20px);
@@ -262,13 +323,15 @@
     font: var(--text);
   }
   .toolbar {
-    flex-wrap: wrap;
-    gap: 8px;
+    justify-content: flex-start;
+    gap: 4px 2px;
+    & [role="radiogroup"] {
+      margin-left: auto;
+    }
     padding: 9px 10px 0;
   }
   .filters {
-    flex-wrap: wrap;
-    gap: 2px;
+    display: contents;
     & button {
       font: var(--text-small);
       padding: 0 6px;

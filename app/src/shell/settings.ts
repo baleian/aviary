@@ -7,6 +7,8 @@ export interface Settings {
   // Whether the sidebar shows its names, or is collapsed into a rail.
   sidebar: "open" | "collapsed";
   directory: "cards" | "list";
+  // Calendar days of agent workload to show in the overview and directory.
+  workload: "today" | "week" | "month";
   // The theme: the device's, or the person's choice over it.
   theme: "system" | "light" | "dark";
   // The typeface: the app's, or the device's.
@@ -42,6 +44,7 @@ export interface Settings {
 const defaults: Settings = {
   sidebar: "open",
   directory: "cards",
+  workload: "week",
   theme: "system",
   font: "pretendard",
   sessions: "mine",
@@ -55,10 +58,18 @@ const defaults: Settings = {
 };
 
 // What each setting that is a choice may be.
-type Choice = "directory" | "sidebar" | "theme" | "font" | "sessions" | "width";
+type Choice =
+  | "workload"
+  | "directory"
+  | "sidebar"
+  | "theme"
+  | "font"
+  | "sessions"
+  | "width";
 const choices: { [Key in Choice]: readonly Settings[Key][] } = {
   sidebar: ["open", "collapsed"],
   directory: ["cards", "list"],
+  workload: ["today", "week", "month"],
   theme: ["system", "light", "dark"],
   font: ["pretendard", "system"],
   sessions: ["mine", "all"],
@@ -97,6 +108,7 @@ export function readSettings(platform: Platform): Settings {
   return {
     sidebar: setting("sidebar"),
     directory: setting("directory"),
+    workload: setting("workload"),
     theme: setting("theme"),
     font: setting("font"),
     sessions: setting("sessions"),
