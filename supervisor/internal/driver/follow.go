@@ -16,6 +16,7 @@ import (
 	"aviary/supervisor/internal/objects"
 	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/store"
+	"aviary/supervisor/internal/turnrecord"
 )
 
 // run is the state of a turn that this Supervisor follows.
@@ -208,9 +209,9 @@ func (d *Driver) sleepWhileWaiting(ctx context.Context, r *run) {
 
 // waitsOnSurface reports whether a call waits on a surface without an
 // answer.
-func waitsOnSurface(asked []events.Asked) bool {
+func waitsOnSurface(asked []turnrecord.Request) bool {
 	for _, request := range asked {
-		if request.Surface != "" && !request.Resolved && !request.Answered() {
+		if request.Surface != "" && request.Waiting() {
 			return true
 		}
 	}
@@ -220,7 +221,7 @@ func waitsOnSurface(asked []events.Asked) bool {
 // requests returns the requests of the turn's harness for a person, as the
 // turn's events tell them. Once none of them waits for a person's answer,
 // the turn's wait is over.
-func (d *Driver) requests(ctx context.Context, r *run) ([]events.Asked, error) {
+func (d *Driver) requests(ctx context.Context, r *run) ([]turnrecord.Request, error) {
 	wait, err := d.store.Waiting(ctx, r.turn.ID)
 	if err != nil {
 		return nil, err
@@ -229,7 +230,7 @@ func (d *Driver) requests(ctx context.Context, r *run) ([]events.Asked, error) {
 	if err != nil {
 		return nil, err
 	}
-	asked := record.Asked()
+	asked := record.Requests()
 	if wait.Active && len(asked) > 0 && !unanswered(asked) {
 		// Another request may already be waiting in the store but not
 		// yet visible in the log.
@@ -238,7 +239,7 @@ func (d *Driver) requests(ctx context.Context, r *run) ([]events.Asked, error) {
 			return nil, err
 		}
 		if waited {
-			d.metrics.Approved(r.turn.Harness, outcome(asked), lasted)
+			d.metrics.Approved(r.turn.Harness, record.LastAnswerKind(), lasted)
 			// The time that the turn waited does not count toward its
 			// deadline.
 			poke(r.changed)
@@ -249,40 +250,13 @@ func (d *Driver) requests(ctx context.Context, r *run) ([]events.Asked, error) {
 
 // unanswered reports whether one of the requests waits for a person's
 // answer.
-func unanswered(asked []events.Asked) bool {
+func unanswered(asked []turnrecord.Request) bool {
 	for _, request := range asked {
-		if !request.Resolved && !request.Answered() {
+		if request.Waiting() {
 			return true
 		}
 	}
 	return false
-}
-
-// outcome returns how the wait for the requests' answers ended: with the
-// kind of the option chosen for the last approval request that has an
-// answer, as answered if that is an answer on a surface, or as cancelled if
-// none has an answer.
-func outcome(asked []events.Asked) string {
-	for i := len(asked) - 1; i >= 0; i-- {
-		switch {
-		case asked[i].Reply != nil:
-			return "answered"
-		case asked[i].Answer == "":
-			continue
-		}
-		var request struct {
-			Options []struct{ ID, Kind string } `json:"options"`
-		}
-		// The request comes from the sandbox.
-		_ = json.Unmarshal(asked[i].Request, &request)
-		for _, option := range request.Options {
-			if option.ID == asked[i].Answer {
-				return option.Kind
-			}
-		}
-		return ""
-	}
-	return "cancelled"
 }
 
 // answer passes the answers that the harness has not received yet on to the
@@ -300,7 +274,7 @@ func (d *Driver) answer(ctx context.Context, r *run) {
 		return
 	}
 	for _, request := range asked {
-		if request.Resolved || !request.Answered() {
+		if !request.Pending() {
 			continue
 		}
 		if r.stopped() || !d.canCommand(ctx, r) {
@@ -310,7 +284,7 @@ func (d *Driver) answer(ctx context.Context, r *run) {
 		if request.Reply != nil {
 			err = runner.ReplySurface(ctx, r.execution(), request.ID, request.Reply)
 		} else {
-			err = runner.AnswerApproval(ctx, r.execution(), request.ID, request.Answer)
+			err = runner.AnswerApproval(ctx, r.execution(), request.ID, request.OptionID)
 		}
 		if err != nil {
 			slog.WarnContext(ctx, "send answer to runner", "turn", r.turn.ID, "request", request.ID, "error", err)

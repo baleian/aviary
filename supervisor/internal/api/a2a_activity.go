@@ -10,6 +10,7 @@ import (
 
 	"aviary/supervisor/internal/events"
 	"aviary/supervisor/internal/store"
+	"aviary/supervisor/internal/turnrecord"
 )
 
 // The activity extension tells a caller that asks for it what Aviary records
@@ -72,7 +73,7 @@ type sender struct {
 // recorded returns the metadata of a turn's task for a caller of the
 // activity extension: the turn's record, with its items if withItems, and
 // with the names of the people whom it names.
-func recorded(turn store.Turn, names named, items []json.RawMessage, record *events.Record, withItems bool) (map[string]any, error) {
+func recorded(turn store.Turn, names named, items []json.RawMessage, record *turnrecord.Record, withItems bool) (map[string]any, error) {
 	shown := turnRecord{
 		ID: turn.ID.String(), SessionID: turn.SessionID.String(), Seq: turn.Seq, State: turnShown(turn).State,
 		CreatedAt: turn.CreatedAt, StartedAt: turn.StartedAt, EndedAt: turn.EndedAt,
@@ -93,7 +94,7 @@ func recorded(turn store.Turn, names named, items []json.RawMessage, record *eve
 				shown.Surfaces = append(shown.Surfaces, request.Surface)
 				continue
 			}
-			shown.Approvals = append(shown.Approvals, request.Request)
+			shown.Approvals = append(shown.Approvals, request.Question)
 		}
 	}
 	encoded, err := json.Marshal(shown)

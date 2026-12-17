@@ -1400,7 +1400,7 @@ func TestAnEarlierReadCannotEndANewerWait(t *testing.T) {
 	}
 	log.step = func() { tell(4, "surface.waiting", `{"id":"mail","request":"2"}`) }
 	check(1)
-	tell(5, "approval.resolved", `{"id":"1"}`)
+	tell(5, "approval.resolved", `{"id":"1","outcome":"selected","option_id":"once"}`)
 	check(1)
 	tell(6, "surface.cancelled", `{"id":"mail","request":"2"}`)
 	check(0)
@@ -1441,7 +1441,7 @@ func TestARepeatedRequestOnlyRestoresALostWait(t *testing.T) {
 	if i.turn(id).WaitingSince == nil {
 		t.Error("the replayed request did not restore the wait")
 	}
-	tell(3, "approval.resolved", `{"id":"1"}`)
+	tell(3, "approval.resolved", `{"id":"1","outcome":"selected","option_id":"once"}`)
 	request()
 	if i.turn(id).WaitingSince != nil {
 		t.Error("a late follower reopened a resolved wait")
@@ -1514,7 +1514,7 @@ func TestResolvingOneRequestDoesNotConfirmAnother(t *testing.T) {
 	if i.turn(id).WaitingSince == nil {
 		t.Fatal("the surface cancellation hid the lost approval answer")
 	}
-	tell(6, "approval.resolved", `{"id":"1"}`)
+	tell(6, "approval.resolved", `{"id":"1","outcome":"selected","option_id":"once"}`)
 	if i.turn(id).WaitingSince != nil {
 		t.Error("the runner's confirmation did not end the restored wait")
 	}

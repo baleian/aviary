@@ -12,12 +12,12 @@ import (
 
 	"github.com/google/uuid"
 
-	"aviary/supervisor/internal/events"
 	"aviary/supervisor/internal/store"
 	"aviary/supervisor/internal/store/storetest"
+	"aviary/supervisor/internal/turnrecord"
 )
 
-func (s supervisor) checkpoint(id uuid.UUID) (store.TurnCheckpoint, []store.TurnItem) {
+func (s supervisor) checkpoint(id uuid.UUID) (store.TurnCheckpoint, []turnrecord.Item) {
 	s.t.Helper()
 	record, err := s.ReadTurnCheckpoint(ctx, id)
 	if err != nil {
@@ -42,7 +42,7 @@ func TestTurnCheckpoint(t *testing.T) {
 	turn := st.running(st.session())
 	writer := uuid.New()
 	first := st.claim(turn.ID, writer)
-	record := events.NewRecord()
+	record := turnrecord.New()
 	add := func(kind, data string) {
 		t.Helper()
 		if _, err := record.Add(kind, data); err != nil {
@@ -66,7 +66,7 @@ func TestTurnCheckpoint(t *testing.T) {
 	if from != saved || from.RecordedSeq != 4 || from.LastOutputSeq != 3 || !reflect.DeepEqual(items, changes) {
 		t.Fatalf("checkpoint = %+v, items = %+v, want %+v, %+v", from, items, saved, changes)
 	}
-	record, err = events.RestoreRecord(items, nil)
+	record, err = turnrecord.Restore(items, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +106,7 @@ func TestTurnCheckpointRollbackAndRetry(t *testing.T) {
 	id := st.running(st.session()).ID
 	writer := uuid.New()
 	from := st.claim(id, writer)
-	changes := []store.TurnItem{
+	changes := []turnrecord.Item{
 		{Seq: 1, Item: json.RawMessage(`{"type":"message","text":"hello"}`)},
 		{Seq: 2, Item: json.RawMessage(`{"type":"plan","entries":[]}`)},
 	}
@@ -173,8 +173,8 @@ func TestTurnCheckpointWriterHandoff(t *testing.T) {
 		t.Fatalf("%d claims succeeded, want 1", won)
 	}
 	current, _ := other.checkpoint(id)
-	edit := func(text string) []store.TurnItem {
-		return []store.TurnItem{{Seq: 1, Item: json.RawMessage(fmt.Sprintf(`{"type":"message","text":%q}`, text))}}
+	edit := func(text string) []turnrecord.Item {
+		return []turnrecord.Item{{Seq: 1, Item: json.RawMessage(fmt.Sprintf(`{"type":"message","text":%q}`, text))}}
 	}
 	// Ownership changed, but the runner position is still the same.
 	if _, err := st.SaveTurnCheckpoint(ctx, first, saved, 2, 2, edit("late")); !errors.Is(err, store.ErrChanged) {
@@ -217,15 +217,15 @@ func TestTurnCheckpointPositions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	item := store.TurnItem{Seq: 1, Item: json.RawMessage(`{"type":"plan"}`)}
+	item := turnrecord.Item{Seq: 1, Item: json.RawMessage(`{"type":"plan"}`)}
 	gap := item
 	gap.Seq = 2
 	for _, test := range []struct {
 		through, output uint64
-		changes         []store.TurnItem
+		changes         []turnrecord.Item
 	}{
 		{3, 2, nil}, {4, 2, nil}, {5, 1, nil}, {5, 3, nil}, {5, 6, nil},
-		{math.MaxUint64, 2, nil}, {5, 5, []store.TurnItem{gap}}, {5, 5, []store.TurnItem{item, item}},
+		{math.MaxUint64, 2, nil}, {5, 5, []turnrecord.Item{gap}}, {5, 5, []turnrecord.Item{item, item}},
 	} {
 		if _, err := st.SaveTurnCheckpoint(ctx, writer, saved, test.through, test.output, test.changes); err == nil {
 			t.Fatalf("accepted %+v", test)
@@ -243,13 +243,13 @@ func TestTurnCheckpointSnapshot(t *testing.T) {
 	id, writer := st.running(st.session()).ID, uuid.New()
 	from := st.claim(id, writer)
 	reader := st.another()
-	item := func(seq uint64) store.TurnItem {
-		return store.TurnItem{Seq: 1, Item: json.RawMessage(fmt.Sprintf(`{"type":"message","text":"%d"}`, seq))}
+	item := func(seq uint64) turnrecord.Item {
+		return turnrecord.Item{Seq: 1, Item: json.RawMessage(fmt.Sprintf(`{"type":"message","text":"%d"}`, seq))}
 	}
 	atOnce(2, func(i int) {
 		if i == 0 {
 			for seq := uint64(1); seq <= 40; seq++ {
-				saved, err := st.SaveTurnCheckpoint(ctx, writer, from, seq, seq, []store.TurnItem{item(seq)})
+				saved, err := st.SaveTurnCheckpoint(ctx, writer, from, seq, seq, []turnrecord.Item{item(seq)})
 				if err != nil {
 					t.Error(err)
 					return

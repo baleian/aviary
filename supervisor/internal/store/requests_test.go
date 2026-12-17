@@ -10,9 +10,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"aviary/supervisor/internal/events"
 	"aviary/supervisor/internal/store"
 	"aviary/supervisor/internal/store/storetest"
+	"aviary/supervisor/internal/turnrecord"
 )
 
 func (s supervisor) record(id uuid.UUID) store.TurnRecord {
@@ -28,12 +28,12 @@ func (s supervisor) record(id uuid.UUID) store.TurnRecord {
 func (s supervisor) request(id, writer uuid.UUID, input ...string) store.TurnCheckpoint {
 	s.t.Helper()
 	saved := s.record(id)
-	record, err := events.RestoreRecord(saved.Items, saved.Requests)
+	record, err := turnrecord.Restore(saved.Items, saved.Requests)
 	if err != nil {
 		s.t.Fatal(err)
 	}
 	seq := saved.Checkpoint.RecordedSeq
-	var delta events.Delta
+	var delta turnrecord.Delta
 	for i := 0; i < len(input); i += 2 {
 		delta, err = record.Add(input[i], input[i+1])
 		if err != nil {
@@ -55,7 +55,7 @@ func (s supervisor) request(id, writer uuid.UUID, input ...string) store.TurnChe
 	return next
 }
 
-func (s supervisor) openRequests(id uuid.UUID) []store.TurnRequest {
+func (s supervisor) openRequests(id uuid.UUID) []turnrecord.Request {
 	s.t.Helper()
 	requests, err := s.OpenTurnRequests(ctx, id)
 	if err != nil {
@@ -64,11 +64,11 @@ func (s supervisor) openRequests(id uuid.UUID) []store.TurnRequest {
 	return requests
 }
 
-func choice(messageID string) store.TurnAnswer {
-	return store.TurnAnswer{
-		Answer:  "once",
-		Message: json.RawMessage(fmt.Sprintf(`{"messageId":%q,"parts":[{"text":"once"}]}`, messageID)),
-		By:      &store.NamedPerson{Issuer: "issuer", Subject: "ada", Name: "Ada"},
+func choice(messageID string) turnrecord.Answer {
+	return turnrecord.Answer{
+		OptionID: "once",
+		Message:  json.RawMessage(fmt.Sprintf(`{"messageId":%q,"parts":[{"text":"once"}]}`, messageID)),
+		By:       &turnrecord.Person{Issuer: "issuer", Subject: "ada", Name: "Ada"},
 	}
 }
 
@@ -80,15 +80,15 @@ func TestTurnRequests(t *testing.T) {
 	st.claim(id, writer)
 	first := st.request(id, writer,
 		"message.delta", `{"text":"Ready"}`,
-		events.ApprovalRequested, `{"id":"9","options":[{"id":"once"}],"tool_call":{"n":9007199254740993}}`)
+		turnrecord.ApprovalRequested, `{"id":"9","options":[{"id":"once"}],"tool_call":{"n":9007199254740993}}`)
 	if first.RecordedSeq != 2 || first.LastOutputSeq != 2 {
 		t.Fatalf("first checkpoint = %+v", first)
 	}
 	storetest.Age(t, st.database, 48*time.Hour, id)
 	since := st.turn(id).WaitingSince
 	seen := st.request(id, writer,
-		events.SurfaceUpdate, `{"id":"mail","message":{"version":"1.0"}}`,
-		events.SurfaceWaiting, `{"id":"mail","request":"10"}`)
+		turnrecord.SurfaceUpdate, `{"id":"mail","message":{"version":"1.0"}}`,
+		turnrecord.SurfaceWaiting, `{"id":"mail","request":"10"}`)
 	other := st.another()
 	requests := other.openRequests(id)
 	if len(requests) != 2 || requests[0].ID != "9" || requests[1].Surface != "mail" || requests[1].ItemSeq != 3 {
@@ -104,10 +104,10 @@ func TestTurnRequests(t *testing.T) {
 	if _, err := st.SaveTurnCheckpoint(ctx, writer, seen, 5, 5, nil); !errors.Is(err, store.ErrChanged) {
 		t.Fatalf("stale save after answer: %v", err)
 	}
-	if got := st.record(id); got.Checkpoint.RecordedSeq != 4 || got.Requests[0].Answer != "once" || got.Requests[0].Resolved {
+	if got := st.record(id); got.Checkpoint.RecordedSeq != 4 || got.Requests[0].OptionID != "once" || got.Requests[0].Resolved {
 		t.Fatalf("accepted approval = %+v", got)
 	}
-	reply := store.TurnAnswer{
+	reply := turnrecord.Answer{
 		Message: json.RawMessage(`{"messageId":"m2","parts":[{"text":"Send"}]}`),
 		Reply:   json.RawMessage(`{"text":"Send","data":{"body":"Hi"}}`), By: choice("m1").By,
 	}
@@ -119,16 +119,16 @@ func TestTurnRequests(t *testing.T) {
 		t.Fatalf("wait after answers = %v, %v", waited, err)
 	}
 	requests = other.openRequests(id)
-	if len(requests) != 2 || !reflect.DeepEqual(requests[1].TurnAnswer, reply) {
+	if len(requests) != 2 || !reflect.DeepEqual(requests[1].Answer, reply) {
 		t.Fatalf("answers to deliver = %+v", requests)
 	}
 	writer = uuid.New()
 	other.claim(id, writer)
-	other.request(id, writer, events.SurfaceAnswered, `{"id":"mail","request":"10","text":"Send","data":{"body":"Hi"}}`)
+	other.request(id, writer, turnrecord.SurfaceAnswered, `{"id":"mail","request":"10","text":"Send","data":{"body":"Hi"}}`)
 	if pending := st.openRequests(id); len(pending) != 1 || pending[0].ID != "9" {
 		t.Fatalf("still to deliver = %+v", pending)
 	}
-	other.request(id, writer, events.ApprovalResolved, `{"id":"9","outcome":"selected","option_id":"once"}`)
+	other.request(id, writer, turnrecord.ApprovalResolved, `{"id":"9","outcome":"selected","option_id":"once"}`)
 	if pending := st.openRequests(id); len(pending) != 0 {
 		t.Fatalf("still to deliver = %+v", pending)
 	}
@@ -143,8 +143,8 @@ func TestTurnRequests(t *testing.T) {
 		string(got.Items[3].Item) != `{"answer":{"messageId":"m2","parts":[{"text":"Send"}]},"answered_by":{"issuer":"issuer","subject":"ada","name":"Ada"},"request":"10","surface":"mail","text":"Send","type":"answer"}` {
 		t.Fatalf("items = %+v", got.Items)
 	}
-	other.request(id, writer, events.SurfaceWaiting, `{"id":"mail","request":"11"}`)
-	other.request(id, writer, events.SurfaceCancelled, `{"id":"mail","request":"11"}`)
+	other.request(id, writer, turnrecord.SurfaceWaiting, `{"id":"mail","request":"11"}`)
+	other.request(id, writer, turnrecord.SurfaceCancelled, `{"id":"mail","request":"11"}`)
 	if got := st.record(id); !got.Requests[2].Cancelled || !got.Requests[2].Resolved || st.turn(id).WaitingSince != nil {
 		t.Fatalf("cancelled surface = %+v", got)
 	}
@@ -155,12 +155,12 @@ func TestTurnRequestRetries(t *testing.T) {
 	st := open(t)
 	id, writer := st.running(st.session()).ID, uuid.New()
 	st.claim(id, writer)
-	st.request(id, writer, events.ApprovalRequested, `{"id":"A"}`)
-	st.request(id, writer, events.ApprovalRequested, `{"id":"B"}`)
+	st.request(id, writer, turnrecord.ApprovalRequested, `{"id":"A"}`)
+	st.request(id, writer, turnrecord.ApprovalRequested, `{"id":"B"}`)
 	if accepted, err := st.AnswerTurnRequest(ctx, id, "A", choice("m")); err != nil || accepted != "A" {
 		t.Fatalf("answer = %q, %v", accepted, err)
 	}
-	st.request(id, writer, events.ApprovalResolved, `{"id":"A","outcome":"selected","option_id":"once"}`)
+	st.request(id, writer, turnrecord.ApprovalResolved, `{"id":"A","outcome":"selected","option_id":"once"}`)
 	before := st.record(id)
 	// B is now the oldest unanswered request. The user's display name and
 	// JSON formatting can change between attempts.
@@ -178,7 +178,7 @@ func TestTurnRequestRetries(t *testing.T) {
 	different.Message = json.RawMessage(`{"messageId":"m","parts":[{"text":"never"}]}`)
 	someone := choice("m")
 	someone.By.Subject = "bob"
-	for _, answer := range []store.TurnAnswer{different, someone} {
+	for _, answer := range []turnrecord.Answer{different, someone} {
 		if _, err := other.AnswerTurnRequest(ctx, id, "B", answer); !errors.Is(err, store.ErrChanged) {
 			t.Fatalf("conflicting message: %v", err)
 		}
@@ -196,8 +196,8 @@ func TestConcurrentTurnAnswers(t *testing.T) {
 	st := open(t)
 	id, writer := st.running(st.session()).ID, uuid.New()
 	st.claim(id, writer)
-	st.request(id, writer, events.ApprovalRequested, `{"id":"A"}`)
-	st.request(id, writer, events.ApprovalRequested, `{"id":"B"}`)
+	st.request(id, writer, turnrecord.ApprovalRequested, `{"id":"A"}`)
+	st.request(id, writer, turnrecord.ApprovalRequested, `{"id":"B"}`)
 	peers := st.supervisors(6)
 	accepted := make([]string, len(peers))
 	// The same unaddressed message arrives at several Supervisors with
@@ -242,7 +242,7 @@ func TestTurnRequestCancellation(t *testing.T) {
 	session := st.session()
 	id, writer := st.running(session).ID, uuid.New()
 	st.claim(id, writer)
-	st.request(id, writer, events.ApprovalRequested, `{"id":"1"}`)
+	st.request(id, writer, turnrecord.ApprovalRequested, `{"id":"1"}`)
 	other := st.another()
 	var accepted, cancelled error
 	atOnce(2, func(i int) {
@@ -262,12 +262,12 @@ func TestTurnRequestCancellation(t *testing.T) {
 	if _, err := other.AnswerTurnRequest(ctx, id, "1", choice("late")); !errors.Is(err, store.ErrChanged) {
 		t.Fatalf("late answer: %v", err)
 	}
-	st.request(id, writer, events.ApprovalResolved, `{"id":"1","outcome":"cancelled"}`)
+	st.request(id, writer, turnrecord.ApprovalResolved, `{"id":"1","outcome":"cancelled"}`)
 	if got := st.record(id); !got.Requests[0].Cancelled || st.turn(id).WaitingSince != nil {
 		t.Fatalf("cancelled approval = %+v", got)
 	}
 	// A request already in flight can be recorded but cannot restart the wait.
-	st.request(id, writer, events.ApprovalRequested, `{"id":"2"}`)
+	st.request(id, writer, turnrecord.ApprovalRequested, `{"id":"2"}`)
 	if st.turn(id).WaitingSince != nil || len(st.openRequests(id)) != 0 {
 		t.Fatal("a cancelled turn began waiting again")
 	}
@@ -288,7 +288,7 @@ func TestTurnRequestRollback(t *testing.T) {
 	st := open(t)
 	id, writer := st.running(st.session()).ID, uuid.New()
 	st.claim(id, writer)
-	before := st.request(id, writer, events.ApprovalRequested, `{"id":"1"}`)
+	before := st.request(id, writer, turnrecord.ApprovalRequested, `{"id":"1"}`)
 	original := st.record(id)
 	// An item failure must roll back acceptance, delivery and the version.
 	storetest.Exec(t, st.database, `alter table turn_items add constraint reject_answer check (seq <> 1) not valid`)
@@ -299,10 +299,10 @@ func TestTurnRequestRollback(t *testing.T) {
 		t.Fatalf("partially accepted answer: %+v", got)
 	}
 	// A duplicate request ID must also roll back a new item and cursor.
-	item := store.TurnItem{Seq: 2, Item: original.Items[0].Item}
+	item := turnrecord.Item{Seq: 2, Item: original.Items[0].Item}
 	duplicate := original.Requests[0]
 	duplicate.ItemSeq = 2
-	if _, err := st.SaveTurnRequest(ctx, writer, before, 2, []store.TurnItem{item}, duplicate); !errors.Is(err, store.ErrChanged) {
+	if _, err := st.SaveTurnRequest(ctx, writer, before, 2, []turnrecord.Item{item}, duplicate); !errors.Is(err, store.ErrChanged) {
 		t.Fatalf("duplicate request: %v", err)
 	}
 	if got := st.record(id); !reflect.DeepEqual(got, original) {

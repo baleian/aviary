@@ -20,16 +20,16 @@ with accepted as (
            option_id = nullif($5::text, ''), reply = $6::json
     where r.turn_id = $7 and r.request_id = $8
       and r.answered_at is null and r.resolved_seq is null
-      and (r.surface_id = '') = ($5::text <> '')
+      and (r.surface_id is null) = ($5::text <> '')
       and not exists (select 1 from turn_requests prior
                       where prior.turn_id = r.turn_id and prior.answer_message_id = $1)
-    returning r.turn_id, r.item_seq, r.surface_id
+    returning r.turn_id, r.item_seq, r.request
 ), revised as (
     update turns set record_revision = record_revision + 1
     from accepted where turns.id = accepted.turn_id
 )
-select a.item_seq, i.item from accepted a
-left join turn_items i on a.surface_id = '' and i.turn_id = a.turn_id and i.seq = a.item_seq
+select a.item_seq, a.request, i.item from accepted a
+left join turn_items i on a.request is not null and i.turn_id = a.turn_id and i.seq = a.item_seq
 `
 
 type AcceptTurnAnswerParams struct {
@@ -45,6 +45,7 @@ type AcceptTurnAnswerParams struct {
 
 type AcceptTurnAnswerRow struct {
 	ItemSeq int32
+	Request []byte
 	Item    []byte
 }
 
@@ -60,7 +61,7 @@ func (q *Queries) AcceptTurnAnswer(ctx context.Context, arg AcceptTurnAnswerPara
 		arg.RequestID,
 	)
 	var i AcceptTurnAnswerRow
-	err := row.Scan(&i.ItemSeq, &i.Item)
+	err := row.Scan(&i.ItemSeq, &i.Request, &i.Item)
 	return i, err
 }
 
@@ -1005,28 +1006,27 @@ func (q *Queries) CreateTurnMessage(ctx context.Context, arg CreateTurnMessagePa
 
 const createTurnRequest = `-- name: CreateTurnRequest :execrows
 insert into turn_requests (turn_id, request_id, request_seq, item_seq, surface_id, request)
-select i.turn_id, $1::text, $2::bigint, i.seq, $3::text, $4::json
-from turn_items i where i.turn_id = $5 and i.seq = $6
+values ($1, $2, $3, $4, nullif($5::text, ''), $6::json)
 on conflict (turn_id, request_id) do nothing
 `
 
 type CreateTurnRequestParams struct {
+	TurnID     uuid.UUID
 	RequestID  string
 	RequestSeq int64
+	ItemSeq    int32
 	SurfaceID  string
 	Request    []byte
-	TurnID     uuid.UUID
-	ItemSeq    int32
 }
 
 func (q *Queries) CreateTurnRequest(ctx context.Context, arg CreateTurnRequestParams) (int64, error) {
 	result, err := q.db.Exec(ctx, createTurnRequest,
+		arg.TurnID,
 		arg.RequestID,
 		arg.RequestSeq,
+		arg.ItemSeq,
 		arg.SurfaceID,
 		arg.Request,
-		arg.TurnID,
-		arg.ItemSeq,
 	)
 	if err != nil {
 		return 0, err
@@ -3014,7 +3014,7 @@ func (q *Queries) ListOpenSessions(ctx context.Context, arg ListOpenSessionsPara
 const listOpenTurnRequests = `-- name: ListOpenTurnRequests :many
 select r.turn_id, r.request_id, r.request_seq, r.item_seq, r.surface_id, r.request, r.answered_at, r.answer_message_id, r.answer_hash, r.message, r.answered_by, r.option_id, r.reply, r.resolved_seq, r.cancelled from turn_requests r join turns t on t.id = r.turn_id
 where r.turn_id = $1 and r.resolved_seq is null
-  and t.ended_at is null and t.cancel_requested_at is null
+  and t.state = 'running' and t.ended_at is null and t.cancel_requested_at is null and t.failure_reason is null
 order by r.request_seq
 `
 
@@ -4126,7 +4126,7 @@ func (q *Queries) LockSessionTurns(ctx context.Context, sessionID uuid.UUID) err
 
 const lockTurnForAnswer = `-- name: LockTurnForAnswer :one
 select id from turns
-where id = $1 and state = 'running' and ended_at is null and cancel_requested_at is null
+where id = $1 and state = 'running' and ended_at is null and cancel_requested_at is null and failure_reason is null
 for update
 `
 
@@ -4518,10 +4518,11 @@ func (q *Queries) RequestStop(ctx context.Context, arg RequestStopParams) (int64
 
 const resolveTurnRequest = `-- name: ResolveTurnRequest :execrows
 update turn_requests set resolved_seq = $1::bigint, cancelled = $2,
-       request = null, reply = null,
-       message = case when $2::boolean and surface_id <> '' then message end
+       request = null, option_id = null, reply = null,
+       message = case when $2::boolean and surface_id is not null then message end,
+       answered_by = case when $2::boolean and surface_id is not null then answered_by end
 where turn_id = $3 and request_id = $4 and item_seq = $5
-  and surface_id = $6 and resolved_seq is null
+  and surface_id is not distinct from nullif($6::text, '') and resolved_seq is null
   and ($2::boolean or answered_at is not null)
 `
 
@@ -5244,7 +5245,7 @@ update turns set waiting_since = case when pending.waiting then statement_timest
        waited = waited + coalesce(extract(epoch from statement_timestamp() - waiting_since), 0)::float8
 from pending
 where turns.id = $1 and (turns.waiting_since is not null) <> pending.waiting
-  and (not pending.waiting or turns.cancel_requested_at is null)
+  and (not pending.waiting or (turns.cancel_requested_at is null and turns.failure_reason is null))
 `
 
 // The caller holds the turn lock. Overlapping requests share one wait,

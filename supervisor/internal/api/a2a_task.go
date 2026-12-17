@@ -11,8 +11,8 @@ import (
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/google/uuid"
 
-	"aviary/supervisor/internal/events"
 	"aviary/supervisor/internal/store"
+	"aviary/supervisor/internal/turnrecord"
 )
 
 // responseArtifact is the ID and the name of the artifact that holds what
@@ -103,7 +103,7 @@ func historyLength(request *a2a.SendMessageRequest) *int {
 // itemsOf returns the items of the turn: from the store once the turn's
 // record is written there, and else as the turn's events in the log have
 // them so far.
-func itemsOf(ctx context.Context, st *store.Store, turn store.Turn, record *events.Record) ([]json.RawMessage, error) {
+func itemsOf(ctx context.Context, st *store.Store, turn store.Turn, record *turnrecord.Record) ([]json.RawMessage, error) {
 	if turn.RecordedAt != nil {
 		return st.TurnItems(ctx, turn.ID)
 	}
@@ -119,7 +119,7 @@ func itemsOf(ctx context.Context, st *store.Store, turn store.Turn, record *even
 // artifacts: a part for each of the agent's messages, which read as one
 // text, and one for each block of a message that is not text. For a caller
 // of the activity extension, the task has the turn's record in its metadata.
-func taskOf(ctx context.Context, turn store.Turn, names named, items []json.RawMessage, record *events.Record, message json.RawMessage, artifacts bool) (*a2a.Task, error) {
+func taskOf(ctx context.Context, turn store.Turn, names named, items []json.RawMessage, record *turnrecord.Record, message json.RawMessage, artifacts bool) (*a2a.Task, error) {
 	task := &a2a.Task{ID: a2a.TaskID(turn.ID.String()), ContextID: turn.SessionID.String()}
 	var waiting *asked
 	if requests := waitingIn(record); turn.EndedAt == nil && len(requests) > 0 {

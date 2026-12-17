@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 
 	"aviary/supervisor/internal/store"
+	"aviary/supervisor/internal/turnrecord"
 )
 
 // Events that the Supervisor writes. All other events come from the runner.
@@ -88,15 +89,12 @@ func (s *Streams) Append(ctx context.Context, turnID uuid.UUID, eventType string
 	return s.log.Append(ctx, turnID, eventType, string(encoded))
 }
 
-// Person identifies who sent a message or cancelled a turn.
-type Person = store.NamedPerson
-
 // PersonOf returns the person with the name, or nil for no one.
-func PersonOf(person store.Person, name string) *Person {
+func PersonOf(person store.Person, name string) *turnrecord.Person {
 	if person.IsZero() {
 		return nil
 	}
-	return &Person{Issuer: person.Issuer, Subject: person.Subject, Name: name}
+	return &turnrecord.Person{Issuer: person.Issuer, Subject: person.Subject, Name: name}
 }
 
 // SessionTold is the data of a SessionTurn event: the turn and its number in
@@ -289,7 +287,7 @@ func (s *Streams) WatchCancels(ctx context.Context, cancel func(turnID uuid.UUID
 // chose it, as its sender sent it, and who sent it, if callers sign in. It
 // tells every Supervisor of it, since any of them may follow the turn. The
 // first answer to a request stands.
-func (s *Streams) Answer(ctx context.Context, turnID uuid.UUID, request, optionID string, message json.RawMessage, by *Person) error {
+func (s *Streams) Answer(ctx context.Context, turnID uuid.UUID, request, optionID string, message json.RawMessage, by *turnrecord.Person) error {
 	answer := answered{ID: request, OptionID: optionID, Message: message, By: by}
 	if err := s.Append(ctx, turnID, ApprovalAnswered, answer); err != nil {
 		return err
@@ -302,7 +300,7 @@ func (s *Streams) Answer(ctx context.Context, turnID uuid.UUID, request, optionI
 // returns, the message that answered, as its sender sent it, and who sent
 // it, if callers sign in. It tells every Supervisor of it, as Answer does.
 // The first answer to a request stands.
-func (s *Streams) Reply(ctx context.Context, turnID uuid.UUID, request string, reply, message json.RawMessage, by *Person) error {
+func (s *Streams) Reply(ctx context.Context, turnID uuid.UUID, request string, reply, message json.RawMessage, by *turnrecord.Person) error {
 	replied := replied{Request: request, Reply: reply, Message: message, By: by}
 	if err := s.Append(ctx, turnID, SurfaceReplied, replied); err != nil {
 		return err
@@ -328,7 +326,7 @@ func Last(turn store.Turn, canceller string) (eventType string, data any) {
 		}{turn.StopReason, turn.Usage}
 	case store.TurnCancelled:
 		return TurnCancelled, struct {
-			By *Person `json:"by,omitempty"`
+			By *turnrecord.Person `json:"by,omitempty"`
 		}{PersonOf(turn.CancelledBy, canceller)}
 	case store.TurnExpired:
 		return TurnExpired, struct{}{}

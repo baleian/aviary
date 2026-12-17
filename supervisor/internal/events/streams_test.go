@@ -16,6 +16,7 @@ import (
 	"aviary/supervisor/internal/events"
 	"aviary/supervisor/internal/events/memory"
 	"aviary/supervisor/internal/store"
+	"aviary/supervisor/internal/turnrecord"
 )
 
 var ctx = context.Background()
@@ -367,7 +368,7 @@ func TestAnswer(t *testing.T) {
 	t.Parallel()
 	streams, turn := events.New(memory.New(), time.Hour), uuid.New()
 	request := map[string]any{"id": "1", "options": []any{}}
-	if err := streams.Receive(ctx, turn, 1, events.ApprovalRequested, request); err != nil {
+	if err := streams.Receive(ctx, turn, 1, turnrecord.ApprovalRequested, request); err != nil {
 		t.Fatal(err)
 	}
 	for _, option := range []string{"once", "never"} {
@@ -379,7 +380,7 @@ func TestAnswer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if asked := record.Asked(); len(asked) != 1 || asked[0].Answer != "once" || asked[0].Resolved {
+	if asked := record.Requests(); len(asked) != 1 || asked[0].OptionID != "once" || asked[0].Resolved {
 		t.Errorf("asked = %+v, want the request with its first answer", asked)
 	}
 }

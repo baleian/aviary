@@ -164,7 +164,7 @@ type TurnRequest struct {
 	RequestID       string
 	RequestSeq      int64
 	ItemSeq         int32
-	SurfaceID       string
+	SurfaceID       *string
 	Request         []byte
 	AnsweredAt      *time.Time
 	AnswerMessageID *string

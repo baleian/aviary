@@ -20,6 +20,7 @@ import (
 
 	"aviary/supervisor/internal/events"
 	"aviary/supervisor/internal/store"
+	"aviary/supervisor/internal/turnrecord"
 )
 
 // What every agent supports of the optional features of the Agent2Agent
@@ -336,21 +337,21 @@ func (h a2aHandler) answer(ctx context.Context, message *a2a.Message) (store.Tur
 // that waits on the surface of the message's A2UI action, or else the
 // oldest. A message that names a request which does not wait is for the
 // oldest, which refuses it. addressed returns nil if no request waits.
-func addressed(turn store.Turn, record *events.Record, message *a2a.Message) (*asked, error) {
+func addressed(turn store.Turn, record *turnrecord.Record, message *a2a.Message) (*asked, error) {
 	requests := waitingIn(record)
 	for _, part := range message.Parts {
 		input, tagged := structuredinput.GetPartMetadata(part)
 		if !tagged || input.Type != structuredinput.PartTypeStructuredInput || input.ID == "" {
 			continue
 		}
-		if at := slices.IndexFunc(requests, func(request events.Asked) bool { return request.ID == input.ID }); at >= 0 {
+		if at := slices.IndexFunc(requests, func(request turnrecord.Request) bool { return request.ID == input.ID }); at >= 0 {
 			return askingFor(requests[at], waitedSince(turn))
 		}
 		break
 	}
 	for _, action := range actionsIn(message) {
 		surface, _ := action["surfaceId"].(string)
-		if at := slices.IndexFunc(requests, func(request events.Asked) bool { return request.Surface == surface }); surface != "" && at >= 0 {
+		if at := slices.IndexFunc(requests, func(request turnrecord.Request) bool { return request.Surface == surface }); surface != "" && at >= 0 {
 			return askingFor(requests[at], waitedSince(turn))
 		}
 	}
@@ -455,8 +456,8 @@ func (h a2aHandler) read(ctx context.Context, turnID uuid.UUID, after string) ([
 
 // add adds the event to the turn's record. An event that cannot be read is
 // skipped, so that the rest of the turn can still be read.
-func add(ctx context.Context, record *events.Record, turnID uuid.UUID, event events.Event) events.Delta {
-	delta, err := record.Add(event.Type, event.Data)
+func add(ctx context.Context, record *turnrecord.Record, turnID uuid.UUID, event events.Event) turnrecord.Delta {
+	delta, err := event.Apply(record)
 	if err != nil {
 		slog.WarnContext(ctx, "skip invalid turn event", "turn", turnID, "event", event.ID, "error", err)
 	}
@@ -469,7 +470,7 @@ func add(ctx context.Context, record *events.Record, turnID uuid.UUID, event eve
 func (h a2aHandler) until(ctx context.Context, turn store.Turn, asks bool) (store.Turn, error) {
 	waiting, cancel := h.untilStopping(ctx)
 	defer cancel()
-	record := events.NewRecord()
+	record := turnrecord.New()
 	after := events.Start
 	for turn.EndedAt == nil {
 		batch, err := h.read(waiting, turn.ID, after)
@@ -483,7 +484,7 @@ func (h a2aHandler) until(ctx context.Context, turn store.Turn, asks bool) (stor
 		for _, event := range batch {
 			after = event.ID
 			if event.Type == events.TurnRewound {
-				record = events.NewRecord()
+				record = turnrecord.New()
 			}
 			over = over || events.IsLast(event.Type)
 			add(ctx, record, turn.ID, event)
@@ -583,7 +584,7 @@ func (h a2aHandler) stream(ctx context.Context, turn store.Turn, historyLength *
 			case event.Type == events.TurnRewound:
 				// What the agent said follows again, and replaces what the
 				// task has.
-				record, said = events.NewRecord(), false
+				record, said = turnrecord.New(), false
 			case event.Type == events.TurnStarted:
 				started, err := h.store.Turn(ctx, turn.ID)
 				if err != nil {
@@ -595,7 +596,7 @@ func (h a2aHandler) stream(ctx context.Context, turn store.Turn, historyLength *
 				started.State, started.EndedAt = store.TurnRunning, nil
 				turn = started
 				told = statusEvent(turn, task, nil)
-			case event.Type == events.SurfaceUpdate:
+			case event.Type == turnrecord.SurfaceUpdate:
 				add(ctx, record, turn.ID, event)
 				// The agent drew on a surface: a message of the task, which
 				// goes on working.
@@ -688,7 +689,7 @@ func (h a2aHandler) stream(ctx context.Context, turn store.Turn, historyLength *
 // requesting reports whether the event is a request for a person: an
 // approval request, or a call that waits on a surface.
 func requesting(event events.Event) bool {
-	return event.Type == events.ApprovalRequested || event.Type == events.SurfaceWaiting
+	return event.Type == turnrecord.ApprovalRequested || event.Type == turnrecord.SurfaceWaiting
 }
 
 // answeredIn returns the IDs of the requests that the events answer or
@@ -697,7 +698,7 @@ func answeredIn(batch []events.Event) map[string]bool {
 	answered := map[string]bool{}
 	for _, event := range batch {
 		switch event.Type {
-		case events.ApprovalAnswered, events.ApprovalResolved, events.SurfaceReplied, events.SurfaceAnswered, events.SurfaceCancelled:
+		case events.ApprovalAnswered, turnrecord.ApprovalResolved, events.SurfaceReplied, turnrecord.SurfaceAnswered, turnrecord.SurfaceCancelled:
 			answered[requestOf(event)] = true
 		}
 	}
@@ -714,7 +715,7 @@ func requestOf(event events.Event) string {
 	// An event that cannot be read is about no request.
 	_ = json.Unmarshal([]byte(event.Data), &request)
 	switch event.Type {
-	case events.ApprovalRequested, events.ApprovalAnswered, events.ApprovalResolved:
+	case turnrecord.ApprovalRequested, events.ApprovalAnswered, turnrecord.ApprovalResolved:
 		return request.ID
 	}
 	return request.Request

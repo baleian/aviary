@@ -770,29 +770,29 @@ select * from turn_requests where turn_id = @turn_id order by request_seq;
 -- name: ListOpenTurnRequests :many
 select r.* from turn_requests r join turns t on t.id = r.turn_id
 where r.turn_id = @turn_id and r.resolved_seq is null
-  and t.ended_at is null and t.cancel_requested_at is null
+  and t.state = 'running' and t.ended_at is null and t.cancel_requested_at is null and t.failure_reason is null
 order by r.request_seq;
 
 -- name: CreateTurnRequest :execrows
 insert into turn_requests (turn_id, request_id, request_seq, item_seq, surface_id, request)
-select i.turn_id, @request_id::text, @request_seq::bigint, i.seq, @surface_id::text, @request::json
-from turn_items i where i.turn_id = @turn_id and i.seq = @item_seq
+values (@turn_id, @request_id, @request_seq, @item_seq, nullif(@surface_id::text, ''), sqlc.narg(request)::json)
 on conflict (turn_id, request_id) do nothing;
 
 -- name: ResolveTurnRequest :execrows
 -- Once confirmed the public items carry the answer. Keep the message ID
 -- and fingerprint to recognize retries for the rest of the turn.
 update turn_requests set resolved_seq = @resolved_seq::bigint, cancelled = @cancelled,
-       request = null, reply = null,
-       message = case when @cancelled::boolean and surface_id <> '' then message end
+       request = null, option_id = null, reply = null,
+       message = case when @cancelled::boolean and surface_id is not null then message end,
+       answered_by = case when @cancelled::boolean and surface_id is not null then answered_by end
 where turn_id = @turn_id and request_id = @request_id and item_seq = @item_seq
-  and surface_id = @surface_id and resolved_seq is null
+  and surface_id is not distinct from nullif(@surface_id::text, '') and resolved_seq is null
   and (@cancelled::boolean or answered_at is not null);
 
 -- name: LockTurnForAnswer :one
 -- Serialize acceptance with checkpoints before reading the latest requests.
 select id from turns
-where id = @id and state = 'running' and ended_at is null and cancel_requested_at is null
+where id = @id and state = 'running' and ended_at is null and cancel_requested_at is null and failure_reason is null
 for update;
 
 -- name: GetTurnAnswer :one
@@ -807,16 +807,16 @@ with accepted as (
            option_id = nullif(@option_id::text, ''), reply = sqlc.narg(reply)::json
     where r.turn_id = @turn_id and r.request_id = @request_id
       and r.answered_at is null and r.resolved_seq is null
-      and (r.surface_id = '') = (@option_id::text <> '')
+      and (r.surface_id is null) = (@option_id::text <> '')
       and not exists (select 1 from turn_requests prior
                       where prior.turn_id = r.turn_id and prior.answer_message_id = @message_id)
-    returning r.turn_id, r.item_seq, r.surface_id
+    returning r.turn_id, r.item_seq, r.request
 ), revised as (
     update turns set record_revision = record_revision + 1
     from accepted where turns.id = accepted.turn_id
 )
-select a.item_seq, i.item from accepted a
-left join turn_items i on a.surface_id = '' and i.turn_id = a.turn_id and i.seq = a.item_seq;
+select a.item_seq, a.request, i.item from accepted a
+left join turn_items i on a.request is not null and i.turn_id = a.turn_id and i.seq = a.item_seq;
 
 -- name: UpdateApprovalItem :exec
 update turn_items set item = @item where turn_id = @turn_id and seq = @seq;
@@ -832,7 +832,7 @@ update turns set waiting_since = case when pending.waiting then statement_timest
        waited = waited + coalesce(extract(epoch from statement_timestamp() - waiting_since), 0)::float8
 from pending
 where turns.id = @turn_id and (turns.waiting_since is not null) <> pending.waiting
-  and (not pending.waiting or turns.cancel_requested_at is null);
+  and (not pending.waiting or (turns.cancel_requested_at is null and turns.failure_reason is null));
 
 -- name: RecordTurn :execrows
 -- Records that the items of the ended turn are written, unless they are.

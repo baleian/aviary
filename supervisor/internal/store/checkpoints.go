@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -12,16 +11,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"aviary/supervisor/internal/store/internal/db"
+	"aviary/supervisor/internal/turnrecord"
 )
-
-// TurnItem is one item at its original, one-based position in the turn.
-type TurnItem struct {
-	Seq  int
-	Item json.RawMessage
-	// MessageID is the runner's JSON message_id, empty when omitted.
-	// It determines whether a later delta continues this item.
-	MessageID string
-}
 
 // TurnCheckpoint identifies a committed version of a turn's record.
 // Both positions count runner events. Only some produce turn output.
@@ -38,8 +29,8 @@ type TurnCheckpoint struct {
 // TurnRecord holds the items and requests at one checkpoint.
 type TurnRecord struct {
 	Checkpoint TurnCheckpoint
-	Items      []TurnItem
-	Requests   []TurnRequest
+	Items      []turnrecord.Item
+	Requests   []turnrecord.Request
 }
 
 // ReadTurnCheckpoint reads the position, items and requests from the same snapshot.
@@ -75,9 +66,9 @@ func (s *Store) ReadTurnCheckpoint(ctx context.Context, turnID uuid.UUID) (TurnR
 	if row.WriterID != nil {
 		checkpoint.WriterID = *row.WriterID
 	}
-	items := make([]TurnItem, len(rows))
+	items := make([]turnrecord.Item, len(rows))
 	for i, row := range rows {
-		items[i] = TurnItem{Seq: int(row.Seq), Item: row.Item, MessageID: row.MessageID}
+		items[i] = turnrecord.Item{Seq: int(row.Seq), Item: row.Item, MessageID: row.MessageID}
 	}
 	asked, err := requestsFrom(requests)
 	if err != nil {
@@ -159,11 +150,11 @@ func (from TurnCheckpoint) advanced(revision int64, err error) (TurnCheckpoint, 
 
 // SaveTurnCheckpoint commits the changes through a runner event. ErrChanged
 // means the writer no longer owns this version of the running turn.
-func (s *Store) SaveTurnCheckpoint(ctx context.Context, writer uuid.UUID, from TurnCheckpoint, through, lastOutput uint64, changes []TurnItem) (TurnCheckpoint, error) {
+func (s *Store) SaveTurnCheckpoint(ctx context.Context, writer uuid.UUID, from TurnCheckpoint, through, lastOutput uint64, changes []turnrecord.Item) (TurnCheckpoint, error) {
 	return saveTurnCheckpoint(ctx, s.queries, writer, from, through, lastOutput, changes)
 }
 
-func saveTurnCheckpoint(ctx context.Context, queries *db.Queries, writer uuid.UUID, from TurnCheckpoint, through, lastOutput uint64, changes []TurnItem) (TurnCheckpoint, error) {
+func saveTurnCheckpoint(ctx context.Context, queries *db.Queries, writer uuid.UUID, from TurnCheckpoint, through, lastOutput uint64, changes []turnrecord.Item) (TurnCheckpoint, error) {
 	if writer == uuid.Nil || writer != from.WriterID {
 		return TurnCheckpoint{}, ErrChanged
 	}

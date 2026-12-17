@@ -12,8 +12,8 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/google/uuid"
 
-	"aviary/supervisor/internal/events"
 	"aviary/supervisor/internal/store"
+	"aviary/supervisor/internal/turnrecord"
 )
 
 // asked is a request of a turn's harness that waits for a person's answer:
@@ -42,10 +42,10 @@ type asked struct {
 
 // waitingIn returns the requests of the turn's record that wait for a
 // person's answer, oldest first.
-func waitingIn(record *events.Record) []events.Asked {
-	var waiting []events.Asked
-	for _, request := range record.Asked() {
-		if request.Request != nil && !request.Answered() && !request.Resolved {
+func waitingIn(record *turnrecord.Record) []turnrecord.Request {
+	var waiting []turnrecord.Request
+	for _, request := range record.Requests() {
+		if request.Waiting() {
 			waiting = append(waiting, request)
 		}
 	}
@@ -53,11 +53,11 @@ func waitingIn(record *events.Record) []events.Asked {
 }
 
 // askingFor returns the request of a turn that has waited since the time.
-func askingFor(request events.Asked, since time.Time) (*asked, error) {
+func askingFor(request turnrecord.Request, since time.Time) (*asked, error) {
 	if request.Surface != "" {
 		return &asked{ID: request.ID, surface: request.Surface, since: since}, nil
 	}
-	return asking(request.Request, since)
+	return asking(request.Question, since)
 }
 
 // asking returns the approval request, as its runner reported it, of a turn
