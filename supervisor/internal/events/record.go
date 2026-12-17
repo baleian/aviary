@@ -1,12 +1,14 @@
 package events
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -111,6 +113,10 @@ func (s *Streams) Record(ctx context.Context, turnID uuid.UUID) (*Record, string
 //     as answered_by.
 type Record struct {
 	items []*item
+	// New items are the suffix after saved. Only edits to older items
+	// need tracking, so readers never have to build this index.
+	saved int
+	edits map[int]bool
 	// tools, approvals and surfaces index their items by ID.
 	tools     map[string]*item
 	approvals map[string]*item
@@ -130,6 +136,7 @@ func NewRecord() *Record {
 }
 
 type item struct {
+	seq  int
 	kind string
 	// messageID is set for messages and thoughts, and either text or blocks,
 	// the content blocks that are not text.
@@ -252,7 +259,8 @@ func (r *Record) Add(eventType, data string) (Delta, error) {
 		if asked := r.request(answer.ID); asked != nil && asked.Surface == "" && asked.Answer == "" {
 			asked.Answer = answer.OptionID
 			key, _ := json.Marshal(answer.ID)
-			if shown := r.approvals[string(key)]; shown != nil {
+			if shown := r.approvals[string(key)]; shown != nil && (answer.Message != nil || answer.By != nil) {
+				r.edited(shown)
 				if answer.Message != nil {
 					shown.fields["answer"] = answer.Message
 				}
@@ -294,12 +302,15 @@ func (r *Record) Add(eventType, data string) (Delta, error) {
 			call.fields = map[string]json.RawMessage{}
 			r.tools[id] = call
 		}
-		maps.Copy(call.fields, fields)
+		r.merge(call, fields)
 	case itemPlan:
 		if r.plan == nil {
 			r.plan = r.begin(itemPlan)
 		}
-		r.plan.fields = fields
+		if !maps.EqualFunc(r.plan.fields, fields, sameValue) {
+			r.plan.fields = fields
+			r.edited(r.plan)
+		}
 	case itemMcpUnsupported:
 		r.begin(itemMcpUnsupported).fields = fields
 	case itemApproval:
@@ -338,11 +349,15 @@ func (r *Record) draw(eventType, data string, fields map[string]json.RawMessage)
 			r.surfaces[id] = surface
 		}
 		surface.messages = append(surface.messages, message)
+		r.edited(surface)
 	case surfaceWaiting:
 		if surface == nil {
 			return fmt.Errorf("a call waits on surface %q, which the turn did not draw", id)
 		}
-		surface.asked = true
+		if !surface.asked {
+			surface.asked = true
+			r.edited(surface)
+		}
 		if r.request(request) == nil {
 			r.asked = append(r.asked, &Asked{ID: request, Request: json.RawMessage(data), Surface: id})
 		}
@@ -365,6 +380,7 @@ func (r *Record) draw(eventType, data string, fields map[string]json.RawMessage)
 				return err
 			}
 			surface.messages = append(surface.messages, set)
+			r.edited(surface)
 		}
 		answer := r.begin(itemAnswer)
 		answer.fields = map[string]json.RawMessage{"surface": fields["id"], "request": fields["request"]}
@@ -400,7 +416,7 @@ func (r *Record) ask(eventType, data string, fields map[string]json.RawMessage) 
 		shown.fields = map[string]json.RawMessage{}
 		r.approvals[key] = shown
 	}
-	maps.Copy(shown.fields, fields)
+	r.merge(shown, fields)
 	asked := r.request(id)
 	if asked == nil {
 		asked = &Asked{ID: id}
@@ -446,54 +462,110 @@ func (r *Record) say(kind string, fields map[string]json.RawMessage) (Delta, err
 	} else {
 		last.text.WriteString(said.Text)
 	}
+	r.edited(last)
 	said.Thought = kind == itemThought
 	return said, nil
 }
 
 func (r *Record) begin(kind string) *item {
-	began := &item{kind: kind}
+	began := &item{seq: len(r.items) + 1, kind: kind}
 	r.items = append(r.items, began)
 	return began
+}
+
+func sameValue(a, b json.RawMessage) bool {
+	return bytes.Equal(a, b)
+}
+
+func (r *Record) merge(it *item, fields map[string]json.RawMessage) {
+	for name, value := range fields {
+		if !sameValue(it.fields[name], value) {
+			it.fields[name] = value
+			r.edited(it)
+		}
+	}
+}
+
+func (r *Record) edited(it *item) {
+	if it.seq <= r.saved {
+		r.edits[it.seq] = true
+	}
+}
+
+// ItemChange replaces the item at Seq, its one-based position in the record.
+type ItemChange struct {
+	Seq  int
+	Item json.RawMessage
+}
+
+// ChangedItems returns the latest value of each item added or edited since
+// MarkSaved, in the order the items began. Reading them does not clear them.
+func (r *Record) ChangedItems() ([]ItemChange, error) {
+	changes := make([]ItemChange, 0, len(r.edits)+len(r.items)-r.saved)
+	for _, seq := range slices.Sorted(maps.Keys(r.edits)) {
+		changes = append(changes, ItemChange{Seq: seq})
+	}
+	for _, it := range r.items[r.saved:] {
+		changes = append(changes, ItemChange{Seq: it.seq})
+	}
+	for i, change := range changes {
+		encoded, err := r.items[change.Seq-1].encode()
+		if err != nil {
+			return nil, err
+		}
+		changes[i].Item = encoded
+	}
+	return changes, nil
+}
+
+// MarkSaved acknowledges the current items after their transaction commits,
+// before adding the next event.
+func (r *Record) MarkSaved() {
+	r.saved = len(r.items)
+	if r.edits == nil {
+		r.edits = make(map[int]bool)
+	} else {
+		clear(r.edits)
+	}
 }
 
 // Items returns the items of the events so far.
 func (r *Record) Items() ([]json.RawMessage, error) {
 	encoded := make([]json.RawMessage, len(r.items))
 	for i, item := range r.items {
-		var object any
-		switch item.kind {
-		case itemMessage, itemThought:
-			if item.blocks != nil {
-				object = struct {
-					Type    string            `json:"type"`
-					Content []json.RawMessage `json:"content"`
-				}{item.kind, item.blocks}
-				break
-			}
-			object = struct {
-				Type string `json:"type"`
-				Text string `json:"text"`
-			}{item.kind, item.text.String()}
-		default:
-			fields := map[string]json.RawMessage{}
-			maps.Copy(fields, item.fields)
-			fields["type"] = json.RawMessage(`"` + item.kind + `"`)
-			if item.kind == itemSurface {
-				messages, err := json.Marshal(item.messages)
-				if err != nil {
-					return nil, err
-				}
-				fields["messages"] = messages
-				if item.asked {
-					fields["asked"] = json.RawMessage("true")
-				}
-			}
-			object = fields
-		}
 		var err error
-		if encoded[i], err = json.Marshal(object); err != nil {
+		if encoded[i], err = item.encode(); err != nil {
 			return nil, err
 		}
 	}
 	return encoded, nil
+}
+
+func (i *item) encode() (json.RawMessage, error) {
+	if i.kind == itemMessage || i.kind == itemThought {
+		if i.blocks != nil {
+			return json.Marshal(struct {
+				Type    string            `json:"type"`
+				Content []json.RawMessage `json:"content"`
+			}{i.kind, i.blocks})
+		}
+		return json.Marshal(struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		}{i.kind, i.text.String()})
+	}
+	fields := map[string]json.RawMessage{}
+	maps.Copy(fields, i.fields)
+	fields["type"] = json.RawMessage(`"` + i.kind + `"`)
+	if i.kind == itemSurface {
+		messages, err := json.Marshal(i.messages)
+		if err != nil {
+			return nil, err
+		}
+		fields["messages"] = messages
+		if i.asked {
+			fields["asked"] = json.RawMessage("true")
+		}
+	}
+	return json.Marshal(fields)
 }

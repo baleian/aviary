@@ -1,6 +1,7 @@
 package events
 
 import (
+	"bytes"
 	"encoding/json"
 	"reflect"
 	"slices"
@@ -113,6 +114,7 @@ func TestRecord(t *testing.T) {
 				{toolCall, `{"id": "t2", "title": "pwd", "status": "pending"}`},
 				{messageDelta, `{"text": "done"}`},
 				{toolUpdate, `{"id": "t1", "status": "completed", "output": "a.txt"}`},
+				{toolUpdate, `{"id": "t1", "status": "completed"}`},
 			},
 			items: []string{
 				`{"id":"t1","output":"a.txt","status":"completed","title":"ls","type":"tool_call"}`,
@@ -130,6 +132,7 @@ func TestRecord(t *testing.T) {
 			events: []event{
 				{planUpdate, `{"entries": [{"content": "a", "status": "pending"}]}`},
 				{messageDelta, `{"text": "working"}`},
+				{planUpdate, `{"entries": [{"content": "a", "status": "completed"}]}`},
 				{planUpdate, `{"entries": [{"content": "a", "status": "completed"}]}`},
 			},
 			items: []string{
@@ -193,10 +196,12 @@ func TestRecord(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			turn := NewRecord()
+			var saved []json.RawMessage
 			for _, event := range test.events {
 				if _, err := turn.Add(event.kind, event.data); err != nil {
 					t.Fatalf("add %s %s: %v", event.kind, event.data, err)
 				}
+				saved = checkChanges(t, turn, saved)
 			}
 			encoded, err := turn.Items()
 			if err != nil {
@@ -210,6 +215,85 @@ func TestRecord(t *testing.T) {
 				t.Errorf("items =\n%q\nwant\n%q", items, test.items)
 			}
 		})
+	}
+}
+
+// Compare the incremental writes with the full record at every event
+// boundary, including events that only change a request.
+func checkChanges(t *testing.T, record *Record, saved []json.RawMessage) []json.RawMessage {
+	t.Helper()
+	all, err := record.Items()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []ItemChange{}
+	for i, item := range all {
+		if i >= len(saved) || !bytes.Equal(saved[i], item) {
+			want = append(want, ItemChange{Seq: i + 1, Item: item})
+		}
+	}
+	got, err := record.ChangedItems()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("ChangedItems = %+v, want %+v", got, want)
+	}
+	record.MarkSaved()
+	return all
+}
+
+func TestRecordPendingChanges(t *testing.T) {
+	t.Parallel()
+	r := NewRecord()
+	add := func(kind, data string) {
+		t.Helper()
+		if _, err := r.Add(kind, data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pending := func() []ItemChange {
+		t.Helper()
+		changes, err := r.ChangedItems()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return changes
+	}
+
+	add(toolCall, `{"id":"a","title":"ls"}`)
+	add(messageDelta, `{"text":"unchanged"}`)
+	add(toolCall, `{"id":"b","title":"pwd"}`)
+	if got := pending(); len(got) != 3 {
+		t.Fatalf("initial writes = %v", got)
+	}
+	r.MarkSaved()
+
+	// Updates arrive out of order. A failed write leaves the same batch
+	// available for retry, with one value per position.
+	add(toolUpdate, `{"id":"b","status":"completed"}`)
+	add(toolUpdate, `{"id":"a","status":"running"}`)
+	add(messageDelta, `{"text":"Hel"}`)
+	add(toolUpdate, `{"id":"a","status":"completed"}`)
+	add(messageDelta, `{"text":"lo"}`)
+	want := []ItemChange{
+		{1, json.RawMessage(`{"id":"a","status":"completed","title":"ls","type":"tool_call"}`)},
+		{3, json.RawMessage(`{"id":"b","status":"completed","title":"pwd","type":"tool_call"}`)},
+		{4, json.RawMessage(`{"type":"message","text":"Hello"}`)},
+	}
+	for range 2 {
+		if got := pending(); !reflect.DeepEqual(got, want) {
+			t.Fatalf("pending writes = %+v, want %+v", got, want)
+		}
+	}
+	r.MarkSaved()
+	if got := pending(); len(got) != 0 {
+		t.Fatalf("writes after commit = %v", got)
+	}
+
+	add(messageDelta, `{"text":"!"}`)
+	if got := pending(); len(got) != 1 || got[0].Seq != 4 || string(got[0].Item) != `{"type":"message","text":"Hello!"}` {
+		t.Fatalf("continued message = %v", got)
 	}
 }
 
