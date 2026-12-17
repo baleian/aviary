@@ -19,11 +19,11 @@ import (
 
 func (s supervisor) checkpoint(id uuid.UUID) (store.TurnCheckpoint, []store.TurnItem) {
 	s.t.Helper()
-	checkpoint, items, err := s.ReadTurnCheckpoint(ctx, id)
+	record, err := s.ReadTurnCheckpoint(ctx, id)
 	if err != nil {
 		s.t.Fatal(err)
 	}
-	return checkpoint, items
+	return record.Checkpoint, record.Items
 }
 
 func (s supervisor) claim(id, writer uuid.UUID) store.TurnCheckpoint {
@@ -203,7 +203,7 @@ func TestTurnCheckpointWriterHandoff(t *testing.T) {
 	if _, err := other.SaveTurnCheckpoint(ctx, last.WriterID, last, 3, 3, edit("late")); !errors.Is(err, store.ErrChanged) {
 		t.Fatalf("save after deletion: %v", err)
 	}
-	if _, _, err := st.ReadTurnCheckpoint(ctx, id); !errors.Is(err, store.ErrNotFound) {
+	if _, err := st.ReadTurnCheckpoint(ctx, id); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("read after deletion: %v", err)
 	}
 }
@@ -259,11 +259,12 @@ func TestTurnCheckpointSnapshot(t *testing.T) {
 			return
 		}
 		for range 40 {
-			got, items, err := reader.ReadTurnCheckpoint(ctx, id)
+			record, err := reader.ReadTurnCheckpoint(ctx, id)
 			if err != nil {
 				t.Error(err)
 				return
 			}
+			got, items := record.Checkpoint, record.Items
 			if got.RecordedSeq == 0 && len(items) == 0 {
 				continue
 			}

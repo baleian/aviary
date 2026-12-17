@@ -34,27 +34,38 @@ type TurnCheckpoint struct {
 	LastOutputSeq uint64
 }
 
-// ReadTurnCheckpoint reads the position and items from the same snapshot.
-func (s *Store) ReadTurnCheckpoint(ctx context.Context, turnID uuid.UUID) (TurnCheckpoint, []TurnItem, error) {
+// TurnRecord holds the items and requests at one checkpoint.
+type TurnRecord struct {
+	Checkpoint TurnCheckpoint
+	Items      []TurnItem
+	Requests   []TurnRequest
+}
+
+// ReadTurnCheckpoint reads the position, items and requests from the same snapshot.
+func (s *Store) ReadTurnCheckpoint(ctx context.Context, turnID uuid.UUID) (TurnRecord, error) {
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
-		return TurnCheckpoint{}, nil, err
+		return TurnRecord{}, err
 	}
 	defer tx.Rollback(ctx)
 	queries := s.queries.WithTx(tx)
 	row, err := queries.GetTurnCheckpoint(ctx, turnID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return TurnCheckpoint{}, nil, ErrNotFound
+		return TurnRecord{}, ErrNotFound
 	}
 	if err != nil {
-		return TurnCheckpoint{}, nil, err
+		return TurnRecord{}, err
 	}
 	rows, err := queries.ListCheckpointItems(ctx, turnID)
 	if err != nil {
-		return TurnCheckpoint{}, nil, err
+		return TurnRecord{}, err
+	}
+	requests, err := queries.ListCheckpointRequests(ctx, turnID)
+	if err != nil {
+		return TurnRecord{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return TurnCheckpoint{}, nil, err
+		return TurnRecord{}, err
 	}
 	checkpoint := TurnCheckpoint{
 		turnID: turnID, revision: row.RecordRevision, count: len(rows),
@@ -67,7 +78,11 @@ func (s *Store) ReadTurnCheckpoint(ctx context.Context, turnID uuid.UUID) (TurnC
 	for i, row := range rows {
 		items[i] = TurnItem{Seq: int(row.Seq), Item: row.Item, MessageID: row.MessageID}
 	}
-	return checkpoint, items, nil
+	asked, err := requestsFrom(requests)
+	if err != nil {
+		return TurnRecord{}, err
+	}
+	return TurnRecord{Checkpoint: checkpoint, Items: items, Requests: asked}, nil
 }
 
 // ClaimTurnWriter binds the turn to a follower's lease ID. The follower
@@ -94,6 +109,10 @@ func (s *Store) ClaimTurnWriter(ctx context.Context, from TurnCheckpoint, writer
 // SaveTurnCheckpoint commits the changes through a runner event. ErrChanged
 // means the writer no longer owns this version of the running turn.
 func (s *Store) SaveTurnCheckpoint(ctx context.Context, writer uuid.UUID, from TurnCheckpoint, through, lastOutput uint64, changes []TurnItem) (TurnCheckpoint, error) {
+	return saveTurnCheckpoint(ctx, s.queries, writer, from, through, lastOutput, changes)
+}
+
+func saveTurnCheckpoint(ctx context.Context, queries *db.Queries, writer uuid.UUID, from TurnCheckpoint, through, lastOutput uint64, changes []TurnItem) (TurnCheckpoint, error) {
 	if writer == uuid.Nil || writer != from.WriterID {
 		return TurnCheckpoint{}, ErrChanged
 	}
@@ -116,7 +135,7 @@ func (s *Store) SaveTurnCheckpoint(ctx context.Context, writer uuid.UUID, from T
 		from.count = max(from.count, change.Seq)
 		params.Seqs[i], params.Items[i], params.MessageIds[i] = int32(change.Seq), change.Item, change.MessageID
 	}
-	revision, err := s.queries.SaveTurnCheckpoint(ctx, params)
+	revision, err := queries.SaveTurnCheckpoint(ctx, params)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return TurnCheckpoint{}, ErrChanged
 	}

@@ -153,35 +153,7 @@ type item struct {
 
 // Asked is a request of a turn's harness for a person: an approval request,
 // or a call that waits on a surface.
-type Asked struct {
-	// ID is the ID that the runner gave the request within its turn.
-	ID string
-	// Request is the request as the runner reported it: for an approval
-	// request, the tool call that the harness asks about and the options that
-	// it accepts.
-	Request json.RawMessage
-	// Surface is the surface on which a call waits, or empty for an approval
-	// request.
-	Surface string
-	// Answer is the ID of the option that a person chose, or empty if no
-	// one has answered.
-	Answer string
-	// Reply is a person's answer on the surface, as the call returns it, or
-	// nil if no one has answered.
-	Reply json.RawMessage
-	// Message and By keep the answer and its sender until the harness
-	// confirms it. A surface has no answer item until then.
-	Message json.RawMessage
-	By      *Person
-	// Resolved reports whether the request no longer waits: the harness has
-	// its answer, or the request was cancelled.
-	Resolved bool
-}
-
-// Answered reports whether a person has answered the request.
-func (a Asked) Answered() bool {
-	return a.Answer != "" || a.Reply != nil
-}
+type Asked = store.TurnRequest
 
 // replied is the data of a SurfaceReplied event: the request, the reply that
 // the call returns, the message that answered, as its sender sent it, and who
@@ -202,8 +174,7 @@ type answered struct {
 	By       *Person         `json:"by,omitempty"`
 }
 
-// Delta is the text, or the content block that is not text, that an event
-// adds to what the agent says or thinks in a turn.
+// Delta describes what an event adds to a message, thought or request.
 type Delta struct {
 	Text  string
 	Block json.RawMessage
@@ -212,6 +183,8 @@ type Delta struct {
 	Begins bool
 	// Thought reports whether the agent thinks the text, rather than says it.
 	Thought bool
+	// Request is set when the runner opens or resolves a request.
+	Request *Asked
 }
 
 // Asked returns the turn's requests for a person, oldest first.
@@ -229,19 +202,14 @@ func (r *Record) addRequest(a Asked) *Asked {
 	return &a
 }
 
-func (a *Asked) resolve() {
-	a.Resolved = true
-	a.Message, a.By = nil, nil
+func requestDelta(a Asked) Delta {
+	return Delta{Request: &a}
 }
 
-func (a *Asked) showAnswer(it *item) {
-	if a.Message != nil {
-		it.fields["answer"] = a.Message
-	}
-	if a.By != nil {
-		// The person is made of plain values.
-		it.fields["answered_by"], _ = json.Marshal(a.By)
-	}
+func resolve(a *Asked, cancelled bool) Delta {
+	a.Resolved, a.Cancelled = true, cancelled
+	a.Message, a.By = nil, nil
+	return requestDelta(*a)
 }
 
 // Add adds the next event of the turn, and returns the text that it adds to
@@ -273,7 +241,7 @@ func (r *Record) Add(eventType, data string) (Delta, error) {
 		if asked := r.requests[answer.ID]; asked != nil && asked.Surface == "" && !asked.Answered() && !asked.Resolved {
 			asked.Answer, asked.Message, asked.By = answer.OptionID, answer.Message, answer.By
 			if shown := r.approvals[answer.ID]; shown != nil && (asked.Message != nil || asked.By != nil) {
-				asked.showAnswer(shown)
+				asked.ShowAnswer(shown.fields)
 				r.edited(shown)
 			}
 		}
@@ -324,9 +292,9 @@ func (r *Record) Add(eventType, data string) (Delta, error) {
 	case itemMcpUnsupported:
 		r.begin(itemMcpUnsupported).fields = fields
 	case itemApproval:
-		return Delta{}, r.ask(eventType, data, fields)
+		return r.ask(eventType, data, fields)
 	case itemSurface:
-		return Delta{}, r.draw(eventType, data, fields)
+		return r.draw(eventType, data, fields)
 	default:
 		return r.say(kind, fields)
 	}
@@ -336,15 +304,15 @@ func (r *Record) Add(eventType, data string) (Delta, error) {
 // draw adds an event of a surface: a message that the agent drew on it, to
 // the surface's item, which begins with the first; a call that waits on it,
 // as a request; or the end of the wait, with or without a person's answer.
-func (r *Record) draw(eventType, data string, fields map[string]json.RawMessage) error {
+func (r *Record) draw(eventType, data string, fields map[string]json.RawMessage) (Delta, error) {
 	id, err := itemID(fields)
 	if err != nil {
-		return err
+		return Delta{}, err
 	}
 	var request string
 	if eventType != surfaceUpdate {
 		if err := json.Unmarshal(fields["request"], &request); err != nil || request == "" {
-			return fmt.Errorf("a %s event without a request", eventType)
+			return Delta{}, fmt.Errorf("a %s event without a request", eventType)
 		}
 	}
 	surface := r.surfaces[id]
@@ -352,7 +320,7 @@ func (r *Record) draw(eventType, data string, fields map[string]json.RawMessage)
 	case surfaceUpdate:
 		message, given := fields["message"]
 		if !given {
-			return errors.New("a surface.update event without a message")
+			return Delta{}, errors.New("a surface.update event without a message")
 		}
 		if surface == nil {
 			surface = r.begin(itemSurface)
@@ -363,29 +331,29 @@ func (r *Record) draw(eventType, data string, fields map[string]json.RawMessage)
 		r.edited(surface)
 	case surfaceWaiting:
 		if surface == nil {
-			return fmt.Errorf("a call waits on surface %q, which the turn did not draw", id)
+			return Delta{}, fmt.Errorf("a call waits on surface %q, which the turn did not draw", id)
 		}
 		if asked := r.requests[request]; asked != nil && asked.Surface != id {
-			return fmt.Errorf("request %q already belongs to another call", request)
+			return Delta{}, fmt.Errorf("request %q already belongs to another call", request)
 		}
 		if !surface.asked {
 			surface.asked = true
 			r.edited(surface)
 		}
 		if r.requests[request] == nil {
-			r.addRequest(Asked{ID: request, Request: json.RawMessage(data), Surface: id})
+			asked := r.addRequest(Asked{ID: request, ItemSeq: surface.seq, Request: json.RawMessage(data), Surface: id})
+			return requestDelta(*asked), nil
 		}
 	case surfaceAnswered, surfaceCancelled:
 		asked := r.requests[request]
 		if asked == nil || asked.Surface != id {
-			return fmt.Errorf("a %s event of request %q, on which no call waited", eventType, request)
+			return Delta{}, fmt.Errorf("a %s event of request %q, on which no call waited", eventType, request)
 		}
 		if asked.Resolved {
-			return nil
+			return Delta{}, nil
 		}
 		if eventType == surfaceCancelled {
-			asked.resolve()
-			return nil
+			return resolve(asked, true), nil
 		}
 		// The surface keeps the data that the person left on it.
 		if left, given := fields["data"]; given && surface != nil {
@@ -394,7 +362,7 @@ func (r *Record) draw(eventType, data string, fields map[string]json.RawMessage)
 				"updateDataModel": map[string]any{"surfaceId": id, "path": "/", "value": left},
 			})
 			if err != nil {
-				return err
+				return Delta{}, err
 			}
 			surface.messages = append(surface.messages, set)
 			r.edited(surface)
@@ -406,22 +374,25 @@ func (r *Record) draw(eventType, data string, fields map[string]json.RawMessage)
 				answer.fields[name] = value
 			}
 		}
-		asked.showAnswer(answer)
-		asked.resolve()
+		asked.ShowAnswer(answer.fields)
+		return resolve(asked, false), nil
 	}
-	return nil
+	return Delta{}, nil
 }
 
 // ask adds an event of an approval request: the request, or its resolution,
 // which is merged into the request's item.
-func (r *Record) ask(eventType, data string, fields map[string]json.RawMessage) error {
+func (r *Record) ask(eventType, data string, fields map[string]json.RawMessage) (Delta, error) {
 	id, err := itemID(fields)
 	if err != nil {
-		return err
+		return Delta{}, err
 	}
 	asked := r.requests[id]
 	if asked != nil && asked.Surface != "" {
-		return fmt.Errorf("request %q already belongs to a surface", id)
+		return Delta{}, fmt.Errorf("request %q already belongs to a surface", id)
+	}
+	if asked != nil && (asked.Resolved || eventType == approvalRequested) {
+		return Delta{}, nil
 	}
 	shown, found := r.approvals[id]
 	if !found {
@@ -431,14 +402,13 @@ func (r *Record) ask(eventType, data string, fields map[string]json.RawMessage) 
 	}
 	r.merge(shown, fields)
 	if asked == nil {
-		asked = r.addRequest(Asked{ID: id})
+		asked = r.addRequest(Asked{ID: id, ItemSeq: shown.seq})
 	}
 	if eventType == approvalRequested {
 		asked.Request = json.RawMessage(data)
-	} else {
-		asked.resolve()
+		return requestDelta(*asked), nil
 	}
-	return nil
+	return resolve(asked, sameValue(fields["outcome"], json.RawMessage(`"cancelled"`))), nil
 }
 
 // say adds a message or thought delta, and returns the text or the block

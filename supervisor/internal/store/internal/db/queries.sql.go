@@ -12,6 +12,58 @@ import (
 	"github.com/google/uuid"
 )
 
+const acceptTurnAnswer = `-- name: AcceptTurnAnswer :one
+with accepted as (
+    update turn_requests r set answered_at = statement_timestamp(),
+           answer_message_id = $1::text, answer_hash = $2::bytea,
+           message = $3::json, answered_by = $4::json,
+           option_id = nullif($5::text, ''), reply = $6::json
+    where r.turn_id = $7 and r.request_id = $8
+      and r.answered_at is null and r.resolved_seq is null
+      and (r.surface_id = '') = ($5::text <> '')
+      and not exists (select 1 from turn_requests prior
+                      where prior.turn_id = r.turn_id and prior.answer_message_id = $1)
+    returning r.turn_id, r.item_seq, r.surface_id
+), revised as (
+    update turns set record_revision = record_revision + 1
+    from accepted where turns.id = accepted.turn_id
+)
+select a.item_seq, i.item from accepted a
+left join turn_items i on a.surface_id = '' and i.turn_id = a.turn_id and i.seq = a.item_seq
+`
+
+type AcceptTurnAnswerParams struct {
+	MessageID  string
+	AnswerHash []byte
+	Message    []byte
+	AnsweredBy []byte
+	OptionID   string
+	Reply      []byte
+	TurnID     uuid.UUID
+	RequestID  string
+}
+
+type AcceptTurnAnswerRow struct {
+	ItemSeq int32
+	Item    []byte
+}
+
+func (q *Queries) AcceptTurnAnswer(ctx context.Context, arg AcceptTurnAnswerParams) (AcceptTurnAnswerRow, error) {
+	row := q.db.QueryRow(ctx, acceptTurnAnswer,
+		arg.MessageID,
+		arg.AnswerHash,
+		arg.Message,
+		arg.AnsweredBy,
+		arg.OptionID,
+		arg.Reply,
+		arg.TurnID,
+		arg.RequestID,
+	)
+	var i AcceptTurnAnswerRow
+	err := row.Scan(&i.ItemSeq, &i.Item)
+	return i, err
+}
+
 const addAgentMcpServer = `-- name: AddAgentMcpServer :exec
 insert into agent_mcp_servers (agent_id, mcp_server_id) values ($1, $2)
 `
@@ -882,6 +934,37 @@ type CreateTurnMessageParams struct {
 func (q *Queries) CreateTurnMessage(ctx context.Context, arg CreateTurnMessageParams) error {
 	_, err := q.db.Exec(ctx, createTurnMessage, arg.TurnID, arg.Message)
 	return err
+}
+
+const createTurnRequest = `-- name: CreateTurnRequest :execrows
+insert into turn_requests (turn_id, request_id, request_seq, item_seq, surface_id, request)
+select i.turn_id, $1::text, $2::bigint, i.seq, $3::text, $4::json
+from turn_items i where i.turn_id = $5 and i.seq = $6
+on conflict (turn_id, request_id) do nothing
+`
+
+type CreateTurnRequestParams struct {
+	RequestID  string
+	RequestSeq int64
+	SurfaceID  string
+	Request    []byte
+	TurnID     uuid.UUID
+	ItemSeq    int32
+}
+
+func (q *Queries) CreateTurnRequest(ctx context.Context, arg CreateTurnRequestParams) (int64, error) {
+	result, err := q.db.Exec(ctx, createTurnRequest,
+		arg.RequestID,
+		arg.RequestSeq,
+		arg.SurfaceID,
+		arg.Request,
+		arg.TurnID,
+		arg.ItemSeq,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const deleteAgent = `-- name: DeleteAgent :one
@@ -1966,6 +2049,28 @@ func (q *Queries) GetTurn(ctx context.Context, id uuid.UUID) (Turn, error) {
 	return i, err
 }
 
+const getTurnAnswer = `-- name: GetTurnAnswer :one
+select request_id, answer_hash from turn_requests
+where turn_id = $1 and answer_message_id = $2::text
+`
+
+type GetTurnAnswerParams struct {
+	TurnID    uuid.UUID
+	MessageID string
+}
+
+type GetTurnAnswerRow struct {
+	RequestID  string
+	AnswerHash []byte
+}
+
+func (q *Queries) GetTurnAnswer(ctx context.Context, arg GetTurnAnswerParams) (GetTurnAnswerRow, error) {
+	row := q.db.QueryRow(ctx, getTurnAnswer, arg.TurnID, arg.MessageID)
+	var i GetTurnAnswerRow
+	err := row.Scan(&i.RequestID, &i.AnswerHash)
+	return i, err
+}
+
 const getTurnCheckpoint = `-- name: GetTurnCheckpoint :one
 select writer_id, record_revision, recorded_seq, last_output_seq from turns where id = $1
 `
@@ -2269,6 +2374,46 @@ func (q *Queries) ListCheckpointItems(ctx context.Context, turnID uuid.UUID) ([]
 	for rows.Next() {
 		var i ListCheckpointItemsRow
 		if err := rows.Scan(&i.Seq, &i.Item, &i.MessageID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listCheckpointRequests = `-- name: ListCheckpointRequests :many
+select turn_id, request_id, request_seq, item_seq, surface_id, request, answered_at, answer_message_id, answer_hash, message, answered_by, option_id, reply, resolved_seq, cancelled from turn_requests where turn_id = $1 order by request_seq
+`
+
+func (q *Queries) ListCheckpointRequests(ctx context.Context, turnID uuid.UUID) ([]TurnRequest, error) {
+	rows, err := q.db.Query(ctx, listCheckpointRequests, turnID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TurnRequest
+	for rows.Next() {
+		var i TurnRequest
+		if err := rows.Scan(
+			&i.TurnID,
+			&i.RequestID,
+			&i.RequestSeq,
+			&i.ItemSeq,
+			&i.SurfaceID,
+			&i.Request,
+			&i.AnsweredAt,
+			&i.AnswerMessageID,
+			&i.AnswerHash,
+			&i.Message,
+			&i.AnsweredBy,
+			&i.OptionID,
+			&i.Reply,
+			&i.ResolvedSeq,
+			&i.Cancelled,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -2687,6 +2832,49 @@ func (q *Queries) ListOpenSessions(ctx context.Context, arg ListOpenSessionsPara
 			&i.ForkedFrom,
 			&i.Snapshot,
 			&i.SnapshotUntil,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listOpenTurnRequests = `-- name: ListOpenTurnRequests :many
+select r.turn_id, r.request_id, r.request_seq, r.item_seq, r.surface_id, r.request, r.answered_at, r.answer_message_id, r.answer_hash, r.message, r.answered_by, r.option_id, r.reply, r.resolved_seq, r.cancelled from turn_requests r join turns t on t.id = r.turn_id
+where r.turn_id = $1 and r.resolved_seq is null
+  and t.ended_at is null and t.cancel_requested_at is null
+order by r.request_seq
+`
+
+func (q *Queries) ListOpenTurnRequests(ctx context.Context, turnID uuid.UUID) ([]TurnRequest, error) {
+	rows, err := q.db.Query(ctx, listOpenTurnRequests, turnID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TurnRequest
+	for rows.Next() {
+		var i TurnRequest
+		if err := rows.Scan(
+			&i.TurnID,
+			&i.RequestID,
+			&i.RequestSeq,
+			&i.ItemSeq,
+			&i.SurfaceID,
+			&i.Request,
+			&i.AnsweredAt,
+			&i.AnswerMessageID,
+			&i.AnswerHash,
+			&i.Message,
+			&i.AnsweredBy,
+			&i.OptionID,
+			&i.Reply,
+			&i.ResolvedSeq,
+			&i.Cancelled,
 		); err != nil {
 			return nil, err
 		}
@@ -3758,6 +3946,20 @@ func (q *Queries) LockSessionTurns(ctx context.Context, sessionID uuid.UUID) err
 	return err
 }
 
+const lockTurnForAnswer = `-- name: LockTurnForAnswer :one
+select id from turns
+where id = $1 and state = 'running' and ended_at is null and cancel_requested_at is null
+for update
+`
+
+// Serialize acceptance with checkpoints before reading the latest requests.
+func (q *Queries) LockTurnForAnswer(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, lockTurnForAnswer, id)
+	var id_2 uuid.UUID
+	err := row.Scan(&id_2)
+	return id_2, err
+}
+
 const nameFiles = `-- name: NameFiles :execrows
 update files set turn_id = $1 where id = any($2::uuid[]) and turn_id is null
 `
@@ -4102,6 +4304,41 @@ func (q *Queries) ReplaceProvider(ctx context.Context, arg ReplaceProviderParams
 		&i.ApiKeyRef,
 	)
 	return i, err
+}
+
+const resolveTurnRequest = `-- name: ResolveTurnRequest :execrows
+update turn_requests set resolved_seq = $1::bigint, cancelled = $2,
+       request = null, reply = null,
+       message = case when $2::boolean and surface_id <> '' then message end
+where turn_id = $3 and request_id = $4 and item_seq = $5
+  and surface_id = $6 and resolved_seq is null
+  and ($2::boolean or answered_at is not null)
+`
+
+type ResolveTurnRequestParams struct {
+	ResolvedSeq int64
+	Cancelled   bool
+	TurnID      uuid.UUID
+	RequestID   string
+	ItemSeq     int32
+	SurfaceID   string
+}
+
+// Once confirmed the public items carry the answer. Keep the message ID
+// and fingerprint to recognize retries for the rest of the turn.
+func (q *Queries) ResolveTurnRequest(ctx context.Context, arg ResolveTurnRequestParams) (int64, error) {
+	result, err := q.db.Exec(ctx, resolveTurnRequest,
+		arg.ResolvedSeq,
+		arg.Cancelled,
+		arg.TurnID,
+		arg.RequestID,
+		arg.ItemSeq,
+		arg.SurfaceID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const restoreWaiting = `-- name: RestoreWaiting :execrows
@@ -4726,6 +4963,40 @@ func (q *Queries) UnfinishedTurnsOfSpace(ctx context.Context, spaceID uuid.UUID)
 		return nil, err
 	}
 	return items, nil
+}
+
+const updateApprovalItem = `-- name: UpdateApprovalItem :exec
+update turn_items set item = $1 where turn_id = $2 and seq = $3
+`
+
+type UpdateApprovalItemParams struct {
+	Item   []byte
+	TurnID uuid.UUID
+	Seq    int32
+}
+
+func (q *Queries) UpdateApprovalItem(ctx context.Context, arg UpdateApprovalItemParams) error {
+	_, err := q.db.Exec(ctx, updateApprovalItem, arg.Item, arg.TurnID, arg.Seq)
+	return err
+}
+
+const updateRequestWait = `-- name: UpdateRequestWait :exec
+with pending as (
+    select exists (select 1 from turn_requests
+                   where turn_id = $1 and resolved_seq is null and answered_at is null) as waiting
+)
+update turns set waiting_since = case when pending.waiting then statement_timestamp() end,
+       waited = waited + coalesce(extract(epoch from statement_timestamp() - waiting_since), 0)::float8
+from pending
+where turns.id = $1 and (turns.waiting_since is not null) <> pending.waiting
+  and (not pending.waiting or turns.cancel_requested_at is null)
+`
+
+// The caller holds the turn lock. Overlapping requests share one wait,
+// which ends at the last person's answer, even before delivery.
+func (q *Queries) UpdateRequestWait(ctx context.Context, turnID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, updateRequestWait, turnID)
+	return err
 }
 
 const uprootSessions = `-- name: UprootSessions :exec

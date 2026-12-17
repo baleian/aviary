@@ -154,3 +154,21 @@ type TurnMessage struct {
 	TurnID  uuid.UUID
 	Message []byte
 }
+
+type TurnRequest struct {
+	TurnID          uuid.UUID
+	RequestID       string
+	RequestSeq      int64
+	ItemSeq         int32
+	SurfaceID       string
+	Request         []byte
+	AnsweredAt      *time.Time
+	AnswerMessageID *string
+	AnswerHash      []byte
+	Message         []byte
+	AnsweredBy      []byte
+	OptionID        *string
+	Reply           []byte
+	ResolvedSeq     *int64
+	Cancelled       bool
+}

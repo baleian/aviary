@@ -34,10 +34,10 @@ func RestoreRecord(items []ItemChange, requests []Asked) (*Record, error) {
 
 func (r *Record) restoreRequest(a Asked) error {
 	if a.Surface == "" {
-		if r.approvals[a.ID] == nil || a.Reply != nil {
+		if approval := r.approvals[a.ID]; approval == nil || approval.seq != a.ItemSeq || a.Reply != nil {
 			return errors.New("no matching approval")
 		}
-	} else if surface := r.surfaces[a.Surface]; surface == nil || !surface.asked || a.Answer != "" {
+	} else if surface := r.surfaces[a.Surface]; surface == nil || surface.seq != a.ItemSeq || !surface.asked || a.Answer != "" {
 		return fmt.Errorf("no matching wait on surface %q", a.Surface)
 	}
 	if !a.Resolved {

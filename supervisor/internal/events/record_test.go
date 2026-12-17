@@ -413,7 +413,7 @@ func TestRestoreRecordRejectsInconsistentState(t *testing.T) {
 	}
 	call := row(1, `{"type":"tool_call","id":"t"}`)
 	approval := row(1, `{"type":"approval","id":"1"}`)
-	a := Asked{ID: "1", Request: json.RawMessage(`{"id":"1"}`)}
+	a := Asked{ID: "1", ItemSeq: 1, Request: json.RawMessage(`{"id":"1"}`)}
 	for _, test := range []struct {
 		name     string
 		items    []ItemChange
@@ -431,7 +431,8 @@ func TestRestoreRecordRejectsInconsistentState(t *testing.T) {
 		{"duplicate request", []ItemChange{approval}, []Asked{a, a}},
 		{"missing approval", []ItemChange{call}, []Asked{a}},
 		{"missing surface", []ItemChange{approval}, []Asked{{ID: "1", Surface: "s"}}},
-		{"wrong request", []ItemChange{approval}, []Asked{{ID: "1", Request: json.RawMessage(`{"id":"2"}`)}}},
+		{"wrong request", []ItemChange{approval}, []Asked{{ID: "1", ItemSeq: 1, Request: json.RawMessage(`{"id":"2"}`)}}},
+		{"wrong position", []ItemChange{approval}, []Asked{{ID: "1", ItemSeq: 2, Request: a.Request}}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			if record, err := RestoreRecord(test.items, test.requests); err == nil || record != nil {

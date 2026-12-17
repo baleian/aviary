@@ -1,8 +1,7 @@
 // Package store keeps the Supervisor's records in PostgreSQL: the model
 // providers, MCP servers and agents that callers register, the sessions of
-// the agents, and how each turn of a session runs. What is said in a turn is
-// not stored here. The queries are in queries.sql, from which `make sqlc`
-// generates internal/db.
+// the agents, and the turns and their records. The queries are in
+// queries.sql, from which `make sqlc` generates internal/db.
 package store
 
 import (

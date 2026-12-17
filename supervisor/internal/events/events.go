@@ -88,14 +88,8 @@ func (s *Streams) Append(ctx context.Context, turnID uuid.UUID, eventType string
 	return s.log.Append(ctx, turnID, eventType, string(encoded))
 }
 
-// Person is a person or a service that did what an event tells, where
-// callers sign in: the issuer of its token, its subject there, and its name
-// if it has one.
-type Person struct {
-	Issuer  string `json:"issuer"`
-	Subject string `json:"subject"`
-	Name    string `json:"name,omitempty"`
-}
+// Person identifies who sent a message or cancelled a turn.
+type Person = store.NamedPerson
 
 // PersonOf returns the person with the name, or nil for no one.
 func PersonOf(person store.Person, name string) *Person {
