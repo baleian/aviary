@@ -82,3 +82,28 @@ Never infer permission to prepare or activate from a refusal.
 | 409 | `busy` | Another execution blocks the command. Only this refusal includes `current`. Leave it running. The Supervisor must verify its identity and prior completion in the database before targeting it for cleanup. |
 | 409 | `aborted`, `not_active` | Activation of a revoked reservation, or an operation requiring a started execution. |
 | 409 | `replay_gap`, `replay_ahead` | The cursor precedes the retained range or exceeds its upper bound. |
+
+## Restore checks
+
+Run `make e2e-restore` after `make e2e-up` and before `make e2e-down`,
+using the same dedicated `E2E_CLUSTER` throughout. Run it separately from
+other workloads because it reserves space on both workers to force a move.
+The Go client talks to the Runner through the Substrate router. OpenCode
+uses a mock model inside the actor. The test needs no Aviary session or DB.
+
+- **Reservation.** Capture the actor UID and generation before preparing.
+  Suspending a prepared turn advances the generation. After resuming and
+  completing the turn, Revert can bring back the unconsumed reservation
+  without changing the UID, generation, snapshot UUID or worker epoch
+  observed at activation. Do not retry activation based on these values.
+- **Waiting.** On a different worker, compare the replayed events and open
+  question before replying. Revert can roll back the writer and cursor.
+  Even the same execution and event position can then hold different
+  outcomes, such as a reply and a cancellation.
+- **Fork.** The child can retain the parent's execution even after saving
+  its own snapshot. The Runner rejects the child's first prepare with
+  `session_mismatch`. The Supervisor must establish the child's identity
+  before starting a turn there.
+- **Files.** A volumes-only restore preserves the workspace but loses the
+  reservation. Recreating the actor under the same name changes its UID.
+  In both cases the previous execution is missing.

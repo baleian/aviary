@@ -19,6 +19,10 @@ type Owner struct {
 	ControlSeq int64     `json:"control_seq"`
 }
 
+func (o Owner) valid() bool {
+	return o.SessionID != uuid.Nil && o.TurnID != uuid.Nil && o.TurnSeq > 0 && o.ControlSeq > 0
+}
+
 // Execution names a reservation. Its ID survives a handoff.
 type Execution struct {
 	Owner       Owner     `json:"owner"`
@@ -26,8 +30,7 @@ type Execution struct {
 }
 
 func (e Execution) valid() bool {
-	return e.Owner.SessionID != uuid.Nil && e.Owner.TurnID != uuid.Nil &&
-		e.Owner.TurnSeq > 0 && e.Owner.ControlSeq > 0 && e.ExecutionID != uuid.Nil
+	return e.Owner.valid() && e.ExecutionID != uuid.Nil
 }
 
 type command struct {

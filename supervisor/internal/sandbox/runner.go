@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -246,6 +247,29 @@ func (r *Runner) Exec(ctx context.Context, query url.Values) (*websocket.Conn, e
 // again with the number of the last event received. It returns ErrNotFound
 // if the runner does not have the turn.
 func (r *Runner) Events(ctx context.Context, turn uuid.UUID, after uint64, each func(Event) error) error {
+	return r.readEvents(ctx, after, each, func(ctx context.Context) (*http.Response, error) {
+		path := "/turns/" + turn.String() + "/events"
+		request, err := r.request(ctx, http.MethodGet, path, nil)
+		if err != nil {
+			return nil, err
+		}
+		request.Header.Set("Accept", "text/event-stream")
+		if after > 0 {
+			request.Header.Set("Last-Event-ID", strconv.FormatUint(after, 10))
+		}
+		answer, err := r.http.Do(request)
+		if err != nil {
+			return nil, r.cut(ctx, err)
+		}
+		if answer.StatusCode != http.StatusOK {
+			defer answer.Body.Close()
+			return nil, refused(answer, http.MethodGet+" "+path)
+		}
+		return answer, nil
+	})
+}
+
+func (r *Runner) readEvents(ctx context.Context, after uint64, each func(Event) error, open func(context.Context) (*http.Response, error)) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	// The runner sends keepalives on an idle stream, so silence means that
@@ -253,24 +277,11 @@ func (r *Runner) Events(ctx context.Context, turn uuid.UUID, after uint64, each 
 	silence := time.AfterFunc(r.quiet, func() { cancel(errSilent) })
 	defer silence.Stop()
 
-	path := "/turns/" + turn.String() + "/events"
-	request, err := r.request(ctx, http.MethodGet, path, nil)
+	answer, err := open(ctx)
 	if err != nil {
 		return err
 	}
-	request.Header.Set("Accept", "text/event-stream")
-	if after > 0 {
-		request.Header.Set("Last-Event-ID", strconv.FormatUint(after, 10))
-	}
-	answer, err := r.http.Do(request)
-	if err != nil {
-		return r.cut(ctx, err)
-	}
 	defer answer.Body.Close()
-	if answer.StatusCode != http.StatusOK {
-		return refused(answer, http.MethodGet+" "+path)
-	}
-
 	lines := bufio.NewScanner(answer.Body)
 	lines.Buffer(nil, eventLimit)
 	var event Event
@@ -285,9 +296,8 @@ func (r *Runner) Events(ctx context.Context, turn uuid.UUID, after uint64, each 
 			if whole.Name == "" {
 				continue
 			}
-			if whole.Seq != after+1 || !json.Valid(whole.Data) {
-				return fmt.Errorf("invalid event %q with ID %d for turn %s after event %d",
-					whole.Name, whole.Seq, turn, after)
+			if whole.Seq != after+1 || whole.Seq == 0 || whole.Seq > math.MaxInt64 || !json.Valid(whole.Data) {
+				return fmt.Errorf("invalid runner event after event %d", after)
 			}
 			if err := each(whole); err != nil {
 				return err
@@ -303,6 +313,9 @@ func (r *Runner) Events(ctx context.Context, turn uuid.UUID, after uint64, each 
 		case "event":
 			event.Name = string(value)
 		case "data":
+			if len(event.Data)+len(value)+1 > eventLimit {
+				return ErrEventTooLarge
+			}
 			if event.Data != nil {
 				event.Data = append(event.Data, '\n')
 			}

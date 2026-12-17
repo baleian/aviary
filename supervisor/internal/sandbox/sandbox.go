@@ -101,7 +101,33 @@ type Sandbox struct {
 	// Message says why a Crashed or Lost sandbox is not running.
 	Message string
 	Created time.Time
+	// LastAssignedGeneration counts snapshot assignments. Revert does not
+	// roll it back, so it cannot identify the snapshot that was restored.
+	LastAssignedGeneration int32
+	Snapshots              []Snapshot
+	// The node can retain a local snapshot after the worker lets go.
+	Node, Worker string
+	WorkerEpoch  int64
 }
+
+// Snapshot is a generation still visible on the actor. An upload in
+// progress can coexist with an earlier durable snapshot.
+type Snapshot struct {
+	UUID       string
+	Generation int32
+	Fidelity   Fidelity
+	Durable    bool
+	FromTag    bool
+}
+
+// Fidelity describes what was captured. The zero value means unknown.
+type Fidelity string
+
+const (
+	Volumes Fidelity = "volumes"
+	RootFS  Fidelity = "rootfs"
+	Memory  Fidelity = "memory"
+)
 
 // Harness is a harness as the installation configures it.
 type Harness struct {
@@ -511,11 +537,36 @@ func (c *Client) Sandboxes(ctx context.Context, atespaces []string) ([]Sandbox, 
 
 func (c *Client) seen(actor *ateapi.Actor) Sandbox {
 	metadata := actor.GetMetadata()
+	status := actor.GetStatus()
+	assignment := status.GetWorkerAssignment()
 	sandbox := Sandbox{
 		Name: c.idOf(metadata.GetAtespace(), metadata.GetName()), UID: metadata.GetUid(),
 		Session: strings.TrimPrefix(metadata.GetName(), prefix), Created: metadata.GetCreateTime().AsTime(),
+		LastAssignedGeneration: status.GetLastAssignedGeneration(),
+		Node:                   status.GetAssignedNode(),
+		Worker:                 assignment.GetWorker().GetName(),
+		WorkerEpoch:            assignment.GetWorkerEpoch(),
 	}
-	switch state := actor.GetStatus().GetState(); {
+	if n := len(status.GetSnapshots()); n > 0 {
+		sandbox.Snapshots = make([]Snapshot, n)
+	}
+	for i, snapshot := range status.GetSnapshots() {
+		var fidelity Fidelity
+		switch snapshot.GetFidelity() {
+		case ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_VOLUMES:
+			fidelity = Volumes
+		case ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_ROOTFS:
+			fidelity = RootFS
+		case ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY:
+			fidelity = Memory
+		}
+		sandbox.Snapshots[i] = Snapshot{
+			UUID: snapshot.GetUuid(), Generation: snapshot.GetGeneration(), Fidelity: fidelity,
+			Durable: snapshot.GetDurableSnapshot().GetState() == ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_COMPLETED,
+			FromTag: snapshot.GetOwner() == ateapi.SnapshotOwner_SNAPSHOT_OWNER_TAG,
+		}
+	}
+	switch state := status.GetState(); {
 	case metadata.GetDeleteTime() != nil || state == ateapi.ActorState_ACTOR_STATE_DELETING:
 		sandbox.State, sandbox.Message = Lost, "it is being deleted"
 	case state == ateapi.ActorState_ACTOR_STATE_RUNNING:
@@ -523,7 +574,7 @@ func (c *Client) seen(actor *ateapi.Actor) Sandbox {
 	case state == ateapi.ActorState_ACTOR_STATE_SUSPENDED || state == ateapi.ActorState_ACTOR_STATE_SUSPENDING:
 		sandbox.State = Asleep
 	case state == ateapi.ActorState_ACTOR_STATE_CRASHED || state == ateapi.ActorState_ACTOR_STATE_REVERTING:
-		sandbox.State, sandbox.Message = Crashed, actor.GetStatus().GetCrash().GetMessage()
+		sandbox.State, sandbox.Message = Crashed, status.GetCrash().GetMessage()
 	default:
 		sandbox.State = Starting
 	}

@@ -604,3 +604,43 @@ func TestRunnerThroughTheRouter(t *testing.T) {
 		t.Errorf("runner at %s for %s", runner.address, runner.target)
 	}
 }
+
+func TestSandboxSnapshotObservations(t *testing.T) {
+	c, api := served(t)
+	session := uuid.New()
+	if err := c.Create(ctx, Request{Session: session, Harness: "opencode"}); err != nil {
+		t.Fatal(err)
+	}
+	name := Name(session)
+	actor := api.actors[name]
+	actor.Status = &ateapi.ActorStatus{
+		State: ateapi.ActorState_ACTOR_STATE_RUNNING, LastAssignedGeneration: 9, AssignedNode: "node-a",
+		WorkerAssignment: &ateapi.WorkerAssignment{Worker: &ateapi.ObjectRef{Name: "worker-a"}, WorkerEpoch: 4},
+		Snapshots: []*ateapi.Snapshot{
+			{Uuid: "pending", Generation: 7, Fidelity: ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_ROOTFS},
+			{Uuid: "stored", Generation: 3, Fidelity: ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY,
+				DurableSnapshot: &ateapi.SnapshotStorage{State: ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_COMPLETED}},
+			{Uuid: "copy", Generation: 1, Owner: ateapi.SnapshotOwner_SNAPSHOT_OWNER_TAG, Fidelity: ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_VOLUMES},
+			{Uuid: "unknown", Generation: 2, Fidelity: 99},
+		},
+	}
+	s, err := c.Sandbox(ctx, name)
+	if err != nil || s.UID != actor.Metadata.Uid || s.LastAssignedGeneration != 9 || s.Node != "node-a" || s.Worker != "worker-a" || s.WorkerEpoch != 4 {
+		t.Fatalf("observation: %+v %v", s, err)
+	}
+	want := []Snapshot{
+		{UUID: "pending", Generation: 7, Fidelity: RootFS},
+		{UUID: "stored", Generation: 3, Fidelity: Memory, Durable: true},
+		{UUID: "copy", Generation: 1, Fidelity: Volumes, FromTag: true},
+		{UUID: "unknown", Generation: 2},
+	}
+	if !slices.Equal(s.Snapshots, want) {
+		t.Errorf("snapshots: %+v", s.Snapshots)
+	}
+	actor.Status.WorkerAssignment = nil
+	actor.Status.State = ateapi.ActorState_ACTOR_STATE_SUSPENDED
+	list, err := c.Sandboxes(ctx, nil)
+	if err != nil || len(list) != 1 || list[0].Worker != "" || list[0].WorkerEpoch != 0 || list[0].Node != "node-a" || !slices.Equal(list[0].Snapshots, want) {
+		t.Errorf("suspended: %+v %v", list, err)
+	}
+}
