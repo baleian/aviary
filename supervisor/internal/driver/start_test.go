@@ -61,7 +61,7 @@ func TestLeaseLostDuringPreparation(t *testing.T) {
 // Prepare and commit but stop before the first activation attempt.
 func (i *installation) grant(d *Driver, r *run) store.Grant {
 	i.t.Helper()
-	name := r.sandboxID()
+	name := r.turn.Sandbox
 	if name == "" {
 		var err error
 		name, err = d.provide(ctx, r, sandbox.Egress{})
@@ -232,7 +232,7 @@ func TestWriterHandoffIgnoresLateTimeout(t *testing.T) {
 		record, err := i.store.ReadTurnCheckpoint(ctx, turn.ID)
 		return err == nil && record.Checkpoint.WriterID != f.id
 	})
-	first.giveUp(ctx, &run{turn: old, follower: f, sandbox: given.Sandbox}, store.Failure{Reason: store.FailureTimedOut})
+	first.giveUp(ctx, &run{turn: old, follower: f}, store.Failure{Reason: store.FailureTimedOut})
 	if state := i.service.State(given.Sandbox); state != sandbox.Running {
 		t.Fatalf("previous follower stopped the sandbox: %s", state)
 	}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -187,7 +188,7 @@ func TestTurnRequestStop(t *testing.T) {
 	if _, err := st.AnswerTurnRequest(ctx, id, "1", choice("m")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.RequestStop(ctx, st.record(id).Checkpoint, store.Failure{Reason: store.FailureRunner, Message: "stop"}); err != nil {
+	if _, err := st.RequestStop(ctx, st.record(id).Checkpoint, store.StopDecision{Failure: store.Failure{Reason: store.FailureRunner, Message: "stop"}, Deadline: time.Now().Add(time.Minute), ControlSeq: 1}); err != nil {
 		t.Fatal(err)
 	}
 	st.request(id, writer, turnrecord.ApprovalRequested, `{"id":"2"}`)

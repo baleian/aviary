@@ -69,7 +69,7 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 	must("SessionMcpServers", err)
 	_, _, err = st.SandboxOrigin(ctx, session)
 	must("SandboxOrigin", err)
-	_, err = st.BeginWaiting(ctx, turn.ID, 2, "1")
+	_, err = st.BeginWaiting(ctx, turn.ID, writer, 2, "1")
 	must("BeginWaiting", err)
 	_, err = st.IdleSandboxes(ctx, 10)
 	must("IdleSandboxes", err)

@@ -1126,7 +1126,7 @@ func TestASessionRecordsWhetherItsSandboxIsAsleep(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := i.claim(driver, turn.ID)
-	if runner, err := driver.attempt(ctx, ctx, r); runner == nil || err != nil {
+	if runner, err := driver.attempt(ctx, r); runner == nil || err != nil {
 		t.Fatalf("attempt on a sleeping sandbox = %v, %v, want it woken and given the turn", runner, err)
 	}
 	recorded("a turn woke the sandbox", store.SandboxAwake)
@@ -1144,10 +1144,10 @@ func TestASessionRecordsWhetherItsSandboxIsAsleep(t *testing.T) {
 	r = i.claim(driver, turn.ID)
 	i.grant(driver, r)
 	i.service.Crash(name, "out of memory")
-	if runner, err := driver.attempt(ctx, ctx, r); runner != nil || err != nil || r.failure() == nil {
-		t.Fatalf("attempt on a crashed sandbox = %v, %v, failure %v; want the turn given up", runner, err, r.failure())
+	if runner, err := driver.attempt(ctx, r); runner != nil || err != nil || r.givenUp == nil {
+		t.Fatalf("attempt on a crashed sandbox = %v, %v, failure %v; want the turn given up", runner, err, r.givenUp)
 	}
-	driver.giveUp(ctx, r, *r.failure())
+	driver.giveUp(ctx, r, *r.givenUp)
 	recorded("a turn was given up after its sandbox crashed", store.SandboxAsleep)
 	if state := i.service.State(name); state != sandbox.Asleep {
 		t.Errorf("state of the crashed sandbox after its turn was given up = %s, want Asleep", state)
@@ -1348,8 +1348,7 @@ func (i *installation) claim(d *Driver, id uuid.UUID) *run {
 		i.t.Fatal(err)
 	}
 	return &run{
-		turn: turn, follower: f, sandbox: turn.Sandbox,
-		changed: make(chan struct{}, 1),
+		turn: turn, follower: f,
 	}
 }
 
@@ -1405,7 +1404,7 @@ func TestAnEarlierReadCannotEndANewerWait(t *testing.T) {
 	tell(6, "surface.cancelled", `{"id":"mail","request":"2"}`)
 	check(0)
 	tell(4, "surface.waiting", `{"id":"mail","request":"2"}`)
-	if i.turn(r.turn.ID).WaitingSince != nil || !r.surfaceWait().IsZero() {
+	if i.turn(r.turn.ID).WaitingSince != nil || !r.surface.IsZero() {
 		t.Error("a repeated surface request restarted the wait")
 	}
 }

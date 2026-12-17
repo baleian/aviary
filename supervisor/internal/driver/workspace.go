@@ -55,6 +55,11 @@ func (d *Driver) Workspace(ctx context.Context, sessionID uuid.UUID) (*Workspace
 	if id == "" || session.SandboxState == store.SandboxLost {
 		return nil, ErrNoSandbox
 	}
+	if blocked, err := d.store.SessionStopping(ctx, sessionID); err != nil {
+		return nil, err
+	} else if blocked {
+		return nil, store.ErrSessionBusy
+	}
 	// Held as it wakes, so that it is not put to sleep to make room.
 	release := d.hold(ctx, sessionID, id)
 	if err := d.rise(ctx, id, session.SandboxUID); err != nil {

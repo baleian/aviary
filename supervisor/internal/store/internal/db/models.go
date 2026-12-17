@@ -152,6 +152,8 @@ type Turn struct {
 	RecordRevision     int64
 	ExecutionID        *uuid.UUID
 	OutcomeUnknown     bool
+	ControlDeadline    *time.Time
+	StopControlSeq     *int64
 }
 
 type TurnMessage struct {

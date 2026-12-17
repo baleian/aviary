@@ -3,7 +3,6 @@ package driver
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"time"
 
@@ -30,7 +29,7 @@ func (d *Driver) startupLimit() time.Duration {
 var errActorChanged = errors.New("the session's actor has changed")
 
 func (d *Driver) actor(ctx context.Context, r *run) (sandbox.Sandbox, error) {
-	return d.lookupActor(ctx, r.sandboxID(), r.turn.SandboxUID)
+	return d.lookupActor(ctx, r.turn.Sandbox, r.turn.SandboxUID)
 }
 
 func (d *Driver) lookupActor(ctx context.Context, name, uid string) (sandbox.Sandbox, error) {
@@ -58,7 +57,7 @@ func (d *Driver) samePreparation(ctx context.Context, r *run, generation int32) 
 // Keep the input stable across a lost Prepare reply. After a grant attempt
 // only this stack frame knows that Activate has not yet been sent.
 func (d *Driver) prepare(ctx context.Context, r *run, runner *sandbox.Runner, generation int32, input sandbox.Turn) (*sandbox.Runner, error) {
-	for !r.stopped() && ctx.Err() == nil {
+	for !r.cancelled() && ctx.Err() == nil {
 		if err := d.samePreparation(ctx, r, generation); err != nil {
 			return nil, err
 		}
@@ -68,8 +67,8 @@ func (d *Driver) prepare(ctx context.Context, r *run, runner *sandbox.Runner, ge
 				r.giveUp(store.Failure{Reason: store.FailureRunner, Message: "unexpected execution before grant"})
 				return nil, nil
 			}
-			grant := store.Grant{SessionID: r.turn.SessionID, ExecutionID: s.Execution.ExecutionID, Sandbox: r.sandboxID(), SandboxUID: r.turn.SandboxUID}
-			if err := d.samePreparation(ctx, r, generation); err != nil || r.stopped() {
+			grant := store.Grant{SessionID: r.turn.SessionID, ExecutionID: s.Execution.ExecutionID, Sandbox: r.turn.Sandbox, SandboxUID: r.turn.SandboxUID}
+			if err := d.samePreparation(ctx, r, generation); err != nil || r.cancelled() {
 				return nil, store.ErrChanged
 			}
 			_, err = d.store.GrantTurn(ctx, r.follower.id, r.turn.Checkpoint, grant, d.startupLimit())
@@ -95,10 +94,9 @@ func (d *Driver) prepare(ctx context.Context, r *run, runner *sandbox.Runner, ge
 				return nil, nil
 			}
 		}
-		r.hold(err.Error())
+		r.holdup = err.Error()
 		select {
 		case <-ctx.Done():
-		case <-r.asked:
 		case <-time.After(d.again()):
 		}
 	}
@@ -115,7 +113,7 @@ func (d *Driver) activate(ctx context.Context, r *run, runner *sandbox.Runner, g
 		return nil, nil
 	}
 	ok, err := d.store.CanActivate(ctx, r.turn.Checkpoint, grant, d.startupLimit())
-	if err != nil || !ok || r.stopped() {
+	if err != nil || !ok || r.cancelled() || ctx.Err() != nil {
 		return nil, nil
 	}
 	r.turn.ExecutionID, r.turn.State = grant.ExecutionID, store.TurnRunning
@@ -190,64 +188,4 @@ func (d *Driver) adopt(ctx context.Context, r *run, runner *sandbox.Runner) (*sa
 		return runner, nil
 	}
 	return nil, nil
-}
-
-// A failure after grant retains the session slot until the execution can
-// no longer run. A bare HTTP error does not establish that the actor is gone.
-func (d *Driver) stopExecution(ctx context.Context, r *run, failure store.Failure) error {
-	turn, err := d.store.FollowTurn(ctx, r.turn.ID)
-	if err != nil {
-		return err
-	}
-	if turn.Checkpoint.WriterID != r.follower.id || turn.ExecutionID != r.turn.ExecutionID || turn.SandboxUID != r.turn.SandboxUID {
-		return store.ErrChanged
-	}
-	if err := d.checkLease(ctx, r.follower); err != nil {
-		return err
-	}
-	if turn.Failure == nil {
-		if _, err := d.store.RequestStop(ctx, turn.Checkpoint, failure); err != nil {
-			return err
-		}
-	}
-	id := turn.Sandbox
-	seen, err := d.actor(ctx, r)
-	switch {
-	case errors.Is(err, sandbox.ErrNotFound):
-		return d.store.SetSandboxState(ctx, turn.SessionID, turn.SandboxUID, store.SandboxLost)
-	case err != nil:
-		return err
-	case seen.State == sandbox.Lost:
-		return d.store.SetSandboxState(ctx, turn.SessionID, turn.SandboxUID, store.SandboxLost)
-	case seen.State == sandbox.Crashed:
-		return d.halt(ctx, turn.SessionID, id, turn.SandboxUID)
-	case seen.State != sandbox.Running:
-		return fmt.Errorf("cannot verify execution on %s actor", seen.State)
-	}
-	runner := d.sandboxes.Runner(id)
-	s, err := runner.Adopt(ctx, r.execution())
-	if err == nil {
-		if s.State == sandbox.Aborted || s.State == sandbox.Finished {
-			return nil
-		}
-		if err := d.checkLease(ctx, r.follower); err != nil {
-			return err
-		}
-		s, err = runner.Stop(ctx, r.execution())
-		if err == nil && (s.State == sandbox.Aborted || s.State == sandbox.Finished) {
-			return nil
-		}
-	}
-	if err != nil && !refused(err, sandbox.ExecutionMissing) {
-		return err
-	}
-	// A missing execution is a report from the process. Confirm a hard
-	// stop through Substrate, as for a cancellation past its grace period.
-	if err := d.checkLease(ctx, r.follower); err != nil {
-		return err
-	}
-	if _, err := d.actor(ctx, r); err != nil {
-		return err
-	}
-	return d.halt(ctx, turn.SessionID, id, turn.SandboxUID)
 }

@@ -129,14 +129,6 @@ func (s *Store) EndedExecution(ctx context.Context, session, turn uuid.UUID, seq
 	return s.queries.EndedExecution(ctx, db.EndedExecutionParams{ID: turn, SessionID: session, Seq: seq, Execution: execution, Prepared: prepared})
 }
 
-// RequestStop closes the execution's access to credentials while retaining
-// its place in the session until the target is confirmed stopped.
-func (s *Store) RequestStop(ctx context.Context, from TurnCheckpoint, failure Failure) (TurnCheckpoint, error) {
-	return from.advanced(s.queries.RequestStop(ctx, db.RequestStopParams{
-		ID: from.turnID, Writer: from.WriterID, Revision: from.revision, Reason: failure.Reason, Message: failure.Message,
-	}))
-}
-
 func (from TurnCheckpoint) advanced(revision int64, err error) (TurnCheckpoint, error) {
 	if errors.Is(err, pgx.ErrNoRows) {
 		return TurnCheckpoint{}, ErrChanged

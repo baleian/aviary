@@ -311,7 +311,7 @@ func TestTurnCheckpointNotices(t *testing.T) {
 	}
 	// The next notification bounds the silent writes without a sleep.
 	expect(st.provider().ID)
-	if _, err := st.BeginWaiting(ctx, id, 2, "1"); err != nil {
+	if _, err := st.BeginWaiting(ctx, id, writer, 2, "1"); err != nil {
 		t.Fatal(err)
 	}
 	expect(session)
@@ -476,13 +476,13 @@ func TestStoppingRetainsTheGrantAndUnknownOutcome(t *testing.T) {
 	st := open(t)
 	turn := st.running(st.session())
 	failure := store.Failure{Reason: store.FailureRunner, Message: "stop unconfirmed"}
-	if _, err := st.RequestStop(ctx, turn.Checkpoint, failure); err != nil {
+	if _, err := st.RequestStop(ctx, turn.Checkpoint, store.StopDecision{Failure: failure, Deadline: time.Now().Add(time.Minute), ControlSeq: turn.Checkpoint.Revision()}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.RunningTurn(ctx, turn.SessionID); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("access while stopping: %v", err)
 	}
-	if _, err := st.RequestStop(ctx, turn.Checkpoint, failure); !errors.Is(err, store.ErrChanged) {
+	if _, err := st.RequestStop(ctx, turn.Checkpoint, store.StopDecision{Failure: failure, Deadline: time.Now().Add(time.Minute), ControlSeq: turn.Checkpoint.Revision()}); !errors.Is(err, store.ErrChanged) {
 		t.Fatalf("stale stop: %v", err)
 	}
 	if _, _, err := st.CancelTurn(ctx, turn.ID, store.Person{}, ""); err != nil {

@@ -263,7 +263,8 @@ type DispatchedTurn struct {
 	// was not.
 	Cancelling time.Duration
 	// Waiting reports whether the turn waits for a person's answer.
-	Waiting bool
+	Waiting     bool
+	Quarantined bool
 }
 
 func (s *Store) DispatchedTurns(ctx context.Context) ([]DispatchedTurn, error) {
@@ -273,7 +274,7 @@ func (s *Store) DispatchedTurns(ctx context.Context) ([]DispatchedTurn, error) {
 	}
 	turns := make([]DispatchedTurn, len(rows))
 	for i, row := range rows {
-		turns[i] = DispatchedTurn{ID: row.ID, Cancelling: seconds(row.Cancelling), Waiting: row.Waiting}
+		turns[i] = DispatchedTurn{ID: row.ID, Cancelling: seconds(row.Cancelling), Waiting: row.Waiting, Quarantined: row.Quarantined}
 	}
 	return turns, nil
 }
@@ -315,6 +316,7 @@ func (s *Store) UnfinishedTurns(ctx context.Context) ([]UnfinishedTurn, error) {
 type FollowedTurn struct {
 	Turn
 	Checkpoint TurnCheckpoint
+	Clock      TurnClock
 	AgentID    uuid.UUID
 	// Harness, Instructions and Model come from the session's agent.
 	Harness      string
@@ -352,7 +354,7 @@ func (s *Store) FollowTurn(ctx context.Context, turnID uuid.UUID) (FollowedTurn,
 	default:
 		return FollowedTurn{}, ErrTurnEnded
 	}
-	followed := FollowedTurn{
+	followed := FollowedTurn{Clock: clockOf(row.Turn),
 		Checkpoint: TurnCheckpoint{
 			turnID: turnID, revision: row.Turn.RecordRevision, count: int(row.ItemCount),
 			RecordedSeq: uint64(row.Turn.RecordedSeq), LastOutputSeq: uint64(row.Turn.LastOutputSeq),
@@ -669,14 +671,15 @@ func (s *Store) TurnHarness(ctx context.Context, turnID uuid.UUID) (string, erro
 
 // BeginWaiting records a new request without restarting an ongoing wait.
 // It reports whether the request was new.
-func (s *Store) BeginWaiting(ctx context.Context, turnID uuid.UUID, seq uint64, request string) (bool, error) {
-	n, err := s.queries.BeginWaiting(ctx, db.BeginWaitingParams{ID: turnID, EventSeq: int64(seq), RequestID: request})
+func (s *Store) BeginWaiting(ctx context.Context, turnID, writer uuid.UUID, seq uint64, request string) (bool, error) {
+	n, err := s.queries.BeginWaiting(ctx, db.BeginWaitingParams{ID: turnID, Writer: writer, EventSeq: int64(seq), RequestID: request})
 	return n != 0, err
 }
 
 // Wait is the state before reading the log. Event is the latest request
 // or the runner event confirming that all requests have been resolved.
 type Wait struct {
+	WriterID uuid.UUID
 	turnID   uuid.UUID
 	revision string
 	Event    uint64
@@ -689,7 +692,11 @@ func (s *Store) Waiting(ctx context.Context, turnID uuid.UUID) (Wait, error) {
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Wait{}, nil
 	}
-	return Wait{turnID: turnID, revision: row.Revision, Event: uint64(row.EventSeq), Active: row.Active}, err
+	wait := Wait{turnID: turnID, revision: row.Revision, Event: uint64(row.EventSeq), Active: row.Active}
+	if row.WriterID != nil {
+		wait.WriterID = *row.WriterID
+	}
+	return wait, err
 }
 
 // RestoreWaiting records a request again after the log lost it. If the
@@ -713,8 +720,8 @@ func (s *Store) EndWaiting(ctx context.Context, wait Wait, request string) (time
 }
 
 // ConfirmWaiting records that the runner has resolved all requests through seq.
-func (s *Store) ConfirmWaiting(ctx context.Context, turnID uuid.UUID, seq uint64) error {
-	return s.queries.ConfirmWaiting(ctx, db.ConfirmWaitingParams{ID: turnID, EventSeq: int64(seq)})
+func (s *Store) ConfirmWaiting(ctx context.Context, turnID, writer uuid.UUID, seq uint64) error {
+	return s.queries.ConfirmWaiting(ctx, db.ConfirmWaitingParams{ID: turnID, Writer: writer, EventSeq: int64(seq)})
 }
 
 // Waited returns how long the turn has waited for people in all, including

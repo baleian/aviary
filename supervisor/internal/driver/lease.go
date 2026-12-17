@@ -19,7 +19,9 @@ type follower struct {
 	turnID, id uuid.UUID
 	controlSeq int64
 	// Protected by Driver.mu. Only set while the lease needs renewal.
-	cancel context.CancelFunc
+	cancel  context.CancelFunc
+	expires time.Time
+	timer   *time.Timer
 	// Keep cancellations and answers that arrive during the claim.
 	stop, answers chan struct{}
 }
@@ -41,7 +43,10 @@ func (d *Driver) follow(ctx context.Context, turnID uuid.UUID) {
 	d.following[turnID] = f
 	d.mu.Unlock()
 
-	mine, err := d.events.Follow(ctx, turnID, f.id, d.lease())
+	until := time.Now().Add(d.lease())
+	claiming, done := context.WithDeadline(ctx, until)
+	mine, err := d.events.Follow(claiming, turnID, f.id, d.lease())
+	done()
 	if err != nil {
 		slog.ErrorContext(ctx, "claim turn lease", "turn", turnID, "error", err)
 		// A lost reply may have left the lease in the log.
@@ -59,12 +64,14 @@ func (d *Driver) follow(ctx context.Context, turnID uuid.UUID) {
 	following, cancel := context.WithCancel(ctx)
 	d.mu.Lock()
 	f.cancel = cancel
+	f.expires = until
+	f.timer = time.AfterFunc(time.Until(until), func() { d.expireLease(f) })
 	d.mu.Unlock()
-	go func() {
+	d.followers.Go(func() {
 		defer d.release(ctx, f)
 		defer cancel()
 		d.run(following, f)
-	}()
+	})
 }
 
 // Read the version before renewing. If another follower took over while
@@ -74,6 +81,12 @@ func (d *Driver) takeTurn(ctx context.Context, f *follower) (store.FollowedTurn,
 		turn, err := d.store.FollowTurn(ctx, f.turnID)
 		if err != nil {
 			return store.FollowedTurn{}, err
+		}
+		// Failed quarantine probes must not churn the database writer.
+		if turn.Failure != nil && turn.Clock.Deadline != nil && due(time.Now(), *turn.Clock.Deadline) {
+			if err := d.stopTarget(ctx, &run{turn: turn, follower: f}, false); err != nil {
+				return store.FollowedTurn{}, store.ErrChanged
+			}
 		}
 		if err := d.checkLease(ctx, f); err != nil {
 			return store.FollowedTurn{}, err
@@ -86,17 +99,52 @@ func (d *Driver) takeTurn(ctx context.Context, f *follower) (store.FollowedTurn,
 	}
 }
 
+// Count from the start of the request. A late response cannot restore
+// authority after the previously confirmed interval ran out.
 func (d *Driver) checkLease(ctx context.Context, f *follower) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	until := time.Now().Add(d.lease())
 	held, err := d.events.Renew(ctx, f.turnID, f.id, d.lease())
-	if err == nil && !held {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if err == nil && !held || f.timer != nil && (f.cancel == nil || !time.Now().Before(f.expires)) {
+		d.cancelLease(f)
 		return store.ErrChanged
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	if f.timer != nil && until.After(f.expires) {
+		f.expires = until
+		f.timer.Reset(time.Until(until))
+	}
+	return ctx.Err()
+}
+
+func (d *Driver) expireLease(f *follower) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !time.Now().Before(f.expires) {
+		d.cancelLease(f)
+	}
+}
+
+// Caller holds d.mu. Release owns the local reservation until Leave returns.
+func (d *Driver) cancelLease(f *follower) {
+	if f.cancel != nil {
+		f.cancel()
+		f.cancel = nil
+	}
 }
 
 func (d *Driver) release(ctx context.Context, f *follower) {
 	d.mu.Lock()
 	f.cancel = nil
+	if f.timer != nil {
+		f.timer.Stop()
+	}
 	d.mu.Unlock()
 	// Release even on shutdown so another Supervisor can take over.
 	leaving, done := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -166,13 +214,7 @@ func (d *Driver) renewLease(ctx context.Context, f *follower) {
 		}
 		return
 	}
-	d.mu.Lock()
-	cancel := f.cancel
-	d.mu.Unlock()
-	if cancel != nil {
-		slog.WarnContext(ctx, "turn lease lost", "turn", f.turnID)
-		cancel()
-	}
+	slog.WarnContext(ctx, "turn lease lost", "turn", f.turnID)
 }
 
 func (d *Driver) tell(turnID uuid.UUID, what func(*follower) chan struct{}) {

@@ -739,8 +739,28 @@ select exists (
       and ended_at is not null and ((@prepared::bool and execution_id is null) or execution_id = @execution::uuid)
 );
 
+-- name: SetRecoveryDeadline :one
+-- A retry cannot extend an existing deadline or clear an expired one.
+update turns set control_deadline = sqlc.narg(deadline)::timestamptz,
+       record_revision = record_revision + 1
+where id = @id and writer_id = @writer::uuid and record_revision = @revision
+  and state = 'running' and failure_reason is null and cancel_requested_at is null
+  and ((control_deadline is null and sqlc.narg(deadline)::timestamptz is not null)
+    or (control_deadline > clock_timestamp() and sqlc.narg(deadline)::timestamptz is null))
+returning record_revision;
+
+-- name: QuarantineTurn :execrows
+update turns set control_deadline = clock_timestamp(), record_revision = record_revision + 1
+where id = @id and writer_id = @writer::uuid and record_revision = @revision and state = 'running'
+  and failure_reason is not null and control_deadline > clock_timestamp();
+
+-- name: SessionStopping :one
+select exists (select 1 from turns where session_id = @session_id and state = 'running'
+               and ended_at is null and failure_reason is not null);
+
 -- name: RequestStop :one
 update turns set failure_reason = @reason::text, failure_message = @message::text,
+       control_deadline = @deadline::timestamptz, stop_control_seq = @control_seq::bigint,
        record_revision = record_revision + 1
 where id = @id and writer_id = @writer::uuid and record_revision = @revision
   and state = 'running' and ended_at is null and failure_reason is null
@@ -943,7 +963,8 @@ where id = @id and state = 'queued';
 
 -- name: DispatchedTurns :many
 select id, coalesce(extract(epoch from now() - cancel_requested_at), 0)::float8 as cancelling,
-       (waiting_since is not null)::boolean as waiting
+       (waiting_since is not null)::boolean as waiting,
+       (failure_reason is not null and control_deadline <= now())::boolean as quarantined
 from turns where ended_at is null and state in ('dispatching', 'running');
 
 -- name: ListUnfinishedTurns :many
@@ -1058,13 +1079,13 @@ where id = @id and forgotten_at is null;
 -- still be recording an older request.
 update turns set waiting_since = coalesce(waiting_since, now()),
        waiting_event = @event_seq::bigint, waiting_request = @request_id::text
-where id = @id and ended_at is null
+where id = @id and writer_id = @writer::uuid and ended_at is null and failure_reason is null
   and (waiting_event is null or waiting_event < @event_seq::bigint);
 
 -- name: Waiting :one
 -- A replay can restore the same request with the same event number.
 -- Use the row version only across the read of the log, never as a cursor.
-select xmin::text as revision, coalesce(waiting_event, 0)::bigint as event_seq,
+select writer_id, xmin::text as revision, coalesce(waiting_event, 0)::bigint as event_seq,
        (waiting_since is not null)::boolean as active
 from turns where id = @id and ended_at is null;
 
@@ -1090,7 +1111,7 @@ returning extract(epoch from now() - waiting.waiting_since)::float8 as lasted;
 -- Once the runner has closed every request, none of them can need an
 -- answer on replay, even if the log loses the answers.
 update turns set waiting_event = @event_seq::bigint
-where id = @id and ended_at is null and waiting_since is null and waiting_event < @event_seq::bigint;
+where id = @id and writer_id = @writer::uuid and ended_at is null and waiting_since is null and waiting_event < @event_seq::bigint;
 
 -- name: Waited :one
 -- Returns the seconds that the turn has waited for people, including the
@@ -1137,7 +1158,7 @@ with ending as (
       and writer_id = @writer::uuid
     for no key update
 )
-update turns set ended_at = now(), state = ending.state,
+update turns set ended_at = now(), state = ending.state, control_deadline = null, stop_control_seq = null,
        outcome_unknown = @unknown::bool, record_incomplete = turns.record_incomplete or @incomplete::bool,
        stop_reason = nullif(@stop_reason::text, ''),
        total_tokens = @total_tokens, input_tokens = @input_tokens, output_tokens = @output_tokens,

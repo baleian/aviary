@@ -781,7 +781,7 @@ func TestWaiting(t *testing.T) {
 	if _, waiting, err := st.EndWaiting(ctx, st.wait(turn.ID), "1"); err != nil || waiting {
 		t.Errorf("EndWaiting of a turn that does not wait = %t, %v", waiting, err)
 	}
-	if _, err := st.BeginWaiting(ctx, turn.ID, 2, "1"); err != nil {
+	if _, err := st.BeginWaiting(ctx, turn.ID, st.writer, 2, "1"); err != nil {
 		t.Fatal(err)
 	}
 	since := st.turn(turn.ID).WaitingSince
@@ -789,7 +789,7 @@ func TestWaiting(t *testing.T) {
 		t.Fatal("the turn does not wait")
 	}
 	// A wait that has begun keeps its beginning.
-	if _, err := st.another().BeginWaiting(ctx, turn.ID, 2, "1"); err != nil {
+	if _, err := st.another().BeginWaiting(ctx, turn.ID, st.writer, 2, "1"); err != nil {
 		t.Fatal(err)
 	}
 	if kept := st.turn(turn.ID).WaitingSince; kept == nil || !kept.Equal(*since) {
@@ -807,7 +807,7 @@ func TestWaiting(t *testing.T) {
 		t.Errorf("WaitingSince after the wait = %v", kept.WaitingSince)
 	}
 
-	if _, err := st.BeginWaiting(ctx, turn.ID, 5, "2"); err != nil {
+	if _, err := st.BeginWaiting(ctx, turn.ID, st.writer, 5, "2"); err != nil {
 		t.Fatal(err)
 	}
 	storetest.Age(t, st.database, time.Minute, turn.ID)
@@ -817,7 +817,7 @@ func TestWaiting(t *testing.T) {
 	if waited, err := st.Waited(ctx, turn.ID); err != nil || waited < 2*time.Minute || waited > 3*time.Minute {
 		t.Errorf("Waited in all = %s, %v, want the two waits of a minute", waited, err)
 	}
-	if _, err := st.BeginWaiting(ctx, turn.ID, 5, "2"); err != nil {
+	if _, err := st.BeginWaiting(ctx, turn.ID, st.writer, 5, "2"); err != nil {
 		t.Fatal(err)
 	}
 	if kept := st.turn(turn.ID); kept.WaitingSince != nil {
@@ -833,7 +833,7 @@ func TestOnlyTheLatestRequestCanEndAWait(t *testing.T) {
 	first := open(t)
 	second := first.another()
 	turn := first.running(first.session())
-	if _, err := first.BeginWaiting(ctx, turn.ID, 2, "a"); err != nil {
+	if _, err := first.BeginWaiting(ctx, turn.ID, first.writer, 2, "a"); err != nil {
 		t.Fatal(err)
 	}
 	storetest.Age(t, first.database, time.Minute, turn.ID)
@@ -841,11 +841,11 @@ func TestOnlyTheLatestRequestCanEndAWait(t *testing.T) {
 	if since == nil {
 		t.Fatal("the first request did not start a wait")
 	}
-	if _, err := second.BeginWaiting(ctx, turn.ID, 4, "b"); err != nil {
+	if _, err := second.BeginWaiting(ctx, turn.ID, first.writer, 4, "b"); err != nil {
 		t.Fatal(err)
 	}
 	// The first follower retries the earlier request and acts on its answer.
-	if _, err := first.BeginWaiting(ctx, turn.ID, 2, "a"); err != nil {
+	if _, err := first.BeginWaiting(ctx, turn.ID, first.writer, 2, "a"); err != nil {
 		t.Fatal(err)
 	}
 	if _, ended, err := first.EndWaiting(ctx, first.wait(turn.ID), "a"); err != nil || ended {
@@ -857,7 +857,7 @@ func TestOnlyTheLatestRequestCanEndAWait(t *testing.T) {
 	if lasted, ended, err := second.EndWaiting(ctx, second.wait(turn.ID), "b"); err != nil || !ended || lasted < time.Minute {
 		t.Fatalf("latest request ended the wait = %s, %t, %v", lasted, ended, err)
 	}
-	if _, err := first.BeginWaiting(ctx, turn.ID, 4, "b"); err != nil {
+	if _, err := first.BeginWaiting(ctx, turn.ID, first.writer, 4, "b"); err != nil {
 		t.Fatal(err)
 	}
 	if first.turn(turn.ID).WaitingSince != nil {
@@ -886,7 +886,7 @@ func TestRestoringAWaitRequiresTheSameTurnState(t *testing.T) {
 	first := open(t)
 	second := first.another()
 	id := first.running(first.session()).ID
-	if began, err := first.BeginWaiting(ctx, id, 2, "a"); err != nil || !began {
+	if began, err := first.BeginWaiting(ctx, id, first.writer, 2, "a"); err != nil || !began {
 		t.Fatalf("began = %t, %v", began, err)
 	}
 	since := first.turn(id).WaitingSince
@@ -955,7 +955,7 @@ func TestUnfinishedTurns(t *testing.T) {
 	if _, _, err := st.StartTurn(ctx, running.ID, st.writer, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.BeginWaiting(ctx, running.ID, 2, "1"); err != nil {
+	if _, err := st.BeginWaiting(ctx, running.ID, st.writer, 2, "1"); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := st.CancelTurn(ctx, dispatched.ID, store.Person{}, ""); err != nil {
