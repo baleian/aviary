@@ -536,7 +536,10 @@ func TestATurnThatIsAskedToStopBeforeItsRunnerHasItIsNotRun(t *testing.T) {
 	i.service.Slow(true)
 	driver, _ := i.supervisor()
 	turn := i.send(driver, i.session(store.Agent{}), "hello")
-	i.eventually("the turn is followed", func() bool { return i.turn(turn.ID).State == store.TurnRunning })
+	i.eventually("the follower is preparing the turn", func() bool {
+		followed, err := i.store.FollowTurn(ctx, turn.ID)
+		return err == nil && followed.State == store.TurnDispatching && followed.Checkpoint.WriterID != uuid.Nil
+	})
 	i.cancel(turn.ID, true)
 	if ended := i.ended(turn.ID); ended.State != store.TurnCancelled {
 		t.Errorf("ended turn = %+v", ended)
@@ -820,6 +823,15 @@ func (l taken) Follow(ctx context.Context, turn, follower uuid.UUID, lease time.
 		return false, nil
 	default:
 		return l.Log.Follow(ctx, turn, follower, lease)
+	}
+}
+
+func (l taken) Renew(ctx context.Context, turn, follower uuid.UUID, lease time.Duration) (bool, error) {
+	select {
+	case <-l.by:
+		return false, nil
+	default:
+		return l.Log.Renew(ctx, turn, follower, lease)
 	}
 }
 
@@ -1110,12 +1122,8 @@ func TestASessionRecordsWhetherItsSandboxIsAsleep(t *testing.T) {
 	if _, err := i.store.DispatchTurn(ctx, turn.ID); err != nil {
 		t.Fatal(err)
 	}
-	followed, err := i.store.FollowTurn(ctx, turn.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r := &run{turn: followed, sandbox: followed.Sandbox}
-	if runner, err := driver.attempt(ctx, ctx, r, false); runner == nil || err != nil {
+	r := i.claim(driver, turn.ID)
+	if runner, err := driver.attempt(ctx, ctx, r); runner == nil || err != nil {
 		t.Fatalf("attempt on a sleeping sandbox = %v, %v, want it woken and given the turn", runner, err)
 	}
 	recorded("a turn woke the sandbox", store.SandboxAwake)
@@ -1130,12 +1138,12 @@ func TestASessionRecordsWhetherItsSandboxIsAsleep(t *testing.T) {
 	if _, err := i.store.DispatchTurn(ctx, turn.ID); err != nil {
 		t.Fatal(err)
 	}
-	if followed, err = i.store.FollowTurn(ctx, turn.ID); err != nil {
+	r = i.claim(driver, turn.ID)
+	if err := driver.authorizeStart(ctx, r); err != nil {
 		t.Fatal(err)
 	}
-	r = &run{turn: followed, sandbox: followed.Sandbox, given: true}
 	i.service.Crash(name, "out of memory")
-	if runner, err := driver.attempt(ctx, ctx, r, true); runner != nil || err != nil || r.failure() == nil {
+	if runner, err := driver.attempt(ctx, ctx, r); runner != nil || err != nil || r.failure() == nil {
 		t.Fatalf("attempt on a crashed sandbox = %v, %v, failure %v; want the turn given up", runner, err, r.failure())
 	}
 	driver.giveUp(ctx, r, *r.failure())
@@ -1210,12 +1218,10 @@ func TestASessionRecordsThatItsSandboxIsLost(t *testing.T) {
 	if _, err := i.store.DispatchTurn(ctx, turn.ID); err != nil {
 		t.Fatal(err)
 	}
-	followed, err := i.store.FollowTurn(ctx, turn.ID)
-	if err != nil {
+	r := i.claim(driver, turn.ID)
+	if err := driver.authorizeStart(ctx, r); err != nil {
 		t.Fatal(err)
 	}
-	r := &run{turn: followed, sandbox: followed.Sandbox}
-	r.give()
 	i.service.Lose(name)
 	driver.giveUp(ctx, r, store.Failure{Reason: store.FailureTimedOut})
 	recorded("a turn was given up without its sandbox", store.SandboxLost)
@@ -1325,6 +1331,22 @@ func (l *onRead) Read(ctx context.Context, id uuid.UUID, after string, wait time
 	return batch, err
 }
 
+func (i *installation) claim(d *Driver, id uuid.UUID) *run {
+	i.t.Helper()
+	f := &follower{turnID: id, id: uuid.New()}
+	if held, err := d.events.Follow(ctx, id, f.id, d.lease()); err != nil || !held {
+		i.t.Fatalf("lease = %t, %v", held, err)
+	}
+	turn, err := d.takeTurn(ctx, f)
+	if err != nil {
+		i.t.Fatal(err)
+	}
+	return &run{
+		turn: turn, follower: f, sandbox: turn.Sandbox,
+		changed: make(chan struct{}, 1),
+	}
+}
+
 // follow lets a test interleave runner events and reads of the same turn.
 func (i *installation) follow(log events.Log) (*Driver, *run, func(uint64, string, string)) {
 	i.t.Helper()
@@ -1333,11 +1355,10 @@ func (i *installation) follow(log events.Log) (*Driver, *run, func(uint64, strin
 	if _, err := i.store.DispatchTurn(ctx, turn.ID); err != nil {
 		i.t.Fatal(err)
 	}
-	followed, err := i.store.FollowTurn(ctx, turn.ID)
-	if err != nil {
+	r := i.claim(d, turn.ID)
+	if err := d.authorizeStart(ctx, r); err != nil {
 		i.t.Fatal(err)
 	}
-	r := &run{turn: followed, changed: make(chan struct{}, 1)}
 	tell := func(seq uint64, name, data string) {
 		i.t.Helper()
 		if end, err := d.record(ctx, r, sandbox.Event{Seq: seq, Name: name, Data: json.RawMessage(data)}); err != nil || end != nil {

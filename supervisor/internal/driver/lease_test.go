@@ -209,43 +209,49 @@ func TestARefusedOrCancelledClaimCanBeRetried(t *testing.T) {
 	i.left(d, turn.ID)
 }
 
-type delayedRenewal struct {
+type onRenew struct {
 	events.Log
-	entered, resume chan struct{}
+	renew func(context.Context, uuid.UUID, uuid.UUID, time.Duration) (bool, error)
 }
 
-func (l delayedRenewal) Renew(ctx context.Context, turn, follower uuid.UUID, lease time.Duration) (bool, error) {
-	close(l.entered)
-	select {
-	case <-l.resume:
-		return l.Log.Renew(ctx, turn, follower, lease)
-	case <-ctx.Done():
-		return false, ctx.Err()
-	}
+func (l onRenew) Renew(ctx context.Context, turn, follower uuid.UUID, lease time.Duration) (bool, error) {
+	return l.renew(ctx, turn, follower, lease)
 }
 
 func TestALateRenewalCannotReclaimAReleasedTurn(t *testing.T) {
 	i := install(t, func(c *Config) { c.Sweep = time.Minute })
-	log := delayedRenewal{i.log, make(chan struct{}), make(chan struct{})}
-	d := i.driverWithLog(log)
+	entered, resume := make(chan struct{}), make(chan struct{})
+	var delay atomic.Bool
+	d := i.driverWithLog(onRenew{i.log, func(ctx context.Context, turn, follower uuid.UUID, lease time.Duration) (bool, error) {
+		if delay.Load() {
+			close(entered)
+			select {
+			case <-resume:
+			case <-ctx.Done():
+				return false, ctx.Err()
+			}
+		}
+		return i.log.Renew(ctx, turn, follower, lease)
+	}})
 	turn := i.send(d, i.session(store.Agent{}), "hello")
 	d.dispatch(t.Context())
 	given := i.service.Turn(t)
 	given.Tell("started", started)
+	delay.Store(true)
 	renewed := make(chan struct{})
 	go func() {
 		d.renew(t.Context())
 		close(renewed)
 	}()
 	select {
-	case <-log.entered:
+	case <-entered:
 	case <-time.After(5 * time.Second):
 		t.Fatal("renewal did not start")
 	}
 	given.Tell("finished", finished)
 	i.left(d, turn.ID)
 	select {
-	case log.resume <- struct{}{}:
+	case resume <- struct{}{}:
 		<-renewed
 	case <-renewed:
 		t.Fatal("renewal timed out before the turn was released")
@@ -253,6 +259,54 @@ func TestALateRenewalCannotReclaimAReleasedTurn(t *testing.T) {
 	if granted, err := i.log.Follow(ctx, turn.ID, uuid.New(), time.Minute); err != nil || !granted {
 		t.Errorf("the late renewal reclaimed the turn: granted = %t, %v", granted, err)
 	}
+}
+
+func TestWriterHandoffRechecksTheLease(t *testing.T) {
+	i := install(t, func(c *Config) { c.Sweep = time.Minute })
+	renewed, resume := make(chan uuid.UUID, 1), make(chan struct{})
+	var checks atomic.Int32
+	first := i.driverWithLog(onRenew{i.log, func(ctx context.Context, turn, follower uuid.UUID, lease time.Duration) (bool, error) {
+		held, err := i.log.Renew(ctx, turn, follower, lease)
+		if checks.Add(1) == 1 {
+			renewed <- follower
+			select {
+			case <-resume:
+			case <-ctx.Done():
+				return false, ctx.Err()
+			}
+		}
+		return held, err
+	}})
+	turn := i.send(first, i.session(store.Agent{}), "run once")
+	first.dispatch(t.Context())
+	// Lose the lease while the successful renewal reply is in flight.
+	select {
+	case id := <-renewed:
+		if err := i.log.Leave(ctx, turn.ID, id); err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no renewal before claiming the writer")
+	}
+	second := i.driverWithLog(i.log)
+	second.sweep(t.Context())
+	given := i.service.Turn(t)
+	before, err := i.store.ReadTurnCheckpoint(ctx, turn.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	close(resume)
+	i.left(first, turn.ID)
+	after, err := i.store.ReadTurnCheckpoint(ctx, turn.ID)
+	if err != nil || after.Checkpoint != before.Checkpoint || checks.Load() != 2 {
+		t.Fatalf("after late renewal = %+v, %v, checks = %d", after.Checkpoint, err, checks.Load())
+	}
+	given.Tell("started", started)
+	given.Tell("finished", finished)
+	if ended := i.ended(turn.ID); ended.State != store.TurnCompleted {
+		t.Fatalf("ended = %+v", ended)
+	}
+	i.left(second, turn.ID)
 }
 
 type slowMaintenance struct {

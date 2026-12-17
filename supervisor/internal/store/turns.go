@@ -313,7 +313,8 @@ func (s *Store) UnfinishedTurns(ctx context.Context) ([]UnfinishedTurn, error) {
 // run it.
 type FollowedTurn struct {
 	Turn
-	AgentID uuid.UUID
+	Checkpoint TurnCheckpoint
+	AgentID    uuid.UUID
 	// Harness, Instructions and Model come from the session's agent.
 	Harness      string
 	Instructions string
@@ -331,16 +332,9 @@ type FollowedTurn struct {
 	Message json.RawMessage
 }
 
-// FollowTurn marks a dispatched turn as running and returns it to the
-// Supervisor that follows it, which runs the turn and records its outcome.
-// Which Supervisor follows a turn is settled in the event log. FollowTurn
-// returns ErrNotFound if there is no such turn or it is still queued, and
-// ErrTurnEnded if it has ended.
+// FollowTurn reads a dispatched turn without claiming it or authorizing
+// execution. It returns ErrNotFound for queued or missing turns.
 func (s *Store) FollowTurn(ctx context.Context, turnID uuid.UUID) (FollowedTurn, error) {
-	given, err := s.queries.FollowTurn(ctx, turnID)
-	if err != nil {
-		return FollowedTurn{}, err
-	}
 	row, err := s.queries.FollowedTurn(ctx, turnID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return FollowedTurn{}, ErrNotFound
@@ -349,16 +343,23 @@ func (s *Store) FollowTurn(ctx context.Context, turnID uuid.UUID) (FollowedTurn,
 		return FollowedTurn{}, err
 	}
 	turn := turnFrom(row.Turn)
-	switch {
-	case given == 1:
-	case turn.State == TurnQueued:
+	switch turn.State {
+	case TurnDispatching, TurnRunning:
+	case TurnQueued:
 		return FollowedTurn{}, ErrNotFound
 	default:
 		return FollowedTurn{}, ErrTurnEnded
 	}
 	followed := FollowedTurn{
+		Checkpoint: TurnCheckpoint{
+			turnID: turnID, revision: row.Turn.RecordRevision, count: int(row.ItemCount),
+			RecordedSeq: uint64(row.Turn.RecordedSeq), LastOutputSeq: uint64(row.Turn.LastOutputSeq),
+		},
 		Turn: turn, AgentID: row.AgentID, Harness: row.Harness, Instructions: row.Instructions, Model: row.Model,
 		Atespace: row.Atespace, Dispatched: seconds(row.Dispatched),
+	}
+	if row.Turn.WriterID != nil {
+		followed.Checkpoint.WriterID = *row.Turn.WriterID
 	}
 	if row.Sandbox != nil {
 		followed.Sandbox = *row.Sandbox
@@ -506,15 +507,15 @@ type Remembered struct {
 	Waiting string
 }
 
-// Forget records what the agent of the turn's session no longer remembers
+// forget records what the agent of the turn's session no longer remembers
 // when the turn starts: the turns before it that its harness had after
 // remembered, or all of them if remembered is nil, and of a left turn what
 // came after its waiting request. A remembered turn that is not one of the
 // session's is ignored.
-func (s *Store) Forget(ctx context.Context, turn Turn, remembered *Remembered) error {
+func forget(ctx context.Context, q *db.Queries, turn db.StartTurnRow, remembered *Remembered) error {
 	var after int32
 	if remembered != nil {
-		seq, err := s.queries.TurnSeq(ctx, db.TurnSeqParams{ID: remembered.Turn, SessionID: turn.SessionID})
+		seq, err := q.TurnSeq(ctx, db.TurnSeqParams{ID: remembered.Turn, SessionID: turn.SessionID})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -527,12 +528,12 @@ func (s *Store) Forget(ctx context.Context, turn Turn, remembered *Remembered) e
 			if remembered.Waiting != "" {
 				request = &remembered.Waiting
 			}
-			if err := s.queries.ForgetTurnAfter(ctx, db.ForgetTurnAfterParams{ID: remembered.Turn, Request: request}); err != nil {
+			if err := q.ForgetTurnAfter(ctx, db.ForgetTurnAfterParams{ID: remembered.Turn, Request: request}); err != nil {
 				return err
 			}
 		}
 	}
-	return s.queries.ForgetTurns(ctx, db.ForgetTurnsParams{SessionID: turn.SessionID, After: after, Before: int32(turn.Seq)})
+	return q.ForgetTurns(ctx, db.ForgetTurnsParams{SessionID: turn.SessionID, After: after, Before: turn.Seq})
 }
 
 // UnrecordedTurns returns up to limit turns that ended before before and
@@ -562,14 +563,13 @@ type Origin struct {
 	Sender Person
 }
 
-// RunningTurn returns the ID of the turn that runs in the session. It returns
-// ErrNotFound if no turn runs in the session.
-func (s *Store) RunningTurn(ctx context.Context, sessionID uuid.UUID) (uuid.UUID, error) {
-	id, err := s.queries.RunningTurn(ctx, sessionID)
+// RunningTurn returns the turn on whose behalf the sandbox may act.
+func (s *Store) RunningTurn(ctx context.Context, sessionID uuid.UUID) (Turn, error) {
+	row, err := s.queries.RunningTurn(ctx, sessionID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return uuid.Nil, ErrNotFound
+		return Turn{}, ErrNotFound
 	}
-	return id, err
+	return turnFrom(row), err
 }
 
 // RunningProvider returns the turn that runs in the session, and the provider
@@ -629,15 +629,29 @@ func (s *Store) SandboxOrigin(ctx context.Context, sessionID uuid.UUID) (origin 
 	return origin, row.Held, nil
 }
 
-// StartTurn records that the turn's harness is ready for the message, and
-// returns the time since the turn's dispatch. It reports false, and changes
-// nothing, if the turn had already started or does not exist.
-func (s *Store) StartTurn(ctx context.Context, turnID uuid.UUID) (time.Duration, bool, error) {
-	startup, err := s.queries.StartTurn(ctx, turnID)
+// StartTurn records the first report of harness readiness and what the
+// harness remembers together. Replaying the report changes neither.
+func (s *Store) StartTurn(ctx context.Context, turnID, writer uuid.UUID, remembered *Remembered) (time.Duration, bool, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return 0, false, err
+	}
+	defer tx.Rollback(ctx)
+	q := s.queries.WithTx(tx)
+	turn, err := q.StartTurn(ctx, db.StartTurnParams{TurnID: turnID, Writer: writer})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, false, nil
 	}
-	return seconds(startup), err == nil, err
+	if err != nil {
+		return 0, false, err
+	}
+	if err := forget(ctx, q, turn, remembered); err != nil {
+		return 0, false, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, false, err
+	}
+	return seconds(turn.Startup), true, nil
 }
 
 // TurnHarness returns the harness of the turn's agent, or ErrNotFound if
@@ -746,9 +760,9 @@ type Outcome struct {
 
 // EndTurn records the outcome and counts the usage once. A cancellation
 // takes precedence unless the harness stopped for a reason of its own.
-// It reports false if the turn had already ended or does not exist.
-func (s *Store) EndTurn(ctx context.Context, turnID uuid.UUID, outcome Outcome) (Turn, bool, error) {
-	params := db.EndTurnParams{ID: turnID, StopReason: outcome.StopReason}
+// It reports false if the turn is gone, has ended or has another writer.
+func (s *Store) EndTurn(ctx context.Context, turnID, writer uuid.UUID, outcome Outcome) (Turn, bool, error) {
+	params := db.EndTurnParams{ID: turnID, Writer: writer, StopReason: outcome.StopReason}
 	if outcome.StopReason == "" {
 		params.Reason = outcome.Failure.Reason
 		params.Message = strings.ReplaceAll(outcome.Failure.Message, "\x00", "")

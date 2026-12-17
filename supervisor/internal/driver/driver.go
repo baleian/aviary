@@ -591,10 +591,10 @@ func (d *Driver) sweep(ctx context.Context) {
 	}
 }
 
-// end ends the turn and reports whether it has ended, by this call or an
-// earlier one.
-func (d *Driver) end(ctx context.Context, turnID uuid.UUID, outcome store.Outcome) bool {
-	turn, changed, err := d.store.EndTurn(ctx, turnID, outcome)
+// end reports whether this follower ended the turn.
+func (d *Driver) end(ctx context.Context, r *run, outcome store.Outcome) bool {
+	turnID := r.turn.ID
+	turn, changed, err := d.store.EndTurn(ctx, turnID, r.follower.id, outcome)
 	if err != nil {
 		slog.ErrorContext(ctx, "end turn", "turn", turnID, "error", err)
 		return false
@@ -604,7 +604,7 @@ func (d *Driver) end(ctx context.Context, turnID uuid.UUID, outcome store.Outcom
 		// The session's sandbox can make room for a queued turn now.
 		d.Wake()
 	}
-	return true
+	return changed
 }
 
 // Ended publishes the last event of a turn that has ended, writes the turn's

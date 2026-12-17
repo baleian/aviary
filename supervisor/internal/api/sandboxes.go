@@ -53,14 +53,7 @@ func (a *api) sandboxSession(r *http.Request) (store.Session, store.Turn, error)
 	if err != nil {
 		return store.Session{}, store.Turn{}, err
 	}
-	running, err := a.store.RunningTurn(r.Context(), id)
-	if errors.Is(err, store.ErrNotFound) {
-		return store.Session{}, store.Turn{}, errNoRunningTurn
-	}
-	if err != nil {
-		return store.Session{}, store.Turn{}, err
-	}
-	turn, err := a.store.Turn(r.Context(), running)
+	turn, err := a.store.RunningTurn(r.Context(), id)
 	if errors.Is(err, store.ErrNotFound) {
 		return store.Session{}, store.Turn{}, errNoRunningTurn
 	}

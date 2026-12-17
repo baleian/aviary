@@ -2,11 +2,14 @@ package driver
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
+
+	"aviary/supervisor/internal/store"
 )
 
 // A follower reserves a turn locally from before the claim until after
@@ -61,6 +64,32 @@ func (d *Driver) follow(ctx context.Context, turnID uuid.UUID) {
 		defer cancel()
 		d.run(following, f)
 	}()
+}
+
+// Read the version before renewing. If another follower took over while
+// either call was in flight, the lease or the conditional claim will fail.
+func (d *Driver) takeTurn(ctx context.Context, f *follower) (store.FollowedTurn, error) {
+	for {
+		turn, err := d.store.FollowTurn(ctx, f.turnID)
+		if err != nil {
+			return store.FollowedTurn{}, err
+		}
+		if err := d.checkLease(ctx, f); err != nil {
+			return store.FollowedTurn{}, err
+		}
+		turn.Checkpoint, err = d.store.ClaimTurnWriter(ctx, turn.Checkpoint, f.id)
+		if !errors.Is(err, store.ErrChanged) {
+			return turn, err
+		}
+	}
+}
+
+func (d *Driver) checkLease(ctx context.Context, f *follower) error {
+	held, err := d.events.Renew(ctx, f.turnID, f.id, d.lease())
+	if err == nil && !held {
+		return store.ErrChanged
+	}
+	return err
 }
 
 func (d *Driver) release(ctx context.Context, f *follower) {
@@ -125,14 +154,14 @@ func (d *Driver) renew(ctx context.Context) {
 func (d *Driver) renewLease(ctx context.Context, f *follower) {
 	request, done := context.WithTimeout(ctx, min(time.Second, d.config.Sweep/2))
 	defer done()
-	held, err := d.events.Renew(request, f.turnID, f.id, d.lease())
-	if err != nil {
+	err := d.checkLease(request, f)
+	if err == nil {
+		return
+	}
+	if !errors.Is(err, store.ErrChanged) {
 		if ctx.Err() != context.Canceled {
 			slog.ErrorContext(ctx, "renew turn lease", "turn", f.turnID, "error", err)
 		}
-		return
-	}
-	if held {
 		return
 	}
 	d.mu.Lock()

@@ -30,10 +30,7 @@ type run struct {
 
 	mu      sync.Mutex
 	sandbox string
-	// runner is set once the runner has the turn. given is set once the turn
-	// may have been given to the runner, by this or an earlier Supervisor.
-	runner *sandbox.Runner
-	given  bool
+	runner  *sandbox.Runner
 	// started is set once the harness is ready for the message.
 	started bool
 	// stopping is when the turn was cancelled, or zero.
@@ -85,9 +82,9 @@ func (d *Driver) again() time.Duration {
 // follow the turn continues from what was recorded.
 func (d *Driver) run(ctx context.Context, f *follower) {
 	turnID := f.turnID
-	turn, err := d.store.FollowTurn(ctx, turnID)
+	turn, err := d.takeTurn(ctx, f)
 	switch {
-	case errors.Is(err, store.ErrTurnEnded), errors.Is(err, store.ErrNotFound):
+	case errors.Is(err, store.ErrTurnEnded), errors.Is(err, store.ErrNotFound), errors.Is(err, store.ErrChanged):
 		return
 	case err != nil:
 		slog.ErrorContext(ctx, "read turn to follow", "turn", turnID, "error", err)
@@ -101,14 +98,10 @@ func (d *Driver) run(ctx context.Context, f *follower) {
 	slog.InfoContext(ctx, "following turn", "turn", turnID, "received", received)
 	defer d.metrics.Following(turn.Harness)()
 
-	// A turn with recorded events was given to its runner by an earlier
-	// Supervisor. It is never given again, since a runner that has lost it
-	// would run it a second time.
-	given := received > 0 || turn.StartedAt != nil
 	r := &run{
 		turn: turn, follower: f, dispatched: time.Now().Add(-turn.Dispatched),
 		changed: make(chan struct{}, 1), asked: make(chan struct{}, 1), roused: make(chan struct{}, 1),
-		sandbox: turn.Sandbox, given: given, started: turn.StartedAt != nil,
+		sandbox: turn.Sandbox, started: turn.StartedAt != nil,
 	}
 	if turn.CancelRequestedAt != nil {
 		r.stopping = *turn.CancelRequestedAt
@@ -119,17 +112,17 @@ func (d *Driver) run(ctx context.Context, f *follower) {
 	defer leave()
 	// A call that waited on a surface when another Supervisor followed the
 	// turn waits from now.
-	if given {
+	if turn.State == store.TurnRunning {
 		if asked, err := d.requests(ctx, r); err == nil && waitsOnSurface(asked) {
 			r.surface = time.Now()
 		}
 	}
 	go d.watch(following, leave, r)
 
-	if runner := d.reach(ctx, following, r, given); runner != nil {
+	if runner := d.reach(ctx, following, r); runner != nil {
 		if outcome := d.read(ctx, following, r, runner, received); outcome != nil {
 			leave()
-			d.end(ctx, turn.ID, *outcome)
+			d.end(ctx, r, *outcome)
 			return
 		}
 	}
@@ -318,24 +311,28 @@ func (d *Driver) answer(ctx context.Context, r *run) {
 // reach gets the session's sandbox running and gives the turn to its runner,
 // unless the turn was given before. It returns the runner, or nil if the
 // turn is not to be followed further.
-func (d *Driver) reach(ctx, following context.Context, r *run, given bool) *sandbox.Runner {
+func (d *Driver) reach(ctx, following context.Context, r *run) *sandbox.Runner {
 	for following.Err() == nil {
 		// A turn that is cancelled before its runner has it never runs.
-		if !given && r.stopped() {
-			d.end(ctx, r.turn.ID, store.Outcome{})
-			return nil
+		if r.turn.State == store.TurnDispatching {
+			if r.stopped() {
+				d.end(ctx, r, store.Outcome{})
+				return nil
+			}
+			if at, failure := r.limit(d.config, 0); !time.Now().Before(at) {
+				r.giveUp(failure)
+				return nil
+			}
 		}
-		runner, err := d.attempt(ctx, following, r, given)
+		runner, err := d.attempt(ctx, following, r)
 		if runner != nil {
 			r.reach(runner)
 			return runner
 		}
-		if r.failure() != nil {
+		if err == nil {
 			return nil
 		}
-		if err != nil {
-			r.hold(err.Error())
-		}
+		r.hold(err.Error())
 		select {
 		case <-time.After(d.again()):
 		case <-r.asked:
@@ -345,17 +342,18 @@ func (d *Driver) reach(ctx, following context.Context, r *run, given bool) *sand
 	return nil
 }
 
-// attempt is a single try of reach. Its error says what the turn waits for.
-func (d *Driver) attempt(ctx, following context.Context, r *run, given bool) (*sandbox.Runner, error) {
+// attempt returns a runner, an error to retry, or neither to stop following.
+func (d *Driver) attempt(ctx, following context.Context, r *run) (*sandbox.Runner, error) {
 	turn := r.turn
+	running := turn.State == store.TurnRunning
 	id := r.sandboxID()
-	if id == "" && given {
+	if id == "" && running {
 		r.lose()
 		return nil, nil
 	}
 	var pieces []piece
 	var set setup
-	if !given {
+	if !running {
 		var kept bool
 		var err error
 		pieces, kept, err = d.plan(following, turn.Message)
@@ -386,7 +384,7 @@ func (d *Driver) attempt(ctx, following context.Context, r *run, given bool) (*s
 	seen, err := d.sandboxes.Sandbox(following, id)
 	switch {
 	case errors.Is(err, sandbox.ErrNotFound), err == nil && seen.State == sandbox.Lost:
-		if given {
+		if running {
 			r.lose()
 			return nil, nil
 		}
@@ -417,7 +415,7 @@ func (d *Driver) attempt(ctx, following context.Context, r *run, given bool) (*s
 	case seen.State == sandbox.Crashed:
 		// A turn that the sandbox had is lost with what it did. Giving the
 		// turn up reverts the sandbox.
-		if given {
+		if running {
 			r.giveUp(store.Failure{Reason: store.FailureSandboxLost, Message: "the session's sandbox crashed: " + seen.Message})
 			return nil, nil
 		}
@@ -430,7 +428,7 @@ func (d *Driver) attempt(ctx, following context.Context, r *run, given bool) (*s
 	case seen.State == sandbox.Asleep:
 		// A turn that its runner had goes on if the snapshot kept it, and is
 		// reported lost by the runner otherwise.
-		if !given {
+		if !running {
 			d.ready(ctx, turn.SessionID, turn.ID, events.SandboxWaking)
 		}
 		switch err := d.sandboxes.Resume(following, id); {
@@ -454,7 +452,7 @@ func (d *Driver) attempt(ctx, following context.Context, r *run, given bool) (*s
 		return nil, errors.New(why)
 	}
 	runner := d.sandboxes.Runner(id)
-	if given {
+	if running {
 		return runner, nil
 	}
 	// The sandbox runs although the session does not record it as awake, as
@@ -478,8 +476,13 @@ func (d *Driver) attempt(ctx, following context.Context, r *run, given bool) (*s
 	case err != nil:
 		return nil, fmt.Errorf("write the files of the turn's message: %w", err)
 	}
-	// The runner may get the turn even if the request fails.
-	r.give()
+	if err := d.authorizeStart(following, r); err != nil {
+		// A lost commit reply leaves the next follower to read the decision.
+		if !errors.Is(err, store.ErrChanged) && following.Err() == nil {
+			slog.ErrorContext(ctx, "authorize runner start", "turn", turn.ID, "error", err)
+		}
+		return nil, nil
+	}
 	err = runner.Start(following, turn.ID, sandbox.Turn{
 		Prompt: prompt, Instructions: turn.Instructions, Environment: set.environment, McpServers: set.servers,
 		BatchMilliseconds: d.config.Batch.Milliseconds(), ResourcesMilliseconds: reporting.Milliseconds(),
@@ -489,12 +492,40 @@ func (d *Driver) attempt(ctx, following context.Context, r *run, given bool) (*s
 		// The runner still runs an earlier turn that the store records as
 		// ended, such as one that a snapshot kept. The runner stops it, and a
 		// later attempt gives this turn.
+		next, err := d.store.RunnerRefusedTurn(following, r.follower.id, r.turn.Checkpoint)
+		if err != nil {
+			if !errors.Is(err, store.ErrChanged) && following.Err() == nil {
+				slog.ErrorContext(ctx, "record runner refusal", "turn", turn.ID, "error", err)
+			}
+			return nil, nil
+		}
+		r.turn.State, r.turn.Checkpoint = store.TurnDispatching, next
 		return nil, errors.New("the session's runner is stopping an earlier turn")
 	}
 	if err != nil {
-		return nil, fmt.Errorf("start turn: %w", err)
+		// A lost reply cannot distinguish a missed Start from a lost runner.
+		// Read this turn by ID, just as a new follower would.
+		slog.WarnContext(ctx, "start turn unconfirmed", "turn", turn.ID, "error", err)
 	}
 	return runner, nil
+}
+
+// Preparation can outlast a lease. Confirm it before committing the only
+// transition that allows Start, even if the runner has sent no events yet.
+func (d *Driver) authorizeStart(ctx context.Context, r *run) error {
+	if err := d.checkLease(ctx, r.follower); err != nil {
+		return err
+	}
+	limit := d.config.MaxTurn
+	if d.config.MaxStartup > 0 {
+		limit = min(limit, d.config.MaxStartup)
+	}
+	next, err := d.store.AuthorizeTurnStart(ctx, r.follower.id, r.turn.Checkpoint, limit)
+	if err != nil {
+		return err
+	}
+	r.turn.State, r.turn.Checkpoint = store.TurnRunning, next
+	return nil
 }
 
 // A missing sandbox expired only if the session was already past Retention
@@ -566,7 +597,12 @@ func (d *Driver) forget(ctx context.Context, sessionID uuid.UUID, id string) {
 // still being created or woken, is left alone.
 func (d *Driver) giveUp(ctx context.Context, r *run, failure store.Failure) {
 	slog.WarnContext(ctx, "giving up turn", "turn", r.turn.ID, "reason", failure.Reason, "message", failure.Message)
-	if id := r.sandboxID(); id != "" && r.wasGiven() {
+	if id := r.sandboxID(); id != "" && r.turn.State == store.TurnRunning {
+		// A late timeout must not revert the new follower's sandbox.
+		if err := d.checkLease(ctx, r.follower); err != nil {
+			slog.WarnContext(ctx, "check lease before stopping sandbox", "turn", r.turn.ID, "error", err)
+			return
+		}
 		var err error
 		gone := r.lost()
 		if !gone {
@@ -582,7 +618,7 @@ func (d *Driver) giveUp(ctx context.Context, r *run, failure store.Failure) {
 			return
 		}
 	}
-	if d.end(ctx, r.turn.ID, store.Outcome{Failure: failure}) && failure.Reason == store.FailureSessionExpired {
+	if d.end(ctx, r, store.Outcome{Failure: failure}) && failure.Reason == store.FailureSessionExpired {
 		d.expireSession(ctx, r.turn.SessionID, r.turn.CreatedAt)
 	}
 }
@@ -653,13 +689,12 @@ func (d *Driver) read(ctx, following context.Context, r *run, runner *sandbox.Ru
 		case errors.Is(err, events.ErrGap):
 			// Only the Supervisor that holds the lease records the turn
 			// again, so that two of them do not undo each other's work.
-			mine, err := d.events.Follow(following, turn.ID, r.follower.id, d.lease())
-			switch {
-			case err != nil:
-				slog.WarnContext(ctx, "claim turn lease", "turn", turn.ID, "error", err)
-			case !mine:
+			switch err := d.checkLease(following, r.follower); {
+			case errors.Is(err, store.ErrChanged):
 				slog.WarnContext(ctx, "turn taken over by another supervisor", "turn", turn.ID)
 				return nil
+			case err != nil:
+				slog.WarnContext(ctx, "check turn lease", "turn", turn.ID, "error", err)
 			default:
 				slog.WarnContext(ctx, "the event log lost events of the turn", "turn", turn.ID, "recorded", after)
 				after, rewinding = 0, true
@@ -782,20 +817,17 @@ func (d *Driver) record(ctx context.Context, r *run, event sandbox.Event) (*stor
 		if json.Unmarshal(data, &told) != nil {
 			return wrong, nil
 		}
-		startup, first, err := d.store.StartTurn(ctx, turn.ID)
+		var remembered *store.Remembered
+		if before := told.Before; before != nil {
+			remembered = &store.Remembered{Turn: before.Turn, Left: before.Left, Waiting: before.Waiting}
+		}
+		startup, first, err := d.store.StartTurn(ctx, turn.ID, r.follower.id, remembered)
 		if err != nil {
 			return nil, err
 		}
 		if first {
 			d.metrics.Started(turn.Harness, startup)
 			d.readied(ctx, turn.SessionID, turn.ID, events.SandboxReady)
-		}
-		var remembered *store.Remembered
-		if before := told.Before; before != nil {
-			remembered = &store.Remembered{Turn: before.Turn, Left: before.Left, Waiting: before.Waiting}
-		}
-		if err := d.store.Forget(ctx, turn.Turn, remembered); err != nil {
-			return nil, err
 		}
 		r.start()
 		return nil, d.events.Receive(ctx, turn.ID, event.Seq, events.TurnStarted, struct{}{})
@@ -1017,19 +1049,6 @@ func (r *run) reached() *sandbox.Runner {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.runner
-}
-
-// give records that the runner may have the turn.
-func (r *run) give() {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.given = true
-}
-
-func (r *run) wasGiven() bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.given
 }
 
 // start records that the harness is ready for the message, which moves the

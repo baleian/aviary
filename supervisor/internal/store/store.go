@@ -43,9 +43,8 @@ var (
 	ErrChanged = errors.New("changed")
 )
 
-// Turn states. A queued turn waits to run, a dispatching turn waits for a
-// Supervisor to follow it, and a running turn is followed. A turn ends as
-// completed, failed or cancelled, or as expired if it was queued too long.
+// A dispatching turn is being prepared. A running turn may already be
+// with the runner, even before the harness reports that it is ready.
 const (
 	TurnQueued      = "queued"
 	TurnDispatching = "dispatching"

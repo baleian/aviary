@@ -78,6 +78,40 @@ func (q *Queries) AddAgentMcpServer(ctx context.Context, arg AddAgentMcpServerPa
 	return err
 }
 
+const authorizeTurnStart = `-- name: AuthorizeTurnStart :one
+with ready as (
+    select t.id, t.dispatched_at from turns t
+    where t.id = $2 and t.writer_id = $3::uuid and t.record_revision = $4
+      and t.state = 'dispatching' and t.ended_at is null and t.cancel_requested_at is null
+      and t.started_at is null and t.recorded_seq = 0
+    for no key update
+)
+update turns set state = 'running', record_revision = record_revision + 1
+from ready
+where turns.id = ready.id and clock_timestamp() < ready.dispatched_at + make_interval(secs => $1::float8)
+returning turns.record_revision
+`
+
+type AuthorizeTurnStartParams struct {
+	Seconds  float64
+	ID       uuid.UUID
+	Writer   uuid.UUID
+	Revision int64
+}
+
+// Check the deadline after locking, even if a concurrent writer held us up.
+func (q *Queries) AuthorizeTurnStart(ctx context.Context, arg AuthorizeTurnStartParams) (int64, error) {
+	row := q.db.QueryRow(ctx, authorizeTurnStart,
+		arg.Seconds,
+		arg.ID,
+		arg.Writer,
+		arg.Revision,
+	)
+	var record_revision int64
+	err := row.Scan(&record_revision)
+	return record_revision, err
+}
+
 const beginWaiting = `-- name: BeginWaiting :execrows
 update turns set waiting_since = coalesce(waiting_since, now()),
        waiting_event = $1::bigint, waiting_request = $2::text
@@ -213,7 +247,7 @@ func (q *Queries) ClaimSessionCleanup(ctx context.Context, arg ClaimSessionClean
 
 const claimTurnWriter = `-- name: ClaimTurnWriter :one
 update turns set writer_id = $1::uuid, record_revision = record_revision + 1
-where id = $2 and state = 'running' and ended_at is null
+where id = $2 and state in ('dispatching', 'running') and ended_at is null
   and writer_id is not distinct from $3::uuid
   and record_revision = $4
 returning record_revision
@@ -1286,6 +1320,7 @@ with ending as (
                else 'failed'
            end as state
     from turns where id = $11 and ended_at is null
+      and writer_id = $12::uuid
     for no key update
 )
 update turns set ended_at = now(), state = ending.state,
@@ -1314,6 +1349,7 @@ type EndTurnParams struct {
 	Message           string
 	Data              []byte
 	ID                uuid.UUID
+	Writer            uuid.UUID
 }
 
 // Decide cancellation on the locked row. The usage trigger must see the
@@ -1331,6 +1367,7 @@ func (q *Queries) EndTurn(ctx context.Context, arg EndTurnParams) (Turn, error) 
 		arg.Message,
 		arg.Data,
 		arg.ID,
+		arg.Writer,
 	)
 	var i Turn
 	err := row.Scan(
@@ -1602,20 +1639,9 @@ func (q *Queries) FinishSessionCleanup(ctx context.Context, ids []int64) error {
 	return err
 }
 
-const followTurn = `-- name: FollowTurn :execrows
-update turns set state = 'running' where id = $1 and state in ('dispatching', 'running')
-`
-
-func (q *Queries) FollowTurn(ctx context.Context, id uuid.UUID) (int64, error) {
-	result, err := q.db.Exec(ctx, followTurn, id)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const followedTurn = `-- name: FollowedTurn :one
 select turns.id, turns.session_id, turns.seq, turns.state, turns.created_at, turns.dispatched_at, turns.started_at, turns.cancel_requested_at, turns.ended_at, turns.waiting_since, turns.waited, turns.stop_reason, turns.failure_reason, turns.failure_message, turns.total_tokens, turns.input_tokens, turns.output_tokens, turns.thought_tokens, turns.cached_read_tokens, turns.cached_write_tokens, turns.sender_issuer, turns.sender_subject, turns.recorded_at, turns.record_incomplete, turns.forgotten_at, turns.forgotten_after, turns.cancelled_by_issuer, turns.cancelled_by_subject, turns.failure_data, turns.waiting_event, turns.waiting_request, turns.recorded_seq, turns.last_output_seq, turns.writer_id, turns.record_revision, agents.id as agent_id, agents.harness, agents.instructions, agents.model,
+       coalesce((select max(seq) from turn_items where turn_id = turns.id), 0)::integer as item_count,
        sessions.sandbox, sessions.sandbox_state, coalesce(spaces.atespace, '')::text as atespace,
        extract(epoch from now() - coalesce(turns.dispatched_at, turns.created_at))::float8 as dispatched,
        turn_messages.message
@@ -1633,6 +1659,7 @@ type FollowedTurnRow struct {
 	Harness      string
 	Instructions string
 	Model        string
+	ItemCount    int32
 	Sandbox      *string
 	SandboxState *string
 	Atespace     string
@@ -1683,6 +1710,7 @@ func (q *Queries) FollowedTurn(ctx context.Context, id uuid.UUID) (FollowedTurnR
 		&i.Harness,
 		&i.Instructions,
 		&i.Model,
+		&i.ItemCount,
 		&i.Sandbox,
 		&i.SandboxState,
 		&i.Atespace,
@@ -4366,6 +4394,27 @@ func (q *Queries) RestoreWaiting(ctx context.Context, arg RestoreWaitingParams) 
 	return result.RowsAffected(), nil
 }
 
+const runnerRefusedTurn = `-- name: RunnerRefusedTurn :one
+update turns set state = 'dispatching', record_revision = record_revision + 1
+where id = $1 and writer_id = $2::uuid and record_revision = $3
+  and state = 'running' and ended_at is null and started_at is null and recorded_seq = 0
+returning record_revision
+`
+
+type RunnerRefusedTurnParams struct {
+	ID       uuid.UUID
+	Writer   uuid.UUID
+	Revision int64
+}
+
+// Only an explicit refusal permits another Start. Keep the original deadline.
+func (q *Queries) RunnerRefusedTurn(ctx context.Context, arg RunnerRefusedTurnParams) (int64, error) {
+	row := q.db.QueryRow(ctx, runnerRefusedTurn, arg.ID, arg.Writer, arg.Revision)
+	var record_revision int64
+	err := row.Scan(&record_revision)
+	return record_revision, err
+}
+
 const runningMcpServer = `-- name: RunningMcpServer :one
 select turns.id as turn_id, sessions.agent_id, coalesce(sessions.sandbox, '')::text as sandbox, spaces.name as space,
        coalesce(turns.sender_issuer, '')::text as sender_issuer, coalesce(turns.sender_subject, '')::text as sender_subject,
@@ -4380,6 +4429,7 @@ left join agent_mcp_servers on agent_mcp_servers.agent_id = sessions.agent_id
 left join session_mcp_servers on session_mcp_servers.session_id = sessions.id
   and session_mcp_servers.mcp_server_id = mcp_servers.id
 where turns.session_id = $1 and turns.ended_at is null and turns.state = 'running'
+  and turns.cancel_requested_at is null
   and mcp_servers.id = $2
   and coalesce(session_mcp_servers.enabled, agent_mcp_servers.agent_id is not null)
 `
@@ -4439,6 +4489,7 @@ join agents on agents.id = sessions.agent_id
 join spaces on spaces.id = agents.space_id
 join providers on providers.id = agents.provider_id
 where turns.session_id = $1 and turns.ended_at is null and turns.state = 'running'
+  and turns.cancel_requested_at is null
 `
 
 type RunningProviderRow struct {
@@ -4480,17 +4531,51 @@ func (q *Queries) RunningProvider(ctx context.Context, sessionID uuid.UUID) (Run
 }
 
 const runningTurn = `-- name: RunningTurn :one
-select id from turns
-where session_id = $1 and ended_at is null and state = 'running'
+select id, session_id, seq, state, created_at, dispatched_at, started_at, cancel_requested_at, ended_at, waiting_since, waited, stop_reason, failure_reason, failure_message, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens, sender_issuer, sender_subject, recorded_at, record_incomplete, forgotten_at, forgotten_after, cancelled_by_issuer, cancelled_by_subject, failure_data, waiting_event, waiting_request, recorded_seq, last_output_seq, writer_id, record_revision from turns
+where session_id = $1 and ended_at is null and state = 'running' and cancel_requested_at is null
 `
 
-// Returns the session's running turn. An index of the turns that have not
-// ended serves it.
-func (q *Queries) RunningTurn(ctx context.Context, sessionID uuid.UUID) (uuid.UUID, error) {
+func (q *Queries) RunningTurn(ctx context.Context, sessionID uuid.UUID) (Turn, error) {
 	row := q.db.QueryRow(ctx, runningTurn, sessionID)
-	var id uuid.UUID
-	err := row.Scan(&id)
-	return id, err
+	var i Turn
+	err := row.Scan(
+		&i.ID,
+		&i.SessionID,
+		&i.Seq,
+		&i.State,
+		&i.CreatedAt,
+		&i.DispatchedAt,
+		&i.StartedAt,
+		&i.CancelRequestedAt,
+		&i.EndedAt,
+		&i.WaitingSince,
+		&i.Waited,
+		&i.StopReason,
+		&i.FailureReason,
+		&i.FailureMessage,
+		&i.TotalTokens,
+		&i.InputTokens,
+		&i.OutputTokens,
+		&i.ThoughtTokens,
+		&i.CachedReadTokens,
+		&i.CachedWriteTokens,
+		&i.SenderIssuer,
+		&i.SenderSubject,
+		&i.RecordedAt,
+		&i.RecordIncomplete,
+		&i.ForgottenAt,
+		&i.ForgottenAfter,
+		&i.CancelledByIssuer,
+		&i.CancelledBySubject,
+		&i.FailureData,
+		&i.WaitingEvent,
+		&i.WaitingRequest,
+		&i.RecordedSeq,
+		&i.LastOutputSeq,
+		&i.WriterID,
+		&i.RecordRevision,
+	)
+	return i, err
 }
 
 const sandboxOrigin = `-- name: SandboxOrigin :one
@@ -4907,18 +4992,30 @@ func (q *Queries) SpaceAtespaces(ctx context.Context) ([]string, error) {
 }
 
 const startTurn = `-- name: StartTurn :one
-update turns set started_at = now()
-where id = $1 and started_at is null
-returning coalesce(extract(epoch from now() - dispatched_at), 0)::float8 as startup
+update turns set started_at = now(), record_revision = record_revision + 1
+where id = $1 and state = 'running' and started_at is null and ended_at is null
+  and writer_id = $2::uuid
+returning session_id, seq, coalesce(extract(epoch from now() - dispatched_at), 0)::float8 as startup
 `
+
+type StartTurnParams struct {
+	TurnID uuid.UUID
+	Writer uuid.UUID
+}
+
+type StartTurnRow struct {
+	SessionID uuid.UUID
+	Seq       int32
+	Startup   float64
+}
 
 // Records that the harness is ready for the message, and returns the seconds
 // since dispatch. It returns no row if the turn had already started.
-func (q *Queries) StartTurn(ctx context.Context, turnID uuid.UUID) (float64, error) {
-	row := q.db.QueryRow(ctx, startTurn, turnID)
-	var startup float64
-	err := row.Scan(&startup)
-	return startup, err
+func (q *Queries) StartTurn(ctx context.Context, arg StartTurnParams) (StartTurnRow, error) {
+	row := q.db.QueryRow(ctx, startTurn, arg.TurnID, arg.Writer)
+	var i StartTurnRow
+	err := row.Scan(&i.SessionID, &i.Seq, &i.Startup)
+	return i, err
 }
 
 const turnSeq = `-- name: TurnSeq :one

@@ -271,7 +271,7 @@ func TestTurnRequestCancellation(t *testing.T) {
 	if st.turn(id).WaitingSince != nil || len(st.openRequests(id)) != 0 {
 		t.Fatal("a cancelled turn began waiting again")
 	}
-	st.end(id, store.Outcome{})
+	st.endAs(id, writer, store.Outcome{})
 	if _, err := st.EndSession(ctx, session, ""); err != nil {
 		t.Fatal(err)
 	}

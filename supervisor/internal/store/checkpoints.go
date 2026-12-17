@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -85,24 +86,56 @@ func (s *Store) ReadTurnCheckpoint(ctx context.Context, turnID uuid.UUID) (TurnR
 	return TurnRecord{Checkpoint: checkpoint, Items: items, Requests: asked}, nil
 }
 
+func optionalWriter(id uuid.UUID) *uuid.UUID {
+	if id == uuid.Nil {
+		return nil
+	}
+	return &id
+}
+
 // ClaimTurnWriter binds the turn to a follower's lease ID. The follower
 // must renew its lease after reading the checkpoint, also on each retry.
 func (s *Store) ClaimTurnWriter(ctx context.Context, from TurnCheckpoint, writer uuid.UUID) (TurnCheckpoint, error) {
 	if writer == uuid.Nil {
 		return TurnCheckpoint{}, errors.New("missing turn writer")
 	}
-	params := db.ClaimTurnWriterParams{ID: from.turnID, Revision: from.revision, Writer: writer}
-	if from.WriterID != uuid.Nil {
-		params.PreviousWriter = &from.WriterID
+	params := db.ClaimTurnWriterParams{
+		ID: from.turnID, Revision: from.revision, Writer: writer, PreviousWriter: optionalWriter(from.WriterID),
 	}
-	revision, err := s.queries.ClaimTurnWriter(ctx, params)
+	from.WriterID = writer
+	return from.advanced(s.queries.ClaimTurnWriter(ctx, params))
+}
+
+// AuthorizeTurnStart commits the decision to send Start. The limit runs
+// from dispatch, including time spent preparing the sandbox.
+func (s *Store) AuthorizeTurnStart(ctx context.Context, writer uuid.UUID, from TurnCheckpoint, limit time.Duration) (TurnCheckpoint, error) {
+	if writer == uuid.Nil || writer != from.WriterID {
+		return TurnCheckpoint{}, ErrChanged
+	}
+	return from.advanced(s.queries.AuthorizeTurnStart(ctx, db.AuthorizeTurnStartParams{
+		ID: from.turnID, Writer: writer, Revision: from.revision, Seconds: limit.Seconds(),
+	}))
+}
+
+// RunnerRefusedTurn returns a turn to preparation only on an explicit
+// refusal. A lost response must leave the turn running.
+func (s *Store) RunnerRefusedTurn(ctx context.Context, writer uuid.UUID, from TurnCheckpoint) (TurnCheckpoint, error) {
+	if writer == uuid.Nil || writer != from.WriterID {
+		return TurnCheckpoint{}, ErrChanged
+	}
+	return from.advanced(s.queries.RunnerRefusedTurn(ctx, db.RunnerRefusedTurnParams{
+		ID: from.turnID, Writer: writer, Revision: from.revision,
+	}))
+}
+
+func (from TurnCheckpoint) advanced(revision int64, err error) (TurnCheckpoint, error) {
 	if errors.Is(err, pgx.ErrNoRows) {
 		return TurnCheckpoint{}, ErrChanged
 	}
 	if err != nil {
 		return TurnCheckpoint{}, err
 	}
-	from.WriterID, from.revision = writer, revision
+	from.revision = revision
 	return from, nil
 }
 
@@ -135,13 +168,6 @@ func saveTurnCheckpoint(ctx context.Context, queries *db.Queries, writer uuid.UU
 		from.count = max(from.count, change.Seq)
 		params.Seqs[i], params.Items[i], params.MessageIds[i] = int32(change.Seq), change.Item, change.MessageID
 	}
-	revision, err := queries.SaveTurnCheckpoint(ctx, params)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return TurnCheckpoint{}, ErrChanged
-	}
-	if err != nil {
-		return TurnCheckpoint{}, err
-	}
-	from.RecordedSeq, from.LastOutputSeq, from.revision = through, lastOutput, revision
-	return from, nil
+	from.RecordedSeq, from.LastOutputSeq = through, lastOutput
+	return from.advanced(queries.SaveTurnCheckpoint(ctx, params))
 }

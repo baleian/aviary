@@ -191,14 +191,14 @@ func TestFindSessions(t *testing.T) {
 		return session.ID
 	}
 	failed := open(ada, "Ada Lovelace")
-	st.end(st.dispatch().TurnID, store.Outcome{Failure: store.Failure{Reason: store.FailureHarness}})
+	failedTurn := st.dispatch().TurnID
+	st.claim(failedTurn, st.writer)
+	st.end(failedTurn, store.Outcome{Failure: store.Failure{Reason: store.FailureHarness}})
 	if err := st.SetSessionTitle(ctx, failed, "배포 100%_Done"); err != nil {
 		t.Fatal(err)
 	}
 	running := open(other, "Grace")
-	if _, err := st.FollowTurn(ctx, st.dispatch().TurnID); err != nil {
-		t.Fatal(err)
-	}
+	st.authorize(st.dispatch().TurnID)
 	dispatching := open(ada, "Ada Lovelace")
 	st.dispatch()
 	queued := open(store.Person{}, "")
@@ -557,9 +557,7 @@ func TestForkSession(t *testing.T) {
 		t.Errorf("ForkPoint while a turn is queued = %v, want ErrSessionBusy", err)
 	}
 	st.dispatch()
-	if _, err := st.FollowTurn(ctx, first.ID); err != nil {
-		t.Fatal(err)
-	}
+	st.authorize(first.ID)
 	st.end(first.ID, store.Outcome{StopReason: "end_turn"})
 	if _, err := st.ForkPoint(ctx, session.ID); !errors.Is(err, store.ErrUnrecorded) {
 		t.Errorf("ForkPoint before the turn's record = %v, want ErrUnrecorded", err)

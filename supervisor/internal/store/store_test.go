@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -19,19 +20,20 @@ type supervisor struct {
 	*store.Store
 	t        *testing.T
 	database string
+	writer   uuid.UUID
 }
 
 // open returns a Supervisor on a database of the test's own.
 func open(t *testing.T) supervisor {
 	t.Helper()
 	database := storetest.New(t)
-	return supervisor{Store: storetest.Open(t, database), t: t, database: database}
+	return supervisor{Store: storetest.Open(t, database), t: t, database: database, writer: uuid.New()}
 }
 
 // another returns one more Supervisor on the same database.
 func (s supervisor) another() supervisor {
 	s.t.Helper()
-	return supervisor{Store: storetest.Open(s.t, s.database), t: s.t, database: s.database}
+	return supervisor{Store: storetest.Open(s.t, s.database), t: s.t, database: s.database, writer: uuid.New()}
 }
 
 // supervisors returns count Supervisors on the same database.
@@ -110,12 +112,21 @@ func (s supervisor) dispatch() store.QueuedTurn {
 	return next[0]
 }
 
-// running queues the session's next turn, the only queued one, and returns
-// it followed.
+// authorize claims the dispatched turn and commits the decision to start it.
+func (s supervisor) authorize(id uuid.UUID) {
+	s.t.Helper()
+	from := s.claim(id, s.writer)
+	if _, err := s.AuthorizeTurnStart(ctx, s.writer, from, time.Minute); err != nil {
+		s.t.Fatal(err)
+	}
+}
+
 func (s supervisor) running(session uuid.UUID) store.FollowedTurn {
 	s.t.Helper()
 	s.queue(session)
-	followed, err := s.FollowTurn(ctx, s.dispatch().TurnID)
+	id := s.dispatch().TurnID
+	s.authorize(id)
+	followed, err := s.FollowTurn(ctx, id)
 	if err != nil {
 		s.t.Fatal(err)
 	}
@@ -134,7 +145,12 @@ func (s supervisor) turn(id uuid.UUID) store.Turn {
 // end ends the turn, which has not ended.
 func (s supervisor) end(id uuid.UUID, outcome store.Outcome) store.Turn {
 	s.t.Helper()
-	turn, changed, err := s.EndTurn(ctx, id, outcome)
+	return s.endAs(id, s.writer, outcome)
+}
+
+func (s supervisor) endAs(id, writer uuid.UUID, outcome store.Outcome) store.Turn {
+	s.t.Helper()
+	turn, changed, err := s.EndTurn(ctx, id, writer, outcome)
 	if err != nil || !changed {
 		s.t.Fatalf("EndTurn = %t, %v", changed, err)
 	}

@@ -40,6 +40,7 @@ type installation struct {
 	agent        store.Agent
 	session      uuid.UUID
 	turn         uuid.UUID
+	writer       uuid.UUID
 	// keys seal the provider's key and the servers' authorization headers.
 	keys *secret.Keys
 	// tokens holds the tokens of the turns' senders.
@@ -99,13 +100,27 @@ func install(t *testing.T) *installation {
 	return in
 }
 
-// run takes the session's turn out of the queue and has it followed.
-func (in *installation) run() {
+func (in *installation) prepare() store.TurnCheckpoint {
 	in.t.Helper()
 	if dispatched, err := in.store.DispatchTurn(ctx, in.turn); err != nil || !dispatched {
 		in.t.Fatalf("DispatchTurn = %t, %v", dispatched, err)
 	}
-	if _, err := in.store.FollowTurn(ctx, in.turn); err != nil {
+	turn, err := in.store.FollowTurn(ctx, in.turn)
+	if err != nil {
+		in.t.Fatal(err)
+	}
+	in.writer = uuid.New()
+	claimed, err := in.store.ClaimTurnWriter(ctx, turn.Checkpoint, in.writer)
+	if err != nil {
+		in.t.Fatal(err)
+	}
+	return claimed
+}
+
+func (in *installation) run() {
+	in.t.Helper()
+	from := in.prepare()
+	if _, err := in.store.AuthorizeTurnStart(ctx, in.writer, from, time.Minute); err != nil {
 		in.t.Fatal(err)
 	}
 }
@@ -131,6 +146,39 @@ func (in *installation) actor() string {
 func (in *installation) fetch(uri string) (string, error) {
 	answer, err := in.FetchSecret(ctx, &credprovider.FetchSecretRequest{Uri: uri, ActorSpiffeId: in.actor()})
 	return string(answer.GetOpaqueBytes()), err
+}
+
+func TestProviderAccessFollowsStartAuthorization(t *testing.T) {
+	t.Parallel()
+	in := install(t)
+	from := in.prepare()
+	key := ProviderKey(in.provider.ID, sandbox.Host{TLS: true, Name: "api.example.com", Port: 443})
+	denied := func(when string) {
+		t.Helper()
+		if _, err := in.fetch(key); status.Code(err) != codes.PermissionDenied {
+			t.Errorf("%s: provider key: %v, want PermissionDenied", when, err)
+		}
+	}
+	denied("during preparation")
+	running, err := in.store.AuthorizeTurnStart(ctx, in.writer, from, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if value, err := in.fetch(key); err != nil || value != "sk-1" {
+		t.Fatalf("provider key before harness readiness: %q, %v", value, err)
+	}
+	retry, err := in.store.RunnerRefusedTurn(ctx, in.writer, running)
+	if err != nil {
+		t.Fatal(err)
+	}
+	denied("after a refusal")
+	if _, err := in.store.AuthorizeTurnStart(ctx, in.writer, retry, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := in.store.CancelTurn(ctx, in.turn, store.Person{}, ""); err != nil {
+		t.Fatal(err)
+	}
+	denied("after cancellation")
 }
 
 func TestFetchSecret(t *testing.T) {
@@ -206,7 +254,7 @@ func TestFetchSecret(t *testing.T) {
 	}
 
 	// Nothing is given once the turn has ended.
-	if _, ended, err := in.store.EndTurn(ctx, in.turn, store.Outcome{Failure: store.Failure{Reason: store.FailureRunner}}); err != nil || !ended {
+	if _, ended, err := in.store.EndTurn(ctx, in.turn, in.writer, store.Outcome{Failure: store.Failure{Reason: store.FailureRunner}}); err != nil || !ended {
 		t.Fatalf("EndTurn = %t, %v", ended, err)
 	}
 	if _, err := in.fetch(key); status.Code(err) != codes.PermissionDenied {
@@ -313,7 +361,7 @@ func TestOriginOfAConnection(t *testing.T) {
 	if answer.GetRequestHeaders().GetResponse() != nil {
 		t.Errorf("a request that names no MCP server was changed: %v", answer)
 	}
-	if _, _, err := in.store.EndTurn(ctx, in.turn, store.Outcome{Failure: store.Failure{Reason: store.FailureRunner}}); err != nil {
+	if _, _, err := in.store.EndTurn(ctx, in.turn, in.writer, store.Outcome{Failure: store.Failure{Reason: store.FailureRunner}}); err != nil {
 		t.Fatal(err)
 	}
 	if answer, err = in.process(connect); err != nil || !maps.Equal(origin(answer), session) {
@@ -417,7 +465,11 @@ func TestHeadersOfAnMcpServer(t *testing.T) {
 		}
 	}
 	without("before the turn runs", to(in.used.ID))
-	in.run()
+	from := in.prepare()
+	without("during preparation", to(in.used.ID))
+	if _, err := in.store.AuthorizeTurnStart(ctx, in.writer, from, time.Minute); err != nil {
+		t.Fatal(err)
+	}
 
 	if set := given("a server of the agent", to(in.used.ID)); len(set) != 2 || set["authorization"] != "Bearer used" || set["x-org"] != "aviary" {
 		t.Errorf("headers set = %v, want the server's two headers", set)
@@ -455,7 +507,11 @@ func TestHeadersOfAnMcpServer(t *testing.T) {
 		t.Errorf("headers set = %v, want those of the server that the session turned on", set)
 	}
 	without("a server that the session turned off", to(in.used.ID))
-	if _, _, err := in.store.EndTurn(ctx, in.turn, store.Outcome{Failure: store.Failure{Reason: store.FailureRunner}}); err != nil {
+	if _, _, err := in.store.CancelTurn(ctx, in.turn, store.Person{}, ""); err != nil {
+		t.Fatal(err)
+	}
+	without("after cancellation", to(in.unused.ID))
+	if _, _, err := in.store.EndTurn(ctx, in.turn, in.writer, store.Outcome{Failure: store.Failure{Reason: store.FailureRunner}}); err != nil {
 		t.Fatal(err)
 	}
 	without("after the turn ended", to(in.unused.ID))
@@ -510,7 +566,7 @@ func TestUserTokens(t *testing.T) {
 	}
 
 	// bob's turn in alice's session gets bob's token.
-	if _, _, err := in.store.EndTurn(ctx, in.turn, store.Outcome{StopReason: "end_turn"}); err != nil {
+	if _, _, err := in.store.EndTurn(ctx, in.turn, in.writer, store.Outcome{StopReason: "end_turn"}); err != nil {
 		t.Fatal(err)
 	}
 	in.tokens[bob] = secrettest.Sealed(t, in.keys, "bobs-token", bob.TokenPlace()).Sealed

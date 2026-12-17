@@ -699,9 +699,30 @@ select seq, item, message_id from turn_items where turn_id = @turn_id order by s
 -- name: ClaimTurnWriter :one
 -- Only the version observed before renewing the lease can be claimed.
 update turns set writer_id = @writer::uuid, record_revision = record_revision + 1
-where id = @id and state = 'running' and ended_at is null
+where id = @id and state in ('dispatching', 'running') and ended_at is null
   and writer_id is not distinct from sqlc.narg(previous_writer)::uuid
   and record_revision = @revision
+returning record_revision;
+
+-- name: AuthorizeTurnStart :one
+-- Check the deadline after locking, even if a concurrent writer held us up.
+with ready as (
+    select t.id, t.dispatched_at from turns t
+    where t.id = @id and t.writer_id = @writer::uuid and t.record_revision = @revision
+      and t.state = 'dispatching' and t.ended_at is null and t.cancel_requested_at is null
+      and t.started_at is null and t.recorded_seq = 0
+    for no key update
+)
+update turns set state = 'running', record_revision = record_revision + 1
+from ready
+where turns.id = ready.id and clock_timestamp() < ready.dispatched_at + make_interval(secs => @seconds::float8)
+returning turns.record_revision;
+
+-- name: RunnerRefusedTurn :one
+-- Only an explicit refusal permits another Start. Keep the original deadline.
+update turns set state = 'dispatching', record_revision = record_revision + 1
+where id = @id and writer_id = @writer::uuid and record_revision = @revision
+  and state = 'running' and ended_at is null and started_at is null and recorded_seq = 0
 returning record_revision;
 
 -- name: SaveTurnCheckpoint :one
@@ -914,11 +935,9 @@ join sessions on sessions.id = turns.session_id
 join agents on agents.id = sessions.agent_id
 where turns.ended_at is null;
 
--- name: FollowTurn :execrows
-update turns set state = 'running' where id = @id and state in ('dispatching', 'running');
-
 -- name: FollowedTurn :one
 select sqlc.embed(turns), agents.id as agent_id, agents.harness, agents.instructions, agents.model,
+       coalesce((select max(seq) from turn_items where turn_id = turns.id), 0)::integer as item_count,
        sessions.sandbox, sessions.sandbox_state, coalesce(spaces.atespace, '')::text as atespace,
        extract(epoch from now() - coalesce(turns.dispatched_at, turns.created_at))::float8 as dispatched,
        turn_messages.message
@@ -930,10 +949,8 @@ left join turn_messages on turn_messages.turn_id = turns.id
 where turns.id = @id;
 
 -- name: RunningTurn :one
--- Returns the session's running turn. An index of the turns that have not
--- ended serves it.
-select id from turns
-where session_id = @session_id and ended_at is null and state = 'running';
+select * from turns
+where session_id = @session_id and ended_at is null and state = 'running' and cancel_requested_at is null;
 
 -- name: RunningProvider :one
 -- Returns the session's running turn, its agent and the agent's space, the
@@ -947,7 +964,8 @@ join sessions on sessions.id = turns.session_id
 join agents on agents.id = sessions.agent_id
 join spaces on spaces.id = agents.space_id
 join providers on providers.id = agents.provider_id
-where turns.session_id = @session_id and turns.ended_at is null and turns.state = 'running';
+where turns.session_id = @session_id and turns.ended_at is null and turns.state = 'running'
+  and turns.cancel_requested_at is null;
 
 -- name: RunningMcpServer :one
 -- Returns the session's running turn, its agent and the agent's space, the
@@ -967,6 +985,7 @@ left join agent_mcp_servers on agent_mcp_servers.agent_id = sessions.agent_id
 left join session_mcp_servers on session_mcp_servers.session_id = sessions.id
   and session_mcp_servers.mcp_server_id = mcp_servers.id
 where turns.session_id = @session_id and turns.ended_at is null and turns.state = 'running'
+  and turns.cancel_requested_at is null
   and mcp_servers.id = @server_id
   and coalesce(session_mcp_servers.enabled, agent_mcp_servers.agent_id is not null);
 
@@ -988,9 +1007,10 @@ where sessions.id = @session_id;
 -- name: StartTurn :one
 -- Records that the harness is ready for the message, and returns the seconds
 -- since dispatch. It returns no row if the turn had already started.
-update turns set started_at = now()
-where id = @turn_id and started_at is null
-returning coalesce(extract(epoch from now() - dispatched_at), 0)::float8 as startup;
+update turns set started_at = now(), record_revision = record_revision + 1
+where id = @turn_id and state = 'running' and started_at is null and ended_at is null
+  and writer_id = @writer::uuid
+returning session_id, seq, coalesce(extract(epoch from now() - dispatched_at), 0)::float8 as startup;
 
 -- name: TurnSeq :one
 -- Returns the sequence number of the session's turn.
@@ -1092,6 +1112,7 @@ with ending as (
                else 'failed'
            end as state
     from turns where id = @id and ended_at is null
+      and writer_id = @writer::uuid
     for no key update
 )
 update turns set ended_at = now(), state = ending.state,

@@ -142,10 +142,10 @@ func TestTurnCheckpointWriterHandoff(t *testing.T) {
 		t.Fatalf("claim queued turn: %v", err)
 	}
 	st.dispatch()
-	if _, err := st.FollowTurn(ctx, id); err != nil {
+	from, err := st.AuthorizeTurnStart(ctx, first, st.claim(id, first), time.Minute)
+	if err != nil {
 		t.Fatal(err)
 	}
-	from := st.claim(id, first)
 	other := st.another()
 	seen, _ := other.checkpoint(id)
 	// A save between the read and the claim invalidates the claim.
@@ -190,7 +190,7 @@ func TestTurnCheckpointWriterHandoff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	st.end(id, store.Outcome{StopReason: "end_turn"})
+	st.endAs(id, last.WriterID, store.Outcome{StopReason: "end_turn"})
 	if _, err := other.SaveTurnCheckpoint(ctx, last.WriterID, last, 3, 3, edit("late")); !errors.Is(err, store.ErrChanged) {
 		t.Fatalf("save after end: %v", err)
 	}
@@ -291,6 +291,9 @@ func TestTurnCheckpointNotices(t *testing.T) {
 	case <-watching.Done():
 		t.Fatal(watching.Err())
 	}
+	if _, err := st.FollowTurn(ctx, id); err != nil {
+		t.Fatal(err)
+	}
 	from := st.claim(id, writer)
 	if _, err := st.SaveTurnCheckpoint(ctx, writer, from, 1, 1, nil); err != nil {
 		t.Fatal(err)
@@ -316,6 +319,151 @@ func TestTurnCheckpointNotices(t *testing.T) {
 		t.Fatal(err)
 	}
 	expect(session)
-	st.end(id, store.Outcome{})
+	st.endAs(id, writer, store.Outcome{})
 	expect(session)
+}
+
+func TestHandoffDuringPreparation(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	session, turn := st.begin("opencode")
+	st.dispatch()
+	id := turn.ID
+	if _, changed, err := st.EndTurn(ctx, id, uuid.Nil, store.Outcome{}); err != nil || changed {
+		t.Fatalf("end without a writer = %t, %v", changed, err)
+	}
+	claimed := st.claim(id, st.writer)
+	if _, changed, err := st.StartTurn(ctx, id, st.writer, nil); err != nil || changed {
+		t.Fatalf("readiness before authorization = %t, %v", changed, err)
+	}
+	if _, err := st.SaveTurnCheckpoint(ctx, st.writer, claimed, 1, 0, nil); !errors.Is(err, store.ErrChanged) {
+		t.Fatalf("checkpoint before authorization: %v", err)
+	}
+	other := st.another()
+	current := other.claim(id, other.writer)
+	if _, err := st.AuthorizeTurnStart(ctx, st.writer, claimed, time.Minute); !errors.Is(err, store.ErrChanged) {
+		t.Fatalf("late start: %v", err)
+	}
+	if _, err := st.RunningTurn(ctx, session); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("sandbox may act before authorization: %v", err)
+	}
+	if _, err := other.AuthorizeTurnStart(ctx, other.writer, current, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if running, err := st.RunningTurn(ctx, session); err != nil || running.ID != id || running.StartedAt != nil {
+		t.Fatalf("authorized turn = %+v, %v", running, err)
+	}
+	if _, _, err := st.CancelTurn(ctx, id, store.Person{}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := other.RunningTurn(ctx, session); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("sandbox may act after cancellation: %v", err)
+	}
+}
+
+func TestRunnerRefusalKeepsTheDispatchDeadline(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	turn := st.running(st.session())
+	storetest.Age(t, st.database, 2*time.Minute, turn.ID)
+	retry, err := st.RunnerRefusedTurn(ctx, st.writer, turn.Checkpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.AuthorizeTurnStart(ctx, st.writer, retry, time.Minute); !errors.Is(err, store.ErrChanged) {
+		t.Fatalf("Start past the original deadline: %v", err)
+	}
+	seen, err := st.FollowTurn(ctx, turn.ID)
+	if err != nil || seen.State != store.TurnDispatching || seen.Dispatched < 2*time.Minute || seen.Checkpoint != retry {
+		t.Fatalf("turn after refusal = %+v, %v", seen, err)
+	}
+}
+
+func TestRunnerStartHandoff(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	_, turn := st.begin("opencode")
+	id, first, second := st.dispatch().TurnID, uuid.New(), uuid.New()
+	claimed := st.claim(id, first)
+	requested, err := st.AuthorizeTurnStart(ctx, first, claimed, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := st.another()
+	if _, err := other.ClaimTurnWriter(ctx, claimed, second); !errors.Is(err, store.ErrChanged) {
+		t.Fatalf("claim from before Start: %v", err)
+	}
+	followed, err := other.FollowTurn(ctx, id)
+	if err != nil || followed.State != store.TurnRunning || followed.Checkpoint != requested || followed.StartedAt != nil {
+		t.Fatalf("followed after Start = %+v, %v", followed, err)
+	}
+	next, err := other.ClaimTurnWriter(ctx, followed.Checkpoint, second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.RunnerRefusedTurn(ctx, first, requested); !errors.Is(err, store.ErrChanged) {
+		t.Fatalf("late refusal: %v", err)
+	}
+	if _, err := other.AuthorizeTurnStart(ctx, second, next, time.Minute); !errors.Is(err, store.ErrChanged) {
+		t.Fatalf("duplicate Start: %v", err)
+	}
+	if _, changed, err := st.StartTurn(ctx, turn.ID, first, nil); err != nil || changed {
+		t.Fatalf("late readiness = %t, %v", changed, err)
+	}
+	if _, changed, err := st.EndTurn(ctx, id, first, store.Outcome{StopReason: "end_turn"}); err != nil || changed {
+		t.Fatalf("late end = %t, %v", changed, err)
+	}
+	if _, changed, err := other.StartTurn(ctx, turn.ID, second, nil); err != nil || !changed {
+		t.Fatalf("readiness = %t, %v", changed, err)
+	}
+	ready, _ := other.checkpoint(id)
+	if _, err := other.RunnerRefusedTurn(ctx, second, ready); !errors.Is(err, store.ErrChanged) {
+		t.Fatalf("cleared after readiness: %v", err)
+	}
+	other.endAs(id, second, store.Outcome{StopReason: "end_turn"})
+}
+
+func TestRunnerStartCancellation(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	st.begin("opencode")
+	id, writer := st.dispatch().TurnID, uuid.New()
+	claimed := st.claim(id, writer)
+	if _, _, err := st.another().CancelTurn(ctx, id, store.Person{}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.AuthorizeTurnStart(ctx, writer, claimed, time.Minute); !errors.Is(err, store.ErrChanged) {
+		t.Fatalf("Start after cancel: %v", err)
+	}
+	if st.turn(id).State != store.TurnDispatching {
+		t.Fatal("cancelled turn marked as sent")
+	}
+}
+
+func TestStartTurnRollback(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	session := st.session()
+	first := st.running(session)
+	if _, _, err := st.StartTurn(ctx, first.ID, st.writer, nil); err != nil {
+		t.Fatal(err)
+	}
+	st.end(first.ID, store.Outcome{StopReason: "end_turn"})
+	next := st.running(session)
+	writer := uuid.New()
+	st.claim(next.ID, writer)
+	storetest.Exec(t, st.database, "alter table turns add constraint refuse_forget check (forgotten_at is null)")
+	if _, changed, err := st.StartTurn(ctx, next.ID, writer, nil); err == nil || changed {
+		t.Fatalf("rejected readiness = %t, %v", changed, err)
+	}
+	if st.turn(next.ID).StartedAt != nil || st.turn(first.ID).ForgottenAt != nil {
+		t.Fatal("partially recorded readiness")
+	}
+	storetest.Exec(t, st.database, "alter table turns drop constraint refuse_forget")
+	if _, changed, err := st.StartTurn(ctx, next.ID, writer, &store.Remembered{Turn: first.ID}); err != nil || !changed {
+		t.Fatalf("retried readiness = %t, %v", changed, err)
+	}
+	if _, changed, err := st.StartTurn(ctx, next.ID, writer, nil); err != nil || changed || st.turn(first.ID).ForgottenAt != nil {
+		t.Fatalf("replayed readiness = %t, %v", changed, err)
+	}
 }

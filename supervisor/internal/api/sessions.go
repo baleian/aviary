@@ -46,8 +46,7 @@ func sessionShown(session store.Session, last *store.Turn) v1.Session {
 	return shown
 }
 
-// turnShown returns the turn as a response shows it. A turn that waits for a
-// Supervisor to follow it is running.
+// The public running state includes preparation.
 func turnShown(turn store.Turn) v1.Turn {
 	state := turn.State
 	if state == store.TurnDispatching {
