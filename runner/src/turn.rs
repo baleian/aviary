@@ -1,24 +1,31 @@
 //! The turn that the runner runs, or ran last, and the log of its events.
 
 use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use std::env;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use agent_client_protocol::v1::schema::ContentBlock;
+use agent_client_protocol::v1::schema::{
+    ContentBlock, PermissionOptionId, RequestPermissionOutcome, RequestPermissionRequest,
+    RequestPermissionResponse, SelectedPermissionOutcome,
+};
+use agent_client_protocol::{Error as AcpError, Responder, V1};
 use futures::channel::mpsc;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::sync::{oneshot, watch};
 
+use crate::event;
 use crate::mcp;
 use crate::resources;
 use crate::show::Reply;
 use crate::surfaces::{self, Acted, Show};
 
-// The events that end a turn.
+// The events that start and end a turn.
+pub const STARTED: &str = "started";
 pub const FINISHED: &str = "finished";
 pub const FAILED: &str = "failed";
 
@@ -103,8 +110,7 @@ pub struct Before {
     /// runner stopped it: the harness has the turn up to there.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub left: bool,
-    /// The first approval request of the left turn that waited for an answer
-    /// then, if any.
+    /// The oldest unanswered approval or surface request then, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting: Option<String>,
 }
@@ -112,7 +118,8 @@ pub struct Before {
 /// A message from an HTTP handler to the running turn.
 pub enum Told {
     Stop,
-    Answer { request: String, option_id: String },
+    Approval { request: String, option_id: String },
+    Surface { request: String, answer: Answered },
 }
 
 #[derive(Clone)]
@@ -143,9 +150,8 @@ struct Turn {
     id: String,
     /// An event's number is its index plus one.
     events: Vec<Event>,
-    ended: bool,
-    /// Sends cancellations and answers to approval requests to the harness
-    /// loop, in order.
+    phase: Phase,
+    /// Sends cancellations and answers to the harness loop in order.
     tell: mpsc::UnboundedSender<Told>,
     /// Set once the turn is found left behind.
     left: Option<Before>,
@@ -160,13 +166,27 @@ struct Turn {
     /// How many requests for a person the turn has made: its approval
     /// requests and the calls of show that wait on a surface.
     requests: u64,
+    approvals: BTreeMap<u64, Approval>,
     /// The call of show that waits for a person to answer, if any.
     waiting: Option<Waiting>,
 }
 
+#[derive(PartialEq)]
+enum Phase {
+    Starting,
+    Running,
+    Stopping,
+    Ended,
+}
+
+struct Approval {
+    options: Vec<PermissionOptionId>,
+    responder: Responder<RequestPermissionResponse, V1>,
+}
+
 /// A call of show that waits for a person to answer on a surface.
 struct Waiting {
-    request: String,
+    request: u64,
     surface: String,
     answer: oneshot::Sender<Reply>,
 }
@@ -179,7 +199,7 @@ pub enum Shown {
     /// reason that it has none.
     Waiting {
         turn: String,
-        request: String,
+        request: u64,
         answered: oneshot::Receiver<Reply>,
     },
 }
@@ -232,6 +252,52 @@ impl Turn {
         });
         true
     }
+
+    fn before(&self) -> Before {
+        let approval = self.approvals.keys().next().copied();
+        let surface = self.waiting.as_ref().map(|call| call.request);
+        Before {
+            turn: self.id.clone(),
+            left: self.phase != Phase::Ended,
+            waiting: approval
+                .into_iter()
+                .chain(surface)
+                .min()
+                .map(|id| id.to_string()),
+        }
+    }
+
+    fn resolve(&mut self, id: u64, option: Option<&str>) {
+        self.events.push(Event {
+            name: RESOLVED,
+            data: event::resolved(&id.to_string(), option).to_string(),
+        });
+    }
+
+    fn cancel_surface(&mut self, why: &str) {
+        if let Some(waited) = self.waiting.take() {
+            self.events.push(Event {
+                name: SURFACE_CANCELLED,
+                data: json!({"id": waited.surface, "request": waited.request.to_string()})
+                    .to_string(),
+            });
+            let _ = waited.answer.send(Reply::Error(why.to_owned()));
+        }
+    }
+
+    /// Close every published request even if the harness can no longer take replies.
+    fn cancel_pending(&mut self, why: &str) -> Result<(), AcpError> {
+        self.cancel_surface(why);
+        let mut result = Ok(());
+        for (id, approval) in std::mem::take(&mut self.approvals) {
+            let sent = approval.responder.respond(RequestPermissionResponse::new(
+                RequestPermissionOutcome::Cancelled,
+            ));
+            self.resolve(id, None);
+            result = result.and(sent);
+        }
+        result
+    }
 }
 
 impl Runner {
@@ -253,16 +319,12 @@ impl Runner {
         let mut current = self.turn.lock().expect("turn lock poisoned");
         match current.as_mut() {
             Some(turn) if turn.id == id => return true,
-            Some(turn) if !turn.ended => {
+            Some(turn) if turn.phase != Phase::Ended => {
                 // The Supervisor gives a turn only once the one before it has
                 // ended, so this one was left behind, as by a snapshot taken while
                 // it ran. Stop it, and refuse the new turn until it has stopped.
                 if turn.left.is_none() {
-                    turn.left = Some(Before {
-                        turn: turn.id.clone(),
-                        left: true,
-                        waiting: waiting(&turn.events),
-                    });
+                    turn.left = Some(turn.before());
                 }
                 let _ = turn.tell.unbounded_send(Told::Stop);
                 return false;
@@ -292,7 +354,7 @@ impl Runner {
         *current = Some(Turn {
             id,
             events: Vec::new(),
-            ended: false,
+            phase: Phase::Starting,
             tell,
             left: None,
             batch: Duration::from_millis(start.batch_milliseconds),
@@ -300,6 +362,7 @@ impl Runner {
             texts: 0,
             draws: start.surfaces,
             requests: 0,
+            approvals: BTreeMap::new(),
             waiting: None,
         });
         let _ = self.orders.unbounded_send(Order {
@@ -316,7 +379,7 @@ impl Runner {
     /// passed since the first of them, or once anything else happens.
     pub fn emit(self: &Arc<Self>, name: &'static str, data: &Value) {
         let mut turn = self.turn.lock().expect("turn lock poisoned");
-        if let Some(turn) = turn.as_mut().filter(|turn| !turn.ended) {
+        if let Some(turn) = turn.as_mut().filter(|turn| turn.phase != Phase::Ended) {
             if let Some((text, message)) = piece(name, data).filter(|_| !turn.batch.is_zero()) {
                 if let Some(gathered) = turn.gathered.as_mut().filter(|gathered| {
                     gathered.name == name && gathered.message.as_ref() == message
@@ -344,24 +407,20 @@ impl Runner {
                 return;
             }
             turn.report();
+            match name {
+                STARTED => turn.phase = Phase::Running,
+                FINISHED | FAILED => {
+                    let _ = turn.cancel_pending("The turn has ended.");
+                    surfaces::end(&turn.id);
+                    turn.phase = Phase::Ended;
+                    keep(&turn.before());
+                }
+                _ => {}
+            }
             turn.events.push(Event {
                 name,
                 data: data.to_string(),
             });
-            turn.ended = name == FINISHED || name == FAILED;
-            if turn.ended {
-                surfaces::end(&turn.id);
-                // The call that waits, if any, fails with the turn.
-                turn.waiting = None;
-            }
-            // The points at which the sandbox may sleep.
-            if turn.ended || name == REQUESTED || name == RESOLVED {
-                keep(&Before {
-                    turn: turn.id.clone(),
-                    left: !turn.ended,
-                    waiting: waiting(&turn.events).filter(|_| !turn.ended),
-                });
-            }
         }
         drop(turn);
         self.changed.send_replace(());
@@ -371,17 +430,68 @@ impl Runner {
     pub fn runs(&self, id: &str) -> bool {
         let turn = self.turn.lock().expect("turn lock poisoned");
         turn.as_ref()
-            .is_some_and(|turn| turn.id == id && !turn.ended)
+            .is_some_and(|turn| turn.id == id && turn.phase != Phase::Ended)
     }
 
-    /// Returns the number of the running turn's next request for a person.
-    pub fn request(&self) -> String {
+    /// Publish the request and retain its responder together, only while a
+    /// prompt can still take an answer.
+    pub fn request_approval(
+        &self,
+        request: RequestPermissionRequest,
+        responder: Responder<RequestPermissionResponse, V1>,
+        titles: &mcp::Titles,
+    ) -> Result<(), AcpError> {
         let mut turn = self.turn.lock().expect("turn lock poisoned");
-        let number = turn.as_mut().map_or(0, |turn| {
-            turn.requests += 1;
-            turn.requests
+        let Some(turn) = turn.as_mut().filter(|turn| turn.phase == Phase::Running) else {
+            return responder.respond(RequestPermissionResponse::new(
+                RequestPermissionOutcome::Cancelled,
+            ));
+        };
+        turn.requests += 1;
+        let id = turn.requests;
+        let mut data = event::requested(&id.to_string(), &request);
+        titles.mark(&mut data["tool_call"]);
+        let options = request
+            .options
+            .into_iter()
+            .map(|option| option.option_id)
+            .collect();
+        turn.approvals.insert(id, Approval { options, responder });
+        turn.report();
+        turn.events.push(Event {
+            name: REQUESTED,
+            data: data.to_string(),
         });
-        number.to_string()
+        keep(&turn.before());
+        self.changed.send_replace(());
+        Ok(())
+    }
+
+    /// Ignore unknown requests, repeated answers and choices the harness did not offer.
+    pub fn answer_approval(&self, request: &str, option: &str) -> Result<(), AcpError> {
+        let mut turn = self.turn.lock().expect("turn lock poisoned");
+        let Some(turn) = turn.as_mut().filter(|turn| turn.phase == Phase::Running) else {
+            return Ok(());
+        };
+        let Some(id) = request_number(request) else {
+            return Ok(());
+        };
+        let Entry::Occupied(entry) = turn.approvals.entry(id) else {
+            return Ok(());
+        };
+        let choice = PermissionOptionId::new(option);
+        if !entry.get().options.contains(&choice) {
+            return Ok(());
+        }
+        let approval = entry.remove();
+        let sent = approval.responder.respond(RequestPermissionResponse::new(
+            RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(choice)),
+        ));
+        turn.report();
+        turn.resolve(id, sent.is_ok().then_some(option));
+        keep(&turn.before());
+        self.changed.send_replace(());
+        sent
     }
 
     /// Draws what a call of show draws in the running turn: an event for each
@@ -391,11 +501,14 @@ impl Runner {
     /// no call, also from a command that finds the runner's socket.
     pub fn show(&self, show: Show) -> Result<Shown, String> {
         let mut turn = self.turn.lock().expect("turn lock poisoned");
-        let Some(turn) = turn.as_mut().filter(|turn| !turn.ended) else {
+        let Some(turn) = turn.as_mut().filter(|turn| turn.phase != Phase::Ended) else {
             return Err("No turn is running.".to_owned());
         };
         if !turn.draws {
             return Err("The agent draws no surfaces in this turn.".to_owned());
+        }
+        if show.waits.is_some() && turn.phase != Phase::Running {
+            return Err("The turn is not taking requests.".to_owned());
         }
         if let (Some(_), Some(waiting)) = (&show.waits, &turn.waiting) {
             return Err(format!(
@@ -415,23 +528,18 @@ impl Runner {
             None => Shown::Now,
             Some(surface) => {
                 turn.requests += 1;
-                let request = turn.requests.to_string();
+                let request = turn.requests;
                 turn.events.push(Event {
                     name: SURFACE_WAITING,
-                    data: json!({"id": surface, "request": request}).to_string(),
-                });
-                // The sandbox may sleep while the call waits.
-                keep(&Before {
-                    turn: turn.id.clone(),
-                    left: true,
-                    waiting: waiting(&turn.events),
+                    data: json!({"id": surface, "request": request.to_string()}).to_string(),
                 });
                 let (answer, answered) = oneshot::channel();
                 turn.waiting = Some(Waiting {
-                    request: request.clone(),
+                    request,
                     surface,
                     answer,
                 });
+                keep(&turn.before());
                 Shown::Waiting {
                     turn: turn.id.clone(),
                     request,
@@ -443,22 +551,23 @@ impl Runner {
         Ok(shown)
     }
 
-    /// Gives the answer to the call that waits on request `request` of turn
-    /// `id`. Returns false if it is not the current turn. Answers that are
-    /// repeated or late are ignored.
-    pub fn answer_surface(&self, id: &str, request: &str, answer: Answered) -> bool {
+    /// Only the first answer to the waiting call counts.
+    pub fn answer_surface(&self, request: &str, answer: Answered) {
         let mut turn = self.turn.lock().expect("turn lock poisoned");
-        let Some(turn) = turn.as_mut().filter(|turn| turn.id == id) else {
-            return false;
+        let Some(turn) = turn.as_mut().filter(|turn| turn.phase == Phase::Running) else {
+            return;
         };
-        let Some(waited) = turn.waiting.take_if(|waited| waited.request == request) else {
-            return true;
+        let Some(waited) = turn
+            .waiting
+            .take_if(|call| Some(call.request) == request_number(request))
+        else {
+            return;
         };
         // The agent gets what the person said. The surface's data is for
         // drawing the surface as the person left it.
         let mut told = json!({"text": answer.text});
         let mut answered = json!({
-            "id": waited.surface, "request": waited.request, "text": answer.text,
+            "id": waited.surface, "request": request, "text": answer.text,
         });
         if let Some(action) = answer.action {
             told["action"] = json!(action);
@@ -472,54 +581,47 @@ impl Runner {
             name: SURFACE_ANSWERED,
             data: answered.to_string(),
         });
-        keep(&Before {
-            turn: turn.id.clone(),
-            left: true,
-            waiting: waiting(&turn.events),
-        });
+        keep(&turn.before());
         let _ = waited.answer.send(Reply::Text(told.to_string()));
         self.changed.send_replace(());
-        true
     }
 
-    /// Ends the call that waits in turn `id`, if any, without an answer: the
-    /// call fails with `why`. With `request`, only the call that waits on it.
-    pub fn unwait(&self, id: &str, request: Option<&str>, why: &str) {
+    /// The connection of this call of show closed without an answer.
+    pub fn unwait(&self, id: &str, request: u64) {
         let mut turn = self.turn.lock().expect("turn lock poisoned");
-        let Some(turn) = turn.as_mut().filter(|turn| turn.id == id && !turn.ended) else {
+        let Some(turn) = turn.as_mut().filter(|turn| turn.id == id) else {
             return;
         };
-        let Some(waited) = turn
+        if turn
             .waiting
-            .take_if(|waited| request.is_none_or(|request| waited.request == request))
-        else {
+            .as_ref()
+            .is_none_or(|call| call.request != request)
+        {
             return;
-        };
+        }
         turn.report();
-        turn.events.push(Event {
-            name: SURFACE_CANCELLED,
-            data: json!({"id": waited.surface, "request": waited.request}).to_string(),
-        });
-        keep(&Before {
-            turn: turn.id.clone(),
-            left: true,
-            waiting: waiting(&turn.events),
-        });
-        let _ = waited.answer.send(Reply::Error(why.to_owned()));
+        turn.cancel_surface("The call was cancelled.");
+        keep(&turn.before());
         self.changed.send_replace(());
     }
 
-    /// Ends the call that waits in the running turn, if any, as unwait does.
-    pub fn stop_waiting(&self, why: &str) {
-        let id = self
-            .turn
-            .lock()
-            .expect("turn lock poisoned")
-            .as_ref()
-            .map(|turn| turn.id.clone());
-        if let Some(id) = id {
-            self.unwait(&id, None, why);
-        }
+    /// Tell the harness to stop before releasing its calls so that it can
+    /// report the turn as cancelled.
+    pub fn stop_waiting(
+        &self,
+        notify: impl FnOnce() -> Result<(), AcpError>,
+    ) -> Result<(), AcpError> {
+        let mut turn = self.turn.lock().expect("turn lock poisoned");
+        let Some(turn) = turn.as_mut().filter(|turn| turn.phase == Phase::Running) else {
+            return Ok(());
+        };
+        notify()?;
+        turn.phase = Phase::Stopping;
+        turn.report();
+        let sent = turn.cancel_pending("The turn was stopped.");
+        keep(&turn.before());
+        self.changed.send_replace(());
+        sent
     }
 
     /// Reports the text that turn `id` gathers, if it is still its text
@@ -553,7 +655,7 @@ impl Runner {
             None => Next::Over,
             Some(turn) => match turn.events.get(after) {
                 Some(event) => Next::Event(event.clone()),
-                None if turn.ended => Next::Over,
+                None if turn.phase == Phase::Ended => Next::Over,
                 None => Next::Later,
             },
         }
@@ -573,6 +675,12 @@ impl Runner {
     }
 }
 
+/// Match the exact ID on the wire, so e.g. "01" cannot answer request "1".
+fn request_number(request: &str) -> Option<u64> {
+    let id = request.parse::<u64>().ok()?;
+    (id.to_string() == request).then_some(id)
+}
+
 /// Returns the text of an event that tells only a piece of what the agent
 /// says or thinks, and the message that the piece is of, if the harness tells.
 fn piece<'a>(name: &str, data: &'a Value) -> Option<(&'a str, Option<&'a Value>)> {
@@ -587,33 +695,6 @@ fn piece<'a>(name: &str, data: &'a Value) -> Option<(&'a str, Option<&'a Value>)
         return None;
     }
     Some((fields.get("text")?.as_str()?, fields.get("message_id")))
-}
-
-/// Returns the first request of the events that waits for a person's answer,
-/// if any: an approval request, or a call of show that waits on a surface.
-fn waiting(events: &[Event]) -> Option<String> {
-    let mut asked: Vec<String> = Vec::new();
-    for event in events {
-        let field = |name: &str| {
-            let data: Value = serde_json::from_str(&event.data).ok()?;
-            data[name].as_str().map(str::to_owned)
-        };
-        match event.name {
-            REQUESTED => asked.extend(field("id")),
-            SURFACE_WAITING => asked.extend(field("request")),
-            RESOLVED | SURFACE_ANSWERED | SURFACE_CANCELLED => {
-                let answered = match event.name {
-                    RESOLVED => field("id"),
-                    _ => field("request"),
-                };
-                if let Some(answered) = answered {
-                    asked.retain(|asked| *asked != answered);
-                }
-            }
-            _ => {}
-        }
-    }
-    asked.into_iter().next()
 }
 
 /// Returns the file in the home that keeps the runner's last turn.

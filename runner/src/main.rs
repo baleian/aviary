@@ -30,7 +30,7 @@
 //! `before`, so that the Supervisor learns what the harness remembers of the
 //! session. A turn that had not ended when the next one came, as after the
 //! sandbox went back to a snapshot taken while it ran, is told as left, with
-//! the approval request that it waited for then.
+//! the oldest request that it waited for then.
 //!
 //! The harness is started for the first turn and kept for later turns. A turn
 //! gets a new harness if the last one exited or failed, or if the turn has a
@@ -292,7 +292,7 @@ async fn answer(
     Json(answer): Json<Answer>,
 ) -> StatusCode {
     let option_id = answer.option_id;
-    told(&runner, &id, Told::Answer { request, option_id })
+    told(&runner, &id, Told::Approval { request, option_id })
 }
 
 /// Gives the answer to the call of show that waits on the request, or returns
@@ -302,11 +302,7 @@ async fn answer_surface(
     Named((id, request)): Named<(String, String)>,
     Json(answer): Json<Answered>,
 ) -> StatusCode {
-    if runner.answer_surface(&id, &request, answer) {
-        StatusCode::NO_CONTENT
-    } else {
-        StatusCode::NOT_FOUND
-    }
+    told(&runner, &id, Told::Surface { request, answer })
 }
 
 /// Sends `told` to turn `id`, or returns 404 if it is not the current turn.

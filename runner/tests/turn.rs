@@ -980,6 +980,61 @@ async fn concurrent_approval_requests_get_their_own_answers() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_turn_resolves_approvals_the_harness_left_open() {
+    for (script, terminal) in [
+        ("ask-any 3", "finished"),
+        ("ask-any 3 ; fail broken", "failed"),
+        ("ask-any 3 ; die", "failed"),
+    ] {
+        let home = Home::new();
+        let runner = start(runner(&home)).await;
+        let turn = json!({"prompt": prompt(script), "batch_milliseconds": 60000});
+        assert_eq!(runner.turn_with("t1", turn).await, StatusCode::NO_CONTENT);
+        let mut events = runner.follow("t1", 0).await;
+        for id in ["1", "2", "3"] {
+            assert_eq!(events.until("approval.requested").await.data["id"], id);
+        }
+        runner.answer("t1", "2", "once").await;
+        let rest = events.rest().await;
+        let outcomes: Vec<_> = rest
+            .iter()
+            .filter(|event| event.name == "approval.resolved")
+            .map(|event| &event.data)
+            .collect();
+        assert_eq!(
+            outcomes,
+            [
+                &json!({"id": "2", "outcome": "selected", "option_id": "once"}),
+                &json!({"id": "1", "outcome": "cancelled"}),
+                &json!({"id": "3", "outcome": "cancelled"}),
+            ],
+            "{script}: {rest:?}"
+        );
+        assert_eq!(ending(&rest).name, terminal, "{script}: {rest:?}");
+        if terminal == "finished" {
+            assert_eq!(
+                names(&rest),
+                [
+                    "approval.resolved",
+                    "message.delta",
+                    "approval.resolved",
+                    "approval.resolved",
+                    "finished"
+                ]
+            );
+        }
+        runner.answer("t1", "1", "always").await;
+        runner.cancel("t1").await;
+        assert_eq!(
+            runner.follow("t1", rest[0].seq - 1).await.rest().await,
+            rest
+        );
+        let next = runner.run("t2", "say ok").await;
+        assert_eq!(next[0].data["before"], json!({"turn": "t1"}));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn cancel_resolves_pending_approval_requests() {
     let home = Home::new();
     let runner = start(runner(&home)).await;

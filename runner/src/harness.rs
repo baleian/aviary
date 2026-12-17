@@ -19,11 +19,10 @@ use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
     CancelNotification, ClientCapabilities, ClientSessionCapabilities, ContentBlock,
     InitializeRequest, McpServer, McpServerStdio, NewSessionRequest, NoticeCapabilities,
-    PromptRequest, PromptResponse, RequestPermissionOutcome, RequestPermissionRequest,
-    RequestPermissionResponse, ResumeSessionRequest, SelectedPermissionOutcome, SessionId,
+    PromptRequest, PromptResponse, RequestPermissionRequest, ResumeSessionRequest, SessionId,
     SessionNotification, SessionUpdate, TextContent,
 };
-use agent_client_protocol::{AcpAgent, Agent, ByteStreams, Client, Responder, V1};
+use agent_client_protocol::{AcpAgent, Agent, ByteStreams, Client};
 use futures::channel::mpsc;
 use futures::{FutureExt, StreamExt};
 use serde_json::{Value, json};
@@ -35,7 +34,7 @@ use crate::event;
 use crate::mcp::Titles;
 use crate::show;
 use crate::surfaces;
-use crate::turn::{FAILED, FINISHED, Order, REQUESTED, RESOLVED, Runner, Start, Told};
+use crate::turn::{FAILED, FINISHED, Order, Runner, STARTED, Start, Told};
 
 const HARNESS_COMMAND: &str = "AVIARY_HARNESS_COMMAND";
 const INSTRUCTIONS_FILE: &str = "AVIARY_INSTRUCTIONS_FILE";
@@ -185,8 +184,6 @@ async fn run_harness(
     let forgotten = Cell::new(false);
     // The runner's own failure, if it ends the connection.
     let unready = Cell::new(None);
-    // Approval requests to pass on to a person.
-    let (asked, mut asking) = mpsc::unbounded();
     let mut next = Some(first);
 
     Client
@@ -202,11 +199,13 @@ async fn run_harness(
             agent_client_protocol::on_receive_notification!(),
         )
         .on_receive_request(
-            async move |request: RequestPermissionRequest, responder, _| {
-                // Answered later, by the turn.
-                asked.unbounded_send((request, responder)).map_err(|_| {
-                    agent_client_protocol::Error::internal_error().data("approval channel closed")
-                })
+            {
+                let report = report.clone();
+                async move |request: RequestPermissionRequest, responder, _| {
+                    report
+                        .runner
+                        .request_approval(request, responder, &report.titles)
+                }
             },
             agent_client_protocol::on_receive_request!(),
         )
@@ -309,7 +308,7 @@ async fn run_harness(
                 if let Some(before) = &before {
                     started["before"] = json!(before);
                 }
-                runner.emit("started", &started);
+                runner.emit(STARTED, &started);
                 // Every turn of the harness goes without them, and says so.
                 if !unsupported.is_empty() {
                     runner.emit(UNSUPPORTED, &json!({"servers": unsupported}));
@@ -336,15 +335,7 @@ async fn run_harness(
                         .count();
                     prompt.insert(text, ContentBlock::Text(TextContent::new(action.told())));
                 }
-                let turn = run_turn(
-                    &harness,
-                    &session_id,
-                    prompt,
-                    &mut told,
-                    &mut asking,
-                    &report,
-                );
-                let outcome = turn.await?;
+                let outcome = run_turn(&harness, &session_id, prompt, &mut told, runner).await?;
                 let context_told = report.context_told.load(Ordering::Relaxed);
                 runner.emit(FINISHED, &event::finished(outcome, context_told));
             }
@@ -358,104 +349,32 @@ async fn run_harness(
     Ok(left)
 }
 
-/// A permission request of the harness, with the means to answer it.
-type Asking = (
-    RequestPermissionRequest,
-    Responder<RequestPermissionResponse, V1>,
-);
-
-/// Sends the turn's prompt and, until the harness answers it, passes on
-/// cancellations, the harness's permission requests and their answers. The
-/// harness answers the prompt when the turn ends, also after a cancellation,
-/// which ends the wait of a call of show too.
+/// Passes cancellations and answers to the harness in order until the prompt ends.
 async fn run_turn(
     harness: &ConnectionTo<Agent>,
     session: &SessionId,
     prompt: Vec<ContentBlock>,
     told: &mut mpsc::UnboundedReceiver<Told>,
-    asking: &mut mpsc::UnboundedReceiver<Asking>,
-    report: &Report,
+    runner: &Runner,
 ) -> Result<PromptResponse, agent_client_protocol::Error> {
     let prompt = harness
         .send_request(PromptRequest::new(session.clone(), prompt))
         .block_task()
         .fuse();
     futures::pin_mut!(prompt);
-    let mut stopping = false;
-    // Approval requests wait for an answer for as long as the turn runs.
-    let mut waiting: Vec<Asked> = Vec::new();
     loop {
         futures::select! {
-            // Fails if the harness exits mid-turn.
             outcome = prompt => return outcome,
             told = told.select_next_some() => match told {
-                Told::Stop => {
-                    // A turn may be cancelled more than once.
-                    if !stopping {
-                        harness.send_notification(CancelNotification::new(session.clone()))?;
-                        stopping = true;
-                    }
-                    // Only now, so that the harness, told to stop already,
-                    // ends the turn as cancelled.
-                    report.runner.stop_waiting("The turn was stopped.");
-                    // ACP requires pending permission requests to be
-                    // answered as cancelled.
-                    for asked in waiting.drain(..) {
-                        asked.responder.respond(RequestPermissionResponse::new(
-                            RequestPermissionOutcome::Cancelled,
-                        ))?;
-                        report.resolved(&asked.id, "cancelled", None);
-                    }
+                Told::Stop => runner.stop_waiting(|| {
+                    harness.send_notification(CancelNotification::new(session.clone()))
+                })?,
+                Told::Approval { request, option_id } => {
+                    runner.answer_approval(&request, &option_id)?;
                 }
-                // Answers that are repeated, late, or not among the
-                // request's options are ignored.
-                Told::Answer { request, option_id } => {
-                    let answered = waiting.iter().position(|asked| {
-                        asked.id == request && asked.option(&option_id).is_some()
-                    });
-                    if let Some(at) = answered {
-                        let asked = waiting.remove(at);
-                        let option = asked.option(&option_id).expect("found above");
-                        asked.responder.respond(RequestPermissionResponse::new(option))?;
-                        report.resolved(&asked.id, "selected", Some(&option_id));
-                    }
-                }
+                Told::Surface { request, answer } => runner.answer_surface(&request, answer),
             },
-            (request, responder) = asking.select_next_some() => {
-                if stopping {
-                    responder.respond(RequestPermissionResponse::new(
-                        RequestPermissionOutcome::Cancelled,
-                    ))?;
-                    continue;
-                }
-                let id = report.runner.request();
-                report.requested(&id, &request);
-                waiting.push(Asked { id, request, responder });
-            }
         }
-    }
-}
-
-/// An approval request that waits for an answer.
-struct Asked {
-    /// Numbered from 1 within the turn.
-    id: String,
-    request: RequestPermissionRequest,
-    responder: Responder<RequestPermissionResponse, V1>,
-}
-
-impl Asked {
-    /// Returns the outcome that selects option `id`, or `None` if the request
-    /// does not offer it.
-    fn option(&self, id: &str) -> Option<RequestPermissionOutcome> {
-        let option = self
-            .request
-            .options
-            .iter()
-            .find(|option| option.option_id.to_string() == id)?;
-        Some(RequestPermissionOutcome::Selected(
-            SelectedPermissionOutcome::new(option.option_id.clone()),
-        ))
     }
 }
 
@@ -500,17 +419,6 @@ impl Report {
             }
             self.runner.emit(name, &data);
         }
-    }
-
-    fn requested(&self, id: &str, request: &RequestPermissionRequest) {
-        let mut data = event::requested(id, request);
-        self.titles.mark(&mut data["tool_call"]);
-        self.runner.emit(REQUESTED, &data);
-    }
-
-    fn resolved(&self, id: &str, outcome: &str, option_id: Option<&str>) {
-        self.runner
-            .emit(RESOLVED, &event::resolved(id, outcome, option_id));
     }
 }
 

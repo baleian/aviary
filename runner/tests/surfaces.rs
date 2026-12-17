@@ -5,7 +5,9 @@ mod support;
 
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use support::{Event, Home, Session, ending, names, prompt, runner, said, start};
+use support::{
+    Event, Home, PATIENCE, Running, Session, ending, names, prompt, runner, said, start,
+};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 
@@ -27,6 +29,25 @@ fn data(events: &[Event], name: &str) -> Vec<Value> {
 /// Returns the call's result, which the fake harness says, as JSON.
 fn answered(events: &[Event]) -> Value {
     serde_json::from_str(&said(events)).unwrap_or_else(|_| json!(said(events)))
+}
+
+/// Opens a call independently of the harness, so the turn can end while it waits.
+async fn open_call(runner: &Running, arguments: Value) -> UnixStream {
+    let socket = format!("/tmp/aviary-runner-{}.sock", runner.child.id().unwrap());
+    let mut call = UnixStream::connect(socket).await.unwrap();
+    call.write_all(format!("{arguments}\n").as_bytes())
+        .await
+        .unwrap();
+    call
+}
+
+async fn reply(call: UnixStream) -> Value {
+    let mut line = String::new();
+    tokio::time::timeout(PATIENCE, BufReader::new(call).read_line(&mut line))
+        .await
+        .unwrap()
+        .unwrap();
+    serde_json::from_str(&line).unwrap()
 }
 
 /// Starts a turn in which the agent draws.
@@ -156,16 +177,9 @@ async fn a_call_after_its_turn_draws_nothing() {
     let home = Home::new();
     let runner = start(runner(&home)).await;
     assert_eq!(said(&run(&runner, "t1", "say hi", true).await), "hi");
-    // The runner's socket, which the environment of the tests does not move
-    // from /tmp.
-    let socket = format!("/tmp/aviary-runner-{}.sock", runner.child.id().unwrap());
-    let mut call = UnixStream::connect(socket).await.unwrap();
     let ui = json!({"ui": "<a2ui>\nsurface(\"late\")\nroot = Text(\"Hi\")\n</a2ui>"});
-    call.write_all(format!("{ui}\n").as_bytes()).await.unwrap();
-    let mut reply = String::new();
-    BufReader::new(call).read_line(&mut reply).await.unwrap();
     assert_eq!(
-        serde_json::from_str::<Value>(&reply).unwrap(),
+        reply(open_call(&runner, ui).await).await,
         json!({"error": "No turn is running."})
     );
 }
@@ -180,15 +194,9 @@ async fn a_turn_that_does_not_draw_takes_no_call() {
             .await,
         StatusCode::NO_CONTENT
     );
-    // A command of the agent's that finds the runner's socket.
-    let socket = format!("/tmp/aviary-runner-{}.sock", runner.child.id().unwrap());
-    let mut call = UnixStream::connect(socket).await.unwrap();
     let ui = json!({"ui": "<a2ui>\nsurface(\"s\")\nroot = Text(\"Hi\")\n</a2ui>"});
-    call.write_all(format!("{ui}\n").as_bytes()).await.unwrap();
-    let mut reply = String::new();
-    BufReader::new(call).read_line(&mut reply).await.unwrap();
     assert_eq!(
-        serde_json::from_str::<Value>(&reply).unwrap(),
+        reply(open_call(&runner, ui).await).await,
         json!({"error": "The agent draws no surfaces in this turn."})
     );
     assert_eq!(runner.cancel("t1").await, StatusCode::NO_CONTENT);
@@ -326,6 +334,103 @@ async fn a_call_that_the_harness_cancels_ends_its_wait() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn disconnect_and_turn_end_cancel_a_wait_once_in_either_order() {
+    for (script, disconnect, terminal) in [
+        ("ask", true, "finished"),
+        ("ask", false, "finished"),
+        ("ask ; fail broken", false, "failed"),
+    ] {
+        let home = Home::new();
+        let runner = start(runner(&home)).await;
+        drawing(&runner, "t1", script).await;
+        let mut events = runner.follow("t1", 0).await;
+        events.until("approval.requested").await;
+        let call = open_call(&runner, json!({"ui": DRAFT, "waits": "mail"})).await;
+        let waiting = events.until("surface.waiting").await;
+        assert_eq!(waiting.data, json!({"id": "mail", "request": "2"}));
+        if disconnect {
+            drop(call);
+            assert_eq!(events.next().await.unwrap().name, "surface.cancelled");
+            runner.answer("t1", "1", "once").await;
+        } else {
+            runner.answer("t1", "1", "once").await;
+            assert_eq!(reply(call).await, json!({"error": "The turn has ended."}));
+        }
+        let rest = events.rest().await;
+        assert_eq!(ending(&rest).name, terminal);
+        runner
+            .answer_surface("t1", "2", json!({"text": "late"}))
+            .await;
+        let replay = runner.follow("t1", waiting.seq).await.rest().await;
+        assert_eq!(data(&replay, "surface.cancelled"), [waiting.data]);
+        assert!(data(&replay, "surface.answered").is_empty());
+        assert_eq!(ending(&replay), ending(&rest));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stopping_turn_takes_no_new_requests() {
+    let home = Home::new();
+    let runner = start(runner(&home)).await;
+    let call = json!({"ui": DRAFT, "waits": "mail"});
+    drawing(&runner, "t1", &format!("deaf ; ask ; ask ; show {call}")).await;
+    let mut events = runner.follow("t1", 0).await;
+    events.until("approval.requested").await;
+    runner.cancel("t1").await;
+    let rest = events.rest().await;
+    assert_eq!(
+        data(&rest, "approval.resolved"),
+        [json!({"id": "1", "outcome": "cancelled"})]
+    );
+    assert!(data(&rest, "approval.requested").is_empty());
+    assert!(data(&rest, "surface.waiting").is_empty());
+    assert_eq!(
+        said(&rest),
+        "cancelledcancellederror: The turn is not taking requests."
+    );
+    assert_eq!(ending(&rest).name, "finished");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancellation_and_answers_settle_each_request_once() {
+    let home = Home::new();
+    let runner = start(runner(&home)).await;
+    drawing(&runner, "t1", "ask 2").await;
+    let mut events = runner.follow("t1", 0).await;
+    events.until("approval.requested").await;
+    events.until("approval.requested").await;
+    let call = open_call(&runner, json!({"ui": DRAFT, "waits": "mail"})).await;
+    let waiting = events.until("surface.waiting").await;
+    tokio::join!(
+        runner.cancel("t1"),
+        runner.answer("t1", "1", "once"),
+        runner.answer_surface("t1", "3", json!({"text": "ok"})),
+    );
+    let rest = events.rest().await;
+    assert_eq!(ending(&rest).data["stop_reason"], "cancelled");
+    let approvals = data(&rest, "approval.resolved");
+    assert_eq!(approvals.len(), 2, "{rest:?}");
+    assert_eq!(approvals[1], json!({"id": "2", "outcome": "cancelled"}));
+    let selected = json!({"id": "1", "outcome": "selected", "option_id": "once"});
+    let cancelled = json!({"id": "1", "outcome": "cancelled"});
+    assert!(approvals[0] == selected || approvals[0] == cancelled);
+    let answers = data(&rest, "surface.answered");
+    let cancellations = data(&rest, "surface.cancelled");
+    assert_eq!(answers.len() + cancellations.len(), 1, "{rest:?}");
+    if answers.is_empty() {
+        assert_eq!(cancellations, [waiting.data]);
+        assert_eq!(reply(call).await, json!({"error": "The turn was stopped."}));
+    } else {
+        assert_eq!(
+            answers,
+            [json!({"id": "mail", "request": "3", "text": "ok"})]
+        );
+        assert_eq!(reply(call).await, json!({"text": r#"{"text":"ok"}"#}));
+    }
+    assert_eq!(runner.follow("t1", waiting.seq).await.rest().await, rest);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_turn_waits_on_one_surface_at_a_time() {
     let home = Home::new();
     let runner = start(runner(&home)).await;
@@ -335,17 +440,9 @@ async fn a_turn_waits_on_one_surface_at_a_time() {
     following.until("surface.waiting").await;
     // Another call that waits, as from a harness that calls tools in
     // parallel.
-    let socket = format!("/tmp/aviary-runner-{}.sock", runner.child.id().unwrap());
-    let mut other = UnixStream::connect(socket).await.unwrap();
-    let call = json!({"ui": "<a2ui>\nsurface(\"mail\", update=true)\n$/body = \"Hi\"\n</a2ui>", "waits": "mail"});
-    other
-        .write_all(format!("{call}\n").as_bytes())
-        .await
-        .unwrap();
-    let mut reply = String::new();
-    BufReader::new(other).read_line(&mut reply).await.unwrap();
+    let update = json!({"ui": "<a2ui>\nsurface(\"mail\", update=true)\n$/body = \"Hi\"\n</a2ui>", "waits": "mail"});
     assert_eq!(
-        serde_json::from_str::<Value>(&reply).unwrap(),
+        reply(open_call(&runner, update).await).await,
         json!({"error": "A call already waits on surface \"mail\": a turn waits on one surface at a time."})
     );
     runner
