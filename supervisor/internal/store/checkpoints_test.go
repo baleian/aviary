@@ -36,6 +36,15 @@ func (s supervisor) claim(id, writer uuid.UUID) store.TurnCheckpoint {
 	return claimed
 }
 
+func (s supervisor) finishRecord(id, writer uuid.UUID, outcome store.Outcome) store.Turn {
+	s.t.Helper()
+	ended, err := s.FinishTurnRecord(ctx, writer, s.record(id).Checkpoint, nil, outcome)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	return ended
+}
+
 func TestTurnCheckpoint(t *testing.T) {
 	t.Parallel()
 	st := open(t)
@@ -190,7 +199,7 @@ func TestTurnCheckpointWriterHandoff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	st.endAs(id, last.WriterID, store.Outcome{StopReason: "end_turn"})
+	st.finishRecord(id, last.WriterID, store.Outcome{StopReason: "end_turn"})
 	if _, err := other.SaveTurnCheckpoint(ctx, last.WriterID, last, 3, 3, edit("late")); !errors.Is(err, store.ErrChanged) {
 		t.Fatalf("save after end: %v", err)
 	}
@@ -319,7 +328,7 @@ func TestTurnCheckpointNotices(t *testing.T) {
 		t.Fatal(err)
 	}
 	expect(session)
-	st.endAs(id, writer, store.Outcome{})
+	st.finishRecord(id, writer, store.Outcome{})
 	expect(session)
 }
 

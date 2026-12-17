@@ -63,26 +63,8 @@ func (s *Store) SaveTurnRequest(ctx context.Context, writer uuid.UUID, from Turn
 	if err != nil {
 		return TurnCheckpoint{}, err
 	}
-	if request.ID == "" || request.ItemSeq < 1 || request.ItemSeq > next.count {
-		return TurnCheckpoint{}, errors.New("invalid turn request")
-	}
-	var changed int64
-	if request.Resolved {
-		changed, err = q.ResolveTurnRequest(ctx, db.ResolveTurnRequestParams{
-			TurnID: from.turnID, RequestID: request.ID, SurfaceID: request.Surface, ItemSeq: int32(request.ItemSeq),
-			ResolvedSeq: int64(seq), Cancelled: request.Cancelled,
-		})
-	} else {
-		changed, err = q.CreateTurnRequest(ctx, db.CreateTurnRequestParams{
-			TurnID: from.turnID, RequestID: request.ID, SurfaceID: request.Surface, ItemSeq: int32(request.ItemSeq),
-			RequestSeq: int64(seq), Request: request.Question,
-		})
-	}
-	if err != nil {
+	if err := saveRequest(ctx, q, next, seq, request); err != nil {
 		return TurnCheckpoint{}, err
-	}
-	if changed == 0 {
-		return TurnCheckpoint{}, ErrChanged
 	}
 	if err := q.UpdateRequestWait(ctx, from.turnID); err != nil {
 		return TurnCheckpoint{}, err
@@ -91,6 +73,32 @@ func (s *Store) SaveTurnRequest(ctx context.Context, writer uuid.UUID, from Turn
 		return TurnCheckpoint{}, err
 	}
 	return next, nil
+}
+
+func saveRequest(ctx context.Context, q *db.Queries, next TurnCheckpoint, seq uint64, request turnrecord.Request) error {
+	if request.ID == "" || request.ItemSeq < 1 || request.ItemSeq > next.count {
+		return errors.New("invalid turn request")
+	}
+	var changed int64
+	var err error
+	if request.Resolved {
+		changed, err = q.ResolveTurnRequest(ctx, db.ResolveTurnRequestParams{
+			TurnID: next.turnID, RequestID: request.ID, SurfaceID: request.Surface, ItemSeq: int32(request.ItemSeq),
+			ResolvedSeq: int64(seq), Cancelled: request.Cancelled,
+		})
+	} else {
+		changed, err = q.CreateTurnRequest(ctx, db.CreateTurnRequestParams{
+			TurnID: next.turnID, RequestID: request.ID, SurfaceID: request.Surface, ItemSeq: int32(request.ItemSeq),
+			RequestSeq: int64(seq), Request: request.Question,
+		})
+	}
+	if err != nil {
+		return err
+	}
+	if changed == 0 {
+		return ErrChanged
+	}
+	return nil
 }
 
 // AnsweredRequest returns the request this message already answered, or

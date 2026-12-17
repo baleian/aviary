@@ -413,8 +413,9 @@ type Usage struct {
 // installation share. Its guarantees hold when Supervisors call it
 // concurrently.
 //
-// Methods that read one record by ID return ErrNotFound if there is none. A
-// method whose context is done fails without effect.
+// Methods that read one record by ID return ErrNotFound if there is none.
+// A lost commit reply leaves the caller uncertain. Read the record again
+// before retrying a write.
 type Store struct {
 	pool    *pgxpool.Pool
 	queries *db.Queries

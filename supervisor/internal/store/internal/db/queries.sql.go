@@ -180,6 +180,7 @@ update turns set
                                   else cancelled_by_issuer end,
        cancelled_by_subject = case when cancel_requested_at is null then $2::text
                                    else cancelled_by_subject end,
+       record_revision = record_revision + case when cancel_requested_at is null then 1 else 0 end,
        cancel_requested_at = coalesce(cancel_requested_at, now())
 where id = $3 and ended_at is null
 returning id, session_id, seq, state, created_at, dispatched_at, started_at, cancel_requested_at, ended_at, waiting_since, waited, stop_reason, failure_reason, failure_message, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens, sender_issuer, sender_subject, recorded_at, record_incomplete, forgotten_at, forgotten_after, cancelled_by_issuer, cancelled_by_subject, failure_data, waiting_event, waiting_request, recorded_seq, last_output_seq, writer_id, record_revision, execution_id, outcome_unknown, control_deadline, stop_control_seq
@@ -1417,32 +1418,50 @@ func (q *Queries) EndSession(ctx context.Context, arg EndSessionParams) (Session
 }
 
 const endTurn = `-- name: EndTurn :one
-with ending as (
-    select case
-               when cancel_requested_at is not null and $3::text in ('', 'cancelled') then 'cancelled'
-               when $3::text <> '' then 'completed'
+with parent as (
+    select s.id from sessions s join turns t on t.session_id = s.id
+    where t.id = $16 for no key update of s
+), ending as (
+    select t.id, $4::bool and t.failure_reason is not null as keep_failure,
+           case
+               when t.cancel_requested_at is not null and $6::text in ('', 'cancelled') then 'cancelled'
+               when $6::text <> '' then 'completed'
                else 'failed'
            end as state
-    from turns where id = $13 and ended_at is null
-      and writer_id = $14::uuid
-    for no key update
+    from turns t join parent on parent.id = t.session_id
+    where t.id = $16 and t.ended_at is null and t.writer_id = $17::uuid
+      and t.recorded_seq = $18::bigint
+      and (t.last_output_seq = $2::bigint or t.recorded_seq < $2::bigint)
+      and ($3::bigint is null or t.record_revision = $3)
+      and (t.state = 'running' or (t.state = 'dispatching' and $1::bigint = 0
+           and $6::text = '' and not $4::bool))
+    for no key update of t
 )
-update turns set ended_at = now(), state = ending.state, control_deadline = null, stop_control_seq = null,
-       outcome_unknown = $1::bool, record_incomplete = turns.record_incomplete or $2::bool,
-       stop_reason = nullif($3::text, ''),
-       total_tokens = $4, input_tokens = $5, output_tokens = $6,
-       thought_tokens = $7, cached_read_tokens = $8, cached_write_tokens = $9,
-       failure_reason = case when ending.state = 'failed' then $10::text end,
-       failure_message = case when ending.state = 'failed' then nullif($11::text, '') end,
-       failure_data = case when ending.state = 'failed' then $12::jsonb end,
-       waited = turns.waited + coalesce(extract(epoch from now() - turns.waiting_since), 0)::float8,
+update turns set ended_at = statement_timestamp(), state = ending.state, control_deadline = null, stop_control_seq = null,
+       writer_id = null, record_revision = turns.record_revision + 1,
+       recorded_seq = $1::bigint, last_output_seq = $2::bigint,
+       recorded_at = case when $3::bigint is not null then statement_timestamp() end,
+       outcome_unknown = $4::bool, record_incomplete = turns.record_incomplete or $5::bool,
+       stop_reason = nullif($6::text, ''),
+       total_tokens = $7, input_tokens = $8, output_tokens = $9,
+       thought_tokens = $10, cached_read_tokens = $11, cached_write_tokens = $12,
+       failure_reason = case when ending.keep_failure then turns.failure_reason
+                             when ending.state = 'failed' or $4::bool then $13::text end,
+       failure_message = case when ending.keep_failure then turns.failure_message
+                              when ending.state = 'failed' or $4::bool then nullif($14::text, '') end,
+       failure_data = case when ending.keep_failure then turns.failure_data
+                           when ending.state = 'failed' or $4::bool then $15::jsonb end,
+       waited = turns.waited + coalesce(extract(epoch from statement_timestamp() - turns.waiting_since), 0)::float8,
        waiting_since = null, waiting_request = null, waiting_event = null
 from ending
-where turns.id = $13 and turns.ended_at is null
+where turns.id = ending.id and turns.ended_at is null
 returning turns.id, turns.session_id, turns.seq, turns.state, turns.created_at, turns.dispatched_at, turns.started_at, turns.cancel_requested_at, turns.ended_at, turns.waiting_since, turns.waited, turns.stop_reason, turns.failure_reason, turns.failure_message, turns.total_tokens, turns.input_tokens, turns.output_tokens, turns.thought_tokens, turns.cached_read_tokens, turns.cached_write_tokens, turns.sender_issuer, turns.sender_subject, turns.recorded_at, turns.record_incomplete, turns.forgotten_at, turns.forgotten_after, turns.cancelled_by_issuer, turns.cancelled_by_subject, turns.failure_data, turns.waiting_event, turns.waiting_request, turns.recorded_seq, turns.last_output_seq, turns.writer_id, turns.record_revision, turns.execution_id, turns.outcome_unknown, turns.control_deadline, turns.stop_control_seq
 `
 
 type EndTurnParams struct {
+	Through           int64
+	LastOutput        int64
+	Revision          *int64
 	Unknown           bool
 	Incomplete        bool
 	StopReason        string
@@ -1457,12 +1476,17 @@ type EndTurnParams struct {
 	Data              []byte
 	ID                uuid.UUID
 	Writer            uuid.UUID
+	PreviousSeq       int64
 }
 
-// Decide cancellation on the locked row. The usage trigger must see the
-// winning outcome's tokens in the update that sets ended_at.
+// The usage trigger updates the session. Lock it first, then decide
+// cancellation from the locked turn. Only the stream-only writer leaves
+// recorded_at empty for RecordTurn.
 func (q *Queries) EndTurn(ctx context.Context, arg EndTurnParams) (Turn, error) {
 	row := q.db.QueryRow(ctx, endTurn,
+		arg.Through,
+		arg.LastOutput,
+		arg.Revision,
 		arg.Unknown,
 		arg.Incomplete,
 		arg.StopReason,
@@ -1477,6 +1501,7 @@ func (q *Queries) EndTurn(ctx context.Context, arg EndTurnParams) (Turn, error) 
 		arg.Data,
 		arg.ID,
 		arg.Writer,
+		arg.PreviousSeq,
 	)
 	var i Turn
 	err := row.Scan(
@@ -2257,29 +2282,6 @@ func (q *Queries) GetTurnAnswer(ctx context.Context, arg GetTurnAnswerParams) (G
 	row := q.db.QueryRow(ctx, getTurnAnswer, arg.TurnID, arg.MessageID)
 	var i GetTurnAnswerRow
 	err := row.Scan(&i.RequestID, &i.AnswerHash)
-	return i, err
-}
-
-const getTurnCheckpoint = `-- name: GetTurnCheckpoint :one
-select writer_id, record_revision, recorded_seq, last_output_seq from turns where id = $1
-`
-
-type GetTurnCheckpointRow struct {
-	WriterID       *uuid.UUID
-	RecordRevision int64
-	RecordedSeq    int64
-	LastOutputSeq  int64
-}
-
-func (q *Queries) GetTurnCheckpoint(ctx context.Context, id uuid.UUID) (GetTurnCheckpointRow, error) {
-	row := q.db.QueryRow(ctx, getTurnCheckpoint, id)
-	var i GetTurnCheckpointRow
-	err := row.Scan(
-		&i.WriterID,
-		&i.RecordRevision,
-		&i.RecordedSeq,
-		&i.LastOutputSeq,
-	)
 	return i, err
 }
 
@@ -4637,10 +4639,10 @@ func (q *Queries) ReplaceProvider(ctx context.Context, arg ReplaceProviderParams
 }
 
 const requestStop = `-- name: RequestStop :one
-update turns set failure_reason = $1::text, failure_message = $2::text,
-       control_deadline = $3::timestamptz, stop_control_seq = $4::bigint,
+update turns set failure_reason = $1::text, failure_message = $2::text, failure_data = $3::jsonb,
+       control_deadline = $4::timestamptz, stop_control_seq = $5::bigint,
        record_revision = record_revision + 1
-where id = $5 and writer_id = $6::uuid and record_revision = $7
+where id = $6 and writer_id = $7::uuid and record_revision = $8
   and state = 'running' and ended_at is null and failure_reason is null
 returning record_revision
 `
@@ -4648,6 +4650,7 @@ returning record_revision
 type RequestStopParams struct {
 	Reason     string
 	Message    string
+	Data       []byte
 	Deadline   time.Time
 	ControlSeq int64
 	ID         uuid.UUID
@@ -4659,6 +4662,7 @@ func (q *Queries) RequestStop(ctx context.Context, arg RequestStopParams) (int64
 	row := q.db.QueryRow(ctx, requestStop,
 		arg.Reason,
 		arg.Message,
+		arg.Data,
 		arg.Deadline,
 		arg.ControlSeq,
 		arg.ID,
@@ -5357,29 +5361,56 @@ func (q *Queries) SpaceAtespaces(ctx context.Context) ([]string, error) {
 }
 
 const startTurn = `-- name: StartTurn :one
-update turns set started_at = now(), record_revision = record_revision + 1
-where id = $1 and state = 'running' and started_at is null and ended_at is null
-  and writer_id = $2::uuid
-returning session_id, seq, coalesce(extract(epoch from now() - dispatched_at), 0)::float8 as startup
+with parent as (
+    select s.id from sessions s join turns t on t.session_id = s.id
+    where t.id = $3 for no key update of s
+)
+update turns set started_at = statement_timestamp(), record_revision = record_revision + 1,
+       recorded_seq = $1::bigint, last_output_seq = $2::bigint
+from parent
+where turns.id = $3 and turns.session_id = parent.id and state = 'running'
+  and started_at is null and ended_at is null and failure_reason is null
+  and writer_id = $4::uuid and recorded_seq = $5::bigint
+  and (last_output_seq = $2::bigint or recorded_seq < $2::bigint)
+  and ($6::bigint is null or record_revision = $6)
+returning turns.session_id, turns.seq, turns.record_revision,
+          coalesce(extract(epoch from statement_timestamp() - dispatched_at), 0)::float8 as startup
 `
 
 type StartTurnParams struct {
-	TurnID uuid.UUID
-	Writer uuid.UUID
+	Through     int64
+	LastOutput  int64
+	TurnID      uuid.UUID
+	Writer      uuid.UUID
+	PreviousSeq int64
+	Revision    *int64
 }
 
 type StartTurnRow struct {
-	SessionID uuid.UUID
-	Seq       int32
-	Startup   float64
+	SessionID      uuid.UUID
+	Seq            int32
+	RecordRevision int64
+	Startup        float64
 }
 
-// Records that the harness is ready for the message, and returns the seconds
-// since dispatch. It returns no row if the turn had already started.
+// Lock the session before the turn and its predecessors. The stream-only
+// writer has no revision and can only start a turn without a checkpoint.
 func (q *Queries) StartTurn(ctx context.Context, arg StartTurnParams) (StartTurnRow, error) {
-	row := q.db.QueryRow(ctx, startTurn, arg.TurnID, arg.Writer)
+	row := q.db.QueryRow(ctx, startTurn,
+		arg.Through,
+		arg.LastOutput,
+		arg.TurnID,
+		arg.Writer,
+		arg.PreviousSeq,
+		arg.Revision,
+	)
 	var i StartTurnRow
-	err := row.Scan(&i.SessionID, &i.Seq, &i.Startup)
+	err := row.Scan(
+		&i.SessionID,
+		&i.Seq,
+		&i.RecordRevision,
+		&i.Startup,
+	)
 	return i, err
 }
 
@@ -5468,6 +5499,30 @@ update sessions set root_id = null where root_id = $1
 // Leaves the sessions of the session's chain without it as their first.
 func (q *Queries) UprootSessions(ctx context.Context, id *uuid.UUID) error {
 	_, err := q.db.Exec(ctx, uprootSessions, id)
+	return err
+}
+
+const upsertTurnItems = `-- name: UpsertTurnItems :exec
+insert into turn_items (turn_id, seq, item, message_id)
+select $1::uuid, unnest($2::integer[]), unnest($3::json[]), unnest($4::text[])
+on conflict (turn_id, seq) do update set item = excluded.item, message_id = excluded.message_id
+`
+
+type UpsertTurnItemsParams struct {
+	TurnID     uuid.UUID
+	Seqs       []int32
+	Items      [][]byte
+	MessageIds []string
+}
+
+// The start or end update has already claimed this version in the same transaction.
+func (q *Queries) UpsertTurnItems(ctx context.Context, arg UpsertTurnItemsParams) error {
+	_, err := q.db.Exec(ctx, upsertTurnItems,
+		arg.TurnID,
+		arg.Seqs,
+		arg.Items,
+		arg.MessageIds,
+	)
 	return err
 }
 

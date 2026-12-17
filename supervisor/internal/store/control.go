@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -65,7 +66,8 @@ type StopDecision struct {
 // The target remains available for inspection after confirmation times out.
 func (s *Store) RequestStop(ctx context.Context, from TurnCheckpoint, stop StopDecision) (TurnCheckpoint, error) {
 	return from.advanced(s.queries.RequestStop(ctx, db.RequestStopParams{
-		ID: from.turnID, Writer: from.WriterID, Revision: from.revision, Reason: stop.Failure.Reason, Message: stop.Failure.Message,
+		ID: from.turnID, Writer: from.WriterID, Revision: from.revision,
+		Reason: stop.Failure.Reason, Message: strings.ReplaceAll(stop.Failure.Message, "\x00", ""), Data: withoutNUL(stop.Failure.Data),
 		ControlSeq: stop.ControlSeq, Deadline: stop.Deadline,
 	}))
 }

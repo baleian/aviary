@@ -355,15 +355,9 @@ func (s *Store) FollowTurn(ctx context.Context, turnID uuid.UUID) (FollowedTurn,
 		return FollowedTurn{}, ErrTurnEnded
 	}
 	followed := FollowedTurn{Clock: clockOf(row.Turn),
-		Checkpoint: TurnCheckpoint{
-			turnID: turnID, revision: row.Turn.RecordRevision, count: int(row.ItemCount),
-			RecordedSeq: uint64(row.Turn.RecordedSeq), LastOutputSeq: uint64(row.Turn.LastOutputSeq),
-		},
-		Turn: turn, AgentID: row.AgentID, Harness: row.Harness, Instructions: row.Instructions, Model: row.Model,
+		Checkpoint: checkpointOf(row.Turn, int(row.ItemCount)),
+		Turn:       turn, AgentID: row.AgentID, Harness: row.Harness, Instructions: row.Instructions, Model: row.Model,
 		Atespace: row.Atespace, Dispatched: seconds(row.Dispatched),
-	}
-	if row.Turn.WriterID != nil {
-		followed.Checkpoint.WriterID = *row.Turn.WriterID
 	}
 	if row.Sandbox != nil {
 		followed.Sandbox = *row.Sandbox
@@ -527,6 +521,9 @@ func forget(ctx context.Context, q *db.Queries, turn db.StartTurnRow, remembered
 		if err != nil {
 			return err
 		}
+		if seq >= turn.Seq {
+			return nil
+		}
 		after = seq
 		if remembered.Left {
 			var request *string
@@ -637,26 +634,11 @@ func (s *Store) SandboxOrigin(ctx context.Context, sessionID uuid.UUID) (origin 
 // StartTurn records the first report of harness readiness and what the
 // harness remembers together. Replaying the report changes neither.
 func (s *Store) StartTurn(ctx context.Context, turnID, writer uuid.UUID, remembered *Remembered) (time.Duration, bool, error) {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return 0, false, err
-	}
-	defer tx.Rollback(ctx)
-	q := s.queries.WithTx(tx)
-	turn, err := q.StartTurn(ctx, db.StartTurnParams{TurnID: turnID, Writer: writer})
-	if errors.Is(err, pgx.ErrNoRows) {
+	turn, err := s.startTurn(ctx, db.StartTurnParams{TurnID: turnID, Writer: writer}, db.UpsertTurnItemsParams{}, remembered)
+	if errors.Is(err, ErrChanged) {
 		return 0, false, nil
 	}
-	if err != nil {
-		return 0, false, err
-	}
-	if err := forget(ctx, q, turn, remembered); err != nil {
-		return 0, false, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return 0, false, err
-	}
-	return seconds(turn.Startup), true, nil
+	return seconds(turn.Startup), err == nil, err
 }
 
 // TurnHarness returns the harness of the turn's agent, or ErrNotFound if
@@ -771,22 +753,27 @@ type Outcome struct {
 
 // EndTurn records the outcome and counts the usage once. A cancellation
 // takes precedence unless the harness stopped for a reason of its own.
-// It reports false if the turn is gone, has ended or has another writer.
+// It reports false for a missing, ended, checkpointed or differently owned turn.
 func (s *Store) EndTurn(ctx context.Context, turnID, writer uuid.UUID, outcome Outcome) (Turn, bool, error) {
-	params := db.EndTurnParams{ID: turnID, Writer: writer, StopReason: outcome.StopReason, Unknown: outcome.Unknown, Incomplete: outcome.Incomplete}
-	if outcome.StopReason == "" {
-		params.Reason = outcome.Failure.Reason
-		params.Message = strings.ReplaceAll(outcome.Failure.Message, "\x00", "")
-		params.Data = withoutNUL(outcome.Failure.Data)
-	} else if usage := outcome.Usage; usage != nil {
-		params.TotalTokens, params.InputTokens, params.OutputTokens = &usage.TotalTokens, &usage.InputTokens, &usage.OutputTokens
-		params.ThoughtTokens, params.CachedReadTokens, params.CachedWriteTokens = usage.ThoughtTokens, usage.CachedReadTokens, usage.CachedWriteTokens
-	}
-	row, err := s.queries.EndTurn(ctx, params)
+	row, err := s.queries.EndTurn(ctx, endParams(turnID, writer, outcome))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Turn{}, false, nil
 	}
 	return turnFrom(row), err == nil, err
+}
+
+func endParams(turnID, writer uuid.UUID, outcome Outcome) db.EndTurnParams {
+	params := db.EndTurnParams{ID: turnID, Writer: writer, StopReason: outcome.StopReason, Unknown: outcome.Unknown, Incomplete: outcome.Incomplete}
+	if outcome.StopReason == "" || outcome.Unknown {
+		params.Reason = outcome.Failure.Reason
+		params.Message = strings.ReplaceAll(outcome.Failure.Message, "\x00", "")
+		params.Data = withoutNUL(outcome.Failure.Data)
+	}
+	if usage := outcome.Usage; outcome.StopReason != "" && usage != nil {
+		params.TotalTokens, params.InputTokens, params.OutputTokens = &usage.TotalTokens, &usage.InputTokens, &usage.OutputTokens
+		params.ThoughtTokens, params.CachedReadTokens, params.CachedWriteTokens = usage.ThoughtTokens, usage.CachedReadTokens, usage.CachedWriteTokens
+	}
+	return params
 }
 
 func turnFrom(row db.Turn) Turn {

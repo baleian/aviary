@@ -698,9 +698,6 @@ select name from people where issuer = @issuer and subject = @subject;
 -- name: GetTurnMessage :one
 select message from turn_messages where turn_id = @turn_id;
 
--- name: GetTurnCheckpoint :one
-select writer_id, record_revision, recorded_seq, last_output_seq from turns where id = @id;
-
 -- name: ListCheckpointItems :many
 select seq, item, message_id from turn_items where turn_id = @turn_id order by seq;
 
@@ -767,7 +764,7 @@ select exists (select 1 from turns where session_id = @session_id and state = 'r
                and ended_at is null and failure_reason is not null);
 
 -- name: RequestStop :one
-update turns set failure_reason = @reason::text, failure_message = @message::text,
+update turns set failure_reason = @reason::text, failure_message = @message::text, failure_data = sqlc.narg(data)::jsonb,
        control_deadline = @deadline::timestamptz, stop_control_seq = @control_seq::bigint,
        record_revision = record_revision + 1
 where id = @id and writer_id = @writer::uuid and record_revision = @revision
@@ -791,6 +788,12 @@ with advanced as (
     on conflict (turn_id, seq) do update set item = excluded.item, message_id = excluded.message_id
 )
 select record_revision from advanced;
+
+-- name: UpsertTurnItems :exec
+-- The start or end update has already claimed this version in the same transaction.
+insert into turn_items (turn_id, seq, item, message_id)
+select @turn_id::uuid, unnest(@seqs::integer[]), unnest(@items::json[]), unnest(@message_ids::text[])
+on conflict (turn_id, seq) do update set item = excluded.item, message_id = excluded.message_id;
 
 -- name: ListCheckpointRequests :many
 select * from turn_requests where turn_id = @turn_id order by request_seq;
@@ -1073,12 +1076,22 @@ left join turns on turns.session_id = sessions.id and turns.ended_at is null and
 where sessions.id = @session_id;
 
 -- name: StartTurn :one
--- Records that the harness is ready for the message, and returns the seconds
--- since dispatch. It returns no row if the turn had already started.
-update turns set started_at = now(), record_revision = record_revision + 1
-where id = @turn_id and state = 'running' and started_at is null and ended_at is null
-  and writer_id = @writer::uuid
-returning session_id, seq, coalesce(extract(epoch from now() - dispatched_at), 0)::float8 as startup;
+-- Lock the session before the turn and its predecessors. The stream-only
+-- writer has no revision and can only start a turn without a checkpoint.
+with parent as (
+    select s.id from sessions s join turns t on t.session_id = s.id
+    where t.id = @turn_id for no key update of s
+)
+update turns set started_at = statement_timestamp(), record_revision = record_revision + 1,
+       recorded_seq = @through::bigint, last_output_seq = @last_output::bigint
+from parent
+where turns.id = @turn_id and turns.session_id = parent.id and state = 'running'
+  and started_at is null and ended_at is null and failure_reason is null
+  and writer_id = @writer::uuid and recorded_seq = @previous_seq::bigint
+  and (last_output_seq = @last_output::bigint or recorded_seq < @last_output::bigint)
+  and (sqlc.narg(revision)::bigint is null or record_revision = sqlc.narg(revision))
+returning turns.session_id, turns.seq, turns.record_revision,
+          coalesce(extract(epoch from statement_timestamp() - dispatched_at), 0)::float8 as startup;
 
 -- name: TurnSeq :one
 -- Returns the sequence number of the session's turn.
@@ -1154,6 +1167,7 @@ update turns set
                                   else cancelled_by_issuer end,
        cancelled_by_subject = case when cancel_requested_at is null then sqlc.narg(by_subject)::text
                                    else cancelled_by_subject end,
+       record_revision = record_revision + case when cancel_requested_at is null then 1 else 0 end,
        cancel_requested_at = coalesce(cancel_requested_at, now())
 where id = @id and ended_at is null
 returning *;
@@ -1171,30 +1185,46 @@ where state = 'queued'
 returning *;
 
 -- name: EndTurn :one
--- Decide cancellation on the locked row. The usage trigger must see the
--- winning outcome's tokens in the update that sets ended_at.
-with ending as (
-    select case
-               when cancel_requested_at is not null and @stop_reason::text in ('', 'cancelled') then 'cancelled'
+-- The usage trigger updates the session. Lock it first, then decide
+-- cancellation from the locked turn. Only the stream-only writer leaves
+-- recorded_at empty for RecordTurn.
+with parent as (
+    select s.id from sessions s join turns t on t.session_id = s.id
+    where t.id = @id for no key update of s
+), ending as (
+    select t.id, @unknown::bool and t.failure_reason is not null as keep_failure,
+           case
+               when t.cancel_requested_at is not null and @stop_reason::text in ('', 'cancelled') then 'cancelled'
                when @stop_reason::text <> '' then 'completed'
                else 'failed'
            end as state
-    from turns where id = @id and ended_at is null
-      and writer_id = @writer::uuid
-    for no key update
+    from turns t join parent on parent.id = t.session_id
+    where t.id = @id and t.ended_at is null and t.writer_id = @writer::uuid
+      and t.recorded_seq = @previous_seq::bigint
+      and (t.last_output_seq = @last_output::bigint or t.recorded_seq < @last_output::bigint)
+      and (sqlc.narg(revision)::bigint is null or t.record_revision = sqlc.narg(revision))
+      and (t.state = 'running' or (t.state = 'dispatching' and @through::bigint = 0
+           and @stop_reason::text = '' and not @unknown::bool))
+    for no key update of t
 )
-update turns set ended_at = now(), state = ending.state, control_deadline = null, stop_control_seq = null,
+update turns set ended_at = statement_timestamp(), state = ending.state, control_deadline = null, stop_control_seq = null,
+       writer_id = null, record_revision = turns.record_revision + 1,
+       recorded_seq = @through::bigint, last_output_seq = @last_output::bigint,
+       recorded_at = case when sqlc.narg(revision)::bigint is not null then statement_timestamp() end,
        outcome_unknown = @unknown::bool, record_incomplete = turns.record_incomplete or @incomplete::bool,
        stop_reason = nullif(@stop_reason::text, ''),
        total_tokens = @total_tokens, input_tokens = @input_tokens, output_tokens = @output_tokens,
        thought_tokens = @thought_tokens, cached_read_tokens = @cached_read_tokens, cached_write_tokens = @cached_write_tokens,
-       failure_reason = case when ending.state = 'failed' then @reason::text end,
-       failure_message = case when ending.state = 'failed' then nullif(@message::text, '') end,
-       failure_data = case when ending.state = 'failed' then sqlc.narg(data)::jsonb end,
-       waited = turns.waited + coalesce(extract(epoch from now() - turns.waiting_since), 0)::float8,
+       failure_reason = case when ending.keep_failure then turns.failure_reason
+                             when ending.state = 'failed' or @unknown::bool then @reason::text end,
+       failure_message = case when ending.keep_failure then turns.failure_message
+                              when ending.state = 'failed' or @unknown::bool then nullif(@message::text, '') end,
+       failure_data = case when ending.keep_failure then turns.failure_data
+                           when ending.state = 'failed' or @unknown::bool then sqlc.narg(data)::jsonb end,
+       waited = turns.waited + coalesce(extract(epoch from statement_timestamp() - turns.waiting_since), 0)::float8,
        waiting_since = null, waiting_request = null, waiting_event = null
 from ending
-where turns.id = @id and turns.ended_at is null
+where turns.id = ending.id and turns.ended_at is null
 returning turns.*;
 
 -- name: ListSpaces :many

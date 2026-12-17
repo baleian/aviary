@@ -26,8 +26,9 @@ type TurnCheckpoint struct {
 	LastOutputSeq uint64
 }
 
-// TurnRecord holds the items and requests at one checkpoint.
+// TurnRecord holds the outcome, items and requests at one checkpoint.
 type TurnRecord struct {
+	Turn       Turn
 	Checkpoint TurnCheckpoint
 	Items      []turnrecord.Item
 	Requests   []turnrecord.Request
@@ -41,7 +42,7 @@ func (s *Store) ReadTurnCheckpoint(ctx context.Context, turnID uuid.UUID) (TurnR
 	}
 	defer tx.Rollback(ctx)
 	queries := s.queries.WithTx(tx)
-	row, err := queries.GetTurnCheckpoint(ctx, turnID)
+	row, err := queries.GetTurn(ctx, turnID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return TurnRecord{}, ErrNotFound
 	}
@@ -59,13 +60,6 @@ func (s *Store) ReadTurnCheckpoint(ctx context.Context, turnID uuid.UUID) (TurnR
 	if err := tx.Commit(ctx); err != nil {
 		return TurnRecord{}, err
 	}
-	checkpoint := TurnCheckpoint{
-		turnID: turnID, revision: row.RecordRevision, count: len(rows),
-		RecordedSeq: uint64(row.RecordedSeq), LastOutputSeq: uint64(row.LastOutputSeq),
-	}
-	if row.WriterID != nil {
-		checkpoint.WriterID = *row.WriterID
-	}
 	items := make([]turnrecord.Item, len(rows))
 	for i, row := range rows {
 		items[i] = turnrecord.Item{Seq: int(row.Seq), Item: row.Item, MessageID: row.MessageID}
@@ -74,7 +68,18 @@ func (s *Store) ReadTurnCheckpoint(ctx context.Context, turnID uuid.UUID) (TurnR
 	if err != nil {
 		return TurnRecord{}, err
 	}
-	return TurnRecord{Checkpoint: checkpoint, Items: items, Requests: asked}, nil
+	return TurnRecord{Turn: turnFrom(row), Checkpoint: checkpointOf(row, len(items)), Items: items, Requests: asked}, nil
+}
+
+func checkpointOf(row db.Turn, count int) TurnCheckpoint {
+	c := TurnCheckpoint{
+		turnID: row.ID, revision: row.RecordRevision, count: count,
+		RecordedSeq: uint64(row.RecordedSeq), LastOutputSeq: uint64(row.LastOutputSeq),
+	}
+	if row.WriterID != nil {
+		c.WriterID = *row.WriterID
+	}
+	return c
 }
 
 func optionalWriter(id uuid.UUID) *uuid.UUID {
@@ -147,28 +152,51 @@ func (s *Store) SaveTurnCheckpoint(ctx context.Context, writer uuid.UUID, from T
 }
 
 func saveTurnCheckpoint(ctx context.Context, queries *db.Queries, writer uuid.UUID, from TurnCheckpoint, through, lastOutput uint64, changes []turnrecord.Item) (TurnCheckpoint, error) {
-	if writer == uuid.Nil || writer != from.WriterID {
-		return TurnCheckpoint{}, ErrChanged
+	next, items, err := from.prepare(writer, &TurnProgress{Through: through, LastOutput: lastOutput, Items: changes})
+	if err != nil {
+		return TurnCheckpoint{}, err
 	}
-	if through <= from.RecordedSeq || through > math.MaxInt64 || lastOutput > through ||
-		(lastOutput != from.LastOutputSeq && lastOutput <= from.RecordedSeq) {
-		return TurnCheckpoint{}, errors.New("invalid turn checkpoint position")
-	}
-	params := db.SaveTurnCheckpointParams{
+	return next.advanced(queries.SaveTurnCheckpoint(ctx, db.SaveTurnCheckpointParams{
 		ID: from.turnID, Writer: writer, Revision: from.revision, PreviousSeq: int64(from.RecordedSeq),
 		Through: int64(through), LastOutput: int64(lastOutput),
-		Seqs: make([]int32, len(changes)), Items: make([][]byte, len(changes)), MessageIds: make([]string, len(changes)),
+		Seqs: items.Seqs, Items: items.Items, MessageIds: items.MessageIds,
+	}))
+}
+
+// TurnProgress covers the runner events after a checkpoint, including
+// edits to earlier items. Session-only events advance Through alone.
+type TurnProgress struct {
+	Through, LastOutput uint64
+	Items               []turnrecord.Item
+}
+
+func (from TurnCheckpoint) prepare(writer uuid.UUID, progress *TurnProgress) (TurnCheckpoint, db.UpsertTurnItemsParams, error) {
+	var items db.UpsertTurnItemsParams
+	if writer == uuid.Nil || writer != from.WriterID {
+		return TurnCheckpoint{}, items, ErrChanged
+	}
+	if progress == nil {
+		return from, items, nil
+	}
+	through, lastOutput := progress.Through, progress.LastOutput
+	if through <= from.RecordedSeq || through > math.MaxInt64 || lastOutput > through ||
+		(lastOutput != from.LastOutputSeq && lastOutput <= from.RecordedSeq) {
+		return TurnCheckpoint{}, items, errors.New("invalid turn checkpoint position")
+	}
+	n := len(progress.Items)
+	items = db.UpsertTurnItemsParams{
+		TurnID: from.turnID, Seqs: make([]int32, n), Items: make([][]byte, n), MessageIds: make([]string, n),
 	}
 	// Edits can skip old positions. New items must extend the record without gaps.
 	var previous int
-	for i, change := range changes {
+	for i, change := range progress.Items {
 		if change.Seq <= previous || change.Seq > from.count+1 || change.Seq > math.MaxInt32 {
-			return TurnCheckpoint{}, fmt.Errorf("invalid turn item position %d", change.Seq)
+			return TurnCheckpoint{}, items, fmt.Errorf("invalid turn item position %d", change.Seq)
 		}
 		previous = change.Seq
 		from.count = max(from.count, change.Seq)
-		params.Seqs[i], params.Items[i], params.MessageIds[i] = int32(change.Seq), change.Item, change.MessageID
+		items.Seqs[i], items.Items[i], items.MessageIds[i] = int32(change.Seq), change.Item, change.MessageID
 	}
 	from.RecordedSeq, from.LastOutputSeq = through, lastOutput
-	return from.advanced(queries.SaveTurnCheckpoint(ctx, params))
+	return from, items, nil
 }
