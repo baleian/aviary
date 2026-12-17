@@ -93,6 +93,9 @@ func TestARunnerIsGivenATurn(t *testing.T) {
 		t.Fatalf("Start during another turn = %v, want ErrBusy", err)
 	}
 	turn.Tell("finished", map[string]string{"stop_reason": "end_turn"})
+	if err := runner.Start(ctx, first, Turn{Prompt: said("changed")}); !errors.Is(err, ErrBusy) {
+		t.Fatalf("Start with changed input = %v, want ErrBusy", err)
+	}
 	if err := runner.Start(ctx, second, Turn{Prompt: said("and then")}); err != nil {
 		t.Fatal(err)
 	}

@@ -24,7 +24,7 @@ time = { version = "0.3.55", default-features = false, features = ["std"] }
 tokio = { version = "1.54.1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-util = { version = "0.7.20", features = ["compat", "io", "io-util"] }
 tower-http = { version = "0.7.1", default-features = false, features = ["fs"] }
-uuid = { version = "1.29.2", features = ["serde"] }
+uuid = { version = "1.29.2", features = ["serde", "v4"] }
 walkdir = "2.5.1"
 zip = { version = "9.8.2", default-features = false, features = ["deflate-flate2-zlib-rs", "time"] }
 

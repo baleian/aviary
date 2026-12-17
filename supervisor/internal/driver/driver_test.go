@@ -866,10 +866,7 @@ func TestATurnThatAnotherSupervisorHasTakenIsNotRecordedAgain(t *testing.T) {
 	}
 }
 
-// A runner that still runs a turn that the store records as ended, such as one
-// that a snapshot kept, stops it when it is given the next turn, which then
-// runs.
-func TestARunnerStopsATurnThatWasLeftBehind(t *testing.T) {
+func TestARefusedStartWaitsForTheOtherTurnToEnd(t *testing.T) {
 	i := install(t)
 	driver, _ := i.supervisor()
 	session := i.session(store.Agent{})
@@ -884,8 +881,8 @@ func TestARunnerStopsATurnThatWasLeftBehind(t *testing.T) {
 	}
 	behind := i.service.Turn(t)
 	next := i.send(driver, session, "and then")
-	behind.Stopped(t)
-	behind.Tell("finished", map[string]string{"stop_reason": "cancelled"})
+	i.eventually("the runner refuses the next start", behind.RefusedStart)
+	behind.Tell("finished", finished)
 	then := i.service.Turn(t)
 	if then.ID != next.ID.String() {
 		t.Fatalf("the runner was given %s, want the next turn %s", then.ID, next.ID)

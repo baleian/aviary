@@ -18,11 +18,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::sync::{oneshot, watch};
 
+use crate::control::{Execution, Input};
 use crate::event;
 use crate::mcp;
 use crate::resources;
 use crate::show::Reply;
 use crate::surfaces::{self, Acted, Show};
+
+mod execution;
+pub use execution::Outcome;
+use execution::{Blocked, Reservation};
 
 // The events that start and end a turn.
 pub const STARTED: &str = "started";
@@ -105,9 +110,8 @@ pub struct Order {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Before {
     pub turn: String,
-    /// Set if the turn had not ended when the next one came, as when the
-    /// sandbox went back to a snapshot taken while it ran, so that the
-    /// runner stopped it: the harness has the turn up to there.
+    /// The harness remembers only part of this turn, as when the sandbox
+    /// came back with just the files of a turn that was still running.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub left: bool,
     /// The oldest unanswered approval or surface request then, if any.
@@ -129,31 +133,33 @@ pub struct Event {
     pub data: String,
 }
 
-pub enum Next {
-    Event(Event),
-    /// No new event yet, and the turn has not ended.
-    Later,
-    Over,
-}
-
 /// The state shared by the HTTP handlers and the harness loop.
 pub struct Runner {
-    /// The running turn, or the last one.
-    turn: Mutex<Option<Turn>>,
+    session: Mutex<Session>,
     /// Notifies event readers that the turn has changed.
     changed: watch::Sender<()>,
     /// Sends started turns to the harness loop.
     orders: mpsc::UnboundedSender<Order>,
 }
 
+#[derive(Default)]
+struct Session {
+    current: Option<Turn>,
+    // A reservation leaves the previous execution available for replay.
+    pending: Option<Reservation>,
+    blocked: Option<Blocked>,
+}
+
 struct Turn {
     id: String,
+    execution: Option<Execution>,
+    fingerprint: [u8; 32],
     /// An event's number is its index plus one.
     events: Vec<Event>,
     phase: Phase,
     /// Sends cancellations and answers to the harness loop in order.
     tell: mpsc::UnboundedSender<Told>,
-    /// Set once the turn is found left behind.
+    /// Where a restored turn was interrupted, before cleanup closes its requests.
     left: Option<Before>,
     /// How long text is gathered before it is reported, if at all.
     batch: Duration,
@@ -236,6 +242,31 @@ struct Gathered {
 }
 
 impl Turn {
+    fn tell(&mut self, told: Told) {
+        match self.phase {
+            Phase::Stopping | Phase::Ended => return,
+            Phase::Starting | Phase::Running => {}
+        }
+        match &told {
+            Told::Stop => self.phase = Phase::Stopping,
+            Told::Approval { request, .. } => {
+                if !request_number(request).is_some_and(|id| self.approvals.contains_key(&id)) {
+                    return;
+                }
+            }
+            Told::Surface { request, .. } => {
+                if self
+                    .waiting
+                    .as_ref()
+                    .is_none_or(|call| Some(call.request) != request_number(request))
+                {
+                    return;
+                }
+            }
+        }
+        let _ = self.tell.unbounded_send(told);
+    }
+
     /// Appends the text that is gathered, if any, as one event. Returns
     /// whether there was any.
     fn report(&mut self) -> bool {
@@ -254,6 +285,9 @@ impl Turn {
     }
 
     fn before(&self) -> Before {
+        if let Some(left) = &self.left {
+            return left.clone();
+        }
         let approval = self.approvals.keys().next().copied();
         let surface = self.waiting.as_ref().map(|call| call.request);
         Before {
@@ -305,42 +339,46 @@ impl Runner {
     pub fn new() -> (Arc<Self>, mpsc::UnboundedReceiver<Order>) {
         let (orders, ordered) = mpsc::unbounded();
         let runner = Self {
-            turn: Mutex::new(None),
+            session: Mutex::new(Session::default()),
             changed: watch::Sender::new(()),
             orders,
         };
         (Arc::new(runner), ordered)
     }
 
-    /// Makes `id` the current turn and passes it to the harness loop, unless
-    /// it is the current turn already. Returns false if another turn still
-    /// runs.
-    pub fn start(self: &Arc<Self>, id: String, start: Start) -> bool {
-        let mut current = self.turn.lock().expect("turn lock poisoned");
-        match current.as_mut() {
-            Some(turn) if turn.id == id => return true,
-            Some(turn) if turn.phase != Phase::Ended => {
-                // The Supervisor gives a turn only once the one before it has
-                // ended, so this one was left behind, as by a snapshot taken while
-                // it ran. Stop it, and refuse the new turn until it has stopped.
-                if turn.left.is_none() {
-                    turn.left = Some(turn.before());
-                }
-                let _ = turn.tell.unbounded_send(Told::Stop);
+    /// A runner that has taken a reservation never accepts unscoped commands.
+    pub fn start(self: &Arc<Self>, id: String, input: Input) -> bool {
+        let mut session = self.session.lock().expect("session lock poisoned");
+        if session.pending.is_some() {
+            return false;
+        }
+        if let Some(turn) = &session.current {
+            if turn.execution.is_some() {
                 return false;
             }
-            _ => {}
+            if turn.id == id {
+                return input.check_retry(&turn.fingerprint).is_ok();
+            }
+            if turn.phase != Phase::Ended {
+                return false;
+            }
         }
-        let before = match current.take() {
-            Some(turn) => Some(turn.left.unwrap_or(Before {
-                turn: turn.id,
-                left: false,
-                waiting: None,
-            })),
-            // A new runner, in a new sandbox or in one that came back with
-            // only its files.
+        self.begin(&mut session, id, None, input);
+        true
+    }
+
+    fn begin<'a>(
+        self: &Arc<Self>,
+        session: &'a mut Session,
+        id: String,
+        execution: Option<Execution>,
+        input: Input,
+    ) -> &'a Turn {
+        let before = match session.current.take() {
+            Some(turn) => Some(turn.before()),
             None => kept(),
         };
+        let Input { start, fingerprint } = input;
         keep(&Before {
             turn: id.clone(),
             left: true,
@@ -351,8 +389,10 @@ impl Runner {
             tokio::spawn(resources::report(Arc::clone(self), id.clone(), every));
         }
         let (tell, told) = mpsc::unbounded();
-        *current = Some(Turn {
+        let turn = session.current.insert(Turn {
             id,
+            execution,
+            fingerprint,
             events: Vec::new(),
             phase: Phase::Starting,
             tell,
@@ -370,7 +410,8 @@ impl Runner {
             told,
             before,
         });
-        true
+        self.changed.send_replace(());
+        turn
     }
 
     /// Appends an event to the running turn, if there is one. Where the turn
@@ -378,8 +419,12 @@ impl Runner {
     /// with those that follow it, and they are one event once the batch has
     /// passed since the first of them, or once anything else happens.
     pub fn emit(self: &Arc<Self>, name: &'static str, data: &Value) {
-        let mut turn = self.turn.lock().expect("turn lock poisoned");
-        if let Some(turn) = turn.as_mut().filter(|turn| turn.phase != Phase::Ended) {
+        let mut session = self.session.lock().expect("session lock poisoned");
+        if let Some(turn) = session
+            .current
+            .as_mut()
+            .filter(|turn| turn.phase != Phase::Ended)
+        {
             if let Some((text, message)) = piece(name, data).filter(|_| !turn.batch.is_zero()) {
                 if let Some(gathered) = turn.gathered.as_mut().filter(|gathered| {
                     gathered.name == name && gathered.message.as_ref() == message
@@ -408,7 +453,7 @@ impl Runner {
             }
             turn.report();
             match name {
-                STARTED => turn.phase = Phase::Running,
+                STARTED if turn.phase == Phase::Starting => turn.phase = Phase::Running,
                 FINISHED | FAILED => {
                     let _ = turn.cancel_pending("The turn has ended.");
                     surfaces::end(&turn.id);
@@ -422,14 +467,16 @@ impl Runner {
                 data: data.to_string(),
             });
         }
-        drop(turn);
+        drop(session);
         self.changed.send_replace(());
     }
 
     /// Returns whether turn `id` runs.
     pub fn runs(&self, id: &str) -> bool {
-        let turn = self.turn.lock().expect("turn lock poisoned");
-        turn.as_ref()
+        let session = self.session.lock().expect("session lock poisoned");
+        session
+            .current
+            .as_ref()
             .is_some_and(|turn| turn.id == id && turn.phase != Phase::Ended)
     }
 
@@ -441,8 +488,12 @@ impl Runner {
         responder: Responder<RequestPermissionResponse, V1>,
         titles: &mcp::Titles,
     ) -> Result<(), AcpError> {
-        let mut turn = self.turn.lock().expect("turn lock poisoned");
-        let Some(turn) = turn.as_mut().filter(|turn| turn.phase == Phase::Running) else {
+        let mut session = self.session.lock().expect("session lock poisoned");
+        let Some(turn) = session
+            .current
+            .as_mut()
+            .filter(|turn| turn.phase == Phase::Running)
+        else {
             return responder.respond(RequestPermissionResponse::new(
                 RequestPermissionOutcome::Cancelled,
             ));
@@ -469,8 +520,12 @@ impl Runner {
 
     /// Ignore unknown requests, repeated answers and choices the harness did not offer.
     pub fn answer_approval(&self, request: &str, option: &str) -> Result<(), AcpError> {
-        let mut turn = self.turn.lock().expect("turn lock poisoned");
-        let Some(turn) = turn.as_mut().filter(|turn| turn.phase == Phase::Running) else {
+        let mut session = self.session.lock().expect("session lock poisoned");
+        let Some(turn) = session
+            .current
+            .as_mut()
+            .filter(|turn| turn.phase != Phase::Ended)
+        else {
             return Ok(());
         };
         let Some(id) = request_number(request) else {
@@ -500,8 +555,12 @@ impl Runner {
     /// error says what is wrong. A turn in which the agent does not draw takes
     /// no call, also from a command that finds the runner's socket.
     pub fn show(&self, show: Show) -> Result<Shown, String> {
-        let mut turn = self.turn.lock().expect("turn lock poisoned");
-        let Some(turn) = turn.as_mut().filter(|turn| turn.phase != Phase::Ended) else {
+        let mut session = self.session.lock().expect("session lock poisoned");
+        let Some(turn) = session
+            .current
+            .as_mut()
+            .filter(|turn| turn.phase != Phase::Ended)
+        else {
             return Err("No turn is running.".to_owned());
         };
         if !turn.draws {
@@ -553,8 +612,12 @@ impl Runner {
 
     /// Only the first answer to the waiting call counts.
     pub fn answer_surface(&self, request: &str, answer: Answered) {
-        let mut turn = self.turn.lock().expect("turn lock poisoned");
-        let Some(turn) = turn.as_mut().filter(|turn| turn.phase == Phase::Running) else {
+        let mut session = self.session.lock().expect("session lock poisoned");
+        let Some(turn) = session
+            .current
+            .as_mut()
+            .filter(|turn| turn.phase != Phase::Ended)
+        else {
             return;
         };
         let Some(waited) = turn
@@ -588,8 +651,8 @@ impl Runner {
 
     /// The connection of this call of show closed without an answer.
     pub fn unwait(&self, id: &str, request: u64) {
-        let mut turn = self.turn.lock().expect("turn lock poisoned");
-        let Some(turn) = turn.as_mut().filter(|turn| turn.id == id) else {
+        let mut session = self.session.lock().expect("session lock poisoned");
+        let Some(turn) = session.current.as_mut().filter(|turn| turn.id == id) else {
             return;
         };
         if turn
@@ -611,12 +674,15 @@ impl Runner {
         &self,
         notify: impl FnOnce() -> Result<(), AcpError>,
     ) -> Result<(), AcpError> {
-        let mut turn = self.turn.lock().expect("turn lock poisoned");
-        let Some(turn) = turn.as_mut().filter(|turn| turn.phase == Phase::Running) else {
+        let mut session = self.session.lock().expect("session lock poisoned");
+        let Some(turn) = session
+            .current
+            .as_mut()
+            .filter(|turn| turn.phase == Phase::Stopping)
+        else {
             return Ok(());
         };
         notify()?;
-        turn.phase = Phase::Stopping;
         turn.report();
         let sent = turn.cancel_pending("The turn was stopped.");
         keep(&turn.before());
@@ -627,50 +693,81 @@ impl Runner {
     /// Reports the text that turn `id` gathers, if it is still its text
     /// number `nth`.
     fn report(&self, id: &str, nth: u64) {
-        let mut turn = self.turn.lock().expect("turn lock poisoned");
-        let reported = turn
+        let mut session = self.session.lock().expect("session lock poisoned");
+        let reported = session
+            .current
             .as_mut()
             .filter(|turn| turn.id == id)
             .filter(|turn| turn.gathered.as_ref().is_some_and(|text| text.nth == nth))
             .is_some_and(Turn::report);
-        drop(turn);
+        drop(session);
         if reported {
             self.changed.send_replace(());
         }
     }
 
-    /// Returns a receiver that is notified of each change of turn `id`, or
-    /// `None` if it is not the current turn.
-    pub fn follow(&self, id: &str) -> Option<watch::Receiver<()>> {
-        let turn = self.turn.lock().expect("turn lock poisoned");
-        let current = turn.as_ref().is_some_and(|turn| turn.id == id);
-        current.then(|| self.changed.subscribe())
+    pub fn follow(self: &Arc<Self>, id: &str, after: usize) -> Option<Events> {
+        let session = self.session.lock().expect("session lock poisoned");
+        let turn = session
+            .current
+            .as_ref()
+            .filter(|t| t.id == id && t.execution.is_none())?;
+        Some(self.stream(turn, after))
     }
 
-    /// Returns the event of turn `id` that follows event number `after`.
-    pub fn next(&self, id: &str, after: usize) -> Next {
-        let turn = self.turn.lock().expect("turn lock poisoned");
-        match turn.as_ref().filter(|turn| turn.id == id) {
-            // The runner has moved on to another turn.
-            None => Next::Over,
-            Some(turn) => match turn.events.get(after) {
-                Some(event) => Next::Event(event.clone()),
-                None if turn.phase == Phase::Ended => Next::Over,
-                None => Next::Later,
-            },
+    fn stream(self: &Arc<Self>, turn: &Turn, after: usize) -> Events {
+        Events {
+            runner: Arc::clone(self),
+            id: turn.id.clone(),
+            execution: turn.execution,
+            changed: self.changed.subscribe(),
+            after,
         }
     }
 
-    /// Sends `told` to turn `id`. Returns false if it is not the current turn.
     pub fn tell(&self, id: &str, told: Told) -> bool {
-        let turn = self.turn.lock().expect("turn lock poisoned");
-        match turn.as_ref().filter(|turn| turn.id == id) {
-            None => false,
-            Some(turn) => {
-                // Fails only if the turn has ended, which is not an error.
-                let _ = turn.tell.unbounded_send(told);
-                true
+        let mut session = self.session.lock().expect("session lock poisoned");
+        let Some(turn) = session
+            .current
+            .as_mut()
+            .filter(|t| t.id == id && t.execution.is_none())
+        else {
+            return false;
+        };
+        turn.tell(told);
+        true
+    }
+}
+
+/// A subscription belongs to the writer that opened it. Adoption wakes even
+/// an idle reader so it can observe that its authority has ended.
+pub struct Events {
+    runner: Arc<Runner>,
+    id: String,
+    execution: Option<Execution>,
+    changed: watch::Receiver<()>,
+    after: usize,
+}
+
+impl Events {
+    pub async fn next(&mut self) -> Option<(usize, Event)> {
+        loop {
+            self.changed.borrow_and_update();
+            {
+                let session = self.runner.session.lock().expect("session lock poisoned");
+                let turn = session
+                    .current
+                    .as_ref()
+                    .filter(|turn| turn.id == self.id && turn.execution == self.execution)?;
+                if let Some(event) = turn.events.get(self.after) {
+                    self.after += 1;
+                    return Some((self.after, event.clone()));
+                }
+                if turn.phase == Phase::Ended {
+                    return None;
+                }
             }
+            self.changed.changed().await.ok()?;
         }
     }
 }

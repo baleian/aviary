@@ -11,9 +11,11 @@ use futures::StreamExt;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::UnixStream;
 use tokio::process::{Child, Command};
 use tokio::time;
+use uuid::Uuid;
 
 /// How long a test waits for the runner.
 pub const PATIENCE: Duration = Duration::from_secs(20);
@@ -337,10 +339,84 @@ impl Session {
         if after > 0 {
             request = request.header("Last-Event-ID", after);
         }
-        let answer = time::timeout(PATIENCE, request.send())
-            .await
-            .expect("timed out waiting for the runner")
-            .unwrap();
+        Following::new(self.answered(request).await)
+    }
+
+    pub async fn control(&self, command: Value) -> reqwest::Response {
+        self.answered(
+            self.client
+                .post(format!("{}/control", self.url))
+                .json(&command),
+        )
+        .await
+    }
+
+    pub async fn replay(&self, execution: &Value, after: u64) -> Following {
+        let answer = self
+            .control(json!({"events":{"execution":execution,"after":after}}))
+            .await;
+        assert_eq!(answer.status(), StatusCode::OK);
+        Following::new(answer)
+    }
+
+    /// Returns all events of the turn, once it has ended.
+    pub async fn events(&self, id: &str) -> Vec<Event> {
+        let mut following = self.follow(id, 0).await;
+        assert_eq!(following.status, StatusCode::OK, "GET /turns/{id}/events");
+        following.rest().await
+    }
+
+    /// Runs a turn to its end and returns its events.
+    pub async fn run(&self, id: &str, text: &str) -> Vec<Event> {
+        assert_eq!(self.turn(id, text).await, StatusCode::NO_CONTENT);
+        self.events(id).await
+    }
+}
+
+/// Opens a call independently of the harness, so the turn can end while it waits.
+pub async fn open_call(runner: &Running, arguments: Value) -> UnixStream {
+    let socket = format!("/tmp/aviary-runner-{}.sock", runner.child.id().unwrap());
+    let mut call = UnixStream::connect(socket).await.unwrap();
+    call.write_all(format!("{arguments}\n").as_bytes())
+        .await
+        .unwrap();
+    call
+}
+
+pub async fn status(runner: &Session, command: Value) -> Value {
+    let response = runner.control(command).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    response.json().await.unwrap()
+}
+
+pub async fn reserve(runner: &Session, command: Value) -> Value {
+    let prepared = status(runner, command.clone()).await;
+    let execution = &prepared["execution"];
+    assert_eq!(execution["owner"], command["prepare"]["owner"]);
+    assert_eq!(
+        prepared,
+        json!({
+            "execution":execution, "state":"prepared", "after":0, "through":0, "waiting":[],
+        })
+    );
+    assert_eq!(
+        Uuid::parse_str(execution["execution_id"].as_str().unwrap())
+            .unwrap()
+            .get_version_num(),
+        4
+    );
+    execution.clone()
+}
+
+/// An open event stream of a turn.
+pub struct Following {
+    pub status: StatusCode,
+    bytes: std::pin::Pin<Box<dyn futures::Stream<Item = reqwest::Result<Vec<u8>>> + Send>>,
+    read: String,
+}
+
+impl Following {
+    fn new(answer: reqwest::Response) -> Self {
         Following {
             status: answer.status(),
             bytes: Box::pin(
@@ -352,32 +428,6 @@ impl Session {
         }
     }
 
-    /// Returns all events of the turn, once it has ended.
-    pub async fn events(&self, id: &str) -> Vec<Event> {
-        let mut following = self.follow(id, 0).await;
-        assert_eq!(following.status, StatusCode::OK, "GET /turns/{id}/events");
-        let mut events = Vec::new();
-        while let Some(event) = following.next().await {
-            events.push(event);
-        }
-        events
-    }
-
-    /// Runs a turn to its end and returns its events.
-    pub async fn run(&self, id: &str, text: &str) -> Vec<Event> {
-        assert_eq!(self.turn(id, text).await, StatusCode::NO_CONTENT);
-        self.events(id).await
-    }
-}
-
-/// An open event stream of a turn.
-pub struct Following {
-    pub status: StatusCode,
-    bytes: std::pin::Pin<Box<dyn futures::Stream<Item = reqwest::Result<Vec<u8>>> + Send>>,
-    read: String,
-}
-
-impl Following {
     /// Returns the next event, or `None` when the stream ends.
     pub async fn next(&mut self) -> Option<Event> {
         loop {

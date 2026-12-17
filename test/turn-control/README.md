@@ -1,9 +1,8 @@
 # Runner turn control
 
-[examples.json](examples.json) is the shared contract for the next Supervisor
+[examples.json](examples.json) is the shared contract for the Supervisor
 and Runner. Go writes the commands and reads the replies. Rust reads the
-commands and writes the replies. The tests exercise the wire format before
-the HTTP route is enabled.
+commands and writes the replies.
 
 Send one JSON command per `POST /control`. Keep execution IDs, inputs and
 answers out of URLs and logs. Reject unknown command names, extra control
@@ -34,6 +33,19 @@ The Runner compares SHA-256 fingerprints computed locally over that value,
 including unknown fields, internal whitespace and key order. The surrounding
 command is excluded. The `retries` examples compare against the first
 command. Preserve the formatting inside each input when editing this file.
+
+The Runner keeps one reservation and the most recent started execution in
+memory. Only activation replaces that execution's replay buffer. Restarting
+with just the files loses both identities. A delayed activation cannot
+recreate a reservation. The first direct start or reservation selects the
+protocol for the lifetime of the process.
+
+When a later prepare gets `busy`, the Runner remembers its owner and input
+fingerprint. Earlier prepares and delayed activation of an older unused
+reservation are stale. A running turn keeps running. Its owner can still
+inspect, answer or stop it. A targeted stop during this cleanup preserves
+the interrupted turn's oldest open request for the next `started` event.
+Adopting an execution closes the previous writer's event stream.
 
 ## Status
 

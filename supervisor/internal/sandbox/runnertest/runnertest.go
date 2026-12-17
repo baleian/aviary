@@ -3,6 +3,7 @@
 package runnertest
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -150,9 +151,11 @@ type Turn struct {
 
 	closed chan struct{}
 
-	mu     sync.Mutex
-	events []event
-	ended  bool
+	fingerprint [sha256.Size]byte
+	mu          sync.Mutex
+	events      []event
+	ended       bool
+	refused     bool
 	// stops counts the cancellations, answers holds the request and the
 	// option of each answer, and replies the request and the body of each
 	// answer on a surface. seenStops, seenAnswers and seenReplies count those
@@ -319,10 +322,12 @@ func (rn *Runner) start(w http.ResponseWriter, r *http.Request) {
 		closed:  rn.runners.closed,
 		changed: make(chan struct{}),
 	}
-	if json.NewDecoder(r.Body).Decode(turn) != nil || len(turn.Prompt) == 0 {
+	body, err := io.ReadAll(r.Body)
+	if err != nil || json.Unmarshal(body, turn) != nil || len(turn.Prompt) == 0 {
 		w.WriteHeader(http.StatusUnprocessableEntity)
 		return
 	}
+	turn.fingerprint = sha256.Sum256(body)
 	var texts []string
 	for _, block := range turn.Prompt {
 		var text struct{ Type, Text string }
@@ -334,11 +339,10 @@ func (rn *Runner) start(w http.ResponseWriter, r *http.Request) {
 	rn.mu.Lock()
 	defer rn.mu.Unlock()
 	switch {
-	case rn.turn != nil && rn.turn.ID == turn.ID:
-	case rn.turn != nil && !rn.turn.over():
-		// Like the runner, stop the running turn.
+	case rn.turn != nil && rn.turn.ID == turn.ID && rn.turn.fingerprint == turn.fingerprint:
+	case rn.turn != nil && (rn.turn.ID == turn.ID || !rn.turn.over()):
 		rn.turn.mu.Lock()
-		rn.turn.stops++
+		rn.turn.refused = true
 		rn.turn.mu.Unlock()
 		w.WriteHeader(http.StatusConflict)
 		return
@@ -436,6 +440,13 @@ func (t *Turn) Cut() {
 	defer t.mu.Unlock()
 	t.cuts++
 	t.change()
+}
+
+// RefusedStart reports whether the runner refused a start during this turn.
+func (t *Turn) RefusedStart() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.refused
 }
 
 // Stopped waits for the next cancellation of the turn.

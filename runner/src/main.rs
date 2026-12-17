@@ -2,6 +2,7 @@
 //! over HTTP one at a time, drives the harness over the Agent Client Protocol
 //! (ACP), and records what the agent does as the numbered events of each turn.
 //!
+//!   POST /control                            controls a reserved execution
 //!   PUT  /turns/{turn}                       starts a turn
 //!   GET  /turns/{turn}/events                streams the turn's events
 //!   POST /turns/{turn}/cancel                cancels the turn
@@ -11,6 +12,9 @@
 //!   …    /workspace…                         reads and changes the workspace
 //!   GET  /exec                               runs a command over a WebSocket
 //!   GET  /healthz                            answers once the runner serves
+//!
+//! The first reservation or direct start selects the protocol for this
+//! runner. Commands from the other protocol cannot control its turns.
 //!
 //! A turn's prompt is the content blocks of its message, which the harness is
 //! given as they are. The files that the message names are written into the
@@ -28,9 +32,8 @@
 //!
 //! A turn's started event tells the turn that the runner ran before it, in
 //! `before`, so that the Supervisor learns what the harness remembers of the
-//! session. A turn that had not ended when the next one came, as after the
-//! sandbox went back to a snapshot taken while it ran, is told as left, with
-//! the oldest request that it waited for then.
+//! session. An interrupted turn restored from files or stopped to clear the
+//! way for a later turn is reported as left, with its oldest open request.
 //!
 //! The harness is started for the first turn and kept for later turns. A turn
 //! gets a new harness if the last one exited or failed, or if the turn has a
@@ -66,6 +69,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use axum::body::Bytes;
 use axum::extract::connect_info::Connected;
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Path as Named, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
@@ -80,11 +84,11 @@ use serde::Deserialize;
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 
-use crate::turn::{Answered, Next, Runner, Start, Told};
+use crate::control::{Command, Input, Rejection};
+use crate::turn::{Answered, Events, Outcome, Runner, Told};
 
 mod a2ui;
 mod confine;
-#[cfg(test)]
 mod control;
 mod event;
 mod exec;
@@ -149,6 +153,7 @@ async fn serve() -> Result<(), Box<dyn Error>> {
     let mut routes = Router::new()
         // No limit here: the Supervisor limits a message before it passes
         // the message on, and the same text is longer as JSON.
+        .route("/control", post(control).layer(DefaultBodyLimit::disable()))
         .route(
             "/turns/{turn}",
             put(start).layer(DefaultBodyLimit::disable()),
@@ -225,57 +230,58 @@ async fn from_elsewhere(
     next.run(request).await
 }
 
-/// Starts the turn, or does nothing if it is the current turn already. A
-/// turn that comes while another still runs is refused with 409.
+async fn control(State(runner): State<Arc<Runner>>, body: Bytes) -> Result<Response, Rejection> {
+    Ok(match runner.control(Command::parse(&body)?)? {
+        Outcome::Status(status) => Json(status).into_response(),
+        Outcome::Accepted => StatusCode::NO_CONTENT.into_response(),
+        Outcome::Events(events) => stream(events).into_response(),
+    })
+}
+
+impl IntoResponse for Rejection {
+    fn into_response(self) -> Response {
+        (self.status(), Json(self)).into_response()
+    }
+}
+
 async fn start(
     State(runner): State<Arc<Runner>>,
     Named(id): Named<String>,
-    Json(start): Json<Start>,
+    Json(input): Json<Input>,
 ) -> StatusCode {
-    if runner.start(id, start) {
+    if runner.start(id, input) {
         StatusCode::NO_CONTENT
     } else {
         StatusCode::CONFLICT
     }
 }
 
-/// Streams the turn's events as server-sent events, with the event number as
-/// the ID. A client that reconnects with Last-Event-ID gets the events after
-/// that number. The stream ends when the turn does.
 async fn events(
     State(runner): State<Arc<Runner>>,
     Named(id): Named<String>,
     headers: HeaderMap,
-) -> Result<Sse<impl Stream<Item = Result<sse::Event, Infallible>>>, StatusCode> {
+) -> Result<impl IntoResponse, StatusCode> {
     let after = headers
         .get(header::HeaderName::from_static("last-event-id"))
         .and_then(|after| after.to_str().ok())
         .and_then(|after| after.parse::<usize>().ok())
         .unwrap_or(0);
-    let changed = runner.follow(&id).ok_or(StatusCode::NOT_FOUND)?;
-    let events = futures::stream::unfold((changed, after), move |(mut changed, after)| {
-        let runner = runner.clone();
-        let id = id.clone();
-        async move {
-            loop {
-                // Marks the current value as seen before reading, so that no
-                // change is missed.
-                changed.borrow_and_update();
-                match runner.next(&id, after) {
-                    Next::Event(event) => {
-                        let sent = sse::Event::default()
-                            .id((after + 1).to_string())
-                            .event(event.name)
-                            .data(event.data);
-                        return Some((Ok(sent), (changed, after + 1)));
-                    }
-                    Next::Over => return None,
-                    Next::Later => changed.changed().await.ok()?,
-                }
-            }
-        }
+    runner
+        .follow(&id, after)
+        .map(stream)
+        .ok_or(StatusCode::NOT_FOUND)
+}
+
+fn stream(events: Events) -> Sse<impl Stream<Item = Result<sse::Event, Infallible>>> {
+    let stream = futures::stream::unfold(events, |mut events| async move {
+        let (seq, event) = events.next().await?;
+        let sent = sse::Event::default()
+            .id(seq.to_string())
+            .event(event.name)
+            .data(event.data);
+        Some((Ok(sent), events))
     });
-    Ok(Sse::new(events).keep_alive(KeepAlive::default()))
+    Sse::new(stream).keep_alive(KeepAlive::default())
 }
 
 async fn cancel(State(runner): State<Arc<Runner>>, Named(id): Named<String>) -> StatusCode {

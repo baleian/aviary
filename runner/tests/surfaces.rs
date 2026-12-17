@@ -6,9 +6,9 @@ mod support;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{
-    Event, Home, PATIENCE, Running, Session, ending, names, prompt, runner, said, start,
+    Event, Home, PATIENCE, Session, ending, names, open_call, prompt, runner, said, start,
 };
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::net::UnixStream;
 
 /// A draft that a person answers on, in A2UI Express.
@@ -29,16 +29,6 @@ fn data(events: &[Event], name: &str) -> Vec<Value> {
 /// Returns the call's result, which the fake harness says, as JSON.
 fn answered(events: &[Event]) -> Value {
     serde_json::from_str(&said(events)).unwrap_or_else(|_| json!(said(events)))
-}
-
-/// Opens a call independently of the harness, so the turn can end while it waits.
-async fn open_call(runner: &Running, arguments: Value) -> UnixStream {
-    let socket = format!("/tmp/aviary-runner-{}.sock", runner.child.id().unwrap());
-    let mut call = UnixStream::connect(socket).await.unwrap();
-    call.write_all(format!("{arguments}\n").as_bytes())
-        .await
-        .unwrap();
-    call
 }
 
 async fn reply(call: UnixStream) -> Value {
@@ -454,22 +444,13 @@ async fn a_turn_waits_on_one_surface_at_a_time() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_turn_left_while_a_call_waits_tells_the_request() {
     let home = Home::new();
-    let runner = start(runner(&home)).await;
+    let first = start(runner(&home)).await;
     let call = json!({"ui": DRAFT, "waits": "mail"});
-    drawing(&runner, "t1", &format!("show {call}")).await;
-    let mut following = runner.follow("t1", 0).await;
-    following.until("surface.waiting").await;
-    // The next turn comes as after the sandbox went back to a snapshot taken
-    // while the call waited: the runner stops the turn, and refuses the next
-    // one until it has stopped.
-    let next = json!({"prompt": prompt("say hi"), "surfaces": true});
-    assert_eq!(
-        runner.turn_with("t2", next.clone()).await,
-        StatusCode::CONFLICT
-    );
-    following.rest().await;
-    assert_eq!(runner.turn_with("t2", next).await, StatusCode::NO_CONTENT);
-    let events = runner.events("t2").await;
+    drawing(&first, "t1", &format!("show {call}")).await;
+    first.follow("t1", 0).await.until("surface.waiting").await;
+    drop(first);
+    let again = start(runner(&home)).await;
+    let events = run(&again, "t2", "say hi", true).await;
     assert_eq!(
         events[0].data["before"],
         json!({"turn": "t1", "left": true, "waiting": "1"})

@@ -489,9 +489,7 @@ func (d *Driver) attempt(ctx, following context.Context, r *run) (*sandbox.Runne
 		Surfaces: set.surfaces, Action: actionOf(turn.Message),
 	})
 	if errors.Is(err, sandbox.ErrBusy) {
-		// The runner still runs an earlier turn that the store records as
-		// ended, such as one that a snapshot kept. The runner stops it, and a
-		// later attempt gives this turn.
+		// A refusal leaves any running turn untouched.
 		next, err := d.store.RunnerRefusedTurn(following, r.follower.id, r.turn.Checkpoint)
 		if err != nil {
 			if !errors.Is(err, store.ErrChanged) && following.Err() == nil {
@@ -500,7 +498,7 @@ func (d *Driver) attempt(ctx, following context.Context, r *run) (*sandbox.Runne
 			return nil, nil
 		}
 		r.turn.State, r.turn.Checkpoint = store.TurnDispatching, next
-		return nil, errors.New("the session's runner is stopping an earlier turn")
+		return nil, sandbox.ErrBusy
 	}
 	if err != nil {
 		// A lost reply cannot distinguish a missed Start from a lost runner.

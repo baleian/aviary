@@ -42,9 +42,8 @@ func (r *Refusal) Is(target error) bool {
 	return target == ErrNotFound && r.Status == http.StatusNotFound
 }
 
-// ErrBusy is returned by Start when the runner is running another turn. The
-// runner then stops that turn.
-var ErrBusy = errors.New("runner is busy with another turn")
+// ErrBusy means the requested start conflicts with the runner's current turn.
+var ErrBusy = errors.New("runner refused a conflicting start")
 
 // ErrEventTooLarge is returned by Events for an event that is larger than an
 // event may be. Reading the events again returns it again.
@@ -145,8 +144,8 @@ type Event struct {
 	Data json.RawMessage
 }
 
-// Start gives the turn to the runner. It is idempotent, and returns ErrBusy
-// if the runner is running another turn, which the runner then stops.
+// Start can be retried with the same input. A conflict leaves the current
+// turn alone.
 func (r *Runner) Start(ctx context.Context, turn uuid.UUID, start Turn) error {
 	err := r.tell(ctx, http.MethodPut, "/turns/"+turn.String(), start)
 	var refusal *Refusal

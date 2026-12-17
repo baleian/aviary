@@ -239,7 +239,11 @@ async fn starting_a_turn_is_idempotent() {
     );
     let events = runner.events("t1").await;
     assert_eq!(names(&events), ["started", "message.delta", "finished"]);
-    assert_eq!(runner.turn("t1", "say once").await, StatusCode::NO_CONTENT);
+    assert_eq!(runner.turn("t1", "say once").await, StatusCode::CONFLICT);
+    assert_eq!(
+        runner.turn("t1", "say once ; sleep 300").await,
+        StatusCode::NO_CONTENT
+    );
     assert_eq!(runner.events("t1").await, events);
 
     assert_eq!(
@@ -309,41 +313,25 @@ async fn turn_larger_than_the_http_library_takes_by_default_is_accepted() {
     assert_eq!(said(&runner.run("t1", &text).await), text.len().to_string());
 }
 
-/// A turn still running when the next one arrives was left behind, as by a
-/// snapshot taken while it ran: the runner stops it and refuses the next turn
-/// until it has stopped.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_next_turn_stops_one_left_behind() {
+async fn another_start_does_not_cancel_a_turn() {
     let home = Home::new();
     let runner = start(runner(&home)).await;
-    assert_eq!(
-        runner.turn("t1", "say once ; sleep 30000").await,
-        StatusCode::NO_CONTENT
-    );
+    runner.turn("t1", "ask").await;
+    let mut events = runner.follow("t1", 0).await;
+    events.until("approval.requested").await;
     assert_eq!(runner.turn("t2", "say two").await, StatusCode::CONFLICT);
-    let events = runner.events("t1").await;
-    assert_eq!(ending(&events).data["stop_reason"], "cancelled");
+    runner.answer("t1", "1", "once").await;
+    let rest = events.rest().await;
+    assert_eq!(said(&rest), "once");
+    assert_eq!(ending(&rest).data["stop_reason"], "end_turn");
     let next = runner.run("t2", "say two").await;
-    assert_eq!(said(&next), "two");
-    assert_eq!(next[0].data["before"], json!({"turn": "t1", "left": true}));
+    assert_eq!(next[0].data["before"], json!({"turn": "t1"}));
 }
 
-/// A turn left behind while it waited for an answer is told with the request
-/// that it waited for, by the runner that stops it, and by a new runner in
-/// the same home.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_turn_left_while_it_waited_tells_the_request() {
     let left = json!({"turn": "t1", "left": true, "waiting": "1"});
-    let home = Home::new();
-    let stopping = start(runner(&home)).await;
-    stopping.turn("t1", "ask").await;
-    let mut events = stopping.follow("t1", 0).await;
-    events.until("approval.requested").await;
-    assert_eq!(stopping.turn("t2", "say two").await, StatusCode::CONFLICT);
-    events.until("finished").await;
-    let next = stopping.run("t2", "say two").await;
-    assert_eq!(next[0].data["before"], left);
-
     let home = Home::new();
     let first = start(runner(&home)).await;
     first.turn("t1", "ask").await;
@@ -533,7 +521,8 @@ async fn started_tells_the_turn_before() {
 async fn turn_runs_on_after_sigterm() {
     let home = Home::new();
     let mut runner = start(runner(&home)).await;
-    runner.turn("t1", "say on ; sleep 60000").await;
+    let input = "say on ; sleep 60000";
+    runner.turn("t1", input).await;
     let mut events = runner.follow("t1", 0).await;
     assert_eq!(events.next().await.unwrap().name, "started");
     // As when the sandbox's worker goes away: the sandbox must still be
@@ -551,7 +540,7 @@ async fn turn_runs_on_after_sigterm() {
         "runner exited on SIGTERM"
     );
     assert_eq!(runner.healthy().await, StatusCode::OK);
-    assert_eq!(runner.turn("t1", "say on").await, StatusCode::NO_CONTENT);
+    assert_eq!(runner.turn("t1", input).await, StatusCode::NO_CONTENT);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -569,6 +558,11 @@ async fn requests_from_own_sandbox_are_forbidden() {
             "{address}"
         );
         assert_eq!(ours.cancel("t1").await, StatusCode::FORBIDDEN, "{address}");
+        assert_eq!(
+            ours.control(json!({})).await.status(),
+            StatusCode::FORBIDDEN,
+            "{address}"
+        );
         assert_eq!(
             ours.answer("t1", "1", "once").await,
             StatusCode::FORBIDDEN,
