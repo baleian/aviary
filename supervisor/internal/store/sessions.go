@@ -240,14 +240,10 @@ type SessionFile struct {
 	SpaceID uuid.UUID
 }
 
-// DeleteSession deletes a session that has ended, with its turns, what was
-// said in them, and the files that its messages named. deleteBytes deletes
-// the bytes of the files before their records are gone: the session stays if
-// it fails. The sessions that the session's agent opened stay, without it as
-// their parent or as the first of their chain. DeleteSession returns
-// ErrNotFound if there is no such session, and ErrSessionOpen if it has not
-// ended.
-func (s *Store) DeleteSession(ctx context.Context, id uuid.UUID, deleteBytes func([]SessionFile) error) error {
+// DeleteSession removes the record of an ended session and queues its
+// external resources for deletion in the same transaction. Sessions that
+// its agent opened stay, without it as their parent or root.
+func (s *Store) DeleteSession(ctx context.Context, id uuid.UUID) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -264,10 +260,6 @@ func (s *Store) DeleteSession(ctx context.Context, id uuid.UUID, deleteBytes fun
 	if row.EndedAt == nil {
 		return ErrSessionOpen
 	}
-	files, err := sessionFiles(ctx, queries, id)
-	if err != nil {
-		return err
-	}
 	for _, remove := range []func(context.Context, uuid.UUID) error{
 		queries.DeleteSessionFiles, queries.DeleteSessionItems, queries.DeleteSessionMessages, queries.DeleteSessionTurns,
 		func(ctx context.Context, id uuid.UUID) error { return queries.OrphanSessions(ctx, &id) },
@@ -278,10 +270,23 @@ func (s *Store) DeleteSession(ctx context.Context, id uuid.UUID, deleteBytes fun
 			return err
 		}
 	}
-	if err := deleteBytes(files); err != nil {
-		return err
-	}
 	return tx.Commit(ctx)
+}
+
+// SessionCleanup identifies a file or the sandbox and snapshot to remove.
+type SessionCleanup = db.SessionCleanup
+
+// ClaimSessionCleanup takes up to limit deletions for one session, or for
+// any session if id is nil. Unfinished work becomes available again after retry.
+func (s *Store) ClaimSessionCleanup(ctx context.Context, id *uuid.UUID, limit int, retry time.Duration) ([]SessionCleanup, error) {
+	return s.queries.ClaimSessionCleanup(ctx, db.ClaimSessionCleanupParams{
+		SessionID: id, Max: int32(limit), Seconds: retry.Seconds(),
+	})
+}
+
+// FinishSessionCleanup forgets the deletions that succeeded.
+func (s *Store) FinishSessionCleanup(ctx context.Context, ids []int64) error {
+	return s.queries.FinishSessionCleanup(ctx, ids)
 }
 
 // KeepSnapshot records that the tag with the ID keeps the snapshot of the
@@ -320,11 +325,7 @@ func (s *Store) ForgetSnapshot(ctx context.Context, kept KeptSnapshot) error {
 // SessionFiles returns the files that the messages of the session's turns
 // named.
 func (s *Store) SessionFiles(ctx context.Context, id uuid.UUID) ([]SessionFile, error) {
-	return sessionFiles(ctx, s.queries, id)
-}
-
-func sessionFiles(ctx context.Context, queries *db.Queries, id uuid.UUID) ([]SessionFile, error) {
-	named, err := queries.ListSessionFiles(ctx, id)
+	named, err := s.queries.ListSessionFiles(ctx, id)
 	if err != nil {
 		return nil, err
 	}

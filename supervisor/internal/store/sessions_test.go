@@ -367,8 +367,7 @@ func TestDeleteSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	none := func([]store.SessionFile) error { return nil }
-	if err := st.DeleteSession(ctx, session.ID, none); !errors.Is(err, store.ErrSessionOpen) {
+	if err := st.DeleteSession(ctx, session.ID); !errors.Is(err, store.ErrSessionOpen) {
 		t.Errorf("DeleteSession of a session that has not ended: %v, want ErrSessionOpen", err)
 	}
 	for _, queued := range []store.Turn{turn, first, second} {
@@ -379,20 +378,12 @@ func TestDeleteSession(t *testing.T) {
 	if _, err := st.EndSession(ctx, session.ID, ""); err != nil {
 		t.Fatal(err)
 	}
-	// The session stays while the bytes of its files are not deleted.
-	failed := errors.New("the bytes are still there")
-	if err := st.DeleteSession(ctx, session.ID, func([]store.SessionFile) error { return failed }); !errors.Is(err, failed) {
-		t.Errorf("DeleteSession whose files stay: %v, want the error", err)
-	}
-	if kept, err := st.Turns(ctx, session.ID, 10, 10); err != nil || len(kept) != 1 {
-		t.Errorf("Turns after a deletion that failed = %+v, %v, want the turn", kept, err)
-	}
-	var deleted []store.SessionFile
-	if err := st.DeleteSession(ctx, session.ID, func(files []store.SessionFile) error { deleted = files; return nil }); err != nil {
+	if err := st.DeleteSession(ctx, session.ID); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(deleted, []store.SessionFile{{ID: file, SpaceID: agent.Space}}) {
-		t.Errorf("the files whose bytes are deleted = %+v, want the session's file", deleted)
+	left, err := st.ClaimSessionCleanup(ctx, nil, 10, time.Hour)
+	if err != nil || len(left) != 1 || left[0].FileID == nil || *left[0].FileID != file || left[0].SpaceID != agent.Space {
+		t.Errorf("cleanup = %+v, %v, want the session's file", left, err)
 	}
 	if _, err := st.Session(ctx, session.ID); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("Session after its deletion: %v, want ErrNotFound", err)
@@ -414,8 +405,54 @@ func TestDeleteSession(t *testing.T) {
 	if kept, err := st.Session(ctx, grandchild.ID); err != nil || kept.Parent != child.ID || kept.Root != uuid.Nil {
 		t.Errorf("the session below it = %+v, %v, want its parent alone", kept, err)
 	}
-	if err := st.DeleteSession(ctx, session.ID, none); !errors.Is(err, store.ErrNotFound) {
+	if err := st.DeleteSession(ctx, session.ID); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("DeleteSession of none: %v, want ErrNotFound", err)
+	}
+}
+
+func TestSessionCleanupClaims(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	id := st.session()
+	if _, err := st.EndSession(ctx, id, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.KeepSnapshot(ctx, id, "kept", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DeleteSession(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if count, err := st.SandboxesOfSpace(ctx, store.DefaultSpace); err != nil || count != 1 {
+		t.Fatalf("sandboxes before cleanup = %d, %v, want the pending tag", count, err)
+	}
+	supervisors := st.supervisors(2)
+	var batches [2][]store.SessionCleanup
+	atOnce(2, func(i int) {
+		var err error
+		batches[i], err = supervisors[i].ClaimSessionCleanup(ctx, nil, 1, time.Hour)
+		if err != nil {
+			t.Error(err)
+		}
+	})
+	claimed := slices.Concat(batches[0], batches[1])
+	if len(claimed) != 1 || claimed[0].Snapshot == nil || *claimed[0].Snapshot != "kept" {
+		t.Fatalf("claimed = %+v, want one claim of the tag", claimed)
+	}
+	// The first claimant stopped. Its work comes due again, and even
+	// a late acknowledgement can only remove that same work.
+	storetest.Exec(t, st.database, "update session_cleanup set retry_at = now()")
+	again, err := st.ClaimSessionCleanup(ctx, nil, 1, time.Hour)
+	if err != nil || len(again) != 1 || again[0].ID != claimed[0].ID {
+		t.Fatalf("claimed again = %+v, %v", again, err)
+	}
+	for _, s := range supervisors {
+		if err := s.FinishSessionCleanup(ctx, []int64{claimed[0].ID}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if count, err := st.SandboxesOfSpace(ctx, store.DefaultSpace); err != nil || count != 0 {
+		t.Errorf("sandboxes after cleanup = %d, %v, want none", count, err)
 	}
 }
 
@@ -597,13 +634,13 @@ func TestForkSession(t *testing.T) {
 	if seq, err := st.ForkPoint(ctx, session.ID); err != nil || seq != 1 {
 		t.Errorf("ForkPoint of a session that has ended = %d, %v; want its last turn", seq, err)
 	}
-	var deleted []store.SessionFile
-	if err := st.DeleteSession(ctx, session.ID, func(files []store.SessionFile) error { deleted = files; return nil }); err != nil {
+	if err := st.DeleteSession(ctx, session.ID); err != nil {
 		t.Fatal(err)
 	}
 	requests(0)
-	if len(deleted) != 1 || deleted[0].ID != file {
-		t.Errorf("files deleted with the session = %+v, want its own", deleted)
+	deleted, err := st.ClaimSessionCleanup(ctx, &session.ID, 10, time.Hour)
+	if err != nil || len(deleted) != 1 || deleted[0].FileID == nil || *deleted[0].FileID != file {
+		t.Errorf("files deleted with the session = %+v, %v, want its own", deleted, err)
 	}
 	if kept, err := st.Session(ctx, fork.ID); err != nil || kept.ForkedFrom != uuid.Nil {
 		t.Errorf("fork of a deleted session = %+v, %v; want it without the session", kept, err)

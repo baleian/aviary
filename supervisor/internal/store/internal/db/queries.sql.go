@@ -109,6 +109,52 @@ func (q *Queries) CancelTurn(ctx context.Context, arg CancelTurnParams) (Turn, e
 	return i, err
 }
 
+const claimSessionCleanup = `-- name: ClaimSessionCleanup :many
+with batch as (
+    select id from session_cleanup
+    where retry_at <= now() and ($2::uuid is null or session_id = $2)
+    order by retry_at, id limit $3 for update skip locked
+)
+update session_cleanup as c set retry_at = now() + make_interval(secs => $1::float8)
+from batch where c.id = batch.id
+returning c.id, c.session_id, c.space_id, c.file_id, c.sandbox, c.snapshot, c.retry_at
+`
+
+type ClaimSessionCleanupParams struct {
+	Seconds   float64
+	SessionID *uuid.UUID
+	Max       int32
+}
+
+// A Supervisor that stops after claiming a batch leaves it due again.
+func (q *Queries) ClaimSessionCleanup(ctx context.Context, arg ClaimSessionCleanupParams) ([]SessionCleanup, error) {
+	rows, err := q.db.Query(ctx, claimSessionCleanup, arg.Seconds, arg.SessionID, arg.Max)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SessionCleanup
+	for rows.Next() {
+		var i SessionCleanup
+		if err := rows.Scan(
+			&i.ID,
+			&i.SessionID,
+			&i.SpaceID,
+			&i.FileID,
+			&i.Sandbox,
+			&i.Snapshot,
+			&i.RetryAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const clearAgentMcpServers = `-- name: ClearAgentMcpServers :exec
 delete from agent_mcp_servers where agent_id = $1
 `
@@ -374,18 +420,19 @@ func (q *Queries) CountSandboxes(ctx context.Context) ([]CountSandboxesRow, erro
 }
 
 const countSandboxesOfSpace = `-- name: CountSandboxesOfSpace :one
-select count(*) from sessions
+select (count(*) + (select count(*) from session_cleanup c where c.space_id = $1 and c.file_id is null))::bigint
+from sessions
 join agents on agents.id = sessions.agent_id
 where agents.space_id = $1 and (sessions.sandbox is not null or sessions.snapshot is not null)
 `
 
-// Counts the sessions of the space's agents that have a sandbox or a kept
-// snapshot.
+// A space keeps its atespace until the sandboxes and tags of deleted
+// sessions are gone too.
 func (q *Queries) CountSandboxesOfSpace(ctx context.Context, spaceID uuid.UUID) (int64, error) {
 	row := q.db.QueryRow(ctx, countSandboxesOfSpace, spaceID)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const createAgent = `-- name: CreateAgent :one
@@ -850,7 +897,13 @@ func (q *Queries) DeleteProvider(ctx context.Context, id uuid.UUID) (int64, erro
 }
 
 const deleteSession = `-- name: DeleteSession :exec
-delete from sessions where id = $1
+with removed as (
+    delete from sessions where sessions.id = $1 returning id, agent_id, sandbox, snapshot
+)
+insert into session_cleanup (session_id, space_id, sandbox, snapshot)
+select removed.id, agents.space_id, removed.sandbox, removed.snapshot
+from removed join agents on agents.id = removed.agent_id
+where removed.sandbox is not null or removed.snapshot is not null
 `
 
 func (q *Queries) DeleteSession(ctx context.Context, id uuid.UUID) error {
@@ -859,7 +912,13 @@ func (q *Queries) DeleteSession(ctx context.Context, id uuid.UUID) error {
 }
 
 const deleteSessionFiles = `-- name: DeleteSessionFiles :exec
-delete from files using turns where files.turn_id = turns.id and turns.session_id = $1
+with removed as (
+    delete from files using turns where files.turn_id = turns.id and turns.session_id = $1
+    returning files.id, files.agent_id
+)
+insert into session_cleanup (session_id, space_id, file_id)
+select $1::uuid, agents.space_id, removed.id
+from removed join agents on agents.id = removed.agent_id
 `
 
 func (q *Queries) DeleteSessionFiles(ctx context.Context, sessionID uuid.UUID) error {
@@ -1405,6 +1464,15 @@ func (q *Queries) FindSessions(ctx context.Context, arg FindSessionsParams) ([]S
 		return nil, err
 	}
 	return items, nil
+}
+
+const finishSessionCleanup = `-- name: FinishSessionCleanup :exec
+delete from session_cleanup where id = any($1::bigint[])
+`
+
+func (q *Queries) FinishSessionCleanup(ctx context.Context, ids []int64) error {
+	_, err := q.db.Exec(ctx, finishSessionCleanup, ids)
+	return err
 }
 
 const followTurn = `-- name: FollowTurn :execrows

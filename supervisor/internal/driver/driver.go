@@ -292,40 +292,6 @@ func (d *Driver) EndSession(ctx context.Context, id uuid.UUID) (store.Session, e
 	return d.store.Session(ctx, id)
 }
 
-// DeleteSession deletes a session that has ended, with what is kept of it:
-// its turns, what was said in them, and the files that its messages named,
-// with their bytes. A sandbox or a snapshot that the session still has is
-// deleted first. It returns the errors of store.DeleteSession.
-func (d *Driver) DeleteSession(ctx context.Context, id uuid.UUID) error {
-	session, err := d.store.Session(ctx, id)
-	if err != nil {
-		return err
-	}
-	if session.EndedAt == nil {
-		return store.ErrSessionOpen
-	}
-	// A look at the sandboxes finds the one of an ended session by the
-	// session, so the sandbox goes before it.
-	if session.Sandbox != "" {
-		if err := d.discard(ctx, session, false); err != nil {
-			return err
-		}
-	}
-	if session.Snapshot != "" {
-		if err := d.sandboxes.DeleteTag(ctx, session.Snapshot); err != nil {
-			return fmt.Errorf("delete the snapshot of session %s: %w", id, err)
-		}
-	}
-	return d.store.DeleteSession(ctx, id, func(files []store.SessionFile) error {
-		for _, file := range files {
-			if err := d.config.Objects.Delete(ctx, fileKey(file.SpaceID, file.ID)); err != nil {
-				return fmt.Errorf("delete a file of session %s: %w", id, err)
-			}
-		}
-		return nil
-	})
-}
-
 // DeleteAgent deletes the agent, which ends its sessions, and deletes their
 // sandboxes and snapshots, since they can no longer be forked. It returns the
 // errors of store.DeleteAgent. What cannot be deleted is deleted at a later
@@ -377,6 +343,7 @@ func (d *Driver) Run(ctx context.Context) {
 	// delay renewal of the turns this Supervisor already follows.
 	var loops sync.WaitGroup
 	loops.Go(func() { every(ctx, lookEvery*d.config.Sweep, d.maintain) })
+	loops.Go(func() { every(ctx, lookEvery*d.config.Sweep, d.retrySessionCleanup) })
 	loops.Go(func() { every(ctx, d.config.Sweep, d.sweep) })
 	every(ctx, d.config.Sweep, d.renew)
 	loops.Wait()

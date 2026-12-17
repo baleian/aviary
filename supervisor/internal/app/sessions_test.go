@@ -346,6 +346,36 @@ func TestTheRecordOfASession(t *testing.T) {
 	}
 }
 
+func TestDeleteSessionRecordDuringStorageOutage(t *testing.T) {
+	t.Parallel()
+	s := install(t).supervisor()
+	agent := s.agent()
+	_, file := s.upload(agent, "notes.txt", "text/plain", strings.NewReader("notes"), 5)
+	sent := tell(t, s.remote(agent, a2a.TransportProtocolHTTPJSON), naming("", "read", file.URL))
+	given := s.service.TurnWith(t, string(sent.ID))
+	given.Tell("started", started)
+	given.Tell("finished", finished)
+	eventually(t, "the turn is recorded", func() bool { return s.recorded(sent.ID) })
+	path := "/v1/sessions/" + sent.ContextID
+	if status := s.request("DELETE", path, "", nil); status != http.StatusOK {
+		t.Fatalf("end: status %d", status)
+	}
+	s.objects.Down(true)
+	if status := s.request("DELETE", path+"/record", "", nil); status != http.StatusNoContent {
+		t.Fatalf("delete: status %d, want 204", status)
+	}
+	if read, _ := s.download(file.URL, ""); read.StatusCode != http.StatusNotFound || len(s.objects.Keys("aviary", "spaces/")) != 1 {
+		t.Fatalf("file during outage: status %d, want 404 with the object still pending", read.StatusCode)
+	}
+	s.refused(http.StatusNotFound, "GET", path, "")
+	s.refused(http.StatusNotFound, "POST", path+"/fork", "{}")
+	s.refused(http.StatusNotFound, "DELETE", path+"/record", "")
+	s.objects.Down(false)
+	eventually(t, "the file is removed without another request", func() bool {
+		return len(s.objects.Keys("aviary", "spaces/")) == 0
+	})
+}
+
 // The sessions of a space are listed for the agents that the request names,
 // if it names any.
 func TestTheSessionsOfASpaceByAgent(t *testing.T) {

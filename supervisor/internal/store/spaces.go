@@ -95,8 +95,8 @@ func (s *Store) UnfinishedTurnsOfSpace(ctx context.Context, id uuid.UUID) ([]uui
 	return s.queries.UnfinishedTurnsOfSpace(ctx, id)
 }
 
-// SandboxesOfSpace returns how many sessions of the space's agents have a
-// sandbox or a kept snapshot.
+// SandboxesOfSpace counts sessions with a sandbox or snapshot, including
+// those still being cleaned up after their records were deleted.
 func (s *Store) SandboxesOfSpace(ctx context.Context, id uuid.UUID) (int, error) {
 	count, err := s.queries.CountSandboxesOfSpace(ctx, id)
 	return int(count), err

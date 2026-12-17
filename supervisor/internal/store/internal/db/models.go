@@ -93,6 +93,16 @@ type Session struct {
 	SnapshotUntil     *time.Time
 }
 
+type SessionCleanup struct {
+	ID        int64
+	SessionID uuid.UUID
+	SpaceID   uuid.UUID
+	FileID    *uuid.UUID
+	Sandbox   *string
+	Snapshot  *string
+	RetryAt   time.Time
+}
+
 type Space struct {
 	ID        uuid.UUID
 	Name      string

@@ -69,3 +69,10 @@ memory and the files, stays in the object storage of snapshots for
 can be forked. Then it is deleted, and cannot be recovered. A deleted
 agent's sessions keep no snapshot. The session's record and its turns stay
 in the database, and the files of its messages in the object storage.
+
+When a client [deletes the record](../reference/api/sessions.md), the same
+database transaction removes the session, its turns and file records and
+queues their external resources for deletion. The Supervisor starts deleting
+the files, sandbox and snapshot after the commit. If storage is unavailable
+or the Supervisor stops, any Supervisor can finish the work. The client
+does not need to repeat the request.

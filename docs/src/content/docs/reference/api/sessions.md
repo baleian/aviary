@@ -30,7 +30,7 @@ a context over [A2A](./a2a.md), and its ID is that context's.
 | `GET /v1/sessions/{session}/workspace/archive` | Sends a directory of the workspace as a ZIP file. |
 | `POST /v1/sessions/{session}/fork` | Opens a [fork](#forks) of the session, which goes on from its last turn, and returns it: `201 Created`. The fork has the body's `title`, of at most 200 characters, or the session's title without a body. |
 | `DELETE /v1/sessions/{session}` | Ends the session, deletes its sandbox, whose snapshot is kept for `sandbox.snapshotRetentionSeconds` to [fork](#forks) the session from, and returns it. `409 session_busy` while a turn of it has not ended. Ending a session that has ended deletes its sandbox if that failed before. |
-| `DELETE /v1/sessions/{session}/record` | Deletes what is kept of a session that has ended: the session, its turns with what was said in them, the files that its messages named, and its snapshot. `204 No Content`, or `409 session_not_ended` for a session that has not ended. A deleted record cannot be read again. |
+| `DELETE /v1/sessions/{session}/record` | Deletes the record of an ended session. At `204 No Content` the session, its turns and files are inaccessible through the API and the session cannot be forked. [Storage cleanup](../../operate/storage.md#when-sessions-end) can finish later. A session that has not ended returns `409 session_not_ended`. |
 
 Where callers sign in, a session is its owner's, whose token sent its first
 message, and each turn runs as its sender. The editors and members of the

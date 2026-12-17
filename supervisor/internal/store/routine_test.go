@@ -146,7 +146,9 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 	// A session that has ended is deleted, with what it has.
 	_, err = st.EndSession(ctx, first.SessionID, "")
 	must("EndSession", err)
-	must("DeleteSession", st.DeleteSession(ctx, first.SessionID, func([]store.SessionFile) error { return nil }))
+	must("DeleteSession", st.DeleteSession(ctx, first.SessionID))
+	_, err = st.ClaimSessionCleanup(ctx, nil, 100, time.Minute)
+	must("ClaimSessionCleanup", err)
 }
 
 // What the Supervisors do for every message, request and sweep finds the
