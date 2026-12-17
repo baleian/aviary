@@ -40,8 +40,7 @@ var (
 	// ErrSpaceExists means that a space that is not deleted has the name, or
 	// that a space has had the atespace.
 	ErrSpaceExists = errors.New("space exists")
-	// ErrChanged means that a resource was not replaced because it was
-	// replaced after the time that the replacement names.
+	// ErrChanged means the caller no longer has the current version.
 	ErrChanged = errors.New("changed")
 )
 

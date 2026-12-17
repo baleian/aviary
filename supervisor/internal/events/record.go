@@ -13,6 +13,8 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+
+	"aviary/supervisor/internal/store"
 )
 
 // Runner events that make up the items of a turn.
@@ -534,13 +536,7 @@ func (r *Record) edited(it *item) {
 }
 
 // ItemChange replaces the item at Seq, its one-based position in the record.
-type ItemChange struct {
-	Seq  int
-	Item json.RawMessage
-	// MessageID is the runner's JSON message_id, empty when omitted.
-	// It determines whether a later delta continues this item.
-	MessageID string
-}
+type ItemChange = store.TurnItem
 
 // ChangedItems returns the latest value of each item added or edited since
 // MarkSaved, in the order the items began. Reading them does not clear them.

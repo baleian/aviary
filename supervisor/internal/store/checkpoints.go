@@ -1,0 +1,128 @@
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"aviary/supervisor/internal/store/internal/db"
+)
+
+// TurnItem is one item at its original, one-based position in the turn.
+type TurnItem struct {
+	Seq  int
+	Item json.RawMessage
+	// MessageID is the runner's JSON message_id, empty when omitted.
+	// It determines whether a later delta continues this item.
+	MessageID string
+}
+
+// TurnCheckpoint identifies a committed version of a turn's record.
+// Both positions count runner events. Only some produce turn output.
+type TurnCheckpoint struct {
+	turnID   uuid.UUID
+	revision int64
+	count    int
+
+	WriterID      uuid.UUID
+	RecordedSeq   uint64
+	LastOutputSeq uint64
+}
+
+// ReadTurnCheckpoint reads the position and items from the same snapshot.
+func (s *Store) ReadTurnCheckpoint(ctx context.Context, turnID uuid.UUID) (TurnCheckpoint, []TurnItem, error) {
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return TurnCheckpoint{}, nil, err
+	}
+	defer tx.Rollback(ctx)
+	queries := s.queries.WithTx(tx)
+	row, err := queries.GetTurnCheckpoint(ctx, turnID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return TurnCheckpoint{}, nil, ErrNotFound
+	}
+	if err != nil {
+		return TurnCheckpoint{}, nil, err
+	}
+	rows, err := queries.ListCheckpointItems(ctx, turnID)
+	if err != nil {
+		return TurnCheckpoint{}, nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return TurnCheckpoint{}, nil, err
+	}
+	checkpoint := TurnCheckpoint{
+		turnID: turnID, revision: row.RecordRevision, count: len(rows),
+		RecordedSeq: uint64(row.RecordedSeq), LastOutputSeq: uint64(row.LastOutputSeq),
+	}
+	if row.WriterID != nil {
+		checkpoint.WriterID = *row.WriterID
+	}
+	items := make([]TurnItem, len(rows))
+	for i, row := range rows {
+		items[i] = TurnItem{Seq: int(row.Seq), Item: row.Item, MessageID: row.MessageID}
+	}
+	return checkpoint, items, nil
+}
+
+// ClaimTurnWriter binds the turn to a follower's lease ID. The follower
+// must renew its lease after reading the checkpoint, also on each retry.
+func (s *Store) ClaimTurnWriter(ctx context.Context, from TurnCheckpoint, writer uuid.UUID) (TurnCheckpoint, error) {
+	if writer == uuid.Nil {
+		return TurnCheckpoint{}, errors.New("missing turn writer")
+	}
+	params := db.ClaimTurnWriterParams{ID: from.turnID, Revision: from.revision, Writer: writer}
+	if from.WriterID != uuid.Nil {
+		params.PreviousWriter = &from.WriterID
+	}
+	revision, err := s.queries.ClaimTurnWriter(ctx, params)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return TurnCheckpoint{}, ErrChanged
+	}
+	if err != nil {
+		return TurnCheckpoint{}, err
+	}
+	from.WriterID, from.revision = writer, revision
+	return from, nil
+}
+
+// SaveTurnCheckpoint commits the changes through a runner event. ErrChanged
+// means the writer no longer owns this version of the running turn.
+func (s *Store) SaveTurnCheckpoint(ctx context.Context, writer uuid.UUID, from TurnCheckpoint, through, lastOutput uint64, changes []TurnItem) (TurnCheckpoint, error) {
+	if writer == uuid.Nil || writer != from.WriterID {
+		return TurnCheckpoint{}, ErrChanged
+	}
+	if through <= from.RecordedSeq || through > math.MaxInt64 || lastOutput > through ||
+		(lastOutput != from.LastOutputSeq && lastOutput <= from.RecordedSeq) {
+		return TurnCheckpoint{}, errors.New("invalid turn checkpoint position")
+	}
+	params := db.SaveTurnCheckpointParams{
+		ID: from.turnID, Writer: writer, Revision: from.revision, PreviousSeq: int64(from.RecordedSeq),
+		Through: int64(through), LastOutput: int64(lastOutput),
+		Seqs: make([]int32, len(changes)), Items: make([][]byte, len(changes)), MessageIds: make([]string, len(changes)),
+	}
+	// Edits can skip old positions. New items must extend the record without gaps.
+	var previous int
+	for i, change := range changes {
+		if change.Seq <= previous || change.Seq > from.count+1 || change.Seq > math.MaxInt32 {
+			return TurnCheckpoint{}, fmt.Errorf("invalid turn item position %d", change.Seq)
+		}
+		previous = change.Seq
+		from.count = max(from.count, change.Seq)
+		params.Seqs[i], params.Items[i], params.MessageIds[i] = int32(change.Seq), change.Item, change.MessageID
+	}
+	revision, err := s.queries.SaveTurnCheckpoint(ctx, params)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return TurnCheckpoint{}, ErrChanged
+	}
+	if err != nil {
+		return TurnCheckpoint{}, err
+	}
+	from.RecordedSeq, from.LastOutputSeq, from.revision = through, lastOutput, revision
+	return from, nil
+}

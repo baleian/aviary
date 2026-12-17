@@ -690,6 +690,38 @@ select name from people where issuer = @issuer and subject = @subject;
 -- name: GetTurnMessage :one
 select message from turn_messages where turn_id = @turn_id;
 
+-- name: GetTurnCheckpoint :one
+select writer_id, record_revision, recorded_seq, last_output_seq from turns where id = @id;
+
+-- name: ListCheckpointItems :many
+select seq, item, message_id from turn_items where turn_id = @turn_id order by seq;
+
+-- name: ClaimTurnWriter :one
+-- Only the version observed before renewing the lease can be claimed.
+update turns set writer_id = @writer::uuid, record_revision = record_revision + 1
+where id = @id and state = 'running' and ended_at is null
+  and writer_id is not distinct from sqlc.narg(previous_writer)::uuid
+  and record_revision = @revision
+returning record_revision;
+
+-- name: SaveTurnCheckpoint :one
+-- The items can only be written through the row that advanced the cursor.
+with advanced as (
+    update turns set recorded_seq = @through::bigint, last_output_seq = @last_output::bigint,
+           record_revision = record_revision + 1
+    where id = @id and state = 'running' and ended_at is null
+      and writer_id = @writer::uuid and record_revision = @revision
+      and recorded_seq = @previous_seq::bigint and recorded_seq < @through::bigint
+      and (last_output_seq = @last_output::bigint or recorded_seq < @last_output::bigint)
+    returning id, record_revision
+), saved as (
+    insert into turn_items (turn_id, seq, item, message_id)
+    select id, unnest(@seqs::integer[]), unnest(@items::json[]), unnest(@message_ids::text[])
+    from advanced
+    on conflict (turn_id, seq) do update set item = excluded.item, message_id = excluded.message_id
+)
+select record_revision from advanced;
+
 -- name: RecordTurn :execrows
 -- Records that the items of the ended turn are written, unless they are.
 update turns set recorded_at = now(), record_incomplete = @incomplete
@@ -698,7 +730,7 @@ where id = @id and ended_at is not null and recorded_at is null;
 -- name: CreateTurnItems :exec
 insert into turn_items (turn_id, seq, item)
 select @turn_id::uuid, item.seq::integer, item.value
-from unnest(@items::jsonb[]) with ordinality as item(value, seq);
+from unnest(@items::json[]) with ordinality as item(value, seq);
 
 -- name: ListTurnItems :many
 select item from turn_items where turn_id = @turn_id order by seq;

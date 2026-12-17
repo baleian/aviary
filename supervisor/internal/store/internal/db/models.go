@@ -144,6 +144,10 @@ type Turn struct {
 	FailureData        []byte
 	WaitingEvent       *int64
 	WaitingRequest     *string
+	RecordedSeq        int64
+	LastOutputSeq      int64
+	WriterID           *uuid.UUID
+	RecordRevision     int64
 }
 
 type TurnMessage struct {
